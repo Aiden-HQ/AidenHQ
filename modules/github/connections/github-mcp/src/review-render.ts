@@ -1,18 +1,14 @@
-// Code review's findings as GitHub text (docs/design/code-review.md "Posting"): pure functions, no I/O. The reviewer's output
-// (a Review, whose text came from a model that read untrusted pull request text) is data: every string of it goes through
-// `plain` or a fence, and only this code writes the markers (the severity line, the finding ids, the run id) other code reads
-// back. The card the AI reviewer reads is exactly this rendering, so what it approves is what is posted.
+// Code review's findings as GitHub text (docs/design/code-review.md "Posting"): pure functions. The reviewer's output came from a model reading untrusted PR text, so it is data: every string goes through `plain` or a fence, and only this code writes the markers (severity line, finding ids, run id) other code reads back.
+// The AI reviewer's card is exactly this rendering, so what it approves is what is posted.
 import { z } from "zod";
 import { SECRETS } from "./scrub.js";
 
 const SHA = /^[0-9a-f]{40}$/;
 const NAME = "[A-Za-z0-9_.-]{1,100}";
 const oneLine = z.string().max(500).regex(/^[^\r\n]*$/);
-/** Which reviewer a run was: its engine, model and effort (code-review's combo). */
 const ENGINE = z.enum(["codex", "claude-code", "codegenie", "codex-native"]);
 const MODEL = z.string().regex(/^~?[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.:~-]{1,100}$/);
 const EFFORT = z.enum(["minimal", "low", "medium", "high", "xhigh", "max"]);
-/** A combo as the posts name it: `codex · ~deepseek/deepseek-flash-latest · medium effort`. */
 export const comboText = (c: { engine: string; model: string; effort: string }) => `${c.engine} · ${c.model} · ${c.effort} effort`;
 
 export const FindingSchema = z.object({
@@ -46,31 +42,28 @@ export type Finding = z.infer<typeof FindingSchema>;
 
 const RUN = z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/);
 export const PostArgsSchema = z.object({
-  /** The target, from the caller's run row, never from the review's own text: a review naming another repo, PR or head is refused. */
+  /** From the caller's run row, never the review's text: a review naming another repo, PR or head is refused. */
   repo: z.string().regex(new RegExp(`^${NAME}/${NAME}$`)),
   pr: z.number().int().min(1),
   head: z.string().regex(SHA),
   review: ReviewSchema,
-  /** Finding ids of an earlier run the state service wants resolved (its own threads only: review-post.ts checks). */
+  /** Finding ids of an earlier run to resolve (its own threads only: review-post.ts checks). */
   resolve: z.array(z.string().regex(/^[A-Za-z0-9_-]{6,64}$/)).max(200).default([]),
-  /** The run: the idempotency key, and the id the summary carries. */
   run: RUN,
-  /** The repo is gated (a mandatory combo): the summary says whether this review blocks the merge. */
   gated: z.boolean().default(false),
-  /** The comment ids the code-review service recorded as its own posts on this PR (its database, never a marker read back):
-   * only their threads are ever resolved. */
+  /** Comment ids code-review recorded as its own posts on this PR (its database, never a marker read back): only their threads are ever resolved. */
   own: z.array(z.number().int().min(1)).max(1000).default([]),
-  /** The head's risk tier and the one-line why of the rule that named it: the review's header says it (a path or count from the PR: no backtick or line break). */
+  /** The head's risk tier and the one-line why (a path or count from the PR: no backtick or line break). */
   tier: z.enum(["skip", "trivial", "standard", "sensitive"]).optional(),
   tier_why: z.string().regex(/^[^`\r\n]{1,500}$/).optional(),
-  /** The pull request's first review: the only one that carries the Commands block. */
+/** First review of the PR: the only one with the Commands block. */
   first: z.boolean().default(false),
 });
 export type PostArgs = z.infer<typeof PostArgsSchema>;
 
-/** The commands people on the PR may write (a comment whose first word is `aiden`); never with an `@`, which would ping a user. */
+/** Commands people may write (a comment whose first word is `aiden`); never with `@`, which would ping a user. */
 export const COMMANDS = "`aiden review` (again) · `aiden review full` · `aiden review always` / `stop` · `aiden review focus: <text>` · `aiden review status` / `help`";
-/** Why a review didn't run: a fixed vocabulary, so a notice carries no text a model or an author wrote. */
+/** Fixed vocabulary, so a notice carries no text a model or an author wrote. */
 export const SKIP_REASONS = {
   draft: "this is a draft pull request",
   fork: "this pull request comes from a fork; a maintainer asks for a review with `aiden review`",
@@ -81,17 +74,12 @@ export const SKIP_REASONS = {
   ignored: "every changed file is ignored by this repository's review settings",
   no_access: "the pull request can't be read",
 } as const;
-/**
- * Why a review that ran was not posted: its approval record was refused (closed as stale, rejected, or failed in the
- * executor). Fixed words, so a notice carries no text a model or an author wrote.
- */
+/** Why a review that ran wasn't posted (its approval record was refused: stale, rejected or failed). Fixed words, as above. */
 export const REFUSED_REASONS = {
   post_refused: "its post was refused or did not go through",
 } as const;
-/** Every reason a notice may carry: a skip's, or a refusal's. */
 const NOTICE_REASONS = { ...SKIP_REASONS, ...REFUSED_REASONS };
 type NoticeReason = keyof typeof NOTICE_REASONS;
-/** A command's answer, in fixed words (`@aiden review help|always|focus: …|status` with no review yet). */
 export const ANSWERS = {
   help: `commands (a comment that starts with one): ${COMMANDS}`,
   always: "every push to this pull request will be reviewed",
@@ -104,7 +92,6 @@ export const NoticeArgsSchema = z.object({
   pr: z.number().int().min(1),
   head: z.string().regex(SHA),
   phase: z.enum(["queued", "running", "done", "skipped", "failed", "answered", "classified"]),
-  /** The head's risk tier and the one-line why of the rule that named it (a path or count from the PR: no backtick or line break). */
   tier: z.enum(["skip", "trivial", "standard", "sensitive"]).optional(),
   tier_why: z.string().regex(/^[^`\r\n]{1,500}$/).optional(),
   engine: ENGINE.optional(), model: MODEL.optional(), effort: EFFORT.optional(),
@@ -117,9 +104,7 @@ export const NoticeArgsSchema = z.object({
   /** The run covered only part of the head: a done notice says so instead of reading as clean. */
   partial: z.boolean().optional(),
   run: RUN.optional(),
-  /** The acknowledgement comment the service recorded (edited in place; absent: a new one). */
   ack: z.number().int().min(1).optional(),
-  /** The posted review a done notice links. */
   review: z.string().regex(/^https:\/\/github\.com\/[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}\/pull\/\d{1,9}#pullrequestreview-\d{1,15}$/).optional(),
 }).superRefine((n, ctx) => {
   // Each phase's reasons are its own: a skip's words never say a post was refused, and a refusal never reads as a skip.
@@ -128,7 +113,6 @@ export const NoticeArgsSchema = z.object({
   if (n.reason != null && !refused && n.phase !== "skipped") ctx.addIssue({ code: "custom", path: ["reason"], message: "a skip reason goes on the skipped phase" });
 });
 export type NoticeArgs = z.infer<typeof NoticeArgsSchema>;
-/** An agent's answer to an important finding, replied on its thread (`comment`: the thread's first comment). */
 export const ReplyArgsSchema = z.object({
   repo: z.string().regex(new RegExp(`^${NAME}/${NAME}$`)),
   pr: z.number().int().min(1),
@@ -138,25 +122,22 @@ export const ReplyArgsSchema = z.object({
 });
 export type ReplyArgs = z.infer<typeof ReplyArgsSchema>;
 
-/** The commit status code review mirrors its merge verdict to (code-review computes it, per PR head, from its /v1/verdict). */
+/** The commit status code review mirrors its merge verdict to (computed per PR head from /v1/verdict). */
 export const STATUS_CONTEXT = "aidenhq/review";
-/** The verdict's reason (code-review engine.ts's verdict codes; "pass" when there is none, "failed" for a pass with a mandatory
- * review that failed past its retries) and the commit state each one is. */
+/** Verdict codes (code-review engine.ts) and their commit state; "failed" is a pass whose mandatory review failed past its retries. */
 export const STATUS_STATE = { pass: "success", ungated: "success", queued: "pending", running: "pending", not_started: "pending", backlog: "pending", moved: "pending", spend_limit: "pending", findings: "failure", failed: "success", incomplete: "failure", not_reviewed: "failure", config: "failure" } as const;
 export const StatusArgsSchema = z.object({
   repo: z.string().regex(new RegExp(`^${NAME}/${NAME}$`)),
   pr: z.number().int().min(1),
   head: z.string().regex(SHA),
   reason: z.enum(Object.keys(STATUS_STATE) as [keyof typeof STATUS_STATE, ...(keyof typeof STATUS_STATE)[]]),
-  /** Important findings open on the PR (the gating ones). */
   important: z.number().int().min(0).max(9999),
-  /** The mandatory reviewers still queued or running at this head. */
   running: z.array(z.object({ model: MODEL, effort: EFFORT })).max(8).default([]),
   /** A mandatory review at this head covered only part of it: said, never waited on. */
   partial: z.boolean().optional(),
 });
 export type StatusArgs = z.infer<typeof StatusArgsSchema>;
-/** The commit status's state and description (at most 140 characters), in fixed words: what runs, or how to unblock. */
+/** State and description (GitHub caps it at 140 characters) in fixed words. */
 export function renderStatus(a: StatusArgs): { state: "pending" | "failure" | "success"; description: string } {
   const open = a.important ? `${a.important} important finding${a.important === 1 ? "" : "s"} open` : "";
   const who = a.running.map((r) => `${modelName(r.model)} (${r.effort})`).join(", ");
@@ -184,11 +165,9 @@ export const MARK = { review: "aidenhq-review", finding: "aidenhq-finding", run:
 export const FINDING_MARK = /<!-- aidenhq-finding: ([A-Za-z0-9_-]{6,64}) -->/;
 export const RUN_MARK = (run: string) => `<!-- ${MARK.run}: ${run} -->`;
 export const ACK_MARK = `<!-- ${MARK.ack} -->`;
-/** The words a notice's bold status line starts with, in every phase: fixed, so only a comment `renderNotice` wrote matches. */
+/** Start of a notice's bold status line in every phase: fixed, so only a comment `renderNotice` wrote matches. */
 const STATUS_STARTS = ["Review (?:queued|running|not started yet|skipped|failed|finished)", "Partial review", "No review needed", "No important findings", "\\d+ important findings?\\*\\*", "Commands", ...Object.values(ANSWERS).filter((a) => a !== ANSWERS.help).map((a) => (a[0]!.toUpperCase() + a.slice(1)).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))];
-/** A notice's generated header, exactly as `renderNotice` writes it at the start of a comment: the marker, then a bold status (one of
- * the fixed starts above) on the next line. A comment that merely quotes a notice carries the marker further down, so it never
- * matches, and an ordinary comment that happens to open with the marker and some bold text doesn't either. */
+/** A notice's header exactly as `renderNotice` writes it: the marker, then a bold status (a fixed start) on the next line. A comment quoting a notice carries the marker further down and an ordinary comment opening with bold text lacks it, so neither matches. */
 export const ACK_HEAD = new RegExp(`^\\s*${ACK_MARK.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\r?\\n\\*\\*(?:${STATUS_STARTS.join("|")})`);
 const ICON = { important: "\u{1F534}", nit: "\u{1F7E1}", pre_existing: "\u{1F7E3}" } as const;
 const LABEL = { important: "Important", nit: "Nit", pre_existing: "Pre-existing" } as const;
@@ -197,12 +176,11 @@ const LISTED_MAX = 4;
 const EVIDENCE_MAX = 500;
 
 const ASSIGNMENT = /\b((?:pass(?:word|wd)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)s?)(["']?\s*[:=]\s*["']?)[^\s"',;]{4,}/gi;
-/** Credentials and secret-looking values replaced by a marker (scrub.ts's token patterns, assignments, bearer values, URL logins). */
 export function redact(text: string): string {
   const had = redacted.get(text);
   if (had !== undefined) return had;
   const out = redactOnce(text);
-  // The whole text, redacted once and remembered: a review rendered at several text scales (its card) trims this, never a cut.
+  // Redacted once and remembered: a review rendered at several text scales (its card) trims this, never a cut.
   if (redacted.size > 5000) redacted.clear();
   redacted.set(text, out);
   return out;
@@ -218,11 +196,7 @@ function redactOnce(text: string): string {
 }
 
 const ZWSP = "​";
-/**
- * Text a model wrote, made inert in a GitHub comment: secrets redacted, control characters dropped, `<` escaped (no HTML
- * comment can forge a marker, no tag or image loads, `</details>` can't close ours), images and links shown as code, and every
- * `@name` broken so nobody is pinged.
- */
+/** Makes model text inert in a GitHub comment: secrets redacted, control characters dropped, `<` escaped (no forged HTML-comment marker, no tag or image, `</details>` can't close ours), images and links as code, every `@name` broken so nobody is pinged. */
 export function plain(text: string, max: number): string {
   const t = redact(text)
     .replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === "\n" || c === "\t" ? c : ""))
@@ -235,7 +209,6 @@ export function plain(text: string, max: number): string {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
 
-/** A fenced block its content can't close. */
 export const fence = (text: string, lang = "") => {
   const f = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
   return `${f}${lang}\n${text}\n${f}`;
@@ -249,24 +222,19 @@ export const counts = (findings: readonly { severity: Finding["severity"] }[]) =
   pre_existing: findings.filter((f) => f.severity === "pre_existing").length,
 });
 
-/** The one-line, collapsed command list every review summary ends with (fixed words, never the review's own). */
 export const commandsBlock = () => `<details><summary>Commands</summary>\n\n${COMMANDS}\n\n</details>`;
 
-/** A model as people say it: `anthropic/claude-haiku-5.5` is `Haiku 5.5`, `~openai/gpt-6.2-sol` `GPT 6.2 Sol`. */
 export function modelName(model: string): string {
   const words = (model.split("/").pop() ?? model).replace(/^~/, "").split(/[-_]/).filter((w) => w && !/^(claude|latest)$/i.test(w));
   const name = words.map((w) => (/^gpt$/i.test(w) ? "GPT" : /^deepseek$/i.test(w) ? "DeepSeek" : w[0]!.toUpperCase() + w.slice(1))).join(" ");
   return name || model;
 }
 
-/** One finding as an inline comment: its run's and its finding's markers (the run's is what names the comment again when GitHub
- * can't list the review's comments), severity and title; the reasoning and a fix brief collapsed. `at`: where the comment sits
- * when that isn't the finding's own line (the nearest diff line, or the file). `run`: the review's run, whose marker it carries. */
+/** One finding as an inline comment: run and finding markers (the run's names the comment again when GitHub can't list the review's comments), severity, title, reasoning and fix brief collapsed. `at`: where it sits when not the finding's own line (nearest diff line, or the file). */
 export function renderFinding(f: Finding, r: Pick<Review, "repo" | "pr" | "head">, at?: number | "file", scale = 1, run?: string): string {
   const where = `${f.path}:${f.line}${f.end_line && f.end_line > f.line ? `-${f.end_line}` : ""}`;
   const head = [...(run ? [RUN_MARK(run)] : []), `<!-- ${MARK.finding}: ${f.id} -->`, `${ICON[f.severity]} **${LABEL[f.severity]}:** ${plain(f.title, scale ? 200 : 100)}`, ...(at !== undefined && at !== f.line ? ["", `_At ${code(where)}, outside the diff._`] : [])];
-  // A review too large for the AI reviewer's card keeps every finding and its thread, with shorter texts (scale), at the least
-  // its title alone.
+  // A review too large for the AI reviewer's card keeps every finding and thread with shorter texts (scale), at least the title.
   if (!scale) return head.join("\n");
   const n = (x: number) => Math.max(40, Math.floor(x * scale));
   const evidence = redact(f.evidence).slice(0, n(EVIDENCE_MAX));
@@ -279,17 +247,11 @@ export function renderFinding(f: Finding, r: Pick<Review, "repo" | "pr" | "head"
     `<details><summary>Copy as fix brief</summary>\n\n${fence(brief)}\n\n</details>`,
   ].join("\n");
 }
-/** How much of each finding's text a review keeps (renderFinding's scale): the largest that fits `fits`, at the least titles. */
 export const SCALES = [1, 0.4, 0.15, 0] as const;
 
-/** Where a finding's thread goes: lines on the diff (`line`, a range's `start_line`), or the file itself. */
 export type Anchor = { line: number; start_line?: number } | "file";
 export type Placed = { id: string; path: string; line?: number; start_line?: number; file?: true; body: string };
-/**
- * Where each finding's thread goes, given the reviewed diff's right-side lines per changed file (a file GitHub shows no patch
- * for has an empty set): its own lines when all are on the diff, else the nearest diff line of its file, else the file. A
- * finding in no changed file gets no anchor (it can take no thread).
- */
+/** Where each finding's thread goes given the diff's right-side lines per file (empty for a file without a patch): its own lines if all are on the diff, else the nearest diff line, else the file; a finding in no changed file gets no anchor (no thread). */
 export function anchors(findings: readonly Finding[], lines: ReadonlyMap<string, ReadonlySet<number>>): Map<string, Anchor> {
   const out = new Map<string, Anchor>();
   for (const f of findings) {
@@ -310,20 +272,12 @@ export function anchors(findings: readonly Finding[], lines: ReadonlyMap<string,
 const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
 const fileLine = (f: Finding) => code(`${f.path.split("/").pop()}:${f.line}`);
 
-/**
- * The review, ready to post. `place`: where each finding's thread goes (default: each on its own lines, as a preview shows);
- * `earlier`: findings an earlier review already opened a thread for (not posted again; the value is that thread's link);
- * `links`: each posted finding's thread link (known once posted: the body is then updated with them); `gated`: the repo's
- * merges wait on code review. Each finding appears once: a table row (its title linking to its thread) or, with no thread, a
- * collapsed block with its reasoning.
- */
+/** The review ready to post. `place`: thread anchors (default: each on its own lines, as a preview shows); `earlier`: findings an earlier review already opened a thread for (not reposted; value is the thread link); `links`: posted threads' links (known once posted: the body is then updated); `gated`: merges wait on code review. Each finding appears once: a table row linking its thread, or with no thread a collapsed block. */
 export function renderReview(r: Review, run: string, opts: { place?: ReadonlyMap<string, Anchor>; earlier?: ReadonlyMap<string, string>; links?: ReadonlyMap<string, string>; gated?: boolean; card?: boolean; scale?: number; tier?: NoticeArgs["tier"]; tier_why?: string; first?: boolean } = {}): { summary: string; comments: Placed[]; listed: Finding[] } {
   const { earlier = new Map<string, string>(), links = new Map<string, string>() } = opts;
   const ranked = [...r.findings].sort((a, b) => ORDER.indexOf(a.severity) - ORDER.indexOf(b.severity));
   const place = opts.place ?? new Map(ranked.map((f): [string, Anchor] => [f.id, f.end_line && f.end_line > f.line ? { line: f.end_line, start_line: f.line } : { line: f.line }]));
-  // Only an important finding is posted, and each gets a thread (answering it there is how it closes). A nit or a pre-existing
-  // finding stays on the board's Reviews page and in the run's record: the summary counts them (every inline comment is a GitHub
-  // write, and the limit on those is what blocks the fleet).
+  // Only important findings are posted, each with a thread (answering it closes it). Nits and pre-existing findings stay on the board and in the run record and are counted in the summary (every inline comment is a GitHub write, and that limit is what blocks the fleet).
   const chosen = ranked.filter((f) => f.severity === "important" && !earlier.has(f.id) && place.has(f.id));
   const ids = new Set(chosen.map((f) => f.id));
   const comments = chosen.map((f): Placed => {
@@ -359,8 +313,7 @@ export function renderReview(r: Review, run: string, opts: { place?: ReadonlyMap
   ];
   if (important.length) lines.push("", table(important));
   if (notes.length) lines.push("", "**Design notes (not blocking)**", "", ...notes.map((f) => `- ${fileLine(f)} **${plain(f.title, 160)}**: ${plain(f.why.slice("[design note] ".length), 400)}`));
-  // Without a thread (in no changed file): the first few with their reasoning, the rest named, so the post stays within GitHub's
-  // and the card's size.
+  // Without a thread (in no changed file): the first few with reasoning, the rest named, to stay within GitHub's and the card's size.
   for (const f of listed.slice(0, LISTED_MAX)) lines.push("", `<details><summary>${ICON[f.severity]} ${plain(f.title, 160)} ${code(`${f.path}:${f.line}`)}</summary>\n\n${plain(f.why, 800)}${f.evidence ? `\n\n${fence(redact(f.evidence).slice(0, EVIDENCE_MAX))}` : ""}\n\n**Fix brief:** ${plain(f.fix_brief, 500)}\n\n</details>`);
   if (listed.length > LISTED_MAX) lines.push("", `<details><summary>${listed.length - LISTED_MAX} more without a thread</summary>\n\n${listed.slice(LISTED_MAX, LISTED_MAX + 40).map((f) => `- ${ICON[f.severity]} ${plain(f.title, 160)} ${code(`${f.path}:${f.line}`)}`).join("\n")}${listed.length > LISTED_MAX + 40 ? "\n- \u2026" : ""}\n\n</details>`);
   if (r.stale_guidance.length) lines.push("", `<details><summary>Guidance this change may make stale</summary>\n\n${r.stale_guidance.map((s) => `- ${plain(s, 300)}`).join("\n")}\n\n</details>`);
@@ -372,15 +325,10 @@ export function renderReview(r: Review, run: string, opts: { place?: ReadonlyMap
 
 const TIER = { skip: ["\u26AA", "Skip"], trivial: ["\u{1F7E2}", "Trivial"], standard: ["\u{1F535}", "Standard"], sensitive: ["\u{1F7E0}", "Sensitive"] } as const;
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-/** The risk tier with its plain-words reason: from the PR's own paths and counts, so inert text: Markdown's marks escaped and no URL left to autolink. */
+/** The risk tier and reason from the PR's own paths and counts, made inert: Markdown marks escaped, no URL left to autolink. */
 const riskLine = (tier: keyof typeof TIER, why?: string) => `Risk: ${TIER[tier][0]} **${TIER[tier][1]}**${why ? ` · ${plain(why, 500).replace(/[\\*_~[\]]/g, "\\$&").replace(/:\/\//g, ":\u200B//").replace(/\bwww\./gi, "www\u200B.")}` : ""}`;
-/** A model's name and effort as a person reads them: `GPT 6.2 Sol (medium)`. */
 const reviewer = (n: NoticeArgs) => (n.model && n.effort ? `${modelName(n.model)} (${n.effort})` : "");
-/**
- * The acknowledgement comment's text, from fixed words only, for a person to read at a glance: the status they act on (bold),
- * the risk with its plain-words reason, and a small footer (the head, the run, how to ask for commands). Every phase has the
- * same three parts, so the one comment reads the same whatever the review is doing.
- */
+/** The acknowledgement comment from fixed words only: bold status, risk with reason, a small footer (head, run, how to ask for commands); every phase has the same three parts. */
 export function renderNotice(n: NoticeArgs): string {
   const link = n.review ? ` · [see the review](${n.review})` : "";
   const who = reviewer(n);
@@ -404,7 +352,7 @@ export function renderNotice(n: NoticeArgs): string {
   return `${ACK_MARK}\n${status}${risk}\n\n<sub>${footer}</sub>`;
 }
 
-/** The right-side line numbers of a unified diff patch: where GitHub accepts an inline comment. */
+/** Right-side line numbers of a unified diff patch: where GitHub accepts an inline comment. */
 export function rightLines(patch: string): Set<number> {
   const out = new Set<number>();
   let n = 0;

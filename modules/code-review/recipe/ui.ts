@@ -1,25 +1,19 @@
 #!/usr/bin/env node
-// The ui.scan option's capture step (check job `code-review-ui`, module.yaml): the repo's own app, started and captured with no
-// model. Docs: docs/design/code-review.md "UI scan".
-//
-// This box runs the repo's code, so it holds no model token at all: the check declares no `model`, so the kernel gives it neither
-// OPENROUTER_API_KEY nor OPENROUTER_BASE_URL (kernel/src/checkjobs.ts checkEnv "result"), and it runs no model, as the tools box
-// (tools.ts). The box (the engineer image, which carries the `ui-review` engine of the agent-base image) holds the commit's tree
-// (the workspace) and the spec at $AIDENHQ_SPEC: { repo, head, base (the head itself), run, option, model }. The steps:
-//   1. The app: the dependencies installed with the lockfile's package manager, its `build` script when it declares one, then the
-//      `start` script package.json declares, with
+// The ui.scan option's capture step (check job `code-review-ui`): the repo's own app, started and captured with no model.
+// Docs: docs/design/code-review.md "UI scan".
+// This box runs the repo's code, so it holds no model token: the check declares no `model` (kernel/src/checkjobs.ts checkEnv "result").
+// It runs in the engineer image (which carries the `ui-review` engine) with the commit's tree and the spec at $AIDENHQ_SPEC: { repo, head,
+// base (the head itself), run, option, model }. Steps:
+//   1. The app: dependencies installed with the lockfile's package manager, its `build` script if declared, then its `start` script with
 //      PORT=8080 HOST=127.0.0.1, waited for (180 s; a 5xx counts after a minute). No start script: the check fails (it never guesses).
-//   2. `ui-review capture` (its pages: the repo's committed `.aidenhq-ui/pages.json` when there is one, else its own crawl) and
-//      `ui-review routes` over the same pages, both from a folder outside the checkout. Exit 1 means blocking findings (the reports
-//      say which), anything else but 0 a failed check.
-//   With the option ui.scan-signed-in, both run signed in, with only the rungs that need no secret (the spec carries no login):
-//   the repo's own test user when it commits one (`.aidenhq-ui/login.json`: { url, user, password }, a seed user of its local
-//   build, through `ui-review login form`), else a sign-up at /signup or /register (`ui-review login signup`, mail through
-//   Mailpit). The session stays outside the bundle; a run that can't sign in captures signed out and says so.
-//   3. The bundle for the review step (recipe/ui-review.ts, the model box) at /aidenhq-out/keep: the capture's report.json, run.json and
-//      queue.json, the route check's report.json and, per page, the shots the review reads (390, 1512 and 2560 light and 1512 dark,
-//      each capture's first). Pages that don't fit the kernel's 64 MB input are left out from the end of the list, and the result says
-//      so. The result is the coverage only (the tree Review's shape, no findings): every finding comes from the review step.
+//   2. `ui-review capture` (pages: the repo's committed `.aidenhq-ui/pages.json`, else its own crawl) and `ui-review routes` over the same
+//      pages, both from a folder outside the checkout. Exit 1 means blocking findings; any other non-zero is a failed check.
+//   With ui.scan-signed-in both run signed in, using only rungs that need no secret: the repo's committed test user
+//   (`.aidenhq-ui/login.json`: { url, user, password }, via `ui-review login form`), else a sign-up at /signup or /register
+//   (`ui-review login signup`, mail through Mailpit). The session stays outside the bundle; a run that can't sign in captures signed out and says so.
+//   3. The bundle for the review step (recipe/ui-review.ts) at /aidenhq-out/keep: capture and route-check reports, run.json, queue.json and
+//      per page the shots the review reads. Pages that don't fit the kernel's 64 MB input are left out from the end, and the result says so.
+//      The result is coverage only (the tree Review's shape, no findings): every finding comes from the review step.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -28,12 +22,11 @@ import { readSmall, run, stopped } from "./proc.ts";
 import { toolEnv } from "./tools.ts";
 import { pack, type UiReport } from "./ui-review.ts";
 
-/** The spec ($AIDENHQ_SPEC) of the `code-review-ui` check. */
 export interface UiSpec { repo?: string; head: string; base: string; run?: string; option: string; model: string }
 type Capture = UiReport["captures"][number];
 
 const PORT = 8080, APP_WAIT_MS = 180_000;
-/** The bundle's room: the kernel's input limit (INPUT_MAX, 64 MB) less a margin for the tar's headers and the text's compression. */
+/** The bundle's room: the kernel's input limit (INPUT_MAX, 64 MB) less a margin for the tar's headers and compression. */
 const BUNDLE_MAX = 63 << 20;
 
 /** Starts the app (its own process group) and waits for its port: a start that exits first, or no answer in 180 s, fails the run. */
@@ -60,21 +53,16 @@ async function startApp([pm, ...via]: string[], ws: string, env: Record<string, 
   throw new Error(`the app didn't answer on port ${PORT} within ${APP_WAIT_MS / 1000} s`);
 }
 
-/** The shots the review reads of one page's captures (ui-review review.ts `pick`): 390, 1512 and 2560 light and 1512 dark, each its
- * first; a run without them, its narrowest and widest. */
+/** The shots the review reads of one page's captures (ui-review review.ts `pick`): 390, 1512 and 2560 light and 1512 dark, each its first; else its narrowest and widest. */
 export function shotsFor(caps: Capture[]): string[] {
   const first = (w: number, theme: string) => caps.find((c) => c.width === w && c.theme === theme && (c.state ?? "default") === "default")?.shots?.[0];
   const picked = [first(390, "light"), first(1512, "light"), first(2560, "light"), first(1512, "dark")].filter((s): s is string => !!s);
   if (picked.length) return picked;
-  // As the engine's pick: the narrowest, the widest, then the others by width, at most six.
   const have = caps.filter((c) => (c.state ?? "default") === "default" && c.shots?.length).sort((a, z) => a.width - z.width);
   return [...new Set([have[0], have.at(-1), ...have].filter((c): c is Capture => !!c).map((c) => c.shots![0]!))].slice(0, 6);
 }
 
-/**
- * The bundle of the capture folder `ui`: its report (less the pages that don't fit), run.json, queue.json, the route check's report
- * and the shots the review reads, pages in the run's order until BUNDLE_MAX. `pages`: the pages bundled; `dropped`: those left out.
- */
+/** The bundle of the capture folder `ui`: its report (less the pages that don't fit), run.json, queue.json, the route check's report and the shots the review reads, pages in the run's order until BUNDLE_MAX. `pages`: bundled; `dropped`: left out. */
 export function bundle(ui: string, max = BUNDLE_MAX) {
   const report = JSON.parse(readFileSync(join(ui, "report.json"), "utf8")) as UiReport;
   const order = (JSON.parse(readFileSync(join(ui, "run.json"), "utf8")) as { pages?: { path: string }[] }).pages?.map((p) => p.path) ?? [];
@@ -91,14 +79,12 @@ export function bundle(ui: string, max = BUNDLE_MAX) {
     size += more; kept.push(p); shots.push(...s);
   }
   const dropped = pages.filter((p) => !kept.includes(p));
-  // A page left out keeps its captures without their shots or motion (nothing for the model), so its rule hits still reach the
-  // review step's findings.
+  // A page left out keeps its captures without shots or motion, so its rule hits still reach the review step's findings.
   const trimmed = { ...report, captures: report.captures.map((c) => kept.includes(c.page) ? c : { ...c, shots: [], motion: undefined }), dropped };
   const gz = pack([["report.json", Buffer.from(JSON.stringify(trimmed))], ...text.map((f): [string, Buffer] => [f, readFileSync(join(ui, f))]), ...shots.map((f): [string, Buffer] => [f, readFileSync(join(ui, f))])]);
   return { gz, pages: kept, dropped };
 }
 
-/** The capture's result: the tree Review's shape with no findings, its coverage the pages listed and those bundled for the review. */
 export function captureReport(o: { model: string; repo?: string; head?: string; listed: string[]; pages: string[]; dropped: string[] }) {
   const listed = [...new Set([...o.listed, ...o.pages])], excluded = listed.filter((p) => !o.pages.includes(p));
   const gaps = [
@@ -126,20 +112,17 @@ export async function capture({ spec, ws, out, env = process.env }: { spec: UiSp
   const install = [...via, ...(pm === "npm" ? [existsSync(join(ws, "package-lock.json")) ? "ci" : "install"] : ["install", "--frozen-lockfile"])];
   const tmp = mkdtempSync(join(env.TMPDIR || "/tmp", "ui-scan-"));
   const ui = join(out, "ui"), url = `http://127.0.0.1:${PORT}`, pagesFile = join(ws, ".aidenhq-ui", "pages.json");
-  // The box holds no token; the app and the engine get the tool allowlist's environment all the same, and the image's Chrome.
   const plainEnv = { ...toolEnv(env, tmp), ...(env.AGENT_BROWSER_EXECUTABLE_PATH ? { AGENT_BROWSER_EXECUTABLE_PATH: env.AGENT_BROWSER_EXECUTABLE_PATH } : {}) };
   const ok = (r: { code: number | null; stderr: string; timedOut: boolean; aborted?: string }, what: string, codes = [0, 1]) => {
     if (!codes.includes(r.code ?? -1)) throw new Error(`${what}: ${stopped(r)}${r.stderr.trim() ? `; ${r.stderr.trim().split("\n").slice(-2).join(" ").slice(0, 200)}` : ""}`);
   };
 
   ok(await run(pm!, install, { cwd: ws, env: plainEnv, minutes: 12 }), `\`${pm} ${install.join(" ")}\``, [0]);
-  // A declared build runs first: `start` serves what it builds.
   if (typeof scripts.build === "string" && scripts.build.trim()) ok(await run(pm!, [...via, "run", "build"], { cwd: ws, env: plainEnv, minutes: 10 }), `\`${pm} run build\``, [0]);
   const stop = await startApp([pm!, ...via], ws, plainEnv);
   let signIn: string[] = [], unsigned: string | undefined;
   try {
     if (spec.option === "ui.scan-signed-in") ({ args: signIn, why: unsigned } = await signInFor(ws, url, tmp, plainEnv));
-    // From a folder outside the checkout, so only the committed pages.json (or the crawl) decides the pages.
     ok(await run("ui-review", ["capture", url, "--out", ui, "--commit", spec.head, ...(existsSync(pagesFile) ? ["--pages-file", pagesFile] : []), ...signIn], { cwd: tmp, env: plainEnv, minutes: 25 }), "ui-review capture");
     ok(await run("ui-review", ["routes", url, "--out", join(ui, "routes"), "--pages-file", join(ui, "run.json"), ...signIn], { cwd: tmp, env: plainEnv, minutes: 8 }), "ui-review routes");
   } finally { stop(); }
@@ -152,10 +135,7 @@ export async function capture({ spec, ws, out, env = process.env }: { spec: UiSp
   return captureReport({ model: spec.model, repo: spec.repo, head: spec.head, listed: queue.map((i) => i.page), pages: b.pages, dropped: b.dropped });
 }
 
-/**
- * The signed-in scan's session, from the rungs that need no secret: the repo's committed test user (`.aidenhq-ui/login.json`),
- * else a sign-up at /signup or /register. `args`: the capture's `--session`; `why`: the reason it captures signed out.
- */
+/** The signed-in scan's session from the rungs that need no secret. `args`: the capture's `--session`; `why`: why it captures signed out. */
 async function signInFor(ws: string, url: string, tmp: string, env: Record<string, string>): Promise<{ args: string[]; why?: string }> {
   const state = join(tmp, "state.json"), tried: string[] = [];
   const seed = readSmall(join(ws, ".aidenhq-ui", "login.json"), 10_000);
@@ -163,7 +143,6 @@ async function signInFor(ws: string, url: string, tmp: string, env: Record<strin
     try {
       const u = JSON.parse(seed) as { url?: unknown; user?: unknown; password?: unknown };
       if (typeof u.url !== "string" || typeof u.user !== "string" || typeof u.password !== "string") throw new Error();
-      // The local build's own sign-in page only.
       if (new URL(u.url, url).origin !== new URL(url).origin) throw new Error();
       const pw = join(tmp, "seed-password");
       writeFileSync(pw, u.password, { mode: 0o600 });
@@ -193,6 +172,5 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     console.error(`code-review-ui: no result: ${String((e as Error).message ?? e).split("\n")[0]!.slice(0, 300)}`);
     process.exit(1);
   }
-  // The app's processes are gone (its group killed); nothing else may hold the box open.
   process.exit(0);
 }

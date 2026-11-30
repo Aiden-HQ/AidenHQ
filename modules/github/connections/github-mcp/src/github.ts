@@ -1,12 +1,5 @@
-// GitHub REST client for AidenHQ's GitHub tools. Each write goes as the actor client.ts's actorFor picks for it (the instance's
-// GitHub App where it is installed with the permissions, else the owner's sign-in, which can do anything the owner can: push,
-// delete branches, change settings). The only thing standing between those credentials and these requests is `guard`:
-// every request goes through it, and it allows a fixed list of read endpoints plus the writes an agent asks for: a comment on
-// an issue or pull request, a new issue, and adding that issue to an organization project with a status, through the GraphQL
-// documents fixed in `GRAPHQL`; and closing or reopening an issue, its labels and assignees, a comment review on a pull
-// request (never an approval: an agent's review never counts as a person's), and re-running failed CI jobs. Text it posts
-// ends with the AidenHQ footer naming the agent. Which repos a write may touch is the AI reviewer's call on each record, plus
-// what the chosen identity can reach. Never add a route or a GraphQL document without checking what it does.
+// GitHub REST client for AidenHQ's GitHub tools. Writes go as the actor client.ts's actorFor picks (the App where installed with the permissions, else the owner's sign-in, which can do anything the owner can). `guard` is all that stands between those credentials and these requests: it allows a fixed list of read endpoints plus agent writes (comments, new issues, adding an issue to an org project with a status via the GraphQL documents fixed in `GRAPHQL`, closing/reopening, labels and assignees, a comment-only review, re-running failed CI jobs). A review is never an approval: an agent's review never counts as a person's. Posted text ends with the AidenHQ footer naming the agent; which repos a write may touch is the AI reviewer's call per record plus what the identity can reach.
+// Never add a route or GraphQL document without checking what it does.
 import { hasFooter, withFooter } from "@aidenhq/sdk/attribution";
 import { CLOSED_EVENT_SELECTION, closedBy } from "@aidenhq/sdk/closed-event";
 import { GitHubNeed, MUTATIONS, RESOLVE_MAX, resolveThreadsDoc, type Actor, type GitHubAccess, type Op, type Target } from "./client.js";
@@ -15,7 +8,6 @@ const API = "https://api.github.com";
 const NAME = "[A-Za-z0-9_.-]{1,100}";
 const NUM = "[1-9][0-9]{0,9}";
 const RUN = "[1-9][0-9]{0,15}";
-/** A label name in a path, percent-encoded: no slashes. */
 const LABEL = "[^/]{1,300}";
 
 /** Requests the token may make. Anything else is refused before it leaves the process. */
@@ -24,23 +16,17 @@ export const ROUTES: { method: Method; path: RegExp }[] = [
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/issues/${NUM}$`) },
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/issues/${NUM}/comments$`) },
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/pulls/${NUM}$`) },
-  // Code review's watcher reads (code-review-read.ts): the open PRs, the PR conversation comments since a time, a login's permission.
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/pulls$`) },
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/issues/comments$`) },
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/collaborators/${NAME}/permission$`) },
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/compare/[0-9a-f]{40}\\.\\.\\.[0-9a-f]{40}$`) },
   { method: "GET", path: /^\/user\/repos$/ },
-  // A PR's true merge base (code-review-read.ts mergeBase): its base branch's tip, or a merge commit's first parent.
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/branches/${LABEL}$`) },
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/commits/[0-9a-f]{40}$`) },
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/pulls/${NUM}/reviews$`) },
-  // A review's own line comments (review-post.ts records their ids).
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/pulls/${NUM}/reviews/${RUN}/comments$`) },
-  // One review comment by id (repository-scoped, as GitHub documents it): whether it is on a pull request, and (a reply)
-  // which comment it answers.
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/pulls/comments/${NUM}$`) },
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/pulls/${NUM}/files$`) },
-  // A PR's commits (code-review-read.ts messages: the agents its trailers name).
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/pulls/${NUM}/commits$`) },
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/commits/[0-9a-f]{40}/status$`) },
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/commits/[0-9a-f]{40}/check-runs$`) },
@@ -49,25 +35,20 @@ export const ROUTES: { method: Method; path: RegExp }[] = [
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/actions/runs$`) },
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/actions/runs/${RUN}$`) },
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/actions/jobs/${RUN}(?:/logs)?$`) },
-  // The writes, in the user's allowed organizations: a comment, a new issue, and GraphQL,
-  // which `guard` limits to the documents in GRAPHQL.
   { method: "POST", path: new RegExp(`^/repos/${NAME}/${NAME}/issues/${NUM}/comments$`) },
   { method: "POST", path: new RegExp(`^/repos/${NAME}/${NAME}/issues$`) },
   { method: "POST", path: /^\/graphql$/ },
-  // Close or reopen an issue (`guard` allows only state fields in the body), add or remove
-  // labels and assignees, review a pull request, re-run a workflow run's failed jobs.
+  // Close/reopen (`guard` allows only state fields in the body), labels, assignees, reviews, re-running failed jobs.
   { method: "PATCH", path: new RegExp(`^/repos/${NAME}/${NAME}/issues/${NUM}$`) },
   { method: "POST", path: new RegExp(`^/repos/${NAME}/${NAME}/issues/${NUM}/labels$`) },
   { method: "DELETE", path: new RegExp(`^/repos/${NAME}/${NAME}/issues/${NUM}/labels/${LABEL}$`) },
   { method: "POST", path: new RegExp(`^/repos/${NAME}/${NAME}/issues/${NUM}/assignees$`) },
   { method: "DELETE", path: new RegExp(`^/repos/${NAME}/${NAME}/issues/${NUM}/assignees$`) },
   { method: "POST", path: new RegExp(`^/repos/${NAME}/${NAME}/pulls/${NUM}/reviews$`) },
-  // Code review's posting (review-post.ts): the acknowledgement comment edited in place, a review's summary updated with its
-  // threads' links, a file comment for a finding on a file without diff lines, and the one commit status it mirrors its verdict to.
+  // Code review's posting (review-post.ts): the ack comment edit, summary update, file comment and the `aidenhq/review` status.
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/issues/comments/${NUM}$`) },
   { method: "PATCH", path: new RegExp(`^/repos/${NAME}/${NAME}/issues/comments/${NUM}$`) },
   { method: "PUT", path: new RegExp(`^/repos/${NAME}/${NAME}/pulls/${NUM}/reviews/${RUN}$`) },
-  // An agent's reply on a review thread (github_pr_thread_reply): how a finding is answered (fixed / disputed …).
   { method: "POST", path: new RegExp(`^/repos/${NAME}/${NAME}/pulls/${NUM}/comments/${NUM}/replies$`) },
   { method: "POST", path: new RegExp(`^/repos/${NAME}/${NAME}/pulls/${NUM}/comments$`) },
   { method: "POST", path: new RegExp(`^/repos/${NAME}/${NAME}/statuses/[0-9a-f]{40}$`) },
@@ -86,19 +67,16 @@ const BODY_FIELDS: { path: RegExp; method: Method; fields: string[] }[] = [
   { method: "POST", path: /\/pulls\/[0-9]+\/comments$/, fields: ["commit_id", "path", "subject_type", "body"] },
   { method: "POST", path: /\/statuses\/[0-9a-f]{40}$/, fields: ["state", "context", "description", "target_url"] },
 ];
-/** The one commit status context the token may set (code review's verdict mirror, review-post.ts). */
 const STATUS = "aidenhq/review";
 const COMMENT_FIELDS = ["path", "line", "side", "start_line", "start_side", "body"];
 
-/** The only GraphQL the token may send: read an organization project, add an issue to it, set its status. */
 export const GRAPHQL = {
   project: `query($org: String!, $number: Int!) { organization(login: $org) { projectV2(number: $number) { id title url closed field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name } } } items(last: 50) { nodes { content { ... on Issue { repository { nameWithOwner } } } } } } } }`,
   addItem: MUTATIONS.ADD_PROJECT_ITEM,
   setStatus: MUTATIONS.SET_PROJECT_FIELD,
   issueCloser: `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { ${CLOSED_EVENT_SELECTION} } } }`,
-  // Review threads of a pull request (their first comment's author and body, and the replies) and resolving one by id
-  // (review-post.ts resolves only the threads it posted itself).
-  // Comment ids are 64-bit: `fullDatabaseId` (a BigInt, a JSON string). `databaseId` is the deprecated 32-bit Int and isn't read.
+  // Review threads (first comment's author and body, replies) and resolving one by id (review-post.ts resolves only its own).
+  // Comment ids are 64-bit: read `fullDatabaseId` (a JSON string), never the deprecated 32-bit `databaseId`.
   reviewThreads: `query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved isOutdated viewerCanResolve path line comments(first: 100) { nodes { fullDatabaseId url body author { __typename login } } } } } } } }`,
 } as const;
 export { RESOLVE_MAX };
@@ -106,15 +84,11 @@ const GRAPHQL_DOCS = new Set<string>([...Object.values(GRAPHQL), ...Array.from({
 
 export class GitHubRefused extends Error {}
 
-/** GitHub's non-2xx answer to a request: `status` lets a caller tell a not-found from an outage. */
 export class GitHubHttpError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-/**
- * A review comment's id from `fullDatabaseId` (a BigInt, sent as a JSON string; GitHub's `databaseId` is 32-bit and deprecated),
- * or null when GitHub sent none this can use: one such comment is skipped, never taken for an id of its own.
- */
+/** `fullDatabaseId` (a JSON string; `databaseId` is 32-bit and deprecated) as an id, or null when unusable: that comment is skipped, never taken for an id of its own. */
 export function reviewCommentId(c: { fullDatabaseId?: string | null }): number | null {
   const id = Number(c.fullDatabaseId);
   return Number.isSafeInteger(id) && id > 0 ? id : null;
@@ -143,10 +117,8 @@ export interface Ref {
   number: number;
 }
 
-/** An issue or PR as AidenHQ's records name it (`github:<owner>/<repo>#<n>`, lower case): what a write's outcome carries. */
 export const objectRef = (r: Ref) => `github:${r.owner.toLowerCase()}/${r.repo.toLowerCase()}#${r.number}`;
 
-/** Parses "owner/repo#12", an issue or pull request URL, or owner/repo plus a number. */
 export function parseRef(input: { url?: string; repo?: string; number?: number }): Ref {
   const re = new RegExp(`^(?:https?://(?:www\\.)?github\\.com/)?(${NAME})/(${NAME})(?:/(?:issues|pull)/|#)(${NUM})(?:[/?#].*)?$`);
   const m = input.url?.trim().match(re);
@@ -161,7 +133,6 @@ export interface ProjectRef {
   number: number;
 }
 
-/** Parses an organization project URL (https://github.com/orgs/acme/projects/16, with or without /views/…). */
 export function parseProject(url: string): ProjectRef {
   const m = url.trim().match(new RegExp(`^(?:(?:https?://)?(?:www\\.)?github\\.com/)?orgs/(${NAME})/projects/(${NUM})(?:[/?#].*)?$`));
   if (!m) throw new Error("give an organization project URL (https://github.com/orgs/owner/projects/16); user projects aren't supported");
@@ -174,11 +145,9 @@ const labelNames = (i: GhIssue) => i.labels.map((l) => (typeof l === "string" ? 
 const statusKey = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 const LOG_BYTES = 64_000;
-/** The most of a log that is read; a bigger one is refused up front or its read stops here. */
 const LOG_READ_MAX = 50_000_000;
 
 /** The last LOG_BYTES characters of a response body, read as a stream (never the whole body in memory). `total` counts what was read. */
-/** The hosts GitHub redirects a job's log to: Actions' own pipelines hosts and its Azure results blob storage. */
 const LOG_HOSTS = [/(^|\.)actions\.githubusercontent\.com$/, /^productionresultssa\d*\.blob\.core\.windows\.net$/];
 function logHostAllowed(to: string): boolean {
   try {
@@ -209,7 +178,7 @@ async function tailOf(res: Response): Promise<{ tail: string; total: number; cap
   }
   return { tail, total, capped };
 }
-/** What one github_issue_read reply holds, in characters (the MCP output cap is ~13k; nothing may reach it and be cut silently). */
+/** One github_issue_read reply's size in characters (the MCP output cap is ~13k; nothing may reach it and be cut silently). */
 const READ_BUDGET = 8_000;
 const BODY_MAX = 6_000;
 const REVIEW_BODY_MAX = 600;
@@ -289,16 +258,13 @@ export class GitHub {
   constructor(
     private readonly access: GitHubAccess,
     private readonly fetchImpl: Fetch = fetch,
-    /** Who every request goes as (client.ts actorFor); unset: reads as the client picks, and each write chooses its own. */
     readonly actor?: Actor,
   ) {}
 
-  /** The same client, every request as `actor`. */
   with(actor: Actor): GitHub {
     return new GitHub(this.access, this.fetchImpl, actor);
   }
 
-  /** The client one write attempt goes through: its bound actor, else the one actorFor chooses for `op` on `target`. */
   async on(target: Target, op: Op): Promise<GitHub> {
     return this.actor ? this : this.with(await this.access.actorFor(target, op));
   }
@@ -386,8 +352,7 @@ export class GitHub {
     };
     if (!since) {
       const body = issue.body ?? "";
-      // A long body comes a BODY_MAX page at a time from `body_offset`, each page's cursor in the reply: a client whose output
-      // cap is ~13k can read all of it. `full_body` still returns it whole, for a client that can hold it.
+      // A long body comes a BODY_MAX page at a time from `body_offset` for clients capped at ~13k; `full_body` returns it whole.
       const page = opts.full_body ? 1 : Math.max(1, Math.floor((opts.body_offset ?? 0) / BODY_MAX) + 1);
       const from = (page - 1) * BODY_MAX;
       const to = opts.full_body ? body.length : from + BODY_MAX;
@@ -485,10 +450,7 @@ export class GitHub {
     return out;
   }
 
-  /**
-   * A finished job's log. By default the tail of the failing step (its name, and the part of the log from its start, last LOG_STEP
-   * characters); `full` pages the whole log (the last LOG_BYTES of it) from the end, LOG_PAGE characters a page, `page` 1 being the end.
-   */
+  /** A finished job's log: by default the failing step's tail (its name, the log from its start, last LOG_STEP characters); `full` pages the whole log (last LOG_BYTES) from the end, LOG_PAGE characters a page, `page` 1 being the end. */
   async jobLog(repo: string, jobId: number, opts: { full?: boolean; page?: number } = {}): Promise<unknown> {
     const { owner, name } = splitRepo(repo);
     const gh = await this.on({ repo: `${owner}/${name}` }, "actions_read");
@@ -525,10 +487,7 @@ export class GitHub {
     };
   }
 
-  /**
-   * A pull request's changed files: by default each with its stats (no patches), from `offset`; with `patches` also each patch (clipped,
-   * and said so), as many files as FILES_BUDGET holds, naming the offset to continue from.
-   */
+  /** A PR's changed files: stats by default (no patches), from `offset`; with `patches` each clipped patch (said so), as many files as FILES_BUDGET holds, naming the offset to continue from. */
   async prFiles(ref: Ref, opts: { patches?: boolean; offset?: number } = {}): Promise<unknown> {
     const offset = opts.offset ?? 0;
     type F = { filename: string; status: string; additions: number; deletions: number; patch?: string };
@@ -543,8 +502,7 @@ export class GitHub {
     }
     const rest = files.slice(offset % 100);
     const shown: unknown[] = [];
-    // The reply is emitted as indented JSON (main.ts), so the budget is measured on that whole rendering, `more` included:
-    // each file is added only while the response it makes still fits, so the continuation lands inside the client's cap.
+    // The reply is emitted as indented JSON (main.ts), so the budget is measured on that whole rendering, `more` included: each file is added only while the response it makes still fits, so the continuation lands inside the client's cap.
     const build = (list: unknown[]) => ({
       repo: `${ref.owner}/${ref.repo}`,
       number: ref.number,
@@ -586,7 +544,6 @@ export class GitHub {
     };
   }
 
-  /** A comment as the owner, signed by `agent` (the AidenHQ footer); `objects` names it for AidenHQ's records. */
   async comment(ref: Ref, body: string, agent: string): Promise<{ url: string; id: number; objects: string[] }> {
     const c = await (await this.on({ repo: `${ref.owner}/${ref.repo}` }, "issue")).request<GhComment>("POST", `/repos/${ref.owner}/${ref.repo}/issues/${ref.number}/comments`, { body: { body: withFooter(body, agent) } });
     return { url: c.html_url, id: c.id, objects: [`${objectRef(ref)}/comment/${c.id}`] };
@@ -604,7 +561,6 @@ export class GitHub {
     return hits as string[];
   }
 
-  /** The repository's labels with their exact names, for matching what the user wrote. */
   private async labels(owner: string, name: string): Promise<string[]> {
     const existing: string[] = [];
     for (let page = 1; page <= 10; page++) {
@@ -615,11 +571,7 @@ export class GitHub {
     return existing;
   }
 
-  /**
-   * Changes an issue: replace its body (signed by `agent`, as a new issue's is), close or reopen it, add or remove labels and
-   * assignees. Pull requests take labels and assignees, but closing one or replacing its text isn't done here. A body replaces only the body of an AidenHQ-written issue that already holds the new body's opening marker comment. Labels must
-   * already exist. Checks everything before the first write, and reports each change it made.
-   */
+  /** Changes an issue: replace its body (signed by `agent`), close/reopen, add or remove labels and assignees (PRs take labels and assignees only). A body replaces only the body of an AidenHQ-written issue that already holds the new body's opening marker comment. Labels must exist. Everything is checked before the first write; each change made is reported. */
   async updateIssue(ref: Ref, input: { body?: string; state?: "open" | "closed"; reason?: "completed" | "not_planned"; addLabels?: string[]; removeLabels?: string[]; addAssignees?: string[]; removeAssignees?: string[] }, agent = "AidenHQ"): Promise<unknown> {
     const base = `/repos/${ref.owner}/${ref.repo}/issues/${ref.number}`;
     const issue = await this.request<GhIssue>("GET", base);
@@ -646,10 +598,7 @@ export class GitHub {
     return { url: after.html_url, state: after.state, labels: labelNames(after), assignees: after.assignees?.map((a) => a.login), done: done.length ? done : ["nothing to change"] };
   }
 
-  /**
-   * A comment review on a pull request as the owner, signed by `agent`, with optional line comments. Never an approval or a
-   * change request: an agent's review mustn't satisfy branch protection as the owner's.
-   */
+  /** A comment review as the owner, signed by `agent`, with optional line comments. Never an approval or change request: an agent's review mustn't satisfy branch protection as the owner's. */
   async review(ref: Ref, body: string, agent: string, opts: { comments?: { path: string; line: number; end_line?: number; body: string }[] } = {}): Promise<{ url: string; id: number; state: string }> {
     const base = `/repos/${ref.owner}/${ref.repo}/pulls/${ref.number}`;
     const pr = await this.request<GhPull & { state: string; user?: GhUser; head: { sha: string } }>("GET", base);
@@ -661,16 +610,10 @@ export class GitHub {
     return { url: r.html_url, id: r.id, state: r.state };
   }
 
-  /**
-   * The first comment of the pull request's review thread that `comment` is in, and the pull request's canonical
-   * repository (GitHub follows a rename), or a refusal naming why there is none. GitHub takes a reply only on a thread
-   * root: a direct read of the comment says whether it is on this pull request and, for a reply, which comment it
-   * answers, so the top of that chain is the root — no dependence on where a thread is listed.
-   */
+  /** The first comment of the review thread `comment` is in, and the PR's canonical repository (GitHub follows a rename), or a refusal. GitHub takes a reply only on a thread root: a direct read of the comment says whether it's on this PR and, for a reply, which comment it answers, so the top of that chain is the root. */
   private async threadRoot(ref: Ref, comment: number): Promise<{ root: number; owner: string; repo: string }> {
     type Comment = { id: number; pull_request_url: string; in_reply_to_id?: number | null };
-    // The PR's own answer names its canonical repository: a saved URL from before a rename still resolves, and the reply
-    // is posted under the name GitHub knows it by now.
+    // The PR's own answer names its canonical repository: a saved URL from before a rename still resolves, and the reply is posted under the current name.
     const pr = await this.request<{ url: string }>("GET", `/repos/${ref.owner}/${ref.repo}/pulls/${ref.number}`);
     const canonical = pr.url.match(new RegExp(`^${API}/repos/(${NAME})/(${NAME})/pulls/${NUM}$`, "i"));
     if (!canonical) throw new GitHubRefused(`GitHub answered ${ref.owner}/${ref.repo}#${ref.number} with an unexpected URL (${pr.url.slice(0, 200)}): there is no thread to reply on`);
@@ -699,7 +642,6 @@ export class GitHub {
     return { root: current.id, owner, repo };
   }
 
-  /** A reply on a pull request's review thread (its first comment's id, or any comment in it), signed by the agent. */
   async reply(ref: Ref, comment: number, body: string, agent: string): Promise<{ url: string; id: number }> {
     if (!body.trim()) throw new GitHubRefused("a reply needs text");
     const { root, owner, repo } = await this.threadRoot(ref, comment);
@@ -707,7 +649,6 @@ export class GitHub {
     return { url: r.html_url, id: r.id };
   }
 
-  /** Resolves the review thread `comment` is in (a repo may require resolved threads to merge), as the owner. */
   async resolveThread(ref: Ref, comment: number): Promise<{ resolved: boolean }> {
     const { root, owner, repo } = await this.threadRoot(ref, comment);
     let after: string | null = null;
@@ -723,10 +664,7 @@ export class GitHub {
     throw new GitHubRefused(`no review thread with the root comment ${root} on ${owner}/${repo}#${ref.number}`);
   }
 
-  /**
-   * Re-runs the failed jobs of a pull request's latest workflow runs, or of one workflow run.
-   * Only runs that finished as failed (or were cancelled or timed out) are touched.
-   */
+  /** Re-runs the failed jobs of a PR's latest workflow runs, or one run; only runs that failed (or were cancelled or timed out) are touched. */
   async rerunFailed(input: { pr?: Ref; run?: { owner: string; repo: string; id: number } }): Promise<unknown> {
     type Run = { id: number; name: string; html_url: string; status: string; conclusion: string | null; head_sha: string; workflow_id: number; created_at: string };
     const failed = (r: Run) => r.status === "completed" && ["failure", "cancelled", "timed_out", "startup_failure"].includes(r.conclusion ?? "");
@@ -758,14 +696,12 @@ export class GitHub {
     return res.data;
   }
 
-  /** Resolves the review threads (at most RESOLVE_MAX) in one request; returns the ids GitHub resolved (a stale id fails alone). */
   async resolveThreads(ids: string[]): Promise<string[]> {
     const res = await this.request<{ data?: Record<string, unknown> | null; errors?: { message: string }[] }>("POST", "/graphql", { body: { query: resolveThreadsDoc(ids.length), variables: Object.fromEntries(ids.map((id, i) => [`t${i}`, id])) } });
     if (!res.data) throw new Error(`GitHub GraphQL: ${res.errors?.map((e) => e.message).join("; ").slice(0, 300) ?? "no data"}`);
     return ids.filter((_, i) => res.data![`t${i}`]);
   }
 
-  /** A read whose failure is reported in the output (as `<field>_error`) instead of thrown or flattened to empty. */
   private async optional<T>(fn: () => Promise<T>): Promise<{ value?: T; error?: string }> {
     try {
       return { value: await fn() };
@@ -775,12 +711,7 @@ export class GitHub {
     }
   }
 
-  /**
-   * Opens an issue as the user, with labels, optionally on an organization project with a
-   * status. Everything that can be refused (organization, project, status, labels) is checked before
-   * the issue exists. The issue can't be undone from here, so a failure after it is created is
-   * returned with the issue rather than thrown: the caller must not try again.
-   */
+  /** Opens an issue as the user, optionally on an org project with a status. Everything refusable (org, project, status, labels) is checked before the issue exists; it can't be undone from here, so a failure after creation is returned with the issue, not thrown: the caller must not retry. */
   async createIssue(input: { repo?: string; title: string; body: string; labels?: string[]; project?: string; status?: string }, agent: string): Promise<IssueCreated> {
     let project: { id: string; title: string; url: string; field?: { id: string; options: { id: string; name: string }[] }; option?: { id: string; name: string }; repos: string[] } | undefined;
     if (input.project) {
@@ -815,8 +746,7 @@ export class GitHub {
     if (!project) return out;
     out.project = { title: project.title, url: project.url };
     try {
-      // The App adds the issue only where it can read it: its installation on the issue's repo, in the project's own org (the
-      // project permission is an org one). An issue in another org's repo goes on the board as the owner.
+      // The App adds the issue only where it can read it (its installation on the issue's repo, in the project's own org: the project permission is an org one); an issue in another org's repo goes on the board as the owner.
       const org = parseProject(input.project!).org;
       const board = this.actor ? this : this.with(org.toLowerCase() === owner.toLowerCase() ? await this.access.actorFor({ repo: `${owner}/${name}` }, "project") : await this.access.actorByKey("owner"));
       const added = await board.graphql<{ addProjectV2ItemById: { item: { id: string } } }>("addItem", { project: project.id, content: issue.node_id });
@@ -833,7 +763,6 @@ export class GitHub {
 }
 
 export interface IssueCreated {
-  /** The issue (and its labels) for AidenHQ's records. */
   objects: string[];
   repo: string;
   number: number;
@@ -902,7 +831,6 @@ interface GhStatus {
   state: string;
   description?: string | null;
 }
-/** An Actions check run on a commit (`/commits/:sha/check-runs`); `id` is the job id GitHub links to. */
 interface GhCheckRun {
   id: number;
   name: string;
@@ -912,7 +840,7 @@ interface GhCheckRun {
   details_url?: string | null;
 }
 
-/** The workflow run a check run belongs to: the `…/actions/runs/<id>/job/<id>` link GitHub gives it. */
+/** The workflow run a check run belongs to, from the `…/actions/runs/<id>/job/<id>` link GitHub gives it. */
 const runIdOf = (c: GhCheckRun): number | undefined => {
   const id = (c.details_url ?? c.html_url ?? "").match(/\/actions\/runs\/([1-9][0-9]{0,15})(?:[/?#]|$)/)?.[1];
   return id ? Number(id) : undefined;

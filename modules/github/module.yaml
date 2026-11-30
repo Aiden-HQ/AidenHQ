@@ -7,19 +7,13 @@ replaces: [ codehost-github, runner ]
 requires:
   - warehouse # its source schema lives in the shared warehouse
   - board # its sign-in and setup flow
-# The GitHub process (service `github`) is the only holder of the owner's GitHub token and the GitHub App's key (its /state; every write's identity: docs/design/github-identity.md) and the owner of all git
-# state. Its write kinds github.{push,pr,merge,close,create_repo} go through the kernel's /v1/writes, with service/src/plan.ts as
-# their executor@1 plan. Outside the fleet org, the product repo and the listed repos (listed_repos) it is PR-only (no merge; create_repo is
-# Tier 0 in any github_orgs org). It talks to the kernel with its own token (codehost_github_token): the module's roles below go
-# with that token alone, never with the connections' service key (kernel/src/identity.ts), so a call on the connections' key
-# holds no kernel role and can't report a write's outcome.
+# The GitHub process (service `github`) alone holds the owner's GitHub token and the App's key (its /state; identity: docs/design/github-identity.md) and owns all git state. Its write kinds github.{push,pr,merge,close,create_repo} go through the kernel's /v1/writes with service/src/plan.ts as their executor@1 plan. Outside the fleet org, the product repo and the listed repos (listed_repos) it is PR-only (no merge; create_repo is Tier 0 in any github_orgs org). It talks to the kernel with its own token (codehost_github_token): the module's roles below go with that token alone, never the connections' service key (kernel/src/identity.ts), so a call on that key holds no role and can't report a write's outcome.
 privileged: [ git-credential ]
 # The code host role (docs/design/codehost-local.md §2): it hosts every org codehost-local doesn't own, once GitHub is connected.
 provides: [ codehost ]
-# Its sign-in and setup flow on the board (modules/board/schemas/), and its schema and the views agents read with source_new
-# (the warehouse's point, modules/warehouse/schemas/sources.json).
+# Its sign-in and setup flow are on the board (modules/board/schemas/); its schema and views agents read with source_new are in modules/warehouse/schemas/sources.json.
 contributes:
-  # The device sign-in (a code typed at github.com, no redirect): github-mcp holds the token and uses it for both connections.
+  # Device sign-in (a code typed at github.com, no redirect): github-mcp holds the token and uses it for both connections.
   board.signins:
     - { id: github, label: GitHub, mode: device, status_url: "http://github:8087/auth/status", connect_url: /github/connect, callback: /github/callback,
         missing: "The agents can't read GitHub until it is.", stopped: "The agents can't read GitHub." }
@@ -49,53 +43,36 @@ contributes:
         - { name: project_items, time: ingested_at, repo: repo, project: project, tsv: true }
         - { name: changes, time: observed_at, repo: scope, project: scope }
 settings:
-  # The AidenHQ OAuth App's client ID: the device sign-in's client (public, no secret, like `gh`'s). Set it only to sign in
-  # through your own OAuth App (device flow enabled); empty: the sign-in says it isn't configured.
+  # The AidenHQ OAuth App's client ID (public device-flow client, no secret, like `gh`'s). Set it only to sign in through your own OAuth App (device flow enabled); empty: the sign-in says it isn't configured.
   github_oauth_client_id:
     title: OAuth App client ID
     default: Ov23liJ0rnoi7nCmm4FZ
     pattern: '^[A-Za-z0-9._-]{8,40}$'
-  # GitHub's own MCP server: the sign-in's token is its bearer.
+  # GitHub's own MCP server; the sign-in's token is its bearer.
   github_mcp_url:
     title: GitHub MCP address
     default: https://api.githubcopilot.com/mcp/
     type: url
     host: api.githubcopilot.com
-  # The repos the Maintainer watches, triages and fixes (issues only: pull requests are Ship's), each reachable by the owner's GitHub sign-in: a bare "owner/name"
-  # (every default) or { repo, ... } with any of these fields (kernel/sdk/src/maintained-repos.ts parses and defaults them;
-  # the Maintainer page edits them). Duties: `fixes` (default true: validate `fix_label` issues and see fixes through), `security_prs`
-  # (default false: the security agent's verified fixes are built and opened as PRs here; off, they go to the owner privately and the
-  # kernel refuses security work's pushes, PRs and git tokens here, kernel/src/security-prs.ts), `triage`
-  # (off, new, new+backlog; default new), `features` (default false: label feature requests feature-request and build those
-  # a trusted collaborator labels agent-build). `actions` ({ duplicate, invalid, fixed }, each comment, label or close; default label): what a verdict
-  # does, always with a comment saying why; label adds the verdict's label (duplicate, invalid, fixed) and leaves the issue
-  # open. `no_reply_days` (null): close an issue that many days after asking its reporter for details with no reply.
-  # `inactive_issue_days` (null): one notice after that many quiet days, the close 14 days later. `fix_label` (default
-  # agent-fix). `trusted`: who may vouch for a label (the owner's login is an admin): admin, maintain or write (default admin
-  # and maintain; github-mcp refuses any other role); it lists every role that counts: [write] alone trusts no admin.
-  # `protected_labels` (default roadmap, wip, blocked): skipped by every automatic close. The Maintainer's own list: Ship and
-  # code review keep theirs. While the maintainer module is on, its repos are also listed repos (compile's listed_repos), where
-  # the fleet's work may merge and close. Read by github-mcp (maintainer.ts), which the Maintainer's tools and watcher go
-  # through. Dependabot and quiet contributor PRs are fields of a repo's ship entry (the ship module's `ship` setting); an
-  # entry still carrying `dependabot` or `quiet_pr_days` fails the compile, naming that new home.
+  # Repos the Maintainer watches, triages and fixes (issues only; PRs are Ship's), each reachable by the owner's sign-in: a bare "owner/name" (all defaults) or { repo, ... } with these fields (parsed and defaulted by kernel/sdk/src/maintained-repos.ts; edited on the Maintainer page).
+  # Duties: `fixes` (default true: validate `fix_label` issues and see fixes through); `security_prs` (default false: the security agent's verified fixes become PRs here; off, they go to the owner privately and the kernel refuses security work's pushes, PRs and git tokens here, kernel/src/security-prs.ts); `triage` (off, new, new+backlog; default new); `features` (default false: label feature requests feature-request, build those a trusted collaborator labels agent-build).
+  # `actions` ({ duplicate, invalid, fixed }, each comment, label or close; default label): what a verdict does, always with a comment saying why; label adds the verdict's label and leaves the issue open. `no_reply_days` (null): close that many days after asking the reporter for details with no reply. `inactive_issue_days` (null): one notice after that many quiet days, the close 14 days later. `fix_label` (default agent-fix).
+  # `trusted`: roles that may vouch for a label (the owner's login is an admin): admin, maintain or write (default admin and maintain; github-mcp refuses any other); it lists every role that counts: [write] alone trusts no admin. `protected_labels` (default roadmap, wip, blocked): skipped by every automatic close. Ship and code review keep their own lists; while the maintainer module is on its repos are also listed repos (compile's listed_repos). Read by github-mcp (maintainer.ts).
+  # Dependabot and quiet contributor PRs are fields of a repo's ship entry; an entry still carrying `dependabot` or `quiet_pr_days` fails the compile, naming that home.
   maintainer_repos:
     title: Maintained repos
     default: []
     entry: repo
     pattern: '^[\w.-]+/[\w.-]+$'
-  # The org the fleet's repositories live in: bare create_repo names and `@agents` grants resolve to it. Chosen once from the
-  # orgs the owner can create repos in; unset, the fleet's repos live in `local`. It survives a disconnect (create_repo then
-  # refuses "GitHub isn't connected" rather than switching to `local`).
+  # The org the fleet's repositories live in: bare create_repo names and `@agents` grants resolve to it. Chosen once from the orgs the owner can create repos in; unset, they live in `local`. It survives a disconnect (create_repo then refuses "GitHub isn't connected" rather than switching to `local`).
   github_fleet_org:
     title: Fleet's GitHub org
     pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$'
-  # GitHub orgs/users (besides the fleet org) the owner allows: the apps platform builds trusted apps from their repos, and
-  # create_repo may create in them.
+  # Orgs/users besides the fleet org the owner trusts: the apps platform builds apps from their repos and create_repo may create in them.
   github_orgs:
     title: Trusted GitHub orgs
     default: []
     pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$'
-    # An org added here is trusted for apps, and create_repo may write there.
 connections:
   github:
     setup: "Open its setup on the board (#/setup/github) and press Connect GitHub."
@@ -103,44 +80,29 @@ connections:
     url: http://github:8086/mcp
     auth: github_service_key
     tools:
-      # github_product_issue_status: a status lookup of product-bug issues (number, state, fixing commit; no issue text), so a
-      # read: tagged destructive it filed a Tier 2 owner card on every check.
+      # github_product_issue_status: status lookup of product-bug issues (number, state, fixing commit; no issue text); tagged destructive it filed a Tier 2 owner card on every check, so it is a read.
       read: [ github_whoami, github_project_read, github_issue_read, github_search_issues, github_job_log, github_pr_files, github_pr_threads, github_product_issue_status, github_issue_link, github_issue_list, github_label_events, github_repo_tree, github_repo_file ]
       write: []
-      # github_issue_link: the same report as an owner's prefilled "new issue" link, for an install where GitHub isn't connected (no
-      # write, no role): named, so only the agents that report product bugs hold it.
-      # github_product_issue: product bugs on settings.product_repo only, as the chosen GitHub actor, and only for the product-issues role
-      # (the Maintainer, for the Fleet Steward). Tagged destructive so neither `github: read` nor `github: write` includes it: an agent gets it only by
-      # naming it.
-      # The Maintainer's writes (github_issue_label, github_issue_state; github_issue_comment scrubs on the product repo and
-      # the maintained repos) act on the maintained repos only (setting maintainer_repos), refuse an untrusted label and scrub outgoing text. Tagged destructive for the same
-      # reason: no shorthand grants them, and the Maintainer names them when it graduates.
-      # The Maintainer's reads (github_issue_list, github_label_events, github_repo_tree,
-      # github_repo_file) are reads tagged `named`: `read` would hand them to every agent with `github: read`, so only a
-      # grant that names one reaches it. The Maintainer's module names them when it graduates. github_pr_threads (a pull request's review
-      # threads, replies included: code review's reads) is named the same way.
+      # github_issue_link: the same report as an owner's prefilled "new issue" link for installs without GitHub connected (no write, no role): named, so only agents that report product bugs hold it.
+      # github_product_issue: product bugs on settings.product_repo only, as the chosen actor, only for the product-issues role (the Maintainer, the Fleet Steward). Destructive-tagged so neither `github: read` nor `github: write` includes it: only by naming it.
+      # The Maintainer's writes (github_issue_label, github_issue_state; github_issue_comment, which scrubs on the product and maintained repos) act on maintained repos only (maintainer_repos), refuse an untrusted label and scrub outgoing text. Destructive-tagged: no shorthand grants them; the Maintainer names them when it graduates.
+      # The Maintainer's reads (github_issue_list, github_label_events, github_repo_tree, github_repo_file) and github_pr_threads (review threads, code review's read) are `named` reads: `read` would hand them to every `github: read` agent, so only a grant naming one reaches it.
       named: [ github_issue_link, github_issue_list, github_label_events, github_repo_tree, github_repo_file, github_pr_threads ]
       # github_release_graduate: a maintained repo's stalled pre-release made a full release, only when code verifies the stall
       # wasn't the candidate's (connections/github-mcp/src/graduate.ts); the Maintainer's, by name.
-      # The writes an agent makes through the github connection (a comment, an issue, its state, a review, a failed job's re-run) post as the chosen GitHub actor (the App where installed, else the owner):
-      # destructive, so only a grant naming one reaches it and every call is a record the AI reviewer decides first (floor 1),
-      # except the `unreviewed` ones (an issue's labels and state, a thread reply: owner, 2026-11-23), which run at once (Tier 0)
-      # after code's refusals (instance details).
+      # Agent writes through the github connection (comment, issue, state, review, failed job's re-run) post as the chosen actor (the App where installed, else the owner). Destructive: only a grant naming one reaches it, and every call is a record the AI reviewer decides first (floor 1), except the `unreviewed` ones (an issue's labels and state, a thread reply: owner, 2026-11-23) which run at once (Tier 0) after code's refusals (instance details).
       destructive: [ github_issue_comment, github_issue_create, github_issue_update, github_pr_review, github_pr_thread_reply, github_pr_thread_resolve, github_rerun_failed, github_product_issue, github_issue_label, github_issue_state, github_release_graduate ]
       unreviewed: [ github_issue_label, github_issue_state, github_pr_thread_reply ]
     # The host's health probe (kernel/src/health.ts): the owner's sign-in answers a read.
     health_probes:
       github: { tool: github_whoami }
-    # The change feed's events (service/src/feed.ts, kernel events.ts; GitHub's webhook names): routines subscribe to a repo their
-    # agent's github_issue_read reaches, code services through `subscribes:`. Seen within a minute of the change.
+    # The change feed's events (service/src/feed.ts, kernel events.ts; GitHub's webhook names): routines subscribe to a repo their agent's github_issue_read reaches, code services through `subscribes:`; seen within a minute of the change.
     events:
       resource: "owner/repo"
       kinds: [ pull_request.opened, pull_request.synchronize, pull_request.ready_for_review, pull_request.converted_to_draft, pull_request.edited, pull_request.closed, pull_request.reopened, pull_request.labeled, pull_request.unlabeled, issues.opened, issues.labeled, issues.unlabeled, issues.closed, issues.reopened, issue_comment.created, pull_request_review_comment.created, pull_request_review.submitted, check_run.completed, status, push, github.resync ]
       filter: [ kind, author, contains ]
       reads: [ github_issue_read ]
-  # GitHub's own MCP server (its default toolsets), passed through as the signed-in owner (src/vendor/proxy.ts), read-only
-  # (spec §4): every tool not tagged `read` here is refused in github-mcp (official.ts denyExcept, from GITHUB_OFFICIAL_READ).
-  # Mutations go only through AidenHQ's typed tools, which sign them and file their write records.
+  # GitHub's own MCP server (its default toolsets) as the signed-in owner (src/vendor/proxy.ts), read-only: every tool not tagged `read` is refused in github-mcp (official.ts denyExcept, GITHUB_OFFICIAL_READ); mutations go only through AidenHQ's typed tools, which sign them and file write records.
   github_official:
     setup: "Open its setup on the board (#/setup/github) and press Connect GitHub."
     guide: "GitHub's own MCP server, as you: file contents, commits, branches, tags, releases, code, commit, issue, PR, repository and user search, issue and PR details. Use github for CI logs, Projects boards and the Maintainer's tools."
@@ -152,25 +114,14 @@ connections:
               search_commits, search_repositories, search_users ]
       write: []
       destructive: []
-# Check jobs read the repos the code host lands through the kernel's snapshot.
 codehost:
   snapshot: { repos: [ "*/*" ] }
-# The PR watch is the ship module's (modules/ship/service/src/loop.ts): it reaches GitHub, code review's verdict and
-# pr-tasks.json through this service's /internal/ship/* routes (service/src/ship-routes.ts), with ship's own token.
-# A cancelled task's PR is left open and intact for a successor; a done task's unmerged PR is closed.
-# The release train (service/src/train.ts, W3) files the instance's pin bump as a kernel.apply, which the
-# kernel plans and tiers like any apply (kernel.apply), on a task for the Platform Engineer's role (kernel.tasks).
-# It reads that task's records (kernel.work-read) to adopt a bump whose own state was lost and follow it to its end, and lists
-# the open tasks of its own `release:instance:` source family (GET /v1/tasks?source=, role kernel.tasks) to settle a bump
-# whose process is gone. That listing reads no other source and closes no other family (kernel/src/modtasks.ts).
-# All of them go with the code host's own token (codehost_github_token), never with github-mcp's service key.
+# The PR watch is ship's (modules/ship/service/src/loop.ts): it reaches GitHub, code review's verdict and pr-tasks.json through /internal/ship/* (service/src/ship-routes.ts) with ship's own token. A cancelled task's PR stays open for a successor; a done task's unmerged PR is closed.
+# The release train (service/src/train.ts) files the instance's pin bump as a kernel.apply (planned and tiered like any apply) on a task for the Platform Engineer's role (kernel.tasks). It reads that task's records (kernel.work-read) to adopt a bump whose state was lost and follow it to its end, and lists open tasks of its own `release:instance:` source family (GET /v1/tasks?source=, role kernel.tasks) to settle a bump whose process is gone; it reads no other source and closes no other family (kernel/src/modtasks.ts). All go with the code host's own token (codehost_github_token), never github-mcp's service key.
 roles:
   # kernel.checks: ship's repair check job (the `repair` write).
   requests: [ kernel.tasks, kernel.apply, kernel.work-read, kernel.facts, kernel.owner-notice, kernel.events, kernel.checks ]
-# Flow (docs/design/flow.md): the facts the code host emits through the kernel (service/src/flow.ts), each carrying the task that opened
-# the PR (pr-tasks.json). pr.opened and issue.opened carry the author (author_kind: agent, owner or outside, from GitHub's author_association); pr.pushed is a head
-# change after opening (version = the head); pr.closed is a close without a merge. CI is one interval per head (subject pr:<repo>#<n>@<head>); a merge-queue wait and its end are
-# work.waiting and work.resumed with the reason. `code.*` come from the churn pass and the owner's backfill (service/src/churn.ts).
+# Flow (docs/design/flow.md): facts the code host emits through the kernel (service/src/flow.ts), each carrying the task that opened the PR (pr-tasks.json). pr.opened and issue.opened carry the author (author_kind: agent, owner or outside); pr.pushed is a head change after opening (version = the head); pr.closed a close without merge. CI is one interval per head (subject pr:<repo>#<n>@<head>); a merge-queue wait and its end are work.waiting and work.resumed with the reason. `code.*` come from the churn pass and the owner's backfill (service/src/churn.ts).
 facts:
   pr.opened: { subject: pr }
   pr.pushed: { subject: pr }
@@ -188,10 +139,7 @@ facts:
 stages:
   - { name: ci, label: CI, from: pr.checks_started, to: pr.checks_completed }
   - { name: merge_queue, label: Merge queue, from: work.waiting, to: work.resumed }
-# The PR's journey (docs/design/flow-insights.md §2): from its issue to its deploy. Each phase starts at the first of its facts; every
-# further one is a round. The review phase is the AI reviewer's look at a pr or push filing, merge review at the merge filing (the
-# kinds are the record kinds `where` matches; records filed under a replaced module's name are renamed at start, kind-rename.ts).
-# One declaration, identical in every code host (the compiler checks): a phase a host never records is simply absent.
+# The PR's journey (docs/design/flow-insights.md §2): from issue to deploy; each phase starts at the first of its facts, every further one is a round. The review phase is the AI reviewer's look at a pr or push filing, merge review at the merge filing (the kinds are the record kinds `where` matches; records of a replaced module's name are renamed at start, kind-rename.ts). One declaration, identical in every code host (the compiler checks): a phase a host never records is absent.
 journeys:
   - name: pr
     label: Pull requests
@@ -205,9 +153,7 @@ journeys:
       - { name: merge, label: Merge review, from: [ record.filed ], where: { kind: [ github.merge, codehost-local.merge ] } }
       - { name: deploy, label: Deploy, from: [ pr.merged ] }
     end: [ pr.deployed, pr.closed ]
-# The code host's check job recipes (kernel/src/checkjobs.ts), whose signed receipts it verifies before it lands: a repo's fast
-# check and its tests (secret scan, supply chain, lint, tests, build), run in a credential-free box from checks/. The kernel
-# reads whether a fast check is due from the base (`declares`), never from the change.
+# The code host's check job recipes (kernel/src/checkjobs.ts), whose signed receipts it verifies before landing: a repo's fast check and its tests (secret scan, supply chain, lint, tests, build), run in a credential-free box from checks/. The kernel reads whether a fast check is due from the base (`declares`), never from the change.
 check_jobs:
   fast:
     dir: checks
@@ -222,9 +168,7 @@ check_jobs:
     timeout_min: 30
     title: "the secret scan, supply-chain checks, lint, tests and build"
     spec: { base: sha }
-# github_bot_token: the owner's GitHub bot account (spec §6.9, decision 25): a fine-grained token that forks our repos and
-# files issues and pull requests upstream from that fork, nothing more. Asked for on the first-run page (/setup); empty =
-# nothing goes upstream.
+# github_bot_token: the owner's GitHub bot account (spec §6.9, decision 25): a fine-grained token that forks our repos and files issues and PRs upstream from that fork, nothing more. Asked on the first-run page (/setup); empty = nothing goes upstream.
 secrets:
   state: true # its own vault dir, read-write at /state: the sign-in's token, and the instance's optional GitHub App (github-app/{app_id,key.pem}, written by the kernel's /setup/github-app; its identity is read from GitHub)
   provided:
@@ -236,11 +180,7 @@ secrets:
 services:
   data: true # the code host's cache clones, merge queue, held writes, PR-task map and release train
   run:
-    # The GitHub process (spec 2026-11-20-github-owner-identity §1): both connections (8086 AidenHQ's tools, 8087 GitHub's own
-    # MCP and the board's sign-in at /auth/*) and the code host (8100: the executor of the write kinds below, the merge queue,
-    # the release train and tidying, ship's GitHub calls (/internal/ship/*), and the typed GitHub operations other modules get through the
-    # kernel, /v1/codehost/:op), in one Node process on the owner's one sign-in. Its token stays in this container's /state; it
-    # mounts the job workspaces. It starts with the module and answers "GitHub isn't connected" until the owner connects.
+    # The GitHub process (spec 2026-11-20-github-owner-identity §1): both connections (8086 AidenHQ's tools, 8087 GitHub's own MCP and the board's sign-in at /auth/*) and the code host (8100: write-kind executor, merge queue, release train, tidying, ship's calls (/internal/ship/*), typed ops (/v1/codehost/:op)) in one Node process on the owner's one sign-in. Its token stays in this container's /state; it mounts the job workspaces. It starts with the module and answers "GitHub isn't connected" until the owner connects.
     github:
       build: .
       tmp: 64m
@@ -256,28 +196,24 @@ services:
         GITHUB_MCP_URL: "${settings.github_mcp_url}"
         # The kernel's key to its sign-in endpoints (/auth/*: the board's Connect, through the kernel's /v1/signin).
         GITHUB_AUTH_TOKEN_FILE: ${secrets.github_auth_token}
-        # github_fleet_org: where the fleet's repos live on GitHub; create_repo's bare names land here (compile
-        # derives it).
+        # github_fleet_org: where the fleet's repos live; create_repo's bare names land here (compile derives it).
         GITHUB_FLEET_ORG: "${settings.github_fleet_org}"
         # `1` while the ci module is on (the sign-in then asks for admin:org), and the official MCP's read tools (everything else is denied).
         GITHUB_CI: "${settings.github_ci}"
         GITHUB_OFFICIAL_READ: "${settings.github_official_read}"
         # Product bugs (github_product_issue) go only to this repo.
         GITHUB_PRODUCT_REPO: "${settings.product_repo}"
-        # The owner-data scrub refuses this instance's own names and hosts (compiled from its settings) in anything filed
-        # upstream.
+        # The owner-data scrub refuses this instance's own names and hosts (compiled from its settings) in anything filed upstream.
         GITHUB_OWNER_TERMS: "${settings.owner_terms}"
         # The key of a product issue's opaque origin ids (scrub.ts originIds); without it nothing is filed upstream.
         GITHUB_ORIGIN_KEY_FILE: ${secrets.github_origin_key}
         # The kernel's bearer for both connections.
         MCP_TOKEN_FILE: ${secrets.github_service_key}
-        # The module's own token: the kernel calls the executor and ops with it, and the process reports outcomes and files facts
-        # with it.
+        # The module's own token: the kernel calls the executor and ops with it; the process reports outcomes and files facts with it.
         CODEHOST_KEY_FILE: ${secrets.codehost_github_token}
         # The maintained repos (setting maintainer_repos, as JSON): github-mcp's Maintainer tools act on these only.
         GITHUB_MAINTAINER_REPOS: "${settings.maintainer_repos}"
-        # The listed repos (compile derives them: the Maintainer's and Ship's lists, while each module is on; comma-separated): the
-        # code host merges and closes there as in the fleet org (plan.ts, merges.ts) and the change feed watches them.
+        # The listed repos (compile derives them: the Maintainer's and Ship's lists while each module is on; comma-separated): the code host merges and closes there as in the fleet org (plan.ts, merges.ts) and the change feed watches them.
         GITHUB_LISTED_REPOS: "${settings.listed_repos}"
         # Shared sources (src_github): the orgs it syncs (github_orgs plus the fleet org).
         GITHUB_SYNC_ORGS: "${settings.github_sync_orgs}"
@@ -286,16 +222,11 @@ services:
         TASKS_DIR: /tasks
         PRODUCT_REPO: "${AIDENHQ_PRODUCT_REPO:-}"
         INSTANCE_REPO: "${AIDENHQ_INSTANCE_REPO:-}"
-        # The repos code review gates (a mandatory combo; compile derives it): the merge queue merges a PR there only on code
-        # review's pass for its head, asked at code-review:8098 (whose service joins this module's network) with this module's
-        # own token, which code review checks with the kernel.
+        # Repos code review gates (a mandatory combo; compile derives it): the merge queue merges there only on code review's pass for the head, asked at code-review:8098 (joins this module's network) with this module's own token.
         GITHUB_REVIEW_GATED: "${settings.code_review_gated}"
-        # `1` while the ship module is on (compile derives it): writes for an adopted PR (a leased push, approve, enqueue, an
-        # adoption's merge) are checked against ship's GET /v1/generation at ship:8101 with this module's own token. Empty:
-        # every such write is refused.
+        # `1` while the ship module is on (compile derives it): writes for an adopted PR (leased push, approve, enqueue, an adoption's merge) are checked against ship's GET /v1/generation at ship:8101 with this module's token; empty: every such write is refused.
         GITHUB_SHIP: "${settings.ship_enabled}"
-# The kernel calls the kinds' plan, execute and status here with the code host's own token (executor@1); plan is service/src/plan.ts's
-# rules on the state the service reads itself (the workspace, its cache clone, GitHub), never the args.
+# The kernel calls the kinds' plan, execute and status here with the code host's own token (executor@1); plan is plan.ts's rules on the state the service reads itself (workspace, cache clone, GitHub), never the args.
 providers:
   executor:
     url: http://github:8100/aidenhq/v1/executor
@@ -319,9 +250,7 @@ writes:
   enqueue: { args: schemas/enqueue.json, floor: 0, filed_by: [ ship ], card: *card }
   # retarget: a stacked adopted PR whose base PR merged, onto the default branch (GitHub retargets it only when that branch is deleted).
   retarget: { args: schemas/retarget.json, floor: 0, filed_by: [ ship ], card: *card }
-  # retitle: an adopted PR whose only red check is the PR title (the `policy` job's Conventional Commit check): the title alone, at
-  # the bound head and generation, filed by the PR's own task Engineer with `aidenhq ship title`. A title is a judgement, so ship's
-  # loop never files one itself (only its module is named here); plan.ts refuses any PR that isn't that adoption's, at its head.
+  # retitle: an adopted PR whose only red check is the title (the `policy` job's Conventional Commit check): the title alone, at the bound head and generation, filed by the PR's task Engineer with `aidenhq ship title`. A title is a judgement, so ship's loop never files one (only its module is named); plan.ts refuses any PR that isn't that adoption's, at its head.
   retitle: { args: schemas/retitle.json, floor: 0, filed_by: [ ship ], card: *card }
   # repair: ship's deterministic repair of one adopted PR (its `ship-repair` check job, no model), written as the chosen GitHub actor (the App as one merge commit GitHub signs where installed).
   repair: { args: schemas/repair.json, floor: 0, filed_by: [ ship ], card: *card }

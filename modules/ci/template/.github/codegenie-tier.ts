@@ -1,11 +1,10 @@
 #!/usr/bin/env node
-// The `code-review` check's risk tier (docs/design/code-review.md, "Risk tiers"): the whole PR (merge base to
-// head) classified by the shared rules in tiers.ts, the same function code review runs, so no label or model call decides it.
+// The `code-review` check's risk tier (docs/design/code-review.md, "Risk tiers"): the whole PR (merge base to head) classified by the shared rules in
+// tiers.ts, the same function code review runs, so no label or model call decides it.
 //   node codegenie-tier.ts  ->  one JSON line: { tier, rule, why, effort, lines }
-// Env: BASE_SHA, HEAD_SHA, BASE_REF (the PR's base branch), PR_AUTHOR and PR_ASSOCIATION (GitHub's own record of who opened it),
-// EFFORT (the review's effort), TIERS (a file: the gateway's `{ rules?, repo_class?, self? }` for this repo; absent, the default
-// rules, a standard repo and no own App), PR_TITLE and PR_BODY (text addressed to a reviewer counts). A sensitive PR, or one that
-// addresses a reviewer, is reviewed one effort higher (once). No dependencies; Node 22+.
+// Env: BASE_SHA, HEAD_SHA, BASE_REF, PR_AUTHOR and PR_ASSOCIATION (GitHub's own record of who opened it), EFFORT, TIERS (a file: the gateway's
+// `{ rules?, repo_class?, self? }` for this repo; absent, the default rules and a standard repo), PR_TITLE and PR_BODY (text addressed to a reviewer
+// counts). A sensitive PR, or one addressing a reviewer, is reviewed one effort higher (once). No dependencies; Node 22+.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -14,7 +13,6 @@ import { authorKind, classify, DEFAULT_RULES, factsOf, parseRules, REPO_CLASSES,
 
 const UP: Record<string, string> = { minimal: "low", low: "medium", medium: "high", high: "xhigh", xhigh: "xhigh" };
 
-/** `git diff --numstat -z -M`: a binary file has no counted lines (as on GitHub's files list), a rename carries its old path. */
 export function changes(raw: string): FileChange[] {
   const out: FileChange[] = [];
   const t = raw.split("\0");

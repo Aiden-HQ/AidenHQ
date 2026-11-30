@@ -1,10 +1,4 @@
-// github.setup (module.yaml writes.setup): a reviewed setup PR for another module (code review's deepsec setup). The code host
-// files this record itself when the kernel brokers the `setup` op (service.ts setupOp) and runs it only once the record is
-// approved. One commit adds the allowlisted files the default branch is missing (never overwriting one), off the default
-// branch's head the reviewer read (name and sha, bound in the record), on a new branch named from that commit (aidenhq/setup-<sha>):
-// created atomically at the commit, so the PR is open on exactly it. One PR per repo: an earlier setup PR is closed when this one
-// opens (only the PRs, at the heads, the reviewer was shown). It is always a branch and a PR, in every org; nothing here merges. The grant's path globs (`*` is one path segment) come
-// with the args.
+// github.setup (module.yaml writes.setup): a reviewed setup PR for another module (code review's deepsec setup). The code host files the record itself when the kernel brokers the `setup` op (service.ts setupOp) and runs it once approved. One commit adds the allowlisted files the default branch lacks (never overwriting), off the default head the reviewer read (name and sha, bound in the record), on a new branch aidenhq/setup-<sha> created atomically at that commit so the PR is open on exactly it. One PR per repo: an earlier setup PR is closed when this one opens. Always a branch and a PR, in every org; nothing merges. The grant's path globs (`*` is one segment) come with the args.
 import { withFooter, withTrailer } from "@aidenhq/sdk/attribution";
 
 export type Api = (method: string, path: string, body?: unknown) => Promise<any>;
@@ -12,12 +6,10 @@ export type SetupArgs = { repo: string; files: Record<string, string>; allow: st
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
 const enc = (path: string) => path.split("/").map(encodeURIComponent).join("/");
 const SHA = /^[0-9a-f]{40}$/;
-/** A setup PR's branch name starts with this. */
 export const BRANCH = "aidenhq/setup-";
 /** The most the files may weigh, serialised: the kernel checks the same (codehost.ts), and an executor request holds 1 MB in all. */
 export const SETUP_BYTES = 800_000;
 
-/** A grant path as a matcher: literal, except `*` is one path segment. */
 export const globs = (allow: string[]) => allow.map((g) => new RegExp(`^${g.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[\\w.-]+")}$`));
 
 /** The args, checked again here: the record is the authority, whatever filed it. */
@@ -34,7 +26,6 @@ export function check(a: SetupArgs): SetupArgs {
   return a;
 }
 
-/** The default branch (name and head), the files its head lacks, and the open setup PRs into it (this one replaces them). */
 async function read(api: Api, a: SetupArgs) {
   const def = String((await api("GET", `/repos/${a.repo}`)).default_branch ?? "");
   if (!def) throw fail(502, `${a.repo} has no default branch`);
@@ -52,7 +43,6 @@ async function read(api: Api, a: SetupArgs) {
   return { def, head, missing, earlier };
 }
 
-/** The plan: what the reviewer reads (the files to add, whole, and the PR text) and what the record binds (the default branch's name and head). */
 export async function plan(api: Api, input: SetupArgs, leak?: (text: string) => string | undefined) {
   const a = check(input);
   const s = await read(api, a);
@@ -79,11 +69,7 @@ export async function plan(api: Api, input: SetupArgs, leak?: (text: string) => 
   };
 }
 
-/**
- * The approved write. Refuses when the default branch is not the one (name and head) the reviewer read. `as` is the write's actor
- * per op (client.ts actorFor): the commit and its branch as `push`'s, the PRs as `pr`'s. The commit carries no custom author, so
- * as the App it is the App's.
- */
+/** The approved write; refuses when the default branch isn't the one (name and head) the reviewer read. `as` is the actor per op (client.ts actorFor): commit and branch as `push`'s, PRs as `pr`'s; no custom author, so as the App it is the App's. */
 export async function run(api: Api, as: (op: "push" | "pr") => Promise<Api>, input: SetupArgs, signedAs = "Aiden"): Promise<{ ok: boolean; text: string; objects?: string[] }> {
   const a = check(input);
   const s = await read(api, a);
@@ -94,14 +80,12 @@ export async function run(api: Api, as: (op: "push" | "pr") => Promise<Api>, inp
   const tree = await pusher("POST", `/repos/${a.repo}/git/trees`, { base_tree: base.commit.tree.sha, tree: s.missing.map((path) => ({ path, mode: "100644", type: "blob", content: a.files[path] })) });
   const commit = await pusher("POST", `/repos/${a.repo}/git/commits`, { message: withTrailer(`Add the setup files (${s.missing.join(", ")})`, signedAs), tree: tree.sha, parents: [s.head] });
   const tip = String(commit.sha);
-  // The branch is named from the commit and created in the same call that points it there (it fails when the name exists), so
-  // the PR opened from it is on exactly this commit.
+  // The branch is created in the same call that points it at the commit (fails if the name exists), so the PR is on exactly this commit.
   const branch = `${BRANCH}${tip.slice(0, 12)}`;
   await pusher("POST", `/repos/${a.repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: tip });
   const pr = await opener("POST", `/repos/${a.repo}/pulls`, { title: a.title, body: withFooter(a.body, signedAs), head: branch, base: s.def })
     .catch(async (e: Error) => { await pusher("DELETE", `/repos/${a.repo}/git/refs/heads/${branch}`).catch(() => {}); throw e; });
-  // One PR per repo: those earlier setup PRs and their branches go. A failure here leaves one to be closed by the next setup.
-  // Only the PRs the reviewer was shown, still open at the head they were shown at: anything else changed since and stays.
+  // One PR per repo: earlier setup PRs and their branches go (a failure leaves one for the next setup); only PRs the reviewer was shown, still open at the head shown: anything else changed since and stays.
   for (const old of s.earlier.filter((p) => a.supersede?.some((r) => r.number === p.number && r.head === p.head.sha))) {
     await opener("PATCH", `/repos/${a.repo}/pulls/${old.number}`, { state: "closed" }).catch(() => {});
     await pusher("DELETE", `/repos/${a.repo}/git/refs/heads/${old.head.ref}`).catch(() => {});

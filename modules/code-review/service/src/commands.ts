@@ -1,8 +1,7 @@
-// `aiden review …` in a PR comment: a comment whose first word is `aiden` (with or without an `@`, which old habits write; we
-// never write it, as it would ping a GitHub user named aiden). Only the comment's first line counts, and only when it is a
-// command whole (prose that starts "aiden review is …" asks nothing), so prose, a quote or a code block never asks for anything; our own posts never count (they carry our markers). A
-// comment is a stranger's text: what a command carries is data (a focus is a short text handed to the reviewer as data, never
-// put in a title or a log line). Whether the commenter may ask is the engine's (their current permission on the repo).
+// `aiden review …` in a PR comment: a comment whose first word is `aiden` (with or without an `@`; we never write it, as it would ping a GitHub user
+// named aiden). Only the first line counts and only when it is a command whole (prose starting "aiden review is …" asks nothing), so a quote or a code
+// block never asks; our own posts never count (they carry our markers). A comment is a stranger's text: what a command carries is data (a focus goes to
+// the reviewer as data, never into a title or log line). Whether the commenter may ask is the engine's (their current permission on the repo).
 
 export type Command =
   | { cmd: "review"; full: boolean }

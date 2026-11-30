@@ -8,7 +8,6 @@ import { kernelJwks, verifyCaller, type JWKS } from "@aidenhq/sdk/caller";
 import { Conflict, Invalid, parseFiling, type Store } from "./store.ts";
 
 class HttpError extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
-/** Tools that hand a task to an agent and file its rubric. */
 const FILERS = ["task_delegate", "task_create"];
 
 export function createServer({ store, issue, keys, jwks = kernelJwks(), log = () => {} }: {
@@ -20,7 +19,6 @@ export function createServer({ store, issue, keys, jwks = kernelJwks(), log = ()
     if (!(b.length > 0 && a.length === b.length && timingSafeEqual(a, b))) throw new HttpError(403, "forbidden");
   };
 
-  /** An agent's delegation: only the agent that delegated the task files its rubric. */
   async function file(req: http.IncomingMessage, body: { issue?: unknown }) {
     const caller = await verifyCaller(req, jwks, "tasks").catch((e: Error) => { throw new HttpError(403, `refused: ${e.message}`); });
     if (!FILERS.includes(String(caller.tool ?? "").split(".").pop()!)) throw new HttpError(403, `only an agent granted ${FILERS.join(" or ")} files a rubric`);
@@ -33,7 +31,6 @@ export function createServer({ store, issue, keys, jwks = kernelJwks(), log = ()
     return { created };
   }
 
-  /** A module's filing, vouched for by the kernel (its key), after it checked the module holds kernel.tasks. */
   function fileForModule(b: { task?: { id?: unknown }; module?: unknown }) {
     if (typeof b?.task?.id !== "string" || typeof b.module !== "string") throw new Invalid("send {task, module, rubric, deliverable}");
     const f = parseFiling(b);
@@ -42,7 +39,6 @@ export function createServer({ store, issue, keys, jwks = kernelJwks(), log = ()
     return { verdict: "ok" };
   }
 
-  /** Every id asked about: its row, or null for none. */
   function board(b: { ids?: unknown }) {
     const ids = b?.ids;
     if (!Array.isArray(ids) || ids.length > 500) throw new Invalid("send {ids} (at most 500)");
