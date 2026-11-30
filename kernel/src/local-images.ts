@@ -1,0 +1,285 @@
+// The instance repo's own service images (config/local-builds.json, written by the compile: scripts/compiler/services.ts).
+// The host never builds them. For each one this host lacks, the apply (ops/apply-config-work.sh, before the switch) runs
+// `ensure`, which:
+//   1. stages the build context with `git archive` of the exact instance commit (bytes and modes), and refuses unless its
+//      content hash is the one the compile named the image by: the image is built from the commit, never the checkout;
+//   2. builds it in a build box (the computer launcher's /build: rootless BuildKit under gVisor, the context read-only, no
+//      socket, secret or private network; services/computer/builder.ts);
+//   3. checks the box's tarball names exactly its own tag (aidenhq-local/<service>:<input>) before `docker load` could
+//      overwrite any other image's tag, loads it, and checks the loaded image is the digest BuildKit reported;
+//   4. records one artifact per image: where its source came from, the input hash (the cache key) and the verified output
+//      digest. An image is present only while its tag still names that digest.
+// Builds run one at a time. Every failure throws one `local image: …` line.
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { contextHash, localInput, localTag, type LocalBuild, type LocalBuilds } from "../../scripts/compiler/services.ts";
+import { BUILDER_REF, LOCAL_TAG } from "../../services/computer/builder.ts";
+import { launcherClient } from "./boxes.ts";
+
+type Call = (route: string, body: Record<string, unknown>) => Promise<Record<string, unknown>>;
+type Run = { exitCode: number; stdout: string; stderr: string };
+
+/**
+ * One built image (PR4's sharing reads the same record): `source` is the instance repository (its origin, credentials
+ * stripped; null without one), the commit it was built from and the module's build context in it; `input` the cache key;
+ * `digest` the image ID the loaded tag named, checked against BuildKit's own report of what it built.
+ */
+export type Artifact = { tag: string; service: string; module: string; source: { repo: string | null; commit: string; path: string }; input: string; builder: string; digest: string; built: string };
+
+export type LocalImageDeps = {
+  instanceDir: string; commit: string;
+  /** The host's work_dir (computers.json): the launcher mounts `<workDir>/builds/<id>/{ctx,out}` and nothing else. */
+  workDir: string;
+  /** Where the artifact records live (`<data>/kernel/local-images`). */
+  store: string;
+  call: Call;
+  docker(args: string[], o?: { timeoutMs?: number }): Promise<Run>;
+  sleep?(ms: number): Promise<void>;
+  log?(...a: unknown[]): void;
+};
+
+/** How long one build may take, and how long a build waits for a free computer (the launcher answers 503 while all are busy). */
+export const LOCAL_BUILD_TIMEOUT_MS = 30 * 60_000;
+const BUSY_WAIT_MS = 60 * 60_000, BUSY_RETRY_MS = 30_000;
+const TAIL = 64 * 1024;
+
+const fail = (msg: string): never => { throw new Error(`local image: ${msg}`); };
+const recordFile = (store: string, tag: string) => join(store, `${tag.slice("aidenhq-local/".length).replace(":", "@")}.json`);
+
+/** The record of an image whose tag still names the digest it was built as, else null. */
+async function presentAs(b: LocalBuild, d: LocalImageDeps): Promise<Artifact | null> {
+  const file = recordFile(d.store, b.tag);
+  if (!existsSync(file)) return null;
+  const rec = JSON.parse(readFileSync(file, "utf8")) as Artifact;
+  const id = (await d.docker(["image", "inspect", "-f", "{{.Id}}", b.tag])).stdout.trim();
+  return rec.input === b.input && rec.digest === id ? rec : null;
+}
+
+export async function ensureLocalImages(plan: LocalBuilds, d: LocalImageDeps): Promise<{ built: string[]; present: string[] }> {
+  const built: string[] = [], present: string[] = [];
+  if (!plan.builds.length) return { built, present };
+  if (!BUILDER_REF.test(plan.builder)) fail(`the builder ${plan.builder} isn't moby/buildkit by digest`);
+  for (const b of plan.builds) {
+    // The tag is re-derived here: the record and the compose file must name what the context hashes to.
+    if (b.input !== localInput(plan.builder, b.hash) || b.tag !== localTag(b.service, b.input) || !LOCAL_TAG.test(b.tag)) fail(`${b.service}: its tag doesn't match its inputs (recompile)`);
+    if (await presentAs(b, d)) { present.push(b.tag); continue; }
+    await buildOne(plan.builder, b, d);
+    built.push(b.tag);
+  }
+  return { built, present };
+}
+
+async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
+  const id = `b-${randomBytes(8).toString("hex")}`;
+  const dir = join(d.workDir, "builds", id), ctx = join(dir, "ctx"), out = join(dir, "out");
+  const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  mkdirSync(ctx, { recursive: true });
+  mkdirSync(out);
+  chmodSync(out, 0o777); // the builder runs as the image's uid 1000, whoever this host's user is
+  try {
+    await stage(d.instanceDir, d.commit, b.context, ctx);
+    let hash = "";
+    try { hash = contextHash(ctx); } catch (e) { fail(`${b.service}: ${b.context} at ${d.commit.slice(0, 12)}: ${(e as Error).message}`); }
+    if (hash !== b.hash) fail(`${b.service}: ${b.context} in the checkout differs from commit ${d.commit.slice(0, 12)} (an uncommitted or untracked file?)`);
+    d.log?.(`local image: building ${b.tag} from ${b.context} at ${d.commit.slice(0, 12)}`);
+    let box: { container: string } | undefined;
+    for (let waited = 0; !box; waited += BUSY_RETRY_MS) {
+      try {
+        box = (await d.call("/build", { build: id, builder, tag: b.tag, timeoutMs: LOCAL_BUILD_TIMEOUT_MS })) as { container: string };
+      } catch (e) {
+        const status = (e as { status?: number }).status;
+        if (status === 404) fail(`the computer launcher has no build route yet (it is updated by this apply's switch: apply again once it has run)`);
+        if (status !== 503 || waited >= BUSY_WAIT_MS) fail(`${b.service}: no build box: ${(e as Error).message}`);
+        await sleep(BUSY_RETRY_MS);
+      }
+    }
+    let exit = "", tail = "";
+    try {
+      const w = await d.docker(["wait", box.container], { timeoutMs: LOCAL_BUILD_TIMEOUT_MS });
+      exit = w.exitCode === 0 ? w.stdout.trim() : "";
+      const l = await d.docker(["logs", "--tail", "400", box.container], { timeoutMs: 60_000 });
+      tail = `${l.stdout}${l.stderr}`.slice(-TAIL);
+    } finally {
+      await d.call("/job/release", { container: box.container, destroy: true }).catch(() => {});
+    }
+    if (exit === "") fail(`${b.service}: the build didn't finish within ${LOCAL_BUILD_TIMEOUT_MS / 60_000} minutes`);
+    if (exit !== "0") fail(`${b.service}: the build failed: ${tail.trim().split("\n").slice(-20).join("\n")}${libc6Hint(tail, ctx)}`);
+    const tar = join(out, "image.tar");
+    checkArchive(tar, b.tag);
+    const meta = metaDigests(join(out, "meta.json"));
+    const load = await d.docker(["load", "-i", tar], { timeoutMs: 10 * 60_000 });
+    if (load.exitCode !== 0) fail(`${b.service}: docker load failed: ${load.stderr.trim().slice(-300)}`);
+    // What the load says it named: this tag, or an image ID (the classic image store), nothing else.
+    for (const line of load.stdout.split("\n").filter(Boolean)) if (!(line === `Loaded image: ${b.tag}` || /^Loaded image ID: sha256:[0-9a-f]{64}$/.test(line))) fail(`${b.service}: docker load reported ${line.slice(0, 120)}`);
+    const insp = await d.docker(["image", "inspect", "-f", '{{.Id}} {{index .Config.Labels "aidenhq.local"}}', b.tag]);
+    const [digest = "", local = ""] = insp.stdout.trim().split(" ");
+    // The containerd image store names an image by its manifest digest, the classic one by its config digest.
+    if (insp.exitCode !== 0 || local !== "1" || !meta.includes(digest)) fail(`${b.service}: the loaded ${b.tag} is ${digest || "missing"}, not the image the build reported (${meta.join(", ")})`);
+    const rec: Artifact = { tag: b.tag, service: b.service, module: b.module, source: { repo: await originOf(d.instanceDir), commit: d.commit, path: b.context }, input: b.input, builder, digest, built: new Date().toISOString() };
+    mkdirSync(d.store, { recursive: true });
+    const file = recordFile(d.store, b.tag);
+    writeFileSync(`${file}.tmp`, JSON.stringify(rec, null, 2) + "\n");
+    renameSync(`${file}.tmp`, file);
+    d.log?.(`local image: ${b.tag} is ${digest}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** `git archive <commit>:<context>`, unpacked into `into`: the commit's bytes and modes, nothing from the checkout. */
+function stage(instanceDir: string, commit: string, context: string, into: string): Promise<void> {
+  return new Promise((done, reject) => {
+    const git = spawn("git", ["-C", instanceDir, "archive", "--format=tar", `${commit}:${context}`], { stdio: ["ignore", "pipe", "pipe"] });
+    const tar = spawn("tar", ["-xf", "-", "-C", into, "--no-same-owner"], { stdio: ["pipe", "ignore", "pipe"] });
+    let err = "";
+    git.stderr.on("data", (c) => (err += c));
+    tar.stderr.on("data", (c) => (err += c));
+    git.stdout.pipe(tar.stdin);
+    tar.stdin.on("error", () => {});
+    let left = 2, bad = false;
+    const end = (code: number | null) => {
+      if (code !== 0) bad = true;
+      if (--left) return;
+      if (bad) reject(new Error(`local image: ${context} isn't in commit ${commit.slice(0, 12)}: ${err.trim().slice(-300)}`));
+      else done();
+    };
+    git.on("close", end);
+    tar.on("close", end);
+  });
+}
+
+/** The repository the instance came from, as a name only: its origin URL without credentials, or null. */
+async function originOf(instanceDir: string): Promise<string | null> {
+  const url = await new Promise<string>((r) => {
+    const g = spawn("git", ["-C", instanceDir, "remote", "get-url", "origin"], { stdio: ["ignore", "pipe", "ignore"] });
+    let s = "";
+    g.stdout.on("data", (c) => (s += c));
+    g.on("close", (code) => r(code === 0 ? s.trim() : ""));
+  });
+  return url ? url.replace(/\/\/[^/@]*@/, "//") : null;
+}
+
+/** A failed build whose log or Dockerfile upgrades libc6: gVisor can't run that RUN step, which kills the box. */
+function libc6Hint(tail: string, ctx: string) {
+  const dockerfile = (() => { try { return readFileSync(join(ctx, "Dockerfile"), "utf8"); } catch { return ""; } })();
+  if (!/libc6/.test(tail) && !/apt(-get)?\s+(\S+\s+)*(dist-|full-)?upgrade/.test(dockerfile)) return "";
+  return "\n(a RUN step that upgrades libc6 can't run in the build box (gVisor): start FROM a base image, pinned by digest, that already has the libc6 it needs)";
+}
+
+/** A file the box wrote: a regular file (never a link it planted), at most `max` bytes. */
+function boxFile(file: string, max: number) {
+  let st;
+  try { st = lstatSync(file); } catch { return fail(`the build box wrote no ${file.split("/").pop()}`); }
+  if (!st.isFile() || st.size > max) fail(`${file.split("/").pop()} from the build box isn't a regular file of at most ${max} bytes`);
+  return st;
+}
+
+/** The digests BuildKit's metadata file says it built: the manifest's and the config's. */
+function metaDigests(file: string): string[] {
+  boxFile(file, 64 * 1024);
+  const m = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+  const ds = [m["containerimage.digest"], m["containerimage.config.digest"]].filter((x): x is string => typeof x === "string" && /^sha256:[0-9a-f]{64}$/.test(x));
+  return ds.length ? ds : fail("the build's metadata names no image digest");
+}
+
+const DIGEST_ENTRY = /^blobs\/sha256\/[0-9a-f]{64}$/;
+const MEMBERS = new Set(["manifest.json", "index.json", "oci-layout", "blobs", "blobs/sha256"]);
+const MANIFEST_TYPES = new Set(["application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"]);
+
+/**
+ * The box's image tarball names `tag` and nothing else: one manifest.json entry whose RepoTags are exactly [tag], one
+ * index.json manifest (an image, not another index) whose names are that tag, and only blobs besides. Read from the tar's
+ * own headers, never unpacked: a duplicate member, a link or anything else refuses the whole archive, so `docker load`
+ * reads exactly what this checked.
+ */
+export function checkArchive(tar: string, tag: string): void {
+  const size = boxFile(tar, 20 * 1024 ** 3).size;
+  const fd = openSync(tar, "r");
+  try {
+    const members = new Map<string, { at: number; size: number }>();
+    const head = Buffer.alloc(512);
+    for (let pos = 0; ;) {
+      if (pos + 512 > size || readSync(fd, head, 0, 512, pos) !== 512) fail("the image tarball is truncated");
+      if (head.every((x) => x === 0)) break;
+      const str = (o: number, n: number) => head.subarray(o, o + n).toString("latin1").replace(/\0.*$/s, "");
+      const len = /^[0-7]{1,11}$/.test(str(124, 12).trim()) ? parseInt(str(124, 12).trim(), 8) : fail("the image tarball has an unreadable member size");
+      const prefix = head.subarray(257, 262).toString("latin1") === "ustar" ? str(345, 155) : "";
+      const name = (prefix ? `${prefix}/${str(0, 100)}` : str(0, 100)).replace(/^\.\//, "").replace(/\/$/, "");
+      const type = str(156, 1) || "0";
+      const ok = (type === "5" && MEMBERS.has(name) && name.startsWith("blobs")) || (type === "0" && (DIGEST_ENTRY.test(name) || (MEMBERS.has(name) && !name.startsWith("blobs"))));
+      if (!ok) fail(`the image tarball holds ${name.slice(0, 120)} (type ${type}), which no image of ours has`);
+      if (members.has(name)) fail(`the image tarball holds ${name} twice`);
+      members.set(name, { at: pos + 512, size: len });
+      pos += 512 + Math.ceil(len / 512) * 512;
+    }
+    const json = (name: string) => {
+      const m = members.get(name);
+      if (!m || m.size > 1024 * 1024) return fail(`the image tarball has no ${name}`);
+      const buf = Buffer.alloc(m.size);
+      readSync(fd, buf, 0, m.size, m.at);
+      try { return JSON.parse(buf.toString("utf8")) as unknown; } catch { return fail(`the image tarball's ${name} isn't JSON`); }
+    };
+    const manifest = json("manifest.json") as { RepoTags?: unknown }[];
+    if (!Array.isArray(manifest) || manifest.length !== 1) fail("the image tarball's manifest.json holds more than one image");
+    const tags = manifest[0]!.RepoTags;
+    if (!Array.isArray(tags) || tags.length !== 1 || tags[0] !== tag) fail(`the image tarball names ${JSON.stringify(tags).slice(0, 200)}, not ${tag}`);
+    const index = json("index.json") as { manifests?: { mediaType?: unknown; annotations?: Record<string, unknown> }[] };
+    if (!Array.isArray(index?.manifests) || index.manifests.length !== 1) fail("the image tarball's index.json holds more than one image");
+    const entry = index.manifests![0]!;
+    if (!MANIFEST_TYPES.has(String(entry.mediaType))) fail(`the image tarball's index.json names a ${String(entry.mediaType).slice(0, 80)}, not an image`);
+    const a = entry.annotations ?? {};
+    const named = a["io.containerd.image.name"], ref = a["org.opencontainers.image.ref.name"];
+    if (named !== undefined && named !== tag && named !== `docker.io/${tag}`) fail(`the image tarball names ${String(named).slice(0, 200)}, not ${tag}`);
+    if (ref !== undefined && ref !== tag.split(":")[1] && ref !== tag) fail(`the image tarball names ${String(ref).slice(0, 200)}, not ${tag}`);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// CLI: node kernel/src/local-images.ts ensure <local-builds.json> <instance dir> <commit>   (ops/apply-config-work.sh)
+if (process.argv[1] && import.meta.url === new URL(`file://${resolve(process.argv[1])}`).href) {
+  const [cmd, planFile, instanceDir, commit] = process.argv.slice(2);
+  try {
+    if (cmd !== "ensure" || !planFile || !instanceDir || !commit) fail("usage: local-images.ts ensure <local-builds.json> <instance dir> <commit>");
+    const plan = JSON.parse(readFileSync(planFile!, "utf8")) as LocalBuilds;
+    if (plan.builds.length) {
+      const secrets = process.env.AIDENHQ_SECRETS_DIR ?? fail("AIDENHQ_SECRETS_DIR is not set");
+      const key = (() => { try { return readFileSync(join(secrets, "launcher_kernel_key"), "utf8").trim(); } catch { return ""; } })() || fail("no launcher_kernel_key in the secrets dir");
+      const launcher = launcherClient(process.env.AIDENHQ_LAUNCHER_URL ?? "http://10.231.0.1:8199", () => key);
+      // A launcher that isn't up yet (a fresh install, a restart) gets a minute.
+      const call: Call = async (route, body) => {
+        for (const end = Date.now() + 60_000; ;) {
+          try { return await launcher(route, body); } catch (e) {
+            if ((e as { status?: number }).status !== undefined || Date.now() > end) throw (e as { status?: number }).status !== undefined ? e : new Error("the computer launcher isn't answering");
+            await new Promise((r) => setTimeout(r, 2000));
+          }
+        }
+      };
+      const workDir = (JSON.parse(readFileSync("config/computers.json", "utf8")) as { work_dir: string }).work_dir;
+      const r = await ensureLocalImages(plan, {
+        instanceDir: instanceDir!, commit: commit!, workDir, call, docker: dockerRun,
+        store: join(resolve(process.env.AIDENHQ_DATA_DIR ?? "data"), "kernel", "local-images"),
+        log: (...a) => console.log(...a),
+      });
+      console.log(`local images: ${r.built.length} built, ${r.present.length} present`);
+    }
+  } catch (e) {
+    const msg = (e as Error).message;
+    console.error(msg.startsWith("local image:") ? msg : `local image: ${msg}`);
+    process.exit(1);
+  }
+}
+
+function dockerRun(args: string[], { timeoutMs = 120_000 }: { timeoutMs?: number } = {}): Promise<Run> {
+  return new Promise((done) => {
+    const p = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    p.stdout.on("data", (c) => (stdout = (stdout + c).slice(-TAIL)));
+    p.stderr.on("data", (c) => (stderr = (stderr + c).slice(-TAIL)));
+    const t = setTimeout(() => p.kill("SIGKILL"), timeoutMs);
+    p.on("close", (code) => { clearTimeout(t); done({ exitCode: code ?? -1, stdout, stderr }); });
+    p.on("error", (e) => { clearTimeout(t); done({ exitCode: -1, stdout, stderr: e.message }); });
+  });
+}

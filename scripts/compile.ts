@@ -19,6 +19,7 @@
 //   config/apps-node          → apps-mcp: `tailnet` in tailscale mode, where the apps' tailnet node is the instance's door, else `none`
 //   config/Caddyfile           → the `caddy` service, the public front door (only with exposure public, scripts/front-door.ts)
 //   config/module-data.json    → the apply (ops/lib/generations.sh): each data module's data_version
+//   config/local-builds.json   → the apply (kernel/src/local-images.ts): the instance repo's service images, built in a build box
 //   config/points/<module>.json → that module's own services only: the contributions to its points (spec §3.6)
 //   config/gate.json, config/cloudflared.yml → the gate and the tunnel (shared access; only with settings.edge, scripts/edge.ts)
 // `--sizes`: compile, print each crew agent's handbook bytes per section (scripts/handbook.ts) and write nothing.
@@ -177,6 +178,8 @@ writeFileSync(composeOut, dump(compose));
 writeFileSync(join(cfgOut, "modules.json"), JSON.stringify(out.catalog, null, 2) + "\n");
 syncFaces(join(cfgOut, "faces"), out.faces);
 writeFileSync(join(cfgOut, "computers.json"), JSON.stringify({ ...computers, ...hostDirs(repo) }, null, 2) + "\n");
+// The instance repo's own images (kernel/src/local-images.ts builds them in a build box before the switch), written on every compile.
+writeFileSync(join(cfgOut, "local-builds.json"), JSON.stringify(out.localBuilds, null, 2) + "\n");
 writeFileSync(join(cfgOut, "gateway.json"), JSON.stringify(out.gateway, null, 2) + "\n");
 writeFileSync(join(cfgOut, "jobcaps.json"), JSON.stringify(out.jobcaps, null, 2) + "\n");
 mkdirSync(join(cfgOut, "kernel"), { recursive: true });

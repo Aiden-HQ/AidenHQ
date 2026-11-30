@@ -1,7 +1,7 @@
 // Generated compose (spec §5.11): hostile manifests (H4, H5) fail compile or get nothing; every service is hardened.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateCompose } from "../compiler/services.ts";
@@ -46,4 +46,19 @@ test("H5: a module mounts only its own secrets, data dir and vault dir", () => {
   assert.throws(() => gen("a", { secrets: { provided: ["model_provider_key"] }, services: { run: { srv: { image: IMG, secrets: ["model_provider_key"] } } } }), /secret model_provider_key isn't one of a's own/);
   assert.throws(() => gen("a", { services: { run: { srv: { image: IMG, state: "/state" } } } }), /declare secrets.state: true/);
   assert.throws(() => gen("a", { services: { run: { srv: { image: IMG, data: ["db:/data"] } } } }), /declare services.data: true/);
+});
+
+test("an instance build context with a symlink, or an image not pinned by digest, fails compile", () => {
+  const inst = mkdtempSync(join(tmpdir(), "inst-")), m = join(inst, "modules/echo"), dir = join(m, "service");
+  mkdirSync(dir, { recursive: true });
+  const instance = { root: m, instance: { dir: inst, builder: `docker.io/moby/buildkit:v1@sha256:${"b".repeat(64)}` } };
+  const def = { services: { run: { svc: { build: "./service" } } } };
+  const refused = (dockerfile: string, why: RegExp) => { writeFileSync(join(dir, "Dockerfile"), dockerfile); assert.throws(() => gen("echo", def, instance), why); };
+  refused("FROM node:24\n", /pinned by digest: .*node:24 has no digest/);
+  refused("ARG BASE=node:24\nFROM ${BASE}\n", /an image named through a variable/);
+  refused(`FROM ${IMG}\nCOPY --from=$X /a /a\n`, /an image named through a variable/);
+  symlinkSync("/etc/passwd", join(dir, "link"));
+  refused(`FROM ${IMG}\n`, /echo: services\.run\.svc\.build: modules\/echo\/service\/link is not a regular file/);
+  unlinkSync(join(dir, "link"));
+  assert.match(String(gen("echo", def, instance).services["echo-svc"]!.image), /^aidenhq-local\/echo-svc:[0-9a-f]{16}$/);
 });

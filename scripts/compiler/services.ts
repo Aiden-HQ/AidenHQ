@@ -4,8 +4,9 @@
 // module's own network (aidenhq-mod-<module>, internal), its own egress network if it declares egress, its own secrets
 // and, if declared, its module's data dir and own vault dir. Pure: scripts/modules.ts calls it and writes nothing here.
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
+import { scanFile } from "../supply-chain/pins.ts";
 import { REMOTE_MCP_IMAGE } from "./upstream.ts";
 
 type Dict = Record<string, unknown>;
@@ -17,7 +18,41 @@ type Dict = Record<string, unknown>;
 export const LOG_ROTATION = { driver: "json-file", options: { "max-size": "20m", "max-file": "3" } };
 
 export type Share = { name: string; service: string; port: number; share: { host: string; aud?: string; default_role?: string } };
-export type Generated = { services: Record<string, Dict>; networks: Record<string, Dict>; secrets: Record<string, Dict>; roots: Record<string, Dict>; dataDirs: string[]; stateDirs: string[]; shares: Share[] };
+export type Generated = { services: Record<string, Dict>; networks: Record<string, Dict>; secrets: Record<string, Dict>; roots: Record<string, Dict>; dataDirs: string[]; stateDirs: string[]; shares: Share[]; localBuilds: LocalBuild[] };
+
+/**
+ * An instance-repo service's image (config/local-builds.json; kernel/src/local-images.ts builds it in a build box from the
+ * exact instance commit). `context` is instance-relative (`modules/<m>/<dir>`), `hash` its contextHash, `input` the cache key
+ * (builder, context hash) and `tag` the image compose runs, named by it.
+ */
+export type LocalBuild = { service: string; module: string; context: string; hash: string; input: string; tag: string };
+export type LocalBuilds = { builder: string; builds: LocalBuild[] };
+
+/**
+ * A build context's content hash, as git stores it: each file's path, whether it is executable and its bytes, in a stable
+ * order. Anything but a regular file or a directory (a symlink, a socket) is refused: git archive could not reproduce it.
+ */
+export function contextHash(dir: string): string {
+  const h = createHash("sha256");
+  const walk = (d: string) => {
+    for (const n of readdirSync(d).sort()) {
+      const p = join(d, n), st = lstatSync(p), rel = relative(dir, p);
+      if (st.isDirectory()) walk(p);
+      else if (st.isFile()) h.update(`${rel}\0${st.mode & 0o111 ? "755" : "644"}\0`).update(readFileSync(p)).update("\0");
+      else throw new Error(`${rel} is not a regular file`);
+    }
+  };
+  walk(dir);
+  return h.digest("hex");
+}
+
+/** The cache key of an instance image: the builder and the context's bytes and modes, nothing else. */
+export const localInput = (builder: string, hash: string) => createHash("sha256").update(`${builder}\0${hash}`).digest("hex");
+/** The tag compose runs an instance image by: `aidenhq-local/<service>:` and the input hash's first 16 hex. */
+export const localTag = (service: string, input: string) => `aidenhq-local/${service}:${input.slice(0, 16)}`;
+
+/** An image a Dockerfile names through a variable (`FROM ${BASE}`, `--from=$X`) can't be checked for a digest. */
+const VARIABLE_IMAGE = /^\s*(FROM\s+(?:--\S+\s+)*\S*\$|.*--from=\S*\$)/im;
 
 /**
  * What the caller (the compiler) still lets this module reach of the root stack before its kernel routes exist, from its
@@ -106,8 +141,8 @@ export function ownSecrets(def: Dict): string[] {
  * ctx.local: the module comes from a local-path marketplace source (only those may build). ctx.rootServices, rootNetworks,
  * rootSecrets: the root compose's, which a module reaches only through ctx.legacy.
  */
-export function generateCompose(name: string, def: Dict, ctx: { root: string; local: boolean; remoteMcp?: string; rootServices?: string[]; rootNetworks?: string[]; rootSecrets?: string[]; legacy?: Legacy; workDir?: string; settings?: Dict }): Generated {
-  const out: Generated = { services: {}, networks: {}, secrets: {}, roots: {}, dataDirs: [], stateDirs: [], shares: [] };
+export function generateCompose(name: string, def: Dict, ctx: { root: string; local: boolean; instance?: { dir: string; builder: string }; remoteMcp?: string; rootServices?: string[]; rootNetworks?: string[]; rootSecrets?: string[]; legacy?: Legacy; workDir?: string; settings?: Dict }): Generated {
+  const out: Generated = { services: {}, networks: {}, secrets: {}, roots: {}, dataDirs: [], stateDirs: [], shares: [], localBuilds: [] };
   const svcs = def.services;
   const where = (f: string) => `${name}: ${f}`;
   const privileged = def.privileged == null ? [] : strings(def.privileged, where("privileged"));
@@ -189,7 +224,20 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; lo
       // `.`: the module's own folder (one image built from more than one of its trees).
       const b = typeof s.build === "string" && /^\.(\/[\w./-]+)?$/.test(s.build) && noDots(s.build.slice(1)) ? resolve(ctx.root, s.build) : fail(`${at("build")} must be the module's folder or a folder in it (. or ./…)`);
       if (!(b === ctx.root || b.startsWith(ctx.root + sep)) || !existsSync(join(b, "Dockerfile"))) fail(`${at("build")}: ${s.build} has no Dockerfile in the module`);
-      Object.assign(o, { build: b, image: `aidenhq/${key}:local` });
+      if (ctx.instance) {
+        // The instance repo's code never builds on the host: a build box builds it from the instance commit (kernel/src/local-images.ts),
+        // and compose runs the tag its content names, never pulled.
+        const context = relative(ctx.instance.dir, b);
+        let hash = "";
+        try { hash = contextHash(b); } catch (e) { fail(`${at("build")}: ${context}/${(e as Error).message}`); }
+        const dockerfile = readFileSync(join(b, "Dockerfile"), "utf8");
+        const problems = scanFile(`${context}/Dockerfile`, dockerfile).problems;
+        if (VARIABLE_IMAGE.test(dockerfile)) problems.push(`${context}/Dockerfile: an image named through a variable can't be pinned by digest`);
+        if (problems.length) fail(`${at("build")}: every image its Dockerfile names must be pinned by digest: ${problems.join("; ")}`);
+        const input = localInput(ctx.instance.builder, hash), tag = localTag(key, input);
+        Object.assign(o, { image: tag, pull_policy: "never" });
+        out.localBuilds.push({ service: key, module: name, context, hash, input, tag });
+      } else Object.assign(o, { build: b, image: `aidenhq/${key}:local` });
     } else if (typeof s.image === "string" && DIGEST.test(s.image)) o.image = s.image;
     else fail(`${at("image")} must be pinned by digest (name@sha256:…)`);
     const user = s.user ?? "owner";
