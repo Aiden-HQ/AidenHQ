@@ -3,12 +3,14 @@
 // it would install moved since his dialog read the plan, and otherwise written on that base and filed as his own save.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { compile } from "../../scripts/modules.ts";
+import { inputChanges } from "../../scripts/compiler/authority.ts";
 import { createSettingsChanges } from "../src/settings-change.ts";
 
 const mods = join(dirname(fileURLToPath(import.meta.url)), "../../scripts/test/fixtures/mods");
@@ -81,4 +83,71 @@ test("a required setting instance.yaml already sets is not asked again", async (
   assert.deepEqual([asked.needsSettings, asked.settingsNeeded.map((x: any) => x.key)], [true, ["digest_days"]]);
   const plan = (await sc.libraryPlan("digest", { digest_days: 2 })) as any;
   assert.deepEqual([plan.needsSettings, plan.settingsNeeded.map((x: any) => x.key)], [undefined, ["digest_days"]]);
+});
+
+test("a marketplace module's services: the plan names the source each builds from, the install saves it, and a new source needs a fresh save", async () => {
+  process.env.AIDENHQ_SOURCES_DIR = mkdtempSync(join(tmpdir(), "sources-"));
+  // A marketplace holding `notes`, whose services build from its own folders (`worker` only once a setting turns it on).
+  const mkt = mkdtempSync(join(tmpdir(), "mkt-"));
+  const git = (...a: string[]) => execFileSync("git", ["-C", mkt, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" }).trim();
+  const manifest = { name: "notes", description: "Notes", settings: { notes_mode: { default: "cloud" } }, services: { run: { web: { build: "./web", port: 8080 }, worker: { build: "./worker", when: { notes_mode: "self-host" } } } } };
+  for (const svc of ["web", "worker"]) {
+    mkdirSync(join(mkt, "notes", svc), { recursive: true });
+    writeFileSync(join(mkt, "notes", svc, "Dockerfile"), `FROM node:24.22.3-bookworm-slim@sha256:${"d".repeat(64)}\nCOPY . /app\n`);
+  }
+  writeFileSync(join(mkt, "notes/module.yaml"), YAML.stringify(manifest));
+  writeFileSync(join(mkt, "marketplace.json"), JSON.stringify({ name: "acme", plugins: [{ name: "notes", source: "./notes" }] }));
+  git("init", "-q"); git("add", "."); git("commit", "-qm", "notes");
+  const sha = git("rev-parse", "HEAD");
+  const product = mkdtempSync(join(tmpdir(), "product-"));
+  cpSync(mods, product, { recursive: true });
+  const inst = mkdtempSync(join(tmpdir(), "inst-"));
+  const marketplaces = (at: string) => [{ name: "acme", source: { source: "url", url: mkt }, sha: at }];
+  writeFileSync(join(inst, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: ["core"], marketplaces: marketplaces(sha), settings: { timezone: "UTC", owner_name: "Sam", owner_email: "me@example.com" } }));
+  mkdirSync(join(inst, "agents"));
+  const config = mkdtempSync(join(tmpdir(), "config-"));
+  const relive = (browse = false) => { const live = compile(product, inst, { browse }); writeFileSync(join(config, "paperclip.yaml"), YAML.stringify(live.paperclip)); writeFileSync(join(config, "modules.json"), JSON.stringify(live.catalog)); return live; };
+  relive(true);
+  const written: { files: Record<string, string | null> }[] = [];
+  const sc = createSettingsChanges({
+    product, configDir: config, instanceRepo: () => "local/acme-instance",
+    main: async () => ({ base: "b".repeat(40), texts: new Map() }), tree: async (_b, to) => cpSync(inst, to, { recursive: true }),
+    task: async (id) => ({ id, identifier: "WOR-1", createdByUserId: "owner", labels: [{ name: "settings-change" }], status: "todo" }), owner: async () => "owner", filed: () => false,
+    write: async (w) => (written.push(w as never), { sha: "c".repeat(40) }),
+    file: async () => ({ id: "k-1", tier: 2, state: "approved" }),
+    credentialAccount: async () => "acct-1",
+  });
+  const plan = (await sc.libraryPlan("notes@acme")) as any;
+  const serious = plan.authority.lines.filter((l: any) => l.class === "serious").map((l: any) => l.text);
+  assert.match(serious[0], new RegExp(`^service web: builds and runs source [0-9a-f]{12} from its commit ${sha.slice(0, 12)}, in a build box$`));
+  assert.match(serious[1], /^service worker: builds and runs source/, "a service a setting turns on later is saved too");
+  await sc.install(TASK, { entry: "notes@acme", digest: plan.digest }, { board: "session" });
+  const head = YAML.parse(written[0]!.files["instance.yaml"]!);
+  const entry = head.modules.find((m: any) => m.id === "notes@acme");
+  assert.deepEqual([entry.sha, Object.keys(entry.inputs)], [sha, ["web", "worker"]]);
+  writeFileSync(join(inst, "instance.yaml"), written[0]!.files["instance.yaml"]!);
+  // The importer's compile builds exactly the saved source in the box (any builder); turning the mode on needs no new save.
+  assert.deepEqual(relive().localBuilds.builds.map((b) => [b.service, b.from?.sha, b.hash]), [["notes-web", sha, entry.inputs.web]]);
+  writeFileSync(join(inst, "instance.yaml"), YAML.stringify({ ...head, settings: { ...head.settings, notes_mode: "self-host" } }));
+  assert.deepEqual(compile(product, inst).localBuilds.builds.map((b) => b.service), ["notes-web", "notes-worker"]);
+  writeFileSync(join(inst, "instance.yaml"), written[0]!.files["instance.yaml"]!);
+  // Another saved source is the owner's line (after the reviewer), whoever files it.
+  const moved = { ...head, modules: head.modules.map((m: any) => (m.id === "notes@acme" ? { ...m, inputs: { ...m.inputs, web: "c".repeat(64) } } : m)) };
+  assert.deepEqual(inputChanges(head, moved).flatMap((d) => d.changes), [{ what: `service web: builds and runs source cccccccccccc from its commit ${sha.slice(0, 12)}, in a build box`, owner: true, ownerOnly: true }]);
+  // Nothing new listed: no update. A new version, with a new requires: the update shows the new source and what it turns on.
+  await assert.rejects(sc.libraryPlan("notes@acme"), /already runs the source its marketplace lists/);
+  writeFileSync(join(mkt, "notes/web/server.ts"), "console.log('v2')\n");
+  writeFileSync(join(mkt, "notes/module.yaml"), YAML.stringify({ ...manifest, requires: ["b"] }));
+  git("add", "."); git("commit", "-qm", "v2");
+  const v2 = git("rev-parse", "HEAD");
+  writeFileSync(join(inst, "instance.yaml"), YAML.stringify({ ...head, marketplaces: marketplaces(v2) }));
+  relive();
+  const update = (await sc.libraryPlan("notes@acme")) as any;
+  assert.ok(update.authority.lines.some((l: any) => l.text === "Also turns on b" && l.class === "serious"), JSON.stringify(update.authority.lines));
+  assert.ok(update.authority.lines.some((l: any) => new RegExp(`^service web: builds and runs source [0-9a-f]{12} from its commit ${v2.slice(0, 12)}`).test(l.text)));
+  await sc.install(TASK, { entry: "notes@acme", digest: update.digest }, { board: "session" });
+  const after = YAML.parse(written[1]!.files["instance.yaml"]!).modules.find((m: any) => m.id === "notes@acme");
+  assert.equal(after.sha, v2);
+  assert.notEqual(after.inputs.web, entry.inputs.web);
+  assert.equal(after.inputs.worker, entry.inputs.worker);
 });

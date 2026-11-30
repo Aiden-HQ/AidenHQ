@@ -1,18 +1,20 @@
 // Sharing a local module (docs/design/sharing.md): its portable content at one instance commit, exactly what a publish
-// sends. Only what a local module may hold leaves: module.yaml, its agents' AGENTS.md and skills/ (regular blobs read from
-// git at that commit, never the working tree). Memory, the owner profile, secrets and setting values never leave: they are
-// not module files, and the scan below is only a backstop for prose that copied one of them in. The preview shows the
-// result; the owner's save is bound to its digest (github's share.ts digestOf, the code host computes it the same way).
+// sends. What a module carries leaves: module.yaml, its agents' AGENTS.md, skills/ and each service's build folder, its code
+// (regular blobs read from git at that commit, never the working tree): an importer builds a service in a build box from the
+// published commit and runs only the image digest its owner saves. Memory, the owner profile, secrets and setting values never leave: they are not module files, and
+// the scan below is only a backstop for text that copied one of them in. The preview shows the result; the owner's save is
+// bound to its digest (github's share.ts digestOf, the code host computes it the same way).
 import { execFile } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import YAML from "yaml";
 import { digestOf } from "../../modules/github/service/src/share.ts";
 import { SECRET_SHAPES } from "./memory.ts";
 
 type Dict = Record<string, any>;
-export type Finding = { file: string; rule: "secret-value" | "setting-value" | "memory-fact" | "profile-fact" | "secret-shaped" | "local-reference" | "symlink" | "too-big"; detail: string };
-export type Export = { module: string; source: string; files: Record<string, string>; notShared: { path: string; why: string }[]; findings: Finding[]; isolation: "trusted" | "untrusted"; scripts: string[]; grants: Record<string, string[]>; digest: string };
+export type Finding = { file: string; rule: "secret-value" | "setting-value" | "memory-fact" | "profile-fact" | "secret-shaped" | "local-reference" | "symlink" | "too-big" | "not-portable"; detail: string };
+/** `scripts`: the code it carries (every file but module.yaml and Markdown); `builds`: its services an importer builds from it. */
+export type Export = { module: string; source: string; files: Record<string, string>; notShared: { path: string; why: string }[]; findings: Finding[]; isolation: "trusted" | "untrusted"; scripts: string[]; builds: string[]; grants: Record<string, string[]>; digest: string };
 export type ExportDeps = {
   /** The kernel's checkout of the instance repo, and the commit exported. */
   instanceDir: string; sha: string;
@@ -26,7 +28,9 @@ export type ExportDeps = {
 export class ShareRefused extends Error { status = 422; }
 
 const MAX_FILES = 100, MAX_BYTES = 512 * 1024;
-/** A skill file's path, as a publish may write it (modules/github/schemas/publish_module.json). */
+/** A file's path, as a publish may write it (modules/github/schemas/publish_module.json). */
+const PORTABLE = /^(?!.*(^|\/)\.{1,2}(\/|$))[\w.-]+(\/[\w.-]+)*$/;
+/** A skill's file. */
 const SKILL_PATH = /^skills\/[\w-][\w.-]*(\/[\w-][\w.-]*)*$/;
 
 const git = (dir: string, args: string[]) => new Promise<Buffer>((ok, no) => execFile("git", ["-C", dir, ...args], { encoding: "buffer", maxBuffer: 64 << 20, env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" } }, (e, out) => (e ? no(e) : ok(out))));
@@ -44,16 +48,16 @@ export async function exportModule(name: string, d: ExportDeps): Promise<Export>
   const listed = (await git(d.instanceDir, ["ls-tree", "-r", "-z", "--full-tree", d.sha, "--", prefix])).toString("utf8").split("\0").filter(Boolean);
   const findings: Finding[] = [];
   const notShared: { path: string; why: string }[] = [];
-  const blobs = new Map<string, string>();
+  const blobs = new Map<string, { oid: string; mode: string }>();
   for (const line of listed) {
     const [meta, path] = line.split("\t") as [string, string];
     const [mode, type, oid] = meta.split(" ");
     const rel = path.slice(prefix.length);
     if (mode === "120000") { findings.push({ file: rel, rule: "symlink", detail: "a symlink: share the file itself" }); continue; }
     if (type !== "blob") { notShared.push({ path: rel, why: "not a regular file" }); continue; }
-    blobs.set(rel, oid!);
+    blobs.set(rel, { oid: oid!, mode: mode! });
   }
-  const yamlText = blobs.has("module.yaml") ? (await git(d.instanceDir, ["cat-file", "blob", blobs.get("module.yaml")!])).toString("utf8") : undefined;
+  const yamlText = blobs.has("module.yaml") ? (await git(d.instanceDir, ["cat-file", "blob", blobs.get("module.yaml")!.oid])).toString("utf8") : undefined;
   if (yamlText === undefined) throw new ShareRefused(`modules/${name} has no module.yaml at ${d.sha.slice(0, 12)}`);
   const doc = YAML.parseDocument(yamlText);
   const def: Dict = doc.toJS() ?? {};
@@ -84,16 +88,29 @@ export async function exportModule(name: string, d: ExportDeps): Promise<Export>
     return [...(tools.write ?? []), ...(tools.destructive ?? [])].includes(t) || ct === "paperclip_tasks.self_change";
   });
 
+  // Each service's build folder (`build: ./web`, or `.` the module's own): what an importer builds must arrive exactly, so a
+  // file there that a share can't carry as it is (binary, executable) blocks the share instead of being left out.
+  const builds = Object.entries<Dict>(def.services?.run ?? {}).filter(([, x]) => typeof x?.build === "string").map(([svc]) => svc);
+  // As the compiler resolves them (`./web/./server`, `./web//server`): normalised, relative to the module's folder.
+  const contexts = Object.values<Dict>(def.services?.run ?? {}).filter((x) => typeof x?.build === "string").map((x) => posix.normalize(String(x.build)).replace(/^\.(\/|$)/, "").replace(/\/+$/, ""));
+  const built = (rel: string) => contexts.some((c) => c === "" || rel.startsWith(`${c}/`));
   const files: Record<string, string> = {};
-  for (const [rel, oid] of blobs) {
+  for (const [rel, { oid, mode }] of blobs) {
     if (rel === "module.yaml") continue;
     const handbook = /^agents\/([a-z0-9][a-z0-9-]*)\/AGENTS\.md$/.exec(rel);
-    if (!(handbook && agents.includes(handbook[1]!)) && !SKILL_PATH.test(rel)) { notShared.push({ path: rel, why: "a local module shares only module.yaml, its agents' AGENTS.md and skills/" }); continue; }
+    if (!(handbook && agents.includes(handbook[1]!)) && !SKILL_PATH.test(rel) && !built(rel)) { notShared.push({ path: rel, why: "a module shares only module.yaml, its agents' AGENTS.md, skills/ and its services' build folders" }); continue; }
+    if (!PORTABLE.test(rel)) { findings.push({ file: "(file names)", rule: "not-portable", detail: "a file name a share can't carry: letters, digits, . _ - and / only" }); continue; }
     const buf = await git(d.instanceDir, ["cat-file", "blob", oid]);
-    if (buf.includes(0)) { notShared.push({ path: rel, why: "a binary file" }); continue; }
+    // Text that doesn't round-trip as UTF-8 would publish other bytes than the module's: a binary file, as one with a NUL.
+    if (buf.includes(0) || !Buffer.from(buf.toString("utf8"), "utf8").equals(buf)) {
+      if (built(rel)) findings.push({ file: rel, rule: "not-portable", detail: "a binary file in a service's build: a share carries text files only" });
+      else notShared.push({ path: rel, why: "a binary file" });
+      continue;
+    }
+    if (mode === "100755" && built(rel)) findings.push({ file: rel, rule: "not-portable", detail: "an executable file in a service's build: a share carries no file modes, so set it in the Dockerfile (RUN chmod +x)" });
     files[rel] = buf.toString("utf8");
   }
-  const scripts = Object.keys(files).filter((p) => p.startsWith("skills/") && !p.endsWith(".md")).sort();
+  const scripts = Object.keys(files).filter((p) => !p.endsWith(".md")).sort();
   const isolation = writes || scripts.length ? "trusted" : "untrusted";
   if (isolation === "trusted") doc.set("isolation", "trusted");
   files["module.yaml"] = doc.toString({ lineWidth: 0 });
@@ -124,7 +141,7 @@ export async function exportModule(name: string, d: ExportDeps): Promise<Export>
   const bytes = Object.values(files).reduce((n, t) => n + Buffer.byteLength(t), 0);
   if (Object.keys(files).length > MAX_FILES || bytes > MAX_BYTES) findings.push({ file: "", rule: "too-big", detail: `${Object.keys(files).length} files, ${bytes} bytes: a shared module is at most ${MAX_FILES} files and ${MAX_BYTES / 1024} KB` });
   const unique = [...new Map(findings.map((f) => [`${f.file}|${f.rule}|${f.detail}`, f])).values()];
-  return { module: name, source: d.sha, files, notShared, findings: unique, isolation, scripts, grants, digest: digestOf(d.sha, files) };
+  return { module: name, source: d.sha, files, notShared, findings: unique, isolation, scripts, builds, grants, digest: digestOf(d.sha, files) };
 }
 
 /**
@@ -204,7 +221,7 @@ export function createSharing(d: {
         files: Object.keys(x.files).sort().map((path) => ({ path, bytes: Buffer.byteLength(x.files[path]!), ...(clean ? { text: x.files[path] } : {}) })),
         // What the publish deletes from the destination's folder (at the tip the save binds): the folder becomes exactly `files`.
         removes: (to.existing ?? []).filter((p) => !Object.hasOwn(x.files, p)).sort(),
-        notShared: x.notShared, findings: x.findings, isolation: x.isolation, scripts: x.scripts, grants: x.grants,
+        notShared: x.notShared, findings: x.findings, isolation: x.isolation, scripts: x.scripts, builds: x.builds, grants: x.grants,
       };
     },
     /** The owner's board save of a preview: filed and decided as his account, or refused (a new preview is needed). */

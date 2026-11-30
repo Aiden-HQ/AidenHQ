@@ -10,7 +10,7 @@ const IMG = `example.com/acme/tool:1.0@sha256:${"a".repeat(64)}`;
 const root = mkdtempSync(join(tmpdir(), "mod-"));
 mkdirSync(join(root, "srv"));
 writeFileSync(join(root, "srv", "Dockerfile"), "FROM scratch\n");
-const ctx = { root, local: true, rootServices: ["board", "control"], rootNetworks: ["backplane", "sources"], rootSecrets: ["model_provider_key", "board_internal_token"] };
+const ctx = { root, rootServices: ["board", "control"], rootNetworks: ["backplane", "sources"], rootSecrets: ["model_provider_key", "board_internal_token"] };
 const gen = (name, def, c = {}) => generateCompose(name, def, { ...ctx, ...c });
 const svc = (s, extra = {}) => ({ services: { run: { srv: { image: IMG, ...s } } }, ...extra });
 

@@ -53,7 +53,7 @@ const SETTING = /\$\{settings\.([A-Za-z0-9_]+)\}/g;
 // Local modules (the instance repo's modules/<name>/: module.yaml, agents/<key>/AGENTS.md, skills/): the owner's and the
 // agents' own. A closed allowlist of manifest keys (no roles, services, connections, apps or privileged), the fields one of
 // their agents may set (identity included: a local AGENTS.md has no frontmatter), and the fields one of their routines may set.
-export const LOCAL_MODULE_KEYS = ["name", "description", "agents", "routines", "kind", "needs", "uses", "web_search", "group", "sample"];
+export const LOCAL_MODULE_KEYS = ["name", "description", "agents", "routines", "kind", "needs", "uses", "web_search", "group", "sample", "services"];
 /** Team's own pages under #/team/ (the board's parseRoute): no teammate takes one of these keys. */
 const TEAM_PAGES = new Set(["hire", "agents", "modules", "m"]);
 const LOCAL_AGENT_FIELDS = ["name", "description", "reports_to", "model", "reasoning_effort", "timeout_sec", "connections", "max_parallel", "image", "heartbeat", "web_search", "graded", "department", "chat", "skills", "profile", "teammate"];
@@ -480,9 +480,10 @@ function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: 
   for (const r of remoteModules(instance, { ...fetch, parse: (t: string) => YAML.parse(t) })) {
     const def = r.def as Obj;
     if (out.has(r.name)) fail(`${r.name}@${r.marketplace}: a module named ${r.name} is already installed from ${out.get(r.name)!.marketplace}`);
-    if (def.apps != null || Object.values(def.services?.run ?? {}).some((s: any) => s?.build != null)) fail(`${r.name}@${r.marketplace}: apps and service builds from a remote source aren't supported yet`);
-    const pinned = pinsOf(instance).find((p) => p.name === r.name && p.marketplace === r.marketplace)?.sha;
-    out.set(r.name, { name: r.name, root: r.root, def, marketplace: r.marketplace, tier: r.tier, sha: r.at.sha, source: { url: r.market.url, path: r.market.path }, at: r.at, ...(r.author ? { author: r.author } : {}), ...(pinned ? { pinned } : {}) });
+    // Its services build in a build box from its pinned commit, and run only from the source the owner saved (generateCompose).
+    if (def.apps != null) fail(`${r.name}@${r.marketplace}: apps from a remote source aren't supported yet`);
+    const pin = pinsOf(instance).find((p) => p.name === r.name && p.marketplace === r.marketplace);
+    out.set(r.name, { name: r.name, root: r.root, def, marketplace: r.marketplace, tier: r.tier, sha: r.at.sha, source: { url: r.market.url, path: r.market.path }, at: r.at, inputs: pin?.inputs ?? {}, ...(r.author ? { author: r.author } : {}), ...(pin ? { pinned: pin.sha } : {}) });
   }
   const local = join(instanceDir, "modules");
   for (const name of existsSync(local) ? readdirSync(local).sort() : []) {
@@ -505,6 +506,9 @@ function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: 
   }
   return out;
 }
+
+/** A module's services that build from its own source (`build:`). */
+const boxBuilt = (def: Obj): string[] => Object.entries<Obj>(def.services?.run ?? {}).filter(([, x]) => x?.build != null).map(([k]) => k);
 
 /**
  * The instance's modules, closed over `requires`, in name order. A virtual capability (a name some
@@ -1089,7 +1093,9 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     const endpoints = product ? LEGACY_ENDPOINTS[name]?.to ?? [] : [];
     if (all.get(name)!.tier === "local") for (const k of Object.keys(def)) if (!LOCAL_MODULE_KEYS.includes(k)) fail(`local module ${name}: ${k} isn't allowed`);
     const isolation = isolationOf(def.isolation, `module ${name}`);
-    if (isolation === "untrusted" && (Object.keys(def.connections ?? {}).length || def.services || def.board_env)) fail(`untrusted module ${name} may not declare connections or services`);
+    // An untrusted module's services are only ones built in a build box from the source its owner saved (generateCompose):
+    // they get a service's usual isolation and reach nothing the module couldn't before.
+    if (isolation === "untrusted" && (Object.keys(def.connections ?? {}).length || def.board_env || (def.services && Object.values<Obj>(def.services.run ?? {}).some((x) => x?.build == null)))) fail(`untrusted module ${name} may not declare connections, or services other than ones built from its own source`);
     if (def.compose != null) fail(`module ${name}: compose fragments are gone; declare services: (kernel/schemas/services.json)`);
     for (const l of def.labels ?? []) { if (labelNames.has(l.name)) fail(`duplicate label: ${l.name}`); labelNames.add(l.name); paperclip.labels.push(l); }
     for (const [id, j] of Object.entries(jobcapEntries(name, def))) { if (jobcaps[id]) fail(`duplicate jobcap: ${id}`); jobcaps[id] = { ...j, module: name }; }
@@ -1234,7 +1240,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     for (const schema of Object.values(writers[name] ?? {})) secretOwner[sourceSecret(schema)] = name;
     // Its compose services, generated from `services:` (no module compose); settings substituted as compose text (no $).
     const raw = all.get(name)!.def;
-    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, local: true, ...(all.get(name)!.tier === "local" ? { instance: { dir: instanceDir, builder: BUILDER_IMAGE } } : {}), remoteMcp: join(productDir, "services/remote-mcp"), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, writes: writers[name], workDir, settings });
+    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, ...(all.get(name)!.tier === "local" ? { instance: { dir: instanceDir, builder: BUILDER_IMAGE } } : {}), ...(all.get(name)!.at ? { remote: { ...all.get(name)!.at, builder: BUILDER_IMAGE, inputs: all.get(name)!.inputs } } : {}), remoteMcp: join(productDir, "services/remote-mcp"), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, writes: writers[name], workDir, settings });
     serviceShares.push(...gen.shares);
     for (const [k, s] of Object.entries(gen.services) as [string, Obj][]) {
       if (k in (base.services ?? {})) fail(`module ${name}: its service ${k} has a root service's name`);
@@ -1642,6 +1648,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     apps: (def.apps ?? []).map((a: Obj) => a.name), ...(sha ? { revision: sha } : revision ? { revision } : {}),
     // Where it comes from and its computed tier (spec §6.5): Settings > Modules and the advisories read them.
     marketplace, tier, ...(source ? { source } : {}), ...(at ? { at } : {}), ...(author ? { author } : {}), ...(pinned ? { pinned } : {}),
+    // A marketplace module's services built in a build box: the owner saves the source each one builds from, in the Library.
+    ...(at && boxBuilt(def).length ? { builds: boxBuilt(def) } : {}),
     // A recipe (kind: recipe): what the Library shows and the install dialog plans from.
     ...(def.kind === "recipe" ? { kind: "recipe", needs: def.needs, uses: def.uses, ...(def.group ? { group: def.group } : {}), ...(def.sample ? { sample: String(def.sample) } : {}), ...recipeSchedule(def) } : {}),
     // The board's Settings: each setting's default, allowed values and the comment above it in module.yaml; `setup`, how to set

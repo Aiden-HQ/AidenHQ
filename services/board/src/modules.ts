@@ -1,4 +1,6 @@
 // The Modules tab and a module's page: the compiled catalog (config/modules.json, scripts/modules.ts) with how each module is on.
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { SettingDef } from "./settings.js";
 export type ModuleState = "core" | "on" | "dependency" | "off";
 
@@ -19,6 +21,7 @@ interface CatalogEntry {
   setup?: string;
   /** The sha instance.yaml pins this module at (`modules: [{ name, sha }]`), when it does. */
   pinned?: string | null;
+  builds?: string[];
   /** What it may write (kind and tier) and the secrets it needs, where the compile records them. */
   writes?: Record<string, { floor: number; panel?: boolean }>;
   secrets?: string[];
@@ -37,7 +40,11 @@ interface CatalogEntry {
 /** How a module change names a catalog module (D1): `name`, or `name@marketplace` for a third-party one. */
 export const moduleId = (m: { name: string; marketplace?: string }) => (m.marketplace && m.marketplace !== "aidenhq" && m.marketplace !== "local" ? `${m.name}@${m.marketplace}` : m.name);
 
-export function moduleStates(catalogJson: string) {
+/**
+ * `rebuilt`: rebuilt.json beside the generations mirror (kernel/src/local-images.ts): when each marketplace module's services
+ * were last built again here from the source its owner saved (a builder update, a new host).
+ */
+export function moduleStates(catalogJson: string, rebuilt: Record<string, { at?: string; commit?: string }> = readRebuilt()) {
   const catalog = JSON.parse(catalogJson) as CatalogEntry[];
   return catalog.map((m) => ({
     name: m.name,
@@ -57,6 +64,10 @@ export function moduleStates(catalogJson: string) {
     settings: m.settings ?? {},
     revision: m.revision?.slice(0, 7) ?? null,
     pinned: m.pinned ? m.pinned.slice(0, 7) : null,
+    /** Its services that build from its source: updated from the Library; `rebuilt`, when this host last built them again. */
+    builds: m.enabled && m.builds?.length ? m.builds : [],
+    // Only for the source it runs now: a notice from before an update or a rollback is another source's.
+    rebuilt: (m.enabled && m.pinned && rebuilt[m.name]?.commit?.startsWith(m.pinned) && rebuilt[m.name]?.at) || null,
     source: m.source ?? null,
     setup: m.setup ?? null,
     ...(m.channel ? { channel: m.channel } : {}),
@@ -76,4 +87,9 @@ export function moduleAuthority(catalogJson: string, row: { name: string; browse
     prompts: m?.prompts ?? [],
     readme: m?.readme ?? null,
   };
+}
+
+/** rebuilt.json (kernel/src/local-images.ts) in the board's read-only state folder; empty when there is none. */
+export function readRebuilt(file = join(dirname(process.env.AIDENHQ_GENERATIONS_FILE ?? "/generations/generations.jsonl"), "rebuilt.json")): Record<string, { at?: string; commit?: string }> {
+  try { return JSON.parse(readFileSync(file, "utf8")) as Record<string, { at?: string; commit?: string }>; } catch { return {}; }
 }

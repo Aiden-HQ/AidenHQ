@@ -7,7 +7,7 @@
 // Lines are built from code-chosen words and ids cleaned to [\w.:@/-], never from manifest prose, because they are shown on
 // the owner's card and in the apply log.
 import { ownSecrets } from "./services.ts";
-import { forksOf, marketplacesOf, OFFICIAL, OFFICIAL_URL } from "./sources.ts";
+import { forksOf, marketplacesOf, OFFICIAL, OFFICIAL_URL, pinsOf } from "./sources.ts";
 import { heir } from "../../kernel/src/successor.ts";
 
 type Dict = Record<string, unknown>;
@@ -662,5 +662,28 @@ export function forkChanges(base: Dict, head: Dict): ModuleDiff[] {
     else if (was.branch !== k.branch || was.upstream_pr !== k.upstream_pr) add(k.target, "fork branch or upstream_pr changes", false);
   }
   for (const k of b) if (!h.some((x) => x.target === k.target)) add(k.target, "fork → official", false);
+  return out;
+}
+
+/**
+ * The line for a marketplace module's service source the owner saves: the exact build input it runs (its build folder's
+ * content hash at that commit), built in a build box by whichever builder the product pins. One text for the apply card and
+ * the Library's install plan (kernel/src/library-plan.ts).
+ */
+export const inputLine = (svc: string, hash: string, sha: string) => `service ${id(svc)}: builds and runs source ${hash.slice(0, 12)} from its commit ${sha.slice(0, 12)}, in a build box`;
+
+/**
+ * instance.yaml source changes: each marketplace module service's saved build input (`modules: - { inputs }`) that is new or
+ * different is code that will run, so the owner's (after the reviewer), whoever files it. A dropped one is no line: the module
+ * then fails to compile until one is saved.
+ */
+export function inputChanges(base: Dict, head: Dict): ModuleDiff[] {
+  const was = new Map(pinsOf(base).map((p) => [`${p.name}@${p.marketplace}`, p.inputs ?? {}]));
+  const out: ModuleDiff[] = [];
+  for (const p of pinsOf(head)) {
+    const before = was.get(`${p.name}@${p.marketplace}`) ?? {};
+    const changes: Change[] = Object.entries(p.inputs ?? {}).filter(([svc, h]) => before[svc] !== h).map(([svc, h]) => ({ what: inputLine(svc, h, p.sha), owner: true, ownerOnly: true }));
+    if (changes.length) out.push({ module: p.name, changes, code: false });
+  }
   return out;
 }

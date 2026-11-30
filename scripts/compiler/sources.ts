@@ -334,8 +334,12 @@ export function changedFiles(a: Where, b: Where, f: Fetch): string[] {
   return out.split("\n").filter(Boolean).map((p) => (b.path ? p.slice(b.path.length + 1) : p));
 }
 
-/** A per-module pin: its commit and, when the install saved it, the source it was installed from (`{ url, path }`). */
-export type Pin = { name: string; marketplace: string; sha: string; source?: { url: string; path: string } };
+/**
+ * A per-module pin: its commit and, when the install saved it, the source it was installed from (`{ url, path }`) and the
+ * build input of each service it builds, as the owner saved them (`inputs`: each build folder's content hash at that commit;
+ * scripts/compiler/services.ts generateCompose).
+ */
+export type Pin = { name: string; marketplace: string; sha: string; source?: { url: string; path: string }; inputs?: Record<string, string> };
 /**
  * Per-module pins (`modules: - { id, sha, source? }`): the module's folder read at that commit instead of the marketplace's pin.
  * `source` (written by a Library install) is the folder it was installed from, so an installed module keeps compiling from its
@@ -356,7 +360,12 @@ export function pinsOf(instance: Dict): Pin[] {
       const path = m.source.path == null || m.source.path === "" ? "" : relPath(m.source.path, where);
       source = { url: remoteOf({ source: "url", url: m.source.url }, where, m.sha).url, path };
     }
-    out.push({ name: name!, marketplace: mkt || OFFICIAL, sha: String(m.sha), ...(source ? { source } : {}) });
+    let inputs: Pin["inputs"];
+    if (m.inputs != null) {
+      if (!isMap(m.inputs) || !mkt || mkt === OFFICIAL || !Object.entries(m.inputs).every(([k, v]) => /^[a-z][a-z0-9-]{0,40}$/.test(k) && typeof v === "string" && /^[0-9a-f]{64}$/.test(v))) throw new Error(`${where}: inputs maps a third-party module's services to the source saved for each (its build folder's content hash)`);
+      inputs = m.inputs as Record<string, string>;
+    }
+    out.push({ name: name!, marketplace: mkt || OFFICIAL, sha: String(m.sha), ...(source ? { source } : {}), ...(inputs ? { inputs } : {}) });
   }
   return out;
 }
@@ -528,7 +537,7 @@ export function browseMarketplaces(instance: Dict, f: Fetch & { parse: (s: strin
           const root = fetched(w, f, until);
           const def = (f.parse(readFileSync(join(root, "module.yaml"), "utf8")) ?? {}) as Dict;
           if (def.name !== e.name) throw new Error(`its module.yaml name is ${String(def.name)}`);
-          if (def.apps != null || Object.values(isMap(def.services) && isMap(def.services.run) ? def.services.run : {}).some((x) => isMap(x) && x.build != null)) throw new Error("apps and service builds from a remote source aren't supported");
+          if (def.apps != null) throw new Error("apps from a remote source aren't supported");
           const agents = isMap(def.agents) ? def.agents : {};
           const teammates: BrowseTeammate[] = [];
           for (const [key, entry] of Object.entries(agents)) {
