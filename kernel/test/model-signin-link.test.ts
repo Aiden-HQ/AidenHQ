@@ -13,7 +13,7 @@ import { serve } from "./helpers.ts";
 
 const HOST = "localhost:3120";
 const tokenOf = (url: string) => url.split("token=").pop();
-const signin = (id: string, label: string, paste: "code" | "key") => ({
+const signin = (id: string, label: string, paste: "code" | "key" | "address") => ({
   id, label, blurb: `${label} sign-in`,
   signedIn: () => false,
   begin: async () => ({ url: `https://${id}.example/authorize?state=s1`, paste }),
