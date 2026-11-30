@@ -15,10 +15,11 @@ sign-in. By hand: `scripts/google-auth.sh <client.json>`.
 
 ## What agents get
 
-The `google_workspace` connection. Read: `calendar_list_events`, `calendar_search_events`, `calendar_get_event`, `calendar_today`, `calendar_find_times`, `calendar_free_busy`, `calendar_check_times`,
+The `google_workspace` connection. Read: `calendar_list_events`, `calendar_search_events`, `calendar_get_event`, `calendar_find_occurrence`, `calendar_today`, `calendar_find_times`, `calendar_free_busy`, `calendar_check_times`,
 `drive_list_recent_files`, `drive_list_meeting_documents`, `drive_search_files`, `drive_read_file`, `gmail_search`,
-`gmail_read_thread`, `docs_read`, `sheets_read` (a spreadsheet's tabs, then a tab-qualified A1 range as displayed; long ranges answer `next_range`), and `gmail_inbox_new` (the inbox since the caller's cursor, automated mail set aside in
-code) with `gmail_inbox_ack` (moves that cursor). Glean finds Drive documents faster; read them here for the exact current text.
+`gmail_read_thread`, `docs_read`, `sheets_read` (a spreadsheet's tabs, then a tab-qualified A1 range as displayed; long ranges answer `next_range`). `calendar_find_occurrence` finds one occurrence by `ical_uid` and its original start (an invitation reply's
+`uid` and `recurrence_id`) and answers its `id` and `etag` (what `calendar_update_event` takes), whether you organize it, its attendees' answers, start and end
+(UTC), or `{ none: true }`. Glean finds Drive documents faster; read them here for the exact current text.
 
 Write, as you on one account (`account`, default the primary), granted only by name: `calendar_create_event`,
 `calendar_update_event`, `calendar_delete_event`, `calendar_respond`, `gmail_draft` and `gmail_send`, each a record the
@@ -40,13 +41,34 @@ the tool cannot see (an external person) is skipped, never an error; `attendees_
 to reconnect it once, and a write on it asks for that reconnect too. Turn on the Sheets and Slides APIs in the Cloud project as well
 (the setup flow's enable link now lists all six); an existing project needs that once.
 
+## Gmail events
+
+Every connected mailbox is an event source for the kernel's log (`google_workspace`, resource: the mailbox's address); there is no inbox
+tool: a routine or Intake reads the log. One reader per mailbox, on Gmail's History API every 20 seconds, from a saved History id that
+moves only after every page was read and its events are in the service's durable outbox, so a crash or a down kernel loses nothing.
+
+- `message`: sender (`author`), subject and Gmail's snippet (`text`), the labels, `thread`, and `data`: `automated` (`list`, `bulk`,
+  `auto` or `no-reply`, absent for a person's mail), `category` (Gmail's Promotions, Social, Updates or Forums, absent for the main inbox),
+  `cc_only` and, for your own mail (its labels carry `SENT`), `from_owner`. Drafts, spam, trash and an agent's own send are not events.
+- `calendar_reply`: a message whose calendar part (inline or the `invite.ics` attachment) is an iTIP REPLY or COUNTER, read in code before
+  any automated-mail check. `data`: `method`, `uid`, `recurrence_id`, `attendee`, `response`, `proposed_start`/`proposed_end` (UTC) and
+  `sender_is_attendee` (the message's sender is that attendee). Pair it with `calendar_find_occurrence`.
+- `label_change`: a change to one of your own labels (never Gmail's), one event per message per History record; `data`: `added`, `removed`.
+  On the first poll of a mailbox, every thread already labelled `Aiden` is one `label_change` (`<account>:<thread>:label:seed`), once.
+- Mail to an agent's address stays that agent's event only (below); both are read by the same poll.
+- Gmail may drop an old History id (a long outage): the feed then reads the current id, re-lists the mail since it last saved, posts what
+  is new, records a gap (a failed `gmail_feed` run in `src_meta.ingest_run`) and adopts the current id. Label changes inside the gap are lost.
+- **Reconcile.** The kernel asks the service to replay a window (`POST /reconcile { since, run }`, with the connection's key; the answer is
+  `{ posted, complete }`): the mail since `since` goes out again as events of that run, with their original ids. Mail to an agent's address is
+  left out (a replay never summons); a listing that was cut is `complete: false` and a recorded gap.
+
 ## Agent email addresses
 
 An address that lands in your Gmail and that you can send as can be an agent's own: a Workspace alias or group
 (`abotley@company.com`) or a plus-address of yours (`you+aria@company.com`). List them in the setting
 `google_agent_addresses` (`[{ agent: aria, address: abotley@company.com }]`); empty (the default) turns it all off.
 
-- **People write to the agent.** Every minute the service searches your Gmail for new mail to or cc an address (group
+- **People write to the agent.** The mail feed (above) finds new mail to or cc an address (group
   deliveries and your own sent mail included, drafts and automated mail not) and hands each message to the kernel as an
   event for that agent (`to_agent`, `entry: gmail:<account>:<address>`). A new address starts from now. When you cc an
   agent's address on your own mail, that is a summons (`from_owner`).
@@ -54,13 +76,13 @@ An address that lands in your Gmail and that you can send as can be an agent's o
   send-as check (a verified "Send mail as" entry, or a plus-address of your own). Mail you send to the address alone gets
   its answer back to you. The kernel's `prepare` call freezes
   the anchor message, the account, the address and the exact recipients before review, and `reply` sends only that.
-- **One consumer.** Mail to an agent's address is the poller's: `gmail_inbox_new` leaves it out (`dropped`
-  `agent-address`), so Intake never triages it. An address belongs to the first connected account (the primary first)
-  that can send as it; while none can (its "Send mail as" entry is unverified, or Gmail's answer is unavailable), its mail
-  stays in the feed, and a failed lookup fails that account's feed call instead.
+- **One consumer.** Mail to an agent's address is that agent's event only, never a `message`, so Intake never triages it. An address
+  belongs to the first connected account (the primary first) that can send as it; while none can (its "Send mail as" entry is unverified),
+  its mail is the mailbox's own `message`, and while Gmail's answer is unavailable the poll waits rather than guess. Mail from before an
+  address was switched on is the mailbox's own too.
 - **Provenance.** Every agent send, `gmail_send` included, is recorded durably and stamped with an `X-AidenHQ-Token`
   header. An unclear failure is reconciled against the account's sent mail before any retry, and a stamped message that
-  comes back through the poller is dropped, so an agent's own send is never read as your words.
+  comes back through the feed is dropped, so an agent's own send is never read as your words.
 
 ## New installs
 

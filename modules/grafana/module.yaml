@@ -5,7 +5,7 @@ requires:
 # Its sign-in on the board (the board's point, modules/board/schemas/signins.json).
 contributes:
   board.signins:
-    - { id: grafana, label: Grafana, status_url: "http://grafana-mcp:8087/auth/status", connect_url: /grafana/connect, callback: /grafana/callback,
+    - { id: grafana, label: Grafana, status_url: "http://grafana-mcp:8087/auth/status", connect_url: /grafana/connect, callback: /grafana/callback, redirect: register,
         missing: "The Engineers can't read logs and metrics until it is.", stopped: "The Engineers can't read logs and metrics.",
         secrets: [ { secret: grafana_url, when: { grafana_source: cloud } } ] }
 settings:

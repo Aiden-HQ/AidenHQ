@@ -106,7 +106,7 @@ Your task starts from a conversation holding the owner's ask. Their words are th
 
 ## Declines, double bookings, time away, holds, setting up
 
-When someone declines, a double booking appears, the owner is away, a hold is needed, or the owner asks you to set up their hours (or on first install): `references/declines-and-setup.md` has the rules.
+For a decline or a proposed new time, a double booking, time away, a hold, or setting up the owner's hours (when asked, or at first install): `references/declines-and-setup.md` has the rules.
 
 ## What to say
 

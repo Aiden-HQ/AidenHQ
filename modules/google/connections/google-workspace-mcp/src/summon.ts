@@ -1,6 +1,6 @@
 // The summon contract for an agent's email address (kernel/src/summon.ts; module.yaml `summon:`): POST /summon/context, /prepare,
 // /reply and /react, with the connection's key.
-//   context  the thread, oldest first, as the poller's events saw it (ids are the event ids);
+//   context  the thread, oldest first, as the mail feed's events saw it (ids are the event ids);
 //   prepare  resolves and FREEZES the reply: the anchor message, the account, the send-as-verified From address and the exact
 //            reply-all recipients, from the anchor alone. The kernel stores the payload in the reviewed record;
 //   reply    sends exactly that payload (never recipients from the call), From the frozen address, once per `key`;

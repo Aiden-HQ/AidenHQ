@@ -51,7 +51,7 @@ describe("module.yaml: the write tools are reviewed records", () => {
   it("tags every calendar, Gmail, Docs, Sheets and Slides write destructive, and only gmail_label unreviewed", () => {
     expect(list("destructive").sort()).toEqual(["calendar_create_event", "calendar_delete_event", "calendar_respond", "calendar_update_event", "docs_write", "gmail_draft", "gmail_label", "gmail_send", "sheets_write", "slides_write"]);
     expect(list("unreviewed")).toEqual(["gmail_label"]);
-    expect(list("write")).toEqual(["gmail_inbox_ack"]);
+    expect(list("write")).toEqual([]);
   });
 });
 

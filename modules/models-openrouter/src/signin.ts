@@ -82,7 +82,7 @@ export function createSignin(deps: SigninDeps, o: { fetchImpl?: typeof fetch } =
   return {
     id: "openrouter",
     label: "OpenRouter",
-    blurb: "Pay as you go through OpenRouter, with zero data retention. Paste a key you have, or make one at openrouter.ai/settings/keys. It goes into the vault, read only by the kernel's model gateway.",
+    blurb: "Pay per use with one key, with zero data retention. Use any model and switch whenever you like. Make a key at openrouter.ai/settings/keys (add a little credit first).",
     async begin(account, origin) {
       // Connect needs a callback OpenRouter takes: https, or localhost on any port; elsewhere the paste field leads. The origin is
       // empty when the page's Host matched none this listener accepts: no callback, so the paste field leads rather than throwing.

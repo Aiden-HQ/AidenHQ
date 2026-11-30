@@ -45,14 +45,16 @@ export function sharedCopies(root = repo) {
   // node_modules, no registry), so its service can't import @aidenhq/sdk from npm.
   "kernel/sdk/src/fence.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/fence.ts"],
   // The module MCP endpoint (tools and a Fleet page view): ship's, the Maintainer's and code review's.
-  "modules/ship/service/src/mcp.ts": ["modules/maintainer/service/src/mcp.ts", "modules/code-review/service/src/mcp.ts", "modules/sessions/service/src/mcp.ts", "modules/design/service/src/mcp.ts", "modules/server-manager/service/src/mcp.ts", "modules/aria/service/src/mcp.ts"],
+  "modules/ship/service/src/mcp.ts": ["modules/maintainer/service/src/mcp.ts", "modules/code-review/service/src/mcp.ts", "modules/sessions/service/src/mcp.ts", "modules/design/service/src/mcp.ts", "modules/server-manager/service/src/mcp.ts", "modules/aria/service/src/mcp.ts", "modules/intake/service/src/mcp.ts"],
   // The Fleet pages' shared kit (the common styles and bridge script), inlined into each module's page.html when it is served (mcp.ts pageHtml).
-  ...Object.fromEntries(["page-kit.css", "page-kit.js"].map((f) => [`services/shared/${f}`, [`modules/ship/service/src/${f}`, `modules/maintainer/service/src/${f}`, `modules/code-review/service/src/${f}`, `modules/design/service/src/${f}`, `modules/server-manager/service/src/${f}`, `modules/aria/service/src/${f}`]])),
+  ...Object.fromEntries(["page-kit.css", "page-kit.js"].map((f) => [`services/shared/${f}`, [`modules/ship/service/src/${f}`, `modules/maintainer/service/src/${f}`, `modules/code-review/service/src/${f}`, `modules/design/service/src/${f}`, `modules/server-manager/service/src/${f}`, `modules/aria/service/src/${f}`, `modules/intake/service/src/${f}`]])),
   // The box's one MCP client (code mode): the agent-base image's /opt/aidenhq/lib/tools.ts, which the in-box `aidenhq` CLI and a
   // session's generated tool files import (the ui-review engine imports @aidenhq/sdk/tools-client).
   "kernel/sdk/src/tools-client.ts": ["services/computer/images/agent-base/lib/tools.ts"],
   // The one way a source sends its events to the kernel's log, copied until @aidenhq/sdk exports it in a published version.
-  "kernel/sdk/src/event-send.ts": ["modules/github/service/src", "modules/slack/connections/slack-live/src", "modules/telegram/connections/telegram-live/src", "modules/whatsapp/connections/whatsapp-live/src", "modules/google/connections/google-workspace-mcp/src", "modules/apps-platform/apps-mcp/src"].map((d) => `${d}/aidenhq-sdk/event-send.ts`),
+  "kernel/sdk/src/event-send.ts": ["modules/github/service/src", "modules/slack/connections/slack-live/src", "modules/telegram/connections/telegram-live/src", "modules/whatsapp/connections/whatsapp-live/src", "modules/google/connections/google-workspace-mcp/src", "modules/apps-platform/apps-mcp/src", "modules/intake/service/src"].map((d) => `${d}/aidenhq-sdk/event-send.ts`),
+  // The event selector, copied the same way: Intake's rules match items with the kernel's own matcher.
+  "kernel/sdk/src/selector.ts": ["modules/intake/service/src/aidenhq-sdk/selector.ts"],
   // A change's tests (the secret scan, supply chain, lint, tests and build), run the same for a change request on this server.
   ...Object.fromEntries(["tests.sh", "history.sh"].map((f) => [`modules/github/checks/${f}`, [`modules/codehost-local/checks/${f}`]])),
   // How GitHub check results are read: the merge gate, which the kernel imports (through codehost-local) from the checkout with no service install.

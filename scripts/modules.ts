@@ -255,7 +255,8 @@ export function grantEntry(key: string, a: Obj, routines: Obj = {}) {
   // A recipe's routine also carries its tools: a run of it gets only those (the kernel's admission).
   const own = Object.entries(routines).filter(([, r]: [string, Obj]) => runs(r) && (r.model || r.reasoning_effort || r.tools));
   return {
-    name: a.name, models, graded: a.graded === true, ...(a.jobcaps?.length ? { jobcaps: a.jobcaps } : {}), ...(a.feedback_for ? { feedback_for: a.feedback_for } : {}),
+    // The module that declares it: a module's code works the tasks its own agents made (kernel modtasks.ts).
+    name: a.name, ...(a.module ? { module: a.module } : {}), models, graded: a.graded === true, ...(a.jobcaps?.length ? { jobcaps: a.jobcaps } : {}), ...(a.feedback_for ? { feedback_for: a.feedback_for } : {}),
     profile: a.profile ?? "crew", ...(a.reports_to ? { reports_to: a.reports_to } : {}), ...(a.engine ? { engine: a.engine } : {}), ...(a.engines ? { engines: a.engines } : {}), ...(a.model ? { model: a.model.replace(/^openrouter\//, "") } : {}), ...(a.reasoning_effort ? { effort: a.reasoning_effort } : {}),
     max_parallel: a.max_parallel ?? 1, ...(a.web_search ? { web_search: a.web_search } : {}), ...(own.length ? { routines: Object.fromEntries(own.map(([k, r]) => [k, { ...(r.model ? { model: r.model.replace(/^openrouter\//, "") } : {}), ...(r.reasoning_effort ? { effort: r.reasoning_effort } : {}), ...(r.tools ? { tools: r.tools, ...(r.web ? { web: true } : {}) } : {}) }])) } : {}),
     // Teams (expandTeams): the team record's members and routing weights; a member's team record key and repo preferences.
@@ -1980,6 +1981,28 @@ export function signinOf(name: string, def: Obj): { auth?: Obj; pair?: Obj } | u
   return Object.keys(out).length ? out : undefined;
 }
 
+/**
+ * A module's `calls:` (connection -> [tools]): the tools of other modules' connections its own code calls through the kernel's
+ * proxy with its own token, as an agent's grant (Intake's service clears the `Aiden` label with google_workspace.gmail_label).
+ * Each is a tagged tool of that connection; `conn?` is dropped while no enabled module serves it. A write runs through the
+ * kernel's write records like an agent's.
+ */
+export function callsOf(name: string, def: Obj, paperclip: Obj, token: string): Record<string, string[]> | undefined {
+  if (def.calls == null) return undefined;
+  const at = `module ${name}: calls`;
+  if (typeof def.calls !== "object" || Array.isArray(def.calls)) fail(`${at} maps a connection to a list of its tools`);
+  if (!(def.generated_secrets ?? []).includes(token)) fail(`${at}: its code calls with its own token (generated_secrets: [${token}])`);
+  const out: Record<string, string[]> = {};
+  for (const [raw, tools] of Object.entries<unknown>(def.calls)) {
+    const conn = raw.replace(/\?$/, ""), c = paperclip.mcp_servers?.[conn];
+    if (!c) { if (raw.endsWith("?")) continue; fail(`${at}.${conn}: no enabled module serves that connection`); }
+    const tagged = [...c.tools.read, ...c.tools.write, ...(c.tools.destructive ?? [])];
+    if (!Array.isArray(tools) || !tools.length || tools.some((t) => !tagged.includes(t))) fail(`${at}.${conn} is a list of its tools (${tagged.slice(0, 6).join(", ")}…)`);
+    out[conn] = [...(tools as string[])];
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function kernelModuleTable(defs: Obj, settings: Obj = {}, paperclip: Obj = {}) {
   const out: Obj = {};
   const declared = new Set(KERNEL_FACT_TYPES);
@@ -2055,11 +2078,13 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, paperclip: Obj 
     }
     const label = displayName(name, def);
     const signin = signinOf(name, def);
+    const calls = callsOf(name, def, paperclip, token ?? "");
     const e = {
       ...(label ? { label } : {}),
       ...(roles.length ? { roles } : {}), ...(facts ? { facts } : {}), ...(stages ? { stages } : {}), ...(journeys ? { journeys } : {}), ...(subscribes ? { subscribes } : {}), ...(privileged.length ? { privileged } : {}), ...(codehost != null ? { codehost } : {}),
       // A module that generates its own `<module>_token` is known to the kernel by it (whoami): its roles are the kernel.* ones it requests, none otherwise.
       ...((def.generated_secrets ?? []).includes(token) ? { token } : {}),
+      ...(calls ? { tools: calls } : {}),
       ...(bd != null ? { board: { url: String(bd.url), auth_secret: String(bd.auth) } } : {}),
       ...(signin ? { signin } : {}),
       ...(jt != null ? { jobtools: { url: String(jt.url), auth_secret: String(jt.auth), ops: [...jt.ops] } } : {}),

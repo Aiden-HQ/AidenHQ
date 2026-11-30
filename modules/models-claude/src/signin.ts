@@ -9,18 +9,7 @@ import type { AdapterDeps } from "../../../kernel/src/gateway/providers.ts";
 import type { ProviderError } from "../../../kernel/sdk/src/provider.ts";
 import { CLAUDE_BOX, createRunner, MANAGE_URL, PICKS, startClaudeBox } from "./adapter.ts";
 
-/**
- * The model step's sign-in (task 0.7: kernel/src/gateway/providers.ts Signin, SigninResult and SigninDeps, which the kernel
- * passes in with this provider's adapter's `probe`). Kept here in that shape until lane 0's copy is on this branch.
- */
-type SigninResult = { ok: true; account?: string } | { ok: false; why: string; retry?: true; link?: { label: string; href: string } };
-export interface Signin {
-  id: string; label: string; blurb: string;
-  privacy?: { text: string; links: { label: string; href: string }[] };
-  begin(account: string, origin: string): Promise<{ url: string; paste: "address" | "code" | "key" | null }>;
-  finish(account: string, pasted: string): Promise<SigninResult>;
-  signedIn(): boolean;
-}
+import type { Signin, SigninResult } from "../../../kernel/src/gateway/providers.ts";
 
 /** The vault entry naming the signed-in account (its email): never a token. */
 export const ACCOUNT = "claude_account";
@@ -58,10 +47,10 @@ export function createSignin(deps: AdapterDeps & { probe?(): Promise<true | Prov
   return {
     id: "claude",
     label: "Claude",
-    blurb: "Sign in with your Claude plan (Pro, Max, or a Team or Enterprise seat with Claude Code). Claude Code runs on your server with your own login.",
+    blurb: "Sign in with the plan you already pay for (Pro, Max, or a Team or Enterprise seat). Agents use Claude models, within your plan's limits.",
     privacy: {
-      text: "With Claude, your agents' prompts, code, tool results and screenshots go to Anthropic under your Claude plan's consumer terms (no zero data retention). While \"Help improve Claude\" is on, Anthropic may train on them and keep them for up to five years; we recommend turning it off.",
-      links: [{ label: "Claude privacy controls (Help improve Claude)", href: "https://claude.ai/settings/data-privacy-controls" }],
+      text: "Your prompts, code, tool results and screenshots go to Anthropic under its consumer terms.",
+      links: [{ label: "How to turn off training", href: "https://claude.ai/settings/data-privacy-controls" }],
     },
     async begin(account) {
       await startBox();

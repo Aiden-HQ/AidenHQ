@@ -14,13 +14,10 @@ export function errorKind(code: string): ErrorKind | undefined {
   if ((ERROR_KINDS as string[]).includes(code)) return code as ErrorKind;
   return VENDOR_CODES[code];
 }
+// The ChatGPT Codex backend's (modules/models-chatgpt): the plan's Codex limit, and a plan without Codex.
 const VENDOR_CODES: Record<string, ErrorKind> = {
-  subscription_sharing_usage_limit_exceeded: "quota",
-  subscription_sharing_user_not_eligible: "ineligible",
-  subscription_sharing_unsupported_capability: "unsupported",
-  subscription_sharing_usage_unavailable: "unavailable",
-  subscription_sharing_user_unavailable: "unavailable",
-  subscription_sharing_invalid_user: "auth",
+  usage_limit_reached: "quota",
+  usage_not_included: "ineligible",
 };
 
 /** An input or output item, as the Responses format has it (reasoning items kept as they came). */

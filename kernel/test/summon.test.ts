@@ -32,7 +32,7 @@ test("matchSummons: cc, cc:, @ and Name@AidenHQ, word-bounded; a plain mention o
 async function rig(o: { on?: boolean; ctx?: string } = {}) {
   let t = Date.parse("2026-11-28T10:00:00Z");
   const grants = { agents: { "ag-aria": { key: "aria" }, "ag-cos": { key: "chief-of-staff", roles: ["kernel.fleet-admin"] }, "ag-tri": { key: "triage", tools: { slack: ["read"] } } } as Record<string, any>,
-    routine_events: { r1: { key: "slack-triage", agent: "ag-tri", live: true, selector: { connection: "slack", resource: "*", kind: ["message"] } } } as Record<string, any>, events_contract: 2 };
+    routine_events: { r1: { key: "slack-triage", agent: "ag-tri", live: true, selector: { connection: "slack", resource: "*", kind: ["message"] } } } as Record<string, any> };
   const modules = { modules: {
     slack: { roles: ["kernel.events", "kernel.attest-owner"], label: "Slack", summon: { connection: "slack", url: "http://slack-live:8089/summon", auth_secret: "k" } },
     rogue: { roles: ["kernel.events"] },

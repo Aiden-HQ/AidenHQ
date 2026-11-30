@@ -419,6 +419,11 @@ export function createWrites({ records, registry, connections, secret, resolver,
       executing.delete(r.id);
     }
   }
+  /**
+   * How the record was decided, for its executor: `approve` only when the AI reviewer approved it (`code` its reason code, so a
+   * fail-open approval reads `fail_open`), `owner` when the owner decided, `none` when it ran without a review (Tier 0).
+   */
+  const reviewOf = (r: Rec): { decision: "approve" | "owner" | "none"; code: string | null } => ({ decision: r.via === "review" ? "approve" : r.decided_by ? "owner" : "none", code: r.review_code ?? null });
   async function executeOnce(r: Rec, k: Kind | undefined): Promise<void> {
     if (r.kind === CONN_TOOL) {
       const o = await replay(r).catch((e: Error) => ({ ok: false, text: e.message }));
@@ -430,10 +435,10 @@ export function createWrites({ records, registry, connections, secret, resolver,
     }
     const own = inProcess(k);
     if (own) {
-      const o = await own.execute({ id: r.id, kind: r.kind, args: r.args, digest: r.digest, idempotency_key: r.id, ...(r.task ? { task: r.task } : {}), ...(r.identifier ? { identifier: r.identifier } : {}) }).catch((e: Error) => ({ ok: false, text: e.message }));
+      const o = await own.execute({ id: r.id, kind: r.kind, args: r.args, digest: r.digest, idempotency_key: r.id, review: reviewOf(r), ...(r.task ? { task: r.task } : {}), ...(r.identifier ? { identifier: r.identifier } : {}) }).catch((e: Error) => ({ ok: false, text: e.message }));
       return void outcomeOf(r.id, o.ok, o.text, (o as { objects?: string[] }).objects);
     }
-    await call(k!, "execute", { id: r.id, kind: r.kind, args: r.args, digest: r.digest, idempotency_key: r.id, tier: r.tier, ...(r.task ? { task: r.task } : {}), ...(r.identifier ? { identifier: r.identifier } : {}) }).catch((e: Error & { code?: string }) => {
+    await call(k!, "execute", { id: r.id, kind: r.kind, args: r.args, digest: r.digest, idempotency_key: r.id, tier: r.tier, review: reviewOf(r), ...(r.task ? { task: r.task } : {}), ...(r.identifier ? { identifier: r.identifier } : {}) }).catch((e: Error & { code?: string }) => {
       // The request was sent and its answer was lost (cut off mid-body, headers never arrived, or a timeout): the executor may
       // have started it, so the record stays claimed for its outcome (or reconcile's status read), never called not executed.
       if (e.code === "cut_off") return void log("write's execute answer was lost: left to its outcome", { record: r.id, kind: r.kind });

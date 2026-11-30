@@ -101,7 +101,7 @@ export type Route =
   | { kind: "brief" }
   | { kind: "help" }
   /** `back`: where Done returns (#/setup/<module>?return=library:<entry> from the Library's "Connect first"). */
-  | { kind: "setup"; module: string; change?: boolean; back?: string };
+  | { kind: "setup"; module: string; change?: boolean; path?: "advanced"; back?: string };
 
 /** My day's Done column: cards shown before "Show more". */
 const DONE_PAGE = 10;
@@ -254,7 +254,7 @@ function parseRoute(): Route {
     const p = new URLSearchParams(query);
     const ret = p.get("return") ?? "";
     const back = ret === "scheduled" ? "#/tasks/scheduled" : /^library:[a-z0-9][a-z0-9@-]{0,126}$/.test(ret) ? `#/fleet/library?entry=${encodeURIComponent(ret.slice(8))}` : undefined;
-    return { kind: "setup", module: setup[1]!, ...(p.get("change") === "1" ? { change: true } : {}), ...(back ? { back } : {}) };
+    return { kind: "setup", module: setup[1]!, ...(p.get("change") === "1" ? { change: true } : {}), ...(p.get("path") === "advanced" ? { path: "advanced" as const } : {}), ...(back ? { back } : {}) };
   }
   if (path === "brief") return { kind: "brief" };
   if (path === "help") return { kind: "help" };
@@ -1220,7 +1220,7 @@ export function App({ updateIn }: { updateIn?: string | null }) {
       )}
       {route.kind === "run" && <Suspense fallback={null}><RunPage key={route.id} id={route.id} onClose={closeOverlay} onSignIn={signInNeeded} /></Suspense>}
       {route.kind === "help" && <Help onClose={closeOverlay} />}
-      {route.kind === "setup" && <SetupFlow key={route.module} module={route.module} change={route.change} onDone={route.back ? () => go(route.back!) : closeOverlay} onSignIn={signInNeeded} />}
+      {route.kind === "setup" && <SetupFlow key={`${route.module}:${route.path ?? ""}`} module={route.module} change={route.change} path={route.path} onDone={route.back ? () => go(route.back!) : closeOverlay} onSignIn={signInNeeded} />}
       {creating && (
         <NewTask
           board={board}

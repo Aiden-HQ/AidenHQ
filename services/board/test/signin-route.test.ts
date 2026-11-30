@@ -1,0 +1,64 @@
+import { expect, it } from "bun:test";
+import { exposureOf, resolveRoute, type Redirect } from "../src/signin-route.js";
+
+// The one resolver Connect, the setup steps' {redirect_url} and the start share: exposure x the vendor's declared redirect.
+const boards = { public: "https://203.0.113.5", tailscale: "https://aiden.tail1234.ts.net", cloudflare: "https://board.example.com" };
+const via = (redirect: Redirect, exposure: keyof typeof boards | "local", more: { namedHost?: boolean; remembered?: string; signedBefore?: boolean; paste?: boolean; host?: string } = {}) => {
+  const board = exposure === "local" ? undefined : new URL(boards[exposure]);
+  return resolveRoute({ redirect, board, host: more.host ?? (board ? board.host : "localhost:3121"), signedBefore: false, ...more }).via;
+};
+
+it("names the exposure from the board's own address", () => {
+  expect(exposureOf(undefined)).toBe("local");
+  expect(exposureOf(new URL(boards.public))).toBe("public");
+  expect(exposureOf(new URL(boards.tailscale))).toBe("tailscale");
+  expect(exposureOf(new URL(boards.cloudflare))).toBe("cloudflare");
+});
+
+it("returns to the board's callback in every exposure with an https address, for a vendor that registers it", () => {
+  for (const e of ["public", "tailscale", "cloudflare"] as const) expect(via("register", e)).toBe("callback");
+  expect(via("register", "local")).toBe("loopback");
+});
+
+it("keeps loopback for a vendor whose client takes only that", () => {
+  for (const e of ["public", "tailscale", "cloudflare", "local"] as const) expect(via("loopback", e)).toBe("loopback");
+});
+
+it("uses a hand-made client's callback only for a new sign-in or once its list is known to hold it", () => {
+  expect(via("preregistered", "tailscale")).toBe("callback"); // new: the setup steps show the callback
+  expect(via("preregistered", "tailscale", { signedBefore: true })).toBe("loopback"); // connected before: its client lists loopback
+  expect(via("preregistered", "tailscale", { signedBefore: true, remembered: boards.tailscale })).toBe("callback");
+  expect(via("preregistered", "tailscale", { remembered: "http://localhost:3121" })).toBe("loopback");
+  expect(via("preregistered", "tailscale", { remembered: "https://old.example.com" })).toBe("loopback"); // the board moved
+});
+
+it("sends a hand-made client that lists only the board's callback back to the board, never to loopback", () => {
+  expect(via("preregistered", "tailscale", { signedBefore: true, remembered: boards.tailscale, host: "localhost:3121" })).toBe("none");
+  expect(via("preregistered", "tailscale", { signedBefore: true, remembered: boards.tailscale, paste: true })).toBe("none");
+});
+
+it("treats a vendor that refuses an IP address per vendor, by exposure", () => {
+  expect(via("preregistered", "public", { namedHost: true })).toBe("loopback");
+  expect(via("preregistered", "cloudflare", { namedHost: true })).toBe("callback");
+  expect(via("register", "public")).toBe("callback"); // a registering vendor takes the exact URI it was given
+});
+
+it("signs Slack in on the callback once its app lists it: new sign-ins on a named board, loopback for IPs and for apps made before", () => {
+  // Slack: preregistered + named_host; its app manifest lists the board callback beside loopback.
+  expect(via("preregistered", "tailscale", { namedHost: true })).toBe("callback");
+  expect(via("preregistered", "cloudflare", { namedHost: true })).toBe("callback");
+  expect(via("preregistered", "public", { namedHost: true })).toBe("loopback");
+  expect(via("preregistered", "tailscale", { namedHost: true, signedBefore: true })).toBe("loopback"); // an app made before lists loopback only
+  expect(via("preregistered", "local", { namedHost: true })).toBe("loopback");
+});
+
+it("lands a sign-in from the tunnel on the board itself, never on a name this browser may not reach", () => {
+  for (const r of ["register", "preregistered", "loopback"] as const) expect(via(r, "tailscale", { host: "localhost:3121" })).toBe("loopback");
+});
+
+it("starts a fresh paste attempt when the owner chooses it, except where the vendor takes https only", () => {
+  expect(via("register", "tailscale", { paste: true })).toBe("loopback");
+  expect(via("https", "tailscale", { paste: true })).toBe("callback");
+  expect(via("https", "tailscale", { host: "localhost:3121" })).toBe("none");
+  expect(via("https", "local")).toBe("none");
+});

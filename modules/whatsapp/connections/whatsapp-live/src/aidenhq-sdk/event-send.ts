@@ -72,11 +72,16 @@ export async function flushEvents<T extends SourceEventLike>(
 ): Promise<{ sent: number; left: number; retryAfterMs?: number }> {
   const held = store.load();
   if (!held.length) return { sent: 0, left: 0 };
-  const r = await sendEvents(post, held);
-  const gone = new Set([...r.sent, ...r.refused.map((x) => x.id)]);
+  // One event per id a pass (a live one and its replay share an id, and the kernel answers by id): the other goes next pass.
+  const key = (e: T) => `${e.id}\0${String(e.replay ?? "")}`;
+  const seen = new Set<string>(), batch = held.filter((e) => !seen.has(e.id) && Boolean(seen.add(e.id)));
+  const r = await sendEvents(post, batch);
+  // Exactly the events this pass sent are removed; one stored meanwhile, or held back above, stays.
+  const ids = new Set([...r.sent, ...r.refused.map((x) => x.id)]);
+  const gone = new Set(batch.filter((e) => ids.has(e.id)).map(key));
   let left = held.length;
   if (gone.size) {
-    const rest = store.load().filter((e) => !gone.has(e.id));
+    const rest = store.load().filter((e) => !gone.has(key(e)));
     store.save(rest);
     left = rest.length;
   }

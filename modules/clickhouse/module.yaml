@@ -5,7 +5,7 @@ requires:
 # Its sign-in on the board (the board's point, modules/board/schemas/signins.json).
 contributes:
   board.signins:
-    - { id: clickhouse, label: ClickHouse, status_url: "http://clickhouse-mcp:8088/auth/status", connect_url: /clickhouse/connect, callback: /clickhouse/callback,
+    - { id: clickhouse, label: ClickHouse, status_url: "http://clickhouse-mcp:8088/auth/status", connect_url: /clickhouse/connect, callback: /clickhouse/callback, redirect: register,
         missing: "The Engineers can't query it until it is.", stopped: "The Engineers can't query it." }
 settings:
   # ClickHouse Cloud's hosted MCP server: the same for every organization. Override only for a non-standard host.

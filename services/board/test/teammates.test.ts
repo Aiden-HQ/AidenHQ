@@ -99,7 +99,7 @@ describe("teammates", () => {
     const routes = welcomeRoutes({ accounts, store, marker: join(mkdtempSync(join(tmpdir(), "welcome-")), "welcome-sent") });
     const finish = routes.find((r) => r.method === "POST")!;
     const get = routes.find((r) => r.method === "GET")!;
-    expect(await get.handle([] as never, undefined, who("owner"), "")).toEqual({ finished: false, modelReady: true, recoveryKeyWaiting: false });
+    expect(await get.handle([] as never, undefined, who("owner"), "")).toEqual({ finished: false, modelReady: true });
     expect(await finish.handle([] as never, {}, who("owner"), "")).toEqual({ ok: true });
     expect(await finish.handle([] as never, {}, who("owner"), "")).toEqual({ ok: true });
     expect(store.meta("welcome_finished")).toBeTruthy();

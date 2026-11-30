@@ -212,3 +212,10 @@ test("a per-module pin is official only on the official repository's main; one o
   assert.equal(authorityDiff("crm", { name: "crm" }, { name: "crm" }, false, undefined, { head: `aidenhq pinned at ${onMain.slice(0, 12)}` }).changes.some((c) => c.owner), false);
 });
 
+
+test("a tool a module's code gains on another connection (calls:) is the owner's; dropping one hands out nothing", () => {
+  const withCalls = with_({ calls: { google_workspace: ["gmail_label"] } });
+  assert.equal(authority(withCalls), true);
+  assert.equal(authority(with_({ calls: { google_workspace: ["gmail_label", "gmail_send"] } }), false, withCalls), true);
+  assert.equal(authority(base, false, withCalls), false);
+});
