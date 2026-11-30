@@ -77,6 +77,7 @@ const loop = startLoop({
   // closed one gone() hasn't ended or settled (a task close the kernel refused is retried until it lands).
   busy: (repo, open) => (state.all() as Kept[]).some((a) => a.repo.toLowerCase() === repo.toLowerCase() && (open.has(a.number) ? !a.hold || (a.hold.kind === "stalled" && !!a.hold.onChange) || !!a.reportStale || !!a.closing?.length : !ended(a) || !!a.closing?.length || !a.tasksClosed)),
   openers: () => github("GET", "openers"),
+  sweep: (repo) => github("POST", "sweep", { repo }, 300_000).then((r) => { if (r.thrown) throw new Error(String(r.thrown.message)); return r; }),
   recover: ciRecover({ gh, log }),
   // Every PR but Dependabot's: the hand-off (or a task's own PR) and its rounds (handoff.ts, rounds.ts), on GitHub through the same routes.
   adopted: adoptedPass({

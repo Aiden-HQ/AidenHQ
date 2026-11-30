@@ -1,6 +1,7 @@
 // Ship's watch: the open PRs of the product repo and of every repo ship works, and of every other repo whose entry has Dependabot on
 // (those get only the Dependabot task), read with one GraphQL list read per repo (github's OPEN_PRS_QUERY) when something changed:
-// followFeed() reads the github change feed's events (the kernel's log) and passes each repo an event names.
+// followFeed() reads the github change feed's events (the kernel's log) and passes each repo an event names. Once a day it also has
+// github sweep the head branches of closed or merged PRs (sweepDaily).
 // - A Dependabot PR whose checks have finished becomes one task for the platform-engineer role (kernel POST /v1/tasks), closed
 //   again once the PR is merged or closed. A green one under `failing` goes through the round like any PR (adopted as a bump: handoff.ts).
 // - Every other PR goes to one engine (adopted.ts: intake, then rounds.ts round()), the fleet's own (one the code host opened for
@@ -35,6 +36,8 @@ export type LoopOptions = {
    * state, a merge record's outcome, a cooldown) or a closed one whose end isn't recorded yet (a task close or wake that failed).
    * Its repo is then read again after RECHECK_MS. */
   busy?: (repo: string, open: Set<number>) => boolean;
+  /** One repo's branch sweep, on github's /internal/ship/sweep (branch-sweep.ts): the head branches of its closed or merged PRs. */
+  sweep: (repo: string) => Promise<{ deleted: string[]; kept: { branch: string; why: string }[] }>;
   /** A PR's CI recoveries (ci-recover.ts), with the repo's slice of the loop's state. */
   recover: ((repo: string, pr: Json, state: Json, save: () => void) => Promise<Recovery>) & { rerunRed?: (repo: string, pr: Json, state: Json, save: () => void) => Promise<boolean> };
   /** The one engine (adopted.ts): every open PR but Dependabot's, with the task that opened it (if one did), and the PRs that left. */
@@ -56,6 +59,7 @@ const PAGE_MAX = 50, PAGE_MIN = 5, FAST_PAGE_MS = 3_000, GROW_AFTER_MS = 10 * 60
 const timedOut = (g: Json) => g.status === 502 || g.status === 504 || (g.status < 300 && !g.body?.data?.repository?.pullRequests) || /time ?out|timed out/i.test(String(g.body?.errors?.[0]?.message ?? ""));
 /** How long a CI re-run that came due still keeps its repo read again: a slow pass may reach it after its due time. */
 const RETRY_GRACE_MS = 5 * 60_000;
+const DAY_MS = 24 * 3_600_000;
 const rollupOf = (pr: Json) => pr.commits?.nodes?.[0]?.commit?.statusCheckRollup;
 const isDependabot = (pr: Json) => pr.author?.__typename === "Bot" && /^(app\/)?dependabot(\[bot\])?$/.test(pr.author?.login ?? "") && pr.isCrossRepository === false;
 function dependabotDue(pr: Json, which: "off" | "failing" | "all") {
@@ -76,7 +80,7 @@ const writeJson = (f: string, v: Json) => { writeFileSync(`${f}.tmp`, JSON.strin
 export function startLoop(o: LoopOptions) {
   const log = o.log ?? (() => {});
   const gh = (method: string, path: string, body?: unknown) => o.gh(method, path, body, { background: true });
-  const stateFile = join(o.cacheDir, "loop.json");
+  const stateFile = join(o.cacheDir, "loop.json"), sweepFile = join(o.cacheDir, "sweep.json");
   async function kernel(method: string, path: string, body?: unknown): Promise<Json> {
     const r = await fetch(`${o.kernelUrl}${path}`, { method, headers: { authorization: `Bearer ${o.key}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
     const json = await r.json().catch(() => ({}));
@@ -203,7 +207,31 @@ export function startLoop(o: LoopOptions) {
     o.adopted.begin();
     return (await scan(r.repo, r.duties, r.dependabot ?? "all", readJson(stateFile, {}))).next;
   }
-  return { tick, pass, repos: o.repos.map((r) => r.repo) };
+  /**
+   * The daily branch sweep, once every 24 h across restarts (the last run is sweep.json's `at`, its own file because a PR pass
+   * writes loop.json whole while a sweep runs; every apply restarts ship): each
+   * repo ship works (`all`, not a Dependabot-only one), as ship's own request. Opting in is the repo's own "Automatically delete head
+   * branches"; a repo without it costs one read. A failed repo is logged and waits for tomorrow.
+   */
+  let sweeping = false;
+  async function sweepDaily(at: number) {
+    const last = readJson(sweepFile, {}).at;
+    if (sweeping || (typeof last === "number" && at - last < DAY_MS)) return;
+    sweeping = true;
+    try { await sweepAll(at); } finally { sweeping = false; }
+  }
+  async function sweepAll(at: number) {
+    for (const { repo, duties } of o.repos) {
+      if (duties !== "all") continue;
+      if (o.paused?.()) return;
+      try {
+        const r = await o.sweep(repo);
+        if (r.deleted.length || r.kept.length) log("branches swept", { repo, deleted: r.deleted.length, kept: r.kept.map((k) => `${k.branch}: ${k.why}`).slice(0, 10) });
+      } catch (e) { log("branch sweep failed", { repo, err: String((e as Error).message).slice(0, 300) }); }
+    }
+    writeJson(sweepFile, { at });
+  }
+  return { tick, pass, sweepDaily, repos: o.repos.map((r) => r.repo) };
 }
 
 type Duty = { duties: "all" | "dependabot"; dependabot: "off" | "failing" | "all" };
@@ -266,6 +294,8 @@ export function followFeed(loop: ReturnType<typeof startLoop>, o: { feed(after?:
           try { const next = await loop.pass(repo); if (next === undefined) due.delete(repo); else due.set(repo, now() + next); }
           catch (e) { due.set(repo, now() + RETRY_MS); log("PR check failed", { repo, err: String((e as Error).message).slice(0, 300) }); }
         }
+        // Not awaited: a long sweep never holds the PR passes (sweepDaily runs one sweep at a time itself).
+        if (!o.paused()) void loop.sweepDaily(now()).catch((e) => log("branch sweep failed", { err: String((e as Error).message).slice(0, 300) }));
       } finally { busy = false; }
     }
   }

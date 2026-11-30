@@ -88,7 +88,7 @@ access.onWrite((_method, path) => { const m = /^\/repos\/([^/]+\/[^/?]+)(\/[^?]*
 access.withCaller("feed", () => feed.start());
 startTidy({ cacheDir, log });
 const ship = shipRoutes({
-  gh: access.rest, decision: handle.shipDecision, gate: reviewGate, cacheDir,
+  gh: access.rest, decision: handle.shipDecision, gate: reviewGate, cacheDir, log,
   // A head's check runs from the feed's snapshot while it is fresh, instead of a second read of the same list.
   checkRuns: (repo, sha) => feed.checkRuns(repo, sha),
   allowed: (repo) => mergeable(repo, fleetOrg, env.PRODUCT_REPO || undefined, listed),

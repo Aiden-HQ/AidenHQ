@@ -48,6 +48,7 @@ const startPrWatch = (o) => {
   } };
   const comments = o.comments ?? [];
   return startLoop({
+    sweep: async () => ({ deleted: [], kept: [] }),
     openers: async () => (existsSync(prTasks(o.cacheDir)) ? JSON.parse(readFileSync(prTasks(o.cacheDir), "utf8")) : {}),
     recover: ciRecover({ gh: o.gh, log() {} }),
     adopted: adoptedPass({
@@ -124,7 +125,7 @@ test("a Dependabot PR becomes one task once its checks finish and closes with it
 
 // The behaviours ported from the runner, against one fake GitHub and kernel: each case is one agent PR (acme/app#N, task ACME-N).
 const redChecks = (extra = {}) => ({ state: "FAILURE", contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", databaseId: 77, name: "test", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { workflowRun: { databaseId: 500 } }, ...extra }] } });
-async function rig(t, { taskStatus = "in_progress", behind = 0, steps = [{ name: "Build" }], job, jobRerun = () => 201, update = 202, updateBody, updateByMethod, wakeFails = 0, closeFails = 0, commentFails = 0, refTip, branchUses, tasks, records = [], merge = () => [422, { message: "refused" }], record = () => ({}), settings, reviewGate = undefined, mainBefore, mainChecks, rerun = () => 204, restRuns, jobRead = () => undefined, gigRun, listingStatus, listingThrow, redRerun = false } = {}) {
+async function rig(t, { taskStatus = "in_progress", behind = 0, steps = [{ name: "Build" }], job, jobRerun = () => 201, update = 202, updateBody, updateByMethod, wakeFails = 0, closeFails = 0, commentFails = 0, tasks, records = [], merge = () => [422, { message: "refused" }], record = () => ({}), settings, reviewGate = undefined, mainBefore, mainChecks, rerun = () => 204, restRuns, jobRead = () => undefined, gigRun, listingStatus, listingThrow, redRerun = false } = {}) {
   const woke = [], gh = [], merges = [];
   const kernel = await listen(async (req, res) => {
     let body = "";
@@ -212,15 +213,6 @@ async function rig(t, { taskStatus = "in_progress", behind = 0, steps = [{ name:
       if (r?.throw) throw r.throw; // a POST that never gets an answer (a timeout, a quota refusal)
       return { status: r, body: {} };
     }
-    // A branch delete's guards: the ref is still the PR's head, and no other open PR uses the branch (so the delete is allowed).
-    const ref = path.match(/^\/repos\/acme\/app\/git\/ref\/heads\/(.+)$/);
-    if (ref) {
-      const tip = refTip?.(ref[1]);
-      if (tip?.throw) throw tip.throw;
-      const sha = typeof tip === "string" ? tip : open.find((p) => p.headRefName === ref[1])?.headRefOid ?? "moved";
-      return { status: 200, body: { ref: `refs/heads/${ref[1]}`, object: { sha } } };
-    }
-    if (method === "GET" && path.startsWith("/repos/acme/app/pulls?state=open")) return { status: 200, body: branchUses?.() ?? [] };
     if (method === "PATCH" && closeFails-- > 0) return { status: 502, body: {} };
     if (method === "POST" && /^\/repos\/acme\/app\/issues\/\d+\/comments$/.test(path) && commentFails-- > 0) return { status: 502, body: {} };
     return { status: 200, body: {} };
@@ -249,7 +241,7 @@ test("a cancelled task's PR is left open with its branch and noted once; a done 
   seen(e.cacheDir, [2, 3], old);
   await e.watch.tick(); await e.watch.tick();
   assert.equal(e.gh.filter((g) => g === "PATCH /repos/acme/app/pulls/2").length, 1, "done, unmerged and old: closed once");
-  assert.ok(e.gh.includes("DELETE /repos/acme/app/git/refs/heads/b2"));
+  assert.ok(!e.gh.some((g) => g.startsWith("DELETE")), "its branch is the daily sweep's, never deleted by the close");
   assert.ok(!e.gh.includes("PATCH /repos/acme/app/pulls/3"), "a merge of it is in flight: left alone");
 });
 
@@ -663,7 +655,7 @@ test("a green task's PR is adopted on its task and ship files its merge once per
   notePrTask(two.cacheDir, "https://github.com/acme/app/pull/8", { task: "ACME-7", branch: "b8" });
   two.set([two.agentPr(7), pr(8, { author: { __typename: "Bot", login: "aidenhq" }, checks: "PENDING" })]);
   await two.watch.tick();
-  assert.ok(two.gh.includes("PATCH /repos/acme/app/pulls/7") && two.gh.includes("DELETE /repos/acme/app/git/refs/heads/b7"), "the task's older PR is closed once it publishes a newer one");
+  assert.ok(two.gh.includes("PATCH /repos/acme/app/pulls/7") && !two.gh.some((g) => g.startsWith("DELETE")), "the task's older PR is closed once it publishes a newer one");
   assert.deepEqual([two.merges.length, two.woke.length], [0, 0], "the superseded PR files and wakes nothing");
 });
 
@@ -1041,30 +1033,6 @@ test("a superseded PR's wedged check is neither re-run nor reported", async (t) 
 
 
 
-// A done task's cleanup closes the PR and would delete the branch: a tip that moved since this PR's head, any open PR on the
-// branch, or a read that failed keeps the branch (deleting one that may be in use is unrecoverable).
-test("a done task's PR whose head branch moved since its head is closed but never branch-deleted", async (t) => {
-  // The branch's tip is a successor's push, not this PR's head any more: a delete would destroy that work.
-  const c = await rig(t, { taskStatus: "done", refTip: () => "h4-successor" });
-  const old = new Date(Date.now() - 31 * 60_000).toISOString();
-  c.set([c.agentPr(4, { headRefOid: "h4" })]);
-  seen(c.cacheDir, [4], old);
-  await c.watch.tick();
-  assert.equal(c.gh.filter((g) => g === "PATCH /repos/acme/app/pulls/4").length, 1, "the done PR is still closed");
-  assert.ok(!c.gh.includes("DELETE /repos/acme/app/git/refs/heads/b4"), "a moved tip keeps the branch");
-  // Any open PR still using the branch keeps it too, and so does a read that failed.
-  const shared = await rig(t, { taskStatus: "done", branchUses: () => [{ number: 9 }] });
-  shared.set([shared.agentPr(6)]);
-  seen(shared.cacheDir, [6], old);
-  await shared.watch.tick();
-  assert.ok(!shared.gh.includes("DELETE /repos/acme/app/git/refs/heads/b6"), "another open PR on the branch keeps it");
-  const blind = await rig(t, { taskStatus: "done", refTip: () => ({ throw: new Error("timeout") }) });
-  blind.set([blind.agentPr(7)]);
-  seen(blind.cacheDir, [7], old);
-  await blind.watch.tick();
-  assert.ok(!blind.gh.some((g) => g.startsWith("DELETE")), "a branch whose tip could not be read is not deleted");
-});
-
 // Two PRs from one task into different bases are different proposals: the task's newer PR into main does not supersede its PR
 // into a release branch (closing it would take a release back out of the train).
 test("a PR into another base is not closed as superseded by the task's newer PR into main", async (t) => {
@@ -1094,7 +1062,7 @@ test("an adopted PR is still closed as superseded by the same task's newer PR on
   c.set([c.agentPr(92), pr(93, { headRefName: "b93", author: { __typename: "Bot", login: "aidenhq" } })]);
   await c.watch.tick();
   assert.ok(c.gh.includes("PATCH /repos/acme/app/pulls/92"), "the older PR is closed as superseded");
-  assert.ok(c.gh.includes("DELETE /repos/acme/app/git/refs/heads/b92"), "and its branch goes with it");
+  assert.ok(!c.gh.some((g) => g.startsWith("DELETE")), "its branch is left to the daily sweep");
 });
 
 // self-review: a run GitHub already took a re-run for is not asked again when another run at the head was refused.
@@ -1206,7 +1174,7 @@ test("the change feed drives the passes: every repo once at the start, then a re
   const passed = [], log = [];
   const due = 3 * RETRY_MS;
   const next = { "acme/app": due };
-  const loop = { repos: ["acme/app", "other/lib"], pass: async (r) => { passed.push(r); if (r === "other/lib" && log.length === 0) { log.push(1); throw new Error("GitHub 502"); } return next[r]; } };
+  const loop = { sweepDaily: async () => {}, repos: ["acme/app", "other/lib"], pass: async (r) => { passed.push(r); if (r === "other/lib" && log.length === 0) { log.push(1); throw new Error("GitHub 502"); } return next[r]; } };
   const queue = [];
   let seq = 0;
   const feed = followFeed(loop, { now: () => t, paused: () => paused, feed: async (after) => after === undefined ? { events: [], next: seq, gap: false } : { events: queue.splice(0).map((e) => ({ seq: ++seq, ...e })), next: seq, gap: false } });
@@ -1301,4 +1269,23 @@ test("a list page that times out is retried at half the size, the size is kept, 
   full = true;
   await m.watch.tick();
   assert.equal(JSON.parse(readFileSync(join(m.cacheDir, "loop.json"), "utf8"))["acme/app"].pageSize, 12, "a quick full page doubles it once the cooldown passed");
+});
+
+test("the daily branch sweep runs once a day across restarts, for the repos ship works, and never while paused", async () => {
+  const cacheDir = mkdtempSync(join(tmpdir(), "sweep-"));
+  const swept = [];
+  let paused = false, t = 10 * 24 * 3_600_000;
+  const mk = () => startLoop({ repos: [{ repo: "acme/app", duties: "all" }, { repo: "acme/bots", duties: "dependabot" }, { repo: "acme/lib", duties: "all" }], kernelUrl: "", key: "", cacheDir, gh: async () => ({ status: 200, body: {} }), openers: async () => ({}), recover: async () => ({}), adopted: {}, paused: () => paused,
+    sweep: async (repo) => { swept.push(repo); if (repo === "acme/app") throw new Error("GitHub 502"); return { deleted: [], kept: [] }; } });
+  paused = true;
+  await mk().sweepDaily(t);
+  assert.deepEqual(swept, [], "paused: nothing is swept and no run is recorded");
+  paused = false;
+  await mk().sweepDaily(t);
+  assert.deepEqual(swept.splice(0), ["acme/app", "acme/lib"], "every repo ship works; a Dependabot-only repo is skipped; a failed repo doesn't stop the rest");
+  assert.equal(JSON.parse(readFileSync(join(cacheDir, "sweep.json"), "utf8")).at, t, "the last run is persisted");
+  await mk().sweepDaily(t + 23 * 3_600_000); // a restarted ship: not due
+  assert.deepEqual(swept, []);
+  await mk().sweepDaily(t + 25 * 3_600_000);
+  assert.equal(swept.length, 2, "due again after a day");
 });

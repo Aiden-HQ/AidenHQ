@@ -207,13 +207,8 @@ export function adoptedPass(o: AdoptedOptions) {
     if (c.status >= 300) { o.log("task's PR not closed: retried next pass", { pr: view.url, task, status: c.status }); return true; }
     o.state.put({ ...a, hold: { kind: "stopped", reason: why, at: new Date().toISOString() } });
     await o.gh("POST", `/repos/${view.repo}/issues/${view.number}/comments`, { body: withFooter(why, "Ship") });
-    // The branch goes only while it is still at this PR's head and no open PR uses it (a read that fails keeps it).
-    const [owner] = view.repo.split("/");
-    const ref = await o.gh("GET", `/repos/${view.repo}/git/ref/heads/${pr.headRefName}`).catch(() => undefined);
-    const uses = await o.gh("GET", `/repos/${view.repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${pr.headRefName}`)}`).catch(() => undefined);
-    const keep = !ref || ref.status >= 300 || String(ref.body?.object?.sha ?? "") !== view.head || !uses || uses.status >= 300 || (uses.body ?? []).length > 0;
-    const d = keep ? undefined : await o.gh("DELETE", `/repos/${view.repo}/git/refs/heads/${pr.headRefName}`, { expectTask: task });
-    o.log("task's PR closed", { pr: view.url, task, branchDeleted: !!d && d.status < 300 });
+    // Its branch is the daily sweep's (loop.ts sweepDaily, github's branch-sweep.ts): never deleted here.
+    o.log("task's PR closed", { pr: view.url, task });
     return true;
   };
   /**
