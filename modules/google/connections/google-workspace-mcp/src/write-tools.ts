@@ -2,10 +2,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { MultiWorkspace } from "./accounts.js";
+import type { DocsOp, SheetsOp, SlidesOp } from "./docs-writes.js";
 import type { Attendee } from "./workspace.js";
 
 /** The write methods a workspace may have (a fixture workspace has none). */
-export type Writer = Partial<Pick<MultiWorkspace, "createEvent" | "updateEvent" | "deleteEvent" | "respondToEvent" | "gmailDraft" | "gmailSend" | "gmailLabel">>;
+export type Writer = Partial<Pick<MultiWorkspace, "createEvent" | "updateEvent" | "deleteEvent" | "respondToEvent" | "gmailDraft" | "gmailSend" | "gmailLabel" | "docsWrite" | "sheetsWrite" | "slidesWrite">>;
 type Run<W> = <A extends { account?: string }>(name: string, fn: (ws: W, a: A) => Promise<unknown>) => (a: A) => Promise<CallToolResult>;
 
 /** `ws`'s write method `k`, bound to it; a workspace without it (fixture mode) refuses the tool. */
@@ -93,6 +94,63 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
     "gmail_send",
     { description: "Send an email as you (a new message, or a reply in thread_id). Reviewed before it runs.", inputSchema: mail, annotations: rw },
     run("gmail_send", (ws, a: Mail) => method(ws, "gmailSend", "gmail_send")(message(a), a.account)),
+  );
+  // Docs, Sheets and Slides: one tool per product, its `change` a strict union on `op`, so the reviewer reads the operation,
+  // the account, the exact target and the content. Text and cells are literals (Sheets values are stored RAW).
+  const doc = z.string().min(5).max(2000);
+  const cell = z.union([z.string().max(50_000), z.number(), z.boolean(), z.null()]);
+  const grid = z.array(z.array(cell).min(1).max(200)).min(1).max(2000).refine((g) => JSON.stringify(g).length <= 90_000, "over 90,000 characters in all: split it into several writes");
+  const slides = z.array(z.object({ title: z.string().min(1).max(500), body: z.string().max(10_000).optional() }).strict()).min(1).max(50).refine((s) => JSON.stringify(s).length <= 90_000, "over 90,000 characters in all: split it into several writes");
+  const tab = z.string().max(200).optional().describe("The tab to change (id or title from docs_read); required when the document has several tabs");
+  server.registerTool(
+    "docs_write",
+    {
+      description:
+        "Write Google Docs as you. create: a new Doc in My Drive from `markdown` (headings, lists and bold become formatting). append: add `text` at the end of a tab of an existing Doc. replace_text: replace every literal, case-sensitive `find` with `replacement` in one tab of an existing Doc (answers occurrences_changed). Answers the id and link. Reviewed before it runs.",
+      inputSchema: {
+        change: z.discriminatedUnion("op", [
+          z.object({ op: z.literal("create"), title: z.string().min(1).max(500), markdown: z.string().min(1).max(90_000) }).strict(),
+          z.object({ op: z.literal("append"), document: doc, text: z.string().min(1).max(90_000), tab_id: tab }).strict(),
+          z.object({ op: z.literal("replace_text"), document: doc, find: z.string().min(1).max(10_000), replacement: z.string().max(90_000), tab_id: tab }).strict(),
+        ]),
+        account: writeAccount,
+      },
+      annotations: rw,
+    },
+    run("docs_write", (ws, a: { change: DocsOp; account?: string }) => method(ws, "docsWrite", "docs_write")(a.change, a.account)),
+  );
+  server.registerTool(
+    "sheets_write",
+    {
+      description:
+        "Write Google Sheets as you; values are stored as typed literals (never run as formulas). create: a new Sheet in My Drive, optionally with `values` (rows) from A1. update: write `values` into `range`, an exact rectangle ('Tab'!A1:C3) the size of `values`. append: add `values` as new rows after the table at `range` ('Tab'!A1); answers the range written. Answers the id and link. Reviewed before it runs.",
+      inputSchema: {
+        change: z.discriminatedUnion("op", [
+          z.object({ op: z.literal("create"), title: z.string().min(1).max(500), values: grid.optional() }).strict(),
+          z.object({ op: z.literal("update"), spreadsheet: doc, range: z.string().min(3).max(500), values: grid }).strict(),
+          z.object({ op: z.literal("append"), spreadsheet: doc, range: z.string().min(3).max(500), values: grid }).strict(),
+        ]),
+        account: writeAccount,
+      },
+      annotations: rw,
+    },
+    run("sheets_write", (ws, a: { change: SheetsOp; account?: string }) => method(ws, "sheetsWrite", "sheets_write")(a.change, a.account)),
+  );
+  server.registerTool(
+    "slides_write",
+    {
+      description:
+        "Write Google Slides as you. create: a new deck in My Drive with one Title and body slide per entry of `slides`. append: add such slides to the end of an existing deck. Answers the id, link and new slide ids. Reviewed before it runs.",
+      inputSchema: {
+        change: z.discriminatedUnion("op", [
+          z.object({ op: z.literal("create"), title: z.string().min(1).max(500), slides }).strict(),
+          z.object({ op: z.literal("append"), presentation: doc, slides }).strict(),
+        ]),
+        account: writeAccount,
+      },
+      annotations: rw,
+    },
+    run("slides_write", (ws, a: { change: SlidesOp; account?: string }) => method(ws, "slidesWrite", "slides_write")(a.change, a.account)),
   );
   server.registerTool(
     "gmail_label",

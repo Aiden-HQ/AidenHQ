@@ -65,3 +65,12 @@ describe("connectionsView: which connection a sign-in belongs to", () => {
     expect(of("slack_live")).toBeNull();
   });
 });
+
+describe("the Google reconnect line", () => {
+  it("names the permissions the account lacks, not a fixed list", () => {
+    const google = { client: true, accounts: [{ email: "me@work.com", primary: true, state: "ok", since, missing: ["documents", "drive.file", "presentations", "calendar.events.freebusy"] }] };
+    const v = connectionStatus({ ...row("google_workspace", null), google } as never, can);
+    expect(v.reason).toContain("write Docs, write Slides as you");
+    expect(v.reason).not.toContain("send email");
+  });
+});

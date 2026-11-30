@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { needsOwner } from "./aidenhq-sdk/needs.js";
 import { type AuthStatus, FREEBUSY, GoogleAuthError, GoogleClient, type StoredCredentials, WRITE_SCOPE } from "./google.js";
 import { blocksOf, checkTimes, DEFAULT_HOURS, DEFAULT_STRETCH, DEFAULT_STRETCH_HOURS, HISTORY_DAYS, hhmm, inferHours, locationsOf, minutes, type AttendeeFreebusy, type AttendeeStatus, findTimes, type FindTimesArgs, type FoundTimes, LOOKBACK_MS, type LocationDay, type PersonInput, type PersonView, windowOf } from "./find-times.js";
+import type { DocsOp, SheetsOp, SlidesOp } from "./docs-writes.js";
 import { type DriveFile, type DriveSearch, type EventInput, type MailInput, type NormalizedEvent, type SendUpdates, Workspace, type Attendee } from "./workspace.js";
 import { apiNotEnabled, enableRedo, type Redo } from "./google-errors.js";
 import { validZone } from "./zones.js";
@@ -51,10 +52,21 @@ export function readCredentials(path: string, forWrite = false): CredentialsFile
 /** The scope that lets an account's inbox be read (gmail.modify, the current consent, covers it too). */
 const GMAIL_READ = "gmail.readonly";
 
+/** What each scope lets the owner's agents do, for the reconnect message. */
+const SCOPE_WORDS: Record<string, string> = {
+  [WRITE_SCOPE.gmail]: "Gmail drafts, sends and labels",
+  [WRITE_SCOPE.files]: "creating Google Docs",
+  [WRITE_SCOPE.calendar]: "calendar changes",
+  [GMAIL_READ]: "reading Gmail",
+  [WRITE_SCOPE.docs]: "writing Google Docs",
+  [WRITE_SCOPE.sheets]: "writing Google Sheets",
+  [WRITE_SCOPE.slides]: "writing Google Slides",
+};
+
 /** The account's sign-in lacks the scope a write (or the inbox feed's read) needs (connected before Google writes, or unticked at consent): a reconnect grants it. */
 export class ScopeMissing extends Error {
   constructor(readonly scope: string, readonly account: string) {
-    super(`Google (${account}) hasn't allowed ${scope === WRITE_SCOPE.calendar ? "calendar changes" : scope === GMAIL_READ ? "reading Gmail" : "Gmail drafts, sends and labels"} yet: the owner reconnects Google once to grant it`);
+    super(`Google (${account}) hasn't allowed ${SCOPE_WORDS[scope] ?? scope} yet: the owner reconnects Google once to grant it`);
   }
 }
 
@@ -570,6 +582,10 @@ export class MultiWorkspace {
     return this.firstThat(account, (w) => w.readFile(id, maxChars));
   }
 
+  readSheet(input: string, range?: string, maxChars?: number, account?: string) {
+    return this.firstThat(account, (w) => w.readSheet(input, range, maxChars));
+  }
+
   readDoc(input: string, tabId?: string, maxChars?: number, account?: string) {
     return this.firstThat(account, (w) => w.readDoc(input, tabId, maxChars));
   }
@@ -604,6 +620,18 @@ export class MultiWorkspace {
 
   respondToEvent(id: string, response: "accepted" | "declined" | "tentative", account?: string) {
     return this.write(account, WRITE_SCOPE.calendar, (w) => w.respondToEvent(id, response));
+  }
+
+  docsWrite(op: DocsOp, account?: string) {
+    return this.write(account, op.op === "create" ? WRITE_SCOPE.files : WRITE_SCOPE.docs, (w) => w.docsWrite(op));
+  }
+
+  sheetsWrite(op: SheetsOp, account?: string) {
+    return this.write(account, WRITE_SCOPE.sheets, (w) => w.sheetsWrite(op));
+  }
+
+  slidesWrite(op: SlidesOp, account?: string) {
+    return this.write(account, WRITE_SCOPE.slides, (w) => w.slidesWrite(op));
   }
 
   async gmailDraft(m: MailInput, account?: string) {

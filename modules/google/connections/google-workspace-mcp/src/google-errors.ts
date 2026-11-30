@@ -9,8 +9,8 @@ export interface Redo {
 }
 
 const CONSOLE = "https://console.cloud.google.com";
-/** One link that turns on every API the product uses (Docs reads multi-tab documents). */
-export const ENABLE_APIS = `${CONSOLE}/flows/enableapi?apiid=calendar-json.googleapis.com,drive.googleapis.com,gmail.googleapis.com,docs.googleapis.com`;
+/** One link that turns on every API the product uses (Docs reads multi-tab documents; Sheets and Slides are written and read). */
+export const ENABLE_APIS = `${CONSOLE}/flows/enableapi?apiid=calendar-json.googleapis.com,drive.googleapis.com,gmail.googleapis.com,docs.googleapis.com,sheets.googleapis.com,slides.googleapis.com`;
 
 /** A client ID starts with its Cloud project's number. */
 const projectOf = (clientId: string | undefined) => /^(\d+)-/.exec(clientId ?? "")?.[1];
@@ -62,7 +62,7 @@ export function explainGoogle(code: string | undefined, description?: string): s
 export function explainApi(status: number, body: { error?: { message?: string; status?: string } | string; error_description?: string } | undefined): string {
   const e = body?.error;
   const message = typeof e === "string" ? [e, body?.error_description].filter(Boolean).join(": ") : (e?.message ?? "");
-  if (apiNotEnabled(message)) return `A Google API isn't turned on in your project: Calendar, Drive, Gmail and Docs all need to be. (Google said: ${message})`;
+  if (apiNotEnabled(message)) return `A Google API isn't turned on in your project: Calendar, Drive, Gmail, Docs, Sheets and Slides all need to be. (Google said: ${message})`;
   return message ? `Google said: ${message}` : `Google answered ${status}`;
 }
 

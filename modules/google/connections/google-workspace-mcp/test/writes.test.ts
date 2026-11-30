@@ -28,7 +28,10 @@ function google(routes: Record<string, unknown>) {
     if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
     const method = init?.method ?? "GET";
     const ifMatch = (init?.headers as Record<string, string> | undefined)?.["if-match"];
-    calls.push({ method, url, ...(typeof init?.body === "string" ? { body: JSON.parse(init.body) } : {}), ...(ifMatch ? { ifMatch } : {}) });
+    const raw = typeof init?.body === "string" ? init.body : undefined;
+    // A multipart upload is kept as text under `raw`.
+    const body = raw?.startsWith("--") ? { raw } : raw ? JSON.parse(raw) : undefined;
+    calls.push({ method, url, ...(body ? { body } : {}), ...(ifMatch ? { ifMatch } : {}) });
     const key = `${method} ${url.pathname}`;
     if (!(key in routes)) return new Response(`no route ${key}`, { status: 404 });
     return routes[key] === null ? new Response(null, { status: 204 }) : Response.json(routes[key]);
@@ -45,8 +48,8 @@ const mime = (raw: string) => Buffer.from(raw, "base64url").toString("utf8");
 describe("module.yaml: the write tools are reviewed records", () => {
   const yaml = readFileSync(join(import.meta.dirname, "../../../module.yaml"), "utf8");
   const list = (tag: string) => (new RegExp(`^\\s+${tag}: \\[([^\\]]*)\\]`, "m").exec(yaml)?.[1] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  it("tags every calendar and Gmail write destructive, and only gmail_label unreviewed", () => {
-    expect(list("destructive").sort()).toEqual(["calendar_create_event", "calendar_delete_event", "calendar_respond", "calendar_update_event", "gmail_draft", "gmail_label", "gmail_send"]);
+  it("tags every calendar, Gmail, Docs, Sheets and Slides write destructive, and only gmail_label unreviewed", () => {
+    expect(list("destructive").sort()).toEqual(["calendar_create_event", "calendar_delete_event", "calendar_respond", "calendar_update_event", "docs_write", "gmail_draft", "gmail_label", "gmail_send", "sheets_write", "slides_write"]);
     expect(list("unreviewed")).toEqual(["gmail_label"]);
     expect(list("write")).toEqual(["gmail_inbox_ack"]);
   });
@@ -88,7 +91,7 @@ describe("calendar writes", () => {
     const err = await ws.createEvent({ title: "x", start: "2026-11-25", end: "2026-11-26", request_key: "k" }, "all", "me@side.io").catch((e) => e);
     expect(readNeed(toolFailure(err))).toMatchObject({ cause: "scope", scope: "calendar.events", account: "me@side.io" });
     expect(g.calls).toEqual([]);
-    expect(ws.authStatus().find((a) => a.email === "me@side.io")!.missing).toEqual(["calendar.events", "gmail.modify", "calendar.events.freebusy"]);
+    expect(ws.authStatus().find((a) => a.email === "me@side.io")!.missing).toEqual(["calendar.events", "gmail.modify", "drive.file", "documents", "spreadsheets", "presentations", "calendar.events.freebusy"]);
     expect(ws.authStatus().find((a) => a.email === "me@work.com")!.missing).toBeUndefined();
   });
 });
@@ -131,6 +134,100 @@ describe("Gmail writes", () => {
     const before = g.calls.length;
     await expect(ws.gmailLabel("t1", [], ["INBOX"])).rejects.toThrow(/never system ones/);
     expect(g.calls.slice(before).some((c) => c.method === "POST")).toBe(false);
+  });
+});
+
+describe("Docs, Sheets and Slides writes", () => {
+  const one = { documentId: "D1", tabs: [{ tabProperties: { tabId: "t.0", title: "Tab 1" } }] };
+  const many = { documentId: "D2", tabs: [{ tabProperties: { tabId: "t.0", title: "Tab 1" } }, { tabProperties: { tabId: "t.1", title: "Notes" } }] };
+
+  it("docs: creates from Markdown, appends to and replaces text in one tab, and names the tab when there are several", async () => {
+    const g = google({ "POST /upload/drive/v3/files": { id: "N1", name: "Plan" }, "GET /v1/documents/D1": one, "POST /v1/documents/D1:batchUpdate": { replies: [{ replaceAllText: { occurrencesChanged: 3 } }] }, "GET /v1/documents/D2": many, "POST /v1/documents/D2:batchUpdate": { replies: [{}] } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    expect(await ws.docsWrite({ op: "create", title: "Plan", markdown: "# Plan\n\n- one" })).toMatchObject({ id: "N1", url: "https://docs.google.com/document/d/N1/edit", account: "me@work.com" });
+    const up = g.calls.at(-1)!;
+    expect(up.url.searchParams.get("uploadType")).toBe("multipart");
+    expect(String(up.body!.raw)).toContain('"mimeType":"application/vnd.google-apps.document"');
+    expect(String(up.body!.raw)).toContain("Content-Type: text/markdown");
+    expect(String(up.body!.raw)).toContain("# Plan");
+
+    await ws.docsWrite({ op: "append", document: "https://docs.google.com/document/d/D1/edit", text: "More" });
+    expect(g.calls.at(-1)!.body).toEqual({ requests: [{ insertText: { endOfSegmentLocation: { segmentId: "", tabId: "t.0" }, text: "\nMore" } }] });
+    expect(await ws.docsWrite({ op: "replace_text", document: "D1", find: "old", replacement: "new" })).toMatchObject({ occurrences_changed: 3, tab_id: "t.0" });
+    expect(g.calls.at(-1)!.body).toEqual({ requests: [{ replaceAllText: { containsText: { text: "old", matchCase: true }, replaceText: "new", tabsCriteria: { tabIds: ["t.0"] } } }] });
+
+    await expect(ws.docsWrite({ op: "append", document: "D2", text: "x" })).rejects.toThrow(/2 tabs: pass tab_id/);
+    await expect(ws.docsWrite({ op: "append", document: "D2", text: "x", tab_id: "nope" })).rejects.toThrow(/no tab "nope"/);
+    await ws.docsWrite({ op: "append", document: "https://docs.google.com/document/d/D2/edit?tab=t.1", text: "x" });
+    expect(JSON.stringify(g.calls.at(-1)!.body)).toContain('"tabId":"t.1"');
+  });
+
+  it("sheets: creates with values, updates an exact rectangle, appends rows, all RAW", async () => {
+    const g = google({ "POST /v4/spreadsheets": { spreadsheetId: "S1", sheets: [{ properties: { title: "Sheet1" } }] }, "PUT /v4/spreadsheets/S1/values/'Sheet1'!A1%3AB2": { updatedRange: "Sheet1!A1:B2" }, "PUT /v4/spreadsheets/S1/values/'T'!A1%3AB2": { updatedRange: "T!A1:B2" }, "POST /v4/spreadsheets/S1/values/'T'!A1:append": { updates: { updatedRange: "T!A5:B6" } } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    const values = [["a", 1], [true, null]];
+
+    expect(await ws.sheetsWrite({ op: "create", title: "Rates", values })).toMatchObject({ id: "S1", url: "https://docs.google.com/spreadsheets/d/S1/edit", updated_range: "Sheet1!A1:B2" });
+    expect(g.calls.at(-1)!.url.searchParams.get("valueInputOption")).toBe("RAW");
+    expect(await ws.sheetsWrite({ op: "update", spreadsheet: "https://docs.google.com/spreadsheets/d/S1/edit", range: "'T'!A1:B2", values })).toMatchObject({ updated_range: "T!A1:B2" });
+    expect(g.calls.at(-1)!.body).toEqual({ majorDimension: "ROWS", values: [["a", 1], [true, ""]] });
+    await expect(ws.sheetsWrite({ op: "update", spreadsheet: "S1", range: "'T'!A1:C2", values })).rejects.toThrow(/2 rows by 3 columns but values is 2 by 2/);
+    expect(await ws.sheetsWrite({ op: "append", spreadsheet: "S1", range: "'T'!A1", values })).toMatchObject({ updated_range: "T!A5:B6" });
+    expect(g.calls.at(-1)!.url.searchParams.get("valueInputOption")).toBe("RAW");
+  });
+
+  it("slides: a new deck gets one Title and body slide per entry and loses its empty first slide; a theme without the layout is refused", async () => {
+    const layouts = [{ layoutProperties: { name: "TITLE_AND_BODY" } }];
+    const g = google({ "POST /v1/presentations": { presentationId: "P1", slides: [{ objectId: "blank" }], layouts }, "POST /v1/presentations/P1:batchUpdate": {}, "GET /v1/presentations/P2": { presentationId: "P2", layouts: [{ layoutProperties: { name: "BLANK" } }] } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    const r = await ws.slidesWrite({ op: "create", title: "Deck", slides: [{ title: "Intro", body: "Hello" }, { title: "Next" }] });
+    expect(r).toMatchObject({ id: "P1", url: "https://docs.google.com/presentation/d/P1/edit", account: "me@work.com" });
+    expect(r.slide_ids).toHaveLength(2);
+    const reqs = g.calls.at(-1)!.body!.requests as Record<string, unknown>[];
+    expect(reqs.filter((q) => "createSlide" in q)).toHaveLength(2);
+    expect(reqs.filter((q) => "insertText" in q)).toHaveLength(3);
+    expect(reqs.at(-1)).toEqual({ deleteObject: { objectId: "blank" } });
+    await expect(ws.slidesWrite({ op: "append", presentation: "P2", slides: [{ title: "x" }] })).rejects.toThrow(/no Title and body layout/);
+  });
+
+  it("sheets create keeps Google's default grid and grows it only for big initial values; slides rethrow a sign-in refusal unchanged", async () => {
+    const g = google({ "POST /v4/spreadsheets": { spreadsheetId: "S1", sheets: [{ properties: { title: "Sheet1" } }] }, "PUT /v4/spreadsheets/S1/values/'Sheet1'!A1%3AAB1": { updatedRange: "Sheet1!A1:AB1" }, "PUT /v4/spreadsheets/S1/values/'Sheet1'!A1%3AA1": { updatedRange: "x" } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    await ws.sheetsWrite({ op: "create", title: "Small", values: [["h"]] });
+    expect(g.calls.find((c) => c.method === "POST")!.body).toEqual({ properties: { title: "Small" } });
+    g.calls.length = 0;
+    await ws.sheetsWrite({ op: "create", title: "Wide", values: [Array.from({ length: 28 }, () => 1)] });
+    expect(g.calls.find((c) => c.method === "POST")!.body).toMatchObject({ sheets: [{ properties: { gridProperties: { rowCount: 1000, columnCount: 28 } } }] });
+
+    const denied = (async (input: string | URL) => (new URL(String(input)).hostname === "oauth2.googleapis.com" ? Response.json({ access_token: "at", expires_in: 3600 }) : new Response("no", { status: 401 }))) as typeof fetch;
+    const err = await new MultiWorkspace(creds(), "primary", denied).slidesWrite({ op: "append", presentation: "P1", slides: [{ title: "x" }] }).catch((e) => e);
+    expect(readNeed(toolFailure(err))).toMatchObject({ cause: "expired" });
+  });
+
+  it("an account signed in before these scopes answers needs_owner scope naming the capability, without calling Google", async () => {
+    const g = google({});
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    const err = await ws.docsWrite({ op: "create", title: "x", markdown: "x" }, "me@side.io").catch((e) => e);
+    expect(readNeed(toolFailure(err))).toMatchObject({ cause: "scope", scope: "drive.file", account: "me@side.io" });
+    expect(String(err.message)).toContain("creating Google Docs");
+    const err2 = await ws.sheetsWrite({ op: "create", title: "x" }, "me@side.io").catch((e) => e);
+    expect(readNeed(toolFailure(err2))).toMatchObject({ cause: "scope", scope: "spreadsheets" });
+    expect(String(err2.message)).toContain("writing Google Sheets");
+    expect(g.calls).toEqual([]);
+  });
+
+  it("fixture mode (a workspace without the writers) refuses them", async () => {
+    const server = new McpServer({ name: "t", version: "0" });
+    registerWrites(server, <A,>(_name: string, fn: (w: MultiWorkspace, a: A) => Promise<unknown>) => async (a: A) => ({ content: [{ type: "text" as const, text: JSON.stringify(await fn({} as MultiWorkspace, a)) }] }));
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    const client = new Client({ name: "agent", version: "0" });
+    await client.connect(ct);
+    const res = await client.callTool({ name: "docs_write", arguments: { change: { op: "create", title: "x", markdown: "x" } } });
+    expect(res.isError).toBe(true);
+    expect(JSON.stringify(res.content)).toContain("not available in fixture mode");
   });
 });
 
