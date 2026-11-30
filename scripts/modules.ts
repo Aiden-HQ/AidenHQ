@@ -34,7 +34,7 @@ import { parseRepos } from "../kernel/sdk/src/maintained-repos.ts";
 import { KINDS as CHECK_KINDS } from "../kernel/src/checkjobs.ts";
 import { KERNEL_KINDS, KERNEL_ROLES, repoKey } from "../kernel/src/kinds.ts";
 import { teamProblems, weightsOf } from "../kernel/src/team-routing.ts";
-import { gatesAll, readConfig as readCodeReview } from "../modules/code-review/service/src/config.ts";
+import { readConfig as readCodeReview } from "../modules/code-review/service/src/config.ts";
 
 // Manifests, instance files and Paperclip data are YAML/JSON read at run time: their shapes are described by the docs, not by types here.
 export type Obj = Record<string, any>;
@@ -1087,10 +1087,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   settings.agents_org = fleetOrg;
   settings.github_sync_orgs = [...new Set([...[settings.github_orgs ?? []].flat(), fleetOrg].filter(Boolean))].join(",");
   // Derived: the repos whose merges ask code review's verdict (every watched repo: the verdict says per head whether a review is
-  // required), for the github module's merge queue; and those where every tier the rules can select has a mandatory combo, for the
-  // kernel (ai_review_code: unless_code_review_mandatory).
-  const reviewGated = enabled.includes("code-review") ? codeReviewGated(settings.code_review) : { watched: [], mandatory: [] };
-  settings.code_review_gated = reviewGated.watched.join(",");
+  // required), for the github module's merge queue.
+  settings.code_review_gated = enabled.includes("code-review") ? codeReviewGated(settings.code_review).join(",") : "";
   // Derived: whether the ship module is on, for the github module's adopted-PR writes (absent: every write naming an adoption is refused).
   settings.ship_enabled = enabled.includes("ship") ? "1" : "";
   // Derived: the listed repos, where the fleet's work may merge, close and push outside the agents org and the product repo: the
@@ -1805,7 +1803,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const signature = String(settings.summon_signature ?? "").trim();
   if (!signature || signature.length > 300) fail("settings.summon_signature: the signature replies carry, 1 to 300 characters ({agent} is the teammate's name)");
   const teammates = Object.entries<Obj>(paperclip.agents).filter(([, a]) => a.teammate).map(([key, a]) => ({ key, name: String(a.name ?? key) })).sort((x, y) => x.key.localeCompare(y.key));
-  const kernelModules = { owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, security_prs: securityPrs, review_code: String(settings.ai_review_code ?? "all"), code_review_mandatory: reviewGated.mandatory }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, paperclip), teammates, summon: { on: settings.summon !== "off", signature }, services, ...(reviewer ? { reviewer } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
+  const kernelModules = { owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, security_prs: securityPrs }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, paperclip), teammates, summon: { on: settings.summon !== "off", signature }, services, ...(reviewer ? { reviewer } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
   // Every agent (any module's or the instance's) is the job dispatcher's: the one enabled module with kernel.jobs. The kernel
   // starts a job only for an agent its requester dispatches (kernel/src/jobs.ts).
   const dispatchers = Object.entries<Obj>(kernelModules.modules).filter(([, m]) => (m.roles ?? []).includes("kernel.jobs")).map(([n]) => n);
@@ -1822,13 +1820,12 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
 
 /**
  * settings.code_review through code review's own parser (its config.ts readConfig, the one the service and the Reviews page use): the
- * watched repos, and those where every tier their rules can select has a mandatory combo. An entry that doesn't parse (an old shape
- * included) fails the compile before anything is written, never dropped quietly.
+ * watched repos. An entry that doesn't parse (an old shape included) fails the compile before anything is written, never dropped quietly.
  */
-export function codeReviewGated(cr: unknown): { watched: string[]; mandatory: string[] } {
+export function codeReviewGated(cr: unknown): string[] {
   const c = readCodeReview(JSON.stringify(cr ?? {}));
   if (c.errors.length) fail(`settings.code_review: ${c.errors.join("; ")}`);
-  return { watched: c.repos.map((e) => e.repo), mandatory: c.repos.filter(gatesAll).map((e) => e.repo) };
+  return c.repos.map((e) => e.repo);
 }
 
 /**

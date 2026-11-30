@@ -248,7 +248,7 @@ test("publishing to a cancelled task's product PR branch is an authorized handof
   opener(handoff, "ACME-1");
   const granted = await plan(handoff, heir);
   assert.equal(granted.status, 200, JSON.stringify(granted.json));
-  assert.equal(granted.json.raise?.rule, "handoff-pr", "granted, and the reviewer reads the change that takes the PR over");
+  assert.equal(granted.json.raise, undefined, "granted, at Tier 0");
 
   // The opener's task still open keeps the branch its own: another task's push to it is refused as before.
   const live = await setup(t, { routes, taskStatus: () => "in_progress" });
@@ -295,7 +295,7 @@ test("an approved handoff is refused at execute once the PR's task is live again
   const sha = boxBundle(ws, branch);
   const args = { workspace: "TASK-2", only: [{ repo: "acme/aidenhq", branch, sha }] };
   const plan = await call("/aidenhq/v1/executor/plan", { kind: "github.pr", args, requester: { kind: "job", roles: [] }, task: "t2" });
-  assert.equal(plan.json.raise?.rule, "handoff-pr", "granted when its owner is cancelled");
+  assert.equal(plan.json.raise, undefined, "granted when its owner is cancelled");
   // The PR became the successor's between approval and execution (another successor published): the push is refused, not forced.
   live = true;
   const ex = await call("/aidenhq/v1/executor/execute", { id: "k-0123456789abcdef", kind: "github.pr", args, digest: "d", idempotency_key: "i" });

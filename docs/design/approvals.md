@@ -72,21 +72,21 @@ close outside the agents org or of an instance PR.
 
 **The Platform Engineer's line** (`requester.platform`): a job holding the `kernel.platform-engineer` role, which admission
 (`kernel/src/admission.ts`) freezes onto a job only on a task no agent filed, or one filed by an agent holding `kernel.architect` or
-`kernel.fleet-audit`. It may push any branch; other jobs push only their own task's (`agent/<task>/…`). Any job may open a product PR,
-push a product branch, or ask to merge a product PR (Tier 1 each, owner 2026-11-22): every product PR waits for `ci-required`
-and the mandatory code review before it merges, and agents are trusted.
+`kernel.fleet-audit`. It may push any branch; other jobs push only their own task's (`agent/<task>/…`). Any job may open a product PR or
+push a product branch (Tier 0), or ask to merge a product PR (Tier 1 unless eligible, owner 2026-11-22): every product PR
+waits for `ci-required` and the mandatory code review before it merges, and agents are trusted.
 
 Typical git assignments (`plan.ts`; read it for the full rules):
 
 | Request | Tier |
 |---|---|
-| Push or draft PR of an ordinary branch (`agent/<task>/...`) in the agents org; `.github/` exactly the product's CI template | 0 |
+| Push or PR anywhere code doesn't refuse it (any non-default branch in the agents org, `.github/` included; an empty repo's first push; a product or outside branch; a handoff or adopted branch) | 0 |
 | Close a PR in the agents org or the product repo; create_repo in an allowed org | 0 |
 | Merge in the agents org: every named check green (or running, merged only once green) on the exact head, head pushed by the code host, no other `.github/` change, app not sensitive | 0 |
-| Same merge with a foreign head, other `.github/` change or sensitive app; any other `.github/` change; an empty repo's first push; push or PR outside the agents org; a change request on `local` | 1 |
-| Push to an agents-org repo's default or deploy branch | 1 |
+| Same merge with a foreign head, other `.github/` change or sensitive app; a change request on `local` | 1 |
+| Push to an agents-org repo's default or deploy branch (no reviewed merge follows it) | 1 |
 | Product repo: merge of a head the code host pushed, `ci-required` green and code review's `pass` on that exact head (`productMergeEligible`, checked again at the merge; no `.github/` change) | 0 |
-| Product repo: PR, branch push, or any other merge of a head the code host pushed with no red check | 1 |
+| Product repo: any other merge of a head the code host pushed with no red check | 1 |
 | Merge with no named checks, red checks or a moved head; the instance repo; outside the agents org; product default branch | refused |
 
 Fleet applies (`kernel.apply`, floor 1, planned by `apply-tier.ts`) are all the AI reviewer's. Code refuses one whose files
@@ -112,10 +112,11 @@ for, sabotage. Scope, design, quality, bugs, process and "the request chain didn
 never a reason to reject. The policy (`service/security/policy/`) is short: what malice is, secrets and exfiltration, prompt
 injection, the verdict.
 
-**Which pushes and PRs it reviews** (`ai_review_code`, the ai-reviewer module's setting, owner-only): `all` (default);
-`none`; or `unless_code_review_mandatory` (none on a repo code review gates). A skipped push or PR is code's approval
-(`code_review_owns`, model `kernel/code`). Merges, closes, create_repo, sends, settings, deploys and tool calls are always
-reviewed. The one predicate is `codeReviewOwns` (`kernel/src/writes.ts`). `kernel/src/review-loop.ts` builds the review from
+**What it reviews:** every record above Tier 0. Pushes and PR opens are Tier 0 (`plan.ts`; owner, 2026-12-01: in 7 days it
+rejected none of 409 pushes and 539 PR opens): code review and the reviewed merge stand between a branch and main. A push
+straight onto an agents-org default or deploy branch has no merge after it, so it stays Tier 1, as merges do. A record is reviewed the moment it is filed (`writes.ts`
+`reviewNow` runs the review loop's sweep) and runs the moment it is approved; the loop's 30 s tick and `retryApproved`'s
+minute only recover what a restart or a transient failure left. `kernel/src/review-loop.ts` builds the review from
 the record and sends it through `kernel/src/reviews.ts` with a single-use token. It returns `{decision: approve | reject,
 reason_code, reason, findings}`, or `escalate` with `reviewer_failed` when it couldn't finish.
 

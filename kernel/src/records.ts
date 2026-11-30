@@ -303,6 +303,8 @@ export function openRecords(file: string, now = () => new Date()) {
      * closed against any owner no. The reviewer's, a stale close's, the code's and Tier 0 runs never count. `tool`: a
      * conn.tool's connection.tool, so a no on one tool never holds for the task's others.
      */
+    /** Whether the owner has rejected anything on this task: an index read, before the full veto check reads its records. */
+    ownerRejected: (task: string): boolean => Boolean(db.prepare(`SELECT 1 FROM records WHERE (task = ? OR identifier = ?) AND state = 'rejected' AND ${OWNER_SQL} LIMIT 1`).get(task, task)),
     vetoed(task: string, kind: string, { digest, content, tool }: { digest?: string; content?: string | null; tool?: string } = {}): boolean {
       const decided = (db.prepare(`SELECT state, digest, content FROM records WHERE task = ? AND kind = ?${tool ? " AND json_extract(args, '$.connection') || '.' || json_extract(args, '$.tool') = ?" : ""} AND ${OWNER_SQL} AND state IN ('approved','claimed','done','failed','unknown','rejected','cancelled') ORDER BY COALESCE(decided_at, updated_at) DESC, rowid DESC`).all(task, kind, ...(tool ? [tool] : []))) as { state: string; digest: string; content: string | null }[];
       if (decided[0]?.state === "rejected") return true;

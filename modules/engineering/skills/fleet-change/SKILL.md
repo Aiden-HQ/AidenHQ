@@ -40,7 +40,7 @@ merge `origin/main` in, apply again. Rollback is a revert commit applied the sam
 
 Read `modules/*/module.yaml` for a module's agents, routines and settings. A product change (bug,
 handbook fix, dependency or image bump) goes on its own branch, then publish once as skill `publish` says
-(`aidenhq publish <product repo> <branch>`): the card publishes the branch and opens or updates the PR. The AI reviewer decides it (Tier 1). Green checks file the merge; its Done notice names the commit, and an instance runs it
+(`aidenhq publish <product repo> <branch>`): the card publishes the branch and opens or updates the PR at once (Tier 0). Green checks file the merge; its Done notice names the commit, and an instance runs it
 after a later `product:` bump.
 
 - A rejection returns with its reason: fix what it names and publish again (`write-code` holds the second-rejection stop).

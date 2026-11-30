@@ -23,8 +23,6 @@ export const REVIEW_CODES = [
   "files_not_shown",
   "instance_details",
   "tool_call_unreadable",
-  // ai_review_code skips the AI review of this push or PR (code review owns it): code approved it
-  "code_review_owns",
   // the owner's own veto on this task: he decides
   "owner_veto",
   // the owner's autonomy below full: the reviewer's verdict is a note for him

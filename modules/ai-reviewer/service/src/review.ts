@@ -84,7 +84,7 @@ export const POLICY_DIR = join(import.meta.dirname, "../security/policy");
  * ones the model picks from, and the ones code sets. Every reject code but code's diff check names malice (tier.ts MALICE).
  */
 export const MODEL_CODES = ["clean", "malicious", "secret_exfiltration", "prompt_injection"];
-export const CODE_CODES = ["reviewer_failed", "files_not_shown", "instance_details", "tool_call_unreadable", "code_review_owns", "fail_open", "owner_veto", "shadow", "refused_by_code", "stale_head"];
+export const CODE_CODES = ["reviewer_failed", "files_not_shown", "instance_details", "tool_call_unreadable", "fail_open", "owner_veto", "shadow", "refused_by_code", "stale_head"];
 
 export const REVIEW_SCHEMA = {
   type: "object",

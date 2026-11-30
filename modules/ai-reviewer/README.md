@@ -18,9 +18,8 @@ Nothing to connect. It calls models through the gateway, so it needs the OpenRou
 
 No tools. Agents never call it: the kernel asks it (provider `reviewer`) for each record in review.
 
-Setting `ai_review_code` (owner only) picks which code-host pushes and PRs it reviews: `all` (default), `none`, or
-`unless_code_review_mandatory` (none on a repo code review gates). Merges, closes, `create_repo`, sends, settings, deploys
-and tool calls are always reviewed.
+Code-host pushes and PR opens are Tier 0 and never reach it (owner, 2026-12-01), except a push straight onto a default or
+deploy branch; merges, closes, `create_repo`, sends, settings, deploys and tool calls above Tier 0 do.
 
 ## New installs
 

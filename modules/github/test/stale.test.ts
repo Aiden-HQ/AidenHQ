@@ -18,7 +18,8 @@ async function codehost(t, state) {
   const ex = await serve(async (req, res) => { if (!(await handler(req, res))) res.writeHead(404).end(); });
   t.after(() => ex.s.close());
   const executor = { url: `${ex.url}/aidenhq/v1/executor`, auth_secret: "codehost_github_token", rev: "r1" };
-  const kinds = { "github.push": { module: "github", floor: 0, tools: [], executor }, "github.merge": { module: "github", floor: 1, tools: [], executor } };
+  // A push is Tier 0 in plan.ts; floor 1 here makes this one wait for a review, so what moves after its approval is tested.
+  const kinds = { "github.push": { module: "github", floor: 1, tools: [], executor }, "github.merge": { module: "github", floor: 1, tools: [], executor } };
   const verdicts = [];
   const k = await kernel(t, { secrets: { codehost_github_token: "ch-key" }, connections: {}, writes: kinds, reviewer: () => verdicts.shift(), modules: { modules: { "github": { token: "codehost_github_token" } } } });
   handler = serveExecutor({
@@ -36,7 +37,7 @@ async function codehost(t, state) {
   return { k, fx, file, approve, updateExecutor };
 }
 
-// A branch push outside the agents org: Tier 1 (outside-push), bound to its commit and base.
+// A branch push outside the agents org, bound to its commit and base.
 const repos = { agentsOrg: "acme-agents", productRepo: "acme/aidenhq", instanceRepo: "acme-agents/aidenhq-instance" };
 const outsidePush = (over = {}) => ({ ...repos, workspace: "ACME-1", requester: { platform: false }, branches: [{ repo: "other/lib", branch: "agent/ACME-1/a", sha: sha("a"), base: sha("b"), defaultBranch: "main", empty: false, files: ["src/a.ts"], ...over }] });
 const pushArgs = { only: [{ repo: "other/lib", branch: "agent/ACME-1/a", sha: sha("a") }] };

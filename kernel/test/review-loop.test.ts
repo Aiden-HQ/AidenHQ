@@ -21,7 +21,7 @@ const KIND = "acme.post";
 const OK = { decision: "approve", code: "clean", reason: "fine", model: "~acme/model-a" };
 
 /** A kernel's review side over `file` (a restart is a second one on the same db), with a fake reviewer module. */
-async function side(t, file, module, { comments = [], autonomy = () => "full", timeoutMs = 5_000, stallMs, probeMs, probeTimeoutMs = 2_000, executed = undefined as unknown[] | undefined } = {}) {
+async function side(t, file, module, { comments = [], autonomy = () => "full", timeoutMs = 5_000, stallMs, probeMs, probeTimeoutMs = 2_000, executed = undefined as unknown[] | undefined, kick = false } = {}) {
   const records = openRecords(file);
   const reviews = createReviews({ slot: () => ({ module: "ai-reviewer", url: module.url, auth_secret: "reviewer_service_key" }), secret: () => "svc-key", resolver: createResolver(), modelToken: () => "model-token", timeoutMs, ...(stallMs !== undefined ? { stallMs } : {}), ...(probeMs !== undefined ? { probeMs, probeTimeoutMs } : {}) });
   const ran = [], notices = [];
@@ -33,6 +33,8 @@ async function side(t, file, module, { comments = [], autonomy = () => "full", t
     native: executed ? {} : { [KIND]: async (r) => (ran.push(r.id), { ok: true, text: "posted" }) },
     ...(executed ? { executors: () => ({ acme: { plan: async (b) => ({ args: b.args, card: { sentence: "Post a note.", changes: "c", reads: "r", cost: "none", details: `note: ${b.args.note}` } }), execute: async (req) => (executed.push(req), ran.push(req.id), { ok: true, text: "posted" }) } as never }) } : {}),
     onTask: { open: async () => true, notify: async (task, text) => void notices.push({ task, text }) },
+    // `kick`: a record filed for review is swept at once, as main.ts wires it.
+    ...(kick ? { reviewNow: () => void loop.sweep() } : {}),
   });
   const task = {
     issue: async (id) => ({ id, title: "Post the release note", description: "Post it in #general.", createdByUserId: "u-owner", status: "in_progress" }),
@@ -68,6 +70,17 @@ const fileRecord = (records, { args = { note: "hello" }, model, requester, polic
   requester: requester ?? { agent: "ag-ada", key: "ada", name: "Ada", roles: [], kind: "job", ...(model ? { model } : {}) }, task: "TASK-1", tier: 1, merit: 1, rule: null, state: "review",
 });
 const db = () => join(mkdtempSync(join(tmpdir(), "review-loop-")), "kernel.db");
+
+test("a record filed for review is reviewed at once and runs the moment it is approved, with no tick", async (t) => {
+  const mod = await reviewer(t);
+  const k = await side(t, db(), mod, { kick: true });
+  const r = await k.writes.request({ kind: "module", module: "acme", agent: "", key: "acme", name: "acme", roles: [], tools: {} } as never, { kind: KIND, args: { note: "hello" }, task: "TASK-1" });
+  assert.equal(r.state, "review");
+  await until(() => mod.seen.length === 1);
+  assert.equal(k.reviews.verdict(mod.seen[0].id, mod.seen[0].token, OK), true);
+  await until(() => k.records.get(r.id).state === "done");
+  assert.deepEqual(k.ran, [r.id]);
+});
 
 test("a record is reviewed by the module and then executed; a malice reject is posted and the same content is reviewed afresh", async (t) => {
   const mod = await reviewer(t);

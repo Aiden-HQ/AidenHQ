@@ -124,8 +124,7 @@ settings:
   # PR's author or a writer, or by an agent's code_review_resolve call: fixed, disputed, by design or won't fix with a reason, each closing it at once, or dismissed by the owner on the board); a gated repo has one in on_open, and on_push's is optional (without one, the PR's opening review stands for every later head: the findings still open decide); its mandatory runs are never
   # skipped and review forks by themselves. push_rounds (null: every push) is how many pushes of a PR in a tier get an on_push
   # review; once a PR has had them, later heads get none and are gated as without a mandatory on_push. Every watched repo's merges ask
-  # the verdict; a tier with no mandatory combo needs no review. ai_review_code's unless_code_review_mandatory skips the repos where
-  # every tier the rules can select has a mandatory combo. on_push reviews only the new changes. Read by the service
+  # the verdict; a tier with no mandatory combo needs no review. on_push reviews only the new changes. Read by the service
   # (service/src/config.ts).
   code_review:
     title: Reviewed repos
