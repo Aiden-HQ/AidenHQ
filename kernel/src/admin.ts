@@ -150,7 +150,9 @@ addEventListener("DOMContentLoaded",function(){show();document.querySelectorAll(
 const THEME_HASH = `'sha256-${createHash("sha256").update(THEME_JS).digest("base64")}'`;
 const THEME_HEAD = `<script>${THEME_JS}</script>`;
 const THEME_FOOT = `<footer class="theme"><div class="tb"><span>Theme</span><span class="seg" role="group" aria-label="Theme"><button type="button" data-theme-set="system">System</button><button type="button" data-theme-set="light">Light</button><button type="button" data-theme-set="dark">Dark</button></span><select data-theme-pick aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></footer>`;
-/** A page with the theme script in its head and the switch below it (not a page the board frames: it follows the board). */
+/** Whether the request is a frame's navigation (the board embeds /owner/message): that page follows the board instead. */
+const framed = (req: IncomingMessage) => req.headers["sec-fetch-dest"] === "iframe";
+/** A page with the theme script in its head and the switch below it. */
 const themed = (html: string) => html.replace("</head>", `${THEME_HEAD}</head>`).replace("</body>", `${THEME_FOOT}</body>`);
 
 /** The /updates page: the running release, the followed pin when it differs, the one available with what changed, the last install, and Update now. */
@@ -185,7 +187,7 @@ export function createAdmin(d: Deps) {
   const proto = (req: IncomingMessage) => (String(req.headers["x-forwarded-proto"] ?? "").split(",")[0]!.trim().toLowerCase() === "https" ? "https" : "http");
 
   const boardOrigin = () => { const u = d.boardUrl?.(); return u ? ` ${new URL(u).origin}` : ""; };
-  function send(res: ServerResponse, status: number, html: string, frame?: string[], extra: Record<string, string | string[]> = {}) {
+  function send(res: ServerResponse, status: number, html: string, frame?: string[], extra: Record<string, string | string[]> = {}, plain = false) {
     res.writeHead(status, {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
@@ -199,7 +201,7 @@ export function createAdmin(d: Deps) {
       ...extra,
       // a page's own policy (the GitHub and consent redirects) allows the theme script too
       ...(typeof extra["content-security-policy"] === "string" ? { "content-security-policy": extra["content-security-policy"].replace("default-src 'none';", `default-src 'none'; script-src ${THEME_HASH};`) } : {}),
-    }).end(frame ? html : themed(html));
+    }).end(plain ? html : themed(html));
   }
   const doc = (title: string, body: string, s?: AdminSession | null, head = "") =>
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${head}<title>${esc(title)} · AidenHQ</title><style>${CSS}</style></head><body>` +
@@ -560,11 +562,12 @@ export function createAdmin(d: Deps) {
         // old link or bookmark to this listener's approvals goes there.
         case "GET /": case "GET /approvals": return redirect(res, `${d.boardUrl?.() ?? ""}/#/`);
         case "GET /approvals/:id": return redirect(res, `${d.boardUrl?.() ?? ""}/#/approvals/${id}`);
-        case "GET /owner/message": return send(res, 200, doc("Message", form("/owner/message", `<label>Task (optional, e.g. WOR-12)<input name="task" maxlength="100" value="${esc(url.searchParams.get("task") ?? "")}"></label><label>Message<textarea name="text" rows="4" maxlength="8000" required></textarea></label><button class="b">Send</button>`, s)), d.frameOrigins());
+        // The board frames this page, so a framed one is left plain and follows the board; opened on its own it carries the switch.
+        case "GET /owner/message": return send(res, 200, doc("Message", form("/owner/message", `<label>Task (optional, e.g. WOR-12)<input name="task" maxlength="100" value="${esc(url.searchParams.get("task") ?? "")}"></label><label>Message<textarea name="text" rows="4" maxlength="8000" required></textarea></label><button class="b">Send</button>`, s)), d.frameOrigins(), {}, framed(req));
         case "POST /owner/message": {
           const r = await d.ownerMessage({ text: f.get("text") ?? "", task: f.get("task") || undefined });
           log("owner message from the web frame", { task: r.task.identifier, by });
-          return send(res, 200, doc("Sent", `<p class="ok">Sent to ${esc(r.task.identifier)}.</p><a href="/owner/message">Another</a>`), d.frameOrigins());
+          return send(res, 200, doc("Sent", `<p class="ok">Sent to ${esc(r.task.identifier)}.</p><a href="/owner/message">Another</a>`), d.frameOrigins(), {}, framed(req));
         }
         case "GET /owner/confirm": case "POST /owner/confirm": {
           const p = req.method === "POST" ? f : url.searchParams;

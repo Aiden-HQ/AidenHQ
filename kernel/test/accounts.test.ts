@@ -157,6 +157,20 @@ test("kernel pages carry the theme switch, and the CSP allows exactly its one sc
   const script = /<script>([\s\S]*?)<\/script>/.exec(r.html)![1]!;
   assert.ok(csp(r).includes(`script-src 'sha256-${createHash("sha256").update(script).digest("base64")}'`));
   assert.match(r.html, /data-theme-set="dark"/);
+
+  // The Message page the board frames follows the board; opened directly it keeps the switch and the saved choice.
+  const spent = new Set();
+  const b = browser(url);
+  await signIn(b, spent);
+  const shown = await b("GET", "/owner/message");
+  assert.equal(shown.status, 200);
+  assert.match(shown.html, /data-theme-set="dark"/);
+  const framed = browser(url, HOST, false, { "sec-fetch-dest": "iframe" });
+  await signIn(framed, spent);
+  const inFrame = await framed("GET", "/owner/message");
+  assert.equal(inFrame.status, 200);
+  assert.doesNotMatch(inFrame.html, /<script>|data-theme-set/);
+  assert.match(csp(inFrame), /frame-ancestors https:\/\/board\.example\.com/);
 });
 
 // Last: its burst spends Better Auth's per-address limit for the shared loopback peer (module-wide memory) for a minute.

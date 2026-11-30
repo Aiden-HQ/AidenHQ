@@ -126,8 +126,9 @@ setup link and resets with the operator key).
   kernel as that admin's session (`/v1/accounts/*`).
 - **The admin listener** is the kernel's, on `127.0.0.1:3120`, behind its own front door (8446 or the SSH tunnel). It
   serves sign-in, TOTP enrolment, link claims, the owner's confirmation page and the owner message frame, server-rendered
-  with no script; its old approval addresses redirect to the board. Every page sends `frame-ancestors 'none'` except
-  `/owner/message`, which the board's origins may frame. Every form carries this listener's own Origin exactly (cookies
+  with one inline script (the theme switch and its before-paint apply, allowed by its own CSP hash); its old approval addresses
+  redirect to the board. Every page sends `frame-ancestors 'none'` except `/owner/message`, which the board's origins may frame
+  and which the board leaves unthemed to follow it, while opened directly it carries the switch. Every form carries this listener's own Origin exactly (cookies
   ignore ports, so the board's origin on the same host is refused) and, signed in, a token bound to the session.
 - **Two kinds of account.** An admin signs in on the admin listener with email, password and TOTP and approves cards
   on the board. A user never gets the board or the kernel pages; the account only opens shared apps.
