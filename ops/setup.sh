@@ -341,11 +341,14 @@ setup_link() {
   for _ in $(seq 60); do curl -fsS -o /dev/null "http://${AIDENHQ_KERNEL_BACKPLANE:-10.231.0.1:3130}/healthz" 2>/dev/null && break; sleep 2; done
   # Unattended installs before 2026-11-30 moved the recovery key into the vault for a page that showed it once: one never
   # shown goes back to root's home, root-only (an apply already moved it out of the vault to the instance user's home).
+  # A source is shredded only once /root holds exactly its bytes: a differing /root copy is kept as it is and the source with it,
+  # since the source can be a vault's only key (never destroy one before a copy of its exact bytes is on disk).
   local rk
   for rk in "$SECRETS/vault_recovery_key" "$H/aidenhq-vault-recovery.txt"; do
     [ -s "$rk" ] || continue
     [ -e /root/aidenhq-vault-recovery.txt ] || (umask 077; tr -d '[:space:]' < "$rk" > /root/aidenhq-vault-recovery.txt)
-    shred -u "$rk"
+    if cmp -s <(tr -d '[:space:]' < "$rk") /root/aidenhq-vault-recovery.txt; then shred -u "$rk"
+    else echo "setup: a vault recovery key at $rk differs from /root/aidenhq-vault-recovery.txt; both are kept — reconcile them by hand" >&2; fi
   done
   local resp code url admin body=""
   [ -z "$SETUP_HASH" ] || body="{\"hash\":\"$SETUP_HASH\"}"

@@ -1031,11 +1031,18 @@ switchOver() {
   [ "$(cat config/exposure 2>/dev/null)" != tailscale ] || node scripts/host-serve.ts door
   # Unattended installs before 2026-11-30 moved the vault's recovery key into the vault, for a page that showed it once (gone):
   # one never shown leaves the vault it unlocks, once, for the instance user's home (0600; the installer's rerun moves it to /root).
-  local rk="${AIDENHQ_SECRETS_DIR:-$HOME/.config/aidenhq}/vault_recovery_key"
+  # The vault copy is shredded only once the home copy is proven to hold the same key: a restore that brought the vault copy back
+  # beside an older home copy leaves the two differing, and then only the warning prints — the source is a vault's only key, so it
+  # is never destroyed until a copy of exactly its bytes is on disk.
+  local rk="${AIDENHQ_SECRETS_DIR:-$HOME/.config/aidenhq}/vault_recovery_key" dst="$HOME/aidenhq-vault-recovery.txt"
   if [ -s "$rk" ]; then
-    [ -e "$HOME/aidenhq-vault-recovery.txt" ] || (umask 077; tr -d '[:space:]' < "$rk" > "$HOME/aidenhq-vault-recovery.txt")
-    shred -u "$rk"
-    echo "NOTICE: the vault recovery key moved out of the vault to $HOME/aidenhq-vault-recovery.txt (only you can read it): store it in your password manager, then: sudo mv $HOME/aidenhq-vault-recovery.txt /root/"
+    [ -e "$dst" ] || (umask 077; tr -d '[:space:]' < "$rk" > "$dst")
+    if [ -e "$dst" ] && cmp -s <(tr -d '[:space:]' < "$rk") "$dst"; then
+      shred -u "$rk"
+      echo "NOTICE: the vault recovery key moved out of the vault to $dst (only you can read it): store it in your password manager, then: sudo mv $dst /root/"
+    else
+      echo "apply alert: the vault recovery key at $rk differs from the copy at $dst; both are kept. Check which is current and reconcile them by hand (the vault copy is never removed until the home copy matches it)."
+    fi
   fi
   # The root-owned firewall files are installed only by ops/vm/setup.sh (the installer's rerun): an older one has no door flag.
   # Only an installed firewall in public mode opens 8447 (its EXPOSURE, which setup.sh writes; unset is tailscale).
