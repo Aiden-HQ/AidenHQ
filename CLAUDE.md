@@ -127,7 +127,7 @@ One line per pair: when the left changes, update the right in the same PR (the r
 - `scripts/compiler/capabilities.ts` `CONTROL_PLANE` or `kernel/src/kinds.ts` `KERNEL_ROLES` → `docs/configuration.md`
   "Control-plane capabilities", `docs/modules.md`.
 - `scripts/compiler/upstream.ts` (`expandUpstreams`, the REMOTE_MCP env) → `services/remote-mcp/src/config.ts` `readConfig`.
-- The board's kit (`services/board/web/src/ui`) → `kernel/sdk/assets/page-kit.{css,js}` (then `node scripts/sync-shared.ts`),
+- The board's kit (`services/board/web/src/ui`) → `kernel/sdk/assets/page-kit.{css,js}` (an SDK change: bump `kernel/sdk/package.json`'s version),
   `ModuleView.tsx` `TOKENS`, and the `#/design` catalogue.
 
 ## Contributing flow

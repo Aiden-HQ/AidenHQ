@@ -12,7 +12,7 @@ import { dataBlock as fence } from "@aidenhq/sdk/fence";
 import { createRoutines } from "./routines.ts";
 import { progressTracker } from "./progress.ts";
 import { agentMade, freshWords, moduleMade, ownRequest, redirectNote, speaker, spoke, stripHidden, threadEntries, threadSection, type Agent, type Comment, type Directory, type Issue } from "./thread.ts";
-import { requestedParentOf } from "./requested-parent.ts";
+import { requestedParentOf } from "@aidenhq/sdk/requested-parent";
 
 // What this module keeps is conversation state: per task, the newest comment its last job saw; comments a run took as live input;
 // tasks greeted; per parent, the batch of sub-task runs already summarized; per task, the blocked episode it last escalated. The

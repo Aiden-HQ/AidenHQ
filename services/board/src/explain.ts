@@ -3,7 +3,7 @@
 // the AI reviewer reads it (GET /v1/writes/:id/chain). Read on demand; the record's args and review context stay on the
 // server. The reviewer's note, the chain and the card's diff are untrusted text: shown as plain text, never rendered.
 import { deciderWords } from "./timeline.js";
-import { RULES, REVIEW_WORDS, capWords } from "./card-words.js";
+import { RULES, REVIEW_WORDS, capWords } from "@aidenhq/sdk/card-words";
 
 /** The kernel's record as GET /v1/writes/:id gives the board (kernel/src/records.ts Rec), as far as an explanation reads it. */
 export type RecordWhole = {

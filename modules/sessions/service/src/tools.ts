@@ -1,7 +1,9 @@
-// The job and task come from the kernel's caller assertion (mcp.ts), never an argument: a session arms, lists and cancels its own task's watches only.
+// The sessions connection's tools: watch_arm, watch_list, watch_cancel, for the role `session`. The job and task are the
+// kernel's caller assertion's (module-mcp passes the verified caller), never an argument: a session arms, lists and cancels its own
+// task's watches only.
 import { randomBytes } from "node:crypto";
 import { KernelError } from "@aidenhq/sdk/kernel-client";
-import type { Tool } from "./mcp.ts";
+import type { Tool } from "@aidenhq/sdk/module-mcp";
 import { reconcile, type Kernel } from "./reconcile.ts";
 import type { Watch, Watches } from "./watches.ts";
 

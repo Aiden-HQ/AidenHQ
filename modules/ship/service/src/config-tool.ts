@@ -2,7 +2,7 @@
 import { CAP_KEYS, CONTROLS, effective, inFleet, FIELDS, loosens, PRESETS, removable, TIERS, validate, type Scope } from "./settings.ts";
 import { status } from "./status.ts";
 import type { State } from "./state.ts";
-import type { Tool } from "./mcp.ts";
+import type { Tool } from "@aidenhq/sdk/module-mcp";
 
 type Dict = Record<string, unknown>;
 const RESETTABLE = new Set([...FIELDS.filter((k) => !["preset", "caps", "by_tier", "unwatched"].includes(k)), ...CAP_KEYS.map((k) => `caps.${k}`),

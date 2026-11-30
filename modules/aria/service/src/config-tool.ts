@@ -2,7 +2,7 @@
 import { suggest, teamDomainOf, type Meeting } from "./prefill.ts";
 import { DEFAULTS, KEYS, problem, problems, type Key } from "./settings.ts";
 import type { Store } from "./state.ts";
-import type { Tool } from "./mcp.ts";
+import type { Tool } from "@aidenhq/sdk/module-mcp";
 
 type Dict = Record<string, unknown>;
 const isMap = (v: unknown): v is Dict => !!v && typeof v === "object" && !Array.isArray(v);

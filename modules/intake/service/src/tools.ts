@@ -1,4 +1,6 @@
-import type { Tool } from "./mcp.ts";
+// The `intake` connection's tools: the judgment routine's reads and decisions, the look-back, and the page's own two
+// (intake_rule_add, intake_rule_undo), which only the owner's view calls.
+import type { Tool } from "@aidenhq/sdk/module-mcp";
 import { OUTCOMES, type Decision, type Judgment } from "./judgment.ts";
 import { lookbackRuns, type LookbackRun } from "./reader.ts";
 import { ownerRule } from "./learn.ts";

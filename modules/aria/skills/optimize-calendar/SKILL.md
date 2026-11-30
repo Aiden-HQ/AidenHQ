@@ -24,6 +24,6 @@ far ahead, how close a meeting may be and still move, the most moves a night). I
 
 ## Report
 
-Close the task with `task_finish` and one comment: each move as "Title: old time to new time (why)", what you left alone and
-why, or "nothing worth moving". The owner's morning summary reads it. Send nobody else a separate message about the tidy-up;
+Close the task with `task_finish` and one comment: each move as "Title: old time to new time (why)", times per the handbook's
+`## Output` rule, what you left alone and why, or "nothing worth moving". The owner's morning summary reads it. Send nobody else a separate message about the tidy-up;
 Google tells the invitees.

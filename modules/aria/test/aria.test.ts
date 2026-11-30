@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { configTools } from "../service/src/config-tool.ts";
 import { suggest, teamDomainOf } from "../service/src/prefill.ts";
 import { DEFAULTS, KEYS, problem, problems, readSettings } from "../service/src/settings.ts";
-import { pageHtml } from "../service/src/mcp.ts";
+import { pageHtml } from "../../../kernel/sdk/src/module-mcp.ts";
 
 const root = join(import.meta.dirname, "..");
 const YAML = createRequire(join(root, "../../scripts/package.json"))("yaml") as { parse: (s: string) => any };

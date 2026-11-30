@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { KernelError, type Kernel } from "./kernel.ts";
 import { agentMade, type Directory, type Issue } from "./thread.ts";
-import { requestedParentOf, requesterOfListed } from "./requested-parent.ts";
+import { requestedParentOf, requesterOfListed } from "@aidenhq/sdk/requested-parent";
 
 const CLOSED = new Set(["done", "cancelled"]);
 const h16 = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);

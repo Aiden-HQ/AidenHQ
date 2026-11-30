@@ -8,7 +8,7 @@ import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { serveExecutor } from "@aidenhq/sdk/executor";
-import { createMcp, pageHtml, serveMcp } from "./mcp.ts";
+import { createMcp, pageHtml, serveMcp } from "@aidenhq/sdk/module-mcp";
 import { StatusStore } from "./status-store.ts";
 import { checkOne, configTools, inventoryOf } from "./tools.ts";
 import { validate, type ValidateInput } from "./validate.ts";

@@ -37,6 +37,51 @@ describe("calendar reads: the organizer", () => {
   });
 });
 
+describe("calendar reads: the owner-zone time", () => {
+  // A synthetic event at 10:00 UTC+2 for an owner in UTC: the owner-zone start is 08:00 (issue #2353).
+  it("a list carries start/end in the owner's zone, converted from the event's own offset, next to the event-local clock", async () => {
+    const prev = process.env.OWNER_TIMEZONE;
+    process.env.OWNER_TIMEZONE = "UTC";
+    try {
+      const g = google([
+        { id: "other", summary: "Their meeting", start: { dateTime: "2026-11-24T10:00:00+02:00", timeZone: "Europe/Athens" }, end: { dateTime: "2026-11-24T10:30:00+02:00", timeZone: "Europe/Athens" } },
+        { id: "allday", summary: "Holiday", start: { date: "2026-11-24" }, end: { date: "2026-11-25" } },
+      ]);
+      const events = await ws(g.impl).listEvents("2026-11-24T00:00:00Z", "2026-11-25T00:00:00Z");
+
+      const other = events.find((e) => e.id === "other")!;
+      expect(other.start).toBe("2026-11-24T10:00:00+02:00");
+      expect(other.owner_start).toBe("2026-11-24T08:00:00+00:00");
+      expect(other.owner_end).toBe("2026-11-24T08:30:00+00:00");
+      // All-day events are dates, not instants: no owner-zone conversion.
+      const allday = events.find((e) => e.id === "allday")!;
+      expect(allday.owner_start).toBeUndefined();
+      expect(allday.owner_end).toBeUndefined();
+    } finally {
+      if (prev === undefined) delete process.env.OWNER_TIMEZONE;
+      else process.env.OWNER_TIMEZONE = prev;
+    }
+  });
+
+  // Google may omit the offset when it sends `timeZone`; the string must be read on the event's clock, not the server's.
+  it("an offsetless time is resolved in the event's own timezone", async () => {
+    const prev = process.env.OWNER_TIMEZONE;
+    process.env.OWNER_TIMEZONE = "UTC";
+    try {
+      const g = google([
+        { id: "bare", summary: "Athens call", start: { dateTime: "2026-11-24T10:00:00", timeZone: "Europe/Athens" }, end: { dateTime: "2026-11-24T10:30:00", timeZone: "Europe/Athens" } },
+      ]);
+      const other = (await ws(g.impl).listEvents("2026-11-24T00:00:00Z", "2026-11-25T00:00:00Z"))[0]!;
+      expect(other.start).toBe("2026-11-24T10:00:00+02:00");
+      expect(other.owner_start).toBe("2026-11-24T08:00:00+00:00");
+      expect(other.owner_end).toBe("2026-11-24T08:30:00+00:00");
+    } finally {
+      if (prev === undefined) delete process.env.OWNER_TIMEZONE;
+      else process.env.OWNER_TIMEZONE = prev;
+    }
+  });
+});
+
 describe("calendar reads: the description", () => {
   it("a described event, one with no description and one with \"\" all read as their text or \"\", and the list asks Google for it", async () => {
     const g = google([

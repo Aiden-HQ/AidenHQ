@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createMcp } from "../service/src/mcp.ts";
+import { createMcp } from "../../../kernel/sdk/src/module-mcp.ts";
 import { openStore } from "../service/src/store.ts";
 import { readApps } from "../service/src/passes.ts";
 import { overviewTools } from "../service/src/overview.ts";

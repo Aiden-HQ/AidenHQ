@@ -4,7 +4,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { recordedRequesterOf, requestedParentOf, withRequester } from "./requested-parent.ts";
+import { recordedRequesterOf, requestedParentOf, withRequester } from "@aidenhq/sdk/requested-parent";
 import { readFileSync } from "node:fs";
 import { modelTools } from "./models.ts";
 import { fence } from "@aidenhq/sdk/fence";

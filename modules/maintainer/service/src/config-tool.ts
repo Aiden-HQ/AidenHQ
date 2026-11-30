@@ -1,7 +1,7 @@
 // The Maintainer's settings tools on the module's MCP connection `maintainer`: `maintainer_config` reads each maintained repo's settings (the owner's, and an agent's it is granted to: Security Watch reads security_prs), `maintainer_configure` proposes one change (the owner's alone).
 // The change comes back as a typed settings change (structuredContent._aidenhq.settings_change) for the board to file on his Save, the same as ship's. Nothing is filed here.
 import { ACTIONS, addListed, INACTIVE_GRACE_DAYS, TRIAGE, TRUST_ROLES, parseRepos } from "@aidenhq/sdk/maintained-repos";
-import type { Tool } from "./mcp.ts";
+import type { Tool } from "@aidenhq/sdk/module-mcp";
 
 type Dict = Record<string, unknown>;
 export const FIELDS = ["fixes", "security_prs", "triage", "features", "actions", "no_reply_days", "inactive_issue_days", "fix_label", "trusted", "protected_labels"] as const;
