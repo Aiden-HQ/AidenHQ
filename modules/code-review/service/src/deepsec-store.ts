@@ -15,12 +15,24 @@ const UNPACKED_MAX = 512 << 20;
 /** A record's path as deepsec takes one (recipe/deepsec.ts recordPath). */
 const recordPath = (p: unknown): p is string => typeof p === "string" && p.length > 0 && p.length <= 1000 && !/[\\\0]/.test(p) && !p.startsWith("/") && p.split("/").every((x) => x && x !== "." && x !== "..");
 
-/** `held` (what the service holds, or none) with a run's left records laid over it: a new gzipped file. Throws on a file that isn't one. */
+/** When a record's scan stamped it (`lastScannedAt`, deepsec's ISO time; a run that leaves a fresh record without one is no time). */
+const scannedAt = (r: unknown): number | undefined => {
+  const t = r && typeof r === "object" ? (r as { lastScannedAt?: unknown }).lastScannedAt : undefined;
+  const ms = typeof t === "string" ? Date.parse(t) : NaN;
+  return Number.isFinite(ms) ? ms : undefined;
+};
+/**
+ * `held` (what the service holds, or none) with a run's left records laid over it: a new gzipped file. A run's record of a path is
+ * taken unless the held one is strictly newer (the scan's own `lastScannedAt`): a review of an older commit finishing after a newer
+ * one's never overwrites the newer record (it still adds paths the newer run never saw). `tree` also names the files gone, each with
+ * the fileHash it was handed. Throws on a file that isn't one.
+ */
 export function mergeRecords(held: Buffer | undefined, left: Buffer, tree: boolean): Buffer {
   const j = JSON.parse(gunzipSync(left, { maxOutputLength: UNPACKED_MAX }).toString("utf8"));
   if (!j || typeof j !== "object" || !j.records || typeof j.records !== "object" || Array.isArray(j.records)) throw new Error("deepsec's records aren't { records }");
   const records: Record<string, unknown> = held ? JSON.parse(gunzipSync(held, { maxOutputLength: UNPACKED_MAX }).toString("utf8")).records ?? {} : {};
-  for (const [p, r] of Object.entries<Record<string, unknown>>(j.records)) if (recordPath(p) && r && typeof r === "object" && r.filePath === p) records[p] = r;
+  const newer = (p: string, r: unknown) => { const had = scannedAt(records[p]), now = scannedAt(r); return had !== undefined && now !== undefined && had > now; };
+  for (const [p, r] of Object.entries<Record<string, unknown>>(j.records)) if (recordPath(p) && r && typeof r === "object" && r.filePath === p && !newer(p, r)) records[p] = r;
   if (tree && Array.isArray(j.removed)) for (const x of j.removed) if (Array.isArray(x) && recordPath(x[0]) && (records[x[0]] as { fileHash?: unknown } | undefined)?.fileHash === x[1]) delete records[x[0]];
   return gzipSync(JSON.stringify({ records }));
 }

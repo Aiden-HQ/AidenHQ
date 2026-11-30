@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { deepsec, layCarried, leave, said } from "../recipe/deepsec.ts";
+import { deepsecStore, mergeRecords } from "../service/src/deepsec-store.ts";
 import { review } from "../recipe/review.ts";
 
 const A = "a".repeat(40), E = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -194,3 +195,31 @@ function treeBox(files) {
   return { ws, out };
 }
 const treeSpec = (p = {}) => ({ repo: "acme/app", head: A, base: E, incremental_from: E, pr: "1", target: "tree", option: "sec.deepsec", lens: "security", combo: JSON.stringify({ engine: "deepsec", model: "~deepseek/deepseek-flash-latest", effort: "low", max_cost_usd: 150, ignore: ["docs/**"] }), ...p });
+
+test("an older DeepSec run that finishes last never overwrites a newer record of the same file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cr-ds-store-")), store = deepsecStore(dir);
+  const gz = (j) => gzipSync(JSON.stringify(j));
+  const at = (p, t, o = {}) => ({ filePath: p, status: "analyzed", fileHash: `h-${t}`, lastScannedAt: t, lastScannedRunId: `run-${t}`, findings: [{ severity: "HIGH", title: `found at ${t}` }], ...o });
+  const t1 = "2026-11-19T10:00:00Z", t2 = "2026-11-19T10:05:00Z";
+  // A tree run of the newer commit (t2) finishes and is stored; the older commit's run (t1, started earlier) finishes last and leaves
+  // its own record for the same file. Its tree run also names the path gone with the hash it had at t1, which isn't the held record's
+  // hash, so that removal is refused too.
+  store.write("acme/app", mergeRecords(undefined, gz({ records: { "src/a.ts": at("src/a.ts", t2) }, removed: [] }), true));
+  store.write("acme/app", mergeRecords(store.read("acme/app"), gz({ records: { "src/a.ts": at("src/a.ts", t1) }, removed: [["src/a.ts", "h-" + t1]] }), true));
+  const held = () => JSON.parse(gunzipSync(store.read("acme/app")).toString("utf8")).records;
+  assert.deepEqual([held()["src/a.ts"].lastScannedAt, held()["src/a.ts"].findings[0].title], [t2, `found at ${t2}`], "the newer snapshot stands");
+  // A file the newer snapshot never saw is still taken from the older run: only a record the held one is newer than is refused.
+  store.write("acme/app", mergeRecords(store.read("acme/app"), gz({ records: { "src/b.ts": at("src/b.ts", t1) }, removed: [] }), true));
+  assert.deepEqual(Object.keys(held()).sort(), ["src/a.ts", "src/b.ts"]);
+  // A newer run's record of the same version (its fileHash) is taken, so a rescan that only restamped the file is kept.
+  store.write("acme/app", mergeRecords(store.read("acme/app"), gz({ records: { "src/a.ts": at("src/a.ts", t2, { lastScannedAt: "2026-11-19T10:09:00Z" }) }, removed: [] }), true));
+  assert.equal(held()["src/a.ts"].lastScannedAt, "2026-11-19T10:09:00Z");
+});
+
+test("a record with no scan time (a run that leaves a fresh one) still lays over an older one; only a strictly newer held record refuses", () => {
+  const gz = (j) => gzipSync(JSON.stringify(j));
+  const rec = (p, t, o = {}) => ({ filePath: p, status: "analyzed", ...(t ? { lastScannedAt: t } : {}), ...o });
+  // A held record from t2 and a run that names no scan time for the same file (the scan stamped nothing, e.g. a match only): taken.
+  const merged = mergeRecords(gz({ records: { "src/a.ts": rec("src/a.ts", "t2", { fileHash: "h2" }) } }), gz({ records: { "src/a.ts": rec("src/a.ts", undefined, { fileHash: "h3", findings: [{ severity: "HIGH", title: "new" }] }) }, removed: [] }), true);
+  assert.deepEqual(JSON.parse(gunzipSync(merged).toString("utf8")).records["src/a.ts"].fileHash, "h3");
+});
