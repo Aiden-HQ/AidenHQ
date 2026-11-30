@@ -247,6 +247,9 @@ main() {
   # 4. Health.
   if [ "$rc" -ne 0 ]; then why="the switch failed (exit $rc)"
   elif health "$baseline" "$prev_config"; then
+    # Marked good before the fallible cleanup below, so a failure there (a `daemon-reload` in retireUnits) is not read by the
+    # EXIT trap as a dead apply that still needs reverting.
+    genMark "$n" good
     rm -f "$prev_config"
     echo "generation $n is good: the last known good"
     retireUnits
@@ -256,9 +259,8 @@ main() {
     keepLocalBuilds "$n"
     timeout -k 30s 5m bash ops/prune-computer-images.sh "$GEN_DIR/local-builds" || true
     # The one end-of-apply reclaim (switchOver does not prune on its own): the 48 h image retention and the bounded
-    # build-cache ceiling, then what it freed goes on the line. The generation is marked good first, so this one is the LKG
-    # the artifact retention's window is measured from.
-    genMark "$n" good
+    # build-cache ceiling, then what it freed goes on the line. $n is the LKG now, so the artifact retention's window is
+    # measured from it.
     reclaimAfterApply "$n"
     genRecordReclaim "$n"
     lap prune
@@ -266,15 +268,19 @@ main() {
     return 0
   else why="$HEALTH_WHY"; fi
   rm -f "$prev_config"
-  # 5. Auto-revert, once. The reclaim runs before the revert (the failed generation's build cache and dangling layers go
-  # even though it never ran); the revert's own child generation reclaims once for its own line, in applyGeneration.
+  # 5. Auto-revert, once. The reclaim runs AFTER the revert, not before it: the 48 h image prune would otherwise drop an
+  # older last-known-good image the rollback still needs (the switch never restarted it, so nothing references it). The
+  # revert's own child generation reclaims on its own line (applyGeneration), so the failed generation's line is the reclaim
+  # its parent measures here, once the data is back and the old product is running again.
   genMark "$n" failed "$why" "$log"
+  echo "generation $n failed: $why"
+  echo "apply timing: total $(apply_secs "$apply_t0")s"
+  local rv=0
+  revertTo "$n" "$why" "$log" || rv=$?
   reclaimAfterApply "$n"
   genRecordReclaim "$n"
   lap prune
-  echo "generation $n failed: $why"
-  echo "apply timing: total $(apply_secs "$apply_t0")s"
-  revertTo "$n" "$why" "$log"
+  return "$rv"
 }
 
 # Units this release no longer has, removed only once the generation is good: an older release's updater ran this apply as
