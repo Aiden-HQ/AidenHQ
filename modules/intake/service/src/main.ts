@@ -57,12 +57,15 @@ async function holder(): Promise<string> {
   return String(t.id);
 }
 
+type ReaderRow = { reader?: string; routine?: string; after?: number; paused?: boolean; replays?: string[] };
+const readerRows = async (): Promise<ReaderRow[]> => ((await kernel.call("GET", "/v1/events/readers").catch(() => ({ readers: [] }))) as { readers?: ReaderRow[] }).readers ?? [];
 /** The judgment routine's reader row: where its cursor is, and whether the routine is paused (the digest never runs then). */
 async function judgeReader(): Promise<{ after?: number; paused?: boolean }> {
-  const rows = (await kernel.call("GET", "/v1/events/readers").catch(() => ({ readers: [] }))) as { readers?: { routine?: string; after?: number; paused?: boolean }[] } | { routine?: string }[];
-  const r = (Array.isArray(rows) ? rows : rows.readers ?? []).find((x) => x.routine === "intake-judgment") as { after?: number; paused?: boolean } | undefined;
+  const r = (await readerRows()).find((x) => x.routine === "intake-judgment");
   return { after: r?.after, paused: r?.paused };
 }
+/** The sources Intake's own reader reads that can replay a gap (the kernel's reader row). */
+const replayable = async () => (await readerRows()).find((x) => x.reader === "module:intake:*")?.replays ?? [];
 
 /**
  * The open tasks the agent filed before (today's markers: gmail:, slack:, telegram:, whatsapp:) become the conversations'
@@ -111,7 +114,7 @@ void (async () => {
 })();
 
 const jwks = kernelJwks(`${kernelUrl}/v1/jwks`);
-const mcp = serveMcp(createMcp("intake", intakeTools({ store, judgment, now, status, lookback: (days) => lookback(slow, store, days, now(), log) }), [{ uri: "ui://intake/page", html: pageHtml(new URL("./", import.meta.url)) }]),
+const mcp = serveMcp(createMcp("intake", intakeTools({ store, judgment, now, status, lookback: async (days) => lookback(slow, store, days, now(), log, await replayable()) }), [{ uri: "ui://intake/page", html: pageHtml(new URL("./", import.meta.url)) }]),
   () => file(env.INTAKE_SERVICE_KEY_FILE), (req) => verifyCaller(req, jwks, "intake"));
 const executor = serveExecutor(ruleExecutor(store, now), { key: file(env.INTAKE_SERVICE_KEY_FILE), kernelUrl, log });
 

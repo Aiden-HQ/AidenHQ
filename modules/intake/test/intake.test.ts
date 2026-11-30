@@ -220,7 +220,7 @@ test("look-back settles replayed items through the same rules, once per object",
 
   const asked: unknown[] = [];
   const kernel: Kernel = { call: async (_m, path, body) => { asked.push([path, body]); return { run: "r9", posted: 12, complete: true }; } };
-  const runs = lookback(kernel, s, 7, T0, log);
+  const runs = lookback(kernel, s, 7, T0, log, ["google_workspace"]);
   assert.deepEqual(runs.map((r) => r.connection), ["google_workspace"]);
   await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(asked, [["/v1/events/reconcile", { connection: "google_workspace", since: new Date(T0 - 7 * 864e5).toISOString() }]]);

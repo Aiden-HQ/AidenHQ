@@ -9,7 +9,7 @@ import type { Store } from "./store.ts";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ownerOnly = (caller: { kind?: string }, name: string) => { if (caller.kind !== "owner") throw new Error(`Refused: ${name} is the owner's, from Intake's page.`); };
 
-export function intakeTools(o: { store: Store; judgment: Judgment; now: () => number; lookback: (days: number) => LookbackRun[]; status: () => Record<string, unknown> }): Tool[] {
+export function intakeTools(o: { store: Store; judgment: Judgment; now: () => number; lookback: (days: number) => Promise<LookbackRun[]>; status: () => Record<string, unknown> }): Tool[] {
   const { store, judgment, now } = o;
   return [
     {
@@ -46,7 +46,7 @@ export function intakeTools(o: { store: Store; judgment: Judgment; now: () => nu
       name: "intake_lookback",
       description: "Ask every source Intake reads to replay the last `days` days (1 to 7). The replayed items go through Intake's rules and its judgment queue like new ones, once each. Runs in the background: call again with no `days` to see each source's run.",
       inputSchema: { type: "object", properties: { days: { type: "integer", minimum: 1, maximum: 7 } }, additionalProperties: false },
-      run: async (a) => ({ runs: a.days === undefined ? lookbackRuns(store) : o.lookback(Number(a.days)) }),
+      run: async (a) => ({ runs: a.days === undefined ? lookbackRuns(store) : await o.lookback(Number(a.days)) }),
     },
     {
       name: "intake_rule_add",

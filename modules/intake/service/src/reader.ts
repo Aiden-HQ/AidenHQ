@@ -16,7 +16,6 @@ export function settlePage(store: Store, events: Ev[], next: number, ctx: () => 
     let n = 0;
     for (const ev of events) {
       if (ev.replay && store.processed(objectOf(ev))) continue;
-      if (ev.connection !== "intake") store.set(`seen:${ev.connection}`, String(now));
       apply(store, ev, settle(ev, c), now);
       n++;
     }
@@ -41,19 +40,15 @@ export function createReader({ kernel, store, ctx, now, log }: { kernel: Kernel;
   };
 }
 
-/** The connections Intake has read items from (the look-back asks each one to replay; one that can't says so). */
-export const seenConnections = (store: Store): string[] =>
-  (store.db.prepare("SELECT k FROM meta WHERE k LIKE 'seen:%' ORDER BY k").all() as { k: string }[]).map((r) => r.k.slice(5));
-
 export type LookbackRun = { connection: string; state: "running" | "done" | "failed"; run?: string; posted?: number; complete?: boolean; error?: string; at: string };
 
 /**
- * The look-back: asks every source Intake reads to replay `days` days (POST /v1/events/reconcile, which can take minutes, so it
+ * The look-back: asks every source Intake reads that can replay (the kernel's reader row, `replays`) to replay `days` days (POST /v1/events/reconcile, which can take minutes, so it
  * runs in the background). The replayed items reach the log reader with `replay` set and settle through the same rules.
  */
-export function lookback(kernel: Kernel, store: Store, days: number, now: number, log: Log): LookbackRun[] {
+export function lookback(kernel: Kernel, store: Store, days: number, now: number, log: Log, sources: string[]): LookbackRun[] {
   const since = new Date(now - days * 864e5).toISOString();
-  const runs: LookbackRun[] = seenConnections(store).map((connection) => ({ connection, state: "running", at: new Date(now).toISOString() }));
+  const runs: LookbackRun[] = sources.map((connection) => ({ connection, state: "running", at: new Date(now).toISOString() }));
   const save = () => store.set("lookback", JSON.stringify(runs));
   save();
   for (const r of runs) {

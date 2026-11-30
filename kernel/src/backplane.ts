@@ -3,7 +3,8 @@
 //   GET  /healthz              ok
 //   GET  /v1/jwks              the caller-assertion keys
 //   GET  /v1/whoami            (a kernel job's or a module's token) who the bearer is and its granted tools
-//   GET  /v1/agents            (module token) every agent's key, roles, profile and the fields setup records for it, never its tools
+//   GET  /v1/agents            (module token) every agent's key, roles, profile and the fields setup records for it, and the event
+//                              connections it may read (`connections`), never its tools
 //   POST /c/<connection>/mcp   (run or module token) the tool proxy (proxy.ts)
 //   ANY  /v1/cp/agent/<path>   (module token + caller assertion) cp.ts; a status change to done passes the finish gate
 //   POST /v1/compile/check     (a module with role kernel.apply) {product, instance?, pin?}: does the instance at that commit (its
@@ -121,7 +122,8 @@
 //   GET  /v1/events/log?connection=&after=&limit= (a module whose compiled `subscribes:` has that key: a connection or "*")
 //                              {events, next, gap, more, tail}: its selector's page after `after` (which it acknowledges); no `after`:
 //                              its acknowledged cursor. Caught up when `more` is false.
-//   GET  /v1/events/readers    (role kernel.flow-read) every reader: its cursor, last read, events waiting, gap and skipped ranges.
+//   GET  /v1/events/readers    (role kernel.flow-read) every reader: its cursor, last read, events waiting, gap and skipped ranges,
+//                              the connections it reads and which can replay, and a routine's `paused`.
 //   GET  /v1/events/range?after= and POST /v1/events/range/ack {through} (role kernel.events, serving a job's routine_events call
 //                              in flight) the job's routine's range page by page, and what it finished (events.ts range, ack)
 //   GET  /v1/conversations?task= (a summon module) -> {connection, resource, thread, entry}: the conversation a task was filed for
@@ -602,7 +604,8 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           const w = await whoami(bearer(req)).catch(() => undefined);
           if (w?.kind !== "module") throw fail(401, "unauthorized", "a module's own token is required");
           const t = grantsFile();
-          const agents = Object.fromEntries(Object.entries(t.agents ?? {}).map(([id, g]) => [id, Object.fromEntries(DIRECTORY.filter((k) => g[k] !== undefined).map((k) => [k, g[k]]))]));
+          // `connections`: the event connections it may read (events.ts readable), never its tools: where a module may route an item.
+          const agents = Object.fromEntries(Object.entries(t.agents ?? {}).map(([id, g]) => [id, { ...Object.fromEntries(DIRECTORY.filter((k) => g[k] !== undefined).map((k) => [k, g[k]])), ...(events ? { connections: events.readable(id) } : {}) }]));
           // The repos the instance reaches (the agents orgs, product, github_orgs, the listed repos): what a deliverable may name.
           // Setup's log tasks (task-scope.ts logTasks): the tasks bridge keeps them out of an agent's own work.
           return send(res, 200, { agents, repos: repos(), log_tasks: [...logTasks(t as never)] });
