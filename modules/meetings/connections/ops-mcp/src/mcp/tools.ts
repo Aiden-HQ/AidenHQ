@@ -88,6 +88,7 @@ export function buildServer(deps: ToolDeps): McpServer {
         version: z.string().max(100).optional(),
         mime_type: z.string().max(200).optional(),
         web_link: z.string().max(2000).optional(),
+        account: z.string().max(320).optional().describe("The Google account the document was read from: used to read its calendar, so a secondary-account meeting matches its own event"),
         content: z.string().max(2_000_000).describe("Document text as read from Drive (used for fingerprinting and evidence only)"),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },

@@ -99,11 +99,7 @@ export class MeetingService {
     const reviews = await this.syncReviews();
     const toClose = await this.tasks.pendingCloses();
     const problems = this.tasks.takeProblems();
-    const maxAttempts = this.cfg.transcripts.max_match_attempts;
-    const work = this.sources
-      .listByStatus(ACTIONABLE_STATUSES, 100, maxAttempts)
-      .slice(0, 25)
-      .map((s) => this.describe(s));
+    const work = this.workList(this.cfg.transcripts.max_match_attempts).map((s) => this.describe(s));
     return {
       new_sources: report.registered.length,
       unchanged: report.unchanged,
@@ -124,6 +120,19 @@ export class MeetingService {
     };
   }
 
+  /**
+   * At most 25 actionable rows, oldest first, but a Google Drive row that has used its match attempts is always kept in
+   * (even past the 25): the Drive sweep only reads the cursor window, so a row dropped here would never be seen again and
+   * its document would stay unpublished for good.
+   */
+  private workList(maxAttempts: number): SourceRow[] {
+    const listed = this.sources.listByStatus(ACTIONABLE_STATUSES, 100, maxAttempts, ["google_drive"]);
+    const work = listed.slice(0, 25);
+    const kept = new Set(work.map((s) => s.id));
+    const exhaustedDrive = listed.filter((s) => s.source_type === "google_drive" && s.attempts >= maxAttempts && !kept.has(s.id));
+    return [...work, ...exhaustedDrive];
+  }
+
   describe(s: SourceRow): Record<string, unknown> {
     const md = this.sources.metadata(s);
     const decision = this.decision(s.id);
@@ -141,6 +150,7 @@ export class MeetingService {
       unscheduled: decision?.chosen_event_id?.startsWith(UNSCHEDULED_PREFIX) || undefined,
       user_note: md.user_note,
       drive_file_id: md.drive?.file_id,
+      drive_account: md.drive?.account,
       user_name: this.cfg.self.names.at(-1),
       next_step: this.nextStep(s, decision),
     };
@@ -213,7 +223,7 @@ export class MeetingService {
   }
 
   /** Register a Drive document revision (Phase 2). Content is fingerprinted, not stored. */
-  registerDriveDocument(input: { file_id: string; title: string; modified_time: string; version?: string; mime_type?: string; web_link?: string; content: string }): Record<string, unknown> {
+  registerDriveDocument(input: { file_id: string; title: string; modified_time: string; version?: string; mime_type?: string; web_link?: string; account?: string; content: string }): Record<string, unknown> {
     const hints = parseMeetDocTitle(input.title, this.cfg.timezone);
     const { source, created } = this.sources.upsert({
       source_type: "google_drive",
@@ -228,7 +238,7 @@ export class MeetingService {
         start_hint: hints.startMs !== undefined ? toIso(hints.startMs) : undefined,
         end_hint: input.modified_time,
         time_basis: hints.startMs !== undefined ? "provider" : "mtime",
-        drive: { file_id: input.file_id, mime_type: input.mime_type, web_link: input.web_link, version: input.version },
+        drive: { file_id: input.file_id, mime_type: input.mime_type, web_link: input.web_link, version: input.version, account: input.account },
       },
     });
     return { created, ...this.describe(source) };

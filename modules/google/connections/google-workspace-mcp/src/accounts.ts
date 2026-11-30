@@ -184,17 +184,18 @@ export interface DriveSearchArgs {
  * already returned from it (a reply cut by its size budget, mid-page), and `pending` means account `index` itself has
  * sent nothing yet — the cut came at the boundary before its first row, so the next call must start at it, not after it.
  * A token with none of the three resumes the account after `index`. `incomplete` carries Drive's own "this all-drives
- * search could not reach every shared drive" across a page boundary, so no later reply can call the sweep complete.
+ * search could not reach every shared drive" across a page boundary, and `failed` an account whose read errored, so no
+ * later reply can call the sweep complete.
  */
-function encodePageToken(t: { account?: string; index: number; token?: string; skip?: number; pending?: boolean; incomplete?: boolean }): string {
+function encodePageToken(t: { account?: string; index: number; token?: string; skip?: number; pending?: boolean; incomplete?: boolean; failed?: boolean }): string {
   return `v1.${Buffer.from(JSON.stringify(t), "utf8").toString("base64url")}`;
 }
 
-function decodePageToken(pageToken: string): { account?: string; index: number; token?: string; skip: number; pending: boolean; incomplete: boolean } {
+function decodePageToken(pageToken: string): { account?: string; index: number; token?: string; skip: number; pending: boolean; incomplete: boolean; failed: boolean } {
   const [version, body] = pageToken.split(".", 2);
   if (version !== "v1" || !body) throw new Error("page_token is not one this tool issued (pass back next_page_token unchanged)");
   try {
-    const t = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as { account?: unknown; index?: unknown; token?: unknown; skip?: unknown; pending?: unknown; incomplete?: unknown };
+    const t = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as { account?: unknown; index?: unknown; token?: unknown; skip?: unknown; pending?: unknown; incomplete?: unknown; failed?: unknown };
     const index = typeof t.index === "number" ? t.index : -1;
     if (typeof t.account !== "string" && index < 0) throw new Error("empty token");
     return {
@@ -204,6 +205,7 @@ function decodePageToken(pageToken: string): { account?: string; index: number; 
       skip: typeof t.skip === "number" && t.skip >= 0 ? t.skip : 0,
       pending: t.pending === true,
       incomplete: t.incomplete === true,
+      failed: t.failed === true,
     };
   } catch {
     throw new Error("page_token is not one this tool issued (pass back next_page_token unchanged)");
@@ -504,10 +506,11 @@ export class MultiWorkspace {
   ): Promise<{ files: (T & { account: string })[]; next_page_token?: string; truncated: boolean; served: string[]; incomplete_search?: true }> {
     const names = account ? [this.one(account)[0]] : this.accounts();
     const out: (T & { account: string })[] = [], served: string[] = [];
-    let start = 0, token: string | undefined, skip = 0, incomplete = false;
+    let start = 0, token: string | undefined, skip = 0, incomplete = false, failed = false;
     if (pageToken) {
       const from = decodePageToken(pageToken);
       incomplete = from.incomplete;
+      failed = from.failed;
       const at = from.account ? names.indexOf(from.account) : -1;
       const index = at >= 0 ? at : from.index;
       if (index >= 0 && index < names.length) {
@@ -523,7 +526,7 @@ export class MultiWorkspace {
       const name = names[i]!;
       const left = max - out.length;
       // Account i has sent nothing and the cap is already met: resume at i, not after it.
-      if (left <= 0) return { files: out, next_page_token: encodePageToken({ account: name, index: i, pending: true, ...(incomplete ? { incomplete } : {}) }), truncated: true, served, ...(incomplete ? { incomplete_search: true } : {}) };
+      if (left <= 0) return { files: out, next_page_token: encodePageToken({ account: name, index: i, pending: true, ...(incomplete ? { incomplete } : {}), ...(failed ? { failed } : {}) }), truncated: true, served, ...(incomplete ? { incomplete_search: true } : {}) };
       let page: { files: T[]; nextPageToken?: string; truncated: boolean; incompleteSearch?: boolean };
       // The rows already sent from this page still have to be fetched and dropped, so the fetch asks for `left` new rows
       // on top of the skip: asking for `left` alone would spend the whole allowance on rows the caller already has.
@@ -533,7 +536,10 @@ export class MultiWorkspace {
       } catch (err) {
         // A refused sign-in only the owner can fix answers the call (toolFailure), like every other tool.
         if (err instanceof ScopeMissing || (err instanceof GoogleAuthError && err.expired)) throw err;
+        // The account's error row is kept, and `failed` rides on every later token: a sweep missing an account is never
+        // reported complete, so the scan cannot advance its cursor past documents that account never returned.
         out.push({ account: name, error: String((err as Error).message).slice(0, 200) } as unknown as T & { account: string });
+        failed = true;
         token = undefined;
         skip = 0;
         continue;
@@ -552,7 +558,7 @@ export class MultiWorkspace {
           const sent = skip + taken;
           return {
             files: out,
-            next_page_token: encodePageToken({ account: name, index: i, ...(token ? { token } : {}), ...(sent ? { skip: sent } : { pending: true }), ...(incomplete ? { incomplete } : {}) }),
+            next_page_token: encodePageToken({ account: name, index: i, ...(token ? { token } : {}), ...(sent ? { skip: sent } : { pending: true }), ...(incomplete ? { incomplete } : {}), ...(failed ? { failed } : {}) }),
             truncated: true,
             served,
             ...(incomplete ? { incomplete_search: true } : {}),
@@ -567,13 +573,15 @@ export class MultiWorkspace {
       if (page.truncated) {
         // A token means Google had more of this account; without one, only an incomplete all-drives search can truncate,
         // and there is no page to resume — the flag rides on to the next reply instead of a token that yields nothing.
-        if (page.nextPageToken) return { files: out, next_page_token: encodePageToken({ account: name, index: i, token: page.nextPageToken, ...(incomplete ? { incomplete } : {}) }), truncated: true, served, ...(incomplete ? { incomplete_search: true } : {}) };
+        if (page.nextPageToken) return { files: out, next_page_token: encodePageToken({ account: name, index: i, token: page.nextPageToken, ...(incomplete ? { incomplete } : {}), ...(failed ? { failed } : {}) }), truncated: true, served, ...(incomplete ? { incomplete_search: true } : {}) };
         incomplete = true;
       }
-      if (out.length >= max && i + 1 < names.length) return { files: out, next_page_token: encodePageToken({ account: name, index: i, ...(incomplete ? { incomplete } : {}) }), truncated: true, served, ...(incomplete ? { incomplete_search: true } : {}) };
+      if (out.length >= max && i + 1 < names.length) return { files: out, next_page_token: encodePageToken({ account: name, index: i, ...(incomplete ? { incomplete } : {}), ...(failed ? { failed } : {}) }), truncated: true, served, ...(incomplete ? { incomplete_search: true } : {}) };
     }
-    // Drive itself said an all-drives search could not reach every shared drive: the list may be short with no page to ask.
-    return { files: out, truncated: incomplete, served, ...(incomplete ? { incomplete_search: true } : {}) };
+    // Drive itself said an all-drives search could not reach every shared drive, or an account's read errored: the list
+    // may be short with no page to ask, so it is never reported complete (a cursor must not advance on it).
+    const short = incomplete || failed;
+    return { files: out, truncated: short, served, ...(incomplete ? { incomplete_search: true } : {}) };
   }
 
   /** src_docs' sync: one account's changed files (the primary unless given). */

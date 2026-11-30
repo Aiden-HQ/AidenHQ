@@ -150,6 +150,35 @@ describe("drive_list_meeting_documents across accounts", () => {
   });
 });
 
+describe("a failing account in a sweep", () => {
+  /** One account answers, the other's Drive read fails with a transient 500 (the shape a Drive outage takes). */
+  function halfBroken() {
+    return (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") {
+        const refresh = new URLSearchParams(String(init?.body ?? "")).get("refresh_token") ?? "";
+        return Response.json({ access_token: `at-${refresh}`, expires_in: 3600 });
+      }
+      const who = ((init?.headers as Record<string, string> | undefined)?.authorization ?? "").replace(/^Bearer at-/, "");
+      if (who === "r2") return new Response("backend error", { status: 500 });
+      return Response.json({ files: [doc("a1")] });
+    }) as typeof fetch;
+  }
+
+  it("never reports a sweep complete while an account's read errored", async () => {
+    const ws = new MultiWorkspace(creds({ "me@work.com": "r1", "me@side.io": "r2" }), "primary", halfBroken());
+    const first = await ws.meetingDocuments("2026-11-01T00:00:00Z", HINTS, 100);
+    // The answered account's row goes out, the failed one is named, and the list is truncated with a token to ask again:
+    // a scan that treated this as complete would advance its cursor past documents the failed account never returned.
+    expect(first.files.filter((f) => (f as { error?: string }).error === undefined).map((f) => [f.id, f.account])).toEqual([["a1", "me@work.com"]]);
+    expect(first.files).toContainEqual(expect.objectContaining({ account: "me@side.io", error: expect.stringContaining("500") }));
+    // `truncated: true` marks the list as not the whole one. There is no page to ask for (the failure is not a page), so no
+    // token is issued: the walk ends, and the skill reports it rather than advancing the cursor on it.
+    expect(first.truncated).toBe(true);
+    expect(first.next_page_token).toBeUndefined();
+  });
+});
+
 // The tool as an agent's MCP client calls it: the schema takes and passes page_token, and every row across pages comes back.
 describe("drive_list_meeting_documents over MCP", () => {
   it("accepts page_token, walks every page, and returns each row with its account", async () => {
