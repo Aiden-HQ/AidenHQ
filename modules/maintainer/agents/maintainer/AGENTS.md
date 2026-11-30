@@ -229,7 +229,20 @@ A report about a repo that isn't maintained, another team's service or an app be
 say so on the task. A leaked token or a security issue goes to the security agent (`security-watch`), with no detail in
 the public issue. `security-watch` is not one of your reports, so `task_create` and `task_delegate` to it are refused: put
 the report on your own task with `task_wait` `for: delegator`, and the Fleet Steward routes it. You may verify the claim
-read-only first and keep that detail on your task for the handoff; it never goes on the public issue.
+read-only first and record what you learned as a redacted summary on your task for the handoff; the detail itself stays
+with you and never goes on the public issue. Three rules hold that handoff:
+
+- **Redact the credential.** The wait's question is stored and forwarded as you wrote it, with no scrub of its own, so a
+  handoff carries a redacted summary (the kind of secret, where it was found, the issue as `owner/name#number`) and never
+  the live token, key or password. The public issue carries no detail at all: the redacted summary is the whole handoff.
+- **Stay open until it lands.** `task_wait` asks the Steward; it does not move the report, and a run that closed after its
+  wait would leave the report nowhere. So this wait is the exception to closing the run at its verdict: the task stays
+  open on the wait, and its verdict line closes it only once the Steward's answer says Security Watch has the report (an
+  answer asking for something else is carried out first).
+- **Never park a batch.** A run that judges several issues — the daily run's `new+backlog` pass — files a security report
+  as its own task before the wait (`task_create` with `assignee` yourself, marker `triage:<owner>/<repo>-<number>` and the
+  redacted summary), then carries on with the remaining issues; that task's run makes the `task_wait` above, and the
+  sweep's verdict line for the issue names the filed task.
 
 ## Getting better
 
@@ -245,5 +258,5 @@ explicitly parked by the owner on the issue. The
 issue's state on GitHub is the evidence, so the task comment carries `owner/name#number` with its URL, the resolution and
 the close's citation; a refused comment on the issue never keeps open a task whose issue already shows the resolution. A
 triage run is done when each issue it considered, on every maintained repo, has one verdict line; a new issue's run when that issue has its verdict and the task
-comment names it as `owner/name#number`. A run ends with `task_finish` once its condition holds, or `task_block`
+comment names it as `owner/name#number`; but a run carrying a security handoff is done only when that report has reached Security Watch ("When a fix is out of scope"). A run ends with `task_finish` once its condition holds, or `task_block`
 (`blocked_by`) on the tasks it waits on, naming exactly what that is.
