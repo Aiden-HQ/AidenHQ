@@ -10,6 +10,7 @@
 //   kernel/sdk/src/tools-client.ts   the box's one MCP client, in the agent-base image (lib/tools.ts: no install step beside the generated tool files)
 //   kernel/sdk/src/reviewer.ts       the reviewer side of reviewer@1, in the reviewer module's service
 //   kernel/sdk/src/instance-details.ts, pass-rule.ts  in the reviewer module's service (no install step: its eval runs from a bare snapshot)
+//   kernel/sdk/src/tools-client.ts   the box's one MCP client: also in code review's recipe and the engineer image (the Engineer's self-review)
 //   kernel/sdk/src/tiers.ts          risk tiers, in code review's service (the compiler imports its config.ts), its recipe, the engineer image and the CI template (copied into app repos)
 //   kernel/sdk/src/checks.ts         how check results are read, in the code host's merge gate (the kernel imports it from the checkout, which has no service install)
 //   kernel/sdk/src/judge.ts          the judges' models and model call, in the reviewer's service
@@ -39,8 +40,9 @@ export function sharedCopies(root = repo) {
   // node_modules, no registry), so its service can't import @aidenhq/sdk from npm.
   "kernel/sdk/src/fence.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/fence.ts"],
   // The box's one MCP client (code mode): the agent-base image's /opt/aidenhq/lib/tools.ts, which the in-box `aidenhq` CLI and a
-  // session's generated tool files import (the ui-review engine imports @aidenhq/sdk/tools-client).
-  "kernel/sdk/src/tools-client.ts": ["services/computer/images/agent-base/lib/tools.ts"],
+  // session's generated tool files import (the ui-review engine imports @aidenhq/sdk/tools-client). The Engineer's self-review (recipe/self-review.ts,
+  // and the engineer image's copy of it) asks code review for the gate's combos through it.
+  "kernel/sdk/src/tools-client.ts": ["services/computer/images/agent-base/lib/tools.ts", "modules/code-review/recipe/tools-client.ts", "services/computer/images/engineer/code-review/tools-client.ts"],
   // A change's tests (the secret scan, supply chain, lint, tests and build), run the same for a change request on this server.
   ...Object.fromEntries(["tests.sh", "history.sh"].map((f) => [`modules/github/checks/${f}`, [`modules/codehost-local/checks/${f}`]])),
   // How GitHub check results are read: the merge gate, which the kernel imports (through codehost-local) from the checkout with no service install.

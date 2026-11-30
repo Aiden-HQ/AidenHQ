@@ -63,7 +63,7 @@ const engine = createEngine({
 
 // One tick every TICK_SECONDS, one at a time: the change feed's events (the kernel's log), then what the kernel answers (finished
 // checks, filed posts, due runs) and the status mirror, so a review posts seconds after its check ends. No GitHub timer.
-const TICK_SECONDS = 10;
+const TICK_SECONDS = 2; // a due run starts and a finished check posts on a tick, so this is on every review's way (a tick asks only the kernel)
 let busy = false;
 setInterval(async () => {
   if (busy || !token()) return;
@@ -81,6 +81,7 @@ const raw = () => { try { const v = JSON.parse(env.CODE_REVIEW_SETTINGS || "{}")
 const mcp = serveMcp(createMcp("code-review", configTools({
   raw, repos: () => engine.repos(), needs: () => engine.needs(), runs: (q) => engine.runs(q), oneoff: (b, asker) => engine.oneoff(b, asker), resolve: (b) => engine.resolve(b), findings: (r, n) => engine.openFindings(r, n), repoReview: (b) => engine.repoReview(b),
   batches: (q) => engine.batches(q), detail: (id) => engine.run(id) ?? (() => { throw new Error(`no review ${id}`); })(), report: (b) => engine.report(b), catalog: (q) => engine.catalogFor(q), available: (q) => engine.available(q), dismiss: (b) => engine.dismiss(b), provider: () => provider,
+  entry: (repo) => config.repos.find((r) => r.repo === repo) ?? readConfig(JSON.stringify({ repos: [{ repo }] }), provider).repos[0]!,
   file: async (changes, assertion) => {
     const r = await kernel.raw("POST", "/v1/settings/agent", { changes }, { "x-aidenhq-caller": assertion });
     if (r.status >= 300) throw new Error(`Refused: ${String(r.json?.error?.message ?? r.json?.error ?? r.status).slice(0, 1000)}`);

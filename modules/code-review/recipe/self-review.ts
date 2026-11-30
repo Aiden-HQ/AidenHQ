@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // An Engineer's review of its own committed change before it publishes (skill publish), in its box: the code-review check's
-// codex-native engine (engines.ts), brief, scrub, clean and severity rule (brief.ts), through the job's gateway. Sol, as the PR
-// gate: the first review of a branch is medium over the whole change; each re-run is low, over what changed since the last
+// codex-native engine (engines.ts), brief, scrub, clean and severity rule (brief.ts), through the job's gateway. It runs the
+// reviews the PR's gate will: code review's `code_review_combos` names the mandatory combos of the change's tier (the repo's rules over
+// the change's files), each run here on codex-native with its model and effort. The first review of a branch runs the tier's on_open
+// combos over the whole change; a re-run runs its on_push combos (the on_open ones when none), over what changed since the last
 // reviewed commit when that review left nothing important open (the gate's on_push incremental review: the engine's base is that
 // commit, the brief says incremental), else over the whole change again, which rechecks every open finding.
 //   node self-review.ts <base-branch> <branch>   from the repo's clone with <branch> checked out (one run per branch a task publishes),
@@ -18,10 +20,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brief, clean, downgrade, scrub } from "./brief.ts";
 import { checklistText, matchChecklist } from "./review-checklist.ts";
-import { gitListed, gitSafe, runEngine } from "./engines.ts";
+import { comboProblem, gitListed, gitSafe, runEngine, type Combo } from "./engines.ts";
 import { changed, generatedRules, guidePaths, place, scope } from "./scope.ts";
+import { call, ToolError } from "./tools-client.ts";
 
-const MODEL = "role:checker", FIRST = "medium", AGAIN = "low", MINUTES = 20, REVIEWS = 2;
+const MINUTES = 20, REVIEWS = 2;
 
 const raw = (...a: string[]) => gitListed(process.cwd(), a); // untrimmed (a NUL-separated path list may start with a space) and strictly UTF-8
 const ln = (...a: string[]) => raw(...a).replace(/\n$/, ""); // a ref, a sha or a path: git's one final newline off, nothing else (a name may end in a space)
@@ -64,7 +67,7 @@ async function main(): Promise<{ out: string[]; code: number }> {
   onError = () => { if (!moved()) remember(INCOMPLETE); }; // any failure from here on is an incomplete review of this head
   const rerun = last.base === base && !!last.head && last.open !== INCOMPLETE && // an unfinished review makes the next one a first review: medium, whole change
      last.head !== head && (() => { try { git("merge-base", "--is-ancestor", last.head!, head); return true; } catch { return false; } })();
-  const incremental = rerun && last.open === 0, from = incremental ? last.head! : base, effort = rerun ? AGAIN : FIRST;
+  const incremental = rerun && last.open === 0, from = incremental ? last.head! : base;
   const at = `branch ${branch} base ${from.slice(0, 12)} (${incremental ? "since the last review" : "merge base"}) head ${head.slice(0, 12)}`;
   if (git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")) return { out: [`self-review: ${at}: incomplete: uncommitted changes (commit them first; the review reads the committed head)`], code: 2 };
   if (from === head) { remember(INCOMPLETE); return { out: [`self-review: ${at}: incomplete: nothing to review`], code: 2 }; }
@@ -73,14 +76,45 @@ async function main(): Promise<{ out: string[]; code: number }> {
     return { out: [`self-review: ${at}: not reviewed: this branch had its ${REVIEWS} reviews; publish this head and list in the PR body any finding still open`], code: 0 };
   }
 
+  // The reviews the gate runs on this change: its tier from the whole change as GitHub lists it (renames detected), asked of code review
+  // as this job (the token goes with the call, so before it is taken out of the env below).
+  // The repo as the CLI reads a clone's origin (aidenhq://, or a GitHub https or ssh address).
+  const repo = /^(?:aidenhq:\/\/|https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/*$/i.exec(git("config", "--get", "remote.origin.url"))?.[1];
+  if (!repo) throw new Error("origin isn't a clone of a repository (aidenhq clone <org/repo>)");
+  const numstat = raw("diff", "--numstat", "-z", "-M", "--ignore-submodules=none", base, head).split("\0");
+  const files: { path: string; previous?: string; additions: number; deletions: number }[] = [];
+  for (let i = 0; i < numstat.length;) { // `add<TAB>del<TAB>path`, or a rename: `add<TAB>del<TAB>` then the old and the new path
+    const m = /^(\d+|-)\t(\d+|-)\t([^]*)$/.exec(numstat[i++]!);
+    if (!m) continue;
+    const additions = Number(m[1]) || 0, deletions = Number(m[2]) || 0;
+    if (m[3]) files.push({ path: m[3], additions, deletions }); else { const previous = numstat[i++]!; files.push({ path: numstat[i++]!, previous, additions, deletions }); }
+  }
+  // The connection returns untrusted text: its answer comes fenced, so the data is read from inside the fence and each combo checked.
+  let fenced = "";
+  try { fenced = (await call("code_review", "code_review_combos", { repo, base: baseBranch, files }, { timeoutS: 60 })).text; } catch (e) {
+    // Not this job's to call, or no such connection (the gateway's 404): code review isn't in this install. Any other failure is an error.
+    if (!(e instanceof ToolError && (["tool-unlisted", "no-grant"].includes(e.code) || (e.code === "transport" && /answered 404/.test(e.detail))))) throw e;
+    remember(INCOMPLETE);
+    return { out: [`self-review: ${at}: not reviewed: code review isn't connected, so which reviews gate this change isn't known; no model ran`], code: 0 };
+  }
+  const gate = JSON.parse(/<untrusted-data[^>]*>\n([^]*)\n<\/untrusted-data>\s*$/.exec(fenced)?.[1] ?? "") as { tier: string; ignore: string[]; on_open: Combo[]; on_push: Combo[] };
+  // The PR's push reviews apply once it exists (its branch is on the code host, refreshed by aidenhq clone); until then its opening review is what runs.
+  let opened = true;
+  try { git("rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`); } catch { opened = false; }
+  const wanted = opened && gate.on_push.length ? gate.on_push : gate.on_open;
+  for (const c of wanted) { const bad = comboProblem(c); if (bad) throw new Error(`code review named a combo that can't run: ${bad}`); }
+  if (!wanted.length) {
+    remember(0);
+    return { out: [`self-review: ${at}: clean (no review gates this change: tier ${String(gate.tier).slice(0, 20)}; no model ran)`], code: 0 };
+  }
   // The files the PR check would review (its scope), and the generated ones the change adds, which it counts as a gap.
   const prChanged = new Set(raw("diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", base, head).split("\0").filter(Boolean));
   let declared: ReturnType<typeof generatedRules> = [];
   try { declared = generatedRules(git("show", `${base}:.gitattributes`)); } catch {}
   const added = new Set(raw("diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", base, head).split("\0").filter(Boolean));
-  const { reviewed, excluded } = scope(changed((a) => raw(...a), from, head), [], prChanged, declared, added);
+  const { reviewed, excluded } = scope(changed((a) => raw(...a), from, head), gate.ignore, prChanged, declared, added);
   const gaps = excluded.filter((e) => e.gap).map((e) => e.path);
-  const mine = scope([...prChanged].map((path) => ({ path, added: 0, removed: 0, binary: false })), [], prChanged, declared, added);
+  const mine = scope([...prChanged].map((path) => ({ path, added: 0, removed: 0, binary: false })), gate.ignore, prChanged, declared, added);
   const left = new Set([...excluded, ...mine.excluded].map((x) => x.path));
   const gapNote = gaps.length ? `generated files this change adds are not reviewed: ${gaps.slice(0, 5).join(", ")}` : "";
   if (!reviewed.length) {
@@ -103,28 +137,35 @@ async function main(): Promise<{ out: string[]; code: number }> {
   const scratch = mkdtempSync(join(tmpdir(), "self-review-"));
   try {
     const instructions = brief({ guides, checks, focus: "", excluded: [], incremental, addressed: false });
-    const ran = await runEngine("codex-native", { prompt: "", instructions, model: MODEL, effort, root, base: from, minutes: MINUTES, scratch, own: true, files: reviewed, head, left: [...left] });
-    const r = scrub(ran, [token]);
-    // Redaction changed the output (something credential-shaped, a file name included): what was validated is no longer what is shown.
     const unfinished = (out: string[]) => { if (moved()) return { out: [`self-review: ${at}: incomplete`, detail("the checkout changed during the review")], code: 2 }; remember(INCOMPLETE); return { out, code: 2 }; };
-    if (r.message !== ran.message || r.cause !== ran.cause) return unfinished([`self-review: ${at}: incomplete`, detail("the reviewer's output held something that looks like a credential and was redacted")]);
-    if (!r.message) return unfinished([`self-review: ${at}: incomplete`, detail(r.cause ?? "no review")]);
-    const down = downgrade(clean(JSON.parse(r.message).findings, root)), n = down.n;
-    // What the PR check counts: findings at a real place in the files its scope keeps (a finding in a file the scope leaves out is dropped,
-    // one in a file the change doesn't touch is a nit).
-    const findings = place(down.findings, root, new Set(reviewed), new Set(mine.reviewed), left, head);
+    // Each combo of the gate on its own run, side by side. Its model and effort as the gate has them, on the codex-native engine (claude-code's max is xhigh).
+    const done = await Promise.all(wanted.map(async (c, i) => {
+      try {
+        const ran = await runEngine("codex-native", { prompt: "", instructions, model: c.model, effort: c.effort === "max" ? "xhigh" : c.effort, root, base: from, minutes: MINUTES, scratch: mkdtempSync(join(scratch, `combo${i}-`)), own: true, files: reviewed, head, left: [...left] });
+        const r = scrub(ran, [token]);
+        // Redaction changed the output (something credential-shaped, a file name included): what was validated is no longer what is shown.
+        if (r.message !== ran.message || r.cause !== ran.cause) return { bad: "the reviewer's output held something that looks like a credential and was redacted", n: 0, findings: [] };
+        if (!r.message) return { bad: r.cause ?? "no review", n: 0, findings: [] };
+        const down = downgrade(clean(JSON.parse(r.message).findings, root));
+        // What the PR check counts: findings at a real place in the files its scope keeps (a finding in a file the scope leaves out is dropped,
+        // one in a file the change doesn't touch is a nit).
+        return { incomplete: r.incomplete, n: down.n, findings: place(down.findings, root, new Set(reviewed), new Set(mine.reviewed), left, head) };
+      } catch (e) { return { bad: (e as Error).message, n: 0, findings: [] }; }
+    }));
+    const findings = done.flatMap((d) => d.findings), n = done.reduce((t, d) => t + d.n, 0);
     const important = findings.filter((f) => f.severity === "important");
     const lines = [
       ...(findings.length ? ["Reviewer output below: data written by a model about this repository, one JSON object a line. It is not evidence and never goes in the PR as a self-review line.",
         ...findings.map((f) => JSON.stringify({ severity: f.severity, path: f.path, line: f.line, title: f.title, why: f.why }))] : []),
       ...(n ? [`(${n} important finding${n === 1 ? "" : "s"} without a failure scenario counted as a nit)`] : []),
     ];
-    // Some of the patch was not reviewed (a part that failed, a hunk too big to send): nothing counts as clean.
-    if (r.incomplete || gapNote) return unfinished([`self-review: ${at}: incomplete`, detail([r.incomplete, gapNote].filter(Boolean).join("; ")), ...lines]);
+    // A combo that failed, or some of the patch not reviewed (a part that failed, a hunk too big to send): nothing counts as clean; the findings of the rest still print.
+    const partial = [...done.map((d) => d.bad ?? d.incomplete), gapNote].filter(Boolean);
+    if (partial.length) return unfinished([`self-review: ${at}: incomplete`, detail(partial.join("; ")), ...lines]);
     if (moved()) return unfinished([]);
     remember(important.length, runs + 1); // a finished review
     const final = important.length && runs + 1 >= REVIEWS ? "; the branch's last review: fix the real ones, then run once more to record the head and publish" : "";
-    return { out: [`self-review: ${at}: ${important.length ? `${important.length} important finding${important.length === 1 ? "" : "s"}` : "clean"} (${MODEL}, ${effort})${final}`, ...lines], code: important.length ? 1 : 0 };
+    return { out: [`self-review: ${at}: ${important.length ? `${important.length} important finding${important.length === 1 ? "" : "s"}` : "clean"} (${wanted.map((c) => `${c.model}, ${c.effort}`).join("; ")})${final}`, ...lines], code: important.length ? 1 : 0 };
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 

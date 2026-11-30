@@ -154,7 +154,7 @@ RUN set -eu; mkdir -p /opt/review/skills /opt/review/plugins; \
 # The job's wrappers first on its PATH (/opt/aidenhq/bin, beside agent-base's gh and `aidenhq`): a capped sleep and aidenhq-browse (screenshots of the app it builds).
 COPY --chmod=755 bin/sleep bin/aidenhq-browse /opt/aidenhq/bin/
 # An Engineer's review of its own change before it publishes: the code-review check's engine and brief (synced from modules/code-review/recipe by
-# scripts/sync-shared.ts), run as `node /opt/aidenhq/code-review/self-review.ts <base-branch> <branch>` (skill publish).
+# scripts/sync-shared.ts; it asks code review which combos the gate runs, through tools-client.ts), run as `node /opt/aidenhq/code-review/self-review.ts <base-branch> <branch>` (skill publish).
 COPY code-review/ /opt/aidenhq/code-review/
 # The shell tools this image offers (the label agent-base sets, replaced; see there): checked the same way.
 ARG AIDENHQ_TOOLS="`gh` (GitHub CLI, signed in per call for the repos the code host reaches, reads and writes: `gh -R org/repo pr view 12 --comments`), \

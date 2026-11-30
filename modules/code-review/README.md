@@ -18,8 +18,8 @@ polls GitHub.
 
 ## What agents get
 
-- The `code_review` connection. Read: `code_review_config`, `code_review_runs`, `code_review_findings`,
-  `code_review_overview`, `code_review_run_detail`, `code_review_report`, `code_review_catalog`,
+- The `code_review` connection. Read: `code_review_config`, `code_review_runs`, `code_review_findings`, `code_review_combos`
+  (the gate's reviews for a change: an Engineer's self-review runs them), `code_review_overview`, `code_review_run_detail`, `code_review_report`, `code_review_catalog`,
   `code_review_available`. Write: `code_review_run`, `code_review_configure`, `code_review_resolve` (answer a finding),
   `code_review_dismiss`.
 - The `reviewer-manager` agent is conversation only: it reads review threads, holds no code tools and no delegation, and
