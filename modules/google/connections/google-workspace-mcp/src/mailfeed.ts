@@ -116,6 +116,9 @@ export class MailFeed {
         this.covered.set(account, list.map((a) => `${account}:${a.address}`));
         for (const a of list) if (this.o.state.start(a.address) === undefined) this.o.state.setStart(a.address, now); // a new address starts now: old mail is never replayed to its agent
       }
+      // The scope is every connected mailbox and the agent addresses read: stated from what is connected, never from which polls
+      // worked, and before any of their items is posted (a reader scans past a row outside its scope for good).
+      if (all.names.length) await this.o.scope?.([...all.names, ...all.names.flatMap((n) => this.covered.get(n) ?? [])]);
       for (const account of all.names) {
         const ws = all.mail.workspace(account);
         if (!ws) continue;
@@ -124,8 +127,6 @@ export class MailFeed {
           this.o.log.warn({ account, err: String((err as Error).message).slice(0, 200), ...(err instanceof GoogleAuthError ? { auth: true } : {}) }, "mail feed poll failed; retried next poll");
         }
       }
-      // The scope is every connected mailbox and the agent addresses read: stated from what is connected, never from which polls worked.
-      if (all.names.length) await this.o.scope?.([...all.names, ...all.names.flatMap((n) => this.covered.get(n) ?? [])]);
     } finally { this.running = false; }
   }
 

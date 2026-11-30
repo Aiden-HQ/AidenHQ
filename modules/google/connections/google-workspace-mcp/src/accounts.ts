@@ -341,7 +341,7 @@ export class MultiWorkspace {
   }
 
   /** One occurrence by iCalUID and original start (Workspace.findOccurrence): on `account`, else on the first account that holds the event. */
-  async findOccurrence(icalUid: string, originalStart: string, account?: string): Promise<(OccurrenceFound & { account: string }) | { none: true }> {
+  async findOccurrence(icalUid: string, originalStart: string | undefined, account?: string): Promise<(OccurrenceFound & { account: string }) | { none: true }> {
     for (const [name] of this.order(account)) {
       const r = (await this.in(name, (w) => w.findOccurrence(icalUid, originalStart))) as OccurrenceFound | { none: true };
       if (!("none" in r)) return { ...r, account: name };

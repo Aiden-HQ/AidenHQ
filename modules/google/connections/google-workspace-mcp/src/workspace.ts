@@ -181,12 +181,14 @@ export class Workspace {
    * `events.list` by iCalUID finds the event, or the series master, on this calendar; a series answers its one instance through
    * `events.instances`. Times are UTC instants.
    */
-  async findOccurrence(icalUid: string, originalStart: string): Promise<OccurrenceFound | { none: true }> {
+  async findOccurrence(icalUid: string, originalStart?: string): Promise<OccurrenceFound | { none: true }> {
     const fields = "items(id,etag,status,recurrence,recurringEventId,start,end,organizer(self),attendees(email,self,responseStatus,resource))";
     const found = (await this.g.get<{ items?: GEvent[] }>(this.eventUrl(), { iCalUID: icalUid, fields })).items ?? [];
     const series = found.find((e) => e.recurrence?.length);
     let hit: GEvent | undefined = found.find((e) => !e.recurringEventId && !e.recurrence?.length);
     if (series) {
+      // A series needs the occurrence's original start (a reply about the whole series names none: no one occurrence).
+      if (!originalStart) return { none: true };
       const from = Date.parse(originalStart);
       if (Number.isNaN(from)) throw new Error("original_start is not a time");
       hit = (await this.g.get<{ items?: GEvent[] }>(`${this.eventUrl(series.id)}/instances`, { originalStart: new Date(from).toISOString(), fields })).items?.[0];

@@ -177,6 +177,7 @@ test("a Ship task that omits its trust flag is untrusted; one that says false is
 /** A control plane with one company, its owner, its labels, and tasks made by agents or by the owner's key. */
 function plane() {
   const AG = "aaaaaaaa-1111-4111-8111-111111111111", OTHER = "bbbbbbbb-1111-4111-8111-111111111111";
+  const patched: any[] = [];
   const issues = new Map<string, Record<string, any>>(), comments = new Map<string, { body: string }[]>();
   const add = (i: Record<string, any>) => { const id = `${issues.size + 1}${"c".repeat(7)}-1111-4111-8111-111111111111`; issues.set(id, { id, identifier: `ACME-${issues.size + 1}`, status: "todo", ...i }); return id; };
   const owner = async (method: string, path: string, body?: any) => {
@@ -189,7 +190,7 @@ function plane() {
     const c = /^\/api\/issues\/([^/]+)\/comments$/.exec(path);
     if (c) return { status: 200, json: comments.get(c[1]!) ?? [] };
     const m = /^\/api\/issues\/([^/]+)$/.exec(path);
-    if (m && issues.has(m[1]!)) { const i = issues.get(m[1]!)!; if (method === "PATCH") Object.assign(i, { status: body.status }); return { status: 200, json: i }; }
+    if (m && issues.has(m[1]!)) { const i = issues.get(m[1]!)!; if (method === "PATCH") { patched.push(body); if (body.status) i.status = body.status; } return { status: 200, json: i }; }
     return { status: 404, json: {} };
   };
   const posts: { agent: string; scope: string; body: string }[] = [];
@@ -199,7 +200,7 @@ function plane() {
     return { status: 200, data: { comment: `cm-${posts.length}` } };
   } };
   const tasks = createModuleTasks({ db: new DatabaseSync(":memory:"), owner, agents: () => ({ [AG]: { roles: [], module: "intake" }, [OTHER]: { roles: [], module: "aria" } }), plugin: () => plugin as never });
-  return { AG, OTHER, issues, posts, add, tasks };
+  return { AG, OTHER, issues, posts, patched, add, tasks };
 }
 
 test("a module notes on and closes tasks its own agents created, once per effect key; never another module's", async () => {
@@ -225,7 +226,8 @@ test("an owner task filed by a module is assigned to the owner with its labels",
   assert.deepEqual([i.assigneeUserId, i.assigneeAgentId, i.labelIds, (r as { owner?: boolean }).owner], ["user-owner", null, ["l-email"], true]);
   await assert.rejects(p.tasks.file("intake", { title: "t", description: "d", owner: true, labels: ["nope"], source: "email:x" }), /unknown labels: nope/);
   await assert.rejects(p.tasks.file("intake", { title: "t", description: "d", owner: true, role: "x", source: "email:y" }), /role \| agent \| owner/);
-  // The module's code notes on its own owner task as its first agent (no agent made it).
-  await p.tasks.comment("intake", r.id, { body: "More from Alex." });
-  assert.deepEqual(p.posts.map((x) => [x.agent, x.scope]), [[p.AG, "evidence"]]);
+  // The module's code notes on its own owner task (no agent made it) through the owner's client, with the kernel's tag.
+  await p.tasks.comment("intake", r.id, { body: "More from Alex.", key: "note:m3" });
+  assert.deepEqual(p.posts, []);
+  assert.match(p.patched.at(-1)!.comment, /More from Alex\.\n\n<!-- effect:note:m3 -->\n\n<!-- aidenhq:job=intake kind=comment -->$/);
 });

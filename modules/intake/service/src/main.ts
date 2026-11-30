@@ -37,17 +37,20 @@ store.tx(() => {
   store.keepRules("module", sources);
 });
 
-// Intake's own agent (the one holding ROLE) and whom it may hand items to (the kernel's directory). Routing in code needs the
-// target's read tools on the item's connection; the directory doesn't list tools, so until it does every route to an agent is
-// judged instead.
+// Intake's own agent (the one holding ROLE) and whom it may hand items to (the kernel's directory: `delegates` by the kernel's one
+// rule, and each agent's readable event connections). Routing in code needs both; the task then goes to that agent's id.
 const ROLE = "intake-judge";
-let team: { self?: string; delegates: Set<string>; reads: Record<string, string[]> } = { delegates: new Set(), reads: {} };
+let team: { self?: string; delegates: Set<string>; ids: Record<string, string>; reads: Record<string, string[]> } = { delegates: new Set(), ids: {}, reads: {} };
 async function loadTeam() {
-  const agents = (await kernel.call("GET", "/v1/agents")).agents as Record<string, { key?: string; roles?: string[]; delegate_to?: string[]; connections?: string[] }>;
+  const agents = (await kernel.call("GET", "/v1/agents")).agents as Record<string, { key?: string; roles?: string[]; delegates?: string[]; connections?: string[] }>;
   const self = Object.entries(agents).find(([, a]) => (a.roles ?? []).includes(ROLE));
-  team = { self: self?.[0], delegates: new Set(self?.[1].delegate_to ?? []), reads: Object.fromEntries(Object.values(agents).filter((a) => a.key && a.connections).map((a) => [a.key!, a.connections!])) };
+  team = {
+    self: self?.[0], delegates: new Set(self?.[1].delegates ?? []),
+    ids: Object.fromEntries(Object.entries(agents).filter(([, a]) => a.key).map(([id, a]) => [a.key!, id])),
+    reads: Object.fromEntries(Object.values(agents).filter((a) => a.key && a.connections).map((a) => [a.key!, a.connections!])),
+  };
 }
-const ctx = (): Ctx => ({ rules: store.rules(), marker: store.marker, canRoute: (agent, connection) => team.delegates.has(agent) && (team.reads[agent] ?? []).includes(connection) });
+const ctx = (): Ctx => ({ rules: store.rules(), marker: store.marker, canRoute: (agent, connection) => team.delegates.has(team.ids[agent] ?? "") && (team.reads[agent] ?? []).includes(connection) });
 
 async function holder(): Promise<string> {
   const had = store.get("holder");
@@ -85,7 +88,7 @@ async function rebuildMarkers() {
 
 const status = () => ({ ...judgment.status(now()), lookback: lookbackRuns(store), rules: store.rules().length, today: store.counts(new Date().toISOString().slice(0, 10)) });
 const reader = createReader({ kernel, store, ctx, now, log });
-const kick = async () => { await drain(kernel, store, { now, log, logged: judgment.logged }); };
+const kick = async () => { await drain(kernel, store, { now, log, logged: judgment.logged, agentId: (key) => team.ids[key] }); };
 
 void (async () => {
   let last = 0, rebuilt = false;

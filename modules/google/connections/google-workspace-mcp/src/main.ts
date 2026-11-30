@@ -257,11 +257,11 @@ function buildServer(): McpServer {
   server.registerTool(
     "calendar_find_occurrence",
     {
-      description: "Find one occurrence of an event by its iCalUID and the occurrence's original start (an invitation reply's `uid` and `recurrence_id`; the event's own start for a single event): its `id` and `etag` (calendar_update_event takes both), whether the owner organizes it (`organizer_self`), attendees with their answers, start and end (UTC), status; or `{ none: true }`. Searches every account unless one is given.",
-      inputSchema: { ical_uid: z.string().min(1).max(500), original_start: z.string().min(1).max(64).describe("ISO-8601 instant"), account },
+      description: "Find one occurrence of an event by its iCalUID and, for a recurring event, the occurrence's original start (an invitation reply's `uid` and `recurrence_id`; leave it out for a single event): its `id` and `etag` (calendar_update_event takes both), whether the owner organizes it (`organizer_self`), attendees with their answers, start and end (UTC), status; or `{ none: true }`. Searches every account unless one is given.",
+      inputSchema: { ical_uid: z.string().min(1).max(500), original_start: z.string().min(1).max(64).optional().describe("ISO-8601 instant; a recurring event's occurrence only"), account },
       annotations: ro,
     },
-    run("calendar_find_occurrence", (ws, a: { ical_uid: string; original_start: string; account?: string }) => {
+    run("calendar_find_occurrence", (ws, a: { ical_uid: string; original_start?: string; account?: string }) => {
       if (!ws.findOccurrence) throw new Error("calendar_find_occurrence is not available in fixture mode");
       return ws.findOccurrence(a.ical_uid, a.original_start, a.account);
     }),

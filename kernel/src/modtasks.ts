@@ -105,7 +105,7 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
   /**
    * A comment on a task this module filed or one of its agents made, through the kernel's post path: it carries the kernel's tag
    * (SELF_TAG: it wakes nobody) and skips the control plane's reopen, so a card its delegator closed stays closed. It posts as
-   * the task's agent; on an owner's task, as the agent that made it (else the module's first agent). A card keeps its first words
+   * the task's agent; on an owner's task, as the agent that made it (else through the owner's client with the kernel's tag). A card keeps its first words
    * and takes each later reason here while it is open, so one card stays the record of one escalation. With `key`, once: a
    * comment already marked `<!-- effect:<key> -->` makes a retry of a lost answer a no-op.
    */
@@ -123,9 +123,16 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
       if ((c.json as { body?: unknown }[]).some((x) => String(x.body ?? "").includes(effect))) return { comment: "", duplicate: true };
     }
     const assignee = String(r.json.assigneeAgentId ?? ""), creator = String(r.json.createdByAgentId ?? "");
-    const [agent, scope] = UUID.test(assignee) ? [assignee, "own"] : UUID.test(creator) ? [creator, "created"] : r.json.assigneeUserId ? [ownAgents(module)[0] ?? "", "evidence"] : ["", ""];
-    if (!UUID.test(agent)) throw new TaskError(409, `${r.json.identifier ?? id} has no agent to post as`);
     const body = effect ? `${text}\n\n${effect}` : text;
+    if (!UUID.test(assignee) && !UUID.test(creator)) {
+      // An owner's task the module itself filed: no agent to post as, so it is noted through the owner's client with the kernel's
+      // tag, as close() writes its line (it wakes nobody and is never read as the owner's words).
+      const u = await owner("PATCH", `/api/issues/${encodeURIComponent(id)}`, { comment: `${body}\n\n<!-- aidenhq:job=${module.replace(/[^\w-]/g, "")} kind=comment -->` });
+      if (u.status >= 300) throw new TaskError(502, `the control plane answered ${u.status}`);
+      log("module task commented", { module, task: r.json.identifier });
+      return { comment: String(u.json?.comment?.id ?? "") };
+    }
+    const [agent, scope] = UUID.test(assignee) ? [assignee, "own"] : [creator, "created"];
     const posted = await plugin().post(agent, { issueId: id, body, scope, tag: `<!-- aidenhq:job=${id} kind=comment -->` });
     if (posted.status >= 300 || posted.data?.refused || !posted.data?.comment) throw new TaskError(502, `the control plane refused the comment: ${posted.data?.refused ?? posted.status}`);
     log("module task commented", { module, task: r.json.identifier });

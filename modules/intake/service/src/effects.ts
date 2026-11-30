@@ -10,7 +10,7 @@ export type Kernel = { call: (method: string, path: string, body?: unknown) => P
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 const FINAL = new Set([400, 403, 404, 422]);
 
-export async function drain(kernel: Kernel, store: Store, o: { now: () => number; log: Log; logged?: (id: string, seq: number) => void }): Promise<{ done: number; left: number }> {
+export async function drain(kernel: Kernel, store: Store, o: { now: () => number; log: Log; logged?: (id: string, seq: number) => void; agentId?: (key: string) => string | undefined }): Promise<{ done: number; left: number }> {
   let done = 0;
   const ops = store.outbox();
   // The wake events go as one batch through the shared sender (the kernel answers each with its seq).
@@ -29,7 +29,10 @@ export async function drain(kernel: Kernel, store: Store, o: { now: () => number
     const b = JSON.parse(x.body);
     try {
       if (x.op === "file") {
-        const t = await kernel.call("POST", "/v1/tasks", b.task);
+        // A route names the agent by key; the kernel files by its id (the directory's).
+        const agent = b.task.agent ? o.agentId?.(b.task.agent) : undefined;
+        if (b.task.agent && !agent) { o.log("routed task waits: its agent isn't in the directory yet", { agent: b.task.agent }); continue; }
+        const t = await kernel.call("POST", "/v1/tasks", agent ? { ...b.task, agent } : b.task);
         store.tx(() => { for (const conv of b.convs as string[]) store.putMarker({ conv, task: String(t.id), key: b.key, author: b.author }, o.now()); store.done(x.key, o.now()); });
       } else {
         if (x.op === "comment") {

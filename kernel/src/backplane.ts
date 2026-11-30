@@ -4,7 +4,8 @@
 //   GET  /v1/jwks              the caller-assertion keys
 //   GET  /v1/whoami            (a kernel job's or a module's token) who the bearer is and its granted tools
 //   GET  /v1/agents            (module token) every agent's key, roles, profile and the fields setup records for it, and the event
-//                              connections it may read (`connections`), never its tools
+//                              connections it may read (`connections`), and for the module's own agents whom they may hand a task to
+//                              (`delegates`, ids), never its tools
 //   POST /c/<connection>/mcp   (run or module token) the tool proxy (proxy.ts)
 //   ANY  /v1/cp/agent/<path>   (module token + caller assertion) cp.ts; a status change to done passes the finish gate
 //   POST /v1/builds/app        (a module with role kernel.app-build) {app, service, context, dockerfile, commit}: one service image of a local module's app
@@ -388,7 +389,7 @@ function flowRead(flow: Flow, p: URLSearchParams) {
   return flow.summary({ since, to, by: by as By, scope: p.get("scope")?.slice(0, 100) || undefined, journey: p.get("insights")?.slice(0, 100) || undefined });
 }
 
-export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, log = () => {} }: {
+export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
   /** Projects (projects.ts): a code host's new PR fills in its task's project. */
@@ -482,6 +483,8 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
   memory?: Memory;
   /** The event router (events.ts). */
   events?: Events;
+  /** The ids of the agents an agent may hand a task to (outcomes.ts delegateIds, the one place the rule lives). */
+  delegates?: (agent: string) => Promise<string[]>;
   /** Summons (summon.ts): conversation_context reads the calling job's summoned conversation. */
   summon?: Summon;
   /** A module view's calls for the owner (views.ts): its own resource and its page's tools. */
@@ -611,7 +614,11 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           if (w?.kind !== "module") throw fail(401, "unauthorized", "a module's own token is required");
           const t = grantsFile();
           // `connections`: the event connections it may read (events.ts readable), never its tools: where a module may route an item.
-          const agents = Object.fromEntries(Object.entries(t.agents ?? {}).map(([id, g]) => [id, { ...Object.fromEntries(DIRECTORY.filter((k) => g[k] !== undefined).map((k) => [k, g[k]])), ...(events ? { connections: events.readable(id) } : {}) }]));
+          // The module's own agents also carry `delegates`: the ids they may hand a task to, resolved by the kernel's one rule.
+          const agents = Object.fromEntries(await Promise.all(Object.entries(t.agents ?? {}).map(async ([id, g]) => [id, {
+            ...Object.fromEntries(DIRECTORY.filter((k) => g[k] !== undefined).map((k) => [k, g[k]])), ...(events ? { connections: events.readable(id) } : {}),
+            ...(delegates && w.module && g.module === w.module ? { delegates: await delegates(id) } : {}),
+          }])));
           // The repos the instance reaches (the agents orgs, product, github_orgs, the listed repos): what a deliverable may name.
           // Setup's log tasks (task-scope.ts logTasks): the tasks bridge keeps them out of an agent's own work.
           return send(res, 200, { agents, repos: repos(), log_tasks: [...logTasks(t as never)] });

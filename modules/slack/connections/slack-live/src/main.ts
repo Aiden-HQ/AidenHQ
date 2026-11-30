@@ -328,7 +328,7 @@ const http = createServer(async (req, res) => {
       const b = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as { since?: unknown; run?: unknown };
       const since = typeof b.since === "string" ? Date.parse(b.since) : NaN;
       if (!Number.isFinite(since) || typeof b.run !== "string" || !b.run || b.run.length > 100) return json(400, { error: "since (an ISO time) and run are required" });
-      return json(200, await reconcileSince((team) => relayApi(slackMcp, relayKey, team), await workspaces(), since, b.run, (e) => forward(e), { ...(cfg.ownerId ? { ownerId: cfg.ownerId } : {}), route: route(), log }));
+      return json(200, await reconcileSince((team) => relayApi(slackMcp, relayKey, team), await workspaces(), since, b.run, (e) => forward(e), { ...(cfg.ownerId ? { ownerId: cfg.ownerId } : {}), route: route(), log, ...(sources ? { active: async (team, channel, at) => (await sources.pool.query(`SELECT DISTINCT thread_ts FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND thread_ts IS NOT NULL AND source_ts > $3`, [team, channel, new Date(at)])).rows.map((r: { thread_ts: unknown }) => String(r.thread_ts)) } : {}) }));
     } catch (err) {
       log.error({ err: String((err as Error).message).slice(0, 200) }, "reconcile failed");
       return json(500, { error: "reconcile failed" });

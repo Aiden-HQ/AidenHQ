@@ -22,6 +22,7 @@ export function matchOf(key: string): Match {
   return field === "author" ? { connection: connection!, author: [v] } : { connection: connection!, resource: [v] };
 }
 /** The rule action an outcome becomes; an alert or a note is never learned. */
+const STALE_PROPOSAL_MS = 24 * 3600_000;
 const actionOf = (outcome: string) => (outcome === "nothing" ? "drop" : outcome === "owner" ? "route:owner" : outcome.startsWith("agent:") ? `route:${outcome.slice(6)}` : undefined);
 
 export type RuleArgs = { key: string; name?: string; match: Match; action: string; evidence: { at: string; kind: string; from: string; text: string }[] };
@@ -32,10 +33,12 @@ export function dueProposals(store: Store, now: number): RuleArgs[] {
   const keys = q("SELECT DISTINCT key FROM decisions WHERE at >= ?").all(now - LEARN_WINDOW_MS) as { key: string }[];
   const out: RuleArgs[] = [];
   for (const { key } of keys) {
-    const p = q("SELECT state, after FROM proposals WHERE key = ?").get(key) as { state: string; after: number } | undefined;
-    if (p && p.state !== "dropped") continue;
+    const p = q("SELECT state, after, at FROM proposals WHERE key = ?").get(key) as { state: string; after: number; at: number } | undefined;
+    // A proposal still filed after a day was refused or never ran (the kernel calls the executor only on an approval): it counts
+    // as dropped, and only decisions after it count toward the next one.
+    if (p && p.state !== "dropped" && !(p.state === "filed" && now - p.at > STALE_PROPOSAL_MS)) continue;
     if (q("SELECT 1 FROM rules WHERE key = ? AND origin IN ('owner', 'learned')").get(key)) continue;
-    const last = q("SELECT outcome, item FROM decisions WHERE key = ? AND at >= ? AND at > ? ORDER BY at DESC, rowid DESC LIMIT ?").all(key, now - LEARN_WINDOW_MS, p?.after ?? 0, LEARN_RUN) as { outcome: string; item: string }[];
+    const last = q("SELECT outcome, item FROM decisions WHERE key = ? AND at >= ? AND at > ? ORDER BY at DESC, rowid DESC LIMIT ?").all(key, now - LEARN_WINDOW_MS, p ? (p.state === "filed" ? p.at : p.after) : 0, LEARN_RUN) as { outcome: string; item: string }[];
     if (last.length < LEARN_RUN || new Set(last.map((d) => d.outcome)).size !== 1) continue;
     const action = actionOf(last[0]!.outcome);
     if (!action) continue;
@@ -64,10 +67,13 @@ export async function proposeLearned(kernel: Kernel, store: Store, now: number, 
   return n;
 }
 
-/** Adds an owner rule (a correction or the page's "Never show me this"); a learned rule on the same key goes. */
+/**
+ * Adds an owner rule (a correction or the page's "Never show me this"). The latest word on a key wins: any learned rule and any
+ * earlier owner rule on the same key go.
+ */
 export function ownerRule(store: Store, r: { key: string; action: string; source: string; name?: string | null }, now: number): number {
   return store.tx(() => {
-    for (const x of store.db.prepare("SELECT id FROM rules WHERE origin = 'learned' AND key = ?").all(r.key) as { id: number }[]) store.dropRule(x.id);
+    for (const x of store.db.prepare("SELECT id FROM rules WHERE origin IN ('learned', 'owner') AND key = ? AND source != ?").all(r.key, r.source) as { id: number }[]) store.dropRule(x.id);
     return store.putRule({ origin: "owner", match: matchOf(r.key), action: r.action, key: r.key, name: r.name ?? null, source: r.source }, now);
   });
 }

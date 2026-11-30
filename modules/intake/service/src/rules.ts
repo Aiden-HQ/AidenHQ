@@ -125,7 +125,11 @@ function decide(ev: Ev, ctx: Ctx): Settled {
     const thread = c.slice("gmail:".length);
     if (list(ev.data?.added).some((l) => l.toLowerCase() === LABEL)) return { action: "route", target: "owner", why: "Labelled `Aiden` in Gmail.", source: `gmail:label:${thread}`, labels: ["todo", "email"] };
     const m = ctx.marker(c);
-    if (list(ev.data?.removed).some((l) => l.toLowerCase() === LABEL) && m?.open) return { action: "close", task: m.task, why: "Label removed in Gmail." };
+    if (list(ev.data?.removed).some((l) => l.toLowerCase() === LABEL)) {
+      if (m?.open) return { action: "close", task: m.task, why: "Label removed in Gmail." };
+      // Labelled and unlabelled before its task was filed (one poll): the filing still waiting is dropped.
+      return { action: "close", source: `gmail:label:${thread}`, why: "Label removed in Gmail before its task was filed." };
+    }
     return { action: "drop", why: "a label change" };
   }
   if (ev.connection === "slack" && ev.kind === "reaction_added") return { action: "route", target: "owner", why: "Reacted with your task emoji in Slack.", source: c, labels: ["todo"] };
@@ -175,10 +179,10 @@ export function apply(store: Store, ev: Ev, s: Settled, now: number) {
     // The item rides along: a note on a task that turns out closed queues the item for judgment instead (effects.ts).
     store.enqueue("comment", key, { task: s.task, body, key, ...(s.judge ? {} : { item: ev }) }, now);
   }
-  if (s.action === "close") {
+  if (s.action === "close" && s.task) {
     store.enqueue("close", `close:${s.task}:${ev.id}`, { task: s.task, status: "done", body: s.why }, now);
-    store.closeTask(s.task!);
-  }
+    store.closeTask(s.task);
+  } else if (s.action === "close" && s.source) store.discard(`file:${s.source}`);
   if (s.action === "judge" || s.judge) queueJudgment(store, ev, now);
 }
 

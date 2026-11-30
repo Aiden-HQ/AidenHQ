@@ -3,8 +3,8 @@
 - **A counter-proposal** (a calendar reply with `method: COUNTER`: someone used "propose new time"; read it before any decline
   rule, so a proposal is never "everyone declined"):
   1. Act only when `sender_is_attendee` is true.
-  2. `calendar_find_occurrence` with its `uid` and `recurrence_id`. No match, or `organizer_self` false: note it on your task
-     and stop.
+  2. `calendar_find_occurrence` with its `uid`, and its `recurrence_id` as `original_start` when it has one (a single event has
+     none). No match, or `organizer_self` false: note it on your task and stop.
   3. `task_create` with marker `calendar-counter:<uid>:<recurrence_id>:<proposed_start>` and `dedupe_closed: true`: this task
      holds the work. Comment each step on it as you finish it (moved, told the person, told the owner); on a retry, start at the
      first step not commented.

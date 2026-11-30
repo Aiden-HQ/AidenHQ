@@ -16,7 +16,7 @@ export type Grant = { connection: string; resources: string[] | "*" };
  * A page: rows after `after` up to `through` (the range's fixed tail, or the log's), scanning at most `scan` rows, returning at
  * most `events` rows or `bytes` of body. `code`: a code reader (sees held rows, flagged; never a summons' re-offer of one).
  */
-export type PageArgs = { after: number; through?: number; grants: Grant[]; kinds?: string[]; sel: Selector; code: boolean; scan: number; events: number; bytes: number };
+export type PageArgs = { reader?: string; after: number; through?: number; grants: Grant[]; kinds?: string[]; sel: Selector; code: boolean; scan: number; events: number; bytes: number };
 export type PageOut = { rows: Row[]; next: number; more: boolean; tail: number; scanned: number; matched_bytes: number };
 export type ReaderRow = { reader: string; sel: string | null; acked: number; at: number; gap_at: number | null; gap_why: string | null; skipped: number };
 export type RangeRow = { id: string; reader: string; from_seq: number; to_seq: number; acked: number; served: number; task: string | null; tries: number; state: string; at: number; why: string | null };
@@ -66,6 +66,8 @@ function selects(a: PageArgs, r: { connection: string; resource: string; held: n
   if (!a.code && r.held) return false;
   // A code reader got the held original already (flagged): a summons' hand-back of it is the routines' only.
   if (a.code && r.release === "reoffer") return false;
+  // A legacy batch PR A's cutover carried over is its routine's only (such rows leave with the 3-day retention).
+  if (r.release.startsWith("only:") && r.release !== `only:${a.reader ?? ""}`) return false;
   const g = a.grants.find((x) => x.connection === r.connection);
   if (!g || (g.resources !== "*" && !g.resources.some((x) => x.toLowerCase() === r.resource.toLowerCase()))) return false;
   const e = { connection: r.connection, ...JSON.parse(r.body) };

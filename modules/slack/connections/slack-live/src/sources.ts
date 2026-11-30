@@ -602,9 +602,11 @@ export async function gapPass(store: SourceStore, relay: (team: string) => Api, 
  * pairing code. `complete` is false when the time budget ran out or a workspace or conversation could not be read for a reason that
  * may pass; a conversation Slack will never let us read (left, archived) is skipped as the gap pass skips it.
  */
-export async function reconcileSince(relay: (team: string) => Api, ws: Workspaces, since: number, run: string, forward: (e: SourceEvent) => Promise<void>, o: { ownerId?: string; route?: Route; budgetMs?: number; log?: Pick<Logger, "warn"> } = {}): Promise<{ posted: number; complete: boolean }> {
+export async function reconcileSince(relay: (team: string) => Api, ws: Workspaces, since: number, run: string, forward: (e: SourceEvent) => Promise<void>, o: { ownerId?: string; route?: Route; budgetMs?: number; log?: Pick<Logger, "warn">; active?: (team: string, channel: string, since: number) => Promise<string[]> } = {}): Promise<{ posted: number; complete: boolean }> {
+  // Without the warehouse (`active`), a reply under a parent older than the window can't be found: the replay says so.
+  let complete = Boolean(o.active);
   const started = Date.now(), budgetMs = o.budgetMs ?? PASS_BUDGET_MS;
-  let posted = 0, complete = true;
+  let posted = 0;
   const oldest = tsAt(since);
   for (const w of ws.workspaces) {
     const api = relay(w.team_id);
@@ -626,6 +628,8 @@ export async function reconcileSince(relay: (team: string) => Api, ws: Workspace
             await send(id, type, m);
             if (m.reply_count && Number(m.latest_reply) > Number(oldest)) threads.add(m.ts);
           }
+          // Threads under older parents with replies in the window (the warehouse saw them, live or by a gap pass).
+          for (const ts of (await o.active?.(w.team_id, id, since)) ?? []) threads.add(ts);
           for (const ts of threads) {
             try {
               for await (const m of pages(api, "conversations.replies", { channel: id, ts, oldest }, "messages")) if (m.ts !== ts) await send(id, type, m);

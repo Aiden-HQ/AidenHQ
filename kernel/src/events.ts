@@ -176,7 +176,7 @@ export function createEvents(o: {
     return store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: Math.max(cur.acked, tail), gap_at: now(), gap_why: "selector or grants changed", at: now() } });
   }
   const pageArgs = (r: Reader, after: number, through: number | undefined, scan: number, events: number, bytes: number) =>
-    ({ after, ...(through !== undefined ? { through } : {}), grants: r.grants, ...(r.sel.kind ? { kinds: r.sel.kind } : {}), sel: r.sel, code: r.code, scan, events, bytes });
+    ({ reader: r.id, after, ...(through !== undefined ? { through } : {}), grants: r.grants, ...(r.sel.kind ? { kinds: r.sel.kind } : {}), sel: r.sel, code: r.code, scan, events, bytes });
   /** Pages from `after` until a page holds events, the end (`through`, else the tail) or `windows` scan windows. */
   async function read(r: Reader, after: number, through: number | undefined, limits: { events: number; bytes: number; scan: number }, windows = WINDOWS): Promise<PageOut> {
     let p: PageOut, scanned = 0;
@@ -287,8 +287,8 @@ export function createEvents(o: {
       const claimed = new Set<number>();
       if (o.summon && good.length) {
         db.exec("BEGIN IMMEDIATE");
-        // History a source backfilled never summons anyone (an old mention is not a new ask).
-        try { for (const g of good) if (g.ev.data?.backfill !== true && o.summon.claim(g.ev, t)) claimed.add(g.i); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; }
+        // History a source backfilled or replayed (a look-back) never summons anyone (an old mention is not a new ask).
+        try { for (const g of good) if (g.ev.data?.backfill !== true && !g.ev.replay && o.summon.claim(g.ev, t)) claimed.add(g.i); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; }
       }
       let out: Awaited<ReturnType<EventsDb["append"]>>;
       try {

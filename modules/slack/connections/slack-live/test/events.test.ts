@@ -71,19 +71,25 @@ it("slack reconcile replays a gap pass from since with the run id", async () => 
     asked.push({ method, ...p });
     if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", is_channel: true }, { id: "D1", is_im: true, user: "UBOT" }] };
     if (method === "conversations.history") return { ok: true, messages: (messages[p.channel!] ?? []).filter((m) => Number(m.ts) > Number(p.oldest)) };
-    if (method === "conversations.replies") return { ok: true, messages: [{ ts: "300.1", user: "U2", text: "deploy is red" }, { ts: "300.5", user: "U3", thread_ts: "300.1", text: "looking" }] };
+    if (method === "conversations.replies") return { ok: true, messages: p.ts === "100.1" ? [{ ts: "100.1", user: "U2", text: "old parent" }, { ts: "305.1", user: "U4", thread_ts: "100.1", text: "late reply" }] : [{ ts: "300.1", user: "U2", text: "deploy is red" }, { ts: "300.5", user: "U3", thread_ts: "300.1", text: "looking" }] };
     return { ok: true };
   };
   const forwarded: { id: string; replay?: string }[] = [];
   const route = { receiver: { to: "*", entry: "slack:bot" }, bots: { UBOT: { to: "*", entry: "slack:bot" } }, peers: new Map<string, string>() };
   const ws = { primary: "T1", bot: "T1", removed: [], workspaces: [{ team_id: "T1", domain: "acme" }] };
-  const r = await reconcileSince(() => api as never, ws, 250_000, "run-7", async (e) => void forwarded.push(e), { ownerId: "UOWNER", route });
-  // From `since` only: the old message, the pairing code and the DM addressed to our bot are not replayed; the thread reply is.
+  // The warehouse names a thread under an older parent that got a reply in the window.
+  const active = async (_t: string, channel: string) => (channel === "C1" ? ["100.1"] : []);
+  const r = await reconcileSince(() => api as never, ws, 250_000, "run-7", async (e) => void forwarded.push(e), { ownerId: "UOWNER", route, active });
+  // From `since` only: the old message, the pairing code and the DM addressed to our bot are not replayed; the thread replies are,
+  // the one under an older parent too.
   expect(forwarded).toEqual([
     expect.objectContaining({ id: "C1:300.1", replay: "run-7" }),
     expect.objectContaining({ id: "C1:300.5", replay: "run-7" }),
+    expect.objectContaining({ id: "C1:305.1", replay: "run-7" }),
   ]);
-  expect(r).toEqual({ posted: 2, complete: true });
+  expect(r).toEqual({ posted: 3, complete: true });
+  // Without the warehouse an older parent's replies can't be found: the replay says it is incomplete.
+  expect((await reconcileSince(() => api as never, ws, 250_000, "run-9", async () => {}, { ownerId: "UOWNER", route })).complete).toBe(false);
   expect(asked.find((a) => a.method === "conversations.history" && a.channel === "C1")?.oldest).toBe("250.000000");
 
   // A workspace that cannot be read is a gap, not a failure of the others.
