@@ -453,8 +453,11 @@ export function createService(o: Options) {
    */
   async function memberTextOf(slug: string, number: number, pr: any, files: string[] = []): Promise<string | undefined> {
     if ((await flow.kindOf(pr.user?.login, pr.author_association, slug, { number, body: String(pr.body ?? "") })) !== "owner") return undefined;
-    const list = files.slice(0, 20).join(", ") + (files.length > 20 ? `, and ${files.length - 20} more` : "");
-    return `${slug}#${number} by ${String(pr.user?.login ?? "")}, which changes only: ${list.slice(0, 800)}\n\n${String(pr.body ?? "").slice(0, 2000)}`;
+    // Whole paths only, in order, up to a budget: the rest are counted, never cut mid-name.
+    const named: string[] = [];
+    for (const f of files) if (named.join(", ").length + f.length < 1200) named.push(f); else break;
+    const list = named.join(", ") + (files.length > named.length ? `, and ${files.length - named.length} more files` : "");
+    return `${slug}#${number} by ${String(pr.user?.login ?? "")}, which changes only: ${list}\n\n${String(pr.body ?? "").slice(0, 2000)}`;
   }
   async function stateFor(kind: string, a: any, requester?: PlanRequest["requester"], task?: string) {
     // The Platform Engineer's line: a requester holding the platform-engineer role (the kernel's record of who asked, never the
