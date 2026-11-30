@@ -1310,7 +1310,8 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   // A service a module declares but doesn't run now (its `when:`) keeps its names too: its endpoints may name it (ownEndpoint),
   // so no other module's service or a root service answers to them.
   for (const name of enabled) for (const svc of Object.keys(all.get(name)!.def.services?.run ?? {})) for (const n of new Set([svc, svc.startsWith(`${name}-`) ? svc : `${name}-${svc}`])) {
-    if ((claimed[n] && claimed[n] !== name) || n in (base.services ?? {})) fail(`module ${name}: the service name ${n} is already ${claimed[n] && claimed[n] !== name ? `module ${claimed[n]}'s` : "a root service's"}`);
+    const other = Object.hasOwn(claimed, n) && claimed[n] !== name ? claimed[n] : undefined;
+    if (other || Object.hasOwn(base.services ?? {}, n)) fail(`module ${name}: the service name ${n} is already ${other ? `module ${other}'s` : "a root service's"}`);
     claimed[n] = name;
   }
   // One host port, one owner: the product's compose, the modules', the gate, the kernel's sign-in listener and the apps.
