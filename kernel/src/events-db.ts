@@ -25,6 +25,8 @@ export function openEventsDb(o: { file: string; now?: () => number; keepMs?: num
   const tick = () => { if (clock) new Float64Array(clock)[0] = o.now!(); };
   tick();
   const worker = new Worker(new URL("./events-store.ts", import.meta.url), { workerData: { file: o.file, keepMs: o.keepMs, pruneEveryMs: o.pruneEveryMs, clock } });
+  // The log keeps a process alive only while a command waits on it (the kernel's listeners do the rest).
+  worker.unref();
   const waiting = new Map<number, { ok: (v: any) => void; no: (e: Error) => void }>();
   const listeners: ((seq: number) => void)[] = [];
   let id = 0, events = 0, bytes = 0, closing = false, dead: string | undefined;
@@ -35,6 +37,7 @@ export function openEventsDb(o: { file: string; now?: () => number; keepMs?: num
     const w = waiting.get(m.id!);
     if (!w) return;
     waiting.delete(m.id!);
+    if (!waiting.size) worker.unref();
     if (m.ok) w.ok(m.value); else w.no(new Error(m.error));
   });
   const die = (why: string) => {
@@ -51,6 +54,7 @@ export function openEventsDb(o: { file: string; now?: () => number; keepMs?: num
     if (dead) return no(new Error(`events store stopped: ${dead}`));
     tick();
     const n = ++id;
+    if (!waiting.size) worker.ref();
     waiting.set(n, { ok, no });
     worker.postMessage({ id: n, op, args });
   });
@@ -66,6 +70,7 @@ export function openEventsDb(o: { file: string; now?: () => number; keepMs?: num
     close: () => new Promise<void>((ok) => {
       if (closing || dead) return ok();
       closing = true;
+      worker.ref();
       closed = () => { void worker.terminate().then(() => ok()); };
       worker.postMessage({ close: true });
     }),

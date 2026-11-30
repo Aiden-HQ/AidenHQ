@@ -65,7 +65,7 @@ function append(rows: AppendRow[]): AppendResult[] {
 function selects(a: PageArgs, r: { connection: string; resource: string; held: number; release: string; body: string }): boolean {
   if (!a.code && r.held) return false;
   // A code reader got the held original already (flagged): a summons' hand-back of it is the routines' only.
-  if (a.code && (r.release.startsWith("summon:") || r.release.startsWith("refuse:"))) return false;
+  if (a.code && r.release === "reoffer") return false;
   const g = a.grants.find((x) => x.connection === r.connection);
   if (!g || (g.resources !== "*" && !g.resources.some((x) => x.toLowerCase() === r.resource.toLowerCase()))) return false;
   return matches(a.sel, { connection: r.connection, ...JSON.parse(r.body) });

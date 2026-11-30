@@ -81,7 +81,9 @@ import { checkoutMain, checkoutTree, createSettingsChanges, skillSides } from ".
 import { createCompileCheck } from "./compile-check.ts";
 import { createSharing, vaultValues } from "./module-share.ts";
 import { createMemory, fillMemory } from "./memory.ts";
-import { createEvents, routineRun } from "./events.ts";
+import { createEvents, routineRun, SWEEP_MS } from "./events.ts";
+import { openEventsDb } from "./events-db.ts";
+import { cutover } from "./events-cutover.ts";
 import { createSummon, httpCall } from "./summon.ts";
 import { createRouting } from "./routing-tune.ts";
 import { createBoardApi, createSigninApi, type SigninDecl } from "./board-api.ts";
@@ -145,9 +147,18 @@ const cpJson = async (p: string) => { const r = await cpApi(p); if (!r.ok) throw
 const records = openRecords(path.join(dataDir, "kernel", "kernel.db"));
 // Agents' memory (memory.ts): one document per agent, filled into a job's handbook when it starts.
 const memory = createMemory({ dir: path.join(dataDir, "kernel", "memory"), timezone: () => modulesFile().owner?.timezone });
-// The event router (events.ts): source events become routine runs through Paperclip's own /run as the owner (routineRun).
+// The event log (events.ts): every source's events in data/kernel/events.db, owned by a worker (events-db.ts); code services and
+// routines read it through one selector. A dead worker means no events can be taken or served: the kernel stops loudly.
+const eventsStore = openEventsDb({ file: path.join(dataDir, "kernel", "events.db"), log, onDead: (why) => { log("events: the log's worker died; exiting", { why }); process.exit(1); } });
+/** A task's status, definitively: undefined when it is gone (404); a read that failed throws, so it counts for nothing. */
+const issueStatus = async (task: string) => {
+  const r = await cpApi(`/api/issues/${encodeURIComponent(task)}`);
+  if (r.status === 404) return undefined;
+  if (!r.ok) throw new Error(`control plane GET issue → ${r.status}`);
+  return { status: String(((await r.json()) as { status?: string }).status ?? "") };
+};
 const events = createEvents({
-  db: records.db, grants: grantsTable as never, connections: connections as never, log,
+  store: eventsStore, db: records.db, grants: grantsTable as never, connections: connections as never, log, issue: issueStatus,
   subscriptions: () => Object.fromEntries(Object.entries(modulesFile().modules ?? {}).flatMap(([m, d]) => (d.subscribes ? [[m, d.subscribes]] : []))),
   run: routineRun(async (p, body) => { const r = await cpApi(p, { method: "POST", body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => ({})) }; }),
   // The summon path (summon.ts, below): claims an owner's summons and its conversation's follow-ups before any routine sees them.
@@ -160,6 +171,7 @@ const events = createEvents({
     return { status: String(j.status ?? ""), assignee: String(j.assigneeAgentId ?? "") };
   },
 });
+eventsStore.onAppend(() => events.appended());
 // Flow's fact log (facts.ts) on the same file, so a kernel change and its fact commit together.
 const facts = openFacts(records.db);
 // Flow's stages: the kernel's plus every module's declared ones (module.yaml `stages:`), read from the watched modules file.
@@ -372,9 +384,22 @@ const afterPrevious = (fn: () => void) => {
   timers.push(t);
 };
 every(() => void advisories.tick(), 10 * 60_000);
-// The event router's drain: once the previous kernel has exited, at once and then every 15 s.
-const drainEvents = () => void events.drain().catch((e: Error) => log("events drain failed", { err: String(e.message).slice(0, 300) }));
-afterPrevious(() => { drainEvents(); every(drainEvents, 15_000); });
+// The event log once the previous kernel has exited (it may still be dispatching legacy batches): the cutover every 10 s until
+// the log is active (ingest answers 503 meanwhile), then the sweep at once and every minute.
+afterPrevious(() => {
+  const sweep = () => void events.sweep().catch((e: Error) => log("events sweep failed", { err: String(e.message).slice(0, 300) }));
+  const step = async () => {
+    await events.init();
+    const state = await cutover({
+      kernelDb: records.db, store: eventsStore, events, grants: grantsTable as never, issue: issueStatus, log,
+      cancel: async (task, body) => { const r = await ownerApi("PATCH", `/api/issues/${encodeURIComponent(task)}`, { status: "cancelled", comment: body }); if (r.status >= 300) throw new Error(`control plane PATCH issue → ${r.status}`); },
+    });
+    if (state !== "active") return void once(() => void step().catch((e: Error) => { log("events cutover failed; tried again", { err: String(e.message).slice(0, 300) }); once(() => void step(), 10_000); }), 10_000);
+    sweep();
+    every(sweep, SWEEP_MS);
+  };
+  void step().catch((e: Error) => { log("events cutover failed; tried again", { err: String(e.message).slice(0, 300) }); once(() => void step(), 10_000); });
+});
 // The instance's products map (instance.yaml `projects:`): a repo moved into a product moves its project, at start and after an apply.
 every(() => void projects.sync().catch((e: Error) => log("project sync failed", { err: e.message })), 60_000);
 once(() => void advisories.tick(), 30_000);
@@ -1082,6 +1107,7 @@ drain = () => {
   for (const t of timers) clearTimeout(t);
   drainSignal.abort();
   wakes.close(); // events still gathering are the next kernel's poll's
+  events.close(); // the next kernel sweeps and wakes the log's readers
   // The ledger's own timers stop now; it closes once the calls it holds and the true-up in flight have settled.
   let truedUp = false;
   void gw.stop().finally(() => { truedUp = true; });
@@ -1089,7 +1115,7 @@ drain = () => {
   const done = () => {
     for (const s of servers) s.closeIdleConnections();
     const t = Date.now() - t0;
-    if ((gw.inflight() > 0 || !truedUp || wakeWrites > 0 || admission.inflight() > 0 || writes.inflight() > 0 || checkJobs.inflight() > 0 || notices.inflight()) && t < DRAIN_MS) return;
+    if ((gw.inflight() > 0 || !truedUp || wakeWrites > 0 || admission.inflight() > 0 || writes.inflight() > 0 || checkJobs.inflight() > 0 || notices.inflight() || eventsStore.pending().events > 0) && t < DRAIN_MS) return;
     log("drained: exiting", { inflight: gw.inflight(), launches: admission.inflight(), writes: writes.inflight(), wake_writes: wakeWrites, checks: checkJobs.inflight(), notices: notices.inflight(), ms: t });
     if (gw.inflight() === 0 && truedUp) gw.close();
     process.exit(0);

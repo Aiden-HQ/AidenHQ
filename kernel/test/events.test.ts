@@ -1,220 +1,239 @@
-// The event router (events.ts): intake, batches, the drain's gates, and the batch read bound to its run.
+// The event log (events.ts): batch ingest and push-back, summons' hand-backs, one selector within grants and scope, routine ranges.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createEvents, EventsError, PENDING_MAX, routineRun } from "../src/events.ts";
+import { createEvents, EventsError, QUEUE_EVENTS, RUN_MATCHED_BYTES, type GrantsTable } from "../src/events.ts";
+import { openEventsDb, type EventsDb } from "../src/events-db.ts";
+import { matches } from "../sdk/src/selector.ts";
 
 const R1 = "11111111-1111-4111-8111-111111111111", R2 = "22222222-2222-4222-8222-222222222222";
 const ev = (id: string, o: Record<string, unknown> = {}) => ({ connection: "slack", resource: "C1", id, kind: "message", author: "U1", text: `hello ${id}`, ...o });
 
-function rig() {
-  let t = Date.parse("2026-11-23T10:00:00Z");
-  const grants = {
-    agents: { a1: { key: "triage", tools: { slack: ["slack_read_channel"] } }, a2: { key: "other", tools: { slack: ["slack_read_channel"] } } } as Record<string, any>,
+async function rig(o: { pending?: () => { events: number; bytes: number } } = {}) {
+  let t = Date.parse("2026-11-30T10:00:00Z");
+  const dir = mkdtempSync(join(tmpdir(), "events-"));
+  const store: EventsDb = openEventsDb({ file: join(dir, "events.db"), now: () => t, pruneEveryMs: 3_600_000 });
+  if (o.pending) store.pending = o.pending;
+  const grants: GrantsTable = {
+    events_contract: 2,
+    agents: { a1: { key: "triage", tools: { slack: ["slack_read_channel"] } }, a2: { key: "watch", tools: { slack: ["slack_read_channel"] } } } as never,
     routine_events: {
-      [R1]: { key: "slack-triage", agent: "a1", connection: "slack", resource: "C1", filter: { kind: ["message"], bot: false } },
-      [R2]: { key: "watch", agent: "a2", connection: "slack", resource: "*", filter: { contains: ["deploy"] } },
-    } as Record<string, any>,
+      [R1]: { key: "slack-triage", agent: "a1", live: true, selector: { connection: "slack", resource: "*", kind: ["message"], bot: false } },
+      [R2]: { key: "digest", agent: "a2", live: false, selector: { connection: "slack", resource: ["C1"], contains: ["deploy"] } },
+    },
   };
-  const routines: Record<string, { status: string; assignee: string } | "timeout"> = { [R1]: { status: "active", assignee: "a1" }, [R2]: { status: "active", assignee: "a2" } };
-  const runs: { routine: string; key: string; vars: Record<string, string> }[] = [];
-  let answer = (key: string) => ({ status: 202, issue: `issue-${key.slice(0, 8)}` }) as { status: number; issue?: string };
-  const logs: [string, Record<string, unknown> | undefined][] = [];
+  const subs: Record<string, Record<string, any>> = { ship: { github: { connection: "github", resource: "*", kind: ["push"] } }, watcher: { slack: { connection: "slack", resource: "*" } } };
+  const issues = new Map<string, string>();
+  const runs: { routine: string; key: string }[] = [];
+  let answer: (key: string) => Promise<{ status: number; issue?: string }> = async (key) => { issues.set(`task-${key}`, "todo"); return { status: 201, issue: `task-${key}` }; };
+  const kdb = new DatabaseSync(":memory:");
   const events = createEvents({
-    db: new DatabaseSync(":memory:"), grants: () => grants,
-    connections: () => ({ slack: { module: "slack", events: { reads: ["slack_read_channel"] } } as any, github: { module: "github", events: { reads: ["github_issue_read"] } } as any }),
-    subscriptions: () => ({ "code-review": { github: { kinds: ["pull_request.opened"], resources: ["org/a"] } }, ship: { github: { kinds: ["pull_request.opened", "push"], resources: "*" } } }),
-    run: async (routine, key, vars) => { runs.push({ routine, key, vars }); return answer(key); },
-    routine: async (id) => { const r = routines[id]; if (r === "timeout") throw new Error("timeout"); return r; },
-    now: () => t, log: (m, f) => void logs.push([m, f]),
+    store, db: kdb, grants: () => grants, subscriptions: () => subs,
+    connections: () => ({ slack: { module: "slack", events: { reads: ["slack_read_channel"] } } as never, github: { module: "github", events: { reads: ["github_read"] } } as never }),
+    run: async (routine, key) => { runs.push({ routine, key }); return answer(key); },
+    routine: async () => ({ status: "active", assignee: "a1" }),
+    issue: async (id) => (issues.has(id) ? { status: issues.get(id)! } : undefined),
+    summon: { attests: () => true, claim: () => false, claimed: () => {} },
+    now: () => t,
   });
-  return { events, grants, routines, runs, logs, tick: (ms: number) => void (t += ms), answer: (f: typeof answer) => void (answer = f) };
+  await events.activate();
+  const done = async () => { events.close(); await store.close(); rmSync(dir, { recursive: true, force: true }); };
+  const post = (module: string, ...list: unknown[]) => events.ingest(module, { events: list });
+  return { events, store, kdb, grants, subs, issues, runs, post, done, tick: (ms: number) => void (t += ms), answer: (f: typeof answer) => void (answer = f) };
 }
-const refused = async (f: () => unknown) => { try { await f(); } catch (e) { assert.ok(e instanceof EventsError, String(e)); return e.status; } return 200; };
+const status = async (f: () => unknown) => { try { await f(); } catch (e) { assert.ok(e instanceof EventsError, String(e)); return e.status; } return 200; };
 
-test("drain, gates and binding", async () => {
-  const r = rig();
-  const { events } = r;
-  // Intake: only the connection's module; a duplicate id is dropped; a bot post misses R1's filter; R2's filter is its own.
-  assert.equal(await refused(() => events.ingest("github", ev("e1"))), 403);
-  assert.deepEqual(events.ingest("slack", ev("e1")), { accepted: true, queued: 1 });
-  assert.deepEqual(events.ingest("slack", ev("e1")), { accepted: true, queued: 0 });
-  assert.deepEqual(events.ingest("slack", ev("b1", { bot: true })), { accepted: true, queued: 0 });
-  assert.deepEqual(events.ingest("slack", ev("e2", { text: "Deploy is red" })), { accepted: true, queued: 2 });
-  // An invalid envelope is a 422: final, never a 2xx the emitter would take as accepted.
-  assert.equal(await refused(() => events.ingest("slack", { connection: "slack", resource: "C1", kind: "message" })), 422);
-  assert.equal(await refused(() => events.ingest("slack", ev("d1", { data: { a: { nested: 1 } } }))), 422);
-  assert.ok(r.logs.some(([m]) => m === "events: refused an invalid event"));
-  assert.deepEqual(events.resources("slack", "slack").sort(), ["*", "C1"]);
-
-  // Nothing fires inside the window; at its end one sealed batch per routine, its id the stable key.
-  await events.drain();
-  assert.equal(r.runs.length, 0);
-  r.tick(60_000);
-  await events.drain();
-  assert.equal(r.runs.length, 2);
-  const one = r.runs.find((x) => x.routine === R1)!;
-  assert.deepEqual(one.vars, { batch: one.key, count: "2" });
-  const b1 = one.key;
-
-  // The run's own task and agent read its events (connection left out); another task or agent is 403.
-  const job = { task: `issue-${b1.slice(0, 8)}`, agent: "a1", routine: "slack-triage" };
-  const got = await events.batch(job, b1);
-  assert.ok("events" in got);
-  assert.deepEqual(got.events.map((e) => e.id), ["e1", "e2"]);
-  assert.equal("connection" in got.events[0]!, false);
-  assert.equal(await refused(() => events.batch({ ...job, task: "issue-other" }, b1)), 403);
-  assert.equal(await refused(() => events.batch({ ...job, agent: "a2" }, b1)), 403);
-  // A later job on the same task (a retry, a reopen: no routine wake) still reads it; the binding is the task.
-  assert.ok("events" in (await events.batch({ ...job, routine: null }, b1)));
-
-  // 20 events seal a batch at once; the 21st starts the next.
-  r.runs.length = 0;
-  for (let i = 0; i < 21; i++) events.ingest("slack", ev(`n${i}`));
-  await events.drain();
-  assert.deepEqual(r.runs.map((x) => x.vars.count), ["20"]);
-  r.tick(60_000);
-  await events.drain();
-  assert.deepEqual(r.runs.map((x) => x.vars.count), ["20", "1"]);
-
-  // A 500, a transport error and a lookup timeout keep the batch firing: the retry uses the same key. While firing, the
-  // run's routine reads pending; once bound, the events.
-  r.runs.length = 0;
-  r.answer(() => ({ status: 500 }));
-  events.ingest("slack", ev("f1"));
-  r.tick(60_000);
-  await events.drain();
-  const key = r.runs[0]!.key;
-  assert.deepEqual(await events.batch({ task: "issue-x", agent: "a1", routine: "slack-triage" }, key), { pending: true, retry_after_s: 10 });
-  r.answer(() => { throw new Error("socket hang up"); });
-  await events.drain();
-  r.routines[R1] = "timeout";
-  await events.drain();
-  r.routines[R1] = { status: "active", assignee: "a1" };
-  r.answer((k) => ({ status: 202, issue: `issue-${k.slice(0, 8)}` }));
-  await events.drain();
-  assert.deepEqual(r.runs.map((x) => x.key), [key, key, key]);
-  assert.ok("events" in (await events.batch({ task: `issue-${key.slice(0, 8)}`, agent: "a1", routine: "slack-triage" }, key)));
-
-  // A paused routine or a revoked read grant fires nothing, and its batch is dropped.
-  r.runs.length = 0;
-  r.routines[R1] = { status: "paused", assignee: "a1" };
-  events.ingest("slack", ev("p1"));
-  r.tick(60_000);
-  await events.drain();
-  r.routines[R1] = { status: "active", assignee: "a1" };
-  assert.deepEqual(events.ingest("slack", ev("p2")), { accepted: true, queued: 1 });
-  r.tick(60_000);
-  r.grants.agents.a1.tools = {};
-  await events.drain();
-  assert.equal(r.runs.length, 0);
-  assert.equal(r.logs.filter(([m]) => m === "events: batch dropped").length, 2);
-  // A revoked grant also closes the read of a batch already fired.
-  assert.equal(await refused(() => events.batch(job, b1)), 403);
-  r.grants.agents.a1.tools = { slack: ["slack_read_channel"] };
-
-  // An id seen before (its batch long fired) opens no empty batch: no run.
-  r.runs.length = 0;
-  assert.deepEqual(events.ingest("slack", ev("e1")), { accepted: true, queued: 0 });
-  r.tick(60_000);
-  await events.drain();
-  assert.equal(r.runs.length, 0);
+test("a batch: valid events commit together, an invalid one is refused by index, a repeat is a duplicate", async () => {
+  const r = await rig();
+  try {
+    const a = await r.post("slack", ev("e1"), { connection: "slack" }, ev("e2"));
+    assert.deepEqual(a.results.map((x) => ("seq" in x ? "ok" : "refused" in x ? x.index : "dup")), ["ok", 1, "ok"]);
+    assert.deepEqual((await r.post("slack", ev("e1"))).results, [{ id: "e1", duplicate: true }]);
+    // Another module's connection refuses the whole batch; so does a body that isn't { events }.
+    assert.equal(await status(() => r.post("github", ev("e3"))), 403);
+    assert.equal(await status(() => r.events.ingest("slack", ev("e3"))), 422);
+  } finally { await r.done(); }
 });
 
-test("the pending cap: dropped and counted, still a 2xx answer", async () => {
-  // Over the pending cap an event is acknowledged as dropped (overflow).
-  const p = rig();
-  for (let i = 0; i < PENDING_MAX; i++) p.events.ingest("slack", ev(`q${i}`));
-  assert.deepEqual(p.events.ingest("slack", ev("over")), { accepted: true, queued: 0, dropped: { n: 1, reason: "overflow" } });
-  assert.ok(p.logs.some(([m]) => m === "events: dropped on overflow"));
+test("over the queue the batch is 429: nothing claimed, nothing committed", async () => {
+  const r = await rig({ pending: () => ({ events: QUEUE_EVENTS, bytes: 0 }) });
+  try {
+    let err: EventsError | undefined;
+    try { await r.post("slack", ev("e1")); } catch (e) { err = e as EventsError; }
+    assert.deepEqual([err?.status, err?.retry_after_s], [429, 2]);
+    assert.equal((await r.store.call<{ tail: number }>("tail")).tail, 0);
+  } finally { await r.done(); }
 });
 
-test("the /run call: the key and variables in the body; only issue_created with its linkedIssueId is a run", async () => {
-  const sent: [string, unknown][] = [];
-  let answer: { status: number; json: unknown } = { status: 202, json: { id: "run-1", status: "issue_created", linkedIssueId: "issue-1" } };
-  const run = routineRun(async (p, body) => { sent.push([p, body]); return answer; });
-  assert.deepEqual(await run(R1, "b-1", { batch: "b-1", count: "3" }), { status: 202, issue: "issue-1" });
-  assert.deepEqual(sent[0], [`/api/routines/${R1}/run`, { idempotencyKey: "b-1", variables: { batch: "b-1", count: "3" } }]);
-  answer = { status: 202, json: { id: "run-2", status: "failed", failureReason: "x" } };
-  assert.deepEqual(await run(R1, "b-2", { batch: "b-2", count: "1" }), { status: 202 });
+test("an edit and a delete are new events about the same object", async () => {
+  const r = await rig();
+  try {
+    const a = await r.post("slack", ev("m1"), ev("m1:edit:5", { object: "m1", revision: "5" }), ev("m1:deleted", { object: "m1", deleted: true }));
+    assert.deepEqual(a.results.map((x) => ("seq" in x ? x.seq : 0)), [1, 2, 3]);
+    const page = await r.events.log("watcher", "slack", 0);
+    assert.deepEqual(page.events.map((e) => [e.id, e.object ?? e.id, e.deleted ?? false]), [["m1", "m1", false], ["m1:edit:5", "m1", false], ["m1:deleted", "m1", true]]);
+  } finally { await r.done(); }
 });
 
-test("a batch belongs to the subscription that accepted it; resources match in any case; a reply keeps its thread", async () => {
-  const r = rig();
-  const { events } = r;
-  r.grants.routine_events[R1]!.resource = "c1";
-  assert.deepEqual(events.ingest("slack", ev("t1", { thread: "1700000000.000100" })), { accepted: true, queued: 1 });
-  // The routine moves to another agent while the batch waits: the batch is dropped, never handed to the new assignee.
-  r.grants.routine_events[R1]!.agent = "a2";
-  r.routines[R1] = { status: "active", assignee: "a2" };
-  r.tick(60_000);
-  await events.drain();
-  assert.equal(r.runs.filter((x) => x.routine === R1).length, 0);
-  assert.ok(r.logs.some(([m, f]) => m === "events: batch dropped" && /subscription changed/.test(String(f?.why))));
-  // Under the new subscription the next event fires, and the reply's thread rides with it.
-  events.ingest("slack", ev("t2", { thread: "1700000000.000100" }));
-  r.tick(60_000);
-  await events.drain();
-  const run = r.runs.find((x) => x.routine === R1)!;
-  const got = await events.batch({ task: `issue-${run.key.slice(0, 8)}`, agent: "a2", routine: "slack-triage" }, run.key);
-  assert.ok("events" in got && got.events[0]!.thread === "1700000000.000100");
-  // Its task is bound to outside text: the kernel refuses that run's self_change (backplane /v1/settings/agent).
-  assert.equal(events.fired(`issue-${run.key.slice(0, 8)}`), true);
-  assert.equal(events.fired("issue-other"), false);
+test("a re-offer retried after a crash is appended once", async () => {
+  const r = await rig();
+  try {
+    // Held (a summons took it): code readers see it flagged, the routine never.
+    await r.post("slack", ev("h1", { to_agent: "*" }), ev("p1"));
+    assert.deepEqual((await r.events.log("watcher", "slack", 0)).events.map((e) => [e.id, e.held ?? false]), [["h1", true], ["p1", false]]);
+    await r.events.deliver(ev("h1"));
+    await r.events.deliver(ev("h1"));
+    assert.equal((await r.store.call<{ tail: number }>("tail")).tail, 3);
+    // The watcher already had it (held): the hand-back is the routines' only.
+    assert.deepEqual((await r.events.log("watcher", "slack", 2)).events, []);
+  } finally { await r.done(); }
 });
 
-test("an ended window takes no more events; a failed run is retried under the same key", async () => {
-  const r = rig();
-  const { events } = r;
-  events.ingest("slack", ev("w1"));
-  r.tick(61_000);
-  events.ingest("slack", ev("w2")); // before any drain: a new batch, not the ended one
-  r.answer(() => ({ status: 503 }));
-  r.tick(61_000);
-  await events.drain();
-  const keys = new Set(r.runs.filter((x) => x.routine === R1).map((x) => x.key));
-  assert.equal(keys.size, 2, "two batches, one event each");
+test("one matcher: kind, author, label, contains (any case), bot and data equality", () => {
+  const e = { connection: "slack", resource: "C1", kind: "message", author: "U1", labels: ["x"], text: "Deploy is red", bot: false, data: { state: "open" } };
+  assert.equal(matches({ connection: "slack", resource: "*", kind: ["push"] }, e), false);
+  assert.equal(matches({ connection: "*", resource: "*", author: ["U2"] }, e), false);
+  assert.equal(matches({ connection: "slack", resource: ["c1"], label: ["x"] }, e), true);
+  assert.equal(matches({ connection: "slack", resource: "*", contains: ["DEPLOY"] }, e), true);
+  assert.equal(matches({ connection: "slack", resource: "*", bot: true }, e), false);
+  assert.deepEqual([matches({ connection: "slack", resource: "*", data: { state: "open" } }, e), matches({ connection: "slack", resource: "*", data: { merged: true } }, e)], [true, false]);
 });
 
-test("a batch read after its text is gone answers expired; its task stays marked as fired", async () => {
-  const r = rig();
-  const { events } = r;
-  events.ingest("slack", ev("old1"));
-  r.tick(61_000);
-  await events.drain();
-  const run = r.runs.find((x) => x.routine === R1)!;
-  const job = { task: `issue-${run.key.slice(0, 8)}`, agent: "a1", routine: "slack-triage" };
-  r.tick(25 * 3600_000);
-  await events.drain();
-  assert.deepEqual(await events.batch(job, run.key), { expired: true, count: 1 });
-  r.tick(8 * 24 * 3600_000);
-  await events.drain();
-  assert.equal(events.fired(job.task), true);
+test("a sparse reader's watermark passes non-matches", async () => {
+  const r = await rig();
+  try {
+    await r.events.log("ship", "github"); // registered at the tail (0)
+    for (let i = 0; i < 6000; i += 500) await r.post("github", ...Array.from({ length: 500 }, (_, k) => ({ connection: "github", resource: "acme/a", id: `pr-${i + k}`, kind: "pull_request.opened" })));
+    await r.post("github", { connection: "github", resource: "acme/a", id: "push-1", kind: "push" });
+    const p1 = await r.events.log("ship", "github", 0);
+    assert.deepEqual([p1.events.map((e) => e.id), p1.more], [["push-1"], false]);
+    assert.equal(p1.next, 6001);
+  } finally { await r.done(); }
 });
 
-test("the log: module subscribers read their own kinds and repos from a committed cursor", async () => {
-  const r = rig();
-  const { events } = r;
-  const gh = (id: string, resource: string, kind = "pull_request.opened") => ({ connection: "github", resource, id, kind, text: "title", data: { number: 1, head: "abc", draft: false, prs: [1, 2] } });
-  // A fresh reader starts at the watermark; a module with no subscription is refused.
-  assert.deepEqual(events.log("code-review", "github"), { events: [], next: 0, gap: false });
-  assert.equal(await refused(() => events.log("maintainer", "github")), 403);
-  assert.deepEqual(events.ingest("github", gh("a1", "Org/A")), { accepted: true, seq: 1, queued: 0 });
-  assert.deepEqual(events.ingest("github", gh("a1", "Org/A")), { accepted: true, duplicate: true, queued: 0 });
-  assert.deepEqual(events.ingest("github", gh("b1", "org/b")), { accepted: true, seq: 2, queued: 0 });
-  // A kind no module reads isn't logged (it still reaches routines).
-  assert.deepEqual(events.ingest("github", gh("c1", "org/a", "issues.opened")), { accepted: true, queued: 0 });
-  // code-review is compiled for org/a only: it never reads org/b's text; its cursor moves past it.
-  const cr = events.log("code-review", "github", 0);
-  assert.deepEqual(cr.events.map((e) => [e.id, e.resource, e.data?.head]), [["a1", "Org/A", "abc"]]);
-  assert.equal(cr.next, 2);
-  assert.deepEqual(events.log("ship", "github", 0).events.map((e) => e.id), ["a1", "b1"]);
-  assert.deepEqual(events.readers().find((x) => x.module === "code-review")?.waiting, 1);
-  events.log("code-review", "github", cr.next);
-  assert.deepEqual(events.readers().find((x) => x.module === "code-review")?.waiting, 0);
-  // Past the 3-day retention, a reader behind the pruned rows is told so.
-  r.tick(4 * 24 * 3600_000);
-  await events.drain();
-  assert.deepEqual(events.log("ship", "github", 0), { events: [], next: 2, gap: true });
-  assert.deepEqual(events.resources("github", "github").sort(), ["*", "org/a"]);
+test("a reader whose grant or scope shrinks stops seeing those items on its next page", async () => {
+  const r = await rig();
+  try {
+    r.grants.routine_events![R1]!.live = false;
+    await r.post("slack", ev("a", { resource: "C1" }), ev("b", { resource: "C2" }));
+    // The source narrows its scope to C1: the watcher's next page leaves C2 out.
+    r.events.scope("slack", "slack", ["C1"]);
+    assert.deepEqual((await r.events.log("watcher", "slack", 0)).events.map((e) => e.id), ["a"]);
+    // The routine's agent loses its read tool: it reads nothing of slack, and its cursor restarts at the tail (a gap).
+    (r.grants.agents as any).a1.tools.slack = [];
+    assert.deepEqual(await r.events.range({ task: "t1", agent: "a1", routine: "slack-triage" }), { none: true });
+    const info = (await r.events.readers()).find((x) => x.reader === "routine:slack-triage")!;
+    assert.equal(info.gap?.why, "selector or grants changed");
+  } finally { await r.done(); }
+});
+
+test("a live burst is one run; arrivals meanwhile join the next range; Paperclip done alone never moves the cursor", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ...Array.from({ length: 50 }, (_, i) => ev(`b${i}`)));
+    await r.events.wake();
+    assert.equal(r.runs.length, 1);
+    const task = `task-${r.runs[0]!.key}`;
+    await r.post("slack", ...Array.from({ length: 10 }, (_, i) => ev(`c${i}`)));
+    await r.events.wake();
+    assert.equal(r.runs.length, 1); // one run in flight
+    const job = { task, agent: "a1", routine: "slack-triage" };
+    let next = 0, n = 0;
+    for (;;) { const p = await r.events.range(job, next) as { events: unknown[]; next: number; done: boolean }; n += p.events.length; next = p.next; if (p.done) break; }
+    assert.equal(n, 50);
+    // Done in Paperclip without an ack: the range comes back, one try counted.
+    r.issues.set(task, "done");
+    await r.events.sweep();
+    assert.equal(r.runs.length, 2);
+    assert.match(r.runs[1]!.key, /:1$/);
+    const t2 = `task-${r.runs[1]!.key}`;
+    const p = await r.events.range({ ...job, task: t2 }) as { next: number };
+    await r.events.ack({ task: t2, agent: "a1" }, p.next);
+    r.issues.set(t2, "done");
+    await r.events.sweep();
+    // The next range starts after what was acknowledged and holds the 10 that arrived meanwhile.
+    const t3 = `task-${r.runs[2]!.key}`;
+    const p3 = await r.events.range({ ...job, task: t3 }) as { events: { id: string }[] };
+    assert.equal(p3.events[0]!.id, "c0");
+  } finally { await r.done(); }
+});
+
+test("the dispatch row is written before Paperclip is called; an ambiguous answer reuses the key", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("x1"));
+    r.answer(async () => { throw new Error("timeout"); });
+    await r.events.wake();
+    r.answer(async (key) => { r.issues.set(`task-${key}`, "todo"); return { status: 201, issue: `task-${key}` }; });
+    await r.events.wake();
+    assert.equal(r.runs.length, 2);
+    assert.equal(r.runs[0]!.key, r.runs[1]!.key);
+  } finally { await r.done(); }
+});
+
+test("a scheduled run pages to its fixed tail within its budget; the rest is the next range", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    const big = "deploy " + "x".repeat(1500);
+    for (let i = 0; i < 200; i += 50) await r.post("slack", ...Array.from({ length: 50 }, (_, k) => ev(`d${i + k}`, { text: big })));
+    const job = { task: "s1", agent: "a2", routine: "digest" };
+    r.issues.set("s1", "todo");
+    let next: number | undefined, n = 0, p: any;
+    do { p = await r.events.range(job, next); n += p.events.length; next = p.next; await r.events.ack(job, p.next); } while (!p.done);
+    // The run stops once it has read its matched-bytes budget (each event's envelope is a little over 1,500 bytes).
+    assert.ok(n >= Math.floor(RUN_MATCHED_BYTES / 1600) && n < 200, `read ${n}`);
+    r.issues.set("s1", "done");
+    await r.events.sweep();
+    r.issues.set("s2", "todo");
+    const q = await r.events.range({ ...job, task: "s2" }) as { events: { seq: number }[] };
+    assert.equal(q.events[0]!.seq, next! + 1);
+  } finally { await r.done(); }
+});
+
+test("three confirmed failures with no progress skip the range; partial progress never does", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ...Array.from({ length: 20 }, (_, i) => ev(`f${i}`)));
+    for (let i = 0; i < 3; i++) {
+      await r.events.wake();
+      r.issues.set(`task-${r.runs.at(-1)!.key}`, "cancelled");
+      await r.events.sweep();
+    }
+    const info = (await r.events.readers()).find((x) => x.reader === "routine:slack-triage")!;
+    assert.deepEqual([info.skipped, info.after], [1, 20]);
+    // Partial progress: 10 acknowledged, then cancelled: no try, the remainder is the next range.
+    await r.post("slack", ...Array.from({ length: 20 }, (_, i) => ev(`g${i}`)));
+    await r.events.wake();
+    const task = `task-${r.runs.at(-1)!.key}`, job = { task, agent: "a1", routine: "slack-triage" };
+    await r.events.range(job);
+    await r.events.ack(job, 30);
+    r.issues.set(task, "cancelled");
+    await r.events.sweep();
+    const t2 = `task-${r.runs.at(-1)!.key}`;
+    assert.notEqual(t2, task);
+    const p = await r.events.range({ ...job, task: t2 }) as { events: { id: string }[] };
+    assert.equal(p.events[0]!.id, "g10");
+  } finally { await r.done(); }
+});
+
+test("a coalesced cancel releases the range without a try", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("k1"));
+    await r.events.wake();
+    const task = `task-${r.runs[0]!.key}`;
+    await r.events.release(task);
+    r.issues.set(task, "cancelled");
+    await r.events.sweep();
+    assert.equal((await r.events.readers()).find((x) => x.reader === "routine:slack-triage")!.skipped, 0);
+    assert.equal(r.runs.length, 2);
+  } finally { await r.done(); }
 });
