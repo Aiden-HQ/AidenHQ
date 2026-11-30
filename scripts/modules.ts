@@ -149,8 +149,11 @@ function eventRoutine(key: string, r: Obj, paperclip: Obj, settings: Obj) {
   if ((paperclip.agents[r.agent]?.roles ?? []).includes("kernel.platform-engineer")) fail(`${at}: agent ${r.agent} holds kernel.platform-engineer; an event routine runs as an agent without it`);
   if (!(tools.paperclip_tasks ?? []).includes("routine_events")) fail(`${at}: agent ${r.agent} doesn't hold paperclip_tasks.routine_events, the one way a run reads its events`);
   const crons = (r.schedules ?? []).map((s: Obj) => String(s.cron));
-  const gap = crons.length ? maxGapMinutes(crons) : null;
-  if (gap !== null && gap > RETENTION_MINUTES) fail(`${at}: its schedule would gap ${Math.round(gap / 1440)} days between runs, longer than the 3 days the event log keeps (run it at least every 3 days, or drop the schedule)`);
+  // The event log keeps 72 elapsed hours, so the gap is measured as real instants in the routine's zone (a routine's schedules
+  // share one zone, checked in expandSchedules), never as zone-less clock times across a daylight-saving change.
+  const tz = String(r.schedules?.[0]?.timezone ?? settings.timezone ?? "UTC");
+  const gap = crons.length ? maxGapMinutes(crons, tz) : null;
+  if (gap !== null && gap > RETENTION_MINUTES) fail(`${at}: its schedule would gap ${Math.round(gap / 60)} hours between runs, longer than the 3 days (72 hours) the event log keeps (run it at least every 3 days, or drop the schedule)`);
   r.event = selector;
   r.live = r.wake === "live" || !crons.length;
   delete r.wake;

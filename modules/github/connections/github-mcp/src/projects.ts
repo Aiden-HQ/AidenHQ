@@ -39,12 +39,24 @@ export function productTarget(roles: readonly string[] | undefined, configured: 
  * goes nowhere else, and a mistyped repo is refused rather than forked.
  */
 /**
- * Whether text carries this fingerprint as a whole marker. The slug is `[a-z0-9-]`, so a bare `includes` would let
- * `product-bug:telegram-typing` match a `product-bug:telegram-typing-indicator` comment.
+ * Whether text carries this fingerprint as the tool's own marker: its last non-empty line, after trimming, is exactly the
+ * fingerprint or exactly `Fingerprint: <fingerprint>` (the form `issueLink` writes). Every marker the tool writes is appended
+ * last: `reportIssue`'s bare slug (a new issue, a dedupe comment and a `comments_on` comment), and `issueLink`'s
+ * `Fingerprint: <fingerprint>`. Matching only the last line is what makes a prose mention, or a pasted Evidence log quoting
+ * another defect's slug or a stray ```` ``` ```` marker, unable to claim the key; and the exact line keeps
+ * `product-bug:telegram-typing` from matching a `product-bug:telegram-typing-indicator` marker.
  */
 export function carriesFingerprint(text: unknown, fingerprint: string): boolean {
-  const escaped = fingerprint.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?:^|[^A-Za-z0-9-])${escaped}(?![A-Za-z0-9-])`).test(String(text ?? ""));
+  const lines = String(text ?? "").split("\n");
+  let last = "";
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const t = lines[i]!.trim();
+    if (t) {
+      last = t;
+      break;
+    }
+  }
+  return last === fingerprint || last === `Fingerprint: ${fingerprint}`;
 }
 
 export function commentsOnTarget(owner: string, repo: string, raw: string): number {

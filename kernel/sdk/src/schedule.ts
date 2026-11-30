@@ -169,23 +169,41 @@ export function minGapOf(crons: string[]): number | null {
 /**
  * The longest gap, in minutes, between two consecutive fires of a set of cron lines (a day of the month and a weekday must both
  * match), read over 800 days of a leap-year calendar so a monthly or yearly line shows its real gap. Infinity when a line fires
- * fewer than twice in that time; null when one isn't a valid cron line. Clock times only: a daylight-saving hour is not counted.
+ * fewer than twice in that time; null when one isn't a valid cron line. Without a zone, clock times only: a daylight-saving hour
+ * is not counted. With a zone, each fire is a real instant there over the 800 days from today, so the gap is elapsed time (a time
+ * a spring-forward change skips isn't fired, and a change already behind isn't counted).
  */
-export function maxGapMinutes(crons: string[]): number | null {
+export function maxGapMinutes(crons: string[], tz?: string): number | null {
   const lines = crons.map((c) => c.trim().split(/\s+/)).map((f) => (f.length === 5 ? f.map((x, i) => expand(x, i)) : null));
   if (!lines.length || lines.some((l) => !l || l.some((x) => !x))) return null;
   const fires: number[] = [];
+  // Clock times read a leap-year calendar, so a monthly or yearly line shows its real gap. A zone reads from today: a past offset
+  // change (Kazakhstan's 2024 UTC+6 to UTC+5) isn't a gap a routine running from now will see, so a valid schedule isn't refused
+  // for one, while a daylight-saving change ahead is.
+  const today = new Date();
+  const from = tz ? Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()) : Date.UTC(2024, 0, 1);
   for (let i = 0; i < 800; i++) {
-    const day = new Date(Date.UTC(2024, 0, 1 + i));
+    const day = new Date(from + i * 86_400_000);
     const at = new Set<number>();
     for (const l of lines as number[][][]) {
       const [mins, hours, doms, mons, dows] = l as [number[], number[], number[], number[], number[]];
       if (doms.includes(day.getUTCDate()) && mons.includes(day.getUTCMonth() + 1) && dows.some((w) => w % 7 === day.getUTCDay())) for (const h of hours) for (const m of mins) at.add(h * 60 + m);
     }
-    for (const t of [...at].sort((a, b) => a - b)) fires.push(i * 1440 + t);
+    for (const t of [...at].sort((a, b) => a - b)) {
+      if (!tz) {
+        fires.push((i * 1440 + t) * 60_000);
+        continue;
+      }
+      const wall = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), Math.floor(t / 60), t % 60);
+      // The zone's offset at that wall time, then again at the instant it implies: a time the change skips has no instant.
+      const guess = wall - offsetAt(wall, tz);
+      const instant = wall - offsetAt(guess, tz);
+      if (offsetAt(instant, tz) !== wall - instant) continue;
+      fires.push(instant);
+    }
   }
   if (fires.length < 2) return Infinity;
-  return Math.max(...fires.slice(1).map((t, i) => t - fires[i]!));
+  return Math.max(...fires.slice(1).map((t, i) => t - fires[i]!)) / 60_000;
 }
 
 function measured(crons: string[], words: string): Parsed | Refusal {
@@ -411,9 +429,14 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 // ------------------------------------------------------------------ next runs
 
+/** One formatter per zone: a gap check reads a zone's offset at a thousand instants, and building it each time is the cost. */
+const offsetFormats = new Map<string, Intl.DateTimeFormat>();
+
 /** The zone's offset from UTC at an instant, in ms. */
 function offsetAt(ms: number, tz: string): number {
-  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(new Date(ms)).map((x) => [x.type, Number(x.value)]));
+  let f = offsetFormats.get(tz);
+  if (!f) offsetFormats.set(tz, (f = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" })));
+  const p = Object.fromEntries(f.formatToParts(new Date(ms)).map((x) => [x.type, Number(x.value)]));
   return Date.UTC(p.year!, p.month! - 1, p.day!, p.hour!, p.minute!, p.second!) - Math.floor(ms / 1000) * 1000;
 }
 
