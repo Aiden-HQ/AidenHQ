@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { itemRow, syncOrg, syncPass } from "../src/sources.js";
+import { itemRow, syncEmails, syncOrg, syncPass } from "../src/sources.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
 // The writer side against a fake store: what lands, and with which baseline flag (the SQL itself was smoke-run on postgres:17).
@@ -235,4 +235,22 @@ it("src_github: an org records its own scope row before its first request, so an
   await syncPass(store, failing, [], { info: () => {}, warn: () => {} } as any)();
   expect(retired).toEqual([{ source: "github", scope: "org:acme", error: null, status: "retired" }]);
   expect(deleted).toEqual(["org:acme"]);
+});
+
+it("src_github emails: the public profile email, else a commit address; noreply never stored; read weekly", async () => {
+  const { store, writes } = fakeStore();
+  (store as any).pool.query = async () => ({ rows: [{ user_id: "1", handle: "ann" }, { user_id: "2", handle: "bob" }, { user_id: "3", handle: "cy" }, { user_id: "4", handle: "di" }] });
+  const gh = {
+    request: async (_o: string, _m: string, path: string) => {
+      if (path.startsWith("/users/")) return { email: path.endsWith("/ann") ? "Ann@Corp.com" : path.endsWith("/di") ? "1+di@users.noreply.github.com" : null };
+      const q = decodeURIComponent(path);
+      const commit = (email: string) => ({ commit: { author: { email } } });
+      return { items: q.includes("author:bob") ? [commit("noreply@aidenhq.ai"), commit("bob@work.io")] : q.includes("author:di") ? [commit("di@x.org")] : [commit("cy@users.noreply.github.com")] };
+    },
+  };
+  await syncEmails(store, gh as any, "o", Date.parse("2026-11-30T00:00:00Z"));
+  expect(writes.map((w) => w.row)).toEqual([{ user_id: "1", email: "ann@corp.com" }, { user_id: "2", email: "bob@work.io" }, { user_id: "4", email: "di@x.org" }]);
+  writes.length = 0;
+  expect(await syncEmails(store, gh as any, "o", Date.parse("2026-12-02T00:00:00Z"))).toBe(0); // within the week
+  expect(writes).toEqual([]);
 });

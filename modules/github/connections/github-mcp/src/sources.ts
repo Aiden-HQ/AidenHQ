@@ -60,7 +60,7 @@ COMMENT ON VIEW src_github.project_items IS 'Items on the boards: issue, pull re
 CREATE OR REPLACE VIEW src_github.changes AS
   SELECT seq, entity, entity_id, scope, field, old_value, new_value, url, observed_at, false AS baseline FROM src_github.change;
 COMMENT ON VIEW src_github.changes IS 'Field changes after the baseline: entity issue (scope = repo) or project_item (scope = project, field e.g. fields.Status), with observed_at (when the sync saw it; GitHub''s own time is the row''s source_updated_at).';
-COMMENT ON TABLE src_github.users IS 'GitHub people seen in issues and pull requests: user_id (GitHub id), handle (login).';
+COMMENT ON TABLE src_github.users IS 'GitHub people seen in issues and pull requests: user_id (GitHub id), handle (login), email (the public profile email, else an address from their commits; never a noreply one; null when GitHub shows none).';
 GRANT SELECT ON src_github.issues, src_github.projects, src_github.project_items, src_github.changes, src_github.users TO agents_open;`;
 
 const DAY = 86_400_000;
@@ -229,6 +229,40 @@ export async function syncOrg(store: SourceStore, gh: Gh, org: string, now = Dat
   return written;
 }
 
+const EMAILS_EVERY = 7 * DAY;
+const realEmail = (e: unknown): string | null => (typeof e === "string" && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) && !/noreply/i.test(e) ? e.toLowerCase() : null);
+
+/**
+ * A real email for each person still without one, weekly: the public profile email, else the author address of their latest
+ * commits (search by author login). GitHub gives no other address to a non-owner of the org (no SAML or verified-domain read).
+ * A person with neither stays null; a call that fails is skipped and tried again next week.
+ */
+export async function syncEmails(store: SourceStore, gh: Gh, org: string, now = Date.now(), log?: Pick<Logger, "info">): Promise<number> {
+  const st = await store.scope("emails");
+  if (st.cursor && now - Date.parse(st.cursor) < EMAILS_EVERY) return 0;
+  const rows = (await store.pool.query(`SELECT user_id, handle FROM src_github.users WHERE email IS NULL AND NOT coalesce(is_bot, false) AND handle IS NOT NULL`)).rows;
+  let found = 0;
+  for (const { user_id, handle } of rows) {
+    let email: string | null = null;
+    try {
+      email = realEmail((await gh.request(org, "GET", `/users/${encodeURIComponent(handle)}`)).email);
+      if (!email) {
+        const r = await gh.request(org, "GET", `/search/commits?q=${encodeURIComponent(`author:${handle}`)}&sort=author-date&order=desc&per_page=10`);
+        for (const c of r.items ?? []) if ((email = realEmail(c.commit?.author?.email))) break;
+      }
+    } catch {
+      continue;
+    }
+    if (email) {
+      await store.upsert(USERS, { user_id, email }, { baseline: false });
+      found++;
+    }
+  }
+  await store.saveScope("emails", new Date(now).toISOString(), true);
+  log?.info({ people: rows.length, found }, "src_github emails read");
+  return found;
+}
+
 /** The org a scope row belongs to: `org:<org>` (a pass's own name) or one of the org's sync scopes (`issues:<org>`,
  * `prs:<org>`, `board:<org>/<n>`); undefined for a scope of another shape. */
 const scopeOrg = (scope: string): string | undefined =>
@@ -285,5 +319,6 @@ export function syncPass(store: SourceStore, gh: Gh, orgs: string[], log: Logger
         log.warn({ org, err: String(err).slice(0, 300) }, "src_github sync failed");
       }
     }
+    if (orgs[0]) await syncEmails(store, gh, orgs[0], Date.now(), log).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "src_github emails failed"));
   };
 }
