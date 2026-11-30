@@ -186,6 +186,12 @@ export function createWrites({ records, registry, connections, secret, resolver,
   const policy = (k: Kind) => createHash("sha256").update(canonical({ ...k, executor: undefined })).digest("hex").slice(0, 32);
   const kindOf_ = (kind: string) => (Object.hasOwn(registry(), kind) ? registry()[kind] : undefined);
 
+  /** A code host push or PR for security work, on a repo that doesn't take security PRs: refused (security-prs.ts). */
+  async function securityGate(kind: string, k: Kind, task: string, targets: Record<string, unknown>) {
+    if (!securityPrs || !CODEHOSTS.includes(k.module) || !/\.(push|pr)$/.test(kind)) return;
+    const why = await securityPrs(task, Object.values(targets).map((t) => String((t as { repo?: unknown })?.repo ?? "")).filter(Boolean));
+    if (why) throw fail(422, "refused", why, SECURITY_PRS_OFF);
+  }
   const inProcess = (k: Kind | undefined) => (k && Object.hasOwn(executors(), k.module) ? executors()[k.module] : undefined);
   // The socket errors a connect-level failure reports: the request never reached the module, so it never ran.
   const CONNECT_FAILURES = new Set(["ECONNREFUSED", "EPIPE", "ECONNRESET", "EHOSTUNREACH", "ENOTFOUND"]);
@@ -319,10 +325,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
       throw fail(422, "refused", `its plan names no ${k.binds.join("/")} target: a ${kind} is of one ${k.binds.join(", ")} and must say which`);
     // Security work opens branches and PRs only on repos that take security PRs (security-prs.ts): refused here, so request()
     // and the precheck (preview) both say why.
-    if (securityPrs && CODEHOSTS.includes(k.module) && /\.(push|pr)$/.test(kind)) {
-      const why = await securityPrs(task, Object.values(targets).map((t) => String((t as { repo?: unknown })?.repo ?? "")).filter(Boolean));
-      if (why) throw fail(422, "refused", why, SECURITY_PRS_OFF);
-    }
+    await securityGate(kind, k, task, targets);
     // The kernel's planner writes its card whole; a module's kind renders its manifest's templates.
     const whole = render(own ? literal(plan.card ?? {}) : k.card ?? {}, { ...(plan.args && typeof plan.args === "object" ? plan.args : {}), ...plan.facts, ...plan.card }, Infinity);
     // Cut for storage only with code's note: an open record's card is shown whole from its context (backplane GET /v1/writes).
@@ -527,6 +530,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
         // Tolerance for the executor and unbound targets only: what the record was approved to do (its args) still has to be
         // what it would do now, or the approved content changed under the approval.
         stale = !again || (binds ? !was || !now || was !== now || canonical(again.args) !== canonical(pre.args) : digestOf({ ...pre, args: again.args, targets: again.targets ?? {} }) !== pre.digest);
+        // The owner may have turned a repo's security PRs off since this was filed: asked again before it runs.
+        if (!stale && k) await securityGate(pre.kind, k, pre.task, pre.targets ?? {});
       }
     } catch (e) {
       const why = String((e as Error).message ?? e).slice(0, 300);

@@ -2,12 +2,13 @@
 // Maintainer's per-repo `security_prs`, compiled into modules.json `repos.security_prs`); everywhere else its verified finding
 // goes to the owner privately. Enforced below the model at both ways a change leaves a box: a code host push or PR filing
 // (writes.ts) and a job's git token (backplane.ts `/v1/jobtools/git-token`).
-// Security work is any task whose own task or an ancestor was created by, or is held by, an agent holding SECURITY_ROLE (the
+// Security work is any task whose own task or an ancestor (by requested parent, requested-parent.ts) was created by, or is held by, an agent holding SECURITY_ROLE (the
 // security module's agent requests it): identity, never labels or text. A repo the Maintainer lists follows its entry; an
 // unlisted repo takes them only in the fleet's own orgs (the agents orgs: the scanner's app targets live there). The instance
 // repo needs no rule here: no push, PR or git token reaches it (it changes only through an apply).
 import { heldRoles, type Grant } from "./identity.ts";
 import { repoKey } from "./kinds.ts";
+import { requestedParentOf } from "../../services/shared/requested-parent.ts";
 
 export const SECURITY_ROLE = "kernel.security-fixes";
 /** The refusal's stable code. */
@@ -15,7 +16,7 @@ export const SECURITY_PRS_OFF = "security_prs_off";
 /** Deeper than any delegation chain: a cycle or a runaway chain stops the walk loudly. */
 const MAX_DEPTH = 25;
 
-type Issue = { id: string; parentId?: string | null; createdByAgentId?: string | null; assigneeAgentId?: string | null };
+type Issue = { id: string; parentId?: string | null; description?: unknown; createdByAgentId?: string | null; assigneeAgentId?: string | null };
 
 export function createSecurityPrs(o: {
   /** A task as the control plane reads it: undefined when it is gone (404); a failed read throws. */
@@ -45,7 +46,8 @@ export function createSecurityPrs(o: {
       }
       if (!t) return false;
       if (marked(t.createdByAgentId) || marked(t.assigneeAgentId)) return true;
-      id = t.parentId;
+      // The task the delegation asked to be under (a placed parent beside it is not its lineage).
+      id = requestedParentOf(t);
     }
     return false;
   }

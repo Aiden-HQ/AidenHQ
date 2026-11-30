@@ -8,10 +8,12 @@ import { createSecurityPrs, SECURITY_ROLE } from "../src/security-prs.ts";
 import { kernel, serve } from "./helpers.ts";
 
 // TASK-ENG (the Engineer's, made by the Steward) sits under TASK-SEC (made by the security agent); TASK-OTHER under the owner's.
-const issues: Record<string, { id: string; parentId?: string; createdByAgentId?: string; assigneeAgentId?: string }> = {
+const issues: Record<string, { id: string; parentId?: string; description?: string; createdByAgentId?: string; assigneeAgentId?: string }> = {
   "TASK-SEC": { id: "TASK-SEC", createdByAgentId: "ag-vik", assigneeAgentId: "ag-steward" },
   "TASK-ENG": { id: "TASK-ENG", parentId: "TASK-SEC", createdByAgentId: "ag-steward", assigneeAgentId: "ag-eng" },
   "TASK-OTHER": { id: "TASK-OTHER", createdByAgentId: "ag-steward", assigneeAgentId: "ag-eng" },
+  // Placed at the top level by the control plane, but asked to be under TASK-SEC (requested-parent.ts): still security work.
+  "TASK-PLACED": { id: "TASK-PLACED", description: "<!-- aidenhq:requested-parent:TASK-SEC -->\n\nbrief", createdByAgentId: "ag-steward", assigneeAgentId: "ag-eng" },
 };
 const agents = { "ag-vik": { key: "vik", roles: [SECURITY_ROLE] }, "ag-steward": { key: "steward", roles: [] }, "ag-eng": { key: "eng", roles: [] } };
 // The Maintainer's list as compile hands it to the kernel: each entry's security_prs (default off).
@@ -30,6 +32,7 @@ test("the chain decides: security work reaches only allowed repos; an explicit e
   assert.equal(await gate.refusal("TASK-ENG", ["acme-agents/app"]), undefined, "the fleet's own repos take them");
   assert.match(String(await gate.refusal("TASK-ENG", ["acme-agents/held"])), /acme-agents\/held/, "the Maintainer entry wins over the org");
   assert.equal(await gate.refusal("TASK-OTHER", ["acme-co/off"]), undefined);
+  assert.match(String(await gate.refusal("TASK-PLACED", ["acme-co/off"])), /doesn't take security fix PRs/);
   // An unreadable task never lets security work through: the filing is refused retryably.
   const down = createSecurityPrs({ issue: async () => { throw new Error("502"); }, agents: () => agents, listed: () => listed, agentsOrgs: () => [] });
   await assert.rejects(down.refusal("TASK-ENG", ["acme-co/off"]), { status: 503 });
