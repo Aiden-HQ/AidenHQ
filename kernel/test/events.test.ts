@@ -28,13 +28,14 @@ async function rig(o: { pending?: () => { events: number; bytes: number }; repla
   const issues = new Map<string, string>();
   const runs: { routine: string; key: string }[] = [];
   let answer: (key: string) => Promise<{ status: number; issue?: string }> = async (key) => { issues.set(`task-${key}`, "todo"); return { status: 201, issue: `task-${key}` }; };
+  let routineLookup: (id: string) => Promise<{ status: string; assignee: string } | undefined> = async (id) => ({ status: "active", assignee: id === R2 ? "a2" : "a1" });
   const kdb = new DatabaseSync(":memory:");
   const events = createEvents({
     store, db: kdb, grants: () => grants, subscriptions: () => subs,
     connections: () => ({ slack: { module: "slack", events: { reads: ["slack_read_channel"], reconcile: "http://slack-live:8090/reconcile" } } as never, github: { module: "github", events: { reads: ["github_read"] } } as never }),
     ...(o.replay ? { replay: o.replay } : {}),
-    run: async (routine, key) => { runs.push({ routine, key }); return answer(key); },
-    routine: async (id) => ({ status: "active", assignee: id === R2 ? "a2" : "a1" }),
+    run: async (routineId, key) => { runs.push({ routine: routineId, key }); return answer(key); },
+    routine: (id) => routineLookup(id),
     issue: async (id) => (issues.has(id) ? { status: issues.get(id)! } : undefined),
     summon: { attests: () => true, claim: () => false, claimed: () => {} },
     now: () => t,
@@ -42,7 +43,7 @@ async function rig(o: { pending?: () => { events: number; bytes: number }; repla
   await events.activate();
   const done = async () => { events.close(); await store.close(); rmSync(dir, { recursive: true, force: true }); };
   const post = (module: string, ...list: unknown[]) => events.ingest(module, { events: list });
-  return { events, store, kdb, grants, subs, issues, runs, post, done, tick: (ms: number) => void (t += ms), answer: (f: typeof answer) => void (answer = f) };
+  return { events, store, kdb, grants, subs, issues, runs, post, done, tick: (ms: number) => void (t += ms), answer: (f: typeof answer) => void (answer = f), routine: (f: typeof routineLookup) => void (routineLookup = f) };
 }
 const status = async (f: () => unknown) => { try { await f(); } catch (e) { assert.ok(e instanceof EventsError, String(e)); return e.status; } return 200; };
 
@@ -179,6 +180,51 @@ test("the dispatch row is written before Paperclip is called; an ambiguous answe
     await r.events.wake();
     assert.equal(r.runs.length, 2);
     assert.equal(r.runs[0]!.key, r.runs[1]!.key);
+  } finally { await r.done(); }
+});
+
+test("a scheduled run that binds the range while the dispatch awaits its routine keeps it; no run starts", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("y1"));
+    // Hold the live reader's routine lookup (the dispatch's) until the scheduled run has bound the open range to s1; the
+    // scheduled run's own lookup (its still-assigned check) passes.
+    let release!: () => void, entered!: () => void;
+    const held = new Promise<void>((ok) => { release = ok; });
+    const lookupStarted = new Promise<void>((ok) => { entered = ok; });
+    let lookups = 0;
+    r.routine(async (id) => {
+      if (++lookups === 1) { entered(); await held; }
+      return { status: "active", assignee: id === R2 ? "a2" : "a1" };
+    });
+    const waking = r.events.wake();
+    await lookupStarted;
+    const job = { task: "s1", agent: "a1", routine: "slack-triage" };
+    const p = await r.events.range(job) as { events: { id: string }[] };
+    assert.deepEqual(p.events.map((e) => e.id), ["y1"]);
+    release();
+    await waking;
+    assert.equal(r.runs.length, 0);
+    const live = await r.store.call<{ state: string; task: string | null }>("range.live", { reader: "routine:slack-triage" });
+    assert.deepEqual([live.state, live.task], ["fired", "s1"]);
+    assert.deepEqual(await r.events.ack(job, 1), { acked: 1 });
+  } finally { await r.done(); }
+});
+
+test("a claim moves an open or dispatching range to dispatching and never takes a fired, done or skipped one", async () => {
+  const r = await rig();
+  try {
+    const cut = (id: string, state?: string) => r.store.call<{ id: string; state: string }>("range.cut", { id, reader: "routine:slack-triage", from: 1, to: 1, state });
+    const claim = (id: string) => r.store.call<{ state: string } | null>("range.claim", { id });
+    await cut("r1");
+    assert.equal((await claim("r1"))?.state, "dispatching");
+    assert.equal((await claim("r1"))?.state, "dispatching");
+    for (const state of ["fired", "done", "skipped"]) {
+      await r.store.call("range.set", { id: "r1", set: { state } });
+      assert.equal(await claim("r1"), null);
+      assert.equal((await r.store.call<{ state: string }>("range.get", { id: "r1" })).state, state);
+    }
   } finally { await r.done(); }
 });
 

@@ -210,11 +210,13 @@ export function createEvents(o: {
     try { state = await o.routine(rt.id); } catch (e) { log("events: routine lookup failed; retried next wake", { routine: rt.key, err: String((e as Error).message).slice(0, 200) }); return; }
     // A paused or reassigned routine keeps its range: it runs once the routine is active again.
     if (state?.status !== "active" || state.assignee !== rt.agent) return;
+    // The claim is atomic with the lookup above's end: a scheduled run of the same routine that bound the range to `fired` meanwhile
+    // keeps it, and no run is started. `dispatching` stays claimable so an ambiguous run answer is retried with the same key.
+    if (!(await store.call<RangeRow | null>("range.claim", { id: g.id }))) return;
     const last = await store.call<{ key: string; attempt: number; state: string } | undefined>("dispatch.last", { range: g.id });
     // An ambiguous answer (a timeout, a 5xx) is retried with the same key: Paperclip's idempotency returns the same issue.
     const attempt = last?.state === "dispatching" ? last.attempt : (last?.attempt ?? -1) + 1, key = `range:${g.id}:${attempt}`;
     await store.call("dispatch.put", { key, range: g.id, attempt, state: "dispatching", issue: null, at: now() });
-    await store.call("range.set", { id: g.id, set: { state: "dispatching", at: now() } });
     let res: { status: number; issue?: string };
     try { res = await o.run(rt.id, key); } catch (e) { log("events: run failed; retried with the same key", { routine: rt.key, key, err: String((e as Error).message).slice(0, 200) }); return; }
     if (res.status >= 200 && res.status < 300 && res.issue) {

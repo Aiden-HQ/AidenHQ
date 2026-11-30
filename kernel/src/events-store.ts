@@ -184,6 +184,15 @@ const ops: Record<string, (a: any) => unknown> = {
   },
   "range.get": (a: { id: string }) => range(a.id),
   "range.live": (a: { reader: string }) => db.prepare("SELECT * FROM ranges WHERE reader = ? AND state IN ('open', 'dispatching', 'fired')").get(a.reader),
+  /**
+   * Dispatch's claim, made atomically: the range moves to `dispatching` only while it is still dispatchable (`open`, or
+   * `dispatching` for an ambiguous run's retry). A range a scheduled run bound to `fired` meanwhile (or one done or skipped)
+   * changes nothing and is returned as it is; null when there is no such row.
+   */
+  "range.claim": (a: { id: string }) => tx(() => {
+    const changed = Number(db.prepare("UPDATE ranges SET state = 'dispatching', at = ? WHERE id = ? AND state IN ('open', 'dispatching')").run(now(), a.id).changes);
+    return changed ? range(a.id) : null;
+  }),
   "range.byTask": (a: { task: string }) => db.prepare("SELECT * FROM ranges WHERE task = ? ORDER BY at DESC LIMIT 1").get(a.task),
   "range.list": (a: { state: string }) => db.prepare("SELECT * FROM ranges WHERE state = ?").all(a.state),
   "range.set": (a: { id: string; set: Partial<RangeRow> }) => {
