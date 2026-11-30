@@ -372,7 +372,11 @@ export function usageTap(sse: boolean): { feed(text: string): void; done(): Usag
         const str = (v: unknown) => (typeof v === "string" ? v.length : 0);
         if (typeof j.delta === "string") chars += typeof j.type === "string" && j.type.endsWith(".delta") ? j.delta.length : 0; // a Responses delta (its `done` repeats the text)
         else if (j.delta && typeof j.delta === "object") { const d = j.delta as Record<string, unknown>; chars += str(d.text) + str(d.thinking) + str(d.partial_json); } // Anthropic
-        for (const c of j.choices ?? []) chars += str(c.delta?.content) + str(c.delta?.reasoning) + str(c.delta?.reasoning_content); // chat completions
+        for (const c of j.choices ?? []) {
+          const d = c.delta;
+          chars += str(d?.content) + str(d?.reasoning) + str(d?.reasoning_content) + str((d?.function_call as { arguments?: unknown } | undefined)?.arguments); // chat completions
+          for (const t of (d?.tool_calls as { function?: { arguments?: unknown } }[] | undefined) ?? []) chars += str(t.function?.arguments);
+        }
       } catch {}
     }
     if (data !== "[DONE]") last = eventType(data) ?? "chunk";
