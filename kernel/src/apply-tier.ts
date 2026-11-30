@@ -10,12 +10,13 @@ import YAML from "yaml";
 import { readDigest, productPin, bumpTitle, type Read, type Source } from "./apply.ts";
 import { strayFiles } from "../sdk/src/instance-paths.ts";
 import { applyCard, repoKey } from "./kinds.ts";
-import { authorityLines, diffAll, forkChanges, grantOverrides, marketplaceChanges, moduleInputs, skillLines, withGrantOverrides, type ModuleInput } from "../../scripts/compiler/authority.ts";
+import { authorityLines, diffAll, forkChanges, grantOverrides, imageChanges, marketplaceChanges, moduleInputs, skillLines, withGrantOverrides, type ModuleInput } from "../../scripts/compiler/authority.ts";
 import { effective } from "../../scripts/compiler/release.ts";
 import { hostFetch, libraryAt, officialSides, remoteCodeText, withLibrary, withRemote } from "../../scripts/compiler/sources.ts";
 import { UPDATER, canonical, type Requester } from "./records.ts";
 import { DEFAULT_WEIGHTS, teamProblems } from "./team-routing.ts";
 import type { Raise } from "./tier.ts";
+import type { LocalBuild } from "../../scripts/compiler/services.ts";
 
 export const parse = (text: any) => {
   try {
@@ -156,7 +157,7 @@ export function moduleTierState(baseText: string | undefined, headText: string |
     const read = withRemote({ baseInstance: lb, headInstance: lh, ...officialSides(eb, eh, from, to, product, fetch) }, fetch);
     // Each side's agent grants overrides folded into its module defs: the authority diff judges them like module grants.
     const sides = { ...read, baseDefs: withGrantOverrides(read.baseDefs, bi), headDefs: withGrantOverrides(read.headDefs, hi) };
-    return { modules: moduleInputs({ ...sides, always: [] }), marketplaces: [...marketplaceChanges(eb, eh), ...forkChanges(bi, hi)], effective: { base: eb, head: eh }, remote: remoteCodeText(lb, lh, fetch, product) };
+    return { modules: moduleInputs({ ...sides, always: [] }), marketplaces: [...marketplaceChanges(eb, eh), ...forkChanges(bi, hi), ...imageChanges(bi, hi)], effective: { base: eb, head: eh }, remote: remoteCodeText(lb, lh, fetch, product) };
   } catch (err) {
     // A git or tar process that failed or timed out (a fetch that didn't reach the host) is a read to try again; an Error the
     // compiler throws itself (a bad marketplace entry, a name conflict) is the change's own problem.
@@ -326,7 +327,9 @@ export function createApplyPlanner(h: {
   /** What the kernel itself says of this commit, shown and reviewed with its diff: a routing experiment's code-made evidence (routing-tune.ts). */
   notes?(sha: string, requester: Requester | undefined, task: string | undefined): string | undefined;
   /** The compiled effective skill lists at the commit's base and head, and its files with each touched skill folder's (settings-change.ts skillSides). */
-  skills?(c: Read): Promise<{ before: Record<string, string[]>; after: Record<string, string[]>; files: string[]; enabledTexts?: Record<string, string> }>;
+  skills?(c: Read): Promise<{ before: Record<string, string[]>; after: Record<string, string[]>; files: string[]; enabledTexts?: Record<string, string>; images?: LocalBuild[] }>;
+  /** Each marketplace image the head runs that this host hasn't built as the digest its owner saved (local-images.ts savedImageProblems). */
+  images?(builds: LocalBuild[]): string[];
 }) {
   /**
    * Whether this is the updater's own release move, to exactly the instance.yaml its verification of that release writes.
@@ -378,6 +381,10 @@ export function createApplyPlanner(h: {
     // Both sides compiled: a head that doesn't compile is refused here, before it could land on main.
     const sides = config && !bump && h.skills ? await h.skills(c).catch((e: Error) => { throw new Refused(`it doesn't compile: ${String(e.message).split("\n")[0]!.slice(0, 300)}`); }) : undefined;
     const skills = sides ? skillLines(sides) : [];
+    // A marketplace module's code runs only as the image its owner saved: a commit that would run another is refused until he
+    // saves it (the Library builds it and shows its digest).
+    const unsaved = sides?.images && h.images ? h.images(sides.images) : [];
+    if (unsaved.length) throw new Refused(unsaved.join("; "));
     // A local skill an agent starts using: its whole text, for the reviewer (the diff carries it only when the skill itself
     // changed); the details' size limit refuses one too large to review.
     const enabledText = Object.entries(sides?.enabledTexts ?? {}).map(([id, t]) => `Skill ${id}, newly enabled (its SKILL.md, data):\n${t}`).join("\n\n");
@@ -420,11 +427,11 @@ export const hostProduct = (repo: string): ProductGit => ({
 });
 
 /** The planner on this host: the code host's read and the product checkout. */
-export function hostPlanner({ repo, instanceRepo, read, verifyRelease, notes, skills }: {
-  repo: string; instanceRepo: () => string | undefined; read: (s: Source) => Promise<Read>;
+export function hostPlanner({ repo, instanceRepo, read, verifyRelease, notes, skills, images }: {
+  repo: string; instanceRepo: () => string | undefined; read: (s: Source) => Promise<Read>; images?: (builds: LocalBuild[]) => string[];
   verifyRelease: (baseText: string, name: string, sha: string) => Promise<string | null>;
   notes?: (sha: string, requester: Requester | undefined, task: string | undefined) => string | undefined;
-  skills?: (c: Read) => Promise<{ before: Record<string, string[]>; after: Record<string, string[]>; files: string[]; enabledTexts?: Record<string, string> }>;
+  skills?: (c: Read) => Promise<{ before: Record<string, string[]>; after: Record<string, string[]>; files: string[]; enabledTexts?: Record<string, string>; images?: LocalBuild[] }>;
 }): ApplyPlanner {
-  return createApplyPlanner({ instanceRepo, read, notes, skills, product: hostProduct(repo), modules: (b, h) => moduleTierState(b, h, repo), verifyRelease });
+  return createApplyPlanner({ instanceRepo, read, notes, skills, images, product: hostProduct(repo), modules: (b, h) => moduleTierState(b, h, repo), verifyRelease });
 }

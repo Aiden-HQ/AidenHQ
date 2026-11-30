@@ -7,7 +7,7 @@
 // Lines are built from code-chosen words and ids cleaned to [\w.:@/-], never from manifest prose, because they are shown on
 // the owner's card and in the apply log.
 import { ownSecrets } from "./services.ts";
-import { forksOf, marketplacesOf, OFFICIAL, OFFICIAL_URL } from "./sources.ts";
+import { forksOf, marketplacesOf, OFFICIAL, OFFICIAL_URL, pinsOf } from "./sources.ts";
 import { heir } from "../../kernel/src/successor.ts";
 
 type Dict = Record<string, unknown>;
@@ -662,5 +662,27 @@ export function forkChanges(base: Dict, head: Dict): ModuleDiff[] {
     else if (was.branch !== k.branch || was.upstream_pr !== k.upstream_pr) add(k.target, "fork branch or upstream_pr changes", false);
   }
   for (const k of b) if (!h.some((x) => x.target === k.target)) add(k.target, "fork → official", false);
+  return out;
+}
+
+/**
+ * The line for a marketplace module's service image the owner saves: the exact digest it runs as, built in a build box from
+ * that commit. One text for the apply card and the Library's install plan (kernel/src/library-plan.ts).
+ */
+export const imageLine = (svc: string, digest: string, sha: string) => `service ${id(svc)}: runs image ${id(digest)}, built in a build box from its commit ${sha.slice(0, 12)}`;
+
+/**
+ * instance.yaml image changes: each marketplace module service's saved image digest (`modules: - { images }`) that is new or
+ * different is code that will run, so the owner's (after the reviewer), whoever files it. A dropped one is no line: the module
+ * then fails to compile until one is saved.
+ */
+export function imageChanges(base: Dict, head: Dict): ModuleDiff[] {
+  const was = new Map(pinsOf(base).map((p) => [`${p.name}@${p.marketplace}`, p.images ?? {}]));
+  const out: ModuleDiff[] = [];
+  for (const p of pinsOf(head)) {
+    const before = was.get(`${p.name}@${p.marketplace}`) ?? {};
+    const changes: Change[] = Object.entries(p.images ?? {}).filter(([svc, d]) => before[svc] !== d).map(([svc, d]) => ({ what: imageLine(svc, d, p.sha), owner: true, ownerOnly: true }));
+    if (changes.length) out.push({ module: p.name, changes, code: false });
+  }
   return out;
 }

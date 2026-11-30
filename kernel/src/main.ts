@@ -95,6 +95,7 @@ import { JobError, admittedJob, createJobs, dispatchesFrom } from "./jobs.ts";
 import { agentJobsLive, createAdmission, wakeInbox } from "./admission.ts";
 import { createPool } from "./pool.ts";
 import { createBoxes, handbookFrom, launcherClient, type Boxes } from "./boxes.ts";
+import { dockerRun, imagePreview, savedImageProblems } from "./local-images.ts";
 import { createMeter, type MeterGateway } from "./meter.ts";
 import { checkJobsFrom } from "./checkbox.ts";
 import type { Recipes } from "./checkjobs.ts";
@@ -247,7 +248,7 @@ const applyHost = hostApply({ repo, instanceDir, stateDir: env("AIDENHQ_STATE_DI
   local: () => (localHost() && repos().instance?.toLowerCase().startsWith(`${LOCAL_ORG}/`) ? { bare: localCode.bare(repos().instance!), repo: repos().instance!, ingest: (s) => ingest(tasksDir, localScratch, localCode.bare(s.repo), s.workspace, s) } : undefined) });
 const applies = createApply({ db: records.db, log, providerRefusal: (headText, baseText) => providerRemovalRefusal(headText, baseText, gw.provider().provider, providerModuleOf(gw.provider().provider)), ...applyHost });
 // Its planner (apply-tier.ts): the same code host read and the product checkout.
-const applyPlanner = hostPlanner({ repo, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), skills: skillSides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir) }) });
+const applyPlanner = hostPlanner({ repo, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), skills: skillSides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir) }), images: (builds) => savedImageProblems(builds, path.join(dataDir, "kernel", "local-images")) });
 // The modules' checks (config/kernel/checks.json): the task.rubric ones (module-filed rubrics) and the write.filed ones every filing runs.
 const checksRegistry = checksFile(path.join(configDir, "kernel", "checks.json"));
 const writes = createWrites({
@@ -436,6 +437,7 @@ once(() => void reviewLoop.tick(), 5_000);
 const brake = createBrake({ db: records.db, owner: ownerApi, timezone: () => modulesFile().owner?.timezone });
 // The owner's typed settings changes from the board and agents' changes to themselves (settings-change.ts): written by the
 // instance repo's code host, filed as a kernel.apply.
+let previewImage: ReturnType<typeof imagePreview> | undefined;
 const settingsChange = createSettingsChanges({
   product: repo, configDir, instanceRepo: () => repos().instance, main: checkoutMain(instanceDir), tree: checkoutTree(instanceDir), log,
   task: (id) => cpJson(`/api/issues/${encodeURIComponent(id)}`).catch(() => undefined) as never,
@@ -445,6 +447,8 @@ const settingsChange = createSettingsChanges({
   file: (args, task, requester, owner) => writes.fileKernel("kernel.apply", { args, task, requester: requester ?? SETTINGS, ...(owner ? { owner } : {}) }),
   provider: () => gw.provider().provider,
   providerModule: providerModuleOf,
+  // A marketplace module's service images, built in a build box for the Library's plan (local-images.ts).
+  images: (plan) => (previewImage ??= imagePreview({ instanceDir, commit: "", workDir: sandbox.workDir, store: path.join(dataDir, "kernel", "local-images"), call: launcherClient(launcherUrl, () => secret("launcher_kernel_key")), docker: dockerRun, log }))(plan),
   credentialAccount: async (c) => {
     if ("mcp" in c) return (await accounts?.mcpGrant(c.mcp.token, c.mcp.resource))?.account.id;
     const who = await accounts?.uiSession("board", c.board);

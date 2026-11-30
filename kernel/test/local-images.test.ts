@@ -49,7 +49,7 @@ function fixture() {
   writeFileSync(join(svc, "src/main.ts"), "console.log('echo')\n");
   const git = (...a: string[]) => execFileSync("git", ["-C", inst, ...a], { encoding: "utf8" }).trim();
   git("init", "-q"); git("add", "."); git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "echo");
-  const compile = () => generateCompose("echo", { services: { run: { svc: { build: "./service" } } } }, { root: join(inst, "modules/echo"), local: true, instance: { dir: inst, builder: BUILDER_IMAGE } });
+  const compile = () => generateCompose("echo", { services: { run: { svc: { build: "./service" } } } }, { root: join(inst, "modules/echo"), instance: { dir: inst, builder: BUILDER_IMAGE } });
   return { root, inst, svc, commit: git("rev-parse", "HEAD"), compile };
 }
 

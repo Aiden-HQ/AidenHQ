@@ -1,20 +1,26 @@
-// The instance repo's own service images (config/local-builds.json, written by the compile: scripts/compiler/services.ts).
-// The host never builds them. For each one this host lacks, the apply (ops/apply-config-work.sh, before the switch) runs
-// `ensure`, which:
-//   1. stages the build context with `git archive` of the exact instance commit (bytes and modes), and refuses unless its
-//      content hash is the one the compile named the image by: the image is built from the commit, never the checkout;
+// The service images built in a build box (config/local-builds.json, written by the compile: scripts/compiler/services.ts):
+// the instance repo's modules' and the marketplace modules'. The host never builds them. For each one this host lacks, the
+// apply (ops/apply-config-work.sh, before the switch) runs `ensure`, which:
+//   1. stages the build context with `git archive` of the exact commit (bytes and modes): the instance's, or a marketplace
+//      module's pinned commit in the sources cache; and refuses unless its content hash is the one the compile named the
+//      image by: the image is built from the commit, never a checkout;
 //   2. builds it in a build box (the computer launcher's /build: rootless BuildKit under gVisor, the context read-only, no
 //      socket, secret or private network; services/computer/builder.ts);
 //   3. checks the box's tarball names exactly its own tag (aidenhq-local/<service>:<input>) before `docker load` could
 //      overwrite any other image's tag, loads it, and checks the loaded image is the digest BuildKit reported;
 //   4. records one artifact per image: where its source came from, the input hash (the cache key) and the verified output
 //      digest. An image is present only while its tag still names that digest.
+// A marketplace module's image runs only as the digest its owner saved (`digest`; the Library's preview built it and showed
+// it): the apply never builds one, since a build's digest is new each time. It is present as exactly that digest, or the apply
+// is refused until the owner saves the image again. `previewImages` is the Library's build: it builds what is missing and
+// returns each image's digest, for the owner to save.
 // Builds run one at a time. Every failure throws one `local image: …` line.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { contextHash, localInput, localTag, type LocalBuild, type LocalBuilds } from "../../scripts/compiler/services.ts";
+import { cacheRepo, defaultCache } from "../../scripts/compiler/sources.ts";
 import { BUILDER_REF, LOCAL_TAG } from "../../services/computer/builder.ts";
 import { launcherClient } from "./boxes.ts";
 
@@ -34,6 +40,8 @@ export type LocalImageDeps = {
   workDir: string;
   /** Where the artifact records live (`<data>/kernel/local-images`). */
   store: string;
+  /** The sources cache (scripts/compiler/sources.ts) a marketplace module's commit is read from: the compile fetched it. */
+  cacheDir?: string;
   call: Call;
   docker(args: string[], o?: { timeoutMs?: number }): Promise<Run>;
   sleep?(ms: number): Promise<void>;
@@ -57,28 +65,94 @@ async function presentAs(b: LocalBuild, d: LocalImageDeps): Promise<Artifact | n
   return rec.input === b.input && rec.digest === id ? rec : null;
 }
 
+/** What the owner is told when a marketplace image isn't the one he saved. */
+const saveAgain = (b: LocalBuild) => `save ${b.module}'s images again in the Library (#/fleet/library?entry=${b.module}), which shows the digest it runs`;
+
+/**
+ * The apply's step: every image present as the one its compile named. An instance image this host lacks is built; a
+ * marketplace image must already be here as exactly the digest its owner saved.
+ */
 export async function ensureLocalImages(plan: LocalBuilds, d: LocalImageDeps): Promise<{ built: string[]; present: string[] }> {
   const built: string[] = [], present: string[] = [];
-  if (!plan.builds.length) return { built, present };
+  await eachImage(plan, d, async (b, rec, build) => {
+    if (b.from) {
+      if (!b.digest) return fail(`${b.service}: no image digest is saved for it: ${saveAgain(b)}`);
+      if (!rec) return fail(`${b.service}: the image you saved (${b.digest}) isn't on this host, and a new build would be another image: ${saveAgain(b)}`);
+      if (rec.digest !== b.digest) fail(`${b.service}: built from ${b.from.sha.slice(0, 12)} it is ${rec.digest}, not the image you saved (${b.digest}): ${saveAgain(b)}`);
+    }
+    if (rec) present.push(b.tag);
+    else (await build(), built.push(b.tag));
+  });
+  return { built, present };
+}
+
+/**
+ * The Library's preview of a marketplace module's images (`from` set): each one built in a box from its pinned commit unless
+ * this host has it already, and its digest by tag: the one an owner's save binds, and the apply then requires.
+ */
+export async function previewImages(plan: LocalBuilds, d: LocalImageDeps): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  await eachImage(plan, d, async (b, rec, build) => {
+    if (!b.from) fail(`${b.service}: only a marketplace module's image is previewed`);
+    out[b.tag] = (rec ?? (await build())).digest;
+  });
+  return out;
+}
+
+/**
+ * The apply planner's check (apply-tier.ts) of the marketplace images a commit runs: each one built here as exactly the digest
+ * its owner saved, read from the artifact records (the apply checks the loaded image again). A problem per one that isn't.
+ */
+export function savedImageProblems(builds: LocalBuild[], store: string): string[] {
+  return builds.filter((b) => b.from).flatMap((b) => {
+    const file = recordFile(store, b.tag);
+    const rec = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Artifact) : undefined;
+    return rec?.input === b.input && rec.digest === b.digest ? [] : [`${b.service} would run code whose image you haven't saved (${rec ? `it is ${rec.digest}` : "not built here"}): ${saveAgain(b)}`];
+  });
+}
+
+/**
+ * The kernel's preview for the Library (settings-change.ts libraryPlan): one build per set of images at a time, shared by
+ * every plan that asks for it; a plan waits at most `waitMs` (the board's request is short), then is told to look again
+ * while the build goes on. A failed build answers the next plan, which starts it again.
+ */
+export function imagePreview(d: LocalImageDeps, waitMs = 150_000) {
+  const running = new Map<string, Promise<Record<string, string>>>();
+  return (plan: LocalBuilds): Promise<Record<string, string>> => {
+    const key = plan.builds.map((b) => b.tag).sort().join(",");
+    let p = running.get(key);
+    if (!p) {
+      p = previewImages(plan, d).finally(() => running.delete(key));
+      running.set(key, p);
+      p.catch((e) => d.log?.(`local image: preview failed: ${(e as Error).message}`));
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const wait = new Promise<never>((_, no) => (timer = setTimeout(() => no(Object.assign(new Error(`its services are being built in a build box from their source: open it again in a few minutes`), { status: 409 })), waitMs)));
+    return Promise.race([p, wait]).finally(() => clearTimeout(timer));
+  };
+}
+
+/** Each build, its tag checked against its inputs, with its artifact when present and a build that pulls the builder once. */
+async function eachImage(plan: LocalBuilds, d: LocalImageDeps, each: (b: LocalBuild, rec: Artifact | null, build: () => Promise<Artifact>) => Promise<void>) {
+  if (!plan.builds.length) return;
   if (!BUILDER_REF.test(plan.builder)) fail(`the builder ${plan.builder} isn't moby/buildkit by digest`);
   let pulled = false;
   for (const b of plan.builds) {
     // The tag is re-derived here: the record and the compose file must name what the context hashes to.
     if (b.input !== localInput(plan.builder, b.hash) || b.tag !== localTag(b.service, b.input) || !LOCAL_TAG.test(b.tag)) fail(`${b.service}: its tag doesn't match its inputs (recompile)`);
-    if (await presentAs(b, d)) { present.push(b.tag); continue; }
-    // The builder is pulled here, by digest, so the launcher's /build only starts the box.
-    if (!pulled && (await d.docker(["image", "inspect", plan.builder])).exitCode !== 0) {
-      const p = await d.docker(["pull", "-q", plan.builder], { timeoutMs: 10 * 60_000 });
-      if (p.exitCode !== 0) fail(`couldn't pull the builder: ${p.stderr.trim().slice(-300)}`);
-    }
-    pulled = true;
-    await buildOne(plan.builder, b, d);
-    built.push(b.tag);
+    await each(b, await presentAs(b, d), async () => {
+      // The builder is pulled here, by digest, so the launcher's /build only starts the box.
+      if (!pulled && (await d.docker(["image", "inspect", plan.builder])).exitCode !== 0) {
+        const p = await d.docker(["pull", "-q", plan.builder], { timeoutMs: 10 * 60_000 });
+        if (p.exitCode !== 0) fail(`couldn't pull the builder: ${p.stderr.trim().slice(-300)}`);
+      }
+      pulled = true;
+      return buildOne(plan.builder, b, d);
+    });
   }
-  return { built, present };
 }
 
-async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
+async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps): Promise<Artifact> {
   const id = `b-${randomBytes(8).toString("hex")}`;
   const dir = join(d.workDir, "builds", id), ctx = join(dir, "ctx"), out = join(dir, "out");
   const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -86,11 +160,13 @@ async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
   mkdirSync(out);
   chmodSync(out, 0o777); // the builder runs as the image's uid 1000, whoever this host's user is
   try {
-    await stage(d.instanceDir, d.commit, b.context, ctx);
+    // A marketplace module's commit from the sources cache (the compile fetched it there), the instance's from its checkout.
+    const [repo, commit] = b.from ? [cacheRepo(b.from.url, { cacheDir: d.cacheDir ?? defaultCache() }), b.from.sha] : [d.instanceDir, d.commit];
+    await stage(repo, commit, b.context, ctx);
     let hash = "";
-    try { hash = contextHash(ctx); } catch (e) { fail(`${b.service}: ${b.context} at ${d.commit.slice(0, 12)}: ${(e as Error).message}`); }
-    if (hash !== b.hash) fail(`${b.service}: ${b.context} in the checkout differs from commit ${d.commit.slice(0, 12)} (an uncommitted or untracked file?)`);
-    d.log?.(`local image: building ${b.tag} from ${b.context} at ${d.commit.slice(0, 12)}`);
+    try { hash = contextHash(ctx); } catch (e) { fail(`${b.service}: ${b.context} at ${commit.slice(0, 12)}: ${(e as Error).message}`); }
+    if (hash !== b.hash) fail(`${b.service}: ${b.context} in the checkout differs from commit ${commit.slice(0, 12)} (an uncommitted or untracked file?)`);
+    d.log?.(`local image: building ${b.tag} from ${b.context} at ${commit.slice(0, 12)}`);
     let box: { container: string } | undefined;
     for (let waited = 0; !box; waited += BUSY_RETRY_MS) {
       try {
@@ -126,12 +202,13 @@ async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
     const [digest = "", local = ""] = insp.stdout.trim().split(" ");
     // The containerd image store names an image by its manifest digest, the classic one by its config digest.
     if (insp.exitCode !== 0 || local !== "1" || !meta.includes(digest)) fail(`${b.service}: the loaded ${b.tag} is ${digest || "missing"}, not the image the build reported (${meta.join(", ")})`);
-    const rec: Artifact = { tag: b.tag, service: b.service, module: b.module, source: { repo: await originOf(d.instanceDir), commit: d.commit, path: b.context }, input: b.input, builder, digest, built: new Date().toISOString() };
+    const rec: Artifact = { tag: b.tag, service: b.service, module: b.module, source: { repo: b.from ? b.from.url : await originOf(d.instanceDir), commit, path: b.context }, input: b.input, builder, digest, built: new Date().toISOString() };
     mkdirSync(d.store, { recursive: true });
     const file = recordFile(d.store, b.tag);
     writeFileSync(`${file}.tmp`, JSON.stringify(rec, null, 2) + "\n");
     renameSync(`${file}.tmp`, file);
     d.log?.(`local image: ${b.tag} is ${digest}`);
+    return rec;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -279,7 +356,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${resolve(process.arg
   }
 }
 
-function dockerRun(args: string[], { timeoutMs = 120_000 }: { timeoutMs?: number } = {}): Promise<Run> {
+export function dockerRun(args: string[], { timeoutMs = 120_000 }: { timeoutMs?: number } = {}): Promise<Run> {
   return new Promise((done) => {
     const p = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "";
