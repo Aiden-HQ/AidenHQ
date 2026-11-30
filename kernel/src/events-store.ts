@@ -193,6 +193,18 @@ const ops: Record<string, (a: any) => unknown> = {
     const changed = Number(db.prepare("UPDATE ranges SET state = 'dispatching', at = ? WHERE id = ? AND state IN ('open', 'dispatching')").run(now(), a.id).changes);
     return changed ? range(a.id) : null;
   }),
+  /**
+   * Dispatch's final transition, made atomically: the range takes `set` only while it is still `dispatching` (one the dispatch
+   * itself claimed). A range a scheduled run bound to `fired` meanwhile keeps that binding and its task; the row is returned as
+   * it is. Null when there is no such row.
+   */
+  "range.settle": (a: { id: string; set: Partial<RangeRow> }) => tx(() => {
+    const f = fields(a.set, RANGE_FIELDS).filter(([k]) => k !== "from_seq" && k !== "to_seq");
+    const state = db.prepare("SELECT state FROM ranges WHERE id = ?").get(a.id) as { state: string } | undefined;
+    if (!state) return null;
+    if (state.state === "dispatching" && f.length) db.prepare(`UPDATE ranges SET ${f.map(([k]) => `${k} = ?`).join(", ")} WHERE id = ? AND state = 'dispatching'`).run(...f.map(([, v]) => v as never), a.id);
+    return range(a.id);
+  }),
   "range.byTask": (a: { task: string }) => db.prepare("SELECT * FROM ranges WHERE task = ? ORDER BY at DESC LIMIT 1").get(a.task),
   "range.list": (a: { state: string }) => db.prepare("SELECT * FROM ranges WHERE state = ?").all(a.state),
   "range.set": (a: { id: string; set: Partial<RangeRow> }) => {

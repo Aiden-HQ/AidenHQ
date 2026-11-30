@@ -228,6 +228,49 @@ test("a claim moves an open or dispatching range to dispatching and never takes 
   } finally { await r.done(); }
 });
 
+test("a scheduled run that binds the range between the dispatch's range read and its write keeps it", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("w1"));
+    // The window the reviewer named: Paperclip's answer is in, the dispatch has read the range, and the scheduled run binds it to s1
+    // right before the dispatch writes it back. The store's final range write is the seam: it binds first, then runs normally.
+    const job = { task: "s1", agent: "a1", routine: "slack-triage" };
+    const call = r.store.call.bind(r.store);
+    let bound: Promise<unknown> | undefined;
+    (r.store as { call: typeof r.store.call }).call = ((op: string, args?: unknown) => {
+      if (!bound && (op === "range.set" || op === "range.settle")) { bound = r.events.range(job); return bound.then(() => call(op, args)); }
+      return call(op, args);
+    }) as typeof r.store.call;
+    await r.events.wake();
+    assert.ok(bound, "the dispatch reached its final range write");
+    const p = await bound as { events: { id: string }[] };
+    assert.deepEqual(p.events.map((e) => e.id), ["w1"]);
+    const live = await r.store.call<{ state: string; task: string | null }>("range.live", { reader: "routine:slack-triage" });
+    assert.deepEqual([live.state, live.task], ["fired", "s1"]);
+    assert.deepEqual(await r.events.ack(job, 1), { acked: 1 });
+  } finally { await r.done(); }
+});
+
+test("a settle moves a dispatching range and never overwrites a fired one", async () => {
+  const r = await rig();
+  try {
+    const cut = (id: string) => r.store.call<{ id: string }>("range.cut", { id, reader: "routine:slack-triage", from: 1, to: 1 });
+    const settle = (id: string, set: Record<string, unknown>) => r.store.call<{ state: string; task: string | null } | null>("range.settle", { id, set });
+    await cut("r1");
+    // Not claimed by the dispatch: the settle leaves an open range alone.
+    const open = await settle("r1", { state: "fired", task: "x" });
+    assert.deepEqual([open!.state, open!.task], ["open", null]);
+    await r.store.call("range.claim", { id: "r1" });
+    // Claimed: the dispatch settles it to `fired`.
+    const set = await settle("r1", { state: "fired", task: "d1" });
+    assert.deepEqual([set!.state, set!.task], ["fired", "d1"]);
+    // A scheduled run's binding is never reopened by a later settle.
+    const again = await settle("r1", { state: "open" });
+    assert.deepEqual([again!.state, again!.task], ["fired", "d1"]);
+  } finally { await r.done(); }
+});
+
 test("a scheduled run pages to its fixed tail within its budget; the rest is the next range", async () => {
   const r = await rig();
   try {
