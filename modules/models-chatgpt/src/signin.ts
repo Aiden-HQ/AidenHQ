@@ -68,7 +68,8 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
       if (!p || Date.now() > p.until) { pending.delete(account); return { ok: false, why: "The code expired before it was approved. Start again for a new one." }; }
       if (Date.now() < p.next) return "pending"; // the vendor's interval, whatever the page's refresh
       p.next = Date.now() + p.interval;
-      const r = await post("/api/accounts/deviceauth/token", { device_auth_id: p.id, user_code: p.code }).catch(() => undefined);
+      const r = await post("/api/accounts/deviceauth/token", { device_auth_id: p.id, user_code: p.code }).catch((e: Error) => { s.log("chatgpt device poll failed", { err: String(e.message).slice(0, 200) }); return undefined; });
+      if (r && r.status !== (p as { last?: number }).last) { (p as { last?: number }).last = r.status; s.log("chatgpt device poll", { status: r.status }); }
       if (!r || r.status === 403 || r.status === 404 || r.status === 429 || r.status >= 500) { await r?.body?.cancel().catch(() => {}); return "pending"; } // not approved yet, or a passing fault
       if (!r.ok) { pending.delete(account); return { ok: false, why: `OpenAI refused the sign-in (${r.status}). Device code sign-in may be off for your account.`, link: DEVICE_HELP }; }
       const c = (await r.json().catch(() => ({}))) as Record<string, unknown>;
