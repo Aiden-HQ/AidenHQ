@@ -469,14 +469,20 @@ function appendRevs(table: Obj) {
  * Paperclip lets agents edit their own metadata (setupKey, roles). Written in place, never renamed: the board bind-mounts
  * its directory read-only.
  */
-/** The last grants table: the first write of an apply keeps its routine keys until ensureRoutines adds each routine's. */
-const lastGrants = (() => {
+/**
+ * The live grants table as written last (writeGrants): its agents' log tasks (review_log, chat_task) and the shared
+ * `fleet_issues` name the tasks the kernel lets nobody but setup change, so the retired-agent sweep skips them. Empty before
+ * the first write.
+ */
+const readGrantsTable = (): { agents?: Record<string, { review_log?: string; chat_task?: string }>; fleet_issues?: string; routine_keys?: Record<string, string>; routine_events?: Record<string, Obj> } => {
   try {
     return JSON.parse(readFileSync(join(configDir, "grants", "grants.json"), "utf8"));
   } catch {
     return {};
   }
-})();
+};
+/** The last grants table: the first write of an apply keeps its routine keys until ensureRoutines adds each routine's. */
+const lastGrants = readGrantsTable();
 /** Each routine's compiled key by Paperclip routine id: a routine run's wake names it (`routine:<key>`), so its own model applies. */
 const routineKeys = { ...lastGrants.routine_keys };
 /** Whether this pass has written the routines (ensureRoutines): only then are their event subscriptions published. */
@@ -576,7 +582,7 @@ if (opsAgent && (keyChanged || cfgChanged)) restartOpsMcp(); // ops-mcp exists o
 writeCatalog();
 lap("keys");
 await ensureRoutines(company.id, agents); // writes each routine's key into the grants table before its triggers
-await retireUnconfigured({ api, companyId: company.id, cfg, step });
+await retireUnconfigured({ api, companyId: company.id, cfg, grants: readGrantsTable(), step });
 lap("routines");
 
 console.log("\nPaperclip is configured.");

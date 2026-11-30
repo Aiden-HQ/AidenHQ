@@ -62,3 +62,39 @@ test("a retired agent's open tasks go to the chief of staff's backlog in one mov
   await run(board);
   assert.ok(!board.calls.slice(before).some((c) => c.method === "PATCH" || c.method === "POST"), "nothing moves or is filed again");
 });
+
+// The grants table's log tasks (a chat_task, review_log, the shared fleet_issues) are never re-homed: the kernel refuses every
+// status or patch write on one (task-scope.ts, cp.ts), so a triage task could only strand it. A retired agent's own chat task
+// is cancelled as the owner instead, and the shared review and Fleet issues logs are left alone.
+test("a retired agent's chat task is cancelled, not re-homed; the shared logs are untouched; ordinary tasks still move", async () => {
+  const cos = agent("a-cos", "chief-of-staff");
+  const old = { ...agent("a-old", "fleet-ops"), status: "terminated" };
+  const board = fakeBoard({
+    agents: [cos, old],
+    issues: [
+      issue("i-chat", "backlog", "a-old"),
+      issue("i-review", "in_progress", "a-old"),
+      issue("i-fleet", "blocked", "a-old"),
+      issue("i-work", "todo", "a-old"),
+    ],
+  });
+  const grants = { agents: { "a-old": { key: "fleet-ops", chat_task: "i-chat", review_log: "i-review" } }, fleet_issues: "I-FLEET" };
+  const steps: string[] = [];
+  await retireUnconfigured({ api: board.api, companyId, cfg, grants, step: (m: string) => steps.push(m) });
+
+  const patches = board.calls.filter((c) => c.method === "PATCH").map((c) => ({ path: c.path, body: c.body }));
+  assert.deepEqual(patches, [
+    { path: "/api/issues/i-chat", body: { status: "cancelled" } },
+    { path: "/api/issues/i-work", body: { status: "backlog", assigneeAgentId: "a-cos", assigneeUserId: null } },
+  ], "the chat task is cancelled and only the ordinary task is moved");
+  assert.equal(board.rows.find((r) => r.id === "i-chat")!.status, "cancelled");
+  assert.equal(board.rows.find((r) => r.id === "i-review")!.status, "in_progress", "the review log stays where it is");
+  assert.equal(board.rows.find((r) => r.id === "i-fleet")!.status, "blocked", "the Fleet issues log stays where it is");
+
+  const [triage] = filed(board);
+  assert.ok(triage, "one triage task for the one task that moved");
+  assert.match(triage.body.description, /- I-WORK: task i-work/);
+  for (const id of ["I-CHAT", "I-REVIEW", "I-FLEET"]) assert.doesNotMatch(triage.body.description, new RegExp(`- ${id}:`), `${id} is not listed for triage`);
+  assert.equal(triage.body.title, "Triage 1 task from retired agents");
+  assert.ok(steps.some((s) => /Cancelled I-CHAT/.test(s)), "the cancel is logged");
+});
