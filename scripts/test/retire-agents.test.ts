@@ -2,7 +2,7 @@
 // terminated agent holds (now or from an earlier retirement) moves to backlog under its successor, with one triage task each.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { retireUnconfigured } from "../retire-agents.ts";
+import { carryRetiredLogs, logTaskIds, retireUnconfigured } from "../retire-agents.ts";
 
 const companyId = "co-1";
 
@@ -116,4 +116,40 @@ test("a chat task and review log named only by the grants table before the write
   assert.equal(board.rows.find((r) => r.id === "i-review")!.status, "blocked");
   const [triage] = filed(board);
   assert.doesNotMatch(triage.body.description, /I-CHAT|I-REVIEW/);
+});
+
+// writeGrants drops a retired agent's entry, so setup carries its log tasks into the table's `retired_logs`. The next setup
+// then still knows them: the sweep skips the shared review log and retries a chat cancellation that failed.
+test("carryRetiredLogs keeps a retired agent's log tasks and only those", () => {
+  const retired = carryRetiredLogs(
+    { agents: { "a-old": { chat_task: "i-chat", review_log: "i-review" }, "a-live": { chat_task: "i-live-chat" } }, retired_logs: { chat_task: ["i-earlier"], review_log: [] } },
+    new Set(["a-live"]),
+  );
+  assert.deepEqual(retired, { chat_task: ["i-earlier", "i-chat"], review_log: ["i-review"] });
+  const logs = logTaskIds({ agents: { "a-live": { chat_task: "i-live-chat" } }, fleet_issues: "I-FLEET", retired_logs: retired });
+  assert.ok(logs.chat.has("i-chat"), "the retired chat task is still named");
+  assert.ok(logs.shared.has("i-review"), "the retired review log is still named");
+  assert.ok(logs.shared.has("I-FLEET"), "the Fleet issues log is still named");
+  assert.ok(logs.chat.has("i-live-chat"), "a live agent's chat task is named too; the sweep only looks at stranded rows");
+});
+
+// The next setup's table has no entry for the retired agent: only `retired_logs` names its chat task and review log. The
+// sweep still cancels the chat task and leaves the review and Fleet logs alone; the ordinary task still moves.
+test("a later setup run skips and cancels the log tasks named only in retired_logs", async () => {
+  const cos = agent("a-cos", "chief-of-staff");
+  const old = { ...agent("a-old", "fleet-ops"), status: "terminated" };
+  const board = fakeBoard({ agents: [cos, old], issues: [issue("i-chat", "backlog", "a-old"), issue("i-review", "blocked", "a-old"), issue("i-fleet", "in_progress", "a-old"), issue("i-work", "todo", "a-old")] });
+  const grants = { agents: {}, fleet_issues: "I-FLEET", retired_logs: { chat_task: ["i-chat"], review_log: ["i-review"] } };
+  await retireUnconfigured({ api: board.api, companyId, cfg, grants, step: () => {} });
+
+  const patches = board.calls.filter((c) => c.method === "PATCH").map((c) => ({ path: c.path, body: c.body }));
+  assert.deepEqual(patches, [
+    { path: "/api/issues/i-chat", body: { status: "cancelled" } },
+    { path: "/api/issues/i-work", body: { status: "backlog", assigneeAgentId: "a-cos", assigneeUserId: null } },
+  ]);
+  assert.equal(board.rows.find((r) => r.id === "i-review")!.status, "blocked");
+  assert.equal(board.rows.find((r) => r.id === "i-fleet")!.status, "in_progress");
+  const [triage] = filed(board);
+  assert.match(triage.body.description, /- I-WORK: task i-work/);
+  assert.doesNotMatch(triage.body.description, /I-CHAT|I-REVIEW|I-FLEET/);
 });

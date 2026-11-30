@@ -18,7 +18,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { ensureBackupRetention, ensureChatTasks, ensureFleetIssues, ensureReviewLogs, holdFleetIssues, grantEntry, mapLimit, retireIdeaTasks } from "./modules.ts";
-import { busyRemovedMembers, retireUnconfigured } from "./retire-agents.ts";
+import { busyRemovedMembers, carryRetiredLogs, retireUnconfigured } from "./retire-agents.ts";
 import { routinePlan, syncAgents, syncRoutines } from "./paperclip-diff.ts";
 import { ensureAgentKeys, ensureEventsPlugin } from "./paperclip-events.ts";
 import { agentSkills, forRun, handbookParts, laneHandbook, publishHandbooks, readInstructions as readHandbook } from "./handbook.ts";
@@ -473,7 +473,7 @@ function appendRevs(table: Obj) {
  * The grants table's log tasks, as the kernel reads them (task-scope.ts logTasks): each agent's review_log and chat_task, and
  * the shared `fleet_issues`. They name the tasks nobody but setup may change, so the retired-agent sweep skips them.
  */
-type LogGrants = { agents?: Record<string, { review_log?: string; chat_task?: string } | undefined>; fleet_issues?: string };
+type LogGrants = { agents?: Record<string, { review_log?: string; chat_task?: string } | undefined>; fleet_issues?: string; retired_logs?: { chat_task?: string[]; review_log?: string[] } };
 /** The table as written last (see lastGrants), or {} on a first run: its agents' log tasks. */
 const readGrantsTable = (): LogGrants & { routine_keys?: Record<string, string>; routine_events?: Record<string, Obj> } => {
   try {
@@ -490,7 +490,11 @@ const lastGrants = readGrantsTable();
  */
 const logGrants = (): LogGrants => {
   const now = readGrantsTable();
-  return { agents: { ...lastGrants.agents, ...now.agents }, fleet_issues: now.fleet_issues || lastGrants.fleet_issues };
+  return {
+    agents: { ...lastGrants.agents, ...now.agents },
+    fleet_issues: now.fleet_issues || lastGrants.fleet_issues,
+    retired_logs: { chat_task: [...new Set([...(lastGrants.retired_logs?.chat_task ?? []), ...(now.retired_logs?.chat_task ?? [])])], review_log: [...new Set([...(lastGrants.retired_logs?.review_log ?? []), ...(now.retired_logs?.review_log ?? [])])] },
+  };
 };
 /** Each routine's compiled key by Paperclip routine id: a routine run's wake names it (`routine:<key>`), so its own model applies. */
 const routineKeys = { ...lastGrants.routine_keys };
@@ -523,6 +527,10 @@ function writeGrants(agents: Record<string, Obj>, reviewLogs: Record<string, str
   for (const [key, a] of Object.entries(agents)) if (chatTasks[key]) Object.assign(table.agents[a.id], { chat_task: chatTasks[key], chat_tools: cfg.agents[key].chat?.tools ?? [] });
   // Each agent's skills (compile resolved them): the runner copies exactly these into its jobs' engine home.
   for (const [key, a] of Object.entries(agents)) if (agentSkills(cfg, key).length) table.agents[a.id].skills = agentSkills(cfg, key);
+  // A retired agent's log tasks stay named in `retired_logs`, so the next setup's sweep still skips them (and retries a chat
+  // cancellation) after its grants entry is gone. The kernel reads log tasks from `agents`; this field is setup's memory.
+  const retired = carryRetiredLogs(lastGrants, new Set(Object.values(agents).map((a) => a.id)));
+  if (retired.chat_task?.length || retired.review_log?.length) table.retired_logs = retired;
   const file = join(configDir, "grants", "grants.json");
   mkdirSync(dirname(file), { recursive: true });
   appendRevs(table);

@@ -45,16 +45,42 @@ export async function busyRemovedMembers({ api, companyId, cfg }: { api: Api; co
  * agent's review log and chat task. Setup makes them, an agent holds each, and the kernel lets nobody but setup change one
  * (cp.ts: a log task takes comments only), so the retired-agent sweep must neither re-home nor triage them.
  */
-export interface LogGrant { agents?: Record<string, { review_log?: string; chat_task?: string } | undefined>; fleet_issues?: string }
+export interface RetiredLogs { chat_task?: string[]; review_log?: string[] }
+export interface LogGrant { agents?: Record<string, { review_log?: string; chat_task?: string } | undefined>; fleet_issues?: string; retired_logs?: RetiredLogs }
 
 /** The log tasks' ids and identifiers, split into the chat tasks (one per agent; a retired agent's own may be cancelled) and the shared review/Fleet logs. */
 export function logTaskIds(grants: LogGrant) {
   const agents = Object.values(grants.agents ?? {}).filter((a): a is { review_log?: string; chat_task?: string } => Boolean(a));
-  const str = (x?: string) => typeof x === "string" && x !== "";
+  const str = (x?: string): x is string => typeof x === "string" && x !== "";
+  const retired = grants.retired_logs ?? {};
   return {
-    chat: new Set(agents.flatMap((a) => (str(a.chat_task) ? [a.chat_task!] : []))),
-    shared: new Set(agents.flatMap((a) => (str(a.review_log) ? [a.review_log!] : [])).concat(str(grants.fleet_issues) ? [grants.fleet_issues!] : [])),
+    chat: new Set([
+      ...agents.flatMap((a) => (str(a.chat_task) ? [a.chat_task] : [])),
+      ...(retired.chat_task ?? []).filter(str),
+    ]),
+    shared: new Set([
+      ...agents.flatMap((a) => (str(a.review_log) ? [a.review_log] : [])),
+      ...(retired.review_log ?? []).filter(str),
+      ...(str(grants.fleet_issues) ? [grants.fleet_issues] : []),
+    ]),
   };
+}
+
+/**
+ * The log tasks of agents the table no longer lists, carried forward in the grants table's `retired_logs` so a later setup
+ * still skips them (and retries a chat cancellation) after the agent's own entry is gone. A closed entry is harmless: the
+ * sweep only reads open tasks.
+ */
+export function carryRetiredLogs(prev: LogGrant, configuredIds: Set<string>): RetiredLogs {
+  const chat = [...(prev.retired_logs?.chat_task ?? [])];
+  const review = [...(prev.retired_logs?.review_log ?? [])];
+  for (const [id, g] of Object.entries(prev.agents ?? {})) {
+    if (!g || configuredIds.has(id)) continue;
+    if (g.chat_task) chat.push(g.chat_task);
+    if (g.review_log) review.push(g.review_log);
+  }
+  const unique = (xs: string[]) => [...new Set(xs.filter((x) => typeof x === "string" && x !== ""))];
+  return { chat_task: unique(chat), review_log: unique(review) };
 }
 
 /**
