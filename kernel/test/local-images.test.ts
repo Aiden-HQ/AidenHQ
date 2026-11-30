@@ -172,3 +172,18 @@ test("a marketplace service builds in a box from the source its owner saved; ano
   assert.notEqual(next!.tag, b!.tag);
   assert.deepEqual(await ensureLocalImages({ builder: other, builds: [next!] }, deps), { built: [next!.tag], present: [], rebuilt: [{ module: "echo", service: "echo-svc", commit: f.commit }] });
 });
+
+test("a local module's app: only its own folder at its pin is built, in a box, under the compile's tag rule", async () => {
+  const { appBuildOf, ensureContextImage } = await import("../src/local-images.ts");
+  const f = fixture();
+  const apps = [{ name: "echo-ui", module: "echo", source: "instance", path: "modules/echo", pin: f.commit }, { name: "warehouse", module: "warehouse", path: "modules/warehouse/apps/warehouse", pin: "0".repeat(40) }];
+  const req = { app: "echo-ui", service: "web", context: "modules/echo/service", dockerfile: "Dockerfile", commit: f.commit };
+  assert.deepEqual(appBuildOf(req, apps), { module: "echo", service: "app-echo-ui-web", context: "modules/echo/service", commit: f.commit });
+  for (const [over, re] of [[{ app: "warehouse" }, /isn't a local module's app/], [{ commit: "f".repeat(40) }, /only at its pin/], [{ context: "modules/other" }, /a folder of its own path/], [{ context: "modules/echo/../../etc" }, /a folder of its own path/], [{ dockerfile: "Evil" }, /its context's Dockerfile/]] as const)
+    assert.throws(() => appBuildOf({ ...req, ...over }, apps), (e: Error & { status?: number }) => e.status === 400 && re.test(e.message), JSON.stringify(over));
+  const work = join(f.root, "work"), h = host(work, goodBox);
+  const a = appBuildOf(req, apps);
+  const tag = await ensureContextImage({ ...a, builder: BUILDER_IMAGE }, { instanceDir: f.inst, commit: a.commit, workDir: work, store: join(f.root, "store"), call: h.call, docker: h.run });
+  assert.match(tag, /^aidenhq-local\/app-echo-ui-web:[0-9a-f]{16}$/);
+  assert.deepEqual(h.calls.map((c) => c.route), ["/build", "/job/release"]);
+});

@@ -1,5 +1,6 @@
 // Deploy engine. Every docker call is `docker [--context <host>] ...`; exec, checkout and the health probe are injected.
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { relative } from "node:path";
 import { checkSources, sandbox, serializeCompose, withSecrets, type ComposeJson } from "./policy.js";
 import { pickService, runArgv } from "./run.js";
 import { MANIFEST_FILE, parseManifest } from "./manifest.js";
@@ -7,7 +8,7 @@ import { failed, probeResult, summary, type Declared, type ProbeResult } from ".
 import { PREVIEW_NAME, type App } from "./registry.js";
 import { placeholders } from "./database.js";
 import type { Deploy, Store } from "./store.js";
-import { buildLocalImage, type LocalAppBuild } from "./local-build.js";
+import type { LocalAppBuild } from "./local-build.js";
 
 export interface Deps {
   /** `both`: stdout and stderr together. A failure throws with `stdout` and `killed` (timed out) attached. */
@@ -41,7 +42,7 @@ export interface Deps {
   /** database: warehouse — the app's login and its DATABASE_URL secret (database.ts). */
   provisionDb?: (app: App) => Promise<void>;
   log?: { info: (o: object, m: string) => void };
-  /** A local module's app service image, built in the build box from the exact commit (local-build.ts); a test passes its own. */
+  /** A local module's app service image, built in a build box from the exact commit (local-build.ts kernelBuilder). */
   buildLocalImage?: (b: LocalAppBuild) => Promise<string>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -137,7 +138,9 @@ export function createEngine(d: Deps) {
     if (app.source === "instance") {
       for (const [n, svc] of Object.entries<any>(sb.services ?? {})) {
         if (!svc.build) continue;
-        svc.image = await (d.buildLocalImage ?? buildLocalImage)({ app: app.name, service: n, context: String(svc.build.context), dockerfile: String(svc.build.dockerfile ?? "Dockerfile"), commit: co.sha });
+        // The context as the instance tree names it: the kernel builds only this app's own folder, at its pin.
+        if (!d.buildLocalImage) throw new Error(`${app.name}: ${n} builds from the instance repo, and this service has no build box to build it in`);
+        svc.image = await d.buildLocalImage({ app: app.name, service: n, context: relative(co.dir, String(svc.build.context)), dockerfile: String(svc.build.dockerfile ?? "Dockerfile"), commit: co.sha });
         svc.pull_policy = "never";
         delete svc.build;
       }

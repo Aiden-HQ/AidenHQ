@@ -16,7 +16,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { contextHash, localInput, localTag, type LocalBuild, type LocalBuilds } from "../../scripts/compiler/services.ts";
 import { cacheRepo, defaultCache } from "../../scripts/compiler/sources.ts";
 import { BUILDER_REF, LOCAL_TAG } from "../../services/computer/builder.ts";
@@ -88,6 +88,43 @@ export async function ensureLocalImages(plan: LocalBuilds, d: LocalImageDeps): P
     if (again) rebuilt.push({ module: b.module, service: b.service, commit: b.from!.sha });
   }
   return { built, present, rebuilt };
+}
+
+/**
+ * What apps-mcp may have built for a local module's app (POST /v1/builds/app): only an app the compile marked `source: instance`
+ * (config/apps.modules.yaml), at its own pin, a folder of its own path, with that folder's Dockerfile. Throws a 400 otherwise.
+ */
+export function appBuildOf(b: Record<string, unknown>, apps: { name?: string; module?: string; source?: string; path?: string; pin?: string }[]) {
+  const bad = (msg: string): never => { throw Object.assign(new Error(msg), { status: 400 }); };
+  const app = apps.find((a) => a.name === b.app && a.source === "instance") ?? bad(`${String(b.app).slice(0, 64)} isn't a local module's app`);
+  if (typeof b.commit !== "string" || !app.pin || b.commit !== app.pin) bad(`${app.name}: builds only at its pin ${String(app.pin).slice(0, 12)}`);
+  const context = posix.normalize(String(b.context ?? ""));
+  if (context.startsWith("..") || posix.isAbsolute(context) || !(context === app.path || context.startsWith(`${app.path}/`))) bad(`${app.name}: a build context is a folder of its own path ${app.path}`);
+  if ((b.dockerfile ?? "Dockerfile") !== "Dockerfile") bad(`${app.name}: an instance app's build uses its context's Dockerfile`);
+  const service = `app-${app.name}-${String(b.service ?? "")}`.toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(service)) bad(`${app.name}: service ${String(b.service).slice(0, 64)} isn't a plain name`);
+  return { module: String(app.module), service, context, commit: app.pin! };
+}
+
+/**
+ * One image of a context in the instance at `d.commit` (a local module's app service, which apps-mcp deploys): its content is
+ * hashed from `git archive` of that commit, so its tag is named the way the compile names a service's, and the image is built in
+ * a box when this host lacks it. Returns the tag.
+ */
+export async function ensureContextImage(o: { module: string; service: string; context: string; builder: string }, d: LocalImageDeps): Promise<string> {
+  const dir = join(d.workDir, "builds", `h-${randomBytes(8).toString("hex")}`);
+  mkdirSync(dir, { recursive: true });
+  let hash = "";
+  try {
+    await stage(d.instanceDir, d.commit, o.context, dir);
+    try { hash = contextHash(dir); } catch (e) { fail(`${o.service}: ${o.context} at ${d.commit.slice(0, 12)}: ${(e as Error).message}`); }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const input = localInput(o.builder, hash);
+  const b: LocalBuild = { service: o.service, module: o.module, context: o.context, hash, input, tag: localTag(o.service, input) };
+  await ensureLocalImages({ builder: o.builder, builds: [b] }, d);
+  return b.tag;
 }
 
 async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
@@ -304,7 +341,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${resolve(process.arg
   }
 }
 
-function dockerRun(args: string[], { timeoutMs = 120_000 }: { timeoutMs?: number } = {}): Promise<Run> {
+export function dockerRun(args: string[], { timeoutMs = 120_000 }: { timeoutMs?: number } = {}): Promise<Run> {
   return new Promise((done) => {
     const p = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "";
