@@ -155,7 +155,7 @@ export async function ownerEmails(call: CallHubSpot): Promise<Map<string, string
     }
     offset += records.length;
     const { total } = counts(o);
-    if (total == null || (!records.length && offset < total)) throw new Error(`incomplete users answer at offset ${offset}: ${JSON.stringify(o).slice(0, 200)}`); // a partial map would blank stored emails
+    if (total == null || (!records.length && offset < total)) throw new Error(`incomplete users answer: offset ${offset}, total ${total ?? "missing"}`); // a partial map would blank stored emails
     if (offset >= total) return emails;
   }
 }
