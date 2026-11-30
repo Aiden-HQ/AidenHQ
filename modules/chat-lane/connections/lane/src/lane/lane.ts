@@ -206,7 +206,9 @@ export function makeLane(d: LaneDeps) {
       if (first) return;
       first = true;
       d.store.firstSent(turnId, now());
-      ackPost = send(agent, `${base}-ack`, ACK, telegram).catch((e: Error) => d.log.warn({ agent: agent.key, err: e.message }, "lane ack not posted"));
+      // The acknowledgement answers the owner's message too: the kernel's first-reply latency counts it as the reply, not the
+      // later final answer. `answered` is the owner comment this turn read (undefined on a wake, which has no owner message).
+      ackPost = send(agent, `${base}-ack`, ACK, telegram, answered).catch((e: Error) => d.log.warn({ agent: agent.key, err: e.message }, "lane ack not posted"));
     }, agent.deadlineS * 1000);
     const abort = new AbortController();
     const limit = setTimeout(() => abort.abort(new Error("the turn took too long")), c ? CONTINUE_LIMIT_MS : TURN_LIMIT_MS);

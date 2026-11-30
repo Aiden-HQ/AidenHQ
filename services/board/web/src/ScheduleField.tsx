@@ -1,5 +1,5 @@
 // "When should it run?": one text field for every schedule the owner enters (a task's repeat, a routine's time). The preview reads
-// the same parser the server does (services/shared/schedule.ts); the server's answer stays the truth on save.
+// the same parser the server does (kernel/sdk/src/schedule.ts); the server's answer stays the truth on save.
 import { useId } from "react";
 import { clockWords, isRefusal, nextRuns, parseSchedule } from "../../src/schedule";
 import { clockFormat } from "./time-format";

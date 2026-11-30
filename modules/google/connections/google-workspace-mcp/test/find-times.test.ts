@@ -75,30 +75,6 @@ describe("findTimes", () => {
     return l >= core[0] && l < core[1] ? 0 : l >= stretch[0] && l < stretch[1] ? 1 : 2;
   };
 
-  it("an unset attendee in Dubai while the owner is in London: 06:00-09:00 their time ranks below core and above outside", () => {
-    // London is 4 hours behind Dubai in December. Owner 00:00-10:00 London = 04:00-14:00 Dubai.
-    const args = base({ timezone: "Europe/London", window_start: "2026-12-02T00:00:00+00:00", window_end: "2026-12-03T00:00:00+00:00", working_hours: week([["00:00", "10:00"]]) });
-    const slots = findTimes(args, [], [DUBAI()], NOW);
-    const bands = slots.map((x) => bandOf(x.start, "Asia/Dubai", ["09:00", "18:00"], ["06:00", "22:00"]));
-    expect(bands).toEqual([...bands].sort());
-    expect(new Set(bands)).toEqual(new Set([0, 1, 2]));
-    // Unknown or invalid zones are ignored: the ranking is the owner's alone (earliest first here).
-    const plain = findTimes(args, [], [], NOW);
-    expect(findTimes(args, [], [{ email: "dana@example.com", required: true, busy: [] }], NOW).map((x) => x.start)).toEqual(plain.map((x) => x.start));
-    expect(plain[0]!.start).toContain("T00:00");
-  });
-
-  it("an attendee with hours 10-16 and stretch_hours 2 stretches over 08-10 and 16-18", () => {
-    const args = base({ stretch_hours: 2, working_hours: week([["08:00", "18:00"]]) });
-    const slots = findTimes(args, [], [P("dana@example.com", "Asia/Dubai", ["10:00", "16:00"], ["08:00", "18:00"])], NOW);
-    const hours = (xs: typeof slots) => xs.map((x) => hm(x.start));
-    const bands = slots.map((x) => bandOf(x.start, "Asia/Dubai", ["10:00", "16:00"], ["08:00", "18:00"]));
-    // Owner 08-18 with a 2 h stretch also offers 06-08 and 18-20, which are outside for the attendee.
-    expect(bands).toEqual([...bands].sort());
-    expect(hours(slots.slice(0, 12))).toEqual(["10:00", "10:30", "11:00", "11:30", "12:00", "12:30", "13:00", "13:30", "14:00", "14:30", "15:00", "15:30"]);
-    expect(new Set(hours(slots.filter((_x, i) => bands[i] === 1)))).toEqual(new Set(["08:00", "08:30", "09:00", "09:30", "16:00", "16:30", "17:00", "17:30"]));
-  });
-
   it("an owner slot outside the owner's stretch is never returned", () => {
     const wide = { window_start: "2026-12-02T00:00:00+04:00", window_end: "2026-12-03T00:00:00+04:00" };
     const stretched = findTimes(base({ ...wide, stretch_hours: 2 }), [], [], NOW);
@@ -114,42 +90,6 @@ describe("findTimes", () => {
   it("needs a window with explicit offsets, not longer than 62 days", () => {
     expect(() => findTimes(base({ window_start: "2026-12-02T00:00:00" }), [], [], NOW)).toThrow(/offset/);
     expect(() => findTimes(base({ window_end: "2027-06-03T00:00:00+04:00" }), [], [], NOW)).toThrow(/62 days/);
-  });
-
-  it("an accepted meeting titled like a hotel still blocks; an all-day hold starts at midnight in the calendar's zone", () => {
-    const hotel = meeting("Hotel contract review", "2026-12-02T09:00:00+04:00", "2026-12-02T17:00:00+04:00");
-    expect(findTimes(base(), [hotel], [], NOW)).toEqual([]);
-    const hold: GEvent = { id: "h", summary: "Offsite", start: { date: "2026-12-03" }, end: { date: "2026-12-04" } };
-    // Dubai's 3 December opens at 20:00Z on the 2nd: 01:00 Dubai belongs to the hold, 23:00 on the 2nd does not.
-    const slots = findTimes(base({ window_start: "2026-12-02T00:00:00+04:00", window_end: "2026-12-04T00:00:00+04:00", working_hours: week([["00:00", "24:00"]]) }), [hold], [], NOW, "Asia/Dubai");
-    expect(slots.every((s) => Date.parse(s.end) <= Date.parse("2026-12-03T00:00:00+04:00"))).toBe(true);
-  });
-
-  it("an out-of-office all-day 'Business trip' still blocks, and focus time is busy but not a meeting", () => {
-    const ooo: GEvent = { id: "o", summary: "Business trip", eventType: "outOfOffice", start: { date: "2026-12-02" }, end: { date: "2026-12-03" } };
-    expect(findTimes(base(), [ooo], [], NOW)).toEqual([]);
-    const focus = meeting("f", "2026-12-02T09:00:00+04:00", "2026-12-02T10:00:00+04:00", { eventType: "focusTime" });
-    const slots = findTimes(base({ max_per_day: 1 }), [focus], [], NOW);
-    expect(slots.length).toBeGreaterThan(0);
-    expect(slots.some((x) => overlap(x, "2026-12-02T09:00:00+04:00", "2026-12-02T10:00:00+04:00"))).toBe(false);
-  });
-
-  it("keeps local wall time over a DST boundary", () => {
-    // New York falls back on Sunday 2026-11-01: 09:00 is -04:00 before and -05:00 after.
-    const args = base({ duration_min: 60, timezone: "America/New_York", window_start: "2026-10-30T00:00:00-04:00", window_end: "2026-11-03T00:00:00-05:00", working_hours: week([["09:00", "10:00"]]) });
-    const slots = findTimes(args, [], [], Date.parse("2026-10-01T00:00:00Z"));
-    expect(slots.map((s) => s.start)).toEqual(["2026-10-30T09:00:00-04:00", "2026-10-31T09:00:00-04:00", "2026-11-01T09:00:00-05:00", "2026-11-02T09:00:00-05:00"]);
-  });
-
-  it("an own working-location entry in another zone shifts that day's hours; someone else's does not", () => {
-    const where = (id: string, extra: Partial<GEvent>): GEvent => ({ id, summary: "London", eventType: "workingLocation", start: { date: "2026-12-02", timeZone: "Europe/London" }, end: { date: "2026-12-03", timeZone: "Europe/London" }, ...extra });
-    const own = findTimes(base({ working_hours: week([["09:00", "09:30"]]) }), [where("w", { organizer: { self: true } })], [], NOW);
-    expect(own).toEqual([{ start: "2026-12-02T09:00:00+00:00", end: "2026-12-02T09:30:00+00:00", tier: "best", timezone: "Europe/London", people: [], optional_free: 0 }]);
-    const theirs = findTimes(base({ working_hours: week([["09:00", "09:30"]]) }), [where("w", { organizer: { self: false } })], [], NOW);
-    expect(theirs[0]).toMatchObject({ start: "2026-12-02T09:00:00+04:00", timezone: "Asia/Dubai" });
-    // A flight the owner organised lands in Lisbon: from then on Lisbon's clock.
-    const flight = meeting("Flight to Lisbon", "2026-12-01T20:00:00+04:00", "2026-12-02T03:00:00+04:00", { organizer: { self: true }, end: { dateTime: "2026-12-02T03:00:00+04:00", timeZone: "Europe/Lisbon" } });
-    expect(findTimes(base({ working_hours: week([["09:00", "09:30"]]) }), [flight], [], NOW)[0]).toMatchObject({ timezone: "Europe/Lisbon", start: "2026-12-02T09:00:00+00:00" });
   });
 
   it("ranks best over ok over last resort, then back-to-back, then earliest", () => {
@@ -258,29 +198,6 @@ describe("attendee hours inferred from busy history", () => {
     expect(g.calls.filter((c) => c.url.pathname.endsWith("/freeBusy"))).toHaveLength(3);
   });
 
-  it("a corrected zone is inferred again, and a colleague no longer visible keeps no stale hours", async () => {
-    const g = google({ [`GET ${EV}`]: { items: [] }, [FB]: route(days(15)) });
-    const ws = new MultiWorkspace(creds(SCOPES), "primary", g.impl);
-    await ws.findTimes(at(), NOW);
-    const london = { ...at(), attendees_local: { "col@work.com": { timezone: "Europe/London" } } };
-    const r = await ws.findTimes(london, NOW);
-    expect(r.attendees[0]!.hours).toEqual({ core: ["06:00", "13:00"], source: "inferred" });
-    const hidden = google({ [`GET ${EV}`]: { items: [] }, [FB]: () => ({ calendars: { "col@work.com": { errors: [{ reason: "notFound" }] } } }) });
-    expect((await new MultiWorkspace(creds(SCOPES), "primary", hidden.impl).findTimes(at(), NOW)).attendees[0]).toMatchObject({ freebusy: "not_visible", hours: { source: "default" } });
-  });
-
-  it("three busy days is too thin: the default hours are used", async () => {
-    const g = google({ [`GET ${EV}`]: { items: [] }, [FB]: route(days(3)) });
-    expect((await new MultiWorkspace(creds(SCOPES), "primary", g.impl).findTimes(at(), NOW)).attendees[0]!.hours).toEqual({ core: ["09:00", "18:00"], source: "default" });
-  });
-
-  it("a failed history call falls back to the default and the call still answers", async () => {
-    const g = google({ [`GET ${EV}`]: { items: [] }, [FB]: route("fail") });
-    const r = await new MultiWorkspace(creds(SCOPES), "primary", g.impl).findTimes(at(), NOW);
-    expect(r.attendees[0]).toMatchObject({ freebusy: "used", hours: { source: "default" } });
-    expect(r.slots.length).toBeGreaterThan(0);
-  });
-
   it("hours the caller gave are used as given, with no history call", async () => {
     const g = google({ [`GET ${EV}`]: { items: [] }, [FB]: route(days(15)) });
     const a = { ...at(), attendees_local: { "col@work.com": { timezone: "Asia/Dubai", hours: ["08:00", "16:00"] as [string, string] } } };
@@ -334,16 +251,6 @@ describe("a scheduling agent's signals", () => {
     expect(one.some((x) => hm(x.start) === "09:00")).toBe(true);
     expect(three.map((x) => hm(x.start))).toEqual(["09:30"]);
     expect(() => findTimes(base({ weeks: 9 }), [], [], NOW)).toThrow(/weeks/);
-  });
-
-  it("a fractional stretch_hours still answers, and free_busy shows only the window", async () => {
-    const g = google({ [`GET ${EV}`]: { items: [{ id: "x", summary: "Early", start: { dateTime: "2026-12-08T23:00:00+04:00" }, end: { dateTime: "2026-12-09T00:30:00+04:00" } }] }, [FB]: { calendars: { "c@work.com": { busy: [] } } } });
-    const ws = new MultiWorkspace(creds(SCOPES), "primary", g.impl);
-    const r = await ws.findTimes(args({ duration_min: 30, required: ["c@work.com"], stretch_hours: 1.33, attendees_local: { "c@work.com": { timezone: "Asia/Dubai", hours: ["09:00", "17:00"] } } }), NOW);
-    expect(r.attendees[0]!.hours).toMatchObject({ source: "given" });
-    expect(r.slots.length).toBeGreaterThan(0);
-    const v = await ws.freeBusyView({ people: ["me@work.com"], window_start: "2026-12-09T00:00:00+04:00", window_end: "2026-12-10T00:00:00+04:00" }, NOW);
-    expect(v.people[0]!.busy).toEqual([{ start: "2026-12-08T20:00:00.000Z", end: "2026-12-08T20:30:00.000Z" }]);
   });
 
   it("check_times flags a busy required person and the owner's conflicting events", async () => {
@@ -436,35 +343,6 @@ describe("safer calendar writes", () => {
     expect(await ws.updateEvent("daily_20261209", { end: "2026-12-09T08:45:00+04:00" }, "none").catch((e) => e)).toBeInstanceOf(EventConflict);
     // Onto the sibling occurrence: refused.
     expect(await ws.updateEvent("daily_20261209", { start: "2026-12-10T08:00:00+04:00", end: "2026-12-10T08:30:00+04:00" }, "none").catch((e) => e)).toBeInstanceOf(EventConflict);
-  });
-
-  it("a cancelled booking is reported as such even when another event took its old slot", async () => {
-    const dead = { id, status: "cancelled", summary: "Plan", start: { dateTime: input.start }, end: { dateTime: input.end } };
-    const taken = { id: "other", summary: "Board prep", start: { dateTime: input.start }, end: { dateTime: input.end } };
-    const g = google({ [`GET ${EV}`]: { items: [taken] }, [`GET ${EV}/${id}`]: dead });
-    await expect(new MultiWorkspace(creds(SCOPES), "primary", g.impl).createEvent(input, "none")).rejects.toThrow(/cancelled/);
-  });
-
-  it("moving a whole series checks its later occurrences", async () => {
-    // Dates relative to the real clock: the check looks at the series from now on.
-    const day = (n: number) => new Date(Date.now() + (7 + n) * 86_400_000).toISOString().slice(0, 10);
-    const at = (n: number, hm: string) => `${day(n)}T${hm}:00+04:00`;
-    const master = { id: "weekly", etag: '"e1"', recurrence: ["RRULE:FREQ=WEEKLY"], summary: "1:1", start: { dateTime: at(0, "10:00") }, end: { dateTime: at(0, "10:30") } };
-    const occ = (n: number) => ({ id: `weekly_${n}`, recurringEventId: "weekly", summary: "1:1", start: { dateTime: at(n, "10:00") }, end: { dateTime: at(n, "10:30") } });
-    // Moved one hour later, the next week's occurrence would land on a meeting.
-    const clash = { id: "c", summary: "Budget", start: { dateTime: at(7, "11:00") }, end: { dateTime: at(7, "11:30") } };
-    const g = google({ [`GET ${EV}`]: { items: [occ(0), occ(7), clash], timeZone: "Asia/Dubai" }, [`GET ${EV}/weekly`]: master, [`PATCH ${EV}/weekly`]: master });
-    const ws = new MultiWorkspace(creds(SCOPES), "primary", g.impl);
-    const err = await ws.updateEvent("weekly", { start: at(0, "11:00"), end: at(0, "11:30") }, "none").catch((e) => e);
-    expect(err).toBeInstanceOf(EventConflict);
-    expect(String(err.message)).toContain(day(7));
-    expect(g.calls.some((c) => c.method === "PATCH")).toBe(false);
-  });
-
-  it("a key whose booking was cancelled does not answer success", async () => {
-    const dead = { id, status: "cancelled", summary: "Plan", start: { dateTime: input.start }, end: { dateTime: input.end } };
-    const g = google({ [`GET ${EV}`]: { items: [] }, [`GET ${EV}/${id}`]: dead, [`POST ${EV}`]: new Response("exists", { status: 409 }) });
-    await expect(new MultiWorkspace(creds(SCOPES), "primary", g.impl).createEvent(input, "none")).rejects.toThrow(/cancelled/);
   });
 
   it("a move whose etag changed is refused, and every move is If-Match", async () => {

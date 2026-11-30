@@ -48,7 +48,7 @@ export interface ScheduledMove {
 /** A task that repeats: its Paperclip routine (recurring.ts) and the schedule the owner wrote. */
 export interface Recurring {
   routineId: string;
-  /** The schedule as written: plain English or a cron line (services/shared/schedule.ts). */
+  /** The schedule as written: plain English or a cron line (kernel/sdk/src/schedule.ts). */
   schedule: string;
   /** Its cron lines: one trigger each. */
   crons: string[];

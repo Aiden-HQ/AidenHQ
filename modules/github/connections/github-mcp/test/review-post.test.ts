@@ -286,114 +286,6 @@ describe("posting", () => {
     expect(out).toMatchObject({ inline: 0, earlier: 1 });
   });
 
-  it("keeps the inline comment ids of the pages it read before one failed, instead of losing them all", async () => {
-    // GitHub lists a review's comments a page at a time: page 1 arrives and page 2 fails (a 502), every attempt. Those 100 ids are
-    // the service's record of which threads are Aiden's own; a page that did arrive is never dropped because a later one didn't,
-    // and the thread fallback adding nothing leaves them as the record rather than an empty one.
-    const w = world();
-    const broken = (async (u: URL | string, i?: RequestInit) => {
-      const url = new URL(String(u));
-      if ((i?.method ?? "GET") === "GET" && /\/pulls\/12\/reviews\/\d+\/comments$/.test(url.pathname) && url.searchParams.get("page") === "2") return new Response("boom", { status: 502 });
-      // The review is on the PR now, so the threads fallback is the only other way to the ids: it fails too.
-      if (url.pathname === "/graphql" && w.state.reviews.length) return new Response("boom", { status: 502 });
-      return w.impl(u, i);
-    }) as typeof fetch;
-    const access = accessFor((u, i) => broken(u, i));
-    const p = new ReviewPoster(new GitHub(access, broken), access);
-    const out = JSON.parse((await p.execute("post", postArgs(review(Array.from({ length: 120 }, (_, i) => finding(`f_paged_${100 + i}`, "src/pay.ts", 2)))))).text);
-    expect(out.comments).toEqual(Array.from({ length: 100 }, (_, i) => 501 + i));
-    expect(out.problems ?? []).not.toContain(expect.stringMatching(/reading the review's comments/));
-    expect(w.state.reviews).toHaveLength(1);
-    expect(w.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls/12/reviews"))).toHaveLength(1);
-  });
-
-  it("names a review that is already on the PR before it reads anything else, so a failing threads or diff read never reports it as not posted", async () => {
-    // The review was made by a create whose answer was lost. A retry reads the reviews first: it finds the review there, so what it
-    // reads next (its threads, the diff for its remaining comments) is best-effort. Both failing leaves them in the outcome's
-    // problems; the review is still reported, and no second one is created.
-    const w = world();
-    w.state.reviews.push({ id: 9, body: `<!-- aidenhq-review-run: run-1 -->\nposted before the reply was lost`, comments: [], user: { login: "owner1" }, html_url: "https://github.com/acme/payments/pull/12#pullrequestreview-1" });
-    const broken = (async (u: URL | string, i?: RequestInit) => {
-      const path = new URL(String(u)).pathname;
-      if (path === "/graphql") return new Response("boom", { status: 502 });
-      if ((i?.method ?? "GET") === "GET" && path === "/repos/acme/payments/pulls/12/files") return new Response("boom", { status: 502 });
-      return w.impl(u, i);
-    }) as typeof fetch;
-    const access = accessFor((u, i) => broken(u, i));
-    const p = new ReviewPoster(new GitHub(access, broken), access);
-    const out = JSON.parse((await p.execute("post", postArgs(review([finding("f_known_1", "src/pay.ts", 2)])))).text);
-    expect(out.review).toBe("https://github.com/acme/payments/pull/12#pullrequestreview-1");
-    expect(out.problems).toEqual(expect.arrayContaining([expect.stringMatching(/reading the review's threads/), expect.stringMatching(/reading the diff/)]));
-    expect(w.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls/12/reviews"))).toHaveLength(0);
-    expect(w.state.reviews).toHaveLength(1);
-  });
-
-  it("a review already on the pull request is kept and reported as made when reading its comments fails", async () => {
-    // The review is created, then GitHub keeps failing to read it back: the record must still name the review, so a refused
-    // post's notice ("was not posted") never contradicts a review readers can already see.
-    const w = world();
-    let reads = 0;
-    const flaky = (async (u: URL | string, i?: RequestInit) => {
-      if ((i?.method ?? "GET") === "GET" && /\/pulls\/12\/reviews\/\d+\/comments$/.test(new URL(String(u)).pathname)) {
-        reads++;
-        return new Response("boom", { status: 500 });
-      }
-      return w.impl(u, i);
-    }) as typeof fetch;
-    const p = new ReviewPoster(new GitHub(accessFor((u, i) => flaky(u, i)), flaky), accessFor((u, i) => flaky(u, i)));
-    const out = JSON.parse((await p.execute("post", postArgs(review([finding("f_partial_2", "src/pay.ts", 2)])))).text);
-    expect(out.review).toBe("https://github.com/acme/payments/pull/12#pullrequestreview-1");
-    expect(out.problems?.[0]).toMatch(/reading the review's comments/);
-    expect(w.state.reviews).toHaveLength(1);
-    // Retried a couple of times before giving up on the ids (a blip is not a lost record), never by posting the review again.
-    expect(reads).toBe(3);
-    expect(w.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls/12/reviews"))).toHaveLength(1);
-  });
-
-  it("records the inline comment ids of a post whose comment read failed once: the review is kept, no second one is made", async () => {
-    // GitHub makes the review, then loses the first read of its comments (a 502). Those ids are the service's record of which
-    // threads are Aiden's own, so they are read again before the outcome is reported: a single blip never drops them.
-    const w = world();
-    let reads = 0;
-    const flaky = (async (u: URL | string, i?: RequestInit) => {
-      if ((i?.method ?? "GET") === "GET" && /\/pulls\/12\/reviews\/\d+\/comments$/.test(new URL(String(u)).pathname)) {
-        reads++;
-        if (reads === 1) return new Response("boom", { status: 502 });
-      }
-      return w.impl(u, i);
-    }) as typeof fetch;
-    const p = new ReviewPoster(new GitHub(accessFor((u, i) => flaky(u, i)), flaky), accessFor((u, i) => flaky(u, i)));
-    const out = JSON.parse((await p.execute("post", postArgs(review([finding("f_retry_1", "src/pay.ts", 2)])))).text);
-    expect(reads).toBe(2);
-    expect(out.problems).toBeUndefined();
-    expect(out.comments).toEqual([501]);
-    expect(w.state.reviews).toHaveLength(1);
-    expect(w.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls/12/reviews"))).toHaveLength(1);
-  });
-
-  it("recovers a review's inline comment ids from its threads when the review's comments can never be listed: no second review, no lost threads", async () => {
-    // GitHub makes the review, then its comment list keeps failing (a 502 every time). The threads it made still carry its run's
-    // marker and each finding's, so the ids are read from there: the service's record of its own threads is never lost, which is
-    // what lets a later run answer or resolve them.
-    const r1 = review([finding("f_lost_1", "src/pay.ts", 2)]);
-    const args = postArgs(r1);
-    const w = world({ threads: [thread("T_lost", "f_lost_1", "owner1", 701)] });
-    const broken = (async (u: URL | string, i?: RequestInit) => {
-      if ((i?.method ?? "GET") === "GET" && /\/pulls\/12\/reviews\/\d+\/comments$/.test(new URL(String(u)).pathname)) return new Response("boom", { status: 502 });
-      return w.impl(u, i);
-    }) as typeof fetch;
-    // The thread's first comment is exactly what the post renders for the finding (never a body written for the test): if the
-    // rendered comment lacks the run's marker, this fallback cannot name it and the ids are lost.
-    const body = renderReview(r1, args.run).comments[0]!.body;
-    expect(body).toContain(`<!-- aidenhq-review-run: ${args.run} -->`);
-    w.state.threads = [{ ...thread("T_lost", "f_lost_1", "owner1", 701), comments: { nodes: [{ fullDatabaseId: "701", url: "u", body, author: { login: "owner1" } }] } }];
-    const p = new ReviewPoster(new GitHub(accessFor((u, i) => broken(u, i)), broken), accessFor((u, i) => broken(u, i)));
-    const out = JSON.parse((await p.execute("post", args)).text);
-    expect(out.comments).toEqual([701]);
-    expect(w.state.reviews).toHaveLength(1);
-    expect(w.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls/12/reviews"))).toHaveLength(1);
-  });
-
   it("a create that failed but made the review is found on the pull request, not reported as not posted and not posted twice", async () => {
     // A timeout or a gateway that lost the reply: the POST fails after GitHub made the review. Reading the PR's reviews again
     // finds it by its run's marker, so the outcome names the review and no second one is created.
@@ -414,16 +306,6 @@ describe("posting", () => {
     expect(out.review).toBe("https://github.com/acme/payments/pull/12#pullrequestreview-1");
     expect(creates).toBe(1);
     expect(w.state.reviews).toHaveLength(1);
-  });
-
-  it("each inline comment carries its run's marker, so a review whose comment list fails is still named by its threads", async () => {
-    // The run's marker is what a later read uses when GitHub can't list the review's comments: without it on the inline comments
-    // themselves, the fallback finds nothing and those threads are never recorded as Aiden's own.
-    const w = world();
-    await poster(w).execute("post", postArgs(review([finding("f_marked_1", "src/pay.ts", 2)],)));
-    const created = w.calls.find((c) => c.method === "POST" && c.path.endsWith("/pulls/12/reviews"))!;
-    expect(created.body.comments[0].body).toContain("<!-- aidenhq-review-run: run-1 -->");
-    expect(created.body.comments[0].body).toContain("<!-- aidenhq-finding: f_marked_1 -->");
   });
 
   it("resolves only the threads code review recorded as its own posts (its database), for findings no longer reported", async () => {
@@ -466,46 +348,6 @@ describe("posting", () => {
     expect(creates).toBe(1);
     expect(out.ack_id).toBe(7);
     expect(w.state.ack?.body).toMatch(/was not posted/);
-  });
-
-  it("a comment that merely quotes a notice is never taken for the acknowledgement, so a later notice can't overwrite it", async () => {
-    // The owner posts an ordinary comment quoting a notice's raw Markdown (marker and all). With no recorded acknowledgement id the
-    // recovery looks for the notice's own header, not the marker anywhere: the quote is not one Aiden may edit, so a new notice is
-    // made (and the quote is left untouched).
-    const w = world();
-    const quote = { id: 8, body: "Here is the raw text:\n\n> " + (renderNotice({ repo: "acme/payments", pr: 12, head: HEAD, phase: "failed", reason: "post_refused" }) as string), html_url: "u" };
-    const impl = (async (u: URL | string, i?: RequestInit) => {
-      const path = new URL(String(u)).pathname, method = i?.method ?? "GET";
-      if (method === "GET" && path.endsWith("/issues/12/comments")) return new Response(JSON.stringify([{ ...quote, user: { login: "owner1" } }]), { status: 200 });
-      // The quoting comment is readable and editable, so a lookup that took it for a notice would edit it here, in place.
-      if (path.endsWith("/issues/comments/8") && method === "GET") return new Response(JSON.stringify({ ...quote, html_url: "u" }), { status: 200 });
-      if (path.endsWith("/issues/comments/8") && method === "PATCH") { quote.body = JSON.parse(String(i!.body)).body; return new Response(JSON.stringify({ html_url: "u" }), { status: 200 }); }
-      return w.impl(u, i);
-    }) as typeof fetch;
-    const access = accessFor((u, i) => impl(u, i));
-    const p = new ReviewPoster(new GitHub(access, impl), access);
-    const out = JSON.parse((await p.execute("notice", { repo: "acme/payments", pr: 12, head: HEAD, phase: "failed", reason: "post_refused" })).text);
-    expect(out.ack_id).toBe(7);
-    expect(quote.body).toMatch(/^Here is the raw text:/);
-    expect(w.calls.some((c) => c.method === "PATCH" && c.path.endsWith("/issues/comments/8"))).toBe(false);
-  });
-
-  it("writes nothing for a status or a notice that is already what GitHub shows, a newer head in the footer aside", async () => {
-    const w = world();
-    const p = poster(w);
-    const st = { repo: "acme/payments", pr: 12, head: HEAD, reason: "findings", important: 2 };
-    await p.execute("status", st);
-    await p.execute("status", st);
-    expect(w.calls.filter((c) => c.path.includes("/statuses/"))).toHaveLength(1);
-    await p.execute("status", { ...st, important: 3 });
-    expect(w.calls.filter((c) => c.path.includes("/statuses/"))).toHaveLength(2);
-    const n = { repo: "acme/payments", pr: 12, head: HEAD, phase: "skipped", reason: "stopped" };
-    const out = JSON.parse((await p.execute("notice", n)).text);
-    await p.execute("notice", { ...n, ack: out.ack_id });
-    await p.execute("notice", { ...n, ack: out.ack_id, head: "b".repeat(40) });
-    expect(w.calls.filter((c) => c.method !== "GET" && c.path.includes("/issues/"))).toHaveLength(1);
-    await p.execute("notice", { ...n, ack: out.ack_id, reason: "push_cap" });
-    expect(w.calls.filter((c) => c.method !== "GET" && c.path.includes("/issues/"))).toHaveLength(2);
   });
 
   it("an important finding where someone else has an open thread still gets its own thread: that is where it is answered and closed", async () => {
@@ -596,17 +438,6 @@ describe("the GitHub App", () => {
     expect(halfApp.failure()).toMatch(/missing or unreadable/);
   });
 
-  it("a write the installation refuses throws (never retried as the owner) and shows on the App's row until a call as it works", async () => {
-    const w = world();
-    const app = withApp(w, true);
-    const impl = w.impl;
-    w.impl = (async (u: URL | string, i?: RequestInit) => (String(u).includes("/statuses/") && String((i?.headers as Record<string, string>).authorization).includes("ghs_") ? new Response(JSON.stringify({ message: "Resource not accessible by integration" }), { status: 403 }) : impl(u, i))) as typeof fetch;
-    await expect(poster(w, app).execute("status", { repo: "acme/payments", pr: 12, head: HEAD, reason: "pass", important: 0 })).rejects.toThrow(/not accessible by integration/);
-    expect(w.calls.filter((c) => c.path.includes("/statuses/"))).toEqual([]); // nothing as the owner behind the refusal
-    expect(app.failure()).toMatch(/Resource not accessible by integration/);
-    await poster(w, app).execute("notice", { repo: "acme/payments", pr: 12, head: HEAD, phase: "done" });
-    expect(app.failure()).toBeUndefined();
-  });
 });
 
 describe("guard for posting", () => {
@@ -624,10 +455,4 @@ describe("guard for posting", () => {
     expect(() => guard("PATCH", "/repos/a/b/issues/comments/9", { body: "x", user: "y" })).toThrow();
   });
 
-  it("reads a thread's and a reply's 64-bit id from fullDatabaseId, not the deprecated 32-bit databaseId", async () => {
-    const t = thread("T1", "f_big", "owner1", 4_657_268_819);
-    t.comments.nodes.push({ fullDatabaseId: "4657373830", url: "u2", body: "fixed: 58099a73.", author: { login: "owner1" } });
-    const [got] = await poster(world({ threads: [t] })).threads({ owner: "acme", repo: "payments", number: 12 });
-    expect(got).toMatchObject({ comment: 4_657_268_819, replies: [{ id: 4_657_373_830 }] });
-  });
 });

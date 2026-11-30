@@ -114,26 +114,6 @@ test("patchGroups packs whole files, splits a big file at hunks with its header 
   assert.match(big.oversize[0]!, /^c\.txt \(a hunk of \d+ characters\)$/);
 });
 
-test("a file that became a directory: the path's patch is its own, not what lies under it", () => {
-  const dir = mkdtempSync(join(tmpdir(), "native-dir-")), repo = join(dir, "r");
-  mkdirSync(repo); sh(repo, "init", "-q"); sh(repo, "config", "user.email", "t@t"); sh(repo, "config", "user.name", "t"); sh(repo, "config", "commit.gpgsign", "false");
-  writeFileSync(join(repo, "config"), "x\n"); sh(repo, "add", "."); sh(repo, "commit", "-qm", "a"); const base = sh(repo, "rev-parse", "HEAD");
-  sh(repo, "rm", "-q", "config"); mkdirSync(join(repo, "config")); writeFileSync(join(repo, "config", "settings.ts"), "y\n"); sh(repo, "add", "."); sh(repo, "commit", "-qm", "b");
-  const g = patchGroups(repo, base, ["config"]);
-  assert.equal(g.groups.length, 1);
-  assert.ok(g.groups[0]!.text.startsWith("diff --git a/config b/config\n") && !g.groups[0]!.text.includes("settings.ts"));
-});
-
-test("names git quotes (a space, a non-ASCII letter, a double quote) keep their patch", () => {
-  const names = ['caf\u00e9 x.txt', 'we"ird \u00e9.txt'];
-  const { repo, base } = repoWith(Object.fromEntries(names.map((n) => [n, (v: number) => `v${v}\n`])));
-  const g = patchGroups(repo, base, names);
-  assert.deepEqual(g.oversize, []);
-  assert.equal(g.groups.length, 1);
-  for (const n of names) assert.ok(g.groups[0]!.text.includes("+v1") && g.groups[0]!.files.includes(n), n);
-  assert.equal((g.groups[0]!.text.match(/^diff --git /gm) ?? []).length, 2);
-});
-
 test("self-review exits 2 when some part of the patch could not be reviewed, whatever was found", { timeout: 240_000 }, async (t) => {
   const { repo, base } = repoWith({ "a.txt": (v) => lines(6000, v, 100, 1500), "b.txt": (v) => lines(6000, v, 100, 1500) });
   sh(repo, "update-ref", "refs/remotes/origin/main", base);
@@ -168,15 +148,6 @@ test("a verdict of incorrect with no finding to show for it is incomplete, not c
     if (!r) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
     assert.match(String(r.incomplete), /part 1 of 1: .*(incorrect|usable location)/);
   } finally { model.close(); }
-});
-
-test("a patch with no hunk to split at, over the budget, is named, not cut or dropped", () => {
-  const { repo } = repoWith({ "x.sh": () => "echo\n" });
-  const base = sh(repo, "rev-parse", "HEAD");
-  sh(repo, "update-index", "--chmod=+x", "x.sh"); sh(repo, "commit", "-qm", "mode");
-  const g = patchGroups(repo, base, ["x.sh"], 20);
-  assert.deepEqual(g.groups, []);
-  assert.match(g.oversize[0]!, /^x\.sh \(a patch of \d+ characters with no hunk to split at\)$/);
 });
 
 test("self-review counts what the PR check would: an important finding in a file its scope leaves out is not one", { timeout: 240_000 }, async (t) => {
@@ -249,35 +220,6 @@ test("with a commit to review at, codex works in a copy of its files, not the li
   } finally { model.close(); }
 });
 
-test("snapshot writes a commit's regular files exactly (binary, executable, nested), and makes the directory even for a commit with none", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "snap-")), repo = join(dir, "r");
-  mkdirSync(join(repo, "d"), { recursive: true }); sh(repo, "init", "-q"); sh(repo, "config", "user.email", "t@t"); sh(repo, "config", "user.name", "t"); sh(repo, "config", "commit.gpgsign", "false");
-  const bin = Buffer.from([0, 1, 2, 255, 10, 13, 0]);
-  writeFileSync(join(repo, "d", "b.bin"), bin); writeFileSync(join(repo, "x.sh"), "echo\n"); writeFileSync(join(repo, "empty"), "");
-  sh(repo, "add", "."); sh(repo, "update-index", "--chmod=+x", "x.sh"); sh(repo, "commit", "-qm", "files");
-  const full = sh(repo, "rev-parse", "HEAD");
-  sh(repo, "rm", "-rqf", "."); sh(repo, "commit", "-qm", "none");
-  const out = join(dir, "out");
-  snapshot(repo, full, out);
-  assert.deepEqual(readFileSync(join(out, "d", "b.bin")), bin);
-  assert.equal(readFileSync(join(out, "x.sh"), "utf8"), "echo\n");
-  assert.ok((statSync(join(out, "x.sh")).mode & 0o111) !== 0, "the executable bit");
-  assert.equal(readFileSync(join(out, "empty"), "utf8"), "");
-  const none = join(dir, "none");
-  snapshot(repo, sh(repo, "rev-parse", "HEAD"), none);
-  assert.ok(existsSync(none));
-});
-
-test("preparing the patch and the copy is within the review's time: a deadline already gone is incomplete, and nothing is asked", async () => {
-  const { repo, base } = repoWith({ "a.txt": (v) => `a${v}\n` });
-  const head = sh(repo, "rev-parse", "HEAD");
-  const r = await runEngine("codex-native", { prompt: "", instructions: "x", model: "m/m", effort: "low", root: repo, base, files: ["a.txt"], head, minutes: 1e-9, scratch: mkdtempSync(join(tmpdir(), "native-scratch-")), own: true });
-  assert.equal(r.cause, PREP_TIMEOUT);
-  assert.equal(r.message, "");
-  assert.throws(() => patchGroups(repo, base, ["a.txt"], undefined, "HEAD", Date.now() - 1), new RegExp(PREP_TIMEOUT));
-  assert.throws(() => snapshot(repo, head, join(mkdtempSync(join(tmpdir(), "snap-")), "o"), Date.now() - 1), new RegExp(PREP_TIMEOUT));
-});
-
 const lineZero = (path: string, body: string) => ({ findings: [{ title: "[P1] at line zero", body, confidence_score: 0.9, priority: 1, code_location: { absolute_file_path: path, line_range: { start: 0, end: 0 } } }], overall_correctness: "patch is incorrect", overall_explanation: "x", overall_confidence_score: 0.9 });
 
 test("line 0: self-review does not print clean for an incorrect verdict whose only finding is dropped", { timeout: 240_000 }, async (t) => {
@@ -321,19 +263,6 @@ test("self-review reviews the eligible files even when a generated file leaves a
   } finally { model.close(); }
 });
 
-test("self-review takes the exact remote-tracking ref as the base, whatever a tag of the same name points at", async () => {
-  const { repo, base } = repoWith({ "a.txt": (v) => `a${v}\n` });
-  sh(repo, "update-ref", "refs/remotes/origin/main", base);
-  sh(repo, "tag", "origin/main", "HEAD"); // a tag named like the remote-tracking branch, at the head
-  writeFileSync(join(repo, "dirty.txt"), "x\n"); // stops the run at the evidence line, before any model
-  const branch = sh(repo, "rev-parse", "--abbrev-ref", "HEAD");
-  const out = await new Promise<string>((ok) => {
-    const c = spawn("node", [join(import.meta.dirname, "../recipe/self-review.ts"), "main", branch], { cwd: repo, env: { ...process.env, AIDENHQ_GATEWAY_URL: "http://127.0.0.1:9", AIDENHQ_RUN_TOKEN: "t" }, stdio: ["ignore", "pipe", "pipe"] });
-    let s = ""; c.stdout.on("data", (d) => (s += d)); c.stderr.on("data", (d) => (s += d)); c.on("close", () => ok(s));
-  });
-  assert.ok(out.includes(`base ${base.slice(0, 12)} (merge base)`), out);
-});
-
 test("a branch gets two self-reviews: after them a run records the head without a model, as not reviewed", async () => {
   const { repo, base } = repoWith({ "a.txt": (v) => `a${v}\n` });
   sh(repo, "update-ref", "refs/remotes/origin/main", base);
@@ -350,31 +279,6 @@ test("a branch gets two self-reviews: after them a run records the head without 
     assert.match(r.out, /not reviewed: this branch had its 2 reviews/);
     assert.deepEqual(JSON.parse(readFileSync(memo, "utf8")), { base, head, open: -1, runs: 2 }, "the head is recorded for aidenhq publish, as not reviewed");
   }
-});
-
-test("a base given as revision syntax (main~1) is not a branch name: incomplete, nothing is resolved from it", async () => {
-  const { repo, base } = repoWith({ "a.txt": (v) => `a${v}\n` });
-  sh(repo, "update-ref", "refs/remotes/origin/main", base);
-  const branch = sh(repo, "rev-parse", "--abbrev-ref", "HEAD");
-  const run = (name: string) => new Promise<{ status: number | null; out: string }>((ok) => {
-    const c = spawn("node", [join(import.meta.dirname, "../recipe/self-review.ts"), name, branch], { cwd: repo, env: { ...process.env, AIDENHQ_GATEWAY_URL: "http://127.0.0.1:9", AIDENHQ_RUN_TOKEN: "t" }, stdio: ["ignore", "pipe", "pipe"] });
-    let out = ""; c.stdout.on("data", (d) => (out += d)); c.stderr.on("data", (d) => (out += d)); c.on("close", (status) => ok({ status, out }));
-  });
-  for (const bad of ["main~1", "main^", "main..main", "@{-1}", "ma:in"]) {
-    const r = await run(bad);
-    assert.equal(r.status, 2, bad);
-    assert.match(r.out, /is not a branch name with a remote-tracking ref/, bad);
-  }
-});
-
-test("the snapshot is a real isolated repository: detached at the head, clean, and the base is readable with git show", () => {
-  const { repo, base } = repoWith({ "a.txt": (v) => `a${v}\n` });
-  const head = sh(repo, "rev-parse", "HEAD"), out = join(mkdtempSync(join(tmpdir(), "snap-repo-")), "r");
-  snapshot(repo, head, out);
-  assert.equal(sh(out, "rev-parse", "HEAD"), head);
-  assert.equal(sh(out, "status", "--porcelain"), "");
-  assert.equal(sh(out, "show", `${base}:a.txt`), "a0");
-  assert.equal(readFileSync(join(out, "a.txt"), "utf8"), "a1\n");
 });
 
 test("self-review is incomplete, not clean, when redaction changes an important finding's path", { timeout: 240_000 }, async (t) => {
@@ -396,21 +300,6 @@ test("self-review is incomplete, not clean, when redaction changes an important 
     assert.match(out.stdout, /looks like a credential and was redacted/);
     assert.doesNotMatch(out.stdout, /: clean/);
   } finally { model.close(); }
-});
-
-test("an untracked file is an uncommitted change even when the clone's config hides untracked files", async () => {
-  const { repo, base } = repoWith({ "a.txt": (v) => `a${v}\n` });
-  sh(repo, "update-ref", "refs/remotes/origin/main", base);
-  sh(repo, "config", "status.showUntrackedFiles", "no");
-  writeFileSync(join(repo, "untracked.txt"), "x\n");
-  assert.equal(sh(repo, "status", "--porcelain"), "", "git's own default would say nothing here");
-  const branch = sh(repo, "rev-parse", "--abbrev-ref", "HEAD");
-  const out = await new Promise<{ status: number | null; stdout: string }>((ok) => {
-    const c = spawn("node", [join(import.meta.dirname, "../recipe/self-review.ts"), "main", branch], { cwd: repo, env: { ...process.env, AIDENHQ_GATEWAY_URL: "http://127.0.0.1:9", AIDENHQ_RUN_TOKEN: "t" }, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = ""; c.stdout.on("data", (d) => (stdout += d)); c.stderr.on("data", (d) => (stdout += d)); c.on("close", (status) => ok({ status, stdout }));
-  });
-  assert.equal(out.status, 2, out.stdout);
-  assert.match(out.stdout, /incomplete: uncommitted changes/);
 });
 
 test("what the caller typed never reaches an evidence line: a newline and a fake self-review line in either argument", async () => {

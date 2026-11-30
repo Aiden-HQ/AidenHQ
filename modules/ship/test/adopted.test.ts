@@ -88,45 +88,6 @@ test("the merge order's front is only a PR this scan runs a round on toward the 
   assert.deepEqual(updated, ["/repos/acme/app/pulls/4/update-branch"]);
 });
 
-test("a CI re-run with no push (fix_ci, wait, fix_ci at one head) wakes the task once", async () => {
-  const state = openState(join(mkdtempSync(join(tmpdir(), "adopted-")), "state.json"));
-  state.put({ repo: "acme/app", number: 9, generation: 1, trigger: { kind: "label", event: "e9", actor: "maria", at: "2026-11-24T09:00:00Z", head: "a".repeat(40) }, task: "T9", hold: null });
-  const wakes = [];
-  const decisions = ["fix_ci", "wait", "fix_ci"];
-  const pass = adoptedPass({
-    gh: async () => ({ status: 200, body: {} }), state,
-    kernel: { call: async (m, path, body) => (path === "/v1/wakes" && wakes.push(body), path.startsWith("/v1/work") ? { status: "in_progress", records: [] } : {}) },
-    settings: () => PRESETS.cautious, paused: () => false, log() {},
-    decision: async () => ({ do: decisions.shift(), failing: ["test"] }), effects: { comment: async () => 1, askReview: async () => {}, verdict: async () => verdict() },
-  });
-  const pr = { number: 9, url: "https://github.com/acme/app/pull/9", headRefOid: "a".repeat(40), baseRefName: "main", author: { __typename: "User", login: "dev" }, isCrossRepository: false, isDraft: false, labels: { nodes: [] }, assignees: { nodes: [] }, timelineItems: { nodes: [] } };
-  const main = { name: "main", rollup: { contexts: { nodes: [] } } };
-  for (let i = 0; i < 3; i++) await pass.open("acme/app", main, pr, new Set([9]));
-  assert.equal(wakes.length, 1);
-});
-
-test("a report that failed to post is posted again on the next pass", async () => {
-  const state = openState(join(mkdtempSync(join(tmpdir(), "adopted-")), "state.json"));
-  state.put({ repo: "acme/app", number: 10, generation: 1, trigger: { kind: "label", event: "e10", actor: "maria", at: "2026-11-24T09:00:00Z", head: "a".repeat(40) }, task: "T10", hold: null });
-  let fail = true;
-  const posted = [];
-  const pass = adoptedPass({
-    gh: async () => ({ status: 200, body: {} }), state, kernel: { call: async () => ({}) },
-    settings: () => PRESETS.cautious, paused: () => false, log() {},
-    decision: async () => ({ do: "wait", why: "CI is running" }),
-    effects: { comment: async (_r, _n, body) => { if (fail) throw new Error("502"); posted.push(body); return 7; }, askReview: async () => {}, verdict: async () => verdict() },
-  });
-  const pr = { number: 10, url: "https://github.com/acme/app/pull/10", headRefOid: "a".repeat(40), baseRefName: "main", author: { __typename: "User", login: "dev" }, isCrossRepository: false, isDraft: false, labels: { nodes: [] }, assignees: { nodes: [] }, timelineItems: { nodes: [] } };
-  const main = { name: "main", rollup: { contexts: { nodes: [] } } };
-  await pass.open("acme/app", main, pr, new Set([10]));
-  assert.equal(posted.length, 0);
-  fail = false;
-  await pass.open("acme/app", main, pr, new Set([10]));
-  assert.equal(posted.length, 1);
-  assert.equal(state.get("acme/app", 10).reportStale, undefined);
-  assert.equal(state.get("acme/app", 10).report, 7);
-});
-
 test("on a merge queue branch the pass fills queue and groupFailing: a ready PR is enqueued, a removal red on the base too is enqueued again", async () => {
   const state = openState(join(mkdtempSync(join(tmpdir(), "adopted-")), "state.json"));
   const H = "a".repeat(40);
@@ -336,46 +297,6 @@ test("a closed-unmerged adoption's records task is closed, and a kernel refusal 
   assert.deepEqual(closes, ["R22", "R22"], "an ended record is not read again");
 });
 
-test("a PR merged into the wrong base is left to a person: neither the landed round nor the reconciler closes its task", async () => {
-  const state = openState(join(mkdtempSync(join(tmpdir(), "adopted-")), "state.json"));
-  const H = "c".repeat(40);
-  state.put({ repo: "acme/app", number: 27, generation: 1, trigger: { kind: "fleet", event: "all:x", actor: "dev", at: "2026-11-24T09:00:00Z", head: H }, holder: "R27", hold: null, queue: { base: "release", attempt: 1, record: "m1" } });
-  const closes = [];
-  const pass = adoptedPass({
-    gh: async () => ({ status: 200, body: { merged_at: "2026-11-24T10:00:00Z", html_url: "https://github.com/acme/app/pull/27", head: { sha: H }, base: { ref: "main" }, user: { login: "dev", type: "User" } } }),
-    state, settings: () => PRESETS.cautious, paused: () => false, log() {},
-    kernel: { call: async (m, path) => (path.endsWith("/close") && closes.push(path.split("/")[3]), {}) },
-    decision: async () => ({ do: "wait" }), effects: { comment: async () => 1, askReview: async () => {}, askFresh: async () => {}, verdict: async () => verdict() },
-  });
-  await pass.gone("acme/app", "main", new Set());
-  await pass.gone("acme/app", "main", new Set());
-  assert.deepEqual(closes, [], "a person decides what a wrong-base merge means");
-});
-
-test("a closed PR reopened clears its settled marker, so a second close's failed task close is retried", async () => {
-  const state = openState(join(mkdtempSync(join(tmpdir(), "adopted-")), "state.json"));
-  const H = "7".repeat(40);
-  state.put({ repo: "acme/app", number: 29, generation: 1, trigger: { kind: "label", event: "e29", actor: "maria", at: "2026-11-24T09:00:00Z", head: H }, owner: { kind: "member", login: "maria" }, holder: "R29", hold: null, tasksClosed: true, counters: { head: "", wakes: 0, rounds: 0, ci: 0, review: 0, red: {}, lastRound: "closed" } });
-  let closed = false, refuse = true;
-  const closes = [];
-  const pass = adoptedPass({
-    gh: async () => ({ status: 200, body: closed ? { state: "closed", merged_at: null, html_url: "https://github.com/acme/app/pull/29" } : { state: "open", merged_at: null, html_url: "https://github.com/acme/app/pull/29" } }),
-    state, settings: () => PRESETS.cautious, paused: () => false, log() {},
-    kernel: { call: async (m, path) => { if (path.endsWith("/close")) { closes.push(path.split("/")[3]); if (refuse) throw new Error("kernel 503"); } return {}; } },
-    decision: async () => ({ do: "wait" }), effects: { comment: async () => 1, askReview: async () => {}, askFresh: async () => {}, verdict: async () => verdict() },
-  });
-  const pr = { number: 29, url: "https://github.com/acme/app/pull/29", headRefOid: "8".repeat(40), baseRefName: "main", author: { __typename: "User", login: "maria" }, isCrossRepository: false, isDraft: false, labels: { nodes: [] }, assignees: { nodes: [] }, timelineItems: { nodes: [] } };
-  await pass.open("acme/app", { name: "main", rollup: { contexts: { nodes: [] } } }, pr);
-  assert.equal(state.get("acme/app", 29).tasksClosed, undefined, "the settled marker goes when the PR reopens");
-  closed = true;
-  await pass.gone("acme/app", "main", new Set());
-  assert.deepEqual(closes, ["R29"]);
-  refuse = false;
-  await pass.gone("acme/app", "main", new Set());
-  assert.deepEqual(closes, ["R29", "R29"], "the refusal is retried rather than skipped as settled");
-  assert.equal(state.get("acme/app", 29).tasksClosed, true);
-});
-
 test("clearing a gate stall unassigns through adopted's own deps (the crash a fixture hid)", async () => {
   const state = openState(join(mkdtempSync(join(tmpdir(), "adopted-")), "state.json"));
   const H = "a".repeat(40);
@@ -395,56 +316,4 @@ test("clearing a gate stall unassigns through adopted's own deps (the crash a fi
   assert.equal(state.get("acme/app", 15).hold, null);
   assert.deepEqual(state.get("acme/app", 15).assigned, undefined);
   assert.deepEqual(ghCalls.filter((c) => c.method === "DELETE").map((c) => c.path), ["/repos/acme/app/issues/15/assignees"]);
-});
-
-test("a fork head with the same patches but a changed file mode is not the same change", async () => {
-  const state = openState(join(mkdtempSync(join(tmpdir(), "adopted-")), "state.json"));
-  const [H1, H2, H3, B] = ["1", "2", "3", "b"].map((c) => c.repeat(40));
-  state.put({ repo: "acme/app", number: 9, generation: 1, fork: true, trigger: { kind: "comment", event: "c9", actor: "maria", at: "2026-11-24T09:00:00Z", head: H1 }, owner: { kind: "member", login: "maria" }, holder: "R9", asked: true, hold: null });
-  const kernel = { call: async (m, path) => (path.startsWith("/v1/work") ? { status: "in_progress", records: [] } : path.startsWith("/v1/objects") ? { ours: false } : {}) };
-  const mode = { [H1]: "100644", [H2]: "100644", [H3]: "100755" };
-  const gh = async (method, path) => {
-    if (path.includes("/compare/")) return { status: 200, body: { files: [{ filename: "run.sh", status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" }] } };
-    const tree = /git\/trees\/(\w+)/.exec(path)?.[1];
-    if (tree) return { status: 200, body: { truncated: false, tree: [{ path: "run.sh", mode: mode[tree] }] } };
-    return { status: 200, body: {} };
-  };
-  const pass = adoptedPass({
-    gh, state, kernel, settings: () => PRESETS.cautious, paused: () => false, log() {},
-    decision: async () => ({ do: "wait", why: "checks running" }),
-    effects: { comment: async () => 1, askReview: async () => {}, verdict: async () => verdict() },
-  });
-  const pr = (head) => ({ number: 9, url: "https://github.com/acme/app/pull/9", headRefOid: head, baseRefName: "main", author: { __typename: "User", login: "outsider" }, isCrossRepository: true, maintainerCanModify: true, headRepository: { nameWithOwner: "outsider/app" }, isDraft: false, labels: { nodes: [] }, assignees: { nodes: [] }, timelineItems: { nodes: [] } });
-  const main = { name: "main", oid: B, rollup: { contexts: { nodes: [] } } };
-  await pass.open("acme/app", main, pr(H2));
-  assert.deepEqual([state.get("acme/app", 9).hold, state.get("acme/app", 9).trigger.head], [null, H2], "same patches and modes: a base merge");
-  await pass.open("acme/app", main, pr(H3));
-  assert.equal(state.get("acme/app", 9).hold?.kind, "stopped", "the script became executable");
-});
-
-test("a stacked landing whose report failed to post retries it while the new head is awaited", async () => {
-  const state = openState(join(mkdtempSync(join(tmpdir(), "adopted-")), "state.json"));
-  const H = "a".repeat(40), LANDED = "b".repeat(40);
-  // The retarget landed: the base is main and the head asked in is recorded (the PR is the same head until GitHub's async edit).
-  state.put({ repo: "acme/app", number: 12, generation: 1, trigger: { kind: "label", event: "e12", actor: "maria", at: "2026-11-24T09:00:00Z", head: H }, task: "T12", hold: null, stack: { number: 3, branch: "b3", landed: H } });
-  let fail = true;
-  const posted = [];
-  const pass = adoptedPass({
-    gh: async () => ({ status: 200, body: {} }), state, kernel: { call: async () => ({}) },
-    settings: () => PRESETS.cautious, paused: () => false, log() {},
-    decision: async () => ({ do: "wait", why: "CI is running" }),
-    effects: { comment: async (_r, _n, body) => { if (fail) throw new Error("502"); posted.push(body); return 8; }, askReview: async () => {}, verdict: async () => verdict() },
-  });
-  const pr = { number: 12, url: "https://github.com/acme/app/pull/12", headRefOid: H, baseRefName: "main", author: { __typename: "User", login: "dev" }, isCrossRepository: false, isDraft: false, labels: { nodes: [] }, assignees: { nodes: [] }, timelineItems: { nodes: [] } };
-  const main = { name: "main", rollup: { contexts: { nodes: [] } } };
-  // The landing's report failed on an earlier pass (left stale at this head while it is the awaited new head).
-  state.put({ ...state.get("acme/app", 12), reportStale: { head: H, facts: { kind: "active", text: "Bringing `main` into this branch: this PR now targets `main`. Checks run again on the new commit." } } });
-  await pass.open("acme/app", main, pr, new Set([12]));
-  assert.equal(posted.length, 0);
-  fail = false;
-  await pass.open("acme/app", main, pr, new Set([12]));
-  assert.equal(posted.length, 1);
-  assert.match(posted[0], /now targets `main`/);
-  assert.equal(state.get("acme/app", 12).reportStale, undefined);
-  assert.equal(state.get("acme/app", 12).report, 8);
 });

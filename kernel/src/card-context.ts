@@ -2,10 +2,10 @@
 // task's own text, and for an agent's sub-task the owner's parent request as `from`) and why it reached him instead of being
 // decided by AI (`why`). Read when a card waiting on the owner is served (the channels' cards, the board's records). The task is
 // read from the control plane as the owner and kept 60 s per task so lists don't hammer it; a failed read leaves the title and
-// the asked text empty and the card still shows. The words are services/shared/card-words.ts, the same the board's Explain uses.
+// the asked text empty and the card still shows. The words are kernel/sdk/src/card-words.ts, the same the board's Explain uses.
 import type { Rec } from "./records.ts";
 import { requestParts, type Issue } from "./review-loop.ts";
-import { REVIEW_WORDS, RULES } from "../../services/shared/card-words.ts";
+import { REVIEW_WORDS, RULES } from "../sdk/src/card-words.ts";
 
 export type Asked = { text: string; from?: string };
 export type CardContext = { task_title: string; asked: Asked | null; why: string };

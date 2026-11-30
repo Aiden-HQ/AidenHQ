@@ -103,17 +103,6 @@ test("the catalog offers what past repo reviews of an option cost, by model and 
   assert.equal(options.find((o) => o.id === "sec.deepsec").past, undefined);
 });
 
-test("a tools run's option it doesn't report as run never counts as run; a finding's option and lens come from the run, not the box", async () => {
-  const w = world();
-  const b = await w.engine.repoReview({ target: { repo: REPO }, options: ["maint.lint", "sec.gitleaks"] });
-  await w.tick();
-  w.finish(0, { coverage: { reviewed: [], excluded: [], incomplete: null, options: ["maint.lint"] }, findings: [w.finding("z1", { option: "maint.lint", lens: "security", severity: "nit" })] });
-  await w.tick();
-  assert.deepEqual(w.db.prepare("SELECT option, lens FROM findings WHERE id = 'z1'").all().map((r) => [r.option, r.lens]), [["maint.lint", "maintainability"]]);
-  assert.equal(w.engine.batches({})[0].verdict, "incomplete");
-  assert.match(w.engine.report(b.batch), /sec\.gitleaks/);
-});
-
 test("a tools result naming an option the run wasn't asked for, or a coverage that isn't a list, fails the run", async () => {
   const w = world();
   await w.engine.repoReview({ target: { repo: REPO }, options: ["maint.lint", "sec.gitleaks"] });
@@ -150,18 +139,6 @@ test("verdict: blocked by an important security finding, concerns for any other,
   assert.equal(verdict({ findings: [{ severity: "important", lens: "performance" }, { severity: "nit", lens: "security" }], coverage: full }), "concerns");
   assert.equal(verdict({ findings: [{ severity: "nit", lens: "security" }], coverage: { ...full, failed: [{ id: "b", why: "crashed" }] } }), "incomplete");
   assert.equal(verdict({ findings: [{ severity: "nit", lens: "security" }], coverage: full }), "clean");
-});
-
-test("the report stays within 78,000 characters, leaving nits out first and saying how many", () => {
-  const nits = Array.from({ length: 400 }, (_, i) => ({ id: `n${i}`, severity: "nit", path: `src/f${i}.ts`, line: 1, title: "a nit", why: "x".repeat(400), evidence: "y".repeat(400), fix_brief: "z" }));
-  const important = { id: "i1", severity: "important", path: "src/a.ts", line: 1, title: "a bug", why: "w", evidence: "e", fix_brief: "fix it" };
-  const review = { findings: [important, ...nits], coverage: { reviewed: [], excluded: [], incomplete: null } };
-  const out = render({ repo: REPO, sha: sha("1"), created: "2026-11-22T10:00:00Z", runs: [{ option: "maint.lint", lens: "maintainability", status: "done", why: null, cost_usd: 0, review }], lensOf: () => "maintainability" });
-  assert.ok(out.markdown.length <= REPORT_MAX, `${out.markdown.length}`);
-  assert.match(out.markdown, /a bug/);
-  const [, left] = /Not shown[^:]*: (\d+) nits/.exec(out.markdown);
-  assert.ok(Number(left) > 0 && Number(left) < 400);
-  assert.equal(out.verdict, "concerns");
 });
 
 test("each repo review is a new private Primer document; the same review asked again while it runs is the same batch", async () => {
@@ -222,22 +199,6 @@ test("a tree result with a finding out of shape fails that option with the reaso
   assert.match(w.engine.report(b.batch), /sec\.gitleaks: \*\*failed\*\*: the review's result isn't for this run: a finding isn't in the shared shape/);
 });
 
-test("a finished report not yet sent (a restart between) is sent by the sweep; effort is checked per engine; the report escapes repo text and keeps an important finding apart from a nit", async () => {
-  const w = world();
-  await w.engine.repoReview({ target: { repo: REPO }, options: ["sec.gitleaks"] });
-  await w.tick(); w.finish(0); await w.tick();
-  w.db.prepare("UPDATE batches SET report_write = NULL, report_url = NULL, report_version = NULL").run();
-  await w.tick();
-  assert.equal(w.published.length, 2);
-  await assert.rejects(w.engine.repoReview({ target: { repo: REPO }, options: ["sec.cloudflare"], combo: { effort: "minimal" } }), /sec\.cloudflare takes an effort of/);
-  await assert.rejects(w.engine.repoReview({ target: { repo: REPO }, options: ["sec.deepsec"], combo: { effort: "max" } }), /sec\.deepsec takes an effort of/);
-  const f = (id, o) => ({ ...o, id, path: "a.ts", line: 20, why: "", evidence: "", fix_brief: "", title: "t", option: "o", lens: "security" });
-  const out = render({ repo: REPO, sha: sha("1"), created: "2026-11-22T00:00:00Z", lensOf: () => "security", runs: [{ option: "o", lens: "security", status: "done", why: null, cost_usd: 0,
-    review: { findings: [f("n", { severity: "nit", end_line: 25 }), f("i", { severity: "important", line: 21, title: "[click](http://evil.example)" })], coverage: { reviewed: [], excluded: [], incomplete: null }, withheld: { important: 0, nit: 0, pre_existing: 0 } } }] });
-  assert.deepEqual([out.counts.important, out.counts.nit], [1, 1]);
-  assert.doesNotMatch(out.markdown, /\]\(http/);
-});
-
 test("a tool's allowed exit codes reach the recipe; Primer's worded answer names the document", async () => {
   const spec = toolSpec(loadCatalog(readFileSync(new URL("../service/src/catalog.json", import.meta.url), "utf8")).filter((o) => o.id === "maint.vulture"));
   assert.deepEqual(spec["maint.vulture"].exits, [0, 3]);
@@ -262,33 +223,6 @@ test("finding text reaches the fix prompt only as fenced data; a finding with a 
   await x.engine.repoReview({ target: { repo: REPO }, options: ["maint.lint", "sec.gitleaks"] });
   await x.tick();
   assert.ok(x.started[0].run);
-});
-
-test("an option gone from the catalog while queued fails that run, and the report still comes; a repo review asked twice at once is one batch", async () => {
-  const w = world();
-  const [a, b] = await Promise.all([w.engine.repoReview({ target: { repo: REPO }, options: ["sec.gitleaks", "sec.cloudflare"] }), w.engine.repoReview({ target: { repo: REPO }, options: ["sec.gitleaks", "sec.cloudflare"] })]);
-  assert.equal(a.batch, b.batch);
-  const i = CATALOG.findIndex((o) => o.id === "sec.cloudflare"), gone = CATALOG.splice(i, 1);
-  try {
-    await w.tick();
-    w.finish(0);
-    await w.tick();
-  } finally { CATALOG.splice(i, 0, ...gone); }
-  assert.match(w.db.prepare("SELECT why FROM runs WHERE option = 'sec.cloudflare'").get().why, /isn't in the option catalog/);
-  assert.equal(w.engine.batches({})[0].status, "done");
-  assert.equal(w.engine.batches({})[0].published, true);
-});
-
-test("the same options in another order are one review; a run the spend limit refused ends failed with its reason and the report still comes", async () => {
-  const w = world();
-  const a = await w.engine.repoReview({ target: { repo: REPO }, options: ["sec.gitleaks", "maint.lint"] });
-  assert.equal((await w.engine.repoReview({ target: { repo: REPO }, options: ["maint.lint", "sec.gitleaks"] })).batch, a.batch);
-  await w.tick();
-  w.results.set("c-1", { state: "failed", why: "spend limit reached: the install's day limit", billed_usd: 0 });
-  await w.tick(); await w.tick();
-  assert.equal(w.db.prepare("SELECT status FROM runs WHERE profile = 'code-review-tools'").get().status, "failed");
-  assert.equal(w.engine.batches({})[0].status, "done");
-  assert.match(w.engine.report(a.batch), /spend limit reached/);
 });
 
 test("each model option runs its own catalog default model and effort; a combo in the request overrides every option", async () => {

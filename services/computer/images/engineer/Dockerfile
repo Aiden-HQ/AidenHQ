@@ -59,12 +59,6 @@ RUN cd /opt/gitleaks \
 # pnpm 10.34.9 (2026-10-25): its vendored tree carries tar 7.5.22 (GHSA-23hp-3jrh-7fpw fixed in 7.5.19), glob 10.5.0,
 # picomatch 4.0.7, brace-expansion 2.1.7, minimatch 9.0.9 and ip-address 10.7.4 (the 14 highs 10.20.0 had).
 RUN npm i -g pnpm@10.34.9 typescript@7.0.2 && npm cache clean --force
-# The job's wrappers first on its PATH (/opt/aidenhq/bin, beside agent-base's gh and `aidenhq`): a capped sleep and aidenhq-browse (screenshots of the app it builds).
-COPY --chmod=755 bin/sleep bin/aidenhq-browse /opt/aidenhq/bin/
-# An Engineer's review of its own change before it publishes: the code-review check's engine and brief (synced from modules/code-review/recipe by
-# scripts/sync-shared.ts), run as `node /opt/aidenhq/code-review/self-review.ts <base-branch> <branch>` (skill publish).
-COPY code-review/ /opt/aidenhq/code-review/
-
 # ---- Code review tools (modules/code-review/service/src/catalog.json: every `tool` option's binary; recipe/tools.ts runs them) ----
 # Each is pinned (versions published on or before 2026-11-14, so 7+ days old) and checksummed (release downloads: sha256 per
 # architecture from the GitHub release's own digests), or resolved as of that date (npm --before, uv --exclude-newer, the Go
@@ -156,6 +150,12 @@ RUN set -eu; mkdir -p /opt/review/skills /opt/review/plugins; \
     test -f /opt/review/plugins/compound-engineering/.claude-plugin/plugin.json; \
     test -f /opt/review/plugins/insecure-defaults/commands/audit.md; \
     test -f /opt/review/skills/mattpocock__skills/skills/engineering/codebase-design/SKILL.md
+# The files that change often come last, so a change to one re-runs nothing above (the toolchains and review tools).
+# The job's wrappers first on its PATH (/opt/aidenhq/bin, beside agent-base's gh and `aidenhq`): a capped sleep and aidenhq-browse (screenshots of the app it builds).
+COPY --chmod=755 bin/sleep bin/aidenhq-browse /opt/aidenhq/bin/
+# An Engineer's review of its own change before it publishes: the code-review check's engine and brief (synced from modules/code-review/recipe by
+# scripts/sync-shared.ts), run as `node /opt/aidenhq/code-review/self-review.ts <base-branch> <branch>` (skill publish).
+COPY code-review/ /opt/aidenhq/code-review/
 # The shell tools this image offers (the label agent-base sets, replaced; see there): checked the same way.
 ARG AIDENHQ_TOOLS="`gh` (GitHub CLI, signed in per call for the repos the code host reaches, reads and writes: `gh -R org/repo pr view 12 --comments`), \
 `aidenhq` (your kernel commands: clone, publish, ship and more; alone it lists them), `aidenhq-browse` (screenshots of the app you build), \

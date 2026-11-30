@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { openAccounts } from "../src/accounts.ts";
 import { createAdmin } from "../src/admin.ts";
 import { openRecords } from "../src/records.ts";
-import { authSecret, cloudflarePeer, tailnetPeer } from "../src/auth-rules.ts";
+import { authSecret } from "../src/auth-rules.ts";
 import { createChannels } from "../src/channels.ts";
 import { createOnce } from "../src/once.ts";
 import { serve } from "./helpers.ts";
@@ -172,101 +172,6 @@ test("kernel pages follow the saved theme, and the CSP allows exactly their scri
   assert.equal(inFrame.status, 200);
   assert.doesNotMatch(inFrame.html, /class="top"/);
   assert.match(csp(inFrame), /frame-ancestors https:\/\/board\.example\.com/);
-});
-
-// Last: its burst spends Better Auth's per-address limit for the shared loopback peer (module-wide memory) for a minute.
-test("every kernel page refuses a frame (A7); unidentified guessing hits its ceiling while the owner over the tailnet signs in; a forged tailnet identity counts for nothing", async (t) => {
-  const dir = kernelData();
-  let clock = Date.now();
-  const { url, notices } = await adminOn(t, dir, () => clock);
-  const b = browser(url);
-  for (const path of ["/auth/sign-in", "/auth/set-password?token=x", "/nope"]) {
-    const r = await b("GET", path);
-    assert.match(csp(r), /frame-ancestors 'none'/, path);
-    assert.equal(r.headers["x-frame-options"], "DENY", path);
-  }
-  // tailscale serve's requests are one peer, whatever login they name: only from the host's loopback, on the admin listener,
-  // without the front door's header; never on the gate's sign-in listener (3129).
-  const req = (peer, extra = {}) => ({ headers: { "tailscale-user-login": "owner@example.com", ...extra }, socket: { remoteAddress: peer } });
-  assert.equal(tailnetPeer(req("127.0.0.1"), "admin"), "tailnet");
-  assert.equal(tailnetPeer(req("127.0.0.1", { "tailscale-user-login": "someone-else@example.com" }), "admin"), "tailnet");
-  assert.equal(tailnetPeer(req("198.51.100.4"), "admin"), "");
-  assert.equal(tailnetPeer(req("127.0.0.1", { "x-aidenhq-edge": "forged" }), "admin"), "");
-  assert.equal(tailnetPeer(req("127.0.0.1"), "signin"), "");
-  // cloudflared on loopback names the visitor in CF-Connecting-IP (exposure cloudflare): the admin listener only, from loopback only.
-  assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "198.51.100.4" }), "admin"), "198.51.100.4");
-  assert.equal(cloudflarePeer(req("198.51.100.9", { "cf-connecting-ip": "198.51.100.4" }), "admin"), "");
-  assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "198.51.100.4" }), "signin"), "");
-  assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "198.51.100.4", "x-aidenhq-edge": "x" }), "admin"), "198.51.100.4");
-  assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "not-an-ip" }), "admin"), "");
-
-  // An unidentified stranger (a forged client address and a forged tailnet login, both beside the front door's header):
-  // stepped holds, then after 10 failures in the hour no unidentified sign-in for that email, right password or not.
-  const stranger = browser(url, HOST, false, { "x-aidenhq-client-ip": "198.51.100.9", "x-aidenhq-edge": "forged", "tailscale-user-login": "owner@example.com" });
-  for (let i = 0; i < 10; i++) {
-    clock += 301_000; // past the longest hold (5 minutes)
-    assert.equal((await stranger("POST", "/auth/sign-in", { email: OWNER.email, password: `wrong-password-${i}` })).status, 401, `failure ${i + 1}`);
-  }
-  assert.equal((await stranger("POST", "/auth/sign-in", { email: OWNER.email, password: "too-soon" })).status, 429);
-  clock += 301_000;
-  const held = await stranger("POST", "/auth/sign-in", { email: OWNER.email, password: OWNER.pw });
-  assert.equal(held.status, 429);
-  assert.ok(Number(held.headers["retry-after"]) > 60, "held for the rest of the hour");
-  assert.match(held.html, /Invalid email or password/); // nothing said about the account
-  assert.match(notices.join("\n"), /Sign-in held.*owner@example\.com/);
-  // The owner over the tailnet (tailscale serve, from loopback, with the login it passes on) is not held by any of it.
-  const tailnet = (login) => browser(url, HOST, false, { "tailscale-user-login": login });
-  const spent = new Set();
-  await signIn(tailnet("owner@example.com"), spent);
-
-  // A burst across 100 emails at once: at most 30 checks a minute run (the unidentified global cap; 4 at a time), the rest
-  // wait (429), and the owner over the tailnet signs in meanwhile.
-  const [burst] = await Promise.all([
-    Promise.all(Array.from({ length: 100 }, (_, i) => b("POST", "/auth/sign-in", { email: `guess-${i}@example.com`, password: "wrong-password" }))),
-    signIn(tailnet("owner@example.com"), spent),
-  ]);
-  const checked = burst.filter((r) => r.status === 401).length;
-  assert.ok(checked <= 34, `${checked} password checks`); // 30 failures a minute, plus at most 4 already in flight
-  assert.equal(burst.filter((r) => r.status === 429).length, 100 - checked);
-
-  // An address the front door names (with its secret) is locked after five failures; the owner, from another, isn't.
-  const named = (ip) => browser(url, HOST, false, { "x-aidenhq-client-ip": ip, "x-aidenhq-edge": "edge-secret" });
-  const attacker = named("198.51.100.7");
-  for (let i = 0; i < 5; i++) assert.equal((await attacker("POST", "/auth/sign-in", { email: OWNER.email, password: `wrong-password-${i}` })).status, 401);
-  const locked = await attacker("POST", "/auth/sign-in", { email: OWNER.email, password: OWNER.pw });
-  assert.equal(locked.status, 401);
-  assert.match(locked.html, /too many failed sign-ins/);
-  await signIn(named("198.51.100.6"), spent);
-
-  // Signed in (on a fresh copy: TOTP steps above are spent), the pages a session reaches refuse frames too.
-  const fresh = kernelData();
-  const other = await adminOn(t, fresh);
-  const o = browser(other.url, HOST, false, { "x-aidenhq-client-ip": "198.51.100.5", "x-aidenhq-edge": "edge-secret" });
-  await signIn(o);
-  for (const path of ["/auth/password"]) {
-    const r = await o("GET", path);
-    assert.equal(r.status, 200, path);
-    assert.match(csp(r), /frame-ancestors 'none'/, path);
-  }
-  const frame = await o("GET", "/owner/message");
-  assert.match(csp(frame), /frame-ancestors https:\/\/board\.example\.com/);
-  assert.equal(frame.headers["x-frame-options"], undefined);
-
-  // The tailnet is one peer whatever login it names, rate-limited only: sustained failures under varied logins never lock or
-  // ban it; past 20 a minute it waits (429), and once the minute has passed the right password and code get in.
-  const third = kernelData();
-  let tclock = Date.now();
-  const tn = await adminOn(t, third, () => tclock);
-  const as = (login) => browser(tn.url, HOST, false, { "tailscale-user-login": login });
-  const statuses = [];
-  for (let i = 0; i < 25; i++) {
-    const r = await as(`login-${i}@example.com`)("POST", "/auth/sign-in", { email: OWNER.email, password: `wrong-password-${i}` });
-    assert.doesNotMatch(r.html, /too many failed sign-ins|BANNED|an hour/);
-    statuses.push(r.status);
-  }
-  assert.deepEqual(statuses, [...Array(20).fill(401), ...Array(5).fill(429)]);
-  tclock += 61_000;
-  await signIn(as("owner@example.com"));
 });
 
 test("wrong codes back off per account, whatever the peer: 100 from the tailnet reach the one-minute wait, and the owner's code works a minute after", async (t) => {

@@ -117,11 +117,24 @@ const ERRORISH = /error|fail|fatal|exception|panic|cannot|can't|unable|denied|re
 export function firstError(logPath: string): string {
   let head = "";
   try { head = readFrom(logPath, 0, 256 * 1024).toString("utf8"); } catch { return ""; }
-  const line = head.split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("#") && !l.startsWith("{") && !WARNING.test(l) && ERRORISH.test(l));
+  const line = diagnostics(head).find((l) => !WARNING.test(l) && ERRORISH.test(l));
   return line ? clip(redact(line), 300) : "";
 }
-/** An engine's refusal to resume a session its home has no record of (one made before the box, or by a home since rebuilt): Codex's words, and Claude Code's. */
-const STALE_SESSION = /no rollout found for thread id|No conversation found with session ID/;
+/**
+ * An engine's refusal to resume a session its home has no record of (one made before the box, or by a home since rebuilt): Codex's
+ * words, and Claude Code's. A replaced standing box leaves the session home under /engine-state but not the engine's shell: the
+ * next resume fails as a thread it can't find (`no rollout found for thread id`, `failed to record rollout items: thread … not
+ * found`) or a tool call into a dead process (`write_stdin failed: Unknown process id`). Any of them is the same stale session.
+ */
+const STALE_SESSION = /no rollout found for thread id|No conversation found with session ID|failed to record rollout items: thread[^\n]*not found|write_stdin failed: Unknown process id/;
+/**
+ * The log's diagnostic lines: the engine's stderr (firstError's rule). Its stdout is its JSON stream, copied into the same log,
+ * so a phrase there is text a run read (a file, this patch), not the engine refusing a session: a resumed run that read these
+ * words and then failed for another reason is a genuine failure, not a stale session.
+ */
+const diagnostics = (log: string) => log.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("{"));
+/** `log`'s diagnostics where the engine says the session it resumed is gone (STALE_SESSION): true when one does. */
+export const staleSession = (log: string) => diagnostics(log).some((line) => STALE_SESSION.test(line));
 /** The last `bytes` of a job's log (its end carries the engine's own error), or "" when it can't be read. */
 export function logTail(logPath: string, bytes = 64 * 1024): string {
   try {
@@ -481,7 +494,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       if (!ending && !retried && opts.resumed) {
         const status = exitStatus(exitFile);
         const code = status === "" ? null : Number(status);
-        if (code !== null && code !== 0 && !timedOut && !cancelled && STALE_SESSION.test(logTail(logPath))) {
+        if (code !== null && code !== 0 && !timedOut && !cancelled && staleSession(logTail(logPath))) {
           retried = true;
           quiet();
           watchers.delete(id);

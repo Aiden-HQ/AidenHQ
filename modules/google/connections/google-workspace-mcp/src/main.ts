@@ -166,7 +166,7 @@ function buildServer(): McpServer {
   server.registerTool(
     "calendar_list_events",
     {
-      description: "List calendar events (recurring series expanded into occurrences) between two ISO-8601 times, or for `day`: one calendar date (YYYY-MM-DD) on the owner's own clock (OWNER_TIMEZONE), which the service turns into that day's bounds so nothing near midnight is missed. Output matches ops-mcp meeting_match's event schema, plus `owner_start`/`owner_end`: start and end converted into the owner's timezone, the value to quote to the owner (absent on an all-day event, a date).",
+      description: "List calendar events (recurring series expanded into occurrences) between two ISO-8601 times, or for `day`: one calendar date (YYYY-MM-DD) on the owner's own clock (OWNER_TIMEZONE), which the service turns into that day's bounds so nothing near midnight is missed. Each event carries its `description` (the event's agenda or notes; `\"\"` when Google holds none; calendar_update_event replaces it whole). Output matches ops-mcp meeting_match's event schema, plus `owner_start`/`owner_end`: start and end converted into the owner's timezone, the value to quote to the owner (absent on an all-day event, a date).",
       inputSchema: { start: z.string().optional(), end: z.string().optional(), day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("One calendar date (YYYY-MM-DD) on the owner's clock, instead of start/end: the day's events, midnight to midnight in OWNER_TIMEZONE"), max_results: z.number().int().min(1).max(250).default(100), account },
       annotations: ro,
     },
@@ -191,7 +191,7 @@ function buildServer(): McpServer {
   server.registerTool(
     "calendar_search_events",
     {
-      description: "Search calendar events by free text between two ISO-8601 times.",
+      description: "Search calendar events by free text between two ISO-8601 times, each with its `description` (the event's agenda or notes; `\"\"` when Google holds none; calendar_update_event replaces it whole).",
       inputSchema: { query: z.string().min(1).max(200), start: z.string(), end: z.string(), account },
       annotations: ro,
     },
@@ -265,7 +265,7 @@ function buildServer(): McpServer {
   );
   server.registerTool(
     "calendar_get_event",
-    { description: "Get one calendar event by ID (its `etag` is what calendar_update_event takes to refuse a change if the event moved on).", inputSchema: { id: z.string().min(1).max(1024), account }, annotations: ro },
+    { description: "Get one calendar event by ID, with its `description` (the event's agenda or notes; `\"\"` when Google holds none; calendar_update_event replaces it whole). Its `etag` is what calendar_update_event takes to refuse a change if the event moved on.", inputSchema: { id: z.string().min(1).max(1024), account }, annotations: ro },
     run("calendar_get_event", (ws, a: { id: string; account?: string }) => ws.getEvent(a.id, a.account)),
   );
   server.registerTool(

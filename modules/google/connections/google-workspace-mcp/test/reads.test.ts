@@ -82,6 +82,42 @@ describe("calendar reads: the owner-zone time", () => {
   });
 });
 
+describe("calendar reads: the description", () => {
+  it("a described event, one with no description and one with \"\" all read as their text or \"\", and the list asks Google for it", async () => {
+    const g = google([
+      { id: "agenda", summary: "1:1", description: "Agenda:\n- roadmap\n- hiring", start: { dateTime: "2026-11-24T10:00:00Z" }, end: { dateTime: "2026-11-24T10:30:00Z" } },
+      { id: "bare", summary: "Lunch", start: { dateTime: "2026-11-24T11:00:00Z" }, end: { dateTime: "2026-11-24T11:30:00Z" } },
+      { id: "empty", summary: "Focus", description: "", start: { dateTime: "2026-11-24T12:00:00Z" }, end: { dateTime: "2026-11-24T12:30:00Z" } },
+    ]);
+
+    const workspace = ws(g.impl);
+    const events = await workspace.listEvents("2026-11-24T00:00:00Z", "2026-11-25T00:00:00Z");
+
+    expect(g.calls[0]!.url.searchParams.get("fields")).toContain("description");
+    expect(events.find((e) => e.id === "agenda")!.description).toBe("Agenda:\n- roadmap\n- hiring");
+    // Google holding none (absent) and holding an explicit "": both answer "", never invented text.
+    expect(events.find((e) => e.id === "bare")!.description).toBe("");
+    expect(events.find((e) => e.id === "empty")!.description).toBe("");
+    expect("description" in events.find((e) => e.id === "bare")!).toBe(true);
+
+    // calendar_get_event reads the whole event through the same normaliser.
+    const one = ws((async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      return Response.json({ id: "agenda", summary: "1:1", description: "Agenda:\n- roadmap\n- hiring", start: { dateTime: "2026-11-24T10:00:00Z" }, end: { dateTime: "2026-11-24T10:30:00Z" } });
+    }) as typeof fetch);
+    expect((await one.getEvent("agenda")).description).toBe("Agenda:\n- roadmap\n- hiring");
+    const bare = ws((async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      return Response.json({ id: "bare", summary: "Lunch", start: { dateTime: "2026-11-24T11:00:00Z" }, end: { dateTime: "2026-11-24T11:30:00Z" } });
+    }) as typeof fetch);
+    const bareEvent = await bare.getEvent("bare");
+    expect(bareEvent.description).toBe("");
+    expect("description" in bareEvent).toBe(true);
+  });
+});
+
 describe("calendar reads: a series' recurrence", () => {
   const master = {
     id: "weekly",

@@ -10,7 +10,7 @@ import { createEscalate } from "../src/escalate.ts";
 import { createNotices } from "../src/notices.ts";
 import { post } from "../../services/paperclip-events/post.js";
 import { signature } from "../../services/paperclip-events/sign.js";
-import { requestedParentMarker, requestedParentOf } from "../../services/shared/requested-parent.ts";
+import { requestedParentMarker, requestedParentOf } from "../sdk/src/requested-parent.ts";
 import { pluginHost } from "./helpers.ts";
 
 const KEY = "post-key";
