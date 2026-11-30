@@ -83,10 +83,10 @@ export function GetStartedCard({ gs, reload, act, onSignIn }: { gs: GetStartedVi
       </section>
     );
   }
-  const body = (id: GetStartedStep): ReactNode => {
+  const body = (id: GetStartedStep, isOpen: boolean): ReactNode => {
     if (id === "model") return <ModelItem gs={gs} />;
     if (id === "teammate") return gs.teammate && <TeammateItem t={gs.teammate} modelReady={gs.model.ready} reload={reload} act={act} onSignIn={onSignIn} run={run} />;
-    return <ReachItem gs={gs} reload={reload} onSignIn={onSignIn} />;
+    return <ReachItem gs={gs} open={isOpen} reload={reload} onSignIn={onSignIn} />;
   };
   return (
     <section className="gs-card enter" aria-label="Get started">
@@ -98,7 +98,7 @@ export function GetStartedCard({ gs, reload, act, onSignIn }: { gs: GetStartedVi
       <ol className="gs-items">
         {steps.map((s, i) => (
           <Item key={s.id} n={i + 1} step={s} title={titleOf(s.id, gs)} open={shown === s.id} onToggle={() => setOpen(shown === s.id ? null : s.id)} canSkip={s.id !== "model"} onSkip={() => void run(() => act({ action: "skip", step: s.id as Exclude<GetStartedStep, "model"> }))} onUnskip={() => void run(() => act({ action: "skip", step: s.id as Exclude<GetStartedStep, "model">, skipped: false }))} tag={s.id === "model" ? "Required" : undefined}>
-            {body(s.id)}
+            {body(s.id, shown === s.id)}
           </Item>
         ))}
       </ol>
@@ -199,7 +199,7 @@ type Reach = "channel-telegram" | "slack" | "board";
 type Test = { busy: boolean; sent?: boolean; reason?: string };
 
 /** Where the team reaches the owner: Telegram, Slack or the board alone. A channel that is set up gets a test message the moment it is picked. */
-function ReachItem({ gs, reload, onSignIn }: { gs: GetStartedView; reload: () => Promise<unknown>; onSignIn: () => void }) {
+function ReachItem({ gs, open, reload, onSignIn }: { gs: GetStartedView; open: boolean; reload: () => Promise<unknown>; onSignIn: () => void }) {
   const current = gs.reach.transports;
   const [pick, setPick] = useState<Reach>(() => (!gs.reach.set ? "channel-telegram" : current.length === 0 ? "board" : current[0] === "slack" ? "slack" : "channel-telegram"));
   const [flows, setFlows] = useState<SetupFlowView[] | null>(null);
@@ -266,7 +266,7 @@ function ReachItem({ gs, reload, onSignIn }: { gs: GetStartedView; reload: () =>
         <OptionCard type="radio" name="reach" value="slack" checked={pick === "slack"} onChange={() => choose("slack")} title="Slack" sub="A direct message from AidenHQ in your Slack." />
         <OptionCard type="radio" name="reach" value="board" checked={pick === "board"} onChange={() => choose("board")} title="Board only" sub="Nothing is pushed; check Home when you want." />
       </div>
-      {pick === "channel-telegram" && flow && !ready && <div className="gs-flow"><SetupFlow key={pick} inline module={pick} onDone={() => void readFlows()} onSignIn={onSignIn} /></div>}
+      {open && pick === "channel-telegram" && flow && !ready && <div className="gs-flow"><SetupFlow key={pick} inline module={pick} onDone={() => void readFlows()} onSignIn={onSignIn} /></div>}
       {pick === "slack" && !ready && <p className="gs-text">Slack messages come from your own Slack app. <a href="#/setup/slack">Set it up</a>, then come back here.</p>}
       {pick !== "board" && ready && !chosen && <p className="gs-text"><Button size="sm" onClick={() => setChosen(true)}>Send a test message</Button></p>}
       {pick !== "board" && ready && chosen && (

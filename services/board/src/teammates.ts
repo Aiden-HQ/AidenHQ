@@ -212,7 +212,8 @@ export function createTeammates(d: TeammatesDeps) {
       if (run?.linkedIssueId) { t.runs[r.key] = run.linkedIssueId; d.store.setMeta(mkey, JSON.stringify(t)); }
       trials.push(r.key);
     }
-    return started({ resumed, trials });
+    // Done only once every expected trial has its task: a run answered without one is launched again.
+    return runnable.every((r) => t.runs[r.key]) ? started({ resumed, trials }) : { resumed, trials };
   }
 
   const routes: SetupRoute[] = [

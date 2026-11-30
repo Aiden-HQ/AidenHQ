@@ -50,7 +50,7 @@ export function SignInScreen() {
   const [stalled] = useState(() => {
     try {
       const last = Number(sessionStorage.getItem(SIGN_IN_AT) ?? 0);
-      if (Date.now() - last < 15_000) return true;
+      if (Math.abs(Date.now() - last) < 15_000 || last > Date.now()) return true;
       sessionStorage.setItem(SIGN_IN_AT, String(Date.now()));
     } catch {
       /* no storage: it redirects, and the kernel's page says what went wrong */
@@ -132,7 +132,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
             <a className="link-btn" href={`${session.adminUrl ?? ""}/auth/password`}>
               Password
             </a>{" "}
-            <button className="link-btn" onClick={() => void api.signOut().then(() => (clearCache(), location.reload()))}>
+            <button className="link-btn" onClick={() => void api.signOut().then(() => (clearCache(), (() => { try { sessionStorage.setItem(SIGN_IN_AT, String(Date.now() + 3_600_000)); } catch { /* the kernel session stays: the button is one click */ } })(), location.reload()))}>
               Sign out of the board
             </button>
           </p>

@@ -105,7 +105,7 @@ export function ModelProviderPage({ session, onSignIn }: { session: Session | nu
               {ROLES.map((r) => (
                 <div key={r.key} className="ui-field">
                   <span className="ui-field-label">{r.label}</span>
-                  <ModelPicker label={r.label} value={picks[r.key]} catalog={catalog} recommended={recommendedFor(r.key)} suggested={v?.suggested?.[r.key] ? [v.suggested[r.key]!] : []} disabled={!owner || switching || busy} onOpen={refreshCatalog} onChange={(m) => (setNote(""), setDraft({ ...picks, [r.key]: m }))} />
+                  <ModelPicker label={r.label} value={picks[r.key]} catalog={catalog} recommended={recommendedFor(r.key)} suggested={v?.suggested?.[r.key] ? [v.suggested[r.key]!] : []} accepts={{ tools: true }} disabled={!owner || switching || busy} onOpen={refreshCatalog} onChange={(m) => (setNote(""), setDraft({ ...picks, [r.key]: m }))} />
                   <span className="ui-field-help">{r.help}</span>
                 </div>
               ))}

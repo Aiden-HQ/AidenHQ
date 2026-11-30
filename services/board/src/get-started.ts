@@ -139,12 +139,17 @@ export function getStartedRoutes(d: GetStartedDeps): { routes: SetupRoute[]; dis
         if (!who.account.owner) throw new AccountError(403, "only the owner sets up the instance");
         const a = Act.safeParse(body);
         if (!a.success) throw new AccountError(400, "send {action: skip | dismiss | start | tip | tips, …}");
-        const s = read(who.account.id);
         const act = a.data;
-        if (act.action === "skip") s.skipped = act.skipped ? [...new Set([...s.skipped, act.step])] : s.skipped.filter((x) => x !== act.step);
+        const row = act.action === "start" ? await d.teammates.recommended() : null;
+        // Read after every await: another choice made meanwhile is not written back over.
+        const s = read(who.account.id);
+        if (act.action === "skip") {
+          s.skipped = act.skipped ? [...new Set([...s.skipped, act.step])] : s.skipped.filter((x) => x !== act.step);
+          // A skipped start is not run later by the timer.
+          if (act.skipped && act.step === "teammate") delete s.wanted;
+        }
         else if (act.action === "dismiss") s.dismissed = true;
         else if (act.action === "start") {
-          const row = await d.teammates.recommended();
           if (!row || row.ref !== act.ref) throw new AccountError(400, "that isn't the teammate to start");
           s.wanted = row.ref;
           s.skipped = s.skipped.filter((x) => x !== "teammate");
