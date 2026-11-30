@@ -7,7 +7,7 @@
 // (POST /v1/settings/agent with the call's caller assertion: kernel/src/settings-change.ts asAgent), the same write the board's
 // Reviews page makes for the owner. The new value is checked whole here (config.ts) before it is filed: nothing half-valid lands.
 import { combos, ENGINES, MOMENTS, PRESETS, readConfig, type Combo } from "./config.ts";
-import { CONDITIONS, DEFAULT_RULES, REPO_CLASSES, TIERS } from "@aidenhq/sdk/tiers";
+import { CONDITIONS, DEFAULT_RULES, REPO_CLASSES, TIERS } from "./aidenhq-sdk/tiers.ts";
 
 type Dict = Record<string, unknown>;
 export interface Tool {

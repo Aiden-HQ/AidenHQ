@@ -3,7 +3,7 @@
 // by_tier over it). Defaults live here and in module.yaml; a repo that doesn't validate is dropped loudly (its error is listed),
 // never half-used. The one parser: the compile (scripts/modules.ts) and the Fleet page's save call readConfig too.
 import { createHash } from "node:crypto";
-import { DEFAULT_RULES, parseRules, REPO_CLASSES, selectable, TIERS, type RepoClass, type Rule, type Tier } from "@aidenhq/sdk/tiers";
+import { DEFAULT_RULES, parseRules, REPO_CLASSES, selectable, TIERS, type RepoClass, type Rule, type Tier } from "./aidenhq-sdk/tiers.ts";
 
 // The recipe's values (recipe/engines.ts runs the review in its own box: no shared import across that image boundary).
 // `models`: the short list the board and the Reviewer Manager offer for each, the "Recommended" group of the board's picker.
@@ -36,7 +36,7 @@ export type TierCfg = {
    * are gated like a tier with no mandatory on_push (engine.ts openOnlyPr). null: every push. */
   push_rounds: number | null;
 };
-/** A watched repo as the service runs it: its class and tier rules (the risk tiers, @aidenhq/sdk/tiers), what each tier runs (its
+/** A watched repo as the service runs it: its class and tier rules (the risk tiers, aidenhq-sdk/tiers.ts), what each tier runs (its
  * preset with by_tier over it), and the repo-level fields. */
 export type Entry = {
   repo: string; preset: Preset; repo_class: RepoClass;

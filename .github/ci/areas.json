@@ -54,7 +54,7 @@
     {"name": "modules/platform", "secs": 1, "job": "modules", "run": "bun run test", "paths": ["modules/platform", "modules"]},
     {"name": "modules/grading", "secs": 1, "job": "modules", "run": "(cd service && bun install --frozen-lockfile --ignore-scripts) && bun run test", "paths": ["modules/grading"]},
     {"name": "modules/aria", "secs": 1, "job": "modules", "run": "(cd service && bun install --frozen-lockfile --ignore-scripts) && bun run test", "paths": ["modules/aria", "services/shared/page-kit.css", "services/shared/page-kit.js", "kernel/sdk/src/caller.ts", "kernel/sdk/src/kernel-client.ts"]},
-    {"name": "modules/ship", "secs": 1, "job": "modules", "run": "(cd ../github && bun install --frozen-lockfile --ignore-scripts) && (cd service && bun install --frozen-lockfile --ignore-scripts) && bun run test", "paths": ["modules/ship", "modules/github/service/src/merge-gate.ts", "modules/github/package.json", "modules/github/bun.lock"]},
+    {"name": "modules/ship", "secs": 1, "job": "modules", "run": "(cd service && bun install --frozen-lockfile --ignore-scripts) && bun run test", "paths": ["modules/ship", "modules/github/service/src/merge-gate.ts", "modules/github/service/src/aidenhq-sdk/checks.ts"]},
     {"name": "modules/dispatch", "secs": 1, "job": "modules", "run": "(cd service && bun install --frozen-lockfile --ignore-scripts) && bun run test", "paths": ["modules/dispatch"]},
     {"name": "modules/sessions", "secs": 1, "job": "modules", "run": "(cd service && bun install --frozen-lockfile --ignore-scripts) && bun run test", "paths": ["modules/sessions"]}
   ]

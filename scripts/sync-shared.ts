@@ -8,7 +8,8 @@
 //   kernel/sdk/src/tools-client.ts   the box's one MCP client, in the agent-base image (lib/tools.ts: no install step beside the generated tool files)
 //   kernel/sdk/src/reviewer.ts       the reviewer side of reviewer@1, in the reviewer module's service
 //   kernel/sdk/src/instance-details.ts, pass-rule.ts  in the reviewer module's service (no install step: its eval runs from a bare snapshot)
-//   kernel/sdk/src/tiers.ts          risk tiers, in code review's recipe, the engineer image and the CI template (copied into app repos)
+//   kernel/sdk/src/tiers.ts          risk tiers, in code review's service (the compiler imports its config.ts), its recipe, the engineer image and the CI template (copied into app repos)
+//   kernel/sdk/src/checks.ts         how check results are read, in the code host's merge gate (the kernel imports it from the checkout, which has no service install)
 //   kernel/sdk/src/judge.ts          the judges' models and model call, in the reviewer's service
 //   kernel/sdk/src/{responses,provider}.ts  the Responses reader and the provider's words, in the reviewer's service and the code-review recipe
 //   services/shared/review-files.ts  the changed files as the reviewer reads them, in the reviewer module's service
@@ -50,15 +51,17 @@ export function sharedCopies(root = repo) {
   "kernel/sdk/src/tools-client.ts": ["services/computer/images/agent-base/lib/tools.ts"],
   // A change's tests (the secret scan, supply chain, lint, tests and build), run the same for a change request on this server.
   ...Object.fromEntries(["tests.sh", "history.sh"].map((f) => [`modules/github/checks/${f}`, [`modules/codehost-local/checks/${f}`]])),
+  // How GitHub check results are read: the merge gate, which the kernel imports (through codehost-local) from the checkout with no service install.
+  "kernel/sdk/src/checks.ts": ["modules/github/service/src/aidenhq-sdk/checks.ts"],
   // The reviewer side of reviewer@1, in the reviewer module's service (its own Docker build context).
   "kernel/sdk/src/reviewer.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/reviewer.ts"],
   // The instance-details scan: the reviewer's code check (the code-review service imports @aidenhq/sdk/instance-details).
   "kernel/sdk/src/instance-details.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/instance-details.ts"],
   // The eval's pass rule: the kernel's check job and the reviewer's own eval script apply this one copy.
   "kernel/sdk/src/pass-rule.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/pass-rule.ts"],
-  // Risk tiers: code review's recipe leaves out the same generated files and lockfiles as its service (which imports @aidenhq/sdk/tiers); the
-  // recipe has no install step, the engineer image's self-review runs it, and the CI template classifies an app repo's PR itself.
-  "kernel/sdk/src/tiers.ts": ["modules/code-review/recipe/tiers.ts", "services/computer/images/engineer/code-review/tiers.ts", "modules/ci/template/.github/tiers.ts"],
+  // Risk tiers: code review's service (the compiler and the kernel import its config.ts from the checkout, which has no service install) and its
+  // recipe (no install step; the engineer image's self-review runs it); the CI template classifies an app repo's PR itself.
+  "kernel/sdk/src/tiers.ts": ["modules/code-review/service/src/aidenhq-sdk/tiers.ts", "modules/code-review/recipe/tiers.ts", "services/computer/images/engineer/code-review/tiers.ts", "modules/ci/template/.github/tiers.ts"],
   // The judges' shared library (design §4.4): the reviewer and the grader keep their own contracts and credentials.
   "kernel/sdk/src/judge.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/judge.ts"],
   // The one Responses reader and the provider's words (roles, error kinds): every other first-party model caller imports @aidenhq/sdk.

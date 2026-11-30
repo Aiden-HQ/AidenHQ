@@ -24,7 +24,7 @@ import { churnFromGit, DEFAULT_CHURN_EXCLUDE } from "@aidenhq/sdk/churn";
 import { factEmitter, kernelClient, type FactIn, type KernelError } from "@aidenhq/sdk/kernel-client";
 import { hasFooter, hasTrailer } from "@aidenhq/sdk/attribution";
 import type { Hook } from "./feed.ts";
-import { judgedOnHead, latestChecks, namedChecks } from "@aidenhq/sdk/checks";
+import { judgedOnHead, latestChecks, namedChecks } from "./aidenhq-sdk/checks.ts";
 
 type Json = any;
 /** GitHub as the owner, background (git-auth.ts Gh). */

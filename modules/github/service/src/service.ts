@@ -32,7 +32,7 @@ import { CREDENTIAL_ARGS, disconnected, hasTrailer, identityEnv, inOrg, needOf, 
 import type { Actor, GitHubAccess, Op } from "../../connections/github-mcp/src/client.ts";
 import { approvedAt, HOLD_LABEL } from "./merge-gate.ts";
 import { approvals } from "./approvals.ts";
-import { contextRank } from "@aidenhq/sdk/checks";
+import { contextRank } from "./aidenhq-sdk/checks.ts";
 import { ASYNC_POLLS, ASYNC_POLL_MS, asyncPath, readAsync, requestKey, requestStore } from "./async-merge.ts";
 import { createMerges } from "./merges.ts";
 import { commentsAsk, type CommentsAsk } from "./member-comments.ts";

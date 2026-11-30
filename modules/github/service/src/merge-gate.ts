@@ -9,7 +9,7 @@
 // for a new merge at its new head. Missing evidence (no checks, a truncated page of checks, the base's aggregate gate
 // check not yet on the head) never counts as passing.
 
-import { CODE_REVIEW_STATUS, GATE_CHECK, POLICY_CHECK, contextStatus, gateJudgedNothing, judgedOnHead, judgedSomething, latestChecks, namedChecks, newestGateSkipped, skippedImageScan } from "@aidenhq/sdk/checks";
+import { CODE_REVIEW_STATUS, GATE_CHECK, POLICY_CHECK, contextStatus, gateJudgedNothing, judgedOnHead, judgedSomething, latestChecks, namedChecks, newestGateSkipped, skippedImageScan } from "./aidenhq-sdk/checks.ts";
 import type { ReviewGate } from "./review-gate.ts";
 
 /** A check on a head, by name (service.ts checksAt, checks.ts namedChecks): `kind` and `rank` are what pick the newest of a name. */
