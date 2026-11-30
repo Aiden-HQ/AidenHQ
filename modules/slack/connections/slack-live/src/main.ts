@@ -23,7 +23,7 @@ import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { serveExecutor } from "./aidenhq-sdk/executor.js";
 import { drainLoop, flushEvents, kernelEvents } from "./aidenhq-sdk/event-send.js";
 import { SourceStore } from "@aidenhq/sdk/source-store";
-import { primaryTeam, replayQueue, slackApi as relayApi, slackTee, startGapSync, type Workspaces } from "./sources.js";
+import { primaryTeam, reconcileSince, replayQueue, slackApi as relayApi, slackTee, startGapSync, type Workspaces } from "./sources.js";
 import { attest, postedByAgent, relayWrites, summon, SummonError } from "./summon.js";
 import { AppError, apps as appsOf, type Part } from "./apps.js";
 import { adoptLegacy } from "./installs.js";
@@ -39,6 +39,8 @@ const env = (name: string): string => {
 };
 
 const port = Number(process.env.PORT ?? 8089);
+// The `slack` connection's own key: the kernel presents it on /reconcile (its gap replay), as it does on every call to a connection.
+const connectionKey = env("SLACK_SERVICE_KEY");
 const inboundToken = env("MCP_BEARER_TOKEN");
 if (!inboundToken) throw new Error("MCP_BEARER_TOKEN(_FILE) is required");
 // `token`: the channel routes (/v1/channel/*) take only the module's own token; everything else, the connection's key.
@@ -311,6 +313,25 @@ const http = createServer(async (req, res) => {
     } catch (err) {
       log.error({ err: (err as Error).message }, "transport send failed");
       return void res.writeHead(500).end();
+    }
+  }
+  if (url.pathname === "/reconcile") {
+    // The kernel's gap replay (POST /v1/events/reconcile forwards here): the messages since `since` of every connected workspace, replayed as run `run`.
+    const presented = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer\s+/i, "")), expected = Buffer.from(connectionKey);
+    if (!connectionKey || presented.length !== expected.length || !timingSafeEqual(presented, expected)) return void res.writeHead(401).end();
+    if (req.method !== "POST") return void res.writeHead(405).end();
+    const json = (status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    if (!relayKey || !channelToken || !bot) return json(503, { error: "Slack's events are off here (no sign-in relay, module token or bot)" });
+    try {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const b = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as { since?: unknown; run?: unknown };
+      const since = typeof b.since === "string" ? Date.parse(b.since) : NaN;
+      if (!Number.isFinite(since) || typeof b.run !== "string" || !b.run || b.run.length > 100) return json(400, { error: "since (an ISO time) and run are required" });
+      return json(200, await reconcileSince((team) => relayApi(slackMcp, relayKey, team), await workspaces(), since, b.run, (e) => forward(e), { ...(cfg.ownerId ? { ownerId: cfg.ownerId } : {}), route: route(), log }));
+    } catch (err) {
+      log.error({ err: String((err as Error).message).slice(0, 200) }, "reconcile failed");
+      return json(500, { error: "reconcile failed" });
     }
   }
   if (url.pathname.startsWith("/summon/")) {
