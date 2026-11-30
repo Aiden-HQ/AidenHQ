@@ -2,7 +2,7 @@ import { request } from "node:http";
 import type { AddressInfo } from "node:net";
 import pino from "pino";
 import { afterAll, beforeAll, expect, it } from "bun:test";
-import { createApp } from "../src/app.js";
+import { createApp, readOnlyScopes } from "../src/app.js";
 import { McpAuth } from "../src/mcpauth.js";
 import type { Paperclip } from "../src/paperclip.js";
 import { Store } from "../src/store.js";
@@ -45,7 +45,17 @@ const scopes = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: str
   if (path === "/auth/scopes") return Response.json({ supported: ["read:things", "write:things"], recommended: ["read:things"] });
   return Response.json({}, { status: 404 });
 }) as typeof fetch);
-const signIn = (id: string, auth: McpAuth, fields: { secret: string; label: string; pattern: string }[] = []) => ({ id, label: "Acme", connect: `/${id}/connect`, callback: `/${id}/callback`, missing: "m", stopped: "s", fields, auth });
+const signIn = (id: string, auth: McpAuth, fields: { secret: string; label: string; pattern: string }[] = [], redirect: "register" | "loopback" = "loopback") => ({ id, label: "Acme", connect: `/${id}/connect`, callback: `/${id}/callback`, redirect, missing: "m", stopped: "s", fields, auth });
+// A vendor that registers the board's own callback (dynamic client registration): its sign-in finishes on the board, with no paste.
+let regOk = false;
+const reg = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL, init?: RequestInit) => {
+  const path = new URL(String(u)).pathname;
+  seen.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+  if (path === "/auth/status") return Response.json({ state: regOk ? "ok" : "missing", configured: true, since: "2026-11-30T00:00:00Z" });
+  if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=r" });
+  if (path === "/auth/finish") return (regOk = true, Response.json({ ok: true }));
+  return Response.json({}, { status: 404 });
+}) as typeof fetch);
 const kernelOk: string[] = [];
 const records = { ...fakeRecords(), connectionOk: async (m: string) => void kernelOk.push(m) };
 const app = createApp({
@@ -55,7 +65,7 @@ const app = createApp({
   log: pino({ level: "silent" }),
   staticDir: "/nonexistent",
   timezone: "UTC",
-  signIns: [signIn("acme", proxy(true)), signIn("plain", proxy(false)), signIn("multi", multi), signIn("scope", scopes), signIn("site", proxy(false, false), [{ secret: "site_url", label: "Site address", pattern: "^https://.+$" }])],
+  signIns: [signIn("reg", reg, [], "register"), signIn("acme", proxy(true)), signIn("plain", proxy(false)), signIn("multi", multi), signIn("scope", scopes), signIn("site", proxy(false, false), [{ secret: "site_url", label: "Site address", pattern: "^https://.+$" }])],
   organisations: [{ id: "acmeorg", name: "Acme", domains: ["acme.example.com"], clients: [{ module: "acme", secret: "acme_client_id", value: "1234.5678" }, { module: "scope", secret: "scope_client_id", value: "2222.3333" }], read_only: ["scope"] }],
   session: () => ({ accountId: "owner", role: "admin" as const }),
   allowedHosts: ["localhost:3121", "board.example.ts.net"],
@@ -100,11 +110,34 @@ it("asks for a per-install value in the Connect dialog first, never a setup page
   expect(JSON.parse((await get("/api/sign-ins/site")).body)).toMatchObject({ configured: false, fields: [{ secret: "site_url", label: "Site address" }], scopes: null });
 });
 
-it("offers the vendor's scopes in the Connect dialog, then starts the sign-in with the owner's pick", async () => {
+it("a first connect with no recommended set (every scope counts) asks for the read-only ones", async () => {
+  const lightdash = new McpAuth("Lightdash", "http://ld", "t", undefined, (async (u: string | URL, init?: RequestInit) => {
+    const path = new URL(String(u)).pathname;
+    seen.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (path === "/auth/status") return Response.json({ state: "missing", configured: true, since: "2026-11-30T00:00:00Z" });
+    if (path === "/auth/scopes") return Response.json({ supported: ["read", "write", "mcp:read", "mcp:write"], recommended: ["read", "write", "mcp:read", "mcp:write"] });
+    if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=l" });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  const ld = createApp({ records, paperclip: {} as Paperclip, store: new Store(":memory:"), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", signIns: [signIn("ld", lightdash)], session: () => ({ accountId: "owner", role: "admin" as const }), allowedHosts: ["localhost:3121"], mode: "lan" });
+  await new Promise<void>((r) => ld.listen(0, "127.0.0.1", r));
+  try {
+    await new Promise<void>((resolve, reject) => request(`http://127.0.0.1:${(ld.address() as AddressInfo).port}/ld/connect`, { headers: { host: "localhost:3121" } }, (res) => (res.resume(), resolve())).on("error", reject).end());
+    expect(seen.at(-1)?.body).toEqual({ redirect_uri: "http://localhost:3121/ld/callback", scopes: ["read", "mcp:read"] });
+  } finally {
+    void ld.close();
+  }
+});
+
+it("a first connect starts the sign-in with the recommended scopes: no picker; a connected one opens the picker (Change access)", async () => {
   const first = await get("/acme/connect");
-  expect(first).toMatchObject({ status: 302, location: "/#/settings/connections?connect=acme" });
+  expect(first).toMatchObject({ status: 302, location: "https://auth.example.com/authorize?state=s" });
+  expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/acme/callback" } }); // no scopes: the proxy's recommended set
   expect(first.csp).toContain("form-action 'none'");
+  signedIn = true;
+  expect(await get("/acme/connect")).toMatchObject({ status: 302, location: "/#/settings/connections?connect=acme" });
   expect(JSON.parse((await get("/api/sign-ins/acme")).body)).toMatchObject({ id: "acme", label: "Acme", connect: "/acme/connect", configured: true, fields: [], scopes: { supported: ["read:things", "write:things"], recommended: ["read:things"] } });
+  signedIn = false;
   const go = await get("/acme/connect?picked=1&scope=read%3Athings&scope=write%3Athings");
   expect(go).toMatchObject({ status: 302, location: "https://auth.example.com/authorize?state=s" });
   expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/acme/callback", scopes: ["read:things", "write:things"] } });
@@ -159,7 +192,7 @@ it("offers the scopes a signed-in connection already grants, so the picker opens
 it("finishes a loopback sign-in from the pasted address, refusing any other address", async () => {
   await get("/plain/connect", "board.example.ts.net");
   expect(seen.at(-1)?.body).toEqual({ redirect_uri: "http://localhost:3121/plain/callback" });
-  expect(JSON.parse((await get("/api/sign-ins/plain", "board.example.ts.net")).body)).toMatchObject({ redirect: "http://localhost:3121/plain/callback", oneClick: "board.example.ts.net", state: "missing" });
+  expect(JSON.parse((await get("/api/sign-ins/plain", "board.example.ts.net")).body)).toMatchObject({ via: "loopback", redirect: "http://localhost:3121/plain/callback", state: "missing" });
   for (const url of [
     "https://localhost:3121/plain/callback?state=s&code=c",
     "http://evil.example.com:3121/plain/callback?state=s&code=c",
@@ -180,9 +213,25 @@ it("finishes a loopback sign-in from the pasted address, refusing any other addr
   expect(JSON.parse((await get("/api/sign-ins/plain", "board.example.ts.net")).body).state).toBe("ok");
 });
 
-it("keeps one click to the board's https address as the other way", async () => {
-  expect(await get("/plain/connect?oneclick=1", "board.example.ts.net")).toMatchObject({ status: 302, location: "https://auth.example.com/authorize?state=s" });
-  expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "https://board.example.ts.net/plain/callback" } });
+it("goes back to the board's own callback when the vendor takes it: one click, the tab finishes, the dialog sees it land", async () => {
+  const before = JSON.parse((await get("/api/sign-ins/reg", "board.example.ts.net")).body);
+  expect(before).toMatchObject({ via: "callback", redirect: null, state: "missing" });
+  expect(await get("/reg/connect", "board.example.ts.net")).toMatchObject({ status: 302, location: "https://auth.example.com/authorize?state=r" });
+  expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "https://board.example.ts.net/reg/callback" } });
+  expect(await get("/reg/callback?state=r&code=c0de", "board.example.ts.net")).toMatchObject({ status: 302, location: "/#/settings/connections?connected=reg" });
+  expect(seen.filter((x) => x.path === "/auth/finish").at(-1)?.body).toEqual({ state: "r", code: "c0de" });
+  const after = JSON.parse((await get("/api/sign-ins/reg", "board.example.ts.net")).body);
+  expect(after.state).toBe("ok");
+  expect(after.landed).toBeTruthy(); // a waiting dialog closes when this changes
+  expect(after.landed).not.toBe(before.landed);
+});
+
+it("starts a fresh loopback attempt when the owner chooses the paste way, keeping the target; a tunnel lands on the board itself", async () => {
+  expect(JSON.parse((await get("/api/sign-ins/reg?via=paste", "board.example.ts.net")).body)).toMatchObject({ via: "loopback", redirect: "http://localhost:3121/reg/callback" });
+  await get("/reg/connect?via=paste&account=T1", "board.example.ts.net");
+  expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/reg/callback", account: "T1" } });
+  await get("/reg/connect");
+  expect(seen.at(-1)?.body).toEqual({ redirect_uri: "http://localhost:3121/reg/callback" });
 });
 
 // The one link the kernel gives the owner (connection-state.ts): the same path in every exposure mode, redirecting to what that
@@ -211,3 +260,32 @@ it("passes the account or app to the proxy, and words a refused return with the 
   expect(decodeURIComponent(refused.location!)).toContain("Acme's admin must approve the app first. Acme says your request is waiting for an admin.");
   expect(decodeURIComponent((await get("/multi/callback?error=access_denied", "board.example.ts.net")).location!)).not.toContain("waiting for an admin");
 });
+it("classifies a scope as read-only case-insensitively; ReadWrite, Send, Modify and an unknown shape are not", () => {
+  // Microsoft-style: the write word rides a capitalised token; Mail.Send is not a read.
+  expect(readOnlyScopes(["Files.Read", "Files.ReadWrite", "Mail.Send"])).toEqual(["Files.Read"]);
+  // Google-style: readonly/gmail.modify, plus the identity and refresh scopes kept whatever the split.
+  expect(readOnlyScopes(["gmail.readonly", "gmail.modify", "gmail.send", "openid", "email", "profile", "offline_access"])).toEqual(["gmail.readonly", "openid", "email", "profile", "offline_access"]);
+  // A fully-qualified Google scope, or one with no read word, is never read-only by guess.
+  expect(readOnlyScopes(["https://www.googleapis.com/auth/drive.file", "User.Read", "User.ReadWrite.All"])).toEqual(["User.Read"]);
+  expect(readOnlyScopes(["read", "write", "mcp:read", "mcp:write"])).toEqual(["read", "mcp:read"]);
+});
+
+it("a first connect whose offer has no read-only scope asks for none, never the full write set", async () => {
+  const writes = new McpAuth("Mail", "http://mail", "t", undefined, (async (u: string | URL, init?: RequestInit) => {
+    const path = new URL(String(u)).pathname;
+    seen.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (path === "/auth/status") return Response.json({ state: "missing", configured: true, since: "2026-11-30T00:00:00Z" });
+    if (path === "/auth/scopes") return Response.json({ supported: ["Mail.Send", "Files.ReadWrite"], recommended: ["Mail.Send", "Files.ReadWrite"] });
+    if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=w" });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  const app = createApp({ records, paperclip: {} as Paperclip, store: new Store(":memory:"), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", signIns: [signIn("mail", writes)], session: () => ({ accountId: "owner", role: "admin" as const }), allowedHosts: ["localhost:3121"], mode: "lan" });
+  await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+  try {
+    await new Promise<void>((resolve, reject) => request(`http://127.0.0.1:${(app.address() as AddressInfo).port}/mail/connect`, { headers: { host: "localhost:3121" } }, (res) => (res.resume(), resolve())).on("error", reject).end());
+    expect(seen.at(-1)?.body).toEqual({ redirect_uri: "http://localhost:3121/mail/callback", scopes: [] });
+  } finally {
+    void app.close();
+  }
+});
+

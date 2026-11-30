@@ -7,7 +7,7 @@ requires:
 # (modules/warehouse/schemas/sources.json).
 contributes:
   board.signins:
-    - { id: jira, label: Jira, status_url: "http://jira-mcp:8091/auth/status", connect_url: /jira/connect, callback: /jira/callback,
+    - { id: jira, label: Jira, status_url: "http://jira-mcp:8091/auth/status", connect_url: /jira/connect, callback: /jira/callback, redirect: register,
         missing: "The agents can't read it until it is.", stopped: "The agents can't read it.",
         secrets: [jira_url] }
   warehouse.sources:

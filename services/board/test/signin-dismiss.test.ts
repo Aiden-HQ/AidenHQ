@@ -35,7 +35,7 @@ describe("dismissing a sign-in card's suggestion", () => {
     const accounts = createKernelAuth({ kernel: { url: kernel.url, token: BOARD_KEY }, adminUrl: "http://localhost:3120" });
     const paperclip = new Paperclip("http://paperclip", "00000000-0000-4000-8000-000000000001", "k", (async () => new Response("[]")) as unknown as typeof fetch);
     const app = createApp({ paperclip, store: new Store(join(dir, "board.db")), records: fakeRecords(), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", accounts, allowedHosts: ["localhost:3121"],
-      signIns: [{ id: "github", label: "GitHub", connect: "/github/connect", callback: "/github/callback", mode: "device", missing: "m", stopped: "s", fields: [], auth: github as never }] });
+      signIns: [{ id: "github", label: "GitHub", connect: "/github/connect", callback: "/github/callback", mode: "device", redirect: "loopback", missing: "m", stopped: "s", fields: [], auth: github as never }] });
     await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
     closers.push(() => { app.close(); kernel.close(); });
     const port = (app.address() as AddressInfo).port;

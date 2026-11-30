@@ -61,7 +61,7 @@ test("a streamed transient failure is retried when retry is set, a definite erro
 
 test("quota error is typed", async () => {
   let n = 0;
-  const fetchFn = (async () => { n++; return sse({ type: "error", code: "subscription_sharing_usage_limit_exceeded", message: "limit reached" }); }) as unknown as typeof fetch;
+  const fetchFn = (async () => { n++; return sse({ type: "error", code: "usage_limit_reached", message: "limit reached" }); }) as unknown as typeof fetch;
   await assert.rejects(respond({ url: "http://gw/api/v1", headers: {}, model: "m", input: [], fetchFn, retry: true }), (e: unknown) => e instanceof ModelError && e.kind === "quota");
   assert.equal(n, 1, "a quota error is never retried");
   // The gateway's own refusal of a paused provider reads the same.

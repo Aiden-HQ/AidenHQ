@@ -28,7 +28,7 @@ export function createTaskStateRead({ file, stages, agent, polled = () => true, 
   const row = (r: any): FactRow => ({ ...r, data: JSON.parse(r.data) });
   const chunked = <T>(sql: (marks: string) => string, xs: string[], map: (r: any) => T): T[] => {
     const out: T[] = [];
-    for (let i = 0; i < xs.length; i += 400) { const c = xs.slice(i, i + 400); out.push(...(db.prepare(sql(c.map(() => "?").join(","))).all(...c) as any[]).map(map)); }
+    for (let i = 0; i < xs.length; i += 400) { const c = xs.slice(i, i + 400); for (const r of db.prepare(sql(c.map(() => "?").join(","))).all(...c) as any[]) out.push(map(r)); }
     return out;
   };
 

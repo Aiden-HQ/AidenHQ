@@ -14,6 +14,8 @@ export interface Flow {
   fields?: { secret: string }[];
   present?: Record<string, boolean>;
   signedIn?: boolean;
+  /** Its optional second path (board.setup_flows `mode: advanced`): reached from the connection in Settings, Connections. */
+  advanced?: { title: string };
 }
 
 // One setup state for the whole board, shared by every view: the Modules list, a module's page and its Setup button all

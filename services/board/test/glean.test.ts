@@ -23,7 +23,7 @@ describe("Glean sign-in routes", () => {
     return json({}, 404);
   }) as typeof fetch);
   const store = new Store(":memory:");
-  const base = { paperclip: {} as Paperclip, store, log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", signIns: [{ id: "glean", label: "Glean", connect: "/glean/connect", callback: "/callback", missing: "m", stopped: "s", fields: [], auth: glean }], session: () => ({ accountId: "owner", role: "admin" as const }) };
+  const base = { paperclip: {} as Paperclip, store, log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", signIns: [{ id: "glean", label: "Glean", connect: "/glean/connect", callback: "/callback", redirect: "loopback" as const, missing: "m", stopped: "s", fields: [], auth: glean }], session: () => ({ accountId: "owner", role: "admin" as const }) };
   const local = createApp({ ...base, allowedHosts: ["localhost:3121", "127.0.0.1:3121", "board.example.ts.net"], mode: "lan" });
   const lan = createApp({ ...base, allowedHosts: ["aidenhq.local"], mode: "lan", lan: { url: "http://aidenhq.local" } });
   // A board with an https address (tailscale serve or Caddy in front of 3121): Connect works there, one click.
@@ -64,7 +64,7 @@ describe("Glean sign-in routes", () => {
 describe("board.signins from the compiled point", () => {
   const dir = mkdtempSync(join(tmpdir(), "signins-"));
   const point = (signins: unknown[]) => (writeFileSync(join(dir, "board.json"), JSON.stringify({ signins })), join(dir, "board.json"));
-  const glean = { id: "glean", module: "glean", label: "Glean", status_url: "http://glean-mcp:8080/auth/status", connect_url: "/glean/connect", callback: "/callback", missing: "m", stopped: "s" };
+  const glean = { id: "glean", module: "glean", label: "Glean", status_url: "http://glean-mcp:8080/auth/status", connect_url: "/glean/connect", callback: "/callback", redirect: "loopback" as const, missing: "m", stopped: "s" };
   const kernel = { url: "http://10.0.0.1:3130", token: "bk" };
   it("signs in through the kernel with the board's key, never a module's token", () => {
     expect(signInPoints(point([glean]), kernel)).toMatchObject([{ id: "glean", url: "http://10.0.0.1:3130/v1/signin/glean", token: "bk" }]);
