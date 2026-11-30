@@ -23,6 +23,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
          v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 1.22.3-1 \
            || { echo "krb5: $p is ${v:-not installed}, need >= 1.22.3-1" >&2; exit 1; }; \
        done \
+    && fv="$(dpkg-query -W -f='${Version}' ffmpeg)" \
+    && dpkg --compare-versions "${fv:-0}" ge 7:9.1 \
+      || { echo "ffmpeg: ${fv:-not installed}, need >= 7:9.1" >&2; exit 1; } \
     && rm -rf /var/lib/apt/lists/*
 RUN npm i -g @openai/codex@0.166.0 && npm cache clean --force
 # gh in every box, exactly as in a session: the real gh (/usr/bin/gh: 2.105.0, the checksummed release .deb ops/vm/setup.sh
