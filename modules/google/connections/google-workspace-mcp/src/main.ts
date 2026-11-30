@@ -121,7 +121,8 @@ const summoning = summon({ mail: () => multi, addresses: () => agentAddresses, i
 if (agentAddresses.length && !fixturesDir && moduleToken()) {
   const kernelLog = kernelEvents(kernelUrl, moduleToken(), "google_workspace");
   const outbox = fileStore<ReachEvent>(join(dirname(credsPath), "event-outbox.json"));
-  const drain = drainLoop(() => flushEvents(outbox, kernelLog.post, (r) => log.warn({ id: r.id, why: r.why.slice(0, 200) }, "the kernel's log refused an agent-address event; dropped")), { log: (m, f) => log.warn(f ?? {}, m) });
+  // The source states its whole selection (`*`: the configured addresses are what it posts), so no older scope row narrows it.
+  const drain = drainLoop(async () => ((await kernelLog.scope("*")) ? flushEvents(outbox, kernelLog.post, (r) => log.warn({ id: r.id, why: r.why.slice(0, 200) }, "the kernel's log refused an agent-address event; dropped")) : { sent: 0, left: outbox.load().length }), { log: (m, f) => log.warn(f ?? {}, m) });
   const post = async (e: ReachEvent) => {
     const held = outbox.load();
     if (!held.some((x) => x.id === e.id)) outbox.save([...held, e]);

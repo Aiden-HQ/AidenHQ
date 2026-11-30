@@ -404,8 +404,9 @@ export function createEvents(o: {
       const g = await store.call<RangeRow | undefined>("range.byTask", { task: job.task });
       if (!g || g.state !== "fired") throw new EventsError(409, "this run holds no events to acknowledge");
       const r = routineReader(g.reader.replace(/^routine:/, ""));
+      // No live check here: work a run finished is recorded even if its routine was paused or reassigned meanwhile (reads are
+      // what that check guards), so it isn't delivered again.
       if (!r || r.routine!.agent !== job.agent) throw new EventsError(403, "this run isn't the routine's");
-      await stillAssigned(r, job.agent);
       if (!Number.isInteger(through) || through > g.served) throw new EventsError(422, `ack at most the last page's next (${g.served})`);
       return { acked: (await store.call<RangeRow>("range.ack", { id: g.id, through })).acked };
     },
