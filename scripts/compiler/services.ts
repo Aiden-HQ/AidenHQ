@@ -62,10 +62,12 @@ function unpinnedSources(dockerfile: string): string[] {
   const stages = lines.map(words).filter((w) => /^FROM$/i.test(w[0]!) && /^AS$/i.test(w.at(-2) ?? "")).map((w) => w.at(-1)!.toLowerCase());
   const bad: string[] = [];
   for (const w of lines.map(words)) {
-    const op = w[0]!.toUpperCase(), flags = w.slice(1).filter((x) => x.startsWith("--"));
+    // The instruction's own leading flags (never its command's words); BuildKit reads their names and mount keys case-insensitively.
+    const end = w.findIndex((x, i) => i > 0 && !x.startsWith("--"));
+    const op = w[0]!.toUpperCase(), flags = w.slice(1, end < 0 ? w.length : end).map((f) => { const i = f.indexOf("="); return i < 0 ? f.toLowerCase() : f.slice(0, i).toLowerCase() + f.slice(i); });
     if (op === "FROM") { const img = w.slice(1).find((x) => !x.startsWith("--")) ?? ""; if (img.includes("$")) bad.push(img); }
     const srcs = op === "COPY" || op === "ADD" ? flags.filter((f) => f.startsWith("--from=")).map((f) => f.slice(7))
-      : op === "RUN" ? flags.filter((f) => f.startsWith("--mount=")).flatMap((f) => f.slice(8).split(",").filter((kv) => kv.startsWith("from=")).map((kv) => kv.slice(5))) : [];
+      : op === "RUN" ? flags.filter((f) => f.startsWith("--mount=")).flatMap((f) => f.slice(8).split(",").filter((kv) => kv.toLowerCase().startsWith("from=")).map((kv) => kv.slice(5))) : [];
     for (const src of srcs) if (src.includes("$") || !(/^\d+$/.test(src) || stages.includes(src.toLowerCase()) || /@sha256:[0-9a-f]{64}$/.test(src))) bad.push(src);
   }
   return bad;

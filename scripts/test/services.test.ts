@@ -59,6 +59,9 @@ test("an instance build context with a symlink, or an image not pinned by digest
   refused(`FROM ${IMG}\nCOPY --from=$X /a /a\n`, /\$X is neither/);
   refused("ARG B=node:24\nFROM \\\n  ${B}\n", /\$\{B\} is neither/);
   refused(`FROM ${IMG} AS b\nFROM ${IMG}\n# COPY --from=anything\nCOPY --from=b /a /a\nRUN echo from=x && \\\n  true\nRUN --mount=type=bind,from=alpine,target=/x true\n`, /: alpine is neither/);
+  refused(`FROM ${IMG}\nRUN --MOUNT=type=bind,FROM=busybox,target=/x true\n`, /: busybox is neither/);
+  writeFileSync(join(dir, "Dockerfile"), `FROM ${IMG}\nRUN echo --MOUNT=from=example\n`);
+  assert.doesNotThrow(() => gen("echo", def, instance));
   symlinkSync("/etc/passwd", join(dir, "link"));
   refused(`FROM ${IMG}\n`, /echo: services\.run\.svc\.build: modules\/echo\/service\/link is not a regular file/);
   unlinkSync(join(dir, "link"));

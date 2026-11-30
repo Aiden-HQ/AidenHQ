@@ -119,7 +119,9 @@ async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
     const load = await d.docker(["load", "-i", tar], { timeoutMs: 10 * 60_000 });
     if (load.exitCode !== 0) fail(`${b.service}: docker load failed: ${load.stderr.trim().slice(-300)}`);
     // What the load says it named: this tag, or an image ID (the classic image store), nothing else.
-    for (const line of load.stdout.split("\n").filter(Boolean)) if (!(line === `Loaded image: ${b.tag}` || /^Loaded image ID: sha256:[0-9a-f]{64}$/.test(line))) fail(`${b.service}: docker load reported ${line.slice(0, 120)}`);
+    // The classic store also notes that the tag moved off the image it named before (a rebuild of a changed one).
+    const moved = `The image ${b.tag} already exists, renaming the old one with ID `;
+    for (const line of load.stdout.split("\n").filter(Boolean)) if (!(line === `Loaded image: ${b.tag}` || /^Loaded image ID: sha256:[0-9a-f]{64}$/.test(line) || (line.startsWith(moved) && /^sha256:[0-9a-f]{64} to empty string$/.test(line.slice(moved.length))))) fail(`${b.service}: docker load reported ${line.slice(0, 120)}`);
     const insp = await d.docker(["image", "inspect", "-f", '{{.Id}} {{index .Config.Labels "aidenhq.local"}}', b.tag]);
     const [digest = "", local = ""] = insp.stdout.trim().split(" ");
     // The containerd image store names an image by its manifest digest, the classic one by its config digest.
@@ -235,8 +237,11 @@ export function checkArchive(tar: string, tag: string): void {
     const tags = manifest[0]!.RepoTags;
     if (!Array.isArray(tags) || tags.length !== 1 || tags[0] !== tag) fail(`the image tarball names ${JSON.stringify(tags).slice(0, 200)}, not ${tag}`);
     const index = json("index.json") as { manifests?: { mediaType?: unknown; annotations?: Record<string, unknown> }[] };
+    // containerd reads these keys case-insensitively too: only the exact ones are allowed (annotations are a map, exact).
+    for (const k of Object.keys(index ?? {})) if (!["schemaVersion", "mediaType", "manifests", "annotations"].includes(k)) fail(`the image tarball's index.json has a key ${k.slice(0, 40)}`);
     if (!Array.isArray(index?.manifests) || index.manifests.length !== 1) fail("the image tarball's index.json holds more than one image");
     const entry = index.manifests![0]!;
+    for (const k of Object.keys(entry ?? {})) if (!["mediaType", "digest", "size", "annotations", "platform", "urls"].includes(k)) fail(`the image tarball's index.json has a key ${k.slice(0, 40)}`);
     if (!MANIFEST_TYPES.has(String(entry.mediaType))) fail(`the image tarball's index.json names a ${String(entry.mediaType).slice(0, 80)}, not an image`);
     const a = entry.annotations ?? {};
     const named = a["io.containerd.image.name"], ref = a["org.opencontainers.image.ref.name"];

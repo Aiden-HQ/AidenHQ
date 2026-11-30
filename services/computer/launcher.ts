@@ -179,7 +179,8 @@ async function remove(name: string, why: string) {
   if (b) b.busy++;
   const j = jobs.get(name);
   if (j?.tokenHash) { delete j.tokenHash; saveJobs(); }
-  const r = await docker(["rm", "-f", name], { timeoutMs: 30_000 });
+  // -v: a box's anonymous volumes go with it (the build box's BuildKit state: its image declares one).
+  const r = await docker(["rm", "-f", "-v", name], { timeoutMs: 30_000 });
   if (r.exitCode !== 0 && (await jobState(name)) !== "missing") {
     if (b) b.busy--;
     unremoved.add(name);

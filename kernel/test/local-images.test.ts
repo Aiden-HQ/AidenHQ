@@ -130,6 +130,14 @@ test("a tarball naming another image's tag is refused before load; a failed buil
   const deps = (h: ReturnType<typeof host>) => ({ instanceDir: f.inst, commit: f.commit, workDir: join(f.root, "work"), store: join(f.root, "store"), call: h.call, docker: h.run });
   await assert.rejects(ensureLocalImages(plan, deps(hostile)), /names \["aidenhq\/github-service:local"\]/);
   assert.ok(!hostile.docker.some((a) => a[0] === "load"));
+  // An index key containerd would read case-insensitively ("Manifests") is refused too, before load.
+  const folded = host(join(f.root, "work"), ({ out, tag }) => {
+    writeFileSync(join(out, "image.tar"), tarOf({ "manifest.json": JSON.stringify([{ Config: "x", RepoTags: [tag], Layers: [] }]), "index.json": JSON.stringify({ manifests: [{ mediaType: "application/vnd.oci.image.manifest.v1+json", annotations: {} }], Manifests: [] }) }));
+    writeFileSync(join(out, "meta.json"), JSON.stringify({ "containerimage.digest": MANIFEST }));
+    return 0;
+  });
+  await assert.rejects(ensureLocalImages(plan, deps(folded)), /index\.json has a key Manifests/);
+  assert.ok(!folded.docker.some((a) => a[0] === "load"));
   writeFileSync(join(f.svc, "Dockerfile"), `FROM ${PIN}\nRUN apt-get update && apt-get -y upgrade\n`);
   execFileSync("git", ["-C", f.inst, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qam", "upgrade"]);
   const failed = host(join(f.root, "work"), () => 137);
