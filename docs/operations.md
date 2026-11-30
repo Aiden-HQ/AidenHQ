@@ -42,6 +42,20 @@ commit contains its commit, its own apply's or one queued before it.
 6. restarts the kernel when what it loads at startup changed (the import closure of `kernel/src/main.ts`, which
    includes the compiler under `scripts/`, plus the host's `.env` it reads at boot), compared by a hash kept in `data/kernel-code`.
 
+The instance repo's own module services never build on the host. Compile names each one `aidenhq-local/<service>:<input>`
+(`pull_policy: never`; the input hash covers the builder and the build context's bytes and modes) and lists them in
+`config/local-builds.json`. Validation, before compose pulls anything, builds each one this host lacks
+(`kernel/src/local-images.ts`): the context comes from `git archive` of the instance commit (a checkout that differs from it
+is refused), a build box builds it (the computer launcher's `/build`: rootless BuildKit under gVisor, no socket, secret or
+private network; [design/sandboxing.md](design/sandboxing.md#build-box)), and the tarball is loaded only if it names its own
+tag and nothing else. Each built image leaves one record in `data/kernel/local-images/<service>@<input>.json`: the source
+(instance repository, commit, context path), the input hash and the loaded digest; a tag that no longer names that digest is
+built again. A failed build refuses the generation (`a local module's image failed to build: …`) and the running one stays.
+A good generation keeps its `local-builds.json` in the state dir (`local-builds/<n>.json`), and the image sweep keeps the
+images of it and the last good generation before it, so a rollback needs no rebuild. The launcher learns `/build` when an
+apply restarts it, so the first apply that carries a local service onto a host whose launcher predates it is refused; the
+next one builds.
+
 `ops/compose-recreate.sh` is the compose step. The images are already built (by validation, or by the switch when nothing
 was validated, as in `--generation`), and only when what they build from moved since this host last built them (each
 build's compose config and the tracked content of its context; `imageInputs`), or one is missing. It stops before dumping

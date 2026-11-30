@@ -15,6 +15,7 @@ public Internet is open by owner policy, so no tier alone stops exfiltration thr
 | Check job (profile `check`) | a repo's checks, the reviewer eval, a module's contract kit, the CI code review | `engineer`, credential-free |
 | Apps | agent-built services, deployed through apps-mcp | Docker containers under apps-mcp's policy, not boxes |
 | Module services | a module's containers (`services:`) | compose, `isolation:` below |
+| Build box | one image build of an instance-repo module service (`/build`) | `moby/buildkit` rootless, by digest |
 
 The image a job gets is frozen at admission (`kernel/src/admission.ts`: `image:` wins, else crew `agent-base`, engineer
 and check `engineer`). `scripts/computers.ts` builds the images (`browser` is the base of both) tagged by content hash;
@@ -72,6 +73,21 @@ host: a repo's checks are check jobs.
   2 CPUs (`AIDENHQ_COMPUTERS_CPUS`), ceilings rather than reservations. Size the pool to the host's memory with no swap, and
   `computers_max` at least the sum of box agents' `max_parallel`.
 
+
+## Build box
+
+An instance repo's module services are built in a box, never by the host's Docker daemon (official modules still build on
+the host: their code is the pinned product's). The kernel's `kernel/src/local-images.ts` (run by the apply's validation)
+stages the context from `git archive` of the instance commit into `<work_dir>/builds/<id>/ctx` and asks the launcher for
+`POST /build` (bearer `launcher_kernel_key`). The launcher runs `buildctl-daemonless.sh` from a digest-pinned rootless
+BuildKit image (`BUILDER_IMAGE` in `services/computer/builder.ts`) as the container's command: runsc, the computers network
+(public Internet only, `ops/vm/computer-net.sh`), the box limits, uid 1000, `--cap-drop ALL` plus `SETUID` and `SETGID`
+(rootless BuildKit's `newuidmap`; `no-new-privileges` would break it, so it is off), and three mounts: the public
+resolvers (Docker's embedded DNS does not work under runsc), the context read-only and an out folder. No socket, job
+token, login, secret or host credential. BuildKit writes a Docker archive named `aidenhq-local/<service>:<input>` and its
+metadata. The kernel waits on the box, destroys it (`/job/release`), reads the archive's own headers (one image, named
+exactly that tag; anything else refuses it), loads it and checks the loaded digest against BuildKit's report. A `RUN`
+that upgrades libc6 kills the box (gVisor): such a build fails with a hint to start from a base image that already has it.
 
 ## Module isolation
 
