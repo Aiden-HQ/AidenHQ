@@ -801,7 +801,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
         // authority cap holds the updater too.
         const mode = isUpdater(r.requester) && r.cap?.by !== "foreign-authority" ? "full" : [autonomy(), r.cap?.value ?? "full"].filter((c) => AUTONOMY.includes(c as Autonomy)).reduce((a, c) => (AUTONOMY.indexOf(c as Autonomy) < AUTONOMY.indexOf(a) ? c as Autonomy : a), "full" as Autonomy);
         // Code's own refusals (a diff mismatch, instance details, malice resent) are never shadowed into an owner card.
-        const post = v.model === "kernel/code" && v.decision === "reject" ? v : shadowed(v, mode);
+        const post = v.model === "kernel/code" && v.decision === "reject" ? v : shadowed(v, mode, r.cap);
         if (!MODEL.test(post.model) && post.model !== "kernel/code") return { record: r, refused: "the verdict names no model" };
         const out = records.review(id, r.digest, { decision: post.decision, by: `reviewer:${post.model}`, note: post.same_family ? `Same-family review (the checker is the author's own model family). ${post.reason}` : post.reason, code: post.code });
         if (typeof out === "string") return { record: records.get(id)!, posted: post, refused: out };

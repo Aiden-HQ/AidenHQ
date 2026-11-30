@@ -8,6 +8,7 @@
 export const RULES: Record<string, string> = {
   "autonomy-off": "Autonomy is off, so every write is yours to approve.",
   "unknown-files": "The files it changes weren't known: the AI reviewer reads it.",
+  "foreign-authority": "It brings new authority from a marketplace's module or a fork: the AI reviewer reads it, then you decide.",
 };
 
 /** The AI reviewer's reason codes (services/shared/reason-codes.ts REVIEW_CODES) in words. */
@@ -28,4 +29,4 @@ export const REVIEW_WORDS: Record<string, string> = {
   stale_head: "Its head moved before review, so nothing ran.",
 };
 
-export const capWords = (c: { value: string }) => `Autonomy is ${c.value}.`;
+export const capWords = (c: { by?: string; value: string }) => (c.by === "foreign-authority" ? "It brings authority from a marketplace or a fork, so you decide after the AI reviewer." : `Autonomy is ${c.value}.`);

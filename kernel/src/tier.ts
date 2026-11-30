@@ -125,5 +125,5 @@ export const retryWait = (n: number) => Math.min(60_000 * 2 ** (n - 1), RETRY_CA
  * The owner's own autonomy below full (the instance's tier0): the reviewer only comments, so
  * its verdict goes to the owner as a note.
  */
-export const shadowed = (v: Verdict, mode: Autonomy): Verdict =>
-  mode === "full" || v.decision === "escalate" ? v : { ...v, decision: "escalate", code: "shadow", reason: `Shadow (autonomy: ${mode}): the reviewer would ${v.decision} this. ${v.reason}` };
+export const shadowed = (v: Verdict, mode: Autonomy, cap?: Cap | null): Verdict =>
+  mode === "full" || v.decision === "escalate" ? v : { ...v, decision: "escalate", code: "shadow", reason: `Shadow (${cap?.by === "foreign-authority" ? "foreign authority: the owner decides" : `autonomy: ${mode}`}): the reviewer would ${v.decision} this. ${v.reason}` };

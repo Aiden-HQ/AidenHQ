@@ -113,6 +113,7 @@ test("new authority from a marketplace's module or a fork: the AI reviewer reads
     // The reviewer's verdict is a note; the owner decides.
     const out = await k.writes.review(r.id, { verdict: { decision: verdict, code, reason: "read it", model: "~acme/model-a" }, request: {} });
     assert.equal(out.record.state, "owner", verdict);
+    assert.match(String(out.record.review), /^Shadow \(foreign authority: the owner decides\)/);
   }
   const local = await kernel({ modules: role(undefined) }).writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });
   assert.deepEqual([local.tier, local.state, local.cap ?? null], [1, "review", null]);
