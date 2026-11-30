@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { type GoogleClient, GoogleApiError, GoogleAuthError } from "./google.js";
 import { blocksOf, conflictWith } from "./find-times.js";
 import { type DocsOp, docsWrite, type SheetsOp, SHEETS, sheetIdFrom, sheetsWrite, type SlidesOp, slidesWrite } from "./docs-writes.js";
-import { dateIn, renderInZone, wallInstant, zoneOrUtc } from "./zones.js";
+import { dateIn, instantIn, renderInZone, wallInstant, zoneOrUtc } from "./zones.js";
 
 export { renderInZone };
 import { SEND_HEADER } from "./inbox.js";
@@ -71,8 +71,10 @@ function eventTimes(e: GEvent): { start: string; end: string; timezone?: string;
   if (!e.start?.dateTime) return { start: `${e.start?.date}T00:00:00Z`, end: `${e.end?.date}T00:00:00Z`, timezone: e.start?.timeZone };
   const zone = zoneOrUtc(e.start.timeZone ?? e.end?.timeZone);
   const owner = zoneOrUtc(process.env.OWNER_TIMEZONE);
-  const end = e.end?.dateTime ?? e.start.dateTime;
-  return { start: renderInZone(e.start.dateTime, zone), end: renderInZone(end, zone), timezone: zone, owner_start: renderInZone(e.start.dateTime, owner), owner_end: renderInZone(end, owner) };
+  // Google may omit the offset when it sends `timeZone`; both times are resolved on the event's clock, never the server's.
+  const start = instantIn(e.start.dateTime, zone);
+  const end = instantIn(e.end?.dateTime ?? e.start.dateTime, e.end?.timeZone ?? zone);
+  return { start: renderInZone(start, zone), end: renderInZone(end, zone), timezone: zone, owner_start: renderInZone(start, owner), owner_end: renderInZone(end, owner) };
 }
 
 export function normalizeEvent(e: GEvent): NormalizedEvent {

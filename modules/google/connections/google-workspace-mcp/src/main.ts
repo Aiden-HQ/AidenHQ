@@ -21,6 +21,7 @@ import { type FeedEvent, MailFeed } from "./mailfeed.js";
 import { summon, SummonError } from "./summon.js";
 import { startSync } from "./sources.js";
 import { calendarToday } from "./today.js";
+import { dayBounds } from "./zones.js";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "google-workspace-mcp" }, redact: ["authorization", "*.authorization", "token", "*.token"] });
 // Who is calling: the kernel's signed assertion (the kernel enforces grants).
@@ -165,11 +166,18 @@ function buildServer(): McpServer {
   server.registerTool(
     "calendar_list_events",
     {
-      description: "List calendar events (recurring series expanded into occurrences) between two ISO-8601 times. Output matches ops-mcp meeting_match's event schema, plus `owner_start`/`owner_end`: start and end converted into the owner's timezone, the value to quote to the owner (absent on an all-day event, a date).",
-      inputSchema: { start: z.string(), end: z.string(), max_results: z.number().int().min(1).max(250).default(100), account },
+      description: "List calendar events (recurring series expanded into occurrences) between two ISO-8601 times, or for `day`: one calendar date (YYYY-MM-DD) on the owner's own clock (OWNER_TIMEZONE), which the service turns into that day's bounds so nothing near midnight is missed. Output matches ops-mcp meeting_match's event schema, plus `owner_start`/`owner_end`: start and end converted into the owner's timezone, the value to quote to the owner (absent on an all-day event, a date).",
+      inputSchema: { start: z.string().optional(), end: z.string().optional(), day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("One calendar date (YYYY-MM-DD) on the owner's clock, instead of start/end: the day's events, midnight to midnight in OWNER_TIMEZONE"), max_results: z.number().int().min(1).max(250).default(100), account },
       annotations: ro,
     },
-    run("calendar_list_events", (ws, a: { start: string; end: string; max_results: number; account?: string }) => ws.listEvents(a.start, a.end, undefined, a.max_results, a.account)),
+    run("calendar_list_events", (ws, a: { start?: string; end?: string; day?: string; max_results: number; account?: string }) => {
+      if (a.day) {
+        const [start, end] = dayBounds(a.day, process.env.OWNER_TIMEZONE || "UTC");
+        return ws.listEvents(start, end, undefined, a.max_results, a.account);
+      }
+      if (!a.start || !a.end) throw new Error("give `day` (one calendar date on the owner's clock) or both `start` and `end`");
+      return ws.listEvents(a.start, a.end, undefined, a.max_results, a.account);
+    }),
   );
   server.registerTool(
     "calendar_today",

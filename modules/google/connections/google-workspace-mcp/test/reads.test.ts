@@ -62,6 +62,24 @@ describe("calendar reads: the owner-zone time", () => {
       else process.env.OWNER_TIMEZONE = prev;
     }
   });
+
+  // Google may omit the offset when it sends `timeZone`; the string must be read on the event's clock, not the server's.
+  it("an offsetless time is resolved in the event's own timezone", async () => {
+    const prev = process.env.OWNER_TIMEZONE;
+    process.env.OWNER_TIMEZONE = "UTC";
+    try {
+      const g = google([
+        { id: "bare", summary: "Athens call", start: { dateTime: "2026-11-24T10:00:00", timeZone: "Europe/Athens" }, end: { dateTime: "2026-11-24T10:30:00", timeZone: "Europe/Athens" } },
+      ]);
+      const other = (await ws(g.impl).listEvents("2026-11-24T00:00:00Z", "2026-11-25T00:00:00Z"))[0]!;
+      expect(other.start).toBe("2026-11-24T10:00:00+02:00");
+      expect(other.owner_start).toBe("2026-11-24T08:00:00+00:00");
+      expect(other.owner_end).toBe("2026-11-24T08:30:00+00:00");
+    } finally {
+      if (prev === undefined) delete process.env.OWNER_TIMEZONE;
+      else process.env.OWNER_TIMEZONE = prev;
+    }
+  });
 });
 
 describe("calendar reads: a series' recurrence", () => {

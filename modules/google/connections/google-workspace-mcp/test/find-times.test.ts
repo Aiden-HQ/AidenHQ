@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { MultiWorkspace } from "../src/accounts.js";
 import { checkTimes, findTimes, type FindTimesArgs, minutes, type PersonInput } from "../src/find-times.js";
-import { renderInZone } from "../src/zones.js";
+import { dayBounds, renderInZone } from "../src/zones.js";
 import { SCOPES } from "../src/google.js";
 
 // An account signed in before free/busy was asked for.
@@ -479,5 +479,15 @@ describe("safer calendar writes", () => {
     // Google's own 412 (changed between our read and the write) is the same refusal.
     const raced = google({ [`GET ${EV}`]: { items: [] }, [`GET ${EV}/ev1`]: ev, [`PATCH ${EV}/ev1`]: new Response("precondition", { status: 412 }) });
     expect(await new MultiWorkspace(creds(SCOPES), "primary", raced.impl).updateEvent("ev1", move, "none").catch((e) => e)).toBeInstanceOf(EventChanged);
+  });
+});
+
+describe("dayBounds: the owner's own day", () => {
+  it("a date's midnight-to-midnight window on the owner's clock, so a booking near either midnight is in its day", () => {
+    // A Los Angeles day runs 08:00Z to 08:00Z: a 4:30 p.m. booking there (00:30Z the next UTC day) is still inside it.
+    expect(dayBounds("2026-12-01", "America/Los_Angeles")).toEqual(["2026-12-01T08:00:00.000Z", "2026-12-02T08:00:00.000Z"]);
+    expect(dayBounds("2026-11-26", "Asia/Dubai")).toEqual(["2026-11-25T20:00:00.000Z", "2026-11-26T20:00:00.000Z"]);
+    // Santiago skips midnight on 2026-09-06 (clocks to 01:00): the day starts at the first minute it exists, not 00:00Z.
+    expect(dayBounds("2026-09-05", "America/Santiago")).toEqual(["2026-09-05T04:00:00.000Z", "2026-09-06T04:00:00.000Z"]);
   });
 });
