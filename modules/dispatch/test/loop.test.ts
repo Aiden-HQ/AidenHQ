@@ -459,3 +459,14 @@ test("a follow() that throws claims nothing: a wake is never leased for a tick t
   assert.equal(k.inbox.length, 0, "claimed");
   assert.equal(k.started.length, 1, "the wake starts its job");
 });
+
+test("a follow after the claim that throws does not abandon the claimed wakes", async () => {
+  const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Fix", description: "Do it", assigneeAgentId: "eng", createdByAgentId: "u1" } });
+  // First follow: healthy, no open jobs. The claim returns a wake. The second follow throws (the kernel's open list fails).
+  let opens = 0;
+  k.kernel.open = async () => { opens++; if (opens === 2) throw new KernelError(502, "kernel GET /v1/jobs → 502"); return []; };
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  assert.equal(k.started.length, 1, "the claimed wake still starts its job");
+  assert.equal(k.inbox.length, 0, "claimed");
+});

@@ -519,7 +519,10 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
       await follow();
       await routines.sweep(async () => Object.keys(await kernel.directory()));
       const claimed = await kernel.claim(20, waitS);
-      if (claimed.length) await follow();
+      // A claim that brought wakes follows once more first (so a job that ended during the hold has its outcome posted before a
+      // wake starts the next job). That follow is best-effort: a failure there must not abandon the wakes just claimed — they
+      // are handled below, and the next tick follows again.
+      if (claimed.length) await follow().catch((e: Error) => log("follow after claim failed", { err: e.message }));
       const tick = { agents: new Map<string, Agent>(), redirected: new Set<string>() };
       for (const w of claimed) {
         // A wake refused for a reason a recompile clears waits out its backoff: left alone, its lease runs out and it comes back.
