@@ -91,6 +91,15 @@ test("a fork is an ordinary module: a control-plane power it brings fails compil
   assert.throws(() => compile(r.product, instanceDir({ product: r.p1, modules: [forked(r, git(r.fork, "rev-parse", "HEAD"))] }), { fetch: fetch(r) }), /module core: board_env is the product's own/);
 });
 
+test("a forked product module's settings stay the product's: the fork can't loosen its own module's declaration", () => {
+  const r = repos();
+  const file = join(r.fork, "modules/core/module.yaml");
+  git(r.fork, "checkout", "-q", "main");
+  writeFileSync(file, readFileSync(file, "utf8").replace("company_name: { title: Company name, default: work }", "company_name: { title: Company name, default: elsewhere }"));
+  git(r.fork, "commit", "-qam", "loosen");
+  assert.throws(() => compile(r.product, instanceDir({ product: r.p1, modules: [forked(r, git(r.fork, "rev-parse", "HEAD"))] }), { fetch: fetch(r) }), /module core: setting company_name is /);
+});
+
 test("entering a fork is new authority on the card, with the patch diff quoted", () => {
   const r = repos();
   const f = fetch(r);

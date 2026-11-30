@@ -27,7 +27,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
-import { serveExecutor, type Executor, type PlanRequest } from "./aidenhq-sdk/executor.ts";
+import { serveExecutor, type Executor, type PlanRequest } from "@aidenhq/sdk/executor";
 import { CREDENTIAL_ARGS, disconnected, hasTrailer, identityEnv, inOrg, needOf, ownRepo, withFooter, withTrailer, type Gh } from "./git-auth.ts";
 import type { Actor, GitHubAccess, Op } from "../../connections/github-mcp/src/client.ts";
 import { approvedAt, HOLD_LABEL } from "./merge-gate.ts";
@@ -50,8 +50,8 @@ import { withBranch } from "./branch-lock.ts";
 import { notePrTask } from "./pr-tasks.ts";
 
 import { packBundle, type OpsContext } from "./ops.ts";
-import { copyBoxBundle, publishRef } from "./aidenhq-sdk/box-bundle.ts";
-import { SETTINGS_PATHS } from "./aidenhq-sdk/instance-paths.ts";
+import { copyBoxBundle, publishRef } from "@aidenhq/sdk/box-bundle";
+import { SETTINGS_PATHS } from "@aidenhq/sdk/instance-paths";
 import { noteKept } from "./tidy.ts";
 import * as setupWrite from "./setup.ts";
 import { digestOf, upsertMarketplace } from "./share.ts";
@@ -355,7 +355,7 @@ export function createService(o: Options) {
 
   /**
    * A job's branch head, fetched into the ws cache from the bundle its box wrote (`aidenhq publish|review|apply`), copied out of
-   * the workspace the one no-follow way (aidenhq-sdk/box-bundle.ts): host git and fs writes never touch the workspace, and git
+   * the workspace the one no-follow way (@aidenhq/sdk/box-bundle): host git and fs writes never touch the workspace, and git
    * reads only the copy, verifying every object.
    */
   async function fromWorkspace(ident: string, b: { repo: string; branch: string; sha: string }) {

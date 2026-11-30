@@ -10,7 +10,7 @@ import { openPrs, recordedOpenPrs, type OpenPr, type WarehouseRow } from "./open
 import { startPeople } from "./people.js";
 import { buildServer, refreshRegistry, type Board, type Caller } from "./mcp.js";
 import { appsExecutor } from "./executor.js";
-import { serveExecutor } from "./aidenhq-sdk/executor.js";
+import { serveExecutor } from "@aidenhq/sdk/executor";
 import { drainLoop, fileStore, flushEvents, kernelEvents } from "./aidenhq-sdk/event-send.js";
 import { createPlatform } from "./platform.js";
 import { resolveOwnImage } from "./self-image.js";

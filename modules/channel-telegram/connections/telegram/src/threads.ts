@@ -1,7 +1,7 @@
 // Which chat an owner message belongs to: a reply to an agent's message continues that chat; a leading
 // @name starts a new chat with that agent (an unknown or paused name goes to Aiden, with a note); anything else goes
 // to Aiden's daily chat.
-import { agentPaused } from "./aidenhq-sdk/agent-paused.js";
+import { agentPaused } from "@aidenhq/sdk/agent-paused";
 import type { Store } from "./store.js";
 
 export interface AgentLite {

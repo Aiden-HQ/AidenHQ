@@ -2,7 +2,7 @@
 // fails keeps the transcript cached for a retry, never delivered unseen); a voice update the kernel permanently refuses drops
 // its cached transcript instead of keeping it.
 import { afterEach, describe, expect, it } from "bun:test";
-import { KernelError } from "../src/aidenhq-sdk/kernel-client.js";
+import { KernelError } from "@aidenhq/sdk/kernel-client";
 import { startTelegramPoll } from "../src/chat.js";
 import { openStore } from "../src/store.js";
 

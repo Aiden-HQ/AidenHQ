@@ -20,7 +20,7 @@ import { kernelJwks, verifyCaller, type Caller } from "@aidenhq/sdk/caller";
 import { GitHub, GitHubRefused, parseRef } from "./github.js";
 import { Maintainer } from "./maintainer.js";
 import { graduate } from "./graduate.js";
-import { describeRepos, parseRepos } from "./aidenhq-sdk/maintained-repos.js";
+import { describeRepos, parseRepos } from "@aidenhq/sdk/maintained-repos";
 import { isModule, needQueue, reportOrgOk } from "./module-caller.js";
 import { CodeReviewReader, codeReviewRoute, type OpenPrs } from "./code-review-read.js";
 import { createAccess, GitHubNeed, needResult, withOwnerTrace, type GitHubAccess } from "./client.js";

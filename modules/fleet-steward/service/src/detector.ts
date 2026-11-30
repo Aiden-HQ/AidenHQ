@@ -4,8 +4,8 @@
 // jobs (stuck, failing and silent runs), the control plane's tasks and agents, apps-mcp (apps.read) and Alertmanager's alerts.
 import { createHash } from "node:crypto";
 import { fence } from "@aidenhq/sdk/fence";
-import type { KernelClient } from "./aidenhq-sdk/kernel-client.ts";
-import { addDays, dayStart, ownerDay, ownerZone } from "./aidenhq-sdk/owner-day.ts";
+import type { KernelClient } from "@aidenhq/sdk/kernel-client";
+import { addDays, dayStart, ownerDay, ownerZone } from "@aidenhq/sdk/owner-day";
 
 const MIN = 60_000;
 const DAY_MS = 24 * 60 * MIN;

@@ -52,6 +52,17 @@ export function openStore(path: string) {
     addDeploy: (d: Omit<Deploy, "id">) => Number(addDeploy.run(d).lastInsertRowid),
     lastDeploy: (app: string) => lastDeploy.get(app) as Deploy | undefined,
     /**
+     * The deploy of what runs now: the last record, unless that one is of another commit than the running one (a build that
+     * failed before anything started, a local app's in the build box, left the running commit in place behind it); then the
+     * running commit's newest healthy record. A later attempt at the running commit itself always speaks for it.
+     */
+    deployed: (app: string) => {
+      const last = lastDeploy.get(app) as Deploy | undefined;
+      const sha = (getRunning.get(app) as { sha: string } | undefined)?.sha;
+      if (!last || !sha || last.sha === sha) return last;
+      return (deploysOf.all(app, sha) as Deploy[]).find((d) => d.status === "healthy") ?? last;
+    },
+    /**
      * The commit whose containers are up (set when `compose up` succeeds: deploy, rollback, auto-rollback; cleared when a
      * first deploy is stopped). Not the latest deployment record, which can be a failed deploy.
      */

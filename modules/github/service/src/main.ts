@@ -27,7 +27,7 @@ import { shipRoutes } from "./ship-routes.ts";
 import { isModule } from "../../connections/github-mcp/dist/src/module-caller.js";
 import { startTidy } from "./tidy.ts";
 import { createFeed } from "./feed.ts";
-import { kernelClient } from "./aidenhq-sdk/kernel-client.ts";
+import { kernelClient } from "@aidenhq/sdk/kernel-client";
 import { kernelEvents } from "./aidenhq-sdk/event-send.ts";
 
 const env = process.env;

@@ -7,7 +7,7 @@
 // from GitHub): model text can't
 // write a marker (review-render.ts escapes `<`). Every request goes through github.ts's `guard`.
 import type { z } from "zod";
-import { withFooter } from "./aidenhq-sdk/attribution.js";
+import { withFooter } from "@aidenhq/sdk/attribution";
 import type { GitHubAccess, Op } from "./client.js";
 import type { GitHubApp } from "./github-app.js";
 import { GitHub, GitHubRefused, RESOLVE_MAX, objectRef, reviewCommentId, type Ref } from "./github.js";
