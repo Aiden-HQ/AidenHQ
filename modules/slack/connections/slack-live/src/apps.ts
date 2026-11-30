@@ -77,6 +77,18 @@ export function named(manifest: unknown, slug: string): unknown {
 }
 
 /**
+ * The sign-in app's redirect URLs besides loopback: the board's own https callback (BOARD_LAN_URL + /slack/callback), so a Connect
+ * from the board's address finishes there with no paste. Loopback stays for a board without an https address or opened by tunnel.
+ * An existing app keeps its other URLs (`onto` adds ours to its list).
+ */
+export function withBoardCallback(manifest: unknown, boardUrl?: string): unknown {
+  if (!isMap(manifest) || !boardUrl?.startsWith("https://") || !URL.canParse(boardUrl)) return manifest;
+  const oauth = isMap(manifest.oauth_config) ? manifest.oauth_config : {};
+  const urls = Array.isArray(oauth.redirect_urls) ? (oauth.redirect_urls as string[]) : [];
+  return { ...manifest, oauth_config: { ...oauth, redirect_urls: [...urls, `${new URL(boardUrl).origin}/slack/callback`] } };
+}
+
+/**
  * The manifest of an agent's dedicated app: the advanced one without what only the instance's app uses (the owner's user token
  * and events, the `/aiden` command, the PKCE sign-in). It listens for the bot's DMs and mentions and answers as itself.
  */
@@ -163,7 +175,7 @@ export function apps(store: Store, fetchImpl: typeof fetch = fetch) {
     throw new AppError(400, `${WORDS[code] ?? `Slack refused it: ${code}.`}${detail}`);
   };
   const records = installs(store);
-  const base = (part: Part, agent: boolean): unknown => (agent ? agentManifest(MANIFESTS.advanced) : MANIFESTS[part]);
+  const base = (part: Part, agent: boolean): unknown => (agent ? agentManifest(MANIFESTS.advanced) : withBoardCallback(MANIFESTS[part], process.env.BOARD_LAN_URL));
   /** The instance's app, or (with an agent key) that agent's dedicated app. */
   const status = (agent?: string): AppStatus => {
     const r = agent ? records.ofAgent(agent) : records.instance();
@@ -217,7 +229,7 @@ export function apps(store: Store, fetchImpl: typeof fetch = fetch) {
      */
     async workspaceApp(token: string): Promise<{ app_id: string; client_id: string; url: string }> {
       if (!CONFIG_TOKEN.test(token)) throw new AppError(400, "That isn't an App Configuration Token: paste the Access Token (it starts xoxe.xoxp-).");
-      const manifest = MANIFESTS.basic;
+      const manifest = withBoardCallback(MANIFESTS.basic, process.env.BOARD_LAN_URL);
       const r = await call("apps.manifest.create", token, { manifest: JSON.stringify(named(manifest, slugOf(process.env.INSTANCE_NAME || process.env.OWNER_NAME))) });
       const id = String(r.app_id ?? "");
       const clientId = typeof r.credentials?.client_id === "string" ? r.credentials.client_id : "";

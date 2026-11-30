@@ -532,14 +532,14 @@ an `ops/setup.sh` host.
 Sign-ins started on the board (Lightdash, Jira, Grafana Cloud, ClickHouse, Primer, HubSpot) return to the board's own https
 address (`BOARD_LAN_URL`) when you press Connect (Settings, Connections, or the module's page) from it: approve in the tab that
 opens; the tab returns to the board and the dialog turns Connected by itself. HubSpot's client is one you make by hand, so its
-setup steps show the callback to list. Glean and Slack, whose clients take only a loopback address, and every sign-in on a board
+setup steps show the callback to list. Glean, whose client takes only a loopback address, and every sign-in on a board
 without an https address, return to `http://localhost:3121/<id>/callback` (RFC 8252): your browser shows a page that can't load;
 copy its full address, paste it into the Connect dialog and press **Finish**. A loopback redirect isn't subject to a company's
 domain allowlist. If a company blocks the board's https name (Atlassian can), the dialog's **Use the paste way** starts the
 loopback sign-in instead. The address holds a one-time code that is good for about ten minutes and only with this sign-in.
 Through the tunnel below the page loads and the sign-in finishes by itself.
 
-`BOARD_LAN_URL` is set by `ops/setup.sh` to the tailnet name, the public front door or the Cloudflare name. Slack signs in with PKCE and a loopback redirect (no secret); Google uses a Desktop client, so it also returns to loopback and is pasted back. A vendor
+`BOARD_LAN_URL` is set by `ops/setup.sh` to the tailnet name, the public front door or the Cloudflare name. Slack signs in with PKCE (no secret): its app lists the board's https callback beside loopback, so a new sign-in from a named board finishes there, and an app made before keeps loopback; Google uses a Desktop client, so it also returns to loopback and is pasted back. A vendor
 that needs a client you make by hand (HubSpot) shows its exact redirect URL, with a copy button, on its setup page. A
 board without an https address (local exposure with no Tailscale) signs every sign-in, Google included, in through a tunnel: on your laptop run
 `ssh -N -L 3121:127.0.0.1:3121 -L 3120:127.0.0.1:3120 <you>@<host>`, sign in at `http://localhost:3120`, open

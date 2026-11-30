@@ -38,6 +38,15 @@ it("treats a vendor that refuses an IP address per vendor, by exposure", () => {
   expect(via("register", "public")).toBe("callback"); // a registering vendor takes the exact URI it was given
 });
 
+it("signs Slack in on the callback once its app lists it: new sign-ins on a named board, loopback for IPs and for apps made before", () => {
+  // Slack: preregistered + named_host; its app manifest lists the board callback beside loopback.
+  expect(via("preregistered", "tailscale", { namedHost: true })).toBe("callback");
+  expect(via("preregistered", "cloudflare", { namedHost: true })).toBe("callback");
+  expect(via("preregistered", "public", { namedHost: true })).toBe("loopback");
+  expect(via("preregistered", "tailscale", { namedHost: true, signedBefore: true })).toBe("loopback"); // an app made before lists loopback only
+  expect(via("preregistered", "local", { namedHost: true })).toBe("loopback");
+});
+
 it("lands a sign-in from the tunnel on the board itself, never on a name this browser may not reach", () => {
   for (const r of ["register", "preregistered", "loopback"] as const) expect(via(r, "tailscale", { host: "localhost:3121" })).toBe("loopback");
 });
