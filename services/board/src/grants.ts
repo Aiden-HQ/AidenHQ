@@ -1,5 +1,5 @@
 // The grants table setup writes on the host (config/grants/grants.json), {agents: {<agent id>: {key, roles, tools}}}, never
-// Paperclip metadata, which agents can edit. Who is calling comes from the kernel's caller assertion (aidenhq-sdk/caller.ts).
+// Paperclip metadata, which agents can edit. Who is calling comes from the kernel's caller assertion (@aidenhq/sdk/caller).
 import { readFileSync, statSync, type Stats } from "node:fs";
 
 /** One agent's grants-table entry. `models`, `graded` and `rev` are for the kernel's gateway and the grader. */
