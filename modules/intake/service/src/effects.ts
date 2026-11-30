@@ -2,7 +2,7 @@
 // already done (effects) is never sent again, and a write whose answer was lost is retried with the same key, which the kernel
 // makes a no-op (a task's `source`, a comment's `key`, a close of a closed task). A refusal the kernel means for good (400, 403,
 // 404, 422) drops that write and is logged; anything else stays for the next pass.
-import { sendEvents, type SourceEventLike } from "./aidenhq-sdk/event-send.ts";
+import { sendEvents, type SourceEventLike } from "@aidenhq/sdk/event-send";
 import { queueJudgment, type Ev } from "./rules.ts";
 import type { Store } from "./store.ts";
 

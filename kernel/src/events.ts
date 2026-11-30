@@ -45,6 +45,8 @@ export const LIVE_DEADLINE_MS = 10_000, SWEEP_MS = 60_000;
 /** The release key of a held event handed back to the routines (events-store.ts: code readers skip it). */
 export const REOFFER = "reoffer";
 /** The legacy event router's tables (before the event log): their presence stops the log from starting. */
+/** How long a reader's gap flag stays: the Fleet Steward reports a gap seen within this day. */
+const GAP_KEEP_MS = 24 * 3600_000;
 const LEGACY = ["event_queue", "event_batches", "event_log", "event_log_pruned", "event_readers"];
 /** How many scan windows one read walks before it answers an empty page (a sparse reader's catch-up). */
 const WINDOWS = 20;
@@ -262,8 +264,20 @@ export function createEvents(o: {
       active = true;
       return true;
     },
-    /** Every declared reader's row, created where it starts (a paused routine's too), so its cursor is kept from install. */
-    async sync(): Promise<void> { for (const r of declared()) await row(r); },
+    /**
+     * Every declared reader's row, created where it starts (a paused routine's too), so its cursor is kept from install. Rows of
+     * readers no config declares any more go with their ranges, and a gap older than GAP_KEEP_MS clears (the Steward reports a
+     * gap within that day, so it has seen it).
+     */
+    async sync(): Promise<void> {
+      for (const r of declared()) await row(r);
+      // The keep list is read right here, after the last await: a declaration that changed meanwhile has its row already. An
+      // unreadable config reads as empty (the watched files fall back to {} mid-rewrite): it drops nothing.
+      const keep = declared().map((r) => r.id);
+      if (!keep.length || !Object.keys(o.grants().agents ?? {}).length) return;
+      const stale = await store.call<string[]>("reader.tidy", { keep, gapsBefore: now() - GAP_KEEP_MS });
+      if (stale.length) log("events: readers no longer declared were dropped", { readers: stale });
+    },
 
     /**
      * A batch of source events from `module`. Refuses the whole batch with 503 before activation, 403 when it names a connection

@@ -21,7 +21,7 @@ import { openStore } from "./store.js";
 import { postMessage, transportSend, type SlackConfig } from "./send.js";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { serveExecutor } from "@aidenhq/sdk/executor";
-import { drainLoop, flushEvents, kernelEvents } from "./aidenhq-sdk/event-send.js";
+import { drainLoop, flushEvents, kernelEvents } from "@aidenhq/sdk/event-send";
 import { SourceStore } from "@aidenhq/sdk/source-store";
 import { primaryTeam, reconcileSince, replayQueue, slackApi as relayApi, slackTee, startGapSync, type Workspaces } from "./sources.js";
 import { attest, postedByAgent, relayWrites, summon, SummonError } from "./summon.js";

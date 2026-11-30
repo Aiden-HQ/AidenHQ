@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import type { Logger } from "pino";
 import { chatKind, classify, formatted, isMuted, ownerAuthored, SCOPE_TD, scopeOf, storesChat, type ChatKind, type Scope, type ScopeSettings } from "./filter.js";
-import { sendEvents } from "./aidenhq-sdk/event-send.js";
+import { sendEvents } from "@aidenhq/sdk/event-send";
 import type { Kernel, SourceEvent } from "./kernel.js";
 import { fullContent } from "./rich.js";
 import { contentRow, DDL, editedRow, messageRow, reactionRow, senderId, tombstone, userRow, writeRow, type WarehouseItem } from "./sources.js";
