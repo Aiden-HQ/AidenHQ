@@ -79,6 +79,7 @@ export async function sweep(repo: string, o: {
         const u = await o.actor.rest("GET", `/repos/${repo}/pulls?state=open&${q}`, undefined, { background: true, deadline: end }).catch(() => undefined);
         if (!u || u.status >= 300 || !Array.isArray(u.body) || u.body.length > 0) return "in use"; // only a real empty list says unused
       }
+      if (o.stopped?.()) return "stopped: ship hung up";
       const m = await o.actor.mutate("UPDATE_REFS", { input: { repositoryId: id, refUpdates: [{ name: `refs/heads/${branch}`, beforeOid: tip, afterOid: "0".repeat(40) }] } }, { deadline: end }); // a write queued past the deadline fails rather than landing late
       const err = m.status >= 300 ? `GitHub ${m.status}` : m.body?.errors?.[0]?.message;
       return err ? (/expected|oid|stale|not match/i.test(String(err)) ? "moved" : `refused: ${String(err).slice(0, 150)}`) : undefined;

@@ -168,10 +168,10 @@ export function shipRoutes(o: {
         if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !o.allowed(repo)) return send(res, 403, { error: `ship may not sweep ${repo.slice(0, 200)}` }), true;
         // The sweep's actor reads and deletes: one identity for the whole sweep (docs/design/github-identity.md).
         try {
-          const actor = await o.actorFor(repo, "branch_sweep");
           // Ship hung up (it gave up, or restarted for a pause): no further delete starts.
-          let gone = false;
+          let gone = res.destroyed;
           res.on("close", () => { if (!res.writableFinished) gone = true; });
+          const actor = await o.actorFor(repo, "branch_sweep");
           return send(res, 200, await sweep(repo, { stopped: () => gone, graphql: (q, v) => actor.graphql(q, v, { background: true }), actor: { rest: actor.rest, mutate: actor.mutate }, log: o.log })), true;
         }
         catch (e) { return send(res, 200, { thrown: { message: String((e as Error).message ?? e).slice(0, 500) } }), true; }

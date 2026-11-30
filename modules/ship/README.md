@@ -59,7 +59,7 @@ The Fleet page (Fleet sidebar, a module view the `ship` connection serves as `ui
   The task closes once the PR reads merged.
 - **Branch sweep.** Once a day (not on events; the last run is kept in `sweep.json`, since every apply restarts ship), for each repo
   ship works, github deletes the head branches of closed or merged PRs when that loses nothing. A repo opts in with GitHub's own
-  "Automatically delete head branches" (repos the fleet creates have it on); with it off, nothing is read past one query. A branch
+  "Automatically delete head branches" (repos the fleet creates have it on, set right after creation: if GitHub refuses that to the connected account, it is logged and the owner turns it on); with it off, nothing is read past one query. A branch
   goes only when it is in the repo itself (never a fork's), not the default branch, no open PR uses it as a head or a base, and its
   tip is the head of a closed or merged PR from it. The delete is bound to that tip (a compare-and-swap) after the open PRs are read
   again under the branch lock, so a push or a new PR in between keeps it. GitHub keeps the PR's head (`refs/pull/<n>/head`, "Restore
