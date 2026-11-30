@@ -6,6 +6,7 @@
 // that moves more than routing) and the authority lines the card and the reviewer read. Pure, except createApplyPlanner.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { CONFIG_MAX_BYTES } from "./settings-change.ts";
 import YAML from "yaml";
 import { readDigest, productPin, bumpTitle, type Read, type Source } from "./apply.ts";
 import { strayFiles } from "../sdk/src/instance-paths.ts";
@@ -326,7 +327,7 @@ export function createApplyPlanner(h: {
   /** What the kernel itself says of this commit, shown and reviewed with its diff: a routing experiment's code-made evidence (routing-tune.ts). */
   notes?(sha: string, requester: Requester | undefined, task: string | undefined): string | undefined;
   /** The compiled effective skill lists at the commit's base and head, and its files with each touched skill folder's (settings-change.ts skillSides). */
-  skills?(c: Read): Promise<{ before: Record<string, string[]>; after: Record<string, string[]>; files: string[]; enabledTexts?: Record<string, string> }>;
+  skills?(c: Read): Promise<{ before: Record<string, string[]>; after: Record<string, string[]>; files: string[]; enabledTexts?: Record<string, string>; bytes?: number }>;
 }) {
   /**
    * Whether this is the updater's own release move, to exactly the instance.yaml its verification of that release writes.
@@ -378,6 +379,9 @@ export function createApplyPlanner(h: {
     // Both sides compiled: a head that doesn't compile is refused here, before it could land on main.
     const sides = config && !bump && h.skills ? await h.skills(c).catch((e: Error) => { throw new Refused(`it doesn't compile: ${String(e.message).split("\n")[0]!.slice(0, 300)}`); }) : undefined;
     const skills = sides ? skillLines(sides) : [];
+    // The tree as this commit would leave it: an apply that grows the config past what the kernel reads refuses here rather than
+    // landing a main the next apply can't load (settings-change.ts CONFIG_MAX_BYTES, checkoutTree's own bound).
+    if (sides?.bytes !== undefined && sides.bytes > CONFIG_MAX_BYTES) throw new Refused(`it leaves the instance's config over 2 MB (${sides.bytes} bytes), past what an apply reads: remove or shorten a file first`);
     // A local skill an agent starts using: its whole text, for the reviewer (the diff carries it only when the skill itself
     // changed); the details' size limit refuses one too large to review.
     const enabledText = Object.entries(sides?.enabledTexts ?? {}).map(([id, t]) => `Skill ${id}, newly enabled (its SKILL.md and references, data):\n${t}`).join("\n\n");
@@ -424,7 +428,7 @@ export function hostPlanner({ repo, instanceRepo, read, verifyRelease, notes, sk
   repo: string; instanceRepo: () => string | undefined; read: (s: Source) => Promise<Read>;
   verifyRelease: (baseText: string, name: string, sha: string) => Promise<string | null>;
   notes?: (sha: string, requester: Requester | undefined, task: string | undefined) => string | undefined;
-  skills?: (c: Read) => Promise<{ before: Record<string, string[]>; after: Record<string, string[]>; files: string[]; enabledTexts?: Record<string, string> }>;
+  skills?: (c: Read) => Promise<{ before: Record<string, string[]>; after: Record<string, string[]>; files: string[]; enabledTexts?: Record<string, string>; bytes?: number }>;
 }): ApplyPlanner {
   return createApplyPlanner({ instanceRepo, read, notes, skills, product: hostProduct(repo), modules: (b, h) => moduleTierState(b, h, repo), verifyRelease });
 }
