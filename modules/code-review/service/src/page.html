@@ -260,7 +260,6 @@
       ov = await tool("code_review_overview", {});
       // A poll answers late: if the owner has since started typing or editing, the data is kept and the page is drawn at the next change, not over his input.
       if (polled && editing()) return;
-      $("lists").replaceChildren(...Object.entries(ov.engines).map(([k, e]) => h("datalist", { id: `models-${k}` }, ...e.models.map((m) => h("option", { value: m })))));
       render();
       // Opened at an address (#/reviews/r/<run>, #/reviews/b/<batch>, #/reviews/<tab>): the host says which, once.
       const at = String(ctx?.route ?? "").split("/");
@@ -303,9 +302,7 @@
       const e = ov.engines[c.engine] ?? Object.values(ov.engines)[0];
       const swap = (v) => onChange(list.map((x, j) => (j === i ? { engine: v, model: ov.engines[v].models[0], effort: ov.engines[v].efforts.includes(x.effort) ? x.effort : "medium", ...(x.mandatory ? { mandatory: true } : {}) } : x)));
       const set = (patch) => onChange(list.map((x, j) => (j === i ? { ...x, ...patch } : x)));
-      const model = h("input", { type: "text", value: c.model, ariaLabel: `${label} ${i + 1} model`, autocomplete: "off", spellcheck: false, className: "model" });
-      model.setAttribute("list", `models-${c.engine}`);
-      model.addEventListener("change", () => { const v = model.value.trim(); soon(() => set({ model: v })); });
+      const model = modelPicker({ label: `${label} ${i + 1} model`, value: c.model, models: e.models, suggested: e.models[0], custom: true, className: "model", onChange: (v) => set({ model: v }) });
       box.append(h("div", { className: "combo" },
         select(Object.entries(ov.engines).map(([k, v]) => [k, v.label]), c.engine, swap, `${label} ${i + 1} engine`), model,
         select(e.efforts.map((x) => [x, x]), c.effort, (x) => set({ effort: x }), `${label} ${i + 1} effort`),
@@ -473,8 +470,7 @@
       }
       const cant = catalog.options.filter((o) => o.unavailable);
       if (cant.length) list.append(h("div", { className: "lens" }, h("h4", { textContent: "Can't run on this repo" }), ...cant.map(opt)));
-      const model = h("input", { type: "text", value: form.model, placeholder: "Each check's own model", ariaLabel: "Review model", autocomplete: "off", spellcheck: false });
-      model.setAttribute("list", "models-codex"); model.addEventListener("change", () => { form.model = model.value.trim(); soon(render); });
+      const model = modelPicker({ label: "Review model", value: form.model, models: ov.engines.codex.models, suggested: ov.engines.codex.models[0], none: "Each check's own model", custom: true, onChange: (v) => { form.model = v; render(); } });
       const run = btn("Run review", async () => {
         run.disabled = true;
         try {

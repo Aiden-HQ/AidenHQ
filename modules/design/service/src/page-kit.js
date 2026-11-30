@@ -144,6 +144,112 @@ const editor = (k) => {
 // One labelled field of a drawer: help label, editor, then a meta line (default, overridden mark, reset).
 const fld = (label, text, more, ed, ...meta) => h("div", { className: "fld" }, h("div", { className: "fl" }, help(label, text, more)), ed, h("div", { className: "meta" }, ...meta.filter((m) => m)));
 const linkBtn = (text, fn) => { const b = h("button", { type: "button", className: "link", textContent: text }); b.addEventListener("click", fn); return b; };
+// The model picker, the twin of the board's ModelPicker.tsx: a trigger showing the model's plain name over its id, and a searchable list under it
+// (a popover, so a card or dialog can't clip it): Recommended first, then by provider, a "Suggested" tag, a check on the current row, a count footer,
+// arrows + Enter + Escape. modelPicker({ label, value, models, onChange, recommended, suggested, none, custom, name }) returns the element.
+//   models       ids, or { id, name?, provider?, meta? } (a name and provider are made from the id when absent)
+//   recommended  ids listed first (default: all of models); the rest are grouped by provider
+//   suggested    the id that carries the "Suggested" tag
+//   none         words for "no model" (a first row that picks ""; the trigger says them while the value is blank)
+//   custom       a typed id that is not listed can be used as it is (a "Use ..." row)
+//   name         the name of the hidden input that carries the chosen id (for a page that submits a form)
+// onChange(id) runs on a pick.
+const MP_WORDS = { gpt: "GPT", glm: "GLM", deepseek: "DeepSeek", openai: "OpenAI", qwen: "Qwen", llm: "LLM", ai: "AI" };
+const MP_VENDORS = { openai: "OpenAI", deepseek: "DeepSeek", "x-ai": "xAI", "meta-llama": "Meta", mistralai: "Mistral", moonshotai: "Moonshot AI", "z-ai": "Z.ai" };
+const mpShort = (id) => String(id ?? "").replace(/^~/, "");
+// "~openai/gpt-6.2-sol-latest" -> "GPT 6.2 Sol"; "claude-opus-4-7" -> "Claude Opus 4.7".
+const mpName = (id) => mpShort(id).split("/").pop().split(":")[0].replace(/-latest$/, "").split("-").reduce((out, w) => {
+  if (/^\d{1,2}$/.test(w) && /^\d+(\.\d+)*$/.test(out[out.length - 1] ?? "")) out[out.length - 1] += `.${w}`; else out.push(w);
+  return out;
+}, []).map((w) => MP_WORDS[w.toLowerCase()] ?? w.replace(/^./, (c) => c.toUpperCase())).join(" ");
+const mpProvider = (id) => { const v = mpShort(id).split("/"); return v.length > 1 ? MP_VENDORS[v[0]] ?? v[0].replace(/^./, (c) => c.toUpperCase()) : ""; };
+let mpN = 0, mpOpen = null;
+// A manual popover stays open by itself: the open picker closes on a press elsewhere, a scroll or resize of the page, and when the frame loses focus.
+addEventListener("pointerdown", (e) => { if (mpOpen && !mpOpen.has(e.target)) mpOpen.close(false); }, true);
+addEventListener("resize", () => mpOpen?.close(false));
+addEventListener("blur", () => mpOpen?.close(false));
+addEventListener("scroll", (e) => { if (mpOpen && !mpOpen.has(e.target)) mpOpen.close(false); }, true);
+const modelPicker = (k) => {
+  const uid = `mp${++mpN}`;
+  const rows = (k.models ?? []).map((m) => (typeof m === "string" ? { id: m } : m)).map((m) => ({ ...m, name: m.name ?? mpName(m.id), provider: m.provider ?? mpProvider(m.id) }));
+  const rec = new Set(k.recommended ?? rows.map((r) => r.id));
+  const info = (id) => rows.find((r) => r.id === id) ?? { id, name: mpName(id), provider: mpProvider(id) };
+  let value = k.value ?? "", query = "", act = 0, items = [];
+  const trigger = h("button", { type: "button", className: "mp-trigger" });
+  trigger.setAttribute("aria-haspopup", "listbox"); trigger.setAttribute("aria-expanded", "false"); trigger.setAttribute("aria-controls", `${uid}-list`);
+  const field = h("input", { type: "hidden", name: k.name ?? "" });
+  const paint = () => {
+    const cur = value ? info(value) : null, none = k.none ?? "Choose a model";
+    trigger.replaceChildren(h("span", { className: "mp-tn" }, h("b", { className: cur ? "" : "mp-none", textContent: cur ? cur.name : none }), cur ? h("span", { textContent: mpShort(value) }) : null), h("span", { className: "mp-chev", ariaHidden: "true" }));
+    trigger.setAttribute("aria-label", `${k.label}: ${cur ? cur.name : none}`);
+    field.value = value;
+  };
+  const input = h("input", { type: "text", className: "mp-q", placeholder: "Search by name, id or provider", ariaLabel: "Search models", autocomplete: "off", spellcheck: false });
+  input.setAttribute("role", "combobox"); input.setAttribute("aria-controls", `${uid}-list`); input.setAttribute("aria-expanded", "true");
+  const list = h("ul", { className: "mp-list", id: `${uid}-list`, role: "listbox", ariaLabel: k.label });
+  const foot = h("span", {});
+  const panel = h("div", { className: "mp-panel" }, h("div", { className: "mp-search" }, h("span", { className: "mp-mag", ariaHidden: "true" }), input), list, h("div", { className: "mp-foot" }, foot));
+  panel.setAttribute("popover", "manual");
+  const mark = (scroll) => {
+    [...list.querySelectorAll(".mp-opt")].forEach((li, i) => { li.dataset.active = String(i === act); });
+    const li = list.querySelector(`#${uid}-o${act}`);
+    if (li) { input.setAttribute("aria-activedescendant", li.id); if (scroll) li.scrollIntoView({ block: "nearest" }); } else input.removeAttribute("aria-activedescendant");
+  };
+  const build = () => {
+    const q = query.trim().toLowerCase(), typed = query.trim(), hit = rows.filter((r) => !q || `${r.name} ${r.id} ${r.provider}`.toLowerCase().includes(q));
+    const groups = [{ title: "Recommended", rs: hit.filter((r) => rec.has(r.id)) }], by = new Map();
+    for (const r of hit.filter((x) => !rec.has(x.id))) by.set(r.provider || "Other", [...(by.get(r.provider || "Other") ?? []), r]);
+    for (const p of [...by.keys()].sort()) groups.push({ title: p, rs: by.get(p) });
+    items = [];
+    if (k.none && !q) items.push({ id: "", label: k.none, none: true });
+    for (const g of groups) for (const r of g.rs) items.push({ ...r, group: g.title });
+    if (k.custom && typed && !rows.some((r) => r.id === typed)) items.push({ id: typed, label: `Use "${typed}"`, custom: true });
+    act = q ? 0 : Math.max(0, items.findIndex((i) => i.id === value));
+    const kids = []; let last = null;
+    items.forEach((it, i) => {
+      if (it.group && it.group !== last) { kids.push(h("li", { className: "mp-head", role: "presentation", textContent: it.group })); last = it.group; }
+      const on = !it.custom && it.id === value;
+      const li = h("li", { className: "mp-opt", id: `${uid}-o${i}`, role: "option" }, h("span", { className: "mp-check" }, on ? h("span", { className: "mp-tick" }) : null),
+        ...(it.label ? [h("span", { className: it.none ? "mp-nm mp-none" : "mp-nm", textContent: it.label })]
+          : [h("span", { className: "mp-nm", textContent: it.name }), it.id === k.suggested ? h("i", { className: "mp-sug", textContent: "Suggested" }) : null, h("span", { className: "mp-id", textContent: mpShort(it.id) }), it.meta ? h("span", { className: "mp-meta", textContent: it.meta }) : null]));
+      li.setAttribute("aria-selected", String(on));
+      li.addEventListener("pointermove", () => { if (act !== i) { act = i; mark(false); } });
+      li.addEventListener("click", () => pick(it.id));
+      kids.push(li);
+    });
+    if (!items.length) kids.push(h("li", { className: "mp-empty", role: "presentation", textContent: `No model matches "${typed}".` }));
+    list.replaceChildren(...kids);
+    const n = items.filter((i) => !i.label).length;
+    foot.textContent = `${n} model${n === 1 ? "" : "s"}`;
+    mark(true);
+  };
+  const place = () => {
+    const b = trigger.getBoundingClientRect(), vw = innerWidth, vh = innerHeight, narrow = vw <= 560, w = narrow ? vw - 16 : Math.min(560, vw - 16);
+    const below = vh - b.bottom, down = below >= 300 || below >= b.top, room = Math.max(160, (down ? below : b.top) - 8);
+    Object.assign(panel.style, { width: `${w}px`, left: `${narrow ? 8 : Math.max(8, Math.min(b.left, vw - w - 8))}px`, maxHeight: `${Math.min(room, 420)}px`, top: down ? `${b.bottom + 4}px` : "auto", bottom: down ? "auto" : `${vh - b.top + 4}px` });
+  };
+  const isOpen = () => panel.matches(":popover-open");
+  const close = (refocus) => {
+    if (!isOpen()) return;
+    panel.hidePopover(); trigger.setAttribute("aria-expanded", "false"); if (mpOpen?.close === close) mpOpen = null; if (refocus) trigger.focus();
+  };
+  const open = () => {
+    mpOpen?.close(false); mpOpen = { close, has: (n) => panel.contains(n) || trigger.contains(n) }; query = ""; input.value = ""; build(); place();
+    panel.showPopover(); trigger.setAttribute("aria-expanded", "true"); input.focus(); mark(true);
+  };
+  const pick = (id) => { value = id; paint(); close(true); k.onChange?.(id); };
+  trigger.addEventListener("click", () => (isOpen() ? close(true) : open()));
+  trigger.addEventListener("keydown", (e) => { if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (!isOpen()) open(); } });
+  input.addEventListener("input", () => { query = input.value; build(); });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (items.length) { act = (act + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length; mark(true); } }
+    else if (e.key === "Enter") { e.preventDefault(); if (items[act]) pick(items[act].id); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
+    else if (e.key === "Tab") close(false);
+  });
+  paint();
+  return h("div", { className: `mp${k.className ? ` ${k.className}` : ""}` }, trigger, field, panel);
+};
 // Handshake with the host, then the page's own first load. The host context says where the page was opened (hostContext.route: the part of the address after the page's own).
 const start = async (name, load) => {
   const init = await send("ui/initialize", { appInfo: { name, version: "1" }, appCapabilities: {}, protocolVersion: "2026-01-26" });
