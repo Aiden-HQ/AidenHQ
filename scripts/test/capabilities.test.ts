@@ -117,3 +117,7 @@ test("a module's endpoints are its own services: never another module's, an addr
   // A service named like another module's: the kernel resolves the name by label, so it would take that module's traffic.
   assert.throws(() => compileTwin((d) => Object.assign(d, { isolation: "trusted", services: { run: { "a-mcp": { image: DIGEST } } } }), ["a"]), /the service name a-mcp is already module a's/);
 });
+
+test("a service a module declares but doesn't run keeps its names: another module's running service can't answer to them", () => {
+  assert.throws(() => compileTwin((d) => Object.assign(d, { isolation: "trusted", settings: { mode: { title: "Mode", default: "off" } }, services: { run: { "a-mcp": { image: DIGEST, when: { mode: "on" } } } } }), ["a"]), /the service name a-mcp is already module a's/);
+});

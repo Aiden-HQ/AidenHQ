@@ -1307,6 +1307,12 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     }
   }
   for (const k of Object.keys(compose.services)) if (!serviceModule[k] && claimed[k]) fail(`module ${claimed[k]}: the service name ${k} is a root service's`);
+  // A service a module declares but doesn't run now (its `when:`) keeps its names too: its endpoints may name it (ownEndpoint),
+  // so no other module's service or a root service answers to them.
+  for (const name of enabled) for (const svc of Object.keys(all.get(name)!.def.services?.run ?? {})) for (const n of new Set([svc, svc.startsWith(`${name}-`) ? svc : `${name}-${svc}`])) {
+    if ((claimed[n] && claimed[n] !== name) || n in (base.services ?? {})) fail(`module ${name}: the service name ${n} is already ${claimed[n] && claimed[n] !== name ? `module ${claimed[n]}'s` : "a root service's"}`);
+    claimed[n] = name;
+  }
   // One host port, one owner: the product's compose, the modules', the gate, the kernel's sign-in listener and the apps.
   checkPorts([base, compose], [[GATE_PORT, "gate"], [AUTH_PORT, "the kernel's sign-in listener"], ...(edge?.gate?.test_listener ? [[TEST_LISTENER_PORT, "the gate's test listener"] as [number, string]] : []), ...[...instanceAppDefs, ...apps].filter((a) => Number.isInteger(a.port)).map((a): [number, string] => [a.port, `app ${a.name}`])]);
 
