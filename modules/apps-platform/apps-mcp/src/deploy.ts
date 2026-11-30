@@ -65,6 +65,8 @@ export const SAME_COMMIT = "same-commit redeploy";
 /** Why a same-commit redeploy (redeploy) withholds the app's routes until it is recorded healthy. */
 export const ANONYMOUS_PENDING = "redeploying for the apps node's sign-in: its anonymous setting is unverified";
 
+/** What a build_failed record says when the attempt started nothing: the running containers are as they were (runPlan reads it). */
+export const NOTHING_STARTED = "nothing was started, the running revision is unchanged";
 /** A local module's app service the build box couldn't build: the deploy records it as the commit's build_failed. */
 class BuildFailed extends Error {
   constructor(readonly sha: string, message: string) { super(message); }
@@ -299,7 +301,7 @@ export function createEngine(d: Deps) {
       // A build the box failed before anything started: recorded as the commit's build_failed, the running app left as it is.
       if (next.untouched) {
         const r: Result = { sha: next.sha, status: "build_failed", images: next.images };
-        await record(app, r, o.by, `${next.err ?? "the build failed"}; nothing was started, the running revision is unchanged`);
+        await record(app, r, o.by, `${next.err ?? "the build failed"}; ${NOTHING_STARTED}`);
         return r;
       }
       // Healthy is not enough: the light checks (a page that renders styled, an agent API that answers) must pass too. A
@@ -385,7 +387,7 @@ export function createEngine(d: Deps) {
       const back = await apply(app, prev.sha);
       if (back.untouched) {
         const r: Result = { sha: back.sha, status: "build_failed", images: back.images };
-        await record(app, r, o.by, `rollback could not build: ${back.err ?? ""}; nothing was started, the running revision is unchanged`);
+        await record(app, r, o.by, `rollback could not build: ${back.err ?? ""}; ${NOTHING_STARTED}`);
         return r;
       }
       // A failed `up` may have replaced only some containers: stop it all, as the deploy path does.

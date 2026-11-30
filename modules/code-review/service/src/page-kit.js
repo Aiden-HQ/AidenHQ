@@ -253,10 +253,11 @@ const modelPicker = (k) => {
   };
   const place = () => {
     const v = viewport(), b = trigger.getBoundingClientRect(), vw = v.width, narrow = vw <= 560, w = narrow ? vw - 16 : Math.min(560, vw - 16);
-    // Room under the trigger down to what is visible, and above it up to the top of it; open where the panel fits (300px), else on
+    // Room under the trigger down to what is visible, and above it up to the top of it (a trigger a keyboard covers counts as at the
+    // slice's bottom edge, so the panel sits in the visible part); open where the panel fits (300px), else on
     // the larger side, never past the visible edge.
-    const below = v.bottom - b.bottom - 8, above = b.top - v.top - 8, down = below >= 300 || below >= above, room = Math.max(160, down ? below : above);
-    Object.assign(panel.style, { width: `${w}px`, left: `${narrow ? 8 : Math.max(8, Math.min(b.left, vw - w - 8))}px`, maxHeight: `${Math.min(room, 420)}px`, top: down ? `${b.bottom + 4}px` : "auto", bottom: down ? "auto" : `${innerHeight - b.top + 4}px` });
+    const below = v.bottom - b.bottom - 8, edge = Math.min(b.top, v.bottom), above = edge - v.top - 8, down = below >= 300 || below >= above, room = Math.max(160, down ? below : above);
+    Object.assign(panel.style, { width: `${w}px`, left: `${narrow ? 8 : Math.max(8, Math.min(b.left, vw - w - 8))}px`, maxHeight: `${Math.min(room, 420)}px`, top: down ? `${b.bottom + 4}px` : "auto", bottom: down ? "auto" : `${innerHeight - edge + 4}px` });
   };
   // After the host's page moved (its scroll, a resize), an open picker stays only while its trigger is in the visible slice: with the
   // trigger scrolled out, a panel clamped to the edge would sit by nothing and a later Enter would pick a model the owner can't see.

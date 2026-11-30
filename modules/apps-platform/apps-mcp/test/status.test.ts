@@ -268,7 +268,7 @@ describe("app_run plan", () => {
       { registryPath, modulesRegistryPath: join(dir, "apps.modules.yaml"), appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir } },
       { warn: () => {}, info: () => {} },
     );
-    const row = (sha: string, status: string, by = "auto-deploy") => p.store.addDeploy({ app: "notes", sha, images_json: "[]", by, at: 1, status, detail: "" });
+    const row = (sha: string, status: string, by = "auto-deploy", detail = "") => p.store.addDeploy({ app: "notes", sha, images_json: "[]", by, at: 1, status, detail });
     row("a".repeat(40), "healthy");
     const bad = row("b".repeat(40), "healthy");
     p.store.setRunning("notes", "b".repeat(40));
@@ -277,7 +277,10 @@ describe("app_run plan", () => {
     p.store.disqualify(bad, "unhealthy on 4 probes");
     await expect(p.runPlan(p.find("notes")!, "migrate")).rejects.toThrow(/failed its post-deploy checks/);
     // A later attempt at the same commit that built nothing doesn't speak for what runs: the disqualified record still does.
-    row("b".repeat(40), "build_failed");
+    row("b".repeat(40), "build_failed", "auto-deploy", "nothing was started, the running revision is unchanged");
     await expect(p.runPlan(p.find("notes")!, "migrate")).rejects.toThrow(/failed its post-deploy checks/);
+    // One whose `up` failed part-way may have replaced containers: it speaks for what runs.
+    row("b".repeat(40), "build_failed", "auto-deploy", "up failed; containers: web exited");
+    await expect(p.runPlan(p.find("notes")!, "migrate")).rejects.toThrow(/build_failed/);
   });
 });
