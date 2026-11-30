@@ -16,7 +16,7 @@ export type Grant = { connection: string; resources: string[] | "*" };
  * A page: rows after `after` up to `through` (the range's fixed tail, or the log's), scanning at most `scan` rows, returning at
  * most `events` rows or `bytes` of body. `code`: a code reader (sees held rows, flagged; never a summons' re-offer of one).
  */
-export type PageArgs = { reader?: string; after: number; through?: number; grants: Grant[]; kinds?: string[]; sel: Selector; code: boolean; scan: number; events: number; bytes: number };
+export type PageArgs = { after: number; through?: number; grants: Grant[]; kinds?: string[]; sel: Selector; code: boolean; scan: number; events: number; bytes: number };
 export type PageOut = { rows: Row[]; next: number; more: boolean; tail: number; scanned: number; matched_bytes: number };
 export type ReaderRow = { reader: string; sel: string | null; acked: number; at: number; gap_at: number | null; gap_why: string | null; skipped: number };
 export type RangeRow = { id: string; reader: string; from_seq: number; to_seq: number; acked: number; served: number; task: string | null; tries: number; state: string; at: number; why: string | null };
@@ -66,8 +66,6 @@ function selects(a: PageArgs, r: { connection: string; resource: string; held: n
   if (!a.code && r.held) return false;
   // A code reader got the held original already (flagged): a summons' hand-back of it is the routines' only.
   if (a.code && r.release === "reoffer") return false;
-  // A legacy batch the cutover carried over is its routine's only.
-  if (r.release.startsWith("only:") && r.release !== `only:${a.reader ?? ""}`) return false;
   const g = a.grants.find((x) => x.connection === r.connection);
   if (!g || (g.resources !== "*" && !g.resources.some((x) => x.toLowerCase() === r.resource.toLowerCase()))) return false;
   const e = { connection: r.connection, ...JSON.parse(r.body) };
@@ -176,32 +174,6 @@ const ops: Record<string, (a: any) => unknown> = {
   "dispatch.get": (a: { key: string }) => db.prepare("SELECT * FROM dispatches WHERE key = ?").get(a.key),
   "dispatch.last": (a: { range: string }) => db.prepare("SELECT * FROM dispatches WHERE range = ? ORDER BY attempt DESC LIMIT 1").get(a.range),
   "dispatch.put": (a: DispatchRow) => void db.prepare("INSERT INTO dispatches (key, range, attempt, state, issue, at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET state = excluded.state, issue = excluded.issue, at = excluded.at").run(a.key, a.range, a.attempt, a.state, a.issue, a.at),
-  /**
-   * The one-shot cutover import (events-cutover.ts), in one transaction: legacy log rows with their seqs, where it was pruned to,
-   * module readers' cursors, then each routine's undelivered legacy events appended after them under release `only:<reader>`
-   * (its own range: no other reader sees them) with the reader just before them. A repeat of the import changes nothing.
-   */
-  import: (a: { rows: (AppendRow & { seq: number })[]; pruned: number; readers: { reader: string; acked: number }[]; ranges: { id: string; reader: string; rows: AppendRow[] }[] }) => tx(() => {
-    if (meta("imported")) return;
-    const ins = db.prepare("INSERT OR IGNORE INTO events (seq, connection, resource, id, object, kind, author, bot, held, release, body, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)");
-    let top = a.pruned;
-    for (const r of a.rows) { ins.run(r.seq, r.connection, r.resource, r.id, r.object, r.kind, r.author, r.bot ? 1 : 0, r.body, r.at); if (r.seq > top) top = r.seq; }
-    // New appends continue after the legacy seqs (a pruned tail with no rows left keeps its place too).
-    if (top) {
-      db.prepare("INSERT INTO sqlite_sequence (name, seq) SELECT 'events', ? WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'events')").run(top);
-      db.prepare("UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = 'events'").run(top);
-    }
-    setMeta("pruned_through", Math.max(pruned(), a.pruned));
-    for (const r of a.readers) db.prepare("INSERT INTO readers (reader, sel, acked, at) VALUES (?, NULL, ?, ?) ON CONFLICT (reader) DO UPDATE SET acked = excluded.acked, sel = NULL").run(r.reader, r.acked, now());
-    for (const g of a.ranges) {
-      const seqs = g.rows.map((r) => { const res = insert.run(r.connection, r.resource, r.id, r.object, r.kind, r.author, r.bot ? 1 : 0, 0, `only:${g.reader}`, r.body, r.at); return Number(res.lastInsertRowid); });
-      if (!seqs.length) continue;
-      const from = seqs[0]!, to = seqs[seqs.length - 1]!;
-      db.prepare("INSERT INTO readers (reader, sel, acked, at) VALUES (?, NULL, ?, ?) ON CONFLICT (reader) DO UPDATE SET acked = excluded.acked, sel = NULL").run(g.reader, from - 1, now());
-      db.prepare("INSERT INTO ranges (id, reader, from_seq, to_seq, acked, served, state, at) VALUES (?, ?, ?, ?, ?, ?, 'open', ?)").run(g.id, g.reader, from, to, from - 1, from - 1, now());
-    }
-    setMeta("imported", 1);
-  }),
 };
 
 let last = 0;
@@ -213,7 +185,7 @@ parentPort!.on("message", (m: { id: number; op: string; args: unknown } | { clos
     if (!fn) throw new Error(`events store: no op ${m.op}`);
     const value = fn(m.args ?? {});
     parentPort!.postMessage({ id: m.id, ok: true, value });
-    if (m.op === "append" || m.op === "import") { const t = tail(); if (t > last) { last = t; parentPort!.postMessage({ appended: t }); } }
+    if (m.op === "append") { const t = tail(); if (t > last) { last = t; parentPort!.postMessage({ appended: t }); } }
   } catch (e) {
     parentPort!.postMessage({ id: m.id, ok: false, error: String((e as Error).message ?? e) });
   }

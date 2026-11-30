@@ -1,6 +1,6 @@
 // executor@1, the module side (spec §3.3.2): the kernel calls a module's write kinds here, with the module's own service key.
 //   POST <path>/plan     { kind, args, requester, task, evidence?, revalidate? } → { args, targets?, facts?, raise?, card?, satisfied? }
-//   POST <path>/execute  { id, kind, args, digest, idempotency_key, task }  → { accepted: true } at once; the outcome follows to the
+//   POST <path>/execute  { id, kind, args, digest, idempotency_key, task, tier, review }  → { accepted: true } at once; the outcome follows to the
 //                        kernel's POST /v1/writes/:id/outcome. Once per id: a repeat is accepted and runs nothing.
 //   POST <path>/status   { id, idempotency_key } → { state: running | done | failed | unknown, text?, objects? }
 // The kernel calls execute only for an approved, claimed and revalidated record; plan never changes anything.
@@ -34,6 +34,8 @@ export interface ExecuteRequest {
   identifier?: string;
   /** The record's tier as the kernel set it (0 ran unreviewed): an executor rechecks what a Tier 0 rested on. */
   tier?: 0 | 1 | 2;
+  /** How it was decided: `approve` only on the AI reviewer's approval (`code` `fail_open` when the review didn't finish), `owner`, or `none` (Tier 0). */
+  review?: { decision: "approve" | "owner" | "none"; code: string | null };
 }
 export interface Executor {
   plan(req: PlanRequest): Promise<PlanResult>;

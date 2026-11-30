@@ -1,5 +1,6 @@
 // Module-owned extension points (spec §3.6). A module declares `points: { <p>: { schema: schemas/<file>.json } }`; another
-// contributes `contributes: { "<owner>.<p>": [ ... ] }` after `requires: [<owner>]`. The loader validates each entry against the
+// contributes `contributes: { "<owner>.<p>": [ ... ] }` after `requires: [<owner>]`, or `"<owner>.<p>?"` with no requires: an
+// optional owner (Aria's rules for Intake), dropped while that module is off and validated like any other while it is on. The loader validates each entry against the
 // owner's schema and compiles every point to config/points/<owner>.json; only the owner's services mount that file. The kernel
 // validates and compiles, it never interprets.
 import { existsSync, readFileSync } from "node:fs";
@@ -33,9 +34,11 @@ export function compilePoints(defs: { [name: string]: Def }, roots: { [name: str
     if (c == null) continue;
     if (typeof c !== "object" || Array.isArray(c)) throw new Error(`module ${name}: contributes maps "<module>.<point>" to a list`);
     const requires = [def.requires ?? []].flat().map(String);
-    for (const [id, list] of Object.entries(c as { [k: string]: unknown })) {
+    for (const [key, list] of Object.entries(c as { [k: string]: unknown })) {
+      const optional = key.endsWith("?"), id = key.replace(/\?$/, "");
       const [owner = "", p = ""] = id.split(".");
-      if (owner !== name && !requires.includes(owner)) throw new Error(`module ${name}: contributes to ${id} without requires: [${owner}]`);
+      if (optional && !defs[owner]) continue;
+      if (owner !== name && !optional && !requires.includes(owner)) throw new Error(`module ${name}: contributes to ${id} without requires: [${owner}]`);
       const schema = schemas[id];
       const into = out[owner]?.[p];
       if (!schema || !into) throw new Error(`module ${name}: contributes to ${id}, which no enabled module defines`);

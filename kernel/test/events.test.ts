@@ -12,13 +12,12 @@ import { matches } from "../sdk/src/selector.ts";
 const R1 = "11111111-1111-4111-8111-111111111111", R2 = "22222222-2222-4222-8222-222222222222";
 const ev = (id: string, o: Record<string, unknown> = {}) => ({ connection: "slack", resource: "C1", id, kind: "message", author: "U1", text: `hello ${id}`, ...o });
 
-async function rig(o: { pending?: () => { events: number; bytes: number } } = {}) {
+async function rig(o: { pending?: () => { events: number; bytes: number }; replay?: (c: any, url: string, body: { since: string; run: string }) => Promise<{ status: number; json: unknown }> } = {}) {
   let t = Date.parse("2026-11-30T10:00:00Z");
   const dir = mkdtempSync(join(tmpdir(), "events-"));
   const store: EventsDb = openEventsDb({ file: join(dir, "events.db"), now: () => t, pruneEveryMs: 3_600_000 });
   if (o.pending) store.pending = o.pending;
   const grants: GrantsTable = {
-    events_contract: 2,
     agents: { a1: { key: "triage", tools: { slack: ["slack_read_channel"] } }, a2: { key: "watch", tools: { slack: ["slack_read_channel"] } } } as never,
     routine_events: {
       [R1]: { key: "slack-triage", agent: "a1", live: true, selector: { connection: "slack", resource: "*", kind: ["message"], bot: false } },
@@ -32,7 +31,8 @@ async function rig(o: { pending?: () => { events: number; bytes: number } } = {}
   const kdb = new DatabaseSync(":memory:");
   const events = createEvents({
     store, db: kdb, grants: () => grants, subscriptions: () => subs,
-    connections: () => ({ slack: { module: "slack", events: { reads: ["slack_read_channel"] } } as never, github: { module: "github", events: { reads: ["github_read"] } } as never }),
+    connections: () => ({ slack: { module: "slack", events: { reads: ["slack_read_channel"], reconcile: "http://slack-live:8090/reconcile" } } as never, github: { module: "github", events: { reads: ["github_read"] } } as never }),
+    ...(o.replay ? { replay: o.replay } : {}),
     run: async (routine, key) => { runs.push({ routine, key }); return answer(key); },
     routine: async () => ({ status: "active", assignee: "a1" }),
     issue: async (id) => (issues.has(id) ? { status: issues.get(id)! } : undefined),
@@ -236,4 +236,33 @@ test("a coalesced cancel releases the range without a try", async () => {
     assert.equal((await r.events.readers()).find((x) => x.reader === "routine:slack-triage")!.skipped, 0);
     assert.equal(r.runs.length, 2);
   } finally { await r.done(); }
+});
+
+test("reconcile is forwarded only for a granted connection, to its own service", async () => {
+  const asked: { module: string; url: string; body: { since: string; run: string } }[] = [];
+  const r = await rig({ replay: async (c, url, body) => (asked.push({ module: c.module, url, body }), { status: 200, json: { posted: 3, complete: true } }) });
+  try {
+    const out = await r.events.reconcile("watcher", "slack", "2026-11-23T10:00:00Z");
+    assert.deepEqual([out.posted, out.complete, asked.length, asked[0]!.module, asked[0]!.url, asked[0]!.body.since, asked[0]!.body.run], [3, true, 1, "slack", "http://slack-live:8090/reconcile", "2026-11-23T10:00:00.000Z", out.run]);
+    // A module that doesn't read the connection, and a connection without a reconcile URL, are refused before any call.
+    assert.equal(await status(() => r.events.reconcile("ship", "slack", "2026-11-23T10:00:00Z")), 403);
+    r.subs.ship!.github = { connection: "github", resource: "*" };
+    assert.equal(await status(() => r.events.reconcile("ship", "github", "2026-11-23T10:00:00Z")), 404);
+    assert.equal(asked.length, 1);
+  } finally { await r.done(); }
+});
+
+test("legacy tables stop activation loudly", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "events-legacy-"));
+  const store = openEventsDb({ file: join(dir, "events.db"), pruneEveryMs: 3_600_000 });
+  const kdb = new DatabaseSync(":memory:");
+  kdb.exec("CREATE TABLE event_queue (seq INTEGER PRIMARY KEY)");
+  const said: string[] = [];
+  const events = createEvents({ store, db: kdb, grants: () => ({}), connections: () => ({}), run: async () => ({ status: 500 }), routine: async () => undefined, issue: async () => undefined, log: (m) => void said.push(m) });
+  try {
+    assert.equal(await events.activate(), false);
+    assert.equal(events.active(), false);
+    assert.match(said.join("\n"), /legacy event router's tables[^]*apply the event log's first release/);
+    assert.equal(await status(() => events.ingest("slack", { events: [ev("e1")] })), 503, "sources keep their items");
+  } finally { events.close(); await store.close(); rmSync(dir, { recursive: true, force: true }); }
 });

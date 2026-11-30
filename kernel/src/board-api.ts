@@ -23,7 +23,7 @@ type Answer = { status: number; body: string };
 const said = (status: number, error: string): Answer => ({ status, body: JSON.stringify({ error }) });
 
 /** One call to a module service with its secret as the bearer. Unreachable: 503; no answer in time: 504. */
-function forward(resolver: Resolver, secret: (name: string) => string, module: string, d: BoardApiDecl, base: string, method: string, path: string, query: string, body: string | undefined, timeoutMs: number): Promise<Answer> {
+export function forward(resolver: Resolver, secret: (name: string) => string, module: string, d: BoardApiDecl, base: string, method: string, path: string, query: string, body: string | undefined, timeoutMs: number): Promise<Answer> {
   const url = `${base}${path}${query}`;
   return resolver.resolve(url).then((to) => new Promise<Answer>((ok) => {
     const req = request({ host: to.host, port: to.port, path: to.path, method, timeout: timeoutMs, headers: { authorization: `Bearer ${secret(d.auth_secret)}`, ...(body ? { "content-type": "application/json", "content-length": Buffer.byteLength(body) } : {}) } }, (res) => {

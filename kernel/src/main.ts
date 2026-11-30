@@ -83,10 +83,9 @@ import { createSharing, vaultValues } from "./module-share.ts";
 import { createMemory, fillMemory } from "./memory.ts";
 import { createEvents, routineRun, SWEEP_MS } from "./events.ts";
 import { openEventsDb } from "./events-db.ts";
-import { cutover } from "./events-cutover.ts";
 import { createSummon, httpCall } from "./summon.ts";
 import { createRouting } from "./routing-tune.ts";
-import { createBoardApi, createSigninApi, type SigninDecl } from "./board-api.ts";
+import { createBoardApi, createSigninApi, forward, type SigninDecl } from "./board-api.ts";
 import { createViews } from "./views.ts";
 import { hostPlanner, providerRemovalRefusal } from "./apply-tier.ts";
 import type { Verdict } from "./tier.ts";
@@ -160,6 +159,8 @@ const issueStatus = async (task: string) => {
 const events = createEvents({
   store: eventsStore, db: records.db, grants: grantsTable as never, connections: connections as never, log, issue: issueStatus,
   subscriptions: () => Object.fromEntries(Object.entries(modulesFile().modules ?? {}).flatMap(([m, d]) => (d.subscribes ? [[m, d.subscribes]] : []))),
+  // A source's replay of a gap (a look-back): its own reconcile URL with its connection's key, given minutes for a long listing.
+  replay: async (c, url, body) => { const a = await forward(resolver, secret, c.module, c, url, "POST", "", "", JSON.stringify(body), 15 * 60_000); return { status: a.status, json: (() => { try { return JSON.parse(a.body); } catch { return undefined; } })() }; },
   run: routineRun(async (p, body) => { const r = await cpApi(p, { method: "POST", body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => ({})) }; }),
   // The summon path (summon.ts, below): claims an owner's summons and its conversation's follow-ups before any routine sees them.
   summon: { attests: (m, c) => summon.attests(m, c), claim: (ev, t) => summon.claim(ev, t), claimed: () => setImmediate(pumpSummons) },
@@ -387,21 +388,12 @@ const afterPrevious = (fn: () => void) => {
   timers.push(t);
 };
 every(() => void advisories.tick(), 10 * 60_000);
-// The event log once the previous kernel has exited (it may still be dispatching legacy batches): the cutover every 10 s until
-// the log is active (ingest answers 503 meanwhile), then the sweep at once and every minute.
+// The event log once the previous kernel has exited: active at once (unless a skipped release left the legacy router's tables:
+// events.ts says so and stays off), then the sweep at once and every minute.
 afterPrevious(() => {
   const sweep = () => void events.sweep().catch((e: Error) => log("events sweep failed", { err: String(e.message).slice(0, 300) }));
-  const step = async () => {
-    await events.init();
-    const state = await cutover({
-      kernelDb: records.db, store: eventsStore, events, grants: grantsTable as never, issue: issueStatus, log,
-      cancel: async (task, body) => { const r = await ownerApi("PATCH", `/api/issues/${encodeURIComponent(task)}`, { status: "cancelled", comment: body }); if (r.status >= 300) throw new Error(`control plane PATCH issue → ${r.status}`); },
-    });
-    if (state !== "active") return void once(() => void step().catch((e: Error) => { log("events cutover failed; tried again", { err: String(e.message).slice(0, 300) }); once(() => void step(), 10_000); }), 10_000);
-    sweep();
-    every(sweep, SWEEP_MS);
-  };
-  void step().catch((e: Error) => { log("events cutover failed; tried again", { err: String(e.message).slice(0, 300) }); once(() => void step(), 10_000); });
+  const start = () => void events.activate().then((on) => { if (on) { sweep(); every(sweep, SWEEP_MS); } }, (e: Error) => { log("events start failed; tried again", { err: String(e.message).slice(0, 300) }); once(start, 10_000); });
+  start();
 });
 // The instance's products map (instance.yaml `projects:`): a repo moved into a product moves its project, at start and after an apply.
 every(() => void projects.sync().catch((e: Error) => log("project sync failed", { err: e.message })), 60_000);

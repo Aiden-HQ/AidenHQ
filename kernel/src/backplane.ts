@@ -42,9 +42,10 @@
 //                              agent it dispatches, cancelled as that agent (wakes.ts)
 //   POST /v1/wakes/:key/note   (the module that claimed it) {body}: a note on its task as its agent, once (no job answers it)
 //   POST /v1/board-tasks       (the board's key) {title, description, role | agent, source}: the same, as module "board" (app incidents for the chief of staff)
-//   POST /v1/tasks             (a module with role kernel.tasks) {title, description, role | agent, source, parent?, quiet?, untrusted?}: a task of the module's
-//                              fixed text for the agent holding `role` (or `agent`, by id), once per source (modtasks.ts); GET /v1/tasks?source=
-//                              the open tasks of a source family of the module's own (`<module>:…`, or the code host's `release:instance:`); POST /v1/tasks/:task/close
+//   POST /v1/tasks             (a module with role kernel.tasks) {title, description, role | agent | owner: true, source, labels?, parent?, quiet?, untrusted?}: a task of the module's
+//                              fixed text for the agent holding `role` (or `agent`, by id, or the owner), once per source (modtasks.ts); GET /v1/tasks?source=
+//                              the open tasks of a source family of the module's own (`<module>:…`, the code host's `release:instance:`, or any family its
+//                              own agents' tasks carry); POST /v1/tasks/:task/comment {body, key?} (once per key); POST /v1/tasks/:task/close
 //                              {status: done|cancelled, body}: one it filed. `quiet: true` files it in the backlog, a holder for
 //                              records whose assignment wakes nobody.
 //   POST /v1/reviews           (the runner's reviewer key) a check before filing: one review by the bound reviewer module → its verdict
@@ -115,6 +116,8 @@
 //   PUT  /v1/events/scope      (the connection's module) {connection, resources: [...] | "*"}: what the owner approved on it; every
 //                              reader is limited to it from its next page. GET /v1/events/sources?connection= the resources its
 //                              readers select ("*" for all).
+//   POST /v1/events/reconcile  (role kernel.events, a module whose subscription reads the connection) {connection, since}: the source
+//                              replays the gap through its compiled events.reconcile, posting with `replay: <run>` -> {run, posted, complete}
 //   GET  /v1/events/log?connection=&after=&limit= (a module whose compiled `subscribes:` has that key: a connection or "*")
 //                              {events, next, gap, more, tail}: its selector's page after `after` (which it acknowledges); no `after`:
 //                              its acknowledged cursor. Caught up when `more` is false.
@@ -278,6 +281,7 @@ export const ROUTES = [
   { method: "GET", path: "/v1/events/log", auth: "module" },
   { method: "GET", path: "/v1/events/readers", auth: "module" },
   { method: "PUT", path: "/v1/events/scope", auth: "module" },
+  { method: "POST", path: "/v1/events/reconcile", auth: "module" },
   { method: "GET", path: "/v1/events/range", auth: "module+assertion" },
   { method: "POST", path: "/v1/events/range/ack", auth: "module+assertion" },
   { method: "POST", path: "/v1/conversation/context", auth: "module+assertion" },
@@ -1011,6 +1015,7 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
         try {
           if (hit.path === "/v1/events") return send(res, 200, await events.ingest(w.module!, await json(req, 1_100_000)));
           if (hit.path === "/v1/events/scope") { const b = await json(req, 1_000_000); events.scope(w.module!, String(b.connection ?? ""), b.resources); return send(res, 200, { ok: true }); }
+          if (hit.path === "/v1/events/reconcile") { const b = await json(req, 10_000); return send(res, 200, await events.reconcile(w.module!, String(b.connection ?? ""), b.since)); }
           if (hit.path === "/v1/events/sources") return send(res, 200, { resources: events.resources(w.module!, String(new URLSearchParams(q ?? "").get("connection") ?? "")) });
           // A kernel job's routine_events call in flight: the job, its task, agent and routine from its own token and row.
           const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);

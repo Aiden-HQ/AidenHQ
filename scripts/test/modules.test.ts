@@ -134,7 +134,7 @@ test("connections go through the kernel: no compiled service mounts grants; the 
 });
 test("grants entry: models, graded off by default; a removed spend key fails compile naming the replacement", () => {
   const r = compile(mods, finst(["a"], base, { overrides: { agents: { x: { model: "openrouter/m2" } } } })).paperclip;
-  assert.deepEqual(grantEntry("x", r.agents.x, { r1: { agent: "x", model: "m3" }, r2: { agent: "y", model: "m4" } }), { name: "X", models: ["m2", "m3"], graded: false, profile: "crew", reports_to: "boss", engine: "codex-openrouter", model: "m2", max_parallel: 1, routines: { r1: { model: "m3" } } });
+  assert.deepEqual(grantEntry("x", r.agents.x, { r1: { agent: "x", model: "m3" }, r2: { agent: "y", model: "m4" } }), { name: "X", module: "a", models: ["m2", "m3"], graded: false, profile: "crew", reports_to: "boss", engine: "codex-openrouter", model: "m2", max_parallel: 1, routines: { r1: { model: "m3" } } });
   assert.throws(() => compile(mods, finst(["a"], base, { overrides: { agents: { x: { caps: { day_usd: 5 } } } } })), /overrides\.agents\.x\.caps is gone: one install limit, spend_day_usd \/ spend_month_usd/);
   assert.throws(() => compile(mods, finst(["a"], { ...base, eval_day_usd: 5 })), /settings\.eval_day_usd is gone/);
 });
@@ -233,6 +233,25 @@ test("warehouse.sources: each writer gets its own login and the warehouse networ
   assert.throws(() => compile(dir, finst(["warehouse", "beta", "copy"])), /warehouse.sources: src_beta is contributed by both beta and copy: one module per schema/);
   add("stray", `requires: [warehouse]\ncontributes:\n  warehouse.sources:\n    - { schema: src_stray, writer: alpha-sync }\n`);
   assert.throws(() => compile(dir, finst(["warehouse", "stray"])), /module stray: warehouse.sources src_stray: writer alpha-sync is not one of its services/);
+});
+test("an optional point contribution (\"<owner>.<point>?\") is dropped while its owner is off and validated while it is on", () => {
+  const dir = mkdtempSync(join(tmpdir(), "prod-"));
+  cpSync(join(here, "fixtures/mods"), dir, { recursive: true });
+  const add = (name, yaml) => {
+    mkdirSync(join(dir, "modules", name), { recursive: true });
+    writeFileSync(join(dir, "modules", name, "module.yaml"), `name: ${name}\ndescription: ${name}\n${yaml}`);
+    const m = JSON.parse(readFileSync(join(dir, "modules/marketplace.json"), "utf8"));
+    m.plugins.push({ name, source: `./${name}` });
+    writeFileSync(join(dir, "modules/marketplace.json"), JSON.stringify(m));
+  };
+  add("ruler", "points:\n  rules: { schema: schemas/rules.json }\n");
+  mkdirSync(join(dir, "modules/ruler/schemas"));
+  writeFileSync(join(dir, "modules/ruler/schemas/rules.json"), JSON.stringify({ type: "object", required: ["action"], additionalProperties: false, properties: { kind: { type: "string" }, action: { type: "string", enum: ["leave", "drop"] } } }));
+  add("helper", "contributes:\n  \"ruler.rules?\":\n    - { kind: calendar_reply, action: leave }\n");
+  assert.deepEqual(compile(dir, finst(["helper"])).points.ruler ?? {}, {}, "no owner: nothing to validate, nothing compiled");
+  assert.deepEqual(compile(dir, finst(["ruler", "helper"])).points.ruler.rules, [{ kind: "calendar_reply", action: "leave", module: "helper" }]);
+  writeFileSync(join(dir, "modules/helper/module.yaml"), "name: helper\ndescription: helper\ncontributes:\n  \"ruler.rules?\":\n    - { kind: calendar_reply, action: reply }\n");
+  assert.throws(() => compile(dir, finst(["ruler", "helper"])), /module helper: contributes.ruler.rules\[0\]/);
 });
 test("legacy lists stay closed: links, root secrets and host variables may only shrink", () => {
   const was = {

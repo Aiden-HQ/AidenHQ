@@ -43,7 +43,7 @@ if (role === "kernel") {
   store.append = async (rows) => { const t0 = performance.now(); try { return await append(rows); } finally { appendMs.push(performance.now() - t0); metric("append", { n: rows.length, ms: +(performance.now() - t0).toFixed(2) }); } };
   const routine = (key: string, live: boolean, selector: object) => [key, { key, agent: "ag", live, selector }];
   const grants = {
-    events_contract: 2, agents: { ag: { key: "intake", tools: { slack: ["r"], github: ["r"], mail: ["r"] } } },
+    agents: { ag: { key: "intake", tools: { slack: ["r"], github: ["r"], mail: ["r"] } } },
     routine_events: Object.fromEntries([
       routine("slack-triage", true, { connection: "slack", resource: "*", kind: ["message"], bot: false }),
       routine("mail-triage", true, { connection: "mail", resource: "*", kind: ["message"] }),
@@ -66,8 +66,7 @@ if (role === "kernel") {
     issue: async (id) => { const r = kdb.prepare("SELECT status FROM fake_issues WHERE id = ?").get(id) as { status: string } | undefined; return r && { status: r.status }; },
     log: (m, f) => metric("log", { m, ...f }),
   });
-  await events.init();
-  if (!events.active()) await events.activate(); else await events.sync();
+  await events.activate();
   store.onAppend(() => events.appended());
   setInterval(() => void events.sweep().catch(() => {}), 10_000);
   const h = monitorEventLoopDelay({ resolution: 1 }); h.enable();

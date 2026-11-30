@@ -31,8 +31,8 @@ export type SourceEvent = { connection: string; resource: string; id: string; ki
 export type LoggedEvent = SourceEvent & { seq: number; at: string; held?: true };
 /** A routine reader (grants.json `routine_events[<Paperclip routine id>]`): its compiled key, its assignee, what it reads, live or scheduled. */
 export type RoutineReader = { key: string; agent: string; selector: Selector; live: boolean };
-export type GrantsTable = { agents?: Record<string, AgentGrant>; routine_events?: Record<string, RoutineReader>; events_contract?: number };
-export type EventsConnection = Connection & { events?: { reads?: string[] } };
+export type GrantsTable = { agents?: Record<string, AgentGrant>; routine_events?: Record<string, RoutineReader> };
+export type EventsConnection = Connection & { events?: { reads?: string[]; reconcile?: string } };
 export type IngestAnswer = { results: ({ id: string; seq: number; held?: true } | { id: string; duplicate: true } | { index: number; refused: string })[] };
 export type ReaderInfo = { reader: string; module?: string; routine?: string; connection: string; after: number; read_at: string; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number };
 type Log = (msg: string, f?: Record<string, unknown>) => void;
@@ -44,6 +44,8 @@ export const RANGE_PAGE_EVENTS = 50, RANGE_PAGE_CHARS = 6_000, RUN_MATCHED_BYTES
 export const LIVE_DEADLINE_MS = 10_000, SWEEP_MS = 60_000;
 /** The release key of a held event handed back to the routines (events-store.ts: code readers skip it). */
 export const REOFFER = "reoffer";
+/** The legacy event router's tables (before the event log): their presence stops the log from starting. */
+const LEGACY = ["event_queue", "event_batches", "event_log", "event_log_pruned", "event_readers"];
 /** How many scan windows one read walks before it answers an empty page (a sparse reader's catch-up). */
 const WINDOWS = 20;
 
@@ -108,6 +110,8 @@ export function createEvents(o: {
   routine: (id: string) => Promise<{ status: string; assignee: string } | undefined>;
   /** A task's status; undefined when it is gone (404). Throws when it can't be read now. */
   issue: (id: string) => Promise<{ status: string } | undefined>;
+  /** A call to a source's own reconcile URL with its connection's key (main.ts: board-api.ts forward); the answer's JSON. */
+  replay?: (connection: EventsConnection, url: string, body: { since: string; run: string }) => Promise<{ status: number; json: unknown }>;
   /** The summon path (summon.ts): whether `module` attests its connection, and whether it takes an event (inside a kernel.db transaction). */
   summon?: { attests: (module: string, connection: string) => boolean; claim: (ev: SourceEvent, t: number) => boolean; claimed: () => void };
   now?: () => number; log?: Log;
@@ -163,7 +167,6 @@ export function createEvents(o: {
     const cur = await store.call<ReaderRow | undefined>("reader.get", { reader: r.id });
     const { tail, pruned } = await store.call<{ tail: number; pruned: number }>("tail");
     if (!cur) return (await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: r.sel.history ? pruned : tail, at: now() } }));
-    if (cur.sel === null) return (await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash } }));
     // Retention passed the cursor (a reader paused or offline for days): the gap is recorded before it reads on.
     if (cur.sel === r.hash && cur.acked < pruned) return store.call<ReaderRow>("reader.put", { reader: r.id, set: { acked: pruned, gap_at: now(), gap_why: "retention", at: now() } });
     if (cur.sel === r.hash) return cur;
@@ -173,7 +176,7 @@ export function createEvents(o: {
     return store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: Math.max(cur.acked, tail), gap_at: now(), gap_why: "selector or grants changed", at: now() } });
   }
   const pageArgs = (r: Reader, after: number, through: number | undefined, scan: number, events: number, bytes: number) =>
-    ({ reader: r.id, after, ...(through !== undefined ? { through } : {}), grants: r.grants, ...(r.sel.kind ? { kinds: r.sel.kind } : {}), sel: r.sel, code: r.code, scan, events, bytes });
+    ({ after, ...(through !== undefined ? { through } : {}), grants: r.grants, ...(r.sel.kind ? { kinds: r.sel.kind } : {}), sel: r.sel, code: r.code, scan, events, bytes });
   /** Pages from `after` until a page holds events, the end (`through`, else the tail) or `windows` scan windows. */
   async function read(r: Reader, after: number, through: number | undefined, limits: { events: number; bytes: number; scan: number }, windows = WINDOWS): Promise<PageOut> {
     let p: PageOut, scanned = 0;
@@ -237,18 +240,21 @@ export function createEvents(o: {
   }
 
   const api = {
-    /** Whether the log is active (events-cutover.ts activates it once, after the legacy router is quiet). */
+    /** Whether the log is active: main.ts starts it once the previous kernel has exited (ingest answers 503 before). */
     active: () => active,
-    async activate(): Promise<void> {
-      // Every reader's row first, at the tail as it is now (nothing is taken before this), then ingest opens.
+    /**
+     * Starts the log: every reader's row first, at the tail as it is now (nothing is taken before this), then ingest opens. The
+     * legacy router's tables in kernel.db mean the release that moved them into the log was skipped: it stays off and says so.
+     */
+    async activate(): Promise<boolean> {
+      const legacy = (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${LEGACY.map(() => "?").join(", ")})`).all(...LEGACY) as { name: string }[]).map((t) => t.name);
+      if (legacy.length) {
+        log("events: the legacy event router's tables are still in kernel.db; the event log stays off: apply the event log's first release (PR A) first", { tables: legacy });
+        return false;
+      }
       await api.sync();
-      await store.call("meta.set", { k: "active", v: 1 });
       active = true;
-    },
-    /** Loads whether the log was activated before (a restart). */
-    async init(): Promise<boolean> {
-      active = Number(await store.call("meta.get", { k: "active" }) ?? 0) === 1;
-      return active;
+      return true;
     },
     /** Every declared reader's row, created where it starts (a paused routine's too), so its cursor is kept from install. */
     async sync(): Promise<void> { for (const r of declared()) await row(r); },
@@ -337,6 +343,26 @@ export function createEvents(o: {
       await store.call("reader.put", { reader: r.id, set: { acked: after, at: now(), ...(gap ? { gap_at: now(), gap_why: "retention" } : {}) } });
       const p = await read(r, Math.max(after, pruned), undefined, { events: Math.min(Math.max(1, limit), PAGE_EVENTS), bytes: PAGE_BYTES, scan: WINDOWS * PAGE_SCAN });
       return { events: p.rows.map(logged), next: p.next, gap, more: p.more, tail: p.tail };
+    },
+    /**
+     * A reader asks a source to replay a gap (a look-back, or past retention): the kernel forwards `{ since, run }` to the
+     * connection's compiled `events.reconcile` (its own service, with its own key) and answers `{ run, posted, complete }`. The
+     * source posts the replayed items with `replay: <run>` (stable ids), so every reader of the connection may see them again
+     * once. Only a module whose subscription reads the connection may ask.
+     */
+    async reconcile(module: string, connection: string, since: unknown): Promise<{ run: string; posted: number; complete: boolean }> {
+      if (!active) throw new EventsError(503, "the event log is starting", INACTIVE_RETRY_S);
+      if (typeof since !== "string" || !Number.isFinite(Date.parse(since))) throw new EventsError(422, "since is an ISO instant");
+      const reads = Object.keys(modSubs()[module] ?? {}).some((k) => moduleReader(module, k)?.grants.some((g) => g.connection === connection));
+      if (!reads) throw new EventsError(403, `${module} doesn't read ${connection.slice(0, 100)}'s events`);
+      const c = o.connections()[connection], url = c?.events?.reconcile;
+      if (!c || !url || !o.replay) throw new EventsError(404, `${connection.slice(0, 100)} can't replay a gap`);
+      const run = randomUUID();
+      const r = await o.replay(c, url, { since: new Date(since).toISOString(), run });
+      const j = (r.json ?? {}) as { posted?: unknown; complete?: unknown };
+      if (r.status !== 200 || typeof j.posted !== "number") throw new EventsError(503, `${connection.slice(0, 100)}'s source answered ${r.status}`, RETRY_AFTER_S);
+      log("events: a source replayed a gap", { module, connection, run, posted: j.posted, complete: j.complete === true });
+      return { run, posted: j.posted, complete: j.complete === true };
     },
     /** Every declared reader: where it is, when it last read, how many of its events wait (counted within WAITING_SCAN rows). */
     async readers(): Promise<ReaderInfo[]> {

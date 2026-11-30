@@ -5,9 +5,11 @@
 // marked as the module's (`<!-- aidenhq-module:<module> -->`, which the dispatch module reads as a module's request, not the
 // owner's; `quiet`: filed in the backlog, a holder for records that wakes nobody) and keyed by the module's `source` (`<!-- source:<source> -->`, Paperclip idempotency key pw-<sha256>): filing the
 // same source twice is one task. Its assignment wakes the agent (wakes.ts): no comment is needed to start it. The module
-// closes its own tasks (POST /v1/tasks/:task/close) when their work is moot, and lists them by source (GET /v1/tasks?source=)
-// so a sweep with no id in hand finds the ones it filed. Both read the module marker generically: a task is this module's
-// only when it carries this module's marker and no other module's, whatever source or prose its description also holds.
+// closes its own tasks (POST /v1/tasks/:task/close) when their work is moot, notes on them (POST /v1/tasks/:task/comment, once per
+// effect `key`) and lists them by source (GET /v1/tasks?source=) so a sweep with no id in hand finds the ones it filed. A task is
+// this module's when it carries this module's marker and no other module's and no agent made it, or when one of the module's own
+// agents made it (the control plane's `createdByAgentId`, whose grants row names the module): a module's code works the tasks
+// its agents filed (Intake's service notes on and closes its agent's owner tasks). `owner: true` files the task for the owner.
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { neutral, type Api } from "./channels.ts";
@@ -56,8 +58,8 @@ export class TaskError extends Error {
 export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () => {} }: {
   db: DatabaseSync;
   owner: Api;
-  /** The grants table's agents, by Paperclip id. */
-  agents: () => Record<string, { roles?: string[] } | undefined>;
+  /** The grants table's agents, by Paperclip id: their roles and the module that declares them. */
+  agents: () => Record<string, { roles?: string[]; module?: string } | undefined>;
   /** The kernel's post action, as a card's agent (outcomes.ts): skips the control plane's reopen, so a closed card stays closed. */
   plugin: () => PluginPost;
   /** Files the rubric of a task the module filed (checks.ts rubric), as that module. */
@@ -78,8 +80,13 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
     // Ship's tasks filed before the mark can't say which PRs are forks: all of them stay token-free, as every job was before.
     db.exec("UPDATE task_filers SET untrusted = 1 WHERE filer = 'module:ship'");
   }
+  /** The module's own agents (grants rows that name it), in the table's order. */
+  const ownAgents = (module: string) => Object.entries(agents()).filter(([, g]) => g?.module === module).map(([id]) => id);
+  /** Whether the task is this module's: it filed it (its marker, and no agent made it), or one of its own agents made it. */
+  const mine = (module: string, i: { createdByAgentId?: unknown; description?: unknown }) =>
+    i.createdByAgentId ? agents()[String(i.createdByAgentId)]?.module === module : ownTask(module, String(i.description ?? ""));
   /**
-   * Close a task this module filed (its marker, and no agent made it): done or cancelled, with one line why. The line carries
+   * Close a task this module filed or one of its agents made: done or cancelled, with one line why. The line carries
    * the kernel's tag (wakes.ts SELF_TAG), so it wakes nobody and is never read as the owner's words.
    */
   async function close(module: string, id: string, b: { status?: unknown; body?: unknown }) {
@@ -87,7 +94,7 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
     if (!UUID.test(id) || !["done", "cancelled"].includes(String(b.status)) || !body) throw new TaskError(400, "send {status: done|cancelled, body}");
     const r = await owner("GET", `/api/issues/${encodeURIComponent(id)}`);
     if (r.status !== 200) throw new TaskError(404, `no task ${id}`);
-    if (r.json.createdByAgentId || !ownTask(module, String(r.json.description ?? ""))) throw new TaskError(403, `${r.json.identifier ?? id} isn't a task ${module} filed`);
+    if (!mine(module, r.json)) throw new TaskError(403, `${r.json.identifier ?? id} isn't a task ${module} or its agents filed`);
     if (["done", "cancelled"].includes(r.json.status)) return { status: String(r.json.status), already: true };
     const u = await owner("PATCH", `/api/issues/${encodeURIComponent(id)}`, { status: b.status, comment: `${body}\n\n<!-- aidenhq:job=${module.replace(/[^\w-]/g, "")} kind=status -->` });
     if (u.status >= 300) throw new TaskError(502, `the control plane answered ${u.status}`);
@@ -96,40 +103,53 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
   }
 
   /**
-   * A comment on a task this module filed (its marker, and no agent made it), as the card's own agent through the kernel's post
-   * path: it carries the kernel's tag (SELF_TAG: it wakes nobody) and skips the control plane's reopen, so a card its delegator
-   * closed stays closed. A card keeps its first words and takes each later reason here while it is open, so one card stays the
-   * record of one escalation.
+   * A comment on a task this module filed or one of its agents made, through the kernel's post path: it carries the kernel's tag
+   * (SELF_TAG: it wakes nobody) and skips the control plane's reopen, so a card its delegator closed stays closed. It posts as
+   * the task's agent; on an owner's task, as the agent that made it (else the module's first agent). A card keeps its first words
+   * and takes each later reason here while it is open, so one card stays the record of one escalation. With `key`, once: a
+   * comment already marked `<!-- effect:<key> -->` makes a retry of a lost answer a no-op.
    */
-  async function comment(module: string, id: string, b: { body?: unknown }) {
-    const body = typeof b.body === "string" ? neutral(b.body).trim().slice(0, 2000) : "";
-    if (!UUID.test(id) || !body) throw new TaskError(400, "send {body}");
+  async function comment(module: string, id: string, b: { body?: unknown; key?: unknown }) {
+    const text = typeof b.body === "string" ? neutral(b.body).trim().slice(0, 2000) : "";
+    if (!UUID.test(id) || !text || (b.key !== undefined && (typeof b.key !== "string" || !SOURCE.test(b.key)))) throw new TaskError(400, "send {body, key?}");
     const r = await owner("GET", `/api/issues/${encodeURIComponent(id)}`);
     if (r.status !== 200) throw new TaskError(404, `no task ${id}`);
-    if (r.json.createdByAgentId || !ownTask(module, String(r.json.description ?? ""))) throw new TaskError(403, `${r.json.identifier ?? id} isn't a task ${module} filed`);
+    if (!mine(module, r.json)) throw new TaskError(403, `${r.json.identifier ?? id} isn't a task ${module} or its agents filed`);
     if (["done", "cancelled"].includes(String(r.json.status))) return { comment: "", already: true };
-    const agent = String(r.json.assigneeAgentId ?? "");
-    if (!UUID.test(agent)) throw new TaskError(409, `${r.json.identifier ?? id} isn't assigned to an agent`);
-    const posted = await plugin().post(agent, { issueId: id, body, scope: "own", tag: `<!-- aidenhq:job=${id} kind=comment -->` });
+    const effect = b.key ? `<!-- effect:${b.key} -->` : "";
+    if (effect) {
+      const c = await owner("GET", `/api/issues/${encodeURIComponent(id)}/comments`);
+      if (c.status !== 200 || !Array.isArray(c.json)) throw new TaskError(502, `the control plane answered ${c.status} for the task's comments`);
+      if ((c.json as { body?: unknown }[]).some((x) => String(x.body ?? "").includes(effect))) return { comment: "", duplicate: true };
+    }
+    const assignee = String(r.json.assigneeAgentId ?? ""), creator = String(r.json.createdByAgentId ?? "");
+    const [agent, scope] = UUID.test(assignee) ? [assignee, "own"] : UUID.test(creator) ? [creator, "created"] : r.json.assigneeUserId ? [ownAgents(module)[0] ?? "", "evidence"] : ["", ""];
+    if (!UUID.test(agent)) throw new TaskError(409, `${r.json.identifier ?? id} has no agent to post as`);
+    const body = effect ? `${text}\n\n${effect}` : text;
+    const posted = await plugin().post(agent, { issueId: id, body, scope, tag: `<!-- aidenhq:job=${id} kind=comment -->` });
     if (posted.status >= 300 || posted.data?.refused || !posted.data?.comment) throw new TaskError(502, `the control plane refused the comment: ${posted.data?.refused ?? posted.status}`);
     log("module task commented", { module, task: r.json.identifier });
     return { comment: String(posted.data.comment) };
   }
 
   /**
-   * The open tasks of this module's own source family, for a sweep that has no id in hand: a source starting `<module>:` (the
-   * design module's `design:pass:`), or the release train's `release:instance:` for the code host (its stranded bumps). The
-   * control plane's listing matches the source text; each row is checked again here (the module's marker, and the kernel's record
-   * that this module filed it under that family), so a task that merely mentions the family, or that another module or an agent
-   * made, is never returned. No module reads another's tasks this way.
+   * The open tasks of a source family, for a sweep that has no id in hand: one of the module's own (`<module>:…`, the design
+   * module's `design:pass:`), the release train's `release:instance:` for the code host (its stranded bumps), or any other family
+   * limited to the tasks the module's own agents made (Intake's service finds its agent's open owner tasks by their markers). The
+   * control plane's listing matches the source text; each row is checked again here (the module's marker and the kernel's record
+   * that this module filed it under that family, or the agent that made it), so a task that merely mentions the family, or that
+   * another module or agent made, is never returned. No module reads another's tasks this way.
    */
   async function list(module: string, source: string) {
     const release = module === RELEASE_MODULE && source === RELEASE_SOURCE;
-    if (!release && !(source.startsWith(`${module}:`) && SOURCE.test(source))) throw new TaskError(400, `source: a family of your own (${module}:…)${module === RELEASE_MODULE ? ` or ${RELEASE_SOURCE}` : ""}`);
+    if (!SOURCE.test(source)) throw new TaskError(400, `source: a source family (${module}:…, or one your agents file under)`);
+    // Another family: only the tasks the module's own agents made.
+    const agentsOnly = !release && !source.startsWith(`${module}:`);
     // A module's own family is the kernel's filing record (task_filers: who filed it, under which source), never the task's
     // editable text; the release train's tasks predate that record, so their markers decide.
     const filed = db.prepare("SELECT source FROM task_filers WHERE task = ? AND filer = ?");
-    const own = (id: string, description: string) => {
+    const own = (id: string, description: string, creator: unknown) => {
+      if (agentsOnly) return creator && agents()[String(creator)]?.module === module ? [...description.matchAll(SOURCE_TAG)].map((m) => m[1]!).find((x) => x.startsWith(source)) : undefined;
       if (release) return releaseOnly(description) ? RELEASE_MARK.exec(description)?.[1] : undefined;
       const s = (filed.get(id, `module:${module}`) as { source: string | null } | undefined)?.source;
       return s?.startsWith(source) ? s : undefined;
@@ -141,9 +161,9 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
       const q = new URLSearchParams({ q: source, status: "backlog,todo,in_progress,in_review,blocked", limit: "200", excludeRoutineExecutions: "true" });
       const r = await owner("GET", `/api/companies/${encodeURIComponent(String(c.id ?? ""))}/issues?${q}`);
       if (r.status !== 200 || !Array.isArray(r.json)) throw new TaskError(502, `the control plane answered ${r.status} for a company's issues`);
-      for (const i of r.json as { id?: unknown; identifier?: unknown; status?: unknown; createdAt?: unknown; description?: unknown }[]) {
+      for (const i of r.json as { id?: unknown; identifier?: unknown; status?: unknown; createdAt?: unknown; description?: unknown; createdByAgentId?: unknown }[]) {
         const description = String(i.description ?? "");
-        const found = ownTask(module, description) ? own(String(i.id ?? ""), description) : undefined;
+        const found = agentsOnly || ownTask(module, description) ? own(String(i.id ?? ""), description, i.createdByAgentId) : undefined;
         if (!found) continue;
         tasks.push({ id: String(i.id ?? ""), identifier: String(i.identifier ?? ""), status: String(i.status ?? ""), createdAt: String(i.createdAt ?? ""), source: found });
       }
@@ -151,11 +171,12 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
     return { tasks: tasks.filter((t) => t.id) };
   }
 
-  async function file(module: string, b: { title?: unknown; description?: unknown; role?: unknown; agent?: unknown; source?: unknown; parent?: unknown; deliverable?: unknown; rubric?: unknown; quiet?: unknown; untrusted?: unknown }) {
+  async function file(module: string, b: { title?: unknown; description?: unknown; role?: unknown; agent?: unknown; owner?: unknown; labels?: unknown; source?: unknown; parent?: unknown; deliverable?: unknown; rubric?: unknown; quiet?: unknown; untrusted?: unknown }) {
     const title = typeof b.title === "string" ? neutral(b.title).trim().slice(0, 200) : "";
     const description = typeof b.description === "string" ? neutral(b.description).trim().slice(0, 20_000) : "";
-    const by = typeof b.role === "string" ? "role" : typeof b.agent === "string" ? "agent" : "";
-    if (!title || !description || !by || (b.role !== undefined && b.agent !== undefined) || typeof b.source !== "string" || !SOURCE.test(b.source)) throw new TaskError(400, "send {title, description, role | agent, source, parent?, deliverable?, rubric?, quiet?, untrusted?}");
+    const by = [b.role !== undefined && "role", b.agent !== undefined && "agent", b.owner !== undefined && "owner"].filter(Boolean);
+    if (!title || !description || by.length !== 1 || (b.role !== undefined && typeof b.role !== "string") || (b.agent !== undefined && typeof b.agent !== "string") || (b.owner !== undefined && b.owner !== true) || typeof b.source !== "string" || !SOURCE.test(b.source)) throw new TaskError(400, "send {title, description, role | agent | owner: true, source, labels?, parent?, deliverable?, rubric?, quiet?, untrusted?}");
+    if (b.labels !== undefined && !(Array.isArray(b.labels) && b.labels.length <= 10 && b.labels.every((l) => typeof l === "string" && /^[\w-]{1,60}$/.test(l)))) throw new TaskError(400, "labels are at most 10 label names");
     if (b.quiet !== undefined && typeof b.quiet !== "boolean") throw new TaskError(400, "quiet is true or false");
     if (b.untrusted !== undefined && typeof b.untrusted !== "boolean") throw new TaskError(400, "untrusted is true or false");
     // Ship's trust decision is recorded with the task, never defaulted: a Ship that doesn't say (one from before the flag, mid-apply)
@@ -163,19 +184,37 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
     const untrusted = b.untrusted === true || (module === "ship" && b.untrusted !== false);
     // A rubric goes with its deliverable: both or neither (grading checks their contents).
     const graded = b.deliverable !== undefined || b.rubric !== undefined;
-    if (graded && !(b.deliverable && typeof b.deliverable === "object" && Array.isArray(b.rubric) && b.rubric.every((c) => typeof c === "string"))) throw new TaskError(400, "deliverable {kind, ref} and rubric [criteria] go together");
+    if (graded && (b.owner || !(b.deliverable && typeof b.deliverable === "object" && Array.isArray(b.rubric) && b.rubric.every((c) => typeof c === "string")))) throw new TaskError(400, "deliverable {kind, ref} and rubric [criteria] go together, on an agent's task");
     if (b.parent !== undefined && (typeof b.parent !== "string" || !UUID.test(b.parent))) throw new TaskError(400, "parent is a task id");
     const role = String(b.role ?? "");
     // The first agent holding the role, in the grants table's order (setup writes it in the compiled order): one per role. Or
-    // a named agent (by Paperclip id: a task's asker), which must be in the grants table.
-    const agent = by === "role" ? Object.entries(agents()).find(([, g]) => (g?.roles ?? []).includes(role))?.[0] : agents()[String(b.agent)] ? String(b.agent) : undefined;
-    if (!agent) throw new TaskError(409, by === "role" ? `no agent holds the role ${role}` : `no agent ${String(b.agent).slice(0, 60)}`);
+    // a named agent (by Paperclip id: a task's asker), which must be in the grants table. An owner's task goes in the company of
+    // the module's first agent, held by the company's default responsible user (as tasks-mcp's task_create holds an owner's task).
+    const agent = by[0] === "role" ? Object.entries(agents()).find(([, g]) => (g?.roles ?? []).includes(role))?.[0] : by[0] === "agent" ? (agents()[String(b.agent)] ? String(b.agent) : undefined) : ownAgents(module)[0];
+    if (!agent) throw new TaskError(409, by[0] === "role" ? `no agent holds the role ${role}` : by[0] === "agent" ? `no agent ${String(b.agent).slice(0, 60)}` : `module ${module} has no agent whose company holds the owner's task`);
     const a = await owner("GET", `/api/agents/${encodeURIComponent(agent)}`);
     if (a.status !== 200 || !a.json?.companyId) throw new TaskError(502, `the control plane answered ${a.status} for the agent`);
-    if (agentPaused(a.json)) throw new TaskError(409, `${role || "the"} agent ${agent} is paused`);
-    const r = await owner("POST", `/api/companies/${encodeURIComponent(String(a.json.companyId))}/issues`, {
+    if (!b.owner && agentPaused(a.json)) throw new TaskError(409, `${role || "the"} agent ${agent} is paused`);
+    const company = String(a.json.companyId);
+    let holder: { assigneeAgentId: string | null; assigneeUserId: string | null } = { assigneeAgentId: agent, assigneeUserId: null };
+    if (b.owner) {
+      const c = await owner("GET", `/api/companies/${encodeURIComponent(company)}`);
+      const user = c.status === 200 ? String(c.json?.defaultResponsibleUserId ?? "") : "";
+      if (!user) throw new TaskError(502, `the control plane names no owner for the company (${c.status})`);
+      holder = { assigneeAgentId: null, assigneeUserId: user };
+    }
+    let labelIds: string[] = [];
+    if (Array.isArray(b.labels) && b.labels.length) {
+      const l = await owner("GET", `/api/companies/${encodeURIComponent(company)}/labels`);
+      if (l.status !== 200 || !Array.isArray(l.json)) throw new TaskError(502, `the control plane answered ${l.status} for its labels`);
+      const ids = new Map((l.json as { id?: unknown; name?: unknown }[]).map((x) => [String(x.name), String(x.id)]));
+      const missing = (b.labels as string[]).filter((n) => !ids.has(n));
+      if (missing.length) throw new TaskError(400, `unknown labels: ${missing.join(", ")} (setup creates a module's labels)`);
+      labelIds = (b.labels as string[]).map((n) => ids.get(n)!);
+    }
+    const r = await owner("POST", `/api/companies/${encodeURIComponent(company)}/issues`, {
       title, description: `${description}\n\n<!-- source:${b.source} -->\n${MODULE_TASK(module)}`, status: b.quiet ? "backlog" : "todo", priority: "medium",
-      assigneeAgentId: agent, assigneeUserId: null, allowDuplicate: true, ...(b.parent ? { parentId: b.parent } : {}),
+      ...holder, allowDuplicate: true, ...(b.parent ? { parentId: b.parent } : {}), ...(labelIds.length ? { labelIds } : {}),
       // A task with a rubric is keyed by its module too, so another module's source can never hit it.
       idempotencyKey: `pw-${createHash("sha256").update(graded ? `${module}\0${b.source}` : b.source).digest("hex").slice(0, 32)}`,
     });
@@ -185,8 +224,8 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
     if (!r.json.deduplicated || (!r.json.createdByAgentId && ownTask(module, String(r.json.description ?? "")))) db.prepare("INSERT OR IGNORE INTO task_filers (task, filer, source, untrusted) VALUES (?, ?, ?, ?)").run(String(r.json.id), `module:${module}`, b.source, untrusted ? 1 : 0);
     // The rubric module records its filer (this module, the kernel's word): a retry files the same rubric again, a no-op.
     if (graded) await rubric!({ id: String(r.json.id), identifier: String(r.json.identifier ?? "") }, module, { rubric: b.rubric as string[], deliverable: b.deliverable }).catch((e: { name?: string; status?: number; message: string }) => { throw new TaskError(e.status ?? 502, `the task is filed but its rubric isn't (${e.message}): file it again`); });
-    log("module task filed", { module, task: r.json.identifier, agent, source: b.source, deduplicated: Boolean(r.json.deduplicated) });
-    return { id: String(r.json.id), identifier: String(r.json.identifier ?? ""), agent, deduplicated: Boolean(r.json.deduplicated) };
+    log("module task filed", { module, task: r.json.identifier, ...(b.owner ? { owner: true } : { agent }), source: b.source, deduplicated: Boolean(r.json.deduplicated) });
+    return { id: String(r.json.id), identifier: String(r.json.identifier ?? ""), ...(b.owner ? { owner: true } : { agent }), deduplicated: Boolean(r.json.deduplicated) };
   }
   return { file, close, comment, list };
 }
