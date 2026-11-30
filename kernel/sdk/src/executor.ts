@@ -4,9 +4,7 @@
 //                        kernel's POST /v1/writes/:id/outcome. Once per id: a repeat is accepted and runs nothing.
 //   POST <path>/status   { id, idempotency_key } → { state: running | done | failed | unknown, text?, objects? }
 // The kernel calls execute only for an approved, claimed and revalidated record; plan never changes anything.
-//
-// First-party modules hold byte-identical copies (scripts/sync-shared.ts: edit this one and run it); third-party modules import
-// @aidenhq/sdk/executor.
+// First-party modules hold byte-identical copies (scripts/sync-shared.ts); third-party modules import @aidenhq/sdk/executor.
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
@@ -15,22 +13,20 @@ export interface PlanRequest { kind: string; args: any; requester: Requester; ta
 export interface PlanResult {
   args: unknown; targets?: Record<string, unknown>; facts?: Record<string, unknown>;
   raise?: { tier: 1 | 2; reason: string; rule: string }; card?: Record<string, string>; satisfied?: { evidence: string };
-  /** What the AI reviewer reads beside the card (reviewer@1): the changed files at the reviewed head (review-files.ts fileContext), the owner's source exceptions, the task's merged sibling PRs. */
+  /** What the AI reviewer reads beside the card (reviewer@1): changed files at the reviewed head (review-files.ts), the owner's source exceptions, the task's merged sibling PRs. */
   review?: ReviewContext;
 }
 export type ReviewContext = {
   /** The card's details whole: the kernel sets it at filing, over anything a plan sends. */
   diff?: string;
-  /** A product pin move's roll-up, as code's planner wrote it (apply-tier.ts productCommits): commits already on the product's main,
-   * never the change under review. Its own field, so text inside a change can never pass for it (issue #1639). */
+  /** A product pin move's roll-up (apply-tier.ts productCommits): commits already on main, never the change under review; its own field so change text can't pass for it. */
   productCommits?: string; files?: { list: { name: string; text?: string; note?: string }[]; leftOut: string[]; changed?: { path: string; add?: number; del?: number }[] }; sources?: { where: string; records: Record<string, unknown>[] };
   /** The task's other PRs merged into the change's base: `files` its own, `changed` those the base changed again since (undefined: not read). */
   siblings?: { repo: string; number: number; base: string; mergeCommit: string; files?: string[]; changed?: string[] }[] };
 export interface ExecuteRequest {
   id: string; kind: string; args: any; digest: string; idempotency_key: string;
-  /** The record's task (the kernel's own row, never a cache keyed by kind and args): what the write is for. */
+  /** The record's task (the kernel's own row, never a cache keyed by kind and args). */
   task?: string;
-  /** The task's identifier as people read it (ACME-12), when the record kept one: what the code host's own PR rows are keyed by. */
   identifier?: string;
   /** The record's tier as the kernel set it (0 ran unreviewed): an executor rechecks what a Tier 0 rested on. */
   tier?: 0 | 1 | 2;
@@ -39,11 +35,10 @@ export interface ExecuteRequest {
 }
 export interface Executor {
   plan(req: PlanRequest): Promise<PlanResult>;
-  /** Runs the write; its result is the outcome the kernel records and tells the task. Throwing is a failed outcome. `objects`: the GitHub object refs it made (`github:o/r#12`, `github:o/r@<sha40>`, `…#12/comment/<id>`), which the kernel keeps. */
+  /** Runs the write; its result is the outcome the kernel records. Throwing is a failed outcome. `objects`: GitHub object refs it made (`github:o/r#12`, `github:o/r@<sha40>`, `…#12/comment/<id>`), kept by the kernel. */
   execute(rec: ExecuteRequest): Promise<{ ok: boolean; text: string; objects?: string[] }>;
 }
 
-/** A handler for `<path>/*`: answers and returns true, or returns false for any other path. */
 export function serveExecutor(ex: Executor, { key, kernelUrl = process.env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130", path = "/aidenhq/v1/executor", log = () => {}, retryMs = 2000 }: {
   key: string; kernelUrl?: string; path?: string; log?: (msg: string, f?: Record<string, unknown>) => void;
   /** The first wait before an undelivered outcome is posted again; it doubles, to a minute at most. */
@@ -55,10 +50,7 @@ export function serveExecutor(ex: Executor, { key, kernelUrl = process.env.AIDEN
     const a = Buffer.from(String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "")), b = Buffer.from(key);
     return b.length > 0 && a.length === b.length && timingSafeEqual(a, b);
   };
-  /**
-   * The outcome, until the kernel takes it (409: it has one already). A kernel restart or an unreachable kernel is waited out,
-   * backing off to once a minute, never given up on; only a 4xx the kernel means for good (bad request, no such record) ends it.
-   */
+  /** The outcome until the kernel takes it (409: it has one). Kernel restarts and outages are waited out with backoff to once a minute; only a permanent 4xx (bad request, no such record) ends it. */
   async function report(id: string, ok: boolean, text: string, objects?: string[]) {
     for (let i = 0; ; i++) {
       const r = await fetch(`${kernelUrl}/v1/writes/${id}/outcome`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ ok, text, ...(objects?.length ? { objects } : {}) }), signal: AbortSignal.timeout(15_000) }).catch(() => undefined);

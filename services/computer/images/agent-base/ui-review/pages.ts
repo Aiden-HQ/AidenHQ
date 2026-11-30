@@ -1,6 +1,4 @@
-// The page list: the app's feature map when there is one, else pages.json (the router read the agent or the recipe wrote),
-// else a same-origin link crawl (depth 2, at most 120 pages) plus sitemap.xml when it answers as XML. Every path is on the
-// app under review (same origin); a hash router's routes ("/#/a") are pages of their own.
+// The page list: the app's feature map if any, else pages.json, else a same-origin link crawl (depth 2, at most 120 pages) plus sitemap.xml. Every path is on the app under review; a hash router's routes ("/#/a") are pages of their own.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -12,7 +10,7 @@ const CRAWL_MAX = 120, CRAWL_DEPTH = 2, DEFAULT_MAP = "feature-map.json";
 const KINDS: PageKind[] = ["dashboard", "list", "detail", "form", "settings", "timeline", "marketing", "other"];
 type Entry = string | { path?: unknown; shows?: unknown; kind?: unknown };
 
-/** A path relative to the app's URL, on the app (a protocol-relative "//host" would take the browser elsewhere). */
+/** A path relative to the app's URL, on the app (a protocol-relative "//host" would leave it). */
 const onApp = (base: string, p: unknown): p is string => typeof p === "string" && /^[/#?]/.test(p) && !p.startsWith("//") && new URL(p, base).origin === new URL(base).origin;
 
 function read(file: string, base: string, source: Page["source"]): Page[] {
@@ -25,7 +23,6 @@ function read(file: string, base: string, source: Page["source"]): Page[] {
   return pages.map((p) => ({ path: p.path as string, source, ...(typeof p.shows === "string" ? { shows: p.shows } : {}), ...(KINDS.includes(p.kind as PageKind) ? { kind: p.kind as PageKind } : {}) }));
 }
 
-/** The page list: `featureMap` (a file that must exist), else `pagesFile`, else ./feature-map.json when there is one, else the crawl. */
 export async function pageList(base: string, o: { featureMap?: string; pagesFile?: string; crawl: boolean; session?: StorageState | null; mode?: Mode }): Promise<Page[]> {
   if (o.featureMap) return read(o.featureMap, base, "feature-map");
   if (o.pagesFile) return read(o.pagesFile, base, "router");
@@ -34,14 +31,12 @@ export async function pageList(base: string, o: { featureMap?: string; pagesFile
   return crawl(base, o.session, o.mode ?? modeOf(undefined, base)!);
 }
 
-/** The path of a URL on the app, relative to the app's URL, or null when it leaves the app or isn't a page. */
 function pathOf(base: string, href: string): string | null {
   const u = new URL(href, base), b = new URL(base);
   if (u.origin !== b.origin || u.pathname.startsWith("/api/") || /\.(?!html?$)[a-z0-9]{2,5}$/i.test(u.pathname) || /log-?out|sign-?out/i.test(u.pathname + u.hash)) return null;
   return routeOf(u);
 }
 
-/** The crawl, under the run's live-app mode, signed in with `session` when given. */
 async function crawl(base: string, session: StorageState | null | undefined, mode: Mode): Promise<Page[]> {
   const found: Page[] = [], seen = new Set<string>();
   const add = (path: string, source: Page["source"]) => { if (seen.has(path) || found.length >= CRAWL_MAX) return false; seen.add(path); found.push({ path, source }); return true; };
@@ -72,7 +67,6 @@ async function crawl(base: string, session: StorageState | null | undefined, mod
   return found;
 }
 
-/** `ui-review pages <url> --out <dir> [--map f] [--pages-file f]`: writes the page list to <out>/pages.json. */
 export async function pagesCommand(argv: string[]): Promise<number> {
   const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { out: { type: "string", default: "ui-review" }, map: { type: "string" }, "pages-file": { type: "string" } } });
   const base = positionals.find((a) => /^https?:\/\//.test(a));

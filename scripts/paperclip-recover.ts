@@ -1,5 +1,4 @@
-// A paperclip container killed before its embedded Postgres shut down leaves postmaster.pid behind, and the next start
-// refuses: "Refusing to reuse PostgreSQL: its data directory belongs to another instance." (2026-11-14 outage).
+// A paperclip container killed before its embedded Postgres shut down leaves postmaster.pid behind and the next start refuses ("data directory belongs to another instance").
 import { execFileSync } from "node:child_process";
 import { existsSync, renameSync } from "node:fs";
 import { join } from "node:path";
@@ -8,7 +7,6 @@ import { join } from "node:path";
 export const isStalePidRefusal = (logs: string, psOutput: string) =>
   /Refusing to reuse PostgreSQL: its data directory belongs to another instance/.test(logs) && !/\bpostgres\b/.test(psOutput);
 
-// Returns true when it moved the pid file aside and restarted paperclip.
 export function recoverStalePid({ repo, dataDir, env }: { repo: string; dataDir: string; env: NodeJS.ProcessEnv }) {
   const sh = (args: string[]) => execFileSync("docker", ["compose", ...args], { cwd: repo, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   const logs = sh(["logs", "--tail", "200", "paperclip"]);

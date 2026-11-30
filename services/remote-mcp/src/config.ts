@@ -4,11 +4,9 @@
 import { existsSync, readFileSync } from "node:fs";
 
 export interface RemoteConfig {
-  /** The vendor's name in messages ("Glean"). */
   name: string;
   /** Undefined until its address (and header key) are set. */
   upstream?: URL;
-  /** OAuth signed in on the board, or a fixed header carrying a key from the vault. */
   auth: "oauth" | { header: string; value: string };
   instructions: string;
   deny?: RegExp;
@@ -16,7 +14,6 @@ export interface RemoteConfig {
   callTimeoutMs?: number;
   serviceKey?: string;
   readKey?: string;
-  /** The kernel's key to /auth/* (the board's Connect, through the kernel's /v1/signin). */
   authKey?: string;
   reads: string[];
   stateDir: string;

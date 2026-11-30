@@ -1,10 +1,6 @@
-// Plain-English schedules: the one parser every schedule surface uses (compile, the board's repeats and routine fields, the task
-// tools, Aiden's chat path). English or a five-field cron in, cron lines plus the schedule in words out. Deterministic and
-// dependency-free; the time zone stays outside it (callers pass it to Paperclip). The canonical is services/shared/schedule.ts; the
-// board holds a byte-identical copy (scripts/sync-shared.ts), and compile and the kernel import the original.
-//
-// Paperclip's scheduler takes lists, ranges and steps, and a day of month AND a weekday must both match (the first Monday is days 1-7
-// on a Monday). It has no "last day" and no every-other-week: those are refused with the reason, with two examples that work.
+// Plain-English schedules: the one parser every schedule surface uses. English or a five-field cron in, cron lines plus words out; deterministic, dependency-free, the time zone stays with callers (Paperclip).
+// Canonical copy: the board holds a byte-identical copy (scripts/sync-shared.ts).
+// Paperclip's scheduler takes lists, ranges and steps, and a day of month AND a weekday must both match; no "last day" or every-other-week: refused with the reason and two examples.
 
 export const MIN_GAP_MINUTES = 15;
 /** The time of day a day-only schedule ("every Monday") runs at when the owner names none, in minutes: 07:00. */
@@ -19,8 +15,6 @@ const refuse = (error: string, examples: [string, string] = EXAMPLES): Refusal =
 export const isRefusal = (r: Parsed | Refusal): r is Refusal => "error" in r;
 /** A refusal as one message that carries its examples (a tool error or a 400 is a string): "<why>. Try "<a>" or "<b>"." */
 export const refusalText = (r: Refusal) => `${r.error.replace(/[.\s]+$/, "")}. Try "${r.examples[0]}" or "${r.examples[1]}".`;
-
-// ------------------------------------------------------------------ words
 
 const SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const LONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -47,7 +41,6 @@ function days(dow: string): string | null {
   return list.length === 1 ? PLURAL[list[0]!]! : list.map((d) => SHORT[d]).join(", ");
 }
 
-/** The months field in words: "" for every month, "every 3 months" for an even step, else the month names. */
 function monthsText(mon: string): string | null {
   if (mon === "*") return "";
   const list = mon.split(",").map(num);
@@ -57,7 +50,6 @@ function monthsText(mon: string): string | null {
   return list.map((m) => MONTHS[m - 1]).join(", ");
 }
 
-/** A cron line in plain words ("weekdays 8:45 AM", "every 4h", "every 30 min, 8:00 AM to 8:59 PM"); the cron itself when it's unusual. */
 export function describeCron(cron: string, fmt: ClockFormat = "12h"): string {
   const clock = (h: number, m = 0) => clockWords(h, m, fmt);
   const f = cron.trim().split(/\s+/);
@@ -96,15 +88,12 @@ export function describeCron(cron: string, fmt: ClockFormat = "12h"): string {
   return `${on}${months ? `, ${months}` : ""} ${times}`;
 }
 
-// ------------------------------------------------------------------ cron fields
-
 const RANGES = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]] as const;
 const NAMES: Record<string, number>[] = [{}, {}, {}, { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 }, { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 }];
 
 /** The most days each month can have (February's 29th exists in leap years). */
 const MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
-/** The values a cron field covers (null when the field isn't valid): lists, ranges, steps, `*`, and names in month and weekday. */
 function expand(field: string, i: number): number[] | null {
   const [lo, hi] = RANGES[i]!;
   const out = new Set<number>();
@@ -128,7 +117,6 @@ function expand(field: string, i: number): number[] | null {
   return [...out].sort((x, y) => x - y);
 }
 
-/** The minute-of-day values a set of cron lines can fire at (minute × hour; the day fields never bring two runs closer within a day). */
 function timesOf(crons: string[]): number[] | null {
   const at = new Set<number>();
   for (const c of crons) {
@@ -141,7 +129,6 @@ function timesOf(crons: string[]): number[] | null {
   return [...at].sort((a, b) => a - b);
 }
 
-/** The smallest gap between consecutive times of day, wrapping past midnight. */
 const gapOf = (times: number[]) => (times.length < 2 ? 1440 : Math.min(...times.map((t, i) => (i === times.length - 1 ? times[0]! + 1440 - t : times[i + 1]! - t))));
 
 /** Whether two of the cron lines can fire at the same moment: a time of day they share on a date both match (a day of the month and a weekday must both match). */
@@ -159,18 +146,14 @@ function coincide(crons: string[]): boolean {
   return false;
 }
 
-/** The smallest gap, in minutes, between the times of day a set of cron lines fires at: 0 when two lines fire at the same moment (null when one isn't a valid cron line). */
+/** Smallest gap in minutes between fire times: 0 when two lines fire together; null on an invalid line. */
 export function minGapOf(crons: string[]): number | null {
   const times = timesOf(crons);
   if (!times?.length) return null;
   return coincide(crons) ? 0 : gapOf(times);
 }
 
-/**
- * The longest gap, in minutes, between two consecutive fires of a set of cron lines (a day of the month and a weekday must both
- * match), read over 800 days of a leap-year calendar so a monthly or yearly line shows its real gap. Infinity when a line fires
- * fewer than twice in that time; null when one isn't a valid cron line. Clock times only: a daylight-saving hour is not counted.
- */
+/** Longest gap in minutes between fires, over 800 days of a leap-year calendar; Infinity if fewer than two fires; null on an invalid line. Clock times only (DST not counted). */
 export function maxGapMinutes(crons: string[]): number | null {
   const lines = crons.map((c) => c.trim().split(/\s+/)).map((f) => (f.length === 5 ? f.map((x, i) => expand(x, i)) : null));
   if (!lines.length || lines.some((l) => !l || l.some((x) => !x))) return null;
@@ -197,15 +180,12 @@ function measured(crons: string[], words: string): Parsed | Refusal {
   return { crons, words, perDay: times.length, minGapMinutes };
 }
 
-// ------------------------------------------------------------------ English
-
 const DAY = "(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tues?|wed|thu(?:rs?)?|fri|sat|sun)s?";
 const TIME = "(?:noon|midnight|\\d{1,2}(?::\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?)?)";
 const NTH_WORD = "(?:first|second|third|fourth|1st|2nd|3rd|4th)";
 const dayIndex = (s: string) => ({ sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 })[s.slice(0, 3) as "sun"] as number;
 const nthIndex = (s: string) => ({ first: 1, "1st": 1, second: 2, "2nd": 2, third: 3, "3rd": 3, fourth: 4, "4th": 4 })[s] as number;
 
-/** "8am", "17:00", "5:30 pm", "noon" as minutes of the day; null when it isn't a time. */
 function clockOf(s: string): number | null {
   const t = s.trim().toLowerCase().replace(/\./g, "").replace(/\s+/g, "");
   if (t === "noon") return 720;
@@ -222,7 +202,6 @@ function clockOf(s: string): number | null {
   return h * 60 + min;
 }
 
-/** Values as a compressed cron field: a number, `*`, a list, `a-b`, and (minutes and hours only) a stepped range or "every s". */
 function field(values: number[], max: number, steps = true): string {
   const v = [...new Set(values)].sort((a, b) => a - b);
   if (v.length === max) return "*";
@@ -266,10 +245,7 @@ function daysLabel(dow: string): string {
   return list.length === 1 ? `Every ${LONG[list[0]!]}` : andList(list.map((d) => SHORT[d]!));
 }
 
-/**
- * Turn English (or a five-field cron) into cron lines. `fmt` is the owner's clock format for the words. A phrase the grammar can't say
- * exactly is refused with the reason and two examples that work.
- */
+/** English or five-field cron to cron lines; `fmt` is the owner's clock format. Unsayable phrases are refused with the reason and two examples. */
 export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { defaultTime?: number } = {}): Parsed | Refusal {
   const raw = text.trim().replace(/[.,;!?\s]+$/, "");
   if (!raw) return refuse("say when it should run");
@@ -311,7 +287,6 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
     window = [a, b];
   }
 
-  // Monthly: "the first Monday of every month", "every month on the 1st".
   let dom: string | null = null;
   let monthlyDow: string | null = null;
   const nth = take(new RegExp(`\\b(?:on\\s+)?the\\s+(${NTH_WORD})\\s+(${DAY.replace(/s\?$/, "")})\\s+of\\s+(?:every|each|the)\\s+month\\b`)) ?? take(new RegExp(`\\b(?:(?:every|each)\\s+month|monthly)\\s+on\\s+the\\s+(${NTH_WORD})\\s+(${DAY.replace(/s\?$/, "")})\\b`));
@@ -327,14 +302,12 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
     dom = String(d);
   }
 
-  // Repeats: "every 30 minutes", "every 2 hours", "every hour", "hourly".
   let every: { unit: "min" | "hour"; n: number } | null = null;
   const rep = take(/\bevery\s+(\d+)\s*(minutes?|mins?|hours?|hrs?|h)\b/);
   if (rep) every = { unit: rep[2]!.startsWith("m") ? "min" : "hour", n: Number(rep[1]) };
   else if (take(/\bevery\s+minute\b/)) every = { unit: "min", n: 1 };
   else if (take(/\b(?:every\s+hour|hourly)\b/)) every = { unit: "hour", n: 1 };
 
-  // Days: "every weekday", "Mondays and Thursdays", "Mon-Fri", "daily".
   let dow: number[] | null = null;
   let named: RegExpExecArray | null;
   if ((named = take(/\bweekdays?\b/))) (dow = [1, 2, 3, 4, 5]), dayAt.push(named.index);
@@ -354,7 +327,6 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
   const weekly = take(/\bweekly\b/);
   const monthly = take(/\b(?:(?:every|each)\s+month|monthly)\b/);
 
-  // Times of day: "at 8am", "at 5:30, 12:00 and 16:00".
   const at: number[] = [];
   for (let m; (m = take(new RegExp(`\\b${TIME}(?=[\\s,;]|$)`))); ) {
     const t = clockOf(m[0]);
@@ -362,7 +334,6 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
     at.push(t);
     timeAt.push(m.index);
   }
-  // A day given without a time takes the caller's default (the tasks tools promise 07:00 when the owner names none).
   if (!at.length && !every && !window && (dom !== null || dow !== null) && opts.defaultTime !== undefined) at.push(opts.defaultTime);
   // Days on both sides of a time ("every Monday at 8 and every Friday at 9"): one schedule has one set of days, so it would run each time on each day.
   if (dayAt.some((d) => timeAt.some((t) => t < d)) && dayAt.some((d) => timeAt.some((t) => t > d))) return refuse("one schedule has one set of days and times; give each its own schedule ('every Monday at 8', then 'every Friday at 9')");
@@ -406,18 +377,12 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-// ------------------------------------------------------------------ next runs
-
-/** The zone's offset from UTC at an instant, in ms. */
 function offsetAt(ms: number, tz: string): number {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(new Date(ms)).map((x) => [x.type, Number(x.value)]));
   return Date.UTC(p.year!, p.month! - 1, p.day!, p.hour!, p.minute!, p.second!) - Math.floor(ms / 1000) * 1000;
 }
 
-/**
- * The next `count` instants after `from` a set of cron lines fires in a time zone (for a preview: the board's live runs come from Paperclip).
- * A day of the month and a weekday must both match, as Paperclip's scheduler has it; a time a daylight-saving change skips is left out.
- */
+/** Next `count` fires after `from` in a time zone, for previews (live runs come from Paperclip); day-of-month and weekday must both match; DST-skipped times are left out. */
 export function nextRuns(crons: string[], tz: string, from: Date, count = 3): Date[] {
   const lines = crons.map((c) => c.trim().split(/\s+/)).map((f) => (f.length === 5 ? f.map((x, i) => expand(x, i)) : null));
   if (lines.some((l) => !l || l.some((x) => !x))) return [];
@@ -442,8 +407,6 @@ export function nextRuns(crons: string[], tz: string, from: Date, count = 3): Da
   return out;
 }
 
-// ------------------------------------------------------------------ a schedule inside a message
-
 const ANCHOR = new RegExp(`^(?:every|each|daily|hourly|weekly|monthly|weekdays?|weekends?|${DAY}|the|on)$`, "i");
 const DAY_WORD = new RegExp(`^${DAY}$`, "i");
 /** Whether a word closes a sentence: "a.m." and "p.m." do only when a capitalised word follows ("at 5 p.m. Then ..."). */
@@ -461,11 +424,7 @@ function continues(next: string[]): boolean {
 }
 const MONTH_WORD = "(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)";
 const ZONE_ABBR = "(?:utc|gmt|[ecmp][sd]t|ist|cet|cest|bst|jst|gst|sgt|hkt|aest|aedt|eet|msk)";
-/**
- * Words after a found schedule that narrow it in a way the grammar can't say ("Pacific time", "only in December",
- * "for the next week"): the owner meant something narrower or elsewhere than what was found, so the match is refused, not
- * cut off. Plain trailing words ("summarise my PRs", "and send it to me") are not qualifiers.
- */
+/** Trailing words that narrow a schedule beyond the grammar ("Pacific time", "only in December"): the match is refused, not cut off. Plain trailing words are not qualifiers. */
 const ZONE_WORD = "(?:pacific|eastern|central|mountain|atlantic|alaska|hawaii|local|standard|daylight|british|greenwich|gulf|india|indian|japan|singapore|dubai|london|paris|berlin|tokyo|sydney|new\\s+york|los\\s+angeles)";
 /** Places a schedule would silently ignore ("every weekday at 9 in London"): named cities and countries, not app or channel names. */
 const PLACE_WORD = "(?:london|paris|berlin|tokyo|sydney|melbourne|dubai|abu\\s+dhabi|singapore|new\\s+york|nyc|los\\s+angeles|san\\s+francisco|chicago|toronto|vancouver|boston|seattle|austin|denver|miami|mumbai|delhi|bangalore|bengaluru|hong\\s+kong|seoul|shanghai|beijing|amsterdam|madrid|barcelona|rome|milan|zurich|lisbon|dublin|stockholm|istanbul|cairo|johannesburg|nairobi|lagos|s[aã]o\\s+paulo|mexico\\s+city|india|japan|china|germany|france|spain|italy|canada|australia|brazil|ireland|the\\s+uk|the\\s+us|the\\s+usa|europe|asia|africa)";
@@ -476,11 +435,7 @@ const QUALIFIER = new RegExp(
     `|(?:in\\s+|at\\s+)?${ZONE_ABBR}\\b|(?:in\\s+|my\\s+|your\\s+|our\\s+)?${ZONE_WORD}(?:\\s+(?:standard|daylight))?\\s+(?:time\\b|zone\\b)|time\\s?zone\\b` +
     `|in\\s+(?:${ZONE_WORD}|${PLACE_WORD})\\b|(?:america|europe|asia|africa|australia|pacific|atlantic|indian)/[a-z_]+)`,
 );
-/**
- * A conditional opening ("while keeping the report brief", "if anything changed", "only when it's a holiday") is an instruction for
- * the run unless what follows narrows the schedule ("while it's a holiday", "if the first Monday is busy"): then the match is
- * refused. `only` is read with the conditional, not as a qualifier on its own ("only include open PRs" is an instruction).
- */
+/** A conditional opening ("if anything changed") is a run instruction unless what follows narrows the schedule ("while it's a holiday"): then refused. `only` is read with the conditional. */
 const CONDITIONAL = /^(?:only\s+)?(?:when|whenever|while|if|once|provided|as\s+long\s+as)\b/;
 const TIME_SCOPE = new RegExp(
   `\\b(?:${DAY}|${MONTH_WORD}|weekdays?|weekends?|business\\s+days?|holidays?|time|hour|noon|midnight|morning|afternoon|evening|night|summer|winter|spring|fall|autumn|${ZONE_ABBR}|${ZONE_WORD})\\b|\\d`,
@@ -492,17 +447,12 @@ const NEGATION = /\b(?:don['’]?t|do\s+not|doesn['’]?t|never|stop|stopping|ca
 const opensQuote = (s: string, at: number) => s[at] !== "’" && /(?:^|[\s(\[{])/.test(s[at - 1] ?? " ") && /\S/.test(s[at + 1] ?? " ");
 /** A single quote that could close one: a closing curly apostrophe, or one before a space, punctuation or the end. */
 const closesQuote = (s: string, at: number) => s[at] === "’" || !/\S/.test(s[at + 1] ?? " ");
-/** The first single quote after `at` that could close one. */
 const closerAfter = (s: string, at: number) => {
   for (let k = at + 1; k < s.length; k++) if ("'‘’".includes(s[k]!) && closesQuote(s, k)) return k;
   return -1;
 };
 
-/**
- * Whether `before` ends inside a quotation: an odd count of `"`, more `“` than `”`, an odd count of backticks, or an unclosed single
- * quote. A single quote opens only when a closer follows it in the message, so a word-initial elision ("send 'em a digest", "'til
- * Friday") opens nothing, and neither does an apostrophe inside a word ("I'll", "don't").
- */
+/** Whether `before` ends inside a quotation: odd `"`, more `“` than `”`, odd backticks, or an unclosed single quote (one opens only if a closer follows, so "'til Friday" and "I'll" open nothing). */
 function inQuote(before: string, body: string): boolean {
   if ((before.match(/"/g) ?? []).length % 2 === 1) return true;
   if ((before.match(/`/g) ?? []).length % 2 === 1) return true;
@@ -519,11 +469,7 @@ function inQuote(before: string, body: string): boolean {
 
 const SCHEDULE_SIGNAL = new RegExp(`\\b(?:every\\s+(?:\\d+|day|hour|week|month|weekday|weekend|${DAY})|each\\s+(?:day|hour|week|month|weekday|weekend|${DAY})|daily|hourly|weekly|monthly|weekdays?|weekends?|noon|midnight|at|between|from|${DAY})\\b|\\d\\s*(?:a\\.?m\\.?|p\\.?m\\.?)|\\d:\\d\\d`, "i");
 
-/**
- * The schedule phrase in a chat message ("please summarise my GitHub every weekday at 8" → "every weekday at 8"), or null when there
- * is none, it follows a negation in its clause ("don't do this every day at 8"), or it sits in quotes or a `>` quote line. The
- * longest run of words the parser accepts, starting at the first word that can begin a schedule.
- */
+/** The schedule phrase in a chat message, or null if none, it follows a negation in its clause, or sits in quotes or a `>` line: the longest run of words the parser accepts from the first word that can begin one. */
 export function findSchedule(message: string, fmt: ClockFormat = "12h"): { text: string; parsed: Parsed } | null {
   const body = message.split("\n").map((l) => (/^\s*>/.test(l) ? " ".repeat(l.length) : l)).join("\n");
   const tokens = [...body.matchAll(/\S+/g)].map((m) => ({ word: m[0], at: m.index! }));
@@ -533,10 +479,10 @@ export function findSchedule(message: string, fmt: ClockFormat = "12h"): { text:
       const text = body.slice(tokens[i]!.at, tokens[j - 1]!.at + tokens[j - 1]!.word.length).replace(/[.,;:!?)"'`”]+$/, "");
       if (/[\n]/.test(text)) continue;
       const word = (t?: { word: string }) => (t?.word ?? "").toLowerCase().replace(/^[("'`“]+|[,.;:!?)"'`”]+$/g, "");
-      if (/^(?:and|or|&|at|on|every|each|the|of|from|to|between|then)$/.test(word(tokens[j - 1]))) continue; // a schedule doesn't end on a connector
+      if (/^(?:and|or|&|at|on|every|each|the|of|from|to|between|then)$/.test(word(tokens[j - 1]))) continue;
       const parsed = parseSchedule(text, fmt);
       if (isRefusal(parsed)) continue;
-      // A bare number after "the" or "on" ("review the 3 open PRs") is a count, not a time of day: a schedule in a message says when with a cadence word, "at", a day, or a clock time (am/pm or a colon).
+      // A bare number after "the" or "on" ("review the 3 open PRs") is a count, not a time: a message schedule needs a cadence word, "at", a day, or a clock time (am/pm or colon).
       if (!SCHEDULE_SIGNAL.test(text)) continue;
       // A schedule cut short by one the parser refuses ("every other Monday at 9", "at 8am and 8:05am") is that refusal, never the shorter one.
       // The next words continue it only within the same sentence and line.

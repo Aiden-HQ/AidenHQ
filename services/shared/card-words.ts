@@ -1,17 +1,11 @@
-// A card's words: the kernel's own tier rules, the AI reviewer's reason codes and an autonomy cap, in plain sentences. One place
-// for what the kernel says on a card (kernel/src/card-context.ts, "why it reached you") and the board's Explain panel
-// (services/board/src/explain.ts).
-//
-// Canonical copy: services/shared/card-words.ts. Each consumer holds a byte-identical copy (scripts/sync-shared.ts).
+// A card's words: the kernel's tier rules, the AI reviewer's reason codes and an autonomy cap, in plain sentences; one place for kernel/src/card-context.ts ("why it reached you") and the board's Explain panel (services/board/src/explain.ts). Canonical copy: byte-identical copies (scripts/sync-shared.ts).
 
-/** The kernel's own tier rules (kernel/src/tier.ts) in words; a module's own rule shows as its code and reason. */
 export const RULES: Record<string, string> = {
   "autonomy-off": "Autonomy is off, so every write is yours to approve.",
   "unknown-files": "The files it changes weren't known: the AI reviewer reads it.",
   "foreign-authority": "It brings new authority from a marketplace's module or a fork: the AI reviewer reads it, then you decide.",
 };
 
-/** The AI reviewer's reason codes (services/shared/reason-codes.ts REVIEW_CODES) in words. */
 export const REVIEW_WORDS: Record<string, string> = {
   clean: "Nothing malicious: approved.",
   malicious: "The reviewer found it malicious.",

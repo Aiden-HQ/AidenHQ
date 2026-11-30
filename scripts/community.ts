@@ -1,6 +1,4 @@
-// Community pull requests (CONTRIBUTING.md, "For agent contributors"): the CLA check and the triage comment.
-// Run by .github/workflows/community.yml on pull_request_target from the BASE checkout, on a GitHub-hosted runner; a PR's
-// text is untrusted data here (matched, never echoed or executed). Triage informs the maintainer; it never approves.
+// Community PRs (CONTRIBUTING.md): the CLA check and triage comment, run by community.yml on pull_request_target from the BASE checkout; PR text is untrusted (matched, never echoed or executed). Triage informs the maintainer; it never approves.
 import { readFileSync } from "node:fs";
 
 const API = "https://api.github.com";
@@ -19,7 +17,6 @@ export const claTicked = (body?: string | null) => /^\s*[-*]\s*\[[xX]\][^\n]*CLA
 // Maintainers (same-repo branches, write access) and bots sign nothing here.
 export const exempt = (pr: Pr, base: string) => pr.user?.type === "Bot" || pr.head.repo?.full_name === base;
 
-// What the PR body says under a `## <name>` heading, comments removed.
 export const section = (body: string | null | undefined, name: string) => {
   const m = strip(body).match(new RegExp(`^##\\s+${name}\\s*\\n([\\s\\S]*?)(?=^##\\s|(?![\\s\\S]))`, "mi"));
   return (m?.[1] ?? "").trim();

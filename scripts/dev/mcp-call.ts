@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-// Call one MCP tool on a streamable-HTTP MCP server (stateless). Dev/diagnostics only.
+// Calls one MCP tool on a stateless streamable-HTTP server (dev only). Via the kernel's proxy (http://10.231.0.1:3130/c/<connection>/mcp) the token is an agent's key and its grants apply.
 //   node scripts/dev/mcp-call.ts <url> <tool> '<json args>' [token]
 //   node scripts/dev/mcp-call.ts <url> --list [token]
-// Through the kernel's proxy (http://10.231.0.1:3130/c/<connection>/mcp) the token is an agent's key: its grants apply.
 const argv = process.argv.slice(2);
 const [url, tool] = argv;
 const argsJson = tool === "--list" ? "{}" : (argv[2] ?? "{}");

@@ -1,8 +1,4 @@
-// App identity keys (docs/design/app-identity.md, Keys and rotation). The vault's identity/ dir holds the signers' Ed25519
-// private keys, gate.pem (the gate: people) and apps.pem (apps-mcp: agents), and keys.json, the public keys every app
-// verifies with. Compile runs this on every apply: a missing private key is created, and keys.json is rewritten in place
-// (apps mount it as a single file, which pins the inode) from every gate*.pem and apps*.pem present, so a renamed old key
-// (gate.old.pem) stays trusted until it is deleted.
+// App identity keys (docs/design/app-identity.md): identity/ holds the signers' Ed25519 keys gate.pem (people) and apps.pem (agents) and keys.json, the public keys every app verifies with. Compile runs this each apply: missing private keys are created and keys.json is rewritten in place (apps mount it as a single file, which pins the inode) from every gate*.pem and apps*.pem, so a renamed old key stays trusted until deleted.
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -10,10 +6,8 @@ import { join } from "node:path";
 
 export const ISSUERS = { gate: "aidenhq-gate", apps: "aidenhq-apps" };
 
-/** kid: the first 16 characters of the base64url SHA-256 of the raw public key. */
 export const kidOf = (publicKey: KeyObject) => createHash("sha256").update(Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url")).digest("base64url").slice(0, 16);
 
-/** Ensures identity/{gate,apps}.pem and writes identity/keys.json; returns the names of the keys it created. */
 export function ensureIdentityKeys(secretsDir: string) {
   const dir = join(secretsDir, "identity");
   mkdirSync(dir, { recursive: true, mode: 0o700 });

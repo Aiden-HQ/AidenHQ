@@ -1,14 +1,10 @@
-// Motion measurements, never from video: computed transitions, running animations, :hover/:active rules, @keyframes, long animation
-// frames, and the layout shift while controls are hovered (and, on a local build only, clicked). Lessons from the spike
-// (taste/motion.mjs): an animation held by fill-mode after it finished is not motion (filter by playState), and a stylesheet's
-// :active and :hover rules say more than the resting state does.
+// Motion measurements, never from video: computed transitions, running animations, :hover/:active rules, @keyframes, long animation frames, and layout shift while controls are hovered (clicked only on a local build). An animation held by fill-mode after finishing is not motion (filter by playState).
 import type { Page as PwPage } from "playwright-core";
 import type { Motion } from "./types.ts";
 
 const SETTLE = async () => {
   const sel = (e: Element) => e.tagName.toLowerCase() + (typeof e.className === "string" && e.className.trim() ? "." + e.className.trim().split(/\s+/).slice(0, 2).join(".") : "");
   const ms = (d: string) => (d.endsWith("ms") ? parseFloat(d) : parseFloat(d) * 1000);
-  // Transitions: one row per property, duration and easing; the three lists of a computed transition run in parallel.
   const groups = new Map<string, { property: string; duration: number; easing: string; n: number; ex: Set<string> }>();
   for (const e of document.querySelectorAll("body *")) {
     const s = getComputedStyle(e);
@@ -24,7 +20,6 @@ const SETTLE = async () => {
     });
   }
   const transitions = [...groups.values()].sort((a, b) => b.n - a.n).slice(0, 20).map((g) => ({ property: g.property, duration: g.duration, easing: g.easing, n: g.n, examples: [...g.ex] }));
-  // Only what is running now: a finished animation held by fill-mode stays in getAnimations() and is not motion.
   const animations = document.getAnimations().filter((a) => a.playState === "running").slice(0, 25).map((a) => {
     const t = a.effect?.getTiming?.() ?? ({} as OptionalEffectTiming), el = (a.effect as KeyframeEffect | null)?.target;
     return {
@@ -32,7 +27,6 @@ const SETTLE = async () => {
       target: el ? sel(el) : "", duration: Number(t.duration) || 0, easing: String(t.easing ?? "linear"), iterations: Number(t.iterations ?? 1), playState: a.playState,
     };
   });
-  // Rules from same-origin stylesheets (a cross-origin sheet throws on cssRules and is skipped).
   const hover: string[] = [], active: string[] = [], keyframes: { name: string; css: string }[] = [];
   const walk = (rules: CSSRuleList) => {
     for (const r of rules) {
@@ -45,7 +39,6 @@ const SETTLE = async () => {
     }
   };
   for (const sheet of document.styleSheets) { try { walk(sheet.cssRules); } catch { /* cross-origin */ } }
-  // Long animation frames reach only a PerformanceObserver; a buffered one replays those since the page loaded.
   const longFrames: number[] = [];
   try {
     const po = new PerformanceObserver((l) => { for (const e of l.getEntries()) longFrames.push(Math.round(e.duration)); });
@@ -57,9 +50,7 @@ const SETTLE = async () => {
   return { transitions, animations, hover, active, keyframes, longFrames };
 };
 
-// Clicks are opt-in: `click` is the app's origin (a browser under the live-app guard, browser.ts launch, refuses what the app's
-// mode doesn't allow), and only while the page is on it: a redirect elsewhere (a hosted sign-in) ends them. Controls named like a
-// write are never clicked all the same.
+// Clicks are opt-in: `click` is the app's origin (the guarded browser refuses what the mode doesn't allow), only while the page is on it (a redirect to a hosted sign-in ends them); write-named controls are never clicked.
 const RISKY = /delete|remove|destroy|pay|purchase|buy|submit|confirm|send|reset|sign out|log ?out|archive|cancel subscription/i;
 
 export async function measureMotion(page: PwPage, opts: { click?: string } = {}): Promise<Motion> {
@@ -83,7 +74,7 @@ export async function measureMotion(page: PwPage, opts: { click?: string } = {})
     await page.waitForTimeout(150);
     const hovered = await read();
     if (hovered > 0) shifts.push(Math.round(hovered * 10000) / 10000);
-    // Clicks only when the caller asked for them, only on buttons (a link would navigate), never a control in a form or one named like a write.
+    // Only buttons (a link would navigate), never one in a form or named like a write.
     const label = ((await c.innerText().catch(() => "")) || (await c.getAttribute("aria-label").catch(() => "")) || "").trim();
     if (opts.click && new URL(page.url()).origin === opts.click && (await c.evaluate((e) => !(e as HTMLButtonElement).form && (e.tagName === "BUTTON" || e.getAttribute("role") === "button")).catch(() => false)) && !RISKY.test(label)) {
       await c.click({ timeout: 1000 }).catch(() => {});

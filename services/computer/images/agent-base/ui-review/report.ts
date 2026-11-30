@@ -1,22 +1,16 @@
-// report.json (a version-2 Report) and report.md (read this first) for a capture folder; `review` adds its part to the same two
-// files. Blocking findings are split against the baseline's: a finding the base also had is listed under "Already on this base"
-// and doesn't fail the run; with no baseline report nothing can be told apart, so every finding blocks. No scores anywhere.
-// Page text is quoted, never followed.
+// report.json (version-2 Report) and report.md (read first) for a capture folder; `review` adds to the same files. Blocking findings are split against the baseline's: one the base also had is listed under "Already on this base" and doesn't fail the run; with no baseline report every finding blocks. No scores. Page text is quoted, never followed.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Capture, Improvement, Page, Report, ShotDiff } from "./types.ts";
 
-// A shot counts as changed when this share (%) of its pixels differ from the baseline's, or at least CHANGED_PX of them (one
-// changed word: on a 2560px shot 0.1% is a whole paragraph).
+// A shot counts as changed at this share (%) of differing pixels, or at least CHANGED_PX (on a 2560px shot 0.1% is a whole paragraph).
 export const CHANGED_PCT = 0.1, CHANGED_PX = 1000;
 
 export const readReport = (dir: string): Report | null => existsSync(join(dir, "report.json")) ? (JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as Report) : null;
 
-/** What a capture was asked for: `capture` writes it to <out>/run.json before its report. */
 export type RunInfo = { base: string; commit?: string; tree?: string; frozenAt: string; pages: Page[]; widths: number[]; themes: string[]; states: string[]; baseline?: string };
 export const readRun = (dir: string): RunInfo | null => existsSync(join(dir, "run.json")) ? (JSON.parse(readFileSync(join(dir, "run.json"), "utf8")) as RunInfo) : null;
 
-/** Each finding matched by its text, once: a base finding cancels one head finding. */
 export function splitPreexisting(found: string[], baseFound?: string[]) {
   const left = new Map<string, number>();
   for (const b of baseFound ?? []) left.set(b, (left.get(b) ?? 0) + 1);
@@ -26,7 +20,6 @@ export function splitPreexisting(found: string[], baseFound?: string[]) {
 }
 
 export type Changed = ShotDiff & { page: string; width: number; theme: string; state: string };
-/** Shots that changed against the baseline, per page, the biggest change first (pages ordered by their biggest change). */
 export function lookFirst(caps: Capture[]): { page: string; shots: Changed[] }[] {
   const by = new Map<string, Changed[]>();
   for (const c of caps) for (const d of c.diffs ?? []) if (d.diff) {
@@ -36,7 +29,6 @@ export function lookFirst(caps: Capture[]): { page: string; shots: Changed[] }[]
   return [...by].map(([page, shots]) => ({ page, shots: shots.sort((a, b) => b.pct - a.pct) })).sort((a, b) => b.shots[0].pct - a.shots[0].pct);
 }
 
-/** The capture's report: the rule checks' findings split against the baseline's, then report.json and report.md. */
 export function writeReport(out: string, r: Report): Report {
   const hits = r.captures.flatMap((c) => c.rules);
   const blocking = [...new Set(hits.filter((h) => h.blocking).map((h) => h.text))];
@@ -68,11 +60,6 @@ function improvement(i: Improvement): string {
   return lines.join("\n");
 }
 
-/**
- * Writes report.json and the folder's one report.md: coverage, "Look at these first" (with a baseline: the pages whose pictures
- * changed, biggest change first), once `review` has run the ranked improvements (with their rendered fixes) and the motion rows,
- * then the blocking findings, notes and the captures per page.
- */
 export function saveReport(out: string, r: Report): void {
   writeFileSync(join(out, "report.json"), JSON.stringify(r, null, 2));
   const o = readRun(out) ?? { widths: [], themes: [], states: [], pages: [] as Page[], baseline: undefined };

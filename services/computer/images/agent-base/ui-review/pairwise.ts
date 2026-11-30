@@ -1,6 +1,4 @@
-// The fix confirmation: is the page with the change better than before, at the width where the change shows? Six calls: AFTER shown
-// second and AFTER shown first, three samples each. A fix is shown only when AFTER wins at least 2 of 3 in each order, so a model's
-// position bias never passes a fix.
+// The fix confirmation: is the page with the change better, at the width where it shows? Six calls (AFTER second / AFTER first, three samples each); a fix is shown only when AFTER wins at least 2 of 3 in each order, so position bias never passes a fix.
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { ask, DEFAULT_MODEL, visionVerdict } from "./model.ts";
@@ -32,7 +30,6 @@ export async function fixCheck(o: { before: string; after: string; width: number
   return { wins, accepted: wins[0] >= 2 && wins[1] >= 2 };
 }
 
-/** `ui-review fix-check <before.png> <after.png> --width <w> [--model id] [--taste file]`: prints the FixCheck JSON. */
 export async function fixCheckCommand(argv: string[]): Promise<number> {
   const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { width: { type: "string" }, model: { type: "string" }, taste: { type: "string" } } });
   if (positionals.length !== 2 || !v.width) { console.error("usage: ui-review fix-check <before.png> <after.png> --width <w> [--model id] [--taste file]"); return 2; }

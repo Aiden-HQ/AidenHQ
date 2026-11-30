@@ -1,12 +1,7 @@
 #!/usr/bin/env node
-// Prompt-cache report from Codex rollouts: per agent and model, how much of the input was served from cache.
+// Prompt-cache report from Codex rollouts: per agent and model, how much input was served from cache.
 //   node scripts/dev/cache-report.ts <codex-home-or-sessions-dir>... [--days 14] [--grants config/grants/grants.json] [--min-input 4000]
-// Reads `token_usage_record` events (one per model call; the usage of that call) and `turn_context.model`. Prints
-// aggregate numbers only, never message text. Directories are searched for rollout-*.jsonl; the agent is the Paperclip
-// agent id in the path (`.../agents/<id>/...`), named through --grants when given.
-// "turn 1" = a run's first call. A cache breaker is a later call whose cached tokens are under half of the previous
-// call's input, so the shared prefix did not carry over; it is attributed to a time gap (> 5 min: the provider's cache
-// expired) or to the tool that ran just before it (e.g. a changed tool list or a rewritten prefix).
+// Reads `token_usage_record` and `turn_context.model` events; prints aggregates only, never message text. The agent is the Paperclip id in the path (`.../agents/<id>/...`), named via --grants. A cache breaker is a later call whose cached tokens are under half of the previous call's input; it is attributed to a time gap (> 5 min: cache expired) or the tool that ran just before it.
 import { createReadStream, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";

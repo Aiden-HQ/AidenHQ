@@ -1,7 +1,4 @@
-// A teammate's face as a character-kit spec (an agent's `teammate.face:` in AGENTS.md or module.yaml): which hair,
-// accessory and body mark, and which skin, hair colour and palette by index. One rule for the compiler (the gate) and the
-// board (it draws the face: web/src/ui/Face.tsx). Plain TypeScript Node runs as is; the board holds a synced copy
-// (scripts/sync-shared.ts).
+// A teammate's face as a character-kit spec (`teammate.face:` in AGENTS.md or module.yaml): hair, accessory and body mark, and skin, hair colour and palette by index. One rule for the compiler (the gate) and the board (web/src/ui/Face.tsx draws it). Plain TypeScript Node runs as is; the board holds a synced copy (scripts/sync-shared.ts).
 
 export const HAIRS = ["short", "spiky", "long", "curly", "bun"] as const;
 export const ACCESSORIES = ["none", "headset", "glasses", "round-glasses", "cap", "hard-hat", "earrings", "pencil", "headband"] as const;

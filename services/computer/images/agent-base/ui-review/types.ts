@@ -1,5 +1,4 @@
-// The report contract. Every lane of the engine imports these types; the design service and the code-review ui.scan job read
-// report.json as a `Report`. Change a type here first, then its users.
+// The report contract: engine lanes import these types; the design service and code-review ui.scan read report.json as a `Report`. Change a type here first.
 
 export type Theme = "light" | "dark";
 export type State = "default" | "empty" | "error" | "loading";
@@ -9,9 +8,8 @@ export type QueueItem = { page: string; width: number; theme: Theme; state: Stat
 export type Capture = {
   page: string; width: number; theme: Theme; state: State; url: string; shots: string[]; settled: boolean;
   measures: Measures; motion?: Motion; rules: RuleHit[];
-  diffs?: ShotDiff[]; // with --baseline: each shot against the baseline's shot of the same name
+  diffs?: ShotDiff[];
 };
-/** A shot against the baseline's (`pct` of its pixels differ); `compare` (before|after) and `diff` images only when it changed. */
 export type ShotDiff = { shot: string; pct: number; compare?: string; diff?: string };
 export type Measures = {
   fonts: { size: number; weight: number; n: number }[]; colours: { value: string; n: number }[]; radii: string[]; shadows: string[];
@@ -38,9 +36,8 @@ export type Bug = {
   kind?: "friction" | "bug"; selector?: string; // a bug `repro` verified: what the agent filed it as, and its last step's target
   saw?: string; expected?: string; // the clicking pass's words for it (the bug issue's body)
 };
-/** One step of a clicking-pass finding; selectors are Playwright locators (`role=button[name="Save"]`, `text=...`, CSS). */
+// Selectors are Playwright locators (`role=button[name="Save"]`, `text=...`, CSS).
 export type Step = { open: string } | { click: string } | { fill: [string, string] } | { press: string } | { wait: string };
-/** A clicking-pass finding, as the agent writes it to clicks.json. */
 export type Click = { kind: "friction" | "bug"; page: string; width: number; title: string; steps?: Step[]; saw: string; expected: string };
 export type Report = {
   version: 2; target: string; commit?: string; frozenAt: string; model: string;

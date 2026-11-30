@@ -1,21 +1,6 @@
-// The public HTTPS front door (settings.exposure: public; docs/design/access.md, Exposure modes): Caddy on the host
-// network with a Let's Encrypt certificate for the server's public IPv4 (the `shortlived` profile, TLS-ALPN-01 only: port
-// 80 stays closed). Two sites on that one name, the same layout as `tailscale serve`:
-//   https://<ip>       → the board (127.0.0.1:3121)
-//   https://<ip>:8446  → the kernel's admin listener (127.0.0.1:3120): sign-in, links, approvals. Its own origin, as the
-//                        kernel's forms require; Caddy names the client there (X-AidenHQ-Client-IP) beside the edge secret.
-//   https://<ip>:8447  → the gate (127.0.0.1:3130): the module door (docs/design/app-doors.md), e.g. the self-hosted Primer;
-//                        only while a module door exists (hasFrontDoor, scripts/edge.ts).
-//   https://<app>.<ip-with-dashes>.sslip.io → the gate (127.0.0.1:3130), with an app door (docs/design/app-doors.md): one
-//                        certificate per name, ordered on demand only for a name the gate's door-ask approves.
-// The IP comes from the host's .env (AIDENHQ_PUBLIC_IP, which ops/setup.sh writes), never from instance.yaml: agents can
-// edit that through an apply. Compile (scripts/compile.ts) writes config/Caddyfile and the `caddy` service from it.
-//   node scripts/front-door.ts detect                  the default route's public IPv4, or exit 1 saying why there is none
-//   node scripts/front-door.ts wait <ip> [seconds]     wait (default 180) until both sites answer over a publicly trusted
-//                                                       certificate (Node's root store) with a real answer behind Caddy (no
-//                                                       502-504; the admin listener's /healthz says ok); exit 1 if they never do
-//   node scripts/front-door.ts caddyfile <ip> [<acme directory>]
-//                                                       print the Caddyfile (a directory: ops/test/caddy-staging-issuance.sh)
+// The public HTTPS front door (settings.exposure: public; docs/design/access.md): Caddy on host network with a Let's Encrypt `shortlived` certificate for the public IPv4 (TLS-ALPN-01 only; port 80 stays closed). Sites: <ip> → board (127.0.0.1:3121); <ip>:8446 → admin listener (3120), its own origin, Caddy naming the client (X-AidenHQ-Client-IP); <ip>:8447 → gate (3130) module door, only while one exists (hasFrontDoor); <app>.<ip-with-dashes>.sslip.io → gate app doors, one on-demand certificate per name the door-ask approves.
+// The IP comes from the host's .env (AIDENHQ_PUBLIC_IP), never instance.yaml (agents can edit that through apply).
+//   node scripts/front-door.ts detect | wait <ip> [seconds] | caddyfile <ip> [<acme directory>]
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -27,7 +12,6 @@ const GATE_PORT = 3130; // scripts/edge.ts GATE_PORT: the gate on the host's loo
 export const EDGE_SECRET_FILE = "/run/secrets/edge_board_secret"; // compose secret edge_board_secret, read per request
 const fail = (m: string): never => { throw new Error(m); };
 
-/** Why `ip` can't be the front door's address (null when it can): a dotted-quad IPv4 that is publicly routable. */
 export function publicIPv4Problem(ip: unknown) {
   const o = String(ip ?? "").split(".");
   if (o.length !== 4 || o.some((x) => !/^(0|[1-9]\d{0,2})$/.test(x) || Number(x) > 255)) return `${ip} is not an IPv4 address`;
@@ -38,10 +22,8 @@ export function publicIPv4Problem(ip: unknown) {
   return null;
 }
 
-/** The board's and the admin listener's public URLs for `ip` (ops/setup.sh writes them into .env, where the kernel reads them). */
 export const publicUrls = (ip: string | undefined) => ({ board: `https://${ip}`, admin: `https://${ip}:${ADMIN_PORT}` });
 
-/** The default route's source IPv4 on this host (`ip route get`), checked public; throws saying why not. */
 export function detectPublicIPv4() {
   let route!: string;
   try { route = execFileSync("ip", ["-4", "-j", "route", "get", "1.1.1.1"], { encoding: "utf8" }); } catch { fail("no IPv4 default route (ip route get 1.1.1.1 failed)"); }
@@ -51,16 +33,11 @@ export function detectPublicIPv4() {
   return ip;
 }
 
-/**
- * The Caddyfile for `ip` (and, with `doorBase`, the gate's app doors under it; with `moduleDoor`, the module door's site). Only `set` for the headers Caddy owns: a header_up delete of a name it also sets runs after the
- * set and removes it. The deletes are for forwarding headers Caddy doesn't set, so the listeners only see Caddy's own.
- * `directory`: another ACME directory (Let's Encrypt staging, for the exit check); unset is Let's Encrypt production.
- */
+/** The Caddyfile for `ip` (plus the gate's app doors with `doorBase`, the module door's site with `moduleDoor`). Headers Caddy sets use `set` only: a header_up delete of a name it also sets runs after the set and removes it; deletes are for forwarding headers Caddy doesn't set. `directory`: another ACME directory (staging, for the exit check). */
 export function caddyfile(ip: string | undefined, directory?: string, doorBase?: string, moduleDoor = false) {
   const problem = publicIPv4Problem(ip);
   if (problem) fail(problem);
-  // Referrer-Policy: the admin listener (edge) sends its own, same-origin (under no-referrer a browser posts its forms with
-  // Origin: null, which it refuses), so there it is only a default (?); every other site gets no-referrer, set after the upstream answers (>) so it is the only one.
+  // Referrer-Policy: the admin listener sends its own, same-origin (under no-referrer browsers post forms with Origin: null, which it refuses), so there it is only a default (?); every other site gets no-referrer set after upstream (>).
   const site = (port: number, upstream: string, edge: boolean) => `https://${ip}${port ? `:${port}` : ""} {
 	import ip_cert
 	reverse_proxy ${upstream} {
@@ -143,10 +120,7 @@ ${directory ? `			dir ${directory}\n` : ""}			disable_http_challenge
 ` : ""}`;
 }
 
-/**
- * Whether both sites answer over a verified certificate within `seconds`, with a real answer behind Caddy: the board's
- * site is not a proxy error (502 to 504), and the admin listener's own /healthz says ok (the kernel is up and Caddy reaches it).
- */
+/** Whether both sites answer over a verified certificate within `seconds`, with a real answer behind Caddy (board not a 502-504, admin /healthz ok). */
 export async function waitForCertificate(ip: string | undefined, seconds = 180) {
   const until = Date.now() + seconds * 1000;
   const get = (url: string) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
@@ -159,7 +133,6 @@ export async function waitForCertificate(ip: string | undefined, seconds = 180) 
   }
 }
 
-/** The `caddy` compose service for a Caddyfile (compile writes the file to config/Caddyfile). */
 export function caddyService(file: string) {
   return {
     build: "./services/caddy", image: "aidenhq/caddy:local", network_mode: "host", restart: "unless-stopped", logging: LOG_ROTATION,

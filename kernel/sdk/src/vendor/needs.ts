@@ -1,8 +1,5 @@
-// The one answer a connection gives when only the owner can fix why a call can't be served (spec 2026-11-20 connect on first
-// use §1): an MCP isError result whose structuredContent is { error: "needs_owner", need }. The kernel's tool proxy reads it
-// before fencing, records the connection as down, and decides who hears about it (the owner, in the conversation they asked
-// in, or the daily digest); the agent gets the kernel's own fixed words, never this text. Import-free; every module imports it from
-// npm (@aidenhq/sdk/vendor/needs) at an exact pin.
+// The one answer a connection gives when only the owner can fix why a call can't be served: an MCP isError result with structuredContent { error: "needs_owner", need }. The kernel's tool proxy reads it before fencing, records the connection down and decides who hears (the owner in the conversation, or the digest); the agent gets the kernel's fixed words, never this text.
+// Import-free; modules import it from npm (@aidenhq/sdk/vendor/needs) at an exact pin.
 
 /** The causes only the owner can fix. A vendor that is down or a rate limit is a plain error, never a need. */
 export const OWNER_CAUSES = ["not_connected", "expired", "scope", "sso", "restricted"] as const;
@@ -10,24 +7,18 @@ export type Cause = (typeof OWNER_CAUSES)[number];
 /** `detail`: one sentence for the owner. `scope`, `org`: what a partial cause is about. `url`: the vendor's own page (sso, restricted). */
 export type Need = { cause: Cause; detail: string; scope?: string; org?: string; url?: string; account?: string };
 
-/** The tool result a connection answers when only the owner can fix it. */
 export function needsOwner(need: Need): { isError: true; content: [{ type: "text"; text: string }]; structuredContent: { error: "needs_owner"; need: Need } } {
   return { isError: true, content: [{ type: "text", text: need.detail }], structuredContent: { error: "needs_owner", need } };
 }
 
-/**
- * The `_meta` key a connection sets on a successful answer its sign-in served. Only such an answer clears the connection's down
- * state in the kernel: a tool that works signed out (a prefilled link) proves nothing about the sign-in.
- */
+/** The `_meta` key set on a successful answer its sign-in served: only such an answer clears the connection's down state (a tool that works signed out proves nothing). */
 export const SIGNED_IN = "aidenhq/signed_in";
 
-/** Marks a result as served by the connection's sign-in (SIGNED_IN); `account` names whose it was, for a multi-account one. */
 export function signedIn<T extends object>(result: T, account?: string): T {
   const meta = (result as { _meta?: Record<string, unknown> })._meta;
   return { ...result, _meta: { ...(meta && typeof meta === "object" ? meta : {}), [SIGNED_IN]: account || true } };
 }
 
-/** Whether a tools/call result is a success the connection's sign-in served. */
 export function servedSignedIn(result: unknown): boolean {
   const r = result as { isError?: unknown; _meta?: Record<string, unknown> } | null | undefined;
   const v = r && typeof r === "object" && r.isError !== true && r._meta && typeof r._meta === "object" ? r._meta[SIGNED_IN] : undefined;

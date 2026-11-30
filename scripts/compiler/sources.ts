@@ -1,11 +1,5 @@
-// Module sources and third-party marketplaces (spec §6.2-§6.5): a module comes from a marketplace at a pinned 40-char sha,
-// never a ref. Sources are a relative path in the marketplace, or a hosted repo, a folder of a git URL (`git-subdir`) or a git `url`, each
-// with its own sha. Git fetches the sha into a cache (through the credential helper the caller passes, per command, never
-// into a checkout's config), checks it is that commit, refuses symlinks and submodules, and extracts the tree; nothing is
-// built or run (no third-party code runs on the host). The tier is computed, never claimed by a module: official (from the
-// `aidenhq` marketplace, whose contract kit runs in CI); verified or community (listed in the library index, ours, at exactly
-// the running tuple); unlisted (anything else). A third-party module's kit is a check job (platform's `contract` recipe).
-// Sync: the compiler is.
+// Module sources and third-party marketplaces (spec §6.2-§6.5): a module comes from a marketplace at a pinned 40-char sha, never a ref. Git fetches the sha into a cache (credential helper passed per command, never into a checkout's config), checks it is that commit, refuses symlinks and submodules, extracts the tree; nothing is built or run on the host.
+// The tier is computed, never claimed: official (the `aidenhq` marketplace, whose contract kit runs in CI); verified or community (listed in the library index at exactly the running tuple); unlisted (anything else).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -13,11 +7,7 @@ import { homedir } from "node:os";
 import { join, posix, resolve, sep } from "node:path";
 
 type Dict = Record<string, unknown>;
-/**
- * Where a module or marketplace is: a git repository (https URL or a local absolute path), a folder in it, a commit. `owned`:
- * the owner's instance.yaml names this repository itself, so the host's credential helper may be used for it; a URL taken
- * from a third-party marketplace.json never gets it.
- */
+/** Where a module or marketplace is: a git repository (https URL or a local absolute path), a folder in it, a commit. `owned`: the owner's instance.yaml names this repository, so the host's credential helper may be used; a URL from a third-party marketplace.json never gets it. */
 export type Where = { url: string; path: string; sha: string; owned?: boolean };
 export type Fetch = { cacheDir: string; credentialHelper?: string };
 export type Tier = "official" | "verified" | "community" | "unlisted";
@@ -27,20 +17,13 @@ export const THIRD_PARTY: readonly string[] = ["verified", "community", "unliste
 export type Remote = { name: string; marketplace: string; market: Where; at: Where; root: string; def: Dict; tier: Tier; author?: string; fork?: Fork };
 
 export const OFFICIAL = "aidenhq";
-/**
- * The library index (aidenhq-distro `library/`): the one marketplace whose listings carry a tier (verified, community) and an
- * author, and only at this canonical URL and path, whatever the instance names it. The product pins it by default
- * (modules/library.json); an instance's own `library` entry wins.
- */
+/** The library index (aidenhq-distro `library/`): the one marketplace whose listings carry a tier and author, only at this canonical URL and path whatever the instance names it. Pinned by default (modules/library.json); an instance's own `library` entry wins. */
 export const LIBRARY = "library";
 export const LIBRARY_URL = "https://github.com/Aiden-HQ/aidenhq-distro.git";
 export const LIBRARY_PATH = "library";
 export const isLibrary = (w: Where) => w.url === LIBRARY_URL && w.path === LIBRARY_PATH;
 
-/**
- * The instance as the module readers see it: the product's default library marketplace (modules/library.json's text, at the
- * product sha being read) first, unless the instance lists a marketplace named `library` itself.
- */
+/** The instance as module readers see it: the product's default library marketplace (modules/library.json at the product sha) first, unless the instance lists `library` itself. */
 export function withLibrary(instance: Dict, libraryJson: string | undefined): Dict {
   if (!libraryJson) return instance;
   const list = Array.isArray(instance.marketplaces) ? instance.marketplaces : [];
@@ -66,12 +49,7 @@ function relPath(p: unknown, where: string): string {
   return s;
 }
 
-/**
- * A source as marketplace.json or instance.yaml writes it, as a Where. `within`: the marketplace a relative path is in (it
- * keeps that marketplace's `owned`). `sha`: the entry's own sha when the source object carries none (instance.yaml's
- * marketplace entries). `owned`: the owner's instance.yaml wrote it; otherwise (a third-party marketplace.json) a remote
- * source must be https on THIRD_PARTY_HOSTS.
- */
+/** A source as marketplace.json or instance.yaml writes it, as a Where. `within`: the marketplace a relative path is in (keeps its `owned`). `sha`: the entry's own sha when the source carries none. `owned`: instance.yaml wrote it; otherwise a remote source must be https on THIRD_PARTY_HOSTS. */
 export function sourceOf(src: unknown, where: string, within?: Where, sha?: unknown, owned = false): Where {
   if (typeof src === "string") {
     if (!within || !src.startsWith("./")) throw new Error(`${where}: a relative source (./<folder>) is only allowed inside a marketplace`);
@@ -106,12 +84,8 @@ export function libraryAt(product: string, sha: string): string | undefined {
   try { return execFileSync("git", ["-C", product, "show", `${sha}:modules/library.json`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return undefined; }
 }
 
-/** A library index listing's own fields (only the canonical library's count): its tier and its author. */
 export type Listed = { tier: "verified" | "community"; author: string };
-/**
- * A marketplace.json's entries, checked where the kernel uses them; any other field is ignored (decision 6), except the
- * library index's `tier` and `author` when `library` (the canonical index: isLibrary).
- */
+/** A marketplace.json's entries, checked where the kernel uses them; other fields are ignored except the library index's `tier` and `author` when `library`. */
 export function marketplaceEntries(json: unknown, where: string, library = false): { name: string; source: unknown; listed?: Listed }[] {
   if (!isMap(json) || !Array.isArray(json.plugins)) throw new Error(`${where}: plugins must be a list`);
   if (json.name != null && (typeof json.name !== "string" || !NAME.test(json.name))) throw new Error(`${where}: name must be kebab-case`);
@@ -122,7 +96,7 @@ export function marketplaceEntries(json: unknown, where: string, library = false
   });
 }
 
-/** instance.yaml `marketplaces:`, checked: third-party ones, and the official `aidenhq` one from 5b (officialSides). */
+/** instance.yaml `marketplaces:`, checked: third-party ones, and the official `aidenhq` one (officialSides). */
 export function marketplacesOf(instance: Dict): { name: string; at: Where }[] {
   const list = instance.marketplaces == null ? [] : instance.marketplaces;
   if (!Array.isArray(list)) throw new Error("instance.yaml marketplaces: must be a list");
@@ -139,15 +113,10 @@ export function marketplacesOf(instance: Dict): { name: string; at: Where }[] {
   });
 }
 
-/** The official modules repository (5b): the `aidenhq` entry pointing anywhere else is the owner's (marketplaceChanges). */
+/** The official modules repository: an `aidenhq` entry pointing anywhere else is the owner's (marketplaceChanges). */
 export const OFFICIAL_URL = "https://github.com/Aiden-HQ/aidenhq-modules.git";
 
-/**
- * A carry-your-patch fork (spec §6.9b): `product_fork:` (target `kernel`) or a `modules:` entry's `fork:`, as the owner's
- * instance.yaml writes it. Only the sha resolves; `branch` and `upstream_pr` are for the switch-back routine and the card.
- * The fork's repository is not the host's: it is fetched over https only, anonymously (no credential helper, no local
- * path or file protocol), and its content is untrusted (quoted on cards, nothing run on the host).
- */
+/** A carry-your-patch fork (spec §6.9b): `product_fork:` or a module's `fork:`. Only the sha resolves; `branch` and `upstream_pr` are for the switch-back routine and the card. Fetched over https anonymously (no credential helper, local path or file protocol); content is untrusted (quoted on cards, nothing run). */
 export type Fork = { target: string; at: Where; branch?: string; upstream_pr?: string };
 const PR = /^https:\/\/[\w.-]+\/[\w.-]+\/[\w.-]+\/pull\/\d{1,9}$/;
 function forkEntry(v: unknown, target: string, where: string, pr: unknown): Fork {
@@ -159,7 +128,6 @@ function forkEntry(v: unknown, target: string, where: string, pr: unknown): Fork
   return { target, at, ...(v.branch != null ? { branch: String(v.branch) } : {}), ...(pr != null ? { upstream_pr: String(pr) } : {}) };
 }
 
-/** instance.yaml's forks, checked: the kernel's (`product_fork:`) and each module's (`modules: - { id, fork, upstream_pr }`). */
 export function forksOf(instance: Dict): Fork[] {
   const out: Fork[] = [];
   if (instance.product_fork != null) out.push(forkEntry(instance.product_fork, "kernel", "instance.yaml product_fork", (instance.product_fork as Dict)?.upstream_pr));
@@ -172,11 +140,7 @@ export function forksOf(instance: Dict): Fork[] {
   return out;
 }
 
-/**
- * The fork's tree at `base`'s folder. Refused unless the fork sha descends from `base.sha` (the sha the release, the
- * marketplace pin or `product:` gives), so the patch is exactly base..fork. Fetched into the cache by sha, never checked out
- * on the host.
- */
+/** The fork's tree at `base`'s folder; refused unless the fork sha descends from `base.sha`, so the patch is exactly base..fork. Fetched into the cache by sha, never checked out. */
 export function onFork(base: Where, fork: Fork, f: Fetch): Where {
   const at = { ...fork.at, path: base.path };
   const repo = repoAt(at, f);
@@ -186,20 +150,13 @@ export function onFork(base: Where, fork: Fork, f: Fetch): Where {
   return at;
 }
 
-/**
- * Where the official modules folder is for an instance at product sha `sha`: the product's own ./modules (the official modules
- * are part of the product again since 2026-11-18), the kernel's fork's (product_fork:) when there is one, checked to descend
- * from `sha`. An `aidenhq` marketplace entry is ignored there. A product commit from before that (no tracked
- * modules/marketplace.json, and no modules-pin.json deleted in its history) is read as it ran: its `aidenhq` marketplace, else
- * its modules-pin.json; only an apply or a rollback across the move reads one. Any other commit without modules/ is refused.
- */
+/** Where the official modules folder is for an instance at product sha `sha`: the product's own ./modules (or the kernel fork's, checked to descend from `sha`); an `aidenhq` marketplace entry is ignored. A commit from before the modules moved in (no tracked modules/marketplace.json and no modules-pin.json deleted in its history) is read as it ran, its `aidenhq` marketplace else modules-pin.json; only an apply or rollback across the move reads one. Any other commit without modules/ is refused. */
 export function officialAt(instance: Dict, sha: string, product: string, f: Fetch): Where {
   const local = (args: string[]) => execFileSync("git", ["-C", product, ...args], { maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "pipe"] }).toString();
   const kernel = forksOf(instance).find((x) => x.target === "kernel");
   const own: Where = { url: product, path: "modules", sha, owned: true };
   if (!SHA.test(sha) || tracks(local, sha)) return kernel ? onFork(own, kernel, f) : own;
-  // One way only: a commit whose history already took the modules in (a commit there deleted modules-pin.json) never reads
-  // them from anywhere else again.
+  // A commit whose history already took the modules in (deleted modules-pin.json) never reads them from elsewhere.
   if (local(["log", "-1", "--diff-filter=D", "--format=%H", sha, "--", "modules-pin.json"]).trim()) throw new Error(`product ${sha.slice(0, 12)} has no modules/ of its own, but its history moved the official modules into the product: refused`);
   const pinned = () => { try { const p = JSON.parse(local(["show", `${sha}:modules-pin.json`])); return sourceOf({ source: "github", repo: p.repo }, "modules-pin.json", undefined, p.sha, true); } catch { return undefined; } };
   return marketplacesOf(instance).find((m) => m.name === OFFICIAL)?.at ?? pinned() ?? own;
@@ -221,14 +178,7 @@ export function forkBase(instance: Dict, fork: Fork, product: string, f: Fetch &
   return { ...w, path: posix.join(w.path, fork.target) };
 }
 
-/**
- * Each official module's module.yaml and folder tree id, on both sides of an apply: the instance's `aidenhq` marketplace entry
- * (from 5b), else the modules repository commit the product pins (modules-pin.json, from 5b), else the product checkout's own
- * ./modules at that side's product sha. A module whose folder tree id is the same
- * on both sides is unchanged, whatever repository or sha it now comes from (git filter-repo keeps tree ids, spec §8.7: the 5b
- * move is an empty authority diff, nothing rebuilt). Otherwise its changed files: a git diff within one repository, the whole
- * folder across two.
- */
+/** Each official module's module.yaml and folder tree id on both sides of an apply: the instance's `aidenhq` marketplace entry, else the modules repository commit the product pins (modules-pin.json), else the product's own ./modules at that side's sha. An equal folder tree id is unchanged whatever repository or sha it comes from (git filter-repo keeps tree ids, spec §8.7); otherwise its changed files: a git diff within one repository, the whole folder across two. */
 export function officialSides(baseInstance: Dict, headInstance: Dict, from: string, to: string, product: string, f: Fetch & { parse: (s: string) => unknown}) {
   const local = (args: string[]) => execFileSync("git", ["-C", product, ...args], { maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "pipe"] }).toString();
   const side = (instance: Dict, sha: string) => {
@@ -236,13 +186,11 @@ export function officialSides(baseInstance: Dict, headInstance: Dict, from: stri
     const repo = w.url === product ? "" : repoAt(w, f);
     const run = (args: string[]) => (repo ? git(f, repo, args, { owned: true }).toString() : local(args));
     const at = (rel: string) => `${w.sha}:${posix.join(w.path, rel)}`.replace(/:\.$/, ":");
-    const top = (() => { try { return run(["ls-tree", "-z", at(".")]); } catch { return ""; } })(); // no modules/ at that commit: none
+    const top = (() => { try { return run(["ls-tree", "-z", at(".")]); } catch { return ""; } })();
     const trees = Object.fromEntries(top.split("\0").map((e) => /^040000 tree ([0-9a-f]{40})\t([a-z0-9][a-z0-9-]*)$/.exec(e)).filter((m) => m && run(["ls-tree", at(m[2]!), "module.yaml"])).map((m) => [m![2]!, m![1]!]));
     const defs = Object.fromEntries(Object.keys(trees).map((m) => [m, (f.parse(run(["show", at(`${m}/module.yaml`)])) ?? {}) as Dict]));
-    // A forked official module (spec §6.9b) is the fork's tree on top of its official folder: its def, and a computed tier
-    // that is never official.
+    // A forked official module (§6.9b) is the fork's tree on its official folder, at a computed tier that is never official.
     const forks: Record<string, { at: Where; origin: string }> = {};
-    // A per-module pin: the module's folder at its own commit of the official repository (pinsOf).
     for (const p of pinsOf(instance).filter((x) => x.marketplace === OFFICIAL && trees[x.name])) {
       const pw = { ...w, path: posix.join(w.path, p.name), sha: p.sha };
       if (w.url === product) throw new Error(`${p.name}: an official module is part of the product: pin the product (product:), not the module`);
@@ -280,7 +228,6 @@ function git(f: Fetch, repo: string, args: string[], { input, owned = false, tim
 }
 const has = (f: Fetch, repo: string, sha: string) => { try { git(f, repo, ["cat-file", "-e", `${sha}^{commit}`]); return true; } catch { return false; } };
 
-/** The bare cache repository of a URL. */
 export const cacheRepo = (url: string, f: Fetch) => join(f.cacheDir, "git", `${hash(url)}.git`);
 
 /** Each network step's time limit: two minutes, or less when a `deadline` (epoch ms) comes sooner. */
@@ -320,10 +267,7 @@ export function checkout(w: Where, f: Fetch, deadline?: number): string {
   return dest;
 }
 
-/**
- * Files that differ between two checkouts of a module, relative to it, for the authority diff's code check. A different
- * repository or folder is a move: everything changed.
- */
+/** Files that differ between two checkouts of a module, for the authority diff's code check; a different repository or folder is a move: everything changed. */
 export function changedFiles(a: Where, b: Where, f: Fetch): string[] {
   if (a.sha === b.sha && a.url === b.url && a.path === b.path) return [];
   if (a.path !== b.path) return ["(source moved)"];
@@ -334,18 +278,9 @@ export function changedFiles(a: Where, b: Where, f: Fetch): string[] {
   return out.split("\n").filter(Boolean).map((p) => (b.path ? p.slice(b.path.length + 1) : p));
 }
 
-/**
- * A per-module pin: its commit and, when the install saved it, the source it was installed from (`{ url, path }`) and the
- * build input of each service it builds, as the owner saved them (`inputs`: each build folder's content hash at that commit;
- * scripts/compiler/services.ts generateCompose).
- */
+/** A per-module pin: its commit and, when the install saved them, the source it was installed from and each built service's build input as the owner saved it (`inputs`: build folder content hash at that commit; compiler/services.ts generateCompose). */
 export type Pin = { name: string; marketplace: string; sha: string; source?: { url: string; path: string }; inputs?: Record<string, string> };
-/**
- * Per-module pins (`modules: - { id, sha, source? }`): the module's folder read at that commit instead of the marketplace's pin.
- * `source` (written by a Library install) is the folder it was installed from, so an installed module keeps compiling from its
- * own tuple whatever the listing says later; without it, the folder is the one its marketplace names now. Every other module
- * keeps following its marketplace. Not with a fork.
- */
+/** Per-module pins (`modules: - { id, sha, source? }`): the module's folder read at that commit instead of the marketplace's pin. `source` (written by a Library install) keeps an installed module compiling from its own tuple whatever the listing says later; other modules follow their marketplace. Not with a fork. */
 export function pinsOf(instance: Dict): Pin[] {
   const out: Pin[] = [];
   for (const m of Array.isArray(instance.modules) ? instance.modules : []) {
@@ -370,10 +305,7 @@ export function pinsOf(instance: Dict): Pin[] {
   return out;
 }
 
-/**
- * Whether a pinned commit is on the official repository's main, so reviewed code. GitHub serves a fork's or a PR's commits
- * through the upstream URL too, so a sha alone proves nothing: one off main is treated as a fork (computed tier, the owner's).
- */
+/** Whether a pinned commit is on the official repository's main (reviewed code). GitHub serves fork and PR commits through the upstream URL too, so a sha alone proves nothing: one off main is treated as a fork. */
 export function onOfficialMain(w: Where, f: Fetch): boolean {
   try {
     const repo = repoAt(w, f);
@@ -385,7 +317,6 @@ export function onOfficialMain(w: Where, f: Fetch): boolean {
   }
 }
 
-/** instance.yaml `modules:` entries naming a third-party marketplace (`name@marketplace`), by marketplace. */
 function wantedRemote(instance: Dict): Map<string, string[]> {
   const out = new Map<string, string[]>();
   for (const m of Array.isArray(instance.modules) ? instance.modules : []) {
@@ -395,11 +326,7 @@ function wantedRemote(instance: Dict): Map<string, string[]> {
   return out;
 }
 
-/**
- * The modules instance.yaml installs from third-party marketplaces, fetched and read. `parse`: the caller's YAML parser (the
- * compiler's). A module from a third-party marketplace is
- * `untrusted` unless its manifest says otherwise (spec §4.1); saying otherwise is new authority (the authority diff).
- */
+/** The modules instance.yaml installs from third-party marketplaces, fetched and read; `parse` is the compiler's YAML parser. Such a module is `untrusted` unless its manifest says otherwise (spec §4.1), which is new authority (the authority diff). */
 export function remoteModules(instance: Dict, f: Fetch & { parse: (s: string) => unknown }, withForks = true): Remote[] {
   const mkts = new Map(marketplacesOf(instance).map((m) => [m.name, m.at]));
   const forks = withForks ? forksOf(instance) : [];
@@ -445,30 +372,19 @@ export function remoteModules(instance: Dict, f: Fetch & { parse: (s: string) =>
   return out;
 }
 
-/**
- * A pin's saved source as a Where. In the marketplace's own repository it keeps that marketplace's `owned` (as a relative listing
- * does); anywhere else it is a third-party source, held to the same hosts a marketplace.json may name.
- */
+/** A pin's saved source as a Where: in the marketplace's own repository it keeps that marketplace's `owned`; anywhere else it is third-party, held to the hosts a marketplace.json may name. */
 function pinnedAt(pin: Required<Pin>, market: Where, where: string): Where {
   if (pin.source.url === market.url) return { url: market.url, path: pin.source.path, sha: pin.sha, ...(market.owned ? { owned: true } : {}) };
   return sourceOf(pin.source.path ? { source: "git-subdir", url: pin.source.url, path: pin.source.path } : { source: "url", url: pin.source.url }, where, undefined, pin.sha);
 }
 
-/** One teammate of a browsable module, as the catalog lists it (`department` is the agent's department id). */
 export type BrowseTeammate = { key: string; name: string; job: string; sample: string; description: string; department: string; first?: number; face?: unknown };
-/**
- * A third-party module the instance doesn't install, listed for browsing and hiring (metadata only, never installed). `at`: the
- * tuple it would install (its source and sha); `tier` and `author` as the library index lists them (else unlisted); a recipe's
- * kind, needs, group, sample and schedule text from its own module.yaml.
- */
+/** A third-party module the instance doesn't install, listed for browsing and hiring (metadata only). `at`: the tuple it would install; `tier`/`author` as the library index lists them (else unlisted); recipe fields from its module.yaml. */
 export type BrowseEntry = { name: string; marketplace: string; description: string; requires: string[]; agents: string[]; teammates: BrowseTeammate[]; revision: string; source: { url: string; path: string };
   at: Where; tier: Tier; author?: string; kind?: "recipe"; needs?: string[]; group?: string; sample?: string; schedule?: string;
-  /**
-   * Its settings' titles, whether each has a default (the install dialog asks for those without one), and the declared shape the
-   * plan checks a value against: type, number bounds, allowed values and pattern.
-   */
+  /** Settings' titles, whether each has a default, and the declared shape the install plan checks a value against (type, bounds, values, pattern). */
   settings?: Record<string, { title: string; default?: unknown; required?: true; type?: string; min?: number; max?: number; whole?: true; exclusiveMin?: true; values?: unknown[]; pattern?: string }> };
-/** How long the whole browse step may take across every marketplace, so dead remotes never hold an apply. */
+/** Time budget for the whole browse step across marketplaces, so dead remotes never hold an apply. */
 const BROWSE_BUDGET_MS = 90_000;
 const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** Third-party text: one line, control characters dropped, at most `max` characters. */
@@ -499,14 +415,7 @@ const fetched = (w: Where, f: Fetch, deadline: number) => {
   try { return checkout(w, f, deadline); } catch (e) { const m = (e as Error).message; throw /symlinks and submodules|is empty or missing/.test(m) ? e : new Transient(m); }
 };
 
-/**
- * Every third-party marketplace's listing (instance.yaml `marketplaces:`, never the official one), read at its pinned sha
- * outside the install graph: each module's module.yaml (its agents' entries carry their identity), nothing run. Cached by the
- * marketplace's pin (`<cacheDir>/browse/<hash>.json`, the whole listing); the modules the instance installs are left out
- * after reading, so installing one never refetches. A broken entry is skipped with a warning; a marketplace that can't be
- * read is skipped whole. Never throws. `teammate(entry, where)`: the compiler's reader of an agent's module.yaml entry (the teammate block
- * checked, third-party caps applied): undefined for an agent that isn't a teammate, a throw drops that teammate.
- */
+/** Every third-party marketplace's listing (never the official one), read at its pinned sha outside the install graph: each module's module.yaml, nothing run. Cached by the marketplace pin (`<cacheDir>/browse/<hash>.json`); installed modules are dropped after reading so installing one never refetches. A broken entry is skipped with a warning, an unreadable marketplace skipped whole; never throws. `teammate(entry, where)`: the compiler's reader of an agent entry (third-party caps applied): undefined for a non-teammate, a throw drops that teammate. */
 export function browseMarketplaces(instance: Dict, f: Fetch & { parse: (s: string) => unknown }, warn: (msg: string) => void, teammate: (entry: Dict, where: string) => Omit<BrowseTeammate, "key" | "department"> | undefined): BrowseEntry[] {
   let mkts: { name: string; at: Where }[];
   try { mkts = marketplacesOf(instance).filter((m) => m.name !== OFFICIAL); } catch { return []; } // remoteModules reports a bad list
@@ -572,27 +481,19 @@ export function browseMarketplaces(instance: Dict, f: Fetch & { parse: (s: strin
       }
     }
     const installed = new Set(wanted.get(mkt) ?? []);
-    // The cache is keyed by the pin: the name is the one instance.yaml gives it now.
     out.push(...listing.filter((x) => !installed.has(x.name)).map((x) => ({ ...x, marketplace: mkt })));
   }
   return out;
 }
 
-/**
- * How the host fetches: the default cache and the host's credential helper (ops/git-credential-github.mjs, the
- * owner's GitHub sign-in; it answers for the instance repo alone, and git fetches anonymously for any other).
- */
+/** The default cache and the host's credential helper (ops/git-credential-github.mjs, the owner's GitHub sign-in): it answers for the instance repo alone; git is anonymous for any other. */
 export function hostFetch(repo: string): Fetch {
   const cacheDir = defaultCache();
   const helper = join(repo, "ops/git-credential-github.mjs");
   return { cacheDir, ...(existsSync(helper) ? { credentialHelper: `!node ${helper}` } : {}) };
 }
 
-/**
- * The module side of an apply with third-party modules (the apply log and the card): each side's official defs plus the
- * third-party modules that side's instance.yaml installs, the files those changed between the sides (as modules/<name>/…
- * paths, as the product's own diff names them), and where each comes from (marketplace, sha, tier) for the card.
- */
+/** The module side of an apply with third-party modules (apply log and card): each side's official defs plus the third-party modules that side's instance.yaml installs, the files changed between sides (as modules/<name>/… paths), and where each comes from for the card. */
 export function withRemote<T extends { baseInstance: Dict; headInstance: Dict; baseDefs: Record<string, Dict>; headDefs: Record<string, Dict>; changed: string[]; origins?: { base: Record<string, string>; head: Record<string, string> } }>(a: T, f: Fetch & { parse: (s: string) => unknown}) {
   const [rb, rh] = [remoteModules(a.baseInstance, f), remoteModules(a.headInstance, f)];
   const defs = (official: Record<string, Dict>, remote: Remote[]) => {
@@ -613,22 +514,11 @@ export function withRemote<T extends { baseInstance: Dict; headInstance: Dict; b
   return { ...a, baseDefs: defs(a.baseDefs, rb), headDefs: defs(a.headDefs, rh), changed, origins: { base: { ...a.origins?.base, ...origin(rb) }, head: { ...a.origins?.head, ...origin(rh) } } };
 }
 
-/** A file name as the card shows it: safe characters as they are, anything else JSON-escaped. */
 const safeName = (n: string) => (/^[\w.@+-]+(\/[\w.@+-]+)*$/.test(n) ? n : JSON.stringify(n));
-/**
- * Untrusted text on the card: split on every line terminator a model may read as one (\n, \r, \v, \f, U+0085, U+2028,
- * U+2029), other control, format and bidi characters shown as visible \uXXXX, and every line behind `| `, so none can pass
- * for a runner-written heading or section.
- */
+/** Untrusted text on the card: split on every line terminator a model may read as one (\n, \r, \v, \f, U+0085, U+2028, U+2029), other control, format and bidi characters shown as visible \uXXXX, every line behind `| `, so none can pass for a runner-written heading or section. */
 const quoted = (text: string) => text.replace(/\r?\n$/, "").split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).map((l) => `| ${l.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => (c === "\t" ? c : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`))}`).join("\n");
 
-/**
- * What a reviewer reads of third-party module code an apply brings (the card's diff): each fork it enters or moves (the
- * kernel's or a module's) as its patch on what it runs on top of, each updated module's git diff, each installed module's
- * file list, at most `max` characters. `product`: the product checkout (where the kernel and the official modules are).
- * Content of a fork or a third-party repository is untrusted: every line of it is quoted (`| `) and file names outside a
- * safe set are escaped.
- */
+/** What a reviewer reads of third-party code an apply brings (the card's diff): each fork entered or moved as its patch, each updated module's git diff, each installed module's file list, at most `max` chars. `product`: the product checkout. All fork/third-party content is untrusted: lines quoted (`| `), unsafe file names escaped. */
 export function remoteCodeText(baseInstance: Dict, headInstance: Dict, f: Fetch & { parse: (s: string) => unknown }, product = "", max = 40_000): string {
   const parts: string[] = [];
   const was = forksOf(baseInstance);

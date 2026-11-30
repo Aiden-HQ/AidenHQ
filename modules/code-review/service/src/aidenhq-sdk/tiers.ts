@@ -1,12 +1,9 @@
-// Risk tiers (docs/design/code-review.md, "Risk tiers"): one tier per PR head from cheap facts about its own change,
-// by a repo's ordered rules (the first whose conditions all hold names it). No model call, no labels. Code review owns the rules and
-// serves the tier through its verdict; the CI template classifies a PR itself with this same file. Dependency-free (node:path only):
-// scripts/sync-shared.ts copies it into code review's service and recipe, the engineer image and the CI template.
+// Risk tiers (docs/design/code-review.md): one tier per PR head from cheap facts about its own change, by a repo's ordered rules (first whose conditions all hold names it). No model call, no labels. Code review owns the rules; the CI template classifies with this same file.
+// Dependency-free (node:path only): scripts/sync-shared.ts copies it into code review's service and recipe, the engineer image and the CI template.
 import { posix } from "node:path";
 
 export const TIERS = ["skip", "trivial", "standard", "sensitive"] as const;
 export type Tier = (typeof TIERS)[number];
-/** A tier's rank: a higher one is riskier (what "loosening" compares). */
 export const RANK: Record<Tier, number> = { skip: 0, trivial: 1, standard: 2, sensitive: 3 };
 export const REPO_CLASSES = ["critical", "standard", "sandbox"] as const;
 export type RepoClass = (typeof REPO_CLASSES)[number];
@@ -27,30 +24,25 @@ export const PROSE = ["docs/**/*.md", "docs/**/*.rst"]; // not mdx: it can run c
 export const FOLDER_RULES = ["modules/agent-anatomy.md", "modules/teammates.md"];
 /** The files that steer an agent (a reviewer reads them as guidance): prose, but never demoted. */
 export const INSTRUCTIONS = ["**/AGENTS.md", "**/AGENTS.override.md", "**/CLAUDE.md", "**/REVIEW.md", "docs/conventions-*.md", ...FOLDER_RULES];
-/** The default sensitive paths: what CI's critical-path regex and ship's safe.deny meant, in one list. */
 export const SENSITIVE = [
   ".github/**", "**/Dockerfile*", "**/package.json", ...INSTRUCTIONS, "**/.codex/**", "**/codex.toml", ...RISKY,
   ...LOCKS, "**/.eslintrc*", "**/eslint.config.*", "**/.oxlintrc*", "**/oxlint.config.*", "**/oxlint-plugin.*", "**/oxlint-suppressions.json", "**/vitest.config.*", "**/jest.config.*", "**/tsconfig*.json", "**/CODEOWNERS",
   "**/migrations/**", "**/*.tf", "infra/**", "**/.env*", "**/config/**", "**/docker-compose*",
 ];
 
-/** What the rules see: the PR's own change (merge base to head) and who made it, plus the repo's class. */
 export type Facts = {
   /** Substantive lines: additions plus deletions over every file but generated files and lockfiles. */
   lines: number;
-  /** How many files count toward `lines`. */
   files: number;
   /** Every changed path, a rename's old path and generated files included. */
   paths: string[];
   author: AuthorKind; base: string; repo_class: RepoClass;
 };
-/** One entry of GitHub's PR files list. */
 export type FileChange = { path: string; previous?: string; additions: number; deletions: number };
 /** A GitHub files list stops at this many files: a PR with more is sensitive, unread. */
 export const TOO_MANY_FILES = 3000;
 
-/** A path's segments without their leading dot: a glob's wildcards skip dot-files and dot-folders, so `.github/**` would miss
- * `.github/.release.yml`. Each glob is also tried with both sides undotted, so a dot-name matches like any other name. */
+/** A path's segments without leading dot: glob wildcards skip dot-files, so `.github/**` would miss `.github/.release.yml`; each glob is also tried undotted. */
 const undot = (s: string) => s.replace(/(^|\/)\.(?=[^/])/g, "$1");
 export const matches = (path: string, globs: readonly string[]) => globs.some((g) => posix.matchesGlob(path, g) || posix.matchesGlob(undot(path), undot(g)));
 
@@ -60,8 +52,7 @@ export function factsOf(files: FileChange[], o: { author: AuthorKind; base: stri
   return { lines: counted.reduce((n, f) => n + f.additions + f.deletions, 0), files: counted.length, paths, ...o };
 }
 
-/** Who opened the PR: the instance's own App is a member (`own`), Dependabot and Renovate (exact logins, never from a fork) bots,
- * an owner, member or collaborator a member. Any other `*[bot]` is judged by its association, as a person is. */
+/** Who opened the PR: the instance's own App is `own`, Dependabot and Renovate (exact logins, never from a fork) bots, an owner/member/collaborator a member; any other `*[bot]` is judged by association like a person. */
 export function authorKind(login: string, association: string | undefined, own = false, fork = false): AuthorKind {
   if (own) return "member";
   if (!fork && /^(dependabot|renovate)\[bot\]$/i.test(login)) return "bot";
@@ -77,7 +68,6 @@ const COUNTS = ["lines_min", "lines_max", "files_min", "files_max"] as const;
 const GLOBS = ["paths", "only_paths", "base"] as const;
 export const CONDITIONS = [...COUNTS, ...GLOBS, "author", "repo_class"] as const;
 
-/** The default rules: the first that holds names the tier. */
 export const DEFAULT_RULES: Rule[] = [
   { when: { repo_class: "critical" }, tier: "sensitive" },
   { when: { author: "bot", only_paths: [...MANIFESTS, ...LOCKS] }, tier: "skip" },
@@ -92,7 +82,6 @@ export const DEFAULT_RULES: Rule[] = [
   { tier: "standard" },
 ];
 
-/** A rules list checked whole: the rules, or the first reason it isn't one. */
 export function parseRules(raw: unknown): Rule[] | { error: string } {
   if (!Array.isArray(raw) || !raw.length || raw.length > 100) return { error: "rules is a list of 1 to 100 { when?, tier }, the last with no when" };
   const out: Rule[] = [];
@@ -135,7 +124,6 @@ const holds = (f: Facts, w: When) =>
   && (w.base === undefined || matches(f.base, w.base))
   && (w.repo_class === undefined || f.repo_class === w.repo_class);
 
-/** The tier the first matching rule names, its index, and why in plain words. */
 export function classify(f: Facts, rules: Rule[]): { tier: Tier; rule: number; why: string } {
   const i = rules.findIndex((r) => !r.when || holds(f, r.when));
   const r = rules[i]!;
@@ -158,5 +146,4 @@ function why(f: Facts, w: When | undefined): string {
   return parts.join(", ");
 }
 
-/** The tiers a rules list can select: those some rule names. */
 export const selectable = (rules: Rule[]) => TIERS.filter((t) => rules.some((r) => r.tier === t));

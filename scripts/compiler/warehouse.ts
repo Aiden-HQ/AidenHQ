@@ -1,21 +1,13 @@
-// The warehouse's sources (`warehouse.sources`, modules/warehouse/schemas/sources.json; docs/design/sources.md). Each entry
-// names a schema and the contributing module's own service that writes it. Identities follow the schema, never the module:
-// the writer logs in as role <schema> with the generated secret warehouse_<schema>_password, which compile mounts into that one
-// service with the `sources` network (services.ts). apps-mcp creates the role, schema and grants (warehouse-sources.ts).
+// The warehouse's sources (`warehouse.sources`, docs/design/sources.md): each entry names a schema and the module's own service that writes it. Identities follow the schema: the writer logs in as role <schema> with generated secret warehouse_<schema>_password, mounted by compile into that service with the `sources` network. apps-mcp creates the role, schema and grants.
 import { createHash, createHmac, pbkdf2Sync } from "node:crypto";
 
 type Obj = Record<string, any>;
 const fail = (msg: string): never => { throw new Error(msg); };
 
-/** The writer's login secret, one per schema. */
 export const sourceSecret = (schema: string) => `warehouse_${schema}_password`;
 const SECRET = /^warehouse_src_[a-z0-9_]+_password$/;
 
-/**
- * Each module's writer services and the schema each writes, from the compiled point's entries (each tagged with its
- * `module`). One module per schema, the writer one of the module's own services, one schema per service, and the login
- * secret compile's alone (a module that declares one itself could mount it anywhere).
- */
+/** Each module's writer services and their schemas, from the compiled point's entries: one module per schema, the writer one of the module's own services, one schema per service, and the login secret compile's alone (a module declaring one could mount it anywhere). */
 export function warehouseWriters(sources: Obj[], defs: Record<string, Obj>, ownSecrets: (def: Obj) => string[]): Record<string, Record<string, string>> {
   const out: Record<string, Record<string, string>> = {};
   const owner: Record<string, string> = {};
@@ -36,11 +28,7 @@ export function warehouseWriters(sources: Obj[], defs: Record<string, Obj>, ownS
   return out;
 }
 
-/**
- * The SCRAM-SHA-256 verifier Postgres stores for this password (RFC 7677; `ALTER ROLE … PASSWORD '<verifier>'` stores it as
- * given). The salt comes from the password and role, so every compile of one password gives one verifier, and the warehouse
- * side sets logins without ever holding a writer's password.
- */
+/** The SCRAM-SHA-256 verifier Postgres stores for this password (RFC 7677). The salt derives from password and role, so every compile gives one verifier and the warehouse never holds a writer's password. */
 export function scramVerifier(password: string, role: string): string {
   const salt = createHmac("sha256", password).update(`aidenhq-warehouse:${role}`).digest().subarray(0, 16);
   const salted = pbkdf2Sync(password, salt, 4096, 32, "sha256");

@@ -1,17 +1,8 @@
 #!/usr/bin/env node
-// Drain the fleet before host maintenance or a move to another host, and bring it back afterwards.
-//   node scripts/fleet-pause.ts pause [--timeout-minutes 60]
-//       pauses every active routine in every company, drains and stops the CI runner units (aidenhq-ci-runner@*), then
-//       waits until Paperclip's live runs, the runner's running jobs and agent computers are all zero (exit 1 on timeout;
-//       run it again to keep waiting). Event wakes (Slack, the board's wake-ups) can still start runs; it waits for those.
-//       A runner unit with no job (no Runner.Worker in its container) is stopped at once; one running a job is left to finish it, so a drain does not cancel
-//       the job under it (a job still running at the timeout is stopped with the rest).
-//   node scripts/fleet-pause.ts resume
-//       reactivates exactly the routines and starts exactly the units pause recorded, then deletes the record. Each unit's
-//       start limit is cleared first: stopping one races its Restart=always, and a start-limited unit refuses to start.
-// The record is <data dir>/fleet-paused.json, so it travels with the data dir to a new host. A second pause adds to it.
-// A routine paused this way stays paused through applies (paperclip-setup resumes only the ones it paused itself), except
-// one whose instance config sets a `status:`.
+// Drains the fleet before host maintenance or a move and brings it back.
+//   node scripts/fleet-pause.ts pause [--timeout-minutes 60]  pauses every active routine, drains and stops CI runner units, then waits for Paperclip's live runs, running jobs and agent computers to reach zero (exit 1 on timeout; run again to keep waiting). Idle runner units stop at once; ones running a job finish it (stopped at the timeout).
+//   node scripts/fleet-pause.ts resume  reactivates exactly the routines and starts exactly the units pause recorded (start limit cleared first), then deletes the record.
+// The record is <data dir>/fleet-paused.json (travels with the data dir); a second pause adds to it. A routine paused this way stays paused through applies, except one whose instance config sets a `status:`.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -19,34 +10,28 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { paperclipClient } from "../kernel/sdk/src/paperclip.ts";
 
-/** `systemctl list-units --plain --no-legend` rows: the unit, its active state and its sub-state. */
 export function listedUnits(text: string) {
   return text.split("\n").map((l) => l.trim().split(/\s+/)).filter(([u, , active]) => u && active).map(([unit, _load, active, sub]) => ({ unit: unit!, active: active!, sub }));
 }
 
-/** The runner container ops/ci-runner.sh names for a unit: aidenhq-ci-runner@<id>.service runs aidenhq-ci-runner-<id>. */
 export function runnerContainer(unit: string) {
   return unit.replace(/^aidenhq-ci-runner@/, "aidenhq-ci-runner-").replace(/\.service$/, "");
 }
 
-/** Whether a runner container's `docker top` shows a job: the Actions runner starts Runner.Worker for a job only (an idle
- * runner, which is also "active", has just Runner.Listener waiting for one). */
+/** Whether a runner container shows a job: only a job starts Runner.Worker (an idle runner has just Runner.Listener). */
 export function hasJob(dockerTop: string) {
   return /Runner\.Worker/.test(dockerTop);
 }
 
-/** Live CI runner units to stop now, and the ones running a job to wait for. A unit is "active" while it waits for a job
- * too (one fresh container per job), so `working(unit)` says whether a job is on it. */
+/** CI runner units to stop now, and the ones running a job to wait for ("active" also means waiting for a job). */
 export function ciDrain(rows: { unit: string; active: string; sub?: string }[], working: (unit: string) => boolean) {
   const up = rows.filter((u) => ["active", "activating", "reloading"].includes(u.active));
   const busy = up.filter((u) => working(u.unit));
   return { stop: up.filter((u) => !busy.includes(u)).map((u) => u.unit), wait: busy.map((u) => u.unit) };
 }
 
-/** The pause record: when, each company's paused routine ids, and the stopped units. */
 interface Paused { pausedAt?: string; routines?: Record<string, string[]>; units?: string[] }
 
-/** The record after another pause: earlier entries are kept (they are paused now, so this pass didn't see them as active). */
 export function mergePaused(prev: Paused | undefined, next: Paused) {
   const routines: Record<string, string[]> = { ...(prev?.routines ?? {}) };
   for (const [company, ids] of Object.entries(next.routines ?? {})) routines[company] = [...new Set([...(routines[company] ?? []), ...ids])];
@@ -108,8 +93,7 @@ async function main() {
       }
       console.log(`company ${company}: paused ${active.length} routines`);
     }
-    // Drain: stop each idle unit at once and let one running a job finish rather than cancel it. A job still running at
-    // the timeout is stopped with the rest (the maintenance window comes first).
+    // Drain: idle units stop at once, one running a job finishes; a job still running at the timeout is stopped (maintenance comes first).
     const listed = () => listedUnits(sh("systemctl", ["--user", "list-units", "aidenhq-ci-runner@*", "--all", "--plain", "--no-legend"]));
     const stop = (names: string[]) => {
       const fresh = names.filter((n) => !units.includes(n));
@@ -154,9 +138,7 @@ async function main() {
       console.log(`company ${company}: resumed ${ids.length} routines`);
     }
     if (rec.units?.length) {
-      // reset-failed before start: a drain's stop races each unit's Restart=always, and five starts in ten seconds hit
-      // systemd's start limit, after which `start` refuses with "Start request repeated too quickly" and the unit stays
-      // failed (which pages the fleet). Reset-failed also clears the limit; a unit that isn't failed is not an error.
+      // reset-failed before start: a drain's stop races Restart=always, and five starts in ten seconds hit systemd's start limit (unit stays failed and pages the fleet); a non-failed unit isn't an error.
       sh("systemctl", ["--user", "reset-failed", ...rec.units]);
       try { execFileSync("systemctl", ["--user", "start", ...rec.units], { stdio: "inherit" }); } catch { /* each unit is checked below */ }
       // "activating" is a runner waiting for its next job (Restart=always), which is up; only failed/inactive is down.

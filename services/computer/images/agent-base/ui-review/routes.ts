@@ -1,20 +1,7 @@
-// The route check (#1876's, on Playwright): it clicks, under the live-app guard's --mode (guard.ts: read by default on a live
-// target, so a click there writes nothing; any on a local build), with --session signed in (login.ts), at 1512px
-// light, at most 300 s, 4 contexts side by side. A hash router's "#/a" is a route like a path. Every check opens its page afresh.
-// - The header brand on every page goes to the home view, at the top (from the foot of the page, so a brand that looks
-//   clickable and does nothing fails).
-// - Every link to another route (one per kind: its route and query names, nav links first) must render on the click, again
-//   after Back and Forward, and on a reload: never the app's own not-found view, an empty page or a page error.
-// - A link to the page it is on (a path link or an in-page anchor, not a hash router's link to its current route, which
-//   browsers leave alone) must visibly act, from the foot of the page.
-// - Every visible control (one per kind and label across the pages; not one already selected, current or pressed) should
-//   visibly act when clicked: the address, the page, the scroll, the focus or what is open changes. A click that changes
-//   nothing is confirmed by a second click after a fresh load, then listed to look at (never blocking). Never a form's submit
-//   or one that deletes, sends or pays.
-// The app's not-found view is fingerprinted first: what loads at a path, a hash route and a route under each section of the
-// app that can't exist (kept only when it differs from home and from that section's own page).
-// Writes report.json (a version-2 Report: its findings in `blocking` and `bugs`, the controls that changed nothing in
-// `candidates`, never blocking) and report.md; exits 1 on blocking findings.
+// The route check: clicks under the live-app guard's --mode (guard.ts), signed in with --session (login.ts), 1512px light, at most 300 s, 4 contexts; a hash router's "#/a" is a route; every check opens its page afresh.
+// Checks: the header brand goes home; every link to another route renders on click, after Back/Forward and on reload (never not-found, empty or a page error); a link to the current page must visibly act; every visible control (one per kind and label, not selected/current/pressed) should visibly act (a no-change click is re-clicked once after a fresh load, then listed, never blocking), never submit/delete/send/pay.
+// The app's not-found view is fingerprinted first (at a path, a hash route and under each section; kept only when it differs from home and the section's page).
+// Writes report.json (version-2 Report: findings in `blocking` and `bugs`, no-change controls in `candidates`) and report.md; exits 1 on blocking findings.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -27,14 +14,13 @@ import { readReport, splitPreexisting } from "./report.ts";
 import type { Bug, Report } from "./types.ts";
 
 const WIDTH = 1512, HEIGHT = 900, WORKERS = 4, BUDGET_MS = 300_000, CHECK_MS = 45_000, LINK_KINDS = 60;
-const MISSING = "ui-review-missing"; // letters and hyphens: what route params usually accept
+const MISSING = "ui-review-missing";
 const DEAD = "clicking it changes nothing, even on a second click after a fresh load: same address, same page, same focus, nothing opens, no request";
-// A link whose URL changes while the page stays, and whose target opened afresh is that same page: an alias of this page, or a
-// route the app doesn't know and falls back from. Both read the same to the check, so it is one to look at, never blocking.
+// A link whose URL changes while its fresh-opened target is the same page is an alias or a fallback from an unknown route: one to look at, never blocking.
 const SAME = "clicking it changes the URL but the same page shows, also when the new URL is opened afresh: an alias of this page, or a route the app doesn't know";
 const LOOK = new Set([DEAD, SAME]);
 
-type View = { route: string; status: number; blank: boolean; text: string; all: string }; // text: the main region's (else the page's); all: the page's
+type View = { route: string; status: number; blank: boolean; text: string; all: string }; // text: main region (else page); all: whole page
 type Snap = { origin: string; route: string; scrollY: number; focus: string; html: string; live: string; reqs: number };
 type Check = { from: string; what: string; to?: string; problems: string[]; skipped?: string };
 
@@ -47,7 +33,7 @@ export function alike(a: string, b: string): number {
   return A.size + B.size === 0 ? 1 : both / (A.size + B.size - both);
 }
 
-// In-page helpers, injected once per document by `prep` (window.__uiRoutes). `routeOf` mirrors browser.ts.
+// In-page helpers injected once per document by `prep` (window.__uiRoutes); `routeOf` mirrors browser.ts.
 const HELPERS = () => {
   const routeOf = (u: URL) => {
     if (!u.hash.startsWith("#/")) return u.pathname + u.search;
@@ -59,22 +45,20 @@ const HELPERS = () => {
   const here = () => routeOf(new URL(location.href));
   const appLink = (a: HTMLAnchorElement) => { const u = new URL(a.href, location.href); return u.origin === location.origin && !a.target && !a.hasAttribute("download") && !u.pathname.startsWith("/api/") && !/\.(?!html?$)[a-z0-9]{2,5}$/i.test(u.pathname) && !/log-?out|sign-?out/i.test(u.pathname + u.hash + " " + a.textContent) && seen(a); };
   const links = () => ([...document.querySelectorAll("a[href]")] as HTMLAnchorElement[]).filter(appLink);
-  // Other routes: one per kind (route path and query names).
   const routeLinks = () => links().filter((a) => routeOf(new URL(a.href)) !== here()).map((a) => {
     const u = new URL(a.href), r = routeOf(u), [path, query = ""] = r.split("?");
     return { href: a.getAttribute("href"), to: r, kind: path + "?" + [...new URLSearchParams(query).keys()].sort().join(","), label: label(a), nav: !!a.closest("nav,header,aside,[role=navigation]") };
   });
-  // Links to this page: a path link or an in-page anchor (a hash router's link to its current route does nothing, by design).
+  // Links to this page: a path link or in-page anchor (a hash router's link to its current route does nothing by design).
   const sameLinks = () => links().filter((a) => { const u = new URL(a.href); return routeOf(u) === here() && !u.hash.startsWith("#/") && !(a.closest("header, [role=banner], [data-slot=sidebar-header]") && !a.closest("nav, [role=navigation]") && u.pathname === "/") && !RISKY_RE.test(a.getAttribute("aria-label") || a.textContent || ""); });
   const RISKY_RE = /\b(delete|remove|discard|sign ?out|log ?out|pay|purchase|send|publish|deploy|archive|reset)\b/i;
   const controls = () => [...document.querySelectorAll("button, [role=button], [role=tab], [role=option], [role=menuitem], [role=switch], [role=checkbox], [role=link], summary, input[type=checkbox], input[type=radio], [onclick]")]
     .filter((e) => seen(e) && !(e as HTMLButtonElement).disabled && e.getAttribute("aria-disabled") !== "true" && !(e.closest("form") && (e as HTMLButtonElement).type === "submit") && !(e.tagName === "A" && (e as HTMLAnchorElement).href) && !current(e))
     .filter((e) => !RISKY_RE.test(e.getAttribute("aria-label") || e.textContent || ""));
-  // Already selected, current or pressed (the active tab, the chosen segment, a checked radio): clicking it again rightly does nothing.
+  // Selected/current/pressed: clicking again rightly does nothing.
   const current = (e: Element) => e.getAttribute("aria-selected") === "true" || e.getAttribute("aria-pressed") === "true" || (e.hasAttribute("aria-current") && e.getAttribute("aria-current") !== "false")
     || /^(active|on)$/.test(e.getAttribute("data-state") ?? "") || ((e as HTMLInputElement).type === "radio" && (e as HTMLInputElement).checked);
   const kindOf = (e: Element) => e.tagName === "BUTTON" ? "button" : e.getAttribute("role") || (e as HTMLInputElement).type || e.tagName.toLowerCase();
-  // The header's brand: the first header link outside the nav that goes home, else the one named or styled as the brand.
   const brand = (home: string) => {
     const all = ([...document.querySelectorAll("header a[href], [role=banner] a[href], [data-slot=sidebar-header] a[href], nav a[href]")] as HTMLAnchorElement[])
       .filter((a) => a.closest("header, [role=banner], [data-slot=sidebar-header]") && !a.closest("nav, [role=navigation]") && seen(a) && new URL(a.href).origin === location.origin);
@@ -82,14 +66,13 @@ const HELPERS = () => {
   };
   const view = () => {
     const empty = (e: Element) => !(e as HTMLElement).innerText.trim() && !e.querySelector("img, svg, canvas, video, iframe, input, textarea, select");
-    // A not-found view is told by the main region's text (the app's frame and nav are alike on every page), else the page's.
+    // Told by the main region's text (frame and nav are alike on every page), else the page's.
     const main = document.querySelector("main, [role=main]") as HTMLElement | null;
     const parts = [document.querySelector("#root, #app, #__next, [data-reactroot]"), main].filter(Boolean) as Element[];
     return { route: here(), status: (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.responseStatus ?? 0,
       blank: parts.length ? parts.some(empty) : !(document.body?.innerText || "").trim(), text: (main?.innerText.trim() ? main.innerText : document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 20000),
       all: (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 20000) };
   };
-  // What a click may change: the address, the scroll (page or inner), the focus, the page, a control's live state, requests.
   const snap = () => {
     const html = document.documentElement.outerHTML.replace(/\sdata-ui-review-[a-z-]+(="[^"]*")?/g, "");
     let h = 0;
@@ -104,7 +87,6 @@ const HELPERS = () => {
 };
 type R = { routeLinks(): { href: string; to: string; kind: string; label: string; nav: boolean }[]; sameLinks(): HTMLAnchorElement[]; controls(): Element[]; kindOf(e: Element): string; label(e: Element): string; brand(home: string): HTMLAnchorElement | undefined; view(): View; snap(): Snap; mark(attr: string, e: Element | undefined): boolean };
 
-/** One browser page for checks, with its page errors. */
 type Session = { page: PwPage; errs: string[]; origin: string; blockedAt: number };
 async function prep(s: Session) { if (!(await s.page.evaluate(() => "__uiRoutes" in window))) await s.page.evaluate(`(${HELPERS.toString()})()`); }
 async function openAt(s: Session, base: string, path: string) {
@@ -118,7 +100,6 @@ const look = async (s: Session) => { await prep(s); return s.page.evaluate(() =>
 const snap = async (s: Session) => { await prep(s); return s.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.snap()); };
 const toFoot = (s: Session) => s.page.evaluate(() => { window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }); return Math.round(scrollY); });
 const same = (a: Snap, b: Snap, polling: boolean) => a.route === b.route && a.scrollY === b.scrollY && a.focus === b.focus && a.html === b.html && a.live === b.live && (polling || a.reqs === b.reqs);
-/** Clicks only on the app under review: a page that redirected elsewhere (a hosted sign-in) is never clicked. */
 function guard(s: Session) {
   const u = new URL(s.page.url());
   if (u.origin !== s.origin) throw new Error(`the page left the app for ${u.origin} before the click`);
@@ -147,14 +128,14 @@ export async function routesCommand(argv: string[]): Promise<number> {
   const t0 = Date.now(), frozenAt = new Date().toISOString();
   const b = await launch({ out, mode, session: signedIn?.state });
   const sessions: Session[] = [];
-  // A session's page in its own context; `renew` replaces it (a timed-out check may still be clicking on the old one).
+  // A session's page in its own context; `renew` replaces it (a timed-out check may still click the old one).
   const renew = async (s: Session) => {
     await s.page?.context().close().catch(() => {});
     const page = await (await workerContext(b.browser, frozenAt)).newPage();
     await page.setViewportSize({ width: WIDTH, height: HEIGHT });
     await page.emulateMedia({ colorScheme: "light" });
     s.blockedAt = b.blocked().length;
-    // The app's own "Failed to fetch" for a request the live-app guard refused is the guard's doing, listed under blocked.
+    // The app's own "Failed to fetch" for a guard-refused request is the guard's doing (listed under blocked).
     page.on("pageerror", (e) => { if (!(/Failed to fetch/.test(e.message) && b.blocked().slice(s.blockedAt).some((x) => x.page === pageOf(page.url())))) s.errs.push(String(e.message)); });
     s.page = page;
   };
@@ -167,7 +148,7 @@ export async function routesCommand(argv: string[]): Promise<number> {
   const checks: Check[] = [], notes: string[] = [];
   try {
     const main = await session();
-    // The not-found view's fingerprints (taken after the pages are read: a probe view that looks like one of them is a page).
+    // Not-found fingerprints, taken after the pages are read (a probe view that looks like one is a page).
     const wordsOf = (t: string) => new Set(t.toLowerCase().split(/[^\p{L}]+/u).filter(Boolean));
     const missing: { text: string; only: string[] }[] = [];
     await openAt(main, base, "/");
@@ -181,12 +162,10 @@ export async function routesCommand(argv: string[]): Promise<number> {
         try {
           await openAt(main, base, probe);
           const view = await look(main);
-          // Home again (a router that ignores the probe) is not a not-found view. A not-found view is short. Like a reviewed page but not the same: a page template filled for an unknown id, not a
-          // not-found view. The same as a reviewed page: that page shows the not-found view too.
+          // Not a not-found view: home again (router ignores the probe), a long page, a page template filled for an unknown id, or the same as a reviewed page (which shows it too).
           const like = pageTexts.map((t) => ({ ...t, a: alike(view.text, t.text) }));
           if (!view.route.endsWith(MISSING) || alike(view.all, home.all) >= 0.8 || view.text.split(" ").length > 60 || like.some((t) => t.a >= 0.5 && t.a < 0.95) || missing.some((m) => alike(m.text, view.text) >= 0.85)) continue;
           for (const t of like) if (t.a >= 0.95) notes.push(`${t.path} shows the app's own not-found view`);
-          // Its own words: on no reviewed page (other than one that shows this view), so a page that has them all shows it.
           const elsewhere = wordsOf(like.filter((t) => t.a < 0.95).map((t) => t.text).join(" "));
           missing.push({ text: view.text, only: [...wordsOf(view.text)].filter((w) => !elsewhere.has(w) && !/^(ui|review|missing)$/.test(w)) });
           notes.push(`the app's not-found view, from ${probe}: "${view.text.slice(0, 100)}"`);
@@ -206,7 +185,6 @@ export async function routesCommand(argv: string[]): Promise<number> {
 
     const tasks: { c: Check; run(s: Session): Promise<void> }[] = [];
     const add = (c: Check, run?: (s: Session, c: Check) => Promise<void>) => { checks.push(c); if (run) tasks.push({ c, run: (s) => run(s, c) }); };
-    // The brand, on every page.
     for (const path of paths) add({ from: path, what: "the header brand", problems: [] }, async (s, c) => {
       await openAt(s, base, path);
       await toFoot(s);
@@ -215,7 +193,7 @@ export async function routesCommand(argv: string[]): Promise<number> {
       if (found === "covered") { c.skipped = "an open dialog covers the header here"; return; }
       if (found === "none") { c.problems.push(`there is no header brand to click on ${path}`); return; }
       if (found !== "ok") { c.problems.push("its header has no brand link to the home page"); return; }
-      // A direct DOM click: a pointer click would scroll the brand into view first, and that scroll would pass for an effect.
+      // Direct DOM click: a pointer click scrolls the brand into view first, and that scroll would pass for an effect.
       guard(s);
       await s.page.evaluate(() => (document.querySelector("[data-ui-review-brand]") as HTMLElement | null)?.click());
       await settle(s);
@@ -224,7 +202,6 @@ export async function routesCommand(argv: string[]): Promise<number> {
       else if (![home.route, "/"].includes(now.route) && alike(v.all, home.all) < 0.8) c.problems.push(`clicking it goes to ${now.route}, not the home page (${home.route})`);
       else if (await s.page.evaluate(() => Math.round(scrollY))) c.problems.push(`clicking it leaves the page scrolled down, not at the top`);
     });
-    // Links to this page, links to other routes and controls, read from each page.
     const kinds = new Set<string>(), controlsSeen = new Set<string>();
     const links: { href: string; to: string; label: string; from: string }[] = [];
     for (const path of paths) {
@@ -265,7 +242,6 @@ export async function routesCommand(argv: string[]): Promise<number> {
             const r = await confirmed(async () => {
               await openAt(s, base, path);
               await prep(s);
-              // Found again by kind and label (the list can shift between loads), else by its place.
               const ok = await s.page.evaluate(([i, kind, label]) => { const all = (window as unknown as { __uiRoutes: R }).__uiRoutes.controls(); const e = all.find((x) => (window as unknown as { __uiRoutes: R }).__uiRoutes.kindOf(x) === kind && (window as unknown as { __uiRoutes: R }).__uiRoutes.label(x) === label) ?? all[i]; if (e) { e.scrollIntoView({ block: "center" }); try { (e as HTMLElement).focus({ preventScroll: true }); } catch {} } return (window as unknown as { __uiRoutes: R }).__uiRoutes.mark("data-ui-review-click", e); }, [k.i, k.kind, k.label] as [number, string, string]);
               if (!ok) return null;
               const { start, polling } = await readState(s);
@@ -309,11 +285,10 @@ export async function routesCommand(argv: string[]): Promise<number> {
       if (fresh.status >= 400) c.problems.push(`a reload of ${clicked.route} answers ${fresh.status}`);
       else if (fresh.blank || isNotFound(fresh.text)) c.problems.push(`a reload of ${clicked.route} shows ${fresh.blank ? "an empty page" : "the app's own not-found view"}`);
       else if (!stays && alike(fresh.all, clicked.all) < 0.8) c.problems.push(`a reload of ${clicked.route} shows a different page than the click did`);
-      // The click left the page as it was: a broken route when the target opened afresh is another page; else an alias or an unknown route.
+      // The click left the page as it was: a broken route if the target opened afresh is another page; else an alias or unknown route.
       if (stays) c.problems.push(alike(fresh.all, start.all) < 0.8 ? `clicking it changes the URL to ${clicked.route} but the page stays the same` : SAME);
     });
     await fingerprint();
-    // Links first (the navigation bugs), then brands and controls in page order; the budget cuts what is left.
     tasks.sort((a, b) => Number(!!b.c.to) - Number(!!a.c.to));
     let next = 0, cut = 0;
     for (let i = 1; i < WORKERS; i++) await session();
@@ -322,10 +297,9 @@ export async function routesCommand(argv: string[]): Promise<number> {
         const t = tasks[next++];
         if (Date.now() - t0 > BUDGET_MS) { t.c.skipped = "not checked: the route check's 300 s ran out"; cut++; continue; }
         let timer: NodeJS.Timeout | undefined;
-        // Each check in a fresh context: what an earlier check left in storage (an app's remembered last view) never shows.
+        // Fresh context per check: stored state (an app's remembered last view) must never show.
         try {
           await renew(s); await Promise.race([t.run(s), new Promise((_, no) => { timer = setTimeout(() => no(new Error(`timed out after ${CHECK_MS / 1000} s`)), CHECK_MS); })]);
-          // A check that ended on the sign-in page checked the sign-in page, not the route: not counted.
           if (signedIn && (await signedOut(s.page, signedIn.meta))) { t.c.problems = []; t.c.skipped = "couldn't check it: the session ended (signed out)"; }
         }
         catch (e) { t.c.skipped = `couldn't check it: ${firstLine(e)}`; await renew(s); }
@@ -336,9 +310,7 @@ export async function routesCommand(argv: string[]): Promise<number> {
     if (!missing.length) notes.push("the app's not-found view wasn't fingerprinted (unknown routes show home or redirect)");
   } finally { await b.close(); }
 
-  // One finding per page and problem, naming every link or control that shows it (seven nav links with the same broken
-  // Back are one bug). A click that changed nothing and a link that shows the same page are generic heuristics: candidates
-  // to look at, never blocking.
+  // One finding per page and problem, naming every link/control that shows it. No-change clicks and same-page links are heuristics: candidates, never blocking.
   type Hit = { from: string; what: string[]; problem: string };
   const hits = new Map<string, Hit>();
   for (const c of checks) for (const p of c.problems) {
@@ -353,7 +325,6 @@ export async function routesCommand(argv: string[]): Promise<number> {
   const r: Report = { version: 2, target: base, frozenAt, model: "", coverage: { done, total: checks.length, failed: checks.filter((c) => c.skipped && !c.skipped.startsWith("not checked")).length, deferred: checks.filter((c) => c.skipped?.startsWith("not checked")).length },
     captures: [], improvements: [], motion: [], bugs, notes, cost_usd: 0, blocking: introduced, preexisting, candidates, blocked: b.blocked() };
   writeFileSync(join(out, "report.json"), JSON.stringify(r, null, 2));
-  // The pages' controls and links, for the clicking pass's flow list (`ui-review flows`).
   writeFileSync(join(out, "checks.json"), JSON.stringify(checks.filter((c) => !c.skipped).map((c) => ({ page: c.from, what: c.what, ...(c.to ? { to: c.to } : {}) }))));
   const md = [`# Route check of ${base}`, "", `${checks.length} checks at ${WIDTH}px light, ${Math.round((Date.now() - t0) / 1000)} s`, "",
     introduced.length ? `## Blocking (${introduced.length})` : "## Blocking: none found", "", ...introduced.map((x) => `- ${x}`), "",
@@ -364,7 +335,7 @@ export async function routesCommand(argv: string[]): Promise<number> {
     "## Checks (brand, links with Back, Forward and reload, controls)", "", ...checks.map((c) => `- ${c.from} ${c.what}: ${c.skipped ?? (c.problems.join("; ") || (c.to ? "renders" : "acts"))}`), ""];
   writeFileSync(join(out, "report.md"), md.join("\n"));
   console.log(`${join(out, "report.md")}: ${checks.length} checks, ${introduced.length} blocking, ${preexisting.length} already on this base, ${candidates.length} to look at, ${Math.round((Date.now() - t0) / 1000)} s`);
-  // Nothing checked (the budget went on reading the pages, or every check failed) is no pass: the report says why.
+  // Nothing checked (budget spent reading pages, or every check failed) is no pass: the report says why.
   if (checks.length && !done) { console.error(`ui-review routes: none of the ${checks.length} checks ran; see ${join(out, "report.md")}`); return 2; }
   return introduced.length ? 1 : 0;
 }

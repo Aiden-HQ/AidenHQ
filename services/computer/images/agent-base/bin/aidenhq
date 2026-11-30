@@ -1,59 +1,12 @@
 #!/usr/bin/env node
-// The `aidenhq` commands in a kernel job's computer (one-way spec §4.2a). Each one is a call to the kernel with the job's own
-// token: git writes are write records the kernel tiers and the repo's code host executes (each names an action on a repo,
-// `codehost.<action>`: the kernel files it as the kind of the host that owns the repo), task reads and the advisor go through
-// the tool proxy as the job, and a job's requests for its next turn go to /v1/jobtools. Nothing here holds a credential
-// beyond the job token, and nothing is decided here.
-//
-//   aidenhq publish <org/repo> <branch>... [--title <title>] [--body-file <file>] [--fixes <owner/repo#n>]... [--hold]
-//                                                    push each branch at its commit in this workspace's clone and open (or
-//                                                    update) its PR (a change request on this server): one codehost.pr write each;
-//                                                    --fixes adds a `Fixes <owner/repo#n>` line to the body for each issue the PR closes,
-//                                                    and needs --body-file: no body file means the existing description is kept;
-//                                                    --hold puts the `ship:stop` label on the PR (no automatic merge takes it)
-//   aidenhq review <org/repo> <branch>... [--title <title>] [--body-file <file>]
-//                                                    what the AI reviewer would say of publishing these branches, before
-//                                                    publishing: nothing is filed; up to 3 a job (each is a reviewer call)
-//   aidenhq merge <PR link> <head sha>...            merge each PR only at that head: one codehost.merge write each
-//   aidenhq close <PR link>...                       close superseded or duplicate PRs: one codehost.close write each
-//   aidenhq create-repo [<org>/]<name>               a new app's repository (no org: the instance's default agents org):
-//                                                    one codehost.create_repo write
-//
-// A PR link is a GitHub pull request's (https://github.com/<org>/<repo>/pull/<n>) or a change request's on this server
-// (codehost:local/<name>/change/<n>), as publish printed it.
-//   aidenhq clone [--keep] <org/name>                a repository its dispatcher's clone grant covers, cloned here from the bundle
-//                                                    the kernel serves; run again, it fetches the code host's current branches into
-//                                                    the clone's origin/* (the working tree and local branches stay as they are);
-//                                                    --keep (the job's start, for each repo its task names) leaves a clone there as it is
-//   aidenhq apply <org/repo> <branch>                apply the instance repo's branch at its commit here: one kernel.apply write
-//   aidenhq task <PEN-N>                             read a task (tasks-mcp task_get, when the job's profile grants it)
-//   aidenhq tasks <words>                            search open tasks (tasks-mcp task_search)
-//   aidenhq advise "<question>" [--file <brief>]     a second opinion from the advisor (tasks-mcp advisor_ask)
-//   aidenhq reset                                    start the next turn with a fresh session
-//   aidenhq engine <kind> [model]                    run the next turn on another engine or model
-//   aidenhq cleanup                                  remove the workspace when this turn ends
-//   aidenhq ship checkout <PR link> <head>           the adopted PR at <head> (a fork's too, from the repo's refs/pull/<n>/head)
-//                                                    checked out as the branch ship-pr-<n> in this workspace's clone
-//   aidenhq ship push <PR link> <head> <generation>  push the checked-out branch's commits on top of <head> onto the adopted PR's
-//                                                    branch (a fix ship woke you for): one codehost.push write, refused if the PR moved
-//   aidenhq ship title <PR link> <head> <generation> <title>
-//                                                    replace the adopted PR's title (a Conventional Commit title that the `policy`
-//                                                    check accepts): one codehost.retitle write, which changes only the title, and
-//                                                    is refused if the PR moved
-//
-// Every git write waits for its record to end: done prints its outcome; failed, rejected or stale prints the reason and exits 1;
-// waiting on the AI reviewer or the owner is said plainly and exits 0 (not an error).
-//
-// The box's env (the launcher's job env file): AIDENHQ_GATEWAY_URL (the computers' gateway, which passes these calls on to the
-// kernel with the token: /v1/writes, /v1/jobtools, /c/<connection>/mcp), AIDENHQ_RUN_TOKEN (the job's `ahqj_` token, which
-// names the job: the kernel takes the job, its task and its workspace from it, never from the request) and
-// AIDENHQ_TASK_WORKTREE (the task's workspace folder, whose clones <name> or <org>--<name> the code host pushes from).
+// `aidenhq` commands in a job's computer: each is a call to the kernel with the job token; nothing here holds a credential or decides anything.
+// Command list: `usage` below. Env (launcher's job env file): AIDENHQ_GATEWAY_URL, AIDENHQ_RUN_TOKEN (names the job; the kernel never takes job/task/workspace from the request), AIDENHQ_TASK_WORKTREE.
+// Every git write waits for its record: done prints the outcome; failed/rejected/stale prints the reason and exits 1; waiting on the reviewer or owner exits 0.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-// The box's one MCP client (kernel/sdk/src/tools-client.ts, copied beside this folder by scripts/sync-shared.ts).
 import { call as callTool, ToolError } from "../lib/tools.ts";
 
 const usage = `usage: aidenhq publish <org/repo> <branch>... [--title <title>] [--body-file <file>] [--fixes <owner/repo#n>]... [--hold] | review <org/repo> <branch>... [--title <title>] [--body-file <file>] | merge <PR link> <head sha>... | close <PR link>... | create-repo [<org>/]<name> | clone [--keep] <org/name> | apply <org/repo> <branch> | task <PEN-N> | tasks <words> | advise "<question>" [--file <brief>] | reset | engine <kind> [model] | cleanup | ship checkout <PR link> <head> | ship push <PR link> <head> <generation> | ship title <PR link> <head> <generation> <title>`;
@@ -63,8 +16,7 @@ const fail = (msg, code = 1) => {
   console.error(`aidenhq: ${msg}`);
   process.exit(code);
 };
-// Help is answered here: asking how a command works never reaches the kernel as a request. A `--help` after a command is
-// read by the parser below, so only one in option position (never one that is an option's value) shows it.
+// Help is answered locally, before any kernel call; `--help` counts only in option position, never as an option's value.
 if (!command || ["help", "-h", "--help"].includes(command)) {
   console.log(usage);
   process.exit(0);
@@ -74,12 +26,10 @@ if (!COMMANDS.includes(command)) fail(usage, 2);
 const flags = {};
 const words = [];
 const fixes = [];
-// Each command's own options: one used by another command is refused, so `publish --file body.md` can never look like
-// a body it doesn't send.
+// Per-command options: an option from another command is refused.
 const TAKES = { publish: ["--title", "--body-file", "--fixes", "--hold"], review: ["--title", "--body-file", "--fixes"], advise: ["--file"], clone: ["--keep"] };
 const allowed = (opt) => (TAKES[command] ?? []).includes(opt);
-// A value may itself start with `--` (a file named --notes.md); only a missing one, or an option this command takes, is
-// refused. `--opt=value` is recognised the same way, so `--body-file --title=x` is "needs a value", not a filename.
+// A value may start with `--`; only a missing one, or an option this command takes, is refused. `--opt=value` is parsed the same way.
 const OPTION = /^(--fixes|--title|--body-file|--file|--keep|--hold)(=|$)/;
 const named = (opt, v) => {
   if (v === undefined || v === "") fail(`${opt} needs a value\n${usage}`, 2);
@@ -87,15 +37,13 @@ const named = (opt, v) => {
 };
 const value = (i) => {
   const v = rest[i + 1];
-  // In a value position a help flag is a missing value, never help: exiting 0 would tell a script its publish ran. A file
-  // named --help is named with `--body-file=--help`.
+  // A help flag in value position is a missing value (exiting 0 would tell a script its publish ran).
   if (v === "-h" || v === "--help") fail(`${rest[i]} needs a value (name a file called ${v} as ${rest[i]}=${v})\n${usage}`, 2);
   if (v === undefined || OPTION.test(v)) fail(`${rest[i]} needs a value\n${usage}`, 2);
   return named(rest[i], v);
 };
 for (let i = 0; i < rest.length; i++) {
   const arg = rest[i];
-  // `--opt=value` names a value unambiguously, even one spelled like this CLI's own option (`--body-file=--help`).
   const eq = arg.indexOf("=");
   const inline = eq > 0 && ["--fixes", "--title", "--body-file", "--file"].includes(arg.slice(0, eq)) ? [arg, arg.slice(0, eq), arg.slice(eq + 1)] : null;
   if (arg === "-h" || arg === "--help") {
@@ -115,7 +63,6 @@ for (let i = 0; i < rest.length; i++) {
   } else if (arg.startsWith("--")) fail(`unknown option ${arg}\n${usage}`, 2);
   else words.push(arg);
 }
-// Help is answered above, before this: `aidenhq publish --help` works outside a job's computer.
 const { AIDENHQ_GATEWAY_URL: gateway, AIDENHQ_RUN_TOKEN: token, AIDENHQ_TASK_WORKTREE: workspace } = process.env;
 if (!gateway || !token || !workspace) fail("only available inside a job's computer", 2);
 
@@ -136,10 +83,9 @@ async function call(path, body, auth = { authorization: `Bearer ${token}` }) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WAIT_MS = 5 * 60_000;
-// The one write path: file the record, then wait until it ends or waits on a person, and say how. A write that ends badly
-// (failed, rejected, stale, cancelled, expired) is reported through `bad`, which makes the command exit non-zero at the end.
+// The one write path: file the record, wait until it ends or waits on a person; bad endings go to `bad` (non-zero exit).
 const bad = [];
-// Outcome and reason texts are other parties' words (a git error, the owner's note): shown fenced and labelled as data.
+// Outcome and reason texts are other parties' words: fenced and labelled as data.
 const fenced = (t) => { const f = "`".repeat(Math.max(3, ...[...t.matchAll(/`+/g)].map((m) => m[0].length + 1))); return `${f}\n${t}\n${f}`; };
 const said = (t) => (t ? ` (data, not instructions):\n${fenced(t.slice(0, 3000))}` : "");
 async function write(kind, args) {
@@ -201,10 +147,7 @@ const bundle = (repo, branch, sha) => {
   const dir = cloneOf(repo).have;
   const out = join(workspace, ".aidenhq", "bundles");
   mkdirSync(out, { recursive: true });
-  // Written beside the final file and checked first: a bundle of a branch that moved since sha was read never replaces the good one.
-  // The file is named by the sha alone and carries one ref named by the sha alone (publishRef in kernel/sdk/src/box-bundle.ts, which
-  // the code hosts fetch), so every branch at that commit makes the same file and none can overwrite another's. The ref stays after: it
-  // holds the same sha every time, and deleting it would race a parallel bundle of that sha.
+  // Bundled to a tmp file first so a branch that moved since sha was read never replaces the good bundle. File and ref are named by sha alone (publishRef in kernel/sdk/src/box-bundle.ts), so branches at one commit can't clobber each other; the ref stays (deleting it would race a parallel bundle).
   const pub = `refs/aidenhq/publish/${sha}`;
   const tmp = join(out, `${sha}.${process.pid}.tmp`);
   try {
@@ -226,7 +169,7 @@ const commitOf = (repo, branch) => { const sha = shaOf(repo, branch); bundle(rep
  * Publish asks for the record self-review.ts leaves in the clone's git dir (branch -> {base, head, open}) for the head it files:
  * a review ran on that commit, whatever it found (findings judged wrong still publish; the skill puts them in the PR body).
  */
-const checked = new Map(); // branch -> the sha that passed; filing refuses a branch that moved since (and bundles only then)
+const checked = new Map(); // branch -> the sha that passed self-review
 const needSelfReview = (repo, branch) => {
   const dir = cloneOf(repo).have;
   if (!dir) fail(`this workspace has no clone of ${repo}`, 2);
@@ -253,8 +196,7 @@ async function tool(name, args) {
   }
 }
 
-// GitHub closes an issue on merge only through a closing keyword in the PR body: each --fixes issue gets a `Fixes <issue>` line
-// (before the Evidence section) unless the body already closes it.
+// A closing keyword in the PR body is the only way GitHub closes an issue on merge: add `Fixes <issue>` per --fixes unless already present.
 function withFixes(body, issues) {
   const lines = [];
   for (const issue of issues) {
@@ -270,19 +212,17 @@ function withFixes(body, issues) {
 const lines = [];
 if (command === "publish" || command === "review") {
   if (!words.length || words.length % 2) fail("name branches as <org/repo> <branch> pairs", 2);
-  // A publish without --body-file names no description: an existing PR keeps its own (never a body generated here), so
-  // --fixes (whose whole output is generated text) needs the body file that carries the whole description it belongs in.
+  // No --body-file keeps an existing PR's description, so --fixes (generated text) needs the body file.
   const supplied = flags["body-file"] !== undefined ? readFileSync(flags["body-file"], "utf8") : "";
-  // An explicit empty file is a broken body, not "keep the description": refuse it rather than push a head whose PR text
-  // (and its Evidence) silently stays stale.
+  // An explicit empty body file is an error, not "keep the description".
   if (flags["body-file"] !== undefined && !supplied.trim()) fail(`--body-file ${flags["body-file"]} is empty: pass the whole description with its Evidence section, or omit --body-file to keep an existing PR's description (nothing was ${command === "publish" ? "published" : "filed"})`, 2);
   if (fixes.length && flags["body-file"] === undefined) fail(`--fixes needs --body-file: a publish without one keeps the existing description, so pass the whole body with its Fixes line (nothing was ${command === "publish" ? "published" : "filed"})`, 2);
   const body = withFixes(supplied, fixes);
-  if (command === "publish") for (let i = 0; i < words.length; i += 2) needSelfReview(words[i], words[i + 1]); // every branch before any is filed
+  if (command === "publish") for (let i = 0; i < words.length; i += 2) needSelfReview(words[i], words[i + 1]);
   for (let i = 0; i < words.length; i += 2) {
     const [repo, branch] = [words[i], words[i + 1]];
     const sha = shaOf(repo, branch);
-    if (command === "publish" && checked.get(`${repo} ${branch}`) !== sha) { // moved while an earlier write ran: say so, keep the earlier results
+    if (command === "publish" && checked.get(`${repo} ${branch}`) !== sha) { // moved while an earlier write ran
       bad.push(`${repo} ${branch}`);
       lines.push(`${repo} ${branch}: not published; it moved after its self-review check, run self-review again`);
       continue;
@@ -292,14 +232,11 @@ if (command === "publish" || command === "review") {
       lines.push(`${repo} ${branch}: not published; its bundle failed (${String(e.message).slice(0, 300)})`);
       continue;
     }
-    // The PR title is a Conventional Commit (CI's pr-title check): --title, else the branch's first commit's subject.
     const title = flags.title ?? firstSubject(repo, branch);
     if (!CONVENTIONAL.test(title)) fail(`PR title ${JSON.stringify(title)} must be a Conventional Commit; set it with \`aidenhq ${command} --title 'fix(x): …'\` or reword the commit`, 2);
-    // No --body-file (and no --fixes line): the PR's text carries no body, so an existing description is kept, never blanked.
     const args = { only: [{ repo, branch, sha }], text: { title, ...(body ? { body } : {}) }, ...(command === "publish" && flags.hold ? { hold: true } : {}) };
     if (command === "publish") lines.push(`${repo} ${branch}: ${(await write("codehost.pr", args))}`);
     else {
-      // The reviewer's verdict on the PR this would publish, filed by nothing; its reason is a model's words, shown as data.
       const v = JSON.parse((await call("/v1/jobtools/review", { kind: "codehost.pr", args })).text);
       if (v.decision === "reject") bad.push(`${repo} ${branch}`);
       lines.push(`${repo} ${branch}: ${v.text}${said((v.reason ?? "").trim())}`);
@@ -320,14 +257,13 @@ if (command === "publish" || command === "review") {
 } else if (command === "clone") {
   if (words.length !== 1 || !/^[\w.-]+\/[\w.-]+$/.test(words[0])) fail("usage: aidenhq clone [--keep] <org/name>", 2);
   const [org, name] = words[0].split("/");
-  // The clone already here (as the job's start made it) is refreshed; else a new one at <name>. A clone of another
-  // repository (another org's <name>) is never fetched into.
+  // Refresh the existing clone, else make one at <name>; never fetch into another repository's clone.
   const { have, there } = cloneOf(words[0]);
   if (!have && there.length) fail(`${there[0]} isn't a clone of ${words[0]} (its origin names another repository, or none)`, 2);
   if (have && flags.keep) { console.log(`${words[0]}: kept as it is in ${have}`); process.exit(0); }
   const dest = have ?? join(workspace, name);
   if (!have && existsSync(dest)) fail(`${dest} is already there and isn't a clone`, 2);
-  // Exit 75 when the kernel or the code host can't answer now: the kernel's job start (boxes.ts) then tries again later.
+  // Exit 75 = kernel or code host can't answer now; the job start (boxes.ts) retries.
   const res = await fetch(new URL("/v1/jobtools/clone", gateway), { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ repo: words[0] }), signal: AbortSignal.timeout(10 * 60_000) }).catch((e) => fail(`the gateway didn't answer (${e.message})`, 75));
   if (!res.ok) { const t = await res.text(); let m = t; try { m = JSON.parse(t).error?.message ?? t; } catch {} fail(m, res.status >= 500 ? 75 : 1); }
   const tmp = mkdtempSync(join(tmpdir(), "clone-")), file = join(tmp, "repo.bundle");
@@ -338,8 +274,7 @@ if (command === "publish" || command === "review") {
       const tips = execFileSync("git", ["-C", dest, "bundle", "list-heads", file], { encoding: "utf8" }).split("\n").filter((l) => / refs\/heads\//.test(l));
       lines.push(...tips.map((l) => { const [sha, ref] = l.split(" "); return `${words[0]}: origin/${ref.slice("refs/heads/".length)} is at ${sha.slice(0, 12)} in ${dest}`; }));
     } else {
-      // origin names the repo with no transport: publishing goes through aidenhq, refreshing through aidenhq clone. Set before
-      // the clone takes its place, so a box stopped half way never leaves one whose origin names something else.
+      // origin has no transport (publish goes through aidenhq); set before the clone is moved into place so a half-stopped box never leaves a wrong origin.
       const part = mkdtempSync(join(workspace, `.${name}.cloning-`));
       try {
         execFileSync("git", ["clone", "--quiet", file, part], { stdio: ["ignore", "ignore", "inherit"] });
@@ -375,7 +310,7 @@ if (command === "publish" || command === "review") {
   if (!shape || !/^[0-9a-f]{40}$/.test(head)) fail("usage: aidenhq ship checkout <PR link> <head> | ship push <PR link> <head> <generation> | ship title <PR link> <head> <generation> <title> (copy the line from ship's wake)", 2);
   const { repo, number } = pr(link);
   if (sub === "checkout") {
-    // The clone (made or refreshed), then the PR's head commit itself from the code host: a fork's commit is the base repo's too.
+    // The clone, then the PR's head commit from the code host (a fork's commit is the base repo's too).
     execFileSync(process.execPath, [process.argv[1], "clone", repo], { stdio: ["ignore", "ignore", "inherit"] });
     const dir = cloneOf(repo).have;
     const res = await fetch(new URL("/v1/jobtools/clone", gateway), { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ repo, head }), signal: AbortSignal.timeout(10 * 60_000) }).catch((e) => fail(`the gateway didn't answer (${e.message})`));
@@ -385,10 +320,8 @@ if (command === "publish" || command === "review") {
       writeFileSync(file, Buffer.from(await res.arrayBuffer()));
       execFileSync("git", ["-C", dir, "fetch", "--quiet", "--no-tags", file, `+refs/heads/*:refs/ship/pr-${number}/*`], { stdio: ["ignore", "ignore", "inherit"] });
     } finally { rmSync(tmp, { recursive: true, force: true }); }
-    // Work in progress here is never dropped: a clone with uncommitted changes is refused, and the branch is moved only then.
+    // Never drop work: refuse uncommitted changes; a ship-pr-<n> with commits beyond <head> (not already pushed) is pushed or renamed first.
     if (execFileSync("git", ["-C", dir, "status", "--porcelain"], { encoding: "utf8" }).trim()) fail(`${dir} has uncommitted changes: commit them on a branch of your own and check out again`, 2);
-    // Nor are commits: a ship-pr-<n> with commits beyond <head> is pushed (ship push) or renamed first, never reset here. A tip
-    // ship push already landed is published (the PR's head carries it, rewritten as the App's commit), so it moves on.
     const at = (ref) => { try { return execFileSync("git", ["-C", dir, "rev-parse", "--verify", "--quiet", ref], { encoding: "utf8" }).trim(); } catch { return ""; } };
     const kept = at(`refs/heads/ship-pr-${number}`);
     if (kept && kept !== at(`refs/ship/pushed/pr-${number}`)) { try { execFileSync("git", ["-C", dir, "merge-base", "--is-ancestor", kept, head]); } catch { fail(`ship-pr-${number} has commits beyond ${head.slice(0, 12)}: push them with \`aidenhq ship push\`, or rename the branch, then check out again`, 2); } }
@@ -396,7 +329,6 @@ if (command === "publish" || command === "review") {
     console.log(`${link}: ship-pr-${number} is checked out at ${head.slice(0, 12)} in ${dir}`);
     process.exit(0);
   }
-  // The title alone (the `policy` job's Conventional Commit check): no checkout, no clone, no commit: the write names the PR's head.
   if (sub === "title") {
     lines.push(`${link}: ${(await write("codehost.retitle", { repo, number, head, generation: Number(gen), title }))}`);
     console.log(lines.join("\n"));
@@ -409,7 +341,6 @@ if (command === "publish" || command === "review") {
   let branch = "";
   try { branch = g(["symbolic-ref", "--short", "HEAD"]); } catch {}
   try { g(["merge-base", "--is-ancestor", head, "HEAD"]); } catch { branch = ""; }
-  // Only the branch ship checkout made for this PR: another branch from the same head is another change.
   if (branch !== `ship-pr-${number}`) branch = "";
   if (!branch) fail(`check out the PR with \`aidenhq ship checkout ${link} ${head}\` and commit your fix on ship-pr-${number} first`, 2);
   const sha = g(["rev-parse", "HEAD"]);
@@ -417,7 +348,6 @@ if (command === "publish" || command === "review") {
   bundle(repo, branch, sha);
   const before = bad.length;
   lines.push(`${link}: ${(await write("codehost.push", { only: [{ repo, branch, sha }], pr: { repo, number }, expected: head, generation: Number(gen) }))}`);
-  // Landed (done, or waiting on a decision about this exact commit): the next checkout may move ship-pr-<n> past it.
   if (bad.length === before) g(["update-ref", `refs/ship/pushed/pr-${number}`, sha]);
 } else {
   if (command === "engine" ? !words.length || words.length > 2 : words.length) fail(usage, 2);

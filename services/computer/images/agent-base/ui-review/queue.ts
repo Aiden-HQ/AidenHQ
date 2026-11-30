@@ -1,6 +1,4 @@
-// The coverage queue: every (page, width, theme, state) a run owes, persisted to queue.json after each item so a killed run
-// resumes where it stopped. A run takes at most `max` pages, in the page list's order; the rest are `deferred`, and the next
-// `--resume` of a finished run takes the next `max` of them. Captures go to captures.jsonl next to it (the last one per key wins).
+// The coverage queue: every (page, width, theme, state) a run owes, persisted to queue.json after each item so a killed run resumes. A run takes at most `max` pages in list order; the rest are `deferred` and the next `--resume` of a finished run takes the next `max`. Captures go to captures.jsonl (last per key wins).
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Capture, Page, QueueItem, State, Theme } from "./types.ts";
@@ -17,16 +15,11 @@ export type Queue = {
 export const keyOf = (x: { page: string; width: number; theme: Theme; state: State }) => `${x.page}|${x.width}|${x.theme}|${x.state}`;
 const TRIES = 2;
 
-/**
- * Opens the queue in `file`: a fresh one from `pages` (the first `max` pages to do, the rest deferred), or with `resume` the
- * saved one: unfinished items are done first; a finished run takes its next `max` deferred pages.
- */
 export function openQueue(file: string, pages: Page[], o: { widths: number[]; themes: Theme[]; states: State[]; max: number; resume?: boolean }): Queue {
   const capsFile = join(dirname(file), "captures.jsonl");
   let items: QueueItem[];
   if (o.resume && existsSync(file)) {
     items = JSON.parse(readFileSync(file, "utf8")) as QueueItem[];
-    // A queue restored from an earlier pass (its captures stay on that pass's run): this folder's captures start empty.
     if (!existsSync(capsFile)) writeFileSync(capsFile, "");
     if (!items.some((i) => i.status === "todo")) {
       const take = new Set([...new Set(items.filter((i) => i.status === "deferred").map((i) => i.page))].slice(0, o.max));

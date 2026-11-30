@@ -1,17 +1,8 @@
-// How a vendor MCP connection (src/vendor/proxy.ts) reaches its upstream as the owner: OAuth 2.1 with PKCE, started from
-// the board (its Connect sends the browser here and back to the board's callback, at its https address or on loopback), with the scopes the owner picks
-// there. The client is registered dynamically (RFC 7591) or is one the owner made in the vendor (HubSpot, Slack). Only this
-// service sees the tokens: the pair lives in /state/token.json (0600), refreshed here, rotated pairs written back atomically.
-// A saved token is bound to what it was issued for: the whole MCP address (`endpoint`, query included: a tenant may live
-// there), the RFC 8707 `resource`, the extra headers that pick a tenant (`tenant`, a hash) and its issuer. A changed address or
-// tenant reads as signed out ("Connect again"), so a token never reaches an endpoint it wasn't issued for; a token saved before
-// binding keeps working while its resource matches and no tenant header applies. A refresh answer never rewrites those
-// fields or where the next refresh goes. Discovery takes only https endpoints (http on loopback, for tests), metadata whose
-// issuer names itself and a resource on the MCP server's origin; no request here follows a redirect or reaches a private
-// network address.
-//
-// Every module imports it from npm (@aidenhq/sdk/vendor/oauth) at an exact pin: a change here needs a version bump in package.json,
-// which is what publishes it.
+// OAuth 2.1 + PKCE sign-in for a vendor MCP connection (proxy.ts) as the owner, started from the board (callback at its https address or loopback). The client is registered dynamically (RFC 7591) or is one the owner made in the vendor (HubSpot, Slack).
+// Only this service sees tokens: /state/token.json (0600), refreshed here, rotated pairs written back atomically.
+// A token is bound to its MCP address (query included), RFC 8707 `resource`, tenant headers (hash) and issuer: a change reads as signed out so a token never reaches an endpoint it wasn't issued for; a pre-binding token works while its resource matches and no tenant header applies. A refresh answer never rewrites those fields or the next refresh's target.
+// Discovery takes only https endpoints (http on loopback for tests), metadata whose issuer names itself and a resource on the MCP server's origin; no request follows a redirect or reaches a private address.
+// Modules import it from npm (@aidenhq/sdk/vendor/oauth) at an exact pin: a change here needs a package.json version bump, which publishes it.
 import { createHash, randomBytes } from "node:crypto";
 import { lookup } from "node:dns";
 import { request } from "node:https";
@@ -24,7 +15,6 @@ export interface AuthStatus {
   state: "missing" | "ok" | "expired" | "unknown" | "none";
   since: string;
   detail?: string;
-  /** The scopes the vendor granted at the last sign-in. */
   scope?: string;
   /** Signs in by a pasted value (a service token), never a browser sign-in: the board's Connect asks for it while not ok. */
   paste?: boolean;
@@ -33,11 +23,9 @@ export interface AuthStatus {
 export class AuthError extends Error {}
 export class SignInError extends Error {}
 
-/** The board's sign-in: which scopes the owner may pick (and the ones pre-selected), then the round trip. */
 export interface SignInFlow {
   /** `target`: the account or new client a sign-in is for, whose own scopes are pre-selected (a connection with several). */
   scopes(target?: SignInTarget): Promise<{ supported: string[]; recommended: string[] }>;
-  /** `target`: for a connection with several accounts, the one to reconnect, or the client a new one signs in with. */
   start(redirectUri: string, scopes?: string[], target?: SignInTarget): Promise<{ url: string }>;
   finish(state: string, code: string): Promise<void>;
 }
@@ -48,7 +36,6 @@ export interface SignInTarget {
   client_id?: string;
 }
 
-/** A device sign-in (RFC 8628) as the board shows it: the code to type on the vendor's page, and how it is going. */
 export interface DeviceStart {
   user_code: string;
   verification_uri: string;
@@ -60,17 +47,13 @@ export interface DeviceState {
   state: "idle" | "pending" | "ok" | "expired" | "denied" | "cancelled" | "failed";
   detail?: string;
 }
-/**
- * A sign-in for a server without a browser (GitHub, like `gh`): start asks the vendor for a code, and this service polls for the
- * token itself until it lands, the code expires or the board cancels. One at a time: a new start cancels the one before.
- */
+/** Sign-in without a browser (GitHub, like `gh`): start asks for a code, this service polls until the token lands, the code expires or the board cancels; a new start cancels the previous. */
 export interface DeviceFlow {
   start(onSignedIn?: () => void): Promise<DeviceStart>;
   state(): DeviceState;
   cancel(): void;
 }
 
-/** What the proxy needs from a sign-in: the headers for an upstream request, a refresh after a refusal, and its state. */
 export interface Auth {
   headers(): Promise<Record<string, string>>;
   refresh(): Promise<void>;
@@ -79,28 +62,23 @@ export interface Auth {
   check?(): Promise<void>;
   /** Whether the vendor refuses the current token right now (its own cheap authenticated read): a 401 or a refused refresh proves nothing alone. Absent: the connection can't tell. */
   refused?(): Promise<boolean>;
-  /** How many sign-ins this connection has completed: a refresh keeps it, a new sign-in (a different account or grant) bumps it, so a
-   *  caller can tell a token the same sign-in refreshed from one a different sign-in replaced. Absent: the connection can't tell. */
+  /** Completed sign-ins: a refresh keeps it, a new sign-in bumps it, so callers can tell a refreshed token from a replaced one. Absent: can't tell. */
   signInCount?(): number;
   mark(state: "ok" | "expired", detail?: string): void;
   signedIn(): boolean;
   signIn?: SignInFlow;
   device?: DeviceFlow;
-  /** Signs one account out (a connection with several): the board's per-account Disconnect. */
   disconnect?(account?: string): Promise<void>;
 }
 
-/** A connection that signs in to nothing (a local server), with fixed headers. */
 export function staticAuth(headers: Record<string, string> = {}): Auth {
   const since = new Date().toISOString();
   return { headers: async () => headers, refresh: async () => {}, status: () => ({ state: "none", since }), mark: () => {}, signedIn: () => true, signInCount: () => 0 };
 }
 
 export interface OAuthOptions {
-  /** The vendor's name in messages ("Glean"). */
   name: string;
   mcpUrl: string;
-  /** token.json and client.json live here. */
   stateDir: string;
   /** Sent on every upstream request and on discovery's probe (Grafana Cloud: x-grafana-url). */
   headers?: Record<string, string>;
@@ -110,19 +88,13 @@ export interface OAuthOptions {
   boardUrl?: string;
   /** Fixed endpoints (Slack); without them they are discovered (RFC 9728, then RFC 8414). */
   endpoints?: { authorize: string; token: string };
-  /**
-   * `supported`: the scopes the owner may pick when the vendor doesn't list them (an empty list: never ask for scopes).
-   * `recommended`: the ones pre-selected (default: all of them). `separator`: how they are joined (default a space).
-   */
+  /** `supported`: scopes the owner may pick when the vendor doesn't list them (empty: never ask); `recommended`: pre-selected (default all); `separator`: join (default a space). */
   scopes?: { supported?: string[]; recommended?: string[]; separator?: string };
   /** false: never send RFC 8707 `resource` (default: the MCP URL without its query). */
   resource?: false;
   /** A vendor's token answer in the standard shape (Slack nests the user token under authed_user). */
   tokenAnswer?: (json: Record<string, unknown>) => Record<string, unknown>;
-  /**
-   * Sign in by device code (RFC 8628) instead of a redirect: `endpoint` is the vendor's device authorization endpoint, the token
-   * endpoint is `endpoints.token` (else discovered). An empty `client_id` is a sign-in not configured yet.
-   */
+  /** Sign in by device code (RFC 8628): `endpoint` is the device authorization endpoint, the token endpoint is `endpoints.token` (else discovered); empty `client_id`: not configured yet. */
   device?: { endpoint: string; client_id: string; scopes?: string[] };
   fetchImpl?: typeof fetch;
   /** Whether the vendor still answers this access token (false only when it refuses it). With it, a refused refresh or a stray 401 never marks a working token expired, and an expired mark heals itself once the token answers. */
@@ -135,10 +107,7 @@ export interface OAuthOptions {
   store?: TokenStore;
 }
 
-/**
- * Where a sign-in's token is kept. `read` answers the same object until `write` replaces it, so a refresh can tell that a
- * new sign-in saved a token meanwhile; a `write` that throws (a sign-in for another account) saves nothing.
- */
+/** Where a sign-in's token is kept. `read` returns the same object until `write` replaces it, so a refresh can tell a new sign-in saved meanwhile; a throwing `write` saves nothing. */
 export interface TokenStore {
   read(): StoredToken | undefined;
   write(t: StoredToken): void;
@@ -172,9 +141,7 @@ export interface StoredToken {
   client_secret?: string;
   token_endpoint?: string;
   resource?: string;
-  /** The whole MCP address it was issued for (query included). */
   endpoint?: string;
-  /** The authorization server that issued it. */
   issuer?: string;
   /** sha256 of the extra headers it was issued under (Grafana Cloud's stack); absent without any. */
   tenant?: string;
@@ -191,7 +158,6 @@ interface Endpoints {
 }
 
 const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/[\w/-]*$/;
-/** A redirect this sign-in may send: a loopback callback (a tunnel), or a callback on the board's https origin. */
 export function redirectAllowed(redirectUri: string, boardUrl = process.env.BOARD_URL ?? ""): boolean {
   if (LOOPBACK.test(redirectUri)) return true;
   const board = URL.canParse(boardUrl) ? new URL(boardUrl) : undefined;
@@ -223,10 +189,7 @@ const publicLookup: LookupFunction = (host, opts, done) =>
     if (bad || !list.length) return done(new SignInError(`refused ${host}: it resolves to a private network address`), "", 0);
     return (opts as { all?: boolean }).all ? (done as unknown as (e: null, a: typeof list) => void)(null, list) : done(null, list[0]!.address, list[0]!.family);
   });
-/**
- * fetch for the OAuth calls (discovery names hosts the vendor chose): https only, each connection's address checked as the socket
- * opens (TLS still verifies the name), and no redirect followed.
- */
+/** fetch for OAuth calls: https only, each connection's address checked as the socket opens (TLS still verifies the name), no redirects. */
 export const publicFetch: typeof fetch = (input, init) => new Promise((resolve, reject) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
   if (url.protocol !== "https:" || (isIP(url.hostname.replace(/^\[|\]$/g, "")) && privateAddress(url.hostname.replace(/^\[|\]$/g, "")))) return reject(new SignInError(`refused ${url.host}: only public https addresses`));
@@ -243,29 +206,24 @@ export const publicFetch: typeof fetch = (input, init) => new Promise((resolve, 
   req.end(body);
 });
 
-/** The owner's OAuth sign-in to a vendor's MCP server. */
 export function oauth(o: OAuthOptions): Auth {
   const fetchImpl = o.fetchImpl ?? publicFetch;
   const store = o.store ?? fileStore(join(o.stateDir, "token.json"));
   const clientPath = join(o.stateDir, "client.json");
   // The resource a token is for (RFC 8707): the MCP endpoint without its query (Atlassian's ?tools=all).
-  // No address yet (a cleared setting): no resource, and the connection reads as not set up rather than failing.
+  // No address (cleared setting): no resource; reads as not set up.
   const resourceOf = () => { if (o.resource === false || !URL.canParse(o.mcpUrl)) return undefined; const u = new URL(o.mcpUrl); return u.origin + u.pathname; };
   // The tenant a token is for: the extra headers sent with it (Grafana Cloud's x-grafana-url), hashed; none without any.
   const tenantOf = () => (o.headers && Object.keys(o.headers).length ? createHash("sha256").update(JSON.stringify(Object.entries(o.headers).map(([k, v]) => [k.toLowerCase(), v]).sort())).digest("hex") : undefined);
-  // The saved token while it is bound to this connection's resource and tenant, exactly. A token saved before binding keeps
-  // working only where its identity is on record: every sign-in saved its resource, so it matches, and the connection picks no
-  // tenant. One saved without the tenant a connection now sends (Grafana Cloud's stack) can't be verified: Connect again.
+  // The saved token while bound to this resource and tenant. A pre-binding token works only where its identity is on record (resource matches, no tenant sent); one lacking a tenant the connection now sends can't be verified: Connect again.
   let unbound = false;
   const current = (): StoredToken | undefined => {
     const t = store.read();
-    // No address (a cleared setting): nothing is connected, whatever is still on disk.
     if (!t || !URL.canParse(o.mcpUrl)) return (unbound = false), undefined;
     const resource = resourceOf();
     unbound = Boolean((t.endpoint !== undefined && t.endpoint !== o.mcpUrl) || (resource && t.resource !== resource) || t.tenant !== tenantOf());
     return unbound ? undefined : t;
   };
-  /** What a saved token is bound to: written by a sign-in, never by a vendor's answer. */
   const binding = () => { const resource = resourceOf(), tenant = tenantOf(); return { endpoint: o.mcpUrl, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}) }; };
   const BOUND = ["endpoint", "resource", "tenant", "issuer", "token_endpoint", "client_id", "client_secret"];
   const strip = <T extends object>(x: T): T => Object.fromEntries(Object.entries(x).filter(([k]) => !BOUND.includes(k))) as T;
@@ -292,7 +250,6 @@ export function oauth(o: OAuthOptions): Auth {
     return { ok: res.ok, status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, unknown> };
   };
 
-  /** A token answer as StoredToken fields; a refusal throws its error. */
   function parse(raw: Record<string, unknown>, now = Date.now()): Pick<StoredToken, "access_token" | "refresh_token" | "expires_at" | "scope"> {
     const a = o.tokenAnswer ? o.tokenAnswer(raw) : raw;
     if (typeof a.error === "string" || a.ok === false) throw new AuthError(`${o.name} OAuth error: ${String(a.error ?? "refused")}`);
@@ -318,8 +275,7 @@ export function oauth(o: OAuthOptions): Auth {
     }
   }
 
-  // An expired mark is a claim about the token: while it stands, ask the vendor again, and a token that answers is signed in
-  // (no container restart). A reconnect marks ok itself.
+  // An expired mark is a claim about the token: re-ask the vendor while it stands; a token that answers is signed in. A reconnect marks ok itself.
   let healer: ReturnType<typeof setInterval> | undefined;
   function mark(state: "ok" | "expired", detail?: string) {
     if (state === "ok" && healer) { clearInterval(healer); healer = undefined; }
@@ -339,7 +295,6 @@ export function oauth(o: OAuthOptions): Auth {
   }
 
   const save = (t: StoredToken) => store.write(t);
-  /** The token saved now (a new sign-in may have replaced the one a refresh started from). */
   const token = () => current();
 
   async function doRefresh(): Promise<StoredToken> {
@@ -367,8 +322,7 @@ export function oauth(o: OAuthOptions): Auth {
       if (!res.ok && typeof answer.error !== "string") throw new AuthError(`${o.name} token endpoint answered ${res.status}`);
       next = parse(answer);
     } catch (err) {
-      // A refusal (invalid_grant and the like) needs the owner; a 5xx is the vendor's problem and may pass.
-      // A refused refresh on a token the vendor still answers (a rotated refresh token reused after a restart) is not an expiry.
+      // A refusal (invalid_grant) needs the owner; a 5xx is the vendor's and may pass. A refused refresh on a token the vendor still answers (rotated refresh token reused after a restart) is not an expiry.
       if (res.status < 500) {
         const gone = await refused();
         // A reconnect saved a newer grant while the probe was in flight: its verdict is on the old token.
@@ -385,7 +339,7 @@ export function oauth(o: OAuthOptions): Auth {
 
   const refresh = (): Promise<StoredToken> => (refreshing ??= doRefresh().finally(() => (refreshing = undefined)));
 
-  /** The vendor's endpoints and the scopes it lists: the server's 401 names its resource metadata (the MCP way), else the well-known paths. */
+  /** The vendor's endpoints and scopes: the 401 names its resource metadata (the MCP way), else the well-known paths. */
   async function discover(): Promise<Endpoints> {
     const listed = o.scopes?.supported;
     if (o.endpoints) return { ...o.endpoints, issuer: new URL(o.endpoints.authorize).origin, supported: listed ?? [], offline: false };
@@ -429,7 +383,6 @@ export function oauth(o: OAuthOptions): Auth {
           token: r.body.token_endpoint,
           ...(typeof r.body.registration_endpoint === "string" ? { registration: r.body.registration_endpoint } : {}),
           issuer,
-          // What the owner may pick: the resource's own list, else the server's (offline_access is added on its own).
           supported: (listed ?? (resourceScopes?.length ? resourceScopes : offered)).filter((s) => s !== "offline_access"),
           // Without offline_access there may be no refresh token, and the sign-in would end with the first access token.
           offline: offered.includes("offline_access") || Boolean(resourceScopes?.includes("offline_access")),
@@ -471,7 +424,6 @@ export function oauth(o: OAuthOptions): Auth {
       return { supported, recommended: recommended(supported) };
     },
 
-    /** The vendor's sign-in URL, asking for `scopes` (the owner's pick; default: the recommended ones). */
     async start(redirectUri, scopes) {
       if (!redirectAllowed(redirectUri, o.boardUrl)) throw new SignInError("redirect must be a loopback address or the board's own https address");
       const ep = await discover();
@@ -553,7 +505,7 @@ export function oauth(o: OAuthOptions): Auth {
           if (run !== me || me.state.state !== "pending") return;
           if (Date.now() >= expires) return end({ state: "expired", detail: "the code expired before it was entered" });
           const p = await json(tokenUrl, { method: "POST", body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: deviceCode, client_id: d.client_id }) }).catch(() => undefined);
-          if (!p || p.status >= 500) continue; // the vendor's hiccup: ask again
+          if (!p || p.status >= 500) continue;
           const err = typeof p.body.error === "string" ? p.body.error : "";
           if (err === "authorization_pending") continue;
           if (err === "slow_down") { interval += 5; continue; }

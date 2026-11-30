@@ -1,25 +1,8 @@
 #!/usr/bin/env bash
-# Back up this host's AidenHQ state into one directory of parts, each streamed straight to its file (no staging copy):
-#   data      the whole data dir: Paperclip, the board, the accounts (data/kernel/auth: auth.db and auth.secret), the gateway ledger,
-#             apps-mcp, ops-mcp, slack-live, the apps node's state and the rest. While Paperclip runs, its live database
-#             folder is left out; its hourly dumps (paperclip/instances/*/data/backups) carry it.
-#             Self-hosted Primer's Postgres (data/modules/primer/db) is left out while it runs: primer.sql[.gz] is its dump.
-#   runner    the runner's state dir (config/runner.yaml `state_dir`).
-#   volumes   every app volume (app-*), with its labels so the app's next deploy adopts it. A Postgres cluster that a
-#             running container uses is skipped: its app's dumps carry it (the warehouse dumps nightly into
-#             app-warehouse_backups, which is copied).
-#   (A running Postgres cluster or Paperclip without a fresh dump is listed as `unrecoverable=` in MANIFEST: the rest is still
-#    written, then the script exits 1.)
-#   config    system, routing, paperclip and runner YAML, and the instance repo as a git bundle.
-# Every SQLite database in data and runner is also copied online (SQLite's backup API); restore puts that copy over the
-# file copy. Files are read through a container, so root-owned ones (the apps node's state) are included without sudo.
-# Not included: the secret vault and the notes vault (ops/backup-offsite.sh sends the vault's ciphertext off-host).
-# The backup holds auth.secret and the apps node's key, so it is 0700.
-# It refuses to start unless the output filesystem has 1.2x the sources' size plus 20 GB free: a full disk takes
-# Paperclip's Postgres down with it.
+# Backs up this host's AidenHQ state into a directory of parts, each streamed to its file (no staging copy). Parts: data (the data dir; Paperclip's live database folder and a running self-hosted Primer's Postgres are left out, their dumps carry them), runner (state_dir), volumes (every app-* volume with labels; a Postgres cluster a running container uses is skipped, its app's dumps carry it), config (YAML and the instance repo as a git bundle). A running Postgres or Paperclip without a fresh dump is listed `unrecoverable=` in MANIFEST: the rest is written, then exit 1.
+# Every SQLite db in data and runner is also copied online (restore puts that over the file copy). Files are read through a container so root-owned ones are included without sudo. Not included: the secret vault and notes vault (ops/backup-offsite.sh). The backup holds auth.secret and the apps node's key, so it is 0700. Refuses to start without 1.2x the sources' size plus 20 GB free (a full disk takes Paperclip's Postgres down).
 #
-#   scripts/backup.sh [output-dir] [--plain]   → <output-dir>/aidenhq-YYYYmmdd-HHMMSS/ with <name>.tar.gz parts (.tar with
-#                                                --plain, for restic, which compresses and deduplicates itself)
+#   scripts/backup.sh [output-dir] [--plain]   → <output-dir>/aidenhq-YYYYmmdd-HHMMSS/ with <name>.tar.gz parts (.tar with --plain, for restic)
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -46,9 +29,7 @@ IMG=postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292
 running="$(docker compose --env-file "$env_file" ps --status running --services 2>/dev/null || true)"
 paperclip_running=no; echo "$running" | grep -qx paperclip && paperclip_running=yes
 
-# Volumes to copy. A Postgres cluster (a PG_VERSION file anywhere in the volume) that a running container uses is skipped when
-# its app's <project>_backups volume holds a non-empty *.dump from the last two days. Without one it is still copied (best
-# effort, not consistent) and recorded in `unrecoverable`: the backup completes, then this script exits 1 so nobody reads it as a success.
+# Volumes to copy. A Postgres cluster (PG_VERSION in the volume) a running container uses is skipped when its app's <project>_backups volume has a non-empty *.dump from the last two days; otherwise it is copied (not consistent), recorded in `unrecoverable`, and the script exits 1.
 unrecoverable=()
 vols=()
 app_vols="$(docker volume ls -q --filter name='^app-')"
@@ -66,7 +47,6 @@ for v in $app_vols; do
   vols+=("$v")
 done
 
-# Refuse to start without room: the sources' size (read in a container, so root-owned files count) x1.2 plus 20 GB.
 size_kb() { docker run --rm -v "$1:/d:ro" "$IMG" du -sk "${@:2}" /d 2>/dev/null | cut -f1; }
 need_kb=0
 if [ "$paperclip_running" = yes ]; then need_kb=$((need_kb + $(size_kb "$data" '--exclude=/d/paperclip/instances/*/db')))
@@ -92,7 +72,6 @@ ctar() { # docker run args... -- tar args...
 
 pack() { if [ -n "$plain" ]; then cat; else gzip; fi; }
 
-# A directory as <name>.tar[.gz] (read in a container, streamed to its file), plus an online copy of each SQLite database in it under <name>.sqlite/.
 snapshot() { # name dir [tar --exclude patterns...]
   local name="$1" dir="$2"; shift 2
   [ -d "$dir" ] || { echo "  $name: $dir is missing, skipped"; return 0; }
@@ -127,8 +106,7 @@ snapshot() { # name dir [tar --exclude patterns...]
   echo "  $name: $dir ($(find "$work/$name.sqlite" -type f 2>/dev/null | wc -l | tr -d ' ') SQLite databases copied online)"
 }
 
-# Self-hosted Primer's Postgres cluster is a bind mount in the data dir: while it runs it is dumped (primer.sql) and its
-# raw directory left out of the data snapshot, as Paperclip's is; stopped, the directory is consistent and travels as is.
+# Self-hosted Primer's Postgres cluster (a bind mount in the data dir) is dumped (primer.sql) while it runs and its raw directory left out, as Paperclip's is.
 skip=()
 if [ "$paperclip_running" = yes ]; then skip+=('./paperclip/instances/*/db'); fi
 primer_db="$(echo "$running" | grep -x 'primer-db' || true)"
@@ -150,7 +128,6 @@ else
 fi
 snapshot runner "$state"
 
-# App volumes, each with its labels.
 mkdir -p "$work/volumes"
 for v in "${vols[@]}"; do
   docker volume inspect -f '{{json .Labels}}' "$v" >"$work/volumes/$v.labels.json"

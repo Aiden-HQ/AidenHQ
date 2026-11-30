@@ -1,18 +1,14 @@
 #!/usr/bin/env node
-// The host's own tailnet name serves Paperclip, the board and Grafana only: a browser sends that name's cookies (the board's
-// session) to every port of it, so agent-built apps live on their own node (compose.yaml apps-edge), never here.
-//   node scripts/host-serve.ts check   prints what else the host's `tailscale serve` has; exit 1 if anything
-//   node scripts/host-serve.ts prune   turns every such route off (ops/apply-config.sh; e.g. an app port served here before):
-//                                      the gate's 8447 too once config/module-door says `closed`
-//   node scripts/host-serve.ts door    serves the module door (https 8447 → the gate) while config/module-door says `open` and the
-//                                      host doesn't serve it yet (apply, in tailscale exposure)
+// The host's own tailnet name serves Paperclip, the board and Grafana only: browsers send its cookies to every port, so agent-built apps live on their own node (compose.yaml apps-edge).
+//   node scripts/host-serve.ts check   prints other `tailscale serve` routes; exit 1 if any
+//   node scripts/host-serve.ts prune   turns them off (ops/apply-config.sh), the gate's 8447 too once config/module-door says `closed`
+//   node scripts/host-serve.ts door    serves the module door (https 8447 → gate) while config/module-door says `open` and the host doesn't yet
 // Without tailscale on this host: check says so (exit 0), prune does nothing.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-// Paperclip, the board (local, LAN), the monitoring module's Grafana and the gate's module door: trusted, signed-in services
-// only (never an agent-built app: the gate serves module services alone on this name, scripts/edge.ts).
+// Trusted signed-in services only: Paperclip, the board, Grafana and the gate's module door (never an agent-built app).
 const OK = ["http://127.0.0.1:3100", "http://127.0.0.1:3120", "http://127.0.0.1:3121", "http://127.0.0.1:3131"];
 const GATE = "http://127.0.0.1:3130";
 const DOOR = "8447"; // scripts/edge.ts DOOR_PORT
@@ -31,7 +27,6 @@ export function strays(s: Served, door = false) {
   return { ports: [...bad.entries()].map(([port, b]) => ({ port, ...b })), funnel };
 }
 
-/** Whether a module door is served on 8447 (config/module-door, compiled by scripts/compile.ts from edge.ts hasFrontDoor). */
 const moduleDoorOpen = () => { try { return readFileSync("config/module-door", "utf8").trim() === "open"; } catch { return false; } };
 
 const ts = (...args: string[]) => execFileSync("tailscale", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });

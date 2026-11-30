@@ -1,18 +1,11 @@
-// Shared sources (docs/design/sources.md): the writer side. Each source writer (slack-live,
-// github, jira, ops-mcp for meetings, google-workspace for docs) logs in to the warehouse as src_<source>, owns schema src_<source> (its module's
-// warehouse.sources entry; apps-mcp creates both) and writes through this: typed upserts that keep first_seen_at, bump src_meta.seq on any difference and
-// log tracked-field changes, a baseline flag for first syncs, per-scope sync state, and one src_meta.ingest_run per pass.
-// No LLM anywhere: ingest is code.
-//
-// Every module imports it from npm (@aidenhq/sdk/source-store) at an exact pin (pg is theirs: a peer dependency): a change here needs a version bump in package.json,
-// which is what publishes it.
+// Shared sources (docs/design/sources.md): the writer side. Each source writer logs in to the warehouse as src_<source>, owns schema src_<source> (its module's warehouse.sources entry; apps-mcp creates both) and writes through this: typed upserts that keep first_seen_at, bump src_meta.seq on any difference and log tracked-field changes, a baseline flag for first syncs, per-scope sync state, one src_meta.ingest_run per pass. No LLM: ingest is code.
+// Modules import it from npm (@aidenhq/sdk/source-store) at an exact pin (pg is a peer dependency): a change here needs a package.json version bump, which publishes it.
 import { readFileSync } from "node:fs";
 import pg from "pg";
 
 /** Long text is cut to about 4 KB by default; the row keeps a <field>_truncated flag and its url for the rest. */
 const TEXT_CAP = 4096;
 
-/** Text cut to `cap` bytes (whole characters), NULs dropped (Postgres text can't hold them). */
 export function capText(s: string | null | undefined, cap = TEXT_CAP): { text: string | null; truncated: boolean } {
   if (s == null) return { text: null, truncated: false };
   const clean = s.replace(/\u0000/g, "");
@@ -21,11 +14,7 @@ export function capText(s: string | null | undefined, cap = TEXT_CAP): { text: s
   return { text: buf.subarray(0, cap).toString("utf8").replace(/�+$/, ""), truncated: true };
 }
 
-/**
- * A source table. `cols` maps every written column to its Postgres type (key columns included). Changes to `tracked`
- * columns of an existing row are logged in <schema>.change (a jsonb column per key, as `<col>.<key>`), unless the write is
- * a baseline. Every table also has baseline, first_seen_at, ingested_at and seq (see tableDdl).
- */
+/** A source table. `cols` maps every written column to its Postgres type (key columns included). Changes to `tracked` columns of an existing row go to <schema>.change (a jsonb column per key, `<col>.<key>`) unless the write is a baseline. */
 export interface Table {
   name: string;
   key: string[];
@@ -47,7 +36,6 @@ const ident = (s: string) => {
   return s;
 };
 
-/** CREATE TABLE for a source table: its columns plus the common ones every source row carries. */
 export function tableDdl(schema: string, t: Table): string {
   const cols = Object.entries(t.cols).map(([c, type]) => `  ${ident(c)} ${type}${t.key.includes(c) ? " NOT NULL" : ""}`);
   // 'simple': no stemming or stop words, so product names, codes and handles match as written.
@@ -63,7 +51,6 @@ ${tsv}  baseline boolean NOT NULL DEFAULT false,
 CREATE INDEX IF NOT EXISTS ${t.name}_seq ON ${schema}.${t.name} (seq);${tsv ? `\nCREATE INDEX IF NOT EXISTS ${t.name}_tsv ON ${schema}.${t.name} USING gin (tsv);` : ""}`;
 }
 
-/** Per-scope sync state and the change log: in every source schema. */
 function commonDdl(schema: string): string {
   const s = ident(schema);
   return `CREATE TABLE IF NOT EXISTS ${s}.scope (
@@ -89,7 +76,6 @@ CREATE INDEX IF NOT EXISTS change_entity ON ${s}.change (entity, entity_id);`;
 const asText = (v: unknown): string | null => (v == null ? null : typeof v === "string" ? v : v instanceof Date ? v.toISOString() : JSON.stringify(v));
 const capped = (v: unknown) => capText(asText(v)).text;
 
-/** What a pass reports beyond its row count (SourceStore.run). */
 export type Pass = { complete?: { total: number; fetched: number } };
 
 export class SourceStore {
@@ -102,10 +88,7 @@ export class SourceStore {
     this.pool = pool;
   }
 
-  /**
-   * The writer's store, or undefined while it can't be (no password file: the warehouse module or its secret is missing).
-   * WAREHOUSE_HOST defaults to the warehouse app's container, reached on the `sources` network (compose.yaml), which no app joins.
-   */
+  /** The writer's store, or undefined while it can't be (no password file). WAREHOUSE_HOST defaults to the warehouse app's container on the `sources` network (compose.yaml), which no app joins. */
   static fromEnv(source: string, env = process.env): SourceStore | undefined {
     const file = env.WAREHOUSE_PASSWORD_FILE;
     let password = "";
@@ -121,7 +104,6 @@ export class SourceStore {
     return new SourceStore(role, pool);
   }
 
-  /** Runs the writer's DDL once per process, serialised across processes by an advisory lock. */
   async migrate(ddl: string): Promise<void> {
     if (this.migrated) return;
     const c = await this.pool.connect();
@@ -143,13 +125,11 @@ export class SourceStore {
     return { baselined: !!r.rows[0]?.baselined_at, cursor: r.rows[0]?.cursor ?? null };
   }
 
-  /** Every scope whose name starts with `prefix`, with when it was last saved (epoch ms): lets a pass pick the oldest-synced first. */
   async scopesByPrefix(prefix: string): Promise<Map<string, { baselined: boolean; cursor: string | null; syncedAt: number }>> {
     const r = await this.pool.query(`SELECT scope, baselined_at, cursor, updated_at FROM ${this.schema}.scope WHERE starts_with(scope, $1)`, [prefix]);
     return new Map(r.rows.map((x) => [x.scope, { baselined: !!x.baselined_at, cursor: x.cursor ?? null, syncedAt: new Date(x.updated_at).getTime() }]));
   }
 
-  /** Saves a scope's cursor; `baselined` marks its first full pass done (only after it completed). */
   async saveScope(scope: string, cursor: string | null, baselined = false): Promise<void> {
     await this.pool.query(
       `INSERT INTO ${this.schema}.scope (scope, cursor, baselined_at) VALUES ($1, $2, CASE WHEN $3 THEN now() END)
@@ -159,10 +139,7 @@ export class SourceStore {
     );
   }
 
-  /**
-   * Insert or update one row by its key. New rows carry `baseline`; an existing row is rewritten only when a written
-   * column differs (seq and ingested_at bumped), and its tracked differences go to the change log unless `baseline`.
-   */
+  /** Insert or update one row by key: new rows carry `baseline`; an existing row is rewritten only when a written column differs (seq, ingested_at bumped), tracked differences logged unless `baseline`. */
   async upsert(t: Table, row: Row, o: { baseline: boolean }): Promise<Upserted> {
     for (let attempt = 0; ; attempt++) {
       const c = await this.pool.connect();
@@ -221,13 +198,7 @@ export class SourceStore {
     return "changed";
   }
 
-  /**
-   * One ingest pass: records src_meta.ingest_run (rows = rows written with a difference) and rethrows a failure.
-   * `commit` is the git HEAD a repo target was read at, when the pass covers a checkout. A pass that read a scope to its end and
-   * got a reliable count of what the source holds for it (the API's total) says so on `pass.complete`: `total` (the source's count)
-   * and `fetched` (distinct records the pass read). The Fleet Steward flags a scope whose completed passes keep fetching fewer.
-   * A pass that stopped early, resumed mid-scope or whose API gives no total leaves it unset.
-   */
+  /** One ingest pass: records src_meta.ingest_run (rows = rows written with a difference), rethrows failures. `commit`: the git HEAD a repo target was read at. A pass that read a scope to its end with a reliable total says so on `pass.complete` (`total`, `fetched`); the Fleet Steward flags scopes whose completed passes keep fetching fewer. Early-stopped, resumed or total-less passes leave it unset. */
   async run(source: string, scope: string, fn: (pass: Pass) => Promise<number>, meta: { commit?: string | null } = {}): Promise<number> {
     const started = new Date();
     let rows = 0;
@@ -247,7 +218,6 @@ export class SourceStore {
   }
 }
 
-/** Top-level keys of two JSON objects whose values differ: [key, old, new]. */
 function jsonDiff(a: unknown, b: unknown): [string, unknown, unknown][] {
   const o = (a && typeof a === "object" ? a : {}) as Record<string, unknown>;
   const n = (b && typeof b === "object" ? b : {}) as Record<string, unknown>;

@@ -1,6 +1,4 @@
-// Chrome for the engine: one Chrome per run, started by playwright-core over the image's Chrome, with a CDP port an agent can
-// attach to (`agent-browser --cdp <port>`), guarded (guard.ts) on every target it ever has. Also the things every page of a run
-// shares: the frozen clock and readiness tracker (an init script), the readiness wait and the politeness throttle for other origins.
+// Chrome for the engine: one Chrome per run (playwright-core over the image's Chrome) with a CDP port an agent can attach to, guarded (guard.ts) on every target. Also the per-run shared pieces: frozen clock and readiness tracker (init script), readiness wait, politeness throttle.
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -9,16 +7,10 @@ import { chromium, type Browser, type BrowserContext, type Page as PwPage } from
 import { type Blocked, type Guard, installGuard, type Mode, modeOf, type StorageState } from "./guard.ts";
 
 export const CHROME = process.env.AGENT_BROWSER_EXECUTABLE_PATH || "/opt/chrome/chrome";
-/**
- * The gate's test listener (docs/design/access.md, Test-user sign-in), host:port: an AidenHQ app's read-only test-user session is
- * served at http://<app>.canary.localhost:<port>, and every Chrome this module starts maps *.canary.localhost to its host.
- */
+/** The gate's test listener host:port (docs/design/access.md): an app's test-user session is served at http://<app>.canary.localhost:<port>; every Chrome here maps *.canary.localhost to the host. */
 export const TEST_LISTENER = process.env.AIDENHQ_TEST_LISTENER || "10.231.6.1:3132";
 
-/**
- * Where a URL is in the app: path and query, plus the hash when it is a hash router's route ("#/a/b", a trailing slash
- * dropped; "#/" alone is the root). An in-page anchor ("#section") is not a route.
- */
+/** Where a URL is in the app: path and query, plus the hash for a hash router's route ("#/a/b", trailing slash dropped; "#/" is the root). "#section" is not a route. */
 export function routeOf(u: URL | string): string {
   const url = typeof u === "string" ? new URL(u) : u;
   if (!url.hash.startsWith("#/")) return url.pathname + url.search;
@@ -31,16 +23,10 @@ const freePort = () => new Promise<number>((ok, no) => {
 });
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
-/** Set once `browser start` is asked to stop: Chrome going down is then the stop, not a lost guard. */
 let stopping = false;
 export type Launched = { cdp: string; port: number; browser: Browser; guard: Guard; blocked(): Blocked[]; close(): Promise<void> };
 
-/**
- * Starts Chrome with a CDP port (written to <out>/browser.json when `out` is given) and the live-app guard in `mode` on it
- * (guard.ts: every target, every origin; blocked requests also go to <out>/blocked.jsonl). `session`: storage state every
- * context starts signed in with. With `politeness`, every request to another origin than `politeness.origin` (sub-requests
- * included, from every context the engine makes) waits its turn so that together they stay under `rps` requests a second.
- */
+/** Starts Chrome with a CDP port (to <out>/browser.json) and the guard in `mode` on every target (blocked requests to <out>/blocked.jsonl). `session` is the storage state every context starts with. `politeness` throttles requests to other origins to `rps` per second across all contexts. */
 export async function launch(o: { mode: Mode; port?: number; out?: string; politeness?: { origin: string; rps: number }; session?: StorageState | null }): Promise<Launched> {
   const port = o.port ?? (await freePort());
   const browser = await chromium.launch({
@@ -67,11 +53,7 @@ export async function launch(o: { mode: Mode; port?: number; out?: string; polit
   return { cdp, port, browser, guard, blocked: guard.blocked, close: async () => { guard.close(); await browser.close().catch(() => {}); } };
 }
 
-/**
- * The init script every page of a run gets, before the app's own scripts: Date pinned to one instant (the baseline's when
- * there is one, so "2m ago" reads alike in a before|after pair), a tracker of fetch/XHR in flight and DOM changes for the
- * readiness wait, and buffered LCP and layout shifts for the web-vitals notes.
- */
+/** Init script for every page, before the app's scripts: Date pinned (to the baseline's instant so "2m ago" reads alike in before|after), a fetch/XHR/DOM-change tracker for the readiness wait, buffered LCP and layout shifts. */
 export const initScript = (frozenAt: string) => `(() => {
   const T = ${Date.parse(frozenAt)};
   window.Date = new Proxy(Date, { construct: (d, a, nt) => Reflect.construct(d, a.length ? a : [T], nt), apply: (d) => new d(T).toString(), get: (d, k) => k === "now" ? () => T : Reflect.get(d, k) });
@@ -87,14 +69,9 @@ export const initScript = (frozenAt: string) => `(() => {
   } catch {}
 })();`;
 
-/** Loading indicators: a node matching this, visible, means the page is still loading. */
 export const LOADING = "[aria-busy=true], [data-loading], [class*=skeleton], [role=progressbar]";
 
-/**
- * Readiness, never network idle (a page that polls or streams never idles): loaded, fonts in, no fetch or XHR in flight, no
- * visible loading indicator (LOADING) and no DOM change or new resource for `quiet` ms; at most `cap` ms. Returns whether it
- * settled and how many loading indicators were still visible.
- */
+/** Readiness, never network idle (polling pages never idle): loaded, fonts in, no fetch/XHR in flight, no visible LOADING indicator, no DOM change or new resource for `quiet` ms; at most `cap` ms. Returns whether it settled and how many indicators remained. */
 export async function ready(page: PwPage, cap = 4000, quiet = 200): Promise<{ settled: boolean; loading: number }> {
   const fn = ([cap, quiet, sel]: [number, number, string]) => new Promise<{ settled: boolean; loading: number }>((done) => {
     const w = window as unknown as { __uiReview?: { pending: number; changed: boolean } };
@@ -111,43 +88,35 @@ export async function ready(page: PwPage, cap = 4000, quiet = 200): Promise<{ se
     tick();
   });
   try { return await page.evaluate(fn, [cap, quiet, LOADING] as [number, number, string]); } catch {
-    // The document was replaced under the wait (a redirect, a click that navigated): wait for the new one, then once more.
+    // The document was replaced under the wait (redirect, navigating click): wait for the new one, then once more.
     await page.waitForLoadState("domcontentloaded", { timeout: cap }).catch(() => {});
     return page.evaluate(fn, [cap, quiet, LOADING] as [number, number, string]).catch(() => ({ settled: false, loading: 0 }));
   }
 }
 
-/** A context for one worker: the frozen clock and tracker in every document. */
 export async function workerContext(browser: Browser, frozenAt: string): Promise<BrowserContext> {
   const ctx = await browser.newContext({ viewport: { width: 1512, height: 900 }, deviceScaleFactor: 1 });
   await ctx.addInitScript(initScript(frozenAt));
   return ctx;
 }
 
-/** Viewport heights per width: the common device or window at that width. */
 export const heightOf = (w: number) => ({ 360: 780, 390: 844, 768: 1024, 1024: 768, 1280: 800, 1512: 982, 1920: 1080, 2560: 1440 } as Record<number, number>)[w] ?? 900;
 
-/**
- * `ui-review browser start [--url u] [--mode m] [--session state.json] [--out dir] [--record dir]`: a guarded Chrome for an agent
- * to attach to (the clicking pass: `agent-browser --cdp <port>`), signed in with the session, until it gets SIGTERM or SIGINT.
- * Prints `cdp port <port>`; the requests the guard refuses go to <out>/blocked.jsonl. Mode: --mode, else read (any for a local
- * --url). --record: each flow's clip (record.ts) into that folder, with recordings.json, written once the browser stops.
- */
+/** `ui-review browser start [--url u] [--mode m] [--session state.json] [--out dir] [--record dir]`: a guarded Chrome for an agent to attach to (`agent-browser --cdp <port>`) until SIGTERM/SIGINT. Prints `cdp port <port>`. Mode: --mode, else read (any for a local --url). --record writes each flow's clip (record.ts) plus recordings.json once the browser stops. */
 export async function browserCommand(argv: string[]): Promise<number> {
-  const { readSession } = await import("./login.ts"); // login.ts signs in through this module
+  const { readSession } = await import("./login.ts");
   const [sub, ...rest] = argv;
-  // `ui-review browser flow [--out dir] "<title>"`: the clicking agent starts its next flow; a recording cuts its clip there.
   if (sub === "flow") {
     const { values: f, positionals: title } = parseArgs({ args: rest, allowPositionals: true, options: { out: { type: "string", default: "ui-review-browser" } } });
     if (!title.length) { console.error('usage: ui-review browser flow [--out dir] "<flow title>"'); return 2; }
     mkdirSync(f.out!, { recursive: true });
     const mark = join(f.out!, "flow.txt");
     writeFileSync(mark, title.join(" "));
-    // A recording browser acknowledges the mark (record.ts) before the flow's first step; without one there is nothing to wait for.
+    // A recording browser acks the mark (record.ts) before the flow's first step.
     const at = statSync(mark).mtimeMs;
     if (!existsSync(`${mark}.ack`)) return 0;
     for (let i = 0; i < 50; i++) {
-      try { if (Number(readFileSync(`${mark}.ack`, "utf8")) >= at) return 0; } catch { return 0; } // the recorder stopped
+      try { if (Number(readFileSync(`${mark}.ack`, "utf8")) >= at) return 0; } catch { return 0; }
       await sleep(100);
     }
     console.error("ui-review: the recorder hasn't taken the mark in 5 s; this flow's clip may start late");
@@ -164,8 +133,7 @@ export async function browserCommand(argv: string[]): Promise<number> {
   if (v.url) { const ctx = await b.browser.newContext({ viewport: { width: 1512, height: 900 } }); await (await ctx.newPage()).goto(v.url, { waitUntil: "domcontentloaded" }).catch(() => {}); }
   console.log(`cdp port ${b.port}`);
   await new Promise<void>((ok) => { process.once("SIGTERM", ok); process.once("SIGINT", ok); });
-  // The clips end (ffmpeg writes each one's index) before the browser goes, the guard staying on until b.close(). Playwright's own
-  // SIGTERM handler may take Chrome down meanwhile: that is the stop asked for, not a lost guard.
+  // Clips end (ffmpeg writes each index) before the browser goes; the guard stays on until b.close(). Playwright's SIGTERM handler may take Chrome down meanwhile: that is the stop asked for.
   stopping = true;
   if (rec) { console.log(`${(await rec.stop()).length} recordings in ${v.record}`); }
   await b.close();

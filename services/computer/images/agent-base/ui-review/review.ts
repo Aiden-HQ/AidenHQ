@@ -1,9 +1,4 @@
-// The design review and the motion pass over a captured run. Code owns the order and the checks; the prompts own the judgment:
-//   1. per page, one call with its captures, measures, references and the rules   -> up to 9 candidates
-//   2. one text call that merges, ranks and keeps the top N                       -> Report.improvements
-//   3. per page with motion data, one text call on the measured CSS               -> Report.motion
-// An answer that is not the JSON asked for is retried once (model.ts), then that page's review is failed and noted. An
-// improvement that cites a capture the run does not have is dropped; a motion row whose css is not in the measured CSS is dropped.
+// The design review and motion pass over a captured run. Code owns order and checks, prompts own judgment: 1. per page, one call (captures, measures, references, rules) -> up to 9 candidates; 2. one text call merges, ranks, keeps top N -> Report.improvements; 3. per page with motion data, one text call on the measured CSS -> Report.motion. A non-JSON answer is retried once (model.ts), then that page fails and is noted. Improvements citing a capture the run lacks, and motion rows whose css isn't in the measured CSS, are dropped.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -62,7 +57,6 @@ function validMotion(x: unknown): MotionRow[] {
   return rows as MotionRow[];
 }
 
-/** Runs `f` over `items`, at most `n` at a time. */
 async function pool<T>(items: T[], n: number, f: (x: T) => Promise<void>): Promise<void> {
   const q = [...items];
   await Promise.all(Array.from({ length: Math.min(n, q.length) }, async () => { while (q.length) await f(q.shift() as T); }));
@@ -70,12 +64,10 @@ async function pool<T>(items: T[], n: number, f: (x: T) => Promise<void>): Promi
 
 const label = (c: Capture) => `${c.width}px ${c.theme}${c.state === "default" ? "" : ` ${c.state} state`}`;
 
-/** The captures one page's review looks at: 390, 1512 and 2560 light, dark 1512, and an empty and an error state when reachable. */
 function pick(caps: Capture[]): Capture[] {
   const at = (w: number, theme: Capture["theme"], state: Capture["state"]) => caps.find((c) => c.width === w && c.theme === theme && c.state === state && c.shots.length > 0);
   const state = (s: Capture["state"]) => at(1512, "light", s) ?? caps.find((c) => c.state === s && c.theme === "light" && c.shots.length > 0);
   const out = [at(390, "light", "default"), at(1512, "light", "default"), at(2560, "light", "default"), at(1512, "dark", "default"), state("empty"), state("error")].filter((c): c is Capture => !!c);
-  // A run captured at other widths or in one theme only: review what exists, the widest and narrowest first.
   if (!out.some((c) => c.state === "default")) {
     const have = caps.filter((c) => c.state === "default" && c.shots.length > 0).sort((a, b) => a.width - b.width);
     out.push(...new Set([have[0], have[have.length - 1], ...have].filter((c): c is Capture => !!c && !out.includes(c))));
@@ -92,7 +84,6 @@ function measuresTable(caps: Capture[]): string {
   }).join("\n");
 }
 
-/** The lines of `crossPage` (components whose look differs between pages of the app) where this page is one of them. */
 function inconsistencies(cross: ReturnType<typeof crossPage>, page: string): string[] {
   return cross.filter((x) => x.variants.some((v) => v.pages.includes(page))).map((x) =>
     `${x.component}: ${x.variants.slice(0, 4).map((v) => `${v.signature} on ${v.pages.slice(0, 5).join(", ")}${v.pages.length > 5 ? ` and ${v.pages.length - 5} more` : ""}${v.pages.includes(page) ? " (this page)" : ""}`).join(" | ")}`);
@@ -133,14 +124,12 @@ async function reviewPage(x: Ctx, page: string, caps: Capture[]): Promise<Candid
   return cited(x, validCandidates(a), picked.map((c) => c.shots[0]));
 }
 
-/** friction.json: the clicking pass's friction items as candidates; one whose pictures are not in the folder is left out. */
 function readFriction(dir: string): Candidate[] {
   const file = join(dir, "friction.json");
   if (!existsSync(file)) return [];
   return validCandidates({ improvements: JSON.parse(readFileSync(file, "utf8")) }).filter((c) => c.captures.every((f) => existsSync(join(dir, f))));
 }
 
-/** Candidates whose every cited capture is one the model was shown (and exists in the run); others are dropped. */
 const cited = (x: Ctx, cs: Candidate[], shown: Iterable<string>) => {
   const ok = new Set([...shown].filter((f) => x.known.has(f)));
   return cs.filter((c) => c.captures.length > 0 && c.captures.every((f) => ok.has(f)));
@@ -156,7 +145,6 @@ async function consolidate(x: Ctx, cands: Candidate[], top: number): Promise<Imp
 
 const squash = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/[\s;]+/g, "").toLowerCase();
 
-/** The measured CSS of a page's motion data, as plain declarations and rules (the only text a motion row's `css` may quote). */
 function measuredCss(m: Motion): string {
   return [
     ...m.transitions.map((t) => `transition: ${t.property} ${t.duration}ms ${t.easing}; /* x${t.n}: ${t.examples.join(", ")} */`),
@@ -191,7 +179,6 @@ export async function runReview(dir: string, opts: ReviewOptions = {}): Promise<
   const x: Ctx = {
     over,
     dir, report, model, opts, refs, refsDir,
-    // At one width, theme and state: the 1512 light default captures, the reference desktop each page's review is shown.
     cross: crossPage(report.captures.filter((c) => c.width === 1512 && c.theme === "light" && c.state === "default")),
     known: new Set(report.captures.flatMap((c) => c.shots).filter((f) => existsSync(join(dir, f)))),
     kinds: new Map(pages.map((p) => [p.path, p.kind ?? "other"])),
@@ -211,10 +198,9 @@ export async function runReview(dir: string, opts: ReviewOptions = {}): Promise<
     if (over()) { skipped.push(page); return; }
     try { perPage.set(page, await reviewPage(x, page, caps)); reviewed++; } catch (e) { if (e instanceof VisionUnavailable) throw e; notes.push(`design review of ${page} failed: ${(e as Error).message}`); }
   });
-  // The clicking pass's friction (`ui-review repro` writes friction.json beside the report): ease candidates with their own captures.
   const friction = readFriction(dir);
   for (const f of friction) for (const c of f.captures) x.known.add(c);
-  const cands = [...[...byPage.keys()].flatMap((p) => perPage.get(p) ?? []), ...friction]; // page order, whatever order the calls finished in; friction last
+  const cands = [...[...byPage.keys()].flatMap((p) => perPage.get(p) ?? []), ...friction]; // page order; friction last
   let improvements: Improvement[] = [];
   const unconsolidated = (why: string) => {
     improvements = cands.slice(0, top).map((c, i) => ({ ...c, rank: i + 1 }));
@@ -237,7 +223,7 @@ export async function runReview(dir: string, opts: ReviewOptions = {}): Promise<
       if (over()) { skipped.push(`${page} (motion)`); return; }
       try { rows.push(await motionPass(x, page, c, standards)); } catch (e) { notes.push(`motion pass of ${page} failed: ${(e as Error).message}`); }
     });
-    const places = new Map<string, { row: MotionRow; where: Set<string> }>(); // the same CSS on several pages is one fix that lists every place
+    const places = new Map<string, { row: MotionRow; where: Set<string> }>();
     for (const r of rows.flat()) {
       const e = places.get(squash(r.css));
       if (!e) { places.set(squash(r.css), { row: { ...r }, where: new Set([r.where]) }); } else e.where.add(r.where);
@@ -252,7 +238,6 @@ export async function runReview(dir: string, opts: ReviewOptions = {}): Promise<
   return out;
 }
 
-/** `ui-review review <capture dir> [--model id] [--effort low|medium|high] [--taste file] [--refs refs.json] [--top 10] [--brand file] [--max-usd n]` */
 export async function reviewCommand(argv: string[]): Promise<number> {
   const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     model: { type: "string" }, effort: { type: "string" }, taste: { type: "string" }, refs: { type: "string" }, top: { type: "string" }, brand: { type: "string" }, "max-usd": { type: "string" },

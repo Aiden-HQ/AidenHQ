@@ -1,29 +1,10 @@
-// The `post` action (worker.js): every write an agent makes on the control plane, run-free (POST
-// /api/plugins/aidenhq.events/actions/post {companyId, params}): a job's outcome (kernel/src/outcomes.ts) and every write a
-// module makes for a job through /v1/cp/agent (kernel/src/cp.ts). Plugin writes skip Paperclip's route checks (access, run cap,
-// reopen) and the host never checks which agent a plugin writes as, so the kernel decides and this action is its signed executor:
-// - Only the kernel calls it: every request is signed (sign.js, HMAC with paperclip_post_key, the kernel's and this plugin's
-//   only) over the company, the agent and every param, stamped `ts` within SKEW_MS, and each signature is taken once. An agent
-//   key alone, a changed field, a stale or a replayed request is refused.
-// - The writer is the authenticated caller only (context.actor, filled by the host from the credential): an agent key, never a
-//   user (the board key), never a run's token. Params name no writer.
-// - The task is in the caller's company (the host forces context.companyId), and `scope` says why the kernel let this agent
-//   write on it; what this action can see it checks again: `own` (assigned to the agent), `child` (its parent is), `created`
-//   (the agent created it), `part` (a new task assigned to the agent itself, under any task). `admin` (the chief of staff's
-//   comment anywhere) and `listed` (a task the grants table names for the agent: its memory inbox, review log or chat) are
-//   the kernel's word alone: a comment, nothing else. `settle` (a fleet settler, role fleet-settle, on a task an agent made) is
-//   the kernel's word too: a comment, a status or a patch on that task (handing it to the one agent in `delegateTo`), never a
-//   new task. `evidence` (the kernel's evidence close) closes a task the owner holds: a comment, a done or
-//   cancelled status and at most its labels.
-// - Writes (a project as its id: the kernel resolved the agent's name, kernel/src/projects.ts): a comment; a status from STATUSES (`blocked` names its blockers, as the REST route requires; `done` only with
-//   `gated`, the kernel's word that its finish gate passed); a `patch` of PATCH_KEYS; a new task (`child`: under `issueId`,
-//   or top-level without one) assigned to the caller, to an agent in `delegateTo`, or to a user.
-// - Once: every write carries the kernel's tag (a job's `aidenhq:job=` tag wakes nobody, wakes.ts SELF_TAG; a cp write on
-//   someone else's task carries `aidenhq:op=`, which wakes its assignee as any agent comment does). A new task's origin is the
-//   tag. The kernel runs each tag's write once (once.ts); `again` marks its retry after an unknown outcome (the kernel died or
-//   timed out after Paperclip wrote), and only then a task or comment the tag already made, by this agent, is returned
-//   (`found`) rather than made twice. Setting a status is the same twice.
-// A refusal is returned as {refused}, never thrown: a thrown error reaches the caller as 502, which means "unknown, retry".
+// The `post` action (worker.js): every agent write on the control plane, run-free (POST /api/plugins/aidenhq.events/actions/post {companyId, params}): job outcomes (kernel/src/outcomes.ts) and module writes via /v1/cp/agent (kernel/src/cp.ts). Plugin writes skip Paperclip's route checks and the host never checks which agent a plugin writes as, so the kernel decides and this action is its signed executor:
+// - Only the kernel calls it: requests are HMAC-signed (sign.js, paperclip_post_key) over company, agent and every param, with `ts` within SKEW_MS, each signature taken once.
+// - The writer is the authenticated caller only (context.actor): an agent key, never a user or a run token. Params name no writer.
+// - The task is in the caller's company (host-forced), and `scope` says why the kernel allowed the write; checked again here: `own`, `child`, `created`, `part` (a new task assigned to the agent, under any task). `admin` and `listed` are the kernel's word alone: a comment only. `settle` (fleet settler): comment, status or patch on a task an agent made (handing it to `delegateTo`), never a new task. `evidence` closes a task the owner holds: a comment, done/cancelled status, at most its labels.
+// - Writes: a comment; a status from STATUSES (`blocked` names its blockers; `done` only with `gated`, the kernel's word its finish gate passed); a `patch` of PATCH_KEYS; a new task (`child`: under `issueId`, or top-level) assigned to the caller, an agent in `delegateTo`, or a user. Projects arrive as ids (kernel/src/projects.ts).
+// - Once: every write carries the kernel's tag (`aidenhq:job=` wakes nobody, wakes.ts SELF_TAG; `aidenhq:op=` on someone else's task wakes its assignee); the kernel runs each tag once (once.ts). `again` marks a retry after an unknown outcome; only then is a task or comment the tag already made by this agent returned (`found`) instead of made twice.
+// A refusal is returned as {refused}, never thrown: a thrown error reaches the caller as 502, "unknown, retry".
 import { HOST_PARAMS, SKEW_MS, verify } from "./sign.js";
 
 export const STATUSES = ["backlog", "todo", "in_progress", "in_review", "blocked", "done", "cancelled"];
@@ -31,29 +12,21 @@ const PARAMS = ["sig", "ts", "tag", "again", "scope", "issueId", "body", "status
 const SCOPES = ["own", "child", "created", "part", "admin", "listed", "settle", "evidence", "source"];
 const PATCH_KEYS = ["title", "description", "priority", "assigneeAgentId", "assigneeUserId", "blockedByIssueIds", "labelIds", "projectId"];
 const CHILD_KEYS = ["title", "description", "priority", "status", "assigneeAgentId", "assigneeUserId", "labelIds", "projectId"];
-/** The origin kind of every task this action makes (Paperclip allows a plugin only its own, `plugin:<id>`): a retry finds its task by it. */
+/** Paperclip allows a plugin only its own origin kind (`plugin:<id>`); a retry finds its task by it. */
 export const ORIGIN = "plugin:aidenhq.events";
 const PRIORITIES = ["critical", "high", "medium", "low"];
 const TAG = /^<!-- aidenhq:(?:job=[A-Za-z0-9_-]{1,64} kind=[a-z_]{1,32}|op=[A-Za-z0-9_-]{1,64}) -->$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX = 100_000;
-/** Paperclip's refusals of a task's blockers (services/issues.js: a cycle, itself, another company, unresolved ones). */
 const BLOCKER_REFUSAL = /^(Blocking relations cannot contain cycles|Issue cannot be blocked by itself|Blocked-by issues must belong to the same company|Issue is blocked by unresolved blockers)/;
 const text = (s, max) => String(s).replace(/<!--\s*aidenhq:/gi, "<!-- (quoted) aidenhq:").slice(0, max);
-/**
- * The task a delegation asked to be filed under, when Paperclip placed it elsewhere (a grandchild becomes a sibling): the
- * create response's `parentAdjusted.requestedParent`, or the task the write was made from. Recorded in the new task's
- * description as `<!-- aidenhq:requested-parent:<id> -->` (services/shared/requested-parent.ts reads it), because a later read
- * carries only the placed `parentId`. The marker's namespace is the one `text` above quotes from agent text, so no agent can
- * forge one.
- */
+/** The task a delegation asked to be filed under when Paperclip placed it elsewhere (`parentAdjusted.requestedParent`, or the write's source task), recorded in the description as `<!-- aidenhq:requested-parent:<id> -->` (read by services/shared/requested-parent.ts) because a later read carries only the placed `parentId`. Agent text can't forge one: `text` quotes this namespace. */
 const REQUESTED = /^[A-Za-z0-9_-]{1,100}$/;
 const askedParent = (issue, issueId) => {
   const id = issue?.parentAdjusted?.applied ? issue.parentAdjusted.requestedParent?.id ?? issueId : undefined;
   return typeof id === "string" && REQUESTED.test(id) ? id : undefined;
 };
-/** The requester marker a description carries (requested-parent.ts; written first, but an older task may end with it); `text` quotes the
- * namespace, so only this file writes a live one. */
+/** The requester marker a description carries (written first, but an older task may end with it); only this file writes a live one. */
 const RECORDED = /<!--\s*aidenhq:requested-parent:([A-Za-z0-9_-]{1,100})\s*-->/;
 const RECORDED_G = new RegExp(RECORDED.source, "g");
 const marker = (id) => `<!-- aidenhq:requested-parent:${id} -->`;
@@ -67,7 +40,6 @@ const ids = (v) => Array.isArray(v) && v.every((x) => typeof x === "string" && U
 const obj = (v) => v && typeof v === "object" && !Array.isArray(v);
 const user = (v) => v === null || (typeof v === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(v));
 
-/** Why fields `f` (a patch or a child) can't be written, or undefined. */
 function fields(f, keys, what) {
   if (!obj(f) || Object.keys(f).some((k) => !keys.includes(k))) return `${what} takes ${keys.join(", ")}`;
   for (const k of ["title", "description"]) if (f[k] !== undefined && typeof f[k] !== "string") return `${what}.${k} is text`;
@@ -79,7 +51,6 @@ function fields(f, keys, what) {
   return undefined;
 }
 
-/** Why these params can't be written, or undefined. */
 function invalid(p) {
   const extra = Object.keys(p).filter((k) => !PARAMS.includes(k) && !HOST_PARAMS.includes(k));
   if (extra.length) return `unknown params: ${extra.join(", ")} (the writer is the caller; params never name one)`;
@@ -112,10 +83,8 @@ function invalid(p) {
   return undefined;
 }
 
-/** Signatures already taken, until they'd be stale anyway: a replayed request is refused. */
 const seen = new Map();
 
-/** `postKey`: paperclip_post_key as the plugin reads it (worker.js). */
 export async function post(ctx, params, context, postKey, now = Date.now()) {
   const actor = context?.actor;
   const p0 = params && typeof params === "object" ? params : {};
@@ -146,9 +115,7 @@ export async function post(ctx, params, context, postKey, now = Date.now()) {
   const as = { actorAgentId: agent };
   const out = { comment: null, child: null, found: false, status: issue?.status ?? null };
   const change = { ...(p.patch ?? {}), ...(p.status !== undefined && p.status !== issue?.status ? { status: p.status } : {}), ...(p.blockedBy ? { blockedByIssueIds: p.blockedBy } : {}) };
-  // Paperclip's cut of a list row (1200 chars) hides a marker at the end of a long brief: it goes first, and the edit's own
-  // text is sanitised as before. The requester the task already records is read from the task, never from the patch (an agent's
-  // `<!-- aidenhq:` is quoted out), so an edit keeps the routing the create recorded.
+  // Paperclip's list row cut (1200 chars) hides a trailing marker, so it goes first. The requester is read from the task, never the patch, so an edit keeps the recorded routing.
   if (change.description !== undefined) {
     const had = issue?.id ? (await ctx.issues.get(issue.id, companyId))?.description : undefined;
     change.description = keep(had, text(change.description, MAX));
@@ -162,8 +129,7 @@ export async function post(ctx, params, context, postKey, now = Date.now()) {
     try {
       out.status = (await ctx.issues.update(p.issueId, change, companyId, as)).status;
     } catch (e) {
-      // Paperclip's own refusal of the blockers (a cycle, unresolved ones): the caller's to resolve, never "unknown". Only the
-      // message crosses from the host (its status and details stay there), and a retry would get the same answer forever.
+      // Paperclip's refusal of the blockers is the caller's to resolve, never "unknown": only the message crosses; a retry would get the same answer.
       if (BLOCKER_REFUSAL.test(String(e?.message ?? ""))) return { refused: String(e.message) };
       throw e;
     }
@@ -180,20 +146,12 @@ export async function post(ctx, params, context, postKey, now = Date.now()) {
       ...Object.fromEntries(["priority", "status", "assigneeAgentId", "assigneeUserId", "labelIds", "projectId"].filter((k) => c[k] !== undefined).map((k) => [k, c[k]])),
     });
     out.child = kid.id;
-    // Paperclip caps agent-created trees at parent → child: a grandchild is created beside its requester and the answer says
-    // so. The task it was asked to be filed under still routes its delegator and notices, so it is recorded on the task, first
-    // in its description: a list cuts a long brief to 1200 characters, and a marker at the end would be the part cut off. The
-    // text is quoted and the marker added, so this one marker survives.
-    //
-    // A retry (`again`) has no create answer to read, and the earlier attempt may have died before the marker landed: the task
-    // it asked for is `p.issueId`, and a task whose placed parent differs from it was adjusted. The marker is only written
-    // when it is missing, so a retried write lands once.
+    // Paperclip caps agent-created trees at parent -> child: a grandchild lands beside its requester. The requested parent still routes its delegator and notices, so it is recorded first in the description (a list cuts long briefs at 1200 chars).
+    // A retry (`again`) has no create answer: a task whose placed parent differs from `p.issueId` was adjusted; the marker is written only when missing.
     const asked = !p.issueId || kid.parentId === p.issueId ? askedParent(kid, p.issueId) : p.issueId;
     const mark = asked && asked !== kid.parentId ? marker(asked) : "";
     if (mark && !String(kid.description ?? "").includes(mark)) {
-      // A retry reads the task's description as it stands now, never the write's original text: an edit may have landed while
-      // the first attempt died, and re-sending `c.description` would erase it. The marker goes first (a list cuts the row at
-      // 1200 chars) and the text is quoted, so it is the one marker that survives.
+      // A retry reads the description as it stands, never the original text (an edit may have landed); marker first, text quoted.
       const current = had ? String((await ctx.issues.get(kid.id, companyId))?.description ?? "") : text(c.description ?? "", MAX);
       const base = current.replace(RECORDED_G, "").replace(/<!--\s*aidenhq:/gi, "<!-- (quoted) aidenhq:").trim();
       await ctx.issues.update(kid.id, { description: `${mark}\n\n${base}`.trimEnd() }, companyId, as);

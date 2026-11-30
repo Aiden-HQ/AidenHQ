@@ -1,7 +1,5 @@
-// TOTP codes for a sign-in that asks for one (login.ts), with no dependency.
 import { createHmac } from "node:crypto";
 
-/** RFC 6238: the 6-digit code of a base32 seed at `at` (ms), 30 s steps, HMAC-SHA1. */
 export function totp(seed: string, at = Date.now()): string {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", clean = seed.toUpperCase().replace(/[^A-Z2-7]/g, "");
   let bits = "";

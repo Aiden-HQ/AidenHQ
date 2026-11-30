@@ -1,16 +1,9 @@
-// The `post` action's request signature, shared by the kernel (signs, kernel/src/outcomes.ts) and the plugin (checks,
-// post.js): HMAC-SHA256 with paperclip_post_key over the company, the agent and every param but the signature, keys sorted.
-// The key itself never travels.
+// The `post` action's request signature, shared by the kernel (signs, kernel/src/outcomes.ts) and the plugin (checks, post.js): HMAC-SHA256 with paperclip_post_key over company, agent and every param but the signature, keys sorted; the key never travels.
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-/**
- * Params Paperclip's action route adds before the plugin sees them (`companyId`, and `renderEnvironment`, null when the
- * caller sent none). Neither is the kernel's: the company is signed as the first element, from the action's verified
- * context, and the plugin reads neither. Left out of the signature on both sides and ignored by post.js.
- */
+/** Params Paperclip's action route adds (`companyId`, `renderEnvironment`): not the kernel's, so left out of the signature on both sides and ignored by post.js; the company is signed as the first element from the verified context. */
 export const HOST_PARAMS = ["companyId", "renderEnvironment"];
 
-/** Accepted clock skew between the kernel and the plugin, either way. */
 export const SKEW_MS = 60_000;
 
 const canonical = (v) => Array.isArray(v) ? `[${v.map(canonical).join(",")}]`
