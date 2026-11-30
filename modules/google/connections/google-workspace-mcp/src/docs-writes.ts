@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { GoogleAuthError, type GoogleClient } from "./google.js";
 import { docIdFrom, flattenTabs } from "./workspace.js";
 
-/** The Docs, Sheets and Slides writes (write-tools.ts registers them; each is a reviewed record acting as the owner). */
 export type DocsOp =
   | { op: "create"; title: string; markdown: string }
   | { op: "append"; document: string; text: string; tab_id?: string }
@@ -31,7 +30,6 @@ function partial(e: unknown, url: string): unknown {
 
 export async function docsWrite(g: GoogleClient, o: DocsOp): Promise<Record<string, unknown>> {
   if (o.op === "create") {
-    // Drive imports Markdown into a formatted Doc.
     const f = await g.upload<{ id: string; name: string }>(DRIVE_UPLOAD, { uploadType: "multipart", fields: "id,name", supportsAllDrives: true }, { name: o.title, mimeType: "application/vnd.google-apps.document" }, o.markdown, "text/markdown");
     return { id: f.id, title: f.name, url: link("document", f.id) };
   }
@@ -41,7 +39,6 @@ export async function docsWrite(g: GoogleClient, o: DocsOp): Promise<Record<stri
   const wanted = o.tab_id ?? urlTab;
   // A document with several tabs needs the one to change named; an unknown tab is refused, never replaced by the first.
   if (!wanted && tabs.length > 1) throw new Error(`this document has ${tabs.length} tabs: pass tab_id (see docs_read for the list) or a URL with ?tab=`);
-  // An exact id first; else a title that names exactly one tab.
   const byTitle = wanted ? tabs.filter((t) => t.title.toLowerCase() === wanted.toLowerCase()) : [];
   const tab = wanted ? (tabs.find((t) => t.id === wanted) ?? (byTitle.length === 1 ? byTitle[0] : undefined)) : tabs[0];
   if (!tab) throw new Error(`${byTitle.length > 1 ? `several tabs are titled "${wanted}": use tab_id` : `no tab "${wanted}" in this document`} (docs_read lists the tabs)`);
@@ -60,14 +57,12 @@ const colNumber = (c: string) => [...c].reduce((n, ch) => n * 26 + ch.charCodeAt
 
 const TAB_QUALIFIED = /^(?:'(?:[^']|'')+'|[^'!]+)!./;
 
-/** `values` must be a non-empty rectangle (its width is returned). */
 function widthOf(values: Cell[][]): number {
   const width = values[0]?.length ?? 0;
   if (!width || values.some((r) => r.length !== width)) throw new Error("values must be a non-empty rectangle: every row the same length");
   return width;
 }
 
-/** An `update`'s range is exactly the size of its values. */
 export function checkShape(range: string, values: Cell[][]): void {
   const width = widthOf(values);
   const m = A1_RECT.exec(range);

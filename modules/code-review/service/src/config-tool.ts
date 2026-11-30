@@ -191,7 +191,7 @@ export function configTools(d: {
     },
     {
       name: "code_review_combos",
-      description: "The reviews the gate runs on a change, for an Engineer's self-review: { repo: owner/name, base: the base branch, files: [{ path, previous?, additions, deletions }] } (the change from its merge base, renames detected). Returns { tier, on_open, on_push }: the tier's mandatory combos { engine, model, effort } when a PR opens and on a push. A repo nobody watches gets the default entry's.",
+      description: "The reviews the gate runs on a change, for an Engineer's self-review: { repo: owner/name, base: the base branch, files: [{ path, previous?, additions, deletions }] } (the change from its merge base, renames detected). Returns { tier, ignore (the repo's globs), on_open, on_push }: the tier's mandatory combos { engine, model, effort } when a PR opens and on a push. A repo nobody watches gets the default entry's.",
       inputSchema: {
         type: "object",
         properties: {
@@ -207,7 +207,7 @@ export function configTools(d: {
         // The instance's own App opens an Engineer's PR: a member's.
         const c = files.length > TOO_MANY_FILES ? tooMany(files.length) : classify(factsOf(files, { author: "member", base: a.base, repo_class: e.repo_class }), e.rules);
         const mandatory = (l: Combo[]) => l.filter((x) => x.mandatory).map(({ engine, model, effort }) => ({ engine, model, effort }));
-        return { tier: c.tier, on_open: mandatory(e.tiers[c.tier].on_open), on_push: mandatory(e.tiers[c.tier].on_push) };
+        return { tier: c.tier, ignore: e.ignore, on_open: mandatory(e.tiers[c.tier].on_open), on_push: mandatory(e.tiers[c.tier].on_push) };
       },
     },
     {

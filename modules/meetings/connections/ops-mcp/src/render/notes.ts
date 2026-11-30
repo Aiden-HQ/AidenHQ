@@ -22,7 +22,6 @@ export interface SourceRef {
 
 export const meetingMarker = (eventId: string): string => `<!-- paperclip-meeting:${eventId} -->`;
 
-/** Filesystem-safe note title: drops characters Obsidian or filesystems reject. */
 export function safeTitle(title: string): string {
   const cleaned = title
     .replace(/<>|<|>/g, " ")
@@ -39,7 +38,6 @@ export function canonicalNotePath(meetingsRoot: string, m: MeetingInfo): string 
   return `${meetingsRoot}/${p.year}/${p.month}/${p.date} ${p.compact} - ${safeTitle(m.title)}.md`;
 }
 
-/** Wikilink target for a vault path (no extension). */
 export const wikiTarget = (path: string): string => path.replace(/\.md$/i, "");
 
 const bullets = (items: string[], empty = "- None recorded"): string => (items.length ? items.map((i) => `- ${inline(i)}`).join("\n") : empty);

@@ -5,31 +5,24 @@ import type { Lane } from "./lane/lane.js";
 import type { LaneStore, Wake } from "./lane/store.js";
 import { localShort, localStamp, parseWhen } from "./lane/time.js";
 
-/** Who called (the kernel's assertion of this call). */
 export interface Caller {
   id: string;
   name?: string;
   key: string;
-  /** The task the call is for (the kernel's caller assertion): a chat_send answers this task's background run. */
   task?: string;
 }
 
-/**
- * The fast chat lane's side of the tools (wake_at, chat_send). `taskIsClosed` says whether a task is done or cancelled,
- * which the wake cap asks (the kernel's read of the control plane): a wake left on finished work is not a wake the agent still needs to keep.
- */
+/** The fast chat lane's side of the tools (wake_at, chat_send). `taskIsClosed` (the kernel's read of the control plane) feeds the wake cap: a wake on finished work isn't one the agent still needs. */
 export interface LaneTools {
   store: LaneStore;
   lane: Lane;
   agents: () => Record<string, LaneAgent>;
   timezone: string;
   taskIsClosed: (task: string) => Promise<boolean>;
-  /** Files a task wake in the kernel now, due at `at`, so the task's state sees it before it is due (the kernel refuses it unless `agent` is the assignee); never rejects; resolves to the refusal when the kernel refuses it for good. */
   fileWake: (id: number, task: string, note: string, at: number, agent: string) => Promise<string | undefined>;
 }
 export const MAX_WAKES = 50;
 
-/** Its pending wakes that count toward the cap: the ones without a task, and those on a task still open. */
 async function liveWakes(lane: LaneTools, wakes: Wake[]): Promise<Wake[]> {
   const queue = [...new Set(wakes.flatMap((w) => (w.task ? [w.task] : [])))];
   const closed = new Map<string, boolean>();

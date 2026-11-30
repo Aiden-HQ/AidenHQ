@@ -315,7 +315,7 @@ const apps = () => mock.empty ? [] : [
 const moduleRow = (name: string, description: string, state: string, over = {}) => ({ name, id: name, browse: false, description, agents: [], requires: [], marketplace: "aidenhq", tier: "official", state, neededBy: [], connections: [], routines: [], apps: [], settings: {}, revision: "a1b2c3d", pinned: null, source: null, setup: null, ...over });
 /** Settings › Model provider: OpenRouter with the three picks (PUT /api/model-provider/picks changes them in memory). */
 const picks = { default: "~deepseek/deepseek-flash-latest", checker: "~openai/gpt-luna-latest", advisor: "~openai/gpt-sol-latest" };
-const providerView = () => ({ provider: "openrouter", label: "OpenRouter", account: null, picks: Object.fromEntries(Object.entries(picks).map(([k, model]) => [k, { model, effort: "high" }])), suggested: { default: "~deepseek/deepseek-flash-latest", checker: "~openai/gpt-luna-latest", advisor: "~openai/gpt-sol-latest" }, state: mock.provider, switch: { state: mock.provider === "switching" ? "draining" : "idle", to: "claude" }, others: [{ id: "chatgpt", label: "ChatGPT" }, { id: "claude", label: "Claude" }] });
+const providerView = () => ({ provider: "openrouter", label: "OpenRouter", account: null, picks: Object.fromEntries(Object.entries(picks).map(([k, model]) => [k, { model, effort: "high" }])), suggested: { default: "~deepseek/deepseek-flash-latest", checker: "~openai/gpt-luna-latest", advisor: "~openai/gpt-sol-latest" }, embeddings: true, state: mock.provider, switch: { state: mock.provider === "switching" ? "draining" : "idle", to: "claude" }, others: [{ id: "chatgpt", label: "ChatGPT" }, { id: "claude", label: "Claude" }] });
 // Hiring and onboarding (src/teammates.ts): every catalog teammate, official first, then a third-party marketplace's
 // browse rows (one with a kit face, one without: a monogram). With ?welcome=1 only Aiden is on the team until a module
 // change for a teammate goes live (5 s after it is filed).
@@ -953,8 +953,7 @@ createServer((req, res) => {
     return req.on("close", () => clearInterval(t));
   }
   if (url.pathname === "/api/pages/code-review/frame") {
-    const dir = new URL("../../../../modules/code-review/service/src/", import.meta.url), read = (f: string) => readFileSync(new URL(f, dir), "utf8");
-    return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": FRAME_CSP }).end(read("page.html").replace("/*kit:css*/", () => read("page-kit.css")).replace("/*kit:js*/", () => read("page-kit.js")));
+    return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": FRAME_CSP }).end(readFileSync(new URL("../../../../modules/code-review/service/src/page.html", import.meta.url), "utf8").replace("/*kit:css*/", () => kitFile("page-kit.css")).replace("/*kit:js*/", () => kitFile("page-kit.js")));
   }
   // A module-shipped teammate face (the board's GET /api/faces/<key>): one neutral fixture.
   if (url.pathname === "/api/faces/acme-bot") return res.writeHead(200, { "content-type": "image/svg+xml", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" }).end(readFileSync(new URL("./acme-bot.svg", import.meta.url)));

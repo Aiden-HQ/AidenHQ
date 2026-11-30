@@ -12,7 +12,6 @@ import type { Pending, Store } from "./store.ts";
 
 export const COALESCE_MS = 120_000, BATCH_ITEMS = 20, BATCH_BYTES = 40_000, REANNOUNCE_MS = 2 * 3600_000, LOG_KEEP_MS = 3 * 864e5;
 export const DIGEST_PENDING = 2000, DIGEST_AGE_MS = 24 * 3600_000, DIGEST_LOW_MS = 12 * 3600_000;
-/** What one intake_items reply holds at most (a tool reply stays under ~8k characters). */
 const PAGE_CHARS = 6000;
 export const OUTCOMES = ["nothing", "owner", "agent", "alert", "note"] as const;
 export type Decision = { item: string; outcome: (typeof OUTCOMES)[number]; agent?: string; task?: string };
@@ -23,10 +22,7 @@ export function createJudgment(store: Store) {
     store.enqueue("event", `event:jb:${batch}:${announce}`, { connection: "intake", resource: "queue", kind: "judgment", id: announce ? `jb:${batch}:${announce}` : `jb:${batch}`, data: { batch, items: n } }, at);
 
   return {
-    /**
-     * Cuts what has waited COALESCE_MS since its conversation's first queued item into batches, and announces each. A
-     * conversation's items go together while they fit; a long one is split, never held back.
-     */
+    /** Cuts what has waited COALESCE_MS since its conversation's first queued item into batches and announces each; a long conversation is split, never held back. */
     cut(now: number): string[] {
       return store.tx(() => {
         const rows = q(`SELECT p.id, p.bytes FROM pending p JOIN (SELECT conv, MIN(at) AS first FROM pending WHERE state = 'queued' GROUP BY conv HAVING MIN(at) <= ?) c ON c.conv = p.conv
@@ -52,7 +48,6 @@ export function createJudgment(store: Store) {
       });
     },
 
-    /** A page of a batch's items (the oldest offered batch when none is named), each with the open task of its conversation. */
     items(batch: string | undefined, after = 0) {
       const b = batch ?? (q("SELECT batch FROM pending WHERE state = 'offered' ORDER BY at LIMIT 1").get() as { batch: string } | undefined)?.batch;
       if (!b) return { batch: null, items: [], done: true };
@@ -72,10 +67,7 @@ export function createJudgment(store: Store) {
       return { batch: b, items, ...(more ? { next } : {}), done: !more };
     },
 
-    /**
-     * Commits the agent's outcomes: each offered item becomes decided, its outcome counts toward its narrow keys, and a task it
-     * names becomes its conversation's open task. Items already decided, or unknown, are reported and change nothing.
-     */
+    /** Commits the agent's outcomes: each offered item becomes decided and counts toward its narrow keys, and a task it names becomes its conversation's open task. Items already decided, or unknown, are reported and change nothing. */
     decide(decisions: Decision[], now: number) {
       return store.tx(() => {
         const out = { decided: 0, already: [] as string[], unknown: [] as string[] };
@@ -96,10 +88,7 @@ export function createJudgment(store: Store) {
       });
     },
 
-    /**
-     * Announces again each batch still holding offered items whose last wake was read without a decision (the judgment
-     * routine's cursor passed it: `readerAfter`) or has left the log, REANNOUNCE_MS after its last announcement.
-     */
+    /** Announces again each batch holding offered items whose last wake was read without a decision (`readerAfter` passed it) or left the log, REANNOUNCE_MS after its last announcement. */
     sweep(now: number, readerAfter: number | undefined) {
       return store.tx(() => {
         const due = q("SELECT b.* FROM batches b WHERE b.announced <= ? AND EXISTS (SELECT 1 FROM pending p WHERE p.batch = b.id AND p.state = 'offered')").all(now - REANNOUNCE_MS) as { id: string; announced: number; n: number; seq: number | null }[];
@@ -116,13 +105,11 @@ export function createJudgment(store: Store) {
       });
     },
 
-    /** The wake event of a batch was logged at `seq` (the kernel's answer to the send). */
     logged(eventId: string, seq: number) {
       const batch = /^jb:([^:]+)/.exec(eventId)?.[1];
       if (batch) q("UPDATE batches SET seq = ? WHERE id = ?").run(seq, batch);
     },
 
-    /** The owner's digest when the queue is far behind: one notify, the items marked digested. Never while `paused` isn't false. */
     digest(now: number, paused: boolean | undefined): number {
       if (paused !== false) return 0;
       return store.tx(() => {
@@ -141,7 +128,6 @@ export function createJudgment(store: Store) {
       });
     },
 
-    /** The queue's numbers (GET /status and the page). */
     status(now: number) {
       const s = q("SELECT SUM(state = 'queued') AS queued, SUM(state = 'offered') AS offered, MIN(at) AS oldest FROM pending WHERE state IN ('queued', 'offered')").get() as { queued: number | null; offered: number | null; oldest: number | null };
       const oldest = q("SELECT refs, state, at FROM pending WHERE state IN ('queued', 'offered') ORDER BY at LIMIT 10").all() as { refs: string; state: string; at: number }[];

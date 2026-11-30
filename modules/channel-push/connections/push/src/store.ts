@@ -1,5 +1,4 @@
-// The channel's own state: the phones' push subscriptions, and each card's decision tokens (kept from the first issue, so a
-// resend of the same card reuses them).
+// A card's decision tokens are kept from the first issue, so a resend reuses them.
 import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 
@@ -16,7 +15,6 @@ export function openStore(path: string) {
   const add = db.prepare(`INSERT INTO device (id, endpoint, p256dh, auth, label, created) VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, label = excluded.label RETURNING id`);
   return {
-    /** A device's subscription; the same endpoint again updates it (one row per phone). */
     addDevice: (s: Subscription, label: string, now = Date.now()): string => (add.get(randomUUID(), s.endpoint, s.keys.p256dh, s.keys.auth, label, new Date(now).toISOString()) as { id: string }).id,
     devices: (): Device[] => db.prepare(`SELECT id, label, created, last_ok FROM device ORDER BY created`).all() as Device[],
     subscriptions: (): { id: string; sub: Subscription }[] =>

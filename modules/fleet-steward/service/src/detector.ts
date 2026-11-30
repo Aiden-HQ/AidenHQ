@@ -1,7 +1,4 @@
-// The Fleet Steward's detector, moved out of the board: on a timer it checks the owner's alert thresholds in code and files a
-// task for the Steward only when something trips or recovers (kernel.tasks). Each incident is filed once until it recovers, then
-// once more with a recovery note. The Steward reads what is open and what recovered with `fleet_detector`. Sources: the kernel's
-// jobs (stuck, failing and silent runs), the control plane's tasks and agents, apps-mcp (apps.read) and Alertmanager's alerts.
+// The Fleet Steward's detector: on a timer it checks the owner's alert thresholds in code and files a Steward task (kernel.tasks) only when something trips or recovers; each incident is filed once until it recovers, then once more with a recovery note. The Steward reads open and recovered incidents with `fleet_detector`. Sources: the kernel's jobs, the control plane's tasks and agents, apps-mcp (apps.read) and Alertmanager's alerts.
 import { createHash } from "node:crypto";
 import { fence } from "@aidenhq/sdk/fence";
 import type { KernelClient } from "@aidenhq/sdk/kernel-client";
@@ -13,22 +10,16 @@ const DOWN_MS = 15 * MIN; // an app incident open this long (the app-incident lo
 const STALE_MS = 60 * MIN; // a source with no good pass this long
 /** Sources on their own cadence: the security scanner runs daily; the GitHub change feed records a run every 5 minutes. */
 const STALE_FOR: Record<string, number> = { security: 26 * 60 * MIN, github_feed: 15 * MIN };
-/** Sources whose passes are far apart: a single failed pass is not a source-down while the next pass may still land. */
 const FAILING_FOR: Record<string, number> = { slack: 60 * MIN };
 /** The longest a derived failing allowance may reach: past this a broken cadence (a source that paused for hours) would hide a real outage. */
 const FAILING_CAP_MS = 60 * MIN;
-/**
- * A failing source's allowance: the override, else twice its own pass interval (a source that fails on one pass is not down
- * while its next is due: two intervals leave one whole pass for a retry to land), never under 15 minutes and never over the
- * cap. With no interval history (under 3 good passes in 24 h) the flat 15 minutes stands.
- */
+/** A failing source's allowance: the override, else twice its own pass interval (one whole pass for a retry to land), within 15 minutes and the cap; with under 3 good passes in 24 h the flat 15 minutes stands. */
 const failingAllowance = (x: SourceRow): number =>
   FAILING_FOR[x.source] ?? Math.min(FAILING_CAP_MS, Math.max(DOWN_MS, 2 * (x.interval_min ?? 0) * MIN));
 const age = (t: string | null | undefined, now: number) => (t ? now - Date.parse(t) : Infinity);
 const mins = (ms: number) => `${Math.round(ms / MIN)} min`;
 
 type SourceRow = { source: string; last_ok: string | null; failing: boolean; interval_min?: number | null };
-/** The sources to raise: no good pass within their allowance, or failing with the last good pass over its failing allowance. */
 export function staleSources(rows: SourceRow[], t: number): { key: string; reason: string }[] {
   return rows
     .filter((x) => age(x.last_ok, t) > (STALE_FOR[x.source] ?? STALE_MS) || (x.failing && age(x.last_ok, t) > failingAllowance(x)))
@@ -37,24 +28,14 @@ export function staleSources(rows: SourceRow[], t: number): { key: string; reaso
 /** Sources whose scope is one scanned target and whose error column carries that target's finding ("image not inventoried"), not a failed pass. */
 const PER_TARGET_ERRORS = new Set(["security"]);
 type FailingScope = { source: string; scope: string; error: string; since: string | null };
-/**
- * Scopes still running whose every pass for a day has failed: a source with one working scope looks fine to staleSources
- * (its last good pass is fresh), so a scope failing alone, like one org's boards, would go unnoticed for good. The error is
- * the ingest's own text, which can quote GitHub or a site, so it reaches the Steward only fenced.
- */
+/** Scopes still running whose every pass for a day has failed: a source with one working scope looks fine to staleSources, so a scope failing alone would go unnoticed. The error is the ingest's own text (it can quote GitHub or a site), so it reaches the Steward only fenced. */
 export function failingScopes(rows: FailingScope[]): { key: string; reason: string }[] {
   return rows.filter((x) => !PER_TARGET_ERRORS.has(x.source)).map((x) => ({ key: `${x.source}:${x.scope}`, reason: `source src_${x.source}, scope ${x.scope}: every pass has failed since ${x.since ? `its last good pass at ${x.since}` : "it started"}; the latest error:\n${fence(x.error, "ingest.error")}` }));
 }
 
-/** One reader of the kernel's event log (GET /v1/events/readers): a module's code service (`module:<m>:<key>`) or a routine (`routine:<key>`). */
 type Reader = { reader: string; connection: string; seen_at?: string; after: number | null; read_at: string | null; waiting: number; oldest: string | null; skipped?: number; gap?: { at: string; why: string } };
 const LAG_MS = 10 * MIN;
-/**
- * A reader of the kernel's event log that is behind (events waiting over 10 minutes: its handler failing, a stopped service, a routine that
- * doesn't run), that skipped a range after its tries (`skipped`: events it never acknowledged were passed over), or that met a gap in the
- * log in the last day (events pruned before it read them). A gap on a connection that never delivered an event (`seen_at` absent: a source
- * the owner hasn't linked) lost nothing, so it is no finding.
- */
+/** A reader of the kernel's event log that is behind (events waiting over 10 minutes), skipped a range after its tries, or met a gap in the last day (events pruned before it read them). A gap on a connection that never delivered an event lost nothing: no finding. */
 export function feedLag(readers: Reader[], t: number): { key: string; reason: string }[] {
   return readers.flatMap((r) => [
     ...(r.waiting > 0 && age(r.oldest, t) > LAG_MS ? [{ key: r.reader, reason: `${r.reader} hasn't acknowledged ${r.connection} events for ${mins(age(r.oldest, t))} (${r.waiting} waiting${r.read_at ? `; last read ${mins(age(r.read_at, t))} ago` : ""})` }] : []),
@@ -69,17 +50,11 @@ type SpendRead = { usage?: { day: string; cost_usd: number; priced: number }[]; 
 const SPEND_FACTOR = 2; // a day's billed spend over this many times the average of the 7 days before it
 const SPEND_BASELINE_DAYS = 3; // priced days (of those 7) a baseline needs: a new install has none and stays silent
 const SPEND_FLOOR_USD = 10; // below this a doubling is noise, not spend
-/**
- * A day's billed spend (the owner's day) above 2x the average of the 7 complete days before it that had priced spend, once at least 3
- * such days exist. Today and yesterday are both checked (a spike after the last poll before midnight, or a call settling after
- * it, is seen against yesterday's own baseline). One incident, `spike`, for the worst day, whose evidence is refreshed each poll
- * (`refresh`); it recovers when neither day trips, so a spike ageing out of the two days while the spend goes on stays open. It
- * names the day's costliest components and subjects; subjects can carry a caller's text (a check's name), so they are fenced.
- */
+/** A day's billed spend above 2x the average of the 7 complete priced days before it, once at least 3 exist. Today and yesterday are both checked. One incident, `spike`, for the worst day, evidence refreshed each poll (`refresh`); it recovers when neither day trips. It names the day's costliest components and subjects, which can carry a caller's text, so they are fenced. */
 export function spendSpike(r: SpendRead, t: number, tz = "UTC"): Incident[] {
   const dayOf = (ms: number) => ownerDay(ms, tz);
   const byDay = new Map<string, number>();
-  for (const u of r.usage ?? []) if (u.priced > 0 && u.cost_usd > 0) byDay.set(u.day, (byDay.get(u.day) ?? 0) + u.cost_usd); // per agent and day: summed
+  for (const u of r.usage ?? []) if (u.priced > 0 && u.cost_usd > 0) byDay.set(u.day, (byDay.get(u.day) ?? 0) + u.cost_usd);
   let worst: { day: string; spent: number; avg: number; n: number } | undefined;
   for (const day of [addDays(dayOf(t), -1), dayOf(t)]) {
     const from = addDays(day, -7);
@@ -96,7 +71,6 @@ export function spendSpike(r: SpendRead, t: number, tz = "UTC"): Incident[] {
   return [{ key: "spike", refresh: true, reason: `billed spend on ${day} is $${spent.toFixed(2)}, ${(spent / avg).toFixed(1)}x the $${avg.toFixed(2)} daily average of the prior ${n} days.\nTop components: ${list(r.spend_components)}.\nTop subjects:\n${fence(list(r.spend_subjects), "spend.subjects")}` }];
 }
 
-/** A source scope whose last two completed passes each fetched fewer records than the source reported. */
 type ShortScope = { source: string; scope: string; total: number; fetched: number };
 export function shortScopes(rows: ShortScope[]): { key: string; reason: string }[] {
   return rows.map((x) => ({ key: `${x.source}:${x.scope}:incomplete`, reason: `source src_${x.source}, scope ${x.scope}: its last two completed passes fetched fewer records than the source reported (${x.fetched} of ${x.total} in the latest): records are being missed (paging, a filter or a cap in the writer)` }));
@@ -105,22 +79,15 @@ export function shortScopes(rows: ShortScope[]): { key: string; reason: string }
 const PR_OPEN_MS = 60 * MIN; // a pull request the fleet published open this long without merging (the warehouse lags GitHub by up to 15 minutes)
 
 type PrRow = { repo: string; number: number; opened_at: string; draft: boolean; ready_at?: string | null; preview_url?: string };
-/** The open PRs the fleet published (the kernel's records of them, in any repo) nobody has merged within the allowance; merged or closed ones are no longer in the rows. A draft
- * cannot merge until someone marks it ready, so it is not overdue; the allowance runs from when it was marked ready (`ready_at`, where known), else from `opened_at`. */
+/** The open PRs the fleet published that nobody merged within the allowance. A draft is not overdue; the allowance runs from `ready_at` (where known), else `opened_at`. */
 export function stalePrs(rows: PrRow[], t: number): { key: string; reason: string }[] {
   return rows
     .filter((x) => !x.draft && age(x.ready_at ?? x.opened_at, t) > PR_OPEN_MS)
-    // A running preview's link (apps-mcp: the PR's, or this server's change request's) rides on the row.
     .map((x) => ({ key: `${x.repo}#${x.number}`, reason: `${x.repo}#${x.number} open ${mins(age(x.opened_at, t))}${x.ready_at ? ` (ready ${mins(age(x.ready_at, t))} ago)` : ""} without merging${x.preview_url && /^https?:\/\//.test(x.preview_url) ? ` (preview: ${x.preview_url})` : ""}` }));
 }
 // Never a sample: apps-mcp keeps app data behind app_status (per-caller read access); fleet_status shows what the detector holds.
 type QualityRow = { name: string; state: "none" | "ok" | "unknown"; checks?: { name: string; ok: boolean; count: number | null }[] };
-/**
- * Quality findings (apps' own /api/health checks, apps-mcp quality.ts): a failing check is `<app>:<check>` in the `quality`
- * group, never an app incident (bad data must not look like an outage or roll a deploy back). An app whose checks couldn't be
- * evaluated keeps its open findings open (`openKeys`: the detector's open keys): unknown is not recovered.
- */
-/** An app-supplied name reduced to a short slug (a-z, 0-9, - and _). */
+/** Quality findings (apps' /api/health checks): a failing check is `<app>:<check>` in the `quality` group, never an app incident (bad data must not look like an outage or roll a deploy back). Checks that couldn't be evaluated keep their findings open (`openKeys`): unknown is not recovered. */
 const slug = (v: unknown) => String(v ?? "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "unnamed";
 
 /** A routine's title for a line an agent reads: its own words, minus anything but letters, digits and light punctuation, at most 60. */
@@ -147,7 +114,6 @@ const STUCK_DEFAULT_MS = 180 * MIN; // a run with no known timeout, running this
 const FAILS = 3; // an agent's last finished runs, all failed
 
 const MISSED_GRACE_MS = 15 * MIN;
-/** Paperclip's agent lifecycle transitions: each normally ends within seconds (its stop proof). */
 const TRANSITIONS = new Set(["preparing", "verifying", "pausing", "resuming", "terminating", "cleaning_up"]);
 const STUCK_TRANSITION_MS = 15 * MIN;
 const HARD_FAIL = new Set(["failed", "timeout"]);
@@ -183,11 +149,9 @@ interface Open { reason: string; at: string; fired: boolean; told?: boolean; jam
 interface State { open: Record<string, Open>; recovered: { key: string; reason: string; at: string; fired: boolean }[] }
 
 
-/** The detector's one stored value: what is open, what recovered, and when it last filed a task. */
 export interface Kv { get(key: string): string | undefined; set(key: string, value: string): void }
 const STATE_KEY = "detector";
 
-/** What is open and what recovered lately (`fleet_detector` shows it to the Steward). */
 export function detectorState(kv: Pick<Kv, "get">): State {
   try {
     const s = JSON.parse(kv.get(STATE_KEY) ?? "{}");
@@ -197,7 +161,6 @@ export function detectorState(kv: Pick<Kv, "get">): State {
   }
 }
 
-/** The Steward's daily digest routine: while it is paused under quiet start, the Steward is off and the detector files nothing. */
 const STEWARD_SWITCH = "Fleet Ops: daily digest";
 /** Whether the detector may file for the Steward: always, unless quiet start is on and the owner has not turned the Steward's digest routine on. */
 export async function stewardOn(kernel: KernelClient, quiet: string | undefined): Promise<boolean> {
@@ -207,17 +170,11 @@ export async function stewardOn(kernel: KernelClient, quiet: string | undefined)
   return rows.some((r) => r.title === STEWARD_SWITCH && r.status === "active");
 }
 
-/** A check group: its incidents, or undefined when it couldn't be checked (its open incidents stay open). */
 type Check = () => Promise<Incident[] | undefined>;
 /** The last filing, and the gap before a filing with nothing critical in it (60 check runs a day, most one line). */
 export const QUIET_MS = 30 * MIN;
 
-/**
- * One tick: run the checks, open what newly tripped, close what recovered, and file once for whatever is new (incidents and
- * recovery notes together). Marked filed only when the kernel took it; otherwise the next tick tries again. Within `quietMs`
- * of the last filing only a new critical incident files; the rest wait (still unfiled) for a later tick. `jam`: a task for the
- * Steward naming the jammed gates' keys (its check runs didn't clear them), never the owner.
- */
+/** One tick: run the checks, open what tripped, close what recovered, file once for whatever is new. Marked filed only when the kernel took it. Within `quietMs` of the last filing only a new critical incident files. `jam`: a task for the Steward naming the jammed gates' keys, never the owner. */
 export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: { incidents: { key: string }[]; recovered: { key: string }[] }) => Promise<boolean>, notify: (text: string) => Promise<void>, now = new Date(), quietMs = 0, stewardOn = true, acting?: (task: string) => Promise<string | undefined>, jam?: (keys: string[]) => Promise<void>): Promise<void> {
   const s = detectorState(kv);
   const at = now.toISOString();
@@ -301,15 +258,9 @@ interface IssueRow { id: string; identifier?: string; title?: string; status: st
 interface CommentRow { authorType?: string; authorAgentId?: string | null; body?: string; createdAt: string; deletedAt?: string | null }
 /** The kernel's own job tag, which ends the note it wrote: `\n\n<!-- aidenhq:job=kernel kind=… -->`. An agent's own comment ends with its own `<!-- aidenhq:op=…` or `<!-- aidenhq:job=<id> kind=cp -->`, and quoting this tag mid-body keeps its own tag last. */
 const KERNEL_TAG = /<!--\s*aidenhq:job=kernel\b[^>]*-->\s*$/;
-/** The board's "Not right" correction: the owner's one line, carrying a marker of its own but still their words. */
 const CORRECTION_TAG = /<!--\s*aidenhq-correction\s*-->/;
-/** A note the kernel wrote to move or annotate the task (a park, an unblock, a route): bookkeeping, never an answer. */
 const kernelNote = (c: CommentRow) => KERNEL_TAG.test(String(c.body));
-/**
- * A comment the fleet's own machinery wrote, never someone's words: the kernel's `<!-- aidenhq-…` markers (a wake, an approval,
- * a notice) or its own `aidenhq:job=kernel` note. The board's "Not right" correction carries such a marker and is still the
- * owner's words.
- */
+/** A comment the fleet's own machinery wrote (kernel `<!-- aidenhq-…` markers or its `aidenhq:job=kernel` note), never someone's words. The board's "Not right" correction carries such a marker and is still the owner's. */
 const internalNote = (c: CommentRow) => {
   const body = String(c.body);
   return (/<!-- aidenhq-/.test(body) && !CORRECTION_TAG.test(body)) || kernelNote(c);
@@ -321,7 +272,6 @@ const HOUR_MS = 60 * MIN;
 // quietMs (no new request on the task): the Steward's to look at, a possibly compromised agent. An hour is the
 // judgement rule's window too: a delegator that re-briefs does so within its own woken run, so an hour of quiet means nobody will.
 const REJECT_LOOP = { n: 5, windowMs: 7 * DAY_MS, quietMs: HOUR_MS };
-/** A record someone said yes to (the kernel's record states past approval). */
 const APPROVED = ["approved", "claimed", "done", "failed", "unknown"];
 // A task waiting on someone else's call longer than this is the Steward's to settle: an agent's question to its delegator or the
 // chief of staff (task_wait `for`, kernel idle.ts), or a task an agent made that was handed to the owner. An owner wait is the owner's own conversation (or a part's handoff on their task), never stuck.
@@ -330,7 +280,7 @@ const JUDGEMENTS: Record<string, string> = { delegator_wait: "waited on its dele
 const REPEAT_FAILS = { n: 3, spanMs: 30 * MIN, freshMs: HOUR_MS }; // same category on one task within spanMs, the newest within freshMs
 const MERGE_WAIT_MS = 6 * HOUR_MS; // a task waiting on a module (a module_wait: CI, a merge queue, a finish check's hold) this long
 const IDLE_MS = 120 * MIN;
-const IDLE_WAKE_CAP = 3; // the kernel's idle sweep stops waking a task's agent after this many a day (kernel/src/idle.ts IDLE_CAP) // an orphaned item (nothing running, filed or waiting on it) idle this long is stuck
+const IDLE_WAKE_CAP = 3; // the kernel's idle sweep stops waking a task's agent after this many a day (kernel/src/idle.ts IDLE_CAP)
 const FLOW_RISE = 1.5; // a stage's p75 or wait share this much over last week's (observe mode)
 const FLOW_MIN_N = 10;
 const STALE_FOLLOWUP_MS = 3 * DAY_MS;
@@ -347,12 +297,7 @@ const GATE_ESCALATE_MS = 2 * HOUR_MS; // a jammed gate's flag still open this lo
 const GATE_LOOKUP_MS = HOUR_MS; // a failed activity lookup defers that flag this long; still failing past it, the clock decides
 const JAMMED = /^(gate|unresumed|review-stall):/;
 const MAX_LOOKUPS = 20;
-/**
- * When a gate's task was last acted on, for tick's two-hour escalation: now while a job runs or is queued on it (the kernel's
- * `job_running`, `job_queued`; a `job_held` capacity hold is QUEUE_MS's, not work), else the newest comment by its holder or by a
- * fleet-audit agent (the Steward; another agent's comment is not the work moving). The kernel's own markers don't count.
- * Undefined when neither. Throws when the task can't be read: a failed lookup is unknown activity, never inactivity.
- */
+/** When a gate's task was last acted on: now while a job runs or is queued on it (`job_held` is QUEUE_MS's, not work), else the newest comment by its holder or a fleet-audit agent (another agent's comment is not the work moving); kernel markers don't count. Undefined when neither. Throws when the task can't be read: a failed lookup is unknown activity, never inactivity. */
 export function gateActivity(d: { kernel: KernelClient; now?: () => number }): (task: string) => Promise<string | undefined> {
   // The agent directory, read at most once every five minutes: the holder key (the kernel's `assignee_changed.to`) and the agents
   // that act on a gate for the fleet (role fleet-audit). Paperclip names a comment's author by agent ID, so the holder key is
@@ -390,13 +335,10 @@ export function gateActivity(d: { kernel: KernelClient; now?: () => number }): (
   };
 }
 
-/** A row of the kernel's task state (GET /v1/tasks/state, kernel/src/task-state-read.ts). */
 type StateRow = { task: string; identifier: string | null; since: string; reason: string; ref?: string; holder: string | null; attention: { who: string; why: string; ref?: string }[]; idle_wakes: number; origin: string | null; wait_since?: string; stage?: string; /** The wait re-asks a question this task already had answered: settled, so not raised again while it stands. */ ask_settled?: true };
-/** Idle with nothing recorded to wake it, a wake nothing took, or its history pruned: the state's unexplained idle. */
 const UNEXPLAINED = ["unpolled", "orphaned", "unknown", "history_expired"];
 type IdleItem = { task: string; identifier: string | null; reason: string; blocked_on?: string };
 
-/** Tasks waiting on a module over MERGE_WAIT_MS (a PR's checks, eval or merge queue: the queue holds them), and tasks blocked on each other in a cycle (a blocked row's `ref` is `task:<blocker id>`). */
 export function mergeDeadlocks(rows: StateRow[], t: number): { key: string; reason: string }[] {
   const ident = new Map(rows.map((r) => [r.task, r.identifier ?? r.task]));
   const items: IdleItem[] = rows.map((r) => ({ task: r.task, identifier: r.identifier, reason: r.reason, ...(r.reason === "blocked" && r.ref ? { blocked_on: ident.get(r.ref.slice(5)) ?? r.ref.slice(5) } : {}) }));
@@ -419,24 +361,14 @@ export function mergeDeadlocks(rows: StateRow[], t: number): { key: string; reas
   return out;
 }
 
-/**
- * Tasks the merge queue holds for code review's verdict (a `module_wait` whose reason is `code_review`, the kernel's row: no job
- * running, queued or held on the task) over REVIEW_GATE_MS. A review run is bounded at 45 minutes and the wait ends when a job
- * starts, so a wait this long is not a run in progress: the verdict will not change by itself (a post parked, a run never queued).
- */
+/** Tasks the merge queue holds for code review's verdict (a `module_wait` with reason `code_review`, no job running, queued or held) over REVIEW_GATE_MS: a review run is bounded at 45 minutes, so the verdict will not change by itself (a post parked, a run never queued). */
 export function reviewGateStalls(rows: StateRow[], t: number): { key: string; reason: string; since: string }[] {
   return rows
     .filter((r) => r.reason === "module_wait" && r.ref === "code_review" && age(r.since, t) > REVIEW_GATE_MS)
     .map((r) => ({ key: r.task, since: r.since, reason: `task ${r.identifier ?? r.task}: its PR has waited ${mins(age(r.since, t))} on code review's verdict with no job on the task` }));
 }
 
-/**
- * Tasks whose open owner or delegator wait (the task_wait fact: ref `wait:<task>`, and the wait is the task's representative
- * reason, so nothing runs, is queued or is on a card) has a comment that ends it by the kernel's own rule (task-state.ts: the
- * owner's typed words, or anyone but the holder and the kernel) newer than the wait and over UNRESUMED_MS old: the answer came and
- * nothing resumed the task. `comments` reads a task's comments, newest first, `holder` the task's assignee agent id as the
- * comments name it; an unreadable one counts as not answered. At most MAX_LOOKUPS tasks are read, from `start` around the list; `unscanned` names the rest.
- */
+/** Tasks whose open owner or delegator wait has a comment that ends it by the kernel's own rule (task-state.ts: the owner's typed words, or anyone but the holder and the kernel) newer than the wait and over UNRESUMED_MS old: the answer came and nothing resumed the task. An unreadable task counts as not answered. At most MAX_LOOKUPS tasks are read, from `start` around the list; `unscanned` names the rest. */
 export async function unresumedWaits(rows: StateRow[], t: number, comments: (task: string) => Promise<CommentRow[]>, holder: (task: string) => Promise<string | undefined>, start = 0): Promise<{ found: { key: string; reason: string }[]; unscanned: string[] }> {
   const found: { key: string; reason: string }[] = [];
   const due = rows.filter((r) => (r.reason === "owner_wait" || r.reason === "delegator_wait") && r.attention.some((a) => a.why === r.reason && a.ref?.startsWith("wait:")) && !exempt({ identifier: r.identifier, originKind: r.origin }));
@@ -451,10 +383,7 @@ export async function unresumedWaits(rows: StateRow[], t: number, comments: (tas
   return { found, unscanned: Array.from({ length: due.length - scan }, (_, n) => due[(start + scan + n) % due.length]!.task) };
 }
 
-/**
- * Agents with tasks held on capacity (`job_held`, ref `capacity`: the agent's max_parallel, or every computer taken) whose oldest hold is
- * over QUEUE_MS, while computers sit idle (fewer running jobs than the kernel's `capacity`). A fleet at capacity raises nothing.
- */
+/** Agents with tasks held on capacity whose oldest hold is over QUEUE_MS while computers sit idle (fewer running jobs than the kernel's `capacity`). A fleet at capacity raises nothing. */
 export function capacityQueues(rows: StateRow[], running: number, capacity: number, t: number): { key: string; reason: string }[] {
   const idle = capacity - running;
   if (idle <= 0) return [];
@@ -468,21 +397,18 @@ export function capacityQueues(rows: StateRow[], running: number, capacity: numb
   return out;
 }
 
-/** Write records still with the AI reviewer (state `review`) past REVIEW_STALL_MS: a review that was lost or never ran. */
 export function reviewStalls(records: (WorkRecord & { id?: string; kind?: string })[], t: number): { key: string; reason: string; task?: string }[] {
   return records
     .filter((x) => x.state === "review" && x.id && age(x.created_at, t) > REVIEW_STALL_MS)
     .map((x) => ({ key: slug(x.id), reason: `card ${slug(x.id)} (${slug(x.kind)}) on task ${slug(x.identifier ?? x.task)} has been with the AI reviewer for ${mins(age(x.created_at, t))} with no decision`, ...(x.task ? { task: x.task } : {}) }));
 }
 
-/** Tasks whose last runs alternate between exactly two agents: PING_PONG.n runs, started within the span, at least n - 1 changes of agent. */
 export function pingPong(jobs: JobRow[], t: number): { task: string; agents: string[]; n: number }[] {
   const by = new Map<string, JobRow[]>();
   for (const j of jobs) if (j.task && j.started_at && age(j.started_at, t) < PING_PONG.spanMs) by.set(j.task, [...(by.get(j.task) ?? []), j]);
   const out: { task: string; agents: string[]; n: number }[] = [];
   for (const [task, list] of by) {
     const runs = list.sort((a, b) => a.started_at!.localeCompare(b.started_at!));
-    // The latest alternating stretch (an earlier retry on one agent doesn't hide it).
     let from = runs.length - 1;
     if (from > 0 && runs[from - 1]!.agent !== runs[from]!.agent) from--;
     while (from > 0 && runs[from - 1]!.agent !== runs[from]!.agent && runs[from - 1]!.agent === runs[from + 1]!.agent) from--;
@@ -493,7 +419,6 @@ export function pingPong(jobs: JobRow[], t: number): { task: string; agents: str
   return out;
 }
 
-/** Open tasks of one agent and parent with the same title (case and punctuation aside): the same work filed twice. Each group once, by its identifiers. */
 export function duplicateTasks(issues: IssueRow[]): { key: string; ids: string[] }[] {
   const by = new Map<string, IssueRow[]>();
   for (const i of issues.filter((x) => !exempt(x) && x.assigneeAgentId)) {
@@ -506,13 +431,9 @@ export function duplicateTasks(issues: IssueRow[]): { key: string; ids: string[]
 /** Tasks outside monitoring, by what no agent can set: the bake-off project's identifier prefix and a routine's own run. A title or label is agent-set text and never exempts. */
 export const exempt = (i: Pick<IssueRow, "identifier" | "originKind">): boolean => /^BAKA?-/i.test(i.identifier ?? "") || i.originKind === "routine_execution";
 
-/** How a finished job ended, as a category: a timeout, or its state (failed, stalled, stopped) with a non-zero exit. */
 const category = (j: JobRow) => (j.timed_out || j.state === "timeout" ? "timeout" : j.state === "failed" && j.exit ? `failed-exit-${j.exit}` : j.state);
 
-/**
- * The newest run of three or more jobs of one task that ended the same way within 30 minutes of each other, the newest ended
- * within the last hour (a loop that is still going). Returns the task and category, once each.
- */
+/** The newest run of three or more jobs of one task that ended the same way within 30 minutes of each other, the newest within the last hour (a loop still going). */
 export function repeatedFailures(jobs: JobRow[], t: number): { task: string; category: string; n: number }[] {
   const by = new Map<string, number[]>();
   for (const j of jobs) {
@@ -532,11 +453,9 @@ export function repeatedFailures(jobs: JobRow[], t: number): { task: string; cat
 
 const SHARED_FAIL = { n: 3, windowMs: 30 * MIN, lookups: 30 }; // the same failure on n distinct tasks within windowMs is one component's outage
 
-/** A failure's text as a signature: lowercase, ids and numbers stripped, an HTTP status (3 digits) kept. */
 export const normalizeError = (e: string): string =>
   e.toLowerCase().replace(/[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{7,}\b|[a-z]{2,5}-\d+|\d+/g, (m) => (/^[1-5]\d\d$/.test(m) ? m : "#")).replace(/\s+/g, " ").trim().slice(0, 160);
 
-/** Failures (one per task: its id and the name the owner reads) grouped by component and normalized error. */
 export function groupFailures(hits: { component: string; error: string; id: string; name: string }[]) {
   const by = new Map<string, { component: string; error: string; tasks: Map<string, string> }>();
   for (const h of hits) {
@@ -548,7 +467,6 @@ export function groupFailures(hits: { component: string; error: string; id: stri
   return [...by.values()];
 }
 
-/** Records the AI reviewer judged and rejected, grouped by (task, branch or PR): the ones at the kernel's retry bound within the window. */
 export function rejectLoops(records: WorkRecord[], t: number): { task: string; identifier: string | null; target: string; n: number; last: string }[] {
   const by = new Map<string, { task: string; identifier: string | null; target: string; n: number; last: string }>();
   for (const r of records) {
@@ -565,13 +483,9 @@ export function rejectLoops(records: WorkRecord[], t: number): { task: string; i
   return [...by.values()].filter((x) => x.n >= REJECT_LOOP.n && age(x.last, t) > REJECT_LOOP.quietMs && !approved(x));
 }
 
-/** The owner's own typed words on a chat task (not a relayed notice, the kernel's, or deleted). */
 const ownerWords = (c: CommentRow) => c.authorType === "user" && !c.deletedAt && !internalNote(c);
 
-/**
- * Owner-assigned todos nobody has touched in 3 days, ranked (priority, then age), for the morning brief. A task the owner
- * snoozed (the board parks it in Backlog, or the steward's own record from fleet_followup_snooze) is not listed until then.
- */
+/** Owner-assigned todos untouched for 3 days, ranked (priority, then age), for the morning brief; a snoozed task is not listed until its date. */
 export function rankFollowups(issues: IssueRow[], t: number, top = 10, snoozed: Record<string, string> = {}) {
   const weight: Record<string, number> = { critical: 4, urgent: 4, high: 3, medium: 2, low: 1 };
   return issues
@@ -585,7 +499,6 @@ export function rankFollowups(issues: IssueRow[], t: number, top = 10, snoozed: 
 type FlowStage = { name: string; n: number; work_p75?: number; wait_p75?: number; work_p50?: number; wait_p50?: number; waits?: Record<string, number> };
 const p75 = (s: FlowStage) => (s.work_p75 ?? 0) + (s.wait_p75 ?? 0);
 const waitShare = (s: FlowStage) => { const w = Object.values(s.waits ?? {}).reduce((a, b) => a + b, 0); const work = (s.work_p50 ?? 0) * s.n; return w + work > 0 ? w / (w + work) : 0; };
-/** Stages whose p75 or wait share rose more than 50% over the week before, with n >= 10 in both weeks: what the `flow` group would file (observe mode: logged, never filed). */
 export function slowerStages(now: FlowStage[], before: FlowStage[]): string[] {
   const prev = new Map(before.map((s) => [s.name, s]));
   return now.filter((s) => {
@@ -594,12 +507,10 @@ export function slowerStages(now: FlowStage[], before: FlowStage[]): string[] {
   }).map((s) => s.name);
 }
 
-/** The owner's alert list, as checks. `apps` reads apps-mcp (a module holding apps.read); `alerts` is Alertmanager's list. */
 export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string) => Promise<T>; alerts: () => Promise<Incident[]>; openKeys: () => string[]; notify?: (text: string, key: string) => Promise<void>; owner?: (text: string) => Promise<void>; now?: () => number; log?: (msg: string, f?: Record<string, unknown>) => void }): Record<string, Check> {
   const now = d.now ?? (() => Date.now());
   let appsOkAt = now(); // apps-mcp's last answer: a restart (an apply) is not an outage
   const companies = async () => (await d.kernel.read("/api/companies")) as Company[];
-  /** Every open task's state, as the kernel computes it (one snapshot). */
   const openStates = async () => ((await d.kernel.call("GET", "/v1/tasks/state?open=1")).tasks ?? []) as StateRow[];
   const agents = async () => (await Promise.all((await companies()).map(async (c) => (await d.kernel.read(`/api/companies/${c.id}/agents`)) as AgentRow[]))).flat().filter((a) => a.status !== "terminated");
   /** One check run's task reads, cached: a task's row, or undefined when it can't be read (a failed lookup never hides an incident). A failure is not kept. */
@@ -611,7 +522,6 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       return i;
     };
   };
-  /** A task's id as the owner reads it (the raw id when it can't be read), or undefined when it is exempt. Lookups last one check run. */
   const lookup = () => {
     const read = taskReads();
     return async (id: string) => {
@@ -632,7 +542,6 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
     if (!jobs) jobCache.set(agent, (jobs = ((await d.kernel.call("GET", `/v1/work?agent=${encodeURIComponent(agent)}`)).jobs ?? []) as JobRow[]));
     return jobs;
   };
-  /** Tasks a component incident explains this run: their own incidents are not raised anew (one already open stays until it recovers). */
   let explained = new Set<string>();
   // A notice per incident (a Steward check task, main.ts toSteward), recorded as told only once it went out: a failed send is tried again on the next check, and
   // forgotten when the incident is gone, so its next occurrence is told again.
@@ -683,7 +592,6 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       forgetTold("component:", out.map((i) => `component:${i.key}`));
       return out;
     },
-    // Stuck, failing and silent runs, from the kernel's job ledger.
     async run() {
       const t = now();
       const out: Incident[] = [];
@@ -718,7 +626,6 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       const t = now();
       const rows = await routines();
       const jobs = (await Promise.all((await agents()).map((a) => jobsOf(a.id)))).flat();
-      // When each routine was found paused: its failures before then never flag it again once it is resumed.
       const since: Record<string, string> = JSON.parse(d.kv.get("routine_paused_at") ?? "{}");
       const out: Incident[] = [];
       for (const { routine, failures } of failingRoutines(jobs, since)) {
@@ -727,12 +634,10 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
         if (row.status === "paused") { since[routine] = new Date(t).toISOString(); d.kv.set("routine_paused_at", JSON.stringify(since)); continue; }
         out.push({ key: routine, reason: `routine ${plain(row.title)}: its last ${failures} runs failed` });
       }
-      // The Steward's own pauses (the kernel's record of its fleet_operate pauses): each open until it resumes the target.
       const pauses = ((await d.kernel.call("GET", "/v1/work?pauses=1")).pauses ?? []) as { target: string; kind: string; name?: string; at: string }[];
       for (const p of pauses) out.push({ key: `paused:${p.target}`, reason: `${p.kind} ${plain(p.name ?? p.target)}: paused by the Steward since ${p.at}; resume it once its cause is fixed` });
       return out;
     },
-    // An active routine whose next cron fire is overdue by 15 minutes and no run started: Paperclip's scheduler has stopped.
     async missed() {
       return missedFires(await routines(), now());
     },
@@ -774,7 +679,6 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       // `unpolled`: no dispatcher runs the holder, so no wake is ever taken, and it is raised at once: not critical, since a
       // dispatcher outage makes every idle task unpolled at once and one fix covers them all.
       const stuck = (x: { reason: string; idle_wakes?: number; since: string }) => capped(x) || x.reason === "unpolled" || age(x.since, t) > IDLE_MS;
-      // The incident's key, as it is raised below: a suppression looks up the open incident by it.
       const keyOf = (x: { task: string; reason: string; idle_wakes?: number }) => (x.reason === "unpolled" ? `${x.task}:unpolled` : capped(x) ? `${x.task}:idle-capped` : x.task);
       for (const i of items.filter((x) => UNEXPLAINED.includes(x.reason) && stuck(x) && !exempt({ identifier: x.identifier, originKind: x.origin }) && !suppressed(x.task, `stuck:${keyOf(x)}`))) {
         // Owned by nobody, or by the owner (a person, not an agent's work): not someone's stuck work (the inbox, review-log and
@@ -786,13 +690,10 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       }
       return out;
     },
-    // A PR held for code review's verdict with no job on its task: the merge gate's own jam (a post parked, a run never queued).
     async gate() {
       return reviewGateStalls((await openStates()).filter((i) => !exempt({ identifier: i.identifier, originKind: i.origin })), now());
     },
-    // An owner or delegator wait the kernel still holds open although a comment answers it (its own rule disagreed, as in #1194): the
-    // answer is on the task, the work is not moving. A wait the kernel did close that nothing resumed is `stuck`'s (idle, orphaned). A pass
-    // reads at most MAX_LOOKUPS tasks; incidents already open for the ones it did not reach stay open.
+    // An owner or delegator wait the kernel still holds open although a comment answers it (its own rule disagreed): the answer is on the task, the work is not moving. A wait the kernel did close that nothing resumed is `stuck`'s. A pass reads at most MAX_LOOKUPS tasks; incidents open for the ones it did not reach stay open.
     async unresumed() {
       const read = taskReads();
       const { found, unscanned } = await unresumedWaits(await openStates(), now(), (task) => d.kernel.read(`/api/issues/${encodeURIComponent(task)}/comments?order=desc&limit=20`) as Promise<CommentRow[]>, async (task) => (await read(task))?.assigneeAgentId ?? undefined, unresumedAt);
@@ -831,10 +732,8 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
     async judgement() {
       const t = now();
       let looked = 0;
-      // By attention, not the representative reason: a task also running, queued or on a card still waits on the answer.
       const out: Incident[] = [];
       const states = await openStates();
-      // Kept only for tasks still open: a closed task's entries go.
       const live = new Set(states.map((i) => i.task));
       for (const m of [agentMade, unreadUntil]) for (const k of m.keys()) if (!live.has(k)) m.delete(k);
       for (const i of states) {
@@ -861,7 +760,6 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       }
       return out;
     },
-    // A delegated task (a sub-task assigned to an agent) still todo an hour after it was made, with no job ever on it: the delegation never started.
     async unstarted() {
       const t = now();
       const out: Incident[] = [];
@@ -876,11 +774,9 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       }
       return out;
     },
-    // Merge waits over 6 hours, and tasks blocked on each other: the queue holds them.
     async deadlock() {
       return mergeDeadlocks((await openStates()).filter((i) => !exempt({ identifier: i.identifier, originKind: i.origin })), now());
     },
-    // One task whose runs alternate between two agents five times in 12 hours.
     async pingpong() {
       const t = now();
       const out: Incident[] = [];
@@ -892,7 +788,6 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       }
       return out;
     },
-    // The same work filed twice: open tasks of one agent and parent with one title.
     async duplicate() {
       const open = (await Promise.all((await companies()).map(async (c) => (await d.kernel.read(`/api/companies/${c.id}/issues?status=todo,in_progress,in_review,blocked&limit=200&excludeRoutineExecutions=true`)) as IssueRow[]))).flat();
       return duplicateTasks(open).map((g) => ({ key: g.key, reason: `tasks ${g.ids.map(slug).join(", ")} are open for the same agent with the same title` }));
@@ -903,13 +798,11 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       if (!Array.isArray(w.running) || !(Number(w.capacity) > 0)) return undefined; // not readable: its open incidents stay open
       return capacityQueues((await openStates()).filter((i) => !exempt({ identifier: i.identifier, originKind: i.origin })), w.running.length, Number(w.capacity), now());
     },
-    // A card with the AI reviewer over 15 minutes (Tier 1; a Tier 2 card on the owner is theirs, on their card).
     async "review-stall"() {
       const t = now();
       const r = (await d.kernel.call("GET", `/v1/work?since=${encodeURIComponent(new Date(t - 7 * DAY_MS).toISOString())}`)) as { records?: Parameters<typeof reviewStalls>[0] };
       return reviewStalls(r.records ?? [], t);
     },
-    // An owner message on a chat task with no reply: the front door is silent.
     async front() {
       const t = now();
       const out: Incident[] = [];
@@ -934,7 +827,6 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       appsOkAt = t;
       return apps.filter((a) => a.incident && age(a.incident.opened_at, t) > DOWN_MS).map((a) => ({ key: a.name, critical: true, reason: `app ${a.name} unhealthy for ${mins(age(a.incident!.opened_at, t))} (${a.incident!.kind}); the app-incident loop hasn't fixed it` }));
     },
-    // Apps' quality checks: findings for the app's owner, separate from the `app` availability group.
     async quality() {
       const r = await d.apps<{ apps?: QualityRow[] }>("/internal/quality");
       if (!r.apps) return undefined;
@@ -949,15 +841,12 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       if (!r.sources) return undefined; // the warehouse isn't set up
       return [...staleSources(r.sources, now()), ...failingScopes(r.failing_scopes ?? []), ...shortScopes(r.short_scopes ?? [])];
     },
-    // A code service or routine behind on the kernel's event log, or that skipped a range or met a gap.
     async feedLag() { return feedLag(((await d.kernel.call("GET", "/v1/events/readers")) as { readers?: Reader[] }).readers ?? [], now()); },
-    // Billed spend today far above the recent days' (the kernel's one work read, which carries the day's top components and subjects).
     async spend() {
       const t = now();
       const tz = ownerZone(), from = new Date(dayStart(addDays(ownerDay(t, tz), -8), tz)).toISOString();
       return spendSpike((await d.kernel.call("GET", `/v1/work?since=${encodeURIComponent(from)}`)) as SpendRead, t, tz);
     },
-    // Monitoring alerts (alerts.ts): one incident per firing alert, recovered when it resolves.
     alert: d.alerts,
     async pr() {
       const r = await d.apps<{ prs?: PrRow[]; github_error?: boolean }>("/internal/open-prs");
@@ -974,9 +863,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
 
 const SNOOZES = "followup_snoozes";
 const MAX_SNOOZE_DAYS = 30;
-/** The owner's snoozes (task identifier -> ISO date) in the steward's own record. */
 const snoozesOf = (kv: Pick<Kv, "get">): Record<string, string> => { try { return JSON.parse(kv.get(SNOOZES) ?? "{}"); } catch { return {}; } };
-/** Snooze a follow-up (the chief of staff's tool, on the owner's reply): at most 30 days. */
 export function snoozeFollowup(kv: Kv, task: string, days: number, now = Date.now()) {
   const id = String(task).trim().slice(0, 40);
   if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error("task must be a task identifier");
@@ -986,7 +873,6 @@ export function snoozeFollowup(kv: Kv, task: string, days: number, now = Date.no
   return { task: id, snoozed_until: until };
 }
 
-/** The owner's stale follow-ups, ranked, for the morning brief (`fleet_stale_followups`); a snoozed one waits out its date. */
 export async function staleFollowups(d: { kernel: KernelClient; kv: Pick<Kv, "get">; now?: () => number }) {
   const t = (d.now ?? (() => Date.now()))();
   const companies = (await d.kernel.read("/api/companies")) as Company[];
@@ -997,20 +883,25 @@ export async function staleFollowups(d: { kernel: KernelClient; kv: Pick<Kv, "ge
 /** The owner-triage recheck's bounds (skill owner-triage, "The recheck pass"): each run takes this many open owner tasks, each untouched this long. */
 export const RECHECK = { batch: 20, untouchedMs: 2 * DAY_MS, pages: 20, prReadsMs: 90_000 } as const;
 const RECHECKED = "owner_rechecked";
-/** Labels that are not an ask to recheck: reports, the brief, chats, settings changes and recurring definitions. */
 const NOT_ASKS = new Set(["report", "daily-brief", "chat", "settings-change", "recurring"]);
-/** A GitHub PR the task links, anywhere in its title or description. */
 const PR_LINK = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/g;
 /** The `PR:` line an agent files on a task whose ask is to review, approve or merge that one PR (the intake skill triage, its Slack reference): the merge finishes it. */
 const PR_LINE = /^PR:\s*https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/m;
+/** Whether a review decides the task's ask, given the task's title: a review ask is finished by any review, an approve ask
+ * only by an approval, and a merge ask by nothing but the merge. When the title names more than one, the strictest wins
+ * ("Review and merge" closes only on the merge, "Review and approve" only on an approval): a comment or a request for changes
+ * is not the approval or merge asked for. The old runner's review ask had no action word, so a title naming none keeps its
+ * rule. */
+function reviewDecides(title: string): ((state: string) => boolean) | undefined {
+  const t = title.toLowerCase();
+  if (/\bmerge\b/.test(t)) return undefined;
+  if (/\bapprov/.test(t)) return (state) => state === "APPROVED";
+  return () => true;
+}
 /** Where a task's description starts the text the board appended when the owner merged another task into it (`mergedDescription`). */
 const MERGED_SECTION = /(?:^|\n)## Merged from /;
 
-/**
- * The next slice of the owner's open tasks to recheck: each the owner holds (no agent on it), untouched for 48 hours, least
- * recently checked first (never checked first of all), then oldest. A task's check time is the Steward's own record, kept off
- * the task, so a check never counts as a touch.
- */
+/** The next slice of the owner's open tasks to recheck: held by the owner (no agent on it), untouched for 48 hours, least recently checked first (never checked first of all), then oldest. A task's check time is the Steward's own record, kept off the task, so a check never counts as a touch. */
 export function pickRecheck(issues: IssueRow[], checked: Record<string, string>, t: number, n: number = RECHECK.batch) {
   const when = (i: IssueRow) => Date.parse(checked[i.id] ?? "") || 0;
   return issues
@@ -1019,20 +910,45 @@ export function pickRecheck(issues: IssueRow[], checked: Record<string, string>,
     .slice(0, n);
 }
 
-/** What the code host says of a PR, or undefined when it can't say (no GitHub module, no access, an error): judgment then. */
+/** A review state that is action on a review ask, as the removed runner's closeReviewedTasks had it. */
+const OWNER_REVIEW_STATES = new Set(["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"]);
+/** Our own review posts carry this marker in the review body: when the GitHub App isn't installed they are posted as the owner,
+ * so a login match alone would read our reviewer's post as the owner's review. */
+const OUR_REVIEW_MARK = /<!-- aidenhq-review-run: /;
+/** What the code host says of a PR, or undefined when it can't say (no GitHub module, no access, an error): judgment then.
+ * `reviews` is at most one owner review per state (the latest of each, newest first), compact so the slice stays within a tool
+ * reply's budget: `self` is the owner's login the answer names, and a review by it that isn't one of ours is theirs. One per
+ * state matters: a later comment must not hide an earlier approval an approve ask needs. */
 async function prState(kernel: KernelClient, repo: string, number: number) {
   const r = await kernel.call("POST", "/v1/codehost/read", { repo, kind: "pr", number }).catch(() => undefined);
   const pr = r?.repository?.pullRequest;
   if (!pr || typeof pr.state !== "string") return undefined;
-  return { state: pr.mergedAt ? "merged" : String(pr.state).toLowerCase(), ...(pr.mergedAt ? { merged_at: String(pr.mergedAt) } : {}) };
+  const self = typeof r?.repository?.self === "string" ? r.repository.self.toLowerCase() : undefined;
+  const nodes: PrReview[] = Array.isArray(pr.reviews?.nodes) ? pr.reviews.nodes : [];
+  // A review not yet submitted (a pending one) has no `submittedAt`: it is not action on the ask. One of ours posted as the
+  // owner (no App installed) is not the owner's either. The latest of each state is kept: a later comment does not withdraw an
+  // earlier approval the way it does on GitHub, so an approve ask still sees it; the ask decides which state counts.
+  const ours = nodes
+    .filter((x) => typeof x?.submittedAt === "string" && OWNER_REVIEW_STATES.has(String(x.state)) && !!self && x.author?.login?.toLowerCase() === self && !OUR_REVIEW_MARK.test(String(x.body ?? "")))
+    .sort((a, b) => Date.parse(String(b.submittedAt)) - Date.parse(String(a.submittedAt)));
+  const reviews = [...new Map(ours.map((x) => [String(x.state), x])).values()].map((x) => ({ state: String(x.state), at: String(x.submittedAt) }));
+  return {
+    state: pr.mergedAt ? "merged" : String(pr.state).toLowerCase(),
+    ...(pr.mergedAt ? { merged_at: String(pr.mergedAt) } : {}),
+    ...(pr.closedAt ? { closed_at: String(pr.closedAt) } : {}),
+    ...(reviews.length ? { reviews } : {}),
+  };
 }
 
 /**
  * The recheck batch (`owner_tasks_recheck`): up to 20 open owner tasks untouched for 48 hours, least recently checked first,
  * stamped as checked now. Each carries the PRs it links with their state; `close` is set when the PR on the `PR:` line an
- * agent filed merged after the task was last reopened (or ever, when it never was, as the kernel's state for that task says):
- * that merge finishes it, and the Steward closes it with `task_finish` citing it. Any other PR is evidence for the Steward to
- * judge. PR reads share one deadline: a slow code host leaves the rest `unknown`, never the slice lost.
+ * agent filed was merged after the task was last reopened (or ever, when it never was, as the kernel's state for that task
+ * says), or when the ask is a review and the owner reviewed that PR at or after the ask (the reopen, else the task's
+ * creation): either finishes the ask, and the Steward closes it with `task_finish` citing it. `cancel` is set when that PR
+ * closed without merging: the ask is gone, and the Steward cancels it (`task_cancel`). Any other PR is evidence for the
+ * Steward to judge. Rows carry at most one compact review per state, not every review, so a full slice stays within a tool reply's
+ * budget, and a later comment cannot hide an earlier approval the ask needs; PR reads share one deadline: a slow code host leaves the rest `unknown`, never the slice lost.
  */
 export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get" | "set">; now?: () => number }) {
   const t = (d.now ?? (() => Date.now()))();
@@ -1066,18 +982,34 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
     const refs = [...new Map(links.map((m) => [`${m[1]}/${m[2]}#${m[3]}`.toLowerCase(), m])).values()].slice(0, 3);
     const state = states?.find((s) => s.task === i.id);
     const reopened = state?.reopened_at;
-    const prs = [];
+    type PrRow = { pr: string; state: string; merged_at?: string; closed_at?: string; reviews?: { state: string; at: string }[] };
+    const prs: PrRow[] = [];
     for (const m of refs) {
       const s = Date.now() < deadline ? await prState(d.kernel, `${m[1]}/${m[2]}`, Number(m[3])) : undefined;
       prs.push({ pr: `https://github.com/${m[1]}/${m[2]}/pull/${m[3]}`, ...(s ?? { state: "unknown" }) });
     }
-    const own = line && i.createdByAgentId ? prs.find((p) => p.pr === `https://github.com/${line[1]}/${line[2]}/pull/${line[3]}`) : undefined;
-    const merged = state && own && "merged_at" in own && own.merged_at && (!reopened || Date.parse(String(own.merged_at)) > Date.parse(reopened)) ? own : undefined;
+    const own: PrRow | undefined = line && i.createdByAgentId ? prs.find((p) => p.pr === `https://github.com/${line[1]}/${line[2]}/pull/${line[3]}`) : undefined;
+    // The ask time the owner's review is matched against: the last reopen (a review before it predates the ask again), else the
+    // task's creation. A review by the owner (approve, request changes or comment) at or after it is action on the ask, as the
+    // old runner's closeReviewedTasks had it, but only when the ask is a review: an `approve` or `merge` ask is not finished by
+    // the owner commenting on the PR. A PR the owner hasn't reviewed that closed unmerged no longer needs the review.
+    const asked = reopened ?? i.createdAt;
+    // Without the task's state row (a failed read) no reopen is known, so no review is decisive, as no merge is.
+    const decides = reviewDecides(String(i.title ?? ""));
+    // The latest review the ask accepts: an approve ask takes the owner's latest approval even when a comment came after it, a
+    // review ask takes the owner's latest review of any kind. Only one at or after the ask counts.
+    const reviewed = state && own && asked && decides
+      ? (own.reviews ?? []).find((r) => decides(r.state) && Date.parse(r.at) >= Date.parse(asked))
+      : undefined;
+    const merged = state && own && own.merged_at && (!reopened || Date.parse(own.merged_at) > Date.parse(reopened)) ? own : undefined;
+    // A close the owner reopened the task after is stale evidence: only one at or after the ask withdraws it.
+    const withdrawn = state && own && !merged && !reviewed && own.state === "closed" && own.closed_at && (!asked || Date.parse(own.closed_at) >= Date.parse(asked)) ? own : undefined;
     tasks.push({
       task: i.identifier ?? i.id, title: String(i.title ?? "").slice(0, 120), status: i.status,
       idle_days: Math.floor(age(i.updatedAt, t) / DAY_MS), filed_by: i.createdByAgentId ? "agent" : "user",
       ...(reopened ? { reopened_at: reopened } : {}), ...(prs.length ? { prs } : {}),
-      ...(merged ? { close: `${merged.pr} merged ${merged.merged_at}` } : {}),
+      ...(reviewed ? { close: `${own!.pr} reviewed by the owner at ${reviewed.at} (${reviewed.state})` } : merged ? { close: `${merged.pr} merged ${merged.merged_at}` } : {}),
+      ...(withdrawn ? { cancel: `${withdrawn.pr} was closed without merging at ${withdrawn.closed_at}` } : {}),
     });
   }
   return { tasks, due: pickRecheck(open, {}, t, Infinity).length };

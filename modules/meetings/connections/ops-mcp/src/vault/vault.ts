@@ -7,9 +7,9 @@ import { sha256 } from "../util/ids.js";
 import { isWithin, resolveVaultPath, walkMarkdown } from "../util/paths.js";
 
 export interface NoteSnapshot {
-  path: string; // vault-relative
+  path: string;
   content: string;
-  version: string; // sha256 of content
+  version: string;
 }
 
 export interface Heading {
@@ -85,7 +85,6 @@ export class Vault {
     return { path: snap.path, version: snap.version, headings: parseHeadings(snap.content), frontmatter: snap.content.startsWith("---\n") };
   }
 
-  /** Literal, case-insensitive search over note names and contents within read roots. */
   search(query: string, limit = this.cfg.max_search_results): { path: string; matches: { line: number; text: string }[] }[] {
     const q = query.trim().toLowerCase();
     if (q.length < 2) throw new UserFacingError("Query too short", "bad_request");
@@ -118,7 +117,6 @@ export class Vault {
     return results;
   }
 
-  /** Create a new note. Fails if the file already exists. */
   createNote(rel: string, content: string): NoteSnapshot {
     const { abs, rel: normalized } = this.resolveWrite(rel);
     mkdirSync(dirname(abs), { recursive: true });
@@ -135,21 +133,13 @@ export class Vault {
     return { path: normalized, content, version: sha256(content) };
   }
 
-  /**
-   * Replace a note we own, only if it is still exactly `expectedVersion`.
-   * Used for canonical meeting notes the user has not edited.
-   */
   replaceIfUnchanged(rel: string, expectedVersion: string, content: string): NoteSnapshot {
     const { abs, rel: normalized } = this.resolveWrite(rel);
     this.atomicCommit(abs, expectedVersion, content, 1);
     return { path: normalized, content, version: sha256(content) };
   }
 
-  /**
-   * Insert `entry` at the end of the `heading` section (level 2). The section is
-   * appended at the end of the note if missing. Idempotent via `marker`.
-   * On a version conflict: re-read, recompute, retry once, then throw ConflictError.
-   */
+  /** Inserts `entry` at the end of the level-2 `heading` section (appended if missing); idempotent via `marker`. On a version conflict: re-read, recompute, retry once, then throw ConflictError. */
   appendUnderHeading(rel: string, heading: string, entry: string, marker: string): AppendResult {
     const { abs } = this.resolveWrite(rel);
     if (!existsSync(abs)) throw new UserFacingError(`Target note does not exist: ${rel}`, "not_found");
@@ -172,10 +162,6 @@ export class Vault {
     throw new ConflictError("unreachable");
   }
 
-  /**
-   * Apply a pure edit function to an existing note with the optimistic version check;
-   * on a conflict, re-read and retry once. Returns null if the edit made no change.
-   */
   editNote(rel: string, edit: (content: string) => string): NoteSnapshot | null {
     const { abs, rel: normalized } = this.resolveWrite(rel);
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -244,7 +230,6 @@ export function parseHeadings(content: string): Heading[] {
   return out;
 }
 
-/** Pure insertion logic, exported for tests. */
 export function insertUnderHeading(
   content: string,
   heading: string,
@@ -263,10 +248,8 @@ export function insertUnderHeading(
   // End of section = next heading of level <= 2, or end of file.
   const next = headings.find((h) => h.line > target.line && h.level <= 2);
   const lines = content.split("\n");
-  // Character offset of the start of line `n`.
   const offsetOfLine = (n: number): number => lines.slice(0, n).reduce((acc, l) => acc + l.length + 1, 0);
   let insertAt = next ? offsetOfLine(next.line) : content.length;
-  // Keep trailing blank lines of the section after our entry.
   let prefix = content.slice(0, insertAt);
   while (prefix.endsWith("\n\n")) {
     prefix = prefix.slice(0, -1);

@@ -27,33 +27,24 @@ export type ChatState = { id: number; kind: ChatKind; title: string; notif: Td.c
 type Mode = "live" | "reconcile" | "backfill";
 
 export interface Ingest {
-  /** Sequential: one update at a time. */
   handle(u: TdUpdate): Promise<void>;
-  /** Reconciles these chats (default: every chat with a checkpoint) from history, back to each one's checkpoint. */
   reconcile(chatIds?: number[]): Promise<void>;
   markAgentSend(chatId: number, tempId: number, writeId: string): void;
   startDrains(o: { warehouse: SourceStore | undefined; kernel: Kernel }): void;
-  /** Delivers everything queued, then returns; throws on the first failed delivery (it stays queued). */
   drain(o: { warehouse: SourceStore | undefined; kernel: Pick<Kernel, "events"> }): Promise<void>;
   liveBusy(): boolean;
-  /** Resolves once every update handed in so far is handled. */
   idle(): Promise<void>;
   chat(id: number): Promise<ChatState>;
-  /** Whether a chat's messages are stored (the filter's chat rules). */
   stores(c: ChatState): Promise<boolean>;
-  /** Backfill's door: old messages, rows only. Returns how many were new. */
   ingestHistory(msgs: Td.message[]): Promise<number>;
-  /** The chat's checkpoint, seeding it at its last message when it has none. */
   seed(c: ChatState): number;
   stop(): void;
 }
 
-/** Recorded before the executor's sendMessage returns its temporary id: a plain store write, usable before any Ingest exists. */
 export function markAgentSend(store: Store, chatId: number, tempId: number, writeId: string): void {
   store.db.prepare(`INSERT OR REPLACE INTO agent_pending (chat_id, temp_message_id, write_id) VALUES (?, ?, ?)`).run(chatId, tempId, writeId);
 }
 
-/** A Postgres data (22xxx) or integrity-constraint (23xxx) error: the same row fails the same way every time. */
 const permanent = (e: unknown) => /^2[23]/.test(String((e as { code?: unknown })?.code ?? ""));
 const transient = (e: unknown) => !(e instanceof TdError) || e.code === 429 || e.code >= 500 || e.retryAfterS !== undefined;
 const RETRY_MS = 30_000;
@@ -98,7 +89,6 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
   const scopes: Partial<ScopeSettings> = {};
   const bots = new Map<number, boolean>();
   const folders = new Map<number, string>();
-  /** The last row written per chat / reaction / user, so TDLib's frequent repeats queue nothing. */
   const written = new Map<string, string>();
   /** Chats awaiting reconcile: live messages don't move their checkpoint, so it stays a durable low-water mark. Every chat
    * with a checkpoint waits for the start reconcile. */
@@ -166,10 +156,8 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     return { id: c.id, type: c.kind, muted };
   }
   const stores = async (c: ChatState) => storesChat(await view(c), settings.muted, settings.exclude);
-  /** In one of the owner's chat lists. TDLib also loads chats the owner is not in (a forward's origin, a link preview, a group
-   * they were added to and removed from): those get no checkpoint and no chat row. */
+  /** In one of the owner's chat lists. TDLib also loads chats the owner is not in (a forward's origin, a link preview): those get no checkpoint and no chat row. */
   const member = (c: ChatState) => c.lists.length > 0;
-  /** A chat the owner can no longer read stops being reconciled; a message it still delivers seeds it again. */
   function forget(id: number) {
     q.dropCp.run(id);
     strikes.delete(id);
@@ -196,7 +184,6 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     return checkpoint(c.id) ?? 0;
   }
 
-  /** One message through the filter and, when kept, into the outbox, exactly once. Lookups first; the transaction is sync. */
   async function ingestOne(message: Td.message, mode: Mode, agentSent = false): Promise<boolean> {
     if (message.sending_state || message.scheduling_state) return false; // a temporary id waits for its success update
     // A rich message's blocks can be a preview (is_full false) until fetched in full; everything below reads this content.

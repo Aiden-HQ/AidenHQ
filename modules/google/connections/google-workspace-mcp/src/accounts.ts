@@ -8,12 +8,7 @@ import { apiNotEnabled, enableRedo, type Redo } from "./google-errors.js";
 import { validZone } from "./zones.js";
 import { mailKey, ReachState, SendLedger } from "./reach.js";
 
-/**
- * Credentials file, multi-account:
- *   { client_id, client_secret, primary: "me@work.com",
- *     accounts: { "me@work.com": { refresh_token, scopes, client_id?, client_secret? }, … } }
- * The legacy single-account shape { client_id, client_secret, refresh_token } is accepted too.
- */
+/** Credentials file: `{ client_id, client_secret, primary, accounts: { "<email>": { refresh_token, scopes, client_id?, client_secret? } } }`; the legacy single-account shape is accepted too. */
 export interface CredentialsFile {
   client_id?: string;
   client_secret?: string;
@@ -30,11 +25,7 @@ const fileText = (path: string | undefined) => {
   }
 };
 
-/**
- * The credentials file, with the client the owner pasted on the board (the google_client_id and google_client_secret
- * secrets) over the one in the file. With those empty, the file's own client stands: instances set up before the guided flow.
- * `forWrite` returns the file as stored, so the pasted secret is never copied into it.
- */
+/** The credentials file with the owner's board-pasted client (google_client_id/secret secrets) over the file's own, which stands for instances set up before the guided flow. `forWrite` returns the file as stored, so the pasted secret is never copied into it. */
 export function readCredentials(path: string, forWrite = false): CredentialsFile {
   let raw: CredentialsFile = {};
   try {
@@ -48,10 +39,8 @@ export function readCredentials(path: string, forWrite = false): CredentialsFile
   return { ...raw, client_id: id, client_secret: fileText(process.env.GOOGLE_CLIENT_SECRET_FILE) || undefined };
 }
 
-/** The scope that lets an account's inbox be read (gmail.modify, the current consent, covers it too). */
 const GMAIL_READ = "gmail.readonly";
 
-/** What each scope lets the owner's agents do, for the reconnect message. */
 const SCOPE_WORDS: Record<string, string> = {
   [WRITE_SCOPE.gmail]: "Gmail drafts, sends and labels",
   [WRITE_SCOPE.files]: "creating Google Docs",
@@ -62,30 +51,21 @@ const SCOPE_WORDS: Record<string, string> = {
   [WRITE_SCOPE.slides]: "writing Google Slides",
 };
 
-/** The account's sign-in lacks the scope a write  needs (connected before Google writes, or unticked at consent): a reconnect grants it. */
 export class ScopeMissing extends Error {
   constructor(readonly scope: string, readonly account: string) {
     super(`Google (${account}) hasn't allowed ${SCOPE_WORDS[scope] ?? scope} yet: the owner reconnects Google once to grant it`);
   }
 }
 
-/** No account connected yet: Google isn't set up, which differs from a credentials file that won't load. */
 export class NoGoogleAccounts extends GoogleAuthError {}
 
-/**
- * The /healthz answer. Without an account, `state: "missing"` (not set up yet), which the apply's live agent check notes
- * rather than fails; any other load error is a plain failure.
- */
+/** /healthz: no account is `state: "missing"` (not set up yet; the apply's live agent check notes it), any other load error is a failure. */
 export function healthBody(ready: boolean, err?: unknown): { ok: boolean; state?: "missing"; detail?: string } {
   if (ready) return { ok: true };
   return { ok: false, ...(err instanceof NoGoogleAccounts ? { state: "missing" as const } : {}), detail: err instanceof Error ? err.message : undefined };
 }
 
-/**
- * A tool's failure as the agent's MCP client gets it: what only the owner can fix (no account, a sign-in Google refused) is the
- * needs_owner answer (needs.ts), which the kernel routes; anything else is a plain error. `loaded`: false when no accounts could be
- * loaded at all (`err` is why).
- */
+/** A tool's failure: what only the owner can fix (no account, a refused sign-in) is the needs_owner answer (needs.ts) the kernel routes; anything else is a plain error. `loaded` is false when no account loaded (`err` says why). */
 export function toolFailure(err: unknown, loaded = true, account?: string): { isError: true; content: { type: "text"; text: string }[] } {
   const msg = err instanceof Error ? err.message.slice(0, 300) : "";
   const who = (err instanceof GoogleAuthError ? err.account : undefined) ?? account;
@@ -96,10 +76,8 @@ export function toolFailure(err: unknown, loaded = true, account?: string): { is
 }
 
 /**
- * The account a successful answer names (needs.ts SIGNED_IN): the result's own (a read that found its data in another
- * account), else the call's. A sweep: the `served` accounts on the rows (or on a wrapper's `messages`) decide —
- * undefined when every account of several answered (the whole connection is proved), the one that did, null for a mix or
- * none, so a failed account's sign-in never clears behind a working one's.
+ * The account a successful answer names (needs.ts SIGNED_IN): the result's own, else the call's. For a sweep the `served` accounts decide: undefined when every account answered,
+ * the one that did, null for a mix or none, so a failed account's sign-in never clears behind a working one's.
  */
 export function servedBy(account: string | undefined, result: unknown, all?: number): string | null | undefined {
   const r = (result && typeof result === "object" ? result : {}) as { account?: unknown; served?: unknown; messages?: { served?: unknown } };
@@ -115,14 +93,12 @@ export function servedBy(account: string | undefined, result: unknown, all?: num
 
 export type Check = { ok: true; detail: string } | { ok: false; message: string; fix?: string; redo?: Redo };
 
-/** What the connection check reads: the three products the board promises. */
 interface Readable {
   listEvents(start: string, end: string, query?: string, max?: number): Promise<unknown>;
   gmailSearch(query: string, max?: number): Promise<unknown>;
   recentFiles(since: string, max?: number): Promise<unknown>;
 }
 
-/** The board's Test: one live read each of Calendar, Gmail and Drive on the primary account, answered in words, each reported. */
 export async function checkGoogle(ws: Readable | undefined, err?: unknown, clientId?: string): Promise<Check> {
   if (!ws) return { ok: false, message: err instanceof NoGoogleAccounts ? "No Google account is connected." : "Google isn't available.", ...(err instanceof NoGoogleAccounts ? { fix: "Connect" } : {}) };
   const now = Date.now();
@@ -137,8 +113,7 @@ export async function checkGoogle(ws: Readable | undefined, err?: unknown, clien
   const said = failed.map((f) => `${f.name} didn't answer: ${f.e.message.slice(0, 160)}`).join(" ");
   const answered = results.filter((r) => !("e" in r)).map((r) => r.name);
   const message = `${answered.length ? `${answered.join(" and ")} answered. ` : ""}${said}`;
-  // A disabled API answers 403, which the client wraps in a GoogleAuthError (google.ts): the API being off is read first, or the
-  // owner is told to reconnect for a sign-in that is fine.
+  // A disabled API answers 403 wrapped in a GoogleAuthError (google.ts): read the API being off first, or the owner is told to reconnect for a sign-in that is fine.
   if (failed.some((f) => apiNotEnabled(f.e.message))) return { ok: false, message, redo: enableRedo(clientId) };
   if (failed.some((f) => f.e instanceof GoogleAuthError)) return { ok: false, message: "Google no longer accepts the sign-in.", fix: "Reconnect" };
   return { ok: false, message };
@@ -166,7 +141,6 @@ export function gmailLink(threadId: string, account: string): string {
   return `https://mail.google.com/mail/u/${user}/#all/${encodeURIComponent(threadId)}`;
 }
 
-/** What drive_search_files takes, as the tool passes it (the schema in main.ts checks the parts). */
 export interface DriveSearchArgs {
   query?: string;
   q?: string;
@@ -178,13 +152,9 @@ export interface DriveSearchArgs {
 }
 
 /**
- * drive_search_files' and drive_list_recent_files' page token: this tool's own, so it resumes the right account of a
- * sweep. `{ account, index, token?, skip?, pending? }`: `token` continues a page on that account, `skip` drops the rows
- * already returned from it (a reply cut by its size budget, mid-page), and `pending` means account `index` itself has
- * sent nothing yet — the cut came at the boundary before its first row, so the next call must start at it, not after it.
- * A token with none of the three resumes the account after `index`. `incomplete` carries Drive's own "this all-drives
- * search could not reach every shared drive" across a page boundary, and `failed` an account whose read errored, so no
- * later reply can call the sweep complete.
+ * The drive_search_files/drive_list_recent_files page token, resuming the right account of a sweep: `{ account, index, token?, skip?, pending? }`. `token` continues a page on that account,
+ * `skip` drops rows already returned from it (reply cut mid-page), `pending` means account `index` has sent nothing yet (resume at it, not after). With none of the three it resumes after `index`.
+ * `incomplete` carries Drive's "all-drives search could not reach every shared drive" and `failed` an account whose read errored, so no later reply calls the sweep complete.
  */
 function encodePageToken(t: { account?: string; index: number; token?: string; skip?: number; pending?: boolean; incomplete?: boolean; failed?: boolean }): string {
   return `v1.${Buffer.from(JSON.stringify(t), "utf8").toString("base64url")}`;
@@ -214,17 +184,12 @@ function decodePageToken(pageToken: string): { account?: string; index: number; 
 /** The reply's own size limit (modules/AGENTS.md: under about 8,000 characters, paged by a cursor). */
 const DRIVE_REPLY_BUDGET = 7600;
 
-/** What an empty reply's own keys, a full-size token, its account list and the MCP envelope cost; the rows get the rest. */
 function envelopeChars(accounts: number): number {
   const token = `v1.${"x".repeat(400)}`; // the schema's page_token cap is 2,048, far above any token this tool issues
   return JSON.stringify({ files: [], next_page_token: token, truncated: true, incomplete_search: true, served: Array.from({ length: accounts }, (_, i) => `someone-reasonably-long@example.com${i}`) }, null, 2).length;
 }
 
-/**
- * One row as the production MCP handler serializes the reply (`JSON.stringify(result, null, 2)` in main.ts): a row inside
- * the `files` array sits four spaces deep, so its nested lines gain four spaces over a standalone stringify, plus the
- * separator before the next element.
- */
+/** One row as main.ts serializes the reply (`JSON.stringify(result, null, 2)`): inside `files` it sits four spaces deep, so nested lines gain four spaces plus the separator. */
 function prettyRowChars(row: unknown): number {
   const pretty = JSON.stringify(row, null, 2);
   return pretty.length + 4 * pretty.split("\n").length + 2;
@@ -232,17 +197,11 @@ function prettyRowChars(row: unknown): number {
 
 const notFound = (err: unknown) => /\b(404|403)\b|not found|notFound|insufficient/i.test(String(err));
 
-/**
- * One facade over several Google accounts.
- * Calendar and meeting documents: the primary account (where meetings live) unless `account` is given.
- * Gmail and Drive search: all accounts, each result tagged with its account.
- * Reading a thread/file/doc: the given account, else each account in turn until one has it.
- */
+/** One facade over several accounts: calendar and meeting documents use the primary unless `account` is given; Gmail and Drive search all accounts, tagging each result; reading a thread/file/doc tries the given account, else each in turn. */
 export class MultiWorkspace {
   readonly primary: string;
   private readonly ws = new Map<string, Workspace>();
   private readonly clients = new Map<string, GoogleClient>();
-  /** Each account's granted scopes, as stored at its sign-in. */
   private readonly scopes = new Map<string, string[]>();
   private readonly clientIds = new Map<string, string>();
 
@@ -265,10 +224,7 @@ export class MultiWorkspace {
     return [...this.ws.keys()];
   }
 
-  /**
-   * Each account's sign-in, as of its last token refresh. `missing`: the scopes its sign-in lacks (connected before Google writes or
-   * free/busy): reads work, and the board asks for one reconnect.
-   */
+  /** Each account's sign-in as of its last token refresh; `missing` lists the scopes it lacks (reads work, the board asks for one reconnect). */
   authStatus(): (AuthStatus & { email: string; primary: boolean; missing?: string[] })[] {
     return [...this.clients].map(([email, c]) => {
       const missing = [...Object.values(WRITE_SCOPE), FREEBUSY].filter((s) => !this.granted(email, s) && !(s === FREEBUSY && this.granted(email, "calendar.freebusy")));
@@ -280,18 +236,15 @@ export class MultiWorkspace {
     return (this.scopes.get(account) ?? []).includes(`https://www.googleapis.com/auth/${scope}`);
   }
 
-  /** Refreshes every account's token now (see GoogleClient.checkAuth). */
   async checkAuth() {
     await Promise.all([...this.clients.values()].map((c) => c.checkAuth()));
     return this.authStatus();
   }
 
-  /** One account's workspace (its Gmail, for reach.ts); undefined when it isn't connected. */
   workspace(account: string): Workspace | undefined {
     return this.ws.get(account);
   }
 
-  /** The primary account's own workspace and OAuth client, for the board's Test (the multi-account reads turn API failures into rows). */
   primaryProbe(): { ws: Workspace; clientId: string } {
     return { ws: this.one()[1], clientId: this.clientIds.get(this.primary)! };
   }
@@ -340,10 +293,7 @@ export class MultiWorkspace {
     return this.firstThat(account, (w) => w.getEvent(id));
   }
 
-  /**
-   * One occurrence by iCalUID and original start (Workspace.findOccurrence): on `account`, else on every account, preferring the
-   * copy the owner organises (a meeting run from a second account and attended from the first is found on the organiser's side).
-   */
+  /** One occurrence by iCalUID and original start (Workspace.findOccurrence), on `account` or every account, preferring the copy the owner organises. */
   async findOccurrence(icalUid: string, originalStart: string | undefined, account?: string): Promise<(OccurrenceFound & { account: string }) | { none: true }> {
     let first: (OccurrenceFound & { account: string }) | undefined, failed: unknown;
     for (const [name] of this.order(account)) {
@@ -359,11 +309,8 @@ export class MultiWorkspace {
   }
 
   /**
-   * How each invited person can be read, for find_times, free_busy and check_times: their calendar's busy time over `win` (the
-   * optional free/busy scope; the owner's own calendar is read from events instead), their zone and hours. A person whose
-   * calendar we can't read (an external one, a missing scope, a failed call) is `not_visible`/`not_granted`, never an error.
-   * Hours: given by the caller, else inferred from their last 28 days of busy time (zone known, calendar visible), else the
-   * defaults; the stretch is core +/- stretch_hours, or default_stretch for the defaults.
+   * How each invited person can be read for find_times, free_busy and check_times: busy time over `win` (optional free/busy scope; the owner's own calendar is read from events), zone and hours.
+   * An unreadable calendar (external, missing scope, failed call) is `not_visible`/`not_granted`, never an error. Hours: the caller's, else inferred from the last 28 days of busy time, else the defaults.
    */
   private async personViews(name: string, emails: string[], localIn: FindTimesArgs["attendees_local"], win: [string, string], now: number, d: { default_hours?: [string, string]; default_stretch?: [string, string]; stretch_hours?: number }): Promise<PersonView[]> {
     const listed = [...new Map(emails.map((e) => [e.toLowerCase(), e])).values()];
@@ -393,7 +340,6 @@ export class MultiWorkspace {
         const r = (await this.in(name, (w) => w.freeBusy(stale, new Date(now - HISTORY_DAYS * 86_400_000).toISOString(), new Date(now).toISOString()))) as Awaited<ReturnType<Workspace["freeBusy"]>>;
         for (const e of stale) if (r.byEmail[e]) this.inferred.set(key(e), { at: now, hours: inferHours(r.byEmail[e]!, zoneOf(e)!) });
       } catch {
-        // defaults
       }
     }
     const stretchMin = Math.round((d.stretch_hours ?? DEFAULT_STRETCH_HOURS) * 60);
@@ -409,7 +355,6 @@ export class MultiWorkspace {
     });
   }
 
-  /** The search's view of a person (find-times.ts PersonInput), the owner excluded: they are read from events. */
   private inputOf(v: PersonView, required: boolean, name: string): PersonInput[] {
     if (v.email.toLowerCase() === name.toLowerCase()) return [];
     return [{ email: v.email, required, ...(v.busy ? { busy: v.busy } : {}), ...(v.timezone ? { zone: v.timezone } : {}), ...(v.hours ? { core: [minutes(v.hours.core[0]), minutes(v.hours.core[1])], stretch: [minutes(v.hours.stretch[0]), minutes(v.hours.stretch[1])] } : {}) } as PersonInput];
@@ -420,7 +365,6 @@ export class MultiWorkspace {
     return all.every((x) => x === "used") ? "used" : all.includes("not_granted") ? "not_granted" : "not_visible";
   }
 
-  /** Meeting times for the owner (calendar_find_times, find-times.ts). */
   async findTimes(args: FindTimesArgs, now = Date.now()): Promise<FoundTimes> {
     const [name] = this.one(args.account);
     const [from, to] = windowOf(args);
@@ -434,7 +378,6 @@ export class MultiWorkspace {
     return { slots: findTimes(args, events, people, now, timeZone), attendee_freebusy: this.summary(views), attendees };
   }
 
-  /** Busy time, hours and (if cheap) working locations for people over a window (calendar_free_busy); the owner's own calendar when listed. */
   async freeBusyView(a: { people: string[]; window_start: string; window_end: string; people_local?: FindTimesArgs["attendees_local"]; account?: string }, now = Date.now()) {
     const [name] = this.one(a.account);
     windowOf(a);
@@ -464,7 +407,6 @@ export class MultiWorkspace {
     };
   }
 
-  /** The verifier for candidate times the caller composed (calendar_check_times): the owner's conflicts and each person's status and hours-tier. */
   async checkTimes(a: { candidates: { start: string; end: string }[]; people: string[]; people_local?: FindTimesArgs["attendees_local"]; account?: string }, now = Date.now()) {
     const [name] = this.one(a.account);
     const spans = a.candidates.map((c) => windowOf({ window_start: c.start, window_end: c.end }));
@@ -475,15 +417,11 @@ export class MultiWorkspace {
     return { candidates: checkTimes(a.candidates, events, views.flatMap((v) => this.inputOf(v, true, name)), timeZone), attendee_freebusy: this.summary(views) };
   }
 
-  /**
-   * Meeting documents (transcripts, Gemini notes) modified since a time, across accounts unless one is given, each walked
-   * page by page so a document behind a full page of other Drive changes is still listed; see pagedSweep for the token.
-   */
+  /** Meeting documents modified since a time, across accounts unless one is given; see pagedSweep for the token. */
   meetingDocuments(since: string, hints: string[], max = 50, pageToken?: string, account?: string) {
     return this.pagedSweep(account, pageToken, max, (w, n, token) => w.meetingDocuments(since, hints, n, token));
   }
 
-  /** Each account's rows; `served` lists the accounts that answered (an empty answer still proves its sign-in). */
   private async all<T>(account: string | undefined, fn: (w: Workspace) => Promise<T[]>): Promise<(T & { account: string })[] & { served: string[] }> {
     const out: (T & { account: string })[] = [], served: string[] = [];
     for (const [name, w] of account ? [this.one(account)] : [...this.ws]) {
@@ -497,12 +435,10 @@ export class MultiWorkspace {
     return Object.assign(out, { served });
   }
 
-  /** Recent files across accounts, `max` rows walked page by page; see pagedSweep for the token. */
   recentFilesPaged(since: string, max = 50, pageToken?: string, account?: string) {
     return this.pagedSweep(account, pageToken, max, (w, n, token) => w.recentFilesPaged(since, n, token));
   }
 
-  /** Drive files matching a text query, a raw `q` and/or filters, across accounts; see pagedSweep for the token. */
   searchFiles(a: DriveSearchArgs) {
     // The parts go to the workspace as a DriveSearch (not a composed string): only then is the raw q left verbatim.
     const search: DriveSearch = { text: a.query, q: a.q, modifiedAfter: a.modified_after, parentId: a.parent_id };
@@ -510,11 +446,7 @@ export class MultiWorkspace {
     return this.pagedSweep(a.account, a.page_token, a.max_results, (w, n, token) => w.searchFiles(search, n, token));
   }
 
-  /**
-   * `max` rows over the accounts in order, each walked page by page, and never more than a reply can carry: the token
-   * names the account to resume at, its Google page token, and (for a reply cut mid-page) how many of that page's rows
-   * already went out, so the caller's next call continues exactly where it stopped.
-   */
+  /** `max` rows over the accounts in order, never more than a reply can carry: the token names the account to resume at, its Google page token and, for a reply cut mid-page, how many of that page's rows already went out. */
   private async pagedSweep<T extends object>(
     account: string | undefined,
     pageToken: string | undefined,
@@ -531,7 +463,6 @@ export class MultiWorkspace {
       const at = from.account ? names.indexOf(from.account) : -1;
       const index = at >= 0 ? at : from.index;
       if (index >= 0 && index < names.length) {
-        // `pending` covers the cut that landed just before this account's first row: nothing of it went out yet.
         const samePage = from.token !== undefined || from.skip > 0 || from.pending;
         start = samePage ? index : index + 1;
         token = from.token;
@@ -545,16 +476,13 @@ export class MultiWorkspace {
       // Account i has sent nothing and the cap is already met: resume at i, not after it.
       if (left <= 0) return { files: out, next_page_token: encodePageToken({ account: name, index: i, pending: true, ...(incomplete ? { incomplete } : {}), ...(failed ? { failed } : {}) }), truncated: true, served, ...(incomplete ? { incomplete_search: true } : {}) };
       let page: { files: T[]; nextPageToken?: string; truncated: boolean; incompleteSearch?: boolean };
-      // The rows already sent from this page still have to be fetched and dropped, so the fetch asks for `left` new rows
-      // on top of the skip: asking for `left` alone would spend the whole allowance on rows the caller already has.
+      // The rows already sent from this page are fetched and dropped, so the fetch asks for `left` new rows on top of the skip.
       try {
         page = await this.in(name, (w) => fetch(w, left + skip, token)) as typeof page;
         served.push(name);
       } catch (err) {
-        // A refused sign-in only the owner can fix answers the call (toolFailure), like every other tool.
         if (err instanceof ScopeMissing || (err instanceof GoogleAuthError && err.expired)) throw err;
-        // The account's error row is kept, and `failed` rides on every later token: a sweep missing an account is never
-        // reported complete, so the scan cannot advance its cursor past documents that account never returned.
+        // The account's error row is kept and `failed` rides on every later token: a sweep missing an account is never reported complete, so the scan cannot advance its cursor past its documents.
         out.push({ account: name, error: String((err as Error).message).slice(0, 200) } as unknown as T & { account: string });
         failed = true;
         token = undefined;
@@ -566,11 +494,8 @@ export class MultiWorkspace {
       for (const row of page.files.slice(skip)) {
         const tagged = { ...row, account: name } as T & { account: string };
         const size = prettyRowChars(tagged);
-        // A reply that would outgrow its budget stops here; the token resumes at this same page, past the rows already sent.
-        // `page.nextPageToken` is only for the rows of that page that didn't come back: the rows still buffered here would
-        // be skipped by it, so the continuation keeps this page's own token (`token`) and the count of rows already sent.
-        // With nothing of this account sent yet, `pending` makes the next call start at it rather than after it.
-        // One row always goes out, so a single huge row can't leave a caller with an empty reply and the same token.
+        // A reply that would outgrow its budget stops here and the token resumes at this page. `page.nextPageToken` covers only rows that didn't come back, so the continuation keeps this
+        // page's own token and the count already sent (`pending` when nothing of this account went out). One row always goes out, so a huge row can't leave an empty reply with the same token.
         if (out.length > 0 && chars + size > DRIVE_REPLY_BUDGET) {
           const sent = skip + taken;
           return {
@@ -588,20 +513,17 @@ export class MultiWorkspace {
       token = undefined;
       skip = 0;
       if (page.truncated) {
-        // A token means Google had more of this account; without one, only an incomplete all-drives search can truncate,
-        // and there is no page to resume — the flag rides on to the next reply instead of a token that yields nothing.
+        // A token means Google had more; without one, only an incomplete all-drives search can truncate, so the flag rides on to the next reply.
         if (page.nextPageToken) return { files: out, next_page_token: encodePageToken({ account: name, index: i, token: page.nextPageToken, ...(incomplete ? { incomplete } : {}), ...(failed ? { failed } : {}) }), truncated: true, served, ...(incomplete ? { incomplete_search: true } : {}) };
         incomplete = true;
       }
       if (out.length >= max && i + 1 < names.length) return { files: out, next_page_token: encodePageToken({ account: name, index: i, ...(incomplete ? { incomplete } : {}), ...(failed ? { failed } : {}) }), truncated: true, served, ...(incomplete ? { incomplete_search: true } : {}) };
     }
-    // Drive itself said an all-drives search could not reach every shared drive, or an account's read errored: the list
-    // may be short with no page to ask, so it is never reported complete (a cursor must not advance on it).
+    // An incomplete all-drives search or a failed account read may leave the list short with no page to ask: never reported complete.
     const short = incomplete || failed;
     return { files: out, truncated: short, served, ...(incomplete ? { incomplete_search: true } : {}) };
   }
 
-  /** src_docs' sync: one account's changed files (the primary unless given). */
   changedFiles(since: string, pageToken?: string, account?: string) {
     return this.one(account)[1].changedFiles(since, pageToken);
   }
@@ -624,10 +546,7 @@ export class MultiWorkspace {
     return Object.assign(results.sort((a, b) => String((b as Record<string, unknown>).date ?? "").localeCompare(String((a as Record<string, unknown>).date ?? ""))), { served: found.served });
   }
 
-  /**
-   * One write, on exactly one account (the primary unless given): refused before any call when that account's sign-in lacks
-   * `scope` (ScopeMissing, the owner's reconnect).
-   */
+  /** One write on exactly one account (the primary unless given): refused before any call when its sign-in lacks `scope` (ScopeMissing, the owner's reconnect). */
   private write<T>(account: string | undefined, scope: string, fn: (w: Workspace) => Promise<T>): Promise<T & { account: string }> {
     const [name] = this.one(account);
     if (!this.granted(name, scope)) return Promise.reject(new ScopeMissing(scope, name));

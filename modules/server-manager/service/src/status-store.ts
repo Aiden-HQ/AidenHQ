@@ -1,15 +1,10 @@
-// The service's own state dir (SERVERS_STATE_DIR, a named volume at /data): the last readout per machine, the durable due-slot
-// records and known_hosts/. Nothing secret lives here: a status row carries a machine's name, distro, counts, disk and times, never
-// a key, an address, a user name or a package list (spec §8). The durable due-slot records (§12) and known_hosts/ land in later
-// slices; this slice keeps the status store one file, rewritten atomically, and does not fetch over the network.
+// The service's own state dir (SERVERS_STATE_DIR, a volume at /data): the last readout per machine (one file, rewritten atomically), the due-slot records and known_hosts/. Nothing secret: a status row carries name, distro, counts, disk and times, never a key, address, user name or package list (spec §8).
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-/** One machine's latest readout, as the status row and the page show it. */
 export interface StatusRow {
   name: string;
   distro: string | null;
-  /** `ok`, `unsupported`, `host-key-changed`, `unreachable`, `failed`, … (later slices set these; slice 1 has none yet). */
   state: string;
   pending: number | null;
   security: number | null;
@@ -34,7 +29,6 @@ export class StatusStore {
       this.rows = {};
     }
   }
-  /** The rows, newest first by name (a stable order for tests). */
   all(): StatusRow[] {
     return Object.values(this.rows).sort((a, b) => a.name.localeCompare(b.name));
   }

@@ -63,7 +63,7 @@ export function renderTelegram(markdown: string): Out {
     else if (/^\s*[-*][ \t]+/.test(line)) emit(line.replace(/^(\s*)[-*][ \t]+/, "$1• "));
     else emit(line);
   }
-  // Trim the final newline and collapse runs of blank lines to one; entity offsets are fixed up by the same edits.
+  // Trim the final newline and collapse blank-line runs to one; entity offsets are fixed up by the same edits.
   return tidy(text, entities);
 }
 

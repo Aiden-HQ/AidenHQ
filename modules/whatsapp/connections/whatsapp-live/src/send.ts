@@ -1,10 +1,5 @@
-// The whatsapp.<action> write kinds (module.yaml writes: send, reply, react, forward, edit, delete; one tool each), the executor
-// side: an agent's whatsapp_send / _reply / _react / _forward / _edit_own / _delete_own call is a kernel record. plan resolves the
-// chat and checks ownership; the AI reviewer reads every call first (floor 1). execute runs it as the owner's account with a
-// persisted idempotency guard (the writes table, keyed by the record id) and a persisted rate cap (send_log: 30 an hour, a gap
-// per chat; no setting). The message id is allocated and persisted BEFORE wa is called (whatsmeow takes a caller-supplied id),
-// so an early echo is always recognised as agent-sent. A send whose outcome is ambiguous (a restart mid-send, no answer from
-// wa) is never retried blind: it answers "outcome unknown".
+// The whatsapp.<action> write kinds (module.yaml writes), executor side: an agent's whatsapp_* send/reply/react/forward/edit_own/delete_own call is a kernel record; plan resolves the chat and checks ownership, the AI reviewer reads every call first (floor 1).
+// execute runs it as the owner's account with a persisted idempotency guard (writes table, keyed by record id) and a persisted rate cap (send_log: 30 an hour, a gap per chat). The message id is allocated and persisted BEFORE wa is called (whatsmeow takes a caller-supplied id) so an early echo is recognised as agent-sent. An ambiguous outcome (restart mid-send, no answer from wa) is never retried blind: "outcome unknown".
 import { randomBytes } from "node:crypto";
 import type { ExecuteRequest, Executor } from "@aidenhq/sdk/executor";
 import { fence } from "@aidenhq/sdk/fence";
@@ -27,24 +22,20 @@ export type SendArgs = {
   from_chat_id?: string;
   emoji?: string;
   chat_title?: string;
-  /** A forward's exact text, fixed by plan: what the reviewer and the owner read is what is sent, even if the source is edited since. */
   source_text?: string;
 };
 
-/** WhatsApp's own text limit: a forward's fixed text (schemas/forward.json source_text) may be this long, checked when planning and again when executing. */
 export const SOURCE_TEXT_MAX = 65_536;
 const JID = /^[0-9A-Za-z._-]{1,64}@(s\.whatsapp\.net|lid|g\.us)$/;
 const MID = /^[0-9A-Za-z]{1,64}$/;
 const UNKNOWN = "Outcome unknown: AidenHQ restarted while sending. Check the chat in WhatsApp before asking again.";
 const UNKNOWN_TIMEOUT = "Outcome unknown: WhatsApp didn't confirm in time. Check the chat in WhatsApp before asking again.";
 
-/** The action each write kind carries: the kernel authorised the kind by the tool the caller holds, so the args must be that action's. */
 export const KIND_ACTION: Record<string, SendArgs["action"]> = { "whatsapp.send": "send", "whatsapp.reply": "reply", "whatsapp.react": "react", "whatsapp.forward": "forward", "whatsapp.edit": "edit", "whatsapp.delete": "delete" };
 
 const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
 export const newId = () => `3EB0${randomBytes(10).toString("hex").toUpperCase()}`;
 
-/** The record's args: the action is inferred from the arg shape (the six tool shapes are pairwise distinct) and must be the one the record's kind carries. */
 export function normalise(a: any, agent: string, kind: string): SendArgs {
   const want = KIND_ACTION[kind];
   if (!want) throw new Error(`${kind} is not a whatsapp write kind`);
@@ -82,7 +73,6 @@ function infer(a: any, agent: string): SendArgs {
   throw new Error("not a whatsapp send: expected text, a reply, a reaction, a forward, an edit or a delete");
 }
 
-/** Runs a write record's execute (the summon path's reply goes through it too). */
 export type Run = (rec: ExecuteRequest) => Promise<{ ok: boolean; text: string }>;
 const fmt = (t: number) => new Date(t).toISOString();
 

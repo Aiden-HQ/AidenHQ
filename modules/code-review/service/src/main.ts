@@ -15,7 +15,7 @@ import { readConfig } from "./config.ts";
 import { createEngine } from "./engine.ts";
 import { deepsecStore } from "./deepsec-store.ts";
 import { configTools } from "./config-tool.ts";
-import { createMcp, pageHtml, serveMcp } from "./mcp.ts";
+import { createMcp, pageHtml, serveMcp } from "@aidenhq/sdk/module-mcp";
 import { isModule } from "./module-caller.ts";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 

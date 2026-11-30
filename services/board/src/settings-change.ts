@@ -3,13 +3,13 @@
 // (kernel/src/settings-change.ts) checks it again, has the instance repo's code host write exactly the files the change names
 // and files the kernel.apply, decided as the signed-in owner's account; nothing here writes or applies anything.
 import { z } from "zod";
-import { isRefusal, parseSchedule, refusalText } from "./schedule.js";
+import { isRefusal, parseSchedule, refusalText } from "@aidenhq/sdk/schedule";
 import type { Approval } from "./records.js";
 import { HEARTBEAT_HOURS, HEARTBEAT_TOOLS, type Compiled } from "./settings.js";
 import { EFFORTS, compiledEngine } from "./board.js";
-import { urlSettingProblem } from "./url-setting.js";
-import { hasBounds, numberProblem } from "./number-setting.js";
-import { teammateNameProblem } from "./teammate-name.js";
+import { urlSettingProblem } from "@aidenhq/sdk/url-setting";
+import { hasBounds, numberProblem } from "@aidenhq/sdk/number-setting";
+import { teammateNameProblem } from "@aidenhq/sdk/teammate-name";
 
 const KEY = z.string().regex(/^[a-z][a-z0-9_]{0,60}$/);
 const AGENT = z.string().regex(/^[a-z0-9][a-z0-9-]{0,60}$/);

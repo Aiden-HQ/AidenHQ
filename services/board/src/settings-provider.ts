@@ -12,6 +12,8 @@ export type ModelProviderView = {
   ready?: boolean;
   /** The provider's suggested model for each role (the kernel's model step), marked "Suggested" in the pickers. */
   suggested?: Partial<Record<"default" | "checker" | "advisor", string>>;
+  /** Whether an embedding model is reachable (the active provider's, or another ready one). False: task search is keyword-only. */
+  embeddings?: boolean;
   /** ready, quota (the plan's limit), auth (the sign-in is gone), or switching. */
   state: "ready" | "quota" | "auth" | "switching";
   switch: { state: "idle" | "validating" | "draining" | "done" | "failed"; to?: string; blocked?: string[]; swaps?: string[] };

@@ -1,10 +1,7 @@
-// The kernel, as whatsapp-live calls it with the module's own token (whatsapp_token): the event log (role kernel.events),
-// owner notices and connection needs (kernel.owner-notice), and the channel routes of the Aiden chat (owner messages, card
-// tokens, decisions, answer claims).
+// The kernel as whatsapp-live calls it with the module's own token (whatsapp_token): the event log (kernel.events), owner notices and connection needs (kernel.owner-notice), and the Aiden chat's channel routes (owner messages, card tokens, decisions, answer claims).
 import type { Logger } from "pino";
 import { kernelEvents } from "@aidenhq/sdk/event-send";
 
-/** An event for the kernel's log (kernel/src/events.ts SourceEvent), as whatsapp-live sends it. */
 export type SourceEvent = {
   connection: "whatsapp_account";
   resource: string;
@@ -24,7 +21,6 @@ export type SourceEvent = {
   data?: Record<string, string | number | boolean | null>;
 };
 
-/** A pending card as GET /v1/channel/cards?card=<id> returns it (the shape channel-telegram reads). */
 export type Card = {
   id: string; identifier: string; sentence: string; changes: string; reads: string; cost: string; requestedBy: string; replaced: boolean;
   reason?: string; review?: string | null; tokens?: { approve: string; reject: string };
@@ -34,12 +30,10 @@ export type Decided = { ok: true; id: string; identifier: string; sentence: stri
 export type OwnerMessage = { sender: "owner"; text: string; task?: string; forward?: { from: string; date: string }; key?: string };
 
 export interface Kernel {
-  /** The event log's calls (@aidenhq/sdk/event-send): the batch POST the drain sends through, and the chats it states as its scope. */
   events: ReturnType<typeof kernelEvents>;
   /** notify and need throw when the kernel can't be reached or answers 429 or 5xx (the caller retries); any other refusal is logged and dropped. */
   notify(text: string, dedupeKey: string): Promise<void>;
   need(cause: "expired" | "not_connected", detail: string): Promise<void>;
-  /** One pending card with tokens minted for this channel; undefined once it is no longer pending (404). */
   card(id: string): Promise<Card | undefined>;
   decide(token: string): Promise<Decided>;
   /** A retry of the delivery that holds the claim resumes it (its `delivery` is the outbox key), not `taken`. */

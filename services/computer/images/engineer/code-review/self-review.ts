@@ -76,22 +76,6 @@ async function main(): Promise<{ out: string[]; code: number }> {
     return { out: [`self-review: ${at}: not reviewed: this branch had its ${REVIEWS} reviews; publish this head and list in the PR body any finding still open`], code: 0 };
   }
 
-  // The files the PR check would review (its scope), and the generated ones the change adds, which it counts as a gap.
-  const prChanged = new Set(raw("diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", base, head).split("\0").filter(Boolean));
-  let declared: ReturnType<typeof generatedRules> = [];
-  try { declared = generatedRules(git("show", `${base}:.gitattributes`)); } catch {}
-  const added = new Set(raw("diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", base, head).split("\0").filter(Boolean));
-  const { reviewed, excluded } = scope(changed((a) => raw(...a), from, head), [], prChanged, declared, added);
-  const gaps = excluded.filter((e) => e.gap).map((e) => e.path);
-  const mine = scope([...prChanged].map((path) => ({ path, added: 0, removed: 0, binary: false })), [], prChanged, declared, added);
-  const left = new Set([...excluded, ...mine.excluded].map((x) => x.path));
-  const gapNote = gaps.length ? `generated files this change adds are not reviewed: ${gaps.slice(0, 5).join(", ")}` : "";
-  if (!reviewed.length) {
-    if (moved()) return { out: [`self-review: ${at}: incomplete`, detail("the checkout changed during the review")], code: 2 };
-    if (gapNote) { remember(INCOMPLETE); return { out: [`self-review: ${at}: incomplete`, detail(gapNote)], code: 2 }; }
-    remember(0);
-    return { out: [`self-review: ${at}: clean (nothing reviewable: only lockfiles, binary or generated files changed; no model ran)`], code: 0 };
-  }
   // The reviews the gate runs on this change: its tier from the whole change as GitHub lists it (renames detected), asked of code review
   // as this job (the token goes with the call, so before it is taken out of the env below).
   // The repo as the CLI reads a clone's origin (aidenhq://, or a GitHub https or ssh address).
@@ -113,12 +97,31 @@ async function main(): Promise<{ out: string[]; code: number }> {
     remember(INCOMPLETE);
     return { out: [`self-review: ${at}: not reviewed: code review isn't connected, so which reviews gate this change isn't known; no model ran`], code: 0 };
   }
-  const gate = JSON.parse(/<untrusted-data[^>]*>\n([^]*)\n<\/untrusted-data>\s*$/.exec(fenced)?.[1] ?? "") as { tier: string; on_open: Combo[]; on_push: Combo[] };
-  const wanted = rerun && gate.on_push.length ? gate.on_push : gate.on_open;
+  const gate = JSON.parse(/<untrusted-data[^>]*>\n([^]*)\n<\/untrusted-data>\s*$/.exec(fenced)?.[1] ?? "") as { tier: string; ignore: string[]; on_open: Combo[]; on_push: Combo[] };
+  // The PR's push reviews apply once it exists (its branch is on the code host, refreshed by aidenhq clone); until then its opening review is what runs.
+  let opened = true;
+  try { git("rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`); } catch { opened = false; }
+  const wanted = opened && gate.on_push.length ? gate.on_push : gate.on_open;
   for (const c of wanted) { const bad = comboProblem(c); if (bad) throw new Error(`code review named a combo that can't run: ${bad}`); }
   if (!wanted.length) {
     remember(0);
     return { out: [`self-review: ${at}: clean (no review gates this change: tier ${String(gate.tier).slice(0, 20)}; no model ran)`], code: 0 };
+  }
+  // The files the PR check would review (its scope), and the generated ones the change adds, which it counts as a gap.
+  const prChanged = new Set(raw("diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", base, head).split("\0").filter(Boolean));
+  let declared: ReturnType<typeof generatedRules> = [];
+  try { declared = generatedRules(git("show", `${base}:.gitattributes`)); } catch {}
+  const added = new Set(raw("diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", base, head).split("\0").filter(Boolean));
+  const { reviewed, excluded } = scope(changed((a) => raw(...a), from, head), gate.ignore, prChanged, declared, added);
+  const gaps = excluded.filter((e) => e.gap).map((e) => e.path);
+  const mine = scope([...prChanged].map((path) => ({ path, added: 0, removed: 0, binary: false })), gate.ignore, prChanged, declared, added);
+  const left = new Set([...excluded, ...mine.excluded].map((x) => x.path));
+  const gapNote = gaps.length ? `generated files this change adds are not reviewed: ${gaps.slice(0, 5).join(", ")}` : "";
+  if (!reviewed.length) {
+    if (moved()) return { out: [`self-review: ${at}: incomplete`, detail("the checkout changed during the review")], code: 2 };
+    if (gapNote) { remember(INCOMPLETE); return { out: [`self-review: ${at}: incomplete`, detail(gapNote)], code: 2 }; }
+    remember(0);
+    return { out: [`self-review: ${at}: clean (nothing reviewable: only lockfiles, binary or generated files changed; no model ran)`], code: 0 };
   }
   // The gateway and token under the names the engines read; nothing else of the job's env goes on.
   process.env.OPENROUTER_BASE_URL = `${gateway.replace(/\/$/, "")}/api/v1`;

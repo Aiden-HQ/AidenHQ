@@ -3,7 +3,7 @@
 // store. Writes: design_run_start, design_pass_start (files a task), design_pass_stop (closes one).
 // A run belongs to the agent that started it, or a pass to the agent its task went to (the caller's signed assertion), and only
 // that agent writes to it.
-import type { Tool } from "./mcp.ts";
+import type { Tool } from "@aidenhq/sdk/module-mcp";
 import type { Store } from "./store.ts";
 import { ceiling, DEPTHS, MODES, type App, type Depth, type Login, type Mode, type Passes } from "./passes.ts";
 

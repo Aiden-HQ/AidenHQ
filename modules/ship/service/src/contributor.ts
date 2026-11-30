@@ -1,9 +1,6 @@
-// The quiet_pr_days duty (a field of a repo's ship entry): on each repo whose entry sets it, `prTick` (at most hourly) reads its
-// open PRs through github-mcp and nudges a quiet human PR, then closes it once it stayed quiet after the nudge (`prDue`); an
-// author's activity in between clears the nudge. Ship posts both itself (contributorPrAct), in fixed words.
+// The quiet_pr_days duty: `prTick` (at most hourly) reads each opted-in repo's open PRs through github-mcp, nudges a quiet human PR and closes it once it stayed quiet after the nudge (`prDue`); author activity clears the nudge. Ship posts both itself in fixed words (contributorPrAct).
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
-/** The PR pass's one state value (main.ts keeps it in a file). */
 export type Kv = { meta(key: string): string | undefined; setMeta(key: string, value: string): void };
 type Log = { info(o: object, m: string): void; warn(o: object, m: string): void };
 
@@ -16,19 +13,15 @@ export interface PrRow {
   review_requested: boolean;
   waiting_on_author: string | null;
 }
-/** Each repo with `quiet_pr_days` set: its quiet window and its open PRs, or why they couldn't be read. */
 export interface MaintainerPrBatch {
   repos: { repo: string; quiet_pr_days: number; prs?: PrRow[]; error?: string }[];
 }
-/** The read of every repo with `quiet_pr_days` set, or only the ones named (a close's fresh look). */
 type Prs = (only?: string[]) => Promise<MaintainerPrBatch>;
-/** What is due on one PR: a nudge, or the close that follows a nudge the author never answered. */
 export interface PrTask {
   number: number;
   kind: "nudge" | "close";
   /** What waits on the author (a red check, a requested change, a conflict), or null for a draft with nothing asked yet. */
   waiting: string | null;
-  /** The date the PR closes if the author stays quiet (the nudge's promise), YYYY-MM-DD. */
   close_by: string;
   /** The author's latest activity: part of the task's source, so a later quiet spell is a new nudge. */
   activity: string;
@@ -38,23 +31,13 @@ type FirePr = (repo: string, task: PrTask, o?: { noted?: boolean }) => Promise<"
 interface Nudge {
   at: string;
   author_activity_at: string;
-  /** The date the nudge promised the PR closes (a draft's window at the time it was posted), so a later change to the repo's
-   * `quiet_pr_days` never moves a deadline the author was told. */
+  /** The date the nudge promised the PR closes, so a later `quiet_pr_days` change never moves a deadline the author was told. */
   close_at?: string;
-  /** The PR was closed: it is not closed twice. */
   closed?: true;
-  /** The close's comment is posted: a retry after a failed close only closes. */
   close_noted?: true;
 }
 
-/**
- * What a quiet PR is due: a human's PR on which the author is the one being waited on (a review asked of someone, or a ready
- * PR with nothing asked of its author, is a maintainer's to answer, not the author's silence). Quiet is no author activity
- * for `staleDays` (a draft: twice that). A nudge is due once; after it, a close at the deadline the nudge itself carried
- * (`close_at`), not one recomputed from today's setting, so lowering `quiet_pr_days` never closes a PR before the date the
- * author was told. A nudge from before `close_at` was recorded falls back to `at` plus the current window. Author activity
- * after the nudge clears it (the caller drops the nudge): nothing is due then.
- */
+/** What a quiet PR is due. Only a human's PR the author is being waited on counts (one waiting on a review is a maintainer's to answer). Quiet: no author activity for `staleDays` (a draft: twice). A nudge is due once; then a close at the nudge's own `close_at` (older nudges: `at` plus the current window), so lowering `quiet_pr_days` never closes before the promised date. Author activity after the nudge clears it. */
 export function prDue(pr: PrRow, nudge: Nudge | undefined, staleDays: number, now: number): "nudge" | "close" | undefined {
   if (pr.author_kind !== "human" || pr.review_requested || (!pr.draft && pr.waiting_on_author === null)) return undefined;
   const window = staleDays * DAY * (pr.draft ? 2 : 1);
@@ -64,23 +47,18 @@ export function prDue(pr: PrRow, nudge: Nudge | undefined, staleDays: number, no
   return !nudge.closed && now >= closes ? "close" : undefined;
 }
 
-/** The date a nudge filed now promises the PR closes: the window in force when it is posted. */
 export const nudgeDeadline = (now: number, staleDays: number, draft: boolean) => now + staleDays * DAY * (draft ? 2 : 1);
 
-// The key the pass has always kept its state under: a nudge already promised keeps its date across the move to Ship.
+// Key kept so promised nudges keep their dates.
 const PR_STATE_KEY = "maintainer_prs";
-/** The PR pass runs at most this often: the quiet windows are days, and each human PR costs several GitHub reads. */
+/** At most this often: each human PR costs several GitHub reads. */
 const PR_EVERY = 60 * MIN;
 interface PrState {
   at?: number;
   repos?: Record<string, { nudged: Record<number, Nudge> }>;
 }
 
-/**
- * One look at every repo with `quiet_pr_days` set (at most hourly): files a nudge or close task for each PR that is due,
- * once, and drops a nudge the author answered or whose PR is gone. A refused filing is retried on the next look. Returns how
- * many tasks were filed.
- */
+/** One look at every opted-in repo: files a nudge or close task once per due PR, drops a nudge the author answered or whose PR is gone; a refused filing retries next look. Returns the tasks filed. */
 export async function prTick(d: { prs: Prs; firePr: FirePr; store: Kv; log: Log; now?: number }): Promise<number> {
   const now = d.now ?? Date.now();
   let state: PrState = {};
@@ -138,8 +116,7 @@ export async function prTick(d: { prs: Prs; firePr: FirePr; store: Kv; log: Log;
   return count;
 }
 
-/** github-mcp's internal read of each repo's open PRs (the repos with `quiet_pr_days` set, which `repos` names), as this module,
- * at most 50 a request: a batch that fails is each of its repos' `error`, the others still read. */
+/** github-mcp's internal read of each repo's open PRs, at most 50 a request; a failed batch sets `error` on its repos, the rest still read. */
 export function contributorPrs(o: { url: string; token: () => string; repos: () => { repo: string; quiet_pr_days: number }[] }): Prs {
   return async (only) => {
     const repos = o.repos().filter((r) => !only || only.includes(r.repo));
@@ -160,10 +137,7 @@ export function contributorPrs(o: { url: string; token: () => string; repos: () 
 export const nudgeText = (t: PrTask) => `This pull request is waiting on its author: ${t.waiting ?? "it is still a draft"}. Still working on this? Push or reply by ${t.close_by} to keep it open.`;
 export const closeText = (repo: string) => `Closed for inactivity. Reopen it if you pick it back up. If the change is still wanted, [file an issue](https://github.com/${repo}/issues/new) describing it.`;
 
-/**
- * Ship's own nudge and close of a quiet PR, as the owner through github's ship routes (the comment and the close those routes
- * allow on the repos ship covers): a nudge is one comment; a close is a comment, then the PR closed. Answers whether it was done.
- */
+/** Ship's own nudge or close of a quiet PR as the owner through github's ship routes: a nudge is a comment; a close is a comment, then the PR closed. */
 export function contributorPrAct(o: { comment: (repo: string, n: number, text: string) => Promise<boolean>; close: (repo: string, n: number) => Promise<boolean> }): FirePr {
   return async (repo, t, opt) => {
     if (t.kind === "nudge") return (await o.comment(repo, t.number, nudgeText(t))) ? "done" : false;

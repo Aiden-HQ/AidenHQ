@@ -6,7 +6,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Store, TakePairCode } from "./store.js";
 
-/** Where a pairing outcome is said: a line per attempt, with the chat's id and no code or token. */
 export type PairLog = { info: (fields: { chatId: number; reason?: TakePairCode | "limited" | "group" }, message: string) => void };
 
 type PairStore = Pick<Store, "ownerChat" | "pairedAt" | "setOwnerChat" | "putPairCode" | "takePairCode">;
@@ -19,16 +18,12 @@ const hash = (code: string) => createHash("sha256").update(code).digest("hex");
 export function createPairing(store: PairStore, now: () => number = Date.now) {
   const wrong = new Map<number, number[]>();
   return {
-    /** A new code; any earlier code stops working. */
     mint(): string {
       const code = randomBytes(16).toString("base64url");
       store.putPairCode(hash(code), now() + CODE_TTL_MS);
       return code;
     },
-    /**
-     * What `code` did for `chatId`. A chat over its wrong-try limit is refused without the code being looked at (and the
-     * code stays live for another chat); an expired code is used up and says `expired`.
-     */
+    /** What `code` did for `chatId`. A chat over its wrong-try limit is refused without the code being looked at; an expired code is used up and says `expired`. */
     redeem(code: string, chatId: number): TakePairCode | "limited" {
       const t = now();
       // Forget chats with no try left in the window, so a chat that guesses once and never returns isn't kept forever.
@@ -45,7 +40,6 @@ export function createPairing(store: PairStore, now: () => number = Date.now) {
       return took;
     },
     paired: (): boolean => Boolean(store.ownerChat()),
-    /** The last pairing's time (ISO), or null: changes when a re-pair finishes. */
     pairedAt: (): string | null => store.pairedAt() ?? null,
   };
 }
@@ -58,10 +52,7 @@ export function seedOwnerChat(store: PairStore, envChatId: string, log: (msg: st
   log("owner chat seeded from env");
 }
 
-/**
- * A Telegram update that is `/start <code>` in a private chat: tries the code and answers. Returns whether the update was a
- * pairing attempt (so it goes no further). Sends are best effort: the code is already used, so a failed send never retries it.
- */
+/** A `/start <code>` update in a private chat: tries the code and answers. Returns whether it was a pairing attempt. Sends are best effort: the code is already used, so a failed send never retries it. */
 export async function handleStart(update: unknown, pairing: Pairing, store: PairStore, send: (chatId: string, text: string) => Promise<unknown>, log?: PairLog): Promise<boolean> {
   const msg = (update as { message?: { text?: unknown; chat?: { id?: unknown; type?: unknown } } })?.message;
   const m = typeof msg?.text === "string" ? /^\/start(?:@\w+)?\s+([A-Za-z0-9_-]{1,64})\s*$/.exec(msg.text) : null;
@@ -77,7 +68,6 @@ export async function handleStart(update: unknown, pairing: Pairing, store: Pair
   const outcome = pairing.redeem(m[1]!, chatId);
   if (outcome !== "paired") {
     log?.info({ chatId, reason: outcome }, "pairing code rejected");
-    // Each refusal says what to do next: wait out the minute, make a new code, or check the code.
     const why =
       outcome === "expired"
         ? "That code expired. Make a new one on the board and tap its link."
@@ -93,7 +83,6 @@ export async function handleStart(update: unknown, pairing: Pairing, store: Pair
   return true;
 }
 
-/** The bot's username, for the t.me deep link (Telegram's getMe). The token never leaves the request. */
 export async function botUsername(token: string): Promise<string> {
   const r = await fetch(`https://api.telegram.org/bot${token}/getMe`, { signal: AbortSignal.timeout(10_000) }).catch(() => null);
   const j = (await r?.json().catch(() => null)) as { ok?: boolean; result?: { username?: unknown } } | null;

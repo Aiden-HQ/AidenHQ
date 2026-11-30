@@ -50,8 +50,10 @@
 // final usage leaves the estimate (an upstream failure) or, for a stream cut or ended without one, what is known used: the
 // input estimate plus the streamed text's tokens, never past the reservation; an answer that began without one
 // is closed as `unsettled` (a hold, not a bill, for the board) and, with a generation id (`gen`), settled from OpenRouter's
-// record of that generation as `interrupted`, at what it billed. A reservation whose kernel died (its `owner`, boot and pid)
-// is closed as `unsettled` at that amount (fail closed) and trued up the same way. A restart lets calls in flight finish in
+// record of that generation as `interrupted`, at what it billed. When no true-up can settle it (the adapter has none, or the
+// call has no generation id), that answer is closed as `estimated` instead: priced at what is known used and marked as an
+// estimate, never a hold for good. A reservation whose kernel died (its `owner`, boot and pid) is closed as `unsettled` at
+// that amount (fail closed) and trued up the same way. A restart lets calls in flight finish in
 // the old kernel (main.ts drain), so the next kernel never closes a live peer's reservation. Past a limit (settled spend)
 // every call is refused, and the owner is told once per limit, period and value (`notifyOwner`); a limit filled only by
 // calls in flight answers a retryable 503 (`spend_held`) instead, recording and telling nothing.
@@ -541,6 +543,15 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     if (other) return other;
     throw fail(400, "unsupported", `the ${a.id} provider doesn't serve ${route}`);
   };
+  /**
+   * Whether a pause is in force for the active provider. A pause stamped for a login generation is ignored once the adapter's
+   * credential is another login (a reconnect): the new login's calls run, and only its own failures pause it. A pause with no
+   * credential (the switch's) stands as before.
+   */
+  function pauseActive(a: Adapter, p: ProviderState["paused"]): p is NonNullable<ProviderState["paused"]> {
+    if (!p) return false;
+    return p.credential === undefined || p.credential === a.credential?.();
+  }
   // CI code review (compile writes it from the ci module's settings): { orgs, models, review } or null.
   const ciConf = watched<CiConf | null>(settingsFile, (j) => (j.ci && typeof j.ci === "object" ? (j.ci as CiConf) : null), null);
   // The limits (settings.spend_day_usd, spend_month_usd, task_usd; compile writes all three). One missing or unreadable is its
@@ -731,11 +742,25 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
    * Pauses inference on the active provider (once: a pause already in force stands) and, for a plan limit or a lost sign-in,
    * tells the owner once.
    */
-  function pause(kind: "quota" | "auth" | "switch", until?: string) {
+  function pause(kind: "quota" | "auth" | "switch", until?: string, credential?: string | null) {
     const s = state();
-    if (s.paused) return;
+    const active = adapters.find((x) => x.id === s.provider);
+    const nowCred = active?.credential?.() ?? null;
+    // A pause belongs to the login it was set under. `credential` is the generation the failing attempt started under, sampled
+    // before it went up (`null` when that login had none: a set saved before generations existed). When the active login is now a
+    // different one (a reconnect happened while it ran), the failure is ignored: a superseded login can neither pause nor clear
+    // the current one's state. Not supplied: this is the current login's own failure, sampled now. A switch carries none and stands.
+    const supplied = credential !== undefined;
+    if (kind !== "switch" && supplied && nowCred !== credential) return;
+    const gen = supplied ? credential : kind === "switch" ? null : nowCred;
+    // A pause already in force stands (a switch's or a metered provider's, or this same login's); one from another login (a
+    // superseded one) is replaced. An unfenced pause (none of either side names a login) stands too, as before. A replacement
+    // keeps an earlier start: parked work that failed under the replaced pause (`wakeParked` at the unpause) still comes back.
+    if (s.paused && (gen === null || s.paused.credential === undefined || s.paused.credential === gen)) return;
     const t = now();
-    states.write({ ...s, paused: { kind, ...(until ? { until } : {}), at: new Date(t).toISOString() } });
+    const from = s.paused ? Date.parse(s.paused.at) : NaN;
+    const at = Number.isFinite(from) ? Math.min(from, t) : t;
+    states.write({ ...s, paused: { kind, ...(until ? { until } : {}), at: new Date(at).toISOString(), ...(gen ? { credential: gen } : {}) } });
     nextProbe = 0;
     log("provider paused", { provider: s.provider, kind, until });
     if (kind === "switch") return;
@@ -746,13 +771,21 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       : `Your ${s.provider} sign-in expired or was revoked, so AidenHQ has paused model calls. Reconnect it on the model step in Settings.`;
     void Promise.resolve(notifyOwner?.(text)).catch((e: Error) => log("pause notice failed", { err: String(e?.message ?? e).slice(0, 300) }));
   }
-  function unpause() {
+  /** Clears the pause, but only one of `credential` when it is named: a late unpause from a superseded login leaves the current
+   * login's pause standing. A pause with no credential (the switch's) clears as before. `was` names the exact pause a probe or the
+   * model step saw before it waited: one replaced since (another login's pause, a legacy pause gone) is left alone. */
+  function unpause(credential?: string, was?: NonNullable<ProviderState["paused"]>) {
     const s = state();
     if (!s.paused) return;
+    // A probe (or the model step) names the pause it saw before waiting: when the state is another pause by then, this answer is
+    // about a pause that is gone and clears nothing. `was` with no credential is a legacy pause's probe, and also must not clear
+    // a newer login's pause.
+    if (was && (s.paused.at !== was.at || s.paused.kind !== was.kind || s.paused.credential !== was.credential)) return;
+    if (!was && credential !== undefined && s.paused.credential !== undefined && s.paused.credential !== credential) return;
     const { paused: _, ...rest } = s;
     states.write(rest);
     nextProbe = 0;
-    log("provider unpaused", { provider: s.provider });
+    log("provider unpaused", { provider: s.provider, ...(s.paused.credential ? { credential: s.paused.credential } : {}) });
     onUnpause(s.paused);
   }
   /** A paused provider (a plan limit or a lost sign-in) is probed every 5 minutes, or first at the vendor's reset time. */
@@ -764,7 +797,9 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     nextProbe = now() + PAUSE_PROBE_MS;
     const a = adapters.find((x) => x.id === s.provider);
     if (!a) return;
-    if ((await a.probe(resolveRole(s, "role:default").model)) === true) unpause();
+    // A probe no longer than a pause's own generation answers for that exact pause: one the owner replaced meanwhile (a reconnect,
+    // another login's failure) is left as it is, legacy pauses included.
+    if ((await a.probe(resolveRole(s, "role:default").model)) === true) unpause(p.credential, p);
   }
   let probing: Promise<void> | undefined;
   const prober = setInterval(() => { probing ??= probePaused().catch((e: Error) => log("pause probe failed", { err: String(e?.message ?? e).slice(0, 200) })).finally(() => (probing = undefined)); }, 30_000);
@@ -1054,7 +1089,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     if (!body || typeof body !== "object" || typeof body.model !== "string") throw fail(400, "bad_request", "a model call needs a model");
     const a = serving(path);
     const st = state();
-    if (st.paused && st.provider === a.id) throw pausedError(a, st.paused);
+    if (st.provider === a.id && pauseActive(a, st.paused)) throw pausedError(a, st.paused!);
     let role;
     try { role = resolveRole(st, body.model); } catch (e) { throw fail(503, "no_pick", (e as Error).message); }
     body.model = role.model;
@@ -1083,7 +1118,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       if (waited) {
         who = await identify(cred, routeKind, ci);
         const now2 = state();
-        if (now2.paused && now2.provider === a.id) throw pausedError(a, now2.paused);
+        if (now2.provider === a.id && pauseActive(a, now2.paused)) throw pausedError(a, now2.paused!);
       }
       await call(req, res, { a, who, cred, body: body as Record<string, unknown> & { model: string }, raw, price, path, routeKind, ci, t0 });
     } finally { release(); }
@@ -1126,10 +1161,13 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     // Settled once, however the call ends: at what the provider billed (usage.cost; tokens x list price if a usage block lacks it,
     // never 0); nothing when the upstream refused before any output or a stream failed in-band (`free`: OpenRouter bills
     // neither; the latter as `stream_error`, so it stays visible); else what is known used (a stream cut or ended without final
-    // usage: the input estimate plus the streamed text's tokens, at most the reservation; a restart: the reservation); an answer that began (2xx) without final usage is closed as `unsettled`, which trueUp settles at
-    // what OpenRouter billed when it has a generation id. An error answer keeps its `upstream_<status>` (the board counts it
-    // as an error) at the input estimate: an error answer carries no output.
+    // usage: the input estimate plus the streamed text's tokens, at most the reservation; a restart: the reservation); an answer
+    // that began (2xx) without final usage and can still be trued up (the adapter has one, and the call has a generation id) is
+    // closed as `unsettled`; one no true-up can settle is closed as `estimated` at the reservation. An error answer keeps its
+    // `upstream_<status>` (the board counts it as an error) at the input estimate: an error answer carries no output.
     live++;
+    // A true-up can still settle a cut-off call only when the adapter reads the vendor's record and the call has its generation id.
+    const mayTrueUp = () => Boolean(a.trueUp) && Boolean(gen);
     const settle = (status: string, u?: Usage, free = false, outChars?: number) => {
       live--;
       // No usage on a stream that began: what is known used (the input sent, the text streamed at 3 chars a token, rounded up),
@@ -1137,7 +1175,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       // output, such as a plan's reasoning, may have been billed) the reservation stays.
       const known = outChars === undefined || !a.trueUp ? hold : Math.min(hold, inUsd + Math.ceil(outChars / 3) * price.out / 1e6);
       const billed = u ? (u.costUsd ?? (u.input * price.in + u.cached * price.cached_in + u.output * price.out) / 1e6) : free ? 0 : up && !up.ok ? inUsd : known;
-      const row = [new Date(now()).toISOString(), String(u?.model || body.model).slice(0, 120), u?.input ?? 0, u?.cached ?? 0, u?.output ?? 0, billed, now() - t0, !u && !free && up?.ok ? "unsettled" : status, gen || null, id];
+      const row = [new Date(now()).toISOString(), String(u?.model || body.model).slice(0, 120), u?.input ?? 0, u?.cached ?? 0, u?.output ?? 0, billed, now() - t0, !u && !free && up?.ok ? (mayTrueUp() ? "unsettled" : "estimated") : status, gen || null, id];
       try { q.settle.run(u?.key ?? id, ...row); } catch { q.settle.run(id, ...row); } // a generation id already used keeps the reservation's key
     };
     let up: Response;
@@ -1195,6 +1233,10 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       } finally { clearTimeout(timer); }
     };
     const hungUp = new Error("the caller hung up");
+    // The login generation this attempt runs under, read before it goes up: a failure that lands after a reconnect is stamped with
+    // the old login, so it never pauses the new one (or, in-band, the one that answered).
+    // `null`: the login that sent this attempt has no generation (a set saved before generations existed).
+    let attemptCred: string | null = null;
     try {
       // A transient refusal (rate limit, "high demand" 502, a reset) is retried with backoff before any byte reaches the caller;
       // an answer that failed before any output (incomplete, nothing sent yet) once, when its error is transient.
@@ -1203,6 +1245,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       let rerun = false;
       for (let n = 0; ; n++) {
         let err: unknown;
+        attemptCred = a.credential?.() ?? null;
         up = undefined as unknown as Response;
         reader = undefined;
         peeked = undefined;
@@ -1244,7 +1287,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
           tk.feed(peeked?.text ?? "");
           const ku = tk.done();
           const g = billable ? genOf(up, peeked?.text ?? "") : "";
-          q.settle.run(held, new Date(now()).toISOString(), String(body.model).slice(0, 120), ku?.input ?? 0, ku?.cached ?? 0, ku?.output ?? 0, spent, now() - t0, billable ? "unsettled" : "stream_error", g || null, held);
+          q.settle.run(held, new Date(now()).toISOString(), String(body.model).slice(0, 120), ku?.input ?? 0, ku?.cached ?? 0, ku?.output ?? 0, spent, now() - t0, billable ? (a.trueUp && g ? "unsettled" : "estimated") : "stream_error", g || null, held);
         }
         const after = retryAfterMs(up?.headers.get("retry-after") ?? null, now());
         // Never sooner than the model's shared cooldown (this answer's own, or one a peer kernel extended).
@@ -1278,7 +1321,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       // A refusal that still carries what the vendor billed (a repair the plan limit cut off after a billed first attempt) settles
       // at that, so the ledger sees the spend; one with nothing billed stays free.
       settle(up.ok ? "stream_error" : `upstream_${up.status}`, classified.usage && { model: classified.usage.model, input: classified.usage.input, cached: classified.usage.cached, output: classified.usage.output, costUsd: classified.usage.costUsd ?? null }, !classified.usage);
-      if (classified.kind === "quota" || classified.kind === "auth") pause(classified.kind, classified.resetAt);
+      if (classified.kind === "quota" || classified.kind === "auth") pause(classified.kind, classified.resetAt, attemptCred);
       throw fail(classified.status, classified.kind, classified.message, { ...(classified.resetAt ? { reset_at: classified.resetAt } : {}), ...(classified.param ? { param: classified.param } : {}) });
     }
     // The generation id is a cut-off call's handle (an Anthropic-format answer's own id is a `msg_` one: the header names it).
@@ -1321,7 +1364,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       const failed = sse ? tap.failure() : undefined;
       if (failed) log("upstream stream error", { model: body.model, gen, reason: failed.reason });
       const named = failed?.data ? a.classify(up.status, failed.data) : undefined;
-      if (named?.kind === "quota" || named?.kind === "auth") pause(named.kind, named.resetAt);
+      if (named?.kind === "quota" || named?.kind === "auth") pause(named.kind, named.resetAt, attemptCred);
       if (failed && RATE_LIMITED.test(failed.reason)) cool(body.model, null);
       if (failed?.inBand && status === "ok") settle("stream_error", u && { ...u, costUsd: 0 }, true);
       else if (failed) settle(status, undefined, false, tap.streamed());
@@ -1483,9 +1526,15 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
 
   /** What /api/v1/provider answers: the active provider, what each role resolves to, whether embeddings are reachable, its state. */
   function providerView() {
-    const s = state(), a = active();
+    const s = state();
+    // Settings reads this on an install with no provider module (to say search is keyword-only): no active adapter is a view with
+    // no provider, no roles and no embeddings, never a refusal.
+    const embeddings = adapters.some((x) => x.routes.includes("embeddings") && !x.unready());
+    let a: Adapter;
+    try { a = active(); } catch { return { provider: s.provider, billing: undefined, roles: {}, embeddings, state: "ready" as const }; }
     const roles = Object.fromEntries((["default", "checker", "advisor", "chat"] as const).map((r) => [r, resolveRole(s, `role:${r}`)]));
-    return { provider: a.id, billing: a.billing, roles, embeddings: adapters.some((x) => x.routes.includes("embeddings") && !x.unready()), state: s.paused && s.paused.kind !== "switch" ? s.paused.kind : "ready" };
+    const p = pauseActive(a, s.paused) ? s.paused : undefined;
+    return { provider: a.id, billing: a.billing, roles, embeddings, state: p && p.kind !== "switch" ? p.kind : "ready" };
   }
 
   /**
@@ -1524,5 +1573,6 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     record(who, { key: u.key, model: u.model, costUsd: u.costUsd ?? 0, input: u.input, cached: u.cached, output: u.output, status: "ok" });
   }
 
-  return { handle, hold, settleHold, charge, pause, unpause, paused: () => state().paused, provider: () => state(), setProvider: (s: ProviderState) => states.write(s), adapter: () => active(), catalog: () => active().catalog(), providerView, db, metricsText, exhausted, dayLimit: () => limitsSet().day, trueUp, spentBy, spentByKey, tokensByKey, refusedByKey, inflight: () => live, ciEnabled: () => Boolean(ciConf()), stop, close: () => { void stop(); db.close(); } };
+  // `paused` is the pause in force for the active provider: one stamped for a superseded login is not (a reconnect left it behind).
+  return { handle, hold, settleHold, charge, pause, unpause, paused: () => { const s = state(), a = adapters.find((x) => x.id === s.provider); return a && pauseActive(a, s.paused) ? s.paused : undefined; }, provider: () => state(), setProvider: (s: ProviderState) => states.write(s), adapter: () => active(), catalog: () => active().catalog(), providerView, db, metricsText, exhausted, dayLimit: () => limitsSet().day, trueUp, spentBy, spentByKey, tokensByKey, refusedByKey, inflight: () => live, ciEnabled: () => Boolean(ciConf()), stop, close: () => { void stop(); db.close(); } };
 }
