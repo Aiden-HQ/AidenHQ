@@ -162,6 +162,7 @@ test("privileged: entries from the closed list only, at most 8 official modules 
   const product = join(here, "../..");
   const priv = JSON.parse(readFileSync(join(product, "modules/marketplace.json"), "utf8")).plugins.map((p) => [p.name, [YAML.parse(readFileSync(join(product, "modules", p.name, "module.yaml"), "utf8")).privileged ?? []].flat()]).filter(([, l]) => l.length);
   for (const [, l] of priv) for (const e of l) assert.ok(PRIVILEGED.includes(e), e);
+  assert.deepEqual(PRIVILEGED, ["speaks-as-owner", "git-credential", "reviewer", "host-metrics"], "only the live entries");
   assert.ok(priv.length <= 8, priv.map(([n]) => n).join(", "));
 });
 test("H4: a module can't take another's network or service name (a link network's, a declared name the kernel resolves)", () => {
@@ -221,6 +222,7 @@ test("legacy lists stay closed: links, root secrets and host variables may only 
   assert.ok(within(LEGACY_SECRETS, was.secrets));
   assert.ok(within(LEGACY_HOST_ENV, was.host));
   assert.deepEqual(OPS_NETWORKS, { ci: "aidenhq-ci" });
+  assert.deepEqual(LEGACY_ENDPOINTS, { "apps-platform": { until: "4c", to: ["apps-mcp"] } });
 });
 test("untrusted app compiles to untrusted: true", () => {
   const [app] = compile(mods, finst(["appmod"])).apps.apps;
