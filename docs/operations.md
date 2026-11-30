@@ -241,6 +241,7 @@ reported as unknown, never as "nothing cached".
 built from a backup with `ops/setup.sh --restore`. Off-host, nightly: [operations/migrate-host.md](operations/migrate-host.md#10-backups-off-host).
 
 Moving a running instance to another host (drain, cold copy, tailnet names, rollback): [operations/migrate-host.md](operations/migrate-host.md).
+Checking a local module with code end to end (fresh install, Engineer apply, upgrade, rollback): [operations/local-module-check.md](operations/local-module-check.md).
 
 ## Task workspaces and disk
 
