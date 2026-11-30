@@ -8,7 +8,9 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createApp } from "../src/app.js";
 import { Paperclip } from "../src/paperclip.js";
 import { Store } from "../src/store.js";
+import { fakeRecords } from "./fake-records.js";
 import { fakeStates } from "./fake-states.js";
+import { stubGlobal, unstubAllGlobals } from "./stubs.js";
 
 const CO = "00000000-0000-4000-8000-000000000001";
 const KEY = "the-boards-kernel-key";
@@ -51,13 +53,15 @@ const fakeFetch = (async (url: URL, init: RequestInit = {}) => {
 }) as unknown as typeof fetch;
 
 describe("a task's page reads its sub-tasks in one kernel call", () => {
-  const app = createApp({ taskStates: fakeStates(), paperclip: new Paperclip("http://kernel", CO, KEY, fakeFetch), store: new Store(":memory:"), log: pino({ level: "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "UTC", session: () => ({ accountId: "owner", role: "admin" as const }) });
+  const app = createApp({ taskStates: fakeStates(), paperclip: new Paperclip("http://kernel", CO, KEY, fakeFetch), store: new Store(":memory:"), records: fakeRecords(), gateway: { url: "http://gateway", token: "t" }, log: pino({ level: "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "UTC", session: () => ({ accountId: "owner", role: "admin" as const }) });
   let port = 0;
   beforeAll(async () => {
     await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
     port = (app.address() as AddressInfo).port;
+    // The kernel's cost report (a global fetch call, not the Paperclip client's): no usage.
+    stubGlobal("fetch", async (url: string) => Response.json(String(url).endsWith("/runs") ? { tasks: [], unattributed: null } : []));
   });
-  afterAll(() => app.close());
+  afterAll(() => (app.close(), unstubAllGlobals()));
   const get = (path: string) =>
     new Promise<any>((resolve, reject) => {
       const req = request({ host: "127.0.0.1", port, method: "GET", path, headers: { host: "localhost:3120" } }, (res) => {
@@ -68,7 +72,6 @@ describe("a task's page reads its sub-tasks in one kernel call", () => {
       req.on("error", reject);
       req.end();
     });
-  const perChild = (c: string[]) => c.filter((x) => /parentId|\/comments$/.test(x) || x.endsWith("/v1/cp/tasks"));
 
   it("the lineage strip: one call for two levels of sub-tasks and each one's latest word", async () => {
     calls.length = 0;
@@ -83,8 +86,9 @@ describe("a task's page reads its sub-tasks in one kernel call", () => {
 
   it("the feature cost: the whole tree in one call", async () => {
     calls.length = 0;
-    await get("/api/issues/WOR-1/feature-cost").catch(() => undefined);
-    expect(perChild(calls).filter((c) => c === "POST /v1/cp/tasks")).toHaveLength(1);
+    const view = await get("/api/issues/WOR-1/feature-cost");
+    expect(view.cost.tasks).toBe(1 + 2 * KIDS);
+    expect(calls.filter((c) => c === "POST /v1/cp/tasks")).toHaveLength(1);
     expect(calls.filter((c) => /issues$/.test(c) || /comments/.test(c))).toEqual([]);
   });
 });

@@ -176,6 +176,7 @@ export class Paperclip {
     if (method !== "GET") {
       this.writes++;
       if (/\/routine/.test(path)) this.cache.delete("routines");
+      for (const k of this.cache.keys()) if (k.startsWith("tree:")) this.cache.delete(k);
     }
     if (method === "GET") return this.client.request<T>(method, path, body || undefined);
     return this.client.request<T>(method, path, body || undefined).finally(() => void this.writes++);
@@ -328,7 +329,12 @@ export class Paperclip {
    * them, in one kernel read (kernel/src/cp.ts: one call for a page, not one per task). `children` has an entry for each task
    * whose sub-tasks were read; `comments` is oldest first.
    */
-  async tree(ids: string[], depth = 1, comments = 0): Promise<{ children: Map<string, Issue[]>; comments: Map<string, Comment[]>; truncated: boolean }> {
+  tree(ids: string[], depth = 1, comments = 0): Promise<{ children: Map<string, Issue[]>; comments: Map<string, Comment[]>; truncated: boolean }> {
+    // Kept briefly (the task drawer polls) and dropped by any write of the board's own.
+    return this.cached(`tree:${ids.join(",")}:${depth}:${comments}`, 5_000, () => this.readTree(ids, depth, comments));
+  }
+
+  private async readTree(ids: string[], depth: number, comments: number): Promise<{ children: Map<string, Issue[]>; comments: Map<string, Comment[]>; truncated: boolean }> {
     const res = await this.fetchImpl(new URL("/v1/cp/tasks", this.kernelUrl), {
       method: "POST", signal: AbortSignal.timeout(60_000),
       headers: { authorization: `Bearer ${this.key}`, "content-type": "application/json" },

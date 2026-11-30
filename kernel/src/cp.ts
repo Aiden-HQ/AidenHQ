@@ -460,23 +460,27 @@ export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, obser
     const children: Record<string, unknown[]> = {}, seen = new Set(roots);
     let level = roots, truncated = false;
     for (let d = 0; d < (depth as number) && level.length; d++) {
-      const lists = await each(level, async (parent) => (await read(`/api/companies/${company}/issues?${new URLSearchParams({ parentId: parent, status: BATCH_STATUS, limit: "200" })}`)).filter((i) => (i as { parentId?: unknown }).parentId === parent));
+      // The asked tasks' own lists must read; a deeper list or a comment preview that fails leaves that branch out.
+      const lists = await each(level, async (parent) => (await read(`/api/companies/${company}/issues?${new URLSearchParams({ parentId: parent, status: BATCH_STATUS, limit: "200" })}`).catch((e) => { if (d === 0) throw e; return []; })).filter((i) => (i as { parentId?: unknown }).parentId === parent));
       const next: string[] = [];
       level.forEach((parent, i) => {
-        children[parent] = lists[i]!;
-        for (const k of lists[i]! as { id: string }[]) {
-          if (seen.has(k.id)) continue;
-          if (seen.size - roots.length >= BATCH_TASKS) truncated = true;
-          else (seen.add(k.id), next.push(k.id));
-        }
+        // Only the tasks admitted under the cap are returned.
+        children[parent] = (lists[i]! as { id: string }[]).filter((k) => {
+          if (seen.has(k.id)) return true;
+          if (seen.size - roots.length >= BATCH_TASKS) return (truncated = true), false;
+          seen.add(k.id);
+          next.push(k.id);
+          return true;
+        });
       });
       level = next;
     }
     const comments: Record<string, unknown[]> = {};
     if (keep) {
       const below = [...seen].filter((t) => !roots.includes(t));
-      const lists = await each(below, async (t) => (await read(`/api/issues/${encodeURIComponent(t)}/comments?order=desc&limit=${keep}`)) as { createdAt?: string; deletedAt?: unknown }[]);
-      below.forEach((t, i) => { comments[t] = lists[i]!.filter((c) => !c.deletedAt).sort((x, y) => (x.createdAt ?? "").localeCompare(y.createdAt ?? "")); });
+      // The newest BATCH_COMMENTS are read, so deleted rows don't hide an older live comment; the newest `keep` live ones are kept.
+      const lists = await each(below, async (t) => (await read(`/api/issues/${encodeURIComponent(t)}/comments?order=desc&limit=${BATCH_COMMENTS}`).catch(() => [])) as { createdAt?: string; deletedAt?: unknown }[]);
+      below.forEach((t, i) => { comments[t] = lists[i]!.filter((c) => !c.deletedAt).sort((x, y) => (y.createdAt ?? "").localeCompare(x.createdAt ?? "")).slice(0, keep).reverse(); });
     }
     const out = Buffer.from(JSON.stringify({ children, comments, truncated }));
     res.writeHead(200, { "content-type": "application/json", "content-length": out.length }).end(out);

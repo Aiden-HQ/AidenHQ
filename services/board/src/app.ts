@@ -2571,7 +2571,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         if (!tasks.length) return { cost: null };
         const ids = [issue, ...tasks].flatMap((i) => [i.id, i.identifier]);
         const [usage, approvals] = await Promise.all([runsOf(report, ids), records.list("recent", { limit: 1000 })]);
-        return { cost: featureCost(issue, tasks, usage.tasks, approvals, Date.now(), truncated) };
+        return { cost: featureCost(issue, tasks, usage.tasks, approvals, Date.now(), truncated || tree.truncated) };
       },
     },
     // Read-only module catalog (compiled config/modules.json), for Settings > Modules.
