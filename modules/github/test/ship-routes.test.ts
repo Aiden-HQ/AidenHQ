@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { OPEN_PRS_QUERY, shipRoutes as routesWith } from "../service/src/ship-routes.ts";
 
 /** Ship's routes with every write's actor the test's own fake GitHub (github-mcp's actorFor picks it in the service). */
-const shipRoutes = (o) => routesWith({ actorFor: async () => ({ rest: o.gh }), ...o });
+const shipRoutes = (o) => routesWith({ actorFor: async () => ({ rest: o.gh, graphql: o.graphql, mutate: o.mutate }), ...o });
 
 test("ship's GitHub calls: its token only, the loop's own calls only, on a repo the fleet works; never a merge", async (t) => {
   const cacheDir = mkdtempSync(join(tmpdir(), "ship-routes-"));
@@ -34,10 +34,8 @@ test("ship's GitHub calls: its token only, the loop's own calls only, on a repo 
   assert.equal((await gh({ method: "POST", path: "/graphql", body: { query: "mutation { mergePullRequest }", variables: { owner: "acme", repo: "app", first: 10 } } })).status, 200);
   for (const first of [undefined, 0, 51, 2.5, "10"]) assert.equal((await gh({ method: "POST", path: "/graphql", body: { variables: { owner: "acme", repo: "app", first } } })).status, 403, `a page size of ${first}`);
   assert.deepEqual(called, ["PUT /repos/acme/app/pulls/1/update-branch", "POST /graphql"]);
-  // A branch is deleted only as an opener's PR branch on that repo, never the default branch or anyone else's.
-  assert.equal((await gh({ method: "DELETE", path: "/repos/acme/app/git/refs/heads/main" })).status, 403);
-  assert.equal((await gh({ method: "DELETE", path: "/repos/acme/app/git/refs/heads/someone-else" })).status, 403);
-  assert.equal((await gh({ method: "DELETE", path: "/repos/acme/app/git/refs/heads/b1" })).status, 200);
+  // Ship asks for no branch delete here: the daily sweep (branch-sweep.ts) is the one path.
+  for (const b of ["main", "someone-else", "b1"]) assert.equal((await gh({ method: "DELETE", path: `/repos/acme/app/git/refs/heads/${b}` })).status, 403, b);
   assert.equal((await gh({ method: "DELETE", path: "/repos/acme/app/issues/1/assignees", body: { assignees: ["dev"] } })).status, 200, "removing an assignee is no branch delete");
   // Traversal: a path that normalises to another branch, or out to another repo, is refused whatever its first segment.
   for (const path of ["/repos/acme/app/git/refs/heads/b1/git/refs/heads/x/../../../../../main", "/repos/acme/app/git/refs/heads/b1/../../../../../../other/repo/git/refs/heads/main", "/repos/acme/app/git/refs/heads/b1/%2e%2e/main", "/repos/acme/app/git/refs/heads/b1/./x"])
@@ -52,7 +50,7 @@ test("ship's GitHub calls: its token only, the loop's own calls only, on a repo 
   // A GET goes out with no body (fetch refuses a GET with one).
   assert.equal(sent[called.indexOf("GET /repos/acme/app/git/trees/main?recursive=1")], undefined, "a GET sends no body");
   // A branch with a slash in the cleanup query (head=owner:feat/x) is allowed: the query never changes the path.
-  assert.equal((await gh({ method: "GET", path: "/repos/acme/app/pulls?state=open&head=acme%3Afeat%2Fx" })).status, 200, "encoded slash in the query");
+  assert.equal((await gh({ method: "GET", path: "/repos/acme/app/pulls?state=open&head=acme%3Afeat%2Fx" })).status, 403, "ship reads no PR list by head any more");
   for (const [method, path, body] of [["POST", "/repos/acme/app/actions/workflows/pr-rebase.yml/dispatches", { ref: "b1", extra: 1, return_run_details: true }],
     ["POST", "/repos/acme/app/actions/workflows/pr-rebase.yml/dispatches", { ref: "main", inputs: { pr: "1" } }],
     ["GET", "/repos/acme/app/actions/workflows/pr-rebase.yml/runs?event=workflow_dispatch&per_page=20"],
@@ -67,7 +65,7 @@ test("ship's GitHub calls: its token only, the loop's own calls only, on a repo 
 // A cleanup decides on the opener's status, then waits for the branch lock: a successor that published and was recorded while it
 // waited owns the PR now, and the close (and the delete) must not run under the earlier task. The close names the task it was
 // decided for, so the route can tell.
-test("a close or branch delete whose PR a successor took over while the lock was held is skipped", async (t) => {
+test("a close whose PR a successor took over while the lock was held is skipped", async (t) => {
   const cacheDir = mkdtempSync(join(tmpdir(), "ship-routes-move-"));
   writeFileSync(join(cacheDir, "pr-tasks.json"), JSON.stringify({ "https://github.com/acme/app/pull/6": { task: "ACME-1", branch: "b6" } }));
   const called = [];
@@ -102,7 +100,6 @@ test("a close or branch delete whose PR a successor took over while the lock was
   const post = (call) => fetch(`http://127.0.0.1:${s2.address().port}/internal/ship/gh`, { method: "POST", headers: { authorization: "Bearer ship" }, body: JSON.stringify(call) });
   assert.equal((await post({ method: "PATCH", path: "/repos/acme/app/pulls/6", body: { state: "closed", expectTask: "ACME-2" } })).status, 200, "the PR's current owner may close it");
   assert.deepEqual(sent, { state: "closed" }, "expectTask is the route's check, never GitHub's");
-  assert.equal((await (await post({ method: "DELETE", path: "/repos/acme/app/git/refs/heads/b6", body: { expectTask: "ACME-1" } })).json()).status, 409, "a delete decided for the earlier task is skipped");
 });
 
 test("a head's check-run list comes from the change feed's fresh snapshot when it holds the PR's rollup; else from GitHub", async (t) => {
@@ -125,4 +122,24 @@ test("a head's check-run list comes from the change feed's fresh snapshot when i
   await gh(list(head)); // no rollup to check it against: GitHub's list
   await gh(list(other), []); // no fresh snapshot of that head
   assert.deepEqual(called, [list(head), list(head), list(other)].map((p) => `GET ${p}`));
+});
+
+test("POST /internal/ship/sweep: ship's token, a repo the fleet works, the push actor's read and compare-and-swap delete", async (t) => {
+  const mutations = [], graphql = [];
+  const routes = shipRoutes({
+    gh: async () => ({ status: 200, body: [] }),
+    graphql: async (_q, vars) => (graphql.push(vars), { data: { repository: { id: "R1", deleteBranchOnMerge: true, defaultBranchRef: { name: "main" },
+      refs: { pageInfo: { hasNextPage: false }, nodes: [{ name: "feat/a", target: { oid: "a1" }, associatedPullRequests: { nodes: [{ number: 1, headRefOid: "a1", isCrossRepository: false }] } }] }, pullRequests: { pageInfo: { hasNextPage: false }, nodes: [] } } } }),
+    mutate: async (name, vars) => (mutations.push([name, vars.input]), { status: 200, body: { data: {} } }),
+    gate: async () => undefined, cacheDir: mkdtempSync(join(tmpdir(), "ship-routes-")),
+    allowed: (repo) => repo === "acme/app", isShip: async (auth) => auth === "Bearer ship",
+  });
+  const s = createServer((req, res) => void routes(req, res).then((done) => done || res.writeHead(404).end()));
+  await new Promise((ok) => s.listen(0, "127.0.0.1", ok));
+  t.after(() => s.close());
+  const sweep = (repo, auth = "Bearer ship") => fetch(`http://127.0.0.1:${s.address().port}/internal/ship/sweep`, { method: "POST", headers: { authorization: auth }, body: JSON.stringify({ repo }) });
+  assert.equal((await sweep("acme/app", "Bearer github")).status, 401);
+  assert.equal((await sweep("other/repo")).status, 403, "a repo the fleet doesn't work");
+  assert.deepEqual(await (await sweep("acme/app")).json(), { deleted: ["feat/a"], kept: [] });
+  assert.deepEqual(mutations, [["UPDATE_REFS", { repositoryId: "R1", refUpdates: [{ name: "refs/heads/feat/a", beforeOid: "a1", afterOid: "0".repeat(40) }] }]]);
 });

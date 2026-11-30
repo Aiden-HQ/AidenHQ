@@ -2,7 +2,7 @@
 // ship's own module token (the kernel vouches for it, GET /v1/whoami): the owner's sign-in stays here. Every route is ship's alone:
 //   POST /internal/ship/gh       {method, path, body?, deadline?} -> {status, body} | {thrown: {message, cause}}: one GitHub call,
 //                                background, from a fixed list (the loop's reads, check re-runs, update-branch, closing an abandoned
-//                                PR and deleting its branch, its comment), on a repo the fleet merges in. No merge. Each write goes as
+//                                PR, its comment), on a repo the fleet merges in. No merge. Each write goes as
 //                                the actor its row's op picks (client.ts actorFor: the App where installed and permitted, else the
 //                                owner); its REST reads as the App where the App can read the repo (client.ts readerFor), and a head's
 //                                check-run list (filter=latest) from the change feed's snapshot while it is fresh (feed.ts checkRuns)
@@ -10,6 +10,7 @@
 //                                POST /graphql is OPEN_PRS_QUERY with ship's {owner, repo, after}, never a query of ship's, read as the
 //                                repo's merge actor (its merge and repair decisions read mergeStateStatus and code-owner reviewers as
 //                                GitHub shows them to the identity that merges).
+//   POST /internal/ship/sweep    {repo} -> {deleted, kept}: the daily branch sweep (branch-sweep.ts), the only branch delete ship asks for
 //   POST /internal/ship/verdict  {repo, number, head} -> code review's verdict for that head (review-gate.ts; null: not gated)
 //   POST /internal/ship/decision {repo, number, head, pr?, main?} -> a PR's round decision (merges.ts decision: decide with ship's
 //                                context); `pr` and `main` are the list read's node and default branch (OPEN_PRS_QUERY), so the
@@ -17,6 +18,7 @@
 //   GET  /internal/ship/openers  -> pr-tasks.json: which task opened each PR
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { withBranch } from "./branch-lock.ts";
+import { sweep } from "./branch-sweep.ts";
 import { readPrTasks } from "./pr-tasks.ts";
 import { commentsAsk, type CommentsAsk } from "./member-comments.ts";
 import type { ReviewGate } from "./review-gate.ts";
@@ -36,16 +38,13 @@ const CALLS: [string, RegExp, ((b: Json) => boolean)?, Op?][] = [
   ["GET", new RegExp(`^/repos/${REPO}/actions/runs/\\d+/jobs$`)],
   ["GET", new RegExp(`^/repos/${REPO}/pulls/\\d+$`)],
   // A close carries the task it was decided for (expectTask): the route re-reads ownership under the branch lock and skips a PR a
-  // successor took over while the cleanup waited (a delete carries it too).
+  // successor took over while the cleanup waited.
   ["PATCH", new RegExp(`^/repos/${REPO}/pulls/\\d+$`), (b) => b?.state === "closed" && Object.keys(b).every((k) => k === "state" || k === "expectTask") && (b.expectTask === undefined || typeof b.expectTask === "string"), "pr"],
   ["POST", new RegExp(`^/repos/${REPO}/issues/\\d+/comments$`), (b) => typeof b?.body === "string" && Object.keys(b).length === 1, "issue"],
-  ["DELETE", new RegExp(`^/repos/${REPO}/git/refs/heads/[\\w./-]+$`), undefined, "push"],
   ["PUT", new RegExp(`^/repos/${REPO}/pulls/\\d+/update-branch$`), undefined, "update_branch"],
   ["GET", new RegExp(`^/repos/${REPO}/compare/[0-9a-f]{4,40}\\.\\.\\.[0-9a-f]{4,40}$`)],
-  // The cleanups' own reads before a branch delete: the ref's current tip, and every open PR on the branch (a moved tip or any
-  // open PR keeps it; a failed read keeps it too).
+  // A branch's current tip (a workflow dispatch's ref, actions.ts).
   ["GET", new RegExp(`^/repos/${REPO}/git/ref/heads/[\\w./-]+$`)],
-  ["GET", new RegExp(`^/repos/${REPO}/pulls\\?state=open&head=[\\w%:./-]+$`)],
   // A PR off the default branch (a release, a former default): its own base's head, for the rebase wake.
   ["GET", new RegExp(`^/repos/${REPO}/branches/[\\w./-]+$`)],
   ["GET", new RegExp(`^/repos/${REPO}/check-runs/\\d+$`)],
@@ -78,7 +77,8 @@ export function shipRoutes(o: {
   /** A head's latest check runs in REST's shape from the change feed's snapshot, or undefined when it has no fresh read of them. */
   checkRuns?: (repo: string, sha: string) => Json[] | undefined;
   /** One write attempt's actor for `op` on `repo` (client.ts actorFor): the App where installed and permitted, else the owner. */
-  actorFor: (repo: string, op: Op) => Promise<{ rest: Gh }>;
+  actorFor: (repo: string, op: Op) => Promise<{ rest: Gh; graphql: (query: string, vars: Record<string, unknown>) => Promise<Json>; mutate: (name: "UPDATE_REFS", vars: Record<string, unknown>) => Promise<{ status: number; body: any }> }>;
+  log?: (msg: string, f?: Record<string, unknown>) => void;
   /** Whether the fleet works this repo (git-auth.ts mergeable): ship's calls reach no other. */
   allowed: (repo: string) => boolean;
   /** Whether a bearer is the ship module's own token (undefined: the kernel couldn't say now). */
@@ -123,19 +123,12 @@ export function shipRoutes(o: {
         const call = dotted ? undefined : CALLS.find(([m, re]) => m === method && re.test(String(path)));
         const repo = read ? `${String(v.owner)}/${String(v.repo)}` : call ? String(path).match(call[1])![1]! : "";
         if ((!call && !read) || (call?.[2] && !call[2](b.body)) || !o.allowed(repo) || (read && ((v.after != null && typeof v.after !== "string") || !Number.isInteger(v.first) || (v.first as number) < 1 || (v.first as number) > 50))) return send(res, 403, { error: `ship may not call ${String(method)} ${String(path).slice(0, 200)}` }), true;
-        // A branch is deleted only as an abandoned PR's: one pr-tasks.json names as an opener's head branch on this repo, never the default.
-        if (method === "DELETE" && String(path).includes("/git/refs/heads/")) {
-          // The path is exactly an opener's branch on this repo, compared whole (never a prefix or a normalised form).
-          const branch = Object.entries(readPrTasks(o.cacheDir)).find(([url, t]) => url.startsWith(`https://github.com/${repo.toLowerCase()}/pull/`) && path === `/repos/${repo}/git/refs/heads/${t.branch}`)?.[1].branch;
-          const def = branch ? (await o.gh("GET", `/repos/${repo}`, undefined, { background: true })).body?.default_branch : undefined;
-          if (!branch || !def || def === branch) return send(res, 403, { error: `ship may delete only an opener's PR branch, never the default branch` }), true;
-        }
         // `expectTask` is the route's own re-check of ownership, never GitHub's: it is stripped before the call goes out.
         const { expectTask, ...sent } = read ? {} : (b.body ?? {});
         const body = read ? { query: OPEN_PRS_QUERY, variables: { owner: String(v.owner), repo: String(v.repo), after: v.after ?? null, first: v.first } } : b.body === undefined ? undefined : sent;
-        // A close or a branch delete runs under this service's per-branch lock (branch-lock.ts), the one the publish holds around its
-        // push and its ownership write. A cleanup in the gap between them would otherwise close or delete what a successor just pushed.
-        const branch = String(path).match(/\/git\/refs\/heads\/(.+)$/)?.[1] ?? (method === "PATCH" && b.body?.state === "closed" ? await prBranch(repo, Number(String(path).split("/").at(-1))) : undefined);
+        // A close runs under this service's per-branch lock (branch-lock.ts), the one the publish holds around its push and its
+        // ownership write. A cleanup in the gap between them would otherwise close what a successor just pushed.
+        const branch = method === "PATCH" && b.body?.state === "closed" ? await prBranch(repo, Number(String(path).split("/").at(-1))) : undefined;
         // The check-run list the recovery reads (filter=latest, a full head sha): the feed read the same list, so its snapshot answers.
         // Page one only, answered whole (every run, so the reader asks no second page): a listing never mixes the two sources.
         const listed = method === "GET" ? /^\/repos\/[\w.-]+\/[\w.-]+\/commits\/([0-9a-f]{40})\/check-runs\?filter=latest&per_page=100&page=1$/.exec(String(path)) : null;
@@ -145,14 +138,12 @@ export function shipRoutes(o: {
         // A write goes as its row's op's actor; the open-PR read as the repo's merge actor (it decides merges); other reads as the client picks.
         const op: Op | undefined = read ? "merge" : call?.[3];
         const run = async () => (op ? (await o.actorFor(repo, op)).rest : o.gh)(method, path, body, { background: true, ...(typeof deadline === "number" ? { deadline } : {}) });
-        if (branch && (method === "DELETE" || (method === "PATCH" && b.body?.state === "closed"))) {
+        if (branch) {
           /** Ownership as pr-tasks.json has it once the lock is ours: a successor that published and was recorded while this cleanup
            *  waited is the PR's task now, and its PR is not the earlier task's to close (the head is unchanged, so no tip read can say so). */
           const moved = (expect: unknown) => {
             if (typeof expect !== "string") return false;
-            const rows = Object.entries(readPrTasks(o.cacheDir)).filter(([u, t]) => (method === "DELETE"
-              ? u.startsWith(`https://github.com/${repo.toLowerCase()}/pull/`) && t.branch === decodeURIComponent(branch)
-              : u === `https://github.com/${repo.toLowerCase()}/pull/${String(path).split("/").at(-1)}`));
+            const rows = Object.entries(readPrTasks(o.cacheDir)).filter(([u]) => u === `https://github.com/${repo.toLowerCase()}/pull/${String(path).split("/").at(-1)}`);
             return rows.some(([, t]) => t.task !== expect);
           };
           try {
@@ -171,6 +162,16 @@ export function shipRoutes(o: {
           const cause = (e as { need?: { cause?: string } }).need?.cause ?? (e as { cause?: unknown }).cause;
           return send(res, 200, { thrown: { message: String((e as Error).message ?? e).slice(0, 500), ...(typeof cause === "string" ? { cause } : {}) } }), true;
         }
+      }
+      if (op === "sweep") {
+        const repo = String(b.repo);
+        if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !o.allowed(repo)) return send(res, 403, { error: `ship may not sweep ${repo.slice(0, 200)}` }), true;
+        // The push actor reads and deletes: one identity for the whole sweep (docs/design/github-identity.md).
+        try {
+          const actor = await o.actorFor(repo, "push");
+          return send(res, 200, await sweep(repo, { graphql: actor.graphql, actor: { rest: actor.rest, mutate: actor.mutate }, log: o.log })), true;
+        }
+        catch (e) { return send(res, 200, { thrown: { message: String((e as Error).message ?? e).slice(0, 500) } }), true; }
       }
       if (op === "verdict") return send(res, 200, (await o.gate(String(b.repo), Number(b.number), String(b.head))) ?? null), true;
       if (op === "decision" && o.decision) {

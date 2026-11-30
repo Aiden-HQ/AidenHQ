@@ -1798,11 +1798,12 @@ export function createService(o: Options) {
 
   /**
    * Create org/name, private, with a README: only for an approved create_repo (the one caller). Naming, adding or detecting a
-   * repo never creates one. "exists" when GitHub says the name is taken.
+   * repo never creates one. "exists" when GitHub says the name is taken. A repo created here is the fleet's: it opts in to
+   * GitHub's "Automatically delete head branches", which is also Ship's branch sweep's opt-in (branch-sweep.ts).
    */
   async function createRepo(s: ReturnType<typeof slugOf>): Promise<"exists" | "created"> {
     // create_repo asks no App permission (OPS): the owner's, by the rule.
-    const r = await (await access.actorFor({ org: s.org }, "create_repo")).rest("POST", `/orgs/${s.org}/repos`, { name: s.name, private: true, auto_init: true });
+    const r = await (await access.actorFor({ org: s.org }, "create_repo")).rest("POST", `/orgs/${s.org}/repos`, { name: s.name, private: true, auto_init: true, delete_branch_on_merge: true });
     if (r.status === 201) return "created";
     if (r.status === 422 && /already exists/i.test(JSON.stringify(r.body?.errors ?? r.body?.message ?? ""))) return "exists";
     throw fail(502, `couldn't create ${s.slug}: GitHub said ${r.status} ${r.body?.message ?? ""}`.trim());

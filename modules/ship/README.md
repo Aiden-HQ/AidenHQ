@@ -57,6 +57,13 @@ The Fleet page (Fleet sidebar, a module view the `ship` connection serves as `ui
   `github.enqueue` where the branch has a merge queue (a queue removal maps to `fix_ci`, `repair`, one re-enqueue or a hold).
   Every write is a kernel record bound to the head, tiered in code; github refuses it when the head moved or ship is paused.
   The task closes once the PR reads merged.
+- **Branch sweep.** Once a day (not on events; the last run is kept in `loop.json`, since every apply restarts ship), for each repo
+  ship works, github deletes the head branches of closed or merged PRs when that loses nothing. A repo opts in with GitHub's own
+  "Automatically delete head branches" (repos the fleet creates have it on); with it off, nothing is read past one query. A branch
+  goes only when it is in the repo itself (never a fork's), not the default branch, no open PR uses it as a head or a base, and its
+  tip is the head of a closed or merged PR from it. The delete is bound to that tip (a compare-and-swap) after the open PRs are read
+  again under the branch lock, so a push or a new PR in between keeps it. GitHub keeps the PR's head (`refs/pull/<n>/head`, "Restore
+  branch"), so nothing is lost. Ship's close of an abandoned PR deletes nothing itself.
 - **Report.** One comment per PR (marker `<!-- aidenhq-ship -->`), edited in place, written by code in fixed sentences: posted
   whenever its status changes (waits included), so a quiet PR is never read as stuck; a PR the fleet opened for a task gets
   one only when a person must act.

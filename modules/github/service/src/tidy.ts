@@ -1,7 +1,7 @@
 // The code host's tidying (W11, the codehost half; the runner's pruneReviewedRefs, moved): a job's head the service kept in its cache
 // clone (refs/ws/<task>/<branch>, which outlives the task's workspace; fromWorkspace notes each in an index with the date) is dropped
-// after REVIEWED_RETENTION_DAYS, and so is a note whose ref is already gone. Nothing else deletes them; a merged PR's branch stays
-// GitHub's to delete.
+// after REVIEWED_RETENTION_DAYS, and so is a note whose ref is already gone. Nothing else deletes them; a merged or closed PR's branch is
+// Ship's daily sweep's to delete (branch-sweep.ts).
 //
 // Started by main.ts.
 // Not ported: closeReviewedTasks. It closes the owner's own review-request tasks, which the kernel's POST /v1/tasks/:task/close
