@@ -240,8 +240,8 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
   const title = useNeedTitle();
   // After a failed install the owner can try again: a fresh plan, read and confirmed again.
   const [retrying, setRetrying] = useState(false);
-  // An installed marketplace module whose services build from its source is planned again: saving its images again (a new
-  // version, or an image this host lost). Its finished install is over; a save under way shows where it stands.
+  // An installed marketplace module whose services build from its source is planned again: an update to the source its
+  // marketplace lists now. Its finished install is over; an update under way shows where it stands.
   const resave = m.installed && Boolean(m.builds?.length);
   const stage = retrying || (resave && shown?.state === "active") ? undefined : shown;
   const [state, setState] = useState<PlanState>({ kind: "loading" });
@@ -303,7 +303,7 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
   };
   const when = whenOf(m);
   return (
-    <Dialog open onClose={onClose} title={`${resave && !stage ? "Save images: " : m.installed || stage ? "" : "Install "}${titleOf(m.name)}`} wide actions={<Footer m={m} stage={stage} resave={resave} onRetry={shown?.state === "failed" && !retrying ? () => setRetrying(true) : undefined} busy={busy} ready={ready} stale={stale} missing={missing[0]} title={title} onClose={onClose} install={install} />}>
+    <Dialog open onClose={onClose} title={`${resave && !stage ? "Update " : m.installed || stage ? "" : "Install "}${titleOf(m.name)}`} wide actions={<Footer m={m} stage={stage} resave={resave} onRetry={shown?.state === "failed" && !retrying ? () => setRetrying(true) : undefined} busy={busy} ready={ready} stale={stale} missing={missing[0]} title={title} onClose={onClose} install={install} />}>
       <div className="lib-dialog">
         <div className="lib-dialog-meta">
           <Tag tone={TIER_TONE[m.tier]}>{TIER_WORD[m.tier]}</Tag>
@@ -377,7 +377,7 @@ function Footer({ m, stage, resave, onRetry, busy, ready, stale, missing, title,
   return (
     <>
       <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
-      {missing ? <a className="btn primary" href={connectHref(missing, m.id)}>{connectWord(missing)} {title(missing)} first</a> : <button className="btn primary" disabled={!ready} onClick={() => void install()}>{busy ? (resave ? "Saving…" : "Installing…") : stale ? "Continue" : resave ? "Save these images" : "Install"}</button>}
+      {missing ? <a className="btn primary" href={connectHref(missing, m.id)}>{connectWord(missing)} {title(missing)} first</a> : <button className="btn primary" disabled={!ready} onClick={() => void install()}>{busy ? (resave ? "Updating…" : "Installing…") : stale ? "Continue" : resave ? "Update" : "Install"}</button>}
     </>
   );
 }

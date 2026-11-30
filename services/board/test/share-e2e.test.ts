@@ -26,6 +26,8 @@ import { createSettingsChanges } from "../../../kernel/src/settings-change.ts";
 import { createSharing, vaultValues } from "../../../kernel/src/module-share.ts";
 import { createService } from "../../../modules/github/service/src/service.ts";
 import { compile, writeKinds } from "../../../scripts/modules.ts";
+import { contextHash } from "../../../scripts/compiler/services.ts";
+import { checkout as checkoutTree } from "../../../scripts/compiler/sources.ts";
 import { githubWrites } from "../../../modules/github/test/fake-github-writes.ts";
 
 const repoRoot = join(import.meta.dirname, "../../..");
@@ -296,7 +298,7 @@ describe("sharing a local module (V4)", () => {
     await expect(writes.fileKernel("github.publish_module", { args, task: "t1", requester: SETTINGS })).rejects.toMatchObject({ status: 403 });
   });
 
-  it("shares a module's code: its service's build folder, scanned; an importer builds it only once its owner saves the image", async () => {
+  it("shares a module's code: its service's build folder, scanned; an importer builds it only from the source its owner saved", async () => {
     // An executable file in a build folder can't travel as it is (a share carries no modes): a finding, not a quiet change.
     chmodSync(join(src, "modules/notes/web/run.sh"), 0o755);
     commitInstance({}, "executable");
@@ -313,16 +315,16 @@ describe("sharing a local module (V4)", () => {
     expect([r.state, r.outcome?.ok]).toEqual(["done", true]);
     const head = tip(market);
     expect(git(gh(market), "show", `${head}:notes/web/src/main.ts`)).toBe("console.log('notes');");
-    // The importer: its compile never builds; the service runs only as a digest its owner saved (the Library's build).
+    // The importer: its compile never builds; the service builds in a box only from the source its owner saved.
     const inst = mkdtempSync(join(root, "importer-"));
-    const at = (images?: Record<string, string>) => YAML.stringify({ product: "0".repeat(40), modules: ["core", { id: "notes@acme", sha: head, source: { url: gh(market), path: "notes" }, ...(images ? { images } : {}) }], marketplaces: [{ name: "acme", source: { source: "url", url: gh(market) }, sha: head }], settings: { timezone: "UTC", owner_name: "Sam", owner_email: "me@example.com" } });
+    const at = (inputs?: Record<string, string>) => YAML.stringify({ product: "0".repeat(40), modules: ["core", { id: "notes@acme", sha: head, source: { url: gh(market), path: "notes" }, ...(inputs ? { inputs } : {}) }], marketplaces: [{ name: "acme", source: { source: "url", url: gh(market) }, sha: head }], settings: { timezone: "UTC", owner_name: "Sam", owner_email: "me@example.com" } });
     const fetch = { cacheDir: mkdtempSync(join(root, "sources-")) };
     writeFileSync(join(inst, "instance.yaml"), at());
-    expect(() => compile(join(repoRoot, "scripts/test/fixtures/mods"), inst, { fetch })).toThrow(/runs only as the image digest you save: install notes, or save its images again, from the Library/);
-    const saved = `sha256:${"a".repeat(64)}`;
+    expect(() => compile(join(repoRoot, "scripts/test/fixtures/mods"), inst, { fetch })).toThrow(/runs only the source you saved, and none is saved: install notes, or update it, from the Library/);
+    const saved = contextHash(join(checkoutTree({ url: gh(market), path: "notes", sha: head, owned: true }, fetch), "web"));
     writeFileSync(join(inst, "instance.yaml"), at({ web: saved }));
     const out = compile(join(repoRoot, "scripts/test/fixtures/mods"), inst, { fetch });
-    expect(out.localBuilds.builds.map((b) => [b.service, b.context, b.from, b.digest])).toEqual([["notes-web", "notes/web", { url: gh(market), sha: head }, saved]]);
+    expect(out.localBuilds.builds.map((b) => [b.service, b.context, b.from, b.hash])).toEqual([["notes-web", "notes/web", { url: gh(market), sha: head }, saved]]);
     expect(out.compose.services["notes-web"]).toMatchObject({ image: out.localBuilds.builds[0]!.tag, pull_policy: "never" });
   });
 });

@@ -82,32 +82,33 @@ The importer adds the marketplace (`marketplaces:` with the repo and a commit) a
 third-party module (tier `unlisted`, or `verified`/`community` when the library index lists exactly that commit), and its
 routines are created paused. An install from the board's Library resumes exactly that module's routines once the apply lands.
 
-### A module with services: run only a Saved digest
+### A module with services: run only the source the owner saved
 
 No third-party code is built or run on the importer's host. A marketplace module's `build:` service is built in the gVisor
-build box ([sandboxing.md](sandboxing.md) "Build box") from the module's pinned commit, and it runs only as the image digest
-the importer's owner saved:
+build box ([sandboxing.md](sandboxing.md) "Build box") from the module's pinned commit. It runs only from the source the
+importer's owner saved: the pinned commit and each build folder's content hash (the artifact record's `input`, minus the
+builder). Any build of exactly that source may run; the output digest is recorded for audit only.
 
-1. **Preview.** The Library's plan (`settings-change.ts` `libraryPlan`) compiles the install to find the services that will run,
-   then builds each one in a box, or finds it already
-   built (`kernel/src/local-images.ts` `previewImages`). Each line names the exact image the service will run:
-   ``service web: runs image sha256:…, built in a build box from its commit …``. A first build can outlast the board's
-   request. The plan then answers "open it again in a few minutes" while the build goes on.
-2. **Save.** The install writes the digests into the module's pin, `modules: - { id, sha, source, images: { web: sha256:… } }`.
-   The plan digest the owner's Save binds covers those lines. A build that came out different before the Save (another
-   digest) moves the plan, and the Save is refused (409): he reads the new plan and saves again.
-3. **Run.** Compile refuses a marketplace `build:` service with no saved digest. It names the tag compose runs and the
-   saved digest in `config/local-builds.json`. Before the switch, the apply requires that tag to be present here as exactly
-   the saved digest. It never builds one, since a new build is another image. The apply planner refuses a commit that
-   starts running any other image (`savedImageProblems`), by a moved pin, a new digest or a setting that turns a service on. A saved digest that is new or changed in instance.yaml is an `owner`
-   line (`authority.ts` `imageChanges`): whoever files it, the owner decides after the AI reviewer.
-4. **Again.** A new version of the module, or an image this host lost (a new host, a pruned image), needs a fresh Save.
-   The module's page links to the Library's dialog ("Save its images"). It builds at the commit the marketplace lists now,
-   shows what changes and the new digests, and saves them. Its routines stay as the owner left them. The built image is kept (labelled `aidenhq.keep`, and named by
-   the last two generations' `local-builds.json`), so a retry or a rollback needs no rebuild.
+1. **Preview.** The Library's plan (`settings-change.ts` `libraryPlan`) hashes each build folder at the commit it would
+   install. That covers every service the module declares, so one a setting turns on later is saved too. Each line names
+   the exact source: ``service web: builds and runs source 1a2b3c4d5e6f from its commit …, in a build box``. Nothing is
+   built to preview it.
+2. **Save.** The install writes the hashes into the module's pin: `modules: - { id, sha, source, inputs: { web: <hash> } }`.
+   The plan digest the owner's Save binds covers those lines.
+3. **Run.** Compile refuses a marketplace `build:` service whose folder doesn't hash to the saved input. The apply then
+   builds it in a box before the switch (`ensureLocalImages`), as it does the instance's own services. A saved input that
+   is new or changed in instance.yaml is an `owner` line (`authority.ts` `inputChanges`): whoever files it, the owner
+   decides after the AI reviewer. The owner's own Library Save is that decision.
+4. **Rebuilt, no tap.** A product release that moves the builder, a new host or a pruned image rebuilds from the same saved
+   source with no owner tap. The module's page notes it: "Rebuilt here from that source …" (`rebuilt.json`, written by
+   the apply into the board's state folder).
+5. **A new source.** A new version needs a fresh Save. The module's page links to the Library's dialog ("Check for an
+   update"). It plans the commit the marketplace lists now and shows what changes: the new sources, the authority diff and
+   any module its new `requires` turn on. Its routines stay as the owner left them. A module the marketplace no longer
+   lists keeps running what was saved.
 
 An untrusted third-party module (the default for one from a marketplace) may carry such services too. They get a module
-service's usual isolation (its own network, no host mounts), and nothing runs until the owner saves its digest. It still
+service's usual isolation (its own network, no host mounts), and they run only from the source its owner saved. It still
 may not declare connections. Apps from a remote source stay unsupported.
 
 ## New installs

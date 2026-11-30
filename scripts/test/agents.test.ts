@@ -52,7 +52,7 @@ test("the role template compiles as a local agent: its designed grants, its rout
 });
 
 test("local modules: every manifest key outside the allowlist fails", () => {
-  for (const k of ["prompts", "default_grants", "connections", "roles", "writes", "settings", "contributes", "jobcaps", "check_jobs", "services", "apps", "privileged", "isolation", "skills"]) {
+  for (const k of ["prompts", "default_grants", "connections", "roles", "writes", "settings", "contributes", "jobcaps", "check_jobs", "apps", "privileged", "isolation", "skills"]) {
     assert.throws(() => compile(product, withAgents({ x: { manifest: { [k]: {} } } })), new RegExp(`local module x: ${k} isn't allowed|module x: ${k}\\S* .*is the product's own`), k);
   }
   // Nor on one of its agents: roles, isolation, jobcaps, delegate_to and the like are new authority.

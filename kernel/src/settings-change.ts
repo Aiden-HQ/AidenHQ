@@ -25,8 +25,8 @@ import { MEMORY_MAX, compile, numberBounds } from "../../scripts/modules.ts";
 import { loadInputs } from "../../scripts/compiler/inputs.ts";
 import { hostFetch, LIBRARY as LIBRARY_MARKET, LIBRARY_PATH, LIBRARY_URL, remoteModules, withLibrary } from "../../scripts/compiler/sources.ts";
 import { libraryAuthority, planDigest, type LibraryAuthority, type Tuple } from "./library-plan.ts";
-import { composeKey, type LocalBuild, type LocalBuilds } from "../../scripts/compiler/services.ts";
-import { authorityDiff, imageLine } from "../../scripts/compiler/authority.ts";
+import { remoteBuild } from "../../scripts/compiler/services.ts";
+import { authorityDiff, inputLine } from "../../scripts/compiler/authority.ts";
 import { BUILDER_IMAGE } from "../../services/computer/builder.ts";
 import type { Write } from "./apply.ts";
 import type { Requester } from "./records.ts";
@@ -249,9 +249,9 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       return;
     }
     case "module": {
-      only(c, ["kind", "name", "on", "sha", "source", "images"]);
-      // Its services' image digests: only the Library's plan writes them, from its own build (libraryPlan).
-      if (c.images !== undefined && !(c.sha !== undefined && isMap(c.images) && Object.values(c.images).every((v) => typeof v === "string" && /^sha256:[0-9a-f]{64}$/.test(v)))) refuse("images are a pinned third-party module's saved image digests");
+      only(c, ["kind", "name", "on", "sha", "source", "inputs"]);
+      // The source each of its services builds from: only the Library's plan writes it, from the module's tree (libraryPlan).
+      if (c.inputs !== undefined && !(c.sha !== undefined && isMap(c.inputs) && Object.values(c.inputs).every((v) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v)))) refuse("inputs are a pinned third-party module's saved build inputs");
       if (c.name === "kernel" || typeof c.on !== "boolean") refuse("a module is turned on or off");
       // An install from the Library: a third-party module on, pinned at the commit its plan read (the per-module pin).
       if (c.sha !== undefined && !(c.on && String(c.name).includes("@") && SHA.test(String(c.sha)))) refuse("sha pins a third-party module (name@marketplace) as it is turned on");
@@ -404,7 +404,7 @@ const PATHS: Record<string, (ch: Change, localOf: LocalOf) => string[]> = {
   routine: () => ["instance.yaml"],
   pin: () => ["instance.yaml"],
   // Only the Library's own plan writes it (libraryPlan); checkTyped has no case for it, so no typed change files it.
-  images: () => ["instance.yaml"],
+  inputs: () => ["instance.yaml"],
   marketplace: () => ["instance.yaml"],
   grants: () => ["instance.yaml"],
   rules: (ch, localOf) => [localOf(ch.agent) ? `modules/${localOf(ch.agent)}/agents/${ch.agent}/AGENTS.md` : `agents/${ch.agent}.md`],
@@ -482,7 +482,7 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         const bare = ch.name.split("@")[0]!;
         const s = seq("modules");
         const i = s.items.findIndex((x) => entryName(x) === bare);
-        if (ch.on && i < 0) s.items.push(doc.createNode(ch.sha ? { id: ch.name, sha: ch.sha, ...(ch.source ? { source: ch.source } : {}), ...(ch.images ? { images: ch.images } : {}) } : ch.name));
+        if (ch.on && i < 0) s.items.push(doc.createNode(ch.sha ? { id: ch.name, sha: ch.sha, ...(ch.source ? { source: ch.source } : {}), ...(ch.inputs ? { inputs: ch.inputs } : {}) } : ch.name));
         if (!ch.on && i >= 0) s.items.splice(i, 1);
         // modules_removed: a default module the owner turned off stays off across upgrades; turning it on takes it off the list.
         const removed = seq("modules_removed");
@@ -493,12 +493,13 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         yamlTouched = true;
         break;
       }
-      case "images": {
-        // The Library's save of an installed marketplace module's images: its tuple (the listing's now) and their digests.
+      case "inputs": {
+        // The Library's update of an installed marketplace module that builds services: its tuple (the listing's now) and the
+        // source each service builds from.
         const s = seq("modules");
         const i = s.items.findIndex((x) => entryName(x) === ch.name.split("@")[0]);
         if (i < 0) refuse(`${ch.name} isn't listed in instance.yaml modules:`);
-        s.items[i] = doc.createNode({ id: entryId(s.items[i]), sha: ch.sha, source: ch.source, images: ch.images });
+        s.items[i] = doc.createNode({ id: entryId(s.items[i]), sha: ch.sha, source: ch.source, inputs: ch.inputs });
         yamlTouched = true;
         break;
       }
@@ -622,11 +623,6 @@ export type SettingsDeps = {
   provider?: () => string;
   /** The module providing provider `id` (config/providers.json), or undefined: read here and again at the apply (apply.ts). */
   providerModule?: (id: string) => string | undefined;
-  /**
-   * The Library's build of a marketplace module's images (local-images.ts previewImages, in a build box): each image's digest
-   * by tag. Throws while a build is still running, for the owner to open the plan again.
-   */
-  images?: (plan: LocalBuilds) => Promise<Record<string, string>>;
   log?: (msg: string, f?: Record<string, unknown>) => void;
 };
 
@@ -763,9 +759,10 @@ export function createSettingsChanges(d: SettingsDeps) {
    * The Library's install plan of a catalog entry (`name`, or `name@marketplace`): the instance at main with the install written
    * in (the module on, a third-party one pinned at the commit the catalog lists), compiled as this host compiles it, and what it
    * hands out (library-plan.ts), bound by a digest. `settings`: values for its settings with no default, asked in the dialog.
-   * A marketplace module whose services build from its source: each one is built in a build box from that commit first, and
-   * the plan names the exact image digest it will run as, which the install saves; an installed one is planned again (a
-   * "save its images again") at the commit its marketplace lists now, for a new version or an image this host lost.
+   * A marketplace module whose services build from its source: the plan names the exact source each one builds from (its
+   * build folder's content hash at that commit), which the install saves; any build of exactly that source runs, so a new
+   * builder or a new host rebuilds it with no save. An installed one is planned again (an update) at the commit its
+   * marketplace lists now.
    */
   async function libraryPlan(entry: unknown, settings: unknown = {}) {
     if (!NAME_Q.test(String(entry))) refuse("entry is name or name@marketplace");
@@ -808,51 +805,40 @@ export function createSettingsChanges(d: SettingsDeps) {
       const remoteOf = (inst: Dict) => remote(inst).find((r) => r.name === name && r.marketplace === mkt);
       const listOf = (inst: Dict) => (Array.isArray(inst.modules) ? (inst.modules as unknown[]) : []);
       const nameOf = (m: unknown) => String(isMap(m) ? m.id : m).split("@")[0];
-      // What it runs: an install's pinned tuple, or (a save of its images again) the tuple its marketplace lists now, as a fresh
-      // install would read it.
+      // What it runs: an install's pinned tuple, or (an update) the tuple its marketplace lists now, as a fresh install reads it.
       const current = resave ? remoteOf(instance) ?? refuse(`${entry} can't be read`) : undefined;
-      const target = official ? undefined : remoteOf({ ...instance, modules: [...listOf(instance).filter((m) => nameOf(m) !== name), resave ? String(entry) : { id: String(entry), sha: listed, source: changes[0]!.source }] }) ?? refuse(`${entry} can't be read`);
-      // Its services built in a build box from that commit (or found built already): the digests the save binds.
-      // The install (or the save of its images again) with these image digests, planned on main's instance.yaml and compiled.
-      const original = read("instance.yaml");
+      const target = official ? undefined : remoteOf({ ...instance, modules: [...listOf(instance).filter((m) => nameOf(m) !== name), resave ? String(entry) : { id: String(entry), sha: listed, source: changes[0]!.source }] }) ?? refuse(resave ? `${entry} isn't listed by ${mkt} any more: it keeps running what you saved` : `${entry} can't be read`);
+      // The source each service builds from, every one it declares (one a setting turns on later too): its build folder's
+      // content hash at that commit. Any build of exactly that source runs; the save binds it.
+      const inputs: Record<string, string> = Object.fromEntries(Object.entries<Dict>((target?.def as Dict | undefined)?.services?.run ?? {}).filter(([, x]) => typeof x?.build === "string" && !String(x.build).includes("$")).map(([svc, x]) => [svc, remoteBuild(name, svc, x.build, target!.root, target!.at, BUILDER_IMAGE).hash]));
       const pinned = listOf(instance).find((m) => nameOf(m) === name) as Dict | undefined;
-      const planned = (images: Record<string, string>) => {
-        if (original !== undefined) writeFileSync(join(dir, "instance.yaml"), original);
-        const own: Change[] = resave ? [{ kind: "images", name: String(entry), sha: target!.at.sha, source: { url: target!.at.url, path: target!.at.path }, images }] : [Object.keys(images).length ? { ...changes[0]!, images } : changes[0]!];
-        const typed: Change[] = [...own, ...Object.entries(values).map(([key, value]) => ({ kind: "setting", key, value }))];
-        const files = planFiles(typed, { read, localOf: () => undefined, teamOf: () => undefined, moduleHandbook: () => undefined, bundle: bundle() });
-        for (const [p, t] of files) if (t !== null) writeFileSync(join(dir, p), t);
-        const head = (() => { try { return compileTree(d.product, dir); } catch (e) { return refuse(`${entry} doesn't install here: ${(e as Error).message}`); } })();
-        return { typed, files, head };
-      };
-      // Its services that build from its source, exactly as compile resolves them (settings substituted, `when` read): compiled
-      // first with a stand-in digest, then each one built in a build box from that commit (or found built already). Their real
-      // digests are what the plan names and the Save binds.
-      const raw = Object.entries<Dict>((target?.def as Dict | undefined)?.services?.run ?? {}).filter(([, x]) => x?.build != null).map(([svc]) => svc);
-      const builds = raw.length ? planned(Object.fromEntries(raw.map((svc) => [svc, `sha256:${"0".repeat(64)}`]))).head.localBuilds.builds.filter((b: LocalBuild) => b.module === name) : [];
-      const digests = builds.length ? await (d.images ?? refuse("building a module's services needs the build box, which this host doesn't run"))({ builder: BUILDER_IMAGE, builds: builds.map(({ digest: _d, ...b }: LocalBuild) => b) }) : {};
-      const images: Record<string, string> = Object.fromEntries(builds.map((b: LocalBuild) => [raw.find((svc) => composeKey(name, svc) === b.service) ?? refuse(`${entry}: ${b.service} isn't its service`), digests[b.tag] ?? refuse(`${entry}: ${b.service} wasn't built`)]));
-      if (resave && isMap(pinned) && pinned.sha === target!.at.sha && JSON.stringify(pinned.images ?? {}) === JSON.stringify(images)) refuse(`${entry} already runs the images you saved, at the commit its marketplace lists`);
-      const { typed, files, head } = planned(images);
+      if (resave && isMap(pinned) && pinned.sha === target!.at.sha && JSON.stringify(pinned.inputs ?? {}) === JSON.stringify(inputs)) refuse(`${entry} already runs the source its marketplace lists`);
+      const own: Change[] = resave ? [{ kind: "inputs", name: String(entry), sha: target!.at.sha, source: { url: target!.at.url, path: target!.at.path }, inputs }] : [Object.keys(inputs).length ? { ...changes[0]!, inputs } : changes[0]!];
+      const typed: Change[] = [...own, ...Object.entries(values).map(([key, value]) => ({ kind: "setting", key, value }))];
+      const files = planFiles(typed, { read, localOf: () => undefined, teamOf: () => undefined, moduleHandbook: () => undefined, bundle: bundle() });
+      for (const [p, t] of files) if (t !== null) writeFileSync(join(dir, p), t);
+      const head = (() => { try { return compileTree(d.product, dir); } catch (e) { return refuse(`${entry} doesn't install here: ${(e as Error).message}`); } })();
       const headRow = head.catalog.find((m: Dict) => m.name === name && m.enabled) ?? refuse(`${entry} isn't on after the install`);
       // The tuple is what compiled (its source and commit), so a listing that moved between the dialog and the save moves the digest.
       const tuple: Tuple = official ? { url: "aidenhq", path: `modules/${name}`, sha: String(headRow.revision ?? "") } : isMap(headRow.at) ? { url: String(headRow.at.url), path: String(headRow.at.path ?? ""), sha: String(headRow.at.sha) } : refuse(`${entry} has no source after the install`);
       if (listed && tuple.sha !== listed) refuse(`${entry} compiled at ${tuple.sha.slice(0, 12)}, not the listed ${listed.slice(0, 12)}`);
       const origin = (sha: string) => `${mkt} at ${sha.slice(0, 12)} (tier ${headRow.tier})`;
-      const imageLines = Object.entries(images).map(([svc, digest]) => ({ text: imageLine(svc, digest, tuple.sha), class: "serious" as const }));
+      const inputLines = Object.entries(inputs).map(([svc, hash]) => ({ text: inputLine(svc, hash, tuple.sha), class: "serious" as const }));
+      // Each manifest from where it compiled: the product's own modules/ (official), or its marketplace. A fork's isn't planned here.
+      const defOf = (m: Dict): Dict => (m.tier === "official" ? (YAML.parse(readFileSync(join(d.product, "modules", m.name, "module.yaml"), "utf8")) ?? {}) : m.marketplace !== "aidenhq" ? remote(YAML.parse(read("instance.yaml") ?? "{}") ?? {}).find((r) => r.name === m.name && r.marketplace === m.marketplace)?.def ?? refuse(`${m.name}@${m.marketplace} can't be read`) : refuse(`${m.name} runs a fork: turn it on on its own first`));
+      // Everything it turns on: the entry, and each module its requires turn on with it (an update's new requires too).
+      const was = new Set(src.catalog.filter((m) => m.enabled).map((m) => m.name));
+      const deps = head.catalog.filter((m: Dict) => m.enabled && m.name !== name && m.name !== "kernel" && !was.has(m.name)).map((m: Dict) => ({ name: String(m.name), def: defOf(m), row: m }));
       let authority: LibraryAuthority;
       if (resave) {
-        // What changes from what runs now: the module's authority diff between the two commits, and the images it saves.
+        // What changes from what runs now: the module's authority diff between the two commits, the source it saves, and each
+        // module it now turns on, with everything that one hands out.
         const diff = authorityDiff(name, current!.def, target!.def, current!.at.sha !== target!.at.sha, [], { base: origin(current!.at.sha), head: origin(tuple.sha) }).changes.filter((c) => c.what !== "code changes");
-        authority = { lines: [...imageLines, ...diff.map((c) => ({ text: c.what, class: c.owner ? ("serious" as const) : ("plain" as const) }))], agents: [], services: Object.keys(images), secrets: [], writes: [], routines: [] };
+        const depLines = deps.flatMap((x) => [{ text: `Also turns on ${x.name}`, class: "serious" as const }, ...authorityDiff(x.name, undefined, x.def, true).changes.filter((c) => c.what !== "code changes").map((c) => ({ text: `${x.name}: ${c.what}`, class: c.owner ? ("serious" as const) : ("plain" as const) }))]);
+        authority = { lines: [...inputLines, ...depLines, ...diff.map((c) => ({ text: c.what, class: c.owner ? ("serious" as const) : ("plain" as const) }))], agents: [], services: Object.keys(inputs), secrets: [], writes: [], routines: [] };
       } else {
-        // Each manifest from where it compiled: the product's own modules/ (official), or its marketplace. A fork's isn't planned here.
-        const defOf = (m: Dict): Dict => (m.tier === "official" ? (YAML.parse(readFileSync(join(d.product, "modules", m.name, "module.yaml"), "utf8")) ?? {}) : m.marketplace !== "aidenhq" ? remote(YAML.parse(read("instance.yaml") ?? "{}") ?? {}).find((r) => r.name === m.name && r.marketplace === m.marketplace)?.def ?? refuse(`${m.name}@${m.marketplace} can't be read`) : refuse(`${m.name} runs a fork: turn it on on its own first`));
-        // Everything the install turns on: the entry, and each module its requires turn on with it.
-        const was = new Set(src.catalog.filter((m) => m.enabled).map((m) => m.name));
-        const deps = head.catalog.filter((m: Dict) => m.enabled && m.name !== name && m.name !== "kernel" && !was.has(m.name)).map((m: Dict) => ({ name: String(m.name), def: defOf(m), row: m }));
         authority = libraryAuthority(name, defOf(headRow), official ? undefined : origin(tuple.sha), headRow, head.paperclip, deps);
-        authority.lines.unshift(...imageLines);
+        authority.lines.unshift(...inputLines);
       }
       return { entry: String(entry), tuple, digest: planDigest(String(entry), tuple, authority), authority, settingsNeeded, base, typed, files };
     } finally {
@@ -894,8 +880,7 @@ export function skillSides({ product, fetch, tree }: { product: string; fetch: (
     const dir = mkdtempSync(join(tmpdir(), "aidenhq-skills-"));
     try {
       await tree(c.base, dir);
-      let was: LocalBuild[] = [];
-      const lists = (): Record<string, string[]> => { const o = compileTree(product, dir); was = o.localBuilds.builds; return Object.fromEntries(Object.entries<Dict>(o.paperclip.agents).map(([k, a]) => [k, a.skills ?? []])); };
+      const lists = (): Record<string, string[]> => Object.fromEntries(Object.entries<Dict>(compileTree(product, dir).paperclip.agents).map(([k, a]) => [k, a.skills ?? []]));
       // A base that doesn't compile counts as no skills: an apply may repair it (the head must compile).
       const before = (() => { try { return lists(); } catch { return {}; } })();
       for (const f of c.files) {
@@ -903,18 +888,13 @@ export function skillSides({ product, fetch, tree }: { product: string; fetch: (
         if (t === undefined) rmSync(join(dir, f), { force: true });
         else (mkdirSync(dirname(join(dir, f)), { recursive: true }), writeFileSync(join(dir, f), t));
       }
-      const out = compileTree(product, dir);
-      const after: Record<string, string[]> = Object.fromEntries(Object.entries<Dict>(out.paperclip.agents).map(([k, a]) => [k, a.skills ?? []]));
+      const after = lists();
       const folders = new Set(c.files.map((f) => /^modules\/[^/]+\/skills\/[^/]+(?=\/)/.exec(f)?.[0]).filter((d): d is string => !!d && existsSync(join(dir, d))));
       const inFolders = [...folders].flatMap((d) => readdirSync(join(dir, d), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => `${join(e.parentPath, e.name).slice(dir.length + 1)}`));
       // Each local skill an agent starts using, with its text (the reviewer reads what it newly steers).
       const newly = new Set(Object.entries(after).flatMap(([k, ids]) => ids.filter((id) => !(before[k] ?? []).includes(id))));
       const enabledTexts = Object.fromEntries([...newly].flatMap((id) => { const [m, n] = [id.slice(0, id.indexOf(".")), id.slice(id.indexOf(".") + 1)]; const f = join(dir, "modules", m, "skills", n, "SKILL.md"); return existsSync(f) ? [[id, readFileSync(f, "utf8")]] : []; }));
-      // The marketplace images the head runs that the base didn't (a moved pin, a newly saved digest, a service a setting turns
-      // on), each as the digest its owner saved: the planner checks this host has exactly those. One the base ran already and
-      // this host lost is the apply's to refuse, and is saved again on its own.
-      const ran = new Set(was.map((b) => `${b.tag}|${b.digest ?? ""}`));
-      return { before, after, files: [...new Set([...c.files, ...inFolders])], enabledTexts, images: out.localBuilds.builds.filter((b) => b.from && !ran.has(`${b.tag}|${b.digest ?? ""}`)) };
+      return { before, after, files: [...new Set([...c.files, ...inFolders])], enabledTexts };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

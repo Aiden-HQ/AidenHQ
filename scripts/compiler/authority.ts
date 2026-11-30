@@ -666,22 +666,23 @@ export function forkChanges(base: Dict, head: Dict): ModuleDiff[] {
 }
 
 /**
- * The line for a marketplace module's service image the owner saves: the exact digest it runs as, built in a build box from
- * that commit. One text for the apply card and the Library's install plan (kernel/src/library-plan.ts).
+ * The line for a marketplace module's service source the owner saves: the exact build input it runs (its build folder's
+ * content hash at that commit), built in a build box by whichever builder the product pins. One text for the apply card and
+ * the Library's install plan (kernel/src/library-plan.ts).
  */
-export const imageLine = (svc: string, digest: string, sha: string) => `service ${id(svc)}: runs image ${id(digest)}, built in a build box from its commit ${sha.slice(0, 12)}`;
+export const inputLine = (svc: string, hash: string, sha: string) => `service ${id(svc)}: builds and runs source ${hash.slice(0, 12)} from its commit ${sha.slice(0, 12)}, in a build box`;
 
 /**
- * instance.yaml image changes: each marketplace module service's saved image digest (`modules: - { images }`) that is new or
+ * instance.yaml source changes: each marketplace module service's saved build input (`modules: - { inputs }`) that is new or
  * different is code that will run, so the owner's (after the reviewer), whoever files it. A dropped one is no line: the module
  * then fails to compile until one is saved.
  */
-export function imageChanges(base: Dict, head: Dict): ModuleDiff[] {
-  const was = new Map(pinsOf(base).map((p) => [`${p.name}@${p.marketplace}`, p.images ?? {}]));
+export function inputChanges(base: Dict, head: Dict): ModuleDiff[] {
+  const was = new Map(pinsOf(base).map((p) => [`${p.name}@${p.marketplace}`, p.inputs ?? {}]));
   const out: ModuleDiff[] = [];
   for (const p of pinsOf(head)) {
     const before = was.get(`${p.name}@${p.marketplace}`) ?? {};
-    const changes: Change[] = Object.entries(p.images ?? {}).filter(([svc, d]) => before[svc] !== d).map(([svc, d]) => ({ what: imageLine(svc, d, p.sha), owner: true, ownerOnly: true }));
+    const changes: Change[] = Object.entries(p.inputs ?? {}).filter(([svc, h]) => before[svc] !== h).map(([svc, h]) => ({ what: inputLine(svc, h, p.sha), owner: true, ownerOnly: true }));
     if (changes.length) out.push({ module: p.name, changes, code: false });
   }
   return out;

@@ -493,8 +493,10 @@ export interface ModuleRow {
   revision: string | null;
   /** The short sha instance.yaml pins this module at; null: it follows its marketplace. */
   pinned: string | null;
-  /** An installed marketplace module's services that build from its source: the Library saves their images again. */
+  /** An installed marketplace module's services that build from its source: updated from the Library. */
   builds: string[];
+  /** When this host last built them again from the same saved source (a builder update, a new host), or null. */
+  rebuilt: string | null;
   source: { url: string; path: string } | null;
   setup: string | null;
 }
@@ -889,7 +891,7 @@ export interface BrowseModule {
   marketplace: string;
   tier: LibraryTier;
   installed: boolean;
-  /** A marketplace module's services that build from its source: installed, its dialog saves their images again. */
+  /** A marketplace module's services that build from its source: installed, its dialog updates it to the listed source. */
   builds?: string[];
   setupFlow?: { title: string };
   kind: "recipe" | "module";

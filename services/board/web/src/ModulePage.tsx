@@ -20,7 +20,7 @@ import { StatusDot, type StatusTone } from "./ui/StatusDot";
 import { TaskState } from "./ui/TaskState";
 import { Monogram } from "./ui/Tile";
 import { hueClass } from "./ui/hue";
-import { ago } from "./util";
+import { ago, agoLabel } from "./util";
 import "./settings.css";
 import "./modules.css";
 
@@ -140,14 +140,14 @@ function Loaded({ d, ids, tab, onSignIn, setup, pairing, connect, can, advisory 
 
 /**
  * "Pinned at X": the module is held at its own commit; Follow marketplace removes the pin. One whose services build from its
- * source runs only the images its owner saved: its new version (or an image this host lost) is saved again in the Library.
+ * source runs only the source its owner saved (any builder may build it): its new version is saved from the Library.
  */
 function Pin({ m }: { m: ModuleRow }) {
   const [open, setOpen] = useState(false);
   if (m.builds.length) return (
     <div className="ui-banner">
-      <span className="ui-banner-text">Pinned at {m.pinned}: its services run only the images you saved.</span>
-      <a className="btn" href={`#/fleet/library?entry=${encodeURIComponent(m.id)}`}>Save its images</a>
+      <span className="ui-banner-text">Pinned at {m.pinned}: its services run only the source you saved.{m.rebuilt ? ` Rebuilt here from that source ${agoLabel(m.rebuilt)}, after a product update or a host move.` : ""}</span>
+      <a className="btn" href={`#/fleet/library?entry=${encodeURIComponent(m.id)}`}>Check for an update</a>
     </div>
   );
   if (!m.pinned) return null;
@@ -344,7 +344,7 @@ function Share({ m, onSignIn }: { m: ModuleRow; onSignIn: () => void }) {
             {p.builds.length > 0 && (
               <>
                 <dt>Services</dt>
-                <dd>{p.builds.join(", ")}: each importer builds them from this code in a build box and runs only the image they save.</dd>
+                <dd>{p.builds.join(", ")}: each importer builds them from this code in a build box, once they save it.</dd>
               </>
             )}
             {Object.entries(p.grants).map(([agent, tools]) => (

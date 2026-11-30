@@ -12,7 +12,7 @@ import { setRoutinePaused } from "./fleet.js";
 export type InstallState = { state: "review" | "applying" | "active" | "failed"; identifier: string; error?: string };
 type Filed = { identifier: string; record: string; tier: number; state: string; task: string };
 /** `task`: its settings task, kept before the kernel is asked, so a lost answer is read from the task's own records. */
-/** `resave`: an installed module's images saved again: its routines stay as the owner left them. */
+/** `resave`: an update of a module already installed (its source saved again): its routines stay as the owner left them. */
 type Kept = { at: number; task?: string; identifier?: string; change?: Filed; resumed?: boolean; resave?: boolean };
 type Row = { name: string; marketplace?: string; enabled?: boolean; routines?: string[] };
 type Routine = { id: string; status?: string; triggers?: { id?: string; kind?: string; enabled?: boolean; cronExpression?: string; timezone?: string }[] };
@@ -63,9 +63,9 @@ export function createLibrary(d: {
     const running = inflight.get(entry);
     if (running) return { change: await running };
     let was = kept(entry);
-    // An install that went live is over: installing again (after it was turned off, or saving a marketplace module's images
-    // again, which the kernel plans for an installed one) files a new one.
-    const resave = Boolean(was?.resumed && onNow(entry));
+    // An install that went live is over: installing again (after it was turned off, or updating a marketplace module with
+    // services, which the kernel plans for an installed one) files a new one. On now, whatever an earlier try left: an update.
+    const resave = onNow(entry);
     if (was?.resumed) (d.store.delMeta(KEY + entry), (was = undefined));
     if (was?.change && (await stateOf(was)).state !== "failed") return { change: was.change };
     // Filed, its answer lost: the same task (its records say how it went), never a second filing.
@@ -122,7 +122,7 @@ export function createLibrary(d: {
       if (k.resumed || !(k.change?.task ?? k.task) || (await stateOf(k)).stage !== "applied") continue;
       const row = rowOf(entry);
       if (!row?.enabled) continue; // the board's config isn't the applied one yet
-      // Its images saved again: nothing to turn on, and a routine the owner paused stays paused.
+      // An update: nothing to turn on, and a routine the owner paused stays paused.
       if (k.resave) { keep(entry, { ...k, resumed: true }); continue; }
       const ids = (row.routines ?? []).map((r) => Object.entries(d.routineKeys()).find(([, key]) => key === r)?.[0]);
       if (ids.some((id) => !id)) continue;

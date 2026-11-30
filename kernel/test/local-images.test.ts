@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { generateCompose } from "../../scripts/compiler/services.ts";
 import { checkout } from "../../scripts/compiler/sources.ts";
 import { BUILDER_IMAGE } from "../../services/computer/builder.ts";
-import { ensureLocalImages, previewImages, savedImageProblems, type Artifact } from "../src/local-images.ts";
+import { ensureLocalImages, type Artifact } from "../src/local-images.ts";
 
 const PIN = "node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54";
 const MANIFEST = `sha256:${"a".repeat(64)}`, CONFIG = `sha256:${"c".repeat(64)}`;
@@ -70,7 +70,7 @@ function host(workDir: string, box: (o: { ctx: string; out: string; tag: string 
   const run = async (args: string[]) => {
     docker.push(args);
     const ok = (stdout = "") => ({ exitCode: 0, stdout, stderr: "" });
-    if (args[0] === "image" && args[1] === "inspect" && args.at(-1) === BUILDER_IMAGE) return ok("[]");
+    if (args[0] === "image" && args[1] === "inspect" && args.at(-1)!.startsWith("docker.io/moby/buildkit:")) return ok("[]");
     if (args[0] === "wait") return ok(`${exits.get(args[1]!)}\n`);
     if (args[0] === "logs") return ok("#7 [2/2] RUN apt-get install\nE: the build stopped\n");
     if (args[0] === "load") { const tag = (JSON.parse(execFileSync("tar", ["-xOf", args[2]!, "manifest.json"], { encoding: "utf8" })) as { RepoTags: string[] }[])[0]!.RepoTags[0]!; loaded.add(tag); return ok(`Loaded image: ${tag}\n`); }
@@ -99,13 +99,13 @@ test("an instance service compiles to its content tag, builds once from the comm
   const h = host(work, goodBox);
   const deps = { instanceDir: f.inst, commit: f.commit, workDir: work, store, call: h.call, docker: h.run };
   const plan = { builder: BUILDER_IMAGE, builds: g.localBuilds };
-  assert.deepEqual(await ensureLocalImages(plan, deps), { built: [s.image], present: [] });
+  assert.deepEqual(await ensureLocalImages(plan, deps), { built: [s.image], present: [], rebuilt: [] });
   assert.deepEqual(h.calls.map((c) => c.route), ["/build", "/job/release"]);
   assert.equal(h.calls[1]!.body.destroy, true);
   const rec = JSON.parse(readFileSync(join(store, `echo-svc@${String(s.image).split(":")[1]}.json`), "utf8")) as Artifact;
   assert.deepEqual([rec.source, rec.input, rec.digest, rec.builder], [{ repo: null, commit: f.commit, path: "modules/echo/service" }, g.localBuilds[0]!.input, MANIFEST, BUILDER_IMAGE]);
   // Present while its tag names the recorded digest: nothing is built again.
-  assert.deepEqual(await ensureLocalImages(plan, deps), { built: [], present: [s.image] });
+  assert.deepEqual(await ensureLocalImages(plan, deps), { built: [], present: [s.image], rebuilt: [] });
   assert.equal(h.calls.length, 2);
   // The tag moves with the context's modes, not only its bytes.
   chmodSync(join(f.svc, "src/main.ts"), 0o755);
@@ -147,33 +147,28 @@ test("a tarball naming another image's tag is refused before load; a failed buil
   assert.deepEqual(failed.calls.map((c) => c.route), ["/build", "/job/release"]);
 });
 
-test("a marketplace image is built only for the Library's preview, from its pinned commit, and runs only as the digest saved", async () => {
+test("a marketplace service builds in a box from the source its owner saved; another builder rebuilds it with no save", async () => {
   const f = fixture();
   // The fixture's repository stands in for a marketplace: the module at its commit, fetched into the sources cache.
   const cacheDir = join(f.root, "sources"), at = { url: f.inst, path: "modules/echo", sha: f.commit, owned: true };
   const root = checkout(at, { cacheDir });
   const def = { services: { run: { svc: { build: "./service" } } } };
-  const gen = (images: Record<string, string>) => generateCompose("echo", def, { root, remote: { ...at, builder: BUILDER_IMAGE, images } }).localBuilds;
-  assert.throws(() => gen({}), /runs only as the image digest you save: install echo, or save its images again, from the Library/);
-  const [b] = gen({ svc: MANIFEST });
-  assert.deepEqual([b!.context, b!.from, b!.digest], ["modules/echo/service", { url: f.inst, sha: f.commit }, MANIFEST]);
+  const gen = (inputs: Record<string, string>, builder = BUILDER_IMAGE) => generateCompose("echo", def, { root, remote: { ...at, builder, inputs } }).localBuilds;
+  assert.throws(() => gen({}), /runs only the source you saved, and none is saved: install echo, or update it, from the Library/);
+  assert.throws(() => gen({ svc: "e".repeat(64) }), /this one changed since/);
+  const saved = f.compile().localBuilds[0]!.hash; // the same folder's content hash
+  const [b] = gen({ svc: saved });
+  assert.deepEqual([b!.context, b!.from, b!.hash], ["modules/echo/service", { url: f.inst, sha: f.commit }, saved]);
   const work = join(f.root, "work"), store = join(f.root, "store");
   const h = host(work, goodBox);
   const deps = { instanceDir: "", commit: "", workDir: work, store, cacheDir, call: h.call, docker: h.run };
-  const plan = { builder: BUILDER_IMAGE, builds: [b!] };
-  // The apply never builds it (a new build is a new image): refused, no box.
-  await assert.rejects(ensureLocalImages(plan, deps), /the image you saved .* isn't on this host/);
-  assert.equal(h.calls.length, 0);
-  assert.match(savedImageProblems([b!], store)[0]!, /not built here/);
-  // The Library's preview builds it from the pinned commit and names its digest; then the saved digest runs.
-  assert.deepEqual(await previewImages({ builder: BUILDER_IMAGE, builds: [{ ...b!, digest: undefined }] }, deps), { [b!.tag]: MANIFEST });
+  // Built from the pinned commit in the sources cache, recorded with its output digest (for audit).
+  assert.deepEqual(await ensureLocalImages({ builder: BUILDER_IMAGE, builds: [b!] }, deps), { built: [b!.tag], present: [], rebuilt: [] });
   const rec = JSON.parse(readFileSync(join(store, `${b!.tag.slice("aidenhq-local/".length).replace(":", "@")}.json`), "utf8")) as Artifact;
-  assert.deepEqual(rec.source, { repo: f.inst, commit: f.commit, path: "modules/echo/service" });
-  assert.deepEqual(await ensureLocalImages(plan, deps), { built: [], present: [b!.tag] });
-  assert.deepEqual(savedImageProblems([b!], store), []);
-  // Another digest saved (the owner saved another build): refused at the plan and at the apply until he saves this one.
-  const other = { ...b!, digest: `sha256:${"b".repeat(64)}` };
-  assert.match(savedImageProblems([other], store)[0]!, /echo-svc would run code whose image you haven't saved \(it is sha256:a+\): save echo's images again in the Library/);
-  await assert.rejects(ensureLocalImages({ builder: BUILDER_IMAGE, builds: [other] }, deps), /it is sha256:a+, not the image you saved \(sha256:b+\)/);
-  assert.equal(h.calls.filter((c) => c.route === "/build").length, 1);
+  assert.deepEqual([rec.source, rec.digest], [{ repo: f.inst, commit: f.commit, path: "modules/echo/service" }, MANIFEST]);
+  // A product release that moves the builder: the same saved source, a new tag, rebuilt with no save, and noted.
+  const other = BUILDER_IMAGE.replace(/sha256:[0-9a-f]{64}/, `sha256:${"9".repeat(64)}`);
+  const [next] = gen({ svc: saved }, other);
+  assert.notEqual(next!.tag, b!.tag);
+  assert.deepEqual(await ensureLocalImages({ builder: other, builds: [next!] }, deps), { built: [next!.tag], present: [], rebuilt: [{ module: "echo", service: "echo-svc", commit: f.commit }] });
 });

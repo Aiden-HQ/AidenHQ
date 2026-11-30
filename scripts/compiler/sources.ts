@@ -336,9 +336,10 @@ export function changedFiles(a: Where, b: Where, f: Fetch): string[] {
 
 /**
  * A per-module pin: its commit and, when the install saved it, the source it was installed from (`{ url, path }`) and the
- * image digest of each service it builds, as the owner saved them (`images`; scripts/compiler/services.ts generateCompose).
+ * build input of each service it builds, as the owner saved them (`inputs`: each build folder's content hash at that commit;
+ * scripts/compiler/services.ts generateCompose).
  */
-export type Pin = { name: string; marketplace: string; sha: string; source?: { url: string; path: string }; images?: Record<string, string> };
+export type Pin = { name: string; marketplace: string; sha: string; source?: { url: string; path: string }; inputs?: Record<string, string> };
 /**
  * Per-module pins (`modules: - { id, sha, source? }`): the module's folder read at that commit instead of the marketplace's pin.
  * `source` (written by a Library install) is the folder it was installed from, so an installed module keeps compiling from its
@@ -359,12 +360,12 @@ export function pinsOf(instance: Dict): Pin[] {
       const path = m.source.path == null || m.source.path === "" ? "" : relPath(m.source.path, where);
       source = { url: remoteOf({ source: "url", url: m.source.url }, where, m.sha).url, path };
     }
-    let images: Pin["images"];
-    if (m.images != null) {
-      if (!isMap(m.images) || !mkt || mkt === OFFICIAL || !Object.entries(m.images).every(([k, v]) => /^[a-z][a-z0-9-]{0,40}$/.test(k) && typeof v === "string" && /^sha256:[0-9a-f]{64}$/.test(v))) throw new Error(`${where}: images maps a third-party module's services to the image digests saved for them (sha256:…)`);
-      images = m.images as Record<string, string>;
+    let inputs: Pin["inputs"];
+    if (m.inputs != null) {
+      if (!isMap(m.inputs) || !mkt || mkt === OFFICIAL || !Object.entries(m.inputs).every(([k, v]) => /^[a-z][a-z0-9-]{0,40}$/.test(k) && typeof v === "string" && /^[0-9a-f]{64}$/.test(v))) throw new Error(`${where}: inputs maps a third-party module's services to the source saved for each (its build folder's content hash)`);
+      inputs = m.inputs as Record<string, string>;
     }
-    out.push({ name: name!, marketplace: mkt || OFFICIAL, sha: String(m.sha), ...(source ? { source } : {}), ...(images ? { images } : {}) });
+    out.push({ name: name!, marketplace: mkt || OFFICIAL, sha: String(m.sha), ...(source ? { source } : {}), ...(inputs ? { inputs } : {}) });
   }
   return out;
 }
