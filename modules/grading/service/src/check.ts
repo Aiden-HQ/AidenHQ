@@ -4,7 +4,7 @@
 // one sends the delegating agent one wake notice. Nothing is held, sent back or sent to the owner.
 import type { Criterion, Row, Store } from "./store.ts";
 import { dataBlock } from "@aidenhq/sdk/fence";
-import { requestedParentOf } from "./requested-parent.ts";
+import { requestedParentOf } from "@aidenhq/sdk/requested-parent";
 
 type Json = any;
 export type KernelCall = (method: string, path: string, body?: unknown) => Promise<Json>;

@@ -3,8 +3,8 @@
 // module's Settings tab, so a setting is edited the same way everywhere. Saving files the change (the owner's own save is
 // his approval, docs/design/settings-changes.md); the card then follows it until it is live and starts over from the result.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { hasBounds, numberProblem } from "../../src/number-setting";
-import { urlSettingProblem } from "../../src/url-setting";
+import { hasBounds, numberProblem } from "@aidenhq/sdk/number-setting";
+import { urlSettingProblem } from "@aidenhq/sdk/url-setting";
 import { isNumberSetting, parseInput, settingSummary, settingTitle } from "./settings-format";
 import { ChangeProgress, IN_FLIGHT, useChanges } from "./settings-ui";
 import type { SettingChange, SettingRow } from "./types";

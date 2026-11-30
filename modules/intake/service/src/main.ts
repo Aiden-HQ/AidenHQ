@@ -7,7 +7,7 @@ import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { kernelClient } from "@aidenhq/sdk/kernel-client";
 import { mcp as mcpClient } from "@aidenhq/sdk/tools-client";
 import { serveExecutor } from "@aidenhq/sdk/executor";
-import { createMcp, pageHtml, serveMcp } from "./mcp.ts";
+import { createMcp, pageHtml, serveMcp } from "@aidenhq/sdk/module-mcp";
 import { drain } from "./effects.ts";
 import { createJudgment } from "./judgment.ts";
 import { corrections, proposeLearned, ruleExecutor } from "./learn.ts";

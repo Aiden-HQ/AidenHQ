@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { DDL, parseDf, publishRow, retireSql, rowOf, stateOfError } from "../service/src/status.ts";
 import { StatusStore } from "../service/src/status-store.ts";
 import { configTools } from "../service/src/tools.ts";
-import { createMcp } from "../service/src/mcp.ts";
+import { createMcp } from "../../../kernel/sdk/src/module-mcp.ts";
 import { parseOsRelease, readoutFrom } from "../service/src/apt.ts";
 import type { Machine } from "../service/src/config.ts";
 import { HostKeyChanged, type Keys } from "../service/src/ssh.ts";

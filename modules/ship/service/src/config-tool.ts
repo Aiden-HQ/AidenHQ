@@ -5,7 +5,7 @@
 import { CAP_KEYS, CONTROLS, effective, inFleet, FIELDS, loosens, PRESETS, removable, TIERS, validate, type Scope } from "./settings.ts";
 import { status } from "./status.ts";
 import type { State } from "./state.ts";
-import type { Tool } from "./mcp.ts";
+import type { Tool } from "@aidenhq/sdk/module-mcp";
 
 type Dict = Record<string, unknown>;
 /** What a change's `reset` may name: a field (not the preset), a cap, a tier's approve or merge, or the unwatched merge. */
