@@ -1,6 +1,7 @@
 // Ship's watch: the open PRs of the product repo and of every repo ship works, and of every other repo whose entry has Dependabot on
 // (those get only the Dependabot task), read with one GraphQL list read per repo (github's OPEN_PRS_QUERY) when something changed:
-// followFeed() reads the github change feed's events (the kernel's log) and passes each repo an event names.
+// followFeed() reads the github change feed's events (the kernel's log) and passes each repo an event names. Once a day it also has
+// github sweep the head branches of closed or merged PRs (sweepDaily).
 // - A Dependabot PR whose checks have finished becomes one task for the platform-engineer role (kernel POST /v1/tasks), closed
 //   again once the PR is merged or closed. A green one under `failing` goes through the round like any PR (adopted as a bump: handoff.ts).
 // - Every other PR goes to one engine (adopted.ts: intake, then rounds.ts round()), the fleet's own (one the code host opened for
@@ -211,9 +212,14 @@ export function startLoop(o: LoopOptions) {
    * repo ship works (`all`, not a Dependabot-only one), as ship's own request. Opting in is the repo's own "Automatically delete head
    * branches"; a repo without it costs one read. A failed repo is logged and waits for tomorrow.
    */
+  let sweeping = false;
   async function sweepDaily(at: number) {
     const last = readJson(stateFile, {}).sweptAt;
-    if (typeof last === "number" && at - last < DAY_MS) return;
+    if (sweeping || (typeof last === "number" && at - last < DAY_MS)) return;
+    sweeping = true;
+    try { await sweepAll(at); } finally { sweeping = false; }
+  }
+  async function sweepAll(at: number) {
     for (const { repo, duties } of o.repos) {
       if (duties !== "all") continue;
       if (o.paused?.()) return;
@@ -287,7 +293,8 @@ export function followFeed(loop: ReturnType<typeof startLoop>, o: { feed(after?:
           try { const next = await loop.pass(repo); if (next === undefined) due.delete(repo); else due.set(repo, now() + next); }
           catch (e) { due.set(repo, now() + RETRY_MS); log("PR check failed", { repo, err: String((e as Error).message).slice(0, 300) }); }
         }
-        if (!o.paused()) await loop.sweepDaily(now()).catch((e) => log("branch sweep failed", { err: String((e as Error).message).slice(0, 300) }));
+        // Not awaited: a long sweep never holds the PR passes (sweepDaily runs one sweep at a time itself).
+        if (!o.paused()) void loop.sweepDaily(now()).catch((e) => log("branch sweep failed", { err: String((e as Error).message).slice(0, 300) }));
       } finally { busy = false; }
     }
   }

@@ -29,6 +29,8 @@ const API = "https://api.github.com";
 export const OPS = {
   push: { contents: "write", workflows: "write" },
   merge: { contents: "write" },
+  /** Ship's branch sweep: the PR list it re-reads and the branch delete (UPDATE_REFS), as one actor. */
+  branch_sweep: { contents: "write", pull_requests: "read" },
   update_branch: { pull_requests: "write", contents: "write" },
   pr: { pull_requests: "write" },
   dequeue: { pull_requests: "write" },

@@ -27,6 +27,7 @@ Each write names an op, and each op the permissions an App installation must hol
 |---|---|---|
 | `push` | contents, workflows | branch pushes, ref updates, commits |
 | `merge` | contents | merges and merge-queue entries |
+| `branch_sweep` | contents (write), pull_requests (read) | Ship's daily branch sweep: the open-PR reads and the branch delete |
 | `update_branch` | pull_requests, contents | updating a PR branch |
 | `pr` | pull_requests | PRs, reviews, review comments, replies, resolves, approvals |
 | `dequeue` | pull_requests | leaving the merge queue |

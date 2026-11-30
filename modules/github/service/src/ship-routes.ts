@@ -77,7 +77,7 @@ export function shipRoutes(o: {
   /** A head's latest check runs in REST's shape from the change feed's snapshot, or undefined when it has no fresh read of them. */
   checkRuns?: (repo: string, sha: string) => Json[] | undefined;
   /** One write attempt's actor for `op` on `repo` (client.ts actorFor): the App where installed and permitted, else the owner. */
-  actorFor: (repo: string, op: Op) => Promise<{ rest: Gh; graphql: (query: string, vars: Record<string, unknown>) => Promise<Json>; mutate: (name: "UPDATE_REFS", vars: Record<string, unknown>) => Promise<{ status: number; body: any }> }>;
+  actorFor: (repo: string, op: Op) => Promise<{ rest: Gh; graphql: (query: string, vars: Record<string, unknown>, o?: { background?: boolean }) => Promise<Json>; mutate: (name: "UPDATE_REFS", vars: Record<string, unknown>) => Promise<{ status: number; body: any }> }>;
   log?: (msg: string, f?: Record<string, unknown>) => void;
   /** Whether the fleet works this repo (git-auth.ts mergeable): ship's calls reach no other. */
   allowed: (repo: string) => boolean;
@@ -166,10 +166,10 @@ export function shipRoutes(o: {
       if (op === "sweep") {
         const repo = String(b.repo);
         if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !o.allowed(repo)) return send(res, 403, { error: `ship may not sweep ${repo.slice(0, 200)}` }), true;
-        // The push actor reads and deletes: one identity for the whole sweep (docs/design/github-identity.md).
+        // The sweep's actor reads and deletes: one identity for the whole sweep (docs/design/github-identity.md).
         try {
-          const actor = await o.actorFor(repo, "push");
-          return send(res, 200, await sweep(repo, { graphql: actor.graphql, actor: { rest: actor.rest, mutate: actor.mutate }, log: o.log })), true;
+          const actor = await o.actorFor(repo, "branch_sweep");
+          return send(res, 200, await sweep(repo, { graphql: (q, v) => actor.graphql(q, v, { background: true }), actor: { rest: actor.rest, mutate: actor.mutate }, log: o.log })), true;
         }
         catch (e) { return send(res, 200, { thrown: { message: String((e as Error).message ?? e).slice(0, 500) } }), true; }
       }

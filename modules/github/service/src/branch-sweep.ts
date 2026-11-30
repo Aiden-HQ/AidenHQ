@@ -15,7 +15,7 @@ export const BRANCHES_QUERY = `query($owner: String!, $repo: String!, $after: St
     id deleteBranchOnMerge defaultBranchRef { name }
     refs(refPrefix: "refs/heads/", first: 100, after: $after) {
       pageInfo { hasNextPage endCursor }
-      nodes { name target { oid } associatedPullRequests(states: [CLOSED, MERGED], first: 20) { nodes { number headRefOid isCrossRepository } } }
+      nodes { name target { oid } associatedPullRequests(states: [CLOSED, MERGED], first: 100) { nodes { number headRefOid isCrossRepository } } }
     }
     pullRequests(states: OPEN, first: 100, after: $openAfter) {
       pageInfo { hasNextPage endCursor }
@@ -69,7 +69,7 @@ export async function sweep(repo: string, o: {
       // A PR opened or reopened on the branch since the read: any hit, or a read that fails, keeps it.
       for (const q of [`head=${encodeURIComponent(`${owner}:${branch}`)}`, `base=${encodeURIComponent(branch)}`]) {
         const u = await o.actor.rest("GET", `/repos/${repo}/pulls?state=open&${q}`, undefined, { background: true }).catch(() => undefined);
-        if (!u || u.status >= 300 || (u.body ?? []).length > 0) return "in use";
+        if (!u || u.status >= 300 || !Array.isArray(u.body) || u.body.length > 0) return "in use"; // only a real empty list says unused
       }
       const m = await o.actor.mutate("UPDATE_REFS", { input: { repositoryId: id, refUpdates: [{ name: `refs/heads/${branch}`, beforeOid: tip, afterOid: "0".repeat(40) }] } });
       const err = m.status >= 300 ? `GitHub ${m.status}` : m.body?.errors?.[0]?.message;
