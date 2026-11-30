@@ -136,6 +136,8 @@ export function createScheduler(d: ScheduleDeps) {
       log("deploy pass (after the running one)", { app: name, ...("refused" in r ? { refused: r.refused } : { run: r.run }) });
       if (!("retry" in r && r.retry) && !("refused" in r && r.refused === "already running")) owed.delete(name);
     }
+    // No after-deploy app: neither feed has anyone to start (the first read takes the watermark once one exists).
+    if (!d.apps().some((a) => a.schedule === "after-deploy")) return;
     await feed("apps", (ev, done) => deployed(ev, done, "app.deployed", (a, res) => a.name === res));
     await feed("github", (ev, done) => deployed(ev, done, "push", (a, res) => a.repo?.toLowerCase() === res));
   }

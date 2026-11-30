@@ -25,6 +25,8 @@ import { bumpInstance, trainDescription, trainStep } from "./release.ts";
 
 export type Commit = { repo: string; sha: string; subject: string };
 export type TrainOptions = {
+  /** Whether GitHub is connected; the poll waits while it isn't. */
+  connected?: () => boolean;
   dir: string; productRepo: string; instanceRepo: string; windowMinutes: number;
   /** The kernel with this module's token: POST /v1/tasks, /v1/tasks/:id/close, /v1/writes; GET /v1/work?task=, /v1/tasks?source=. */
   kernel(method: "GET" | "POST", path: string, body?: unknown, timeoutMs?: number): Promise<any>;
@@ -335,7 +337,8 @@ export function createReleaseTrain(o: TrainOptions) {
     refresh: (at?: string) => refresh(at).then(() => undefined),
     start(everyMs = 60_000) {
       let busy = false;
-      const tick = () => { if (busy) return; busy = true; step().catch((e: Error) => log("release train step failed", { err: e.message.slice(0, 300) })).finally(() => { busy = false; }); };
+      // Signed out: nothing is fetched or filed until GitHub is connected again.
+      const tick = () => { if (busy || (o.connected && !o.connected())) return; busy = true; step().catch((e: Error) => log("release train step failed", { err: e.message.slice(0, 300) })).finally(() => { busy = false; }); };
       setInterval(tick, everyMs).unref();
       tick();
     },
