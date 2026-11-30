@@ -371,11 +371,14 @@ export function createFeed(o: FeedOptions) {
     // before the save repeats this diff and its hooks, never loses them.
     rs.okAt = now();
     state.repos[repo] = rs;
-    // An own move's record ends once the snapshot reaches the head it last announced (each id it kept is then used or moot), or its PR closed.
+    // An own move's record: an id is used once (the head this pass moved to); the record ends once the snapshot reaches the head it
+    // last announced (the rest are moot), its PR closed, or the pass saw a head none of its moves made (another writer's).
     for (const [k, x] of Object.entries(state.own)) {
-      const [r, n] = k.split("#");
-      if (r === repo && (!rs.prs[n!] || rs.prs[n!]!.head === x.head)) delete state.own[k];
-      else if (t - x.at > KEEP_SENT_MS) delete state.own[k];
+      const [r, n] = k.split("#"), head = rs.prs[n!]?.head;
+      if (r !== repo) { if (t - x.at > KEEP_SENT_MS) delete state.own[k]; continue; }
+      const moved = head !== undefined && head !== was[n!]?.head;
+      if (!head || head === x.head || (moved && !x.ids[head])) delete state.own[k];
+      else if (moved) delete x.ids[head];
     }
     // Writes made while this pass ran touched the old state: applied again to the new one.
     for (const heads of touched.get(repo) ?? []) applyTouch(rs, heads);
