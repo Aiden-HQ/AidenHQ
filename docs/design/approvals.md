@@ -80,11 +80,11 @@ Typical git assignments (`plan.ts`; read it for the full rules):
 
 | Request | Tier |
 |---|---|
-| Push or PR anywhere code doesn't refuse it (any non-default branch in the agents org, `.github/` included; an empty repo's first push; a product or outside branch; a handoff or adopted branch) | 0 |
+| Push or PR anywhere code doesn't refuse it, with no `.github/` change (any non-default branch in the agents org; an empty repo's first push; a product or outside branch; a handoff or adopted branch) | 0 |
 | Close a PR in the agents org or the product repo; create_repo in an allowed org | 0 |
 | Merge in the agents org: every named check green (or running, merged only once green) on the exact head, head pushed by the code host, no other `.github/` change, app not sensitive | 0 |
 | Same merge with a foreign head, other `.github/` change or sensitive app; a change request on `local` | 1 |
-| Push to an agents-org repo's default or deploy branch (no reviewed merge follows it) | 1 |
+| Push to an agents-org repo's default or deploy branch (no reviewed merge follows it); a push or PR changing `.github/` on any branch (its workflows run with the repo's secrets before any merge review) | 1 |
 | Product repo: merge of a head the code host pushed, `ci-required` green and code review's `pass` on that exact head (`productMergeEligible`, checked again at the merge; no `.github/` change) | 0 |
 | Product repo: any other merge of a head the code host pushed with no red check | 1 |
 | Merge with no named checks, red checks or a moved head; the instance repo; outside the agents org; product default branch | refused |
@@ -114,7 +114,8 @@ injection, the verdict.
 
 **What it reviews:** every record above Tier 0. Pushes and PR opens are Tier 0 (`plan.ts`; owner, 2026-12-01: in 7 days it
 rejected none of 409 pushes and 539 PR opens): code review and the reviewed merge stand between a branch and main. A push
-straight onto an agents-org default or deploy branch has no merge after it, so it stays Tier 1, as merges do. A record is reviewed the moment it is filed (`writes.ts`
+straight onto an agents-org default or deploy branch has no merge after it, and a `.github/` change runs its workflows with the
+repo's secrets on the push itself, so both stay Tier 1, as merges do. A record is reviewed the moment it is filed (`writes.ts`
 `reviewNow` runs the review loop's sweep) and runs the moment it is approved; the loop's 30 s tick and `retryApproved`'s
 minute only recover what a restart or a transient failure left. `kernel/src/review-loop.ts` builds the review from
 the record and sends it through `kernel/src/reviews.ts` with a single-use token. It returns `{decision: approve | reject,

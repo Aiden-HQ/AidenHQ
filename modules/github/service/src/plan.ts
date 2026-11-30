@@ -193,27 +193,35 @@ const SHIP_SCRATCH = /^ship-pr-\d+$/;
 
 /**
  * A push or a PR: Tier 0 wherever code doesn't refuse it (owner, 2026-12-01: in 7 days the AI reviewer rejected none of 409 pushes
- * and 539 PR opens; merges stay its), except a push straight onto an agents-org repo's default or deploy branch, which no
- * reviewed merge follows. The rule names where it lands, for the record.
+ * and 539 PR opens; merges stay its), except what runs before any merge review: a push straight onto an agents-org repo's default
+ * or deploy branch, and a `.github/` change on any branch (its workflows run with the repo's secrets on the push itself).
+ * The rule names where it lands, for the record.
  */
 function publishParts(action: string, b: Branch, s: State): Part[] {
+  const part = publishPart(action, b, s);
+  const workflows = part.reject ? 0 : (b.files ?? []).filter((f) => GITHUB.test(f)).length;
+  // A count, never the path: a file name is repo-controlled text, and the reviewer reads this reason as code's own account.
+  return workflows ? [part, T(1, "github-dir", `it changes ${workflows} file(s) under .github/`)] : [part];
+}
+
+function publishPart(action: string, b: Branch, s: State): Part {
   const pr = action === "pr";
-  if (same(b.repo, s.instanceRepo)) return [REJECT("instance-repo", "the instance repo changes only through apply")];
-  if (!Array.isArray(b.files)) return [REJECT("unknown-files", `couldn't tell which files ${b.repo} \`${b.branch}\` changes; try again`)];
+  if (same(b.repo, s.instanceRepo)) return REJECT("instance-repo", "the instance repo changes only through apply");
+  if (!Array.isArray(b.files)) return REJECT("unknown-files", `couldn't tell which files ${b.repo} \`${b.branch}\` changes; try again`);
   // A job without the platform role pushes only its own task's branches (agent/<task>/…): never a branch another
   // requester's PR stands on, a protected or deploy branch, or the default branch.
   // A push onto an adopted PR's branch is checked against the adoption first: when it holds, that one ref is the task's.
   if (b.ship) {
     const refused = shipRefusal(b.ship, `${b.repo}#${b.ship.number}`);
-    if (refused) return [refused];
+    if (refused) return refused;
     // A contributor's fork receives the commits: an outside push, whatever its base repo is.
-    if (b.ship.headRepo && !same(b.ship.headRepo, b.repo)) return [T(0, "outside-push", `a push to ${b.ship.headRepo}, a contributor's fork of ${b.repo} (outside the agents org)`)];
+    if (b.ship.headRepo && !same(b.ship.headRepo, b.repo)) return T(0, "outside-push", `a push to ${b.ship.headRepo}, a contributor's fork of ${b.repo} (outside the agents org)`);
   }
   // Ship's scratch branch is never a publish target: publishing it opens a duplicate PR nobody reviews, which ship then read as a
   // successor and used to retire the real PR. Checked after the adoption above and before every other branch rule, so no
   // requester role or `adopted`/`handoff` flag reaches a publish part -- but a ship push that validates against its adoption is
   // the one path that may land there (`pushOnto` moves that PR's own head), so it is not refused by name.
-  if (!b.ship && SHIP_SCRATCH.test(b.branch)) return [REJECT("ship-scratch-branch", `\`${b.branch}\` is ship's own scratch branch for an adoption: push the fix with \`aidenhq ship push <PR link> <head sha> <n>\`, never publish it`)];
+  if (!b.ship && SHIP_SCRATCH.test(b.branch)) return REJECT("ship-scratch-branch", `\`${b.branch}\` is ship's own scratch branch for an adoption: push the fix with \`aidenhq ship push <PR link> <head sha> <n>\`, never publish it`);
   const foreign = !b.ship && !b.adopted && !s.requester?.platform && !b.branch.startsWith(`agent/${s.workspace}/`);
   const namespace = () => REJECT("branch-namespace", `\`${b.branch}\` isn't this task's branch: name it \`agent/${s.workspace}/<topic>\` and publish again`);
   // A branch whose recorded owner is a task no longer open (cancelled, done) is an explicit handoff: a successor finishes that PR
@@ -222,20 +230,20 @@ function publishParts(action: string, b: Branch, s: State): Part[] {
   const grant = () => (b.handoff ? T(0, pr ? "handoff-pr" : "handoff-push", `${pr ? "a PR on" : "a push to"} ${b.repo} \`${b.branch}\`: the branch of an open PR whose task is no longer open, which its successor finishes`)
     : b.adopted ? T(0, pr ? "adopted-pr" : "adopted-push", `${pr ? "a PR on" : "a push to"} ${b.repo} \`${b.branch}\`: the branch of the open PR this task already took over`) : undefined);
   if (same(b.repo, s.productRepo)) {
-    if (b.empty || b.branch === b.defaultBranch) return [REJECT("product-default-branch", `\`${b.branch}\` is the product repo's default branch: publish a branch and open a PR`)];
+    if (b.empty || b.branch === b.defaultBranch) return REJECT("product-default-branch", `\`${b.branch}\` is the product repo's default branch: publish a branch and open a PR`);
     // A PR or a branch is a proposal: any job that may file one opens it, on any task, and may ask to merge it
     // (productMergePart). The merge waits for ci-required and the mandatory code review on GitHub.
-    return [grant() ?? (foreign ? namespace() : T(0, pr ? "product-pr" : "product-push-branch", `${pr ? "a PR" : "a branch push"} to the product repo`))];
+    return grant() ?? (foreign ? namespace() : T(0, pr ? "product-pr" : "product-push-branch", `${pr ? "a PR" : "a branch push"} to the product repo`));
   }
   // An agents-org repo: any branch there is an ordinary one. Outside it, its default branch and, for a non-platform task, another
   // task's branch are refused (a handoff relaxes the second only).
   // Straight onto the branch apps deploy from or merge into: no merge follows, so the AI reviewer reads it.
-  if (inAgentsOrg(b.repo, s)) return [!b.empty && (b.branch === b.defaultBranch || (b.deployBranch && b.branch === b.deployBranch))
+  if (inAgentsOrg(b.repo, s)) return !b.empty && (b.branch === b.defaultBranch || (b.deployBranch && b.branch === b.deployBranch))
     ? T(1, "default-branch", `\`${b.branch}\` is ${b.repo}'s default or deploy branch, past its PR checks`)
-    : T(0, "agents-org-branch", `${b.empty ? "the first push to empty" : `\`${b.branch}\` of`} ${b.repo} in the agents org`)];
-  if (b.empty || b.branch === b.defaultBranch) return [REJECT("outside-default-branch", `\`${b.branch}\` is ${b.repo}'s default branch, outside the agents org: publish a branch and open a PR`)];
-  if (foreign) return [grant() ?? namespace()];
-  return [pr ? T(0, "outside-pr", `a draft PR to ${b.repo}, outside the agents org`) : T(0, "outside-push", `a branch push to ${b.repo}, outside the agents org`)];
+    : T(0, "agents-org-branch", `${b.empty ? "the first push to empty" : `\`${b.branch}\` of`} ${b.repo} in the agents org`);
+  if (b.empty || b.branch === b.defaultBranch) return REJECT("outside-default-branch", `\`${b.branch}\` is ${b.repo}'s default branch, outside the agents org: publish a branch and open a PR`);
+  if (foreign) return grant() ?? namespace();
+  return pr ? T(0, "outside-pr", `a draft PR to ${b.repo}, outside the agents org`) : T(0, "outside-push", `a branch push to ${b.repo}, outside the agents org`);
 }
 
 /**

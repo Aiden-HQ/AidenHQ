@@ -33,11 +33,11 @@ async function gitHost(t, checks = platform) {
   };
 }
 
-test("a push runs at once, product or app; the owner-approval file goes alone", async (t) => {
+test("a push runs at once, product or app; a .github/ change is the reviewer's; the owner-approval file goes alone", async (t) => {
   const push = await gitHost(t);
   for (const files of [["kernel/src/tier.ts", "docs/a.md"], ["compose.yaml"], ["modules/dispatch/module.yaml"], ["docs/a.md"]]) assert.deepEqual(await push("acme/aidenhq", files), [0, null], files.join());
   assert.deepEqual(await push("acme-agents/app", ["src/a.ts"]), [0, null], "an app branch runs at once");
-  assert.deepEqual(await push("acme-agents/app", [".github/supply-chain-source-exceptions.yaml"]), [0, null], "alone, it runs at once");
+  assert.deepEqual(await push("acme-agents/app", [".github/supply-chain-source-exceptions.yaml"]), [1, "github-dir"], "the reviewer's, a .github/ change");
   await assert.rejects(push("acme-agents/app", [".github/supply-chain-source-exceptions.yaml", "src/a.ts"]), (e) => e.status === 422 && /owner-approval-alone/.test(e.message));
 });
 

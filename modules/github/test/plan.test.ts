@@ -19,12 +19,14 @@ describe("plan: local change requests", () => {
 });
 
 describe("plan: pushes and PR opens", () => {
-  it("are Tier 0 wherever code doesn't refuse them (owner, 2026-12-01), but a push onto the default branch stays the reviewer's", () => {
+  it("are Tier 0 wherever code doesn't refuse them (owner, 2026-12-01); a push onto the default branch or a .github/ change stays the reviewer's", () => {
     const b = (branch, files, extra = {}) => ({ repo: "acme-agents/app", branch, defaultBranch: "main", files, ...extra });
-    for (const action of ["push", "pr"]) for (const x of [b("feat", ["src/a.ts"]), b("feat", [".github/workflows/ci.yml"]), b("main", ["a"], { empty: true })]) {
-      assert.equal(plan({ kind: `github.${action}`, args: {} }, { ...s, branches: [x] }, { diff: "" }).raise, undefined, `${action} ${x.branch} ${x.files}`);
-    }
-    assert.equal(plan({ kind: "github.push", args: {} }, { ...s, branches: [b("main", ["src/a.ts"])] }, { diff: "" }).raise?.rule, "default-branch");
+    const raise = (action, x) => plan({ kind: `github.${action}`, args: {} }, { ...s, branches: [x] }, { diff: "" }).raise?.rule;
+    for (const action of ["push", "pr"]) for (const x of [b("feat", ["src/a.ts"]), b("main", ["a"], { empty: true })]) assert.equal(raise(action, x), undefined, `${action} ${x.branch}`);
+    assert.equal(raise("push", b("main", ["src/a.ts"])), "default-branch");
+    // Workflows run with the repo's secrets on the push itself, before any merge review: any branch, any repo.
+    for (const action of ["push", "pr"]) assert.equal(raise(action, b("feat", ["src/a.ts", ".github/workflows/ci.yml"])), "github-dir");
+    assert.equal(planParts("pr", { ...s, branches: [b("feat", ["src/a.ts", ".github/x y.yml", ".github/z.yml"])] })[0].find((p) => p.rule === "github-dir")?.reason, "it changes 2 file(s) under .github/");
   });
 });
 
