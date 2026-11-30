@@ -23,6 +23,7 @@ import { isRefusal, parseSchedule } from "../../services/shared/schedule.ts";
 import { teammateNameProblem } from "../../services/shared/teammate-name.ts";
 import { MEMORY_MAX, compile, numberBounds } from "../../scripts/modules.ts";
 import { loadInputs } from "../../scripts/compiler/inputs.ts";
+import { authorityDiff } from "../../scripts/compiler/authority.ts";
 import { hostFetch, LIBRARY as LIBRARY_MARKET, LIBRARY_PATH, LIBRARY_URL, remoteModules, withLibrary } from "../../scripts/compiler/sources.ts";
 import { libraryAuthority, planDigest, type LibraryAuthority, type Tuple } from "./library-plan.ts";
 import type { Write } from "./apply.ts";
@@ -821,18 +822,26 @@ function moduleSkillOwner(roots: string[]): (name: string) => string | undefined
   return (name) => roots.flatMap((root) => (existsSync(root) ? readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory() && e.name !== "library" && existsSync(join(root, e.name, "skills", name, "SKILL.md"))).map((e) => e.name) : [])).sort()[0];
 }
 
+/** A local module's files that steer its agents (its manifest, handbooks and skills): any other file of it is code. */
+const STEERING = /^modules\/[^/]+\/(module\.yaml|agents\/[^/]+\/AGENTS\.md|skills\/.+)$/;
+
 /**
- * The compiled effective skill lists (agent key → skill ids) of the instance at an apply's base and with its commit's files
- * on top, and the commit's files with every file of each skill folder it touches (apply-tier.ts skill lines). `fetch` brings
- * the kernel's instance checkout up to main first (the base is on it); `tree` is checkoutTree.
+ * Both sides of an apply as the planner reads them (apply-tier.ts): the compiled effective skill lists (agent key → skill ids)
+ * of the instance at the base and with the commit's files on top, the commit's files with every file of each skill folder it
+ * touches (skill lines), and the authority diff of each local module the commit touches, its manifest read from both trees
+ * (`local`: a code file it changes is `code changes`). `fetch` brings the kernel's instance checkout up to main first (the base
+ * is on it); `tree` is checkoutTree.
  */
-export function skillSides({ product, fetch, tree }: { product: string; fetch: () => Promise<unknown>; tree: (base: string, to: string) => Promise<void> }) {
+export function applySides({ product, fetch, tree }: { product: string; fetch: () => Promise<unknown>; tree: (base: string, to: string) => Promise<void> }) {
   return async (c: { base?: string; files: string[]; texts: { head: Record<string, string> } }) => {
     if (!c.base) throw new Error("the commit's base isn't known");
     await fetch();
     const dir = mkdtempSync(join(tmpdir(), "aidenhq-skills-"));
     try {
       await tree(c.base, dir);
+      const touched = [...new Set(c.files.map((f) => /^modules\/([a-z0-9][a-z0-9-]*)\//.exec(f)?.[1]).filter((m): m is string => !!m))];
+      const manifest = (m: string) => { const f = join(dir, "modules", m, "module.yaml"); return existsSync(f) ? (YAML.parse(readFileSync(f, "utf8")) ?? {}) : undefined; };
+      const baseDefs = Object.fromEntries(touched.map((m) => [m, manifest(m)]));
       const lists = (): Record<string, string[]> => Object.fromEntries(Object.entries<Dict>(compileTree(product, dir).paperclip.agents).map(([k, a]) => [k, a.skills ?? []]));
       // A base that doesn't compile counts as no skills: an apply may repair it (the head must compile).
       const before = (() => { try { return lists(); } catch { return {}; } })();
@@ -847,7 +856,10 @@ export function skillSides({ product, fetch, tree }: { product: string; fetch: (
       // Each local skill an agent starts using, with its text (the reviewer reads what it newly steers).
       const newly = new Set(Object.entries(after).flatMap(([k, ids]) => ids.filter((id) => !(before[k] ?? []).includes(id))));
       const enabledTexts = Object.fromEntries([...newly].flatMap((id) => { const [m, n] = [id.slice(0, id.indexOf(".")), id.slice(id.indexOf(".") + 1)]; const f = join(dir, "modules", m, "skills", n, "SKILL.md"); return existsSync(f) ? [[id, readFileSync(f, "utf8")]] : []; }));
-      return { before, after, files: [...new Set([...c.files, ...inFolders])], enabledTexts };
+      // Text alone (a handbook or a skill) is the diff and the skill lines' to show: only authority and code are listed.
+      const local = touched.filter((m) => baseDefs[m] || manifest(m)).map((m) => authorityDiff(m, baseDefs[m], manifest(m), c.files.some((f) => f.startsWith(`modules/${m}/`) && !STEERING.test(f))))
+        .filter((d) => d.changes.some((x) => x.what !== "text only"));
+      return { before, after, files: [...new Set([...c.files, ...inFolders])], enabledTexts, local };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

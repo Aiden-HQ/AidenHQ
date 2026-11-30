@@ -9,7 +9,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { createApplyPlanner } from "../src/apply-tier.ts";
-import { checkoutTree, skillSides } from "../src/settings-change.ts";
+import { readDigest } from "../src/apply.ts";
+import { checkoutTree, applySides } from "../src/settings-change.ts";
 import { skillLines } from "../../scripts/compiler/authority.ts";
 import { localApply } from "../../modules/codehost-local/src/apply.ts";
 
@@ -46,7 +47,7 @@ test("a library-only commit lists its enablers", async () => {
   const host = localApply({ bare, instanceRepo: REPO });
   const planner = createApplyPlanner({
     instanceRepo: () => REPO, read: (s) => host.read(s), product: { onMain: async () => true, isAncestor: async () => true, log: async () => "" },
-    modules: () => ({}), verifyRelease: async () => null, skills: skillSides({ product, fetch: async () => {}, tree: checkoutTree(bare) }),
+    modules: () => ({}), verifyRelease: async () => null, sides: applySides({ product, fetch: async () => {}, tree: checkoutTree(bare) }),
   });
   const plan = await planner({ args: { repo: REPO, branch: "settings/wor-1", sha } });
   assert.deepEqual(plan.args.authority, ["skill library.nudge changed; enabled by agent chief-of-staff, review-chaser (review)"]);
@@ -71,9 +72,46 @@ test("an apply that gives a local module a control-plane power is refused at fil
   const host = localApply({ bare, instanceRepo: REPO });
   const planner = createApplyPlanner({
     instanceRepo: () => REPO, read: (s) => host.read(s), product: { onMain: async () => true, isAncestor: async () => true, log: async () => "" },
-    modules: () => ({}), verifyRelease: async () => null, skills: skillSides({ product, fetch: async () => {}, tree: checkoutTree(bare) }),
+    modules: () => ({}), verifyRelease: async () => null, sides: applySides({ product, fetch: async () => {}, tree: checkoutTree(bare) }),
   });
   await assert.rejects(planner({ args: { repo: REPO, branch: "settings/wor-2", sha } }), /it doesn't compile: .*module acme: privileged is the product's own/);
+});
+
+test("a local module's code: the lockfile is one line on the card, the code whole, and the module's authority listed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "apply-code-"));
+  const src = join(dir, "src");
+  const write = (p: string, t: string) => (mkdirSync(dirname(join(src, p)), { recursive: true }), writeFileSync(join(src, p), t));
+  write("instance.yaml", YAML.stringify({ product: "0".repeat(40), modules: BUNDLE, settings: { timezone: "UTC", owner_name: "Sam", owner_email: "o@example.com", product_repo: "acme/aidenhq" } }));
+  const agent = (connections?: Record<string, string>) => ({ name: "Echoer", description: "Echoer for acme.", reports_to: "chief-of-staff", model: "~deepseek/deepseek-flash-latest", ...(connections ? { connections } : {}) });
+  write("modules/echo/module.yaml", YAML.stringify({ name: "echo", description: "Acme's echo.", agents: { echoer: agent() } }));
+  write("modules/echo/agents/echoer/AGENTS.md", "# Echoer\n\nYou echo.\n");
+  git(src, "init", "-q");
+  git(src, "add", "-A");
+  git(src, "commit", "-qm", "init");
+  git(src, "checkout", "-qb", "settings/wor-3");
+  // No instance.yaml change: only the module's own files move.
+  const code = Array.from({ length: 40 }, (_, i) => `export const line${i} = ${i};`).join("\n") + "\n";
+  write("modules/echo/service/src/main.ts", code);
+  write("modules/echo/service/bun.lock", "x\n".repeat(150_000));
+  write("modules/echo/module.yaml", YAML.stringify({ name: "echo", description: "Acme's echo.", agents: { echoer: agent({ paperclip_tasks: "read" }) } }));
+  git(src, "add", "-A");
+  git(src, "commit", "-qm", "code");
+  const sha = git(src, "rev-parse", "HEAD");
+  const bare = join(dir, "inst.git");
+  git(dir, "clone", "-q", "--bare", src, bare);
+  const host = localApply({ bare, instanceRepo: REPO });
+  const planner = createApplyPlanner({
+    instanceRepo: () => REPO, read: (s) => host.read(s), product: { onMain: async () => true, isAncestor: async () => true, log: async () => "" },
+    modules: () => ({}), verifyRelease: async () => null, sides: applySides({ product, fetch: async () => {}, tree: checkoutTree(bare) }),
+  });
+  const plan = await planner({ args: { repo: REPO, branch: "settings/wor-3", sha } });
+  assert.match(plan.card.details, /modules\/echo\/service\/bun\.lock: lockfile, \+150000 −0 lines \(not shown; its bytes are bound to this approval\)/);
+  assert.ok(plan.card.details.includes("+export const line39 = 39;"), "the code is shown whole");
+  assert.ok(plan.card.details.length < 80_000);
+  // Landing binds the lockfile's bytes: the content digest is over the unfiltered read.
+  assert.equal(plan.targets.content, readDigest(await host.read({ repo: REPO, branch: "settings/wor-3", sha })));
+  assert.ok(plan.args.authority?.includes("code changes in echo (review)"), String(plan.args.authority));
+  assert.ok(plan.args.authority?.some((l) => /^echo: .*paperclip_tasks.*\((owner|review)\)$/.test(l)), String(plan.args.authority));
 });
 
 test("a skill folder with a script is flagged as code", () => {
