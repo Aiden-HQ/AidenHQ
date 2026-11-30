@@ -21,3 +21,20 @@ test("each lane routes through the kernel as its caller, and an error carries th
   assert.deepEqual(err.body, { error: "no such task", details: 1 });
   assert.equal(err.message, "Paperclip GET /api/issues/missing → 404: no such task");
 });
+
+test("a GET rides out a Paperclip restart (503, then a refused connection) and a write is sent once", async () => {
+  let calls = 0;
+  const fetcher: any = async () => {
+    calls++;
+    if (calls === 1) return new Response('{"error":"restarting"}', { status: 503, headers: { "retry-after": "0" } });
+    if (calls === 2) throw new TypeError("fetch failed");
+    return new Response('{"ok":true}');
+  };
+  const c = paperclipClient({ url: "http://kernel:3130", token: "t", lane: "owner", fetcher });
+  assert.deepEqual(await c.request("GET", "/api/agents"), { ok: true });
+  assert.equal(calls, 3);
+  calls = 0;
+  const err = await c.request("POST", "/api/issues", {}).catch((e: unknown) => e) as any;
+  assert.equal(err.status, 503);
+  assert.equal(calls, 1);
+});

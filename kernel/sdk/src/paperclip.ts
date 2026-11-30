@@ -6,6 +6,8 @@
 // caches stay with the caller. Imported from npm (@aidenhq/sdk/paperclip) at an exact pin.
 export type PaperclipLane = "owner" | "agent" | "direct";
 
+const RESTART_WAIT_MS = 20_000;
+
 export class PaperclipError extends Error {
   status: number;
   body?: unknown;
@@ -39,13 +41,24 @@ function errorMessage(text: string): string {
 export function paperclipClient({ url, token, lane, headers, timeoutMs = 20_000, fetcher = fetch }: PaperclipOptions) {
   const prefix = (method: string) => (lane === "owner" ? (method === "GET" ? "/v1/cp/read" : "/v1/cp/owner") : lane === "agent" ? "/v1/cp/agent" : "");
   /** The raw response, for a body that isn't JSON (an upload's form, a file's bytes). */
-  const send = (method: string, path: string, init: { body?: BodyInit; type?: string; timeoutMs?: number } = {}): Promise<Response> =>
+  const once = (method: string, path: string, init: { body?: BodyInit; type?: string; timeoutMs?: number }): Promise<Response> =>
     fetcher(new URL(`${prefix(method)}${path}`, url), {
       method,
       headers: { authorization: `Bearer ${token}`, accept: "application/json", ...(init.type ? { "content-type": init.type } : {}), ...headers?.(method) },
       body: init.body,
       signal: AbortSignal.timeout(init.timeoutMs ?? timeoutMs),
     });
+  // A read rides out a Paperclip restart (an apply): a 503 or a refused connection is retried for up to RESTART_WAIT_MS,
+  // honouring retry-after. A write is sent once.
+  const send = async (method: string, path: string, init: { body?: BodyInit; type?: string; timeoutMs?: number } = {}): Promise<Response> => {
+    const until = Date.now() + RESTART_WAIT_MS;
+    for (;;) {
+      let res: Response | undefined;
+      try { res = await once(method, path, init); } catch (e) { if (method !== "GET" || !(e instanceof TypeError) || Date.now() >= until) throw e; }
+      if (res && (res.status !== 503 || method !== "GET" || Date.now() >= until)) return res;
+      await new Promise((r) => setTimeout(r, Math.max(200, Number(res?.headers.get("retry-after") ?? 1) * 1000)));
+    }
+  };
   const fail = async (res: Response, method: string, path: string): Promise<never> => {
     const text = await res.text();
     let body: unknown;
