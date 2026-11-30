@@ -42,12 +42,20 @@ export function productTarget(roles: readonly string[] | undefined, configured: 
  * Whether text carries this fingerprint as the tool's own marker: a line that is exactly the fingerprint, or exactly
  * `Fingerprint: <fingerprint>` (the form `issueLink` writes), after trimming. Ordinary prose that mentions the slug never
  * counts, so a closing note naming it can't claim the key; and the exact line keeps `product-bug:telegram-typing` from
- * matching a `product-bug:telegram-typing-indicator` marker.
+ * matching a `product-bug:telegram-typing-indicator` marker. Lines inside a fenced block don't count either: a report's
+ * Evidence is fenced (reportBody), and a pasted log that quotes another defect's slug on its own line is not this issue's
+ * marker, so it can't route a later report onto the wrong issue.
  */
 export function carriesFingerprint(text: unknown, fingerprint: string): boolean {
+  let fenced = false;
   return String(text ?? "")
     .split("\n")
     .some((line) => {
+      if (/^\s*```/.test(line)) {
+        fenced = !fenced;
+        return false;
+      }
+      if (fenced) return false;
       const t = line.trim();
       return t === fingerprint || t === `Fingerprint: ${fingerprint}`;
     });

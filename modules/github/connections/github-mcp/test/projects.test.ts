@@ -164,6 +164,13 @@ it("a comment's fingerprint matches whole, not as a prefix of a longer one", asy
   // A longer slug's marker line is not this fingerprint's.
   expect(carriesFingerprint(`${fp}-indicator`, fp)).toBe(false);
   expect(carriesFingerprint(`Fingerprint: ${fp}-indicator`, fp)).toBe(false);
+  // A report's Evidence is fenced: a pasted log quoting another defect's slug on its own line is not this issue's marker.
+  const other = "product-bug:other-defect";
+  expect(carriesFingerprint(`report\n\n**Evidence**\n\n\`\`\`text\n${other}\n\`\`\``, other)).toBe(false);
+  expect(carriesFingerprint(`report\n\n\`\`\`text\nFingerprint: ${other}\n\`\`\``, other)).toBe(false);
+  // The tool's own marker after a fenced block still counts.
+  expect(carriesFingerprint(`report\n\n\`\`\`text\nboom\n\`\`\`\n\n${other}`, other)).toBe(true);
+  expect(carriesFingerprint(`report\n\n\`\`\`text\nboom\n\`\`\`\n\nFingerprint: ${other}`, other)).toBe(true);
 
   const { p, opened } = repo([{ number: 600, state: "open", comments: [{ id: 1, body: `longer report\n\nproduct-bug:telegram-typing-indicator` }] }]);
   const shorter = { fingerprint: "product-bug:telegram-typing", title: "typing", body: "typing shows early" };
