@@ -97,19 +97,19 @@ export const RECURRENCE_LINES = 10;
 export const RECURRENCE_LINE_CHARS = 1000;
 
 /**
- * The recurrence lines as Google takes them: an RFC 5545 kind (`RRULE:`, `EXRULE:`, `RDATE:` or `EXDATE:`, any case) and a
- * value after it, on one line. An empty list names a single event (it clears a series). Anything else is refused, so a rule
- * is never sent half-formed.
+ * The recurrence lines as Google takes them: an RFC 5545 kind (`RRULE:`, `EXRULE:`, `RDATE:` or `EXDATE:`, any case), its
+ * parameters (`EXDATE;TZID=America/New_York:`, exactly as a read returns them) and a value after them, on one line. An empty
+ * list names a single event (it clears a series). Anything else is refused, so a rule is never sent half-formed.
  */
 export function recurrenceLines(lines: string[]): string[] {
   if (lines.length > RECURRENCE_LINES) throw new Error(`recurrence takes at most ${RECURRENCE_LINES} lines`);
   return lines.map((l, i) => {
     const s = l.trim();
     if (/\r|\n/.test(s)) throw new Error(`recurrence line ${i + 1} holds a line break: pass each recurrence line on its own`);
-    const m = /^(RRULE|EXRULE|RDATE|EXDATE):\s*(\S.*)$/i.exec(s);
+    const m = /^(RRULE|EXRULE|RDATE|EXDATE)((?:;[^:]*)?):\s*(\S.*)$/i.exec(s);
     if (!m) throw new Error(`recurrence line ${i + 1} must start with RRULE:, EXRULE:, RDATE: or EXDATE: (an RFC 5545 recurrence line, e.g. RRULE:FREQ=WEEKLY;BYDAY=MO)`);
     if (s.length > RECURRENCE_LINE_CHARS) throw new Error(`recurrence line ${i + 1} is over ${RECURRENCE_LINE_CHARS} characters`);
-    return `${m[1]!.toUpperCase()}:${m[2]!.trim()}`;
+    return `${m[1]!.toUpperCase()}${m[2]!.trim()}:${m[3]!.trim()}`;
   });
 }
 
@@ -349,7 +349,7 @@ export class Workspace {
    */
   async updateEvent(id: string, e: EventInput & { add_attendees?: Attendee[]; remove_attendees?: string[]; etag?: string; allow_conflict?: boolean }, sendUpdates: SendUpdates): Promise<NormalizedEvent> {
     const body: Record<string, unknown> = eventFields(e);
-    if (!Object.keys(body).length && !e.add_attendees?.length && !e.remove_attendees?.length) throw new Error("nothing to change: pass a new title, time, description, location or attendees");
+    if (!Object.keys(body).length && !e.add_attendees?.length && !e.remove_attendees?.length) throw new Error("nothing to change: pass a new title, time, description, location, recurrence or attendees");
     const held = await this.rawEvent(id);
     if (e.etag && held.etag && e.etag !== held.etag) throw new EventChanged();
     // A partial time change is checked as the whole interval it makes with the event's other boundary.

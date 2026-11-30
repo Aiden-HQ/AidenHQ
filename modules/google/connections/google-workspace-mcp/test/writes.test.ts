@@ -130,6 +130,18 @@ describe("calendar writes: recurring series", () => {
     await expect(ws.createEvent({ title: "x", start: "2026-12-01T09:00:00Z", end: "2026-12-01T09:30:00Z", recurrence: ["FREQ=MONTHLY"], request_key: "k" }, "all")).rejects.toThrow(/RRULE:/);
     expect(g.calls.some((c) => c.method === "POST")).toBe(false);
   });
+
+  it("an update passes back a read rule verbatim, parameters (EXDATE;TZID=…:) included", async () => {
+    const read = ["RRULE:FREQ=WEEKLY;BYDAY=TU", "EXDATE;TZID=America/New_York:2026-12-22T100000"];
+    const master = { id: "series1", etag: '"s1"', summary: "Standup", start: { dateTime: "2026-11-24T10:00:00Z" }, end: { dateTime: "2026-11-24T10:15:00Z" }, recurrence: read };
+    const g = google({ [`GET ${EV}/series1`]: master, [`PATCH ${EV}/series1`]: { ...master, recurrence: [...read, "EXDATE;TZID=America/New_York:2026-12-29T100000"] } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    const changed = await ws.updateEvent("series1", { recurrence: [...read, "EXDATE;TZID=America/New_York:2026-12-29T100000"] }, "all");
+
+    expect(g.calls.find((c) => c.method === "PATCH")!.body).toEqual({ recurrence: [...read, "EXDATE;TZID=America/New_York:2026-12-29T100000"] });
+    expect(changed.recurrence).toHaveLength(3);
+  });
 });
 
 describe("Gmail writes", () => {
