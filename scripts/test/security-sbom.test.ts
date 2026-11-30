@@ -640,6 +640,31 @@ async function withApplyLock(root, fn) {
   }
 }
 
+test("security-sbom: a container path with a glob character is still checked for a symlink ancestor", { skip: NOT_LINUX }, async () => {
+  // A container names its own paths, so one can be `d*` or `lib[1]`. The pass runs from the checkout root, where `d*`
+  // expands to `data`. A walk that let the shell expand the ancestor would test the merged root's `data` (an ordinary
+  // directory), not the container's own `d*` entry, so the link would go unnoticed and c2's `d*/app/.bash_profile` would
+  // be written through it, outside the staged root.
+  const { status, out, targets, modes } = await run({
+    EXPORT_SYMLINKS: "c1:d*=../../../../../../home/service",
+    EXPORT_EXTRAS: "c2:d*/app/.bash_profile=evil",
+  }, {
+    containers: [
+      { id: "c1", image: "sha256:1111", config: "aidenhq/board:local" },
+      { id: "c2", image: "sha256:1111", config: "aidenhq/board:local" },
+    ],
+    tags: { "aidenhq/board:local": "sha256:9999" },
+    held: [],
+    containerSizes: { c1: 4096, c2: 4096 },
+  });
+  assert.equal(status, 0, out);
+  const row = targets.find((t) => t[0] === "image:sha256:1111");
+  assert.equal(row?.[2], "", `the unit errored: ${row?.[2]}\n${modes.join("\n")}`);
+  assert.ok(!modes.some((m) => m === "regular d*/app/.bash_profile"), `the merge wrote through a glob-named link: ${modes.join("\n")}`);
+  assert.ok(modes.some((m) => m === "link d* ../../../../../../home/service"), `c1's link was dropped: ${modes.join("\n")}`);
+  assert.ok(modes.some((m) => m === "regular .replicas/c2/d*/app/.bash_profile"), `c2's file was not kept beside the link: ${modes.join("\n")}`);
+});
+
 test("security-sbom: a replica's symlink is never followed, so no file is written outside the staged root", { skip: NOT_LINUX }, async () => {
   // A container controls its own tree. One replica holds `app -> /home/service` (the service user's home on the host) and
   // the other has `app/.bash_profile`: a merge that followed the link through `-d` would write that file to the host as the

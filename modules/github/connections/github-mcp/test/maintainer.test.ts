@@ -343,6 +343,17 @@ it("a comment carrying a private key has the whole block removed, not just its h
   for (const line of key.split("\n").slice(1, -2)) expect(sent).not.toContain(line);
 });
 
+it("a comment carrying an unterminated private key has everything from the header on removed", async () => {
+  const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const f = fake({ issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }], timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] } });
+  const m = maintainer(f);
+  const truncated = key.slice(0, key.indexOf("-----END"));
+  const sent = await m.commentBody(PRODUCT, 1, `before\n${truncated}`);
+  expect(sent).toBe("before\n[redacted]");
+  expect(sent).not.toContain("PRIVATE KEY");
+  for (const line of truncated.split("\n").slice(1, -1)) expect(sent).not.toContain(line);
+});
+
 it("a close with a note posts the note as one comment first, then closes with the requested reason", async () => {
   const f = fake({ issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }], timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] } });
   const note = "Fixed by acme/product#7, merge 0ba0db1, carried by generation 42.";
