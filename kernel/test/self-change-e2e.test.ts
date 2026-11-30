@@ -151,7 +151,7 @@ test("V2: memory and self changes, each filed once as the agent's own Tier 1 app
     const r = await self("chaser", [{ kind: "skill", name: "fleet-check", text: moduleSkill }]);
     assert.ok(r.status >= 400, "a module's skill name was accepted as a library skill");
     assert.match(r.body.error.message, /modules\/fleet-steward\/skills\/fleet-check\/SKILL\.md/);
-    assert.match(r.body.error.message, /module skills change through an Engineer PR on the product repo/);
+    assert.match(r.body.error.message, /changes only upstream, as a product issue/);
     assert.deepEqual(branches(), beforeModule);
     assert.equal(applies().length, 2);
   }

@@ -1,7 +1,7 @@
 // kernel.apply (spec §4.4 "Land"): what an apply may land, and its executor. An apply lands one instance commit on the
 // instance repo's main (instance.yaml, apps.yaml, handbook additions only) through the code host, then queues an apply on
 // this host through ops/aidenhq-apply (a transient user unit, which outlives the kernel restart the apply itself causes).
-// Product code and module handbooks change through Engineer PRs; the instance pins the product (`product: <sha>`), so
+// Product code and official module handbooks change only upstream (a product issue); the instance pins the product (`product: <sha>`), so
 // upgrading the product is itself an instance change that the owner sees with its commit log.
 //
 // An apply applies the instance's main as it is when it gets the host's apply lock, so a record is done by the first good

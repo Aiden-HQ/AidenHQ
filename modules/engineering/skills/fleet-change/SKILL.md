@@ -58,8 +58,8 @@ product text (a module handbook, skill or shared section); new agents go to the 
    task ids, run links or warehouse rows with a verification condition). Decline an incident-specific case, an unsupported
    claim, a conflict with a shared section or the owner, or a grant without a stated need. Write a rule
    as the action to take.
-2. Place it: a grant or schedule in `instance.yaml` or the local module's `module.yaml`, a module handbook, skill or shared
-   section flaw as a product PR. A recurring correction is fixed in code first, plus a fast lint rule where it can be caught statically (its
+2. Place it: a grant or schedule in `instance.yaml` or the local module's `module.yaml`. An official module's handbook, skill
+   or shared section flaw is a product issue (the chief of staff files it), never an instance edit. A recurring correction is fixed in code first, plus a fast lint rule where it can be caught statically (its
    message says how to fix the cause); handbook text is for judgment calls. One change per proposal.
 3. Report one line: taken (with the apply card), changed, or rejected with the reason (files nothing).
 

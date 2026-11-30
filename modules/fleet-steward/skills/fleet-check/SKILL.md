@@ -22,7 +22,7 @@ states what you saw in your own words.
   An operation runs only while the task it was filed on is open: until its result says it ran, keep this run's task open and
   end the run with `task_wait` (`reason` "waiting on <op>", `until` 20 minutes ahead, `on` "its outcome"), then check the result and go on.
 - Fix the source: `self_change` (your own rule), `task_create` `assignee: chief-of-staff` (another agent's rule: the agent,
-  the evidence and the exact replacement), `task_create` `assignee: maintainer` (product bug), `task_delegate` to the
+  the evidence and the exact replacement), `task_create` `assignee: maintainer` (product bug or official module text), `task_delegate` to the
   Engineer (a capability to build), `task_create` to an app's owner.
 
 ## On a run
