@@ -430,7 +430,7 @@ jobs:
                   found="$found $df"; break ;;
               esac
             done <<< "$changed"
-          done < <(git ls-files -z | grep -izE '(^|/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$' | grep -zvE '\.(m?[jt]s|json|md|ya?ml|sh)$')
+          done < <(git ls-files -z | grep -izE '(^|/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$' | grep -zvE '\.(m?[jt]s|json|md|ya?ml|sh|dockerignore)$')
           # A module's service image is pinned in its manifest (modules/<name>/module.yaml, services.run.<service>.image), not
           # in a Dockerfile, so a module.yaml-only change would select nothing. The service images whose ref changes between
           # base and head are printed one space-separated line of digest-pinned references (the scan step passes each as

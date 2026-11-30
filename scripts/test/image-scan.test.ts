@@ -16,6 +16,8 @@ const root = join(import.meta.dirname, "../..");
 // The product's CI: its `find` step selects the service images a module.yaml-only change re-pins (an app repo's template has
 // no modules/, so it is unchanged there).
 const findStep = () => { const { jobs } = parse(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8")); return jobs.checks.steps.find((s: { id: string }) => s.id === "find").run; };
+// The app CI template's selection step (the same discovery bug bit it: a starter `Dockerfile.dockerignore` selected as a Dockerfile).
+const templateFindStep = () => { const { jobs } = parse(readFileSync(join(root, "modules/ci/template/.github/workflows/ci.yml"), "utf8")); return jobs["image-changes"].steps.find((s: { id: string }) => s.id === "find").run; };
 // A scratch repository of its own, with a git and a put bound to it.
 const scratch = (t: { after: (f: () => void) => void }) => {
   const dir = mkdtempSync(join(tmpdir(), "image-scan-"));
@@ -73,6 +75,42 @@ test("image-changes selects a module.yaml-only service image re-pin, and never a
   put("modules/primer/module.yaml", `name: primer\nservices:\n  run:\n    primer-db:\n      build: ./server\n      image: postgres:17.12${d("d")}\n`);
   git("commit", "-qam", "built");
   assert.equal(select(), "dockerfiles=\nservices=");
+});
+
+test("neither selection step passes a Dockerfile-specific ignore file to the scanner as a Dockerfile", (t) => {
+  const { dir, git, put, env } = scratch(t);
+  // The starter ships `Dockerfile.dockerignore` beside its `Dockerfile`: a Dockerfile-specific ignore file. The discovery glob
+  // matches it as a Dockerfile (`[Dd]ockerfile*`), and the scanner aborts on it with `no FROM line`. A change to the ignore file
+  // itself, or to the starter's root `.dockerignore` (its named build context's filter), must still scan the Dockerfile.
+  for (const f of ["pins.ts", "best-version.ts"]) put(`scripts/supply-chain/${f}`, readFileSync(join(root, `scripts/supply-chain/${f}`), "utf8"));
+  const starters = "modules/apps-platform/starter";
+  put(`${starters}/Dockerfile`, "FROM node:24\n");
+  put(`${starters}/Dockerfile.dockerignore`, "node_modules\n");
+  put(`${starters}/.dockerignore`, "node_modules\n");
+  put("README.md", "x\n");
+  git("add", "-A");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  const select = (step: () => string) => {
+    const head = git("rev-parse", "HEAD"), out = join(dir, "out");
+    writeFileSync(out, "");
+    execFileSync("bash", ["-c", step()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request" }, stdio: "pipe" });
+    return readFileSync(out, "utf8").trim().split("\n")[0];
+  };
+  // A change to the starter's root `.dockerignore` (its named context's filter) scans its Dockerfile, once: never the ignore
+  // files themselves, which the discovery glob would otherwise pass to the scanner (`Dockerfile.dockerignore`).
+  put(`${starters}/.dockerignore`, "node_modules\ndist\n");
+  git("commit", "-qam", "ignore file");
+  for (const step of [findStep, templateFindStep]) assert.equal(select(step), `dockerfiles=${starters}/Dockerfile`);
+  // So does a change to the Dockerfile-specific ignore file beside it.
+  put(`${starters}/Dockerfile.dockerignore`, "node_modules\ndist\n");
+  git("commit", "-qam", "specific ignore file");
+  for (const step of [findStep, templateFindStep]) assert.equal(select(step), `dockerfiles=${starters}/Dockerfile`);
+  // A dependency bump in the same folder selects it too.
+  put(`${starters}/bun.lock`, "{}\n");
+  git("add", "-A");
+  git("commit", "-qm", "bump");
+  for (const step of [findStep, templateFindStep]) assert.equal(select(step), `dockerfiles=${starters}/Dockerfile`);
 });
 
 test("plan scans a selected service image from the registry, never as a build", (t) => {

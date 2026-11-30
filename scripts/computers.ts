@@ -18,6 +18,13 @@ export const COMPUTER_IMAGES = { browser: null, "agent-base": "browser", enginee
 export const COMPUTER_CONTEXTS: Record<string, Record<string, string>> = {
   "agent-base": { "design-system": "modules/apps-platform/design-system", "app-starter": "modules/apps-platform/starter", "design-eval": "modules/design/eval" },
 };
+/**
+ * A context folder's files the image never carries: install and build output, and a local run's own screenshot/test output.
+ * The agent-base Dockerfile copies a context whole, so the starter's `.dockerignore` lists exactly these and `imageTags`
+ * skips them from the hash: a contributor's tested checkout then builds and hashes the same pinned source as a clean one.
+ */
+export const CONTEXT_SKIP = ["node_modules", "dist", ".aidenhq", "test-results", ".git"];
+
 /** The fields of a compiled agent that this file reads. */
 export interface ComputerAgent { image?: string | null; profile?: string; enabled_tools?: Record<string, string[]>; roles?: string[] }
 
@@ -32,7 +39,7 @@ export function imageTags(productDir: string, names: string[]) {
     if (!(name in COMPUTER_IMAGES)) throw new Error(`unknown image ${name} (known: ${Object.keys(COMPUTER_IMAGES).join(", ")})`);
     const base = COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES] ? add(COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES]!) : "";
     const h = createHash("sha256").update(base).update(dirHash(join(productDir, "services/computer/images", name)));
-    for (const [ctx, dir] of Object.entries(COMPUTER_CONTEXTS[name] ?? {})) h.update(`${ctx}\0${dirHash(join(productDir, dir), ["node_modules", "dist"])}\0`);
+    for (const [ctx, dir] of Object.entries(COMPUTER_CONTEXTS[name] ?? {})) h.update(`${ctx}\0${dirHash(join(productDir, dir), CONTEXT_SKIP)}\0`);
     const hash = h.digest("hex").slice(0, 12);
     return (tags[name] = `aidenhq/computer-${name}:${hash}`);
   };
