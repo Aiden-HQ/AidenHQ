@@ -354,11 +354,15 @@ test("the checklist diff is skipped with no applicable item and batched under th
   assert.deepEqual(matched.map((i) => i.id), ["auth-refresh"], "an item whose path is in the change matches across the batches");
   assert.ok(calls.length > 1, "the file list is split into several git calls");
   for (const a of calls) assert.ok(Buffer.byteLength(a.slice(a.indexOf("--") + 1).join("\0")) < 2 * 1024 * 1024, "each call's paths stay under the argv limit");
-  // No checklist, or none with a trigger, reads no diff at all.
+  // No checklist, or none whose globs can match the change's paths, reads no diff at all.
   calls.length = 0;
   assert.deepEqual(checklistDiff(git, "base", paths, []), []);
-  assert.deepEqual(checklistDiff(git, "base", paths, [{ id: "x", check: "always" }]), []);
+  assert.deepEqual(checklistDiff(git, "base", paths, [{ id: "x", trigger: { paths: ["migrations/**"] }, check: "Forward only." }]), []);
   assert.equal(calls.length, 0);
+  // An item with no trigger applies to any changed file (matchChecklist's rule): it is kept and matched, never dropped by the skip.
+  calls.length = 0;
+  assert.deepEqual(checklistDiff(git, "base", paths, [{ id: "always", check: "Every changed file is covered." }]).map((i) => i.id), ["always"]);
+  assert.ok(calls.length > 0, "an always-on item still reads the diff");
   // A whole-repo review with no checklist runs over a file list past the argv limit without building that diff at all (it
   // threw E2BIG before a finder started); with a checklist it is read in batches instead.
   const root = Array.from({ length: 40 }, (_, i) => `p${String(i).padStart(2, "0")}${"x".repeat(47)}`).join("/");

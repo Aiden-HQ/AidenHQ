@@ -41,7 +41,7 @@ import { pathToFileURL } from "node:url";
 import { atReviewer } from "./code-review.ts";
 import { answer, brief, cap, DESIGN_NOTE, clean, downgrade, fence, SCENARIO, SEVERITIES, scenarioOf, scrub } from "./brief.ts";
 import type { Cleaned, Excluded, Placed, Severity } from "./brief.ts";
-import { checklistText, gitPath, matchChecklist } from "./review-checklist.ts";
+import { checklistText, gitPath, globRe, matchChecklist } from "./review-checklist.ts";
 import type { ChecklistItem } from "./review-checklist.ts";
 import { changed, generatedRules, guidePaths, place, scope } from "./scope.ts";
 import type { Changed } from "./scope.ts";
@@ -196,12 +196,18 @@ export function history(ws: string, out: string, spec: Spec, paths?: string[]) {
 
 /**
  * The base's checklist items a change triggers, matched over `git diff from HEAD` for `paths`. The diff only feeds that match, so
- * it is skipped when no item is triggerable, and it is read in batches of paths whose arguments stay well inside the OS argv
- * limit: a whole-repo review's tens of thousands of paths in one `git diff` would throw `E2BIG` before a finder starts.
+ * it is skipped when no item can match a path of the change, and it is read in batches of paths whose arguments stay well inside
+ * the OS argv limit: a whole-repo review's tens of thousands of paths in one `git diff` would throw `E2BIG` before a finder starts.
  */
-export function checklistDiff(git: Git, from: string, paths: string[], items: ChecklistItem[]) {
-  // No item can match anything (an empty list, or no item with a path glob or a line regex): no diff to read.
-  if (!items.some((i) => i.trigger?.paths?.length || i.trigger?.lines)) return [];
+export function checklistDiff(git: Git, from: string, paths: string[], all: ChecklistItem[]) {
+  // Only items that can match a file of the change: one with no path glob or line regex applies to any changed file, and one
+  // whose globs match none of the change's paths never can. No candidate (or no changed file) reads no diff at all.
+  const items = all.filter((i) => {
+    const globs = i.trigger?.paths ?? [];
+    if (!globs.length) return true;
+    return globs.some((g) => { const re = globRe(g); return paths.some((p) => re.test(p)); });
+  });
+  if (!items.length || !paths.length) return [];
   // 256 KB of argv (the 2 MB Linux limit with room to spare) and at most 1,000 paths a batch, counted in UTF-8 bytes.
   const MAX = 256 * 1024, COUNT = 1000, batches: string[][] = [];
   let size = 0;
