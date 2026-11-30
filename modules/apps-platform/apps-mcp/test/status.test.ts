@@ -276,5 +276,8 @@ describe("app_run plan", () => {
     row("a".repeat(40), "build_failed", "watch-rollback");
     p.store.disqualify(bad, "unhealthy on 4 probes");
     await expect(p.runPlan(p.find("notes")!, "migrate")).rejects.toThrow(/failed its post-deploy checks/);
+    // A later attempt at the same commit that built nothing doesn't speak for what runs: the disqualified record still does.
+    row("b".repeat(40), "build_failed");
+    await expect(p.runPlan(p.find("notes")!, "migrate")).rejects.toThrow(/failed its post-deploy checks/);
   });
 });

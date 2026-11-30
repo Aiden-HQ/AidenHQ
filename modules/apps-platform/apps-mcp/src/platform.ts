@@ -377,13 +377,14 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
   };
 
   /**
-   * What an app_run would run now: the running commit (its newest deploy record must be healthy and not disqualified: a revision
+   * What an app_run would run now: the running commit (its newest deploy record that started must be healthy and not disqualified: a revision
    * the post-deploy watch failed stays running when its rollback couldn't be built, and an older healthy record of it must not
    * speak for it), the service, and the script's command at that commit.
    */
   async function runPlan(app: App, script: string, service?: string): Promise<{ sha: string; service: string; command: string }> {
     const sha = store.running(app.name);
-    const row = sha ? store.deploysOf(app.name, sha)[0] : undefined;
+    // An attempt at this commit that built nothing (build_failed) left the running containers as they were, so it says nothing of them.
+    const row = sha ? store.deploysOf(app.name, sha).find((d) => d.status !== "build_failed") : undefined;
     if (!row || row.status !== "healthy" || row.disqualified) throw new Error(`${app.name} isn't running a healthy deploy (${row ? (row.disqualified ? "failed its post-deploy checks" : row.status) : "not deployed"})`);
     const command = scriptCommand(await show(cfg.git, app, row.sha, posix.join(app.path, "package.json")), script);
     const svc = pickService(engine.services(app), service);

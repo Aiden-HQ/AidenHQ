@@ -263,7 +263,8 @@ const modelPicker = (k) => {
   const keep = () => {
     if (!isOpen()) return;
     const v = viewport(), b = trigger.getBoundingClientRect();
-    if (b.bottom <= v.top || b.top >= v.bottom) close(false); else place();
+    // A phone keyboard only lifts the bottom of the slice: while the search field is focused, a trigger under it keeps its picker open.
+    if (b.bottom <= v.top || (b.top >= v.bottom && document.activeElement !== input)) close(false); else place();
   };
   const isOpen = () => panel.matches(":popover-open");
   const close = (refocus) => {
