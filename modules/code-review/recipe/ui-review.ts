@@ -1,14 +1,12 @@
 #!/usr/bin/env node
-// The ui.scan option's model step (check job `code-review-ui-review`, module.yaml): the design review of the captures the token-free
-// capture step (`code-review-ui`, recipe/ui.ts) left. Docs: docs/design/code-review.md "UI scan".
-//
-// The box holds the run's model token, the commit's tree (the workspace) and the spec at $AIDENHQ_SPEC: { repo, head, base (the head
-// itself), run, option, model, ui } with `ui` the capture's bundle at /aidenhq-out/ui (a gzipped tar the service handed over from the
-// capture check's kept file). Repo code never runs here: no install, no start, no repo config. The bundle was made in the box that
-// ran the repo's code, so it is untrusted data: it is unpacked by this file's own reader (regular files only, an exact list of names,
-// none outside the work folder), every shot the report names must be a plain file name, and `ui-review review` reads only that folder.
-// The engine's report.json then becomes the shared Review (toReview): improvements as nits ranked by the engine, blocking rule
-// findings and the route check's verified bugs as important, pages as coverage counts. No rendered fixes at scan depth.
+// The ui.scan option's model step (check job `code-review-ui-review`): the design review of the captures the token-free capture step
+// (recipe/ui.ts) left. Docs: docs/design/code-review.md "UI scan".
+// The box holds the run's model token, the commit's tree and the spec at $AIDENHQ_SPEC: { repo, head, base (the head itself), run, option,
+// model, ui } with `ui` the capture bundle at /aidenhq-out/ui. Repo code never runs here: no install, no start, no repo config. The bundle
+// was made in the box that ran the repo's code, so it is untrusted data: unpacked by this file's own reader (regular files, an exact list
+// of names, none outside the work folder), every shot name a plain file name, and `ui-review review` reads only that folder.
+// The engine's report.json becomes the shared Review (toReview): improvements as nits ranked by the engine, blocking rule findings and
+// the route check's verified bugs as important, pages as coverage counts. No rendered fixes at scan depth.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -19,7 +17,6 @@ import { toolEnv } from "./tools.ts";
 
 /** The spec ($AIDENHQ_SPEC) of the `code-review-ui-review` check (`ui`: the bundle's sha256; the file is at /aidenhq-out/ui). */
 export interface UiReviewSpec { repo?: string; head: string; base: string; run?: string; option: string; model: string; effort?: string; ui?: string }
-/** The part of the engine's report.json (ui-review's types.ts `Report`, version 2) this recipe reads. */
 export interface UiReport {
   coverage?: { done: number; total: number; failed: number; deferred: number };
   captures: { page: string; width: number; theme: "light" | "dark"; state?: string; shots?: string[]; rules: { rule: string; blocking: boolean; text: string }[] }[];
@@ -35,20 +32,17 @@ export interface UiReport {
 
 /** The option's spend cap in dollars: catalog.json `run.max_cost_usd` (a check's spec carries four fields only, so the recipe holds it; keep the two equal). */
 const MAX_USD = 10;
-/** What the result keeps (it stays under the kernel's 256 KB): the top improvements, and at most this many rule and bug findings. */
+/** What the result keeps (under the kernel's 256 KB): the top improvements and at most this many rule and bug findings. */
 const TOP = 10, MAX_RULES = 20;
 const cut = (t: unknown, n: number) => String(t ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").slice(0, n);
 
 // The bundle: a gzipped ustar of regular files, named only as below (a shot is a plain file name, never a path).
 const SHOT = /^[A-Za-z0-9_][\w.-]*\.png$/;
-/** The engine's page kinds (ui-review types.ts PageKind). */
 const KINDS = ["dashboard", "list", "detail", "form", "settings", "timeline", "marketing", "other"];
 const BUNDLED = new Set(["report.json", "run.json", "queue.json", "routes/report.json"]);
 const bundled = (name: string) => BUNDLED.has(name) || SHOT.test(name);
-/** The most the bundle unpacks to (its packed size is at most the kernel's 64 MB input; the text in it compresses). */
 const UNPACKED_MAX = 256 << 20;
 
-/** The bundle of `files` (bundle name → bytes): a gzipped tar. */
 export function pack(files: [string, Buffer][]): Buffer {
   const blocks: Buffer[] = [];
   for (const [name, data] of files) {
@@ -64,7 +58,6 @@ export function pack(files: [string, Buffer][]): Buffer {
   return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
 }
 
-/** Unpacks the bundle into `dir` (a fresh folder): regular files with the bundle's names only; anything else fails it. */
 export function unpack(gz: Buffer, dir: string) {
   const tar = gunzipSync(gz, { maxOutputLength: UNPACKED_MAX });
   const str = (a: number, b: number) => tar.subarray(a, b).toString("utf8").replace(/\0.*$/s, "");
@@ -80,7 +73,6 @@ export function unpack(gz: Buffer, dir: string) {
   throw new Error("the capture's bundle is cut short");
 }
 
-/** The source file a change names (a path of the checkout in its words), else the page's path. */
 function sourceOf(change: string, page: string, root?: string) {
   for (const m of change.matchAll(/[\w@.\-/]+\.(?:tsx|ts|jsx|js|vue|svelte|astro|css|scss|html)\b/g)) {
     const p = m[0].replace(/^\.\//, "");
@@ -89,11 +81,7 @@ function sourceOf(change: string, page: string, root?: string) {
   return page;
 }
 
-/**
- * The engine's report as the shared Review (a tree's, version 1) the service validates. `listed`: every page the run was to capture
- * (the engine's queue); `routes`: the route check's report, whose blocking hits and verified bugs are findings too; `root`: the
- * checkout, to confirm a source file a change names (its existence only: read as data, never run).
- */
+/** The engine's report as the shared Review (a tree's, version 1). `listed`: every page the run was to capture (the engine's queue); `routes`: the route check's report, whose blocking hits and verified bugs are findings too; `root`: the checkout, to confirm a source file a change names (existence only, never run). */
 export function toReview(report: UiReport, o: { model: string; effort?: string; repo?: string; head?: string; listed?: string[]; routes?: UiReport; root?: string; option?: string }) {
   const option = o.option ?? "ui.scan";
   // A page the model's review failed on or the spend cap skipped (the engine's notes say which) is not reviewed: a gap.
@@ -152,7 +140,6 @@ export function toReview(report: UiReport, o: { model: string; effort?: string; 
   return bound(result as never) as unknown as typeof result;
 }
 
-/** The engine's pages as the queue lists them (queue.json: one item per page, width, theme and state), as page paths. */
 function listedPages(dir: string): string[] {
   try {
     const q = JSON.parse(readFileSync(join(dir, "queue.json"), "utf8")) as unknown;
@@ -161,7 +148,6 @@ function listedPages(dir: string): string[] {
 }
 const readReport = (file: string) => { try { return JSON.parse(readFileSync(file, "utf8")) as UiReport; } catch { return undefined; } };
 
-/** Unpacks the bundle `ui` and reviews it with the model: the Review. */
 export async function review({ spec, ui, ws, env = process.env }: { spec: UiReviewSpec; ui: string; ws: string; env?: NodeJS.ProcessEnv }) {
   const tmp = mkdtempSync(join(env.TMPDIR || "/tmp", "ui-review-"));
   const dir = join(tmp, "ui");

@@ -1,8 +1,7 @@
-// Allowed: a repository listed in /opt/aidenhq/allowed (lines: `owner/*` for a whole org, or `owner/name`), named the same
-// by the runner and by the event payload, and an event that runs code already on the default branch (a push or
-// workflow_dispatch on it, a schedule) or a pull_request from a branch of this same repository. Everything else is
-// refused: fork PRs, pull_request_target, issue_comment, workflow_run, release, repository_dispatch, merge_group and pushes
-// to other branches (a merge train, main plus approved PRs that may come from forks). Each container takes one job (--ephemeral).
+// Allowed: a repository listed in /opt/aidenhq/allowed (`owner/*` for a whole org, or `owner/name`), named the same by the runner and the event payload,
+// and an event that runs code already on the default branch (a push or workflow_dispatch on it, a schedule) or a pull_request from a branch of this same
+// repository. Everything else is refused: fork PRs, pull_request_target, issue_comment, workflow_run, release, repository_dispatch, merge_group and pushes
+// to other branches. Each container takes one job (--ephemeral).
 import { readFileSync } from "node:fs";
 const { GITHUB_REPOSITORY: repo = "", GITHUB_EVENT_NAME: event = "", GITHUB_EVENT_PATH: path = "" } = process.env;
 const refuse = (why: string) => { console.error(`::error::aidenhq runner refused this job: ${why}`); process.exit(1); };

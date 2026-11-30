@@ -15,14 +15,10 @@ FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b
 RUN npm install -g npm@11.21.2 && npm cache clean --force
 
 FROM debian:sid-slim@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b
-# Debian sid, not bookworm: Debian 12 has no fix for pam CVE-2025-6020 or zlib CVE-2026-85091, and Debian 13's node image
-# still carries zlib CVE-2026-85091 (fixed in 13, not yet in the image: image-scan fails it). Node and npm come from the node
-# stage above, as services/computer/images/browser does; this base has no `node` account, so it is re-created.
-# glibc 2.43-8 (uploaded 2026-11-28) fixes CVE-2026-84243 (gettext LANGUAGE path traversal, high), which this base's
-# layer carries at 2.43-7. Naming a package is what upgrades it; libc-gconv-modules-extra follows libc6's exact Depends.
-# 2.43-8 is a floor, not an exact pin: once sid drops 2.43-8 from its pool the exact install fails, so a failed exact
-# install falls back to upgrading both packages, and the check then still fails the build below 2.43-8 (a stale or
-# partial mirror) rather than ship 2.43-7.
+# Debian sid: Debian 12 has no fix for pam CVE-2025-6020 or zlib CVE-2026-85091, and Debian 13's node image still carries the zlib one (image-scan fails it).
+# Node and npm come from the node stage; this base has no `node` account, so it is re-created.
+# glibc 2.43-8 fixes CVE-2026-84243 (high); the layer carries 2.43-7. It is a floor: if sid drops 2.43-8 the exact install fails and falls
+# back to upgrading, and the check still fails the build below 2.43-8.
 RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 \
       || apt-get upgrade -y libc6 libc-bin; } \
  && for p in libc6 libc-bin libc-gconv-modules-extra; do \
@@ -33,14 +29,14 @@ RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 
 COPY --from=node /usr/local /usr/local
 RUN groupadd --gid 1000 node && useradd --uid 1000 --gid node --create-home --shell /bin/bash node
 ENV NODE_ENV=production
-# grype is a Go binary: it needs the system CA bundle to fetch its vulnerability database.
+# grype needs the system CA bundle to fetch its vulnerability database.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=grype /grype /usr/local/bin/grype
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
-# /cache: grype's database (a named volume, so it survives restarts and isn't held in tmpfs).
+# /cache: grype's database (a named volume: survives restarts, not held in tmpfs).
 RUN mkdir -p /cache/grype-db /cache/tmp && chown -R 1000:100 /cache
 USER 1000:1000
 CMD ["node", "dist/src/main.js"]

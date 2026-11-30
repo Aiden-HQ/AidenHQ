@@ -1,17 +1,15 @@
 name: codehost-local
 description: "Repositories on this server as the code host: bare repos under the data dir, change requests as git refs, the checks receipt, and an atomic squash merge. No GitHub needed."
 license: MIT
-# The code host role (docs/design/codehost-local.md): it owns the org `local` (setup's local/aidenhq-instance included);
-# the github module owns every other org. The kernel runs it in process, with no service and no GitHub token: src/kinds.ts declares
-# the `codehost-local.{push,pr,merge,close,create_repo}` write kinds (args, floor, card; their executor is this module's own, in
-# process, with no URL and no key), and src/host.ts executes them against the bare repos, plus clone and snapshot; src/refuse.ts
-# is a merge's three refusals (head-moved, checks-not-green, conflict); src/apply.ts is the instance land. A green change asks for its merge itself (kernel/src/localmerge.ts, as the
-# task's own agent): Tier 1 `local-merge`, the AI reviewer's, so no Engineer runs `aidenhq merge` either.
+# The code host role (docs/design/codehost-local.md): it owns the org `local` (setup's local/aidenhq-instance included); the github module owns every other
+# org. The kernel runs it in process, with no service, URL, key or GitHub token: src/kinds.ts declares the `codehost-local.{push,pr,merge,close,create_repo}`
+# write kinds, src/host.ts executes them against the bare repos (plus clone and snapshot), src/refuse.ts is a merge's three refusals (head-moved,
+# checks-not-green, conflict), src/apply.ts is the instance land. A green change asks for its merge itself (kernel/src/localmerge.ts, as the task's own agent):
+# Tier 1 `local-merge`, the AI reviewer's, so no Engineer runs `aidenhq merge` either.
 provides: [ codehost ]
-# A change request's checks (host.ts merges only on a passing receipt for its exact head): the same tests a GitHub change runs
-# (the secret scan, supply chain, lint, tests and build; checks/ is a copy of codehost-github's, scripts/sync-shared.ts), in a
-# credential-free box on the change's snapshot. The kernel asks for them when a change is opened, and again when a base moved
-# under an open one, so no Engineer runs a check by hand either.
+# A change request's checks (host.ts merges only on a passing receipt for its exact head): the same tests a GitHub change runs (secret scan, supply chain,
+# lint, tests, build; checks/ is a copy of codehost-github's, scripts/sync-shared.ts), in a credential-free box on the change's snapshot. The kernel asks
+# for them when a change is opened and again when a base moved under an open one.
 check_jobs:
   change:
     dir: checks
@@ -19,8 +17,7 @@ check_jobs:
     timeout_min: 30
     title: "the secret scan, supply-chain checks, lint, tests and build"
     spec: { base: sha }
-# Flow (docs/design/flow.md): the kernel records these itself (kernel/src/codehost.ts localFacts, as module:codehost-local), the same
-# facts codehost-github emits. Every change here is an agent's (author_kind agent); pr.pushed is a head moving on an open change.
+# Flow (docs/design/flow.md): the kernel records these itself (kernel/src/codehost.ts localFacts, as module:codehost-local), the same facts codehost-github emits. Every change here is an agent's (author_kind agent); pr.pushed is a head moving on an open change.
 roles:
   requests: [ kernel.facts ] # the compiler's price of declaring facts: this module has no token, the kernel writes them itself
 facts:
@@ -34,8 +31,7 @@ facts:
   work.resumed: { subject: pr, reasons: [ checks ] }
   code.added: { subject: pr }
   code.rewritten: { subject: pr }
-# The PR's journey, as codehost-github declares it (a local change has no issue: it starts at its task).
-# One declaration, identical in every code host (the compiler checks): a phase a host never records is simply absent.
+# The PR's journey as codehost-github declares it (a local change has no issue: it starts at its task). Identical in every code host (the compiler checks): a phase a host never records is absent.
 journeys:
   - name: pr
     label: Pull requests

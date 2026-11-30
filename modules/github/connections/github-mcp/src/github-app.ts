@@ -1,8 +1,4 @@
-// The instance's optional GitHub App (docs/design/github-identity.md): every GitHub write goes as it wherever it is installed on
-// the target and its installation has accepted the permissions the write needs (client.ts actorFor), else as the owner. Its id
-// and key are in this process's own vault dir (`<state>/github-app/{app_id,key.pem}`, written by the kernel's /setup/github-app),
-// read when needed, so a new App works without a restart. Who it is (its slug and bot) is read from GitHub, never stored. The
-// JWT and installation tokens never leave this process, except a session box's narrowed token (ops.ts app_token).
+// The instance's optional GitHub App (docs/design/github-identity.md): writes go as it where installed with the needed permissions accepted (client.ts actorFor), else as the owner. Its id and key are read on demand from `<state>/github-app/{app_id,key.pem}` so a new App works without a restart; its identity is read from GitHub, never stored. JWT and installation tokens stay in this process except a session box's narrowed token (ops.ts app_token).
 import { createSign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,23 +13,20 @@ export function appJwt(appId: string, key: string, now = Date.now()): string {
   return `${body}.${createSign("RSA-SHA256").update(body).sign(key, "base64url")}`;
 }
 
-/** The App is set up but doesn't work (its saved files, its key, a suspension, GitHub's refusal or outage): never a quiet owner. */
+/** The App is set up but broken: never silently falls back to the owner. */
 export class AppError extends Error {}
-/** GitHub says the installation is gone (its token endpoint answers 404): a definite answer, never a transient one. */
+/** GitHub's token endpoint answered 404: the installation is definitely gone, not transient. */
 export class AppGone extends AppError {}
 
-/** How long an installation answer (installed or not, its accepted permissions) and the App's identity are reused. */
 const LOOKUP_MS = 10 * 60_000;
 
-/** An installation as GitHub answers it: its id, the permissions its owner has accepted, and its settings page. */
 export type Installation = { id: number; permissions: Record<string, string>; html_url: string; account: string };
-/** The App as GitHub names it: its id, slug, its bot's login (`<slug>[bot]`) and the bot user's id. */
 export type AppIdentity = { id: number; slug: string; login: string; botId: number };
 
 export type GitHubApp = ReturnType<typeof gitHubApp>;
 
 export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: string; fetchImpl?: typeof fetch; now?: () => number }) {
-  /** A saved file's text; undefined only when it isn't there (ENOENT). Any other failure to read it is a broken App. */
+  /** undefined only on ENOENT; any other read failure is a broken App. */
   const read = (name: string): string | undefined => {
     try { return readFileSync(join(dir, name), "utf8").trim(); } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
@@ -41,7 +34,7 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
       throw new AppError(`the GitHub App's saved files can't be read (${code})`);
     }
   };
-  /** The App's id and key; undefined when neither file exists (no App). A set that is there but broken throws. */
+  /** undefined when neither file exists (no App); a set that is there but broken throws. */
   const creds = () => {
     const id = read("app_id"), key = read("key.pem");
     if (id === undefined && key === undefined) return undefined;
@@ -50,22 +43,17 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
   };
   const lookups = new Map<string, { found: Installation | null; at: number }>();
   const tokens = new Map<number, { token: string; expires: number }>();
-  /** Each installation's accepted permissions as last read: a change drops its cached token. */
+  // Accepted permissions per installation as last read: a change drops its cached token.
   const seen = new Map<number, string>();
   let who: { for: string; identity: AppIdentity; at: number } | undefined;
-  /** Why the App last failed, kept for the App it happened to (`for`, its id) until a call as it works again. */
+  /** Last failure, kept for that App id until a call as it works again. */
   let failed: { for: string; why: string } | undefined;
   const fail = (why: string) => { let id: string | undefined; try { id = creds()?.id; } catch { /* the files' own failure is reported by failure() */ } failed = id ? { for: id, why: why.slice(0, 200) } : undefined; };
   const track = async <T>(go: () => Promise<T>): Promise<T> => {
     try { return await go(); } catch (e) { fail((e as Error).message); throw e; }
   };
-  /**
-   * After GitHub rate-limited the App's own requests (its JWT's): none goes before this (epoch ms). An anonymous request
-   * (the bot lookup) is counted against this server's shared IP (60 an hour, spent by every agent curl on the box), so its
-   * refusal holds back only the anonymous lookup (`anonBlockedUntil`), never the App.
-   */
+  /** Epoch ms before which no App (JWT) request goes after a rate limit. Anonymous requests count against this host's shared IP (60/h, spent by agent curls), so their refusal holds back only the anonymous bot lookup (`anonBlockedUntil`). */
   let blockedUntil = 0, anonBlockedUntil = 0;
-  /** The installation whose token reads the bot user while the anonymous lookup is spent (one listing finds it), per App. */
   let botAs: { for: string; id: number } | undefined;
 
   async function api(method: string, path: string, auth: string, body?: unknown): Promise<{ status: number; body: any }> {
@@ -81,7 +69,6 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
     return { status: r.status, body: await r.json().catch(() => ({})) };
   }
   const jwt = (c: { id: string; key: string }) => appJwt(c.id, c.key, now());
-  /** An installation token, reused until 5 minutes before it expires; `fresh` drops the cached one (GitHub refused it). */
   const installationToken = async (installation: number, fresh = false): Promise<string> => {
     const c = creds();
     if (!c) throw new AppError("the GitHub App isn't set up");
@@ -96,7 +83,6 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
   const refused = (what: string, r: { status: number; body: any }): AppError => new AppError(`the GitHub App: ${what} (GitHub said ${r.status} ${String(r.body?.message ?? "").slice(0, 150)})`.trim());
   const perms = (p: unknown) => (p && typeof p === "object" ? Object.fromEntries(Object.entries(p).map(([k, v]) => [k, String(v)])) : {});
 
-  /** Every installation of the App, paged (`GET /app/installations`): the card's rows, and the bot lookup's fallback. */
   const installationsList = async (): Promise<any[]> => {
     const c = creds();
     if (!c) return [];
@@ -109,7 +95,6 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
     }
     return out;
   };
-  /** One installation lookup (cached by the App's id and the target): null on GitHub's 404, an AppError on anything else. */
   const lookup = (key: string, paths: string[]): Promise<Installation | null> => track(async () => {
     const c = creds();
     if (!c) return null;
@@ -122,7 +107,6 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
       if (r.status === 404) continue;
       if (r.status !== 200 || !Number.isInteger(r.body?.id)) throw refused(`couldn't look up its installation (${path})`, r);
       found = { id: Number(r.body.id), permissions: perms(r.body.permissions), html_url: String(r.body.html_url ?? ""), account: String(r.body.account?.login ?? "") };
-      // A token minted before the installation accepted (or lost) a permission carries the old set: it goes with the old answer.
       const sig = JSON.stringify(Object.entries(found.permissions).sort());
       if (seen.get(found.id) !== sig) { tokens.delete(found.id); seen.set(found.id, sig); }
       break;
@@ -133,32 +117,25 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
   const NAME = /^[\w.-]{1,100}$/;
 
   return {
-    /** Whether an App is set up at all (either of its files is there); a broken one is still set up. */
+    /** True when either file exists; a broken App is still set up. */
     configured: (): boolean => { try { return creds() !== undefined; } catch { return true; } },
-    /** The App's installation on `repo` (owner/name), or null: no App, or GitHub says it isn't installed there. A broken App throws. */
     installed: (repo: string): Promise<Installation | null> => {
       const [o, n, ...rest] = repo.split("/");
       if (rest.length || !o || !n || !NAME.test(o) || !NAME.test(n) || [o, n].some((p) => /^\.+$/.test(p))) return Promise.reject(new AppError(`not a repository: ${repo.slice(0, 200)}`));
       return lookup(`repo:${repo.toLowerCase()}`, [`/repos/${o}/${n}/installation`]);
     },
-    /** The App's installation on an organization or a user account, or null (see `installed`). */
     installedOn: (org: string): Promise<Installation | null> => {
       if (!NAME.test(org) || /^\.+$/.test(org)) return Promise.reject(new AppError(`not an account: ${org.slice(0, 100)}`));
       return lookup(`org:${org.toLowerCase()}`, [`/orgs/${org}/installation`, `/users/${org}/installation`]);
     },
-    /** Drops the cached installation of a repo (`owner/name`) or account: GitHub refused a call its accepted permissions allowed. */
+    /** Drops a repo's or account's cached installation and its tokens: a refusal may come from a token minted before a permission was accepted. */
     evict: (target: string): void => {
       const t = target.toLowerCase();
-      // Its tokens go too: a refusal may be a token minted before a permission was accepted.
       for (const [k, v] of lookups) if ((k.endsWith(`:repo:${t}`) || k.endsWith(`:org:${t}`)) && v.found) tokens.delete(v.found.id);
       for (const k of lookups.keys()) if (k.endsWith(`:repo:${t}`) || k.endsWith(`:org:${t}`) || (!t.includes("/") && k.includes(`:repo:${t}/`))) lookups.delete(k);
     },
-    /** An installation token, reused until 5 minutes before it expires; `fresh` drops the cached one (GitHub refused it). */
     token: (installation: number, fresh = false): Promise<string> => track(() => installationToken(installation, fresh)),
-    /**
-     * A fresh installation token narrowed to `repositories` (names in the installation's account) and `permissions`, never cached:
-     * what a session box's git credential helper gets (ops.ts app_token). GitHub caps its life at one hour.
-     */
+    /** Never cached: a fresh token narrowed to `repositories` and `permissions` for a session box's git credential helper (ops.ts app_token); GitHub caps its life at one hour. */
     mint: (installation: number, narrow: { repositories: string[]; permissions: Record<string, string> }): Promise<{ token: string; expires_at: string }> => track(async () => {
       const c = creds();
       if (!c) throw new AppError("the GitHub App isn't set up");
@@ -166,7 +143,6 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
       if (r.status !== 201 || typeof r.body?.token !== "string") throw refused("couldn't get a narrowed installation token", r);
       return { token: r.body.token, expires_at: String(r.body.expires_at ?? "") };
     }),
-    /** Who the App is, read from GitHub (`GET /app`, then its bot user), or undefined while no App is set up. A broken App throws. */
     identity: (): Promise<AppIdentity | undefined> => track(async () => {
       const c = creds();
       if (!c) return undefined;
@@ -174,14 +150,11 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
       const app = await api("GET", "/app", jwt(c));
       if (app.status !== 200 || typeof app.body?.slug !== "string") throw refused("couldn't read the App", app);
       const login = `${app.body.slug}[bot]`;
-      // The bot user is public: GitHub's user lookup takes no App JWT, so it is read without credentials. That spends this
-      // server's shared (60 an hour, every agent curl on the box) anonymous budget, so while that is spent it is read as one
-      // of the App's installations instead: the App's own budget, so a spent anonymous budget never stops App writes.
+      // The bot user is public and read without credentials, but that spends this host's shared anonymous budget (60/h): while spent, read it through an installation (the App's own budget) so it never stops App writes.
       const read = (auth: string) => api("GET", `/users/${encodeURIComponent(login)}`, auth);
       let bot = anonBlockedUntil > now() ? undefined : await read("");
       if (bot?.status !== 200 || !Number.isInteger(bot.body?.id)) {
-        // Any one installation is enough (the bot is the App's own user): the one found before for this App, else the ones
-        // GitHub lists. A replaced App, or an installation removed or suspended since, is skipped rather than kept failing.
+        // Any installation will do (the bot is the App's own user); a replaced App or a removed/suspended installation is skipped.
         const readAs = async (ids: number[]): Promise<{ status: number; body: any } | undefined> => {
           for (const id of ids) {
             try {
@@ -189,7 +162,7 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
               botAs = { for: c.id, id };
               return r;
             } catch (e) {
-              // It no longer mints a token (gone, suspended, or refused): the next listed installation is tried instead.
+              // No longer mints a token (gone, suspended, refused): try the next.
               if (!(e instanceof AppError)) throw e;
               botAs = undefined;
             }
@@ -209,10 +182,7 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
       who = { for: c.id, identity, at: now() };
       return identity;
     }),
-    /**
-     * Every installation with the permissions the App asks for that it hasn't accepted (`GET /app` against `GET /app/installations`):
-     * the board card's rows. Empty while no App is set up.
-     */
+    /** Per installation, the permissions the App asks for but hasn't accepted (`GET /app` vs `GET /app/installations`); empty while no App. */
     installations: (): Promise<{ account: string; html_url: string; repos: "all" | "selected"; lagging: string[] }[]> => track(async () => {
       const c = creds();
       if (!c) return [];
@@ -226,16 +196,13 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
       }
       return out;
     }),
-    /** Why the App is failing: its saved files, or its last failure since a call as it last worked. */
     failure: (): string | undefined => {
       let c;
       try { c = creds(); } catch (e) { return (e as Error).message; }
       return c && failed?.for === c.id ? failed.why : undefined;
     },
-    /** A call as the App's installation answered (client.ts): a refusal is its failure; a success clears it. */
     wrote: (refusal?: string): void => (refusal ? fail(refusal) : void (failed = undefined)),
   };
 }
 
-/** Whether an accepted level covers a wanted one (write covers read; admin covers both). */
 export const covers = (have: string | undefined, want: string) => have === want || have === "admin" || (have === "write" && want === "read");

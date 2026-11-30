@@ -14,15 +14,11 @@ import { promisify } from "node:util";
 import { SAFE_GIT_ARGS } from "./service.ts";
 
 const run = promisify(execFile);
-/** A kept head's retention: a task that comes back to it later, or the owner's second look, has this long. */
 export const REVIEWED_RETENTION_DAYS = 30;
 
-/** What the service kept of the jobs' heads (refs/ws/…) and when, one JSON line each, beside the cache clones. */
 export const reviewedIndex = (cacheDir: string) => join(cacheDir, ".reviewed-refs.jsonl");
-/** A head kept at `ref` in `repo`'s ws cache clone, now (appended: two jobs at once each keep theirs; a ref kept again takes the newer date). */
 export const noteKept = (cacheDir: string, { repo, ref, now = new Date() }: { repo: string; ref: string; now?: Date }) => appendFileSync(reviewedIndex(cacheDir), `${JSON.stringify({ repo, ref, at: now.toISOString() })}\n`);
 
-/** git in one of the service's bare ws cache clones (<cache>/ws/<org>/<name>.git, lowercase): no global or system config. */
 async function git(cacheDir: string, repo: string, args: string[]): Promise<string> {
   const [org, name] = repo.toLowerCase().split("/") as [string, string];
   const dir = join(cacheDir, "ws", org, `${name}.git`);
@@ -39,7 +35,6 @@ const readNotes = (cacheDir: string): Note[] =>
     } catch { return []; }
   });
 
-/** Drop kept heads past `days` and any whose ref is already gone; the refs removed (a ref kept again takes the newer date). */
 export async function pruneReviewedRefs(cacheDir: string, { days = REVIEWED_RETENTION_DAYS, now = Date.now() } = {}): Promise<string[]> {
   const cut = now - days * 86_400_000;
   const latest = new Map<string, Note>();
@@ -62,7 +57,6 @@ export async function pruneReviewedRefs(cacheDir: string, { days = REVIEWED_RETE
   return removed;
 }
 
-/** The tidying: kept heads pruned now and once a day (the runner's cadence); returns its stop function. */
 export function startTidy({ cacheDir, log = () => {} }: { cacheDir: string; log?: (msg: string, f?: Record<string, unknown>) => void }): () => void {
   const sweep = () => void pruneReviewedRefs(cacheDir).catch((err) => log("reviewed refs not pruned", { err: String(err.message ?? err).slice(0, 200) }));
   sweep();

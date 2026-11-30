@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-// The `code-review` check's verdict: reads the review's JSON (code-review.ts: codex's review, its P0 and P1 as critical
-// and high; codegenie's `--format json` from repos on the older template has the same shape) and fails the check when any
-// finding is critical or high, or the PR changes codex config (a policy refusal). A run without a verdict (failed, no
-// coverage, unreadable) passes with a note (owner, 2026-11-21: fail open); findings it published still decide.
-// Keeps one PR comment with every finding, updated in place on each push. No dependencies; Node 22+.
+// The `code-review` check's verdict: reads the review's JSON (code-review.ts: codex's P0 and P1 as critical and high; the older codegenie `--format json`
+// has the same shape) and fails the check when any finding is critical or high, or the PR changes codex config (a policy refusal). A run without a verdict
+// (failed, no coverage, unreadable) passes with a note (fail open); findings it published still decide. Keeps one PR comment with every finding, updated
+// in place on each push. No dependencies; Node 22+.
 //   node codegenie-gate.ts <review.json> <reviewer exit code>
 // Env: GITHUB_TOKEN (pull-requests: write), GITHUB_REPOSITORY, PR_NUMBER, HEAD_SHA, REVIEW_COUNTED_LINES (the PR's counted changed
 // lines: added plus deleted, lockfiles and generated files excluded), REVIEW_TIER, REVIEW_WHY and REVIEW_EFFORT (codegenie-tier.ts),
@@ -26,32 +25,24 @@ interface Opts { mode?: string; from?: string; n?: string | number; tier?: strin
 interface Verdict { block: boolean; body: string; short?: boolean; partial?: boolean; quiet?: boolean; reuse?: boolean }
 interface Comment { id: number; user?: { login?: string }; body?: string }
 
-// Everything posted goes through clip: the comment is public to the repo and GitHub masks secrets only in job logs, so
-// anything secret-shaped (API keys, bearer tokens, key=/token= values) is masked first.
+// Everything posted goes through clip: the comment is public to the repo and GitHub masks secrets only in job logs, so secret-shaped text (API keys, bearer tokens, key=/token= values) is masked first.
 const mask = (s: string) => s.replace(/\b(sk|pk|rk)-[A-Za-z0-9_-]{6,}/g, "$1-***").replace(/\b(ahq[a-z]{1,3})_[A-Za-z0-9._-]{6,}/g, "$1_***").replace(/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{6,}/gi, "$1 ***")
   .replace(/\b(key|token|secret|password|api_key|apikey|access_token|auth)=[^\s&"']+/gi, "$1=***").replace(/\bgh[pousr]_[A-Za-z0-9]{10,}/g, "gh*_***");
 const clip = (s: unknown, n: number) => { const t = mask(String(s ?? "").trim()); return t.length > n ? `${t.slice(0, n)}…` : t; };
 
-// Why no review came out, by the workflow's CODEGENIE_FAILURE. transient: a confirmed provider error (HTTP 429 or 5xx, a
-// provider quota 402, a dropped connection); no-verdict: anything else (a timeout, an answer that isn't a review). The
-// workflow retries both once when time is left; a retry shows as "2 attempts". permanent: the gateway refused, never retried.
+// Why no review came out, by the workflow's CODEGENIE_FAILURE. transient: a confirmed provider error (HTTP 429 or 5xx, quota 402, dropped connection); no-verdict: anything else (a timeout, a non-review answer); both retried once when time is left ("2 attempts"). permanent: the gateway refused, never retried.
 const NEXT: Record<string, string> = {
   transient: "The model provider failed (rate limit, server error or a dropped connection).",
   "no-verdict": "The reviewer gave no verdict (it timed out, or its answer wasn't a review).",
   permanent: "The model gateway refused the review.",
 };
 const FALLBACK = "See the job log for why.";
-// A run without a verdict never blocks (owner, 2026-11-21: fail open rather than stall; this replaces the fail-closed ruling
-// of 2026-11-17). The review target is advisory: past it, in counted changed lines (lockfiles and generated files don't count), the
-// comment says the PR is large and suggests stacked PRs. On the 2026-11-16 eval a 1,936-line PR took 17 minutes and a
-// 5,230-line one ended without a verdict after 25.
+// A run without a verdict never blocks (fail open). The review target is advisory: past it, in counted changed lines (lockfiles and generated files excluded), the comment says the PR is large and suggests stacked PRs.
 const TARGET_LINES = 2000;
 
 /**
- * { block, body, quiet } from the reviewer's exit code and its stdout. quiet: nothing worth a new comment. The workflow's
- * reading of a run with no verdict: failure (transient, permanent), cause (a fixed class), attempts (how many runs it made).
- * What it reviewed (codegenie-prior.ts): mode (full, delta: only the changes since `from`, the n-th delta since a full
- * review; reuse: `from`'s verdict stands).
+ * { block, body, quiet } from the reviewer's exit code and stdout (quiet: nothing worth a new comment), the workflow's reading of a run with no verdict
+ * (failure, cause, attempts), and what it reviewed (codegenie-prior.ts): mode (full; delta: only changes since `from`, the n-th since a full review; reuse: `from`'s verdict stands).
  */
 export function verdict(exitCode: number, stdout: string, sha = "", opts: Opts = {}): Verdict {
   const { mode, from, n, tier, why, effort } = opts;
@@ -61,7 +52,6 @@ export function verdict(exitCode: number, stdout: string, sha = "", opts: Opts =
   const v = judge(exitCode, stdout, sha, opts);
   const scope = v.short ? "" : mode === "delta" ? `_Reviewed only the changes since ${old}, this PR's last green review (delta ${n} of at most 3 before a full review)._`
     : mode === "full" ? "_Reviewed the whole PR._" : "";
-  // The PR's risk tier (codegenie-tier.ts), why, and the effort it was reviewed at.
   const how = tier ? `_Risk tier: ${tier}${why ? ` (${clip(why, 200).replace(/`/g, "")})` : ""}${effort ? `, reviewed at ${effort} effort` : ""}._` : "";
   const notes = [scope, how].filter(Boolean).join(" ");
   return notes ? { ...v, body: `${v.body}\n\n${notes}` } : v;
@@ -74,14 +64,12 @@ function judge(exitCode: number, stdout: string, sha: string, { failure, cause, 
   const tries = Number(attempts) > 1 ? `, ${attempts} attempts` : "";
   const readable = Boolean(review) && Array.isArray(review!.findings) && review!.health?.status !== "failed";
   const counted = Number(lines) > 0 ? Number(lines) : 0;
-  // No verdict passes with its own headline, never "failed"/"incomplete" (the runner re-runs a check whose comment says that:
-  // modules/github/service/src/merge-gate.ts codeReviewInfra). partial: it is no baseline for the next push's delta.
+  // No verdict passes with its own headline, never "failed"/"incomplete" (the runner re-runs a check whose comment says that: modules/github/service/src/merge-gate.ts codeReviewInfra). partial: no baseline for the next push's delta.
   const noVerdict = (why: unknown) => {
     const size = counted > TARGET_LINES ? `The change is large (${counted.toLocaleString("en-US")} counted changed lines; lockfiles and generated files don't count): split it into stacked PRs under ~${TARGET_LINES.toLocaleString("en-US")} each to get a review. ` : "";
     return { block: false, partial: true, short: true, body: `${MARKER}\n**Code review: no verdict${at}** (not blocking: review exit ${exitCode}${tries}${why ? `: ${clip(why, 300)}` : ""}). ${NEXT[failure!] ?? FALLBACK} ${size}A re-run or the next push reviews it.` };
   };
-  // A policy refusal (the PR changes codex config: a prompt-injection guard, not a review verdict) always blocks.
-  // An older workflow (a PR on an older base) still reports the codex-config refusal as permanent: recognised by its cause.
+  // A policy refusal (the PR changes codex config: a prompt-injection guard, not a review verdict) always blocks; an older workflow still reports it as permanent, recognised by its cause.
   if (failure === "policy" || (failure === "permanent" && /changes codex config/i.test(String(cause ?? "")))) return { block: true, short: true, body: `${MARKER}\n**Code review: refused${at}**: ${clip(cause, 400)}` };
   // Findings a run published still decide, even when it then failed or exited non-zero; only a run with none is no verdict.
   const listed = (l: Finding[] | null | undefined) => (Array.isArray(l) ? l.filter((f) => f && typeof f.severity === "string") : []);
@@ -89,16 +77,13 @@ function judge(exitCode: number, stdout: string, sha: string, { failure, cause, 
   const published = listed(review?.findings).length + listed(review?.summaryOnlyFindings).length > 0;
   const unfinished = exitCode !== 0 || !readable || malformed;
   if (unfinished && !published) {
-    // The review's own cause is the specific one (a provider quota, our spend cap): the workflow's CODEGENIE_CAUSE is only a
-    // fixed fallback for a run that never produced a review.
+    // The review's own cause is the specific one (a provider quota, our spend cap); the workflow's CODEGENIE_CAUSE is only a fallback for a run that produced no review.
     return noVerdict(review?.cause || cause || review?.health?.diagnostics?.map((d) => d.reason).filter(Boolean).slice(0, 3).join("; "));
   }
   const all = [...listed(review!.findings), ...listed(review!.summaryOnlyFindings)];
   const blocking = all.filter((f) => BLOCKING.has(f.severity));
   const rest = all.filter((f) => !BLOCKING.has(f.severity));
-  // "unresolved" is a finished review that left questions it couldn't settle: listed for a human, never blocking.
-  // Owner (2026-11-12): a partial review that still ran and found nothing high/critical passes with a note. A review with no
-  // coverage at all is no verdict: it passes unless a finding came out.
+  // "unresolved" is a finished review that left questions it couldn't settle: listed for a human, never blocking. A partial review that found nothing high/critical passes with a note; one with no coverage is no verdict.
   const incomplete = Boolean(review!.coverage?.unavailable);
   const partial = unfinished || incomplete || Boolean(review!.coverage?.partial || review!.health?.status === "incomplete");
   const questions = review!.needsHumanAttention ?? [];

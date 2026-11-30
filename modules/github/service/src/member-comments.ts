@@ -1,13 +1,7 @@
-// What members have asked of an adopted PR that nobody has answered yet (owner, 2026-11-26: "ship should fix all comments from
-// members, not just our reviews"): ship's round fixes them like open findings. One PR's comments are read per decision.
-//   - A review thread is open when it is unresolved, its first comment is a member's (nits and code review's own account included),
-//     and it is not answered: the thread has a reply and the last one is a member's AidenHQ-signed one (the fixer's `fixed in <sha>`
-//     or `declined`).
-//   - A conversation comment is open when a member (not the PR's author where ship says so, not a bot, not a slash command, not
-//     AidenHQ-signed) wrote it after the hand-off and no member's AidenHQ-signed comment (other than ship's report) that cites its id came after it.
-// A member is flow.ts isMember (GitHub's identity: the owner, an OWNER, MEMBER or COLLABORATOR association, or write permission),
-// never one of the repo's automation accounts (ship's `ignore_authors`): their comments neither ask, answer nor reopen anything.
-// The AidenHQ footer is only how our own text is recognised (an answer), and only a member's counts, never what makes a comment trusted.
+// What members asked of an adopted PR that nobody has answered (owner, 2026-11-26): ship's round fixes them like open findings; one PR's comments are read per decision.
+//   - A review thread is open when unresolved, its first comment is a member's (nits and code review's own account included), and unanswered: no reply, or the last reply isn't a member's AidenHQ-signed one (the fixer's `fixed in <sha>` or `declined`).
+//   - A conversation comment is open when a member (not the PR's author where ship says so, not a bot, not a slash command, not AidenHQ-signed) wrote it after the hand-off and no member's AidenHQ-signed comment (other than ship's report) citing its id came after.
+// A member is flow.ts isMember, never one of ship's `ignore_authors`: their comments neither ask, answer nor reopen. The AidenHQ footer only recognises our own text (an answer), and only a member's counts.
 
 import { hasFooter } from "@aidenhq/sdk/attribution";
 
@@ -21,10 +15,7 @@ export const MEMBER_COMMENTS_QUERY = `query($owner: String!, $repo: String!, $nu
   }
 }`;
 
-/** What ship asks about (its adoption's `commentsFor`): comments since the hand-off, the PR author whose own comments ask nothing,
- * and the accounts that never ask. */
 export type CommentsAsk = { since: string; author?: string; ignore?: string[] };
-/** A CommentsAsk from a request body, or undefined (fields of the wrong type are dropped). */
 export function commentsAsk(v: unknown): CommentsAsk | undefined {
   const c = (v && typeof v === "object" ? v : {}) as { since?: unknown; author?: unknown; ignore?: unknown };
   if (typeof c.since !== "string") return undefined;
@@ -40,10 +31,7 @@ type Json = any;
 const REPORT_MARK = "<!-- aidenhq-ship -->";
 const MAX_PAGES = 10;
 
-/**
- * Every review thread and every conversation comment back to `since`, newest pages first (a read that can't reach them all throws:
- * a PR is never judged clear on part of its comments). `page(beforeThreads, beforeComments)` is MEMBER_COMMENTS_QUERY's pullRequest.
- */
+/** Every review thread and conversation comment back to `since`, newest pages first; a read that can't reach them all throws (a PR is never judged clear on part of its comments). */
 export async function readMemberComments(page: (beforeThreads: string | null, beforeComments: string | null) => Promise<Json>, since: string): Promise<Json> {
   const first = await page(null, null);
   const threads: Json[] = [...(first.reviewThreads?.nodes ?? [])], comments: Json[] = [...(first.comments?.nodes ?? [])];
@@ -57,8 +45,6 @@ export async function readMemberComments(page: (beforeThreads: string | null, be
   return { reviewThreads: { nodes: threads }, comments: { nodes: comments } };
 }
 
-/** The open items in `pr` (readMemberComments' answer); `author` is the PR author whose own conversation comments ask nothing, if any,
- * and `ignore` the accounts that are never members here. */
 export async function openMemberComments(pr: Json, o: CommentsAsk & { isMember: (login: string, association: string) => Promise<boolean>; /** Our App's bot login as GraphQL names it (no `[bot]`): its signed replies answer, as a member's do. */ bot?: string }): Promise<OpenItem[]> {
   const ignored = new Set((o.ignore ?? []).map((l) => l.toLowerCase()));
   const member = (a: Json, assoc: unknown) => a?.__typename === "User" && !!a.login && !ignored.has(String(a.login).toLowerCase()) && o.isMember(String(a.login), String(assoc ?? ""));

@@ -1,6 +1,4 @@
-// The grading module's service: its rows in data/modules/grading/ (GRADES_DB), the kernel at AIDENHQ_KERNEL_URL with this
-// module's own token (kernel.cp-read, kernel.grader, kernel.wake), the model gateway at AIDENHQ_GATEWAY_URL, and each caller's
-// key from its own secret file.
+// The grading module's service: rows in data/modules/grading/ (GRADES_DB), the kernel at AIDENHQ_KERNEL_URL with this module's own token (kernel.cp-read, kernel.grader, kernel.wake), the model gateway at AIDENHQ_GATEWAY_URL, each caller's key from its own secret file.
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { Store } from "./store.ts";
@@ -21,7 +19,6 @@ const server = createServer({ store, issue: (ref) => kernel.read(`/api/issues/${
 const port = Number(process.env.PORT ?? 8096);
 server.listen(port, () => log("listening", { port }));
 
-// The model call is billed to the task: the kernel mints a grader token for a closed task.
 const ask = async (task: string, p: { system: string; user: string }) => {
   const { token } = await kernel.call("POST", "/v1/work/grader-token", { task });
   return judgeAsk(token, { schema: SCHEMA, url: gateway, effort: "low" })("role:checker", p);

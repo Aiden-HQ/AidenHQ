@@ -1,11 +1,7 @@
-// An App Auditor (the app_auditor_url setting) through its MCP server, as code: a vibe audit of each app repo when it is
-// new to us and weekly after (the auditor diffs against its prior audit by itself), its findings into src_security
-// (tool app-auditor, target app:<name>). Off unless the URL and the Cloudflare Access service token files are set.
-//
-// The token can read every team's audit reports, so it stays in this service: no agent ever holds it, and only
-// start_vibe_audit, get_job_status and get_findings are called. At most one new job per pass (the auditor's MCP cap is
-// 2 jobs, shared with people's /audit runs). Full audits (/audit, with a questionnaire) stay the owner's call.
-// Tool shapes are from the auditor's source (mcp_server/server.py, jobs.py); not yet probed live.
+// An App Auditor (the app_auditor_url setting) through its MCP server: a vibe audit of each app repo when it is new to us and weekly after (the auditor diffs against
+// its prior audit itself), findings into src_security (tool app-auditor, target app:<name>). Off unless the URL and the Cloudflare Access service token files are set.
+// The token can read every team's audit reports, so it stays in this service: no agent holds it, and only start_vibe_audit, get_job_status and get_findings are called.
+// At most one new job per pass (the auditor's MCP cap is 2 jobs, shared with people's /audit runs). Full audits (/audit, with a questionnaire) stay the owner's call.
 import { capText, type Row, type SourceStore } from "@aidenhq/sdk/source-store";
 import { findingId, FINDING, Skip } from "./scan.js";
 
@@ -16,7 +12,6 @@ export interface AuditorConfig {
 }
 export type CallAuditor = (tool: string, args: Record<string, unknown>) => Promise<any>;
 
-/** One stateless JSON-RPC tools/call (the server is FastMCP stateless_http + json_response). */
 export function auditorClient(cfg: AuditorConfig): CallAuditor {
   let id = 0;
   return async (tool, args) => {
@@ -48,7 +43,7 @@ export function auditorClient(cfg: AuditorConfig): CallAuditor {
 const SEV: Record<string, string> = { P0: "critical", P1: "high", P2: "medium", P3: "low" };
 const WEEK = 7 * 86_400_000;
 
-/** App Auditor findings of one completed job as src_security rows. version is empty so a finding keeps its key across runs. */
+/** App Auditor findings of one completed job as src_security rows; version is empty so a finding keeps its key across runs. */
 export function auditorRows(app: string, findings: any[]): Row[] {
   const target = `app:${app}`;
   return findings.filter((f) => f?.id).map((f) => {
@@ -63,11 +58,7 @@ export function auditorRows(app: string, findings: any[]): Row[] {
   });
 }
 
-/**
- * One App Auditor step per app: collect a finished job, else start one when the app was never audited or its last audit
- * is a week old (at most one start per pass). State per repo in scope `auditor:<owner/repo>`: {job} running, {done} or
- * {failed} (ms). Apps sharing a repo are audited once, under the first app's name.
- */
+/** One App Auditor step per app: collect a finished job, else start one when never audited or the last audit is a week old. State per repo in scope `auditor:<owner/repo>`: {job} running, {done} or {failed} (ms). Apps sharing a repo are audited once, under the first app's name. */
 export async function auditorPass(store: SourceStore, call: CallAuditor, apps: { name: string; repo: string }[], now = Date.now()): Promise<number> {
   let written = 0;
   let started = false;

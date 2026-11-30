@@ -133,3 +133,26 @@ a Cloudflare Access service token for it in the vault
 it is new and weekly after (one start per pass), and writes the findings to `src_security` (tool `app-auditor`). The token
 can read every team's audits, so it stays in the scanner. Empty files: off, and Security Watch asks the owner to run
 the audit by hand instead.
+
+## How a scan pass settles findings
+
+`scanner/src/scan.ts` matches the host's SBOMs against grype's database and keeps one `src_security` row per (target, package, version, vuln_id). A pass refreshes grype's
+database (a failure fails the pass: transient), then scans each target oldest-scanned first within a time budget. A target that can't be matched (bad SBOM, grype error) is an
+error `ingest_run` row and is skipped; database errors rethrow. A finding no longer matched in a target that scanned cleanly is marked `present = false`.
+
+A batch is read through one handle on its directory: the host swaps `current/` between passes, so re-opening it per file could mix one generation's index with another's SBOMs.
+One target can list several SBOMs (two containers on one image index, or a configured tag naming what a container runs): they are reconciled as one inventory, and a failed
+member leaves the target unverified rather than resolved from a partial inventory.
+
+A present target missing from a fresh batch is recorded as absent with its findings unverified, never resolved. Only an `image:` target absent from a batch that listed every
+configured image as well as every running one (the writer's `images.complete` marker) is retired (`src_meta.ingest_run.status`), and a stale batch or one without the marker resolves
+nothing. A retired image's findings settle against, in order:
+
+- the one same-repository `image:` target scanned cleanly this pass (a tag renamed in place), or the replacement `RETIRED_TARGETS` names for a cross-repository rename (used only when it scanned cleanly this pass);
+- no replacement, when none or several qualify: a complete batch that omits the reference proves nothing runs it and no configured image names it (a fleet computer image, a bare `image:sha256:...` id, a tag whose repository had no clean scan).
+
+Exception: when no replacement qualifies, a failed `image:` row the batch listed means the image may be running under another name (the writer keys a container by a configured tag
+or its own tag, and a bare `image:sha256:...` names no repository), so absence is no proof and the target keeps its absent/unverified row until a pass inventories every image it listed.
+A replacement that did qualify is settled against even then: it was scanned cleanly this pass, so the retired target's findings are verified, not left open by an unrelated failure. Targets other than
+`image:` (`host`, `repo:*`, `app:*`) are not enumerated completely, so absence keeps their findings present and unverified, with the absence shown as an `ingest_run` error row.
+The retirement's settlements and its `ingest_run` row are one transaction (the row written last), so a target never reads as retired with findings still present; a failure rolls both back and the next pass retries.
