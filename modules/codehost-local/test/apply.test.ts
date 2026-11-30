@@ -39,3 +39,15 @@ test("a change lands on main once; one whose base main moved past, one that isn'
   assert.equal(git(root, "--git-dir", bare, "rev-parse", "main"), c);
   assert.equal((await host.land({ ...sc, official: none })).landed, c, "landed already: a no-op");
 });
+
+test("the settings writer takes only config paths: a local module's code lands through an apply, never a settings write", async () => {
+  const root = mkdtempSync(join(tmpdir(), "local-write-"));
+  const w = join(root, "w");
+  git(root, "init", "-q", w);
+  writeFileSync(join(w, "instance.yaml"), "product: a\n"); git(w, "add", "-A"); git(w, "commit", "-qm", "i");
+  const bare = join(root, "inst.git");
+  git(root, "clone", "-q", "--bare", w, bare);
+  const host = localApply({ bare, instanceRepo: "local/aidenhq-instance" });
+  const base = git(w, "rev-parse", "HEAD");
+  await assert.rejects(host.write({ repo: "local/aidenhq-instance", base, branch: "settings/t-1", files: { "modules/echo/service/src/main.ts": "x\n" }, message: "m" }), /files: instance config paths/);
+});

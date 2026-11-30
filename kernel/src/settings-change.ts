@@ -26,6 +26,7 @@ import { loadInputs } from "../../scripts/compiler/inputs.ts";
 import { hostFetch, LIBRARY as LIBRARY_MARKET, LIBRARY_PATH, LIBRARY_URL, remoteModules, withLibrary } from "../../scripts/compiler/sources.ts";
 import { libraryAuthority, planDigest, type LibraryAuthority, type Tuple } from "./library-plan.ts";
 import type { Write } from "./apply.ts";
+import { APPLY_PATHS, MODULE_FILE, SETTINGS_PATHS } from "../sdk/src/instance-paths.ts";
 import type { Requester } from "./records.ts";
 
 /** What the board forwards of the owner's sign-in: his board session token, or his MCP client's bearer and the resource it was minted for. */
@@ -854,9 +855,14 @@ export function skillSides({ product, fetch, tree }: { product: string; fetch: (
 }
 
 /**
- * The instance's config files (instance.yaml, apps.yaml, owner/, agents/, modules/) at a commit of the kernel's instance
- * checkout, written into an empty folder: regular files only, at most 2 MB in all (checked before anything is written).
+ * The instance tree a compile reads (instance.yaml, apps.yaml, owner/, agents/, and each local module's files an apply may land:
+ * instance-paths.ts APPLY_PATHS) at a commit of the kernel's instance checkout, written into an empty folder: regular files
+ * only, the config (all but module code) at most 2 MB and everything at most TREE_MAX (checked before anything is written).
+ * A local module's code is staged whole: compile hashes it (a write module's revision, a build context's tag) and checks the
+ * files its manifest names (an engine's bin, an app's path).
  */
+/** The most a staged instance tree holds: its config and its local modules' code. */
+export const TREE_MAX = 32 * 1024 * 1024;
 export function checkoutTree(dir: string) {
   const git = (args: string[]) => new Promise<string>((ok, no) => execFile("git", ["-C", dir, ...args], { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 }, (e, out) => (e ? no(e) : ok(String(out)))));
   return async (base: string, to: string) => {
@@ -864,8 +870,10 @@ export function checkoutTree(dir: string) {
     const entries = (await git(["ls-tree", "-r", "-l", "-z", base, "--", "instance.yaml", "apps.yaml", "owner", "agents", "modules"])).split("\0").filter(Boolean).map((l) => {
       const m = /^(\d{6}) (\w+) ([0-9a-f]{40}) +(-|\d+)\t(.+)$/s.exec(l) ?? refuse("the instance tree didn't read");
       return { mode: m[1]!, type: m[2]!, sha: m[3]!, size: Number(m[4]), path: m[5]! };
-    }).filter((e) => e.type === "blob" && (e.mode === "100644" || e.mode === "100755"));
-    if (entries.reduce((n, e) => n + e.size, 0) > 2 * 1024 * 1024) refuse("the instance's config is over 2 MB");
+    }).filter((e) => e.type === "blob" && (e.mode === "100644" || e.mode === "100755") && (!e.path.startsWith("modules/") || APPLY_PATHS.test(e.path)));
+    const size = (l: typeof entries) => l.reduce((n, e) => n + e.size, 0);
+    if (size(entries.filter((e) => !MODULE_FILE.test(e.path) || SETTINGS_PATHS.test(e.path))) > 2 * 1024 * 1024) refuse("the instance's config is over 2 MB");
+    if (size(entries) > TREE_MAX) refuse(`the instance's config and module files are over ${TREE_MAX >> 20} MB`);
     for (const e of entries) {
       if (e.path.split("/").some((part) => part === ".." || part === "")) continue;
       mkdirSync(dirname(join(to, e.path)), { recursive: true });

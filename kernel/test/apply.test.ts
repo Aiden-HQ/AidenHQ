@@ -8,14 +8,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApply, readDigest } from "../src/apply.ts";
 import { providerRemovalRefusal } from "../src/apply-tier.ts";
-import { strayFiles } from "../sdk/src/instance-paths.ts";
+import { SETTINGS_PATHS, strayFiles } from "../sdk/src/instance-paths.ts";
 import { openRecords } from "../src/records.ts";
 import { createWrites } from "../src/writes.ts";
 
-test("only instance config can be applied: a local module, a library skill, a handbook fork; never an agent.yaml", () => {
+test("apply lands instance config and a local module's files; build output, hidden files and other trees never", () => {
   assert.deepEqual(strayFiles(["instance.yaml", "apps.yaml", "owner/profile.md", "agents/chief-of-staff.md", "agents/chief-of-staff/AGENTS.md", "modules/review-chaser/module.yaml", "modules/review-chaser/agents/review-chaser/AGENTS.md", "modules/library/skills/triage-notes/SKILL.md"]), []);
-  assert.deepEqual(strayFiles(["agents/x/agent.yaml", "modules/x/run.sh", "agents/x/memory.md"]), ["agents/x/agent.yaml", "modules/x/run.sh", "agents/x/memory.md"]);
-  assert.deepEqual(strayFiles(["instance.yaml", "ops/apply-config.sh", "agents/x/evil.md", "agents/x/y/AGENTS.md", "modules/X/module.yaml", "modules/x/skills/s/run.sh"]), ["ops/apply-config.sh", "agents/x/evil.md", "agents/x/y/AGENTS.md", "modules/X/module.yaml", "modules/x/skills/s/run.sh"]);
+  assert.deepEqual(strayFiles(["modules/echo/service/src/main.ts", "modules/echo/service/bun.lock", "modules/echo/service/Dockerfile", "modules/echo/service/.dockerignore", "modules/x/skills/s/run.sh"]), []);
+  const out = ["agents/x/agent.yaml", "agents/x/memory.md", "ops/apply-config.sh", "agents/x/evil.md", "agents/x/y/AGENTS.md", "modules/X/module.yaml", "modules/echo/service/node_modules/x.js", "modules/echo/dist/a.js", "modules/echo/.env", "modules/echo/../x", "scripts/x.ts"];
+  assert.deepEqual(strayFiles(out), out);
+});
+test("the settings writer still takes only config paths", () => {
+  assert.ok(!SETTINGS_PATHS.test("modules/echo/service/src/main.ts"));
+  assert.ok(SETTINGS_PATHS.test("modules/echo/module.yaml"));
 });
 const SHA = "d".repeat(40);
 const until = async (fn) => { for (let i = 0; i < 300 && !(await fn()); i++) await new Promise((r) => setTimeout(r, 10)); assert.ok(await fn()); };
