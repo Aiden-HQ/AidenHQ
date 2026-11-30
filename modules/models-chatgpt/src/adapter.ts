@@ -7,12 +7,14 @@ import type { Adapter, AdapterDeps } from "../../../kernel/src/gateway/providers
 import { ProviderError, type CatalogModel, type Picks, type Route } from "../../../kernel/sdk/src/provider.ts";
 import { errorKind } from "../../../kernel/sdk/src/responses.ts";
 import { priceOf } from "./prices.ts";
-import { API, RefreshError, accountHeaders, read, refresh, usable, type Opts, type Store } from "./tokens.ts";
+import { API, RefreshError, accountHeaders, read, refresh, same, usable, type Opts, type Store, type TokenSet } from "./tokens.ts";
 
 /** Fields the Codex backend rejects (Hermes codex.py build_kwargs sends none of them), plus the gateway's and OpenRouter's own. */
 const STRIP = ["background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "prompt", "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user", "service_tier", "provider", "cache_control", "usage"];
 /** The efforts the backend takes; others move to the nearest one (Hermes clamp_effort). */
 const EFFORT: Record<string, string> = { none: "low", minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "xhigh" };
+/** A catalog row's priority (lower first); missing or invalid last. */
+const rank = (p: unknown) => (typeof p === "number" && Number.isFinite(p) ? p : 1e4);
 const DEFAULT_INSTRUCTIONS = "You are a helpful assistant.";
 const CATALOG_MS = 300_000;
 const SKEW_MS = 120_000;
@@ -63,31 +65,31 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
    * A live access token: refreshed before it expires. A refresh that returns another account (a sign-in swapped while it ran) is
    * rejected here, before the request's body goes anywhere, so one account's prompt never reaches another.
    */
-  async function access(): Promise<{ token: string; account: string }> {
+  async function access(): Promise<TokenSet> {
     const t = read(s);
     if (!usable(t)) throw new RefreshError(true, t ? "the ChatGPT sign-in ended or is from the old sign-in: sign in again" : "not signed in to ChatGPT");
-    if (t.expires_at - deps.now() > SKEW_MS) return { token: t.access_token, account: t.account_id };
+    if (t.expires_at - deps.now() > SKEW_MS) return t;
     const next = await refresh(s, o, t.access_token);
-    if (next.account_id !== t.account_id) throw new AccountChanged();
-    return { token: next.access_token, account: next.account_id };
+    if (!same(next, t)) throw new AccountChanged();
+    return next;
   }
   /** The request with the plan token and its account headers; a 401 refreshes once and tries again. A login that ended answers as `auth`, a refresh that failed in passing as `unavailable`. */
   async function send(method: "GET" | "POST", path: string, body: string | undefined, signal: AbortSignal): Promise<Response> {
-    let token: string, account: string;
-    try { ({ token, account } = await access()); } catch (e) { return failure(e); }
-    const go = (t: string) => f(`${api}${path}`, {
+    let t: TokenSet;
+    try { t = await access(); } catch (e) { return failure(e); }
+    const go = (t: TokenSet) => f(`${api}${path}`, {
       method, signal, ...(body ? { body } : {}),
-      headers: { authorization: `Bearer ${t}`, ...accountHeaders(t), ...IDENTITY, ...(body ? { "content-type": "application/json", accept: "text/event-stream", "openai-beta": "responses=experimental" } : { accept: "application/json" }) },
+      headers: { authorization: `Bearer ${t.access_token}`, ...accountHeaders(t), ...IDENTITY, ...(body ? { "content-type": "application/json", accept: "text/event-stream", "openai-beta": "responses=experimental" } : { accept: "application/json" }) },
     });
-    let res = await go(token);
+    let res = await go(t);
     if (res.status === 401) {
       await res.body?.cancel().catch(() => {});
       try {
-        const t = await refresh(s, o, token);
-        if (t.account_id !== account) return json(409, "account_changed", "the ChatGPT account changed while this request ran"); // request-local: never replay one account's request on another
-        token = t.access_token;
+        const next = await refresh(s, o, t.access_token);
+        if (!same(next, t)) return json(409, "account_changed", "the ChatGPT account changed while this request ran"); // request-local: never replay one login's request on another
+        t = next;
       } catch (e) { return failure(e); }
-      res = await go(token);
+      res = await go(t);
     }
     return res;
   }
@@ -121,7 +123,7 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
         const seen = new Set<string>();
         const list = rows
           .filter((m) => typeof m.slug === "string" && m.slug && !/^hid(e|den)$/i.test(String(m.visibility ?? "")) && !String(m.slug).endsWith("-pro")) // ChatGPT's backend refuses -pro (Hermes #52492)
-          .sort((x, y) => (Number(x.priority ?? 1e4) || 1e4) - (Number(y.priority ?? 1e4) || 1e4))
+          .sort((x, y) => rank(x.priority) - rank(y.priority))
           .filter((m) => !seen.has(m.slug as string) && seen.add(m.slug as string))
           .map((m): CatalogModel => {
             const id = m.slug as string, p = priceOf(id);

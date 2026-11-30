@@ -74,8 +74,11 @@ export interface Signin {
    * `url` until `expiresAt` (ms); the page then polls `poll`. A start that fails rejects with the owner's words.
    */
   begin(account: string, origin: string): Promise<{ url: string; paste: "address" | "code" | "key" | null; device?: { code: string; expiresAt: number } }>;
-  /** A device sign-in's progress for `account`: still waiting for the owner's approval, or finish's answer (`link`: e.g. where device sign-in is turned on). */
-  poll?(account: string): Promise<"pending" | SigninResult>;
+  /**
+   * A device sign-in's progress for `account` and the `code` its page shows (a newer begin replaces it: the old page's poll is
+   * then refused): still waiting for the owner's approval, or finish's answer (`link`: e.g. where device sign-in is turned on).
+   */
+  poll?(account: string, code: string): Promise<"pending" | SigninResult>;
   /** What the owner pasted (empty: check the credential already saved) → signed in with the provider's probe passed, or why not. `retry`: the same credential can be checked again once `why` is dealt with. */
   finish(account: string, pasted: string): Promise<SigninResult>;
   /** A return from the vendor's site to /setup/callback/<state> (no session): finish's answer, or "" when the state is not this provider's. */

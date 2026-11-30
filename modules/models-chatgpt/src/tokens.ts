@@ -21,6 +21,8 @@ export type TokenSet = {
   expires_at: number; // ms
   /** The ChatGPT account (workspace) the calls go to: the token's chatgpt_account_id. */
   account_id: string;
+  /** The signed-in user (the token's subject): one workspace has many members. */
+  user: string;
   email?: string;
   plan?: string;
   saved_at: string;
@@ -44,9 +46,8 @@ export function claims(jwt: string): Record<string, unknown> {
 }
 const auth = (jwt: string) => (claims(jwt)["https://api.openai.com/auth"] ?? {}) as { chatgpt_account_id?: unknown; chatgpt_plan_type?: unknown; chatgpt_data_residency?: unknown; chatgpt_compute_residency?: unknown };
 /** The workspace headers the Codex backend derives from the access token (Hermes codex_headers.codex_account_headers). */
-export function accountHeaders(access: string): Record<string, string> {
-  const a = auth(access), h: Record<string, string> = {};
-  if (typeof a.chatgpt_account_id === "string" && a.chatgpt_account_id) h["ChatGPT-Account-ID"] = a.chatgpt_account_id;
+export function accountHeaders(t: Pick<TokenSet, "access_token" | "account_id">): Record<string, string> {
+  const a = auth(t.access_token), h: Record<string, string> = { "ChatGPT-Account-ID": t.account_id };
   // A residency-enforced workspace answers 401 "Workspace is not authorized in this region" without it.
   const r = a.chatgpt_data_residency ?? a.chatgpt_compute_residency;
   if (typeof r === "string" && r.trim()) h["x-openai-internal-codex-residency"] = r.trim();
@@ -62,11 +63,12 @@ export function tokenSet(j: Record<string, unknown>, now: number, prior?: TokenS
   const a = auth(j.access_token), ia = auth(id), exp = Number(claims(j.access_token).exp);
   const account = String(a.chatgpt_account_id ?? ia.chatgpt_account_id ?? prior?.account_id ?? "");
   if (!account) return undefined;
+  const user = String(claims(j.access_token).sub ?? claims(id).sub ?? prior?.user ?? "");
   const email = claims(id).email, plan = ia.chatgpt_plan_type ?? a.chatgpt_plan_type;
   return {
     client_id: CLIENT_ID, access_token: j.access_token, refresh_token: refresh, id_token: id,
     expires_at: Number.isFinite(exp) && exp > 0 ? exp * 1000 : now + (Number(j.expires_in) || 3600) * 1000,
-    account_id: account, ...(typeof email === "string" ? { email } : prior?.email ? { email: prior.email } : {}),
+    account_id: account, user, ...(typeof email === "string" ? { email } : prior?.email ? { email: prior.email } : {}),
     ...(typeof plan === "string" ? { plan: plan.toLowerCase() } : prior?.plan ? { plan: prior.plan } : {}),
     saved_at: new Date(now).toISOString(),
   };
@@ -78,12 +80,15 @@ export class RefreshError extends Error {
   constructor(terminal: boolean, message: string) { super(message); this.terminal = terminal; }
 }
 
-let inProcess: Promise<TokenSet> | undefined;
+// One refresh per credential in this process, keyed by the access token it replaces (a sign-in's check refreshes its own).
+const inProcess = new Map<string, Promise<TokenSet>>();
 const LOCK_STALE_MS = 60_000;
 
 /** One refresh at a time; a caller whose token was already replaced (someone refreshed since it read `stale`) gets that one. */
 export function refresh(s: Store, o: Opts, stale: string): Promise<TokenSet> {
-  return (inProcess ??= (async () => {
+  const running = inProcess.get(stale);
+  if (running) return running;
+  const p = (async () => {
     const lock = join(s.env("AIDENHQ_SECRETS_DIR", ""), "chatgpt_refresh.lock");
     const dir = Boolean(s.env("AIDENHQ_SECRETS_DIR", ""));
     let held = false;
@@ -127,5 +132,9 @@ export function refresh(s: Store, o: Opts, stale: string): Promise<TokenSet> {
     } finally {
       if (held) rmSync(lock, { force: true });
     }
-  })().finally(() => { inProcess = undefined; }));
+  })().finally(() => inProcess.delete(stale));
+  inProcess.set(stale, p);
+  return p;
 }
+/** The same login: the workspace and its member. */
+export const same = (a: Pick<TokenSet, "account_id" | "user">, b: Pick<TokenSet, "account_id" | "user">) => a.account_id === b.account_id && (a.user ?? "") === (b.user ?? "");

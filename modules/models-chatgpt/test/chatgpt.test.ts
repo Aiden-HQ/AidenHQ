@@ -63,11 +63,12 @@ describe("models-chatgpt sign-in (device code)", () => {
     const via = await s.begin("owner", "");
     expect(via).toMatchObject({ url: `http://127.0.0.1:${fake.port}/codex/device`, paste: null, device: { code: "WDJB-MJHT" } });
     expect(calls[0]!.body).toEqual({ client_id: CLIENT_ID });
-    expect(await s.poll!("owner")).toBe("pending");
+    expect(await s.poll!("owner", "WDJB-MJHT")).toBe("pending");
     expect(read(vault)).toBeUndefined();
     approved = true;
     await Bun.sleep(3_100); // the vendor's floor of 3 s between polls
-    expect(await s.poll!("owner")).toEqual({ ok: true, account: "acct-1" });
+    expect(await s.poll!("owner", "WDJB-MJHT")).toEqual({ ok: true, account: "acct-1" });
+    expect(await s.poll!("owner", "OLD-CODE")).toMatchObject({ ok: false }); // a page showing another code never takes this one
     expect(read(vault)).toMatchObject({ client_id: CLIENT_ID, account_id: "acct-1", refresh_token: "r-old", plan: "plus", email: "a@b.c" });
     expect(s.signedIn()).toBe(true);
   }, 10_000);
@@ -77,7 +78,7 @@ describe("models-chatgpt sign-in (device code)", () => {
     const s = createSignin(vault, o);
     await s.begin("owner", "");
     approved = true; answers = false;
-    const r = await s.poll!("owner");
+    const r = await s.poll!("owner", "WDJB-MJHT");
     expect(r).toMatchObject({ ok: false, why: expect.stringContaining("Codex limit") });
     expect(read(vault)?.access_token).toBe("kept");
   });

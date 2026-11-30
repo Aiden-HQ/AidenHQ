@@ -42,7 +42,10 @@ export function createModelStep(o: {
   // Device sign-ins, by the admin session that began each (only that session's page polls it), and the poll running for one.
   const devices = new Map<string, DeviceAttempt>();
   // Each provider's suggestion from its last catalog read (Settings tags it in its pickers).
-  const suggestedPicks = new Map<string, Picks>();
+  const suggestedPicks = new Map<string, { picks: Picks; at: number }>();
+  const reading = new Set<string>(); // a catalog read for a suggestion in flight
+  const SUGGEST_MS = 300_000; // as long as a catalog is cached
+  const suggestFrom = (id: string, a: Adapter, l: Awaited<ReturnType<Adapter["catalog"]>>) => { if (l.length) suggestedPicks.set(id, { picks: a.suggest(l), at: now() }); };
   const polling = new WeakMap<DeviceAttempt, Promise<DevicePoll>>();
 
   /**
@@ -67,7 +70,7 @@ export function createModelStep(o: {
     const a = adapter(id)!;
     const list = await a.catalog().catch(() => [] as Awaited<ReturnType<Adapter["catalog"]>>);
     const ids = list.filter((m) => m.tools).map((m) => m.id), picks = a.suggest(list);
-    if (list.length) suggestedPicks.set(id, { ...picks });
+    suggestFrom(id, a, list);
     const saved = o.gw.provider().picks[id];
     for (const r of ROLES) if (saved?.[r]?.model && (!ids.length || ids.includes(saved[r].model))) picks[r] = saved[r];
     return picks;
@@ -131,8 +134,11 @@ export function createModelStep(o: {
     /** The provider's suggested picks from its last catalog read (Settings tags them); none read yet: one starts, for the next view. */
     suggested(id: string): Picks | undefined {
       const have = suggestedPicks.get(id), a = adapter(id);
-      if (!have && a) void a.catalog().then((l) => { if (l.length) suggestedPicks.set(id, a.suggest(l)); }, () => {});
-      return have;
+      if (a && (!have || now() - have.at > SUGGEST_MS) && !reading.has(id)) {
+        reading.add(id);
+        void a.catalog().then((l) => suggestFrom(id, a, l), () => {}).finally(() => reading.delete(id));
+      }
+      return have?.picks;
     },
     dayCap: () => o.dayCap?.(),
     /**
@@ -159,7 +165,7 @@ export function createModelStep(o: {
       const run = (async (): Promise<DevicePoll> => {
         if (now() > d.expiresAt) { if (devices.get(session) === d) devices.delete(session); return { state: "done", id: d.id, outcome: fail("The code expired before it was approved. Start again for a new one.") }; }
         const x = signin(d.id);
-        const r = x?.poll ? await x.poll(d.account).catch((e: Error) => fail(`The sign-in failed: ${e.message}`)) : fail("That provider has no device sign-in.");
+        const r = x?.poll ? await x.poll(d.account, d.code).catch((e: Error) => fail(`The sign-in failed: ${e.message}`)) : fail("That provider has no device sign-in.");
         // A newer attempt began in this session while the vendor answered: this answer is the old one's; the page follows the new one.
         const cur = devices.get(session);
         if (cur !== d) return cur ? { state: "pending", attempt: cur } : { state: "none" };
@@ -209,7 +215,7 @@ export function createModelStep(o: {
       if (!a) return fail("The active provider isn't installed.");
       const label = x?.label ?? id;
       const catalog = await a.catalog().catch(() => [] as Awaited<ReturnType<Adapter["catalog"]>>);
-      if (catalog.length) suggestedPicks.set(id, a.suggest(catalog));
+      suggestFrom(id, a, catalog);
       const list = catalog.filter((m) => m.tools).map((m) => m.id);
       // A switch that started (or finished) while the list was read owns the provider state now.
       const again = o.switch?.status().state;

@@ -15,6 +15,8 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
   const f = o.fetch ?? fetch;
   // The device sign-in each account has running (a new begin replaces it); `next`: when the vendor may be asked again.
   const pending = new Map<string, { id: string; code: string; interval: number; next: number; until: number }>();
+  // Moves on with each sign-in that reached its check, so only the newest one saves (an older check that finishes last doesn't).
+  const generation = [0];
   const post = (path: string, body: Record<string, string>, form = false) => f(`${issuer}${path}`, {
     method: "POST",
     headers: { "content-type": form ? "application/x-www-form-urlencoded" : "application/json", accept: "application/json" },
@@ -22,13 +24,14 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
     signal: AbortSignal.timeout(30_000),
   });
   /** A login that lists the account's models and answers a test call with the suggested default; else why not. */
-  async function check(t: TokenSet): Promise<SigninResult> {
+  async function check(t: TokenSet, current: () => boolean = () => true): Promise<SigninResult> {
     const mem: Store = { ...s, secret: (n) => (n === TOKENS ? JSON.stringify(t) : s.secret(n)), saveSecret: (n, v) => { if (n !== TOKENS) s.saveSecret(n, v); else t = JSON.parse(v) as TokenSet; } };
     const a = createAdapter(mem, o);
     const list = await a.catalog();
     if (!list.length) return { ok: false, why: "ChatGPT signed in, but its model list came back empty. This plan may not include Codex: check it in ChatGPT, then start again." };
     const probe = await a.probe(a.suggest(list).default.model);
     if (probe !== true) return { ok: false, why: probe.kind === "quota" ? "Your ChatGPT plan's Codex limit is reached. Try again once it resets." : `ChatGPT signed in but didn't answer a test call: ${probe.message}` };
+    if (!current()) return { ok: false, why: "A newer sign-in started meanwhile: finish that one." };
     write(s, t); // only now: the saved login stays until this one works
     s.log("chatgpt signed in", { plan: t.plan ?? "unknown" });
     return { ok: true, account: t.account_id };
@@ -54,8 +57,9 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
       pending.set(account, { id, code, interval, next: 0, until });
       return { url: `${issuer}/codex/device`, paste: null, device: { code, expiresAt: until } };
     },
-    async poll(account) {
+    async poll(account, shown) {
       const p = pending.get(account);
+      if (p && p.code !== shown) return { ok: false, why: "A newer sign-in replaced this one. Start again here, or finish the other one." };
       if (!p || Date.now() > p.until) { pending.delete(account); return { ok: false, why: "The code expired before it was approved. Start again for a new one." }; }
       if (Date.now() < p.next) return "pending"; // the vendor's interval, whatever the page's refresh
       p.next = Date.now() + p.interval;
@@ -63,14 +67,15 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
       if (!r || r.status === 403 || r.status === 404 || r.status === 429 || r.status >= 500) { await r?.body?.cancel().catch(() => {}); return "pending"; } // not approved yet, or a passing fault
       if (!r.ok) { pending.delete(account); return { ok: false, why: `OpenAI refused the sign-in (${r.status}). Device code sign-in may be off for your account.`, link: DEVICE_HELP }; }
       const c = (await r.json().catch(() => ({}))) as Record<string, unknown>;
-      if (pending.get(account) !== p) return "pending"; // a newer sign-in began meanwhile: this answer is the old one's
+      if (pending.get(account) !== p) return { ok: false, why: "A newer sign-in replaced this one." }; // this answer is the old one's
       pending.delete(account);
+      const gen = ++generation[0]!;
       if (typeof c.authorization_code !== "string" || typeof c.code_verifier !== "string") return { ok: false, why: "OpenAI's answer was incomplete. Start again." };
       // The exchange (Codex server.rs exchange_code_for_tokens; Hermes _codex_exchange_authorization_code).
       const x = await post("/oauth/token", { grant_type: "authorization_code", code: c.authorization_code, redirect_uri: `${issuer}/deviceauth/callback`, client_id: CLIENT_ID, code_verifier: c.code_verifier }, true).catch(() => undefined);
       const t = x?.ok ? tokenSet((await x.json().catch(() => ({}))) as Record<string, unknown>, s.now()) : undefined;
       if (!t) return { ok: false, why: x ? `OpenAI didn't accept the sign-in (${x.status}). Start again.` : "OpenAI couldn't be reached. Start again." };
-      return check(t);
+      return check(t, () => generation[0] === gen && !pending.has(account));
     },
     async finish(_account, pasted) {
       // Nothing pasted (Retry): check the saved login again (a plan limit that has reset).

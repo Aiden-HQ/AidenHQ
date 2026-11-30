@@ -45,7 +45,7 @@ type McpCard = { id: string; digest: string; decision: "approve" | "reject"; rea
 type Decide = (id: string, digest: string, decision: "approve" | "reject", by: string, via: string, reason?: string) => Promise<{ identifier: string; state: string }>;
 type Update = (to: string, by: string) => Promise<string>;
 
-export function createAuthApi({ accounts, whoami, boardKey, operatorKey, recoveryKeyWaiting = () => false, modelReady = () => ({ ready: true, model_state: "ready" }), modelProvider = () => ({}), modelPicks, secrets, decide, update, validate }: { accounts: () => Accounts | undefined; whoami: Whoami; boardKey: () => string; operatorKey: () => string; recoveryKeyWaiting?: () => boolean; modelReady?: () => { ready: boolean; model_state: "ready" | "quota" | "auth" }; modelProvider?: () => Record<string, unknown>; modelPicks?: (want: Record<string, unknown>) => Promise<{ ok: true } | { ok: false; why: string }>; secrets?: ModuleSecrets; decide?: Decide; update?: Update; validate?: ModuleValidate }) {
+export function createAuthApi({ accounts, whoami, boardKey, operatorKey, recoveryKeyWaiting = () => false, modelReady = () => ({ ready: true, model_state: "ready" }), modelProvider = () => ({}), modelPicks, secrets, decide, update, validate }: { accounts: () => Accounts | undefined; whoami: Whoami; boardKey: () => string; operatorKey: () => string; recoveryKeyWaiting?: () => boolean; modelReady?: () => { ready: boolean; model_state: "ready" | "quota" | "auth"; provider?: string }; modelProvider?: () => Record<string, unknown>; modelPicks?: (want: Record<string, unknown>) => Promise<{ ok: true } | { ok: false; why: string }>; secrets?: ModuleSecrets; decide?: Decide; update?: Update; validate?: ModuleValidate }) {
   const bearer = (req: IncomingMessage) => String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim();
   const is = (given: string, key: string) => { const a = Buffer.from(given), b = Buffer.from(key); return b.length > 0 && a.length === b.length && timingSafeEqual(a, b); };
   const send = (res: ServerResponse, status: number, body: unknown): void => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
@@ -155,7 +155,7 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, recover
       if (group === "accounts") {
         // Whether a model is connected (the board refuses model-backed work before any is created, and starts queued work once
         // it is): read with the board's key alone, no session.
-        if (op === "model_ready") { const r = modelReady(); return send(res, 200, { ...r, ...(r.ready ? { provider: String(modelProvider().label ?? "") } : {}) }); }
+        if (op === "model_ready") { const r = modelReady(); return send(res, 200, { ready: r.ready, model_state: r.model_state, ...(r.ready && r.provider ? { provider: r.provider } : {}) }); }
         if (op === "names") return send(res, 200, { accounts: (await a.list()).map(({ id, name, email, owner }) => ({ id, name, email, owner })) });
         // The owner's own chat words, relayed by Aiden (the board checked the comment is his), filed as his in-app request.
         if (op === "owner_request") {
