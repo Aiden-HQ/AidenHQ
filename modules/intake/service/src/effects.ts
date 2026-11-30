@@ -1,0 +1,48 @@
+// The kernel writes Intake owes, drained from its outbox in order, each under the stable effect key it was queued with: a write
+// already done (effects) is never sent again, and a write whose answer was lost is retried with the same key, which the kernel
+// makes a no-op (a task's `source`, a comment's `key`, a close of a closed task). A refusal the kernel means for good (400, 403,
+// 404, 422) drops that write and is logged; anything else stays for the next pass.
+import { sendEvents, type SourceEventLike } from "./aidenhq-sdk/event-send.ts";
+import type { Store } from "./store.ts";
+
+export type Kernel = { call: (method: string, path: string, body?: unknown) => Promise<any> };
+type Log = (msg: string, f?: Record<string, unknown>) => void;
+const FINAL = new Set([400, 403, 404, 422]);
+
+export async function drain(kernel: Kernel, store: Store, o: { now: () => number; log: Log; logged?: (id: string, seq: number) => void }): Promise<{ done: number; left: number }> {
+  let done = 0;
+  const ops = store.outbox();
+  // The wake events go as one batch through the shared sender (the kernel answers each with its seq).
+  const events = ops.filter((x) => x.op === "event");
+  if (events.length) {
+    const byId = new Map(events.map((x) => [(JSON.parse(x.body) as SourceEventLike).id, x.key]));
+    const r = await sendEvents(async (body) => {
+      const res = await kernel.call("POST", "/v1/events", body).then((json) => ({ status: 200, json }), (e) => ({ status: Number(e?.status) || 0, json: undefined }));
+      for (const x of ((res.json as { results?: { id?: string; seq?: number }[] } | undefined)?.results ?? [])) if (x.id && typeof x.seq === "number") o.logged?.(x.id, x.seq);
+      return res;
+    }, events.map((x) => JSON.parse(x.body)));
+    for (const id of r.sent) { store.done(byId.get(id)!, o.now()); done++; }
+    for (const x of r.refused) { o.log("wake event refused", { id: x.id, why: x.why }); store.discard(byId.get(x.id)!); }
+  }
+  for (const x of ops.filter((y) => y.op !== "event")) {
+    const b = JSON.parse(x.body);
+    try {
+      if (x.op === "file") {
+        const t = await kernel.call("POST", "/v1/tasks", b.task);
+        store.tx(() => { store.putMarker({ conv: b.conv, task: String(t.id), key: b.key, author: b.author }, o.now()); store.done(x.key, o.now()); });
+      } else {
+        if (x.op === "comment") await kernel.call("POST", `/v1/tasks/${encodeURIComponent(b.task)}/comment`, { body: b.body, key: b.key });
+        if (x.op === "close") await kernel.call("POST", `/v1/tasks/${encodeURIComponent(b.task)}/close`, { status: b.status, body: b.body });
+        if (x.op === "notify") await kernel.call("POST", "/v1/notify", b);
+        store.done(x.key, o.now());
+      }
+      done++;
+    } catch (e) {
+      const status = Number((e as { status?: number }).status);
+      if (FINAL.has(status)) { o.log("kernel refused a write; dropped", { key: x.key, status, err: String((e as Error).message).slice(0, 200) }); store.discard(x.key); continue; }
+      store.failed(x.key);
+      o.log("kernel write not done yet; retried", { key: x.key, err: String((e as Error).message).slice(0, 200) });
+    }
+  }
+  return { done, left: store.outbox(1).length };
+}

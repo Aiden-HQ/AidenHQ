@@ -1,17 +1,36 @@
 name: intake
 description: "Intake: turns what needs you in your inbox, Slack, Telegram, WhatsApp and Primer comments into deduplicated tasks."
+# Design: docs/superpowers/specs/2026-11-30-intake-events-design.md §3. The service (service/) reads every item the kernel's event log
+# brings (subscribes "*") and settles most of them in code by one ordered list of rules (owner, signals, module, learned, builtin);
+# what needs judgment waits in its durable queue, announced to the live intake-judgment routine by small wake events on its own
+# `intake` connection. Its writes go through the kernel's module task API (POST /v1/tasks), never the owner's key.
 requires:
   - slack
   - google
+  - board # contributes.board.pages, and the todo label its tasks carry
+contributes:
+  # Intake's page: the queue, the look-back and every rule with its counts (Undo on the owner's and learned ones).
+  board.pages:
+    - { id: intake, title: Intake, icon: list, order: 30, connection: intake, view: "ui://intake/page", tools: [ intake_rules, intake_rule_add, intake_rule_undo ] }
+# Other modules' rules for their own items (Aria leaves calendar replies to herself): config/points/intake.json, read at start.
+points:
+  rules: { schema: schemas/rules.json }
+roles:
+  # kernel.events: its wake events, and the look-back's reconcile. kernel.tasks: the tasks its rules file, note on and close.
+  # kernel.flow-read: the fact log (the owner's corrections) and the judgment routine's reader row. kernel.owner-notice: the digest.
+  requests: [ kernel.events, kernel.tasks, kernel.flow-read, kernel.owner-notice ]
+# Every item of every source Intake is granted, read with its own committed cursor (service/src/reader.ts).
+subscribes:
+  "*":
+    resource: "*"
 agents:
   inbox-agent:
-    skills: [ intake.triage-email, intake.triage-slack, intake.triage-telegram, intake.triage-whatsapp, intake.look-back, primer.primer-digest, tasks.delegate-work, tasks.owner-triage ]
-    # Intake: everything that comes in for the owner (live Slack, the inbox, the Primer digest), one routine and one skill each (design §4.5).
+    skills: [ intake.triage, intake.look-back, primer.primer-digest, tasks.delegate-work, tasks.owner-triage ]
+    # Intake: the judgment its service leaves (one live routine for every source), the look-back and the Primer digest.
     department: intake
     reasoning_effort: high
     timeout_sec: 1200
-    # A live triage batch never waits behind an inbox scan.
-    max_parallel: 3
+    max_parallel: 2
     web_search: disabled
     connections:
       # No web: it reads untrusted email/Slack, so no outbound fetch (owner, 2026-11-11). app_view only.
@@ -20,57 +39,30 @@ agents:
       primer?: [ primer_get_digest ]
       # Reads only.
       slack: read
-      # The owner's Slack user id, for the live events it triages (the slack-triage routine) and the Slack DM page for an urgent one (slack, when installed).
+      # The owner's Slack user id, for the items it judges, and the Slack DM page for an urgent one (slack, when installed).
       slack_live?: [ slack_owner ]
-      # The owner's Telegram identity and message lookups for the live events it triages (the telegram-triage routine, telegram when installed). Reads only.
+      # The owner's Telegram identity and message lookups for the items it judges (telegram, when installed). Reads only.
       telegram_account?: read
-      # The owner's WhatsApp identity and message lookups for the live events it triages (the whatsapp-triage routine, whatsapp when installed). Reads only.
+      # The owner's WhatsApp identity and message lookups for the items it judges (whatsapp, when installed). Reads only.
       whatsapp_account?: read
-      # gmail_inbox_new/ack: the inbox since its cursor, automated mail set aside in code (skill triage-email). gmail_label: clears
-      # `Aiden` from a thread whose task is closed; the owner's own labels only, checked in code.
-      google_workspace: [ gmail_inbox_new, gmail_inbox_ack, gmail_search, gmail_read_thread, gmail_label ]
+      # gmail_label: clears `Aiden` from a thread whose task is closed; the owner's own labels only, checked in code.
+      google_workspace: [ gmail_search, gmail_read_thread, gmail_label ]
+      # Its judgment queue: read a batch, record each outcome, start the look-back, read the rules.
+      intake: [ intake_items, intake_rules, intake_decide, intake_lookback ]
       owner_channel: [ notify ]
       # task_schedule: first-pass triage places each owner task it files (skill owner-triage; the board allows only its own, from New).
-      paperclip_tasks: [ task_current, task_get, task_search, task_list, task_comments, task_create, task_update, task_comment, task_block, task_cancel, task_finish, task_schedule ]
+      paperclip_tasks: [ routine_events, task_team, task_current, task_get, task_search, task_list, task_comments, task_create, task_update, task_comment, task_block, task_cancel, task_finish, task_schedule ]
 routines:
-  inbox-scan:
-    title: Inbox scan
+  # The judgment queue, any hour: the service announces each batch with a wake event, and this routine reads it as it arrives.
+  intake-judgment:
+    title: Intake judgment
     agent: inbox-agent
-    description: |
-      Today is {{date}}. Your user's email address is ${settings.owner_email}. Follow your triage-email skill: one task per
-      thread labelled Aiden in Gmail and per new inbox thread that genuinely needs the owner (deduplicated), close a task
-      whose label was removed as the skill says, then finish this task with a count summary.
+    wake: live
     concurrency: skip_if_active
-    schedules:
-      - { schedule: "*/30 8-19 * * 1-5", timezone: "${settings.timezone}", label: "work hours" }
-  slack-triage:
-    title: Slack triage
-    agent: inbox-agent
     description: |
-      Today is {{date}}. The user's Slack user ID is what slack_owner returns. Your task emoji is :pushpin:.
-      Follow your triage-slack skill: triage each event into nothing, a task (task_create) or, rarely, an alert (notify, kind alert); you never post
-      to Slack. Then close this task with one line saying what you did.
-    event: { connection: slack, resource: "*", kind: [message, app_mention, reaction_added, reaction_removed], bot: false } # live: a run starts as events arrive
-  # Exists only while the telegram module is enabled.
-  telegram-triage:
-    title: Telegram triage
-    agent: inbox-agent
-    when: { module: telegram }
-    description: |
-      Today is {{date}}. The user's Telegram identity is what telegram_owner returns. Follow your triage-telegram skill: triage each
-      event into nothing, a task (task_create) or, rarely, an alert (notify, kind alert); you never send on Telegram. Then close this
-      task with one line saying what you did.
-    event: { connection: telegram_account, resource: "*", kind: message } # live: a run starts as events arrive
-  # Exists only while the whatsapp module is enabled.
-  whatsapp-triage:
-    title: WhatsApp triage
-    agent: inbox-agent
-    when: { module: whatsapp }
-    description: |
-      Today is {{date}}. The user's WhatsApp identity is what whatsapp_owner returns. Follow your triage-whatsapp skill: triage each
-      event into nothing, a task (task_create) or, rarely, an alert (notify, kind alert); you never send on WhatsApp. Then close this
-      task with one line saying what you did.
-    event: { connection: whatsapp_account, resource: "*", kind: message } # live: a run starts as events arrive
+      Today is {{date}}. Your user's email address is ${settings.owner_email}. Items wait for your judgment. Follow your skill triage:
+      read each batch with intake_items, decide every item, record the outcomes with intake_decide, then finish with a count line.
+    event: { connection: intake, resource: "*", kind: judgment }
   # Run once when the owner sets up a teammate that needs Intake (trial: the board's setup runs it; no schedule, no event).
   inbox-lookback:
     title: Inbox look-back
@@ -78,8 +70,8 @@ routines:
     trial: true
     concurrency: skip_if_active
     description: |
-      Today is {{date}}. Your user's email address is ${settings.owner_email}. Follow your look-back skill: the last 7 days,
-      then finish with a count line.
+      Today is {{date}}. Your user's email address is ${settings.owner_email}. Follow your look-back skill: replay the last 7 days
+      through Intake, then finish with a count line.
   # Intake's routines for the source modules it consumes: each exists only while its module is enabled.
   primer-digest:
     title: Primer digest
@@ -95,3 +87,53 @@ labels:
   # Intake's tasks: `waiting-on` (a promise made to the owner, which open-loops chases) and `email` (a thread labelled Aiden).
   - { name: waiting-on, color: "#7c3aed" }
   - { name: email, color: "#ea580c" }
+# The judgment queue's connection: the routine's reads and decisions, the look-back, and the page's own two tools (the owner's
+# "Never show me this" and Undo, which no agent is granted). Its events are the queue's wake-ups (kind judgment, resource queue).
+connections:
+  intake:
+    setup: "Built in: nothing to connect."
+    url: http://intake:8105/mcp
+    auth: intake_service_key
+    returns: untrusted
+    tools:
+      read: [ intake_items, intake_rules ]
+      write: [ intake_decide, intake_lookback, intake_rule_add, intake_rule_undo ]
+    events: { resource: "queue", kinds: [ judgment ], filter: [ kind ], reads: [ intake_items ] }
+# A learned rule (service/src/learn.ts): filed by the service after the same decision on one sender or channel 20 times in a row,
+# applied only after the AI reviewer approves it (floor 1; a fail-open approval never activates one).
+providers:
+  executor:
+    url: http://intake:8105/aidenhq/v1/executor
+    auth: intake_service_key
+writes:
+  rule:
+    args: schemas/rule.json
+    floor: 1
+    tools: []
+    card:
+      target: "{{target}}"
+      sentence: "{{sentence}}"
+      changes: "{{changes}}"
+      reads: "{{reads}}"
+      cost: "No model cost; Intake applies the rule in code."
+      details: "{{details}}"
+services:
+  data: true
+  run:
+    intake:
+      build: ./service
+      tmp: 16m
+      port: 8105
+      egress: true # the kernel's listener is a host address
+      data: ["intake:/data"]
+      points: /points.json
+      env:
+        INTAKE_DB: /data/intake.db
+        INTAKE_POINTS_FILE: /points.json
+        INTAKE_TOKEN_FILE: ${secrets.intake_token}
+        INTAKE_SERVICE_KEY_FILE: ${secrets.intake_service_key}
+        AIDENHQ_KERNEL_URL: http://10.231.0.1:3130
+generated_secrets:
+  - intake_token
+  - intake_service_key
+data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)

@@ -1,0 +1,103 @@
+// The intake service on :8105: settles every item the log brings in code (rules.ts), keeps the judgment queue (judgment.ts),
+// owes the kernel its writes through one outbox (effects.ts), learns rules (learn.ts), serves the `intake` connection
+// (tools.ts, Intake's page) and the `intake.rule` executor. GET /status answers the queue's numbers.
+import { existsSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
+import { kernelClient } from "./aidenhq-sdk/kernel-client.ts";
+import { serveExecutor } from "./aidenhq-sdk/executor.ts";
+import { createMcp, pageHtml, serveMcp } from "./mcp.ts";
+import { drain } from "./effects.ts";
+import { createJudgment } from "./judgment.ts";
+import { corrections, proposeLearned, ruleExecutor } from "./learn.ts";
+import { createReader, lookback, lookbackRuns } from "./reader.ts";
+import { BUILTIN, type Ctx } from "./rules.ts";
+import { openStore, type Match } from "./store.ts";
+import { intakeTools } from "./tools.ts";
+
+const env = process.env;
+const file = (p: string | undefined) => { try { return p ? readFileSync(p, "utf8").trim() : ""; } catch { return ""; } };
+const log = (msg: string, f?: Record<string, unknown>) => console.log(new Date().toISOString(), msg, JSON.stringify(f ?? {}));
+const kernelUrl = env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130";
+// The token file is read on every call: the vault may write it after the service starts.
+const kernel = { call: (m: string, p: string, b?: unknown) => kernelClient(kernelUrl, file(env.INTAKE_TOKEN_FILE)).call(m, p, b) };
+// A source's replay can take minutes.
+const slow = { call: (m: string, p: string, b?: unknown) => kernelClient(kernelUrl, file(env.INTAKE_TOKEN_FILE), { timeoutMs: 20 * 60_000 }).call(m, p, b) };
+const now = () => Date.now();
+const store = openStore(env.INTAKE_DB ?? "/data/intake.db");
+const judgment = createJudgment(store);
+
+// The builtin rules and the other modules' `intake.rules` contributions (config/points/intake.json), restated at every start.
+store.tx(() => {
+  for (const b of BUILTIN) store.putRule({ origin: "builtin", ...b }, now());
+  store.keepRules("builtin", BUILTIN.map((b) => b.source));
+  const points = env.INTAKE_POINTS_FILE ?? "/points.json";
+  const contributed = (existsSync(points) ? JSON.parse(readFileSync(points, "utf8")).rules ?? [] : []) as { module: string; match: Match; action: string }[];
+  const sources = contributed.map((r, i) => { const source = `module:${r.module}:${i}`; store.putRule({ origin: "module", match: r.match, action: r.action, source }, now()); return source; });
+  store.keepRules("module", sources);
+});
+
+// Intake's own agent and whom it may hand items to (the kernel's directory). Routing in code needs the target's read tools on
+// the item's connection; the directory doesn't list tools, so until it does every route to an agent is judged instead.
+let team: { self?: string; delegates: Set<string>; reads: Record<string, string[]> } = { delegates: new Set(), reads: {} };
+async function loadTeam() {
+  const agents = (await kernel.call("GET", "/v1/agents")).agents as Record<string, { key?: string; module?: string; delegate_to?: string[]; connections?: string[] }>;
+  const self = Object.entries(agents).find(([, a]) => a.module === "intake");
+  team = { self: self?.[0], delegates: new Set(self?.[1].delegate_to ?? []), reads: Object.fromEntries(Object.values(agents).filter((a) => a.key && a.connections).map((a) => [a.key!, a.connections!])) };
+}
+const ctx = (): Ctx => ({ rules: store.rules(), marker: store.marker, canRoute: (agent, connection) => team.delegates.has(agent) && (team.reads[agent] ?? []).includes(connection) });
+
+async function holder(): Promise<string> {
+  const had = store.get("holder");
+  if (had) return had;
+  if (!team.self) throw new Error("Intake's agent isn't in the kernel's directory yet");
+  const t = await kernel.call("POST", "/v1/tasks", { title: "Intake: learned rules", description: "Holds Intake's learned-rule proposals. Each is checked by the AI reviewer before it applies; the owner sees and can undo every rule on Intake's page. It is filed quiet on purpose and wakes nobody.", agent: team.self, source: "intake:rules", quiet: true });
+  store.set("holder", String(t.id));
+  return String(t.id);
+}
+
+/** The judgment routine's reader row: where its cursor is, and whether the routine is paused (the digest never runs then). */
+async function judgeReader(): Promise<{ after?: number; paused?: boolean }> {
+  const rows = (await kernel.call("GET", "/v1/events/readers").catch(() => ({ readers: [] }))) as { readers?: { routine?: string; after?: number; paused?: boolean }[] } | { routine?: string }[];
+  const r = (Array.isArray(rows) ? rows : rows.readers ?? []).find((x) => x.routine === "intake-judgment") as { after?: number; paused?: boolean } | undefined;
+  return { after: r?.after, paused: r?.paused };
+}
+
+const status = () => ({ ...judgment.status(now()), lookback: lookbackRuns(store), rules: store.rules().length, today: store.counts(new Date().toISOString().slice(0, 10)) });
+const reader = createReader({ kernel, store, ctx, now, log });
+const kick = async () => { await drain(kernel, store, { now, log, logged: judgment.logged }); };
+
+void (async () => {
+  let last = 0;
+  for (;;) {
+    try {
+      if (!team.self) await loadTeam().catch((e) => log("directory not read yet", { err: String(e.message).slice(0, 200) }));
+      await reader.tick();
+      judgment.cut(now());
+      await kick();
+      if (now() - last > 60_000) {
+        last = now();
+        const r = await judgeReader();
+        judgment.sweep(now(), r.after);
+        judgment.digest(now(), r.paused);
+        await corrections(kernel, store, now(), log).catch((e) => log("facts not read", { err: String(e.message).slice(0, 200) }));
+        await proposeLearned(kernel, store, now(), holder, log);
+        await loadTeam().catch(() => {});
+        store.prune(now());
+        await kick();
+      }
+    } catch (e) { log("intake pass failed; retried", { err: String((e as Error)?.message ?? e).slice(0, 200) }); }
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+})();
+
+const jwks = kernelJwks(`${kernelUrl}/v1/jwks`);
+const mcp = serveMcp(createMcp("intake", intakeTools({ store, judgment, now, status, lookback: (days) => lookback(slow, store, days, now(), log) }), [{ uri: "ui://intake/page", html: pageHtml(new URL("./", import.meta.url)) }]),
+  () => file(env.INTAKE_SERVICE_KEY_FILE), (req) => verifyCaller(req, jwks, "intake"));
+const executor = serveExecutor(ruleExecutor(store, now), { key: file(env.INTAKE_SERVICE_KEY_FILE), kernelUrl, log });
+
+createServer(async (req, res) => {
+  if (await mcp(req, res) || await executor(req, res)) return;
+  if (req.method === "GET" && req.url === "/status") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(status()));
+  res.writeHead(req.url === "/healthz" ? 200 : 404).end();
+}).listen(8105, "0.0.0.0", () => log("intake listening", { port: 8105 }));

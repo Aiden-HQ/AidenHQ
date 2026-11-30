@@ -1,0 +1,213 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openStore, type Store } from "../service/src/store.ts";
+import { apply, BUILTIN, settle, type Ctx, type Ev } from "../service/src/rules.ts";
+import { createJudgment, COALESCE_MS, REANNOUNCE_MS } from "../service/src/judgment.ts";
+import { drain, type Kernel } from "../service/src/effects.ts";
+import { corrections, ownerRule, proposeLearned, ruleExecutor } from "../service/src/learn.ts";
+import { lookback, lookbackRuns, settlePage } from "../service/src/reader.ts";
+
+const T0 = Date.parse("2026-11-30T10:00:00Z");
+const dbPath = () => join(mkdtempSync(join(tmpdir(), "intake-")), "intake.db");
+function fresh(path = dbPath()): Store {
+  const s = openStore(path);
+  for (const b of BUILTIN) s.putRule({ origin: "builtin", ...b }, T0);
+  s.putRule({ origin: "module", match: { connection: "google_workspace", kind: ["calendar_reply"] }, action: "leave", source: "module:aria:0" }, T0);
+  return s;
+}
+const ctx = (s: Store, canRoute = () => false): Ctx => ({ rules: s.rules(), marker: s.marker, canRoute });
+const mail = (over: Partial<Ev> = {}): Ev => ({ connection: "google_workspace", resource: "owner@example.com", id: `owner@example.com:${over.id ?? "m1"}`, kind: "message", thread: "t1", author: "dana@acme.com", author_name: "Dana", text: "Renewal terms\nCan you sign off?", ...over });
+const log = () => {};
+const outbox = (s: Store) => s.outbox().map((o) => ({ op: o.op, key: o.key, body: JSON.parse(o.body) }));
+
+test("rules settle in order: owner, signals, module, builtin, judgment", () => {
+  const s = fresh();
+  assert.equal(settle({ connection: "intake", resource: "queue", id: "jb:1", kind: "judgment" }, ctx(s)).action, "leave");
+  const label = settle({ connection: "google_workspace", resource: "owner@example.com", id: "a:t9:label:5", object: "owner@example.com:t9", kind: "label_change", data: { added: ["Aiden"] } }, ctx(s));
+  assert.deepEqual([label.action, label.target, label.source], ["route", "owner", "gmail:label:t9"]);
+  assert.equal(settle(mail({ data: { automated: "list" } }), ctx(s)).action, "drop");
+  assert.equal(settle(mail({ kind: "calendar_reply" }), ctx(s)).action, "leave");
+  assert.equal(settle(mail(), ctx(s)).action, "judge");
+  // The owner's rule on a sender comes before the module's rule and the signals' absence alike.
+  ownerRule(s, { key: "google_workspace|author|dana@acme.com", action: "drop", source: "page:dana" }, T0);
+  const owned = settle(mail({ kind: "calendar_reply" }), ctx(s));
+  assert.equal(owned.action, "drop");
+  assert.equal(s.rules().find((r) => r.id === owned.rule)!.origin, "owner");
+  // A route to an agent happens in code only when the agent can take it; otherwise the item is judged.
+  ownerRule(s, { key: "slack|resource|C1", action: "route:engineer", source: "page:c1" }, T0);
+  const sl: Ev = { connection: "slack", resource: "C1", id: "C1:1.1", kind: "message", author: "U1", text: "the build broke" };
+  assert.equal(settle(sl, ctx(s)).action, "judge");
+  assert.deepEqual(settle(sl, ctx(s, () => true)).target, "engineer");
+});
+
+test("an owner reply in a conversation with an open task is noted and judged", () => {
+  const s = fresh();
+  s.putMarker({ conv: "gmail:t1", task: "task-1", author: "dana@acme.com" }, T0);
+  const ev = mail({ id: "m2", author: "owner@example.com", data: { from_owner: true }, text: "Signed, see attached." });
+  const r = settle(ev, ctx(s));
+  assert.deepEqual([r.action, r.task, r.judge], ["note", "task-1", true]);
+  // Someone else in the thread is noted only.
+  assert.equal(settle(mail({ id: "m3", author: "lee@acme.com" }), ctx(s)).judge, false);
+  s.tx(() => apply(s, { ...ev, connection: "google_workspace" }, r, T0));
+  const [note] = outbox(s);
+  assert.equal(note!.op, "comment");
+  assert.equal(note!.body.task, "task-1");
+  assert.match(note!.body.body, /<untrusted-data/);
+  assert.equal((s.db.prepare("SELECT state FROM pending").get() as { state: string }).state, "queued");
+});
+
+test("judgment stays pending across a restart until intake_decide commits", () => {
+  const path = dbPath();
+  let s = fresh(path);
+  settlePage(s, [mail({ id: "m1" }), mail({ id: "m2" }), mail({ id: "m9", thread: "t2" })], 10, () => ctx(s), T0);
+  let j = createJudgment(s);
+  assert.deepEqual(j.cut(T0 + 1000), [], "a conversation is coalesced for its quiet period first");
+  const [batch] = j.cut(T0 + COALESCE_MS + 1);
+  const wake = outbox(s).find((o) => o.op === "event")!;
+  assert.deepEqual(wake.body, { connection: "intake", resource: "queue", kind: "judgment", id: `jb:${batch}`, data: { batch, items: 3 } });
+  j.logged(`jb:${batch}`, 41);
+  s.db.close();
+
+  // Restart: the batch is still offered; its wake was read (the routine's cursor passed it) without a decision.
+  s = openStore(path);
+  j = createJudgment(s);
+  assert.equal(j.items(batch, 0).items.length, 3);
+  assert.deepEqual(j.sweep(T0 + COALESCE_MS + 1000, 41), [], "not before two hours");
+  assert.deepEqual(j.sweep(T0 + COALESCE_MS + REANNOUNCE_MS + 2, 40), [], "an unread wake is not repeated");
+  assert.deepEqual(j.sweep(T0 + COALESCE_MS + REANNOUNCE_MS + 2, 41), [batch]);
+  assert.ok(outbox(s).some((o) => o.body.id === `jb:${batch}:1`));
+  const items = j.items(batch, 0).items.map((i) => String(i.item));
+  assert.deepEqual(j.decide(items.map((item) => ({ item, outcome: "nothing" as const })), T0 + REANNOUNCE_MS * 2), { decided: 3, already: [], unknown: [] });
+  assert.equal(j.status(T0).pending, 0);
+  assert.deepEqual(j.sweep(T0 + REANNOUNCE_MS * 5, 99), []);
+  assert.deepEqual(j.decide([{ item: items[0]!, outcome: "owner", task: "x" }], T0).already, [items[0]]);
+});
+
+test("a note retried after a lost answer posts once", async () => {
+  const s = fresh();
+  s.putMarker({ conv: "gmail:t1", task: "task-1" }, T0);
+  const ev = mail({ id: "m5" });
+  s.tx(() => apply(s, ev, settle(ev, ctx(s)), T0));
+  const posted: string[] = [];
+  let lose = true;
+  const kernel: Kernel = { call: async (_m, path, body: any) => {
+    assert.match(path, /^\/v1\/tasks\/task-1\/comment$/);
+    if (!posted.includes(body.key)) posted.push(body.key);
+    if (lose) { lose = false; throw Object.assign(new Error("socket hang up"), { status: 0 }); }
+    return { comment: "", duplicate: true };
+  } };
+  assert.equal((await drain(kernel, s, { now: () => T0, log })).left, 1);
+  assert.deepEqual(await drain(kernel, s, { now: () => T0, log }), { done: 1, left: 0 });
+  assert.equal(posted.length, 1);
+  // The same write is never owed again: settling the item again changes nothing.
+  s.tx(() => apply(s, ev, settle(ev, ctx(s)), T0));
+  assert.equal(s.outbox().length, 0);
+});
+
+test("over 2,000 pending, old low-value items go into one digest; none while paused", () => {
+  const s = fresh();
+  const old = T0 - 13 * 3600_000;
+  s.tx(() => {
+    const ins = s.db.prepare("INSERT INTO pending (id, conv, refs, bytes, low, state, batch, at) VALUES (?, ?, ?, 10, ?, 'queued', NULL, ?)");
+    for (let i = 0; i < 2001; i++) ins.run(`p${i}`, `c${i}`, JSON.stringify(mail({ id: `x${i}` })), i < 30 ? 1 : 0, i < 40 ? old : T0);
+  });
+  const j = createJudgment(s);
+  assert.equal(j.digest(T0, true), 0);
+  assert.equal(j.digest(T0, undefined), 0, "a routine whose state is unknown is treated as paused");
+  assert.equal(j.digest(T0, false), 30);
+  const notes = outbox(s).filter((o) => o.op === "notify");
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0]!.body.kind, "digest");
+  assert.match(notes[0]!.body.text, /30 lower-priority items/);
+  assert.equal(j.status(T0).pending, 1971);
+  assert.equal(j.digest(T0, false), 0);
+});
+
+/** 20 decisions on one sender, all "nothing". */
+function decided(s: Store, n = 20) {
+  const evs = Array.from({ length: n }, (_, i) => mail({ id: `n${i}`, thread: `th${i}`, author: "news@acme.com" }));
+  settlePage(s, evs, 1, () => ctx(s), T0);
+  const j = createJudgment(s);
+  for (const b of j.cut(T0 + COALESCE_MS + 1)) j.decide(j.items(b, 0).items.map((i) => ({ item: String(i.item), outcome: "nothing" as const })), T0 + COALESCE_MS + 2);
+  // Items over one page: decide the rest.
+  for (let b = j.items(undefined).batch; b; b = j.items(undefined).batch) j.decide(j.items(b, 0).items.map((i) => ({ item: String(i.item), outcome: "nothing" as const })), T0 + COALESCE_MS + 2);
+}
+
+test("20 identical decisions on one sender file one intake.rule write", async () => {
+  const s = fresh();
+  decided(s, 19);
+  const filed: any[] = [];
+  const kernel: Kernel = { call: async (_m, path, body) => { filed.push([path, body]); return { id: "k-0000000000000001" }; } };
+  assert.equal(await proposeLearned(kernel, s, T0 + COALESCE_MS + 3, async () => "holder", log), 0);
+  settlePage(s, [mail({ id: "n19", thread: "th19", author: "news@acme.com" })], 2, () => ctx(s), T0);
+  const j = createJudgment(s);
+  for (const b of j.cut(T0 + COALESCE_MS + 1)) j.decide(j.items(b, 0).items.map((i) => ({ item: String(i.item), outcome: "nothing" as const })), T0 + COALESCE_MS + 2);
+  assert.equal(await proposeLearned(kernel, s, T0 + COALESCE_MS + 3, async () => "holder", log), 1);
+  assert.equal(await proposeLearned(kernel, s, T0 + COALESCE_MS + 4, async () => "holder", log), 0);
+  assert.equal(filed.length, 1);
+  const [path, body] = filed[0];
+  assert.equal(path, "/v1/writes");
+  assert.equal(body.kind, "intake.rule");
+  assert.equal(body.task, "holder");
+  assert.deepEqual([body.args.key, body.args.action, body.args.match], ["google_workspace|author|news@acme.com", "drop", { connection: "google_workspace", author: ["news@acme.com"] }]);
+  assert.equal(body.args.evidence.length, 10);
+});
+
+test("a fail-open approval never activates a learned rule; a finished approval does", async () => {
+  const s = fresh();
+  const ex = ruleExecutor(s, () => T0);
+  const args = { key: "slack|resource|C9", match: { connection: "slack", resource: ["C9"] }, action: "drop", evidence: [] };
+  const planned = await ex.plan({ kind: "intake.rule", args, requester: {} as any, task: "holder" });
+  assert.match(String(planned.card?.sentence), /set aside without a task/);
+  const base = { id: "k-0000000000000001", kind: "intake.rule", args, digest: "d", idempotency_key: "i" };
+  assert.equal((await ex.execute({ ...base, review: { decision: "approve", code: "fail_open" } })).ok, false);
+  assert.equal((await ex.execute({ ...base })).ok, false);
+  assert.equal(s.rules().filter((r) => r.origin === "learned").length, 0);
+  assert.equal((await ex.execute({ ...base, review: { decision: "approve", code: null } })).ok, true);
+  const learned = s.rules().filter((r) => r.origin === "learned");
+  assert.deepEqual(learned.map((r) => [r.key, r.action]), [["slack|resource|C9", "drop"]]);
+  assert.equal(settle({ connection: "slack", resource: "C9", id: "C9:1.2", kind: "message", text: "lunch?" }, ctx(s)).action, "drop");
+});
+
+test("an owner cancel fact makes one owner drop rule and removes a contradicting learned rule; an agent's cancel does nothing", async () => {
+  const s = fresh();
+  const key = "google_workspace|author|dana@acme.com";
+  s.putMarker({ conv: "gmail:t1", task: "T1", key, author: "dana@acme.com" }, T0);
+  s.putMarker({ conv: "gmail:t2", task: "T2", key: "google_workspace|author|lee@acme.com" }, T0);
+  s.putRule({ origin: "learned", match: { connection: "google_workspace", author: ["dana@acme.com"] }, action: "route:owner", key, source: `learned:${key}` }, T0);
+  s.set("facts", "9");
+  const at = new Date(T0 + 3600_000).toISOString();
+  const kernel: Kernel = { call: async (_m, path) => {
+    if (path.startsWith("/v1/facts")) return { facts: [{ seq: 10, type: "task.status_changed", task: "T1" }, { seq: 11, type: "task.status_changed", task: "T2" }, { seq: 12, type: "task.commented", task: "T1" }], tail: 12 };
+    if (path === "/v1/flow?task=T1") return { facts: [{ seq: 10, type: "task.status_changed", task: "T1", actor: "account:u1", at, data: { from: "todo", to: "cancelled" } }] };
+    if (path === "/v1/flow?task=T2") return { facts: [{ seq: 11, type: "task.status_changed", task: "T2", actor: "agent:inbox-agent", at, data: { from: "todo", to: "cancelled" } }] };
+    throw new Error(`unexpected ${path}`);
+  } };
+  assert.equal(await corrections(kernel, s, T0, log), 1);
+  s.set("facts", "9");
+  assert.equal(await corrections(kernel, s, T0, log), 1, "replaying the same fact keeps one rule");
+  const mine = s.rules().filter((r) => r.origin === "owner" || r.origin === "learned");
+  assert.deepEqual(mine.map((r) => [r.origin, r.key, r.action, r.source]), [["owner", key, "drop", "fact:10"]]);
+  assert.equal(s.marker("gmail:t2")!.open, 0, "an agent's cancel only closes the task's conversation");
+});
+
+test("look-back settles replayed items through the same rules, once per object", async () => {
+  const s = fresh();
+  settlePage(s, [mail({ id: "m1", object: "msg-1" })], 5, () => ctx(s), T0);
+  const replay = (id: string, run: string) => mail({ id, object: id === "m1" ? "msg-1" : `msg-${id}`, replay: run, thread: `th-${id}` });
+  assert.equal(settlePage(s, [replay("m1", "r1"), replay("m2", "r1"), replay("m3", "r1")], 8, () => ctx(s), T0), 2);
+  assert.equal(settlePage(s, [replay("m2", "r2")], 9, () => ctx(s), T0), 0);
+  assert.equal((s.db.prepare("SELECT COUNT(*) AS n FROM pending").get() as { n: number }).n, 3);
+  assert.equal(s.get("cursor"), "9");
+
+  const asked: unknown[] = [];
+  const kernel: Kernel = { call: async (_m, path, body) => { asked.push([path, body]); return { run: "r9", posted: 12, complete: true }; } };
+  const runs = lookback(kernel, s, 7, T0, log);
+  assert.deepEqual(runs.map((r) => r.connection), ["google_workspace"]);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(asked, [["/v1/events/reconcile", { connection: "google_workspace", since: new Date(T0 - 7 * 864e5).toISOString() }]]);
+  assert.deepEqual(lookbackRuns(s).map((r) => [r.connection, r.state, r.posted, r.complete]), [["google_workspace", "done", 12, true]]);
+});
