@@ -6,7 +6,7 @@
 //   GET  /v1/agents            (module token) every agent's key, roles, profile and the fields setup records for it, never its tools
 //   POST /c/<connection>/mcp   (run or module token) the tool proxy (proxy.ts)
 //   ANY  /v1/cp/agent/<path>   (module token + caller assertion) cp.ts; a status change to done passes the finish gate
-//   POST /v1/builds/app        (a module) {app, service, context, dockerfile, commit}: one service image of a local module's app
+//   POST /v1/builds/app        (a module with role kernel.app-build) {app, service, context, dockerfile, commit}: one service image of a local module's app
 //                              (apps.modules.yaml `source: instance`) built in a build box from the instance at that app's pin
 //                              (local-images.ts ensureContextImage) -> {image}; anything but such an app's own context is refused
 //   POST /v1/compile/check     (a module with role kernel.apply) {product, instance?, pin?}: does the instance at that commit (its
@@ -844,8 +844,9 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           return send(res, 200, await validate(b.module, { settings: b.settings as Record<string, unknown> }));
         }
         case "POST /v1/builds/app": {
-          // apps-mcp deploying a local module's app: the kernel checks the request names that app's own context at its pin.
-          await moduleOf(req);
+          // apps-mcp deploying a local module's app (role kernel.app-build): the kernel checks the request names that app's own context.
+          const w = await moduleOf(req);
+          if (!w.roles.includes("kernel.app-build")) throw fail(403, "forbidden", `${w.module} may not build app images (role kernel.app-build)`);
           if (!appBuild) throw fail(503, "unavailable", "local app builds are off");
           const b = await json(req);
           try { return send(res, 200, await appBuild(b)); } catch (e) { const status = (e as { status?: number }).status; return send(res, status ?? 502, { error: { code: status ?? 502, type: status === 400 ? "bad_request" : "unavailable", message: String((e as Error).message).slice(0, 500) } }); }

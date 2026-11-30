@@ -112,7 +112,7 @@ Every module, official, local or a marketplace's, has the same manifest. One com
   hook receives other modules' rubrics);
 - `providers.reviewer`, `providers.models` (adapters run in the kernel) and `providers.channel` (a channel speaks as the owner);
 - the product-only kernel roles (`KERNEL_ROLES` `product`: apply and identity authority, the jobs, checks, notify, grader,
-  lane, routing and test-session routes, and the agent-held `kernel.session`, `kernel.platform-engineer`,
+  lane, routing, test-session and app-build routes, and the agent-held `kernel.session`, `kernel.platform-engineer`,
   `kernel.architect`, `kernel.fleet-admin`, `kernel.fleet-audit`, `kernel.fleet-settle`, `kernel.routing-tuner`,
   `kernel.librarian`, `kernel.repo-checkout`, `kernel.app-tester`);
 - the bypasses: `connections.<name>.tools.unreviewed`, `connections.<name>.returns: trusted` and `writes.<kind>.floor: 0`;

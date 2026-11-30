@@ -77,7 +77,16 @@ test("a local module with a built service, an upstream connection, a warehouse s
   await assert.rejects(ensureLocalImages(plan2, { instanceDir: i.src, commit: i.sha, workDir: work, store: join(i.dir, "store"), call, docker }), /local image:/);
   assert.equal(calls[0], "/build", "it went to the build box, staged from the commit");
 
-  // A product upgrade that moves only the pin keeps the tag (the builder is the one product input), so nothing rebuilds.
+  // Once built (its artifact recorded, its tag naming that digest), a product upgrade that moves only the pin keeps the tag
+  // (the builder is the one product input) and the apply's ensure finds it present: no build box.
+  const b = plan2.builds[0]!;
+  mkdirSync(join(i.dir, "store"), { recursive: true });
+  writeFileSync(join(i.dir, "store", `${b.tag.slice("aidenhq-local/".length).replace(":", "@")}.json`), JSON.stringify({ tag: b.tag, input: b.input, digest: "sha256:x" }));
+  loaded.add(b.tag);
   writeFileSync(join(i.src, "instance.yaml"), YAML.stringify({ ...YAML.parse(readFileSync(join(i.src, "instance.yaml"), "utf8")), product: "1".repeat(40) }));
-  assert.equal(compile(product, i.src).compose.services["local-echo-svc"].image, svc.image);
+  const upgraded = compile(product, i.src);
+  assert.equal(upgraded.compose.services["local-echo-svc"].image, svc.image);
+  calls.length = 0;
+  assert.deepEqual(await ensureLocalImages({ builder: upgraded.localBuilds.builder, builds: upgraded.localBuilds.builds }, { instanceDir: i.src, commit: i.sha, workDir: work, store: join(i.dir, "store"), call, docker }), { built: [], present: [svc.image], rebuilt: [] });
+  assert.deepEqual(calls, [], "nothing goes to a build box");
 });

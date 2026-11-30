@@ -17,8 +17,9 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
-import { contextHash, localInput, localTag, type LocalBuild, type LocalBuilds } from "../../scripts/compiler/services.ts";
+import { contextHash, dockerfilePins, localInput, localTag, type LocalBuild, type LocalBuilds } from "../../scripts/compiler/services.ts";
 import { cacheRepo, defaultCache } from "../../scripts/compiler/sources.ts";
+import { ensureOptionalSecrets } from "../../scripts/modules.ts";
 import { BUILDER_REF, LOCAL_TAG } from "../../services/computer/builder.ts";
 import { launcherClient } from "./boxes.ts";
 
@@ -92,18 +93,19 @@ export async function ensureLocalImages(plan: LocalBuilds, d: LocalImageDeps): P
 
 /**
  * What apps-mcp may have built for a local module's app (POST /v1/builds/app): only an app the compile marked `source: instance`
- * (config/apps.modules.yaml), at its own pin, a folder of its own path, with that folder's Dockerfile. Throws a 400 otherwise.
+ * (config/apps.modules.yaml `apps`), at its pin or a commit below it (a rollback to an earlier healthy deploy; apps-mcp's own
+ * checkout ceiling), a folder of its own path, with that folder's Dockerfile. Throws a 400 otherwise.
  */
-export function appBuildOf(b: Record<string, unknown>, apps: { name?: string; module?: string; source?: string; path?: string; pin?: string }[]) {
+export function appBuildOf(b: Record<string, unknown>, apps: { name?: string; module?: string; source?: string; path?: string; pin?: string }[], reachable: (commit: string, pin: string) => boolean) {
   const bad = (msg: string): never => { throw Object.assign(new Error(msg), { status: 400 }); };
   const app = apps.find((a) => a.name === b.app && a.source === "instance") ?? bad(`${String(b.app).slice(0, 64)} isn't a local module's app`);
-  if (typeof b.commit !== "string" || !app.pin || b.commit !== app.pin) bad(`${app.name}: builds only at its pin ${String(app.pin).slice(0, 12)}`);
+  if (typeof b.commit !== "string" || !/^[0-9a-f]{40}$/.test(b.commit) || !app.pin || !(b.commit === app.pin || reachable(b.commit, app.pin))) bad(`${app.name}: builds only at its pin ${String(app.pin).slice(0, 12)} or a commit below it`);
   const context = posix.normalize(String(b.context ?? ""));
   if (context.startsWith("..") || posix.isAbsolute(context) || !(context === app.path || context.startsWith(`${app.path}/`))) bad(`${app.name}: a build context is a folder of its own path ${app.path}`);
   if ((b.dockerfile ?? "Dockerfile") !== "Dockerfile") bad(`${app.name}: an instance app's build uses its context's Dockerfile`);
   const service = `app-${app.name}-${String(b.service ?? "")}`.toLowerCase();
   if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(service)) bad(`${app.name}: service ${String(b.service).slice(0, 64)} isn't a plain name`);
-  return { module: String(app.module), service, context, commit: app.pin! };
+  return { module: String(app.module), service, context, commit: b.commit as string };
 }
 
 /**
@@ -117,7 +119,11 @@ export async function ensureContextImage(o: { module: string; service: string; c
   let hash = "";
   try {
     await stage(d.instanceDir, d.commit, o.context, dir);
-    try { hash = contextHash(dir); } catch (e) { fail(`${o.service}: ${o.context} at ${d.commit.slice(0, 12)}: ${(e as Error).message}`); }
+    try {
+      hash = contextHash(dir);
+      // As the compile checks a service's: every image its Dockerfile names is a stage or pinned by digest, so its tag names one image.
+      dockerfilePins(o.service, o.context, readFileSync(join(dir, "Dockerfile"), "utf8"));
+    } catch (e) { fail(`${o.service}: ${o.context} at ${d.commit.slice(0, 12)}: ${(e as Error).message}`); }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -151,7 +157,8 @@ async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
       } catch (e) {
         const status = (e as { status?: number }).status;
         if (status === 404) fail(`the computer launcher has no build route: apply a product that has it (this one's launcher starts at its switch) before enabling an instance service`);
-        if (status === undefined && down < LAUNCHER_WAIT_MS) { down += LAUNCHER_RETRY_MS; await sleep(LAUNCHER_RETRY_MS); continue; }
+        // Only a refused connection is known never to have reached the launcher: anything else may have started a box.
+        if (status === undefined && /ECONNREFUSED/.test(`${(e as Error).message} ${String((e as { cause?: { code?: string } }).cause?.code ?? "")}`) && down < LAUNCHER_WAIT_MS) { down += LAUNCHER_RETRY_MS; await sleep(LAUNCHER_RETRY_MS); continue; }
         if (status !== 503 || busy >= BUSY_WAIT_MS) fail(`${b.service}: no build box: ${(e as Error).message}`);
         busy += BUSY_RETRY_MS;
         await sleep(BUSY_RETRY_MS);
@@ -307,6 +314,21 @@ export function checkArchive(tar: string, tag: string): void {
   }
 }
 
+/**
+ * A fresh install's first build (no generation has switched yet): the computer launcher waits for config/computers.json, which
+ * only the switch writes, and reads launcher_kernel_key once when it starts. So, in this order, the key is made (compile's own
+ * generator, which only an unstaged compile runs) and the staged computers.json beside the plan goes live; the launcher then
+ * starts with both. A host with a live computers.json is left as it is. Returns whether it seeded.
+ */
+export function firstInstall(planFile: string, configDir: string, secretsDir: string): boolean {
+  const live = join(configDir, "computers.json"), staged = join(dirname(planFile), "computers.json");
+  if (existsSync(live) || !existsSync(staged) || resolve(staged) === resolve(live)) return false;
+  ensureOptionalSecrets(secretsDir, ["launcher_kernel_key"], "paperclip_auth_secret", true);
+  writeFileSync(`${live}.tmp`, readFileSync(staged));
+  renameSync(`${live}.tmp`, live);
+  return true;
+}
+
 // CLI: node kernel/src/local-images.ts ensure <local-builds.json> <instance dir> <commit>   (ops/apply-config-work.sh)
 if (process.argv[1] && import.meta.url === new URL(`file://${resolve(process.argv[1])}`).href) {
   const [cmd, planFile, instanceDir, commit] = process.argv.slice(2);
@@ -315,11 +337,12 @@ if (process.argv[1] && import.meta.url === new URL(`file://${resolve(process.arg
     const plan = JSON.parse(readFileSync(planFile!, "utf8")) as LocalBuilds;
     if (plan.builds.length) {
       const secrets = process.env.AIDENHQ_SECRETS_DIR ?? fail("AIDENHQ_SECRETS_DIR is not set");
+      if (firstInstall(planFile!, resolve(process.env.AIDENHQ_CONFIG_DIR ?? "config"), secrets)) console.log("local images: a fresh install: the launcher's config and key are in place");
       const key = (() => { try { return readFileSync(join(secrets, "launcher_kernel_key"), "utf8").trim(); } catch { return ""; } })() || fail("no launcher_kernel_key in the secrets dir");
       // One attempt per call: a /build whose answer was lost may have started its box (the lease reaps it), so it is never sent twice.
       const call = launcherClient(process.env.AIDENHQ_LAUNCHER_URL ?? "http://10.231.0.1:8199", () => key);
       // The running launcher's work dir (it mounts only folders under it), which a staged config can't move before the switch.
-      const workDir = (JSON.parse(readFileSync("config/computers.json", "utf8")) as { work_dir: string }).work_dir;
+      const workDir = (JSON.parse(readFileSync(join(resolve(process.env.AIDENHQ_CONFIG_DIR ?? "config"), "computers.json"), "utf8")) as { work_dir: string }).work_dir;
       const r = await ensureLocalImages(plan, {
         instanceDir: instanceDir!, commit: commit!, workDir, call, docker: dockerRun,
         store: join(resolve(process.env.AIDENHQ_DATA_DIR ?? "data"), "kernel", "local-images"),

@@ -138,6 +138,10 @@ export function createEngine(d: Deps) {
     if (app.source === "instance") {
       for (const [n, svc] of Object.entries<any>(sb.services ?? {})) {
         if (!svc.build) continue;
+        // The box builds the context's Dockerfile as it is, into this host's daemon: no other build option, no other host.
+        const extra = Object.keys(svc.build).filter((k) => !["context", "dockerfile"].includes(k));
+        if (extra.length) throw new Error(`${app.name}: ${n}: an instance app's build takes only a context and its Dockerfile (not ${extra.join(", ")})`);
+        if (app.host !== "local") throw new Error(`${app.name}: an instance app with a build runs on this host only (host: local)`);
         // The context as the instance tree names it: the kernel builds only this app's own folder, at its pin.
         if (!d.buildLocalImage) throw new Error(`${app.name}: ${n} builds from the instance repo, and this service has no build box to build it in`);
         svc.image = await d.buildLocalImage({ app: app.name, service: n, context: relative(co.dir, String(svc.build.context)), dockerfile: String(svc.build.dockerfile ?? "Dockerfile"), commit: co.sha });

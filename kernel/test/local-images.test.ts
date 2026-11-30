@@ -178,11 +178,13 @@ test("a local module's app: only its own folder at its pin is built, in a box, u
   const f = fixture();
   const apps = [{ name: "echo-ui", module: "echo", source: "instance", path: "modules/echo", pin: f.commit }, { name: "warehouse", module: "warehouse", path: "modules/warehouse/apps/warehouse", pin: "0".repeat(40) }];
   const req = { app: "echo-ui", service: "web", context: "modules/echo/service", dockerfile: "Dockerfile", commit: f.commit };
-  assert.deepEqual(appBuildOf(req, apps), { module: "echo", service: "app-echo-ui-web", context: "modules/echo/service", commit: f.commit });
-  for (const [over, re] of [[{ app: "warehouse" }, /isn't a local module's app/], [{ commit: "f".repeat(40) }, /only at its pin/], [{ context: "modules/other" }, /a folder of its own path/], [{ context: "modules/echo/../../etc" }, /a folder of its own path/], [{ dockerfile: "Evil" }, /its context's Dockerfile/]] as const)
-    assert.throws(() => appBuildOf({ ...req, ...over }, apps), (e: Error & { status?: number }) => e.status === 400 && re.test(e.message), JSON.stringify(over));
+  const below = (commit: string) => commit === "e".repeat(40); // a commit below the pin (an earlier healthy deploy)
+  assert.deepEqual(appBuildOf(req, apps, below), { module: "echo", service: "app-echo-ui-web", context: "modules/echo/service", commit: f.commit });
+  assert.equal(appBuildOf({ ...req, commit: "e".repeat(40) }, apps, below).commit, "e".repeat(40), "a rollback below the pin builds");
+  for (const [over, re] of [[{ app: "warehouse" }, /isn't a local module's app/], [{ commit: "f".repeat(40) }, /only at its pin .* or a commit below it/], [{ context: "modules/other" }, /a folder of its own path/], [{ context: "modules/echo/../../etc" }, /a folder of its own path/], [{ dockerfile: "Evil" }, /its context's Dockerfile/]] as const)
+    assert.throws(() => appBuildOf({ ...req, ...over }, apps, below), (e: Error & { status?: number }) => e.status === 400 && re.test(e.message), JSON.stringify(over));
   const work = join(f.root, "work"), h = host(work, goodBox);
-  const a = appBuildOf(req, apps);
+  const a = appBuildOf(req, apps, below);
   const tag = await ensureContextImage({ ...a, builder: BUILDER_IMAGE }, { instanceDir: f.inst, commit: a.commit, workDir: work, store: join(f.root, "store"), call: h.call, docker: h.run });
   assert.match(tag, /^aidenhq-local\/app-echo-ui-web:[0-9a-f]{16}$/);
   assert.deepEqual(h.calls.map((c) => c.route), ["/build", "/job/release"]);
@@ -197,4 +199,19 @@ test("a launcher not answering yet (a fresh install's, just starting) is waited 
   const r = await ensureLocalImages({ builder: BUILDER_IMAGE, builds: f.compile().localBuilds }, { instanceDir: f.inst, commit: f.commit, workDir: work, store: join(f.root, "store"), call, docker: h.run, sleep: async (ms) => void slept.push(ms) });
   assert.equal(r.built.length, 1);
   assert.deepEqual(slept, [5000, 5000]);
+});
+
+test("a fresh install's first build makes the launcher's key, then puts the staged computers.json live; a running host is left", async () => {
+  const { firstInstall } = await import("../src/local-images.ts");
+  const root = mkdtempSync(join(tmpdir(), "first-install-")), config = join(root, "config"), next = join(root, "config.next"), secrets = join(root, "secrets");
+  for (const d of [config, next, secrets]) mkdirSync(d);
+  writeFileSync(join(secrets, "paperclip_auth_secret"), "x");
+  writeFileSync(join(next, "computers.json"), JSON.stringify({ work_dir: "/w" }));
+  writeFileSync(join(next, "local-builds.json"), "{}");
+  assert.equal(firstInstall(join(next, "local-builds.json"), config, secrets), true);
+  assert.match(readFileSync(join(secrets, "launcher_kernel_key"), "utf8"), /^[0-9a-f]{64}$/);
+  assert.deepEqual(JSON.parse(readFileSync(join(config, "computers.json"), "utf8")), { work_dir: "/w" });
+  writeFileSync(join(next, "computers.json"), JSON.stringify({ work_dir: "/other" }));
+  assert.equal(firstInstall(join(next, "local-builds.json"), config, secrets), false, "a live computers.json is never replaced before the switch");
+  assert.deepEqual(JSON.parse(readFileSync(join(config, "computers.json"), "utf8")), { work_dir: "/w" });
 });

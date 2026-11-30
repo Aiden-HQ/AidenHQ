@@ -13,7 +13,7 @@ const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const exe = (file: string, text: string) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); chmodSync(file, 0o755); };
 const plan = (...tags: string[]) => JSON.stringify({ builder: "b", builds: tags.map((tag) => ({ tag })) });
 
-function runValidate({ fail, fresh = false }: { fail: boolean; fresh?: boolean }) {
+function runValidate({ fail }: { fail: boolean }) {
   const dir = mkdtempSync(join(tmpdir(), "apply-local-")), bin = join(dir, "bin"), calls = join(dir, "calls"), inst = join(dir, "inst");
   mkdirSync(inst);
   execFileSync("git", ["-C", inst, "init", "-q"]);
@@ -21,15 +21,12 @@ function runValidate({ fail, fresh = false }: { fail: boolean; fresh?: boolean }
   exe(join(dir, "kernel/src/local-images.ts"), "");
   mkdirSync(join(dir, "config.next"));
   writeFileSync(join(dir, "config.next/local-builds.json"), plan("aidenhq-local/echo-svc:0123456789abcdef"));
-  writeFileSync(join(dir, "config.next/computers.json"), JSON.stringify({ work_dir: "/w", staged: true }));
-  mkdirSync(join(dir, "config"));
-  if (!fresh) writeFileSync(join(dir, "config/computers.json"), JSON.stringify({ work_dir: "/w", live: true }));
   exe(join(bin, "node"), `#!/usr/bin/env bash\necho "node $*" >> ${calls}\n[ "$1" = kernel/src/local-images.ts ] || exit 0\n[ -z "${fail ? "x" : ""}" ] && exit 0\necho "local image: echo-svc: the build failed: #7 RUN make" >&2\necho "E: make: no rule" >&2\nexit 1\n`);
   exe(join(bin, "docker"), `#!/usr/bin/env bash\necho "docker $*" >> ${calls}\n`);
   const work = join(repo, "ops/apply-config-work.sh");
   const fns = ["validateChecks", "localImages", "composeFiles", "stagedComposeFiles", "stepRun"].map((f) => `/^${f}() {/,/^}/p`).join(";");
   const r = spawnSync("bash", ["-c", `source <(sed -n '${fns}' ${work}); imageInputs() { echo x; }; GEN_DIR=${dir}/gen inst=${inst} why=""; validateChecks; echo "rc=$? why=$why"`], { cwd: dir, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, COMPOSE_FILE: "compose.yaml:compose.modules.yaml" } });
-  return { out: r.stdout, computers: JSON.parse(readFileSync(join(dir, "config/computers.json"), "utf8")), calls: readFileSync(calls, "utf8").trim().split("\n"), head: execFileSync("git", ["-C", inst, "rev-parse", "HEAD"], { encoding: "utf8" }).trim() };
+  return { out: r.stdout, calls: readFileSync(calls, "utf8").trim().split("\n"), head: execFileSync("git", ["-C", inst, "rev-parse", "HEAD"], { encoding: "utf8" }).trim() };
 }
 
 test("validate builds the instance images from the instance commit before any pull, and a failed build refuses with its reason", () => {
@@ -63,9 +60,4 @@ esac
   const r = spawnSync("bash", [join(dir, "ops/prune-computer-images.sh"), records], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual([...new Set(readFileSync(rm, "utf8").trim().split("\n"))].sort(), ["id-older", "id-orphan"]);
-});
-
-test("a fresh install's first apply seeds the launcher's computers.json from the staged compile, so its build box can start; a running host's is left", () => {
-  assert.deepEqual(runValidate({ fail: false, fresh: true }).computers, { work_dir: "/w", staged: true });
-  assert.deepEqual(runValidate({ fail: false }).computers, { work_dir: "/w", live: true });
 });

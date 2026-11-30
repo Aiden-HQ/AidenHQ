@@ -14,7 +14,7 @@
 // - The admin listener (127.0.0.1:3120, admin.ts): admins' sign-in (accounts.ts, data/kernel/auth/); its old approval addresses redirect to the board.
 // - The sign-in listener (127.0.0.1:3129, signin.ts): the gate's half of shared apps' sign-in (Better Auth's steps, handoffs,
 //   app access). The kernel is the only process that opens the accounts file (lean 3g).
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, execFileSync } from "node:child_process";
 import http from "node:http";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -854,7 +854,8 @@ const sharing = createSharing({
 // instance at that app's pin, never on the host. Only the app's own context at its own pin; one build at a time.
 let appBuilds: Promise<unknown> = Promise.resolve();
 const appBuild = (b: Record<string, unknown>) => {
-  const a = appBuildOf(b, (YAML.parse(readFileSync(path.join(configDir, "apps.modules.yaml"), "utf8")) ?? []) as never);
+  const apps = (YAML.parse(readFileSync(path.join(configDir, "apps.modules.yaml"), "utf8")) as { apps?: unknown } | null)?.apps;
+  const a = appBuildOf(b, (Array.isArray(apps) ? apps : []) as never, (commit, pin) => { try { execFileSync("git", ["-C", instanceDir, "merge-base", "--is-ancestor", commit, pin], { stdio: "ignore" }); return true; } catch { return false; } });
   const run = appBuilds.then(() => ensureContextImage({ module: a.module, service: a.service, context: a.context, builder: BUILDER_IMAGE }, {
     instanceDir, commit: a.commit, workDir: sandbox.workDir, store: path.join(dataDir, "kernel", "local-images"),
     call: launcherClient(launcherUrl, () => secret("launcher_kernel_key")), docker: dockerRun, log,
