@@ -7,7 +7,7 @@
 // generations' state dir are temporary, so nothing here reaches a real host. Linux only, like the apply lock it runs under
 // (/proc, flock, stat -c): CI's runners.
 import assert from "node:assert/strict";
-import { describe, it as test } from "bun:test";
+import { describe, it as bunTest } from "bun:test";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -19,6 +19,10 @@ import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 
 const NOT_LINUX = process.platform !== "linux" && "needs flock(1), absent on macOS";
+// CI runs this file as several suites on separate runners (TEST_SHARD=k/n: every n-th test in file order, each in exactly one).
+const [SHARD, SHARDS] = (process.env.TEST_SHARD ?? "1/1").split("/").map(Number);
+let declared = 0;
+const test = ((name, ...rest) => (declared++ % SHARDS === SHARD - 1 ? bunTest(name, ...rest) : undefined)) as typeof bunTest;
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const REAL = ["ops/apply-config.sh", "ops/apply-config-work.sh", "ops/host-metrics.sh", "ops/lib/apply-lock.sh", "ops/lib/build-cache.sh", "ops/lib/bun.sh", "ops/lib/ci-runner-enabled.sh", "ops/lib/generations.sh", "ops/lib/progress.sh", "ops/rollback.sh", "scripts/compiler/data-version.ts", "scripts/imports.ts"];
