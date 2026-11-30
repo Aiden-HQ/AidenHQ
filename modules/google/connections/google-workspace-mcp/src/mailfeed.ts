@@ -41,7 +41,7 @@ type Deps = {
   /** Puts the events in the module's durable outbox: they are the kernel's once it has answered for them (main.ts). */
   post: (events: FeedEvent[]) => Promise<void>;
   /** States the resources the feed covers (every connected account, and each agent address it reads as `<account>:<address>`). */
-  scope?: (resources: string[]) => Promise<void>;
+  scope?: (resources: string[]) => Promise<boolean>;
   /** Records a gap: mail the feed may have missed (a failed src_meta.ingest_run named gmail_feed). */
   gap: (account: string, why: string) => Promise<void>;
   link: (thread: string, account: string) => string;
@@ -118,7 +118,10 @@ export class MailFeed {
       }
       // The scope is every connected mailbox and the agent addresses read: stated from what is connected, never from which polls
       // worked, and before any of their items is posted (a reader scans past a row outside its scope for good).
-      if (all.names.length) await this.o.scope?.([...all.names, ...all.names.flatMap((n) => this.covered.get(n) ?? [])]);
+      if (all.names.length && this.o.scope && !(await this.o.scope([...all.names, ...all.names.flatMap((n) => this.covered.get(n) ?? [])]))) {
+        this.o.log.warn({}, "the kernel didn't take the mail feed's scope; polled next time");
+        return;
+      }
       for (const account of all.names) {
         const ws = all.mail.workspace(account);
         if (!ws) continue;

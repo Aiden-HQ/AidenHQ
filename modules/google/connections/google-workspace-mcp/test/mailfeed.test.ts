@@ -55,7 +55,7 @@ function feedOf(g: ReturnType<typeof mailbox>) {
   const ws = new MultiWorkspace(creds, "primary", g.impl), state = new ReachState(join(dir, "state.json"));
   const events: FeedEvent[] = [], gaps: { account: string; why: string; checkpoint?: string }[] = [], scopes: string[][] = [];
   const feed = new MailFeed({
-    mail: () => ws, addresses: [], state, identities: new Identities((a) => ws.workspace(a)), post: async (e) => void events.push(...e), scope: async (r) => void scopes.push(r),
+    mail: () => ws, addresses: [], state, identities: new Identities((a) => ws.workspace(a)), post: async (e) => void events.push(...e), scope: async (r) => (scopes.push(r), true),
     gap: async (account, why) => void gaps.push({ account, why, checkpoint: state.history(account)?.id }), link: gmailLink, log: { warn: () => {}, info: () => {} }, now: () => NOW,
   });
   return { ws, state, events, gaps, scopes, feed };
