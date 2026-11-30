@@ -7,7 +7,7 @@ import { Store } from "./store.ts";
 import { createServer } from "./server.ts";
 import { createChecker, SCHEMA } from "./check.ts";
 import { kernelClient } from "./aidenhq-sdk/kernel-client.ts";
-import { judgeAsk } from "./aidenhq-sdk/judge.ts";
+import { judgeAsk } from "@aidenhq/sdk/judge";
 
 const log = (msg: string, f: Record<string, unknown> = {}) => console.log(new Date().toISOString(), msg, JSON.stringify(f));
 const file = (name: string) => readFileSync(process.env[name] ?? "", "utf8").trim();

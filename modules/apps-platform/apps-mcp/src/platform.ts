@@ -1,4 +1,5 @@
 // Shared wiring: registry, engine, health probe, status rows, incident webhook.
+import type { LocalAppBuild } from "./local-build.js";
 import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
@@ -35,6 +36,8 @@ function writeAtomic(file: string, text: string): void {
 }
 
 export interface PlatformConfig {
+  /** A local module's app service image, built in a build box by the kernel (local-build.ts kernelBuilder). */
+  buildLocalImage?: (b: LocalAppBuild) => Promise<string>;
   registryPath: string;
   modulesRegistryPath: string;
   appsData: string;
@@ -153,6 +156,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
   const node = (): boolean => nodeConfigured() && nodeUp;
   const engine: Engine = createEngine({
     exec,
+    ...(cfg.buildLocalImage ? { buildLocalImage: cfg.buildLocalImage } : {}),
     store,
     appsData: cfg.appsData,
     secretsDir: cfg.secretsDir,

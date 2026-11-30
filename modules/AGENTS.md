@@ -118,7 +118,7 @@ A tool's description and replies land in the agent's context, every turn. Keep t
 
 ## Teammates and local modules
 
-[teammates.md](teammates.md) holds who gets a teammate, the `teammate:` block, names, controlled modules, trial routines and hiring, and the local modules in the instance repo (`modules/<name>/`, tier `local`).
+[teammates.md](teammates.md) holds who gets a teammate, the `teammate:` block, names, controlled modules, trial routines and hiring, and the local modules in the instance repo (`modules/<name>/`, tier `local`): the same schema as every module, code included.
 
 ## Tests and docs
 

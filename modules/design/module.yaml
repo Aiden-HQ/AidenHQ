@@ -47,6 +47,10 @@ contributes:
             - { name: totp_secret, label: TOTP seed (optional), kind: totp }
 agents:
   ui-designer:
+    name: UI/UX Designer
+    title: Mockups, design advice and the design system.
+    description: Mockups for new apps, screens and redesigns, design advice, app design audits and the design system.
+    reports_to: chief-of-staff
     department: engineering
     skills: [ apps-platform.design-system, engineering.supply-chain, engineering.write-code, tasks.delegate-work ]
     max_parallel: 2 # mockups are independent; each run gets its own box
@@ -69,6 +73,10 @@ agents:
     # repo-checkout: a commit of an agents-org repo in its computer.
     roles: [ kernel.repo-checkout ]
   ui-reviewer:
+    name: UI Reviewer
+    title: A professional product designer who reviews running apps, on request.
+    description: "A professional product designer you ask to review an app or a pull request: design improvements ranked by impact, each shown as a rendered before|after when a fix can be proven, plus the bugs the checks confirm. Runs only on request."
+    reports_to: chief-of-staff
     department: engineering
     skills: [ design.ui-review, apps-platform.design-system, engineering.write-code, tasks.delegate-work ]
     max_parallel: 2 # reviews are independent; each run gets its own box
@@ -153,7 +161,7 @@ services:
       tmp: 16m
       port: 8099
       egress: true # the kernel's listener (its keys, for the caller assertion) is a host address
-      data: ["evidence:/data"]
+      data: [ "evidence:/data" ]
       env:
         DESIGN_DATA: /data
         OWNER_TIMEZONE: "${settings.timezone}"

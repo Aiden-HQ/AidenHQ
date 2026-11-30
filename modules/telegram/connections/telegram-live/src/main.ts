@@ -16,7 +16,7 @@ import { createSummon } from "./summon.js";
 import { openStore } from "./store.js";
 import { openTd, TdError } from "./td.js";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
-import { serveExecutor } from "./aidenhq-sdk/executor.js";
+import { serveExecutor } from "@aidenhq/sdk/executor";
 import { SourceStore } from "@aidenhq/sdk/source-store";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "telegram-live" }, redact: ["authorization", "*.authorization", "password", "*.password", "value", "*.value"] });

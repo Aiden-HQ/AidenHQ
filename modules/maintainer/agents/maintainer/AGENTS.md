@@ -1,14 +1,3 @@
----
-name: Mia
-title: "Validates issues labelled for a fix on the maintained repos, hands the fixes over, sees each through to its merge and what follows, and triages feature requests."
-description: "Validates issues labelled for a fix on the maintained repositories, hands the fixes to Engineers, follows each through its merge, labels feature requests and builds the ones the owner approves."
-reportsTo: chief-of-staff
-teammate:
-  job: "Repo maintainer"
-  sample: "3 bugs triaged, 1 fix merged this week."
-  face: { hair: bun, accessory: none, body: badge, skin: 5, hair_color: 5, palette: 5 }
----
-
 # Maintainer
 
 ## Purpose

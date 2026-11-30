@@ -4,7 +4,7 @@
 // The caller check, the fence and the vendor kit (proxy, oauth, needs) are no longer copied: every service imports them from
 // @aidenhq/sdk at an exact pin (kernel/sdk/README.md), but for the AI reviewer's service, whose eval runs from a bare snapshot.
 // The files below are still copied: not exported by the SDK, or consumed outside a package that can install it.
-//   kernel/sdk/src/executor.ts       the executor side of write kinds, in each module server with an executor
+//   kernel/sdk/src/executor.ts       the executor side of write kinds, in apps-mcp and the code host (every other module server imports it from npm)
 //   kernel/sdk/src/tools-client.ts   the box's one MCP client, in the engineer image (lib/tools.ts) and the ui-review engine
 //   kernel/sdk/src/reviewer.ts       the reviewer side of reviewer@1, in the reviewer module's service
 //   kernel/sdk/src/kernel-client.ts  the module-to-kernel client, in each module that calls the kernel
@@ -17,8 +17,8 @@
 //   kernel/sdk/src/repeat.ts         a repeat read's "unchanged" answer and size-bounded pages, in the task tools, the Fleet Steward and apps-mcp (src/aidenhq-sdk/)
 //   kernel/sdk/src/model-text.ts     model-format sentinels and tool-call markup, in the task tools
 //   kernel/sdk/src/tiers.ts          risk tiers (facts, rules, classify), in code review's service and recipe, the engineer image and the CI template
-//   kernel/sdk/src/judge.ts          the judges' models, cross-family choice and model call, in the reviewer, grading and code-review services
-//   kernel/sdk/src/{responses,provider}.ts  the one Responses reader and the provider's roles and error kinds, in every first-party model caller
+//   kernel/sdk/src/judge.ts          the judges' models, cross-family choice and model call, in the reviewer's service (grading imports it from npm)
+//   kernel/sdk/src/{responses,provider}.ts  the one Responses reader and the provider's roles and error kinds, in the reviewer's service and the code-review recipe (every other model caller imports them from npm)
 //   services/shared/review-files.ts  the changed files as the reviewer reads them, in the reviewer module's service
 //   kernel/sdk/src/quality.ts        the revert and incident linker, in the board (the kernel's flow DORA imports it)
 //   kernel/sdk/src/task-state-types.ts  a task's state as the kernel serves it, in the board
@@ -70,7 +70,7 @@ export function sharedCopies(root = repo) {
   // session's generated tool files import; and the ui-review engine's (`ui-review put` and `get`: evidence files to the design tools).
   "kernel/sdk/src/tools-client.ts": ["services/computer/images/agent-base/lib/tools.ts", "services/computer/images/agent-base/ui-review/tools-client.ts"],
   // The executor side of write kinds (executor@1), in each module server that declares an executor.
-  "kernel/sdk/src/executor.ts": ["modules/apps-platform/apps-mcp/src/aidenhq-sdk/executor.ts", "modules/primer/connections/primer-mcp/src/aidenhq-sdk/executor.ts", "modules/slack/connections/slack-live/src/aidenhq-sdk/executor.ts", "modules/telegram/connections/telegram-live/src/aidenhq-sdk/executor.ts", "modules/whatsapp/connections/whatsapp-live/src/aidenhq-sdk/executor.ts", "modules/hubspot/connections/hubspot-mcp/src/aidenhq-sdk/executor.ts", "modules/github/service/src/aidenhq-sdk/executor.ts", "modules/code-review/service/src/aidenhq-sdk/executor.ts", "modules/server-manager/service/src/aidenhq-sdk/executor.ts", "modules/intake/service/src/aidenhq-sdk/executor.ts"],
+  "kernel/sdk/src/executor.ts": ["modules/apps-platform/apps-mcp/src/aidenhq-sdk/executor.ts", "modules/github/service/src/aidenhq-sdk/executor.ts", "modules/intake/service/src/aidenhq-sdk/executor.ts"],
   // A change's tests (the secret scan, supply chain, lint, tests and build), run the same for a change request on this server.
   ...Object.fromEntries(["tests.sh", "history.sh"].map((f) => [`modules/github/checks/${f}`, [`modules/codehost-local/checks/${f}`]])),
   // The reviewer side of reviewer@1, in the reviewer module's service (its own Docker build context).
@@ -85,20 +85,13 @@ export function sharedCopies(root = repo) {
   // the engineer image's self-review runs too); the CI template classifies an app repo's PR itself.
   "kernel/sdk/src/tiers.ts": ["modules/code-review/service/src/aidenhq-sdk/tiers.ts", "modules/code-review/recipe/tiers.ts", "services/computer/images/engineer/code-review/tiers.ts", "modules/ci/template/.github/tiers.ts"],
   // The judges' shared library (design §4.4): the reviewer and the grader keep their own contracts and credentials.
-  "kernel/sdk/src/judge.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/judge.ts", "modules/grading/service/src/aidenhq-sdk/judge.ts"],
+  "kernel/sdk/src/judge.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/judge.ts"],
   // The one Responses reader and the provider's words (roles, error kinds): every first-party model caller.
   ...Object.fromEntries(["responses.ts", "provider.ts"].map((f) => [`kernel/sdk/src/${f}`, [
-    "modules/ai-reviewer/service/src",
-    "modules/grading/service/src",
-    "modules/chat-lane/connections/lane/src",
-    "modules/tasks/connections/tasks-mcp/src",
-    "modules/google/connections/google-workspace-mcp/src",
-    "modules/jira/connections/jira-mcp/src",
-    "modules/warehouse/search/src",
-    "services/board/src",
-    "services/computer/images/agent-base/ui-review",
-    // A check recipe's folder is flat (compile reads regular files only), so the planner's copies sit beside plan.ts.
-  ].map((d) => `${d}/aidenhq-sdk/${f}`).concat(`modules/code-review/recipe/${f}`)])),
+    "modules/ai-reviewer/service/src/aidenhq-sdk/" + f,
+    // A check recipe's folder is flat (compile reads regular files only) and its job runs with no node_modules, so the planner's copies sit beside plan.ts.
+    "modules/code-review/recipe/" + f,
+  ]])),
   // How GitHub check results are read: the merge gate and the PR watcher.
   "kernel/sdk/src/checks.ts": ["modules/github/service/src/aidenhq-sdk/checks.ts", "modules/ship/service/src/aidenhq-sdk/checks.ts"],
   // The one parser of maintainer_repos (per-repo duties): github-mcp's Maintainer tools and the Maintainer's page.

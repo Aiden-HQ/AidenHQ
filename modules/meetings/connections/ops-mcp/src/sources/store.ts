@@ -28,6 +28,13 @@ export type SourceStatus =
 
 export const ACTIONABLE_STATUSES: SourceStatus[] = ["pending", "unmatched", "matched", "obsidian_write_pending", "failed"];
 
+/**
+ * The terminal disposition of a source whose document has no usable text and no meeting. It stays
+ * `failed` (no new status), but unlike a retryable failure it is never listed for work again.
+ */
+export const NO_CONTENT_DETAIL = "no usable content";
+const NOT_NO_CONTENT = `(status != 'failed' OR COALESCE(status_detail, '') != '${NO_CONTENT_DETAIL}')`;
+
 export interface SourceRow {
   id: string;
   source_type: SourceType;
@@ -59,6 +66,8 @@ export interface SourceMetadata {
   drive?: { file_id: string; mime_type?: string; web_link?: string; version?: string; account?: string };
   // The user's note on a meeting that was not on the calendar (from their review reply).
   user_note?: string;
+  // The source's document had no usable text (empty or whitespace): it publishes a stub note when matched.
+  no_usable_text?: boolean;
   // Local transcripts after publishing: what organizing the files did.
   organized?: { at?: string; from?: string; to?: string; audio_deleted?: string; skipped?: string };
 }
@@ -189,7 +198,7 @@ export class SourceStore {
     const placeholders = statuses.map(() => "?").join(",");
     const open = maxAttempts === undefined ? "" : " AND (status NOT IN ('unmatched','failed') OR attempts < ?)";
     return this.db
-      .prepare(`SELECT * FROM sources WHERE status IN (${placeholders})${open} ORDER BY first_seen_at ASC LIMIT ?`)
+      .prepare(`SELECT * FROM sources WHERE status IN (${placeholders}) AND ${NOT_NO_CONTENT}${open} ORDER BY first_seen_at ASC LIMIT ?`)
       .all(...statuses, ...(maxAttempts === undefined ? [] : [maxAttempts]), limit) as unknown as SourceRow[];
   }
 
@@ -201,7 +210,7 @@ export class SourceStore {
   listActionableOfType(sourceType: SourceType, statuses: SourceStatus[]): SourceRow[] {
     const placeholders = statuses.map(() => "?").join(",");
     return this.db
-      .prepare(`SELECT * FROM sources WHERE source_type = ? AND status IN (${placeholders}) ORDER BY first_seen_at ASC`)
+      .prepare(`SELECT * FROM sources WHERE source_type = ? AND status IN (${placeholders}) AND ${NOT_NO_CONTENT} ORDER BY first_seen_at ASC`)
       .all(sourceType, ...statuses) as unknown as SourceRow[];
   }
 

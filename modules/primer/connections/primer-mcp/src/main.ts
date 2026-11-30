@@ -5,7 +5,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import pino from "pino";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
-import { serveExecutor } from "./aidenhq-sdk/executor.js";
+import { serveExecutor } from "@aidenhq/sdk/executor";
 import { fenceDigest } from "./digest.js";
 import { kernelClient } from "./kernel.js";
 import { getOwner, recordOwner } from "./owners.js";
