@@ -24,7 +24,9 @@ Only these files; a branch touching anything else can't be applied.
   `description`, `agents`, `routines`), `agents/<key>/AGENTS.md` (plain Markdown, no frontmatter) and
   `skills/<name>/SKILL.md`, written exactly as the Agent Architect designed it (template:
   `modules/agent-builder/templates/pr-review-chaser/`); add no grants. Each routine names the `agent` it runs as and has at
-  most one schedule, whose cron minute is one number.
+  most one schedule, whose cron minute is one number. A local module's other files (its code, Dockerfile, lockfile) land
+  the same way: no hidden file but `.dockerignore`, no `node_modules` or `dist`. The card shows a lockfile as one line;
+  a change over the card's 60,000-character diff or 200 files lands in several applies, code first.
 - `owner/profile.md` (how the owner works, at most 4 KB) changes only through the chief of staff.
 
 Commit, run `aidenhq apply <instance repo> <branch>` (the diff becomes a tiered apply card), and reply on the task in one

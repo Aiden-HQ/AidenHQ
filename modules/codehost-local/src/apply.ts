@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { ENV, SAFE_GIT_ARGS, fail } from "./git.ts";
-import { APPLY_PATHS } from "../../../kernel/sdk/src/instance-paths.ts";
+import { SETTINGS_PATHS } from "../../../kernel/sdk/src/instance-paths.ts";
 
 const run = promisify(execFile);
 const MAX_TEXT = 1 << 20, MAX_TOTAL = 8 << 20, MAX_FILES = 200;
@@ -46,7 +46,8 @@ export function localApply({ bare, instanceRepo, ingest }: { bare: string; insta
     if (!entry) return undefined;
     const m = /^(\d{6}) (\w+) ([0-9a-f]{40})\t([^\0]*)\0?$/.exec(entry);
     if (!m || m[4] !== p) throw fail(422, `${p.slice(0, 200)} didn't resolve to exactly that path at ${rev.slice(0, 12)}`);
-    if (m[1] !== "100644" || m[2] !== "blob") throw fail(422, `${p.slice(0, 200)} isn't a regular file at ${rev.slice(0, 12)}`);
+    // A regular file; a local module's code may be executable (an engine bin is run directly in its box), a config file never.
+    if ((m[1] !== "100644" && !(m[1] === "100755" && !SETTINGS_PATHS.test(p))) || m[2] !== "blob") throw fail(422, `${p.slice(0, 200)} isn't a regular file at ${rev.slice(0, 12)}`);
     const size = Number(await g(["cat-file", "-s", m[3]!]));
     if (!(size <= MAX_TEXT)) throw fail(413, `${p.slice(0, 200)} is too large to review (${size} bytes)`);
     const t = await git(["cat-file", "blob", m[3]!], MAX_TEXT + 1);
@@ -89,7 +90,7 @@ export function localApply({ bare, instanceRepo, ingest }: { bare: string; insta
       if (String(w.repo).toLowerCase() !== instanceRepo.toLowerCase()) throw fail(403, `a settings change writes only the instance repo (${instanceRepo}), not ${w.repo}`);
       if (!BRANCH.test(String(w.branch))) throw fail(400, "branch is settings/<task>");
       const paths = Object.keys(w.files ?? {});
-      if (!paths.length || paths.some((p) => !APPLY_PATHS.test(p) || (w.files[p] !== null && typeof w.files[p] !== "string"))) throw fail(400, "files: instance config paths, each a text or null");
+      if (!paths.length || paths.some((p) => !SETTINGS_PATHS.test(p) || (w.files[p] !== null && typeof w.files[p] !== "string"))) throw fail(400, "files: instance config paths, each a text or null");
       const head = await g(["rev-parse", "--verify", "refs/heads/main^{commit}"]);
       if (head !== w.base) throw fail(409, "the instance's main moved on since the change was read; try again");
       const date = await g(["log", "-1", "--format=%cI", head]);

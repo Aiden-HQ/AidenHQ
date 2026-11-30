@@ -29,6 +29,7 @@ import { remoteBuild } from "../../scripts/compiler/services.ts";
 import { authorityDiff, inputLine } from "../../scripts/compiler/authority.ts";
 import { BUILDER_IMAGE } from "../../services/computer/builder.ts";
 import type { Write } from "./apply.ts";
+import { APPLY_PATHS, MODULE_FILE, SETTINGS_PATHS } from "../sdk/src/instance-paths.ts";
 import type { Requester } from "./records.ts";
 
 /** What the board forwards of the owner's sign-in: his board session token, or his MCP client's bearer and the resource it was minted for. */
@@ -868,18 +869,27 @@ function moduleSkillOwner(roots: string[]): (name: string) => string | undefined
   return (name) => roots.flatMap((root) => (existsSync(root) ? readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory() && e.name !== "library" && existsSync(join(root, e.name, "skills", name, "SKILL.md"))).map((e) => e.name) : [])).sort()[0];
 }
 
+/** A local module's files that steer its agents (its manifest, handbooks, and skills' SKILL.md and references/*.md): any other file of it is code, a script in a skill folder too. */
+const STEERING = /^modules\/[^/]+\/(module\.yaml|agents\/[^/]+\/AGENTS\.md|skills\/[^/]+\/(SKILL\.md|references\/[^/]+\.md))$/;
+
 /**
- * The compiled effective skill lists (agent key → skill ids) of the instance at an apply's base and with its commit's files
- * on top, and the commit's files with every file of each skill folder it touches (apply-tier.ts skill lines). `fetch` brings
- * the kernel's instance checkout up to main first (the base is on it); `tree` is checkoutTree.
+ * Both sides of an apply as the planner reads them (apply-tier.ts): the compiled effective skill lists (agent key → skill ids)
+ * of the instance at the base and with the commit's files on top, the commit's files with every file of each skill folder it
+ * touches (skill lines), and the authority diff of each local module the commit touches, its manifest read from both trees
+ * (`local`: a code file it changes is `code changes`). `fetch` brings the kernel's instance checkout up to main first (the base
+ * is on it); `tree` is checkoutTree.
  */
-export function skillSides({ product, fetch, tree }: { product: string; fetch: () => Promise<unknown>; tree: (base: string, to: string) => Promise<void> }) {
+export function applySides({ product, fetch, tree }: { product: string; fetch: () => Promise<unknown>; tree: (base: string, to: string) => Promise<void> }) {
   return async (c: { base?: string; files: string[]; texts: { head: Record<string, string> } }) => {
     if (!c.base) throw new Error("the commit's base isn't known");
     await fetch();
     const dir = mkdtempSync(join(tmpdir(), "aidenhq-skills-"));
     try {
       await tree(c.base, dir);
+      const touched = [...new Set(c.files.map((f) => /^modules\/([a-z0-9][a-z0-9-]*)\//.exec(f)?.[1]).filter((m): m is string => !!m))];
+      const manifest = (m: string) => { const f = join(dir, "modules", m, "module.yaml"); return existsSync(f) ? (YAML.parse(readFileSync(f, "utf8")) ?? {}) : undefined; };
+      // A base manifest that doesn't parse counts as none: an apply may repair it (the head must parse and compile).
+      const baseDefs = Object.fromEntries(touched.map((m) => [m, (() => { try { return manifest(m); } catch { return undefined; } })()]));
       const lists = (): Record<string, string[]> => Object.fromEntries(Object.entries<Dict>(compileTree(product, dir).paperclip.agents).map(([k, a]) => [k, a.skills ?? []]));
       // A base that doesn't compile counts as no skills: an apply may repair it (the head must compile).
       const before = (() => { try { return lists(); } catch { return {}; } })();
@@ -888,6 +898,9 @@ export function skillSides({ product, fetch, tree }: { product: string; fetch: (
         if (t === undefined) rmSync(join(dir, f), { force: true });
         else (mkdirSync(dirname(join(dir, f)), { recursive: true }), writeFileSync(join(dir, f), t));
       }
+      // The tree as this commit would leave it, by checkoutTree's own bounds: an apply that grows it past them is refused
+      // here, never landed as a main the next apply couldn't load as its base.
+      treeSize(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => { const p = join(e.parentPath, e.name); return { path: p.slice(dir.length + 1), size: statSync(p).size }; }), "would be");
       const after = lists();
       const folders = new Set(c.files.map((f) => /^modules\/[^/]+\/skills\/[^/]+(?=\/)/.exec(f)?.[0]).filter((d): d is string => !!d && existsSync(join(dir, d))));
       const inFolders = [...folders].flatMap((d) => readdirSync(join(dir, d), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => `${join(e.parentPath, e.name).slice(dir.length + 1)}`));
@@ -903,23 +916,34 @@ export function skillSides({ product, fetch, tree }: { product: string; fetch: (
         const refs = existsSync(refDir) ? readdirSync(refDir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".md")).sort((x, y) => x.name.localeCompare(y.name)).map((e) => `references/${e.name}:\n${readFileSync(join(refDir, e.name), "utf8")}`) : [];
         return [[id, [readFileSync(f, "utf8"), ...refs].join("\n\n")]];
       }));
-      // The tree as it would be after this commit: an apply may not grow the config past what checkoutTree reads, or the next
-      // apply (even one that removes the detail again) could not load its base.
-      const bytes = readdirSync(dir, { recursive: true, withFileTypes: true }).reduce((n, e) => (e.isFile() ? n + statSync(join(e.parentPath, e.name)).size : n), 0);
-      return { before, after, files: [...new Set([...c.files, ...inFolders])], enabledTexts, bytes };
+      // Text alone (a handbook or a skill) is the diff and the skill lines' to show: only authority and code are listed.
+      const local = touched.filter((m) => baseDefs[m] || manifest(m)).map((m) => authorityDiff(m, baseDefs[m], manifest(m), c.files.some((f) => f.startsWith(`modules/${m}/`) && !STEERING.test(f))))
+        .filter((d) => d.changes.some((x) => x.what !== "text only"));
+      return { before, after, files: [...new Set([...c.files, ...inFolders])], enabledTexts, local };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   };
 }
 
-/** The largest instance config tree the kernel reads (checkoutTree): an apply that would make the tree bigger can't be read as the next apply's base. */
+/** The largest instance config the kernel reads (checkoutTree; everything but a local module's code): an apply that would make it bigger can't be read as the next apply's base. */
 export const CONFIG_MAX_BYTES = 2 * 1024 * 1024;
+/** checkoutTree's bounds on a tree's files: the config at most CONFIG_MAX_BYTES, everything at most TREE_MAX. */
+function treeSize(files: { path: string; size: number }[], verb: "is" | "would be") {
+  const sum = (l: typeof files) => l.reduce((n, e) => n + e.size, 0);
+  if (sum(files.filter((e) => !MODULE_FILE.test(e.path) || SETTINGS_PATHS.test(e.path))) > CONFIG_MAX_BYTES) refuse(`the instance's config ${verb} over 2 MB: remove or shorten a file first`);
+  if (sum(files) > TREE_MAX) refuse(`the instance's config and module files ${verb} over ${TREE_MAX >> 20} MB`);
+}
 
 /**
- * The instance's config files (instance.yaml, apps.yaml, owner/, agents/, modules/) at a commit of the kernel's instance
- * checkout, written into an empty folder: regular files only, at most CONFIG_MAX_BYTES in all (checked before anything is written).
+ * The instance tree a compile reads (instance.yaml, apps.yaml, owner/, agents/, and each local module's files an apply may land:
+ * instance-paths.ts APPLY_PATHS) at a commit of the kernel's instance checkout, written into an empty folder: regular files
+ * only, the config (all but module code) at most 2 MB and everything at most TREE_MAX (checked before anything is written).
+ * A local module's code is staged whole: compile hashes it (a write module's revision, a build context's tag) and checks the
+ * files its manifest names (an engine's bin, an app's path).
  */
+/** The most a staged instance tree holds: its config and its local modules' code. */
+export const TREE_MAX = 32 * 1024 * 1024;
 export function checkoutTree(dir: string) {
   const git = (args: string[]) => new Promise<string>((ok, no) => execFile("git", ["-C", dir, ...args], { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 }, (e, out) => (e ? no(e) : ok(String(out)))));
   return async (base: string, to: string) => {
@@ -927,8 +951,8 @@ export function checkoutTree(dir: string) {
     const entries = (await git(["ls-tree", "-r", "-l", "-z", base, "--", "instance.yaml", "apps.yaml", "owner", "agents", "modules"])).split("\0").filter(Boolean).map((l) => {
       const m = /^(\d{6}) (\w+) ([0-9a-f]{40}) +(-|\d+)\t(.+)$/s.exec(l) ?? refuse("the instance tree didn't read");
       return { mode: m[1]!, type: m[2]!, sha: m[3]!, size: Number(m[4]), path: m[5]! };
-    }).filter((e) => e.type === "blob" && (e.mode === "100644" || e.mode === "100755"));
-    if (entries.reduce((n, e) => n + e.size, 0) > CONFIG_MAX_BYTES) refuse("the instance's config is over 2 MB");
+    }).filter((e) => e.type === "blob" && (e.mode === "100644" || e.mode === "100755") && (!e.path.startsWith("modules/") || APPLY_PATHS.test(e.path)));
+    treeSize(entries, "is");
     for (const e of entries) {
       if (e.path.split("/").some((part) => part === ".." || part === "")) continue;
       mkdirSync(dirname(join(to, e.path)), { recursive: true });

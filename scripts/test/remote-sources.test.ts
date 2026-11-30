@@ -43,6 +43,8 @@ test("the twin installs from a throwaway local marketplace (unknown marketplace.
   assert.deepEqual([twin.enabled, twin.chosen, twin.marketplace, twin.tier, twin.revision], [true, true, "acme", "unlisted", m.sha]);
   assert.equal(out.catalog.find((x) => x.name === "core").tier, "official");
   assert.equal(out.engines.twin.module, "twin");
+  // Its engine runs from its pinned tree in the sources cache, never the product checkout.
+  assert.deepEqual([out.engines.twin.tree, out.engines.twin.dir.startsWith(`trees/${m.sha}-`)], ["sources", true]);
   // The apply that adds it: the marketplace is new authority (the owner, after the AI reviewer); the card names the tier.
   const [bi, hi] = [{ modules: [] }, { modules: ["twin@acme"], marketplaces: entry }];
   const sides = withRemote({ baseInstance: bi, headInstance: hi, baseDefs: {}, headDefs: {}, changed: [] }, f);

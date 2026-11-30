@@ -87,7 +87,8 @@ const AppSchema = z
     panel: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 .&-]{0,23}$/, "a panel label is 1-24 letters, digits, spaces, . & -").refine((l) => !BOARD_TABS.includes(l.toLowerCase()), "a panel label can't be one of the board's own tabs").optional(),
     database: z.literal("warehouse").optional(), // a login + schema app_<name> on the warehouse, provisioned on deploy (database.ts)
     module: z.string().optional(), // set by the compiler on module apps
-    pin: z.string().regex(/^[0-9a-f]{40}$/).optional(), // module apps: the product commit the instance pins (deploys use it, not branch head)
+    pin: z.string().regex(/^[0-9a-f]{40}$/).optional(), // module apps: the applied commit of the tree it comes from (deploys use it, not branch head)
+    source: z.literal("instance").optional(), // a local module's app: from the instance checkout at its applied commit, not the product's
   })
   .strict()
   .refine((a) => !a.api || a.health.url, "api needs health.url (its origin is where app_api sends requests)")
@@ -121,8 +122,8 @@ const readApps = (path: string): App[] =>
 export function loadRegistry(path: string, modulesPath?: string): App[] {
   const own = readApps(path);
   // A module app's source is the product checkout at its pin (git.ts fetchAll): only the compiler's registry may say so.
-  const forged = own.find((a) => a.module || a.pin);
-  if (forged) throw new Error(`${forged.name}: module and pin are set by the compiler on module apps, never in apps.yaml`);
+  const forged = own.find((a) => a.module || a.pin || a.source);
+  if (forged) throw new Error(`${forged.name}: module, pin and source are set by the compiler on module apps, never in apps.yaml`);
   const apps = [...own, ...(modulesPath && existsSync(modulesPath) ? readApps(modulesPath) : [])];
   const dup = apps.find((a, i) => apps.findIndex((b) => b.name === a.name) !== i);
   if (dup) throw new Error(`duplicate app ${dup.name} in registry`);

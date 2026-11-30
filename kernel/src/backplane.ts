@@ -849,7 +849,7 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           if (!sha(b?.product) || (b?.instance !== undefined && !sha(b.instance)) || (b.pin !== undefined && !sha(b.pin))) throw fail(400, "bad_request", "send {product: <40-character commit>, instance?: <40-character commit>, pin?: <40-character commit>}");
           // A compile that couldn't run (git, network, a target this checkout doesn't have) is 503: the train retries, and never
           // reads it as the target refusing the instance.
-          try { return send(res, 200, await compileCheck(b)); } catch (e) { return send(res, 503, { error: { code: 503, type: "unavailable", message: `the compile check couldn't run: ${String((e as Error).message).slice(0, 500)}` } }); }
+          try { return send(res, 200, await compileCheck({ product: b.product, instance: b.instance, pin: b.pin })); } catch (e) { return send(res, 503, { error: { code: 503, type: "unavailable", message: `the compile check couldn't run: ${String((e as Error).message).slice(0, 500)}` } }); }
         }
         case "POST /v1/settings/change": {
           if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");

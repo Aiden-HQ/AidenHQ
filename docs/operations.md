@@ -23,7 +23,9 @@ lock (`another apply is running: this one waits its turn`) and then applies the 
 so applies queued behind each other converge on main's head. A rollback, the boot recovery and a module secret's restart
 wait for the same lock. The lock is held across the hand-over to a newer script too. The kernel's approved apply
 (`kernel.apply`) lands its commit, queues an apply the same way, and is done by the first good generation whose instance
-commit contains its commit, its own apply's or one queued before it.
+commit contains its commit, its own apply's or one queued before it. A `kernel.apply` that moves the product pin is
+compiled first, at filing: the instance at the commit's base with its own `instance.yaml`, by the target product's staged
+compiler (`kernel/src/compile-check.ts`, the same check the release train runs); a refusal names the compiler's message.
 
 `ops/apply-config-work.sh` is the body:
 

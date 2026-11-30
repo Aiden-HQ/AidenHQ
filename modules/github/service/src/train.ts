@@ -27,7 +27,7 @@ export type Commit = { repo: string; sha: string; subject: string };
 export type TrainOptions = {
   dir: string; productRepo: string; instanceRepo: string; windowMinutes: number;
   /** The kernel with this module's token: POST /v1/tasks, /v1/tasks/:id/close, /v1/writes; GET /v1/work?task=, /v1/tasks?source=. */
-  kernel(method: "GET" | "POST", path: string, body?: unknown): Promise<any>;
+  kernel(method: "GET" | "POST", path: string, body?: unknown, timeoutMs?: number): Promise<any>;
   github: {
     /** A repo's default branch head and whether every check on it passed; undefined while not known yet. */
     tip(repo: string): Promise<{ tip?: string; green: boolean } | undefined>;
@@ -260,7 +260,8 @@ export function createReleaseTrain(o: TrainOptions) {
       }
     }
     // The kernel's refusal (its rules, the grant) is lasting; anything else is tried again next poll with the same commit.
-    const r = await o.kernel("POST", "/v1/writes", { kind: "kernel.apply", args: { repo: o.instanceRepo, branch: `fleet/release-${f.identifier.toLowerCase()}`, sha: f.sha }, task: f.task })
+    // The kernel compiles the instance against the pin before it files the record (up to its 540 s check deadline): waited past that.
+    const r = await o.kernel("POST", "/v1/writes", { kind: "kernel.apply", args: { repo: o.instanceRepo, branch: `fleet/release-${f.identifier.toLowerCase()}`, sha: f.sha }, task: f.task }, 600_000)
       .catch((e: Error) => { throw Object.assign(e, { lasting: /answered (403|422)\b/.test(e.message) }); });
     s.flight = { to, record: r.id, task: f.task, identifier: f.identifier };
     delete s.filing;

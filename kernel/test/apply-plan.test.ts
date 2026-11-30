@@ -20,15 +20,15 @@ const codehost = { kind: "module", module: "github", roles: ["kernel.tasks", "ke
 const NEW_AUTHORITY = { modules: { acme: { base: { name: "acme" }, head: { name: "acme", privileged: ["git-credential"] }, codeChanged: false } }, marketplaces: [] };
 
 /** One kernel: records, the planner over a fake code host and product git, the executor over a fake host that counts. */
-function kernel({ modules = { modules: {}, marketplaces: [] }, reviewer = "approve", texts = { base: yaml(OLD), head: yaml(NEW) }, files = ["instance.yaml"], verifyRelease = async () => null, autonomy = "full" } = {}) {
+function kernel({ modules = { modules: {}, marketplaces: [] }, reviewer = "approve", texts = { base: yaml(OLD), head: yaml(NEW) }, files = ["instance.yaml"], verifyRelease = async () => null, autonomy = "full", preflight = undefined } = {}) {
   const h = { reads: 0, lands: [], launches: [], gens: [] };
   // The commit as the code host reads it, at plan and again at the land.
-  const commit = () => ({ files, texts: { base: { "instance.yaml": texts.base }, head: { "instance.yaml": texts.head } }, diff: files.length ? `-product: ${OLD}\n+product: ${NEW}\n` : "" });
+  const commit = () => ({ base: "e".repeat(40), files, texts: { base: { "instance.yaml": texts.base }, head: { "instance.yaml": texts.head } }, diff: files.length ? `-product: ${OLD}\n+product: ${NEW}\n` : "" });
   const planner = createApplyPlanner({
     instanceRepo: () => "acme/aidenhq-instance",
     read: async (s) => (h.reads++, h.read = s, commit()),
     product: { onMain: async () => true, isAncestor: async (a, b) => a === OLD && b === NEW, log: async () => "bbbbbbb feat: something (#1)" },
-    modules: () => modules, verifyRelease,
+    modules: () => modules, verifyRelease, ...(preflight ? { preflight } : {}),
   });
   const records = openRecords(join(mkdtempSync(join(tmpdir(), "apply-plan-")), "kernel.db"));
   const applies = createApply({
@@ -321,4 +321,15 @@ test("an apply that adds or changes settings.edge.test_user plans a Tier 2 raise
   const removed = await kernel({ texts: { base: add.head, head: edge() } }).writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });
   assert.deepEqual([removed.tier, removed.merit, removed.rule], [1, 1, null]);
   assert.doesNotMatch(removed.card.changes, /test sign-in identity/);
+});
+
+test("every pin move compiles the instance against the target before it is filed: the commit's own instance.yaml, a refusal, a retry", async () => {
+  const seen = [];
+  const ok = kernel({ preflight: async (o) => (seen.push(o), { ok: true }) });
+  await ok.writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });
+  assert.deepEqual(seen, [{ product: NEW, pin: NEW, instance: "e".repeat(40), instanceYaml: yaml(NEW) }]);
+  const refused = kernel({ preflight: async () => ({ ok: false, error: "compile: unknown key foo" }) });
+  await assert.rejects(refused.writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" }), /doesn't compile against bbbbbbbbbbbb: compile: unknown key foo/);
+  const down = kernel({ preflight: async () => { throw new Error("ETIMEDOUT"); } });
+  await assert.rejects(down.writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" }), (e) => e.status === 503);
 });

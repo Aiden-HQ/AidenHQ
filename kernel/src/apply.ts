@@ -225,7 +225,7 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
         // And exactly what was reviewed: every text and the diff, not only the file names.
         if ((r.targets as { content?: unknown })?.content !== readDigest(c)) return { ok: false, text: "Not applied: what the commit changes is no longer exactly what was approved; it needs a new approval." };
         const stray = strayFiles(c.files);
-        if (stray.length) return { ok: false, text: `Not applied: it changes files outside the instance config (${stray.join(", ")}).` };
+        if (stray.length) return { ok: false, text: `Not applied: it changes files outside the instance config and its modules (${stray.join(", ")}).` };
         const official = officialMove(c.texts.base["instance.yaml"], c.texts.head["instance.yaml"]);
         if ("error" in official) return { ok: false, text: `Not applied: ${official.error}.` };
         // The provider guard read again against the live provider: the owner may have switched to the very module this turns

@@ -276,6 +276,9 @@ const recipeSchedule = (def: Obj) => { const sc = (Object.values<Obj>(def.routin
 /** An agent's profile (kernel/src/admission.ts PROFILES): which tools, writes and computer its kernel jobs get. */
 const JOB_PROFILES = ["crew", "engineer", "check", "session"];
 
+/** The prefix of a webhook routine's signing secret files (`<prefix>_url`, `<prefix>_secret`): its module and routine key. */
+export const webhookSecrets = (module: string, routine: string) => `${module}_${routine}_webhook`.replace(/-/g, "_");
+
 const ENGINE_FIELDS = ["kind", "bin", "live_input", "label", "effort_key", "model_prefix", "gateway", "box", "state", "reset", "seed", "default", "tools"];
 const relPath = (p: string) => typeof p === "string" && p && !p.split("/").includes("..") && !/^\/\//.test(p);
 /**
@@ -284,9 +287,11 @@ const relPath = (p: string) => typeof p === "string" && p && !p.split("/").inclu
  * engines: how to pick one (effort_key, model_prefix; `default: true`: the engine an agent without `engine:` takes), where its model calls go (gateway), its state folder (state:
  * task | shared, under the runner's state dir; reset names and seed copies made before each run; seed `from` is the module's,
  * or the product's with a leading /; `tools: code`: its connections are typed files the kernel generates in its per-task state
- * folder, not an MCP list: kernel/src/codemode.ts). Returns config/engines.json's entries, by kind.
+ * folder, not an MCP list: kernel/src/codemode.ts). `tree`: the checkout the module is applied from (the product, the instance
+ * for a local module, or the sources cache for a marketplace's at its pinned commit), whose folder `dir` the launcher mounts.
+ * Returns config/engines.json's entries, by kind.
  */
-export function engineEntries(name: string, def: Obj, root: string, productDir: string) {
+export function engineEntries(name: string, def: Obj, root: string, productDir: string, tree: { name: "product" | "instance" | "sources"; dir: string } = { name: "product", dir: productDir }) {
   const out: Obj = {};
   for (const e of [def.providers?.engine ?? []].flat()) {
     const where = `module ${name}: engine ${e?.kind}`;
@@ -296,11 +301,13 @@ export function engineEntries(name: string, def: Obj, root: string, productDir: 
     if (e.state != null && !["task", "shared"].includes(e.state)) fail(`${where}: state is task or shared`);
     for (const r of e.reset ?? []) if (!relPath(r) || r.startsWith("/")) fail(`${where}: reset names paths in its state folder`);
     for (const s of e.seed ?? []) if (!relPath(s?.from) || !relPath(s?.to) || s.to.startsWith("/") || !existsSync(s.from.startsWith("/") ? join(productDir, s.from) : join(root, s.from))) fail(`${where}: seed entries are { from, to }: an existing module (or /product) path into the state folder`);
+    // A product path is the product's own engines' only: another module's seed copies its own files, never the host checkout's.
+    if (tree.name !== "product" && (e.seed ?? []).some((s: Obj) => s.from.startsWith("/"))) fail(`${where}: a seed's from is a path in the module itself (only the product's engines seed from /product paths)`);
     if ((e.reset || e.seed) && !e.state) fail(`${where}: reset and seed need a state folder`);
     if (e.tools != null && e.tools !== "code") fail(`${where}: tools is code (or left out: an MCP list)`);
     if (e.tools === "code" && e.state !== "task") fail(`${where}: tools: code needs a per-task state folder (state: task), where its tool files are generated`);
-    const dir = relative(productDir, root);
-    out[e.kind] = { ...e, module: name, dir, bin: join(dir, e.bin), live_input: e.live_input === true };
+    const dir = relative(tree.dir, root);
+    out[e.kind] = { ...e, module: name, tree: tree.name, dir, bin: join(dir, e.bin), live_input: e.live_input === true };
   }
   return out;
 }
@@ -887,7 +894,7 @@ function displayName(name: string, def: Obj): string | undefined {
   return label ? String(label).trim() : undefined;
 }
 
-export function compile(productDir: string, instanceDir: string, { revision, bundleState, oldBundle, fetch = hostFetch(productDir), door, workDir = hostDirs(productDir).work_dir, browse = false }: { revision?: string; bundleState?: Obj; oldBundle?: Obj; fetch?: Fetch; door?: Obj; workDir?: string; browse?: boolean } = {}) {
+export function compile(productDir: string, instanceDir: string, { revision, instanceRevision, bundleState, oldBundle, fetch = hostFetch(productDir), door, workDir = hostDirs(productDir).work_dir, browse = false }: { revision?: string; instanceRevision?: string; bundleState?: Obj; oldBundle?: Obj; fetch?: Fetch; door?: Obj; workDir?: string; browse?: boolean } = {}) {
   const instFile = join(instanceDir, "instance.yaml");
   if (!existsSync(instFile)) fail(`no instance.yaml in ${instanceDir}: set AIDENHQ_INSTANCE_DIR to your instance checkout (see docs/USAGE.md)`);
   // The product's default library marketplace (modules/library.json) unless the instance lists its own `library`.
@@ -1055,6 +1062,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   const base = existsSync(join(productDir, "compose.yaml")) ? readYaml(join(productDir, "compose.yaml")) : {};
   const serviceModule: Obj = {};
   const secretOwner: Obj = {};
+  const webhookOf: Obj = {}; // a webhook's secret prefix → the routine that has it
   const networkModule: Obj = {};
   const dataDirs: string[] = [], stateDirs: string[] = [], localBuilds: LocalBuild[] = [];
   const dataModules: Obj = {};
@@ -1091,7 +1099,9 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     if (def.compose != null) fail(`module ${name}: compose fragments are gone; declare services: (kernel/schemas/services.json)`);
     for (const l of def.labels ?? []) { if (labelNames.has(l.name)) fail(`duplicate label: ${l.name}`); labelNames.add(l.name); paperclip.labels.push(l); }
     for (const [id, j] of Object.entries(jobcapEntries(name, def))) { if (jobcaps[id]) fail(`duplicate jobcap: ${id}`); jobcaps[id] = { ...j, module: name }; }
-    for (const [kind, e] of Object.entries(engineEntries(name, def, root, productDir))) { if (engines[kind]) fail(`two modules declare engine kind ${kind}: ${engines[kind].module} and ${name}`); engines[kind] = e; }
+    // The checkout the module is applied from: the product's, the instance's (a local module) or its pinned tree in the sources cache.
+    const tree = product ? { name: "product" as const, dir: productDir } : all.get(name)!.tier === "local" ? { name: "instance" as const, dir: instanceDir } : { name: "sources" as const, dir: fetch.cacheDir };
+    for (const [kind, e] of Object.entries(engineEntries(name, def, root, productDir, tree))) { if (engines[kind]) fail(`two modules declare engine kind ${kind}: ${engines[kind].module} and ${name}`); engines[kind] = e; }
     for (const [id, p] of Object.entries(providerEntries(name, def, root, productDir))) { if (providers[id]) fail(`two modules declare model provider ${id}: ${providers[id].module} and ${name}`); providers[id] = p; }
     for (const [k, c] of Object.entries<Obj>(def.connections ?? {})) {
       // The launcher emits and routes only names ROUTABLE_CONNECTION accepts (services/computer/lib.ts emitsServer, a
@@ -1198,7 +1208,16 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
       if (when != null && JSON.stringify(when) !== '{"forks":true}' && !(typeof when.module === "string" && Object.keys(when).length === 1)) fail(`routine ${key}: when must be { forks: true } or { module: <name> }`);
       if (when?.forks && !forksOf(instance).length) continue;
       if (when?.module && !enabled.some((n) => n === when.module)) continue;
-      put(paperclip.routines, key, { ...r, tier, ...(def.kind === "recipe" ? { uses: def.uses, ...(def.web_search ? { web: true } : {}) } : {}) }, "routine");
+      // A webhook's signing secrets are named from the module and the routine that own them (<module>_<routine>_webhook_url and
+      // _secret, webhookSecrets), never by the routine: no routine can name, and so overwrite, another's secret.
+      if (r.secrets_prefix != null) fail(`routine ${key}: secrets_prefix is gone: a webhook's secrets are ${webhookSecrets(name, key)}_url and _secret`);
+      if (r.webhook) {
+        const w = webhookSecrets(name, key);
+        if (webhookOf[w] && webhookOf[w] !== key) fail(`routines ${webhookOf[w]} and ${key} both name the webhook secrets ${w}: rename one`);
+        webhookOf[w] = key;
+        for (const n of [`${w}_url`, `${w}_secret`]) { if (secretOwner[n] && secretOwner[n] !== name) fail(`routine ${key}: its webhook secret ${n} is module ${secretOwner[n]}'s`); secretOwner[n] = name; }
+      }
+      put(paperclip.routines, key, { ...r, tier, ...(r.webhook ? { webhook_secrets: webhookSecrets(name, key) } : {}), ...(def.kind === "recipe" ? { uses: def.uses, ...(def.web_search ? { web: true } : {}) } : {}) }, "routine");
     }
     for (const app of def.apps ?? []) {
       const { isolation: iso, ...rest } = app;
@@ -1206,7 +1225,11 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
       if (app.panel != null) fail(`app ${app.name}: panel (a board nav pin) is set only in the instance apps.yaml, never by a module`);
       if (apps.some((x) => x.name === app.name)) fail(`duplicate app: ${app.name}`);
       if (instanceApps.includes(app.name)) fail(`app ${app.name} is already in the instance apps.yaml; rename that app before enabling ${name}`);
-      apps.push({ ...rest, path: relative(productDir, join(root, app.path)), ...(untrusted ? { untrusted: true } : {}), module: name, ...(revision ? { pin: revision } : {}) });
+      // A module app deploys from the checkout its module is applied from, at the applied commit: the product's, or the
+      // instance's for a local module (apps-mcp git.ts; its builds run in the build box, local-build.ts).
+      const local = all.get(name)!.tier === "local";
+      const pin = local ? instanceRevision : revision;
+      apps.push({ ...rest, path: relative(local ? instanceDir : productDir, join(root, app.path)), ...(untrusted ? { untrusted: true } : {}), module: name, ...(local ? { source: "instance" } : {}), ...(pin ? { pin } : {}) });
     }
     // A secret is one module's own: two modules claiming one name would let either mount the other's.
     for (const sec of ownSecrets(def)) {

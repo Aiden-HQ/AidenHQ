@@ -348,10 +348,14 @@ async function kernelTree(repo: string, product: string, instanceDir: string, un
 /** The whole check's own bound: a target that changes both lockfiles installs two dep trees, then compiles. */
 export const CHECK_DEADLINE_MS = 540_000;
 
-/** The compile preflight: `POST /v1/compile/check {product, instance?}` -> `{ok, base}`, or `{ok: false, error, base}`. */
+/**
+ * The compile preflight: `POST /v1/compile/check {product, instance?}` -> `{ok, base}`, or `{ok: false, error, base}`. The apply
+ * planner calls it in-process for every pin move with `instanceYaml`, the commit's own instance.yaml: a pin move lands alone,
+ * so the instance at `instance` with that file is exactly the tree the apply will compile (a release move changes `release:` too).
+ */
 export function createCompileCheck(d: CompileDeps) {
   const log = d.log ?? (() => {});
-  return async function compileCheck(body: { product?: unknown; instance?: unknown; pin?: unknown }): Promise<CompileCheck> {
+  return async function compileCheck(body: { product?: unknown; instance?: unknown; pin?: unknown; instanceYaml?: string }): Promise<CompileCheck> {
     const product = String(body?.product ?? "");
     if (!SHA.test(product)) throw new Error(`product ${JSON.stringify(product.slice(0, 60))} isn't a 40-character commit`);
     // The pin the bump would write. It is what the *real* apply compiles, so the staged instance must carry it: a module fork is
@@ -373,8 +377,9 @@ export function createCompileCheck(d: CompileDeps) {
       await d.tree(base, instanceDir);
       // The one edit the bump makes, applied to the tree that is compiled: `product:` becomes the pin. Nothing else in the
       // instance changes, so the verdict is about exactly the revision and pin the apply would run. Always rewritten — the
-      // instance's own pin is the old one even when `pin` is `product`.
-      {
+      // instance's own pin is the old one even when `pin` is `product`. A planned pin move brings its own instance.yaml whole.
+      if (typeof body.instanceYaml === "string") writeFileSync(join(instanceDir, "instance.yaml"), body.instanceYaml);
+      else {
         const file = join(instanceDir, "instance.yaml");
         const text = readFileSync(file, "utf8");
         const lines = text.split("\n");

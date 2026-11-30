@@ -242,3 +242,10 @@ test("the in-box `aidenhq task|tasks` reads are the tasks module's default grant
   assert.deepEqual(reads({ ...crew, profile: "check" }), [], "a check agent");
   assert.deepEqual(reads({ ...crew, profile: "engineer" }), ["task_get", "task_search"], "an Engineer");
 });
+
+test("a webhook's secrets are named from its module and routine, and owned by that module", async () => {
+  const { webhookSecrets } = await import("../modules.ts");
+  assert.equal(webhookSecrets("apps-platform", "app-incident"), "apps_platform_app_incident_webhook");
+  const r = compile(product, withAgents({}, ["apps-platform", "meetings", "security"])).paperclip.routines;
+  assert.deepEqual(["app-incident", "app-request", "meeting-scan", "security-scan"].map((k) => r[k]?.webhook_secrets), ["apps_platform_app_incident_webhook", "apps_platform_app_request_webhook", "meetings_meeting_scan_webhook", "security_security_scan_webhook"]);
+});
