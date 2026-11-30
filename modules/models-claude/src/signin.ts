@@ -93,7 +93,16 @@ export function createSignin(deps: AdapterDeps & { probe?(): Promise<true | Prov
       // Nothing pasted: check the login the box already holds (a reconnect after a lost sign-in or a plan limit).
       if (!pasted.trim()) { await startBox(); return verify(); }
       const p = pending.get(account);
-      const output = (q?: Pending) => plain(q?.out ?? "").trim().slice(0, 300) || "no output";
+      // A few hundred characters, but never the opening URL at the refusal's expense: keep the reason when it falls past the cut.
+      const output = (q?: Pending) => {
+        const raw = plain(q?.out ?? "");
+        const text = raw.replace(/Paste code here if prompted >/g, " ").replace(/\s+/g, " ").trim();
+        if (!text) return "no output";
+        if (text.length <= 300) return text;
+        const reason = said(raw);
+        const room = 299 - reason.length;
+        return reason && room > 1 ? `${text.slice(0, room)}…${reason}` : `…${text.slice(-299)}`;
+      };
       const refused = (q: Pending): SigninResult => {
         const why = said(q.out) || "no answer";
         deps.log(`claude: sign-in refused: ${output(q)}`);

@@ -11,7 +11,7 @@ import { createSignin } from "../src/signin.ts";
 import { respond } from "../../../kernel/sdk/src/responses.ts";
 
 const fake = join(import.meta.dirname, "fake-claude.ts");
-function deps() {
+function deps(childEnv: Record<string, string> = {}) {
   const vault = new Map<string, string>();
   const spawns: { argv: string[]; at: number; pid: number; env?: Record<string, string> }[] = [];
   const logs: string[] = [];
@@ -24,7 +24,7 @@ function deps() {
     now: Date.now,
     boxSpawn: (box: string, argv: string[], env?: Record<string, string>) => {
       assert.equal(box, "aidenhq-claude");
-      const c = spawn(process.execPath, [fake, ...argv], { stdio: "pipe" });
+      const c = spawn(process.execPath, [fake, ...argv], { stdio: "pipe", env: { ...process.env, ...childEnv, ...env } });
       spawns.push({ argv, at: Date.now(), pid: c.pid!, ...(env ? { env } : {}) });
       return c;
     },
@@ -64,6 +64,19 @@ test("a refused paste shows and logs claude's real reason", async () => {
   assert.match(bad.why, /Connect Claude/);
   // The whole (escape-stripped) output reaches the kernel log, not just its last line.
   assert.ok(d.logs.some((l) => l.includes("Couldn't log in: That code wasn't accepted.") && l.includes("Opening browser to sign in")), d.logs.join("\n"));
+});
+
+test("a long sign-in URL does not push the refusal out of the log", async () => {
+  const d = deps({ FAKE_LONG_URL: "1" });
+  const s = createSignin(d, { startBox: async () => {} });
+  await s.begin("owner", "https://board");
+  const bad = await s.finish("owner", "BADCODE#state");
+  assert.equal(bad.ok, false);
+  assert.match(bad.why, /Couldn't log in: That code wasn't accepted\./);
+  const line = d.logs.find((l) => l.includes("sign-in refused"));
+  assert.ok(line, d.logs.join("\n"));
+  assert.match(line!, /Couldn't log in: That code wasn't accepted\./);
+  assert.ok(line!.length <= 400, `log line is ${line!.length} chars`);
 });
 
 test("a second paste after a refusal shows the refusal, not an ended sign-in", async () => {
