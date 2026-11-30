@@ -36,3 +36,24 @@ describe("calendar reads: the organizer", () => {
     expect(events.find((e) => e.id === "unknown")!.organizer).toBeUndefined();
   });
 });
+
+describe("sheets_read", () => {
+  it("lists the tabs, then reads a tab-qualified range as formatted values, cut by whole rows when over the cap", async () => {
+    const calls: URL[] = [];
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      calls.push(url);
+      return Response.json(url.pathname.includes("/values/") ? { range: "Pricing!A1:B3", values: [["a", "1"], ["b", "2"], ["c", "3"]] } : { spreadsheetId: "S1", properties: { title: "Rates" }, sheets: [{ properties: { sheetId: 7, title: "Pricing", gridProperties: { rowCount: 50, columnCount: 4 } } }] });
+    }) as typeof fetch;
+    const w = ws(impl);
+
+    expect(await w.readSheet("https://docs.google.com/spreadsheets/d/S1/edit#gid=0")).toEqual({ id: "S1", title: "Rates", tabs: [{ title: "Pricing", sheet_id: 7, rows: 50, columns: 4 }] });
+    expect(calls[0]!.pathname).toBe("/v4/spreadsheets/S1");
+
+    expect(await w.readSheet("S1", "'Pricing'!A1:B3")).toEqual({ id: "S1", range: "Pricing!A1:B3", values: [["a", "1"], ["b", "2"], ["c", "3"]], truncated: false });
+    expect(calls[1]!.pathname).toBe("/v4/spreadsheets/S1/values/'Pricing'!A1%3AB3");
+    expect(calls[1]!.searchParams.get("valueRenderOption")).toBe("FORMATTED_VALUE");
+    expect(await w.readSheet("S1", "'Pricing'!A1:B3", 20)).toMatchObject({ values: [["a", "1"], ["b", "2"]], truncated: true, next_range: "'Pricing'!A3:B3" });
+  });
+});

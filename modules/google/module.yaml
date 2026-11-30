@@ -1,5 +1,5 @@
 name: google
-description: "Google Workspace: Gmail, Calendar, Drive and Docs (reads), plus calendar changes and Gmail drafts, sends and labels as you, each reviewed first."
+description: "Google Workspace: Gmail, Calendar, Drive, Docs and Sheets (reads), plus calendar changes, Gmail drafts, sends and labels, and Docs, Sheets and Slides edits as you, each reviewed first."
 requires:
   - warehouse # its source schema lives in the shared warehouse
   - board # its guided setup
@@ -17,7 +17,7 @@ contributes:
   board.setup_flows:
     - order: 40
       title: Google
-      why: "Aiden reads your calendar, Drive and Gmail to brief you and follow up, and agents can change your calendar and send email as you, each change reviewed first."
+      why: "Aiden reads your calendar, Drive and Gmail to brief you; agents can change your calendar, send email and edit Docs, Sheets and Slides as you, reviewed first."
       effort: "about 5 minutes, in the Google Cloud console"
       secrets: [google_client_id, google_client_secret]
       connect_url: /google/connect
@@ -26,6 +26,10 @@ contributes:
         - https://www.googleapis.com/auth/drive.readonly
         - https://www.googleapis.com/auth/gmail.modify
         - https://www.googleapis.com/auth/calendar.events.freebusy
+        - https://www.googleapis.com/auth/documents
+        - https://www.googleapis.com/auth/spreadsheets
+        - https://www.googleapis.com/auth/presentations
+        - https://www.googleapis.com/auth/drive.file
       before_connect: |
         **What happens next.** Google opens in a new tab and asks you to allow access. If it says **Google hasn't verified this app** (your own app, so expected), press **Advanced**, then **Go to AidenHQ (unsafe)**. When you have allowed access, the tab ends on a page that can't load (`127.0.0.1` or `localhost` refused to connect). That is expected: copy its full address, come back here and paste it into the box that appears.
 
@@ -53,7 +57,7 @@ contributes:
           fallback: true
           steps: |
             1. {#project} [Create a project](https://console.cloud.google.com/projectcreate) named `AidenHQ`, then **Create**.
-            2. {#enable} [Turn on the four APIs](https://console.cloud.google.com/flows/enableapi?apiid=calendar-json.googleapis.com,drive.googleapis.com,gmail.googleapis.com,docs.googleapis.com) Calendar, Drive, Gmail and Docs in one go: check that **AidenHQ** is the project named at the top, then press **Enable**.
+            2. {#enable} [Turn on the six APIs](https://console.cloud.google.com/flows/enableapi?apiid=calendar-json.googleapis.com,drive.googleapis.com,gmail.googleapis.com,docs.googleapis.com,sheets.googleapis.com,slides.googleapis.com) Calendar, Drive, Gmail, Docs, Sheets and Slides in one go: check that **AidenHQ** is the project named at the top, then press **Enable**.
             3. {#audience} Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) and press **Get started**. App name `AidenHQ`, your email as the support email. Audience: **Internal** (only your organisation can sign in, Google needs no review, sign-ins never expire; your Workspace admin may need to allow it). Your email again as the contact, accept the policy, **Create**.
             4. {#scopes} On [Data access](https://console.cloud.google.com/auth/scopes) press **Add or remove scopes**, paste these into *Manually add scopes* (one per line), then **Add to table**, **Update**, **Save**:
                {scopes}
@@ -66,7 +70,7 @@ contributes:
           domains: [gmail.com, googlemail.com]
           steps: |
             1. {#project} [Create a project](https://console.cloud.google.com/projectcreate) named `AidenHQ`, then **Create**.
-            2. {#enable} [Turn on the four APIs](https://console.cloud.google.com/flows/enableapi?apiid=calendar-json.googleapis.com,drive.googleapis.com,gmail.googleapis.com,docs.googleapis.com) Calendar, Drive, Gmail and Docs in one go: check that **AidenHQ** is the project named at the top, then press **Enable**.
+            2. {#enable} [Turn on the six APIs](https://console.cloud.google.com/flows/enableapi?apiid=calendar-json.googleapis.com,drive.googleapis.com,gmail.googleapis.com,docs.googleapis.com,sheets.googleapis.com,slides.googleapis.com) Calendar, Drive, Gmail, Docs, Sheets and Slides in one go: check that **AidenHQ** is the project named at the top, then press **Enable**.
             3. {#consent} Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) and press **Get started**. App name `AidenHQ`, your Gmail address as the support email. Audience: **External**. Your address again as the contact, accept the policy, **Create**.
             4. {#scopes} On [Data access](https://console.cloud.google.com/auth/scopes) press **Add or remove scopes**, paste these into *Manually add scopes* (one per line), then **Add to table**, **Update**, **Save**:
                {scopes}
@@ -88,18 +92,18 @@ contributes:
 connections:
   google_workspace:
     setup: "Follow the steps at #/setup/google on the board (one Desktop-app client per Workspace), then press Connect Google (from the board's loopback address, http://127.0.0.1:3121, or paste the redirected address back). By hand: `scripts/google-auth.sh <client.json>` once per account (`--email`, `--primary`)."
-    guide: "Google Drive, Docs, Calendar and Gmail directly: a document's full current text, events, threads; and, when granted, calendar changes and Gmail drafts, sends and labels as the owner. Glean finds Drive documents faster; read them here when you need the exact current text."
+    guide: "Google Drive, Docs, Sheets, Calendar and Gmail directly: a document's full current text, a spreadsheet's tabs and cell ranges, events, threads; and, when granted, calendar changes, Gmail drafts, sends and labels, and Docs, Sheets and Slides edits as the owner. Glean finds Drive documents faster; read them here when you need the exact current text."
     url: http://google-workspace-mcp:8081/mcp
     auth: google_service_key
     tools:
-      read: [ calendar_list_events, calendar_today, calendar_search_events, calendar_get_event, calendar_find_times, calendar_free_busy, calendar_check_times, drive_list_recent_files, drive_list_meeting_documents, drive_search_files, drive_read_file, gmail_search, gmail_inbox_new, gmail_read_thread, docs_read ]
+      read: [ calendar_list_events, calendar_today, calendar_search_events, calendar_get_event, calendar_find_times, calendar_free_busy, calendar_check_times, drive_list_recent_files, drive_list_meeting_documents, drive_search_files, drive_read_file, gmail_search, gmail_inbox_new, gmail_read_thread, docs_read, sheets_read ]
       # gmail_inbox_ack moves only the caller's own inbox cursor (like source_ack).
       write: [ gmail_inbox_ack ]
       # Writes act as the owner on one account (`account`, default the primary): destructive, so only a grant naming one reaches
       # it and every call is a record the AI reviewer decides first (floor 1), except gmail_label: upkeep of the owner's own
       # labels (never system ones, never a new one; checked in code), which runs at once (Tier 0) like GitHub issue labels.
-      # Rules for agents: skills calendar-changes and gmail-writes.
-      destructive: [ calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond, gmail_draft, gmail_send, gmail_label ]
+      # Rules for agents: skills calendar-changes, gmail-writes and docs-writes.
+      destructive: [ calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond, gmail_draft, gmail_send, gmail_label, docs_write, sheets_write, slides_write ]
       unreviewed: [ gmail_label ]
     # The host's health probes (kernel/src/health.ts): one read each, as the narrowest agent granted the tool.
     health_probes:

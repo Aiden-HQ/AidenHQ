@@ -16,7 +16,7 @@ describe("checkGoogle (the board's Test)", () => {
 
   it("an API that is off sends the owner to the enable link on the client's project", async () => {
     const off = await checkGoogle(reads({ gmailSearch: async () => { throw new Error("Gmail API has not been used in project 123 before or it is disabled") } }), undefined, "123456-abc.apps.googleusercontent.com");
-    expect(off).toMatchObject({ ok: false, redo: { step: "enable", link: expect.stringMatching(/apiid=calendar-json\.googleapis\.com,drive\.googleapis\.com,gmail\.googleapis\.com,docs\.googleapis\.com&project=123456$/) } });
+    expect(off).toMatchObject({ ok: false, redo: { step: "enable", link: expect.stringMatching(/apiid=calendar-json\.googleapis\.com,drive\.googleapis\.com,gmail\.googleapis\.com,docs\.googleapis\.com,sheets\.googleapis\.com,slides\.googleapis\.com&project=123456$/) } });
   });
 
   it("an API that is off is read before the sign-in: Google's 403 arrives as a GoogleAuthError, and is not a reconnect", async () => {

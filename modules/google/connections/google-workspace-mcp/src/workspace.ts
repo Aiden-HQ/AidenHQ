@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { type GoogleClient, GoogleApiError } from "./google.js";
 import { blocksOf, conflictWith } from "./find-times.js";
+import { type DocsOp, docsWrite, type SheetsOp, SHEETS, sheetIdFrom, sheetsWrite, type SlidesOp, slidesWrite } from "./docs-writes.js";
 import { dateIn, renderInZone, wallInstant, zoneOrUtc } from "./zones.js";
 
 export { renderInZone };
@@ -468,6 +469,28 @@ export class Workspace {
     };
   }
 
+  /**
+   * A spreadsheet: its tabs without `range`, else the formatted cell values of a tab-qualified A1 range ('Tab'!A1:D20), cut after
+   * `maxChars` of JSON (whole rows); then `truncated` is set and `next_range` is the range to ask for next.
+   */
+  async readSheet(input: string, range?: string, maxChars = 8_000) {
+    const id = sheetIdFrom(input);
+    if (!range) {
+      const s = await this.g.get<{ spreadsheetId: string; properties?: { title?: string }; sheets?: { properties: { sheetId: number; title: string; gridProperties?: { rowCount?: number; columnCount?: number } } }[] }>(`${SHEETS}/${encodeURIComponent(id)}`, { fields: "spreadsheetId,properties.title,sheets.properties(sheetId,title,gridProperties(rowCount,columnCount))" });
+      return { id: s.spreadsheetId, title: s.properties?.title ?? "", tabs: (s.sheets ?? []).map(({ properties: p }) => ({ title: p.title, sheet_id: p.sheetId, rows: p.gridProperties?.rowCount ?? 0, columns: p.gridProperties?.columnCount ?? 0 })) };
+    }
+    const r = await this.g.get<{ range: string; values?: string[][] }>(`${SHEETS}/${encodeURIComponent(id)}/values/${encodeURIComponent(range)}`, { valueRenderOption: "FORMATTED_VALUE" });
+    const values: string[][] = [];
+    let size = 0;
+    for (const row of r.values ?? []) {
+      size += JSON.stringify(row).length;
+      if (size > maxChars && !values.length) throw new Error(`row ${values.length + 1} of ${r.range} is longer than a reply allows (${maxChars} characters): ask for fewer columns`);
+      if (size > maxChars) return { id, range: r.range, values, truncated: true, ...nextRange(range, values.length) };
+      values.push(row);
+    }
+    return { id, range: r.range, values, truncated: false };
+  }
+
   /** Gmail search (Gmail query syntax). Returns message metadata, newest first. */
   async gmailSearch(query: string, max = 20): Promise<Record<string, unknown>[]> {
     const list = await this.g.get<{ messages?: { id: string; threadId: string }[] }>("https://gmail.googleapis.com/gmail/v1/users/me/messages", { q: query, maxResults: Math.min(50, max) });
@@ -694,6 +717,19 @@ export class Workspace {
     };
   }
 
+  // -------------------------------------------------------------- Docs, Sheets and Slides writes (each a reviewed tool call)
+  docsWrite(op: DocsOp) {
+    return docsWrite(this.g, op);
+  }
+
+  sheetsWrite(op: SheetsOp) {
+    return sheetsWrite(this.g, op);
+  }
+
+  slidesWrite(op: SlidesOp) {
+    return slidesWrite(this.g, op);
+  }
+
   // -------------------------------------------------------------- Gmail writes (drafts and sends reviewed; labels upkeep)
 
   /** A new message, or a reply in `thread_id` (threaded by Gmail and by the recipient's mail client). */
@@ -801,7 +837,7 @@ export class Workspace {
     } else if (file.mimeType?.startsWith("text/") || file.mimeType === "application/json") {
       result = await this.g.getText(`${DRIVE}/files/${encodeURIComponent(id)}`, { alt: "media", supportsAllDrives: "true" });
     } else {
-      throw new Error(`Unsupported file type ${file.mimeType}; only Google Docs, Slides and text files can be read`);
+      throw new Error(file.mimeType === "application/vnd.google-apps.spreadsheet" ? "A Google Sheet can't be read as a file: use sheets_read (tabs, then a tab-qualified range)" : `Unsupported file type ${file.mimeType}; only Google Docs, Slides and text files can be read`);
     }
     return { file, text: result.text.slice(0, maxChars), truncated: result.truncated || result.text.length > maxChars };
   }
@@ -929,7 +965,17 @@ export function docsBodyToMarkdown(content: DocsStructural[] = []): string {
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-function flattenTabs(tabs: DocsTab[] = [], depth = 0): { id: string; title: string; depth: number; tab: DocsTab }[] {
+/** The rest of A1 range `range` after its first `rows` rows (`'Tab'!A1:D20` after 5 rows is `'Tab'!A6:D20`), when it can be told. */
+function nextRange(range: string, rows: number): { next_range?: string } {
+  const whole = /^(.*)!\$?(\d+):\$?(\d+)$/.exec(range);
+  if (whole) return Number(whole[3]) <= Number(whole[2]) + rows - 1 ? {} : { next_range: `${whole[1]}!${Number(whole[2]) + rows}:${whole[3]}` };
+  const m = /^(.*)!\$?([A-Z]{1,3})\$?(\d+)?:\$?([A-Z]{1,3})\$?(\d+)?$/.exec(range);
+  if (!m) return {};
+  const start = Number(m[3] ?? 1) + rows;
+  return Number(m[5] ?? Infinity) < start ? {} : { next_range: `${m[1]}!${m[2]}${start}:${m[4]}${m[5] ?? ""}` };
+}
+
+export function flattenTabs(tabs: DocsTab[] = [], depth = 0): { id: string; title: string; depth: number; tab: DocsTab }[] {
   return tabs.flatMap((t) => [{ id: t.tabProperties?.tabId ?? "", title: t.tabProperties?.title ?? "", depth, tab: t }, ...flattenTabs(t.childTabs, depth + 1)]);
 }
 
