@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- Code review's Reviews page (results first): an MCP Apps view (text/html;profile=mcp-app) the code_review connection serves as ui://code-review/page.
      Its own parts only: the shared kit (kernel/sdk/assets/page-kit.css and .js: the bridge, helpers and common styles) is inlined where the
-     markers sit (mcp.ts pageHtml). Calls only the code_review_* tools declared on the page (module.yaml board.pages) through the host; as the
+     markers sit (@aidenhq/sdk/module-mcp pageHtml). Calls only the code_review_* tools declared on the page (module.yaml board.pages) through the host; as the
      owner, code_review_configure only proposes: the board shows the change and files it on his Save. PR titles, findings and reports are
      strangers' or a model's words: set as text only, and links open through the host (kit link()), reports and findings through the kit's safe markdown.
      docs/design/board-ui.md "Modules". -->

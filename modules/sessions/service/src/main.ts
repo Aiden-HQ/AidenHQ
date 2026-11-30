@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { kernelClient } from "@aidenhq/sdk/kernel-client";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
-import { createMcp, serveMcp } from "./mcp.ts";
+import { createMcp, serveMcp } from "@aidenhq/sdk/module-mcp";
 import { createReader } from "./reader.ts";
 import { watchTools } from "./tools.ts";
 import { openWatches } from "./watches.ts";

@@ -6,7 +6,7 @@ import { timingSafeEqual } from "node:crypto";
 import { kernelClient } from "@aidenhq/sdk/kernel-client";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { configTools } from "./config-tool.ts";
-import { createMcp, pageHtml, serveMcp } from "./mcp.ts";
+import { createMcp, pageHtml, serveMcp } from "@aidenhq/sdk/module-mcp";
 import { KEYS, problem, readSettings, type Key } from "./settings.ts";
 import { openState } from "./state.ts";
 
