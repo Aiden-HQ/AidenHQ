@@ -37,6 +37,33 @@ describe("calendar reads: the organizer", () => {
   });
 });
 
+describe("calendar reads: a series' recurrence", () => {
+  it("reading a recurring series master asks for and returns its recurrence rule and exclusions", async () => {
+    const master = {
+      id: "weekly",
+      etag: '"e1"',
+      summary: "Standup",
+      start: { dateTime: "2026-11-24T10:00:00Z" },
+      end: { dateTime: "2026-11-24T10:15:00Z" },
+      recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=TU", "EXDATE;TZID=UTC:2026-12-22T100000Z"],
+    };
+    const calls: URL[] = [];
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      calls.push(url);
+      return Response.json(master);
+    }) as typeof fetch;
+
+    const event = await ws(impl).getEvent("weekly");
+
+    expect(calls[0]!.pathname).toBe(`${EV}/weekly`);
+    expect(event.recurrence).toEqual(master.recurrence);
+    const listed = await ws(google([master]).impl).listEvents("2026-11-24T00:00:00Z", "2026-11-25T00:00:00Z");
+    expect(listed[0]!.recurrence).toEqual(master.recurrence);
+  });
+});
+
 describe("sheets_read", () => {
   it("lists the tabs, then reads a tab-qualified range as formatted values, cut by whole rows when over the cap", async () => {
     const calls: URL[] = [];

@@ -3,7 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { MultiWorkspace } from "./accounts.js";
 import type { DocsOp, SheetsOp, SlidesOp } from "./docs-writes.js";
-import type { Attendee } from "./workspace.js";
+import { RECURRENCE_LINE_CHARS, RECURRENCE_LINES, type Attendee } from "./workspace.js";
 
 /** The write methods a workspace may have (a fixture workspace has none). */
 export type Writer = Partial<Pick<MultiWorkspace, "createEvent" | "updateEvent" | "deleteEvent" | "respondToEvent" | "gmailDraft" | "gmailSend" | "gmailLabel" | "docsWrite" | "sheetsWrite" | "slidesWrite">>;
@@ -32,29 +32,36 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
     description: z.string().max(8000).optional(),
     location: z.string().max(500).optional(),
     timezone: z.string().max(64).optional().describe("IANA zone for the times, e.g. Asia/Dubai"),
+    recurrence: z
+      .array(z.string().min(1).max(RECURRENCE_LINE_CHARS))
+      .max(RECURRENCE_LINES)
+      .optional()
+      .describe(
+        "RFC 5545 recurrence lines that make the event a series: RRULE:FREQ=WEEKLY;BYDAY=MO (also EXRULE:, RDATE:, EXDATE:); start and end are the first occurrence. On update passes the master's id and replaces the rule (an empty list makes it a single event)",
+      ),
   };
 
   server.registerTool(
     "calendar_create_event",
     {
       description:
-        "Create an event on your calendar and invite attendees (Google emails them per send_updates). meet: add a Google Meet link. A time another event holds is refused (nothing is created) unless allow_conflict. request_key makes a retried call create one event: the same key answers the event it made. Reviewed before it runs.",
+        "Create an event on your calendar and invite attendees (Google emails them per send_updates). meet: add a Google Meet link. recurrence (an RRULE and the like) makes it a recurring series. A time another event holds is refused (nothing is created) unless allow_conflict. request_key makes a retried call create one event: the same key answers the event it made. Reviewed before it runs.",
       inputSchema: { title: z.string().min(1).max(500), start: time, end: time, attendees: guests.optional(), meet: z.boolean().optional(), ...eventFields, request_key: z.string().min(1).max(200).describe("One fixed string per booking you intend (e.g. the task id and the slot); reuse it when retrying"), allow_conflict: allowConflict, send_updates: sendUpdates, account: writeAccount },
       annotations: rw,
     },
-    run("calendar_create_event", (ws, a: { title: string; start: string; end: string; attendees?: Attendee[]; meet?: boolean; description?: string; location?: string; timezone?: string; request_key: string; allow_conflict?: boolean; send_updates: "all" | "externalOnly" | "none"; account?: string }) =>
-      method(ws, "createEvent", "calendar_create_event")({ title: a.title, start: a.start, end: a.end, attendees: a.attendees, meet: a.meet, description: a.description, location: a.location, timezone: a.timezone, request_key: a.request_key, allow_conflict: a.allow_conflict }, a.send_updates, a.account)),
+    run("calendar_create_event", (ws, a: { title: string; start: string; end: string; attendees?: Attendee[]; meet?: boolean; description?: string; location?: string; timezone?: string; recurrence?: string[]; request_key: string; allow_conflict?: boolean; send_updates: "all" | "externalOnly" | "none"; account?: string }) =>
+      method(ws, "createEvent", "calendar_create_event")({ title: a.title, start: a.start, end: a.end, attendees: a.attendees, meet: a.meet, description: a.description, location: a.location, timezone: a.timezone, recurrence: a.recurrence, request_key: a.request_key, allow_conflict: a.allow_conflict }, a.send_updates, a.account)),
   );
   server.registerTool(
     "calendar_update_event",
     {
       description:
-        "Change an event: move it (start and end), rename it, change its description or location, add or remove attendees. An id from calendar_list_events (one occurrence) changes only that occurrence. A new time another event holds is refused unless allow_conflict. Pass the `etag` you read the event with and the change is refused if the event changed since. Reviewed before it runs.",
+        "Change an event: move it (start and end), rename it, change its description, location or recurrence, add or remove attendees. An id from calendar_list_events (one occurrence) changes only that occurrence, so passing a series master's id (recurringEventId, or the id calendar_get_event of the master returned) with recurrence changes the rule for the series. A new time another event holds is refused unless allow_conflict. Pass the `etag` you read the event with and the change is refused if the event changed since. Reviewed before it runs.",
       inputSchema: { id: z.string().min(1).max(1024), etag: z.string().max(200).optional().describe("The event's etag as calendar_list_events or calendar_get_event returned it"), allow_conflict: allowConflict, title: z.string().min(1).max(500).optional(), start: time.optional(), end: time.optional(), add_attendees: guests.optional(), remove_attendees: emails.optional(), ...eventFields, send_updates: sendUpdates, account: writeAccount },
       annotations: rw,
     },
-    run("calendar_update_event", (ws, a: { id: string; etag?: string; allow_conflict?: boolean; title?: string; start?: string; end?: string; add_attendees?: Attendee[]; remove_attendees?: string[]; description?: string; location?: string; timezone?: string; send_updates: "all" | "externalOnly" | "none"; account?: string }) =>
-      method(ws, "updateEvent", "calendar_update_event")(a.id, { title: a.title, start: a.start, end: a.end, add_attendees: a.add_attendees, remove_attendees: a.remove_attendees, description: a.description, location: a.location, timezone: a.timezone, etag: a.etag, allow_conflict: a.allow_conflict }, a.send_updates, a.account)),
+    run("calendar_update_event", (ws, a: { id: string; etag?: string; allow_conflict?: boolean; title?: string; start?: string; end?: string; add_attendees?: Attendee[]; remove_attendees?: string[]; description?: string; location?: string; timezone?: string; recurrence?: string[]; send_updates: "all" | "externalOnly" | "none"; account?: string }) =>
+      method(ws, "updateEvent", "calendar_update_event")(a.id, { title: a.title, start: a.start, end: a.end, add_attendees: a.add_attendees, remove_attendees: a.remove_attendees, description: a.description, location: a.location, timezone: a.timezone, recurrence: a.recurrence, etag: a.etag, allow_conflict: a.allow_conflict }, a.send_updates, a.account)),
   );
   server.registerTool(
     "calendar_delete_event",
