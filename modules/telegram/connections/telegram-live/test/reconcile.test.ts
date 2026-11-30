@@ -39,8 +39,8 @@ describe("reconcile", () => {
 
     p = boot(db, [dm], { 7: range(7, [1, 2, 3]) });
     await p.ingest.reconcile();
-    kernel.failNext = true; // the kernel answers 500 once: the row stays queued
-    await expect(p.ingest.drain({ warehouse: wh.store, kernel })).rejects.toThrow("500");
+    kernel.failNext = true; // the kernel answers 503 once: the row stays queued
+    await expect(p.ingest.drain({ warehouse: wh.store, kernel })).rejects.toThrow("did not take");
     await p.ingest.drain({ warehouse: wh.store, kernel });
     expect(kernel.ids).toEqual(["7:1", "7:2", "7:3"]);
 
