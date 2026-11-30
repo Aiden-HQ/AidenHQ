@@ -89,7 +89,14 @@ export type FeedEvent = { seq: number; resource: string; id: string; kind: strin
 export type Feed = (after?: number) => Promise<{ events: FeedEvent[]; next: number; gap: boolean }>;
 export type Thread = { finding: string | null; comment: number; replies: { id: number; author: string; body: string }[];
   /** Where the thread sits, who opened it and its first comment's text (data: another reviewer's or a person's). */
-  path?: string; line?: number | null; author?: string; body?: string; resolved?: boolean; outdated?: boolean };
+  path?: string; line?: number | null; author?: string; body?: string; resolved?: boolean; outdated?: boolean;
+  /** The run whose file comment is it (its `aidenhq-review-run` marker), or null. A thread code review posted carries the id of the
+   * run that posted it, which is what maps a reply to the finding; an agent posting as the App carries its own run's id. */
+  run?: string | null;
+  /** The code host's identity check alone (the first comment has a finding marker and is by the owner or the App). The service does
+   * not accept it on its own: an agent job can post as the App too. The service's `comments` record, or the run marker naming a run
+   * it posted, is the authority for a thread it posted; this only ever confirms one. */
+  ours?: boolean };
 
 /** What one review run reviews: the check job's spec (lane E's recipe takes exactly these). */
 export type ReviewSpec = {
