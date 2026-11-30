@@ -16,7 +16,6 @@ import { gunzipSync, gzipSync } from "node:zlib";
 export const INPUT_MAX = 64 * 1024 * 1024;
 /** The most a records file unpacks to. */
 const UNPACKED_MAX = 512 << 20;
-/** A record's path as deepsec takes one (recipe/deepsec.ts recordPath). */
 const recordPath = (p: unknown): p is string => typeof p === "string" && p.length > 0 && p.length <= 1000 && !/[\\\0]/.test(p) && !p.startsWith("/") && p.split("/").every((x) => x && x !== "." && x !== "..");
 
 /** When a record's scan stamped it (`lastScannedAt`, deepsec's ISO time; a run that leaves a fresh record without one is no time). */
@@ -73,7 +72,6 @@ export function mergeRecords(held: Buffer | undefined, left: Buffer, tree: boole
   return gzipSync(JSON.stringify({ records, gone }));
 }
 
-/** The records per repo under `dir` (one gzipped file each). */
 export function deepsecStore(dir: string) {
   const file = (repo: string) => join(dir, `${repo.toLowerCase().replace(/\//g, "__")}.json.gz`);
   return {

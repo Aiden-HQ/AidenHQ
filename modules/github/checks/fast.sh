@@ -1,6 +1,5 @@
-# A repo's fast check on the change: the dependencies of each package the change touches (from its lockfile: bun.lock with
-# Bun, package-lock.json with npm), then the repo's `aidenhq:fast-check` script (with Bun when the repo has a bun.lock). Whether a repo's check is due is the kernel's to say, from the base (check_jobs.fast.declares).
-OUT=$(dirname "$(dirname "$(readlink -f "$0")")") # the box's out folder: this script is its recipe/fast.sh
+# Installs each touched package's dependencies from its lockfile (bun.lock: Bun, package-lock.json: npm), then runs the repo's `aidenhq:fast-check` script (Bun when the repo has a bun.lock).
+OUT=$(dirname "$(dirname "$(readlink -f "$0")")")
 . "$OUT/recipe/history.sh"
 git ls-files -- ':(glob)**/bun.lock' ':(glob)**/package-lock.json' | while IFS= read -r lock; do
   d=$(dirname "$lock")

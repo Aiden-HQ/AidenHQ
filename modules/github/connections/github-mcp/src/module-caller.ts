@@ -3,9 +3,7 @@ import { dirname } from "node:path";
 import { GitHubNeed } from "./client.js";
 import { inOrgOrder } from "./org-observations.js";
 
-// Whether a bearer is the named module's own token, asked of the kernel (GET /v1/whoami): the issue read for the Maintainer's
-// watcher is opened to that module alone, so no secret is shared with it. undefined: the kernel couldn't answer now (a restart,
-// a timeout, a 5xx), which a caller answers as 503 (try again), never as the 401 of a token the kernel refused.
+// Whether a bearer is the named module's own token, via the kernel (GET /v1/whoami): the Maintainer watcher's issue read is opened to that module alone, sharing no secret. undefined: the kernel couldn't answer (restart, timeout, 5xx); callers answer 503, never the 401 of a refused token.
 export async function isModule(kernelUrl: string, authorization: string, module: string, fetcher: typeof fetch = fetch): Promise<boolean | undefined> {
   const bearer = authorization.replace(/^Bearer\s+/i, "").trim();
   if (!bearer) return false;
@@ -19,14 +17,11 @@ export async function isModule(kernelUrl: string, authorization: string, module:
   }
 }
 
-/** A need's body as the kernel's route takes it; what is stored while a report is unacknowledged. */
 type NeedBody = { connection: "github"; need: { cause: string; detail: string; scope?: string; org?: string; url?: string } };
-/** `taken`: the kernel has it. `retry`: it could not take it now (network, timeout, 5xx), so keep it. `refused`: the request itself
- * is wrong (a 4xx), which a retry can never fix. */
+/** `retry`: the kernel couldn't take it now (network, timeout, 5xx), keep it. `refused`: a 4xx, which a retry can never fix. */
 export type NeedReport = "taken" | "retry" | "refused";
 type WarnLog = { warn: (o: object, m: string) => void };
 
-/** A GitHubNeed's body for POST /v1/connections/need. */
 function bodyOf(err: GitHubNeed): NeedBody {
   const n = err.need as { cause: string; detail?: string; scope?: string; org?: string; url?: string };
   return { connection: "github", need: { cause: n.cause, detail: err.message, ...(n.cause === "scope" ? { scope: n.scope } : {}), ...(n.cause === "sso" || n.cause === "restricted" ? { org: n.org, url: n.url } : {}) } };
@@ -35,7 +30,6 @@ function bodyOf(err: GitHubNeed): NeedBody {
 /** Whether a need is one org's sso/restricted row: it shares that org's order with the clear for it (see `inOrgOrder`). */
 const orgScoped = (n: NeedBody["need"]) => (n.cause === "sso" || n.cause === "restricted") && typeof n.org === "string" && n.org !== "";
 
-/** One POST of a need, classified: a 4xx is the request's own fault and is never retried; a 5xx, a timeout or a network error is. */
 async function postNeed(kernelUrl: string, key: string, body: NeedBody, log: WarnLog, fetcher: typeof fetch, timeoutMs: number): Promise<NeedReport> {
   // An org's refusal takes its place behind the reports already queued for it, so a clear of that org cannot be overtaken by it.
   if (orgScoped(body.need)) return inOrgOrder(body.need.org!, () => sendNeed(kernelUrl, key, body, log, fetcher, timeoutMs));
@@ -55,30 +49,20 @@ async function sendNeed(kernelUrl: string, key: string, body: NeedBody, log: War
   }
 }
 
-/**
- * A GitHub need only the owner can fix, met outside a tool call (code review's post reaches this process directly), told to the
- * kernel as the connection's need (POST /v1/connections/need) so it is routed like any tool call's. Never throws: "taken" when the
- * kernel has it (or there was nothing to report), "retry" when it has to be sent again, "refused" when the request itself is wrong.
- */
+/** Tells the kernel a GitHub need only the owner can fix, met outside a tool call, as the connection's need so it routes like any tool call's. Never throws. */
 export async function reportNeed(kernelUrl: string, key: string, err: unknown, log: WarnLog = { warn: () => {} }, fetcher: typeof fetch = fetch, timeoutMs = 5_000): Promise<NeedReport> {
   if (!(err instanceof GitHubNeed) || !err.ownerFixable) return "taken";
   return postNeed(kernelUrl, key, bodyOf(err), log, fetcher, timeoutMs);
 }
 
-/**
- * A call by the owner to `org` succeeded, so the org's sso/restricted need is the owner's fix already made: told to the kernel as
- * POST /v1/connections/ok. Fire-and-forget, one POST: a lost report is harmless (the next successful GraphQL org query reports
- * again, and the src_github pass runs one for every configured org every 15 minutes), and a retry would be a success landing after
- * a newer refusal. It takes that org's place in this process's order, so it lands after an earlier refusal's need and before a
- * later one's. Never throws into the GitHub call.
- */
+/** The owner's call to `org` succeeded, so its sso/restricted need is already fixed: POST /v1/connections/ok. One fire-and-forget POST: a lost report is harmless (the next GraphQL org query and the 15-minute src_github pass report again) and a retry could land after a newer refusal. Takes the org's place in inOrgOrder. Never throws into the GitHub call. */
 export function reportOrgOk(kernelUrl: string, key: string, connection: "github", org: string, log: WarnLog = { warn: () => {} }, fetcher: typeof fetch = fetch, timeoutMs = 5_000): void {
   void inOrgOrder(org, () => fetcher(new URL("/v1/connections/ok", kernelUrl), { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ connection, org }), signal: AbortSignal.timeout(timeoutMs) })
     .then((r) => { if (!r.ok) log.warn({ status: r.status, org }, "the kernel refused a connection success report"); })
     .catch((e: Error) => log.warn({ err: e.message, org }, "a connection success report failed; the org's next query reports it again")));
 }
 
-/** How long a reply waits for the kernel to take a need: the route answers within its 1 s even when the kernel is slow. */
+/** A reply waits this long for the kernel: the route answers within 1 s even when the kernel is slow. */
 const NEED_WAIT_MS = 1_000;
 const PENDING_MAX = 20;
 type Pending = { need: NeedBody["need"]; /** The sign-in the need was met on; a sign-in cause from another one is stale. */ gen?: string };
@@ -86,12 +70,7 @@ type Pending = { need: NeedBody["need"]; /** The sign-in the need was met on; a 
 const SIGN_IN_CAUSES = new Set(["not_connected", "expired"]);
 const needKey = (n: NeedBody["need"] | { cause: string; scope?: string; org?: string; account?: string }) => [n.cause, n.scope ?? "", n.org ?? "", (n as { account?: string }).account ?? ""].join("\u0000");
 
-/**
- * The needs this process has to report outside a tool call. `tell` waits NEED_WAIT_MS for the kernel and keeps one it could not
- * take; `flush` (the start of every request) retries the kept ones once each, so a dropped report is not lost. A permanent
- * refusal (a 4xx) is dropped with a log rather than retried forever. With `file`, the kept ones survive the container: an apply
- * recreating it in the window before a report lands loses nothing.
- */
+/** Needs this process reports outside a tool call. `tell` waits NEED_WAIT_MS and keeps one the kernel couldn't take; `flush` (start of every request) retries kept ones once each; a permanent 4xx is dropped with a log. With `file`, kept ones survive the container (an apply recreating it loses nothing). */
 export function needQueue(o: {
   kernelUrl: string;
   key: () => string;
@@ -109,10 +88,7 @@ export function needQueue(o: {
   const gen = () => o.generation?.() ?? "";
   /** A kept sign-in need the owner has since fixed by reconnecting: sending it would mark the fresh sign-in down. */
   const stale = (p: Pending) => Boolean(o.generation) && SIGN_IN_CAUSES.has(p.need.cause) && p.gen !== gen();
-  /**
-   * A kept scope need the current grant already covers: a reconnect that granted the scope is the owner's fix, and replaying the
-   * notice would put the gap back on a connection that no longer has it. A scope list that can't be read (empty) never says so.
-   */
+  /** A kept scope need the current grant already covers is the owner's fix: replaying it would put the gap back. An unreadable (empty) scope list never says so. */
   const fixed = (p: Pending) => p.need.cause === "scope" && typeof p.need.scope === "string" && Boolean(o.covers?.(p.need.scope));
   const save = () => {
     if (!o.file) return;
@@ -133,8 +109,7 @@ export function needQueue(o: {
       for (const r of Array.isArray(rows) ? rows : []) {
         const need = r?.need as NeedBody["need"] | undefined;
         if (!need || typeof need.cause !== "string" || typeof r.key !== "string") continue;
-        // An entry from before needs carried a credential was not written against a reconnect this process can see: adopt the
-        // installed one (a one-time migration, saved below) rather than reading `undefined` as a mismatch and dropping it.
+        // An entry from before needs carried a credential: adopt the installed one rather than reading `undefined` as a mismatch.
         if (typeof r.gen === "string") pending.set(r.key, { need, gen: r.gen });
         else {
           pending.set(r.key, { need, gen: gen() });
@@ -145,7 +120,7 @@ export function needQueue(o: {
       if ((e as { code?: string }).code !== "ENOENT") o.log.warn({ err: (e as Error).message }, "the kept connection needs could not be read");
     }
   }
-  /** The cap is applied only after a replay: a staged need the kernel takes is not an entry still waiting. True when it dropped one. */
+  /** The cap applies only after a replay (a staged need the kernel takes isn't waiting). True when it dropped one. */
   const cap = () => {
     let evicted = false;
     while (pending.size > PENDING_MAX) {
@@ -165,8 +140,7 @@ export function needQueue(o: {
     try {
       // One entry per kept key at the start: a failure re-keeps it without being visited again in this pass.
       for (const [k, p] of [...pending]) {
-        // A success fixed it, or a newer report for the same key replaced it, while this pass awaited an earlier one: the entry
-        // this pass started with is gone, so the older payload is not sent (and the newer entry is left to its own turn).
+        // Gone if a success or a newer report for the key replaced it during an earlier await: don't send the older payload.
         if (pending.get(k) !== p) continue;
         if (stale(p)) {
           pending.delete(k);
@@ -188,24 +162,21 @@ export function needQueue(o: {
     } finally { flushing = false; if (cap() || changed) save(); }
   };
   return {
-    /** Report now, bounded; the report is kept on disk before the first attempt, so a restart inside the wait still sends it. */
+    /** Report now, bounded; kept on disk before the first attempt so a restart inside the wait still sends it. */
     tell: async (err: unknown): Promise<void> => {
       if (!(err instanceof GitHubNeed) || !err.ownerFixable) return;
       const body = bodyOf(err), k = needKey(body.need);
       // The owner granted it since (the reply is from an earlier attempt): staging it would report a gap that is already fixed.
       if (fixed({ need: body.need })) return;
-      // Staged (and on disk) before the attempt; the cap is applied only if this one has to stay, so staging a report the kernel
-      // takes never evicts a kept one.
+      // Staged (and on disk) before the attempt; the cap applies only if it stays, so a report the kernel takes never evicts a kept one.
       pending.set(k, { need: body.need, gen: gen() });
       save();
       const kept = pending.get(k)!;
       const r = await reportNeed(o.kernelUrl, o.key(), err, o.log, o.fetcher, waitMs);
       if (r === "retry") { cap(); save(); return; }
-      // A newer report staged for the same key while this one was sent is not this one's to delete.
       if (pending.get(k) === kept && pending.delete(k)) save();
     },
     flush,
-    /** A call to `org` succeeded: any kept sso/restricted need for it is the owner's fix already made, not a report to replay. */
     forget: (org: string): void => {
       let changed = false;
       const lower = org.toLowerCase();

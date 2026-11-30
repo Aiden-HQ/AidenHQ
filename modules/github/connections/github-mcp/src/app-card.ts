@@ -1,7 +1,4 @@
-// The board's GitHub card rows for the instance's GitHub App (docs/design/github-identity.md "The card"): the App itself (its bot
-// and an Install link, or what is broken with Replace, or the suggestion to create one), and each installation with the
-// permissions it hasn't accepted yet (until it does, the ops that need them go as the owner there). Read from GitHub, refreshed in
-// the background at most every 10 minutes: `lines()` answers at once with the last read.
+// Board card rows for the instance's GitHub App and its installations' unaccepted permissions (docs/design/github-identity.md "The card"); `lines()` answers from the last read, refreshed in the background at most every 10 minutes.
 import type { StatusLine } from "./client.js";
 import type { GitHubApp } from "./github-app.js";
 

@@ -1,20 +1,8 @@
-// The release train (owner, 2026-11-18), moved from the runner (services/runner/src/release.ts, deleted at the big switch):
-// the instance's `product:` pin moved to the product repo's green main by code, batched, and carded like any other write
-// (one apply card). The official modules are the product's modules/, so the product pin carries them.
-// The train has at most one bump in flight (its card filed) and one open (collecting merges, its task listing them), so two
-// bumps never race. A bump files only at a tip CI passed on. A source tip already tried (applied, rejected or reverted) is
-// never tried again: only a newer merge starts the next bump. The service does the reads and writes; this file decides. No
-// dependencies.
+// The release train (owner, 2026-11-18): the instance's `product:` pin moves to the product repo's green main by code, batched, one apply card (official modules are the product's modules/, so the pin carries them). At most one bump in flight (card filed) and one open (collecting merges, its task listing them); a bump files only at a CI-green tip; a source tip already tried (applied, rejected or reverted) is never retried: only a newer merge starts the next. The service reads and writes; this file decides. No dependencies.
 
 const SHA = /^[0-9a-f]{40}$/;
 
-/**
- * One poll of one target, from what the service read: `tip` (the source's main) and `green` (its CI passed there), `pinned`
- * (what the target pins now), `lastTried` (the tip the last bump carried), `open` ({ since }: the task collecting merges),
- * `flight` ({ to }: a filed bump not over yet), `now` and `windowMinutes`. A merge opens its bump at once (so a waiter finds
- * the task that lists it); the card waits for the window, a green tip and the bump in flight to be over.
- * → { do: "idle" | "open" | "wait" | "file" | "close", why? }.
- */
+/** One poll of one target: `tip` (source main), `green` (CI passed there), `pinned`, `lastTried`, `open` ({ since }: the task collecting merges), `flight` ({ to }: a filed bump not over), `now`, `windowMinutes`. A merge opens its bump at once (so a waiter finds the task listing it); the card waits for the window, a green tip and the bump in flight to end. → { do: "idle" | "open" | "wait" | "file" | "close", why? } */
 export function trainStep({ tip, green, pinned, lastTried, open, flight, now, windowMinutes }: {
   tip?: string;
   green?: boolean;
@@ -37,10 +25,7 @@ export function trainStep({ tip, green, pinned, lastTried, open, flight, now, wi
   return Date.parse(now) - Date.parse(open.since) >= windowMinutes * 60_000 ? { do: "file" } : { do: "wait", why: "the batch window is open" };
 }
 
-/**
- * instance.yaml with its `product:` pin moved, every other byte kept. Throws when that line isn't there in the plain form (a
- * `release:` instance, say).
- */
+/** instance.yaml with its `product:` pin moved, every other byte kept; throws when that line isn't in the plain form (a `release:` instance, say). */
 export function bumpInstance(text: unknown, { product }: { product: string }) {
   if (!SHA.test(product)) throw new Error("a pin is a full commit sha");
   // Split into each line's body and its own ending (\n or \r\n), so a CRLF file's `\r` never rides onto the next line:
@@ -52,7 +37,6 @@ export function bumpInstance(text: unknown, { product }: { product: string }) {
   return lines.join("");
 }
 
-/** The task's description: what the bump carries, one commit per line (full shas, so a waiter finds it by its merge commit). */
 export function trainDescription({ what, carries, windowMinutes, marker }: { what: string; carries: { repo: string; sha: string; subject: string }[]; windowMinutes: number; marker: string }) {
   const list = carries.length ? carries.map((c) => `- ${c.repo} \`${c.sha}\` ${c.subject}`).join("\n") : "- (nothing yet)";
   return [

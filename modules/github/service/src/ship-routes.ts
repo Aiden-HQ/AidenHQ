@@ -1,20 +1,8 @@
-// What the ship module's watch loop (modules/ship/service/src/loop.ts) reads and does on GitHub, through this service with
-// ship's own module token (the kernel vouches for it, GET /v1/whoami): the owner's sign-in stays here. Every route is ship's alone:
-//   POST /internal/ship/gh       {method, path, body?, deadline?} -> {status, body} | {thrown: {message, cause}}: one GitHub call,
-//                                background, from a fixed list (the loop's reads, check re-runs, update-branch, closing an abandoned
-//                                PR, its comment), on a repo the fleet merges in. No merge. Each write goes as
-//                                the actor its row's op picks (client.ts actorFor: the App where installed and permitted, else the
-//                                owner); its REST reads as the App where the App can read the repo (client.ts readerFor), and a head's
-//                                check-run list (filter=latest) from the change feed's snapshot while it is fresh (feed.ts checkRuns)
-//                                and holds every check run the request's `covers` names (the PR's rollup, which ship read live).
-//                                POST /graphql is OPEN_PRS_QUERY with ship's {owner, repo, after}, never a query of ship's, read as the
-//                                repo's merge actor (its merge and repair decisions read mergeStateStatus and code-owner reviewers as
-//                                GitHub shows them to the identity that merges).
+// What ship's watch loop (modules/ship/service/src/loop.ts) reads and does on GitHub through this service with ship's own module token (the kernel vouches for it, GET /v1/whoami); the owner's sign-in stays here. Every route is ship's alone:
+//   POST /internal/ship/gh       {method, path, body?, deadline?} -> {status, body} | {thrown: {message, cause}}: one background GitHub call from a fixed list (reads, check re-runs, update-branch, closing an abandoned PR, its comment) on a repo the fleet merges in; no merge. Writes go as the actor its row's op picks (client.ts actorFor); REST reads as the App where it can read the repo (readerFor); a head's check-run list (filter=latest) comes from the change feed's snapshot while fresh and holding every run the request's `covers` names. POST /graphql is OPEN_PRS_QUERY with ship's {owner, repo, after}, never a query of ship's, read as the repo's merge actor (merge and repair decisions read mergeStateStatus and code-owner reviewers as GitHub shows them to the merging identity).
 //   POST /internal/ship/sweep    {repo} -> {deleted, kept}: the daily branch sweep (branch-sweep.ts), the only branch delete ship asks for
 //   POST /internal/ship/verdict  {repo, number, head} -> code review's verdict for that head (review-gate.ts; null: not gated)
-//   POST /internal/ship/decision {repo, number, head, pr?, main?} -> a PR's round decision (merges.ts decision: decide with ship's
-//                                context); `pr` and `main` are the list read's node and default branch (OPEN_PRS_QUERY), so the
-//                                PR isn't read again; `stackedOn`: the open PR whose branch is its base
+//   POST /internal/ship/decision {repo, number, head, pr?, main?} -> a PR's round decision (merges.ts decision); `pr` and `main` are the list read's node and default branch so the PR isn't read again; `stackedOn`: the open PR whose branch is its base
 //   GET  /internal/ship/openers  -> pr-tasks.json: which task opened each PR
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { withBranch } from "./branch-lock.ts";
@@ -27,10 +15,8 @@ import type { Op } from "../../connections/github-mcp/src/client.ts";
 type Gh = (method: string, path: string, body?: unknown, o?: { background?: boolean; deadline?: number }) => Promise<{ status: number; body: any }>;
 type Json = any;
 const REPO = "([\\w.-]+/[\\w.-]+)";
-/** The GitHub calls the loop makes, and nothing else: [method, path, body check, the write's op (client.ts OPS)]. The repo is the path's first group. */
 const CALLS: [string, RegExp, ((b: Json) => boolean)?, Op?][] = [
   ["GET", new RegExp(`^/repos/${REPO}/commits/[0-9a-f]{4,40}/check-runs\\?[\\w=&]*$`)],
-  // Ship's generated.ci: that workflow's runs on one head.
   ["GET", new RegExp(`^/repos/${REPO}/actions/workflows/[\\w.-]+\\.ya?ml/runs\\?head_sha=[0-9a-f]{40}&per_page=\\d{1,3}$`)],
   ["GET", new RegExp(`^/repos/${REPO}/actions/jobs/\\d+$`)],
   ["POST", new RegExp(`^/repos/${REPO}/actions/jobs/\\d+/rerun$`), undefined, "actions"],
@@ -43,24 +29,18 @@ const CALLS: [string, RegExp, ((b: Json) => boolean)?, Op?][] = [
   ["POST", new RegExp(`^/repos/${REPO}/issues/\\d+/comments$`), (b) => typeof b?.body === "string" && Object.keys(b).length === 1, "issue"],
   ["PUT", new RegExp(`^/repos/${REPO}/pulls/\\d+/update-branch$`), undefined, "update_branch"],
   ["GET", new RegExp(`^/repos/${REPO}/compare/[0-9a-f]{4,40}\\.\\.\\.[0-9a-f]{4,40}$`)],
-  // A branch's current tip (a workflow dispatch's ref, actions.ts).
   ["GET", new RegExp(`^/repos/${REPO}/git/ref/heads/[\\w./-]+$`)],
-  // A PR off the default branch (a release, a former default): its own base's head, for the rebase wake.
   ["GET", new RegExp(`^/repos/${REPO}/branches/[\\w./-]+$`)],
   ["GET", new RegExp(`^/repos/${REPO}/check-runs/\\d+$`)],
-  // Hand-offs (handoff.ts, rounds.ts): a trigger's author's role, and the assignees ship adds on a hold and removes on a resume.
   ["GET", new RegExp(`^/repos/${REPO}/collaborators/[\\w-]+/permission$`)],
   ["POST", new RegExp(`^/repos/${REPO}/issues/\\d+/assignees$`), (b) => Array.isArray(b?.assignees) && Object.keys(b).length === 1, "issue"],
   ["DELETE", new RegExp(`^/repos/${REPO}/issues/\\d+/assignees$`), (b) => Array.isArray(b?.assignees) && Object.keys(b).length === 1, "issue"],
-  // The repo's own steps and discovery (ship's actions.ts): the base branch's tree and its blobs, a workflow's dispatch (always
-  // asking GitHub for the run it started), and that run.
   ["GET", new RegExp(`^/repos/${REPO}/git/trees/[\\w.-]+\\?recursive=1$`)],
   ["GET", new RegExp(`^/repos/${REPO}/git/blobs/[0-9a-f]{40}$`)],
   ["POST", new RegExp(`^/repos/${REPO}/actions/workflows/[\\w.-]+\\.ya?ml/dispatches$`), (b) => typeof b?.ref === "string" && b.return_run_details === true && Object.keys(b).every((k) => k === "ref" || k === "return_run_details" || (k === "inputs" && typeof b.inputs === "object" && !Array.isArray(b.inputs))), "actions"],
   ["GET", new RegExp(`^/repos/${REPO}/actions/runs/\\d+$`)],
 ];
-/** The loop's one GraphQL read: a repo's open PRs (a page of them) with their checks, and its default branch's. Ship names only the
- * variables, so no other query runs on the owner's sign-in. */
+/** The loop's one GraphQL read: a repo's open PRs (a page) with checks, and its default branch's. Ship names only the variables, so no other query runs on the owner's sign-in. */
 const ROLLUP = "statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { id databaseId name status conclusion startedAt completedAt checkSuite { workflowRun { databaseId } } } ... on StatusContext { context state createdAt } } } }";
 export const OPEN_PRS_QUERY = `query($owner: String!, $repo: String!, $after: String, $first: Int!) {
   repository(owner: $owner, name: $repo) {
@@ -74,14 +54,10 @@ export const OPEN_PRS_QUERY = `query($owner: String!, $repo: String!, $after: St
 
 export function shipRoutes(o: {
   gh: Gh; decision?: (repo: string, number: number, head: string, view?: { pr: Json; main: { name: string; oid?: string; rollup?: Json }; stackedOn?: number; comments?: CommentsAsk }) => Promise<unknown>; gate: ReviewGate; cacheDir: string;
-  /** A head's latest check runs in REST's shape from the change feed's snapshot, or undefined when it has no fresh read of them. */
   checkRuns?: (repo: string, sha: string) => Json[] | undefined;
-  /** One write attempt's actor for `op` on `repo` (client.ts actorFor): the App where installed and permitted, else the owner. */
   actorFor: (repo: string, op: Op) => Promise<{ rest: Gh; graphql: (query: string, vars: Record<string, unknown>, o?: { background?: boolean }) => Promise<Json>; mutate: (name: "UPDATE_REFS", vars: Record<string, unknown>, o?: { deadline?: number }) => Promise<{ status: number; body: any }> }>;
   log?: (msg: string, f?: Record<string, unknown>) => void;
-  /** Whether the fleet works this repo (git-auth.ts mergeable): ship's calls reach no other. */
   allowed: (repo: string) => boolean;
-  /** Whether a bearer is the ship module's own token (undefined: the kernel couldn't say now). */
   isShip: (authorization: string) => Promise<boolean | undefined>;
 }) {
   // A bearer the kernel vouched for is trusted for five minutes: the loop makes a call per check it reads, each one here.
@@ -93,13 +69,11 @@ export function shipRoutes(o: {
     return ok;
   };
   const send = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body ?? null));
-  /** The head branch of a PR on a repo the fleet works (a close's lock is keyed by it), or undefined when it can't be read: the call
-   *  then runs unlocked, exactly as it did before there was a lock (a failed read must not hold a cleanup that closes nothing). */
+  /** The head branch of a PR on a repo the fleet works (a close's lock is keyed by it), or undefined when unreadable: the call then runs unlocked (a failed read must not hold a cleanup that closes nothing). */
   const prBranch = async (repo: string, number: number) => {
     const r = await o.gh("GET", `/repos/${repo}/pulls/${number}`, undefined, { background: true }).catch(() => undefined);
     return r && r.status < 300 ? String(r.body?.head?.ref ?? "") || undefined : undefined;
   };
-  /** Serves a /internal/ship/ request; false for any other path. */
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     const op = new URL(req.url ?? "/", "http://x").pathname.match(/^\/internal\/ship\/(\w+)$/)?.[1];
     if (!op) return false;
@@ -109,7 +83,7 @@ export function shipRoutes(o: {
       if (op === "openers" && req.method === "GET") return send(res, 200, readPrTasks(o.cacheDir)), true;
       if (req.method !== "POST") return send(res, 405, { error: "POST" }), true;
       let raw = "";
-      req.setEncoding("utf8"); // whole characters across chunk boundaries
+      req.setEncoding("utf8");
       for await (const c of req) { raw += c; if (raw.length > 4_000_000) return send(res, 413, { error: "too large" }), true; }
       const b = JSON.parse(raw || "{}");
       if (op === "gh") {
@@ -126,11 +100,9 @@ export function shipRoutes(o: {
         // `expectTask` is the route's own re-check of ownership, never GitHub's: it is stripped before the call goes out.
         const { expectTask, ...sent } = read ? {} : (b.body ?? {});
         const body = read ? { query: OPEN_PRS_QUERY, variables: { owner: String(v.owner), repo: String(v.repo), after: v.after ?? null, first: v.first } } : b.body === undefined ? undefined : sent;
-        // A close runs under this service's per-branch lock (branch-lock.ts), the one the publish holds around its push and its
-        // ownership write. A cleanup in the gap between them would otherwise close what a successor just pushed.
+        // A close runs under the per-branch lock (branch-lock.ts) that publish holds around its push and ownership write: a cleanup in that gap would close what a successor just pushed.
         const branch = method === "PATCH" && b.body?.state === "closed" ? await prBranch(repo, Number(String(path).split("/").at(-1))) : undefined;
-        // The check-run list the recovery reads (filter=latest, a full head sha): the feed read the same list, so its snapshot answers.
-        // Page one only, answered whole (every run, so the reader asks no second page): a listing never mixes the two sources.
+        // The recovery's check-run list (filter=latest, a full head sha) is read from the feed's snapshot, page one only, answered whole: a listing never mixes the two sources.
         const listed = method === "GET" ? /^\/repos\/[\w.-]+\/[\w.-]+\/commits\/([0-9a-f]{40})\/check-runs\?filter=latest&per_page=100&page=1$/.exec(String(path)) : null;
         const covers: unknown = b.covers;
         const snap = listed && Array.isArray(covers) && covers.length <= 500 && covers.every((c) => typeof c === "string") ? o.checkRuns?.(repo, listed[1]!) : undefined;
@@ -139,8 +111,7 @@ export function shipRoutes(o: {
         const op: Op | undefined = read ? "merge" : call?.[3];
         const run = async () => (op ? (await o.actorFor(repo, op)).rest : o.gh)(method, path, body, { background: true, ...(typeof deadline === "number" ? { deadline } : {}) });
         if (branch) {
-          /** Ownership as pr-tasks.json has it once the lock is ours: a successor that published and was recorded while this cleanup
-           *  waited is the PR's task now, and its PR is not the earlier task's to close (the head is unchanged, so no tip read can say so). */
+          /** Ownership as pr-tasks.json has it once the lock is ours: a successor recorded while this cleanup waited is the PR's task now and its PR isn't the earlier task's to close (the head is unchanged, so no tip read can say so). */
           const moved = (expect: unknown) => {
             if (typeof expect !== "string") return false;
             const rows = Object.entries(readPrTasks(o.cacheDir)).filter(([u]) => u === `https://github.com/${repo.toLowerCase()}/pull/${String(path).split("/").at(-1)}`);

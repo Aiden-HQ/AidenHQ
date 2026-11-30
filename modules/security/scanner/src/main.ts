@@ -1,7 +1,5 @@
-// security-scanner: the src_security writer (src/scan.ts) and the optional App Auditor pass (src/auditor.ts). No inbound
-// port, no MCP: it wakes hourly and runs a pass when the last one is a day old or the host wrote a newer SBOM batch.
-//   node dist/src/main.js          the service
-//   node dist/src/main.js once     one pass now (on demand: docker compose exec security-scanner node dist/src/main.js once)
+// security-scanner: the src_security writer (src/scan.ts) and the optional App Auditor pass (src/auditor.ts). No inbound port, no MCP: it wakes hourly and runs a pass
+// when the last one is a day old or the host wrote a newer SBOM batch. `node dist/src/main.js once` runs one pass now (docker compose exec security-scanner ...).
 // After a pass that wrote anything, it fires the Security Watch routine's signed webhook (coalesced by Paperclip).
 import { execFile } from "node:child_process";
 import { createHmac } from "node:crypto";
@@ -27,11 +25,11 @@ const log = (msg: string, extra: Record<string, unknown> = {}) => console.log(JS
 
 const SBOM = join(env("SBOM_DIR", "/sbom"), "current");
 const GRYPE_ENV = { ...process.env, GRYPE_DB_AUTO_UPDATE: "false", GRYPE_CHECK_FOR_APP_UPDATE: "false" };
-// The cache is a bind-mounted module data folder, so the image's own folders under it are hidden: create them here.
+// The cache is a bind-mounted module data folder, which hides the image's own folders under it: create them here.
 for (const k of ["GRYPE_DB_CACHE_DIR", "TMPDIR"]) if (process.env[k]) mkdirSync(process.env[k]!, { recursive: true });
 
 async function readBatch(): Promise<Batch> {
-  // One generation read through one handle: see readSbomBatch (the host swaps current/ between passes).
+  // One generation read through one handle (readSbomBatch): the host swaps current/ between passes.
   return readSbomBatch(SBOM);
 }
 
@@ -40,7 +38,6 @@ async function grype(sbomFile: string): Promise<unknown> {
   return JSON.parse(stdout);
 }
 
-/** Apps in the instance's registry (apps.yaml) with their GitHub repo. */
 /** Only the instance's own agents-org repos go to the auditor: its token can read every team's reports. */
 const agentsOrgRepo = (r: string) =>
   /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(r) && r.split("/")[0]!.toLowerCase() === env("AGENTS_ORG", "").toLowerCase();

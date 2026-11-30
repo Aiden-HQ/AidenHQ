@@ -1,21 +1,16 @@
 #!/usr/bin/env node
-// The `code-review` check's mode: what changed since this PR's last green code review, so a push or a rebase of a big PR
-// isn't reviewed whole again. Trusts only GitHub's own records of this workflow (a successful code-review job on an
-// earlier head, and the state status that same run set on it), never a PR comment.
-//   full:  review the whole PR (no trusted green review, a merge-base that moved, a green review at a lower tier or effort or another
-//          model (the PR's tier, model and effort are recorded with it), or the guard)
+// The `code-review` check's mode: what changed since this PR's last green code review, so a push or rebase of a big PR isn't reviewed whole again. Trusts
+// only GitHub's own records of this workflow (a successful code-review job on an earlier head and the state status that run set on it), never a PR comment.
+//   full:  review the whole PR (no trusted green review, a moved merge-base, a green review at a lower tier or effort or another model, or the guard)
 //   delta: the old head is an ancestor and the merge-base is the same: review only old..new
-//   reuse: the patch is the same as the last green head's (a stacked rebase onto a base that only moved forward, a rewrite,
-//          or the same branch reopened as a new PR): pass on the old verdict, no model calls. Only when that run's PR
-//          targeted the same base ref, from this repo (no forks), and its merge-base is an ancestor of this one's.
-//          The patch is the full diff with 3 lines of context, hunk headings (not line numbers), modes and paths, lockfiles
-//          included, so the same lines in a different place, or any changed line (whitespace too), is never reused.
-// Splitting guard: after MAX_STEPS deltas or MAX_LINES delta lines (added plus deleted; package-lock.json excluded) since
-// the last full review, review it whole again.
+//   reuse: the patch is the same as the last green head's (a stacked rebase onto a base that only moved forward, a rewrite, or the branch reopened as a new PR):
+//          pass on the old verdict, no model calls. Only when that run's PR targeted the same base ref, from this repo (no forks), and its merge-base is an
+//          ancestor of this one's. The patch is the full diff with 3 lines of context, hunk headings (not line numbers), modes and paths, lockfiles included,
+//          so the same lines in a different place, or any changed line (whitespace too), is never reused.
+// Splitting guard: after MAX_STEPS deltas or MAX_LINES delta lines (added plus deleted; package-lock.json excluded) since the last full review, review it whole again.
 //   node codegenie-prior.ts  ->  "<mode> <from sha or -> <deltas since full> <delta lines since full> <merge-base>"
-// Env: GITHUB_TOKEN (actions: read), GITHUB_REPOSITORY, HEAD_REF, BASE_REF, BASE_SHA, HEAD_SHA, DEFAULT_BRANCH,
-// REVIEW_TIER, REVIEW_MODEL and REVIEW_EFFORT (what this run would review at: codegenie-tier.ts, the gateway), GITHUB_API_URL.
-// No dependencies; Node 22+.
+// Env: GITHUB_TOKEN (actions: read), GITHUB_REPOSITORY, HEAD_REF, BASE_REF, BASE_SHA, HEAD_SHA, DEFAULT_BRANCH, REVIEW_TIER, REVIEW_MODEL and REVIEW_EFFORT
+// (what this run would review at: codegenie-tier.ts, the gateway), GITHUB_API_URL. No dependencies; Node 22+.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
@@ -23,8 +18,7 @@ import { pathToFileURL } from "node:url";
 export const STATE = "code-review/state"; // the commit status this workflow sets on a head whose code-review passed
 const MAX_STEPS = 3;
 const MAX_LINES = 2000;
-// package-lock.json is not counted as changed lines: npm-age.ts validates what it changes. It stays in the patch. Nor are an
-// agent's screenshots under .aidenhq/out/ (the workflow's image types; its json and txt reports count), and a binary file counts 20 (the workflow's rule).
+// package-lock.json is not counted as changed lines (npm-age.ts validates what it changes) but stays in the patch. Nor are an agent's screenshots under .aidenhq/out/ (the workflow's image types), and a binary file counts 20 (the workflow's rule).
 export const NOLOCK = [":(exclude,glob)**/package-lock.json", ...["png", "jpg", "jpeg", "webp", "gif"].map((t) => `:(exclude,glob).aidenhq/out/**/*.${t}`)];
 const FULL = { mode: "full", from: "", n: 0, lines: 0 };
 const CI_FILES = [".github/workflows/ci.yml", ".github/codegenie-gate.ts", ".github/codegenie-prior.ts", ".github/code-review.ts", ".github/review-tools.ts", ".github/tiers.ts", ".github/codegenie-tier.ts"];
@@ -35,18 +29,16 @@ type Api = (path: string) => Promise<unknown>;
 interface Run { id: number; head_sha: string; head_branch?: string; head_repository?: { full_name?: string }; pull_requests?: { base?: { ref?: string } }[]; run_started_at: string; updated_at: string }
 interface Status { context: string; created_at?: string; state?: string; creator?: { login?: string }; target_url?: string; description?: string }
 export interface Decision { mode: string; from: string; n: number; lines: number; mb?: string }
-/** What a review ran at: the PR's risk tier, the model (a status records its hash: the status description is short) and its effort. */
+/** What a review ran at: the PR's risk tier, the model (a status records its hash: the description is short) and its effort. */
 export interface Ran { tier: string; model: string; effort: string }
 interface DecideInput extends Ran { api: Api; git: (...args: string[]) => string; repo: string; headRef: string; baseRef: string; base: string; head: string; defaultRef: string; fetchCommit?: (sha: string) => void }
 const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
-/** The PR's last green head before `head`, with the state its run recorded: { sha, n, lines, mb }, or undefined. */
 async function lastGreen(api: Api, { repo, headRef, baseRef, head }: { repo: string; headRef: string; baseRef: string; head: string }): Promise<({ sha: string; n: number; lines: number; mb: string } & Ran) | undefined> {
   const { workflow_runs: runs = [] } = (await api(`/repos/${repo}/actions/workflows/ci.yml/runs?event=pull_request&branch=${encodeURIComponent(headRef)}&per_page=50`)) as { workflow_runs?: Run[] };
   const red = new Set<string>(); // heads whose latest code review failed: an older green run on the same head no longer counts
   for (const run of runs) { // newest first
-    // Any PR of this repo's branch counts, not only this PR number, so a reopened branch isn't reviewed again from
-    // scratch; but only one that targeted the same base ref, and never a fork's run of the same branch name.
+    // Any PR of this repo's branch counts (a reopened branch isn't reviewed from scratch), but only one that targeted the same base ref, never a fork's run of the same branch name.
     if (red.has(run.head_sha) || run.head_branch !== headRef || run.head_repository?.full_name !== repo
       || !run.pull_requests?.some((p) => p.base?.ref === baseRef)) continue;
     const { jobs = [] } = (await api(`/repos/${repo}/actions/runs/${run.id}/jobs`)) as { jobs?: { name: string; conclusion?: string }[] };
@@ -54,8 +46,7 @@ async function lastGreen(api: Api, { repo, headRef, baseRef, head }: { repo: str
     if (conclusion === "failure" || conclusion === "timed_out") red.add(run.head_sha);
     if (conclusion !== "success") continue;
     const statuses = (await api(`/repos/${repo}/commits/${run.head_sha}/statuses?per_page=100`)) as Status[];
-    // The newest state status on that head, set by this workflow's token while that run was running (a status is
-    // mutable; one set outside the run's time isn't its own).
+    // The newest state status on that head, set by this workflow's token while that run was running (a status is mutable; one set outside the run's time isn't its own).
     const s = statuses.find((x) => x.context === STATE);
     const t = Date.parse(s?.created_at!);
     const own = s?.state === "success" && s.creator?.login === "github-actions[bot]" && s.target_url?.endsWith(`/actions/runs/${run.id}`)
@@ -65,11 +56,7 @@ async function lastGreen(api: Api, { repo, headRef, baseRef, head }: { repo: str
   }
 }
 
-/**
- * { mode, from, n, lines, mb }: mb is the head's merge-base with the PR's base, recorded so a delta or a reuse needs the
- * same one (a retargeted PR's merge-base moves). git(...args, { input }?) returns trimmed stdout and throws on a non-zero
- * exit.
- */
+/** { mode, from, n, lines, mb }: mb is the head's merge-base with the PR's base, recorded because a delta or reuse needs the same one (a retargeted PR's merge-base moves). `git(...args, { input }?)` returns trimmed stdout and throws on non-zero exit. */
 export async function decide({ api, git, repo, headRef, baseRef, base, head, defaultRef, tier, model, effort, fetchCommit = () => {} }: DecideInput): Promise<Decision> {
   const mergeBase = (sha: string) => git("merge-base", base, sha);
   const mb = mergeBase(head);
@@ -82,16 +69,12 @@ export async function decide({ api, git, repo, headRef, baseRef, base, head, def
     fetchCommit(last.sha);
     if (!ok("cat-file", "-e", `${last.sha}^{commit}`)) return full;
   }
-  // The green run ran the PR's own copy of this workflow, so its verdict is trusted only if that copy, the gate and this
-  // file were the default branch's, and neither PR diff (old or new) touches .github/: a PR that edits its CI never
-  // carries a verdict forward.
+  // The green run ran the PR's own copy of this workflow, so its verdict is trusted only if that copy, the gate and this file were the default branch's and neither PR diff touches .github/: a PR that edits its CI never carries a verdict forward.
   const blob = (ref: string, f: string) => { try { return git("rev-parse", `${ref}:${f}`); } catch { return undefined; } };
   if (!CI_FILES.every((f) => blob(last.sha, f) && blob(last.sha, f) === blob(defaultRef, f))) return full;
   if (!OPTIONAL_FILES.every((f) => blob(last.sha, f) === blob(defaultRef, f))) return full;
   if ([last.sha, head].some((sha) => !ok("diff", "--quiet", mergeBase(sha), sha, "--", ".github/"))) return full;
-  // The same patch: the full diff against each head's own merge-base with 3 lines of context, so the changed lines and
-  // where they sit (context, hunk headings, paths, modes) all match; line numbers are dropped so a rebase that shifts
-  // them still matches. Lockfiles are included. A binary change can't be compared: reviewed again.
+  // The same patch: the full diff against each head's own merge-base with 3 lines of context (changed lines, context, hunk headings, paths, modes all match); line numbers are dropped so a shifting rebase still matches. Lockfiles included. A binary change can't be compared: reviewed again.
   const patch = (sha: string) => {
     const d = git("diff", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", mergeBase(sha), sha);
     return /^(Binary files|GIT binary patch)/m.test(d) ? undefined

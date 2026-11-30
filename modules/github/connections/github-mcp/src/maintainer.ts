@@ -1,7 +1,5 @@
-// The Maintainer's GitHub tools, as the owner, on the repos the instance lists in `maintainer_repos` and no other: open
-// issues carrying a repo's label, their label events with a trust verdict, the repo tree and one file, and the three writes
-// (comment, label, state). A label is trusted only when a collaborator whose role is one of that repo's `trusted` roles added
-// it (the owner's login is an admin, so its labels count); the issue's text or author never decide trust.
+// The Maintainer's GitHub tools, as the owner, on the repos in `maintainer_repos` only: open issues carrying a repo's label, their label events with a trust verdict, the repo tree and one file, and three writes (comment, label, state).
+// A label is trusted only when a collaborator whose role is in that repo's `trusted` roles added it (the owner's login is an admin, so its labels count); the issue's text or author never decide trust.
 import { createHash, randomUUID } from "node:crypto";
 import { GitHubRefused } from "./github.js";
 import { GitHubNeed, writeBudgetDeadline, writeBudgetSpent } from "./client.js";
@@ -12,24 +10,16 @@ import { BUILD_LABEL, FEATURE_LABEL, VERDICT_LABELS, type MaintainedRepo } from 
 
 const PAGE_CAP = 10;
 const ISSUE_CAP = 200;
-// A collaborator's role is re-read at most this often: a revoked role stops trusting new labels within a minute, and a
-// burst of label events on one issue costs one read.
+// A collaborator's role is re-read at most this often: a revoked role stops trusting new labels within a minute and a burst of label events costs one read.
 const PERMISSION_TTL_MS = 60_000;
 const TREE_CAP = 5000;
 const TREE_DEPTH = 20;
 const FILE_CAP = 256 * 1024;
 
-// A close's note must cite a PR in a linkable form (owner/name#number or its full /pull/ URL): a bare
-// "PR #12" reads as no citation at all, so the issue looks closed without one. The word PR standing on its own is the
-// bare form wherever it sits — "PR #12", "PR#12", "the PR #12", "abc/PR #12", "see acme/product/PR #12" — unless the
-// token is part of the owner/name#N citation itself. The span decides, not what precedes the token, because that is
-// what a citation reader does: a repo whose name ends in PR ("acme/foo-PR#12") is one citation, while a real link beside a
-// "PR #700" leaves that token uncited.
+// A close's note must cite a PR as owner/name#number or its full /pull/ URL: a bare "PR #12" counts as no citation. The span decides, not what precedes the token: "acme/foo-PR#12" is one citation, while a real link beside a "PR #700" leaves that token uncited.
 const PR_TOKEN = /(?<!\w)PR\s*#\s*\d+\b/gi;
-// The owner/name#N citation form.
 const OWNER_NAME_PR = /(?<![\w./:-])[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+\b/g;
 
-/** Why a close's `note` is refused, or undefined when it cites what it must. */
 export function noteProblem(note: string, state: "open" | "closed", reason?: "completed" | "not_planned"): string | undefined {
   if (state !== "closed") return undefined;
   const cited = [...note.matchAll(OWNER_NAME_PR)].map((m) => ({ from: m.index ?? 0, to: (m.index ?? 0) + m[0].length }));
@@ -86,7 +76,6 @@ export interface MaintainerPr {
   /** bot: an App or automation (Dependabot); fleet: in AidenHQ's records; human: anyone else. */
   author_kind: "bot" | "fleet" | "human";
   draft: boolean;
-  /** The author's latest commit, comment or review on the PR (ISO), or the PR's own update time for a bot or fleet PR. */
   last_author_activity: string;
   /** A review is asked of someone (a person or team), so the PR waits on a maintainer, not its author. */
   review_requested: boolean;
@@ -100,14 +89,10 @@ function noDots(v: string) {
   if (v.split("/").some((seg) => seg === "." || seg === "..")) throw new GitHubRefused(`${v.slice(0, 200)} has a . or .. segment`);
 }
 
-/** What a close's posted note says: the note as given, the state it asked for and the agent that signed it. A retry that finds
- * its own earlier comment by this identifies the note it posted even when the POST's answer was lost. */
+/** What a close's posted note says (note, requested state, signing agent): a retry finds its own earlier comment by it even when the POST's answer was lost. */
 type NoteSpec = { text: string; state: "open" | "closed"; agent: string };
 
-/** A close note this process posted (or may have: see `confirmed`): its comment id, URL and objects, whether the POST's answer
- * came back, whether the state change was confirmed, when GitHub says it was created (the timeline's own order), when this
- * process recorded it, and, when the comment POST itself may have landed without an answer, the spec to match it by. A record
- * whose POST or PATCH is still unconfirmed is kept until `retainUntil`, even when that is well past the short TTL. */
+/** A close note this process posted (or may have: see `confirmed`): comment id, URL and objects, whether the POST answered and the state change was confirmed, GitHub's creation time, the local record time, and the spec to match it by when the POST may have landed unanswered. Unconfirmed records are kept until `retainUntil`, past the short TTL. */
 type NoteRecord = {
   id: number;
   url: string;
@@ -116,7 +101,6 @@ type NoteRecord = {
   createdAt: string;
   at: number;
   spec: NoteSpec;
-  /** What identifies this call's note in its own body, so a retry can find it when the POST's answer was lost. */
   marker: string;
   /** Reopens this process made itself after posting the note (a closed issue's reason change): they are not someone returning the
    * issue to open, so they must not make a retry post the note again. */
@@ -125,8 +109,7 @@ type NoteRecord = {
   retainUntil: number;
 };
 
-/** Whether a thrown error is a lost answer (a dropped connection or a timed-out fetch) rather than a known refusal: GitHub may
- * or may not have applied the request, so the caller must be told the outcome is unknown, not told what it was. */
+/** A lost answer (dropped connection, timed-out fetch) rather than a known refusal: GitHub may have applied the request, so the caller is told the outcome is unknown. */
 function lostAnswer(e: unknown): boolean {
   if (e instanceof GitHubNeed) return false;
   const name = (e as { name?: unknown })?.name;
@@ -144,16 +127,12 @@ function ambiguous(e: unknown): boolean {
 
 export class Maintainer {
   private roles = new Map<string, { role: string | null; at: number }>();
-  /** Close notes this process posted (see `state`), by repo, issue, state and note text: what it posted, whether the state
-   * change was confirmed, and GitHub's creation time. Only a note this process posted is here, so no comment on the issue can
-   * suppress one. */
+  /** Close notes this process posted, by repo, issue, state and note text. Only its own notes are here, so no comment on the issue can suppress one. */
   private readonly noted = new Map<string, NoteRecord>();
   /** The key whose note is being decided and posted right now: a second, overlapping close of the same thing waits for it. */
   private readonly noteLocks = new Map<string, Promise<unknown>>();
-  /** How long a confirmed close's note is remembered: a repeat inside this reuses it rather than posting again. */
   private static readonly NOTED_TTL_MS = 60 * 60_000;
-  /** How long an unconfirmed record (POST or state change unanswered) survives at least, so a retry after a lost answer finds
-   * it: longer than the tool budget, and extended by any refusal's `until`. */
+  /** Minimum life of an unconfirmed record (unanswered POST or state change), longer than the tool budget and extended by any refusal's `until`. */
   private static readonly NOTED_KEEP_MS = 24 * 60 * 60_000;
   private static readonly NOTED_CAP = 200;
 
@@ -162,10 +141,8 @@ export class Maintainer {
     private readonly gh: Pick<GitHubAccess, "rest" | "actorFor">,
     private readonly repos: MaintainedRepo[] | Error,
     private readonly terms: string[] = [],
-    /** Whether a GitHub object (`github:<repo>#<n>`) is in AidenHQ's records: the fleet acts as the owner's login or the App. */
     private readonly ours: (ref: string) => Promise<boolean> = async () => false,
-    /** The instance's GitHub App id (read from GitHub), or undefined without one: its label events are the fleet's own. A label
-     * event GitHub leaves unattributed is matched by the App's bot login instead (appLogin). */
+    /** The App id (from GitHub), or undefined without one: its label events are the fleet's own. An event GitHub leaves unattributed is matched by the App's bot login (appLogin). */
     private readonly appId: () => Promise<number | undefined> = async () => undefined,
   ) {}
 
@@ -173,7 +150,6 @@ export class Maintainer {
     return `github:${r.repo.toLowerCase()}#${number}`;
   }
 
-  /** The configured list (empty when it couldn't be parsed). */
   list(): MaintainedRepo[] {
     return this.repos instanceof Error ? [] : this.repos;
   }
@@ -187,16 +163,12 @@ export class Maintainer {
     return r;
   }
 
-  /** The owner-data terms for a comment on `r`: its own org names the repo, so it isn't owner data there. */
+  /** Owner-data terms for a comment on `r`: its own org names the repo, so it isn't owner data there. */
   private termsFor(r: MaintainedRepo): string[] {
     return this.terms.filter((t) => !same(t, r.owner));
   }
 
-  /**
-   * A collaborator's role, or null when they aren't one, re-read after PERMISSION_TTL_MS. GitHub documents the permission
-   * route under Metadata read (X-Accepted-Github-Permissions: metadata=read), so the token asks for that and nothing wider.
-   * A 404 means they aren't a user (untrusted, not an error); any other failure throws, so the caller fails closed.
-   */
+  /** A collaborator's role, or null when not one, re-read after PERMISSION_TTL_MS. Asks for Metadata read only (X-Accepted-Github-Permissions: metadata=read). A 404 means not a user (untrusted); any other failure throws so the caller fails closed. */
   private async role(owner: string, repo: string, login: string): Promise<string | null> {
     const key = `${owner.toLowerCase()}/${repo.toLowerCase()} ${login.toLowerCase()}`;
     const hit = this.roles.get(key);
@@ -208,11 +180,7 @@ export class Maintainer {
     return role;
   }
 
-  /**
-   * Whether this event adding a label was made by a collaborator whose role is one of the repo's trusted roles. The owner's
-   * login is an admin, so a label it adds counts, whether the owner or an agent added it: it gives the owner visibility and
-   * is not a security boundary. A label with no actor is untrusted.
-   */
+  /** Whether the label-adding event was made by a collaborator in the repo's trusted roles. The owner's login is an admin so its labels count, whoever added them: that gives visibility, it is not a security boundary. No actor: untrusted. */
   /** Whether #number is a pull request (GitHub's issue read names one by `pull_request`); a read that fails throws, failing closed. */
   private async isPr(r: MaintainedRepo, number: number): Promise<boolean> {
     const res = await this.gh.rest("GET", `/repos/${r.owner}/${r.name}/issues/${number}`);
@@ -220,23 +188,15 @@ export class Maintainer {
     return res.body?.pull_request != null;
   }
 
-  /**
-   * The App's own bot login on `r` (`<slug>[bot]`), when the fleet would write the issue there as the App: GitHub's second
-   * attribution of an App's label event, for the timeline entries where `performed_via_github_app` is null. Undefined when the
-   * fleet would write as the owner (no App, or no issues write here), so only the role check can trust the event then. A broken
-   * App's identity read throws, failing closed, as every other App read does.
-   */
+  /** The App's bot login on `r` (`<slug>[bot]`) when the fleet would write there as the App: GitHub's second attribution of an App's label event (`performed_via_github_app` can be null). Undefined when the fleet would write as the owner, so only the role check can trust the event. A broken App's identity read throws (fails closed). */
   private async appLogin(r: MaintainedRepo): Promise<string | undefined> {
     const actor = await this.gh.actorFor({ repo: r.repo }, "issue");
     return actor.kind === "app" ? (await actor.identity()).login : undefined;
   }
 
   private async trustedEvent(e: GhTimelineEvent, r: MaintainedRepo, isPr: () => Promise<boolean>): Promise<boolean> {
-    // The fleet's own label on an issue, made as the App, is trusted as one made as the owner's login is: only the code host holds
-    // the App's issues write (a session box's token has none). Not on a pull request (a box's pull requests write can label one),
-    // and never the build label: that is the owner's own word on GitHub, and no tool of the fleet's adds it.
-    // GitHub attributes an App write via `performed_via_github_app` only for some events: a label it added can come back with
-    // that null and the App's own bot login (`<slug>[bot]`) as the actor. Either attribution is the fleet's own.
+    // The fleet's own label made as the App is trusted like one made as the owner's login: only the code host holds the App's issues write (a box's token has none). Not on a PR (a box can label one) and never the build label: that is the owner's own word on GitHub.
+    // GitHub attributes an App write via `performed_via_github_app` only for some events; a label it added can come back with that null and the bot login as actor: either is the fleet's own.
     const via = e.performed_via_github_app?.id;
     const login = e.actor?.login;
     const bot = login?.toLowerCase().endsWith("[bot]") ? await this.appLogin(r) : undefined;
@@ -248,10 +208,7 @@ export class Maintainer {
     return role !== null && r.trusted.includes(role);
   }
 
-  /**
-   * One issue's timeline reduced to label events (optionally one label), each with its trust verdict. The newest event is
-   * what decides trust, so a timeline longer than the page cap is refused rather than read as if its tail were the end.
-   */
+  /** One issue's timeline reduced to label events (optionally one label) with trust verdicts. The newest event decides, so a timeline past the page cap is refused rather than read as if its tail were the end. */
   async labelEvents(repo: string | undefined, number: number, only?: string): Promise<{ repo: string; number: number; events: LabelEvent[] }> {
     const r = this.target(repo);
     const { owner, name } = r;
@@ -281,8 +238,7 @@ export class Maintainer {
       if (pageEvents.length < 100) break;
     }
     if (page > PAGE_CAP) throw new GitHubRefused(`#${number}'s timeline is longer than ${PAGE_CAP * 100} events, so its latest label event can't be read; refusing to guess`);
-    // The owner approved the issue as it read then: an edit to its title or body since (GitHub's lastEditedAt) withdraws that,
-    // and the owner relabels to approve it again. An unreadable edit time throws, so the caller fails closed.
+    // The owner approved the issue as it read then: a later title/body edit (lastEditedAt) withdraws that until the owner relabels. An unreadable edit time throws (fails closed).
     const build = events.filter((e) => e.label === BUILD_LABEL).at(-1);
     if (build?.action === "labeled" && build.trusted) {
       const res = await this.gh.rest("POST", "/graphql", { query: "query($o:String!,$n:String!,$i:Int!){repository(owner:$o,name:$n){issue(number:$i){lastEditedAt}}}", variables: { o: r.owner, n: r.name, i: number } });
@@ -293,7 +249,6 @@ export class Maintainer {
     return { repo: r.repo, number, events };
   }
 
-  /** The latest event of `label` (the repo's by default), when it is a `labeled` one: the label is currently on the issue. */
   private latestLabel(r: MaintainedRepo, events: LabelEvent[], label = r.fix_label): LabelEvent | undefined {
     const e = events.filter((x) => named(x.label, label)).at(-1);
     return e?.action === "labeled" ? e : undefined;
@@ -308,7 +263,6 @@ export class Maintainer {
     }
   }
 
-  /** Open issues carrying `label` (default the repo's), each with its repo-label event and whether that label is trusted. */
   async issueList(repo: string | undefined, label?: string) {
     const r = this.target(repo);
     const { owner, name } = r;
@@ -339,7 +293,6 @@ export class Maintainer {
     return { repo: r.repo, label: asked, trusted_roles: r.trusted, settings, issues };
   }
 
-  /** Every page of a GET list (capped), as the owner. */
   private async readAll(r: MaintainedRepo, path: string): Promise<any[]> {
     const out: any[] = [];
     for (let page = 1; page <= PAGE_CAP; page++) {
@@ -352,11 +305,7 @@ export class Maintainer {
     return out;
   }
 
-  /**
-   * A repo's open pull requests (all of them: a repo with at least PAGE_CAP pages of open PRs is an error, never a partial list), each with who wrote it (bot, the fleet, or a human) and, for a
-   * human's, the author's latest activity and what is waiting on them. Titles and bodies are a stranger's words and are not
-   * returned. Ship's quiet-PR read (prRepos) is its only caller: `slug` is one of the repos it asked for, already checked.
-   */
+  /** A repo's open PRs (all: PAGE_CAP pages of them is an error, never a partial list), each with its writer (bot, fleet or human) and, for a human's, the author's latest activity and what waits on them. Titles and bodies (a stranger's words) are not returned. Only Ship's quiet-PR read (prRepos) calls it; `slug` is already checked. */
   private async prList(slug: string): Promise<{ repo: string; prs: MaintainerPr[] }> {
     const [owner, name] = slug.split("/") as [string, string];
     const r = { repo: slug, owner, name } as MaintainedRepo;
@@ -407,10 +356,7 @@ export class Maintainer {
     return { repo: r.repo, prs };
   }
 
-  /**
-   * Ship's read: each repo its entries give `quiet_pr_days` (`asked`), that window and its open PRs (one repo's failure is its
-   * `error`). Only repos in `listed` (the listed repos: Ship's and the Maintainer's, and the product repo) are read; any other is refused whole.
-   */
+  /** Ship's read: each repo its entries give `quiet_pr_days` (`asked`), that window and its open PRs (a repo's failure is its `error`). Only `listed` repos (Ship's, the Maintainer's, the product repo) are read; any other is refused whole. */
   async prRepos(asked: unknown, listed: string[]) {
     const ok = (x: unknown): x is { repo: string; quiet_pr_days: number } => !!x && typeof x === "object" && typeof (x as any).repo === "string" && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test((x as any).repo) && Number.isInteger((x as any).quiet_pr_days) && (x as any).quiet_pr_days >= 1;
     if (!Array.isArray(asked) || asked.length > 50 || !asked.every(ok)) throw new GitHubRefused("repos is a list of up to 50 { repo: owner/name, quiet_pr_days }");
@@ -427,7 +373,6 @@ export class Maintainer {
     return { repos: out };
   }
 
-  /** The repository's file list at a ref, capped in entries and depth. */
   async repoTree(repo: string | undefined, ref = "HEAD") {
     const { owner, name, repo: slug } = this.target(repo);
     noDots(ref);
@@ -446,8 +391,7 @@ export class Maintainer {
   /** One file at a ref, base64-decoded; over the byte cap it errors rather than truncating. */
   async repoFile(repo: string | undefined, path: string, ref?: string) {
     const { owner, name, repo: slug } = this.target(repo);
-    // Resolve the ref to a commit first, and read the file at that commit: the contents API's own `sha` is the blob's, which
-    // no caller can resolve as a commit, and a branch could move between the two reads.
+    // Read the file at the resolved commit: the contents API's `sha` is the blob's, which no caller can resolve as a commit, and a branch could move between two reads.
     noDots(path);
     noDots(ref ?? "HEAD");
     const commit = await this.commitSha(owner, name, ref ?? "HEAD");
@@ -461,7 +405,6 @@ export class Maintainer {
     return { repo: slug, path, ref: commit, blob_sha: r.body.sha, size: buf.length, text: buf.toString("utf8") };
   }
 
-  /** The commit a branch, tag, sha or HEAD names, or an error naming the ref and GitHub's answer. */
   private async commitSha(owner: string, name: string, ref: string) {
     const r = await this.gh.rest("GET", `/repos/${owner}/${name}/commits/${encodeURIComponent(ref)}`);
     if (r.status !== 200 || typeof r.body?.sha !== "string") {
@@ -470,10 +413,7 @@ export class Maintainer {
     return r.body.sha as string;
   }
 
-  /**
-   * The issue's current repo label, whether it is a pull request, and, when present, whether its latest label event is
-   * trusted. A pull request shares the issue number and is marked by `pull_request` on the same read.
-   */
+  /** The issue's current repo label, whether it is a PR (shares the number; marked by `pull_request`), and when present whether its latest label event is trusted. */
   private async currentLabel(r: MaintainedRepo, number: number) {
     const res = await this.gh.rest("GET", `/repos/${r.owner}/${r.name}/issues/${number}`);
     if (res.status !== 200) throw new Error(`couldn't read ${r.repo}#${number} (GitHub said ${res.status})`);
@@ -487,7 +427,6 @@ export class Maintainer {
     return { present: true, trusted: Boolean(latest?.trusted), event: latest, labels, pull_request };
   }
 
-  /** Refuses a write on an issue whose current repo label is untrusted. */
   private async assertTrusted(r: MaintainedRepo, number: number) {
     const cur = await this.currentLabel(r, number);
     if (cur.present && !cur.trusted) {
@@ -497,7 +436,6 @@ export class Maintainer {
     return cur;
   }
 
-  /** The comment text with owner data removed; anything the rewrite can't reach refuses it. */
   private scrubbed(r: MaintainedRepo, body: string): string {
     return this.scrubWith(this.termsFor(r), body);
   }
@@ -506,10 +444,7 @@ export class Maintainer {
     return publicText(body, terms, "comment");
   }
 
-  /**
-   * The body `github_issue_comment` posts on `repo`: on a maintained repo it is scrubbed and refused while the issue's repo
-   * label is untrusted; on the product repo it is scrubbed; on any other repo it goes as written.
-   */
+  /** The body `github_issue_comment` posts: scrubbed on maintained and product repos (refused on a maintained one while the issue's repo label is untrusted); as written elsewhere. */
   async commentBody(repo: string, number: number, body: string, product?: string): Promise<string> {
     // A list that can't be read leaves no repo's policy known: nothing goes out unscrubbed.
     if (this.repos instanceof Error) throw new GitHubRefused(`maintainer_repos is invalid: ${this.repos.message}`);
@@ -523,7 +458,6 @@ export class Maintainer {
     return body;
   }
 
-  /** One already-scrubbed comment as the owner. */
   private async postComment(r: MaintainedRepo, number: number, text: string) {
     const res = await this.gh.rest("POST", `/repos/${r.owner}/${r.name}/issues/${number}/comments`, { body: text }, { actor: await this.gh.actorFor({ repo: r.repo }, "issue") });
     // The status rides on the error: a 5xx may still have created the comment (a gateway answered, not GitHub), so it is not a refusal.
@@ -538,10 +472,7 @@ export class Maintainer {
     };
   }
 
-  /**
-   * Add or remove the repo's fix label, `feature-request` or a verdict label (`duplicate`, `invalid`, `fixed`), and nothing else
-   * (`agent-build` is a trusted collaborator's, never this tool's), refusing an issue whose current fix label is untrusted.
-   */
+  /** Adds or removes the repo's fix label, `feature-request` or a verdict label (`duplicate`, `invalid`, `fixed`), nothing else (`agent-build` is a trusted collaborator's), refusing an issue whose current fix label is untrusted. */
   async label(repo: string | undefined, number: number, action: "add" | "remove", label?: string) {
     const r = this.target(repo);
     if (label !== undefined && same(label, BUILD_LABEL)) throw new GitHubRefused(`${BUILD_LABEL} is the owner's label`);
@@ -562,17 +493,14 @@ export class Maintainer {
     return out(true);
   }
 
-  /** The key a posted close note is remembered under: the same call's retry has the same one. */
   private static noteKey(r: MaintainedRepo, number: number, state: "open" | "closed", text: string) {
     return `${r.repo.toLowerCase()}#${number}:${state}:${text}`;
   }
 
-  /** Runs `fn` alone for `key`: a second, overlapping close of the same note waits for the first to finish and then reuses what
-   * the first posted. A waiter that cannot still fit a write in its own tool budget fails as `write_busy` before it starts,
-   * rather than waiting out the first call and then running its reads and its write after its caller was told it failed. */
+  /** Runs `fn` alone per `key`: an overlapping close of the same note waits, then reuses what the first posted. A waiter that can't fit a write in its own tool budget fails as `write_busy` before starting. */
   private async withNoteLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.noteLocks.get(key) ?? Promise.resolve();
-    // No budget (a background or test call) or room for one more attempt: go straight through, as before.
+    // No budget (a background or test call) or room for one more attempt: go straight through.
     if (!prev || writeBudgetDeadline() === undefined) return this.runNoteLock(key, prev, fn);
     const raced = await Promise.race([
       prev.catch(() => {}).then(() => "free" as const),
@@ -586,7 +514,6 @@ export class Maintainer {
     return this.runNoteLock(key, prev, fn);
   }
 
-  /** Queues `fn` behind `prev` for `key` and clears the entry when it is the last one. */
   private async runNoteLock<T>(key: string, prev: Promise<unknown>, fn: () => Promise<T>): Promise<T> {
     const run = prev.catch(() => {}).then(fn);
     const tail = run.catch(() => {});
@@ -598,9 +525,7 @@ export class Maintainer {
     }
   }
 
-  /** Remembers a posted note so a retry posts it once. A confirmed record is forgotten after the short TTL; one whose POST or
-   * state change is still unconfirmed is kept until `retainUntil` (which a refusal's own `until` extends), so a retry inside
-   * the advertised window still finds it. Only a record past both goes, oldest first, and the cap never evicts a live one. */
+  /** Remembers a posted note so a retry posts it once. Confirmed records go after the short TTL; unconfirmed ones are kept until `retainUntil` (a refusal's `until` extends it). The cap never evicts a live one, only records past both, oldest first. */
   private rememberNote(key: string, rec: NoteRecord) {
     this.noted.delete(key);
     this.noted.set(key, rec);
@@ -616,9 +541,7 @@ export class Maintainer {
     }
   }
 
-  /** The issue as GitHub returns it. A read that fails throws, and so does a 200 whose body carries no usable state: that state
-   * decides whether a note is reused and whether the state change is skipped, so guessing it could post a second note, skip a
-   * needed close, or send the PATCH this change means to avoid. */
+  /** The issue as GitHub returns it. A failed read, or a 200 without a usable state, throws: that state decides note reuse and skipping the state change, so guessing could post a second note or skip a needed close. */
   private async issue(r: MaintainedRepo, number: number): Promise<{ state: "open" | "closed"; state_reason?: string | null; pull_request?: unknown }> {
     const res = await this.gh.rest("GET", `/repos/${r.owner}/${r.name}/issues/${number}`);
     if (res.status !== 200) throw new Error(`couldn't read ${r.repo}#${number}'s state (GitHub said ${res.status})`);
@@ -628,13 +551,11 @@ export class Maintainer {
     return { ...res.body, state };
   }
 
-  /** The issue's current state. */
   private async issueState(r: MaintainedRepo, number: number): Promise<string> {
     return (await this.issue(r, number)).state;
   }
 
-  /** Every page of the issue's timeline, refusing one longer than the page cap: a part read could hide a reopen after the
-   * note, which would reuse the note for a new close. */
+  /** Every page of the timeline, refusing one past the page cap: a part read could hide a reopen after the note and reuse it for a new close. */
   private async timeline(r: MaintainedRepo, number: number): Promise<any[]> {
     const events: any[] = [];
     let page = 1;
@@ -671,11 +592,7 @@ export class Maintainer {
     return after.filter((e: any) => e?.event === "reopened").length > (rec.ownReopens ?? 0);
   }
 
-  /**
-   * Whether a note this process posted still stands for this close: a reopen has not happened since, and either the state change
-   * was confirmed and the issue is still in that state, or it was not confirmed (its PATCH may have landed without an answer, so
-   * the retry sends only the state change). Otherwise this is a new close, which posts its own note.
-   */
+  /** Whether a note this process posted still stands for this close: no reopen since, and either the state change was confirmed and the issue is still in that state, or it wasn't (its PATCH may have landed unanswered, so the retry sends only the state change). Otherwise a new close with its own note. */
   private async noteApplies(r: MaintainedRepo, number: number, rec: NoteRecord): Promise<boolean> {
     const state = await this.issueState(r, number);
     if (await this.reopenedAfter(r, number, rec)) return false;
@@ -710,17 +627,13 @@ export class Maintainer {
     }
     const text = note === undefined ? undefined : this.scrubbed(r, note);
     const key = text === undefined ? undefined : Maintainer.noteKey(r, number, state, text);
-    // The note goes once. The decision, the post and the state change run under the key's lock, so an overlapping close of the
-    // same note waits for the first to finish and then reuses it instead of posting a duplicate. A retry of the same call (the
-    // note posted, the state change not confirmed) reuses it too; a close after a reopen posts its own. The record is this
-    // process's own, so no comment on the issue (whose author this can't verify) can suppress a note.
+    // Decision, post and state change run under the key's lock: an overlapping close of the same note waits then reuses it, a retry reuses it too, a close after a reopen posts its own.
     if (key === undefined) {
       await this.assertTrusted(r, number);
       return this.applyState(r, number, state, reason);
     }
     return this.withNoteLock(key, async () => {
-      // The gate is rechecked here, after any wait for another close of the same note: a label that turned untrusted while this
-      // call was queued must stop it before it posts or changes anything.
+      // Rechecked after any wait: a label that turned untrusted while queued must stop the call before it writes.
       await this.assertTrusted(r, number);
       const spec: NoteSpec = { text: text!, state, agent };
       const earlier = this.noted.get(key);
@@ -736,23 +649,19 @@ export class Maintainer {
     });
   }
 
-  /** A fresh marker for one POST attempt, carried in its body and kept in its pending record so a retry can find that exact
-   * comment. It must be new for each attempt: an earlier close of the same note (before a reopen) carries its own marker, and a
-   * later attempt must never take that comment for its own. */
+  /** A fresh marker per POST attempt, carried in the body and the pending record so a retry finds that exact comment. Never reused: an earlier close of the same note (before a reopen) carries its own marker. */
   private static noteMarker(r: MaintainedRepo, number: number, spec: NoteSpec) {
     return createHash("sha256").update(`${r.repo.toLowerCase()}#${number}:${spec.state}:${spec.agent}:${spec.text}:${randomUUID()}`).digest("hex").slice(0, 32);
   }
 
-  /** Every comment on the issue, refusing one longer than the page cap: a part read cannot prove a marker absent, and treating it
-   * as absent would post the note again. */
+  /** Every comment on the issue, refusing one past the page cap: a part read can't prove a marker absent. */
   private async allComments(r: MaintainedRepo, number: number): Promise<any[]> {
     const out: any[] = [];
     let page = 1;
     for (; page <= PAGE_CAP; page++) {
       const res = await this.gh.rest("GET", `/repos/${r.owner}/${r.name}/issues/${number}/comments?per_page=100&page=${page}`);
       if (res.status !== 200) throw new Error(`couldn't read ${r.repo}#${number}'s comments (GitHub said ${res.status})`);
-      // A non-array body is not "no comments": a gateway's 200 with something else would otherwise prove the note absent and
-      // post it a second time. It cannot be read, so it throws like a failed read.
+      // A non-array body is not "no comments": a gateway's 200 would prove the note absent and post it twice, so it throws.
       if (!Array.isArray(res.body)) throw new Error(`${r.repo}#${number}'s comments came back in a shape GitHub doesn't send, so whether the note is on the issue can't be read`);
       const items = res.body as any[];
       out.push(...items);
@@ -762,8 +671,7 @@ export class Maintainer {
     return out;
   }
 
-  /** The comment a marker names, when one is on the issue: a lost POST's answer is reconciled through it rather than posting
-   * the same note a second time. A read that fails or stops at the page cap throws (it cannot prove the note absent). */
+  /** The comment a marker names, if on the issue: a lost POST answer is reconciled through it. A failed or page-capped read throws (can't prove absence). */
   private async findByMarker(r: MaintainedRepo, number: number, marker: string) {
     const tag = `<!-- aidenhq-note:${marker} -->`;
     const comments = await this.allComments(r, number);
@@ -771,13 +679,11 @@ export class Maintainer {
     return hit ? { id: Number(hit.id), url: String(hit.html_url ?? ""), createdAt: String(hit.created_at ?? "") } : undefined;
   }
 
-  /** The body every post of this note carries: the marker that identifies it, then the signed note (which ends with its footer). */
   private static noteBody(spec: NoteSpec, marker: string) {
     return `<!-- aidenhq-note:${marker} -->\n\n${withFooter(spec.text, spec.agent)}`;
   }
 
-  /** Posts this call's note and records it (unconfirmed) before the POST answers, so a retry or an overlapping close reuses it.
-   * A lost POST answer leaves a record with no comment id, and the retry reconciles it by the marker on the issue. */
+  /** Posts the note and records it (unconfirmed) before the POST answers, so a retry or overlapping close reuses it; a lost answer leaves a record without a comment id, reconciled by marker. */
   private async postNote(r: MaintainedRepo, number: number, key: string, spec: NoteSpec): Promise<NoteRecord> {
     const marker = Maintainer.noteMarker(r, number, spec);
     const pending: NoteRecord = {
@@ -798,35 +704,30 @@ export class Maintainer {
       this.rememberNote(key, rec);
       return rec;
     } catch (e) {
-      // The note may or may not have landed (a dropped connection, or a gateway's 5xx on a POST GitHub may have saved). The
-      // pending record stays, so a retry reconciles by its marker first rather than posting a second copy.
+      // The note may have landed (dropped connection, a gateway's 5xx): the pending record stays so a retry reconciles by marker first.
       if (ambiguous(e)) throw new Error("whether the note posted is unknown (the answer was lost); call this again with the same state and note, and this will reuse it if it landed");
       this.noted.delete(key);
       throw e;
     }
   }
 
-  /** Settles a note whose POST answer was lost: the marker's comment is this note if it is on the issue, and only if it is not
-   * does the retry post it. A comment read that fails throws (it cannot prove the note absent). */
+  /** Settles a note whose POST answer was lost: the marker's comment is this note if on the issue; only if absent does the retry post. A failed read throws. */
   private async reconcilePosted(r: MaintainedRepo, number: number, key: string, pending: NoteRecord): Promise<NoteRecord> {
     let known: Awaited<ReturnType<Maintainer["findByMarker"]>>;
     try {
       known = await this.findByMarker(r, number, pending.marker);
     } catch (e) {
-      // Without a complete read the note may be on the issue: posting again could duplicate it, so the outcome stays unresolved.
-      // A typed need keeps its cause and fields (a rate limit keeps its `until`), with the unknown outcome added to its text.
+      // Without a complete read the note may be on the issue: the outcome stays unresolved. A typed need keeps its cause and fields (a rate limit its `until`), the unknown outcome added to its text.
       if (e instanceof GitHubNeed) throw new GitHubNeed(e.need, `${e.message}. Whether the earlier note posted is still unknown, and it can't be checked; read the issue's comments before retrying`);
       throw new Error(`whether the earlier note posted is still unknown, and it can't be checked (${(e as Error).message}); read the issue's comments before retrying`);
     }
-    // A new POST attempt gets its own marker: the earlier attempt's was proven absent, and reusing it could match a comment
-    // from an earlier close of the same note.
+    // A new attempt gets its own marker: the earlier one was proven absent, and reusing it could match a comment from an earlier close of the same note.
     if (!known) return this.postNote(r, number, key, pending.spec);
     const rec: NoteRecord = { ...pending, id: known.id, url: known.url, createdAt: known.createdAt, objects: [`${this.ref(r, number)}/comment/${known.id}`] };
     this.rememberNote(key, rec);
     return rec;
   }
 
-  /** The state change that follows the note, or the only write when there is none. */
   private async applyState(r: MaintainedRepo, number: number, state: "open" | "closed", reason?: "completed" | "not_planned", noteObj?: NoteRecord) {
     const url = noteObj?.url;
     const wanted = reason ?? "completed";
@@ -839,8 +740,7 @@ export class Maintainer {
     try {
       cur = await this.issue(r, number);
     } catch (e) {
-      // Without the read there is no way to know whether the PATCH is needed: fail closed, with the note's outcome added to the
-      // message, rather than guess at the state.
+      // Without the read there's no way to know whether the PATCH is needed: fail closed, the note's outcome added to the message.
       if (e instanceof GitHubNeed) {
         const when = e.need.cause === "rate_limited" ? ` after ${e.need.until}` : "";
         if (e.need.cause === "rate_limited" && e.need.until) this.extendRetention(noteObj, Date.parse(e.need.until));
@@ -925,19 +825,12 @@ export class Maintainer {
     return { repo: r.repo, number, state: res.body.state, state_reason: res.body.state_reason ?? null, ...(noteObj ? { objects: noteObj.objects } : {}) };
   }
 
-  /** Keeps an unconfirmed record at least until `until` (a refusal's advertised reset), so a retry then still finds it. */
   private extendRetention(noteObj: NoteRecord | undefined, until: number) {
     if (!noteObj || !Number.isFinite(until)) return;
     noteObj.retainUntil = Math.max(noteObj.retainUntil, until + Maintainer.NOTED_KEEP_MS);
   }
 
-  /**
-   * The Maintainer's bootstrap read (its watcher's start, a feed gap or resync; `only` names the repos to read, else every listed one): per listed repo, the open issues carrying its
-   * fix label (`issues` duty on), and, with `features` on, those carrying agent-build (`builds`) and the trusted
-   * feature-request ones (`featured`, which the per-author triage cap leaves uncounted). One repo's failure is its `error` and
-   * holds up no other. A label-event read that failed is also an `error`: the bootstrap is retried rather than commit over an
-   * issue it never read. Read-only, no model call.
-   */
+  /** The Maintainer's bootstrap read (watcher start, feed gap or resync; `only` narrows the repos): per listed repo, open issues carrying its fix label (`issues` duty), and with `features` on those carrying agent-build (`builds`) and trusted feature-request ones (`featured`, uncounted by the per-author triage cap). A repo's failure, or an unread label event, is its `error`; the bootstrap is retried rather than commit over an unread issue. Read-only, no model call. */
   async bootstrap(only?: string[]) {
     if (this.repos instanceof Error) throw new GitHubRefused(`maintainer_repos is invalid: ${this.repos.message}`);
     type Read = Awaited<ReturnType<Maintainer["repoSince"]>>;
@@ -966,11 +859,7 @@ export class Maintainer {
     return { repos: out };
   }
 
-  /**
-   * One open issue as the Maintainer's watcher files it, after a feed event named its label: the issue as it stands now, with
-   * its label's latest event and trust verdict (the event's own actor never decides). `issue` is null when the issue is closed,
-   * a pull request, or no longer carries the label. A read that fails throws, so the watcher's batch is redelivered.
-   */
+  /** One open issue as the watcher files it after a feed event named its label: the issue as it stands, its label's latest event and trust verdict (the event's actor never decides). `issue` is null when closed, a PR, or no longer labelled. A failed read throws so the batch is redelivered. */
   async oneIssue(repo: string | undefined, number: number, label?: string) {
     const r = this.target(repo);
     const asked = label ?? r.fix_label;
@@ -992,11 +881,7 @@ export class Maintainer {
     return { repo: r.repo, number, issue: { number, trusted: latest.trusted, labeled_at: latest.created_at, actor: latest.actor ?? latest.app_slug ?? null, created_at: i.created_at, labels: labelNames(i) } };
   }
 
-  /**
-   * One repo's open issues carrying `label` (default the repo's), each with its trust verdict, plus the untrusted and unreadable
-   * ones in `skipped` (`unread`: the label events couldn't be read). Every page is read, and past the page cap the read refuses
-   * rather than guess.
-   */
+  /** A repo's open issues carrying `label` (default the repo's) with trust verdicts, plus untrusted and unreadable ones in `skipped` (`unread`: label events couldn't be read). Past the page cap the read refuses rather than guess. */
   async repoSince(repo: string, label?: string) {
     const r = this.target(repo);
     const asked = label ?? r.fix_label;

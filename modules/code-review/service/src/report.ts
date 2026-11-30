@@ -1,24 +1,18 @@
-// A repo review's report: the verdict and the markdown document (Primer's, and the Reviews page's code_review_report), made by
-// code from the batch's stored reviews, never by a model. Findings stay stored per option observation; display() groups the same
-// lens, file and overlapping lines for the reader only. A per-area option's runs (one per area of the batch's plan) are rolled up as
-// one option: its areas done, the files it confirmed reading over every area's (a failed area's count too), its failed or partial
-// areas and its cost summed; a skill that reports no reads is said as unverified coverage. An area skipped as unchanged since an option's
-// last review (an incremental repo review) is no gap: it is said as unchanged, and the open findings of that last review stay in the report, marked carried over. Repo-derived text (titles, evidence, fix briefs: a model's or a tool's
-// words about the repo's code) is flattened to plain lines, and evidence and the fix prompt go in fences it can't close.
+// A repo review's report: the verdict and the markdown document (Primer's, and the Reviews page's code_review_report), made by code from the batch's stored
+// reviews, never by a model. Findings stay stored per option observation; display() groups the same lens, file and overlapping lines for the reader only. A
+// per-area option's runs are rolled up as one option: areas done, files confirmed read over every area's (a failed area's too), failed or partial areas and cost
+// summed; a skill that reports no reads is said as unverified coverage. An area skipped as unchanged since the option's last review (an incremental repo review)
+// is no gap: said as unchanged, and that review's open findings stay in the report, marked carried over. Repo-derived text (titles, evidence, fix briefs: a
+// model's or a tool's words about the repo's code) is flattened to plain lines, and evidence and the fix prompt go in fences it can't close.
 import type { Finding, Review } from "./seams.ts";
 
 /** Primer's limit is 80,000 characters; the report keeps under it with room for its header. */
 export const REPORT_MAX = 78_000;
 export type Verdict = "blocked" | "concerns" | "incomplete" | "clean";
 export type Shown = Finding & { option: string; lens: string; /** the commit of the earlier review this finding is carried over from */ carried?: string };
-/** `areas`: a per-area option's areas done of its areas; `none`: an option with nothing to review (a stack no area has), no gap. */
 export type Coverage = { ran: string[]; failed: { id: string; why: string }[]; skipped: { id: string; why: string }[]; partial: { id: string; why: string }[]; none: { id: string; why: string }[]; unchanged: { id: string; why: string }[]; areas: Record<string, { done: number; total: number; unchanged?: string }> };
-/** One run of a repo review as the report reads it: its option (the tools run: `tools`, with its tool options), its lens, its end
- * and its review; `area`, a per-area run's (its name and file count); `plan`, the batch's area plan run (its cost only); `none`, a
- * skip with nothing to review; `unchanged`, a run skipped because its files are unchanged since the option's last review of them (that review's commit and
- * time, and its findings in those files). */
+/** One run of a repo review as the report reads it: `options`, the tools run's tool options; `area`, a per-area run's name and file count; `plan`, the area plan run (cost only); `none`, a skip with nothing to review; `unchanged`, a run skipped because its files are unchanged since the option's last review of them (that review's commit, time and findings in those files). */
 export type ReportRun = { option: string; options?: string[]; lens: string | null; status: string; why: string | null; cost_usd: number; review: (Review & { coverage_note?: string }) | null; area?: { name: string; files: number } | null; plan?: true; none?: true; unchanged?: { sha: string; at: string; findings: Finding[] } };
-/** The batch's area plan as the report shows it. */
 export type ReportPlan = { planned_by: string; note: string | null; eligible: number; lines: number; areas: { name: string; count: number; lines: number; tags: string[] }[] };
 export type ReportBatch = { repo: string; sha: string; created: string; runs: ReportRun[]; lensOf: (option: string) => string; plan?: ReportPlan | null };
 
@@ -49,7 +43,6 @@ export function coverageOf(runs: ReportRun[]): Coverage {
     else if (read < eligible) c.partial.push({ id, why: `${read} of ${eligible} eligible files confirmed read${areas}` });
   };
   for (const [id, all] of groups) {
-    // Areas unchanged since the option's last review are no gap and no new work: said as such (the newest of those reviews).
     const same = all.filter((r) => r.unchanged), rs = all.filter((r) => !r.unchanged);
     const since = same.length ? same.map((r) => r.unchanged!).reduce((a, x) => (x.at > a.at ? x : a)) : undefined;
     const sinceWords = since ? `unchanged since ${since.sha.slice(0, 7)} (${since.at.slice(0, 10)})` : "";
@@ -85,7 +78,6 @@ export function coverageOf(runs: ReportRun[]): Coverage {
   return c;
 }
 
-/** The batch's findings, each tagged with the option that found it and its lens. */
 export function findingsOf(b: Pick<ReportBatch, "runs" | "lensOf">): Shown[] {
   return b.runs.flatMap((r) => (r.status === "done" && r.review ? r.review.findings : r.unchanged ? r.unchanged.findings : []).map((f) => {
     const option = f.option ?? r.option;
@@ -110,11 +102,8 @@ export function display(findings: Shown[]) {
   return groups.sort((a, b) => RANK[a.severity]! - RANK[b.severity]!);
 }
 
-/** Repo-derived text as one plain line: no control characters, no angle brackets. */
 const plain = (s: unknown, max: number) => String(s ?? "").replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/[<>]/g, (c) => (c === "<" ? "‹" : "›")).replace(/\s+/g, " ").trim().slice(0, max);
-/** The same for prose the Markdown renders: its punctuation escaped, a link's `://` broken, a line-start marker escaped. */
 const flat = (s: unknown, max: number) => plain(s, max).replace(/[\\`*_{}[\]()#+!|~&]/g, "\\$&").replace(/^([-=>]|\d+[.)])/, "\\$1").replace(/:\/\//g, ":&#8203;//").replace(/\bwww\./gi, "www&#8203;.");
-/** Text in a code fence longer than any backtick run inside it, so it can't close the fence. */
 const fence = (text: string, info = "") => { const f = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1))); return `${f}${info}\n${text}\n${f}`; };
 const usd = (n: number) => `$${n.toFixed(2)}`;
 const LENS_ORDER = ["security", "correctness", "maintainability", "performance", "ui"];
@@ -122,11 +111,7 @@ const LENS_TITLE: Record<string, string> = { ui: "UI" };
 /** A ui improvement's rank (its id is `ui-<rank>`); a rule finding (`ui-rule-<n>`) has none and follows the improvements. */
 const uiRank = (g: { items: Shown[] }) => Number(/^ui-(\d+)$/.exec(g.items[0]!.id)?.[1] ?? Infinity);
 
-/**
- * The report's markdown, at most REPORT_MAX characters: the verdict, findings by lens (most severe first), coverage (failed and
- * skipped options too), cost and a fix prompt to paste into Claude Code or Codex. Too long: nits are left out first (counted),
- * then pre-existing findings, then the least of the important ones; the whole is cut at the limit as a last resort.
- */
+/** The report's markdown, at most REPORT_MAX characters: the verdict, findings by lens (most severe first), coverage, cost and a fix prompt to paste into Claude Code or Codex. Too long: nits are left out first (counted), then pre-existing findings, then the least of the important ones; the whole is cut at the limit as a last resort. */
 export function render(b: ReportBatch): { markdown: string; verdict: Verdict; counts: Record<string, number> } {
   const findings = findingsOf(b);
   const coverage = coverageOf(b.runs);
@@ -138,7 +123,6 @@ export function render(b: ReportBatch): { markdown: string; verdict: Verdict; co
   const cost = b.runs.reduce((n, r) => n + r.cost_usd, 0);
   const entry = (g: (typeof groups)[number]) => {
     const f = g.items[0]!;
-    // A ui finding is placed by page, width, theme and region (its path is the source file it names, or the page).
     if (f.ui) {
       const u = f.ui;
       return [`#### ${flat(f.title, 200)}`, `${g.severity} · \`${plain(u.page, 200).replace(/`/g, "'")}\` · ${u.width}px · ${u.theme}${u.region ? ` · ${flat(u.region, 120)}` : ""} · found by ${g.options.map((o) => flat(o, 80)).join(", ")}`, "",
@@ -167,7 +151,6 @@ export function render(b: ReportBatch): { markdown: string; verdict: Verdict; co
     if (!groups.length) out.push("No findings.", "");
     for (const lens of lenses) {
       out.push(`### ${LENS_TITLE[lens] ?? `${lens[0]!.toUpperCase()}${lens.slice(1)}`}`, "");
-      // The UI section: the improvements ranked, then the rule checks' blocking findings.
       const order = groups.map((_, i) => i).filter((i) => groups[i]!.lens === lens);
       if (lens === "ui") order.sort((a, z) => uiRank(groups[a]!) - uiRank(groups[z]!) || a - z);
       for (const i of order) if (shown[i]) out.push(texts[i]!);
@@ -188,7 +171,6 @@ export function render(b: ReportBatch): { markdown: string; verdict: Verdict; co
       if (p.areas.length > 200) out.push(`- and ${p.areas.length - 200} more`);
     }
     out.push("", "## Cost", "");
-    // Each option's runs summed (every area, every retry), the area plan's own.
     const costs = new Map<string, { usd: number; n: number }>();
     for (const r of b.runs) { const k = r.plan ? "area plan" : r.option, x = costs.get(k) ?? { usd: 0, n: 0 }; costs.set(k, { usd: x.usd + r.cost_usd, n: x.n + (r.area ? 1 : 0) }); }
     for (const [k, x] of costs) out.push(`- ${flat(k, 80)}: ${usd(x.usd)}${x.n > 1 ? ` (${x.n} areas)` : ""}`);
@@ -200,7 +182,6 @@ export function render(b: ReportBatch): { markdown: string; verdict: Verdict; co
         fence((fix.length ? fix : [dropped.important ? "(the important findings didn't fit: they are on the board's Reviews page)" : "(no important findings)"]).join("\n"), "text")].join("\n")), "");
     return out.join("\n");
   };
-  // Each entry's length is known, so the cut is counted, then built once (room kept for the "not shown" line).
   let size = build().length + 200;
   for (const sev of ["nit", "pre_existing", "important"])
     for (let i = groups.length - 1; i >= 0 && size > REPORT_MAX; i--) {

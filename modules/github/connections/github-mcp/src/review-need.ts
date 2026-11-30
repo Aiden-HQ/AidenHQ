@@ -1,15 +1,10 @@
-// What github-mcp's /internal/review/* route answers when its own GitHub call can't serve a post. A need only the owner can
-// fix (client.ts GitHubNeed: restricted, expired, sso, scope, not connected) leaves in the kernel's needs_owner shape
-// (vendor/needs.ts), so the code-review executor carries it out of this process and the one-off summary can name its one fix.
-// A vendor outage or rate limit stays a plain error (never needs_owner: the owner can't fix those). A GitHubRefused, a Zod
-// error or malformed JSON is still the request's own 400.
+// What github-mcp's /internal/review/* route answers when its own GitHub call can't serve a post. A need only the owner can fix (client.ts GitHubNeed) leaves in the kernel's needs_owner shape (vendor/needs.ts); a vendor outage or rate limit stays a plain error, and a GitHubRefused, Zod error or malformed JSON is the request's own 400.
 import { z } from "zod";
 import { GitHubRefused } from "./github.js";
 import { GitHubNeed, needError } from "./client.js";
 
 export type ReviewErrorAnswer = { status: number; body: Record<string, unknown> };
 
-/** The status and body the route sends for an error. */
 export function reviewErrorAnswer(err: unknown): ReviewErrorAnswer {
   if (err instanceof GitHubNeed) {
     const n = err.need, detail = err.message.slice(0, 300);

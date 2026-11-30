@@ -1,8 +1,7 @@
-# Paths the `image-scan` check ignores in one base image (.github/supply-chain/image-scan.ts): files this repo's
-# Dockerfile replaces, or never copies out of a build stage. image-scan builds nothing, so it scans base images as
-# published; without these, a fix made in a RUN step (or a stage only partly copied) would stay red forever.
-# The owner's review of a change to this file is the approval; the check reads it from the base commit, so an entry lands
-# in its own PR before the change that relies on it. Never list a path the image ships as is.
+# Paths the `image-scan` check ignores in one base image (.github/supply-chain/image-scan.ts): files this repo's Dockerfile replaces, or never copies out of a
+# build stage. image-scan builds nothing, so without these a fix made in a RUN step (or a partly copied stage) would stay red forever.
+# The owner's review of a change here is the approval; the check reads it from the base commit, so an entry lands in its own PR before the change
+# that relies on it. Never list a path the image ships as is.
 #
 # One entry per line, in this flow style (other lines are refused):
 #   - { image: <name without tag or digest>, path: /<dir>/<dir or file>[/…], when: <condition>, reason: "…" }
@@ -14,6 +13,6 @@
 #                   stage built on the image runs a command (or an && part, with no ;, | or &) with <text>'s leading
 #                   words and <text>'s last word as one of its arguments, exactly (a last word ending in @ takes an
 #                   exact version: "RUN npm install -g npm@" holds for npm@11.21.2; "RUN rm -rf /a" not for /a-old).
-# This is a tripwire for drift; the owner's review of each Dockerfile is the control.
+# A tripwire for drift; the owner's review of each Dockerfile is the control.
 exceptions:
   - { image: node, path: /usr/local/lib/node_modules/npm/**, when: "RUN npm install -g npm@", reason: "node's bundled npm (vulnerable undici, brace-expansion): the app starter's Dockerfile replaces it with a pinned npm" }
