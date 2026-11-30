@@ -57,7 +57,8 @@ const LAG_MS = 10 * MIN;
 export function feedLag(readers: Reader[], t: number): { key: string; reason: string }[] {
   return readers.flatMap((r) => [
     ...(r.waiting > 0 && age(r.oldest, t) > LAG_MS ? [{ key: r.reader, reason: `${r.reader} hasn't acknowledged ${r.connection} events for ${mins(age(r.oldest, t))} (${r.waiting} waiting${r.read_at ? `; last read ${mins(age(r.read_at, t))} ago` : ""})` }] : []),
-    ...((r.skipped ?? 0) > 0 ? [{ key: `${r.reader}:skipped`, reason: `${r.reader} skipped ${r.skipped} ${r.connection} event range${r.skipped === 1 ? "" : "s"} after its tries: those events were never acknowledged` }] : []),
+    // Keyed by the count, so each further skipped range is its own finding (the count only grows).
+    ...((r.skipped ?? 0) > 0 ? [{ key: `${r.reader}:skipped:${r.skipped}`, reason: `${r.reader} skipped ${r.skipped} ${r.connection} event range${r.skipped === 1 ? "" : "s"} after its tries: those events were never acknowledged` }] : []),
     ...(r.gap && age(r.gap.at, t) < DAY_MS ? [{ key: `${r.reader}:gap`, reason: `${r.reader} missed ${r.connection} events: ${r.gap.why} (${r.gap.at})` }] : []),
   ]);
 }

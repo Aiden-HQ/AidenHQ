@@ -477,9 +477,10 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
   /** The kernel target, in batches: a row leaves only when the kernel answered for its event (a refusal sets it aside, reported). */
   async function drainKernel(kernel: Pick<Kernel, "events">): Promise<number> {
     // The chats stored and not excluded now are the scope the owner approved; stated when it changes, tried again on the next pass when it failed.
-    await kernel.events.scope((q.cps.all() as { id: number }[]).filter((r) => !settings.exclude.has(r.id)).map((r) => String(r.id)));
     let n = 0;
     for (;;) {
+      // Each batch goes only under a scope the kernel holds, stated afresh first (a chat that arrived meanwhile is in it).
+      if (!(await kernel.events.scope((q.cps.all() as { id: number }[]).filter((r) => !settings.exclude.has(r.id)).map((r) => String(r.id))))) return n;
       const rows = q.nextEvents.all() as { seq: number; payload: string }[];
       if (!rows.length || stopped) return n;
       const events = rows.map((r) => JSON.parse(r.payload) as SourceEvent);

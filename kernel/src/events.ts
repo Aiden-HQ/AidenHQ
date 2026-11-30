@@ -189,6 +189,12 @@ export function createEvents(o: {
   }
   const logged = (x: Row): LoggedEvent => ({ connection: x.connection, ...JSON.parse(x.body), seq: x.seq, at: iso(x.at), ...(x.held ? { held: true as const } : {}) });
 
+  /** The run's routine as Paperclip has it now: still active and assigned to this run's agent, or the run reads nothing. */
+  async function stillAssigned(r: Reader, agent: string): Promise<void> {
+    let st: Awaited<ReturnType<typeof o.routine>>;
+    try { st = await o.routine(r.routine!.id); } catch { throw new EventsError(503, "the routine couldn't be read now; try again", RETRY_AFTER_S); }
+    if (st?.status !== "active" || st.assignee !== agent) throw new EventsError(403, "this routine is paused or no longer assigned to this agent");
+  }
   // Live routines: the first append after a quiet spell arms one wake at a fixed deadline, so a burst lands in one run.
   let armed: ReturnType<typeof setTimeout> | undefined, waking = false, sweeping = false, closed = false;
   const spent = new Map<string, { bytes: number; rows: number }>();
@@ -310,6 +316,8 @@ export function createEvents(o: {
      * past the original sees it at its new seq). Code readers had the held original and skip it.
      */
     async deliver(ev: SourceEvent): Promise<void> {
+      // Before activation the summon pump keeps the hand-back and tries again (its readers don't exist yet).
+      if (!active) throw new EventsError(503, "the event log is starting", INACTIVE_RETRY_S);
       const release = REOFFER;
       const { connection: _c, ...rest } = ev;
       await store.append([{ connection: ev.connection, resource: ev.resource, id: ev.id, object: ev.object ?? ev.id, kind: ev.kind, author: ev.author ?? null, bot: ev.bot === true, held: false, release, body: JSON.stringify(rest), at: now() }]);
@@ -398,6 +406,7 @@ export function createEvents(o: {
       const key = g ? g.reader.replace(/^routine:/, "") : job.routine ?? "";
       const r = key ? routineReader(key) : undefined;
       if (!r || r.routine!.agent !== job.agent) throw new EventsError(403, "this run isn't an event routine's");
+      await stillAssigned(r, job.agent);
       const cur = await row(r);
       if (!g) {
         const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
@@ -428,6 +437,8 @@ export function createEvents(o: {
       const g = await store.call<RangeRow | undefined>("range.byTask", { task: job.task });
       if (!g || g.state !== "fired") throw new EventsError(409, "this run holds no events to acknowledge");
       const r = routineReader(g.reader.replace(/^routine:/, ""));
+      // No live check here: work a run finished is recorded even if its routine was paused or reassigned meanwhile (reads are
+      // what that check guards), so it isn't delivered again.
       if (!r || r.routine!.agent !== job.agent) throw new EventsError(403, "this run isn't the routine's");
       if (!Number.isInteger(through) || through > g.served) throw new EventsError(422, `ack at most the last page's next (${g.served})`);
       return { acked: (await store.call<RangeRow>("range.ack", { id: g.id, through })).acked };

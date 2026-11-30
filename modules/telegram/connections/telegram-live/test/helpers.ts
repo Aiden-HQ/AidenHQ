@@ -113,7 +113,7 @@ export function fakeKernel() {
         json: { results: batch.map((e, index) => { if (k.refuse.has(e.id)) return { index, refused: "bad" }; if (k.ids.includes(e.id)) return { id: e.id, duplicate: true }; k.ids.push(e.id); k.sent.push(e); return { id: e.id, seq: k.ids.length }; }) },
       };
     },
-    scope: async (r: string[] | "*") => void k.scopes.push(r as string[]),
+    scope: async (r: string[] | "*") => (k.scopes.push(r as string[]), true),
   };
   return Object.assign(k, { events: events as any });
 }

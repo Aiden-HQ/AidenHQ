@@ -468,7 +468,7 @@ const minAgo = (m) => new Date(NOW - m * 60_000).toISOString();
 
 test("feedLag flags a routine reader behind and a skipped range", () => {
   const old = minAgo(30);
-  assert.deepEqual(feedLag([{ reader: "routine:slack-triage", connection: "slack", waiting: 5, oldest: old, read_at: old, after: 1, skipped: 1 }], NOW).map((x) => x.key), ["routine:slack-triage", "routine:slack-triage:skipped"]);
+  assert.deepEqual(feedLag([{ reader: "routine:slack-triage", connection: "slack", waiting: 5, oldest: old, read_at: old, after: 1, skipped: 1 }], NOW).map((x) => x.key), ["routine:slack-triage", "routine:slack-triage:skipped:1"]);
   assert.deepEqual(feedLag([{ reader: "module:ship:github", connection: "github", waiting: 0, oldest: null, read_at: old, after: 9, gap: { at: minAgo(60), why: "rows pruned past its cursor" } }], NOW).map((x) => x.key), ["module:ship:github:gap"]);
   assert.deepEqual(feedLag([{ reader: "module:ship:github", connection: "github", waiting: 3, oldest: minAgo(2), read_at: old, after: 9 }], NOW), []);
 });
