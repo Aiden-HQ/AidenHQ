@@ -28,8 +28,8 @@ import type { JudgeRoles, JudgeTool } from "./aidenhq-sdk/judge.ts";
 export { MAX_DIFF } from "./aidenhq-sdk/judge.ts";
 /** A delegated chain (the task and its parent's request) is long text: whole up to this, never cut mid-sentence by a tighter cap. */
 const MAX_CHAIN = 24_000;
-/** A member's PR title and body (the github planner cuts the body to 6,000 characters). */
-const MAX_MEMBER_TEXT = 8_000;
+/** A member's PR title and body (the github planner cuts each PR's body to 3,000 characters, so a batch of eight fits). */
+const MAX_MEMBER_TEXT = 24_000;
 /**
  * The task's comments as the model reads them (markComments): the kernel keeps whole newest ones under 14,000 characters, and
  * the marks code adds stay within this, so the fence never cuts one (markComments drops whole oldest ones past it).
@@ -602,7 +602,7 @@ async function judge({ card, diff, tool_call: sentToolCall, files = { list: [], 
   const change = rolled && all.includes(rolled) ? `${all.slice(0, all.indexOf(rolled))}${all.slice(all.indexOf(rolled) + rolled.length)}`.replace(/\n{3,}/g, "\n\n").trim() : all;
   const list = files.list ?? [];
   const view = toolCall ? { diff: "", files: "", rest: [] as string[] } : changeView(change, list);
-  const promptArgs = { policy, card, diff: view.diff, full: change, rest: view.rest, files: view.files, leftOut: toolCall ? [] : files.leftOut ?? [], chain, comments: markComments(comments) ?? "", productCommits: rolled, ...(card.action === "merge" && memberText ? { memberText } : {}) };
+  const promptArgs = { policy, card, diff: view.diff, full: change, rest: view.rest, files: view.files, leftOut: toolCall ? [] : files.leftOut ?? [], chain, comments: markComments(comments) ?? "", productCommits: rolled, ...(memberText ? { memberText } : {}) };
   // The tool answers are part of what the reviewer read, so a quote from one (`diff`, `read_file`, `grep`) is kept: a large
   // change's offending line is read there, never inline.
   const seen: string[] = [];

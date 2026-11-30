@@ -449,7 +449,7 @@ export function createService(o: Options) {
   /** A repo member's own PR title and body for the reviewer (never commit messages, which any contributor may write): their stated reason. */
   async function memberTextOf(slug: string, number: number, pr: any): Promise<string | undefined> {
     if ((await flow.kindOf(pr.user?.login, pr.author_association, slug, { number, body: String(pr.body ?? "") })) !== "owner") return undefined;
-    return `${slug}#${number} by ${String(pr.user?.login ?? "")}\nTitle: ${String(pr.title ?? "")}\n\n${String(pr.body ?? "").slice(0, 6000)}`;
+    return `${slug}#${number} by ${String(pr.user?.login ?? "")}\nTitle: ${String(pr.title ?? "")}\n\n${String(pr.body ?? "").slice(0, 3000)}`;
   }
   async function stateFor(kind: string, a: any, requester?: PlanRequest["requester"], task?: string) {
     // The Platform Engineer's line: a requester holding the platform-engineer role (the kernel's record of who asked, never the
