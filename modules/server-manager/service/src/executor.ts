@@ -9,7 +9,7 @@ import { readMachines, type Machine } from "./config.ts";
 import { runPatch, revalidate, StalePatch, type PatchArgs, type PatchOutcome } from "./execute.ts";
 import { ConsentStore, inWindow, pendingId, readRebootState, rebootAndProve, RebootLocked } from "./reboot.ts";
 import { withConnection, type Keys, type SshMachine, type Transport } from "./ssh.ts";
-import type { Executor, ExecuteRequest, PlanRequest, PlanResult } from "./aidenhq-sdk/executor.ts";
+import type { Executor, ExecuteRequest, PlanRequest, PlanResult } from "@aidenhq/sdk/executor";
 import { detect, downloadEstimate, parseOsRelease, parseSimulatedUpgrade } from "./apt.ts";
 import { parseDf, READ } from "./status.ts";
 import * as apt from "./apt.ts";

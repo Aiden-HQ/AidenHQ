@@ -20,7 +20,7 @@ import { createPairing, handlePairingDm } from "./pair.js";
 import { openStore } from "./store.js";
 import { postMessage, transportSend, type SlackConfig } from "./send.js";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
-import { serveExecutor } from "./aidenhq-sdk/executor.js";
+import { serveExecutor } from "@aidenhq/sdk/executor";
 import { SourceStore } from "@aidenhq/sdk/source-store";
 import { primaryTeam, replayQueue, slackApi as relayApi, slackTee, startGapSync, type Workspaces } from "./sources.js";
 import { attest, postedByAgent, relayWrites, summon, SummonError } from "./summon.js";

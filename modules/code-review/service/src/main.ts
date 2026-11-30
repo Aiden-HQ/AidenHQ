@@ -9,7 +9,7 @@ import { factEmitter, kernelClient } from "./aidenhq-sdk/kernel-client.ts";
 import { githubReview, githubSource, kernelCodeHost, kernelPoster, kernelRunner, reviewExecutor } from "./adapters.ts";
 import { loadCatalog } from "./catalog.ts";
 import { primerPublisher } from "./primer-client.ts";
-import { serveExecutor } from "./aidenhq-sdk/executor.ts";
+import { serveExecutor } from "@aidenhq/sdk/executor";
 import { handler } from "./api.ts";
 import { readConfig } from "./config.ts";
 import { createEngine } from "./engine.ts";

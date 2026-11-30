@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { KernelClient } from "./aidenhq-sdk/kernel-client.ts";
 import { withoutInstanceDetails } from "./aidenhq-sdk/instance-details.ts";
-import type { Executor } from "./aidenhq-sdk/executor.ts";
+import type { Executor } from "@aidenhq/sdk/executor";
 import type { CodeHost, Permission, Posted, Poster, PrComment, PrSource, PullRequest, Review, ReviewRunner, ReviewSpec, RunResult, Status, Thread } from "./seams.ts";
 
 /** This module's write kinds (module.yaml writes), executed by this service through github-mcp's review routes. */

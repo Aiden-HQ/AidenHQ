@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
-import { serveExecutor } from "./aidenhq-sdk/executor.ts";
+import { serveExecutor } from "@aidenhq/sdk/executor";
 import { createMcp, pageHtml, serveMcp } from "./mcp.ts";
 import { StatusStore } from "./status-store.ts";
 import { checkOne, configTools, inventoryOf } from "./tools.ts";
