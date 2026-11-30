@@ -51,8 +51,9 @@ events instead of polling.
   `check_run.completed`, `status`, `push` and `github.resync`. Everything a consumer keys on is in a small flat `data` object
   (head, number, state, `author_kind`, `member`); a stranger's words are `text`, clipped at 2,000 characters.
 - **Durable.** A pass saves snapshots, cursors and the new events (an outbox) in one atomic write (`/cache/feed.json`), then sends
-  them to the kernel (`POST /v1/events`) oldest first; no answer or `5xx` retries next pass, a refusal (`422`) is dropped and
-  recorded. A repo's first read, or one whose state was lost, emits only `github.resync`: each consumer re-reads that repo.
+  them to the kernel (`POST /v1/events`, in batches of up to 500) oldest first through the shared sender; an event leaves the
+  outbox only once the kernel answered for it, so no answer, `429` or `5xx` retries next pass, and an event the kernel refuses
+  is dropped and recorded. The watched repos are stated as the source's scope (`PUT /v1/events/scope`). A repo's first read, or one whose state was lost, emits only `github.resync`: each consumer re-reads that repo.
 - **Delivery.** The kernel appends events that a module subscribes to into `event_log` (kept 3 days) beside routines' own
   delivery. A module declares `subscribes: github: { kinds, resources }` in its `module.yaml` (the declaration is the grant;
   `resources` is a setting path or `"*"`) and reads `GET /v1/events/log?connection=github&after=<seq>` with its own committed
