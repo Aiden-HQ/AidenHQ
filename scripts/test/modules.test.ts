@@ -177,7 +177,7 @@ test("H4: a module can't take another's network or service name (a link network'
     writeFileSync(join(dir, "modules/marketplace.json"), JSON.stringify(m));
   };
   const img = `image: "example.com/acme/x:1@sha256:${"b".repeat(64)}"`;
-  writeFileSync(join(dir, "modules/a/module.yaml"), readFileSync(join(dir, "modules/a/module.yaml"), "utf8").replace("      data: [\"a:/data\"]", "      data: [\"a:/data\"]\n      egress: true"));
+  writeFileSync(join(dir, "modules/a/module.yaml"), readFileSync(join(dir, "modules/a/module.yaml"), "utf8").replace("      data: [ \"a:/data\" ]", "      data: [ \"a:/data\" ]\n      egress: true"));
   add("a-egress", `services:\n  run:\n    srv: { ${img} }\n`);
   assert.throws(() => compile(dir, finst(["a", "a-egress"])), /module a-egress: its network aidenhq-mod-a-egress is already a's/);
   add("glean-board", ""); // an empty module named like another's link network

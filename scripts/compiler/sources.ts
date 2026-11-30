@@ -501,20 +501,20 @@ const fetched = (w: Where, f: Fetch, deadline: number) => {
 
 /**
  * Every third-party marketplace's listing (instance.yaml `marketplaces:`, never the official one), read at its pinned sha
- * outside the install graph: each module's module.yaml and its agents' AGENTS.md frontmatter, nothing run. Cached by the
+ * outside the install graph: each module's module.yaml (its agents' entries carry their identity), nothing run. Cached by the
  * marketplace's pin (`<cacheDir>/browse/<hash>.json`, the whole listing); the modules the instance installs are left out
  * after reading, so installing one never refetches. A broken entry is skipped with a warning; a marketplace that can't be
- * read is skipped whole. Never throws. `teammate(text, where)`: the compiler's reader of an AGENTS.md (the teammate block
+ * read is skipped whole. Never throws. `teammate(entry, where)`: the compiler's reader of an agent's module.yaml entry (the teammate block
  * checked, third-party caps applied): undefined for an agent that isn't a teammate, a throw drops that teammate.
  */
-export function browseMarketplaces(instance: Dict, f: Fetch & { parse: (s: string) => unknown }, warn: (msg: string) => void, teammate: (agentsMd: string, where: string) => Omit<BrowseTeammate, "key" | "department"> | undefined): BrowseEntry[] {
+export function browseMarketplaces(instance: Dict, f: Fetch & { parse: (s: string) => unknown }, warn: (msg: string) => void, teammate: (entry: Dict, where: string) => Omit<BrowseTeammate, "key" | "department"> | undefined): BrowseEntry[] {
   let mkts: { name: string; at: Where }[];
   try { mkts = marketplacesOf(instance).filter((m) => m.name !== OFFICIAL); } catch { return []; } // remoteModules reports a bad list
   const wanted = wantedRemote(instance);
   const until = Date.now() + BROWSE_BUDGET_MS;
   const out: BrowseEntry[] = [];
   for (const { name: mkt, at } of mkts) {
-    const file = join(f.cacheDir, "browse", `${hash(`v2|${at.url}|${at.path}|${at.sha}`)}.json`);
+    const file = join(f.cacheDir, "browse", `${hash(`v3|${at.url}|${at.path}|${at.sha}`)}.json`);
     let listing: BrowseEntry[] | undefined;
     let entries: { name: string; source: unknown; listed?: Listed }[];
     if (existsSync(file)) try { listing = JSON.parse(readFileSync(file, "utf8")); } catch { listing = undefined; }
@@ -545,7 +545,7 @@ export function browseMarketplaces(instance: Dict, f: Fetch & { parse: (s: strin
             const md = join(root, "agents", key, "AGENTS.md");
             if (!AGENT_KEY.test(key) || !existsSync(md) || !realpathSync(md).startsWith(realpathSync(root) + sep)) { if (!AGENT_KEY.test(key) || existsSync(md)) warn(`${where}: not listed (a plain agent key whose AGENTS.md is inside the module)`); continue; }
             try {
-              const t = teammate(readFileSync(md, "utf8"), where);
+              const t = teammate(isMap(entry) ? entry : {}, where);
               const dept = isMap(entry) && typeof entry.department === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(entry.department) ? entry.department : "general";
               if (t) teammates.push({ key, ...t, department: dept });
             } catch (err) {

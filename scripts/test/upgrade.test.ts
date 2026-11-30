@@ -71,7 +71,7 @@ test("V1: an instance upgrades onto local modules: memory once, compile, and rou
   assert.match(facts[0].src, /^migration:[0-9a-f]{40}$/);
 
   // Compile: identity is module.yaml's, so the handbook's frontmatter is refused until the move strips it.
-  assert.throws(() => compile(product, dir), /review-chaser: a local agent's AGENTS.md has no frontmatter: identity is in module.yaml/);
+  assert.throws(() => compile(product, dir), /agent review-chaser: its AGENTS.md has no frontmatter: identity is in module.yaml/);
   write("modules/review-chaser/agents/review-chaser/AGENTS.md", "# Review Chaser\n\nYou chase reviews.\n");
   const c = compile(product, dir).paperclip;
   // Under quiet start a local routine starts active, a library routine too even when it runs as a product agent; a product
@@ -136,8 +136,8 @@ test("V1: an instance upgrades onto local modules: memory once, compile, and rou
   write("instance.yaml", YAML.stringify({ ...inst, overrides: { routines: { "lib-brief": { schedules: [...brief.schedules, { schedule: "at 7:35", label: "soon" }] } } } }));
   assert.throws(() => compile(product, dir), /routine lib-brief: its schedules together run every 5 minutes/);
   write("instance.yaml", YAML.stringify(inst));
-  write("modules/library/module.yaml", YAML.stringify({ name: "library", description: "x", routines: {}, roles: { declares: ["fleet-admin"] } }));
-  assert.throws(() => compile(product, dir), /local module library: roles isn't allowed/);
+  write("modules/library/module.yaml", YAML.stringify({ name: "library", description: "x", routines: {}, roles: { requests: ["kernel.apply"] } }));
+  assert.throws(() => compile(product, dir), /module library: roles\.requests: kernel\.apply is the product's own/);
   write("modules/library/module.yaml", YAML.stringify({ name: "library", description: "x" }));
   write("agents/y/agent.yaml", "name: Y\n");
   assert.throws(() => compile(product, dir), /agents\/y\/agent\.yaml: an owner-built agent is a local module now/);

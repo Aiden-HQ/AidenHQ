@@ -6,6 +6,9 @@
 //   GET  /v1/agents            (module token) every agent's key, roles, profile and the fields setup records for it, never its tools
 //   POST /c/<connection>/mcp   (run or module token) the tool proxy (proxy.ts)
 //   ANY  /v1/cp/agent/<path>   (module token + caller assertion) cp.ts; a status change to done passes the finish gate
+//   POST /v1/builds/app        (a module with role kernel.app-build) {app, service, context, dockerfile, commit}: one service image of a local module's app
+//                              (apps.modules.yaml `source: instance`) built in a build box from the instance at that app's pin
+//                              (local-images.ts ensureContextImage) -> {image}; anything but such an app's own context is refused
 //   POST /v1/compile/check     (a module with role kernel.apply) {product, instance?, pin?}: does the instance at that commit (its
 //                              main by default), pinned to `pin` (product, by default), compile against `product`? The apply's own
 //                              staged compile, read-only (compile-check.ts): {ok} or {ok: false, error: the compiler's first message}
@@ -264,6 +267,7 @@ export const ROUTES = [
   { method: "POST", path: "/v1/validate", auth: "board" },
   { method: "POST", path: "/v1/stop", auth: "board" },
   { method: "POST", path: "/v1/compile/check", auth: "module" },
+  { method: "POST", path: "/v1/builds/app", auth: "module" },
   { method: "POST", path: "/v1/routing/:op", auth: "module+assertion" },
   { method: "POST", path: "/v1/settings/agent", auth: "module+assertion" },
   { method: "POST", path: "/v1/memory/:op", auth: "module+assertion" },
@@ -372,7 +376,7 @@ function flowRead(flow: Flow, p: URLSearchParams) {
   return flow.summary({ since, to, by: by as By, scope: p.get("scope")?.slice(0, 100) || undefined, journey: p.get("insights")?.slice(0, 100) || undefined });
 }
 
-export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, log = () => {} }: {
+export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
   /** Projects (projects.ts): a code host's new PR fills in its task's project. */
@@ -456,6 +460,8 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
   settingsChange?: ((task: unknown, changes: unknown, session?: unknown) => Promise<unknown>) & { asAgent?: (requester: Requester, task: string, changes: unknown, module: string, o?: { tool?: string; why?: unknown }) => Promise<unknown>;
     /** The Library (settings-change.ts): an entry's install plan, and the owner's install bound to it. */
     libraryPlan?: (entry: unknown, settings?: unknown) => Promise<unknown>; install?: (task: unknown, b: Record<string, unknown>, credential?: unknown) => Promise<unknown> };
+  /** A local module's app service image, built in a build box (main.ts appBuild over local-images.ts ensureContextImage). */
+  appBuild?: (b: Record<string, unknown>) => Promise<{ image: string }>;
   /** The release train's compile preflight (compile-check.ts): a product commit compiled against the instance's main. */
   compileCheck?: (b: { product?: unknown; instance?: unknown; pin?: unknown }) => Promise<{ ok: boolean; error?: string }>;
   /** The routing learning loop (routing-tune.ts). */
@@ -836,6 +842,15 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           const b = await json(req, 200_000);
           if (typeof b.module !== "string" || !/^[a-z][a-z0-9-]{0,62}$/.test(b.module) || !b.settings || typeof b.settings !== "object" || Array.isArray(b.settings)) throw fail(400, "bad_request", "send {module, settings}");
           return send(res, 200, await validate(b.module, { settings: b.settings as Record<string, unknown> }));
+        }
+        case "POST /v1/builds/app": {
+          // apps-mcp deploying a local module's app (role kernel.app-build): the kernel checks the request names that app's own context.
+          const w = await moduleOf(req);
+          if (!w.roles.includes("kernel.app-build")) throw fail(403, "forbidden", `${w.module} may not build app images (role kernel.app-build)`);
+          if (!appBuild) throw fail(503, "unavailable", "local app builds are off");
+          const b = await json(req);
+          // 400: not this app's build; 422: the commit's own build failed; 503 (anything else): the host can't build now.
+          try { return send(res, 200, await appBuild(b)); } catch (e) { const status = (e as { status?: number }).status ?? 503; return send(res, status, { error: { code: status, type: status === 400 ? "bad_request" : status === 422 ? "build_failed" : "unavailable", message: String((e as Error).message).slice(0, 500) } }); }
         }
         case "POST /v1/compile/check": {
           // A module with kernel.apply (the release train's code host) asks whether the instance as it stands compiles against

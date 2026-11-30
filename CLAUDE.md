@@ -112,7 +112,7 @@ before changing code.
 
 One line per pair: when the left changes, update the right in the same PR (the rules live on the right; don't restate them).
 
-- The teammate block or agent fields (`scripts/modules.ts` `teammateOf`, `LOCAL_AGENT_FIELDS`) → `modules/teammates.md`,
+- The teammate block or an agent's identity fields (`scripts/modules.ts` `teammateOf`, the agents loop in `compile`) → `modules/teammates.md`,
   `docs/configuration.md` "teammate", `modules/agent-builder/` (the Architect's `AGENTS.md`, its skills,
   `modules/agent-builder/templates/README.md` and every template).
 - Routine fields (`trial`, `event`, schedules) or catalog/browse rows (`config/modules.json`) → `docs/configuration.md`,

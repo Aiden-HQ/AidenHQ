@@ -1,4 +1,4 @@
 name: runnerheartbeat
 description: runnerheartbeat
 agents:
-  eng: { profile: engineer, heartbeat: true }
+  eng: { name: Eng, title: T, description: A fixture agent., profile: engineer, heartbeat: true }

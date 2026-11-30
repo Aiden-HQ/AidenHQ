@@ -39,7 +39,7 @@ export function instanceRefusal(instance: string | undefined, args: unknown): Ve
   return { decision: "reject", code: "instance_repo", reason: `${instance} is the instance repo: only an apply writes there, never a session`, model: "kernel/code" };
 }
 
-export type Schema = { type?: string; properties?: { [k: string]: Schema }; required?: string[]; additionalProperties?: boolean; enum?: unknown[]; pattern?: string; minLength?: number; maxLength?: number; items?: Schema; minItems?: number; maxItems?: number; minimum?: number; maximum?: number; exclusiveMinimum?: number };
+export type Schema = { type?: string; description?: string; properties?: { [k: string]: Schema }; required?: string[]; additionalProperties?: boolean; enum?: unknown[]; pattern?: string; minLength?: number; maxLength?: number; items?: Schema; minItems?: number; maxItems?: number; minimum?: number; maximum?: number; exclusiveMinimum?: number };
 /** The target fields a head-bound kind can bind to: what it acts on, per target, instead of its whole plan. */
 export type Bind = "repo" | "ref" | "commit";
 /**
@@ -92,7 +92,7 @@ export function validate(s: Schema, v: unknown, at = "args"): void {
   }
   if (type === "object") {
     const o = v as { [k: string]: unknown };
-    for (const k of s.required ?? []) if (o[k] === undefined) bad(`needs ${k}`);
+    for (const k of s.required ?? []) if (o[k] === undefined) bad(`needs ${k}${s.properties?.[k]?.description ? ` (${s.properties[k]!.description})` : ""}`);
     for (const [k, x] of Object.entries(o)) {
       if (s.properties?.[k]) validate(s.properties[k], x, `${at}.${k}`);
       else if (s.additionalProperties === false) bad(`has no field ${k}`);
