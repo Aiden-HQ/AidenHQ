@@ -21,7 +21,7 @@ import YAML from "yaml";
 const NOT_LINUX = process.platform !== "linux" && "needs flock(1), absent on macOS";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const REAL = ["ops/apply-config.sh", "ops/apply-config-work.sh", "ops/host-metrics.sh", "ops/lib/apply-lock.sh", "ops/lib/build-cache.sh", "ops/lib/bun.sh", "ops/lib/ci-runner-enabled.sh", "ops/lib/generations.sh", "ops/lib/progress.sh", "ops/rollback.sh", "scripts/compiler/data-version.ts", "scripts/imports.ts"];
+const REAL = ["ops/apply-config.sh", "ops/apply-config-work.sh", "ops/host-metrics.sh", "ops/lib/apply-lock.sh", "ops/lib/build-cache.sh", "ops/lib/bun.sh", "ops/lib/ci-runner-enabled.sh", "ops/lib/generations.sh", "ops/lib/progress.sh", "ops/prune-docker-containers.sh", "ops/rollback.sh", "scripts/compiler/data-version.ts", "scripts/imports.ts"];
 
 const exe = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); chmodSync(file, 0o755); };
 /** A product tree from before this change also has no restoreRunnerTemplate: drop the function and both calls, as the real
@@ -140,7 +140,9 @@ echo "compose: recreated what moved"
 };
 const BINS = {
   // With ctrl/badrestore a module data restore (genRestore's container) fails.
-  docker: `#!/usr/bin/env bash\nprintf 'docker %s\\n' "$*" >> "$CALLS"\ncase "$*" in run*.restore-*) [ -f "$CTRL/badrestore" ] && exit 1 ;; esac\n[ "$1" = run ] && exec node "$(dirname "$0")/docker-run.mjs" "\${@:2}"\ncase "$*" in *"config -q"*) grep -q badcompose compose.modules.next.yaml && exit 1 ;; "compose build") [ -f "$CTRL/badbuild" ] && exit 1 ;; *"config --format json"*) printf '{"services":{"svc":{"image":"svc:local","build":{"context":"%s/svc","dockerfile":"Dockerfile"}}}}\\n' "$PWD" ;; esac\nexit 0\n`,
+  // `system df` reports one row (Images) whose size drops by ctrl/df-reclaim-bytes after each reclaim, so the before/after
+  // read the reclaim records on the generation can be exercised; every other call is the no-op above.
+  docker: `#!/usr/bin/env bash\nprintf 'docker %s\\n' "$*" >> "$CALLS"\ncase "$*" in run*.restore-*) [ -f "$CTRL/badrestore" ] && exit 1 ;; esac\n[ "$1" = run ] && exec node "$(dirname "$0")/docker-run.mjs" "\${@:2}"\nif [ "$1" = system ] && [ "$2" = df ]; then\n  [ -f "$CTRL/df-fail" ] && exit 1\n  n=$(cat "$CTRL/df-reclaims" 2>/dev/null || echo 0)\n  step=$(cat "$CTRL/df-reclaim-bytes" 2>/dev/null || echo 0)\n  bytes=$(( 10000000000 - n * step ))\n  printf '{"Type":"Images","TotalCount":"3","Active":"1","Size":"%sGB","Reclaimable":"0B"}\\n' "$(awk -v b="$bytes" 'BEGIN{printf "%.1f", b / 1000000000}')"\n  if [ -f "$CTRL/df-count" ]; then echo $((n + 1)) > "$CTRL/df-reclaims"; else : > "$CTRL/df-count"; fi\n  exit 0\nfi\ncase "$*" in *"config -q"*) grep -q badcompose compose.modules.next.yaml && exit 1 ;; "compose build") [ -f "$CTRL/badbuild" ] && exit 1 ;; *"config --format json"*) printf '{"services":{"svc":{"image":"svc:local","build":{"context":"%s/svc","dockerfile":"Dockerfile"}}}}\\n' "$PWD" ;; esac\nexit 0\n`,
   // docker run [--rm] [-i] [--network x] [-v host:ctr[:ro]]... [-e K=V]... image cmd...: cmd on the host, container paths mapped.
   "docker-run.mjs": `import { spawnSync } from "node:child_process";
 const a = process.argv.slice(2), vols = [], env = {};
@@ -313,6 +315,83 @@ test("a first apply seeds the running pair as the last known good, validates, sw
   const board = YAML.parse(readFileSync(join(repo, "compose.yaml"), "utf8")).services.board.volumes.find((v) => String(v).endsWith(":/generations:ro"));
   assert.ok(board, "the board mounts the generations mirror");
   assert.match(board, /\/board:\/generations:ro$/, `the mirror's directory, not the file: ${board}`);
+});
+
+// AidenHQ#2295: three applies that each failed an image build left ~10 GB of layers and cache with nothing at apply time to
+// reclaim them (the only prunes ran at the end of a successful switch). The reclaim now runs after EVERY apply: on a refused
+// apply it still runs the builder and image prunes and the one-off sweep, records what it freed on the generation, and leaves
+// the apply refused (exit 1) exactly as before.
+test("a refused apply runs the reclaim (both builder prunes, the image prune and the one-off sweep) and is still refused", async () => {
+  const w = world();
+  w.commitInstance(w.p1, "broken: true\n");
+  const r = await w.run();
+  assert.notEqual(r.status, 0, r.out);
+  const g = w.gens().at(-1);
+  assert.equal(g.health, "refused", "the generation is still refused");
+  const calls = w.calls();
+  assert.match(calls, /^docker builder prune -f --max-used-space \d+GB$/m, calls);
+  assert.match(calls, /^docker builder prune -f --keep-storage \d+GB$/m, calls);
+  assert.match(calls, /^docker image prune -af --filter until=48h --filter label!=aidenhq\.keep=true$/m, calls);
+  // The one-off sweep (ops/prune-docker-containers.sh) runs the same way: its first docker call lists the labelled one-offs.
+  assert.match(calls, /^docker ps -aq --filter label=aidenhq\.oneoff=1$/m, "the one-off container sweep runs too");
+  // The refusal ran the reclaim even though it never switched: the reclaim calls come after the refusal's reason in the log.
+  assert.match(readFileSync(w.d("state/apply-2.log"), "utf8"), /reclaim: freed/);
+  assert.equal(typeof g.reclaimed_bytes, "number", "the generation row carries a plain byte count");
+});
+
+// The reclaimed_bytes field: docker system df is read before and after the reclaim, and the difference is what the
+// generation's line records (0 when a read is unreadable, never a guess).
+test("the reclaim records on the generation how many bytes docker system df shows it freed", async () => {
+  const w = world();
+  writeFileSync(w.d("ctrl/df-reclaim-bytes"), "1500000000\n"); // the fake's df drops 1.5 GB per reclaim
+  const r = await w.run();
+  assert.equal(r.status, 0, r.out);
+  const g = w.gens().at(-1);
+  assert.equal(g.health, "good");
+  assert.equal(g.reclaimed_bytes, 1500000000, `recorded on the good generation: ${JSON.stringify(g)}`);
+  // A read that fails leaves the field 0 (a bounded read, never a guess), and the apply is still good.
+  const w2 = world();
+  writeFileSync(w2.d("ctrl/df-fail"), "");
+  const r2 = await w2.run();
+  assert.equal(r2.status, 0, r2.out);
+  assert.equal(w2.gens().at(-1).reclaimed_bytes, 0, "an unreadable df records 0, not a guess");
+});
+
+// The generation-artifact retention: apply-<n>.log/.baseline and local-builds/<n>.json are pruned for generations other
+// than the current pin, the last known good, and the two generations before it; the running apply's own log is never removed.
+test("generation artifacts keep the current pin, the LKG and the two before it, and drop older refused generations", async () => {
+  const w = world();
+  const state = w.d("state");
+  const write = (f, t = "x\n") => writeFileSync(join(state, f), t);
+  const artifacts = (n) => [`apply-${n}.log`, `apply-${n}.baseline`, `local-builds/${n}.json`];
+  // A product/instance pair other than this apply's, so it is not read as "already applied" and the run appends its own
+  // generation (8) instead of short-circuiting.
+  const old = { product: "a".repeat(40), instance: "b".repeat(40) };
+  const rows = [
+    { n: 1, at: "t", ...old, health: "refused" },
+    { n: 2, at: "t", ...old, health: "good" },
+    { n: 3, at: "t", ...old, health: "good" },
+    { n: 4, at: "t", ...old, health: "refused" },
+    { n: 5, at: "t", ...old, health: "good" },
+    { n: 6, at: "t", ...old, health: "good" },
+  ];
+  writeFileSync(join(state, "generations.jsonl"), rows.map((x) => JSON.stringify(x)).join("\n") + "\n");
+  mkdirSync(join(state, "local-builds"), { recursive: true });
+  for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9]) for (const f of artifacts(n)) write(f);
+  const r = await w.run();
+  assert.equal(r.status, 0, r.out);
+  const gens = w.gens();
+  const present = (f) => existsSync(join(state, f));
+  // The window the apply's own prune kept: the current pin (newest non-refused), the newest good (the LKG) and the two
+  // generations before it, plus the generation this run is writing (the newest).
+  const current = gens.filter((g) => g.health !== "refused").at(-1).n;
+  const lkg = gens.filter((g) => g.health === "good").at(-1).n;
+  const window = new Set([current, lkg, ...gens.filter((g) => g.n < lkg).slice(-2).map((g) => g.n), gens.at(-1).n]);
+  for (const g of gens) for (const f of artifacts(g.n)) assert.equal(present(f), window.has(g.n), `${f} (generation ${g.n}, ${g.health})`);
+  // Spelled out: the seeded refused generations 1 and 4 are outside the window and their logs, baselines and local-builds
+  // copies are gone (the leak AidenHQ#2295: nothing used to remove them); the newer generations' files are kept.
+  for (const n of [1, 4]) for (const f of artifacts(n)) assert.ok(!present(f), `pruned: ${f}`);
+  for (const n of [6, lkg, current]) for (const f of artifacts(n)) assert.ok(present(f), `kept: ${f}`);
 });
 
 // A refused generation's reason is what fleet_generation_status shows the Steward (the log stays on the host), so it must
