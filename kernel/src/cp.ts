@@ -426,13 +426,20 @@ const BOARD_MAX_BODY = 16 * 1024 * 1024;
 /** A batch read's limits: levels of children walked, tasks below the roots, comments kept per task, reads in flight. */
 const BATCH_DEPTH = 8, BATCH_TASKS = 400, BATCH_COMMENTS = 10, BATCH_PARALLEL = 8;
 const BATCH_STATUS = "backlog,todo,in_progress,in_review,blocked,done,cancelled";
+/**
+ * One deadline for the whole batch, not one per read: a supported tree (400 tasks, the control plane's six issue-list reads in
+ * flight at two seconds each) takes a couple of minutes, and a per-read 60 s cut it short. The board's own client waits
+ * `TREE_TIMEOUT_MS` (services/board/src/paperclip.ts), a little longer, so a batch that runs out of time still answers it.
+ */
+const BATCH_BUDGET_MS = 240_000, BATCH_READ_MS = 60_000;
 
 export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, observe, facts, ownerFiled = () => {}, reopened = () => {}, log = () => {} }: { /** A task the owner filed on the board (admission.ts reads it: platform authority). */ ownerFiled?: (task: string) => void; /** A task a signed-in admin moved to todo (idle.ts reopened: its agent's own wait is due now). */ reopened?: (task: string) => void; /** The fact log: the owner's comments are recorded here, whichever agents are polled. */ facts?: Facts; controlUrl: string; key: () => string; fetch?: typeof globalThis.fetch; observe?: (issue: { id: string }, actor: string) => Promise<void>; log?: (msg: string, f?: Record<string, unknown>) => void }) {
   /**
    * POST /v1/cp/tasks {company, ids, depth?, comments?}: the sub-tasks of each id and of theirs down `depth` levels (default 1),
    * and the newest `comments` comments (default 0) of every task found below the ids, in one read for a page that would
    * otherwise make one per task. `{children: {<id>: issues}, comments: {<id>: comments, oldest first}, truncated}`; the reads
-   * to the control plane run a few at a time.
+   * to the control plane run a few at a time, under one deadline for the whole batch. A board that disconnects stops it: the
+   * remaining reads are never issued into the shared issue-list queue.
    */
   async function tasks(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const chunks: Buffer[] = [];
@@ -446,26 +453,42 @@ export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, obser
       || !Number.isInteger(depth) || (depth as number) < 0 || (depth as number) > BATCH_DEPTH || !Number.isInteger(keep) || (keep as number) < 0 || (keep as number) > BATCH_COMMENTS)
       throw fail(400, "bad_request", `send {company, ids: [task ids], depth?: 0-${BATCH_DEPTH}, comments?: 0-${BATCH_COMMENTS}}`);
     const roots = [...new Set(b.ids as string[])], company = b.company;
+    // The batch's one deadline, and the board's connection: a disconnect (res "close" before the answer is written) aborts every
+    // read in flight and stops the next ones, so an abandoned traversal never holds the shared issue-list queue.
+    const deadline = Date.now() + BATCH_BUDGET_MS;
+    const gone = new AbortController();
+    const stop = () => gone.abort();
+    res.on?.("close", stop);
+    const outOfTime = () => Date.now() >= deadline;
     const read = async (path: string): Promise<unknown[]> => {
-      const r = await fetch(new URL(path, controlUrl), { signal: AbortSignal.timeout(60_000), headers: { authorization: `Bearer ${key()}`, accept: "application/json" } });
+      const left = deadline - Date.now();
+      const signal = AbortSignal.any([gone.signal, AbortSignal.timeout(Math.max(1, Math.min(BATCH_READ_MS, left)))]);
+      const r = await fetch(new URL(path, controlUrl), { signal, headers: { authorization: `Bearer ${key()}`, accept: "application/json" } });
       if (!r.ok) throw fail(r.status === 404 ? 404 : 502, "upstream", `the control plane answered ${r.status} for ${path.split("?")[0]}`);
       return JSON.parse((await capped(r)).toString("utf8")) as unknown[];
     };
-    // The reads of one level, BATCH_PARALLEL at a time.
+    let truncated = false;
+    // The reads of one level, BATCH_PARALLEL at a time; it stops at the deadline (the answer says `truncated`) and at once when the board left.
     const each = async <T>(items: string[], f: (x: string) => Promise<T>): Promise<T[]> => {
       const out: T[] = [];
-      for (let i = 0; i < items.length; i += BATCH_PARALLEL) out.push(...(await Promise.all(items.slice(i, i + BATCH_PARALLEL).map(f))));
+      for (let i = 0; i < items.length; i += BATCH_PARALLEL) {
+        if (gone.signal.aborted) return out;
+        if (outOfTime()) { truncated = true; return out; }
+        out.push(...(await Promise.all(items.slice(i, i + BATCH_PARALLEL).map(f))));
+      }
       return out;
     };
     const children: Record<string, unknown[]> = {}, seen = new Set(roots);
-    let level = roots, truncated = false;
+    let level = roots;
     for (let d = 0; d < (depth as number) && level.length; d++) {
-      // The asked tasks' own lists must read; a deeper list that fails leaves its branch out and marks the answer `truncated`; a comment preview that fails is left out.
-      const lists = await each(level, async (parent) => (await read(`/api/companies/${company}/issues?${new URLSearchParams({ parentId: parent, status: BATCH_STATUS, limit: "200" })}`).catch((e) => { if (d === 0) throw e; truncated = true; return []; })).filter((i) => (i as { parentId?: unknown }).parentId === parent));
+      // The asked tasks' own lists must read; a deeper list that fails leaves its branch out and marks the answer `truncated`; a comment preview that fails is left out. A read the deadline or the board cut short is not an upstream failure.
+      const lists = await each(level, async (parent) => (await read(`/api/companies/${company}/issues?${new URLSearchParams({ parentId: parent, status: BATCH_STATUS, limit: "200" })}`).catch((e) => { if (d === 0 && !gone.signal.aborted && !outOfTime()) throw e; truncated = true; return []; })).filter((i) => (i as { parentId?: unknown }).parentId === parent));
+      if (gone.signal.aborted) return;
+      if (lists.length < level.length) truncated = true;
       const next: string[] = [];
       level.forEach((parent, i) => {
         // Only the tasks admitted under the cap are returned.
-        children[parent] = (lists[i]! as { id: string }[]).filter((k) => {
+        children[parent] = ((lists[i] ?? []) as { id: string }[]).filter((k) => {
           if (seen.has(k.id)) return true;
           if (seen.size - roots.length >= BATCH_TASKS) return (truncated = true), false;
           seen.add(k.id);
@@ -476,12 +499,17 @@ export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, obser
       level = next;
     }
     const comments: Record<string, unknown[]> = {};
-    if (keep) {
+    if (keep && !gone.signal.aborted) {
       const below = [...seen].filter((t) => !roots.includes(t));
       // The newest BATCH_COMMENTS are read, so deleted rows don't hide an older live comment; the newest `keep` live ones are kept.
       const lists = await each(below, async (t) => (await read(`/api/issues/${encodeURIComponent(t)}/comments?order=desc&limit=${BATCH_COMMENTS}`).catch(() => [])) as { createdAt?: string; deletedAt?: unknown }[]);
-      below.forEach((t, i) => { comments[t] = lists[i]!.filter((c) => !c.deletedAt).sort((x, y) => (y.createdAt ?? "").localeCompare(x.createdAt ?? "")).slice(0, keep).reverse(); });
+      if (gone.signal.aborted) return;
+      if (lists.length < below.length) truncated = true;
+      below.forEach((t, i) => { comments[t] = (lists[i] ?? []).filter((c) => !c.deletedAt).sort((x, y) => (y.createdAt ?? "").localeCompare(x.createdAt ?? "")).slice(0, keep as number).reverse(); });
     }
+    if (gone.signal.aborted) return;
+    res.off?.("close", stop);
+    if (outOfTime()) truncated = true;
     const out = Buffer.from(JSON.stringify({ children, comments, truncated }));
     res.writeHead(200, { "content-type": "application/json", "content-length": out.length }).end(out);
   }

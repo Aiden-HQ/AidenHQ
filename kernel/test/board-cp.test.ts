@@ -94,3 +94,25 @@ test("the board's batch read: sub-tasks down the asked levels and the newest com
   for (const bad of [{ ids: ["t0"] }, { company: "co-1", ids: "t0" }, { company: "co-1", ids: ["../x"] }, { company: "co-1", ids: [], depth: 99 }, { company: "co-1", ids: [], comments: 11 }])
     await assert.rejects(ask(bad), /send \{company/);
 });
+
+test("the board's batch read stops when the board disconnects: no read is issued after the answer's client leaves", async () => {
+  const { createBoardCp } = await import("../src/cp.ts");
+  const { Readable, PassThrough } = await import("node:stream");
+  // t0 holds 40 sub-tasks: more than one BATCH_PARALLEL batch of reads.
+  const kids = Array.from({ length: 40 }, (_, n) => ({ id: `k${n}`, parentId: "t0" }));
+  let issued = 0;
+  const fetch = async (url: string | URL) => {
+    issued++;
+    await new Promise((r) => setTimeout(r, 5));
+    return new Response(JSON.stringify(kids.filter((k) => new URL(String(url)).searchParams.get("parentId") === "t0")), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const cp = createBoardCp({ controlUrl: "http://cp", key: () => "k", fetch: fetch as never });
+  // A response the board's connection closed: "close" fires as the first batch's reads are still in flight.
+  const res = Object.assign(new PassThrough(), { writeHead: () => ({ end: () => {} }), end: () => {} });
+  const req = Readable.from([Buffer.from(JSON.stringify({ company: "co-1", ids: ["t0"], depth: 1 }))]) as never;
+  const run = cp(req, res as never, "tasks", "/tasks", "");
+  setTimeout(() => res.emit("close"), 2);
+  await run;
+  // The first batch of 8 reads went out; the rest were never issued into the shared queue.
+  assert.ok(issued <= 8, `issued ${issued} reads after the board left`);
+});

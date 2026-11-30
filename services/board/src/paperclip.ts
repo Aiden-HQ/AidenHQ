@@ -126,6 +126,8 @@ export interface Listed {
   incomplete: boolean;
 }
 
+/** How long the board waits for the kernel's one batch tree read: a little past the kernel's own deadline (kernel/src/cp.ts BATCH_BUDGET_MS). */
+const TREE_TIMEOUT_MS = 270_000;
 /** The closed issues the snapshot keeps: those updated in the last 48 hours (the board's Done window). */
 export const CLOSED_WINDOW_MS = 48 * 3_600_000;
 /** A read reaches the snapshot as it is for this long; then one incremental read (`changedSince`) brings it up to date. */
@@ -186,9 +188,13 @@ export class Paperclip {
    * `load`, kept for `ttlMs` after it lands; callers that ask while it is on its way share it (several routes and open
    * boards ask for the same lists at once). A failure is never kept.
    */
-  private cached<T>(key: string, ttlMs: number, load: () => Promise<T>): Promise<T> {
+  private cached<T>(key: string, ttlMs: number, load: () => Promise<T>, join?: () => Promise<T>): Promise<T> {
     const hit = this.cache.get(key);
-    if (hit && (!hit.done || Date.now() - hit.at < ttlMs)) return hit.value as Promise<T>;
+    // A read that may be aborted by its caller's browser is shared only from the cache once it landed: a caller that joins it while
+    // it is on its way gets `join`'s own copy, so one disconnect never fails another's tree.
+    if (hit && hit.done && Date.now() - hit.at < ttlMs) return hit.value as Promise<T>;
+    if (hit && !hit.done && !join) return hit.value as Promise<T>;
+    if (hit && !hit.done && join) return join();
     const entry = { at: Date.now(), done: false, value: undefined as unknown as Promise<unknown> };
     entry.value = load().then(
       (v) => ((entry.at = Date.now()), (entry.done = true), v),
@@ -327,12 +333,13 @@ export class Paperclip {
   /**
    * The sub-tasks of `ids` and of theirs down `depth` levels, and the newest `comments` comments of every task found below
    * them, in one kernel read (kernel/src/cp.ts: one call for a page, not one per task). `children` has an entry for each task
-   * whose sub-tasks were read; `comments` is oldest first.
+   * whose sub-tasks were read; `comments` is oldest first. `signal` (a request's own) aborts the read when the browser leaves:
+   * it rides only the call that starts the read, never one that joins the kept promise (that caller's browser is still there).
    */
-  tree(ids: string[], depth = 1, comments = 0): Promise<{ children: Map<string, Issue[]>; comments: Map<string, Comment[]>; truncated: boolean }> {
+  tree(ids: string[], depth = 1, comments = 0, signal?: AbortSignal): Promise<{ children: Map<string, Issue[]>; comments: Map<string, Comment[]>; truncated: boolean }> {
     // Kept briefly (the task drawer polls) and dropped by any write of the board's own, at its start and its end.
     this.forgetTrees(true);
-    return this.cached(`tree:${ids.join(",")}:${depth}:${comments}`, 5_000, () => this.readTree(ids, depth, comments));
+    return this.cached(`tree:${ids.join(",")}:${depth}:${comments}`, 5_000, () => this.readTree(ids, depth, comments, signal), () => this.readTree(ids, depth, comments));
   }
 
   /** The kept trees go: a write was made or finished (also those past their time, which nothing else removes). */
@@ -340,9 +347,12 @@ export class Paperclip {
     for (const [k, v] of this.cache) if (k.startsWith("tree:") && (!expiredOnly || (v.done && Date.now() - v.at >= 5_000))) this.cache.delete(k);
   }
 
-  private async readTree(ids: string[], depth: number, comments: number): Promise<{ children: Map<string, Issue[]>; comments: Map<string, Comment[]>; truncated: boolean }> {
+  private async readTree(ids: string[], depth: number, comments: number, signal?: AbortSignal): Promise<{ children: Map<string, Issue[]>; comments: Map<string, Comment[]>; truncated: boolean }> {
+    // The kernel walks the whole tree under one deadline (kernel/src/cp.ts BATCH_BUDGET_MS): the board waits a little longer than
+    // that for the one answer, not 60 s for the read, so a supported tree (400 tasks, six lists in flight) still arrives.
+    const timeout = AbortSignal.timeout(TREE_TIMEOUT_MS);
     const res = await this.fetchImpl(new URL("/v1/cp/tasks", this.kernelUrl), {
-      method: "POST", signal: AbortSignal.timeout(60_000),
+      method: "POST", signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
       headers: { authorization: `Bearer ${this.key}`, "content-type": "application/json" },
       body: JSON.stringify({ company: this.companyId, ids, depth, comments }),
     });
