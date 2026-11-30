@@ -1,6 +1,6 @@
 // Shared sources (docs/design/sources.md): the writer side. Each source writer (slack-live,
-// github, jira, ops-mcp for meetings, google-workspace for docs) logs in to the warehouse as src_<source>, owns schema src_<source> (ops/warehouse-sources.sh
-// creates both) and writes through this: typed upserts that keep first_seen_at, bump src_meta.seq on any difference and
+// github, jira, ops-mcp for meetings, google-workspace for docs) logs in to the warehouse as src_<source>, owns schema src_<source> (its module's
+// warehouse.sources entry; apps-mcp creates both) and writes through this: typed upserts that keep first_seen_at, bump src_meta.seq on any difference and
 // log tracked-field changes, a baseline flag for first syncs, per-scope sync state, and one src_meta.ingest_run per pass.
 // No LLM anywhere: ingest is code.
 //

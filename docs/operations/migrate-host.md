@@ -418,8 +418,7 @@ task links and the app links people have.
    - compiles;
    - installs and starts the kernel (the model gateway and jobs);
    - runs `docker compose up -d --build`, against the restored data;
-   - runs `paperclip-setup.ts`;
-   - runs `ops/warehouse-sources.sh`, which skips while the warehouse is down.
+   - runs `paperclip-setup.ts`.
 2. Install and enable the same user units the old host had:
 
    ```sh
@@ -438,7 +437,7 @@ task links and the app links people have.
    ops/app-deploy.sh deploy warehouse
    ```
 
-   Then deploy each app in `apps.yaml`, and run `ops/warehouse-sources.sh` again.
+   Then deploy each app in `apps.yaml`. apps-mcp sets up the source roles and schemas once the warehouse runs.
 4. Check everything:
    - `scripts/healthcheck.sh`: all `ok`.
    - `scripts/verify-security.sh`: passes.
