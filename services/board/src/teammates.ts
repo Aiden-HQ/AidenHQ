@@ -196,15 +196,16 @@ export function createTeammates(d: TeammatesDeps) {
           const r = id ? await d.pc.routine(id) : undefined;
           if (r?.status === "paused") { await setRoutinePaused(d.pc, r, false); resumed.push(key); }
         }
-        d.store.setMeta(`${STARTED}${row.ref}`, new Date(now()).toISOString());
+        // Started once everything below ran: a trial launch that fails leaves it open, so the start can be retried.
+        const started = <T,>(r: T): T => (d.store.setMeta(`${STARTED}${row.ref}`, new Date(now()).toISOString()), r);
         const runnable = p.trials.filter((t) => liveId(t.key));
-        if (trial === false || !runnable.length) return { resumed, trials: [] };
+        if (trial === false || !runnable.length) return started({ resumed, trials: [] });
         // One trial per teammate: the reservation is set once (of two calls only one wins); a rerun only when it failed.
         const mkey = `trial:${row.ref}`;
         let t: Trial = { at: new Date(now()).toISOString(), attempt: 1, runs: {} };
         if (!d.store.claimMeta(mkey, JSON.stringify(t))) {
           const was = trialOf(row.ref)!;
-          if ((await stateOf(was, runnable.length)) !== "failed") return { resumed, trials: [] };
+          if ((await stateOf(was, runnable.length)) !== "failed") return started({ resumed, trials: [] });
           // Only routines whose run failed (or never recorded one) go again: a run that succeeded or still runs is kept, so the
           // owner's data is never read twice. A failed run means a new attempt (a new idempotency key); with none, the same
           // attempt again, so Paperclip's key dedupes any run it already accepted.
@@ -222,7 +223,7 @@ export function createTeammates(d: TeammatesDeps) {
           if (run?.linkedIssueId) { t.runs[r.key] = run.linkedIssueId; d.store.setMeta(mkey, JSON.stringify(t)); }
           trials.push(r.key);
         }
-        return { resumed, trials };
+        return started({ resumed, trials });
       },
     },
     {
@@ -247,16 +248,18 @@ export function createTeammates(d: TeammatesDeps) {
     },
   ];
 
-  /** The teammate Get started offers first: the one with the lowest `first` (hired or not), else the first by job of those not on the team. Listed
-   * modules only: a marketplace's browse row is the owner's choice on the hiring page. */
-  async function recommended(): Promise<HireRow | null> {
+  /** The teammate Get started offers first: `prefer` (the one the owner started), else the lowest `first` (hired or not), else the first by job of
+   * those not on the team. Listed modules only: a marketplace's browse row is the owner's choice on the hiring page. */
+  async function recommended(prefer?: string): Promise<HireRow | null> {
     const list = (await rows()).filter((r) => !r.browse) as (HireRow & { first?: number })[];
+    const chosen = prefer ? list.find((r) => r.ref === prefer) : undefined;
     const ranked = list.filter((r) => r.first).sort((a, b) => a.first! - b.first!);
-    const row = ranked[0] ?? list.filter((r) => !r.onTeam).sort((a, b) => a.job.localeCompare(b.job))[0];
+    const row = chosen ?? ranked[0] ?? list.filter((r) => !r.onTeam).sort((a, b) => a.job.localeCompare(b.job))[0];
     return row ? (({ first: _f, ...r }) => r)(row) : null;
   }
-  /** Whether the teammate's start ran (routines resumed, its trial reserved or none to run): Get started's item is done then. */
-  const startedOf = (ref: string) => Boolean(d.store.meta(`${STARTED}${ref}`)) || trialOf(ref) !== undefined;
+  /** Whether the teammate's start ran to the end (routines resumed, its trial launched or none to run): Get started's item is done then;
+   * a launch that failed leaves it open, with the start to retry. */
+  const startedOf = (ref: string) => Boolean(d.store.meta(`${STARTED}${ref}`));
   /** Where the teammate's first look stands: none until its start ran, then its trial's state. */
   async function lookOf(row: HireRow): Promise<TrialState> {
     const t = trialOf(row.ref);

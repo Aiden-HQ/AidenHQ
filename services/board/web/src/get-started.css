@@ -79,3 +79,4 @@
   .gs-tip { flex-wrap: wrap; }
   .gs-tip-text { flex-basis: 100%; }
 }
+.gs-done-skipped { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 4px; }

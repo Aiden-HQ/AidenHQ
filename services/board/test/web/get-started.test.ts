@@ -42,6 +42,12 @@ describe("Home without a model", () => {
     expect(el.querySelector(".gs-ask")?.textContent).toContain("Connect a model first");
     expect(el.querySelector<HTMLAnchorElement>(".gs-ask a")?.getAttribute("href")).toMatch(/\/setup\/model$|#\/settings\/model$/);
     expect(box.value).toContain("What can you help me with");
+    // Edited words survive a trip to the model step and back (a draft kept until sent).
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "My own question");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(localStorage.getItem("draft:home-ask")).toBe("My own question");
   });
 
   it("is a one-line summary once nothing is left, and Dismiss is kept", async () => {

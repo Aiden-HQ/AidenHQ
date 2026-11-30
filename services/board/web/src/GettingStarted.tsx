@@ -50,7 +50,6 @@ const Check = () => (
 /** The Get started card while anything is left, a one-line summary (with Dismiss) once nothing is, and nothing after Dismiss. */
 export function GetStartedCard({ gs, reload, act, onSignIn }: { gs: GetStartedView; reload: () => Promise<unknown>; act: Act; onSignIn: () => void }) {
   const [error, setError] = useState("");
-  const [saved, setSaved] = useState<Set<GetStartedStep>>(new Set());
   const run = async (f: () => Promise<unknown>) => {
     setError("");
     try {
@@ -59,29 +58,36 @@ export function GetStartedCard({ gs, reload, act, onSignIn }: { gs: GetStartedVi
       setError((e as Error).message);
     }
   };
-  const steps = gs.steps.map((s) => (saved.has(s.id) ? { ...s, state: "done" as const } : s));
+  const steps = gs.steps;
   const firstTodo = steps.find((s) => s.state === "todo")?.id;
   const [open, setOpen] = useState<GetStartedStep | null | undefined>(undefined);
   // The first item left is open until the owner opens another.
   const shown = open === undefined ? firstTodo ?? null : open;
   if (gs.phase === "hidden") return null;
   const done = steps.filter((s) => s.state === "done").length;
-  if (gs.phase === "done")
+  if (gs.phase === "done") {
+    const skipped = steps.filter((x) => x.state === "skipped");
     return (
       <section className="gs-card gs-done enter" aria-label="Get started">
         <span className="gs-done-mark" aria-hidden><Check /></span>
         <div className="gs-done-text">
           <b>You're set up</b>
           <span>{summary(gs)}</span>
+          {skipped.length > 0 && (
+            <span className="gs-done-skipped">
+              {skipped.map((x) => <Button key={x.id} variant="quiet" size="sm" onClick={() => void run(() => act({ action: "skip", step: x.id as Exclude<GetStartedStep, "model">, skipped: false }))}>Set up: {titleOf(x.id, gs)}</Button>)}
+            </span>
+          )}
         </div>
         <Button variant="quiet" onClick={() => void run(() => act({ action: "dismiss" }))}>Dismiss</Button>
       </section>
     );
+  }
   const body = (id: GetStartedStep): ReactNode => {
     if (id === "model") return <ModelItem gs={gs} />;
     if (id === "key") return <KeyItem />;
     if (id === "teammate") return gs.teammate && <TeammateItem t={gs.teammate} modelReady={gs.model.ready} reload={reload} act={act} onSignIn={onSignIn} run={run} />;
-    return <ReachItem gs={gs} onSaved={() => setSaved((s) => new Set(s).add("reach"))} reload={reload} onSignIn={onSignIn} />;
+    return <ReachItem gs={gs} reload={reload} onSignIn={onSignIn} />;
   };
   return (
     <section className="gs-card enter" aria-label="Get started">
@@ -207,12 +213,16 @@ type Reach = "channel-telegram" | "slack" | "board";
 type Test = { busy: boolean; sent?: boolean; reason?: string };
 
 /** Where the team reaches the owner: Telegram, Slack or the board alone. A channel that is set up gets a test message the moment it is picked. */
-function ReachItem({ gs, onSaved, reload, onSignIn }: { gs: GetStartedView; onSaved: () => void; reload: () => Promise<unknown>; onSignIn: () => void }) {
+function ReachItem({ gs, reload, onSignIn }: { gs: GetStartedView; reload: () => Promise<unknown>; onSignIn: () => void }) {
   const current = gs.reach.transports;
   const [pick, setPick] = useState<Reach>(() => (!gs.reach.set ? "channel-telegram" : current.length === 0 ? "board" : current[0] === "slack" ? "slack" : "channel-telegram"));
   const [flows, setFlows] = useState<SetupFlowView[] | null>(null);
   const [tests, setTests] = useState<Partial<Record<Reach, Test>>>({});
   const [saving, setSaving] = useState(false);
+  // Filed, not yet applied: the item is done when the compiled setting says so (read again every few seconds meanwhile).
+  const [applying, setApplying] = useState(false);
+  // The owner picked a channel (or asked for the test): only then does a message go out.
+  const [chosen, setChosen] = useState(false);
   const [error, setError] = useState("");
   const readFlows = useCallback(() => api.setupFlows().then((r) => setFlows(r.flows), (e) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message))), [onSignIn]);
   useEffect(() => void readFlows(), [readFlows]);
@@ -232,12 +242,18 @@ function ReachItem({ gs, onSaved, reload, onSignIn }: { gs: GetStartedView; onSa
       set({ busy: false, sent: false, reason: (e as Error).message });
     }
   }, [onSignIn]);
-  // The test goes out by itself, once per channel, as soon as the channel is ready.
+  // The test goes out by itself, once per channel, as soon as the owner has picked it and it is ready.
   useEffect(() => {
-    if (pick === "board" || !ready || tried.current.has(pick)) return;
+    if (!chosen || pick === "board" || !ready || tried.current.has(pick)) return;
     tried.current.add(pick);
     void send(pick);
-  }, [pick, ready, send]);
+  }, [chosen, pick, ready, send]);
+  useEffect(() => {
+    if (!applying || gs.reach.set) return;
+    const t = setInterval(() => void reload(), 3_000);
+    return () => clearInterval(t);
+  }, [applying, gs.reach.set, reload]);
+  const choose = (to: Reach) => (setPick(to), setChosen(true));
   const title = pick === "slack" ? "Slack" : "Telegram";
   const save = async () => {
     setSaving(true);
@@ -246,7 +262,7 @@ function ReachItem({ gs, onSaved, reload, onSignIn }: { gs: GetStartedView; onSa
       const want = pick === "board" ? [] : [pick, ...current.filter((x) => x !== pick)];
       const change: SettingChange = { kind: "setting", key: "notify_transports", value: want };
       await api.changeSettings([change]);
-      onSaved();
+      setApplying(true);
       void reload();
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
@@ -258,21 +274,23 @@ function ReachItem({ gs, onSaved, reload, onSignIn }: { gs: GetStartedView; onSa
     <>
       <p className="gs-text">Your morning brief and anything that needs you arrive here, with buttons to decide in one tap. Everything also shows on this board.</p>
       <div className="gs-options" role="radiogroup" aria-label="Where your team reaches you">
-        <OptionCard type="radio" name="reach" value="channel-telegram" checked={pick === "channel-telegram"} onChange={() => setPick("channel-telegram")} title="Telegram" badge={<Tag tone="ok">Recommended</Tag>} sub="Brief and one-tap decisions in a chat." />
-        <OptionCard type="radio" name="reach" value="slack" checked={pick === "slack"} onChange={() => setPick("slack")} title="Slack" sub="A direct message from AidenHQ in your Slack." />
-        <OptionCard type="radio" name="reach" value="board" checked={pick === "board"} onChange={() => setPick("board")} title="Board only" sub="Nothing is pushed; check Home when you want." />
+        <OptionCard type="radio" name="reach" value="channel-telegram" checked={pick === "channel-telegram"} onChange={() => choose("channel-telegram")} title="Telegram" badge={<Tag tone="ok">Recommended</Tag>} sub="Brief and one-tap decisions in a chat." />
+        <OptionCard type="radio" name="reach" value="slack" checked={pick === "slack"} onChange={() => choose("slack")} title="Slack" sub="A direct message from AidenHQ in your Slack." />
+        <OptionCard type="radio" name="reach" value="board" checked={pick === "board"} onChange={() => choose("board")} title="Board only" sub="Nothing is pushed; check Home when you want." />
       </div>
       {pick === "channel-telegram" && flow && !ready && <div className="gs-flow"><SetupFlow key={pick} inline module={pick} onDone={() => void readFlows()} onSignIn={onSignIn} /></div>}
       {pick === "slack" && !ready && <p className="gs-text">Slack messages come from your own Slack app. <a href="#/setup/slack">Set it up</a>, then come back here.</p>}
-      {pick !== "board" && ready && (
+      {pick !== "board" && ready && !chosen && <p className="gs-text"><Button size="sm" onClick={() => setChosen(true)}>Send a test message</Button></p>}
+      {pick !== "board" && ready && chosen && (
         <p className="gs-text" role="status">
           {test.busy ? "Sending a test message…" : test.sent ? <StatusDot tone="ok">Sent ✓ · check your {pick === "slack" ? "Slack" : "Telegram"}</StatusDot> : test.reason ? <span className="gs-warn">Not sent: {test.reason}. <button type="button" className="link-btn" onClick={() => void send(pick)}>Try again</button></span> : null}
         </p>
       )}
       <div className="gs-actions">
-        <Button variant="primary" className="press" disabled={saving || !ready || (pick !== "board" && test.busy)} onClick={() => void save()}>
-          {saving ? "Saving…" : pick === "board" ? "Use the board only" : `Use ${title}`}
+        <Button variant="primary" className="press" disabled={saving || applying || !ready || (pick !== "board" && test.busy)} onClick={() => void save()}>
+          {saving ? "Saving…" : applying && !gs.reach.set ? "Applying…" : pick === "board" ? "Use the board only" : `Use ${title}`}
         </Button>
+        {applying && !gs.reach.set && <span className="gs-hint" role="status">Saved. It takes effect in a moment.</span>}
       </div>
       {error && <p className="gs-error" role="alert">{error}</p>}
     </>
@@ -282,7 +300,8 @@ function ReachItem({ gs, onSaved, reload, onSignIn }: { gs: GetStartedView; onSa
 // ------------------------------------------------------------------------------------------------------ first look
 
 /** The teammate's first look runs in the background; until its results land on Home, this says where it stands. */
-export function FirstLook({ gs }: { gs: GetStartedView }) {
+export function FirstLook({ gs, reload }: { gs: GetStartedView; reload: () => Promise<unknown> }) {
+  const [retrying, setRetrying] = useState(false);
   const t = gs.teammate;
   if (!t || !(t.wanted || (t.started && (t.look === "running" || t.look === "failed")))) return null;
   const n = t.row.name;
@@ -290,7 +309,13 @@ export function FirstLook({ gs }: { gs: GetStartedView }) {
   return (
     <section className="gs-look enter" aria-label={`${n}'s first look`}>
       {t.look === "failed" ? (
-        <StatusDot tone="failed"><b>{n}'s first look didn't finish.</b> <a href={`#/team/${t.row.key}`}>Open {n}'s page</a></StatusDot>
+        <>
+          <StatusDot tone="failed"><b>{n}'s first look didn't finish.</b></StatusDot>
+          {" "}
+          <Button size="sm" disabled={retrying} onClick={() => { setRetrying(true); void api.teammateStart(t.row.ref, {}).then(reload, () => {}).finally(() => setRetrying(false)); }}>{retrying ? "Starting…" : "Try again"}</Button>
+          {" "}
+          <a href={`#/team/${t.row.key}`}>Open {n}'s page</a>
+        </>
       ) : t.wanted && waitingOn.length ? (
         <StatusDot tone="idle"><b>{n} is queued.</b> The first look starts once {waitingOn.join(" and ")} {waitingOn.length === 1 && waitingOn[0] !== "a model" ? "is" : waitingOn.length === 1 ? "is" : "are"} connected.</StatusDot>
       ) : (
@@ -303,10 +328,27 @@ export function FirstLook({ gs }: { gs: GetStartedView }) {
 // ------------------------------------------------------------------------------------------------------ Ask Aiden
 
 const STARTER = "What can you help me with before I connect anything?";
+const ASK_DRAFT = "draft:home-ask";
 
 /** Home's ask box: a suggested question, prefilled and never sent for the owner. Secondary while Get started is open (one primary per screen). */
 export function HomeAsk({ secondary, onSignIn }: { secondary: boolean; onSignIn: () => void }) {
-  const [text, setText] = useState(STARTER);
+  // The words stay until they are sent, across the trip to the model step and back.
+  const [text, setText] = useState(() => {
+    try {
+      return localStorage.getItem(ASK_DRAFT) || STARTER;
+    } catch {
+      return STARTER;
+    }
+  });
+  const edit = (t: string) => {
+    setText(t);
+    try {
+      if (t && t !== STARTER) localStorage.setItem(ASK_DRAFT, t);
+      else localStorage.removeItem(ASK_DRAFT);
+    } catch {
+      /* a draft kept in memory only */
+    }
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const send = async () => {
@@ -315,7 +357,7 @@ export function HomeAsk({ secondary, onSignIn }: { secondary: boolean; onSignIn:
     setError("");
     try {
       const { identifier } = await api.newChat(text.trim());
-      setText("");
+      edit("");
       openAsk({ chat: identifier });
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
@@ -326,7 +368,7 @@ export function HomeAsk({ secondary, onSignIn }: { secondary: boolean; onSignIn:
   return (
     <section className="gs-ask ui-card enter" aria-label="Ask Aiden">
       <label className="gs-ask-label" htmlFor="home-ask">Ask Aiden</label>
-      <textarea id="home-ask" rows={2} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void send(); }} />
+      <textarea id="home-ask" rows={2} value={text} onChange={(e) => edit(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void send(); }} />
       <div className="gs-actions">
         <Button variant={secondary ? "default" : "primary"} className="press" disabled={busy || !text.trim()} onClick={() => void send()}>{busy ? "Sending…" : "Ask Aiden"}</Button>
         {text === STARTER && !error && <span className="gs-hint">A suggested first question. Replace it with your own.</span>}

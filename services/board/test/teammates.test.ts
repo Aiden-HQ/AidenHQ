@@ -117,6 +117,9 @@ describe("teammates", () => {
     expect(gs.steps.find((s: { id: string }) => s.id === "key").state).toBe("skipped");
     expect([gs.teammate.wanted, gs.teammate.started]).toEqual([true, false]);
 
+    // Once started, a teammate stays the one offered even if the ranking would pick another.
+    expect((await fresh.recommended("intake:notes"))?.ref).toBe("intake:notes");
+
     // The start itself is model-backed: refused until a model is connected, then it runs.
     const gated = createTeammates({ pc, store: store2, states, sources: () => ({ compiled: compiled as never, catalog, grants }), flowStates: async () => [], modelReady: async () => model.ready });
     const gatedStart = gated.routes.find((r) => r.method === "POST" && r.path.test("/api/teammates/x/start"))!;

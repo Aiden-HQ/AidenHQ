@@ -57,7 +57,8 @@ export function derive(facts: Facts, saved: Saved, legacyFinished: boolean): Get
     model: facts.model,
     teammate: t ? { row: t.row, wanted: saved.wanted === t.row.ref && !t.started, started: t.started, look: t.look } : null,
     reach: facts.reach,
-    tips: saved.tips,
+    // An install that finished the old onboarding has had its tour.
+    tips: { ...saved.tips, hidden: saved.tips.hidden || legacyFinished },
   };
 }
 
@@ -76,7 +77,7 @@ export interface GetStartedDeps {
   store: Store;
   /** The marker file an install that finished the old onboarding carries (data/board/welcome-sent). */
   marker: string;
-  teammates: { recommended: () => Promise<HireRow | null>; startedOf: (ref: string) => boolean; lookOf: (row: HireRow) => Promise<TrialState> };
+  teammates: { recommended: (prefer?: string) => Promise<HireRow | null>; startedOf: (ref: string) => boolean; lookOf: (row: HireRow) => Promise<TrialState> };
   /** The compiled `notify_transports` setting. */
   reach: () => { value: unknown; set: boolean } | undefined;
 }
@@ -99,10 +100,12 @@ export function getStartedRoutes(d: GetStartedDeps): SetupRoute[] {
   async function state(who: AccountSession): Promise<GetStarted | null> {
     // Only the owner is walked through setup (saving a secret and pairing are the owner's).
     if (!who.account.owner) return null;
+    const saved = read(who.account.id);
     const [model, waiting, row] = await Promise.all([
       d.accounts.call<{ ready: boolean; model_state: "ready" | "quota" | "auth" }>("model_ready", who),
       d.accounts.call<{ waiting: boolean }>("recovery_key_waiting", who).catch(() => ({ waiting: false })),
-      d.teammates.recommended(),
+      // The teammate the owner pressed Start on stays the one offered, whatever turning its module on does to the ranking.
+      d.teammates.recommended(saved.wanted),
     ]);
     const reach = d.reach();
     const transports = Array.isArray(reach?.value) ? (reach!.value as unknown[]).filter((x): x is string => typeof x === "string") : [];
@@ -113,7 +116,7 @@ export function getStartedRoutes(d: GetStartedDeps): SetupRoute[] {
       teammate: row ? { row, started, look: started ? await d.teammates.lookOf(row) : "none" } : null,
       reach: { set: Boolean(reach?.set), transports },
     };
-    return derive(facts, read(who.account.id), legacy());
+    return derive(facts, saved, legacy());
   }
 
   return [
