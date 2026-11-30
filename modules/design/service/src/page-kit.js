@@ -10,8 +10,9 @@ let frameViewport = null, mpOpen = null;
 const hostContext = (ctx) => { if (ctx?.frameViewport) frameViewport = ctx.frameViewport; theme(ctx); };
 addEventListener("message", (e) => {
   if (e.source !== parent) return;
-  // The host's theme or the visible part of the frame changed (a scroll, a resize): restyle or re-place in place.
-  if (e.data?.method === "ui/notifications/host-context-changed") { hostContext(e.data.params); mpOpen?.place?.(); return; }
+  // The host's theme or the visible part of the frame changed (a scroll, a resize): restyle, and keep an open picker with its trigger
+  // (re-place it while the trigger is still in sight, close it once the board's scroll has carried the trigger out of sight).
+  if (e.data?.method === "ui/notifications/host-context-changed") { hostContext(e.data.params); mpOpen?.keep?.(); return; }
   const w = waiting.get(e.data?.id);
   if (!w) return;
   waiting.delete(e.data.id);
@@ -177,7 +178,7 @@ addEventListener("blur", () => mpOpen?.close(false));
 addEventListener("scroll", (e) => { if (mpOpen && !mpOpen.has(e.target)) mpOpen.close(false); }, true);
 // A phone keyboard shrinks the visual viewport without a window resize (opening the picker focuses its search box): re-place the open
 // panel then, so it keeps to what is actually in sight rather than the size it had before the keyboard rose.
-visualViewport?.addEventListener("resize", () => mpOpen?.place?.());
+visualViewport?.addEventListener("resize", () => mpOpen?.keep?.());
 const modelPicker = (k) => {
   const uid = `mp${++mpN}`;
   const rows = (k.models ?? []).map((m) => (typeof m === "string" ? { id: m } : m)).map((m) => ({ ...m, name: m.name ?? mpName(m.id), provider: m.provider ?? mpProvider(m.id) }));
@@ -264,13 +265,20 @@ const modelPicker = (k) => {
     const below = v.bottom - b.bottom - 8, above = b.top - v.top - 8, down = below >= 300 || below >= above, room = Math.max(160, down ? below : above);
     Object.assign(panel.style, { width: `${w}px`, left: `${narrow ? 8 : Math.max(8, Math.min(b.left, vw - w - 8))}px`, maxHeight: `${Math.min(room, 420)}px`, top: down ? `${b.bottom + 4}px` : "auto", bottom: down ? "auto" : `${innerHeight - b.top + 4}px` });
   };
+  // After the host's page moved (its scroll, a resize), an open picker stays only while its trigger is in the visible slice: with the
+  // trigger scrolled out, a panel clamped to the edge would sit by nothing and a later Enter would pick a model the owner can't see.
+  const keep = () => {
+    if (!isOpen()) return;
+    const v = viewport(), b = trigger.getBoundingClientRect();
+    if (b.bottom <= v.top || b.top >= v.bottom) close(false); else place();
+  };
   const isOpen = () => panel.matches(":popover-open");
   const close = (refocus) => {
     if (!isOpen()) return;
     panel.hidePopover(); trigger.setAttribute("aria-expanded", "false"); if (mpOpen?.close === close) mpOpen = null; if (refocus) trigger.focus();
   };
   const open = () => {
-    mpOpen?.close(false); mpOpen = { close, place, has: (n) => panel.contains(n) || trigger.contains(n) }; query = ""; input.value = ""; build(); place();
+    mpOpen?.close(false); mpOpen = { close, keep, has: (n) => panel.contains(n) || trigger.contains(n) }; query = ""; input.value = ""; build(); place();
     panel.showPopover(); trigger.setAttribute("aria-expanded", "true"); input.focus(); mark(true);
   };
   // A pick redraws the page, which may replace this trigger: the focus goes to its twin (same data-f).
