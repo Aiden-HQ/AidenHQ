@@ -764,7 +764,7 @@ test("the owner-task recheck closes a review-request task on the owner's review,
 });
 
 // Our own review post (as the owner when the GitHub App isn't installed) is not the owner's review: a review-request task stays
-// open, its review evidence dropped, and the row stays compact (`owner_review`, never every review).
+// open, its review evidence dropped, and the row stays compact (`reviews`, at most one per state, never every review).
 test("the owner-task recheck does not close on a review our own reviewer posted as the owner", async () => {
   const issue = { id: "7", identifier: "WOR-7", title: "Review PR 7", status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", createdAt: ago(200), updatedAt: ago(200), description: "Ask\n\nPR: https://github.com/acme/app/pull/7" };
   const ours = { author: { login: "owner1" }, state: "COMMENTED", submittedAt: ago(5), body: "<!-- aidenhq-review: {} -->\n<!-- aidenhq-review-run: cr-1 -->\n### Aiden" };
@@ -779,7 +779,7 @@ test("the owner-task recheck does not close on a review our own reviewer posted 
   const recheck = await ownerRecheck({ kernel, kv: kvOf(), now: () => NOW });
   const row = recheck.tasks.find((t) => t.task === "WOR-7")!;
   assert.equal(row.close, undefined, "our reviewer's own post is not the owner's review");
-  assert.deepEqual(row.prs, [{ pr: "https://github.com/acme/app/pull/7", state: "open" }], "one compact PR row, no review list");
+  assert.deepEqual(row.prs, [{ pr: "https://github.com/acme/app/pull/7", state: "open" }], "our own post leaves no review evidence");
 });
 
 // An approve or merge ask is not finished by any review: an approval needs an approval, a merge needs the merge. A review ask
@@ -809,6 +809,31 @@ test("the owner-task recheck closes an approve ask only on the owner's approval,
   assert.equal(by(13).close, undefined, "a review is not the merge asked for");
   assert.equal(by(14).close, undefined, "an approval is not the merge a review-and-merge ask needs either");
   assert.equal(by(15).close, undefined, "a comment is not the approval a review-and-approve ask needs");
+});
+
+// A later comment does not withdraw an earlier approval: an approve ask still closes on the approval the owner gave, even if
+// they commented on the PR afterwards.
+test("the owner-task recheck closes an approve ask on an earlier approval the owner's later comment came after", async () => {
+  const issue = { id: "16", identifier: "WOR-16", title: "Approve PR 16", status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", createdAt: ago(200), updatedAt: ago(200), description: "Ask\n\nPR: https://github.com/acme/app/pull/16" };
+  const reviews = [
+    { author: { login: "owner1" }, state: "APPROVED", submittedAt: ago(5) },
+    { author: { login: "owner1" }, state: "COMMENTED", submittedAt: ago(2) },
+  ];
+  const kernel = {
+    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? [issue] : issue),
+    call: async (_method, p) => {
+      if (p.startsWith("/v1/tasks/state")) return { tasks: [{ task: "16", reopened_at: ago(48) }] };
+      if (p === "/v1/codehost/read") return { repository: { self: "owner1", pullRequest: { state: "OPEN", mergedAt: null, reviews: { nodes: reviews } } } };
+      throw new Error(`unexpected ${p}`);
+    },
+  };
+  const recheck = await ownerRecheck({ kernel, kv: kvOf(), now: () => NOW });
+  const row = recheck.tasks.find((t) => t.task === "WOR-16")!;
+  assert.match(row.close, /pull\/16 .*\(APPROVED\)/, "the earlier approval still finishes the approve ask");
+  assert.deepEqual(row.prs[0].reviews, [
+    { state: "COMMENTED", at: ago(2) },
+    { state: "APPROVED", at: ago(5) },
+  ], "one review per state, newest first, so the approval is not lost");
 });
 
 test("the owner-task recheck leaves a review-request task open while its PR has no owner review", async () => {

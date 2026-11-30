@@ -1036,8 +1036,9 @@ const OWNER_REVIEW_STATES = new Set(["APPROVED", "CHANGES_REQUESTED", "COMMENTED
  * so a login match alone would read our reviewer's post as the owner's review. */
 const OUR_REVIEW_MARK = /<!-- aidenhq-review-run: /;
 /** What the code host says of a PR, or undefined when it can't say (no GitHub module, no access, an error): judgment then.
- * `owner_review` is the owner's latest review that acted on a review ask, compact so the slice stays within a tool reply's
- * budget: `self` is the owner's login the answer names, and a review by it that isn't one of ours is theirs. */
+ * `reviews` is at most one owner review per state (the latest of each, newest first), compact so the slice stays within a tool
+ * reply's budget: `self` is the owner's login the answer names, and a review by it that isn't one of ours is theirs. One per
+ * state matters: a later comment must not hide an earlier approval an approve ask needs. */
 async function prState(kernel: KernelClient, repo: string, number: number) {
   const r = await kernel.call("POST", "/v1/codehost/read", { repo, kind: "pr", number }).catch(() => undefined);
   const pr = r?.repository?.pullRequest;
@@ -1045,15 +1046,17 @@ async function prState(kernel: KernelClient, repo: string, number: number) {
   const self = typeof r?.repository?.self === "string" ? r.repository.self.toLowerCase() : undefined;
   const nodes: PrReview[] = Array.isArray(pr.reviews?.nodes) ? pr.reviews.nodes : [];
   // A review not yet submitted (a pending one) has no `submittedAt`: it is not action on the ask. One of ours posted as the
-  // owner (no App installed) is not the owner's either.
-  const owner = nodes
+  // owner (no App installed) is not the owner's either. The latest of each state is kept: a later comment does not withdraw an
+  // earlier approval the way it does on GitHub, so an approve ask still sees it; the ask decides which state counts.
+  const ours = nodes
     .filter((x) => typeof x?.submittedAt === "string" && OWNER_REVIEW_STATES.has(String(x.state)) && !!self && x.author?.login?.toLowerCase() === self && !OUR_REVIEW_MARK.test(String(x.body ?? "")))
-    .sort((a, b) => Date.parse(String(b.submittedAt)) - Date.parse(String(a.submittedAt)))[0];
+    .sort((a, b) => Date.parse(String(b.submittedAt)) - Date.parse(String(a.submittedAt)));
+  const reviews = [...new Map(ours.map((x) => [String(x.state), x])).values()].map((x) => ({ state: String(x.state), at: String(x.submittedAt) }));
   return {
     state: pr.mergedAt ? "merged" : String(pr.state).toLowerCase(),
     ...(pr.mergedAt ? { merged_at: String(pr.mergedAt) } : {}),
     ...(pr.closedAt ? { closed_at: String(pr.closedAt) } : {}),
-    ...(owner ? { owner_review: { state: String(owner.state), at: String(owner.submittedAt) } } : {}),
+    ...(reviews.length ? { reviews } : {}),
   };
 }
 
@@ -1064,8 +1067,8 @@ async function prState(kernel: KernelClient, repo: string, number: number) {
  * says), or when the ask is a review and the owner reviewed that PR at or after the ask (the reopen, else the task's
  * creation): either finishes the ask, and the Steward closes it with `task_finish` citing it. `cancel` is set when that PR
  * closed without merging: the ask is gone, and the Steward cancels it (`task_cancel`). Any other PR is evidence for the
- * Steward to judge. Rows carry one compact review per PR, not every review, so a full slice stays within a tool reply's
- * budget; PR reads share one deadline: a slow code host leaves the rest `unknown`, never the slice lost.
+ * Steward to judge. Rows carry at most one compact review per state, not every review, so a full slice stays within a tool reply's
+ * budget, and a later comment cannot hide an earlier approval the ask needs; PR reads share one deadline: a slow code host leaves the rest `unknown`, never the slice lost.
  */
 export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get" | "set">; now?: () => number }) {
   const t = (d.now ?? (() => Date.now()))();
@@ -1099,7 +1102,7 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
     const refs = [...new Map(links.map((m) => [`${m[1]}/${m[2]}#${m[3]}`.toLowerCase(), m])).values()].slice(0, 3);
     const state = states?.find((s) => s.task === i.id);
     const reopened = state?.reopened_at;
-    type PrRow = { pr: string; state: string; merged_at?: string; closed_at?: string; owner_review?: { state: string; at: string } };
+    type PrRow = { pr: string; state: string; merged_at?: string; closed_at?: string; reviews?: { state: string; at: string }[] };
     const prs: PrRow[] = [];
     for (const m of refs) {
       const s = Date.now() < deadline ? await prState(d.kernel, `${m[1]}/${m[2]}`, Number(m[3])) : undefined;
@@ -1113,7 +1116,11 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
     const asked = reopened ?? i.createdAt;
     // Without the task's state row (a failed read) no reopen is known, so no review is decisive, as no merge is.
     const decides = reviewDecides(String(i.title ?? ""));
-    const reviewed = state && own && asked && decides && own.owner_review && decides(own.owner_review.state) && Date.parse(own.owner_review.at) >= Date.parse(asked) ? own.owner_review : undefined;
+    // The latest review the ask accepts: an approve ask takes the owner's latest approval even when a comment came after it, a
+    // review ask takes the owner's latest review of any kind. Only one at or after the ask counts.
+    const reviewed = state && own && asked && decides
+      ? (own.reviews ?? []).find((r) => decides(r.state) && Date.parse(r.at) >= Date.parse(asked))
+      : undefined;
     const merged = state && own && own.merged_at && (!reopened || Date.parse(own.merged_at) > Date.parse(reopened)) ? own : undefined;
     // A close the owner reopened the task after is stale evidence: only one at or after the ask withdraws it.
     const withdrawn = state && own && !merged && !reviewed && own.state === "closed" && own.closed_at && (!asked || Date.parse(own.closed_at) >= Date.parse(asked)) ? own : undefined;
