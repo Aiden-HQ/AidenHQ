@@ -241,7 +241,6 @@ main() {
   ( set -e; switchOver )
   rc=$?
   set -e
-  unset AIDENHQ_PREDUMP # the dump belongs to this switch; a revert takes its own
   # The switch's laps ran in its subshell: the next phase is timed from here, not from before the switch.
   apply_lap="$(apply_now)"
   [ ! -f config/module-data.json ] || genJs versions "$n" config/module-data.json || echo "generation $n: its data versions were not recorded (a rollback to it reads them as 0)"
@@ -604,7 +603,6 @@ applyGeneration() {
   ( set -e; switchOver )
   rc=$?
   set -e
-  unset AIDENHQ_PREDUMP # the dump belongs to this switch; a revert takes its own
   apply_lap="$(apply_now)"
   [ ! -f config/module-data.json ] || genJs versions "$m" config/module-data.json || echo "generation $m: its data versions were not recorded (a rollback to it reads them as 0)"
   local ok=0
@@ -709,16 +707,8 @@ validate() {
   # The health baseline (about 5 s of probes, read-only) runs beside the checks and builds below; both must be done before the switch.
   # Without the apply lock's descriptor (9), so a probe that outlives a refused apply never holds the lock.
   scripts/healthcheck.sh > "$baseline" 2>&1 9>&- & local hc=$! rc=0
-  # The warehouse dump the compose step takes before it recreates anything (ops/compose-recreate.sh) runs beside the builds too
-  # when the product moves: the compose step waits for it and reports it. It only reads, so a refused apply just leaves a dump.
-  unset AIDENHQ_PREDUMP
-  if [ "$before" != "$product" ] && grep -q -- --dump-only ops/compose-recreate.sh; then
-    export AIDENHQ_PREDUMP="$GEN_DIR/apply-$n.predump"
-    rm -f "$AIDENHQ_PREDUMP.rc"
-    ( ops/compose-recreate.sh --dump-only > "$AIDENHQ_PREDUMP.log" 2>&1; echo $? > "$AIDENHQ_PREDUMP.rc.tmp"; mv "$AIDENHQ_PREDUMP.rc.tmp" "$AIDENHQ_PREDUMP.rc" ) 9>&- &
-  fi
   validateChecks || rc=$?
-  if [ "$rc" != 0 ]; then pkill -P "$hc" 2>/dev/null || true; kill "$hc" 2>/dev/null || true; unset AIDENHQ_PREDUMP; fi   # a refused apply never waits on probes
+  if [ "$rc" != 0 ]; then pkill -P "$hc" 2>/dev/null || true; kill "$hc" 2>/dev/null || true; fi   # a refused apply never waits on probes
   wait "$hc" 2>/dev/null || true
   [ "$rc" != 0 ] || echo "health baseline: $(grep -c '^  ok    ' "$baseline" || true) ok, $(grep -c '^  FAIL  ' "$baseline" || true) failing (not counted)"
   return "$rc"

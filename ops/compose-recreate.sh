@@ -165,18 +165,6 @@ dumpTo() {
   return 1
 }
 
-# The retention after a dump: the older ones keep their mode, and only the newest two stay. Run when a recreate is about to
-# stand on the dump, so a speculative one (the apply's --dump-only) never rotates the earlier restore points away.
-prune() {
-  local file="$1"
-  # Older dumps in the same place, without reading or rewriting them.
-  find "$dump_dir" -maxdepth 1 -type f -name "$dump_base*.dump" ! -path "$file" -exec chmod 0600 {} + 2>/dev/null || true
-  # Only the newest two dumps are kept: the one just taken and the one before it. A cleanup that fails is reported, never
-  # fails an apply that already has its dump.
-  find "$dump_dir" -maxdepth 1 -name "$dump_base*.dump" -printf '%T@ %p\n' | sort -rn | tail -n +3 | cut -d' ' -f2- | xargs -r rm -f \
-    || echo "compose: could not remove the older dumps in $dump_dir" >&2
-}
-
 # A logical dump of the warehouse before anything is recreated, once per run (a retry reuses it). The file is created
 # under umask 077 in a 0700 directory, so it is 0600 from the first byte and no other user can read it. A dump an earlier
 # run left is never rewritten, only has its mode tightened; the newest two are kept and the rest removed, so a host
@@ -186,23 +174,6 @@ prune() {
 dump() {
   [ "$dumped" = 0 ] || return 0
   dumped=1
-  # The apply started this dump beside its image builds (--dump-only): wait for it and take its verdict.
-  if [ -n "${AIDENHQ_PREDUMP:-}" ]; then
-    local waited=0
-    until [ -e "$AIDENHQ_PREDUMP.rc" ]; do
-      [ "$waited" -lt 1800 ] || { echo "refusing: the warehouse dump the apply started never finished" >&2; return 1; }
-      sleep 1; waited=$((waited + 1))
-    done
-    cat "$AIDENHQ_PREDUMP.log"
-    [ "$(cat "$AIDENHQ_PREDUMP.rc")" = 0 ] || { echo "refusing: the warehouse dump failed; nothing was recreated" >&2; return 1; }
-    # A dump it skipped (no warehouse running when it began) is taken now if the warehouse runs by now.
-    local done_file; done_file="$(sed -n 's/^compose: dumped the warehouse to //p' "$AIDENHQ_PREDUMP.log")"
-    if [ -n "$done_file" ]; then
-      local final; final="$(dumpTo "$dump_base")" || { echo "refusing: no free dump name in $dump_dir" >&2; return 1; }
-      mv -f -- "$done_file" "$final" && prune "$final" && echo "compose: the dump is $final" && return 0
-      return 1
-    fi
-  fi
   [ -d "$secrets/apps/warehouse" ] || { echo "compose: no warehouse on this host: nothing dumped"; return 0; }
   [ "$(docker inspect -f '{{.State.Running}}' "$warehouse_container" 2>/dev/null || true)" = "true" ] || {
     echo "compose: $warehouse_container is not running: nothing dumped"
@@ -211,10 +182,7 @@ dump() {
   local was file status=0
   was="$(umask)"; umask 077
   { mkdir -p -m 0700 "$dump_dir" && chmod 0700 "$dump_dir"; } || { umask "$was"; return 1; }
-  # The apply's speculative dump is a single staging file (never matched by retention); the compose step promotes it only if it
-  # recreates something, and the next speculative one replaces an unused one.
-  if [ -n "${DUMP_ONLY:-}" ]; then file="$dump_dir/$dump_base-pre.part"; rm -f -- "$file"; : > "$file" || { umask "$was"; return 1; }
-  else file="$(dumpTo "$dump_base")" || { umask "$was"; echo "refusing: no free dump name in $dump_dir" >&2; return 1; }; fi
+  file="$(dumpTo "$dump_base")" || { umask "$was"; echo "refusing: no free dump name in $dump_dir" >&2; return 1; }
   # The warehouse publishes 127.0.0.1:5433 (apps/warehouse/compose.yaml), so the host's own pinned client reaches it.
   docker run --rm -i --network host -e PGPASSWORD="$(cat "$secrets/apps/warehouse/POSTGRES_PASSWORD")" "$dump_image" \
       pg_dump -h 127.0.0.1 -p 5433 -U warehouse -d warehouse -Fc -Z 1 >"$file" || status=$?
@@ -225,7 +193,12 @@ dump() {
     return 1
   fi
   chmod 0600 "$file" || return 1
-  [ -n "${DUMP_ONLY:-}" ] || prune "$file" || return 1
+  # Older dumps in the same place, without reading or rewriting them.
+  find "$dump_dir" -maxdepth 1 -type f -name "$dump_base*.dump" ! -path "$file" -exec chmod 0600 {} + 2>/dev/null || true
+  # Only the newest two dumps are kept: the one just taken and the one before it. A cleanup that fails is reported, never
+  # fails an apply that already has its dump.
+  find "$dump_dir" -maxdepth 1 -name "$dump_base*.dump" -printf '%T@ %p\n' | sort -rn | tail -n +3 | cut -d' ' -f2- | xargs -r rm -f \
+    || echo "compose: could not remove the older dumps in $dump_dir" >&2
   echo "compose: dumped the warehouse to $file"
 }
 
@@ -398,8 +371,6 @@ summary() {
 
 # Before the first docker call of any kind: a host that can't dump its warehouse stops here.
 requireDumpPassword
-# `--dump-only`: the apply's validate starts the dump here, beside its image builds, so the compose step finds it done.
-if [ "${1:-}" = --dump-only ]; then dumped=0; DUMP_ONLY=1; unset AIDENHQ_PREDUMP; dump; exit; fi
 desired="$(docker compose config --services | sort -u)"
 # Before anything is dumped or removed.
 [ -n "$desired" ] || { echo "compose: docker compose config lists no services: nothing dumped or removed" >&2; exit 1; }
