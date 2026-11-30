@@ -15,15 +15,14 @@ const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a
 const KIT = { hair: "bun", accessory: "none", body: "badge", skin: 5, hair_color: 5, palette: 5 };
 
 type Agent = { name: string; teammate?: unknown; department?: string; files?: Record<string, string | Buffer> };
-/** A product module `name` with these agents (frontmatter `teammate:`), listed in the fixture marketplace. */
+/** A product module `name` with these agents (their module.yaml entries carry identity and `teammate:`), listed in the fixture marketplace. */
 function module(dir: string, name: string, agents: Record<string, Agent>) {
   const root = join(dir, "modules", name);
   mkdirSync(root, { recursive: true });
-  writeFileSync(join(root, "module.yaml"), YAML.stringify({ name, description: `${name} module`, agents: Object.fromEntries(Object.entries(agents).map(([k, a]) => [k, { connections: { tasks: ["t"] }, ...(a.department ? { department: a.department } : {}) }])) }));
+  writeFileSync(join(root, "module.yaml"), YAML.stringify({ name, description: `${name} module`, agents: Object.fromEntries(Object.entries(agents).map(([k, a]) => [k, { name: a.name, description: `${a.name} does things.`, title: a.name, reports_to: "boss", ...(a.teammate !== undefined ? { teammate: a.teammate } : {}), connections: { tasks: ["t"] }, ...(a.department ? { department: a.department } : {}) }])) }));
   for (const [k, a] of Object.entries(agents)) {
     mkdirSync(join(root, "agents", k), { recursive: true });
-    const meta = { name: a.name, description: `${a.name} does things.`, title: a.name, reportsTo: "boss", ...(a.teammate !== undefined ? { teammate: a.teammate } : {}) };
-    writeFileSync(join(root, "agents", k, "AGENTS.md"), `---\n${YAML.stringify(meta)}---\n\n${a.name} handbook\n`);
+    writeFileSync(join(root, "agents", k, "AGENTS.md"), `${a.name} handbook\n`);
     for (const [f, body] of Object.entries(a.files ?? {})) writeFileSync(join(root, "agents", k, f), body);
   }
   const file = join(dir, "modules", "marketplace.json");
@@ -76,7 +75,7 @@ test("compile refuses a name that isn't addressable, a rename of a hidden agent,
   refuses({ overrides: { agents: { hal: { name: "Pal" } } } }, /Pal is already an agent's name/);
   refuses({ overrides: { agents: { hal: { name: "N".repeat(25) } } } }, /a name is 1 to 24 letters/);
   refuses({ overrides: { agents: { hal: { name: "Maya  Lee" } } } }, /a name is 1 to 24 letters/);
-  refuses({ bud: { teammate: { job: "J", sample: "S", face: "bud.svg" } } }, /a local agent's teammate\.face is a kit spec/);
+  refuses({ bud: { teammate: { job: "J", sample: "S", face: "bud.svg" } } }, /teammate\.face outside the product is a kit spec/);
   refuses({ overrides: { agents: { pal: { name: "Nova" } } } }, /override agents\.pal\.name: only a teammate is renamed/);
   refuses({ hal: { staff: ["bud"] } }, /teammate\.staff names bud, a teammate/);
   refuses({ hal: { staff: ["ghost"] } }, /teammate\.staff names ghost, which is not an enabled agent/);

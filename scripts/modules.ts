@@ -50,18 +50,12 @@ const KERNEL_DEFAULTS = kernelJson("defaults.json");
 /** The check jobs' own computers (code review, CI checks), apart from agent jobs' `computers_max`: a check's box mostly waits on model calls. A constant, not a setting. */
 export const CHECK_COMPUTERS_MAX = 32;
 const SETTING = /\$\{settings\.([A-Za-z0-9_]+)\}/g;
-// Local modules (the instance repo's modules/<name>/: module.yaml, agents/<key>/AGENTS.md, skills/): the owner's and the
-// agents' own. A closed allowlist of manifest keys (no roles, services, connections, apps or privileged), the fields one of
-// their agents may set (identity included: a local AGENTS.md has no frontmatter), and the fields one of their routines may set.
-export const LOCAL_MODULE_KEYS = ["name", "description", "agents", "routines", "kind", "needs", "uses", "web_search", "group", "sample", "services"];
 /** Team's own pages under #/team/ (the board's parseRoute): no teammate takes one of these keys. */
 const TEAM_PAGES = new Set(["hire", "agents", "modules", "m"]);
-const LOCAL_AGENT_FIELDS = ["name", "description", "reports_to", "model", "reasoning_effort", "timeout_sec", "connections", "max_parallel", "image", "heartbeat", "web_search", "graded", "department", "chat", "skills", "profile", "teammate"];
 // A local agent's fast chat lane (`chat:`, the chat-lane module): its chats answered in seconds by a light model
 // loop with a few of its granted tools, instead of Paperclip runs. The default model is the active provider's chat pick.
 const CHAT_FIELDS = ["model", "reasoning", "tools", "deadline_s", "telegram"];
 export const CHAT_DEFAULTS = { model: "role:chat", reasoning: "low", deadline_s: 8, telegram: false };
-const LOCAL_ROUTINE_FIELDS = ["title", "description", "concurrency", "schedules", "agent", "model", "event"];
 // A tool whose name says it deletes (Jira's camelCase too) must be tagged `destructive`, never plain write or read: the
 // `write` shorthand never grants a destructive tool; an agent gets one only by naming it.
 export const DESTRUCTIVE_NAME = /delete|trash|remove|purge/i;
@@ -443,7 +437,7 @@ export function readMarketplace(productDir: string) {
 /**
  * Every module of modules/marketplace.json, every module instance.yaml installs from a third-party marketplace, and every
  * local module (the instance's modules/<name>/module.yaml, tier `local`), as { name, root, def, marketplace, tier, sha? }, in
- * name order. Names are unique across all of them. module.yaml is strict; a local one is a closed allowlist (LOCAL_MODULE_KEYS).
+ * name order. Names are unique across all of them. module.yaml is strict, the same schema for every tier (checkCapabilities is the one difference).
  */
 function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: string) {
   const dir = join(productDir, "modules");
@@ -1091,7 +1085,6 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (!product && JSON.stringify([raw0.isolation, Object.values<Obj>(raw0.agents ?? {}).map((a) => [a?.connections, a?.roles, a?.isolation, a?.jobcaps]), selectors(raw0.prompts), selectors(raw0.default_grants), Object.values<Obj>(raw0.services?.run ?? {}).map((x) => x?.join)]).includes("${settings.")) fail(`module ${name}: what it hands out is literal outside the product, never \${settings.…}: its agents' connections, roles, isolation and jobcaps, its isolation, its prompts' and default grants' when, unless and tools, and its services' join`);
     checkCapabilities(name, def, product);
     const endpoints = product ? LEGACY_ENDPOINTS[name]?.to ?? [] : [];
-    if (all.get(name)!.tier === "local") for (const k of Object.keys(def)) if (!LOCAL_MODULE_KEYS.includes(k)) fail(`local module ${name}: ${k} isn't allowed`);
     const isolation = isolationOf(def.isolation, `module ${name}`);
     // An untrusted module's services are only ones built in a build box from the source its owner saved (generateCompose):
     // they get a service's usual isolation and reach nothing the module couldn't before.
@@ -1162,40 +1155,28 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     const { tier } = all.get(name)!;
     for (const [key, a] of Object.entries<Obj>(def.agents ?? {})) {
       const file = join(root, "agents", key, "AGENTS.md");
-      if (!existsSync(file)) fail(`agent ${key}: missing ${tier === "local" ? `modules/${name}/agents/${key}/AGENTS.md` : relative(productDir, file)}`);
-      const { meta } = frontmatter(readFileSync(file, "utf8"));
+      if (!existsSync(file)) fail(`agent ${key}: missing ${tier === "local" ? `modules/${name}/agents/${key}/AGENTS.md` : `agents/${key}/AGENTS.md in module ${name}`}`);
+      // Every agent's identity and reporting line is its module.yaml entry, so a handbook-only edit can't move anything.
+      if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(key)) fail(`module ${name}: agent key ${key} is lowercase letters, digits and -`);
+      if (/^---\s*\n/.test(readFileSync(file, "utf8"))) fail(`agent ${key}: its AGENTS.md has no frontmatter: identity is in module.yaml (name, title, description, reports_to and teammate under agents.${key})`);
       const extra = join(instanceDir, "agents", `${key}.md`);
-      if (tier === "local") {
-        // A local agent: its identity and reporting line come from module.yaml only, so a handbook-only edit can't move anything.
-        if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(key)) fail(`local module ${name}: agent key ${key} is lowercase letters, digits and -`);
-        if (Object.keys(meta).length || /^---\n/.test(readFileSync(file, "utf8"))) fail(`${key}: a local agent's AGENTS.md has no frontmatter: identity is in module.yaml`);
-        if (existsSync(extra)) fail(`${key} is a local agent: its rules are its own AGENTS.md`);
-        if (a?.budget != null) fail(`agent ${key}: budget ${SPEND_GONE}`);
-        for (const f of Object.keys(a ?? {})) if (!LOCAL_AGENT_FIELDS.includes(f)) fail(`agent ${key}: ${f === "roles" ? "a local agent may not have roles" : `unknown field ${f} (known: ${LOCAL_AGENT_FIELDS.join(", ")})`}`);
-        for (const f of ["name", "description"]) if (a?.[f] == null || a[f] === "") fail(`agent ${key}: ${f} is required`);
-        if (a.max_parallel != null && !(Number.isInteger(a.max_parallel) && a.max_parallel >= 1 && a.max_parallel <= 10)) fail(`agent ${key}: max_parallel must be 1 to 10`);
-        const description = String(a.description).trim();
-        // A local agent's face is a kit spec: a shared local module carries its module.yaml and handbooks, never an image.
-        if (a.teammate !== undefined && typeof teammateOf(a.teammate, `agent ${key}`).face === "string") fail(`agent ${key}: a local agent's teammate.face is a kit spec, not a file`);
-        put(paperclip.agents, key, { ...a, title: description, description, instructions: file, module: name, tier, isolation: "trusted" }, "agent");
-        continue;
-      }
-      if (a?.teammate !== undefined) fail(`agent ${key}: teammate: belongs in its AGENTS.md frontmatter`);
-      if (meta.teammate !== undefined) teammateOf(meta.teammate, `agent ${key}`);
+      // A local agent's rules are its own AGENTS.md: instance rules (agents/<key>.md) are for another module's agent.
+      if (tier === "local" && existsSync(extra)) fail(`${key} is a local agent: its rules are its own AGENTS.md`);
+      if (a?.budget != null) fail(`agent ${key}: budget ${SPEND_GONE}`);
+      for (const f of ["name", "description"]) if (a?.[f] == null || a[f] === "") fail(`agent ${key}: ${f} is required`);
+      if (a.max_parallel != null && !(Number.isInteger(a.max_parallel) && a.max_parallel >= 1 && a.max_parallel <= 10)) fail(`agent ${key}: max_parallel must be 1 to 10`);
+      if (a.teammate !== undefined) teammateOf(a.teammate, `agent ${key}`);
+      // A face file is the product's: an apply and a share carry text only, so another module's face is a kit spec.
+      if (!product && a.teammate !== undefined && typeof teammateOf(a.teammate, `agent ${key}`).face === "string") fail(`agent ${key}: teammate.face outside the product is a kit spec, not a file`);
+      const description = String(a.description).trim();
       put(paperclip.agents, key, {
-        name: meta.name, title: meta.title, ...(meta.description ? { description: String(meta.description).trim() } : {}), ...(meta.teammate !== undefined ? { teammate: meta.teammate } : {}), ...(meta.reportsTo ? { reports_to: meta.reportsTo } : {}), instructions: file,
-        ...a, module: name, tier, isolation: isolationOf(a.isolation ?? def.isolation, `agent ${key}`),
+        ...a, title: a.title ?? description, description, instructions: file, module: name, tier, isolation: isolationOf(a.isolation ?? def.isolation, `agent ${key}`),
         ...(existsSync(extra) ? { instructions_extra: extra } : {}),
       }, "agent");
     }
     for (const [key, { when, ...r }] of Object.entries<Obj>(def.routines ?? {})) {
-      if (tier === "local") {
-        // A local routine: schedules (and, with the event router, an event) only; webhooks and their secrets come from product modules.
-        if (!/^[a-z0-9][a-z0-9_-]{0,80}$/.test(key)) fail(`routine ${key}: a local routine's key is lowercase letters, digits, _ and -`);
-        if (when != null) fail(`routine ${key}: when isn't allowed`);
-        for (const f of Object.keys(r)) if (!LOCAL_ROUTINE_FIELDS.includes(f)) fail(`routine ${key}: ${f} isn't allowed (known: ${LOCAL_ROUTINE_FIELDS.join(", ")})`);
-        if (typeof r.agent !== "string" || !r.agent) fail(`routine ${key}: agent is required (the agent it runs as)`);
-      }
+      if (!/^[a-z0-9][a-z0-9_-]{0,80}$/.test(key)) fail(`routine ${key}: a routine's key is lowercase letters, digits, _ and -`);
+      if (typeof r.agent !== "string" || !r.agent) fail(`routine ${key}: agent is required (the agent it runs as)`);
       // Setup's identity marker is setup's alone: a routine can't claim another's compiled key (a recipe's tools key on it).
       if (/aidenhq:routine:/.test(String(r.description ?? ""))) fail(`routine ${key}: its description may not carry a routine marker`);
       if (r.tools != null) fail(`routine ${key}: a routine's tools come from its recipe's uses:, never the routine`);
@@ -1517,7 +1498,6 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     }
     if (bad) fail(`agent ${key}: name ${JSON.stringify(a.name)}: ${bad}`);
   }
-  const localRoutines = new Map<string, number>();
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) {
     // `trial: true`: run once when the owner sets up its teammate (the board's setup), never on a schedule or an event (checked
     // after the overrides, which may set schedules).
@@ -1529,11 +1509,6 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     // community, unlisted) module's start paused; the Library's install resumes exactly its routines once applied. An official module's routine that declares `status: paused` starts paused whatever quiet start says (the owner resumes it); its scheduled and event routines that declare no status start paused under quiet start (a heartbeat
     // the instance turned on, or an app's feedback routine, is generated with no tier: active).
     r.status = THIRD_PARTY.includes(r.tier) || (r.tier === "official" && (r.status === "paused" || (settings.quiet_start === "on" && (r.schedules?.length || r.event != null)))) ? "paused" : "active";
-    // A local routine (the owner's or an agent's own), checked as it ends up after the overrides: at most 20 per agent.
-    if (r.tier === "local") {
-      localRoutines.set(r.agent, (localRoutines.get(r.agent) ?? 0) + 1);
-      if (localRoutines.get(r.agent)! > 20) fail(`routine ${key}: an agent has at most 20 local routines`);
-    }
   }
   // The gateway's and grader's grants fields (grantEntry), checked after the overrides that may set them.
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) {
@@ -2214,8 +2189,8 @@ export function writeKinds(name: string, def: Obj, root: string, instanceWrites:
 }
 
 /**
- * A teammate (an agent the owner sees by name, docs/configuration.md "teammate"): its `teammate:` block's shape only. Product
- * agents write it in their AGENTS.md frontmatter, local ones in their module.yaml entry.
+ * A teammate (an agent the owner sees by name, docs/configuration.md "teammate"): its `teammate:` block's shape only, from the
+ * agent's module.yaml entry.
  */
 const TEAMMATE_KEYS = ["job", "sample", "staff", "controls", "face", "first"];
 const REF = /^[a-z0-9][a-z0-9-]{0,62}\??$/;
@@ -2284,19 +2259,18 @@ function compileTeammates(agents: Obj, enabled: string[], faces: Record<string, 
 
 /**
  * The catalog's teammates of one module, enabled or not (hiring and onboarding show modules that are off): the compiled entry
- * when its agent is on, else its AGENTS.md frontmatter (product) or module.yaml entry (local). A module that is off never
+ * when its agent is on, else its module.yaml entry. A module that is off never
  * fails the compile: a broken entry is skipped (a bad face file drops the face) with a warning.
  */
 /** A department's display name (the registry's), `general`'s for an id it doesn't have. */
 const deptName = (departments: Obj[], id: string) => String((departments.find((d) => d.id === id) ?? departments.find((d) => d.id === "general"))?.name ?? "General").trim();
 
 /**
- * A third-party agent's AGENTS.md as browse lists it (sources.ts browseMarketplaces): undefined unless it declares a teammate,
+ * A third-party agent's module.yaml entry as browse lists it (sources.ts browseMarketplaces): undefined unless it declares a teammate,
  * which is checked as any is, with the third-party caps (D3): a name of at most 24 characters on one line, a description cut
  * to 300, and only a kit face (a file is never read).
  */
-export function browseTeammate(text: string, where: string) {
-  const { meta } = frontmatter(text);
+export function browseTeammate(meta: Obj, where: string) {
   if (meta.teammate === undefined) return undefined;
   const raw = meta.teammate && typeof meta.teammate === "object" ? { ...meta.teammate } : meta.teammate;
   if (raw && typeof raw === "object" && raw.face !== undefined && (typeof raw.face === "string" || faceKitProblem(raw.face))) delete raw.face;
@@ -2317,7 +2291,7 @@ function catalogTeammates(name: string, root: string, def: Obj, agents: Obj, dep
     }
     try {
       const dir = join(root, "agents", key);
-      const meta = frontmatter(readFileSync(join(dir, "AGENTS.md"), "utf8")).meta;
+      const meta = entry ?? {};
       if (meta.teammate === undefined) continue;
       const t = teammateOf(meta.teammate, `module ${name}: agent ${key}`);
       let face: string | FaceKit | null = null;

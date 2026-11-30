@@ -13,6 +13,10 @@ roles:
   requests: [ kernel.platform-engineer, ship-admin? ]
 agents:
   engineer:
+    name: Engineer
+    title: Writes code and opens PRs; changes the fleet's own setup and the AidenHQ product.
+    description: "Writes code and opens PRs in the repositories a task names: features, fixes, tests, app UIs and pages, dependency bumps and Dependabot PRs, and the fleet's own setup (instance repo, handbook rules, grants, schedules, settings, app registry) and the AidenHQ product."
+    reports_to: chief-of-staff
     department: engineering
     # Its skills, every one listed (design-system, app UI, comes from the apps platform). The dependabot and forks skills are
     # the routines' and the Dependabot tasks' how-to; ship (the ship module's, dropped while it is off) is a ship task's.

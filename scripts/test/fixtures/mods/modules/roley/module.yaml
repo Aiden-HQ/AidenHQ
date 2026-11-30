@@ -1,4 +1,4 @@
 name: roley
 description: grants a kernel role it doesn't request
 agents:
-  r: { roles: [kernel.fleet-admin] }
+  r: { name: R, title: T, description: A fixture agent., roles: [ kernel.fleet-admin ] }
