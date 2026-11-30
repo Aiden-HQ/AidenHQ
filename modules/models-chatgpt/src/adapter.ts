@@ -108,6 +108,9 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
     // A saved login of any kind lets the call run, so one that no longer works answers `auth` (the provider pauses and the owner
     // is asked to sign in again) rather than a silent 503.
     unready: () => (read(s) ? undefined : "ChatGPT isn't signed in"),
+    // The saved login's generation: a pause and its unpause are fenced by it. A set written before generations existed has none,
+    // so its pauses are unfenced as before.
+    credential: () => read(s)?.generation,
     async catalog() {
       const account = read(s)?.account_id ?? "";
       if (cached?.account === account && deps.now() - cached.at < CATALOG_MS) return cached.list;

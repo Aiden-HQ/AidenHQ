@@ -35,6 +35,9 @@ export interface Adapter {
   probe(model: string): Promise<true | ProviderError>;
   /** What a cut-off call's generation cost, from the vendor's record of it. */
   trueUp?(gen: string): Promise<Usage | undefined>;
+  /** The login generation the adapter's current credential belongs to (a plan sign-in's set): a pause and its unpause are fenced by
+   * it, so one login's failure never pauses or resumes another's. Absent: the provider has no such identity (a metered key). */
+  credential?(): string | undefined;
   /** Where the owner manages the plan's usage (the quota notice links it). */
   manageUrl?: string;
   close?(): void;

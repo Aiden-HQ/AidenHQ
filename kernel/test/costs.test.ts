@@ -11,6 +11,32 @@ import { gateway } from "./gateway-rig.ts";
 const serve = (handler) => new Promise((r) => { const s = http.createServer(handler).listen(0, "127.0.0.1", () => r({ s, url: `http://127.0.0.1:${s.address().port}` })); });
 const close = (n) => Math.round(n * 1e6) / 1e6;
 
+test("cost reports: an estimated row (a plan's reservation-only settlement) is priced as an estimate, never an error", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "costs-est-"));
+  writeFileSync(join(dir, "grants.json"), JSON.stringify({ agents: {} }));
+  writeFileSync(join(dir, "gateway.json"), "{}");
+  const now = Date.parse("2026-11-20T10:07:00.000Z");
+  const gw = gateway({ dbFile: join(dir, "kernel.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => (n === "gateway_board_key" ? "gw-board" : ""), now: () => now });
+  const front = await serve((req, res) => gw.handle(req, res));
+  t.after(() => { front.s.close(); gw.close(); });
+  const add = (key, status, cost) =>
+    gw.db.prepare("INSERT INTO calls (key, at, day, run_key, run_id, agent_id, issue_id, task_subject, kind, component, model, input, cached, output, cost_usd, ms, status, owner) VALUES (?, '2026-11-20T10:01:00.000Z', '2026-11-20', 'rk', 'j-1', 'ag1', 'iss1', 'iss1', 'agent', 'agent', 'plan-m', 100, 10, 1, ?, 900, ?, 'x')").run(key, cost, status);
+  // An estimated call is priced at its reservation; a failed one carries no cost and is not an estimate.
+  add("est", "estimated", 0.25);
+  add("err", "upstream_500", null);
+  const report = async (name, body) => { const r = await fetch(`${front.url}/v1/costs/${name}`, { method: "POST", headers: { authorization: "Bearer gw-board" }, body: JSON.stringify(body) }); return r.json(); };
+  const from = new Date(now - 864e5).toISOString(), to = new Date(now).toISOString();
+  const s = await report("summary", { from, to, order: [from, to] });
+  const row = s.groups.find((g) => g.model === "plan-m" && g.calls === 2);
+  assert.equal(row.errors, 1, "only the failed call is an error; the estimated one is not");
+  assert.equal(row.interrupted, 1, "the estimated call is reported with the interrupted/estimated figure");
+  assert.equal(close(row.usd), 0.25, "the estimated call's reservation is priced into the total (the failure carries none)");
+  assert.deepEqual(s.failed.map((x) => [x.status, x.calls]), [["upstream_500", 1]], "the failed list names only the failure");
+  // The daily report prices it too (one of the two calls priced; the failed one has no cost).
+  const daily = await report("daily", { from, to });
+  assert.deepEqual(daily.map((x) => [x.agentId, x.calls, x.priced]), [["ag1", 2, 1]]);
+});
+
 test("cost reports: the rollup follows every write and the prune, and serves the page's figures", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "costs-"));
   writeFileSync(join(dir, "grants.json"), JSON.stringify({ agents: {} }));
