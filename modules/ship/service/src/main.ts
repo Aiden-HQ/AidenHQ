@@ -3,14 +3,14 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
-import { kernelClient } from "./aidenhq-sdk/kernel-client.ts";
+import { kernelClient } from "@aidenhq/sdk/kernel-client";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { adoptedPass, ended } from "./adopted.ts";
 import type { Kept } from "./handoff.ts";
 import { ciRecover } from "./ci-recover.ts";
 import { configTools } from "./config-tool.ts";
 import { contributorPrAct, contributorPrs, prTick } from "./contributor.ts";
-import { withFooter } from "./aidenhq-sdk/attribution.ts";
+import { withFooter } from "@aidenhq/sdk/attribution";
 import { shipEffects } from "./effects.ts";
 import { effectRefusal } from "./safe.ts";
 import { followFeed, startLoop, watchSet } from "./loop.ts";

@@ -1,6 +1,6 @@
 // The kernel's routes this router uses, with its own token (its connection's service key): the queued owner messages, the
 // send to one channel's transport, control-plane reads, a task's kernel jobs, the loop brake, and an agent's reply posted as that agent.
-import { kernelClient as baseClient } from "./aidenhq-sdk/kernel-client.js";
+import { kernelClient as baseClient } from "@aidenhq/sdk/kernel-client";
 import type { Message } from "./notify.js";
 
 export function kernelClient(url: string, token: string, f: typeof fetch = fetch) {

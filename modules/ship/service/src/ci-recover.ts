@@ -4,7 +4,7 @@
 // finished is re-run at its job, once per head and check, so GitHub reposts it. What each asked is kept in the loop's state per
 // repo. The answer tells the round: `envRed` (the head's red checks are the environment's, being re-run: no fix wake), and
 // `wedgedDue` (a check run still pending 20 minutes after its re-run was asked: no push fixes it, its owner is told).
-import { CODE_REVIEW_STATUS, GATE_CHECK } from "./aidenhq-sdk/checks.ts";
+import { CODE_REVIEW_STATUS, GATE_CHECK } from "@aidenhq/sdk/checks";
 
 type Json = any;
 /** GitHub through github's /internal/ship/gh; `deadline` bounds a rate-limit wait; `covers`: the check runs (node ids) a check-run

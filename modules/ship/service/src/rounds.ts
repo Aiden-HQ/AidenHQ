@@ -14,7 +14,7 @@ import { HOLD, UPDATED, renderReport, say, waitFacts, type Facts } from "./repor
 import { staleApproval, type Judged, type Risk } from "./safe.ts";
 import type { ShipSettings } from "./settings.ts";
 import type { State } from "./state.ts";
-import { GATE_CHECK } from "./aidenhq-sdk/checks.ts";
+import { GATE_CHECK } from "@aidenhq/sdk/checks";
 import { conventional } from "./title.ts";
 
 /** merge-gate's decide answer for the PR at its head, with ship's context (github's merge-gate.ts Action). */

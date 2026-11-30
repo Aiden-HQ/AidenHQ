@@ -214,9 +214,10 @@ function RoutineField({ r, models, agentModel, zone, reload }: { r: Routine; mod
   const busy = Boolean(filed && IN_FLIGHT.includes(filed.stage));
   const tz = r.schedules[0]?.timezone || zone; // the cadence and the next run read in the schedule's own zone
   const w = typeof r.wakes === "object" ? r.wakes : null;
-  const wakes = w && `wakes on ${w.connection}${w.resource && w.resource !== "*" ? ` ${w.resource}` : ""} events`;
-  const matching = w?.filter && Object.entries(w.filter).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : String(v)}`).join("; ");
-  const when = r.schedules.length ? r.schedules.map((s) => cronText(s.cron)).join(", ") : wakes || (r.webhook ? "on an event" : "when asked");
+  const source = w && `${w.selector.connection === "*" ? "any connection" : w.selector.connection}${w.selector.resource !== "*" && w.selector.resource.length ? ` ${w.selector.resource.join(", ")}` : ""} events`;
+  const { connection: _c, resource: _r, ...rest } = w?.selector ?? { connection: "", resource: "*" };
+  const matching = Object.entries(rest).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v)}`).join("; ");
+  const when = r.schedules.length ? r.schedules.map((s) => cronText(s.cron)).join(", ") : w ? `wakes on ${source}` : r.webhook ? "on an event" : "when asked";
   const [catalog, refreshCatalog] = useModelCatalog();
   const prefix = prefixOf(r.model ?? agentModel);
   return (
@@ -242,7 +243,7 @@ function RoutineField({ r, models, agentModel, zone, reload }: { r: Routine; mod
           {filed && <ChangeProgress f={filed} after={busy ? <p className="ui-field-help">A filed change can't be cancelled from here yet: decline its card in Approvals to stop it.</p> : undefined} />}
           {!busy && (
             <div className="st-change">
-              {matching && <p className="ui-field-help">Wakes on events matching {matching}.</p>}
+              {w && <p className="ui-field-help">Reads {source}{matching && ` matching ${matching}`}; {w.live ? "a run starts as they arrive" : "it reads them on its schedule"}.</p>}
               {sched.map((s, i) => (
                 <div key={i} className="ui-field">
                   <ScheduleField label={sched.length > 1 ? `When should it run? (${i + 1})` : "When should it run?"} value={s.schedule} zone={s.timezone.trim() || zone} examples={false} onChange={(v) => (setSched(sched.map((x, j) => (j === i ? { ...x, schedule: v } : x))), setReview(false))} />

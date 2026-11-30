@@ -20,11 +20,12 @@ import { actionOf, type RecDetail, type RecRow, type Records } from "./records.t
 import type { Writes } from "./writes.ts";
 import type { Once } from "./once.ts";
 import type { SummonDecl, Teammate } from "./summon.ts";
+import type { Selector } from "../sdk/src/selector.ts";
 import type { Notice } from "./notify.ts";
 import { createCardContext, ROLLING_CHAT } from "./card-context.ts";
 
 /** config/kernel/modules.json (compile): modules with kernel roles, a privileged entry, a token of their own or a channel. */
-export type ModuleInfo = { label?: string; roles?: string[]; privileged?: string[]; token?: string; channel?: { transport?: string; silent?: boolean }; settings?: Record<string, unknown>; facts?: Record<string, { subject?: string; reasons?: string[] }>; stages?: StageDecl[]; journeys?: JourneyDecl[]; subscribes?: Record<string, { kinds: string[]; resources: string[] | "*" }>; summon?: SummonDecl };
+export type ModuleInfo = { label?: string; roles?: string[]; privileged?: string[]; token?: string; channel?: { transport?: string; silent?: boolean }; settings?: Record<string, unknown>; facts?: Record<string, { subject?: string; reasons?: string[] }>; stages?: StageDecl[]; journeys?: JourneyDecl[]; subscribes?: Record<string, Selector>; summon?: SummonDecl };
 /** `code_review`: the module's setting as compiled (the switch dialog reads the saved recipes it would swap). */
 export type ModulesFile = { code_review?: unknown; modules?: Record<string, ModuleInfo>; teammates?: Teammate[]; summon?: { on?: boolean; signature?: string }; owner?: { name?: string; email?: string; timezone?: string }; commit_domain?: string; repos?: { orgs?: string[]; listed?: string[]; fleet_org?: string; review_code?: string; code_review_mandatory?: string[] } };
 export type Api = (method: string, path: string, body?: unknown) => Promise<{ status: number; json: any }>;

@@ -38,7 +38,7 @@ describe("rich messages", () => {
 
   it("is an event and mentions the owner like any text message", () => {
     const m = { _: "message", id: 1, chat_id: -1, sender_id: { _: "messageSenderUser", user_id: 7 }, is_outgoing: false, contains_unread_mention: false, date: 1_800_000_000, content } as unknown as Td.message;
-    const v = classify(m, { chat: { id: -1, type: "group", muted: true }, me: { user_id: 42, usernames: [], name: "Owner" }, setting: "tagged", excluded: new Set(), isOwnMessage: () => false, agentSent: false, history: false });
+    const v = classify(m, { chat: { id: -1, type: "group", muted: true }, me: { user_id: 42, usernames: [], name: "Owner" }, setting: "tagged", excluded: new Set(), isOwnMessage: () => false, agentSent: false });
     expect(v).toMatchObject({ store: true, event: true, mentions_me: true });
   });
 });

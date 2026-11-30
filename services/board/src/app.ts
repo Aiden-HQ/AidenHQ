@@ -2,8 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { buildIdOnce } from "./build.js";
-import { agentPaused } from "./aidenhq-sdk/agent-paused.js";
-import { forOthers } from "./aidenhq-sdk/for-others.js";
+import { agentPaused } from "@aidenhq/sdk/agent-paused";
+import { forOthers } from "@aidenhq/sdk/for-others";
 import { readFile, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, extname, join, normalize } from "node:path";
@@ -68,7 +68,7 @@ import { createTeammates, type HireCatalogRow, type HireGrants, grantsKeyOf, isT
 import { aboutTask, buildHome, nextEight, type HomeDeps } from "./home.js";
 import { NOTICE_MARKER, askedQuestions, boundQuestions, chatAgent, chatAgentMarker, conversation, foldOutcomeLines, lastWord, pickAgent, replyQuestions, type Message, type Question } from "./chats.js";
 import { isActive, issuesOf, needsOwner, noStates, shown, statesOf, waitsForAnswer, type ShownState, type TaskStates } from "./task-state.js";
-import type { StateRow } from "./aidenhq-sdk/task-state-types.js";
+import type { StateRow } from "@aidenhq/sdk/task-state-types";
 import { addDays, nextWorkday, type Weekday } from "./dates.js";
 import { BUCKETS, isBucket, localDate, type Store } from "./store.js";
 import { CreateViewSchema, UpdateViewSchema, ViewSpecSchema, type View } from "./views.js";
@@ -1719,12 +1719,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // Each routine's live row (setup's id for its key): its pause and resume are Paperclip's, shown and changed live.
     const rows = new Map(live.filter((x) => x.status !== "archived").map((x) => [x.id, x]));
     const { routine_keys = {}, routine_events = {} } = grantsTable();
-    // A routine's wake source comes from the applied subscriptions, so it shows even while Paperclip can't be asked.
+    // A routine's wake source comes from the applied subscriptions, so it shows even while Paperclip can't be asked (an entry
+    // the new setup hasn't rewritten yet, with no selector, shows none).
     const byKey = Object.fromEntries(Object.entries(routine_keys).flatMap(([id, k]) => {
       const r = rows.get(id);
       const ev = routine_events[id];
       const next = r && nextRunOf(r);
-      return r || ev ? [[k, { ...(r ? { id, paused: r.status === "paused" } : {}), ...(next ? { next } : {}), ...(ev ? { wakes: { connection: ev.connection, resource: ev.resource, filter: ev.filter } } : {}) }]] : [];
+      return r || ev ? [[k, { ...(r ? { id, paused: r.status === "paused" } : {}), ...(next ? { next } : {}), ...(ev?.selector ? { wakes: { selector: ev.selector, live: ev.live } } : {}) }]] : [];
     }));
     // Recurring tasks are routines the board made (recurring.ts): listed on the agent that runs them, beside its compiled routines.
     const recurring = [...store.allRecurring().values()].flatMap((rec) => {

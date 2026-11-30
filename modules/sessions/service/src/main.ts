@@ -2,7 +2,7 @@
 // `sessions` on :8102 (tools.ts).
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { kernelClient } from "./aidenhq-sdk/kernel-client.ts";
+import { kernelClient } from "@aidenhq/sdk/kernel-client";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { createMcp, serveMcp } from "./mcp.ts";
 import { createReader } from "./reader.ts";

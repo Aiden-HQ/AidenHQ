@@ -19,7 +19,7 @@ function msg(o: { chat?: number; id?: number; text?: string; outgoing?: boolean;
 }
 
 const ctx = (type: ChatKind, muted: boolean, over: Partial<FilterCtx> = {}): FilterCtx => ({
-  chat: { id: -1, type, muted }, me, setting: "tagged", excluded: new Set(), isOwnMessage: (_c, id) => id === 5, agentSent: false, history: false, ...over,
+  chat: { id: -1, type, muted }, me, setting: "tagged", excluded: new Set(), isOwnMessage: (_c, id) => id === 5, agentSent: false, ...over,
 });
 
 describe("filter", () => {
@@ -37,8 +37,7 @@ describe("filter", () => {
     ["secret chat", msg({}), ctx("secret", false), false, false, []],
     ["own message in a muted group", msg({ outgoing: true }), ctx("group", true), true, true, ["group", "muted", "outgoing"]],
     ["agent-sent", msg({ outgoing: true }), ctx("dm", false, { agentSent: true }), true, false, ["dm", "outgoing"]],
-    ["history row", msg({}), ctx("dm", false, { history: true }), true, false, ["dm"]],
-  ] as const)("%s", (_name, m, c, store, event, labels) => {
+      ] as const)("%s", (_name, m, c, store, event, labels) => {
     const v = classify(m, c);
     expect({ store: v.store, event: v.event, labels: v.labels }).toEqual({ store, event, labels: [...labels] });
   });

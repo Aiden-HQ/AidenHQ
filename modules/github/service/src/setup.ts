@@ -5,7 +5,7 @@
 // created atomically at the commit, so the PR is open on exactly it. One PR per repo: an earlier setup PR is closed when this one
 // opens (only the PRs, at the heads, the reviewer was shown). It is always a branch and a PR, in every org; nothing here merges. The grant's path globs (`*` is one path segment) come
 // with the args.
-import { withFooter, withTrailer } from "./aidenhq-sdk/attribution.ts";
+import { withFooter, withTrailer } from "@aidenhq/sdk/attribution";
 
 export type Api = (method: string, path: string, body?: unknown) => Promise<any>;
 export type SetupArgs = { repo: string; files: Record<string, string>; allow: string[]; title: string; body: string; base?: string; base_head?: string; supersede?: { number: number; head: string }[] };

@@ -16,7 +16,7 @@ const dir = mkdtempSync(join(tmpdir(), "settings-routines-"));
 const compiled = join(dir, "paperclip.yaml");
 const grants = join(dir, "grants.json");
 const catalog = join(dir, "modules.json");
-const event = (resource: string) => ({ connection: "linear", resource, filter: { kind: ["issue"] } });
+const event = (resource: string) => ({ connection: "linear", resource: [resource], kind: ["issue"] });
 writeFileSync(
   compiled,
   stringify({
@@ -30,7 +30,7 @@ writeFileSync(
   }),
 );
 writeFileSync(catalog, "[]");
-writeFileSync(grants, JSON.stringify({ agents: {}, routine_keys: { r1: "brief", r2: "digest", r3: "issues", r4: "later" }, routine_events: { r3: { key: "issues", agent: "a", ...event("team-1") } } }));
+writeFileSync(grants, JSON.stringify({ agents: {}, routine_keys: { r1: "brief", r2: "digest", r3: "issues", r4: "later" }, routine_events: { r3: { key: "issues", agent: "a", selector: event("team-1"), live: true } } }));
 
 const trigger = { enabled: true, nextRunAt: "2026-11-25T09:00:00.000Z" };
 const pc = {
@@ -73,7 +73,7 @@ it("joins each routine's next run, pause and wake source", async () => {
   expect(rows.brief).toMatchObject({ next: trigger.nextRunAt, paused: false });
   expect(rows.digest.paused).toBe(true);
   expect(rows.digest.next).toBeUndefined();
-  expect(rows.issues.wakes).toMatchObject({ connection: "linear", resource: "team-1" });
+  expect(rows.issues.wakes).toMatchObject({ selector: { connection: "linear", resource: ["team-1"] }, live: true });
   expect(rows.later.wakes).toBe("not_applied");
   expect(JSON.parse(text).agents[0].recurring).toEqual([expect.objectContaining({ title: "Repeats: WOR-9", task: "WOR-9", paused: true })]);
   expect(JSON.parse(text).agents[0].recurring[0].next).toBeUndefined();

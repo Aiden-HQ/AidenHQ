@@ -331,21 +331,27 @@ const PERMANENT = /channel_not_found|not_in_channel|missing_scope|is_archived|ac
 // reconcile tombstones so its replies aren't taken for deleted.
 const GONE_THREAD = /thread_not_found/;
 
-/** Events a gap pass replayed that the kernel didn't take (transport, 429, 5xx): kept, and retried on the next pass. */
-export type ReplayQueue = { keep: (e: SourceEvent) => void; pending: () => SourceEvent[]; done: (id: string) => void };
-/** A message older than this is never replayed or retried (by its own Slack timestamp): a message from yesterday must not become a task today. */
+/**
+ * The outbox to the kernel's log: every kept event, attested, in the order it was kept, until the kernel has answered for it
+ * (main.ts drains it). `unverified` holds events not yet attested (a gap replay whose attest failed, or what an older release
+ * queued): they go through `forward` again, never straight to the kernel.
+ */
+export type ReplayQueue = {
+  keep: (e: SourceEvent) => void; pending: () => SourceEvent[]; done: (id: string) => void;
+  keepUnverified: (e: SourceEvent) => void; unverified: () => SourceEvent[]; doneUnverified: (id: string) => void;
+};
+/** A message older than this (by its own Slack timestamp) is not replayed by a gap pass: a message from yesterday must not become a task today. */
 export const REPLAY_KEEP_MS = 6 * 3_600_000;
-/** The queue in slack-live's own sqlite kv (store.ts), keyed `replay:<event id>`. */
+/** The queues in slack-live's own sqlite kv (store.ts): `outbox:<event id>` attested, `replay:<event id>` not yet; an event already there is not kept twice. */
 export function replayQueue(kv: Pick<Store, "getKv" | "setKv" | "delKv" | "listKv">, now = () => Date.now()): ReplayQueue {
+  const list = (prefix: string) => kv.listKv(prefix).map(({ v }) => JSON.parse(v) as { e: SourceEvent; at?: number }).sort((x, y) => (x.at ?? 0) - (y.at ?? 0)).map((x) => x.e);
   return {
-    keep: (e) => { if (!kv.getKv(`replay:${e.id}`)) kv.setKv(`replay:${e.id}`, JSON.stringify({ e })); },
-    pending: () => kv.listKv("replay:").flatMap(({ k, v }) => {
-      const { e } = JSON.parse(v) as { e: SourceEvent };
-      if (now() - Number(e.id.slice(e.id.lastIndexOf(":") + 1)) * 1000 <= REPLAY_KEEP_MS) return [e];
-      kv.delKv(k);
-      return [];
-    }),
-    done: (id) => kv.delKv(`replay:${id}`),
+    keep: (e) => { if (!kv.getKv(`outbox:${e.id}`)) kv.setKv(`outbox:${e.id}`, JSON.stringify({ e, at: now() })); },
+    pending: () => list("outbox:"),
+    done: (id) => kv.delKv(`outbox:${id}`),
+    keepUnverified: (e) => { if (!kv.getKv(`replay:${e.id}`)) kv.setKv(`replay:${e.id}`, JSON.stringify({ e, at: now() })); },
+    unverified: () => list("replay:"),
+    doneUnverified: (id) => kv.delKv(`replay:${id}`),
   };
 }
 
@@ -356,18 +362,13 @@ export function replayQueue(kv: Pick<Store, "getKv" | "setKv" | "delKv" | "listK
  * from its cursor (the newest ts seen). A reconcile cycle (weekly, and once for the first full baseline) re-reads the
  * last week of each channel and its threads and tombstones messages Slack no longer returns; it spans passes and is
  * recorded done only when every conversation was covered since the cycle began. People (users.list) are refreshed
- * daily. Every scope it keeps is the workspace's (`<team>:channel:<id>`, `<team>:users`, ...). Only the primary workspace's pass is
- * given `forward` (its new messages replayed to the event router as the owner's); another workspace's messages are stored only.
+ * daily. Every scope it keeps is the workspace's (`<team>:channel:<id>`, `<team>:users`, ...). Every workspace's pass is
+ * given `forward`: its new messages are replayed to the event log, late, like live ones (from_owner only where `ownerId` is the author).
  * Returns rows written with a difference. The schema is made ready by the caller (gapPass).
  */
-export async function gapSync(store: SourceStore, api: Api, team: Team, now = Date.now(), log?: Pick<Logger, "warn" | "info">, budgetMs = PASS_BUDGET_MS, forward?: (e: SourceEvent) => Promise<void>, ownerId?: string, retry?: ReplayQueue, route?: Route): Promise<number> {
+export async function gapSync(store: SourceStore, api: Api, team: Team, now = Date.now(), log?: Pick<Logger, "warn" | "info">, budgetMs = PASS_BUDGET_MS, forward?: (e: SourceEvent) => Promise<void>, ownerId?: string, route?: Route, live = false, unverified?: (e: SourceEvent) => void): Promise<number> {
   const T = team.team;
   const started = Date.now();
-  // Events an earlier pass couldn't hand on (the kernel was down) go first, for at most a tenth of the pass: the scan still runs.
-  if (forward && retry) for (const e of retry.pending()) {
-    if (Date.now() - started >= budgetMs / 10) break;
-    if (await forward(e).then(() => true, () => false)) retry.done(e.id);
-  }
   let written = 0;
   const skipped: string[] = [];
   const skippedThreads: string[] = [];
@@ -421,7 +422,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   const todo = convs.filter((c) => cycleStart === null || at(c.id) < cycleStart).sort((a, b) => at(a.id) - at(b.id));
   let handled = 0;
 
-  // A message this pass newly inserted (not the baseline, not a reconcile's re-read of older ones) goes to the event router like a live one, only late;
+  // A message this pass newly inserted (not the baseline, not a reconcile's re-read of older ones) goes to the event log like a live one, only late;
   // the event id is the message's, so the router drops one that also arrived live. Best effort: a failure is logged, never fails the pass.
   const replay = async (id: string, type: string | undefined, m: Record<string, any>, r: string, baseline: boolean, fresh: boolean) => {
     if (!forward || baseline || !fresh || r !== "new" || m.subtype === "tombstone") return;
@@ -430,7 +431,8 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     // unknown type may be a DM, so it is skipped too; a public or private channel keeps and replays its ordinary text.
     if ((type === "im" || type === "mpim" || type === undefined) && carriesCode(m)) return;
     const e = toSourceEvent({ event: { ...m, type: "message", channel: id, channel_type: type }, authorizations: [{ is_bot: false }] }, ownerId, route);
-    if (e) await forward(e).catch((err: unknown) => { retry?.keep(e); log?.warn({ err: String(err) }, "gap replay failed; kept for the next pass"); });
+    // Its attest failed (a transient lookup): kept unverified, and forwarded again on the next drain.
+    if (e) await forward(e).catch((err: unknown) => { unverified?.(e); log?.warn({ err: String(err) }, "gap replay couldn't be attested; kept for the next try"); });
   };
 
   const readThread = async (id: string, type: string | undefined, ts: string, oldest: string | undefined, baseline: boolean, seen: Set<string>) => {
@@ -506,7 +508,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     // A polled workspace has no live feed, and history only lists what is newer than the cursor: a first reply to a parent older than
     // the window would never name a thread. On the weekly reconcile a bounded, rotating slice of the channel's stored parents is
     // checked too, so such a reply lands within a cycle or two (each read names the week as its `oldest`, so it stays small).
-    if (reconcile && !forward) {
+    if (reconcile && !live) {
       // Every stored root is checked, not only one with a reply already stored: the first reply to a parent that was quiet when it was
       // read is exactly what history's cursor never names. From the newest back, so a busy channel's recent parents are covered first.
       const parents = (await store.pool.query(`SELECT ts FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND (thread_ts IS NULL OR thread_ts = ts) AND NOT deleted ORDER BY ts DESC LIMIT $3`, [T, id, THREAD_WATCH])).rows.map((r) => String(r.ts));
@@ -554,14 +556,14 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   return written;
 }
 
-/** What the primary workspace's pass hands on: its new messages to the event router (the owner's), and the replay retries. */
-export type Replay = { forward?: (e: SourceEvent) => Promise<void>; ownerId?: string; retry?: ReplayQueue; route?: Route };
+/** What a workspace's pass hands on: its new messages to the event log (main.ts stores them in the outbox). */
+export type Replay = { forward?: (e: SourceEvent) => Promise<void>; ownerId?: string; route?: Route; unverified?: (e: SourceEvent) => void };
 
 /**
  * One gap pass over every connected workspace: first the rows of each workspace slack-mcp lists as removed are deleted (and
  * reported purged); then each workspace's own gapSync, the primary first, each with its share of the time budget and its own
  * src_meta.ingest_run record (scope gap-sync for the primary, gap-sync:<team> for another), so one workspace that fails never
- * stops or fails the others. Only the primary's pass replays (`replay`).
+ * stops or fails the others. Each pass replays its new messages (`replay`).
  */
 export async function gapPass(store: SourceStore, relay: (team: string) => Api, ws: Workspaces, log: Pick<Logger, "warn" | "info" | "error">, replay: Replay = {}, purged?: (team: string) => Promise<void>, now = Date.now(), budgetMs = PASS_BUDGET_MS): Promise<void> {
   // Rows from before several workspaces are the primary's (the workspace the old sign-in read); a store that has never migrated
@@ -594,9 +596,10 @@ export async function gapPass(store: SourceStore, relay: (team: string) => Api, 
     try {
       const rows = await store.run("slack", primary ? "gap-sync" : `gap-sync:${w.team_id}`, async () => {
         await ready(store, home);
-        // Replays become the owner's events: only from the bot's own workspace, never one another sign-in made primary.
-        const r = primary && ws.bot === w.team_id ? replay : {};
-        return gapSync(store, relay(w.team_id), teamOf(w), now, log, budgetMs / teams.length, r.forward, r.ownerId, r.retry, r.route);
+        // Every connected workspace's new messages reach the log, whichever workspace the sign-in or the bot is in.
+        // Only the bot's workspace has a live feed, and only while the socket runs (`forward` is wired with it); every other
+        // workspace is polled, so its quiet threads are swept on reconcile.
+        return gapSync(store, relay(w.team_id), teamOf(w), now, log, budgetMs / teams.length, replay.forward, replay.ownerId, replay.route, Boolean(replay.forward) && ws.bot === w.team_id, replay.unverified);
       });
       log.info({ team: w.team_id, rows }, "src_slack gap sync done");
     } catch (err) {

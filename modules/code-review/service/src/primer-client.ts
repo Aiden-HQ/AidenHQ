@@ -1,7 +1,7 @@
 // A repo review's report to Primer: a kernel write record of Primer's own kind `primer.publish` (POST /v1/writes, this module's
 // token), which that kind admits from code review (its `filed_by`). Primer's executor publishes it once the AI reviewer approves
 // (Tier 1): a new document private to the owner. Its outcome names the document.
-import type { KernelClient } from "./aidenhq-sdk/kernel-client.ts";
+import type { KernelClient } from "@aidenhq/sdk/kernel-client";
 import type { Publisher, ReportOut } from "./seams.ts";
 import { ROLE } from "./adapters.ts";
 

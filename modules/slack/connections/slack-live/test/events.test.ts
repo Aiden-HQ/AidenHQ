@@ -1,5 +1,5 @@
-// Routines' events: a kept Slack event goes to the kernel's event router once, after the pairing, owner-chat and bound-mention
-// routing, with its bot flag; a kernel that didn't take it leaves the envelope unacked (Slack redelivers).
+// Routines' events: a kept Slack event is handed to the outbox for the kernel's event log once, after the pairing, owner-chat and
+// bound-mention routing, with its bot flag; one that couldn't be stored leaves the envelope unacked (Slack redelivers).
 import { expect, it, vi } from "bun:test";
 
 const handlers: ((msg: unknown) => Promise<void>)[] = [];
@@ -10,7 +10,7 @@ const { openStore } = await import("../src/store.js");
 it("a kept Slack event is forwarded once, after owner routing, with its bot flag", async () => {
   const forwarded: unknown[] = [];
   let failing = false;
-  const forward = vi.fn(async (e: unknown) => { if (failing) throw new Error("POST /v1/events -> 503"); forwarded.push(e); });
+  const forward = vi.fn(async (e: unknown) => { if (failing) throw new Error("the outbox is not writable"); forwarded.push(e); });
   const delivered: string[] = [];
   const log = { info() {}, warn() {}, error() {} } as never;
   await startSocket({
@@ -41,7 +41,7 @@ it("a kept Slack event is forwarded once, after owner routing, with its bot flag
     { connection: "slack", resource: "C1", id: "C1:1.4", kind: "message", author: "B9", text: "build failed", bot: true, url: "https://slack.com/archives/C1/p14", thread: "1.4", from_owner: false },
   ]);
 
-  // The kernel didn't take it: not acked, so Slack redelivers.
+  // It couldn't be stored: not acked, so Slack redelivers.
   failing = true;
   const unacked = await send({ type: "message", user: "U2", channel: "C1", ts: "1.6", text: "again" }, "Ev6");
   expect(unacked).not.toHaveBeenCalled();

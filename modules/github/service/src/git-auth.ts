@@ -1,12 +1,12 @@
 // Git and GitHub inside the GitHub process (docs/design/github-identity.md): a token (the write's actor's: the App's installation
 // or the owner's) reaches a git child only through its env (never argv, a URL or .git/config), and every commit the code host
-// makes carries the AidenHQ trailer naming the agent (aidenhq-sdk/attribution.ts). Which repos are the fleet's own (the fleet org's and the product repo) decides where it merges.
+// makes carries the AidenHQ trailer naming the agent (@aidenhq/sdk/attribution). Which repos are the fleet's own (the fleet org's and the product repo) decides where it merges.
 import type { GitHubAccess } from "../../connections/github-mcp/src/client.ts";
 
 /** GitHub as the code host calls it (github-mcp client.ts: reads, and writes through an actor; rate limiter, typed needs). */
 export type Gh = GitHubAccess["rest"];
 
-export { trailer, withTrailer, hasTrailer, footer, withFooter, hasFooter } from "./aidenhq-sdk/attribution.ts";
+export { trailer, withTrailer, hasTrailer, footer, withFooter, hasFooter } from "@aidenhq/sdk/attribution";
 
 /** The typed need a GitHub failure carries (client.ts GitHubNeed), read by shape: this code doesn't load github-mcp's code. */
 export const needOf = (e: unknown): { cause: string } | undefined => {

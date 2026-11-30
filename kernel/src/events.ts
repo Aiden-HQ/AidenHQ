@@ -1,65 +1,56 @@
-// The event router (spec §4): Slack and GitHub events become routine runs. A source module posts each event it sees
-// (POST /v1/events); every routine subscribed to that connection and resource whose agent holds one of the connection's
-// declared `reads` tools and whose filter matches gets it queued. Per routine one batch is open at a time; it is sealed when
-// its 60 s window ends or it holds 20 events, and one drain fires each sealed batch through Paperclip's own `/run` as the
-// owner, the batch id as its idempotency key (a retry is the same run and issue). The run's job reads its batch with
-// routine_events (GET /v1/events/batch/:id), bound to its task and routine. Event text never travels in the task.
-//
-// Its two inputs come from setup and compile:
-// - grants.json `routine_events`: Paperclip routine id -> { key: the routine's compiled key, agent: its assignee's Paperclip
-//   id, connection, resource (or "*"), filter };
-// - connections.json `<connection>.events`: { resource, kinds, filter, reads }: `reads` are the read tools whose grant reaches
-//   what the connection's events carry.
-//
-// Code services read a second delivery (modules/github/README.md, "The change feed"): an append-only log
-// (`event_log`), kept 3 days, of the events whose kind and resource some module subscribes to (kernel modules.json
-// `modules.<m>.subscribes.<connection>`: { kinds, resources: [...] | "*" }, compiled from module.yaml `subscribes:`). A module
-// reads it with its own committed cursor (GET /v1/events/log), and the kernel keeps where each reader is (`event_readers`), so
-// one that stops committing shows (GET /v1/events/readers). One ingest feeds both, in one transaction; an id the log holds is
-// accepted once.
-import { randomUUID } from "node:crypto";
+// The event log (docs/superpowers/specs/2026-11-30-intake-events-design.md §1). Every source posts batches of what it ingests
+// (POST /v1/events); each accepted event is appended once to data/kernel/events.db, which a worker owns (events-store.ts). Every
+// reader reads that one log through one selector (kernel/sdk/src/selector.ts), limited at read time to the connections it is
+// granted and the resources each source says the owner approved (PUT /v1/events/scope):
+// - a module's code service (`subscribes:`, kernel modules.json): pages it with its own cursor (GET /v1/events/log); reading on
+//   from `after` acknowledges `after`;
+// - a routine (`event:`, grants.json `routine_events`): its runs read fixed sequence ranges (GET /v1/events/range) and acknowledge
+//   each page they finished (POST /v1/events/range/ack). A live routine (`wake: live`, or no schedule) is fired by the kernel
+//   when a match arrives, at most one run in flight (the dispatch persisted before Paperclip is called, its key reused on an
+//   ambiguous answer); a scheduled one binds a range on its run's first read. The cursor moves only on what a run acknowledged;
+//   a range three runs ended without any acknowledged progress is skipped and reported.
+// A summoned conversation's messages (summon.ts) are held: code readers see them flagged, routines never; a hand-back is
+// appended again under a release key, once.
+import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { Connection, Grant } from "./identity.ts";
+import { intersect, type Selector } from "../sdk/src/selector.ts";
+import type { EventsDb, Grant, PageOut, RangeRow, ReaderRow, Row } from "./events-db.ts";
+import type { Connection, Grant as AgentGrant } from "./identity.ts";
 
 /** `thread`: the conversation an event replies in (a Slack reply's thread root ts), when it is a reply. */
 /** `data`: a small flat object of what a consumer keys on (head, number, state…); never a stranger's words (those are `text`). */
+/** `object`: the message, thread or PR the event is about (default: `id`); an edit or delete is its own event (`revision`, `deleted`). */
+/** `replay`: a source's reconcile run (stored as release `replay:<run>`, so it may repeat an id once). */
 /** `from_owner`: the owner wrote it, as the source module decided in code from the authenticated identity (summon.ts). `to_agent`:
  * the message was sent to an agent's entry point (an agent key, or "*": route by name, else the chief of staff), and `entry`
  * names that entry point as the source owns it (`slack:bot`, `gmail:<account>:<address>`). All three are kept only from a module
  * the summon path says attests its connection (role kernel.attest-owner), silently dropped from any other. `author_name`: the
  * sender's display name. */
 export type EventData = Record<string, string | number | boolean | null | (string | number)[]>;
-export type SourceEvent = { connection: string; resource: string; id: string; kind: string; author?: string; author_name?: string; text?: string; labels?: string[]; bot?: boolean; url?: string; thread?: string; truncated?: boolean; data?: EventData; from_owner?: boolean; to_agent?: string; entry?: string };
-/** A module's subscription to one connection's events (compiled): the kinds it reads and its resources ("*": all). */
-export type ModuleSubscription = { kinds: string[]; resources: string[] | "*" };
-export type LoggedEvent = Omit<SourceEvent, "connection"> & { seq: number; at: string };
-export type Filter = { kind?: string | string[]; author?: string | string[]; label?: string | string[]; contains?: string[]; bot?: boolean };
-export type Subscription = { key: string; agent: string; connection: string; resource: string; filter: Filter };
-export type GrantsTable = { agents?: Record<string, Grant>; routine_events?: Record<string, Subscription> };
+export type SourceEvent = { connection: string; resource: string; id: string; kind: string; object?: string; revision?: string; deleted?: true; replay?: string; author?: string; author_name?: string; text?: string; labels?: string[]; bot?: boolean; url?: string; thread?: string; truncated?: boolean; data?: EventData; from_owner?: boolean; to_agent?: string; entry?: string };
+export type LoggedEvent = SourceEvent & { seq: number; at: string; held?: true };
+/** A routine reader (grants.json `routine_events[<Paperclip routine id>]`): its compiled key, its assignee, what it reads, live or scheduled. */
+export type RoutineReader = { key: string; agent: string; selector: Selector; live: boolean };
+export type GrantsTable = { agents?: Record<string, AgentGrant>; routine_events?: Record<string, RoutineReader>; events_contract?: number };
 export type EventsConnection = Connection & { events?: { reads?: string[] } };
-/** Accepted (new, or an id the log already holds): what routines got of it. A refusal throws (EventsError 403 or 422). */
-export type IngestResult = { accepted: true; seq?: number; duplicate?: true; queued: number; dropped?: { n: number; reason: "overflow" }; summoned?: true };
+export type IngestAnswer = { results: ({ id: string; seq: number; held?: true } | { id: string; duplicate: true } | { index: number; refused: string })[] };
+export type ReaderInfo = { reader: string; module?: string; routine?: string; connection: string; after: number; read_at: string; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number };
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 
-export const WINDOW_MS = 60_000, BATCH_MAX = 20, TEXT_MAX = 2000, LABELS_MAX = 10, DATA_KEYS = 20, DATA_BYTES = 2048, LOG_KEEP_MS = 3 * 24 * 3600_000, LOG_PAGE = 200;
-export const PENDING_MAX = 2000;
-const DRAIN_MS = 30_000, FIRING_MS = 10 * 60_000, PENDING_RETRY_S = 10, BODY_MS = 24 * 3600_000, KEEP_MS = 7 * 24 * 3600_000, HOUR = 3600_000;
+export const TEXT_MAX = 2000, LABELS_MAX = 10, DATA_KEYS = 20, DATA_BYTES = 2048, LOG_KEEP_MS = 3 * 24 * 3600_000;
+export const BATCH_EVENTS = 500, BATCH_BYTES = 1_000_000, QUEUE_EVENTS = 10_000, QUEUE_BYTES = 16_000_000, RETRY_AFTER_S = 2, INACTIVE_RETRY_S = 5;
+export const PAGE_SCAN = 5_000, PAGE_EVENTS = 200, PAGE_BYTES = 256_000, WAITING_SCAN = 50_000;
+export const RANGE_PAGE_EVENTS = 50, RANGE_PAGE_CHARS = 6_000, RUN_MATCHED_BYTES = 120_000, RUN_SCAN_ROWS = 500_000, RANGE_TRIES = 3;
+export const LIVE_DEADLINE_MS = 10_000, SWEEP_MS = 60_000;
+/** The release key of a held event handed back to the routines (events-store.ts: code readers skip it). */
+export const REOFFER = "reoffer";
+/** How many scan windows one read walks before it answers an empty page (a sparse reader's catch-up). */
+const WINDOWS = 20;
 
 export class EventsError extends Error {
-  status: 403 | 404 | 422;
-  constructor(status: 403 | 404 | 422, message: string) { super(message); this.status = status; }
-}
-
-const list = (v: string | string[] | undefined) => (v === undefined ? undefined : Array.isArray(v) ? v : [v]);
-/** Whether an event passes a routine's filter: every key set must hold (a list is any of; `contains` is any substring, any case). */
-export function matches(f: Filter, e: SourceEvent): boolean {
-  const kind = list(f.kind), author = list(f.author), label = list(f.label);
-  if (kind && !kind.includes(e.kind)) return false;
-  if (author && !author.includes(e.author ?? "")) return false;
-  if (label && !(e.labels ?? []).some((l) => label.includes(l))) return false;
-  if (f.contains?.length && !f.contains.some((c) => (e.text ?? "").toLowerCase().includes(c.toLowerCase()))) return false;
-  if (f.bot !== undefined && (e.bot === true) !== f.bot) return false;
-  return true;
+  status: 403 | 404 | 409 | 422 | 429 | 503;
+  retry_after_s?: number;
+  constructor(status: 403 | 404 | 409 | 422 | 429 | 503, message: string, retry_after_s?: number) { super(message); this.status = status; if (retry_after_s !== undefined) this.retry_after_s = retry_after_s; }
 }
 
 const str = (v: unknown, max: number) => typeof v === "string" && v.length > 0 && v.length <= max;
@@ -75,255 +66,407 @@ function envelope(e: unknown): SourceEvent | string {
   if (!str(o.connection, 100) || !str(o.resource, 200) || !str(o.id, 200) || !str(o.kind, 100)) return "connection, resource, id and kind are short strings";
   if (!opt(o.author, 200) || !opt(o.url, 500) || !opt(o.thread, 200) || (o.text !== undefined && typeof o.text !== "string")) return "author, url, thread and text are strings";
   if (!opt(o.author_name, 200) || !opt(o.to_agent, 100) || !opt(o.entry, 300)) return "author_name, to_agent and entry are short strings";
+  if (!opt(o.object, 200) || !opt(o.revision, 200) || !opt(o.replay, 100) || (o.deleted !== undefined && o.deleted !== true)) return "object, revision and replay are short strings; deleted is true";
   if ((o.bot !== undefined && typeof o.bot !== "boolean") || (o.truncated !== undefined && typeof o.truncated !== "boolean") || (o.from_owner !== undefined && typeof o.from_owner !== "boolean")) return "bot, truncated and from_owner are true or false";
   if (o.labels !== undefined && (!Array.isArray(o.labels) || o.labels.length > LABELS_MAX || o.labels.some((l) => !str(l, 100)))) return `labels are at most ${LABELS_MAX} short strings`;
   if (!dataOk(o.data)) return `data is a flat object of at most ${DATA_KEYS} short values (${DATA_BYTES} bytes)`;
+  const pick = (k: string) => (o[k] !== undefined ? { [k]: o[k] } : {});
   return {
     connection: o.connection as string, resource: o.resource as string, id: o.id as string, kind: o.kind as string,
-    ...(o.author !== undefined ? { author: o.author as string } : {}), ...(o.author_name !== undefined ? { author_name: o.author_name as string } : {}), ...(o.text !== undefined ? { text: (o.text as string).slice(0, TEXT_MAX) } : {}),
-    ...(o.labels !== undefined ? { labels: o.labels as string[] } : {}), ...(o.bot !== undefined ? { bot: o.bot as boolean } : {}), ...(o.url !== undefined ? { url: o.url as string } : {}), ...(o.thread !== undefined ? { thread: o.thread as string } : {}), ...(o.text !== undefined && (o.truncated === true || (o.text as string).length > TEXT_MAX) ? { truncated: true } : {}),
-    ...(o.data !== undefined ? { data: o.data as EventData } : {}), ...(o.from_owner !== undefined ? { from_owner: o.from_owner as boolean } : {}),
-    ...(o.to_agent !== undefined ? { to_agent: o.to_agent as string } : {}), ...(o.entry !== undefined ? { entry: o.entry as string } : {}),
-  };
+    ...pick("object"), ...pick("revision"), ...pick("deleted"), ...pick("replay"),
+    ...pick("author"), ...pick("author_name"), ...(o.text !== undefined ? { text: (o.text as string).slice(0, TEXT_MAX) } : {}),
+    ...pick("labels"), ...pick("bot"), ...pick("url"), ...pick("thread"), ...(o.text !== undefined && (o.truncated === true || (o.text as string).length > TEXT_MAX) ? { truncated: true } : {}),
+    ...pick("data"), ...pick("from_owner"), ...pick("to_agent"), ...pick("entry"),
+  } as SourceEvent;
 }
 
 /**
- * Paperclip's `/run` of a routine as the owner (`post`: the control plane with the owner key). The batch id is the body's
- * idempotencyKey (Paperclip ignores the header) and the run's `variables` (event routines declare `batch` and `count`). A run
- * counts only once it created its task: status issue_created with its linkedIssueId; any other answer (a 202 that failed) is retried.
+ * Paperclip's `/run` of a routine as the owner (`post`: the control plane with the owner key). The dispatch key is the body's
+ * idempotencyKey (Paperclip ignores the header). A run counts only once it created its task: status issue_created with its
+ * linkedIssueId.
  */
 export const routineRun = (post: (path: string, body: unknown) => Promise<{ status: number; json: unknown }>) =>
-  async (id: string, key: string, variables: { batch: string; count: string }): Promise<{ status: number; issue?: string }> => {
-    const r = await post(`/api/routines/${encodeURIComponent(id)}/run`, { idempotencyKey: key, variables });
+  async (id: string, key: string): Promise<{ status: number; issue?: string }> => {
+    const r = await post(`/api/routines/${encodeURIComponent(id)}/run`, { idempotencyKey: key });
     const run = (r.json ?? {}) as { status?: string; linkedIssueId?: string };
     return { status: r.status, ...(run.status === "issue_created" && run.linkedIssueId ? { issue: run.linkedIssueId } : {}) };
   };
 
+type Reader = { id: string; sel: Selector; code: boolean; grants: Grant[]; hash: string; module?: string; routine?: { id: string; key: string; agent: string; live: boolean } };
+
 export function createEvents(o: {
-  db: DatabaseSync; grants: () => GrantsTable; connections: () => Record<string, EventsConnection>;
-  /** Modules' compiled subscriptions: module -> connection -> what it reads (kernel modules.json `subscribes`). */
-  subscriptions?: () => Record<string, Record<string, ModuleSubscription>>;
-  /** Paperclip's /run as the owner: `issue` only when the run created its task (status issue_created with its linkedIssueId). */
-  run: (routineId: string, key: string, vars: { batch: string; count: string }) => Promise<{ status: number; issue?: string }>;
-  /** The routine as Paperclip has it now; undefined when it is gone. Throws when it can't be read now (a timeout). */
+  /** The log (events-db.ts). */
+  store: EventsDb;
+  /** kernel.db: each source's stated scope, and the summon path's claims. */
+  db: DatabaseSync;
+  grants: () => GrantsTable; connections: () => Record<string, EventsConnection>;
+  /** Modules' compiled subscriptions: module -> key (a connection, or "*") -> selector (kernel modules.json `subscribes`). */
+  subscriptions?: () => Record<string, Record<string, Selector>>;
+  /** Paperclip's /run as the owner: `issue` only when the run created its task. */
+  run: (routineId: string, key: string) => Promise<{ status: number; issue?: string }>;
+  /** The routine as Paperclip has it now; undefined when it is gone. Throws when it can't be read now. */
   routine: (id: string) => Promise<{ status: string; assignee: string } | undefined>;
-  /**
-   * The summon path (summon.ts): whether `module` attests who wrote its connection's events, and, inside ingest's transaction,
-   * whether it takes an event (then no routine gets it; the log still does). `claimed` runs after a commit that took one.
-   */
+  /** A task's status; undefined when it is gone (404). Throws when it can't be read now. */
+  issue: (id: string) => Promise<{ status: string } | undefined>;
+  /** The summon path (summon.ts): whether `module` attests its connection, and whether it takes an event (inside a kernel.db transaction). */
   summon?: { attests: (module: string, connection: string) => boolean; claim: (ev: SourceEvent, t: number) => boolean; claimed: () => void };
   now?: () => number; log?: Log;
 }) {
-  const { db } = o, now = o.now ?? Date.now, log = o.log ?? (() => {});
-  /** A resource as the router compares it: GitHub's repo slugs come lower-cased from its reader, a routine's as written. */
-  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-  db.exec(`CREATE TABLE IF NOT EXISTS event_queue (seq INTEGER PRIMARY KEY AUTOINCREMENT, routine TEXT NOT NULL, id TEXT NOT NULL, batch TEXT NOT NULL, body TEXT, at INTEGER NOT NULL, UNIQUE(routine, id));
-    CREATE TABLE IF NOT EXISTS event_batches (id TEXT PRIMARY KEY, routine TEXT NOT NULL, sub TEXT NOT NULL, turn INTEGER NOT NULL DEFAULT 0, task TEXT, count INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, opened_at INTEGER NOT NULL, sealed_at INTEGER, dispatched_at INTEGER);
-    CREATE INDEX IF NOT EXISTS event_queue_batch ON event_queue (batch);
-    CREATE INDEX IF NOT EXISTS event_batches_state ON event_batches (state, routine);
-    CREATE INDEX IF NOT EXISTS event_batches_dispatched ON event_batches (dispatched_at);
-    CREATE INDEX IF NOT EXISTS event_batches_fired ON event_batches (state, dispatched_at);
-    CREATE INDEX IF NOT EXISTS event_batches_task ON event_batches (task);
-    CREATE TABLE IF NOT EXISTS event_log (seq INTEGER PRIMARY KEY AUTOINCREMENT, connection TEXT NOT NULL, resource TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE(connection, id));
-    CREATE INDEX IF NOT EXISTS event_log_at ON event_log (at);
-    CREATE TABLE IF NOT EXISTS event_log_pruned (connection TEXT PRIMARY KEY, through INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS event_readers (module TEXT NOT NULL, connection TEXT NOT NULL, after INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (module, connection));`);
-  const modSubs = () => o.subscriptions?.() ?? {};
-  /** Whether module subscription `s` takes this kind and resource. */
-  const takes = (s: ModuleSubscription | undefined, kind: string, resource: string) => Boolean(s && s.kinds.includes(kind) && (s.resources === "*" || s.resources.some((r) => same(r, resource))));
-  type Batch = { id: string; routine: string; sub: string; task: string | null; count: number; state: string; tries: number; opened_at: number; sealed_at: number | null; dispatched_at: number | null };
-  const subs = () => o.grants().routine_events ?? {};
-  /** What a batch was accepted under: a routine that changes its source, resource, filter or agent starts afresh. */
-  const subOf = (s: Subscription) => JSON.stringify([s.key, s.agent, s.connection, s.resource, s.filter ?? {}]);
+  const { store, db } = o, now = o.now ?? Date.now, log = o.log ?? (() => {});
+  db.exec("CREATE TABLE IF NOT EXISTS event_scopes (connection TEXT PRIMARY KEY, resources TEXT NOT NULL, at INTEGER NOT NULL)");
+  let active = false;
+  const iso = (t: number) => new Date(t).toISOString();
+  const ownerOf = (module: string, connection: string) => {
+    if (o.connections()[connection]?.module !== module) throw new EventsError(403, `${module} isn't connection ${connection.slice(0, 100)}'s module`);
+  };
+  const evented = () => Object.entries(o.connections()).filter(([, c]) => c.events).map(([n]) => n);
+  /** What the source says the owner approved on its connection ("*" when it said nothing). */
+  const scopeOf = (connection: string): string[] | "*" => {
+    const r = db.prepare("SELECT resources FROM event_scopes WHERE connection = ?").get(connection) as { resources: string } | undefined;
+    return r ? JSON.parse(r.resources) : "*";
+  };
   /** Whether `agent` holds one of the connection's declared `reads` tools. */
   const reads = (agent: string, connection: string) => {
     const tools = o.grants().agents?.[agent]?.tools?.[connection] ?? [];
     return (o.connections()[connection]?.events?.reads ?? []).some((t) => tools.includes(t));
   };
-  const get = (id: string) => db.prepare("SELECT * FROM event_batches WHERE id = ?").get(id) as Batch | undefined;
-  const drop = (b: Batch, why: string) => {
-    db.prepare("UPDATE event_batches SET state = 'dropped' WHERE id = ?").run(b.id);
-    db.prepare("UPDATE event_queue SET body = NULL WHERE batch = ?").run(b.id);
-    log("events: batch dropped", { batch: b.id, routine: b.routine, count: b.count, why });
-  };
-  const ownerOf = (module: string, connection: string) => {
-    if (o.connections()[connection]?.module !== module) throw new EventsError(403, `${module} isn't connection ${connection.slice(0, 100)}'s module`);
-  };
-  /** The routines an event matches, queued (inside ingest's transaction). Over the pending cap, routines drop it (logged). */
-  function route(ev: SourceEvent, body: Omit<SourceEvent, "connection">, t: number): { queued: number; dropped?: { n: number; reason: "overflow" } } {
-    // A message to an agent's entry point is that agent's (summon.ts): never a routine's, even when no summons takes it.
-    if (ev.to_agent !== undefined) return { queued: 0 };
-    const targets = Object.entries(subs()).filter(([, s]) => s.connection === ev.connection && (s.resource === "*" || same(s.resource, ev.resource)) && reads(s.agent, s.connection) && matches(s.filter ?? {}, ev));
-    if (!targets.length) return { queued: 0 };
-    const pending = (db.prepare("SELECT count(*) AS n FROM event_queue q JOIN event_batches b ON b.id = q.batch WHERE b.state IN ('open', 'sealed', 'firing')").get() as { n: number }).n;
-    // Only events not yet delivered count against intake; delivered bodies go with the 24 h retention.
-    if (pending + targets.length > PENDING_MAX) { log("events: dropped on overflow", { pending }); return { queued: 0, dropped: { n: targets.length, reason: "overflow" } }; }
-    let queued = 0;
-    for (const [routine, s] of targets) {
-      // A repeated source id for this routine is dropped (its row is kept 7 days), before it could open an empty batch.
-      if (db.prepare("SELECT 1 FROM event_queue WHERE routine = ? AND id = ?").get(routine, ev.id)) continue;
-      let b = db.prepare("SELECT * FROM event_batches WHERE routine = ? AND state = 'open'").get(routine) as Batch | undefined;
-      // A batch whose window ended (the drain seals it on its next pass) takes no more events: they open the next one.
-      if (b && b.opened_at <= t - WINDOW_MS) { db.prepare("UPDATE event_batches SET state = 'sealed', sealed_at = ? WHERE id = ?").run(t, b.id); b = undefined; }
-      if (b && b.sub !== subOf(s)) { db.prepare("UPDATE event_batches SET state = 'sealed', sealed_at = ? WHERE id = ?").run(t, b.id); b = undefined; }
-      if (!b) { const id = randomUUID(); db.prepare("INSERT INTO event_batches (id, routine, sub, state, opened_at) VALUES (?, ?, ?, 'open', ?)").run(id, routine, subOf(s), t); b = get(id)!; }
-      db.prepare("INSERT INTO event_queue (routine, id, batch, body, at) VALUES (?, ?, ?, ?, ?)").run(routine, ev.id, b.id, JSON.stringify(body), t);
-      queued++;
-      db.prepare(`UPDATE event_batches SET count = count + 1${b.count + 1 >= BATCH_MAX ? ", state = 'sealed', sealed_at = ?" : ""} WHERE id = ?`).run(...(b.count + 1 >= BATCH_MAX ? [t, b.id] : [b.id]));
-    }
-    return { queued };
+  const routines = () => o.grants().routine_events ?? {};
+  const modSubs = () => o.subscriptions?.() ?? {};
+  /** A reader as it may read now: its selector, the connections it is granted, each limited to the source's scope. */
+  function build(id: string, sel: Selector, conns: string[], extra: Pick<Reader, "module" | "routine">): Reader {
+    const grants = conns.map((c) => ({ connection: c, resources: intersect(sel.resource, scopeOf(c)) }));
+    // A changed selector or connection grant starts the reader afresh; a source's scope only filters (it changes as channels come and go).
+    const hash = createHash("sha256").update(JSON.stringify({ sel, conns: [...conns].sort() })).digest("hex").slice(0, 32);
+    return { id, sel, code: Boolean(extra.module), grants, hash, ...extra };
   }
-  let draining = false;
+  function moduleReader(module: string, key: string): Reader | undefined {
+    const sel = modSubs()[module]?.[key];
+    if (!sel) return undefined;
+    const have = new Set(evented());
+    const conns = (key === "*" ? sel.connections ?? [] : [key]).filter((c) => have.has(c));
+    return build(`module:${module}:${key}`, sel, conns, { module });
+  }
+  function routineReader(key: string): Reader | undefined {
+    const hit = Object.entries(routines()).find(([, s]) => s.key === key && s.selector);
+    if (!hit) return undefined;
+    const [id, s] = hit;
+    const conns = (s.selector.connection === "*" ? evented() : [s.selector.connection]).filter((c) => reads(s.agent, c));
+    return build(`routine:${key}`, s.selector, conns, { routine: { id, key, agent: s.agent, live: s.live } });
+  }
+  const declared = (): Reader[] => [
+    ...Object.entries(modSubs()).flatMap(([m, subs]) => Object.keys(subs).map((k) => moduleReader(m, k)!)),
+    ...Object.values(routines()).filter((s) => s.selector).map((s) => routineReader(s.key)!),
+  ].filter(Boolean);
 
-  return {
+  /** The reader's row: created at the live tail (or the oldest retained event for `history`); a changed hash moves it to the tail. */
+  async function row(r: Reader): Promise<ReaderRow> {
+    const cur = await store.call<ReaderRow | undefined>("reader.get", { reader: r.id });
+    const { tail, pruned } = await store.call<{ tail: number; pruned: number }>("tail");
+    if (!cur) return (await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: r.sel.history ? pruned : tail, at: now() } }));
+    if (cur.sel === null) return (await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash } }));
+    // Retention passed the cursor (a reader paused or offline for days): the gap is recorded before it reads on.
+    if (cur.sel === r.hash && cur.acked < pruned) return store.call<ReaderRow>("reader.put", { reader: r.id, set: { acked: pruned, gap_at: now(), gap_why: "retention", at: now() } });
+    if (cur.sel === r.hash) return cur;
+    log("events: a reader's selector or grants changed; it starts at the tail", { reader: r.id });
+    const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
+    if (live && live.state === "open") await store.call("range.set", { id: live.id, set: { state: "done", why: "selector or grants changed", at: now() } });
+    return store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: Math.max(cur.acked, tail), gap_at: now(), gap_why: "selector or grants changed", at: now() } });
+  }
+  const pageArgs = (r: Reader, after: number, through: number | undefined, scan: number, events: number, bytes: number) =>
+    ({ reader: r.id, after, ...(through !== undefined ? { through } : {}), grants: r.grants, ...(r.sel.kind ? { kinds: r.sel.kind } : {}), sel: r.sel, code: r.code, scan, events, bytes });
+  /** Pages from `after` until a page holds events, the end (`through`, else the tail) or `windows` scan windows. */
+  async function read(r: Reader, after: number, through: number | undefined, limits: { events: number; bytes: number; scan: number }, windows = WINDOWS): Promise<PageOut> {
+    let p: PageOut, scanned = 0;
+    for (let i = 0; ; i++) {
+      p = await store.call<PageOut>("page", pageArgs(r, after, through, Math.min(PAGE_SCAN, Math.max(1, limits.scan - scanned)), limits.events, limits.bytes));
+      scanned += p.scanned;
+      if (p.rows.length || !p.more || i + 1 >= windows || scanned >= limits.scan) return { ...p, scanned };
+      after = p.next;
+    }
+  }
+  const logged = (x: Row): LoggedEvent => ({ connection: x.connection, ...JSON.parse(x.body), seq: x.seq, at: iso(x.at), ...(x.held ? { held: true as const } : {}) });
+
+  /** The run's routine as Paperclip has it now: still active and assigned to this run's agent, or the run reads nothing. */
+  async function stillAssigned(r: Reader, agent: string): Promise<void> {
+    let st: Awaited<ReturnType<typeof o.routine>>;
+    try { st = await o.routine(r.routine!.id); } catch { throw new EventsError(503, "the routine couldn't be read now; try again", RETRY_AFTER_S); }
+    if (st?.status !== "active" || st.assignee !== agent) throw new EventsError(403, "this routine is paused or no longer assigned to this agent");
+  }
+  // Live routines: the first append after a quiet spell arms one wake at a fixed deadline, so a burst lands in one run.
+  let armed: ReturnType<typeof setTimeout> | undefined, waking = false, sweeping = false, closed = false;
+  const spent = new Map<string, { bytes: number; rows: number }>();
+
+  async function dispatch(r: Reader, g: RangeRow): Promise<void> {
+    const rt = r.routine!;
+    let state: Awaited<ReturnType<typeof o.routine>>;
+    try { state = await o.routine(rt.id); } catch (e) { log("events: routine lookup failed; retried next wake", { routine: rt.key, err: String((e as Error).message).slice(0, 200) }); return; }
+    // A paused or reassigned routine keeps its range: it runs once the routine is active again.
+    if (state?.status !== "active" || state.assignee !== rt.agent) return;
+    const last = await store.call<{ key: string; attempt: number; state: string } | undefined>("dispatch.last", { range: g.id });
+    // An ambiguous answer (a timeout, a 5xx) is retried with the same key: Paperclip's idempotency returns the same issue.
+    const attempt = last?.state === "dispatching" ? last.attempt : (last?.attempt ?? -1) + 1, key = `range:${g.id}:${attempt}`;
+    await store.call("dispatch.put", { key, range: g.id, attempt, state: "dispatching", issue: null, at: now() });
+    await store.call("range.set", { id: g.id, set: { state: "dispatching", at: now() } });
+    let res: { status: number; issue?: string };
+    try { res = await o.run(rt.id, key); } catch (e) { log("events: run failed; retried with the same key", { routine: rt.key, key, err: String((e as Error).message).slice(0, 200) }); return; }
+    if (res.status >= 200 && res.status < 300 && res.issue) {
+      // A scheduled run of the same routine that bound this range first keeps it.
+      const cur = await store.call<RangeRow>("range.get", { id: g.id });
+      await store.call("dispatch.put", { key, range: g.id, attempt, state: "fired", issue: res.issue, at: now() });
+      if (cur.state === "dispatching") await store.call("range.set", { id: g.id, set: { state: "fired", task: res.issue, at: now() } });
+      return;
+    }
+    if (res.status >= 500 || res.status === 408 || res.status === 429) { log("events: run not taken; retried with the same key", { routine: rt.key, key, status: res.status }); return; }
+    // Taken but no task (Paperclip skipped it: an earlier run is still open) or refused: the next wake tries a new key.
+    await store.call("dispatch.put", { key, range: g.id, attempt, state: res.status < 300 ? "not_taken" : "refused", issue: null, at: now() });
+    // A run of the same routine that bound the range meanwhile (its schedule) keeps it.
+    const cur = await store.call<RangeRow>("range.get", { id: g.id });
+    if (cur.state === "dispatching") await store.call("range.set", { id: g.id, set: { state: "open", at: now() } });
+    log("events: run not taken; the next wake tries again", { routine: rt.key, key, status: res.status });
+  }
+
+  /** One live routine reader: dispatch its open range, or cut one when a match waits past its cursor. */
+  async function wakeOne(r: Reader): Promise<void> {
+    const cur = await row(r);
+    const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
+    if (live) { if (live.state !== "fired") await dispatch(r, live); return; }
+    const p = await read(r, cur.acked, undefined, { events: 1, bytes: PAGE_BYTES, scan: WINDOWS * PAGE_SCAN });
+    if (!p.rows.length) {
+      // Nothing of its own: the cursor passes what it scanned (no range is open, so nothing is in flight).
+      if (p.next > cur.acked) await store.call("reader.put", { reader: r.id, set: { acked: p.next } });
+      return;
+    }
+    const from = p.rows[0]!.seq;
+    if (from - 1 > cur.acked) await store.call("reader.put", { reader: r.id, set: { acked: from - 1 } });
+    const g = await store.call<RangeRow>("range.cut", { id: randomUUID(), reader: r.id, from, to: p.tail });
+    await dispatch(r, g);
+  }
+
+  const api = {
+    /** Whether the log is active (events-cutover.ts activates it once, after the legacy router is quiet). */
+    active: () => active,
+    async activate(): Promise<void> {
+      // Every reader's row first, at the tail as it is now (nothing is taken before this), then ingest opens.
+      await api.sync();
+      await store.call("meta.set", { k: "active", v: 1 });
+      active = true;
+    },
+    /** Loads whether the log was activated before (a restart). */
+    async init(): Promise<boolean> {
+      active = Number(await store.call("meta.get", { k: "active" }) ?? 0) === 1;
+      return active;
+    },
+    /** Every declared reader's row, created where it starts (a paused routine's too), so its cursor is kept from install. */
+    async sync(): Promise<void> { for (const r of declared()) await row(r); },
+
     /**
-     * One source event from `module`, in one transaction: appended to the log when a module subscribes to its kind and resource
-     * (an id the log holds is accepted once: nothing appended or fanned out again), and queued for the routines it matches.
-     * Throws 403 for a caller that isn't the connection's module and 422 for an envelope the schema refuses: both are final.
+     * A batch of source events from `module`. Refuses the whole batch with 503 before activation, 403 when it names a connection
+     * that isn't the module's, 422 for a body that isn't `{ events }` within the limits, and 429 when the log is behind (nothing
+     * claimed, nothing committed). Each envelope the schema refuses is answered by its index; the rest commit together.
      */
-    ingest(module: string, e: unknown): IngestResult {
-      ownerOf(module, String((e as { connection?: unknown } | null)?.connection ?? ""));
-      const ev = envelope(e);
-      if (typeof ev === "string") { log("events: refused an invalid event", { module, why: ev }); throw new EventsError(422, ev); }
-      if (!o.summon?.attests(module, ev.connection)) { delete ev.from_owner; delete ev.to_agent; delete ev.entry; }
-      const { connection: _c, ...body } = ev;
+    async ingest(module: string, body: unknown): Promise<IngestAnswer> {
+      if (!active) throw new EventsError(503, "the event log is starting", INACTIVE_RETRY_S);
+      const list = (body as { events?: unknown } | null)?.events;
+      if (!Array.isArray(list)) throw new EventsError(422, "the body is { events: [...] }");
+      if (list.length > BATCH_EVENTS || Buffer.byteLength(JSON.stringify(list)) > BATCH_BYTES) throw new EventsError(422, `a batch holds at most ${BATCH_EVENTS} events and ${BATCH_BYTES} bytes`);
+      for (const e of list) { const c = (e as { connection?: unknown } | null)?.connection; if (typeof c === "string" && c) ownerOf(module, c); }
+      const results: IngestAnswer["results"] = [];
+      const good: { i: number; ev: SourceEvent; body: string }[] = [];
+      list.forEach((e, i) => {
+        const ev = envelope(e);
+        if (typeof ev === "string") { results[i] = { index: i, refused: ev }; return; }
+        if (!o.summon?.attests(module, ev.connection)) { delete ev.from_owner; delete ev.to_agent; delete ev.entry; }
+        const { connection: _c, ...rest } = ev;
+        good.push({ i, ev, body: JSON.stringify(rest) });
+      });
+      if (results.length) log("events: refused invalid events", { module, n: results.filter(Boolean).length });
+      const p = store.pending(), bytes = good.reduce((s, g) => s + g.body.length, 0);
+      if (p.events + good.length > QUEUE_EVENTS || p.bytes + bytes > QUEUE_BYTES) throw new EventsError(429, "the event log is behind; try again shortly", RETRY_AFTER_S);
       const t = now();
-      db.exec("BEGIN IMMEDIATE");
+      // Summons claim in one kernel.db transaction; a source's retry of a lost answer is claimed once (summon_events).
+      const claimed = new Set<number>();
+      if (o.summon && good.length) {
+        db.exec("BEGIN IMMEDIATE");
+        // History a source backfilled never summons anyone (an old mention is not a new ask).
+        try { for (const g of good) if (g.ev.data?.backfill !== true && o.summon.claim(g.ev, t)) claimed.add(g.i); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; }
+      }
+      let out: Awaited<ReturnType<EventsDb["append"]>>;
       try {
-        let seq: number | undefined;
-        if (Object.values(modSubs()).some((m) => takes(m[ev.connection], ev.kind, ev.resource))) {
-          if (db.prepare("SELECT 1 FROM event_log WHERE connection = ? AND id = ?").get(ev.connection, ev.id)) { db.exec("COMMIT"); return { accepted: true, duplicate: true, queued: 0 }; }
-          seq = Number(db.prepare("INSERT INTO event_log (connection, resource, id, kind, body, at) VALUES (?, ?, ?, ?, ?, ?)").run(ev.connection, ev.resource.toLowerCase(), ev.id, ev.kind, JSON.stringify(body), t).lastInsertRowid);
-        }
-        const summoned = o.summon?.claim(ev, t) ?? false;
-        const out = { accepted: true as const, ...(seq !== undefined ? { seq } : {}), ...(summoned ? { queued: 0, summoned: true as const } : route(ev, body, t)) };
-        db.exec("COMMIT");
-        if (summoned) o.summon!.claimed();
-        return out;
-      } catch (err) { db.exec("ROLLBACK"); throw err; }
-    },
-    /** An event the summon path held, handed back to the routines (its summoned task closed): queued as ingest would have. */
-    deliver(ev: SourceEvent): void {
-      const { connection: _c, ...body } = ev;
-      db.exec("BEGIN IMMEDIATE");
-      try { route(ev, body, now()); db.exec("COMMIT"); } catch (err) { db.exec("ROLLBACK"); throw err; }
+        out = await store.append(good.map((g) => ({ connection: g.ev.connection, resource: g.ev.resource, id: g.ev.id, object: g.ev.object ?? g.ev.id, kind: g.ev.kind, author: g.ev.author ?? null, bot: g.ev.bot === true, held: claimed.has(g.i) || g.ev.to_agent !== undefined, release: g.ev.replay ? `replay:${g.ev.replay}` : "", body: g.body, at: t })));
+      } catch (e) {
+        log("events: append failed", { module, err: String((e as Error).message).slice(0, 200) });
+        throw new EventsError(503, "the event log couldn't take the batch; try again", RETRY_AFTER_S);
+      }
+      good.forEach((g, k) => {
+        const a = out[k]!;
+        results[g.i] = "seq" in a ? { id: g.ev.id, seq: a.seq, ...(claimed.has(g.i) || g.ev.to_agent !== undefined ? { held: true as const } : {}) } : { id: g.ev.id, duplicate: true };
+      });
+      if (claimed.size) o.summon!.claimed();
+      return { results };
     },
     /**
-     * A module's page of the log after `after` (its last committed seq), only the kinds and resources it subscribes to. With no
-     * `after`: no events and `next` at the log's end, the watermark a fresh reader starts from. `gap`: rows after `after` were
-     * already pruned. A read with `after` records where the reader is (event_readers).
+     * An event the summon path held, handed back (its summons was refused, or no open task took a follow-up): appended again
+     * unheld under release `reoffer`, once per event however often it is handed back, so routines see it once (a reader already
+     * past the original sees it at its new seq). Code readers had the held original and skip it.
      */
-    log(module: string, connection: string, after?: number, limit = LOG_PAGE): { events: LoggedEvent[]; next: number; gap: boolean } {
-      const s = modSubs()[module]?.[connection];
-      if (!s) throw new EventsError(403, `${module} doesn't subscribe to ${connection.slice(0, 100)}'s events`);
-      const end = Number((db.prepare("SELECT max(seq) AS m FROM event_log WHERE connection = ?").get(connection) as { m: number | null }).m ?? 0);
-      const pruned = Number((db.prepare("SELECT through FROM event_log_pruned WHERE connection = ?").get(connection) as { through: number } | undefined)?.through ?? 0);
-      // The watermark registers a new reader where it starts (an existing one keeps its committed cursor), so one that never
-      // reads past it still shows as lagging.
-      if (after === undefined) {
-        db.prepare("INSERT INTO event_readers (module, connection, after, at) VALUES (?, ?, ?, ?) ON CONFLICT (module, connection) DO NOTHING").run(module, connection, Math.max(end, pruned), now());
-        return { events: [], next: Math.max(end, pruned), gap: false };
-      }
-      db.prepare("INSERT INTO event_readers (module, connection, after, at) VALUES (?, ?, ?, ?) ON CONFLICT (module, connection) DO UPDATE SET after = excluded.after, at = excluded.at").run(module, connection, after, now());
-      const kinds = s.kinds.map(() => "?").join(","), res = s.resources === "*" ? "" : ` AND resource IN (${s.resources.map(() => "?").join(",")})`;
-      const rows = db.prepare(`SELECT seq, body, at FROM event_log WHERE connection = ? AND seq > ? AND kind IN (${kinds})${res} ORDER BY seq LIMIT ?`)
-        .all(connection, after, ...s.kinds, ...(s.resources === "*" ? [] : s.resources.map((r) => r.toLowerCase())), Math.min(Math.max(limit, 1), LOG_PAGE)) as { seq: number; body: string; at: number }[];
-      const events = rows.map((r) => ({ ...JSON.parse(r.body), seq: r.seq, at: new Date(r.at).toISOString() }));
-      // A short page reached the end: the cursor moves past rows this module doesn't read, too.
-      const next = rows.length >= Math.min(Math.max(limit, 1), LOG_PAGE) ? rows.at(-1)!.seq : Math.max(after, end, pruned);
-      return { events, next, gap: after < pruned };
+    async deliver(ev: SourceEvent): Promise<void> {
+      // Before activation the summon pump keeps the hand-back and tries again (its readers don't exist yet).
+      if (!active) throw new EventsError(503, "the event log is starting", INACTIVE_RETRY_S);
+      const release = REOFFER;
+      const { connection: _c, ...rest } = ev;
+      await store.append([{ connection: ev.connection, resource: ev.resource, id: ev.id, object: ev.object ?? ev.id, kind: ev.kind, author: ev.author ?? null, bot: ev.bot === true, held: false, release, body: JSON.stringify(rest), at: now() }]);
     },
-    /** Each subscribed module per connection: its committed cursor, when it last read, and how many of its events wait past it. */
-    readers(): { module: string; connection: string; after: number | null; read_at: string | null; waiting: number; oldest: string | null }[] {
-      const out = [];
-      for (const [module, conns] of Object.entries(modSubs())) {
-        for (const [connection, s] of Object.entries(conns)) {
-          const r = db.prepare("SELECT after, at FROM event_readers WHERE module = ? AND connection = ?").get(module, connection) as { after: number; at: number } | undefined;
-          const res = s.resources === "*" ? "" : ` AND resource IN (${s.resources.map(() => "?").join(",")})`;
-          const w = db.prepare(`SELECT count(*) AS n, min(at) AS oldest FROM event_log WHERE connection = ? AND seq > ? AND kind IN (${s.kinds.map(() => "?").join(",")})${res}`)
-            .get(connection, r?.after ?? 0, ...s.kinds, ...(s.resources === "*" ? [] : s.resources.map((x) => x.toLowerCase()))) as { n: number; oldest: number | null };
-          out.push({ module, connection, after: r?.after ?? null, read_at: r ? new Date(r.at).toISOString() : null, waiting: r ? w.n : 0, oldest: r && w.oldest ? new Date(w.oldest).toISOString() : null });
-        }
+    /** A source states the resources the owner approved on its connection; readers are limited to them from their next page. */
+    scope(module: string, connection: string, resources: unknown): void {
+      ownerOf(module, connection);
+      if (resources !== "*" && !(Array.isArray(resources) && resources.length <= 10_000 && resources.every((r) => str(r, 200)))) throw new EventsError(422, "resources is \"*\" or a list of short strings");
+      db.prepare("INSERT INTO event_scopes (connection, resources, at) VALUES (?, ?, ?) ON CONFLICT (connection) DO UPDATE SET resources = excluded.resources, at = excluded.at").run(connection, JSON.stringify(resources), now());
+    },
+    /** The resources a source module should watch on its connection: every reader's on it ("*" for all). */
+    resources(module: string, connection: string): string[] {
+      ownerOf(module, connection);
+      const sels = [...Object.values(routines()).map((s) => s.selector), ...Object.values(modSubs()).flatMap((m) => Object.values(m))];
+      const on = sels.filter((s) => s.connection === connection || (s.connection === "*" && (s.connections ?? [connection]).includes(connection)));
+      return [...new Set(on.flatMap((s) => (s.resource === "*" ? ["*"] : s.resource.map((r) => r.toLowerCase()))))];
+    },
+    /**
+     * A module's page of the log under its subscription `key` (a connection, or "*"). With no `after`: no events and `next` at the
+     * reader's acknowledged cursor (where a fresh one starts). A read with `after` acknowledges `after`. `next` passes what was
+     * scanned; `more`: the scan stopped before `tail`. `gap`: rows after `after` were already pruned.
+     */
+    async log(module: string, key: string, after?: number, limit = PAGE_EVENTS): Promise<{ events: LoggedEvent[]; next: number; gap: boolean; more: boolean; tail: number }> {
+      if (!active) throw new EventsError(503, "the event log is starting", INACTIVE_RETRY_S);
+      const r = moduleReader(module, key);
+      if (!r) throw new EventsError(403, `${module} doesn't subscribe to ${key.slice(0, 100)}'s events`);
+      const cur = await row(r);
+      const { tail, pruned } = await store.call<{ tail: number; pruned: number }>("tail");
+      if (after === undefined) return { events: [], next: cur.acked, gap: false, more: cur.acked < tail, tail };
+      const gap = after < pruned;
+      await store.call("reader.put", { reader: r.id, set: { acked: after, at: now(), ...(gap ? { gap_at: now(), gap_why: "retention" } : {}) } });
+      const p = await read(r, Math.max(after, pruned), undefined, { events: Math.min(Math.max(1, limit), PAGE_EVENTS), bytes: PAGE_BYTES, scan: WINDOWS * PAGE_SCAN });
+      return { events: p.rows.map(logged), next: p.next, gap, more: p.more, tail: p.tail };
+    },
+    /** Every declared reader: where it is, when it last read, how many of its events wait (counted within WAITING_SCAN rows). */
+    async readers(): Promise<ReaderInfo[]> {
+      const out: ReaderInfo[] = [];
+      for (const r of declared()) {
+        const cur = await row(r);
+        const w = await store.call<{ n: number; oldest: number | null; scanned_to: number }>("waiting", pageArgs(r, cur.acked, undefined, WAITING_SCAN, 0, 0));
+        out.push({
+          reader: r.id, ...(r.module ? { module: r.module } : {}), ...(r.routine ? { routine: r.routine.key } : {}), connection: r.sel.connection,
+          after: cur.acked, read_at: iso(cur.at), waiting: w.n, waiting_scanned_to: w.scanned_to, oldest: w.oldest ? iso(w.oldest) : null,
+          ...(cur.gap_at ? { gap: { at: iso(cur.gap_at), why: cur.gap_why ?? "" } } : {}), skipped: cur.skipped,
+        });
       }
       return out;
     },
-    /** Whether a batch was fired into this task: its run read outside text. */
-    fired: (task: string) => Boolean(db.prepare("SELECT 1 FROM event_batches WHERE task = ?").get(task)),
-    /** The resources a source module should watch on its connection: every routine's and module's ("*" for all it reads). */
-    resources(module: string, connection: string): string[] {
-      ownerOf(module, connection);
-      const mods = Object.values(modSubs()).flatMap((m) => { const s = m[connection]; return !s ? [] : s.resources === "*" ? ["*"] : s.resources; });
-      return [...new Set([...Object.values(subs()).filter((s) => s.connection === connection).map((s) => s.resource), ...mods])];
+
+    /**
+     * A routine run's next page (`job.routine`: its routine's compiled key). The run's task holds its range: the one fired into it,
+     * else the reader's open range, else a new one cut to the tail now ({ none } when nothing waits). Pages stop at the range's
+     * fixed tail or the run's budget (`done`); a page with no events acknowledges what it scanned.
+     */
+    async range(job: { task: string; agent: string; routine?: string | null }, after?: number): Promise<{ events: LoggedEvent[]; next: number; done: boolean; budget_left: { bytes: number; rows: number } } | { none: true }> {
+      if (!active) throw new EventsError(503, "the event log is starting", INACTIVE_RETRY_S);
+      let g = await store.call<RangeRow | undefined>("range.byTask", { task: job.task });
+      if (g && !["fired", "dispatching"].includes(g.state)) g = undefined;
+      const key = g ? g.reader.replace(/^routine:/, "") : job.routine ?? "";
+      const r = key ? routineReader(key) : undefined;
+      if (!r || r.routine!.agent !== job.agent) throw new EventsError(403, "this run isn't an event routine's");
+      await stillAssigned(r, job.agent);
+      const cur = await row(r);
+      if (!g) {
+        const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
+        if (live?.state === "fired" && live.task !== job.task) throw new EventsError(409, "another run of this routine holds its events");
+        if (live) g = await store.call<RangeRow>("range.set", { id: live.id, set: { state: "fired", task: job.task, at: now() } });
+        else {
+          const { tail } = await store.call<{ tail: number }>("tail");
+          if (tail <= cur.acked) return { none: true };
+          g = await store.call<RangeRow>("range.cut", { id: randomUUID(), reader: r.id, from: cur.acked + 1, to: tail, state: "fired", task: job.task });
+        }
+      }
+      const range = g!;
+      const use = spent.get(job.task) ?? { bytes: 0, rows: 0 };
+      const left = () => ({ bytes: Math.max(0, RUN_MATCHED_BYTES - use.bytes), rows: Math.max(0, RUN_SCAN_ROWS - use.rows) });
+      const from = Math.max(after ?? range.acked, range.acked, range.from_seq - 1);
+      if (from >= range.to_seq || !left().bytes || !left().rows) return { events: [], next: Math.max(from, range.acked), done: true, budget_left: left() };
+      const p = await read(r, from, range.to_seq, { events: RANGE_PAGE_EVENTS, bytes: RANGE_PAGE_CHARS, scan: left().rows });
+      use.bytes += p.matched_bytes; use.rows += p.scanned;
+      spent.set(job.task, use);
+      await store.call("range.set", { id: range.id, set: { served: Math.max(range.served, p.next) } });
+      // A page with nothing of the run's that starts at its acknowledged cursor acknowledges what it scanned (nothing to process).
+      if (!p.rows.length && from === range.acked && p.next > range.acked) await store.call("range.ack", { id: range.id, through: p.next });
+      return { events: p.rows.map(logged), next: p.next, done: p.next >= range.to_seq || !left().bytes || !left().rows, budget_left: left() };
+    },
+    /** The run finished every event through `through` (at most what it was served): its range and its reader's cursor move there. */
+    async ack(job: { task: string; agent: string }, through: number): Promise<{ acked: number }> {
+      if (!active) throw new EventsError(503, "the event log is starting", INACTIVE_RETRY_S);
+      const g = await store.call<RangeRow | undefined>("range.byTask", { task: job.task });
+      if (!g || g.state !== "fired") throw new EventsError(409, "this run holds no events to acknowledge");
+      const r = routineReader(g.reader.replace(/^routine:/, ""));
+      // No live check here: work a run finished is recorded even if its routine was paused or reassigned meanwhile (reads are
+      // what that check guards), so it isn't delivered again.
+      if (!r || r.routine!.agent !== job.agent) throw new EventsError(403, "this run isn't the routine's");
+      if (!Number.isInteger(through) || through > g.served) throw new EventsError(422, `ack at most the last page's next (${g.served})`);
+      return { acked: (await store.call<RangeRow>("range.ack", { id: g.id, through })).acked };
+    },
+    /** Whether this task's run reads events (a range was bound to it): it changes nothing about its agent. */
+    bound: async (task: string) => Boolean(await store.call("range.byTask", { task })),
+    /** A run cancelled as coalesced or stale gives its range back, no try counted. */
+    async release(task: string): Promise<void> {
+      const g = await store.call<RangeRow | undefined>("range.byTask", { task });
+      if (g?.state === "fired") await store.call("range.set", { id: g.id, set: { state: "open", task: null, at: now() } });
+    },
+    /** After each append: arms one wake LIVE_DEADLINE_MS out (a fixed deadline, never extended). */
+    appended(): void {
+      if (armed || closed || !active) return;
+      armed = setTimeout(() => { armed = undefined; void api.wake().catch((e: Error) => log("events: wake failed", { err: String(e.message).slice(0, 300) })); }, LIVE_DEADLINE_MS);
+      armed.unref?.();
+    },
+    /** One pass over the live routine readers (never two at once). */
+    async wake(): Promise<void> {
+      if (waking || !active) return;
+      waking = true;
+      try {
+        for (const s of Object.values(routines())) {
+          if (!s.live) continue;
+          const r = routineReader(s.key);
+          if (!r?.grants.length) continue;
+          try { await wakeOne(r); } catch (e) { log("events: wake of a reader failed", { reader: r.id, err: String((e as Error).message).slice(0, 200) }); }
+        }
+      } finally { waking = false; }
     },
     /**
-     * A run's batch, for its job: its own task and routine (`job.routine` is the job's routine's compiled key), the routine still
-     * active and assigned to the job's agent, and that agent's read grant still held. A batch still firing (the job started before
-     * its binding was stored) answers pending for a while. Anything else is 403.
+     * Each fired range whose task Paperclip says ended (a definitive answer: a terminal status, or gone): done when acknowledged
+     * through its tail; else its remainder is the reader's next range, a try counted only when the run acknowledged nothing, and
+     * skipped at RANGE_TRIES. Then readers are synced and live ones woken.
      */
-    async batch(job: { task: string; agent: string; routine?: string | null }, id: string): Promise<{ pending: true; retry_after_s: number } | { expired: true; count: number } | { count: number; events: Omit<SourceEvent, "connection">[] }> {
-      const b = get(id), s = b && subs()[b.routine];
-      // Fired: bound to its task (a later job on that task reads it too, a retry or a reopen). Still firing: the run's own routine.
-      const bound = b?.state === "fired" ? b.task === job.task : Boolean(job.routine && s?.key === job.routine);
-      const own = b && s && bound && subOf(s) === b.sub && s.agent === job.agent && reads(s.agent, s.connection);
-      const r = own ? await o.routine(b.routine) : undefined;
-      if (b && own && r?.status === "active" && r.assignee === job.agent) {
-        if (b.state === "fired") {
-          const events = (db.prepare("SELECT body FROM event_queue WHERE batch = ? AND body IS NOT NULL ORDER BY seq").all(b.id) as { body: string }[]).map((q) => JSON.parse(q.body));
-          // Kept a day after it fired: past that, or with fewer bodies than the batch held, it is expired, never an empty batch.
-          return events.length < b.count || now() - (b.dispatched_at ?? 0) > BODY_MS ? { expired: true, count: b.count } : { count: b.count, events };
-        }
-        if (b.state === "firing" && now() - (b.sealed_at ?? 0) < FIRING_MS) return { pending: true, retry_after_s: PENDING_RETRY_S };
-      }
-      throw new EventsError(403, "this batch isn't your run's");
-    },
-    /** One pass (never two at once): seal windows that ended, fire sealed batches, retry firing ones, expire old rows. */
-    async drain(): Promise<void> {
-      if (draining) return;
-      draining = true;
-      // A pass is bounded: what it doesn't reach waits for the next one (sealing and cleanup run every pass).
-      const until = Date.now() + DRAIN_MS;
+    async sweep(): Promise<void> {
+      if (sweeping || !active) return;
+      sweeping = true;
       try {
-        const t = now();
-        db.prepare("UPDATE event_batches SET state = 'sealed', sealed_at = ? WHERE state = 'open' AND opened_at <= ?").run(t, t - WINDOW_MS);
-        // In turn order (sealed first; a failed routine lookup moves its batch's turn to the back), never the firing deadline.
-        for (const b of db.prepare("SELECT * FROM event_batches WHERE state IN ('sealed', 'firing') ORDER BY max(turn, sealed_at)").all() as Batch[]) {
-          if (Date.now() > until) break;
-          if (b.state === "firing" && now() - b.sealed_at! > FIRING_MS) { drop(b, "Paperclip didn't take the run in 10 minutes"); continue; }
-          const s = subs()[b.routine];
-          if (!s || !reads(s.agent, s.connection)) { drop(b, "the subscription or its read grant is gone"); continue; }
-          if (subOf(s) !== b.sub) { drop(b, "the routine's subscription changed since these events were accepted"); continue; }
-          let r: Awaited<ReturnType<typeof o.routine>>;
-          try { r = await o.routine(b.routine); } catch (e) {
-            // To the back of the line: one routine whose lookup fails never holds up the batches behind it.
-            db.prepare("UPDATE event_batches SET turn = ? WHERE id = ?").run(now(), b.id);
-            log("events: routine lookup failed; retried next drain", { routine: b.routine, err: String((e as Error).message).slice(0, 200) });
+        for (const g of await store.call<RangeRow[]>("range.list", { state: "fired" })) {
+          let st: { status: string } | undefined;
+          try { st = await o.issue(g.task!); } catch { continue; }
+          if (st && !["done", "cancelled"].includes(st.status)) continue;
+          spent.delete(g.task!);
+          if (g.acked >= g.to_seq) { await store.call("range.set", { id: g.id, set: { state: "done", at: now() } }); continue; }
+          const progress = g.acked >= g.from_seq;
+          const tries = progress ? 0 : g.tries + 1;
+          if (tries >= RANGE_TRIES) {
+            const why = `${RANGE_TRIES} runs ended without acknowledging any of events ${g.from_seq}-${g.to_seq}`;
+            await store.call("range.skip", { id: g.id, why });
+            log("events: range skipped", { reader: g.reader, from: g.from_seq, to: g.to_seq, why });
             continue;
           }
-          if (r?.status !== "active" || r.assignee !== s.agent) { drop(b, r ? `the routine is ${r.status}` : "the routine is gone"); continue; }
-          if (b.state === "sealed") {
-            db.prepare("UPDATE event_batches SET state = 'firing', sealed_at = ? WHERE id = ?").run(now(), b.id); // the retry window starts here: time queued (a busy drain, failed lookups) never spends it
-          }
-          db.prepare("UPDATE event_batches SET tries = tries + 1 WHERE id = ?").run(b.id);
-          let res: { status: number; issue?: string };
-          try { res = await o.run(b.routine, b.id, { batch: b.id, count: String(b.count) }); } catch (e) { log("events: run failed; retried with the same key", { batch: b.id, err: String((e as Error).message).slice(0, 200) }); continue; }
-          // The binding, its state and its dispatch time in one statement.
-          if (res.status >= 200 && res.status < 300 && res.issue) db.prepare("UPDATE event_batches SET task = ?, state = 'fired', dispatched_at = ? WHERE id = ?").run(res.issue, now(), b.id);
-          else if (res.status >= 400 && res.status < 500 && res.status !== 429) drop(b, `Paperclip refused the run (${res.status})`);
-          else log("events: run not taken; retried with the same key", { batch: b.id, status: res.status });
+          await store.call("range.set", { id: g.id, set: { from_seq: progress ? g.acked + 1 : g.from_seq, state: "open", task: null, tries, at: now() } });
         }
-        const t2 = now();
-        // Only batches still in the queue's 7-day window: older ones' queue rows are gone already.
-        db.prepare("UPDATE event_queue SET body = NULL WHERE body IS NOT NULL AND batch IN (SELECT id FROM event_batches WHERE state = 'fired' AND dispatched_at < ? AND dispatched_at > ?)").run(t2 - BODY_MS, t2 - KEEP_MS - HOUR);
-        db.prepare("DELETE FROM event_queue WHERE at < ?").run(t2 - KEEP_MS);
-        // A fired batch's row stays (its body is gone after a day): it is what tells the kernel the task read outside text.
-        db.prepare("DELETE FROM event_batches WHERE state = 'dropped' AND opened_at < ?").run(t2 - KEEP_MS);
-        // The log keeps 3 days; what is pruned is remembered per connection, so a reader behind it is told (`gap`).
-        for (const r of db.prepare("SELECT connection, max(seq) AS through FROM event_log WHERE at < ? GROUP BY connection").all(t2 - LOG_KEEP_MS) as { connection: string; through: number }[]) {
-          db.prepare("INSERT INTO event_log_pruned (connection, through) VALUES (?, ?) ON CONFLICT (connection) DO UPDATE SET through = max(through, excluded.through)").run(r.connection, r.through);
-        }
-        db.prepare("DELETE FROM event_log WHERE at < ?").run(t2 - LOG_KEEP_MS);
-      } finally { draining = false; }
+        await api.sync();
+      } finally { sweeping = false; }
+      await api.wake();
     },
+    close(): void { closed = true; if (armed) clearTimeout(armed); armed = undefined; },
   };
+  return api;
 }
 export type Events = ReturnType<typeof createEvents>;
