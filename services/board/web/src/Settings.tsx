@@ -296,7 +296,20 @@ const TRANSPORT_NAMES: Record<string, string> = { slack: "Slack", "channel-teleg
 const transportName = (id: string) => TRANSPORT_NAMES[id] ?? id.replace(/^channel-/, "").replace(/^./, (c) => c.toUpperCase());
 
 /** The channels a message tries, in order: move one up or down, take one out, add one back. */
-function OrderControl({ value, set, candidates, ready }: { value: string[]; set: (v: string[]) => void; candidates: string[]; ready: (id: string) => boolean | undefined }) {
+function OrderControl({ value, set, candidates, ready, owner, onSignIn }: { value: string[]; set: (v: string[]) => void; candidates: string[]; ready: (id: string) => boolean | undefined; owner: boolean; onSignIn: () => void }) {
+  // Each channel's own test (the phone app has its own, above): a message to that channel alone, whatever the order.
+  const [tests, setTests] = useState<Record<string, string>>({});
+  const test = async (id: string) => {
+    const say = (m: string) => setTests((t) => ({ ...t, [id]: m }));
+    say("Sending…");
+    try {
+      const r = await api.notifyTest(id);
+      say(r.sent ? `Sent to ${transportName(id)}.${r.note ? ` ${r.note}` : ""}` : `Not sent: ${r.off ? "not set up yet" : (r.reason ?? "it wasn't delivered")}.`);
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      say(`Not sent: ${(e as Error).message}.`);
+    }
+  };
   const move = (i: number, d: number) => { const n = [...value]; [n[i], n[i + d]] = [n[i + d]!, n[i]!]; set(n); };
   const rest = candidates.filter((c) => !value.includes(c));
   return (
@@ -310,6 +323,8 @@ function OrderControl({ value, set, candidates, ready }: { value: string[]; set:
             <button type="button" className="st-order-btn" aria-label={`Move ${transportName(id)} up`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
             <button type="button" className="st-order-btn" aria-label={`Move ${transportName(id)} down`} disabled={i === value.length - 1} onClick={() => move(i, 1)}>↓</button>
             <button type="button" className="st-order-btn" aria-label={`Remove ${transportName(id)}`} onClick={() => set(value.filter((x) => x !== id))}>×</button>
+            {owner && id !== "channel-push" && <Button variant="quiet" disabled={tests[id] === "Sending…"} onClick={() => void test(id)}>Send a test</Button>}
+            {tests[id] && <span className="st-order-test" role="status">{tests[id]}</span>}
           </li>
         ))}
       </ol>
@@ -333,7 +348,7 @@ function NotificationsPage({ rows, all, conns, installed, owner, onSignIn }: { r
   const offered = installed.length ? installed : ([transports?.default] as unknown[]).flat().filter((x): x is string => typeof x === "string");
   const candidates = [...new Set([...offered, ...([transports?.value] as unknown[]).flat()].filter((x): x is string => typeof x === "string"))];
   const opts: Record<string, RowOpts> = {
-    notify_transports: { sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={(v as string[]) ?? []} set={set} candidates={candidates} ready={ready} /> },
+    notify_transports: { sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={(v as string[]) ?? []} set={set} candidates={candidates} ready={ready} owner={owner} onSignIn={onSignIn} /> },
     notify_fyi: { sub: "News to read later. Decisions, results and alerts always reach you.", labels: { send: "Send", mute: "Mute" } },
     summon: { sub: "Let your own chats summon an agent." },
     summon_signature: { sub: "The line every summoned agent's reply ends with; {agent} is its name.", required: true },
