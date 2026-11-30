@@ -1263,6 +1263,9 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   // The board reads its points (sign-ins, setup flows, pages) once at start: their hash in its environment recreates it on the
   // apply that changes them (a module enabled or disabled), since it no longer gains a module's secret or network to notice.
   mergeService(compose.services, "board", { environment: { BOARD_POINTS_REV: createHash("sha256").update(JSON.stringify(points.board ?? {})).digest("hex").slice(0, 16) }, secrets: [] });
+  // apps-mcp likewise reads the warehouse's sources once at start (its read tools and their descriptions): a changed list
+  // recreates it, and its start sets the sources up (before compile.ts adds the logins, so staged and real agree).
+  mergeService(compose.services, "apps-mcp", { environment: { WAREHOUSE_POINTS_REV: createHash("sha256").update(JSON.stringify(points.warehouse ?? {})).digest("hex").slice(0, 16) }, secrets: [] });
   const edge = edgeConfig(settings, [...instanceAppDefs, ...serviceShares], apps, door);
   if (edge) {
     for (const [k, svc] of Object.entries(edge.compose.services)) mergeService(compose.services, k, svc);

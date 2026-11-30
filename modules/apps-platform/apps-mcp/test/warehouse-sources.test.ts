@@ -63,6 +63,10 @@ it("takes over a live warehouse's sources without changing a role, schema or gra
   expect(await password(pg, "src_new")).toBe(verifier("N"));
   expect((await snapshot(pg)).schemas.find((s) => s.nspname === "src_new")).toMatchObject({ owner: "src_new" });
   expect((await snapshot(pg)).schemas.find((s) => s.nspname === "src_alpha")).toEqual(before.schemas.find((s) => s.nspname === "src_alpha"));
+  // A source that stops using the extensions loses schema public.
+  writeFileSync(points, JSON.stringify({ sources: [{ schema: "src_tasks", writer: "warehouse-search", module: "warehouse" }] }));
+  await run();
+  expect((await snapshot(pg)).schemas.find((s) => s.nspname === "public")?.acl).not.toContain("src_tasks");
 });
 
 it("refuses a list value outside its alphabet before anything runs", async () => {

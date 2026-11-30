@@ -42,6 +42,7 @@ BEGIN
       EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', r);
       EXECUTE format('ALTER ROLE %I SET search_path = %I, src_meta, public', r, r);
     ELSE
+      EXECUTE format('REVOKE USAGE ON SCHEMA public FROM %I', r);
       EXECUTE format('ALTER ROLE %I SET search_path = %I, src_meta', r, r);
     END IF;
   END LOOP;

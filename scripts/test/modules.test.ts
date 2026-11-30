@@ -220,6 +220,9 @@ test("warehouse.sources: each writer gets its own login and the warehouse networ
   assert.equal(r.compose.services["beta-ingest"].environment.WAREHOUSE_PASSWORD_FILE, "/run/secrets/warehouse_src_beta_password");
   assert.ok(r.generatedSecrets.includes("warehouse_src_alpha_password") && r.generatedSecrets.includes("warehouse_src_beta_password"));
   assert.deepEqual(r.points.warehouse.sources.map((s) => [s.schema, s.writer, s.module]), [["src_alpha", "sync", "alpha"], ["src_beta", "ingest", "beta"]]);
+  // apps-mcp reads the list at start: a changed list changes its environment, so the apply recreates it.
+  const rev = r.compose.services["apps-mcp"].environment.WAREHOUSE_POINTS_REV;
+  assert.notEqual(compile(dir, finst(["warehouse", "alpha"])).compose.services["apps-mcp"].environment.WAREHOUSE_POINTS_REV, rev);
   // The login is that one service's: another service of the module can't mount it, and no module declares one itself.
   writeFileSync(join(dir, "modules/alpha/module.yaml"), readFileSync(join(dir, "modules/alpha/module.yaml"), "utf8").replace(`web: { ${img} }`, `web: { ${img}, env: { P: "\${secrets.warehouse_src_alpha_password}" } }`));
   assert.throws(() => compile(dir, finst(["warehouse", "alpha"])), /secret warehouse_src_alpha_password isn't one of alpha's own/);
