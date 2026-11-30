@@ -14,6 +14,8 @@ import { createVendorProxy, type VendorProxy } from "../src/vendor/proxy.js";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "vendor-mcp-"));
 const log = pino({ level: "silent" });
+/** Waits (up to 3 s) for what a sign-in's background connect does. */
+const until = async (ok: () => boolean) => { for (let i = 0; i < 150 && !ok(); i++) await new Promise((r) => setTimeout(r, 20)); };
 const listen = (s: HttpServer) => new Promise<string>((r) => s.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${(s.address() as AddressInfo).port}`)));
 
 // A vendor's MCP server: a read, two writes (one the connection denies) and a tool whose argument the connection pins.
@@ -329,7 +331,7 @@ describe("a sign-in does not queue behind a stalled connect", () => {
     const auth = {
       ...staticAuth(),
       headers: async () => ({ authorization: `Bearer ${account}` }),
-      // /auth/finish awaits the connect (the board's 20s budget): that is the path that must not queue behind the stalled one.
+      // /auth/finish answers at once and connects after: that connect must not queue behind the stalled one.
       signIn: { start: async () => ({ url: "https://auth.example.com/authorize" }), finish: async () => void (account = "new"), scopes: async () => ({ supported: [], recommended: [] }) },
     };
     const p = createVendorProxy({ name: "Vendor", upstream: new URL(`${up}/mcp`), auth: auth as never, log, serviceKey: "svc", authKey: "board", caller: async () => {}, instructions: "", stateDir: tmp() });
@@ -348,6 +350,7 @@ describe("a sign-in does not queue behind a stalled connect", () => {
         new Promise<string>((r) => setTimeout(() => r("timed out"), 3000)),
       ]);
       expect(signed).toBe(200);
+      await until(() => tokens.includes("Bearer new"));
       expect(tokens).toContain("Bearer new"); // the sign-in's connect went out with the new account
       stall();
       await stuck;
@@ -1460,7 +1463,7 @@ describe("a stale connect never publishes the hook's shared state", () => {
     const auth = {
       ...staticAuth(),
       headers: async () => ({ authorization: `Bearer ${account}` }),
-      // /auth/finish awaits the connect, so the test sees the new session published (and its hook committed).
+      // /auth/finish answers at once; the new session is published (and its hook committed) right after.
       signIn: { start: async () => ({ url: "https://auth.example.com/authorize" }), finish: async () => void (account = "new"), scopes: async () => ({ supported: [], recommended: [] }) },
     };
     const p = createVendorProxy({ name: "Vendor", upstream: new URL(`${up}/mcp`), auth: auth as never, log, serviceKey: "svc", authKey: "board", caller: async () => {}, instructions: "", stateDir: tmp(), hooks });
@@ -1476,6 +1479,7 @@ describe("a stale connect never publishes the hook's shared state", () => {
       // The new account's connect runs its hook and publishes site-1 (the old one is stalled and must never commit).
       const signed = await fetch(`${url}/auth/finish`, { method: "POST", headers: { authorization: "Bearer board", "content-type": "application/json" }, body: JSON.stringify({ state: "s", code: "c" }) });
       expect(signed.status).toBe(200);
+      await until(() => site === "site-1");
       expect(site).toBe("site-1");
       oldHookRelease(); // the old hook now returns "no site" — and must not have been run at all
       await stale.catch(() => undefined);
@@ -1546,7 +1550,7 @@ describe("sign-in", () => {
       if (url === "https://mcp.example.com/.well-known/oauth-protected-resource/v1/mcp")
         return Response.json({ authorization_servers: ["https://auth.example.com"], scopes_supported: ["read:things", "write:things", "admin:things"] });
       if (url === "https://auth.example.com/.well-known/oauth-authorization-server")
-        return Response.json({ authorization_endpoint: "https://auth.example.com/authorize?tenant=acme", token_endpoint: "https://auth.example.com/token", registration_endpoint: "https://auth.example.com/register", scopes_supported: ["offline_access"] });
+        return Response.json({ issuer: "https://auth.example.com", authorization_endpoint: "https://auth.example.com/authorize?tenant=acme", token_endpoint: "https://auth.example.com/token", registration_endpoint: "https://auth.example.com/register", scopes_supported: ["offline_access"] });
       if (url === "https://auth.example.com/register") return Response.json({ client_id: "cid" }, { status: 201 });
       if (url === "https://auth.example.com/token") {
         const b = new URLSearchParams(String(init?.body));

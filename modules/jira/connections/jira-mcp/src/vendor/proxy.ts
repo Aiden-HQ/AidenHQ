@@ -112,8 +112,14 @@ export type VendorProxy = HttpServer & {
 
 // The upstream refused the token: refresh once and retry. A refresh that failed (AuthError) already marked what it meant
 // (refused: expired; the vendor's 5xx: not), so it is never retried here.
-// HubSpot answers an expired token with a bare 401 (no text), so the transport error's status counts too.
-const isAuthFailure = (err: unknown) => !(err instanceof AuthError) && ((err as { code?: unknown })?.code === 401 || /401|unauthori[sz]ed|unauthenticated|invalid_token|not_authenticated/i.test(String(err)));
+// HubSpot answers an expired token with a bare 401 (no text), so the transport error's status counts too. An HTTP status
+// decides alone: a 500 whose text mentions 401 may have done its write, which a retry would do again.
+const isAuthFailure = (err: unknown) => {
+  if (err instanceof AuthError) return false;
+  const code = (err as { code?: unknown })?.code;
+  if (typeof code === "number" && code >= 100 && code < 600) return code === 401;
+  return /401|unauthori[sz]ed|unauthenticated|invalid_token|not_authenticated/i.test(String(err));
+};
 const refusal = (text: string): CallToolResult => ({ isError: true, content: [{ type: "text", text }] });
 // Reads run unattended in Codex as read-only, closed-world tools. Every other tool is a write the kernel files as a record and
 // its tier decides before anything runs; these hints only keep the harness from stopping to ask a person who isn't there.
@@ -538,7 +544,9 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
       if (path === "/auth/finish") {
         const { state, code } = z.object({ state: z.string().max(200), code: z.string().max(4096) }).parse(await readJson(req));
         await flow.finish(state, code);
-        await reset(false, true).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "connecting after sign-in failed"));
+        // The old session is retired at once; the new one connects after the answer, as a device sign-in's does, so a slow
+        // vendor handshake never fails a sign-in whose token is already saved.
+        void reset(false, true).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "connecting after sign-in failed"));
         log.info({ scope: auth.status().scope }, `signed in to ${o.name}`);
         return sendJson(res, 200, { ok: true });
       }

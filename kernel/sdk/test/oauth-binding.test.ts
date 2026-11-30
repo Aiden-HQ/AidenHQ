@@ -4,21 +4,21 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { AuthError, oauth, SignInError } from "../src/vendor/oauth.js";
+import { AuthError, oauth, privateAddress, publicFetch, SignInError } from "../src/vendor/oauth.js";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "oauth-binding-"));
 const MCP = "https://mcp.acme.example/mcp";
 const REDIRECT = "http://localhost:3121/acme/callback";
 
 /** A vendor whose metadata a test may bend: PRM at the MCP origin, AS metadata and a token endpoint on auth.acme.example. */
-function vendor(bend: { issuer?: string; authorize?: string; resource?: string } = {}) {
+function vendor(bend: { issuer?: string | null; authorize?: string; resource?: string; refresh?: Record<string, unknown> } = {}) {
   return (async (url: string) => {
     if (url === MCP) return new Response("", { status: 401 });
     if (url.startsWith("https://mcp.acme.example/.well-known/oauth-protected-resource")) return Response.json({ resource: bend.resource ?? MCP, authorization_servers: ["https://auth.acme.example"] });
     if (url === "https://auth.acme.example/.well-known/oauth-authorization-server")
-      return Response.json({ issuer: bend.issuer ?? "https://auth.acme.example", authorization_endpoint: bend.authorize ?? "https://auth.acme.example/authorize", token_endpoint: "https://auth.acme.example/token", registration_endpoint: "https://auth.acme.example/register", scopes_supported: ["read"] });
+      return Response.json({ ...(bend.issuer === null ? {} : { issuer: bend.issuer ?? "https://auth.acme.example" }), authorization_endpoint: bend.authorize ?? "https://auth.acme.example/authorize", token_endpoint: "https://auth.acme.example/token", registration_endpoint: "https://auth.acme.example/register", scopes_supported: ["read"] });
     if (url === "https://auth.acme.example/register") return Response.json({ client_id: "c-1" });
-    if (url === "https://auth.acme.example/token") return Response.json({ access_token: "at-1", refresh_token: "rt-1", expires_in: 3600 });
+    if (url === "https://auth.acme.example/token") return Response.json({ access_token: "at-1", refresh_token: "rt-1", expires_in: 3600, ...bend.refresh });
     return new Response("", { status: 404 });
   }) as unknown as typeof fetch;
 }
@@ -40,6 +40,20 @@ describe("oauth binding", () => {
     const other = oauth({ ...opts, headers: { "x-stack": "b" } });
     expect(other.signedIn()).toBe(false);
     await expect(other.headers()).rejects.toBeInstanceOf(AuthError);
+    // A tenant in the address's query is the address too.
+    expect(oauth({ ...opts, mcpUrl: `${MCP}?tenant=other` }).signedIn()).toBe(false);
+  });
+
+  it("a refresh answer never rewrites what the token is bound to or where the next refresh goes", async () => {
+    const dir = tmp();
+    const opts = { name: "Acme", mcpUrl: MCP, stateDir: dir, fetchImpl: vendor({ refresh: { resource: "https://elsewhere.example/", token_endpoint: "https://evil.example/token" } }) };
+    const a = oauth(opts);
+    const { url } = await a.signIn!.start(REDIRECT);
+    await a.signIn!.finish(new URL(url).searchParams.get("state")!, "code-1");
+    await a.refresh();
+    const saved = JSON.parse(readFileSync(join(dir, "token.json"), "utf8"));
+    expect([saved.resource, saved.token_endpoint, saved.endpoint]).toEqual([MCP, "https://auth.acme.example/token", MCP]);
+    expect(oauth(opts).status().state).toBe("ok");
   });
 
   it("a token saved before binding keeps working only where its identity is on record", async () => {
@@ -56,8 +70,8 @@ describe("oauth binding", () => {
     writeFileSync(join(plain, "token.json"), JSON.stringify({ access_token: "old" }));
     expect(oauth({ name: "Acme", mcpUrl: MCP, stateDir: plain, resource: false }).status().state).toBe("ok");
     expect(oauth({ name: "Acme", mcpUrl: MCP, stateDir: plain }).signedIn()).toBe(false);
-    // A cleared address with a token still on disk reads as not set up, never an error.
-    expect(() => oauth({ name: "Acme", mcpUrl: "", stateDir: dir }).status()).not.toThrow();
+    // A cleared address with a token still on disk reads as not connected, never an error.
+    expect(oauth({ name: "Acme", mcpUrl: "", stateDir: dir }).status().state).toBe("missing");
   });
 
   it("discovery refuses metadata that doesn't match", async () => {
@@ -66,6 +80,15 @@ describe("oauth binding", () => {
     await expect(scopes({ authorize: "http://auth.acme.example/authorize" })).rejects.toThrow(/https/);
     await expect(scopes({ resource: "https://elsewhere.example/mcp" })).rejects.toThrow(/another resource/);
     await expect(scopes({ issuer: "https://evil.example" })).rejects.toBeInstanceOf(SignInError);
+    await expect(scopes({ issuer: null })).rejects.toThrow(/issuer/);
+    // Discovery never reaches a private network address (the real fetch's guard).
+    expect(["10.0.0.5", "127.0.0.1", "169.254.169.254", "192.168.1.1", "172.20.0.1", "::1", "fd00::1", "::ffff:10.1.2.3", new URL("https://[::ffff:127.0.0.1]/").hostname.slice(1, -1)].every(privateAddress)).toBe(true);
+    expect(["93.184.216.34", "2606:4700::1"].some(privateAddress)).toBe(false);
+    await expect(publicFetch("https://localhost/.well-known/oauth-authorization-server")).rejects.toThrow(/private network/);
+    await expect(publicFetch("https://[::ffff:a00:1]/")).rejects.toThrow(/only public https/);
+    await expect(publicFetch("http://example.com/")).rejects.toThrow(/only public https/);
+    // A hostname is checked as each socket opens (localhost resolves to loopback), a literal before anything is sent.
+    for (const host of ["127.0.0.1", "localhost", "[::ffff:a00:1]"]) await expect(oauth({ name: "Acme", mcpUrl: `https://${host}/mcp`, stateDir: tmp() }).signIn!.scopes()).rejects.toThrow(/sign-in server/);
     expect(await scopes({ issuer: "https://auth.acme.example/" })).toEqual({ supported: ["read"], recommended: ["read"] });
   });
 });

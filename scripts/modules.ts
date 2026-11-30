@@ -1270,6 +1270,9 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   // Without `edge`, doors (docs/design/app-doors.md): `door` is the host's public IP, admin URL and board URL.
   // A shared module service is a shared app to the gate (its host, the module's name, its ui_port).
   for (const sh of serviceShares) if ([...instanceApps, ...apps.map((a) => a.name)].includes(sh.name)) fail(`module ${sh.name} shares a service, but an app is already named ${sh.name}`);
+  // The board reads its points (sign-ins, setup flows, pages) once at start: their hash in its environment recreates it on the
+  // apply that changes them (a module enabled or disabled), since it no longer gains a module's secret or network to notice.
+  mergeService(compose.services, "board", { environment: { BOARD_POINTS_REV: createHash("sha256").update(JSON.stringify(points.board ?? {})).digest("hex").slice(0, 16) }, secrets: [] });
   const edge = edgeConfig(settings, [...instanceAppDefs, ...serviceShares], apps, door);
   if (edge) {
     for (const [k, svc] of Object.entries(edge.compose.services)) mergeService(compose.services, k, svc);

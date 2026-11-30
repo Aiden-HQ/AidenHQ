@@ -106,7 +106,9 @@ export function expandUpstreams(module: string, def: Obj): Obj {
   return {
     ...def,
     contributes,
-    connections: { ...def.connections, [conn]: { ...c, url: `${base}/mcp`, auth: `${key}_service_key` } },
+    // A declared timeout longer than the kernel's default (300 s) raises the kernel's limit on the call too, with room for a cold
+    // connect; a shorter one keeps the default.
+    connections: { ...def.connections, [conn]: { ...c, url: `${base}/mcp`, auth: `${key}_service_key`, ...(u.timeout_s && u.timeout_s + 30 > 300 ? { tool_timeout_sec: u.timeout_s + 30 } : {}) } },
     ...(def.jobcaps != null ? { jobcaps } : {}),
     secrets: { ...(isMap(def.secrets) ? def.secrets : {}), state: true },
     services: { ...(isMap(def.services) ? def.services : {}), run: { ...run, [svc]: service } },

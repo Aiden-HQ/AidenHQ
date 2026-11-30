@@ -91,10 +91,12 @@ names `connection: <connection>` in place of `status_url`, and the module genera
 connection per module. A hand-written `url`, `auth`, jobcap `read_url` or a service of the same name is a compile error.
 
 The pass-through is tools only (`tools/list`, `tools/call`); prompts and resources aren't proxied. The scopes are the ones the
-owner picks at Connect, never fixed by the module. A saved OAuth token is bound to the address it was issued for: a changed
-address reads as "Connect again" and the token is never sent elsewhere (a token saved before binding is kept while its
-address matches and no tenant header applies; an address that isn't https is "not set up"). Discovery accepts only https endpoints, an issuer that names itself and a protected resource on the server's
-own origin, and no request follows a redirect.
+owner picks at Connect, never fixed by the module. A saved OAuth token is bound to the whole address it was issued for
+(query included) and to any tenant header: a changed address reads as "Connect again" and the token is never sent elsewhere
+(a token saved before binding is kept while its resource matches and no tenant header applies; a cleared address, or one
+that isn't https, is "not set up"). A refresh never rewrites what the token is bound to or where it refreshes. Discovery
+accepts only https endpoints on public addresses, metadata that names its issuer and a protected resource on the server's
+own origin, and no request follows a redirect. A declared `timeout_s` is the kernel's limit on the call too.
 
 An agent's `connections` map names a connection and a grant: `read`, `write` (read plus write tools, never `destructive` ones) or an explicit
 tool list, the only way to grant a destructive or a `named` tool. A trailing `?` (`github?: read`) grants it only when that module is enabled. A handbook is the agent's

@@ -8,6 +8,7 @@ import { after, test } from "node:test";
 import YAML from "yaml";
 import { compile } from "../modules.ts";
 import { expandUpstreams } from "../compiler/upstream.ts";
+import { authorityDiff } from "../compiler/authority.ts";
 
 const product = join(import.meta.dirname, "../..");
 const tmp = mkdtempSync(join(tmpdir(), "upstream-"));
@@ -71,4 +72,14 @@ test("an upstream connection refuses hand wiring and a sign-in that can't connec
     [acme({}, { upstream: { url: "https://mcp.acme.example/mcp", auth: "none" } }), /auth is oauth or/],
     [acme({}, { upstream: { url: "https://mcp.acme.example/mcp", auth: "oauth", headers: { a: "b" } } }), /headers isn't a field/],
   ] as const) assert.throws(() => expandUpstreams("acme", def as never), why);
+});
+
+test("an upstream is new authority (its generated service's egress and vault dir); a move is a review line; its timeout reaches the kernel", () => {
+  const conn = (url: string) => ({ name: "acme", connections: { acme: { upstream: { url, auth: "oauth" }, tools: { read: ["search"], write: [] } } } });
+  const added = authorityDiff("acme", { name: "acme" }, conn("https://mcp.acme.example/mcp"), false).changes;
+  assert.ok(added.some((c) => c.owner && /runs a remote MCP service at mcp\.acme\.example/.test(c.what)), JSON.stringify(added));
+  const moved = authorityDiff("acme", conn("https://mcp.acme.example/mcp"), conn("https://mcp2.acme.example/mcp"), false).changes;
+  assert.ok(moved.some((c) => !c.owner && /upstream moves to mcp2\.acme\.example/.test(c.what)), JSON.stringify(moved));
+  const timed = expandUpstreams("acme", { name: "acme", connections: { acme: { upstream: { url: "https://mcp.acme.example/mcp", auth: { header: "x-k", secret: "k" }, timeout_s: 600 }, tools: { read: [], write: [] } } }, generated_secrets: ["k"] });
+  assert.equal(timed.connections.acme.tool_timeout_sec, 630);
 });

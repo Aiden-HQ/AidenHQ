@@ -329,6 +329,11 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
       const [from, to] = [tagOf(was, t), tagOf(now, t)];
       if (to && from !== to) owner(`connection ${id(c)}: retags ${id(t)} from ${from} to ${to}`);
     }
+    // An upstream (scripts/compiler/upstream.ts) generates a service with outbound network and the module's vault dir, read-write:
+    // the same authority a hand-written service with egress and state gets. Where it points is a review.
+    const host = (u: unknown) => { const url = map(u).url; return typeof url === "string" && URL.canParse(url) ? new URL(url).host : String(url ?? ""); };
+    if (now.upstream != null && was.upstream == null) owner(`connection ${id(c)}: runs a remote MCP service at ${id(host(now.upstream))} (outbound network, the module's vault dir read-write)`);
+    else if (now.upstream != null && host(now.upstream) !== host(was.upstream)) review(`connection ${id(c)}: its upstream moves to ${id(host(now.upstream))}`);
     if (now.returns === "trusted" && was.returns !== "trusted") owner(`connection ${id(c)}: returns trusted (no fencing)`);
     if (now.model_as_caller === true && was.model_as_caller !== true) owner(`connection ${id(c)}: model_as_caller`);
     if (has(bc, c) && keys(was, now).some((f) => !["tools", "returns", "model_as_caller", "guide", "setup", "health_probes", "events"].includes(f) && !eq(was[f], now[f]))) review(`connection ${id(c)}: changes its endpoint or settings`);

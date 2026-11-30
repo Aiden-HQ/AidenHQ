@@ -2,15 +2,20 @@
 // the board (its Connect sends the browser here and back to the board's callback, at its https address or on loopback), with the scopes the owner picks
 // there. The client is registered dynamically (RFC 7591) or is one the owner made in the vendor (HubSpot, Slack). Only this
 // service sees the tokens: the pair lives in /state/token.json (0600), refreshed here, rotated pairs written back atomically.
-// A saved token is bound to what it was issued for: the endpoint (`resource`), the extra headers that pick a tenant (`tenant`,
-// a hash) and its issuer. A changed address or tenant reads as signed out ("Connect again"), so a token never reaches an
-// endpoint it wasn't issued for; a token saved before binding keeps working while its resource matches and no tenant applies. Discovery
-// takes only https endpoints (http on loopback), an issuer that names itself and a resource on the MCP server's origin, and
-// no request here follows a redirect.
+// A saved token is bound to what it was issued for: the whole MCP address (`endpoint`, query included: a tenant may live
+// there), the RFC 8707 `resource`, the extra headers that pick a tenant (`tenant`, a hash) and its issuer. A changed address or
+// tenant reads as signed out ("Connect again"), so a token never reaches an endpoint it wasn't issued for; a token saved before
+// binding keeps working while its resource matches and no tenant header applies. A refresh answer never rewrites those
+// fields or where the next refresh goes. Discovery takes only https endpoints (http on loopback, for tests), metadata whose
+// issuer names itself and a resource on the MCP server's origin; no request here follows a redirect or reaches a private
+// network address.
 //
 // First-party modules hold byte-identical copies (scripts/sync-shared.ts: edit this one and run it); third-party modules import
 // @aidenhq/sdk/vendor/oauth.
 import { createHash, randomBytes } from "node:crypto";
+import { lookup } from "node:dns";
+import { request } from "node:https";
+import { isIP, type LookupFunction } from "node:net";
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -167,6 +172,8 @@ export interface StoredToken {
   client_secret?: string;
   token_endpoint?: string;
   resource?: string;
+  /** The whole MCP address it was issued for (query included). */
+  endpoint?: string;
   /** The authorization server that issued it. */
   issuer?: string;
   /** sha256 of the extra headers it was issued under (Grafana Cloud's stack); absent without any. */
@@ -195,10 +202,50 @@ const strings = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filt
 /** An endpoint discovery may hand a credential to: https, or http on loopback (a local test server). */
 const secure = (u: unknown): boolean => typeof u === "string" && URL.canParse(u) && (new URL(u).protocol === "https:" || (new URL(u).protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(new URL(u).hostname)));
 const sameIssuer = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
+/** A private, loopback, link-local or shared address: never a vendor's sign-in server. */
+export function privateAddress(ip: string): boolean {
+  // An IPv4-mapped IPv6 address in either form (::ffff:10.0.0.5, or ::ffff:a00:5 as URL writes it) is its IPv4 address.
+  const m = /^(?:0{0,4}:){0,4}:?ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(ip);
+  const v4 = m ? [parseInt(m[1]!, 16) >> 8, parseInt(m[1]!, 16) & 255, parseInt(m[2]!, 16) >> 8, parseInt(m[2]!, 16) & 255].join(".") : ip.replace(/^::ffff:/i, "");
+  if (isIP(v4) === 4) {
+    const [a, b] = v4.split(".").map(Number) as [number, number];
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+  const x = ip.toLowerCase();
+  return x === "::" || x === "::1" || /^f[cd]/.test(x) || /^fe[89ab]/.test(x) || x.startsWith("ff");
+}
+/** The address a connection is opened to: refused when private, at connect time (a second DNS answer can't slip past it). */
+const publicLookup: LookupFunction = (host, opts, done) =>
+  lookup(host, { ...opts, all: true }, (err, addrs) => {
+    if (err) return done(err, "", 0);
+    const list = addrs as unknown as { address: string; family: number }[];
+    const bad = list.find((a) => privateAddress(a.address));
+    if (bad || !list.length) return done(new SignInError(`refused ${host}: it resolves to a private network address`), "", 0);
+    return (opts as { all?: boolean }).all ? (done as unknown as (e: null, a: typeof list) => void)(null, list) : done(null, list[0]!.address, list[0]!.family);
+  });
+/**
+ * fetch for the OAuth calls (discovery names hosts the vendor chose): https only, each connection's address checked as the socket
+ * opens (TLS still verifies the name), and no redirect followed.
+ */
+export const publicFetch: typeof fetch = (input, init) => new Promise((resolve, reject) => {
+  const url = new URL(String(input instanceof Request ? input.url : input));
+  if (url.protocol !== "https:" || (isIP(url.hostname.replace(/^\[|\]$/g, "")) && privateAddress(url.hostname.replace(/^\[|\]$/g, "")))) return reject(new SignInError(`refused ${url.host}: only public https addresses`));
+  const body = init?.body == null ? undefined : String(init.body);
+  const headers = { ...(init?.headers as Record<string, string> | undefined), ...(init?.body instanceof URLSearchParams ? { "content-type": "application/x-www-form-urlencoded" } : {}), ...(body ? { "content-length": String(Buffer.byteLength(body)) } : {}) };
+  const req = request(url, { method: init?.method ?? "GET", headers, lookup: publicLookup, signal: init?.signal ?? undefined }, (res) => {
+    if ((res.statusCode ?? 0) >= 300 && (res.statusCode ?? 0) < 400) { res.resume(); return reject(new TypeError(`${url.host} answered a redirect`)); }
+    const chunks: Buffer[] = [];
+    res.on("data", (c: Buffer) => chunks.push(c));
+    res.on("end", () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode ?? 502, headers: Object.entries(res.headers).flatMap(([k, v]) => (v == null ? [] : [[k, String(v)]] as [string, string][])) })));
+    res.on("error", reject);
+  });
+  req.on("error", reject);
+  req.end(body);
+});
 
 /** The owner's OAuth sign-in to a vendor's MCP server. */
 export function oauth(o: OAuthOptions): Auth {
-  const fetchImpl = o.fetchImpl ?? fetch;
+  const fetchImpl = o.fetchImpl ?? publicFetch;
   const store = o.store ?? fileStore(join(o.stateDir, "token.json"));
   const clientPath = join(o.stateDir, "client.json");
   // The resource a token is for (RFC 8707): the MCP endpoint without its query (Atlassian's ?tools=all).
@@ -212,11 +259,16 @@ export function oauth(o: OAuthOptions): Auth {
   let unbound = false;
   const current = (): StoredToken | undefined => {
     const t = store.read();
-    if (!t) return (unbound = false), undefined;
+    // No address (a cleared setting): nothing is connected, whatever is still on disk.
+    if (!t || !URL.canParse(o.mcpUrl)) return (unbound = false), undefined;
     const resource = resourceOf();
-    unbound = Boolean((resource && t.resource !== resource) || t.tenant !== tenantOf());
+    unbound = Boolean((t.endpoint !== undefined && t.endpoint !== o.mcpUrl) || (resource && t.resource !== resource) || t.tenant !== tenantOf());
     return unbound ? undefined : t;
   };
+  /** What a saved token is bound to: written by a sign-in, never by a vendor's answer. */
+  const binding = () => { const resource = resourceOf(), tenant = tenantOf(); return { endpoint: o.mcpUrl, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}) }; };
+  const BOUND = ["endpoint", "resource", "tenant", "issuer", "token_endpoint", "client_id", "client_secret"];
+  const strip = <T extends object>(x: T): T => Object.fromEntries(Object.entries(x).filter(([k]) => !BOUND.includes(k))) as T;
   const changed = () => `${o.name}'s address changed since it was connected: Connect again`;
   const pending = new Map<string, { verifier: string; redirectUri: string; ep: Endpoints; client: { id: string; secret?: string }; expires: number }>();
   let refreshing: Promise<StoredToken> | undefined;
@@ -300,6 +352,8 @@ export function oauth(o: OAuthOptions): Auth {
       if (gone) mark("expired", "the sign-in has no refresh token");
       throw new AuthError(`${o.name} token expired and can't be refreshed (Reconnect on the board)`);
     }
+    // A refresh token goes only to an https token endpoint (one saved before this check included).
+    if (!secure(endpoint)) throw new AuthError(`${o.name}'s saved token endpoint isn't https (Reconnect on the board)`);
     const body = new URLSearchParams({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: clientId });
     const secret = t.client_secret ?? o.client?.()?.secret;
     if (secret) body.set("client_secret", secret);
@@ -323,7 +377,9 @@ export function oauth(o: OAuthOptions): Auth {
       }
       throw err;
     }
-    save({ ...t, ...next, refresh_token: next.refresh_token ?? t.refresh_token, scope: next.scope ?? t.scope });
+    // The answer updates the token, never what it is bound to or where the next refresh goes.
+    const fresh = Object.fromEntries(Object.entries(next).filter(([k]) => !BOUND.includes(k)));
+    save({ ...t, ...fresh, refresh_token: next.refresh_token ?? t.refresh_token, scope: next.scope ?? t.scope });
     return token()!;
   }
 
@@ -365,7 +421,7 @@ export function oauth(o: OAuthOptions): Auth {
       const r = await json(u).catch(() => undefined);
       if (r?.ok && typeof r.body.authorization_endpoint === "string" && typeof r.body.token_endpoint === "string") {
         // RFC 8414 §3.3: the metadata names the issuer it was asked for, and every endpoint takes the code or a token over https.
-        if (typeof r.body.issuer === "string" && !sameIssuer(r.body.issuer, issuer)) throw new SignInError(`${o.name}'s sign-in server names another issuer (${r.body.issuer.slice(0, 100)})`);
+        if (typeof r.body.issuer !== "string" || !sameIssuer(r.body.issuer, issuer)) throw new SignInError(`${o.name}'s sign-in server doesn't name its issuer ${issuer.slice(0, 100)} (it said ${String(r.body.issuer ?? "nothing").slice(0, 100)})`);
         for (const e of [r.body.authorization_endpoint, r.body.token_endpoint, ...(r.body.registration_endpoint === undefined ? [] : [r.body.registration_endpoint])]) if (!secure(e)) throw new SignInError(`${o.name}'s sign-in endpoints must be https (got ${String(e).slice(0, 100)})`);
         const offered = strings(r.body.scopes_supported) ?? [];
         return {
@@ -461,8 +517,7 @@ export function oauth(o: OAuthOptions): Auth {
       } catch (err) {
         throw new SignInError(`${o.name} refused the sign-in: ${String((err as Error).message).slice(0, 200)}`);
       }
-      const tenant = tenantOf();
-      save({ ...parsed, client_id: p.client.id, ...(p.client.secret ? { client_secret: p.client.secret } : {}), token_endpoint: p.ep.token, issuer: p.ep.issuer, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}) });
+      save({ ...strip(parsed), client_id: p.client.id, ...(p.client.secret ? { client_secret: p.client.secret } : {}), token_endpoint: p.ep.token, issuer: p.ep.issuer, ...binding() });
       signedInCount += 1;
       mark("ok");
     },
@@ -508,8 +563,7 @@ export function oauth(o: OAuthOptions): Auth {
             if (err || !p.ok) throw new AuthError(vendorWords(p.body) || `${o.name} answered ${p.status}`);
             const parsed = parse(p.body);
             if (run !== me || me.state.state !== "pending") return; // cancelled while the answer was on its way: nothing saved
-            const resource = resourceOf(), tenant = tenantOf();
-            save({ ...parsed, client_id: d.client_id, token_endpoint: tokenUrl, issuer, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}) });
+            save({ ...strip(parsed), client_id: d.client_id, token_endpoint: tokenUrl, issuer, ...binding() });
             signedInCount += 1;
             mark("ok");
             end({ state: "ok" });
