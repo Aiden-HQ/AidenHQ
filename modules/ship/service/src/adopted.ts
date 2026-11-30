@@ -213,7 +213,8 @@ export function adoptedPass(o: AdoptedOptions) {
     if (!next.closing?.length) o.state.put({ ...next, tasksClosed: true });
   };
   return {
-    begin() { roles.clear(); },
+    /** A new pass of `repo` (of every repo, without one): its roles are read again; another repo's pass in flight keeps its own. */
+    begin(repo?: string) { for (const k of [...roles.keys()]) if (!repo || k.startsWith(`${repo.toLowerCase()}:`)) roles.delete(k); },
     /** A repo's scan, before any of its PRs runs: `prs` are the ones it will run a round on; those into the default branch that nobody stopped are the merge order's candidates (front()). */
     see(repo: string, defaultBranch: string, prs: Json[]) {
       eligible.set(repo.toLowerCase(), new Set(prs.filter((pr) => pr.baseRefName === defaultBranch && !isStopped(repo, viewOf(repo, defaultBranch, pr), o.state.get(repo, pr.number) as Kept | undefined)).map((pr) => Number(pr.number))));

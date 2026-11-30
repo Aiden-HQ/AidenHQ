@@ -84,8 +84,8 @@ const feed = createFeed({
 handle.useFeed(feed);
 // Code review's open list comes from the feed's snapshot while it is fresh (code-review-read.ts open).
 useFeed((repo) => feed.openPrs(repo));
-// A write this process makes (a status, a re-run, an update-branch, a merge) reads that repo again within 15 s.
-access.onWrite((_method, path) => { const m = /^\/repos\/([^/]+\/[^/?]+)(\/[^?]*)?/.exec(path); if (m) feed.touch(m[1]!, /\/(statuses|rerun|rerequest|update-branch|merge)\b/.test(m[2] ?? "")); });
+// A write this process makes is read again soon, and what it made is announced at once (feed.ts wrote).
+access.onWrite((method, path, status, body) => void feed.wrote(method, path, status, body).catch((e: Error) => log("feed: an own write wasn't announced", { path: path.split("?")[0], err: String(e.message).slice(0, 200) })));
 access.withCaller("feed", () => feed.start());
 startTidy({ cacheDir, log });
 const ship = shipRoutes({

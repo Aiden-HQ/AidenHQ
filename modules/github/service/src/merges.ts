@@ -77,6 +77,8 @@ export function createMerges(d: {
   reviewGate: ReviewGate;
   /** Flow facts (flow.ts): CI done on a head, merges, and each wait with its reason. */
   flow?: Flow;
+  /** A PR seen merged (`at`: when): the change feed announces it at once (feed.ts merged). */
+  merged?: (repo: string, n: number, head: string, sha: string, at: string) => void;
   /** The task that opened a PR (pr-tasks.json, pr-tasks.ts notePrTask): an already-merged PR is evidence only when it links to the task its merge is for. */
   taskOf?: (repo: string, n: number) => string | null;
   /** A task's id from its identifier (WOR-12), as the kernel's work read resolves it (by its jobs): a module's record (ship's)
@@ -107,6 +109,11 @@ export function createMerges(d: {
 }) {
   const log = d.log ?? (() => {});
   const now = d.now ?? (() => new Date());
+  /** A PR GitHub shows merged at `sha`: Flow's fact and the change feed's event. */
+  const landed = (p: { repo: string; number: number; head: string }, sha: string, at: string | undefined, pull: { title?: unknown; body?: unknown } | undefined) => {
+    d.flow?.merged(p.repo, p.number, p.head, sha, at, String(pull?.title ?? ""), String(pull?.body ?? ""));
+    d.merged?.(p.repo, p.number, p.head, sha, at ?? now().toISOString());
+  };
   const platform = [d.productRepo].filter(Boolean) as string[];
   mkdirSync(d.dir, { recursive: true });
   const file = join(d.dir, "merges.json");
@@ -445,7 +452,7 @@ export function createMerges(d: {
         delete p.mergeCalls;
         delete p.refusal;
         delete p.wait;
-        if (sha) d.flow?.merged(p.repo, p.number, p.head, sha, pull.mergedAt ?? undefined, String(pull.title ?? ""), String(pull.body ?? ""));
+        if (sha) landed(p, sha, pull.mergedAt ?? undefined, pull);
         if (ours) merged.add(p.repo.toLowerCase());
         return void q.said.push(ours ? `Merged ${p.url}.` : `${p.url} was ${v.why}.`);
       }
@@ -568,7 +575,7 @@ export function createMerges(d: {
               delete p.mergeCalls;
               delete p.refusal;
               delete p.wait;
-              d.flow?.merged(p.repo, p.number, p.head, ours, pr?.mergedAt ?? undefined, String(pr?.title ?? ""), String(pr?.body ?? ""));
+              landed(p, ours, pr?.mergedAt ?? undefined, pr);
               merged.add(p.repo.toLowerCase());
               return void q.said.push(`Merged ${p.url}.`);
             }
@@ -587,7 +594,7 @@ export function createMerges(d: {
       Object.assign(p, { status: "merged", mergedAt });
       delete p.mergeCalls;
       delete p.refusal;
-      d.flow?.merged(p.repo, p.number, p.head, String(p.sha ?? ""), mergedAt, String(pull?.title ?? ""), String(pull?.body ?? ""));
+      landed(p, String(p.sha ?? ""), mergedAt, pull);
       delete p.wait;
       merged.add(p.repo.toLowerCase());
       q.said.push(`Merged ${p.url}.`);

@@ -14,7 +14,7 @@ const pr = (n: number, head: string, title = `PR ${n}`) => ({ number: n, title, 
 
 function rig(extra: Record<string, unknown> = {}) {
   let t = Date.parse("2026-11-24T12:00:00Z");
-  const world: { prs: any[]; closed: Record<number, any>; runs: Record<string, any[]>; comments: any[]; issues: any[] } = { prs: [pr(1, A)], closed: {}, runs: {}, comments: [], issues: [] };
+  const world: { prs: any[]; closed: Record<number, any>; runs: Record<string, any[]>; statuses: Record<string, any[]>; reviews: Record<number, any[]>; comments: any[]; issues: any[] } = { prs: [pr(1, A)], closed: {}, runs: {}, statuses: {}, reviews: {}, comments: [], issues: [] };
   const calls: string[] = [];
   const body = (path: string): any => {
     const p = path.split("?")[0]!;
@@ -28,6 +28,10 @@ function rig(extra: Record<string, unknown> = {}) {
     if (p === `/repos/${R}/branches/main`) return { commit: { sha: T } };
     const runs = /\/commits\/(\w+)\/check-runs$/.exec(p);
     if (runs) return { check_runs: world.runs[runs[1]!] ?? [] };
+    const statuses = /\/commits\/(\w+)\/statuses$/.exec(p);
+    if (statuses) return world.statuses[statuses[1]!] ?? [];
+    const reviews = /\/pulls\/(\d+)\/reviews$/.exec(p);
+    if (reviews) return world.reviews[Number(reviews[1])] ?? [];
     return [];
   };
   const gh = async (_m: string, path: string, _b?: unknown, o: { etag?: string } = {}) => {
@@ -36,15 +40,15 @@ function rig(extra: Record<string, unknown> = {}) {
     calls.push(`${o.etag === etag ? 304 : 200} ${path.split("?")[0]}`);
     return o.etag === etag ? { status: 304, body: "" } : { status: 200, body: b, headers: new Headers({ etag }) };
   };
-  const sent: any[] = [];
+  // The kernel's log keeps an id once (UNIQUE): a repeat is answered as a duplicate and not logged again.
+  const sent: any[] = [], logged = new Set<string>();
   let kernelUp = true;
   const kernel = { call: async () => ({ resources: [] }) };
   const scopes: string[][] = [];
   const events = {
     post: async ({ events: batch }: { events: any[] }) => {
       if (!kernelUp) return { status: 503, retryAfterS: 5 };
-      sent.push(...batch);
-      return { status: 200, json: { results: batch.map((e) => ({ id: e.id, seq: sent.length })) } };
+      return { status: 200, json: { results: batch.map((e) => logged.has(e.id) ? { id: e.id, duplicate: true } : (logged.add(e.id), sent.push(e), { id: e.id, seq: sent.length })) } };
     },
     scope: async (r: string[] | "*") => (scopes.push(r as string[]), true),
   };
@@ -166,4 +170,67 @@ test("a rate-limit pause still records a health row that names the pause", async
   assert.ok(rows.length >= 2 && rows.every((x) => /rate limited|paused for GitHub's rate limit until/.test(x)), rows.join("\n"));
   assert.ok(rows.some((x) => /paused for GitHub's rate limit until 2026-11-24T12:30:00/.test(x)), rows.join("\n"));
   limited = false;
+});
+
+test("own writes are events at once under the pass's ids, so the pass's later read of them lands once", async () => {
+  const r = rig();
+  await r.feed.pass(R);
+  await r.feed.send();
+  r.sent.length = 0;
+  const review = { id: 5, state: "COMMENTED", commit_id: B, submitted_at: r.at(), user: { login: "acme-bot[bot]" }, html_url: `https://github.com/${R}/pull/1#r5` };
+  // A push to PR 1's branch, a review on it and a new PR 2: each announced at once, before any pass reads GitHub.
+  r.feed.moved(R, "b1", B);
+  await r.feed.wrote("POST", `/repos/${R}/pulls/1/reviews`, 200, review);
+  await r.feed.wrote("POST", `/repos/${R}/pulls`, 201, pr(2, C));
+  await r.feed.send();
+  assert.deepEqual(r.sent.map((e) => e.kind), ["pull_request.synchronize", "pull_request_review.submitted", "pull_request.opened"]);
+  assert.deepEqual([r.sent[0].data.head, r.sent[0].data.before, r.sent[1].data.head, r.sent[2].data.number], [B, A, B, 2]);
+  assert.equal(r.seen.length, 1, "own events reach the kernel only: the hooks get the pass's");
+
+  // GitHub shows all of it, with CI running on the new head: the pass's events are the same ids, so nothing new is logged.
+  r.world.prs = [pr(1, B), pr(2, C)];
+  r.world.reviews[1] = [review];
+  r.world.runs[B] = [{ id: 8, name: "ci", status: "in_progress", conclusion: null, check_suite: { id: 1 }, started_at: r.at() }];
+  r.tick(30_000);
+  r.sent.length = 0;
+  await r.feed.pass(R);
+  await r.feed.send();
+  assert.deepEqual(r.sent, []);
+  assert.deepEqual(r.seen.slice(1).map((e) => e.kind).sort(), ["pull_request.opened", "pull_request.synchronize", "pull_request_review.submitted"], "the hooks saw the pass's copies");
+  // A quiet pass while CI runs keeps the repo quick instead of doubling its wait.
+  r.tick(30_000);
+  await r.feed.pass(R);
+  assert.equal(JSON.parse(readFileSync(join(r.dir, "feed.json"), "utf8")).repos[R].every, 15_000);
+
+  // A status on PR 1's head and PR 2's merge, announced at once; the pass that reads them adds nothing.
+  await r.feed.wrote("POST", `/repos/${R}/statuses/${B}`, 201, { id: 6, context: "aidenhq/review", state: "success", created_at: r.at() });
+  r.feed.merged(R, 2, C, T, r.at());
+  await r.feed.send();
+  assert.deepEqual(r.sent.map((e) => [e.kind, e.data.prs ?? e.data.merged]), [["status", [1]], ["pull_request.closed", true]]);
+  r.world.statuses[B] = [{ id: 6, context: "aidenhq/review", state: "success", created_at: r.at() }];
+  r.world.prs = [pr(1, B)];
+  r.world.closed[2] = { ...pr(2, C), state: "closed", merged_at: r.at(), closed_at: r.at(), merge_commit_sha: T };
+  r.tick(30_000);
+  r.sent.length = 0;
+  await r.feed.pass(R);
+  await r.feed.send();
+  assert.deepEqual(r.sent, []);
+});
+
+test("two own moves between passes are two events, and a branch moved back is announced too", async () => {
+  const r = rig();
+  await r.feed.pass(R);
+  await r.feed.send();
+  r.sent.length = 0;
+  r.feed.moved(R, "b1", B);
+  r.feed.moved(R, "b1", A);
+  await r.feed.send();
+  assert.deepEqual(r.sent.map((e) => [e.data.before, e.data.head]), [[A, B], [B, A]]);
+  // The pass finds PR 1 where it was: nothing to add, and the next own move starts from there.
+  r.tick(30_000);
+  r.sent.length = 0;
+  await r.feed.pass(R);
+  r.feed.moved(R, "b1", C);
+  await r.feed.send();
+  assert.deepEqual(r.sent.map((e) => [e.data.before, e.data.head]), [[A, C]]);
 });
