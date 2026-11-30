@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { apps, botName, MANIFESTS, named, slugOf } from "../src/apps.js";
+import { apps, botName, MANIFESTS, named, slugOf, withBoardCallback } from "../src/apps.js";
 import { adoptLegacy, installs } from "../src/installs.js";
 import { openStore } from "../src/store.js";
 
@@ -186,4 +186,12 @@ it("an app for another workspace answers its client id only, and never becomes t
   expect(await a.workspaceApp(TOKEN)).toEqual({ app_id: "A0WORK1AB", client_id: "999.1", url: "https://api.slack.com/apps/A0WORK1AB" });
   expect(a.status().app_id).toBe("A0BOT0001");
   await expect(a.apply({ token: TOKEN, part: "advanced", app_id: "A0WORK1AB" })).rejects.toThrow(/another Slack workspace/);
+});
+
+it("lists the board's https callback beside loopback in the sign-in app's redirects, and only for an https board", () => {
+  const urls = (m: unknown) => (m as { oauth_config: { redirect_urls: string[] } }).oauth_config.redirect_urls;
+  expect(urls(withBoardCallback(MANIFESTS.basic, "https://aiden.example.ts.net"))).toEqual(["http://localhost:3121/slack/callback", "https://aiden.example.ts.net/slack/callback"]);
+  expect(withBoardCallback(MANIFESTS.basic, "http://aidenhq.local")).toBe(MANIFESTS.basic);
+  expect(withBoardCallback(MANIFESTS.basic, undefined)).toBe(MANIFESTS.basic);
+  expect(withBoardCallback(MANIFESTS.basic, "https://203.0.113.5")).toBe(MANIFESTS.basic); // public front door: loopback
 });

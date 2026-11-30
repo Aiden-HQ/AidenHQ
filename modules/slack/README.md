@@ -9,16 +9,16 @@ transport for owner-channel's notify, and reviewed posting.
 
 ## Connect
 
-Board, Settings, Slack (`#/setup/slack`). The page shows two options side by side:
+Board, Settings, Connections, Slack (`#/setup/slack`): your organisation's app, or one AidenHQ makes for you from a pasted Slack App
+Configuration Token (`apps.manifest.create`; the token is used once and never kept), then **Connect**, which signs you in with
+the recommended reads (no permission picker on a first connect; **Change access** on the connection opens it later). The app
+declares `chat:write` for `slack_send_message_draft`; granting that scope is yours to tick under Change access.
 
-- **Read Slack as you** (about a minute): your organisation's app, or one AidenHQ makes for you from a pasted Slack App
-  Configuration Token (`apps.manifest.create`; the token is used once and never kept), then Connect. The app declares
-  `chat:write` for `slack_send_message_draft`; Connect pre-selects the reads, and granting that scope is yours to tick.
-- **Slack with Aiden's bot (recommended)** (about five minutes). What it adds over the basic option: live triage and 📌
-  tasks, the `src_slack` warehouse, the bot DM, channel binding and summoning. The basic option has none of them: the same app with the bot, Socket Mode and events (made, or added to
-  the app made for the sign-in; beside an organisation's sign-in it is your own app). Install it on its page in Slack,
-  paste the bot token (`slack_live_bot_token`) and the app-level token (`slack_live_app_token`: no Slack API makes it),
-  Connect, then DM the bot the pairing code.
+**Advanced: Aiden's Slack bot** (Settings, Connections, Slack, "Advanced" link; `#/setup/slack?path=advanced`; optional, about five
+minutes). It adds live triage and 📌 tasks, the `src_slack` warehouse, the bot DM, channel binding and summoning: the same app
+with the bot, Socket Mode and events (made, or added to the app made for the sign-in; beside an organisation's sign-in it is your
+own app). Install it on its page in Slack, paste the bot token (`slack_live_bot_token`) and the app-level token
+(`slack_live_app_token`: no Slack API makes it), then DM the bot the pairing code.
 
 ### More workspaces
 
