@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { shortHash } from "./util/ids.js";
 import type { Logger } from "./util/log.js";
-import { capText, type SourceStore, tableDdl, type Table } from "@aidenhq/sdk/source-store";
+import { capText, SourceStore, tableDdl, type Table } from "@aidenhq/sdk/source-store";
 import type { Vault } from "./vault/vault.js";
 
 const NOTE_CAP = 200_000;
@@ -104,15 +104,41 @@ export async function syncMeetings(store: SourceStore, src: MeetingsSource, sent
   return written;
 }
 
-export function startMeetingsSync(store: SourceStore, src: MeetingsSource, log: Logger, everyMs = 15 * 60_000): void {
+/**
+ * One tick: resolve the warehouse store (it appears once the warehouse deploys its password file), skip while it is
+ * absent, and sync once it exists.
+ */
+export async function meetingsTick(
+  getStore: () => SourceStore | undefined,
+  src: MeetingsSource,
+  sent: Map<string, string>,
+  log: Logger,
+): Promise<void> {
+  const store = getStore();
+  if (!store) return;
+  try {
+    const rows = await store.run("meetings", "meetings", () => syncMeetings(store, src, sent));
+    log.info({ rows }, "src_meetings sync done");
+  } catch (err) {
+    log.warn({ err: String(err).slice(0, 300) }, "src_meetings sync failed");
+  }
+}
+
+export function startMeetingsSync(
+  src: MeetingsSource,
+  log: Logger,
+  getStore: () => SourceStore | undefined = () => SourceStore.fromEnv("meetings"),
+  everyMs = 15 * 60_000,
+): void {
   const sent = new Map<string, string>();
+  // The store is cached once found; until then every tick asks again, so a warehouse deployed later starts the sync.
+  let store = getStore();
+  const resolve = () => (store ??= getStore());
+  if (!store) log.warn("warehouse not configured; src_meetings is off");
   const tick = async () => {
-    try {
-      const rows = await store.run("meetings", "meetings", () => syncMeetings(store, src, sent));
-      log.info({ rows }, "src_meetings sync done");
-    } catch (err) {
-      log.warn({ err: String(err).slice(0, 300) }, "src_meetings sync failed");
-    }
+    const had = !!store;
+    await meetingsTick(resolve, src, sent, log);
+    if (!had && store) log.info("src_meetings sync started");
     setTimeout(tick, everyMs).unref();
   };
   setTimeout(tick, 60_000).unref();

@@ -7,7 +7,6 @@ import { loadConfig } from "./config.js";
 import { buildServer } from "./mcp/tools.js";
 import { createLogger } from "./util/log.js";
 import { kernelJwks, verifyCaller, type Caller } from "@aidenhq/sdk/caller";
-import { SourceStore } from "@aidenhq/sdk/source-store";
 import { startMeetingsSync } from "./warehouse.js";
 
 const cfg = loadConfig(process.env.OPS_MCP_CONFIG ?? "/config/system.yaml");
@@ -88,10 +87,9 @@ const http = createServer(async (req, res) => {
 
 http.listen(cfg.server.port, cfg.server.host, () => log.info({ port: cfg.server.port }, "ops-mcp listening"));
 
-// src_meetings (shared sources): published meeting notes into the warehouse. Off until its password file is there.
-const warehouse = SourceStore.fromEnv("meetings");
-if (warehouse) startMeetingsSync(warehouse, { db: app.db, vault: app.vault }, log);
-else log.warn("warehouse not configured; src_meetings is off");
+// src_meetings (shared sources): published meeting notes into the warehouse. The store is resolved on each tick, so a
+// warehouse deployed after this container still starts the sync without a recreate.
+startMeetingsSync({ db: app.db, vault: app.vault }, log);
 
 if (app.paperclip) {
   setInterval(() => {
