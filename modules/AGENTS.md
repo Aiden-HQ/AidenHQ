@@ -27,7 +27,8 @@ purpose: each line links the rule's home, and [conventions-design.md](../docs/co
 - **Every setting is explained** by a comment above it in `module.yaml` (the board's and MCP's help). `pattern` gives a
   value's shape, `when` limits a setting to one mode.
 - **Every sign-in can be tested.** Its service answers `/auth/check` with ok, or what's wrong and how to fix it. The SDK
-  proxy does this for you.
+  proxy does this for you. The board reaches it only through the kernel's `/v1/signin/<module>`, which sends the module's
+  `<module>_auth_token` (declare it under `generated_secrets`).
 - **Setup can be changed later.** A finished flow reopens with its current choices.
 - **Validate at the module.** A module whose values need more than a `pattern` declares a `validate` hook. The board and
   the MCP show its errors under the field.
@@ -66,9 +67,11 @@ The Maintainer page (`modules/maintainer/service/src/page.html`) is the referenc
 
 ## Connections are MCP servers
 
-- **Build on the SDK's vendor proxy** (`kernel/sdk/src/vendor/proxy.ts`). The full upstream MCP passes through; tools are
-  tagged read, write or destructive in `module.yaml`; the module adds hooks only
-  ([configuration.md](../docs/configuration.md)). A first-party server uses the same SDK in stateless Streamable HTTP mode
+- **A vendor's hosted MCP server is YAML only:** declare `connections.<name>.upstream` (its address, OAuth or a key header,
+  deny and lead lines) and compile runs it on the product's remote-mcp image ([configuration.md](../docs/configuration.md)
+  "Remote MCP connections"; `modules/glean`, `modules/lightdash`). Write a service only for real logic the proxy's hooks need
+  (a pinned argument, an SQL policy): build it on the SDK's vendor proxy (`kernel/sdk/src/vendor/proxy.ts`). Either way the full
+  upstream MCP passes through and tools are tagged read, write or destructive in `module.yaml`. A first-party server uses the same SDK in stateless Streamable HTTP mode
   with `readOnlyHint` annotations (`modules/apps-platform/apps-mcp/src/main.ts`).
 - **Not signed in still starts.** `/healthz` says whether it is connected, the tools it saw last stay listed, and every call
   says how to connect: never a crash loop, never a silently empty tool list. Health comes from the kernel, not board
