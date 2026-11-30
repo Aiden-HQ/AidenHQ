@@ -230,11 +230,31 @@ export function testUserIdentity(baseText: string | undefined, headText: string 
  */
 export const PRODUCT_COMMITS_OPEN = "<<<PRODUCT_COMMITS";
 export const PRODUCT_COMMITS_CLOSE = "PRODUCT_COMMITS>>>";
-export function productCommits(bump: Bump): string {
+/** How many commit subjects the roll-up lists before it summarises the rest: a pin move of hundreds of commits stays small. */
+export const PRODUCT_COMMITS_SHOWN = 60;
+const SHA = /^[0-9a-f]{40}$/;
+const PRODUCT_SLUG = /^[\w.-]+\/[\w.-]+$/;
+/**
+ * The roll-up for a pin move, capped so its size never depends on the commit count: the first PRODUCT_COMMITS_SHOWN subjects,
+ * then `...and <M> more` with the true total, and a compare link only when both pins are full shas and the product repo is a
+ * plain `owner/name` (nothing from the instance config reaches the card unescaped). `product` is the product repository.
+ */
+export function productCommits(bump: Bump, product?: string): string {
   // The same characters the card's render() drops (a commit subject may carry them): the reviewer removes exactly this text
   // from the details, so both copies must be identical or the roll-up would stay in the quotable diff.
   const clean = (t: string) => t.replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === "\n" || c === "\t" ? c : " "));
-  return clean(`${PRODUCT_COMMITS_OPEN}\nProduct commits the pin move brings, already on the product's main (code's account, not the change under review):\n${bump.title.replaceAll("`", "")}:\n${bump.log}\n${PRODUCT_COMMITS_CLOSE}`);
+  const lines = bump.log.split("\n").filter((l) => l.length > 0);
+  const total = lines.length;
+  const shown = lines.slice(0, PRODUCT_COMMITS_SHOWN);
+  const more = total - shown.length;
+  const link = product && PRODUCT_SLUG.test(product) && bump.from && SHA.test(bump.from) && SHA.test(bump.to)
+    ? `https://github.com/${product}/compare/${bump.from}...${bump.to}`
+    : undefined;
+  // A short move reads whole, as it always has. A long one is capped, and then says how many it left out and how many it has.
+  const body = more > 0
+    ? [...shown, `...and ${more} more (${total} commits in all${link ? `; compare ${link}` : ""})`].join("\n")
+    : bump.log;
+  return clean(`${PRODUCT_COMMITS_OPEN}\nProduct commits the pin move brings, already on the product's main (code's account, not the change under review):\n${bump.title.replaceAll("`", "")}:\n${body}\n${PRODUCT_COMMITS_CLOSE}`);
 }
 /** The product pin's move, as the product's git reads it on its main: the commits it adds or removes. */
 export type Bump = { from?: string; to: string; title: string; forward: boolean; back: boolean; log: string };
@@ -344,6 +364,8 @@ export function createApplyPlanner(h: {
   instanceRepo(): string | undefined;
   read(s: Source): Promise<Read>;
   product: ProductGit;
+  /** The product repository (`owner/name`): the compare link on a capped pin move's roll-up, when both pins are full shas. */
+  productRepo?: string;
   /** The module side of an instance.yaml change (moduleTierState over the product checkout). */
   modules(baseText: string | undefined, headText: string | undefined): ReturnType<typeof moduleTierState>;
   /**
@@ -433,7 +455,7 @@ export function createApplyPlanner(h: {
     const authority = [...modules, ...skills];
     const release = standingRelease(parse(baseI), parse(headI), releaseVerified, Boolean(bump && bump.back));
     const full = { repo, branch: a.branch, sha: a.sha, files: c.files, ...(authority.length ? { authority } : {}), ...(release ? { release } : {}), ...(reapply ? { reapply: true } : {}) };
-    const commits = bump ? productCommits(bump) : "";
+    const commits = bump ? productCommits(bump, h.productRepo) : "";
     const details = [notes, shown, commits, reviewerFacts(full), st.remote, enabledText].filter(Boolean).join("\n\n");
     // The card shows a lockfile as one line; the reviewer reads the same details with the whole diff, last, so code's facts
     // never page out behind a long lockfile.
@@ -470,12 +492,12 @@ export const hostProduct = (repo: string): ProductGit => ({
 });
 
 /** The planner on this host: the code host's read and the product checkout. */
-export function hostPlanner({ repo, instanceRepo, read, verifyRelease, notes, sides, preflight }: {
-  repo: string; instanceRepo: () => string | undefined; read: (s: Source) => Promise<Read>;
+export function hostPlanner({ repo, productRepo, instanceRepo, read, verifyRelease, notes, sides, preflight }: {
+  repo: string; productRepo?: string; instanceRepo: () => string | undefined; read: (s: Source) => Promise<Read>;
   verifyRelease: (baseText: string, name: string, sha: string) => Promise<string | null>;
   notes?: (sha: string, requester: Requester | undefined, task: string | undefined) => string | undefined;
   sides?: (c: Read) => Promise<Sides>;
   preflight?: (o: { product: string; pin: string; instance: string; instanceYaml: string }) => Promise<{ ok: boolean; error?: string }>;
 }): ApplyPlanner {
-  return createApplyPlanner({ instanceRepo, read, notes, sides, preflight, product: hostProduct(repo), modules: (b, h) => moduleTierState(b, h, repo), verifyRelease });
+  return createApplyPlanner({ instanceRepo, read, notes, sides, preflight, productRepo, product: hostProduct(repo), modules: (b, h) => moduleTierState(b, h, repo), verifyRelease });
 }
