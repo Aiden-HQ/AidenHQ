@@ -134,3 +134,36 @@ describe("github_pr_files", () => {
     expect(page.more).toBe(`call with offset: ${page.files.length} for the next files`);
   });
 });
+
+describe("github_issue_read reviews", () => {
+  const prIssue = { number: 5, state: "open", html_url: "u", title: "t", body: "b", comments: 0, labels: [], updated_at: "2026-01-10T00:00:00Z", pull_request: { url: "p" } };
+  const review = (id: number, at: string) => ({ id, user: { login: "x" }, state: "COMMENTED", submitted_at: at, body: `r${id}` });
+  // Seven reviews arrive between two reads (more than one reply holds): all are on the API's first page, oldest first.
+  const seven = Array.from({ length: 7 }, (_, i) => review(100 + i, `2026-01-0${i + 1}T00:00:00Z`));
+  const g = () => gh((path, url) => {
+    if (path === "/repos/a/b/issues/5") return ok({ ...prIssue, comments: 0 });
+    if (path === "/repos/a/b/pulls/5") return ok({ head: { sha: "abc" }, base: { ref: "main" }, draft: false, merged: false });
+    if (path === "/repos/a/b/pulls/5/reviews") {
+      const page = Number(url.searchParams.get("page") ?? "1");
+      return ok(page === 1 ? seven : []);
+    }
+    if (path.endsWith("/status")) return ok({ statuses: [] });
+    if (path.endsWith("/check-runs")) return ok({ check_runs: [] });
+  });
+
+  it("reads every review past six between two reads, and its cursor only passes what it showed", async () => {
+    const first = (await g().read(REF)) as any;
+    expect(first.pull_request.reviews).toHaveLength(6);
+    expect(first.pull_request.reviews.at(-1).submitted_at).toBe("2026-01-06T00:00:00Z");
+    expect(first.next_since).toBe("2026-01-06T00:00:00.000Z#105");
+    const rest = (await g().read(REF, { since: first.next_since })) as any;
+    expect(rest.pull_request.reviews).toHaveLength(1);
+    expect(rest.pull_request.reviews[0].submitted_at).toBe("2026-01-07T00:00:00Z");
+    const all = (await g().read(REF, { since: first.next_since })) as any;
+    expect(all.pull_request.reviews.map((r: any) => r.submitted_at)).toEqual(["2026-01-07T00:00:00Z"]);
+    // The one left over is read on the next call: nothing was skipped by the cursor.
+    const next = (await g().read(REF, { since: rest.next_since })) as any;
+    expect(next.pull_request.reviews).toEqual([]);
+    expect(next.next_since).toBe(rest.next_since);
+  });
+});

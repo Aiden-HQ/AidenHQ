@@ -384,7 +384,21 @@ export class GitHub {
     }
     if (isPr) {
       const pr = await this.request<GhPull>("GET", `${base}/pulls/${ref.number}`);
-      const reviews = await this.request<GhReview[]>("GET", `${base}/pulls/${ref.number}/reviews`, { query: { per_page: 100 } });
+      // Reviews are paged in the order GitHub returns them (oldest first), so a burst of more than MAX_REVIEWS between two
+      // reads is read a reply at a time: the cursor moves only past the reviews actually shown, and the rest come next.
+      const reviews: GhReview[] = [];
+      for (let page = 1; page <= 10; page++) {
+        const got = await this.request<GhReview[]>("GET", `${base}/pulls/${ref.number}/reviews`, { query: { per_page: 100, page } });
+        for (const r of got) {
+          const at = r.submitted_at ? iso(r.submitted_at) : "";
+          if (at && (!since || afterCursor({ at, id: r.id ?? 0 }, since))) reviews.push(r);
+        }
+        if (got.length < 100 || reviews.length > MAX_REVIEWS) break;
+      }
+      // The cursor stops at the last review shown, so one left for the next read is not skipped.
+      const shownReviews = reviews.slice(0, MAX_REVIEWS);
+      const lastShown = shownReviews.at(-1);
+      if (lastShown?.submitted_at) reviewLatest = { at: iso(lastShown.submitted_at), id: lastShown.id ?? 0 };
       // Commit statuses on the head (e.g. `aidenhq/review`) and the Actions check runs (CI) are separate lists:
       // a name missing from `statuses` may still be a check run, so both are read. A read that fails is reported
       // rather than flattened to [] (which reads as "no checks").
@@ -407,16 +421,9 @@ export class GitHub {
         check_runs: (checks.value?.check_runs ?? []).map((c) => ({ name: c.name, status: c.status, conclusion: c.conclusion, run_id: runIdOf(c), job_id: c.id, url: c.html_url })),
         ...(statuses.error ? { statuses_error: statuses.error } : {}),
         ...(checks.error ? { check_runs_error: checks.error } : {}),
-        reviews: reviews
-          .filter((r) => !since || (r.submitted_at ? iso(r.submitted_at) : "") > since.at)
-          .slice(-MAX_REVIEWS)
-          .map((r) => ({ author: r.user?.login, state: r.state, submitted_at: r.submitted_at, ...clip(r.body ?? "", REVIEW_BODY_MAX, "body") })),
-        ...(reviews.length > MAX_REVIEWS ? { reviews_note: `the newest ${MAX_REVIEWS} reviews are shown` } : {}),
+        reviews: shownReviews.map((r) => ({ author: r.user?.login, state: r.state, submitted_at: r.submitted_at, ...clip(r.body ?? "", REVIEW_BODY_MAX, "body") })),
+        ...(reviews.length > MAX_REVIEWS ? { reviews_note: `more reviews than fit in a reply: read again with since=${fmtCursor(reviewLatest!)}` } : {}),
       };
-      for (const r of reviews) {
-        const at = r.submitted_at ? iso(r.submitted_at) : "";
-        if (at && (!since || at > since.at)) reviewLatest = !reviewLatest || at > reviewLatest.at ? { at, id: 0 } : reviewLatest;
-      }
     }
     // Comments fill what the reply has left of READ_BUDGET; the first one always goes in (clipped, and said so, when alone it is too big).
     const shown: unknown[] = [];
@@ -848,6 +855,7 @@ interface GhPull {
   changed_files?: number;
 }
 interface GhReview {
+  id?: number;
   user?: GhUser;
   state: string;
   submitted_at?: string;
