@@ -60,7 +60,7 @@ COMMENT ON VIEW src_github.project_items IS 'Items on the boards: issue, pull re
 CREATE OR REPLACE VIEW src_github.changes AS
   SELECT seq, entity, entity_id, scope, field, old_value, new_value, url, observed_at, false AS baseline FROM src_github.change;
 COMMENT ON VIEW src_github.changes IS 'Field changes after the baseline: entity issue (scope = repo) or project_item (scope = project, field e.g. fields.Status), with observed_at (when the sync saw it; GitHub''s own time is the row''s source_updated_at).';
-COMMENT ON TABLE src_github.users IS 'GitHub people seen in issues and pull requests: user_id (GitHub id), handle (login).';
+COMMENT ON TABLE src_github.users IS 'GitHub people seen in issues and pull requests: user_id (GitHub id), handle (login), email (the public profile email, else an address from their commits; never a noreply one; null when GitHub shows none).';
 GRANT SELECT ON src_github.issues, src_github.projects, src_github.project_items, src_github.changes, src_github.users TO agents_open;`;
 
 const DAY = 86_400_000;
@@ -229,6 +229,72 @@ export async function syncOrg(store: SourceStore, gh: Gh, org: string, now = Dat
   return written;
 }
 
+const EMAILS_EVERY = 7 * DAY;
+const EMAILS_BATCH = 40;
+/** The email pass's own budget: a person not reached by then stays due, so a rate-limit wait can never hold the sync open to the hourly reset. */
+const EMAILS_BUDGET_MS = 2 * 60_000;
+const realEmail = (e: unknown): string | null => (typeof e === "string" && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) && !/no-?reply/i.test(e) ? e.toLowerCase() : null);
+/** A person GitHub no longer shows (renamed, deleted, blocked): skipped, where any other failure (rate limit, 5xx) ends the pass to be retried. */
+const gone = (err: unknown) => /failed \((?:404|410|451)\)/.test(String(err));
+
+/**
+ * A real email for each person still without one: the public profile email, else the author address of their latest commits in
+ * the configured orgs (search by author login). GitHub gives no other address to a non-owner of the org (no SAML or
+ * verified-domain read). Each pass reads at most EMAILS_BATCH people (scope `emails`: `after:<user_id>` while a round is under way,
+ * `done:<time>` once it ended; the next round starts a week later). A person with neither email stays null until the next round.
+ *
+ * The pass is time-bounded: `deadline` (EMAILS_BUDGET_MS from the pass's start) caps both the loop and every request's
+ * rate-limit wait, so a cheap quota never sleeps the whole sync to GitHub's hourly reset; the round saves its place and the next
+ * 15-minute pass resumes.
+ */
+export async function syncEmails(store: SourceStore, gh: Gh, orgs: string[], now = Date.now(), log?: Pick<Logger, "info">, deadline = Date.now() + EMAILS_BUDGET_MS): Promise<number> {
+  const org = orgs[0];
+  if (!org) return 0;
+  const cur = (await store.scope("emails")).cursor ?? "";
+  if (cur.startsWith("done:") && now - Date.parse(cur.slice(5)) < EMAILS_EVERY) return 0;
+  const after = cur.startsWith("after:") ? cur.slice(6) : "0";
+  const rows = (await store.pool.query(
+    `SELECT user_id, handle FROM src_github.users WHERE email IS NULL AND NOT coalesce(is_bot, false) AND handle IS NOT NULL AND user_id ~ '^[0-9]+$' AND user_id::bigint > $1::bigint ORDER BY user_id::bigint LIMIT ${EMAILS_BATCH}`, [after])).rows;
+  const scope = orgs.map((o) => `user:${o}`).join(" ");
+  let found = 0;
+  let done = after; // the last person fully read: a failure keeps the round's place there
+  for (const { user_id, handle } of rows) {
+    // Out of time: the people left stay due for the next pass, from this round's place.
+    if (Date.now() >= deadline) break;
+    let email: string | null = null;
+    try {
+      const u = await gh.request(org, "GET", `/users/${encodeURIComponent(handle)}`, undefined, { deadline });
+      if (String(u.id) !== user_id) {
+        done = user_id; // the login now belongs to someone else
+        continue;
+      }
+      email = realEmail(u.email);
+      if (!email) {
+        const r = await gh.request(org, "GET", `/search/commits?q=${encodeURIComponent(`author:${handle} ${scope}`)}&sort=author-date&order=desc&per_page=10`, undefined, { deadline });
+        for (const c of r.items ?? []) if ((email = realEmail(c.commit?.author?.email))) break;
+      }
+    } catch (err) {
+      if (!gone(err)) {
+        await store.saveScope("emails", `after:${done}`, true);
+        throw err;
+      }
+      done = user_id;
+      continue;
+    }
+    if (email) {
+      await store.upsert(USERS, { user_id, email }, { baseline: false });
+      found++;
+    }
+    done = user_id;
+  }
+  // A round that ran out of time resumes at its place (even before its first person); a full batch likewise. Only an exhausted
+  // read list ends the round, so a cheap quota costs a pass, never the rest of the round's people.
+  const last = Date.now() >= deadline || rows.length === EMAILS_BATCH ? `after:${done}` : `done:${new Date(now).toISOString()}`;
+  await store.saveScope("emails", last, true);
+  log?.info({ people: rows.length, found }, "src_github emails read");
+  return found;
+}
+
 /** The org a scope row belongs to: `org:<org>` (a pass's own name) or one of the org's sync scopes (`issues:<org>`,
  * `prs:<org>`, `board:<org>/<n>`); undefined for a scope of another shape. */
 const scopeOrg = (scope: string): string | undefined =>
@@ -285,5 +351,6 @@ export function syncPass(store: SourceStore, gh: Gh, orgs: string[], log: Logger
         log.warn({ org, err: String(err).slice(0, 300) }, "src_github sync failed");
       }
     }
+    await syncEmails(store, gh, orgs, Date.now(), log).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "src_github emails failed"));
   };
 }

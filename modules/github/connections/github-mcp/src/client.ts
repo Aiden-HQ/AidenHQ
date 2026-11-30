@@ -165,7 +165,7 @@ export type Actor = {
   identity(): Promise<{ login: string; name: string; email: string }>;
   rest: Rest;
   /** The whole GraphQL answer ({data, errors}); a mutation must be one of MUTATIONS. */
-  graphql(query: string, variables: Record<string, unknown>, o?: { background?: boolean }): Promise<any>;
+  graphql(query: string, variables: Record<string, unknown>, o?: { background?: boolean; deadline?: number }): Promise<any>;
   /** A registered mutation (MUTATIONS) by name, answered as REST answers (status and the whole GraphQL body). */
   mutate(name: Mutation, variables: Record<string, unknown>, o?: { deadline?: number }): Promise<{ status: number; body: any; headers: Headers }>;
   /** A token for one git child's env here (never returned by any route). */
@@ -206,7 +206,7 @@ export interface GitHubAccess {
   /** A read (as the App where it can, else the owner), or a write as `actor`, which a write must name. */
   rest(method: string, path: string, body?: unknown, o?: CallOpts): Promise<{ status: number; body: any; headers: Headers }>;
   /** The whole GraphQL answer ({data, errors}): a query; a mutation goes through an actor. */
-  graphql(query: string, variables: Record<string, unknown>, o?: { background?: boolean; actor?: Actor }): Promise<any>;
+  graphql(query: string, variables: Record<string, unknown>, o?: { background?: boolean; actor?: Actor; deadline?: number }): Promise<any>;
   scopes(): string[];
   status(): GitHubStatus;
   /** Calls `fn` after each content-creating write this process sends (any identity): the change feed reads that repo again soon. */
@@ -770,9 +770,9 @@ export function createAccess(o: {
     const q = String((body as { query?: unknown } | undefined)?.query ?? "");
     if (/^\s*mutation\b/.test(q) && !REGISTERED.has(q)) throw new Error("refused a GraphQL mutation that isn't one of the registered ones (client.ts MUTATIONS)");
   }
-  async function graphqlAs(as: Identity | undefined, query: string, variables: Record<string, unknown>, opts: { background?: boolean }) {
+  async function graphqlAs(as: Identity | undefined, query: string, variables: Record<string, unknown>, opts: { background?: boolean; deadline?: number }) {
     registered({ query });
-    const res = await send("POST", "/graphql", { query, variables }, "graphql", Boolean(opts.background), undefined, as);
+    const res = await send("POST", "/graphql", { query, variables }, "graphql", Boolean(opts.background), undefined, as, undefined, opts.deadline);
     const body = res.body;
     // A failed answer (a 502 with no `errors`) is not an empty result: a caller would read it as "no items" and drop what it holds.
     if (res.status >= 300) throw new Error(`GitHub GraphQL answered ${res.status}`);
@@ -829,7 +829,7 @@ export function createAccess(o: {
       return restAs(undefined, method, path, body, rest);
     },
     graphql: async (query, variables, opts = {}) => {
-      if (opts.actor) return opts.actor.graphql(query, variables, { background: opts.background });
+      if (opts.actor) return opts.actor.graphql(query, variables, { background: opts.background, ...(opts.deadline !== undefined ? { deadline: opts.deadline } : {}) });
       if (/^\s*mutation\b/.test(query)) throw new Error("a GitHub mutation names no actor");
       return graphqlAs(undefined, query, variables, opts);
     },
