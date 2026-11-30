@@ -261,16 +261,8 @@ if (process.argv[1] && import.meta.url === new URL(`file://${resolve(process.arg
     if (plan.builds.length) {
       const secrets = process.env.AIDENHQ_SECRETS_DIR ?? fail("AIDENHQ_SECRETS_DIR is not set");
       const key = (() => { try { return readFileSync(join(secrets, "launcher_kernel_key"), "utf8").trim(); } catch { return ""; } })() || fail("no launcher_kernel_key in the secrets dir");
-      const launcher = launcherClient(process.env.AIDENHQ_LAUNCHER_URL ?? "http://10.231.0.1:8199", () => key);
-      // A launcher that isn't up yet (a fresh install, a restart) gets a minute.
-      const call: Call = async (route, body) => {
-        for (const end = Date.now() + 60_000; ;) {
-          try { return await launcher(route, body); } catch (e) {
-            if ((e as { status?: number }).status !== undefined || Date.now() > end) throw (e as { status?: number }).status !== undefined ? e : new Error("the computer launcher isn't answering");
-            await new Promise((r) => setTimeout(r, 2000));
-          }
-        }
-      };
+      // One attempt per call: a /build whose answer was lost may have started its box (the lease reaps it), so it is never sent twice.
+      const call = launcherClient(process.env.AIDENHQ_LAUNCHER_URL ?? "http://10.231.0.1:8199", () => key);
       // The running launcher's work dir (it mounts only folders under it), which a staged config can't move before the switch.
       const workDir = (JSON.parse(readFileSync("config/computers.json", "utf8")) as { work_dir: string }).work_dir;
       const r = await ensureLocalImages(plan, {
