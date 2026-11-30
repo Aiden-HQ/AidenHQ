@@ -310,8 +310,9 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     // A deploy that got nothing running reads as failed: a failed first deploy, or one whose build never ran and had nothing to fall back on.
     const state = !last ? "not deployed" : last.status === "failed" || (last.status === "build_failed" && !store.goodDeploys(app.name).length) ? "failed" : (healthy.get(app.name) ?? (await engine.containersHealthy(app).catch(() => false))) ? "healthy" : "unhealthy";
     const stats = last && last.status !== "failed" ? await engine.stats(app).catch(() => undefined) : undefined;
+    const cur = store.deployed(app.name); // what runs: a failed build of a newer commit leaves it running
     return {
-      name: app.name, repo: app.repo, healthy: state === "healthy", state, sha: last?.sha, deployed_at: last?.at, deployed_by: last?.by, auto_deploy: app.auto_deploy, owner: app.owner, url: url(app), ...(exposes(app) && !node() && door(app).unpublished ? { unpublished: door(app).unpublished } : {}), panel: app.panel,
+      name: app.name, repo: app.repo, healthy: state === "healthy", state, sha: cur?.sha, deployed_at: cur?.at, deployed_by: cur?.by, auto_deploy: app.auto_deploy, owner: app.owner, url: url(app), ...(exposes(app) && !node() && door(app).unpublished ? { unpublished: door(app).unpublished } : {}), panel: app.panel,
       // Recent deploys (newest first): who deployed which commit and how it ended, so a reader can check a merged commit was
       // deployed by the platform's own auto-deploy rather than by hand. Deep enough that a merged commit hasn't scrolled out.
       deploys: store.recentDeploys(app.name, 20).map(({ sha, at, by, status }) => ({ sha, at, by, status })),
@@ -377,7 +378,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
 
   /** What an app_run would run now: the healthy deployed commit, the service, and the script's command at that commit. */
   async function runPlan(app: App, script: string, service?: string): Promise<{ sha: string; service: string; command: string }> {
-    const last = store.lastDeploy(app.name);
+    const last = store.deployed(app.name);
     if (!last || last.status !== "healthy") throw new Error(`${app.name} isn't running a healthy deploy (${last?.status ?? "not deployed"})`);
     const command = scriptCommand(await show(cfg.git, app, last.sha, posix.join(app.path, "package.json")), script);
     const svc = pickService(engine.services(app), service);

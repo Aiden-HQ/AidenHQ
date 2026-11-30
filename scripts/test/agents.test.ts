@@ -60,11 +60,11 @@ test("a local module has the official schema: only the control plane is the prod
   assert.throws(() => compile(product, withAgents({ x: { yaml: { roles: ["kernel.fleet-admin"] } } })), /kernel\.fleet-admin/);
   // Team membership is compiled from instance.yaml's teams, never claimed by a manifest (a member holds its record's roles).
   assert.throws(() => compile(product, withAgents({ x: { yaml: { member_of: "chief-of-staff" } } })), /agent x: member_of is compiled from instance\.yaml/);
-  // A setting declared again never replaces its first declarer's default (the kernel's spend limit here).
-  const kernelDefault = compile(product, withAgents({})).gateway.install_day_usd;
-  const shadow = compile(product, withAgents({ x: { manifest: { settings: { spend_day_usd: { title: "Spend", default: 999999 } } } } }));
-  assert.equal(shadow.gateway.install_day_usd, kernelDefault);
-  assert.notEqual(kernelDefault, 999999);
+  // A module outside the product declares none of the kernel's or a product module's settings: its default, values or bounds
+  // would be what the gateway, the board and the kernel read (the kernel's spend limit here).
+  assert.throws(() => compile(product, withAgents({ x: { manifest: { settings: { spend_day_usd: { title: "Spend", default: 999999 } } } } })), /module x: setting spend_day_usd is the kernel's/);
+  // A local app's folder is its own module's: never another module's or outside the instance.
+  for (const path of ["../other", "../../etc", "/etc"]) assert.throws(() => compile(product, withAgents({ x: { manifest: { apps: [{ name: "x-ui", owner: "a", repo: "acme/x", path }] } } })), /app x-ui: path .* is outside module x's folder/, path);
 });
 
 test("a local agent compiles like today's instance agent, with no trial", () => {

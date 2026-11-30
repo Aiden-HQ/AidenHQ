@@ -82,6 +82,21 @@ function setup(o: { message?: string } = {}) {
 }
 
 describe("post-deploy watch", () => {
+  it("a rollback whose rebuild failed before anything started is no rollback: the deploy stays, the outage is raised", async () => {
+    const { p, st, store, engine, raised, deployed, ticks } = setup();
+    // v2 had been deployed healthy once before too.
+    store.addDeploy({ app: "demo", sha: "v2", images_json: "[]", by: "reconcile", at: 0, status: "healthy", detail: "" });
+    await deployed();
+    // As the engine does when the box can't build v1: it records v1's build_failed and starts nothing.
+    (p as unknown as { engine: unknown }).engine = { ...engine, rollback: async () => (store.addDeploy({ app: "demo", sha: "v1", images_json: "[]", by: "watch-rollback", at: Date.now(), status: "build_failed", detail: "" }), { sha: "v1", status: "build_failed", images: [] }) };
+    st.good.delete("v2");
+    st.failure = "health answered HTTP 500";
+    await ticks(4);
+    // What runs (v2) stays the deployed revision in status, and none of v2's healthy records is a fallback any more.
+    expect(store.deployed("demo")).toMatchObject({ sha: "v2", status: "healthy" });
+    expect(store.goodDeploys("demo").filter((g) => g.sha === "v2").every((g) => g.disqualified)).toBe(true);
+    expect(raised.at(-1)!.detail).toMatch(/could not be built, so v2 still runs/);
+  });
   it("rolls back only after consecutive app-side failures over five minutes, once, and says why", async () => {
     const { p, st, store, engine, raised, deployed, ticks } = setup();
     await deployed();

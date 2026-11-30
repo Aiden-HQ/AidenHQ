@@ -125,9 +125,15 @@ export async function ensureContextImage(o: { module: string; service: string; c
   mkdirSync(dir, { recursive: true });
   let hash = "";
   try {
-    // A context the commit doesn't have is the commit's own (a build failure), unlike git or the disk failing while staging.
-    const present = await new Promise<boolean>((done) => spawn("git", ["-C", d.instanceDir, "cat-file", "-e", `${d.commit}:${o.context}`], { stdio: "ignore" }).on("close", (c) => done(c === 0)).on("error", () => done(true)));
-    if (!present) failBuild(`${o.service}: ${o.context} isn't a folder of commit ${d.commit.slice(0, 12)}`);
+    // A context the commit doesn't have as a folder (missing, or a file) is the commit's own (a build failure), unlike git or
+    // the disk failing while staging.
+    const type = await new Promise<string>((done) => {
+      const p = spawn("git", ["-C", d.instanceDir, "cat-file", "-t", `${d.commit}:${o.context}`], { stdio: ["ignore", "pipe", "ignore"] });
+      let out = "";
+      p.stdout.on("data", (c) => (out += c));
+      p.on("close", (c) => done(c === 0 ? out.trim() : "missing")).on("error", () => done("tree"));
+    });
+    if (type !== "tree") failBuild(`${o.service}: ${o.context} isn't a folder of commit ${d.commit.slice(0, 12)}`);
     await stage(d.instanceDir, d.commit, o.context, dir);
     try {
       hash = contextHash(dir);

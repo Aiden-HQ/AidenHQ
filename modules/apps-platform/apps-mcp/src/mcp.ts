@@ -48,7 +48,7 @@ export async function refreshRegistry(env: GitEnv, dir: string, url: string): Pr
 
 /** The app's own handbook at its deployed commit, read from git (never the work tree); app-authored, so untrusted. */
 async function handbook(p: Platform, a: App): Promise<string | undefined> {
-  const sha = p.store.lastDeploy(a.name)?.sha;
+  const sha = p.store.deployed(a.name)?.sha;
   return sha ? (await show(p.cfg.git, a, sha, posix.join(a.path, "AGENTS.md")))?.slice(0, 4096) : undefined;
 }
 
