@@ -53,11 +53,12 @@ export function paperclipClient({ url, token, lane, headers, timeoutMs = 20_000,
   const send = async (method: string, path: string, init: { body?: BodyInit; type?: string; timeoutMs?: number } = {}): Promise<Response> => {
     const until = Date.now() + RESTART_WAIT_MS;
     for (;;) {
-      let res: Response | undefined;
-      try { res = await once(method, path, init); } catch (e) { if (method !== "GET" || !(e instanceof TypeError) || Date.now() >= until) throw e; }
+      let res: Response | undefined, down: unknown;
+      try { res = await once(method, path, init); } catch (e) { if (method !== "GET" || !(e instanceof TypeError)) throw e; down = e; }
       if (res && (res.status !== 503 || method !== "GET")) return res;
-      const wait = Math.max(200, (Number(res?.headers.get("retry-after")) || 1) * 1000);
-      if (Date.now() + wait >= until) return res ?? once(method, path, init);
+      const ra = Number(res?.headers.get("retry-after") ?? "");
+      const wait = Math.max(200, (res?.headers.get("retry-after") && ra >= 0 ? ra : 1) * 1000);
+      if (Date.now() + wait >= until) { if (res) return res; throw down; }
       await res?.body?.cancel();
       await new Promise((r) => setTimeout(r, wait));
     }
