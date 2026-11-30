@@ -606,7 +606,8 @@ jobs:
           # The computer images' named build contexts (scripts/computers.ts COMPUTER_CONTEXTS): files of this checkout, not images. A base
           # whose scanner predates --context can't read a Dockerfile that names one (the first change after the flag lands is scanned).
           contexts=()
-          grep -q -- '--context' "$RUNNER_TEMP/image-scan.ts" && contexts=(--context design-system --context app-starter --context design-eval)
+          df=services/computer/images/agent-base/Dockerfile # = scripts/computers.ts COMPUTER_CONTEXTS (read from the base, so literal here)
+          grep -q -- '--context' "$RUNNER_TEMP/image-scan.ts" && contexts=(--context "$df:design-system=modules/apps-platform/design-system" --context "$df:app-starter=modules/apps-platform/starter" --context "$df:design-eval=modules/design/eval")
           # Likewise a base whose scanner predates --service-image: its scan is the Dockerfile one, and the service image is
           # scanned from the first change after the scanner that reads it lands (the same rule as --accepted).
           if [ -n "$SERVICES" ] && ! grep -q -- '--service-image' "$RUNNER_TEMP/image-scan.ts"; then

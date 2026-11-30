@@ -13,7 +13,7 @@
 // image pinned by digest that no newer upstream release of that image fixes yet, for at most 14 days; an expired entry fails the scan
 // until the Maintainer renews it (after checking no release fixes it) or drops it.
 // No dependencies, Node 22+; a byte-identical copy is in the app CI template.
-//   node image-scan.ts [--exceptions <file>] [--accepted <file>] [--advisory] [--local <name>=<Dockerfile>]... [--context <name>]... [--service-image <ref>]... -- <Dockerfile>...
+//   node image-scan.ts [--exceptions <file>] [--accepted <file>] [--advisory] [--local <name>=<Dockerfile>]... [--context <Dockerfile>:<name>=<dir>]... [--service-image <ref>]... -- <Dockerfile>...
 //     (options only before --; everything after it is a path, even one that starts with -)
 //     (grype on PATH; GRYPE_DB_CACHE_DIR)
 // --advisory: a completed scan's findings are annotations only and exit 0; a scan that did not run (grype missing, a bad
@@ -21,8 +21,9 @@
 // exits non-zero, as it does without the flag (the default, and what app repos use, fails on findings too).
 // --local: an image this repository builds itself, named by a FROM (e.g. an ARG default): scanned through its own
 // Dockerfile, never pulled from a registry under the same name.
-// --context: a named build context (`docker build --build-context <name>=<dir>`) a Dockerfile's COPY --from may name: files from
-// this repository, not an image, so nothing is pulled for it (the directory has its own Dockerfile and lock files to scan).
+// --context <Dockerfile>:<name>=<dir>: a named build context (`docker build --build-context <name>=<dir>`) that Dockerfile's COPY --from
+// may name: files from this repository, not an image, so nothing is pulled for it. Only that Dockerfile reads the name; the directory
+// is scanned (lock files, manifests) with the Dockerfile's own.
 // --service-image: an image a module's module.yaml pins outright (services.run.<service>.image): the change that re-pins it
 // names it, and it is scanned from the registry as published, exactly as a Dockerfile's FROM base image is (never built).
 import { spawnSync } from "node:child_process";
@@ -279,7 +280,7 @@ export function meets(e: Exception, use: Use): boolean {
  * `services` ref is a module service image no Dockerfile names: scanned whole from the registry (`service: true`), so no
  * Dockerfile exception (which needs a use) applies to it.
  */
-export function plan(dockerfiles: string[], { root, local = new Map(), services = [], contexts = new Set() }: { root: string; local?: Map<string, string>; services?: string[]; contexts?: Set<string> }) {
+export function plan(dockerfiles: string[], { root, local = new Map(), services = [], contexts = new Map() }: { root: string; local?: Map<string, string>; services?: string[]; contexts?: Map<string, Map<string, string>> }) {
   const realRoot = realpathSync(root);
   const inside = (p: string) => p === realRoot || p.startsWith(realRoot + sep);
   const dirs: string[] = [], images = new Map<string, (Use & { df: string })[]>(), done = new Set<string>(), notes: string[] = [];
@@ -294,7 +295,14 @@ export function plan(dockerfiles: string[], { root, local = new Map(), services 
     const link = readdirSync(join(realRoot, dir), { recursive: true, withFileTypes: true }).find((e) => e.isSymbolicLink());
     if (link) throw new Error(`${df}: ${show(join(link.parentPath, link.name).slice(realRoot.length + 1))} is a symlink; the scanned directory may hold none`);
     if (!dirs.includes(dir)) dirs.push(dir);
-    const { refs, uses } = bases(readFileSync(abs, "utf8"), new Set(local.keys()), contexts);
+    const own = contexts.get(df) ?? new Map<string, string>();
+    for (const d of own.values()) {
+      if (!PATH.test(d) || !lstatSync(join(realRoot, d)).isDirectory() || !inside(realpathSync(join(realRoot, d)))) throw new Error(`${df}: context ${show(d)} is not a directory in the repository`);
+      const l = readdirSync(join(realRoot, d), { recursive: true, withFileTypes: true }).find((e) => e.isSymbolicLink());
+      if (l) throw new Error(`${df}: ${show(join(l.parentPath, l.name).slice(realRoot.length + 1))} is a symlink; the scanned directory may hold none`);
+      if (!dirs.includes(d)) dirs.push(d);
+    }
+    const { refs, uses } = bases(readFileSync(abs, "utf8"), new Set(local.keys()), new Set(own.keys()));
     refs.forEach((r, i) => {
       if (r.image) images.set(r.image, [...(images.get(r.image) ?? []), { df, ...uses[i]! }]);
       else { notes.push(`${df}: ${r.local} is this repository's ${local.get(r.local!)}`); visit(local.get(r.local!)!, [...chain, df]); }
@@ -331,7 +339,7 @@ export function ignored(image: PlannedImage, exceptions: Exception[], now = Date
 }
 
 export function main(argv: string[]): number {
-  const local = new Map<string, string>(), contexts = new Set<string>(), dockerfiles: string[] = [], services: string[] = [];
+  const local = new Map<string, string>(), contexts = new Map<string, Map<string, string>>(), dockerfiles: string[] = [], services: string[] = [];
   let exceptions: Exception[] = [], accepted: { entries: Accepted[]; expired: Accepted[] } = { entries: [], expired: [] };
   let advisory = false;
   try {
@@ -343,9 +351,9 @@ export function main(argv: string[]): number {
         if (!m || !NAMED.test(m[1]!) || !PATH.test(m[2]!)) throw new Error(`--local ${show(argv[i])} is not <name>=<Dockerfile>`);
         local.set(m[1]!, m[2]!);
       } else if (argv[i] === "--context") {
-        const name = argv[++i] ?? "";
-        if (!NAMED.test(name)) throw new Error(`--context ${show(name)} is not a context name`);
-        contexts.add(name);
+        const m = /^([^:=]+):([^=]+)=(.+)$/.exec(argv[++i] ?? "");
+        if (!m || !NAMED.test(m[2]!) || !PATH.test(m[1]!) || !PATH.test(m[3]!)) throw new Error(`--context ${show(argv[i])} is not <Dockerfile>:<name>=<dir>`);
+        contexts.set(m[1]!, (contexts.get(m[1]!) ?? new Map()).set(m[2]!, m[3]!));
       } else if (argv[i] === "--service-image") {
         const ref = argv[++i] ?? "";
         if (!IMAGE.test(ref)) throw new Error(`--service-image ${show(ref)} is not a digest-pinned reference (name:tag@sha256:…)`);

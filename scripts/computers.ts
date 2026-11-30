@@ -32,7 +32,7 @@ export function imageTags(productDir: string, names: string[]) {
     if (!(name in COMPUTER_IMAGES)) throw new Error(`unknown image ${name} (known: ${Object.keys(COMPUTER_IMAGES).join(", ")})`);
     const base = COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES] ? add(COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES]!) : "";
     const h = createHash("sha256").update(base).update(dirHash(join(productDir, "services/computer/images", name)));
-    for (const [ctx, dir] of Object.entries(COMPUTER_CONTEXTS[name] ?? {})) h.update(`${ctx}\0${dirHash(join(productDir, dir))}\0`);
+    for (const [ctx, dir] of Object.entries(COMPUTER_CONTEXTS[name] ?? {})) h.update(`${ctx}\0${dirHash(join(productDir, dir), ["node_modules", "dist"])}\0`);
     const hash = h.digest("hex").slice(0, 12);
     return (tags[name] = `aidenhq/computer-${name}:${hash}`);
   };
