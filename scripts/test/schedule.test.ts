@@ -172,6 +172,9 @@ test("the longest gap: clock times without a zone, real elapsed instants with on
   assert.equal(maxGapMinutes(["0 2 * * *"], "America/New_York"), 2820);
   // A monthly line's gap is unchanged by the zone (no fire crosses a change by less than the month).
   assert.equal(maxGapMinutes(["0 9 1 * *"], "America/New_York"), 44640);
+  // Only the zone's changes ahead count: Kazakhstan's one-time 2024 UTC+6 to UTC+5 is behind us, so Sun/Tue/Thu 8am stays 72h.
+  assert.equal(maxGapMinutes(["0 8 * * 0,2,4"], "Asia/Almaty"), 4320, "a past offset change isn't a future gap");
+  assert.equal(maxGapMinutes(["0 8 * * 1,3,5"], "Asia/Almaty"), 4320, "no daylight-saving change ahead: the clock gap");
   assert.equal(maxGapMinutes(["0 9 * *", "0 8 * * 1"], "UTC"), null, "an invalid line is null in either mode");
 });
 

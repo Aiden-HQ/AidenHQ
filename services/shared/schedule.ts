@@ -170,15 +170,20 @@ export function minGapOf(crons: string[]): number | null {
  * The longest gap, in minutes, between two consecutive fires of a set of cron lines (a day of the month and a weekday must both
  * match), read over 800 days of a leap-year calendar so a monthly or yearly line shows its real gap. Infinity when a line fires
  * fewer than twice in that time; null when one isn't a valid cron line. Without a zone, clock times only: a daylight-saving hour
- * is not counted. With a zone, each fire is a real instant there, so the gap is elapsed time (a time a spring-forward change
- * skips isn't fired).
+ * is not counted. With a zone, each fire is a real instant there over the 800 days from today, so the gap is elapsed time (a time
+ * a spring-forward change skips isn't fired, and a change already behind isn't counted).
  */
 export function maxGapMinutes(crons: string[], tz?: string): number | null {
   const lines = crons.map((c) => c.trim().split(/\s+/)).map((f) => (f.length === 5 ? f.map((x, i) => expand(x, i)) : null));
   if (!lines.length || lines.some((l) => !l || l.some((x) => !x))) return null;
   const fires: number[] = [];
+  // Clock times read a leap-year calendar, so a monthly or yearly line shows its real gap. A zone reads from today: a past offset
+  // change (Kazakhstan's 2024 UTC+6 to UTC+5) isn't a gap a routine running from now will see, so a valid schedule isn't refused
+  // for one, while a daylight-saving change ahead is.
+  const today = new Date();
+  const from = tz ? Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()) : Date.UTC(2024, 0, 1);
   for (let i = 0; i < 800; i++) {
-    const day = new Date(Date.UTC(2024, 0, 1 + i));
+    const day = new Date(from + i * 86_400_000);
     const at = new Set<number>();
     for (const l of lines as number[][][]) {
       const [mins, hours, doms, mons, dows] = l as [number[], number[], number[], number[], number[]];
