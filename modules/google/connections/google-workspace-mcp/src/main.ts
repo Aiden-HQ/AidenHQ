@@ -15,6 +15,7 @@ import { Reconnect, ReconnectError } from "./reconnect.js";
 import { kernelJwks, verifyCaller, type Caller } from "@aidenhq/sdk/caller";
 import { signedIn } from "./aidenhq-sdk/needs.js";
 import { SourceStore } from "@aidenhq/sdk/source-store";
+import { drainLoop, fileStore, flushEvents, kernelEvents } from "./aidenhq-sdk/event-send.js";
 import { InboxCursors } from "./inbox.js";
 import { Identities, parseAddresses, Poller, ReachState, SendLedger, type ReachEvent } from "./reach.js";
 import { summon, SummonError } from "./summon.js";
@@ -110,19 +111,23 @@ const reconnect = new Reconnect(credsPath);
 // Each agent's inbox cursor (gmail_inbox_new/ack), next to the sign-ins in the service's own state dir.
 const inboxCursors = new InboxCursors(join(dirname(credsPath), "inbox-cursors.json"));
 
-// The kernel's event router, with this module's own token (role kernel.events): any 2xx is taken; a 429 or 5xx throws, so the poller
-// keeps its cursor and tries again; any other refusal is logged and passed (the message is not retried forever).
+// The kernel's event log, with this module's own token (role kernel.events). The poller stores each event in a durable outbox file
+// (next to the sign-ins) before it moves its cursor; the drain posts the file in batches and removes an event only once the kernel
+// answered for it (a refusal is logged), so a kernel that is down, busy (429) or not yet switched over loses nothing.
 const kernelUrl = (process.env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130").replace(/\/$/, "");
 const moduleTokenFile = process.env.MODULE_TOKEN_FILE;
 const moduleToken = () => (moduleTokenFile && existsSync(moduleTokenFile) ? readFileSync(moduleTokenFile, "utf8").trim() : "");
-async function postEvent(e: ReachEvent) {
-  const res = await fetch(`${kernelUrl}/v1/events`, { method: "POST", headers: { authorization: `Bearer ${moduleToken()}`, "content-type": "application/json" }, body: JSON.stringify(e), signal: AbortSignal.timeout(15_000) });
-  if (res.status === 429 || res.status >= 500) throw new Error(`POST /v1/events -> ${res.status}`);
-  if (!res.ok) log.warn({ status: res.status }, "the kernel refused an agent-address event; passed");
-}
 const summoning = summon({ mail: () => multi, addresses: () => agentAddresses, identities, ledger: sendLedger, link: gmailLink });
 if (agentAddresses.length && !fixturesDir && moduleToken()) {
-  new Poller({ mail: () => multi, addresses: agentAddresses, state: reachState, identities, post: postEvent, link: gmailLink, log }).start();
+  const kernelLog = kernelEvents(kernelUrl, moduleToken(), "google_workspace");
+  const outbox = fileStore<ReachEvent>(join(dirname(credsPath), "event-outbox.json"));
+  const drain = drainLoop(() => flushEvents(outbox, kernelLog.post, (r) => log.warn({ id: r.id, why: r.why.slice(0, 200) }, "the kernel's log refused an agent-address event; dropped")), { log: (m, f) => log.warn(f ?? {}, m) });
+  const post = async (e: ReachEvent) => {
+    const held = outbox.load();
+    if (!held.some((x) => x.id === e.id)) outbox.save([...held, e]);
+    drain.kick();
+  };
+  new Poller({ mail: () => multi, addresses: agentAddresses, state: reachState, identities, post, scope: (resources) => kernelLog.scope(resources), link: gmailLink, log }).start();
   log.info({ addresses: agentAddresses.map((a) => a.address) }, "agent address poller on");
 } else if (agentAddresses.length) log.warn("agent addresses are set but the poller is off (no module token, or fixture mode)");
 
