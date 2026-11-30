@@ -1,4 +1,4 @@
-// The model step's sign-in link: a pasted code opens in a new tab (the setup page keeps its code field), while a key's
+// The model step's sign-in link: a pasted code or address opens in a new tab (the setup page keeps its code field), while a key's
 // flow returns here and stays in this tab.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -13,16 +13,17 @@ import { serve } from "./helpers.ts";
 
 const HOST = "localhost:3120";
 const tokenOf = (url: string) => url.split("token=").pop();
-const signin = (id: string, label: string, paste: "code" | "key") => ({
+const signin = (id: string, label: string, paste: "code" | "key" | "address") => ({
   id, label, blurb: `${label} sign-in`,
   signedIn: () => false,
   begin: async () => ({ url: `https://${id}.example/authorize?state=s1`, paste }),
 });
-const code = signin("claude", "Claude", "code"), key = signin("chatgpt", "ChatGPT", "key");
+const code = signin("claude", "Claude", "code"), key = signin("chatgpt", "ChatGPT", "key"), address = signin("codex", "ChatGPT plan", "address");
+const all = [code, key, address];
 const model = {
-  signins: () => [code, key],
-  signin: (id: string) => [code, key].find((x) => x.id === id),
-  begin: (id: string) => (id === "claude" ? code : key).begin(),
+  signins: () => all,
+  signin: (id: string) => all.find((x) => x.id === id),
+  begin: (id: string) => all.find((x) => x.id === id)!.begin(),
   confirm: () => false,
   confirms: () => false,
   signedIn: () => false,
@@ -80,9 +81,9 @@ async function ownerJar(): Promise<Map<string, string>> {
 
 const csrfOf = (html: string) => /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? "";
 
-test("a pasted-code sign-in opens in a new tab; a key's flow stays in this one", async () => {
+test("a sign-in that ends in a paste opens in a new tab; a key's flow stays in this one", async () => {
   const jar = await ownerJar();
-  for (const [id, newTab] of [["claude", true], ["chatgpt", false]] as const) {
+  for (const [id, newTab] of [["claude", true], ["codex", true], ["chatgpt", false]] as const) {
     const page = await call("GET", `/setup/model?provider=${id}`, jar);
     assert.equal(page.status, 200, page.body);
     const began = await call("POST", "/setup/model", jar, `provider=${id}&action=begin&csrf=${encodeURIComponent(csrfOf(page.body))}`);
