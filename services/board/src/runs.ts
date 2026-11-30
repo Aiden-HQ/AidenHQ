@@ -4,6 +4,7 @@
 //   - the model gateway's ledger rows that name the job as their run (it stamps a job's calls with its id; the kernel's calls report),
 //   - the rev (a ledger row's, else config/grants/revs.jsonl: the last line at or before the start) and the agent's run cap.
 // Everything the agent produced (steps, words) is untrusted: clipped here, shown as plain text.
+import { kernelCall } from "./kernel-client.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CostReport } from "./costs.js";
@@ -117,7 +118,7 @@ export function cachedActivity(work: Pick<Work, "activity">): () => Promise<Kern
 
 export function kernelWork(k: { url: string; token: string }): Work {
   const get = async (q: string) => {
-    const res = await fetch(`${k.url}/v1/work?${q}`, { headers: { authorization: `Bearer ${k.token}` }, signal: AbortSignal.timeout(15_000) });
+    const res = await kernelCall(k, `/v1/work?${q}`);
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`the kernel answered ${res.status}`);
     return res.json();
@@ -128,12 +129,12 @@ export function kernelWork(k: { url: string; token: string }): Work {
     agent: async (id, since) => ((await get(`agent=${encodeURIComponent(id)}${since ? `&since=${encodeURIComponent(since)}` : "&shown=1"}`)) as { jobs: AgentJob[] }).jobs,
     activity: () => get(""),
     async stop(what, account) {
-      const res = await fetch(`${k.url}/v1/stop`, { method: "POST", headers: { authorization: `Bearer ${k.token}`, "content-type": "application/json", "x-aidenhq-account": account }, body: JSON.stringify(what), signal: AbortSignal.timeout(15_000) });
+      const res = await kernelCall(k, "/v1/stop", { body: what, headers: { "x-aidenhq-account": account } });
       if (!res.ok) throw new Error(`the kernel answered ${res.status}`);
       return ((await res.json()) as { stopped: string[] }).stopped;
     },
     async memory(key) {
-      const res = await fetch(`${k.url}/v1/memory/${encodeURIComponent(key)}`, { headers: { authorization: `Bearer ${k.token}` }, signal: AbortSignal.timeout(15_000) });
+      const res = await kernelCall(k, `/v1/memory/${encodeURIComponent(key)}`);
       if (res.status === 404) return null;
       if (!res.ok) throw new Error(`the kernel answered ${res.status}`);
       const j = (await res.json()) as AgentMemory;

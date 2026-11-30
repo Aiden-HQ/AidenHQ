@@ -1,6 +1,7 @@
 // The kernel's task state, as the board reads it (kernel/src/task-state.ts computes it from the fact log; GET /v1/tasks/state
 // serves it). The board never works a state out itself: every view shows this row, a task the kernel has no facts for shows none.
 // Its shape is the kernel's own (@aidenhq/sdk/task-state-types).
+import { kernelCall } from "./kernel-client.js";
 import type { IssueRow, StateRead, StateRow } from "@aidenhq/sdk/task-state-types";
 
 /**
@@ -29,11 +30,11 @@ const OPEN_FRESH_MS = 2_000;
 /** The kernel's state reads, with the board's key. */
 export function kernelStates(k: { url: string; token: string }): TaskStates {
   const kernel = async <T>(path: string): Promise<T> => {
-    const res = await fetch(`${k.url}${path}`, { headers: { authorization: `Bearer ${k.token}` }, signal: AbortSignal.timeout(15_000) });
+    const res = await kernelCall(k, path);
     if (!res.ok) throw new Error(`the kernel answered ${res.status}`);
     return res.json() as Promise<T>;
   };
-  const post = (path: string, body: unknown) => fetch(`${k.url}${path}`, { method: "POST", headers: { authorization: `Bearer ${k.token}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
+  const post = (path: string, body: unknown) => kernelCall(k, path, { body });
   const get = (query: string) => kernel<StateRead>(`/v1/tasks/state?${query}`);
   let open: { at: number; read: Promise<StateRead> } | undefined;
   return {

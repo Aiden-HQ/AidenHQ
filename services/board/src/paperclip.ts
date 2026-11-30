@@ -317,9 +317,14 @@ export class Paperclip {
     return (await this.request<Issue[]>("GET", `/api/companies/${this.companyId}/issues?${q}`)).filter((i) => i.parentId === parentId);
   }
 
-  /** The newest comment on a task, for the crew's one-line summaries; cached briefly. */
+  /** The newest comment on a task, for the crew's one-line summaries; cached briefly. Reads the newest few, not the whole thread. */
   latestComment(id: string): Promise<Comment | undefined> {
-    return this.cached(`latest:${id}`, 10_000, async () => (await this.comments(id)).at(-1));
+    return this.cached(`latest:${id}`, 10_000, async () => {
+      const list = await this.request<Comment[]>("GET", `/api/issues/${encodeURIComponent(id)}/comments?order=desc&limit=10`);
+      const live = list.filter((c) => !c.deletedAt).sort((x, y) => (y.createdAt ?? "").localeCompare(x.createdAt ?? ""))[0];
+      // A short page that is all deleted rows has nothing older; a full one may: read the whole bound then.
+      return live ?? (list.length === 10 ? (await this.comments(id)).at(-1) : undefined);
+    });
   }
 
   /** Tasks with a label (chats): open ones, or the newest finished ones. */
