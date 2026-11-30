@@ -7,6 +7,7 @@ import { failed, probeResult, summary, type Declared, type ProbeResult } from ".
 import { PREVIEW_NAME, type App } from "./registry.js";
 import { placeholders } from "./database.js";
 import type { Deploy, Store } from "./store.js";
+import { buildLocalImage, type LocalAppBuild } from "./local-build.js";
 
 export interface Deps {
   /** `both`: stdout and stderr together. A failure throws with `stdout` and `killed` (timed out) attached. */
@@ -40,6 +41,8 @@ export interface Deps {
   /** database: warehouse — the app's login and its DATABASE_URL secret (database.ts). */
   provisionDb?: (app: App) => Promise<void>;
   log?: { info: (o: object, m: string) => void };
+  /** A local module's app service image, built in the build box from the exact commit (local-build.ts); a test passes its own. */
+  buildLocalImage?: (b: LocalAppBuild) => Promise<string>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -129,6 +132,16 @@ export function createEngine(d: Deps) {
     // clean (see platform.ts exec). Secrets are added as file mounts after the sandbox (withSecrets).
     const out = await docker(app, ["compose", "--project-directory", base, "-f", `${base}/${app.compose}`, "--env-file", "/dev/null", "-p", project(app), "config", "--format", "json"]);
     const sb = withSecrets(sandbox(JSON.parse(out) as ComposeJson, app, { APPS_DATA: d.appsData }).compose, app, d.hostSecretsDir, d.identityKeysHostFile, d.tailnetNode());
+    // A local module's app (instance code) never builds on the host: each built service runs the image the build box made from
+    // the exact commit, and compose never builds it (`up --build` then has nothing to build).
+    if (app.source === "instance") {
+      for (const [n, svc] of Object.entries<any>(sb.services ?? {})) {
+        if (!svc.build) continue;
+        svc.image = await (d.buildLocalImage ?? buildLocalImage)({ app: app.name, service: n, context: String(svc.build.context), dockerfile: String(svc.build.dockerfile ?? "Dockerfile"), commit: co.sha });
+        svc.pull_policy = "never";
+        delete svc.build;
+      }
+    }
     mkdirSync(dir(app), { recursive: true });
     // Already escaped by `docker compose config` (serializeCompose). Holds no secret values (secrets are file mounts).
     writeFileSync(sandboxed(app), serializeCompose(sb), { mode: 0o600 });

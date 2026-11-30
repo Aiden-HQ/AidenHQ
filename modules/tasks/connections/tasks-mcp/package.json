@@ -8,5 +8,8 @@
   "scripts": {
     "start": "node src/main.ts",
     "test": "bun test --parallel --timeout=60000 ./test/"
+  },
+  "dependencies": {
+    "@aidenhq/sdk": "0.4.0"
   }
 }

@@ -5,12 +5,12 @@
 // call goes to the workspace it names, the primary by default, and a search covers them all (src/workspaces.ts).
 import { existsSync, readFileSync } from "node:fs";
 import pino from "pino";
-import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.js";
+import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { interceptReactionSearch } from "./reactions.js";
 import { connectScopes, READ_SCOPES, slackAnswer, upstreamArgs, WRITE_SCOPES } from "./slack.js";
 import { postAt, postedMessage, postedStore, POSTING_TOOLS, type Posted } from "./posted.js";
 import { relay } from "./relay.js";
-import { createVendorProxy } from "./vendor/proxy.js";
+import { createVendorProxy } from "@aidenhq/sdk/vendor/proxy";
 import { adoptTokenFile, workspaces } from "./workspaces.js";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "slack-mcp" }, redact: ["authorization", "*.authorization", "token", "*.token", "code"] });

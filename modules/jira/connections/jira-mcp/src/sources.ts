@@ -9,7 +9,7 @@
 // Optional one-time history backfill per listed project (history_projects, 365 days; syncHistory).
 // Confluence pages (src_jira.confluence_page) share this schema, DDL and sign-in; their passes are in src/confluence.ts.
 import type { Logger } from "pino";
-import { capText, SourceStore, tableDdl, USERS, type Row, type Table } from "./source-store.js";
+import { capText, SourceStore, tableDdl, USERS, type Row, type Table } from "@aidenhq/sdk/source-store";
 
 const ISSUE: Table = {
   name: "issue",
@@ -88,7 +88,7 @@ CREATE OR REPLACE VIEW src_jira.confluence_pages AS
     summary, summary_rev, summary_model, summary_prompt, summarized_at, ${common}, tsv
   FROM src_jira.confluence_page;
 COMMENT ON VIEW src_jira.confluence_pages IS 'Confluence pages on the configured site (pages modified in the last 30 days, then every change; Confluence is not in src_docs). Metadata, the link, a search excerpt, and a short summary by a cheap model (summary_model, summary_prompt) of version summary_rev, made once the page was quiet 3 hours: a pointer for finding pages, never evidence. Read the page live (getConfluenceContent, or Glean) before quoting, claiming or acting on it. space = space key. owner_id = the page creator''s account id (join src_jira.users). baseline = from the first sync. Changes (title, version = an edit, space = moved, owner_id): src_jira.changes, entity confluence_page, scope = space.';
-COMMENT ON TABLE src_jira.users IS 'Jira people by account id: display name, email when Jira shows it.';
+COMMENT ON TABLE src_jira.users IS 'Jira people by account id: display name, email (from the issue payloads, else getJiraUser; a hidden profile is retried weekly, a stored address refreshed monthly and cleared when Jira stops exposing it).';
 GRANT SELECT ON src_jira.confluence_pages, src_jira.issues, src_jira.sprints, src_jira.changes, src_jira.users, src_jira.boards, src_jira.board_sprints TO agents_open;`;
 
 /** The text blocks of a tool result. */
@@ -165,6 +165,49 @@ async function putIssue(put: (t: Table, row: Row, baseline: boolean) => Promise<
     await put(SPRINT, { sprint_id: Number(s.id), board_id: Number(s.boardId) || null, name: s.name ?? null, state: s.state ?? null, start_date: s.startDate ?? null, end_date: s.endDate ?? null, complete_date: s.completeDate ?? null, goal: s.goal || null }, baseline);
   for (const u of [f.assignee, f.reporter, f.creator].filter((u: any) => u?.accountId))
     await put(USERS, { user_id: u.accountId, display_name: u.displayName ?? null, ...(u.emailAddress ? { email: u.emailAddress } : {}), is_bot: u.accountType === "app" }, false);
+}
+
+/** When each account's email was last looked up: a stored address is refreshed monthly, a person whose profile hides theirs is retried weekly. */
+const askedAt = new Map<string, number>();
+const EMAIL_RETRY_MS = 7 * DAY;
+const EMAIL_REFRESH_MS = 30 * DAY;
+const EMAILS_PER_PASS = 50;
+const EMAIL_BUDGET_MS = 60_000;
+
+/**
+ * Emails for src_jira.users (Jira hides emailAddress in the issue payloads per profile visibility; getJiraUser, with the
+ * sign-in's read:account scope, returns it). A person without an address is asked at most weekly; one with a stored address
+ * is asked again after a month, so an address that changed in Jira reaches the row. People without an address go first (they
+ * are the ones the people matcher cannot link), bounded to EMAILS_PER_PASS lookups and EMAIL_BUDGET_MS a pass; a failed lookup
+ * is skipped, never thrown; a profile that stops exposing an address has the stored one cleared. Its own ingest_run, run
+ * whether or not the issue search worked: Confluence page owners land in this table too, and an owner who can read Confluence
+ * but not Jira issues still needs them linked.
+ */
+export async function syncUserEmails(store: SourceStore, call: CallJira, now = Date.now()): Promise<number> {
+  await store.migrate(DDL);
+  const { rows } = await store.pool.query(`SELECT user_id, email FROM src_jira.users WHERE is_bot IS NOT TRUE ORDER BY email IS NOT NULL, user_id`);
+  const started = Date.now();
+  let n = 0;
+  let written = 0;
+  for (const { user_id, email: known } of rows as { user_id: string; email: string | null }[]) {
+    if (n >= EMAILS_PER_PASS || Date.now() - started >= EMAIL_BUDGET_MS) break; // the rest wait for the next pass
+    const last = askedAt.get(user_id);
+    if (last != null && now - last < (known ? EMAIL_REFRESH_MS : EMAIL_RETRY_MS)) continue;
+    askedAt.set(user_id, now);
+    n++;
+    // A failed lookup (a deleted account, a rate limit) never fails the pass; the person is asked again after the retry window.
+    const found = await call("getJiraUser", { accountId: user_id })
+      .then((r) => ({ ok: true as const, email: toolJson(r, "getJiraUser")?.emailAddress }))
+      .catch(() => ({ ok: false as const }));
+    if (!found.ok) continue;
+    // An answer without an address clears one the profile used to expose: it is no longer Jira's to give, so it is no longer ours to keep.
+    const email = typeof found.email === "string" && found.email.includes("@") ? found.email : null;
+    if (email !== known) {
+      await store.upsert(USERS, { user_id, email }, { baseline: false });
+      written++;
+    }
+  }
+  return written;
 }
 
 /** The weekly delete check refused an answer too short to trust. */
@@ -319,6 +362,9 @@ export function startSync(store: SourceStore, call: CallJira, site: string, log:
     } catch (err) {
       log.warn({ err: String(err).slice(0, 300) }, "src_jira sync failed");
     }
+    // Email enrichment runs whether or not the issue search did: Confluence page owners land in src_jira.users too, and an
+    // owner who can read Confluence but not Jira issues still needs them linked. Its own ingest_run, and never fails the pass.
+    await store.run("jira", "user_emails", () => syncUserEmails(store, call)).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "src_jira user emails failed"));
     // The listed projects' history, once each (resumes across passes); its own ingest_run, and never fails the live pass.
     if (history.projects.length)
       await store.run("jira", "history", () => syncHistory(store, call, site, history.projects, history.days, Date.now(), HISTORY_BUDGET_MS, log)).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "src_jira history failed"));

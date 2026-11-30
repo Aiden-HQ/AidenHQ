@@ -16,7 +16,8 @@ import { teammateNameProblem } from "../services/shared/teammate-name.ts";
 import { faceKitProblem, type FaceKit } from "../services/shared/face-kit.ts";
 import { MAX_CHECK_MIN, ROUTABLE_CONNECTION } from "../services/computer/lib.ts";
 import { OWNER_TOOLS } from "../services/board/src/mcp-tools.ts";
-import { generateCompose, ownEndpoint, ownSecrets, subnetFor } from "./compiler/services.ts";
+import { generateCompose, ownEndpoint, ownSecrets, subnetFor, type LocalBuild } from "./compiler/services.ts";
+import { BUILDER_IMAGE } from "../services/computer/builder.ts";
 import { capabilityProblems, conflictProblems, danglingBindings } from "./compiler/bindings.ts";
 import { checkCapabilities } from "./compiler/capabilities.ts";
 import { expandUpstreams } from "./compiler/upstream.ts";
@@ -52,7 +53,7 @@ const SETTING = /\$\{settings\.([A-Za-z0-9_]+)\}/g;
 // Local modules (the instance repo's modules/<name>/: module.yaml, agents/<key>/AGENTS.md, skills/): the owner's and the
 // agents' own. A closed allowlist of manifest keys (no roles, services, connections, apps or privileged), the fields one of
 // their agents may set (identity included: a local AGENTS.md has no frontmatter), and the fields one of their routines may set.
-export const LOCAL_MODULE_KEYS = ["name", "description", "agents", "routines", "kind", "needs", "uses", "web_search", "group", "sample"];
+export const LOCAL_MODULE_KEYS = ["name", "description", "agents", "routines", "kind", "needs", "uses", "web_search", "group", "sample", "services"];
 /** Team's own pages under #/team/ (the board's parseRoute): no teammate takes one of these keys. */
 const TEAM_PAGES = new Set(["hire", "agents", "modules", "m"]);
 const LOCAL_AGENT_FIELDS = ["name", "description", "reports_to", "model", "reasoning_effort", "timeout_sec", "connections", "max_parallel", "image", "heartbeat", "web_search", "graded", "department", "chat", "skills", "profile", "teammate"];
@@ -275,6 +276,9 @@ const recipeSchedule = (def: Obj) => { const sc = (Object.values<Obj>(def.routin
 /** An agent's profile (kernel/src/admission.ts PROFILES): which tools, writes and computer its kernel jobs get. */
 const JOB_PROFILES = ["crew", "engineer", "check", "session"];
 
+/** The prefix of a webhook routine's signing secret files (`<prefix>_url`, `<prefix>_secret`): its module and routine key. */
+export const webhookSecrets = (module: string, routine: string) => `${module}_${routine}_webhook`.replace(/-/g, "_");
+
 const ENGINE_FIELDS = ["kind", "bin", "live_input", "label", "effort_key", "model_prefix", "gateway", "box", "state", "reset", "seed", "default", "tools"];
 const relPath = (p: string) => typeof p === "string" && p && !p.split("/").includes("..") && !/^\/\//.test(p);
 /**
@@ -283,9 +287,11 @@ const relPath = (p: string) => typeof p === "string" && p && !p.split("/").inclu
  * engines: how to pick one (effort_key, model_prefix; `default: true`: the engine an agent without `engine:` takes), where its model calls go (gateway), its state folder (state:
  * task | shared, under the runner's state dir; reset names and seed copies made before each run; seed `from` is the module's,
  * or the product's with a leading /; `tools: code`: its connections are typed files the kernel generates in its per-task state
- * folder, not an MCP list: kernel/src/codemode.ts). Returns config/engines.json's entries, by kind.
+ * folder, not an MCP list: kernel/src/codemode.ts). `tree`: the checkout the module is applied from (the product, the instance
+ * for a local module, or the sources cache for a marketplace's at its pinned commit), whose folder `dir` the launcher mounts.
+ * Returns config/engines.json's entries, by kind.
  */
-export function engineEntries(name: string, def: Obj, root: string, productDir: string) {
+export function engineEntries(name: string, def: Obj, root: string, productDir: string, tree: { name: "product" | "instance" | "sources"; dir: string } = { name: "product", dir: productDir }) {
   const out: Obj = {};
   for (const e of [def.providers?.engine ?? []].flat()) {
     const where = `module ${name}: engine ${e?.kind}`;
@@ -295,11 +301,13 @@ export function engineEntries(name: string, def: Obj, root: string, productDir: 
     if (e.state != null && !["task", "shared"].includes(e.state)) fail(`${where}: state is task or shared`);
     for (const r of e.reset ?? []) if (!relPath(r) || r.startsWith("/")) fail(`${where}: reset names paths in its state folder`);
     for (const s of e.seed ?? []) if (!relPath(s?.from) || !relPath(s?.to) || s.to.startsWith("/") || !existsSync(s.from.startsWith("/") ? join(productDir, s.from) : join(root, s.from))) fail(`${where}: seed entries are { from, to }: an existing module (or /product) path into the state folder`);
+    // A product path is the product's own engines' only: another module's seed copies its own files, never the host checkout's.
+    if (tree.name !== "product" && (e.seed ?? []).some((s: Obj) => s.from.startsWith("/"))) fail(`${where}: a seed's from is a path in the module itself (only the product's engines seed from /product paths)`);
     if ((e.reset || e.seed) && !e.state) fail(`${where}: reset and seed need a state folder`);
     if (e.tools != null && e.tools !== "code") fail(`${where}: tools is code (or left out: an MCP list)`);
     if (e.tools === "code" && e.state !== "task") fail(`${where}: tools: code needs a per-task state folder (state: task), where its tool files are generated`);
-    const dir = relative(productDir, root);
-    out[e.kind] = { ...e, module: name, dir, bin: join(dir, e.bin), live_input: e.live_input === true };
+    const dir = relative(tree.dir, root);
+    out[e.kind] = { ...e, module: name, tree: tree.name, dir, bin: join(dir, e.bin), live_input: e.live_input === true };
   }
   return out;
 }
@@ -472,9 +480,10 @@ function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: 
   for (const r of remoteModules(instance, { ...fetch, parse: (t: string) => YAML.parse(t) })) {
     const def = r.def as Obj;
     if (out.has(r.name)) fail(`${r.name}@${r.marketplace}: a module named ${r.name} is already installed from ${out.get(r.name)!.marketplace}`);
-    if (def.apps != null || Object.values(def.services?.run ?? {}).some((s: any) => s?.build != null)) fail(`${r.name}@${r.marketplace}: apps and service builds from a remote source aren't supported yet`);
-    const pinned = pinsOf(instance).find((p) => p.name === r.name && p.marketplace === r.marketplace)?.sha;
-    out.set(r.name, { name: r.name, root: r.root, def, marketplace: r.marketplace, tier: r.tier, sha: r.at.sha, source: { url: r.market.url, path: r.market.path }, at: r.at, ...(r.author ? { author: r.author } : {}), ...(pinned ? { pinned } : {}) });
+    // Its services build in a build box from its pinned commit, and run only from the source the owner saved (generateCompose).
+    if (def.apps != null) fail(`${r.name}@${r.marketplace}: apps from a remote source aren't supported yet`);
+    const pin = pinsOf(instance).find((p) => p.name === r.name && p.marketplace === r.marketplace);
+    out.set(r.name, { name: r.name, root: r.root, def, marketplace: r.marketplace, tier: r.tier, sha: r.at.sha, source: { url: r.market.url, path: r.market.path }, at: r.at, inputs: pin?.inputs ?? {}, ...(r.author ? { author: r.author } : {}), ...(pin ? { pinned: pin.sha } : {}) });
   }
   const local = join(instanceDir, "modules");
   for (const name of existsSync(local) ? readdirSync(local).sort() : []) {
@@ -497,6 +506,9 @@ function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: 
   }
   return out;
 }
+
+/** A module's services that build from its own source (`build:`). */
+const boxBuilt = (def: Obj): string[] => Object.entries<Obj>(def.services?.run ?? {}).filter(([, x]) => x?.build != null).map(([k]) => k);
 
 /**
  * The instance's modules, closed over `requires`, in name order. A virtual capability (a name some
@@ -882,7 +894,7 @@ function displayName(name: string, def: Obj): string | undefined {
   return label ? String(label).trim() : undefined;
 }
 
-export function compile(productDir: string, instanceDir: string, { revision, bundleState, oldBundle, fetch = hostFetch(productDir), door, workDir = hostDirs(productDir).work_dir, browse = false }: { revision?: string; bundleState?: Obj; oldBundle?: Obj; fetch?: Fetch; door?: Obj; workDir?: string; browse?: boolean } = {}) {
+export function compile(productDir: string, instanceDir: string, { revision, instanceRevision, bundleState, oldBundle, fetch = hostFetch(productDir), door, workDir = hostDirs(productDir).work_dir, browse = false }: { revision?: string; instanceRevision?: string; bundleState?: Obj; oldBundle?: Obj; fetch?: Fetch; door?: Obj; workDir?: string; browse?: boolean } = {}) {
   const instFile = join(instanceDir, "instance.yaml");
   if (!existsSync(instFile)) fail(`no instance.yaml in ${instanceDir}: set AIDENHQ_INSTANCE_DIR to your instance checkout (see docs/USAGE.md)`);
   // The product's default library marketplace (modules/library.json) unless the instance lists its own `library`.
@@ -1050,8 +1062,9 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   const base = existsSync(join(productDir, "compose.yaml")) ? readYaml(join(productDir, "compose.yaml")) : {};
   const serviceModule: Obj = {};
   const secretOwner: Obj = {};
+  const webhookOf: Obj = {}; // a webhook's secret prefix → the routine that has it
   const networkModule: Obj = {};
-  const dataDirs: string[] = [], stateDirs: string[] = [];
+  const dataDirs: string[] = [], stateDirs: string[] = [], localBuilds: LocalBuild[] = [];
   const dataModules: Obj = {};
   const labelNames = new Set<string>();
   const routineTitles = new Set<string>();
@@ -1080,11 +1093,15 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     const endpoints = product ? LEGACY_ENDPOINTS[name]?.to ?? [] : [];
     if (all.get(name)!.tier === "local") for (const k of Object.keys(def)) if (!LOCAL_MODULE_KEYS.includes(k)) fail(`local module ${name}: ${k} isn't allowed`);
     const isolation = isolationOf(def.isolation, `module ${name}`);
-    if (isolation === "untrusted" && (Object.keys(def.connections ?? {}).length || def.services || def.board_env)) fail(`untrusted module ${name} may not declare connections or services`);
+    // An untrusted module's services are only ones built in a build box from the source its owner saved (generateCompose):
+    // they get a service's usual isolation and reach nothing the module couldn't before.
+    if (isolation === "untrusted" && (Object.keys(def.connections ?? {}).length || def.board_env || (def.services && Object.values<Obj>(def.services.run ?? {}).some((x) => x?.build == null)))) fail(`untrusted module ${name} may not declare connections, or services other than ones built from its own source`);
     if (def.compose != null) fail(`module ${name}: compose fragments are gone; declare services: (kernel/schemas/services.json)`);
     for (const l of def.labels ?? []) { if (labelNames.has(l.name)) fail(`duplicate label: ${l.name}`); labelNames.add(l.name); paperclip.labels.push(l); }
     for (const [id, j] of Object.entries(jobcapEntries(name, def))) { if (jobcaps[id]) fail(`duplicate jobcap: ${id}`); jobcaps[id] = { ...j, module: name }; }
-    for (const [kind, e] of Object.entries(engineEntries(name, def, root, productDir))) { if (engines[kind]) fail(`two modules declare engine kind ${kind}: ${engines[kind].module} and ${name}`); engines[kind] = e; }
+    // The checkout the module is applied from: the product's, the instance's (a local module) or its pinned tree in the sources cache.
+    const tree = product ? { name: "product" as const, dir: productDir } : all.get(name)!.tier === "local" ? { name: "instance" as const, dir: instanceDir } : { name: "sources" as const, dir: fetch.cacheDir };
+    for (const [kind, e] of Object.entries(engineEntries(name, def, root, productDir, tree))) { if (engines[kind]) fail(`two modules declare engine kind ${kind}: ${engines[kind].module} and ${name}`); engines[kind] = e; }
     for (const [id, p] of Object.entries(providerEntries(name, def, root, productDir))) { if (providers[id]) fail(`two modules declare model provider ${id}: ${providers[id].module} and ${name}`); providers[id] = p; }
     for (const [k, c] of Object.entries<Obj>(def.connections ?? {})) {
       // The launcher emits and routes only names ROUTABLE_CONNECTION accepts (services/computer/lib.ts emitsServer, a
@@ -1138,14 +1155,10 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     if (signinOf(name, def)?.auth && !(def.generated_secrets ?? []).includes(`${name.replace(/-/g, "_")}_auth_token`)) fail(`module ${name}: its sign-in needs generated_secrets: [${name.replace(/-/g, "_")}_auth_token] (the kernel's key to its /auth/*)`);
     for (const [run, r] of Object.entries(checkJobs(name, def, root))) { if (checkJobTable[run]) fail(`two modules declare check job ${run}: ${checkJobTable[run].module} and ${name}`); checkJobTable[run] = r; }
     Object.assign(checks, checkEntries(name, def));
-    // Every sign-in's service answers GET /auth/check (the board's Test button): built on the SDK's vendor proxy, which does, or
-    // its source names the route. A service whose source isn't in the module can't be looked at here.
-    for (const x of def.contributes?.["board.signins"] ?? []) {
-      // Connection state is keyed by the module (kernel connection-state.ts), and the board tells the kernel which module's sign-in finished by this id.
-      if (x.id !== name) fail(`module ${name}: a board.signins id is the module's name (got ${x.id})`);
-      const src = join(root, "connections", /^http:\/\/([a-z][a-z0-9-]*):/.exec(String(x.status_url))?.[1] ?? "-", "src");
-      if (existsSync(src) && !existsSync(join(src, "vendor", "proxy.ts")) && !readdirSync(src, { recursive: true }).some((f) => /\.ts$/.test(String(f)) && readFileSync(join(src, String(f)), "utf8").includes("/auth/check"))) fail(`module ${name}: signin ${x.id}: its service must answer GET /auth/check (build it on the SDK vendor proxy, or implement the route)`);
-    }
+    // Connection state is keyed by the module (kernel connection-state.ts), and the board tells the kernel which module's sign-in
+    // finished by this id. Every sign-in's service answers GET /auth/check (the Test button, run by Connect): a service built on the
+    // SDK's vendor proxy does, and a missing route fails there, loudly, not by reading the service's source here.
+    for (const x of def.contributes?.["board.signins"] ?? []) if (x.id !== name) fail(`module ${name}: a board.signins id is the module's name (got ${x.id})`);
     const { tier } = all.get(name)!;
     for (const [key, a] of Object.entries<Obj>(def.agents ?? {})) {
       const file = join(root, "agents", key, "AGENTS.md");
@@ -1195,7 +1208,16 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
       if (when != null && JSON.stringify(when) !== '{"forks":true}' && !(typeof when.module === "string" && Object.keys(when).length === 1)) fail(`routine ${key}: when must be { forks: true } or { module: <name> }`);
       if (when?.forks && !forksOf(instance).length) continue;
       if (when?.module && !enabled.some((n) => n === when.module)) continue;
-      put(paperclip.routines, key, { ...r, tier, ...(def.kind === "recipe" ? { uses: def.uses, ...(def.web_search ? { web: true } : {}) } : {}) }, "routine");
+      // A webhook's signing secrets are named from the module and the routine that own them (<module>_<routine>_webhook_url and
+      // _secret, webhookSecrets), never by the routine: no routine can name, and so overwrite, another's secret.
+      if (r.secrets_prefix != null) fail(`routine ${key}: secrets_prefix is gone: a webhook's secrets are ${webhookSecrets(name, key)}_url and _secret`);
+      if (r.webhook) {
+        const w = webhookSecrets(name, key);
+        if (webhookOf[w] && webhookOf[w] !== key) fail(`routines ${webhookOf[w]} and ${key} both name the webhook secrets ${w}: rename one`);
+        webhookOf[w] = key;
+        for (const n of [`${w}_url`, `${w}_secret`]) { if (secretOwner[n] && secretOwner[n] !== name) fail(`routine ${key}: its webhook secret ${n} is module ${secretOwner[n]}'s`); secretOwner[n] = name; }
+      }
+      put(paperclip.routines, key, { ...r, tier, ...(r.webhook ? { webhook_secrets: webhookSecrets(name, key) } : {}), ...(def.kind === "recipe" ? { uses: def.uses, ...(def.web_search ? { web: true } : {}) } : {}) }, "routine");
     }
     for (const app of def.apps ?? []) {
       const { isolation: iso, ...rest } = app;
@@ -1203,7 +1225,11 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
       if (app.panel != null) fail(`app ${app.name}: panel (a board nav pin) is set only in the instance apps.yaml, never by a module`);
       if (apps.some((x) => x.name === app.name)) fail(`duplicate app: ${app.name}`);
       if (instanceApps.includes(app.name)) fail(`app ${app.name} is already in the instance apps.yaml; rename that app before enabling ${name}`);
-      apps.push({ ...rest, path: relative(productDir, join(root, app.path)), ...(untrusted ? { untrusted: true } : {}), module: name, ...(revision ? { pin: revision } : {}) });
+      // A module app deploys from the checkout its module is applied from, at the applied commit: the product's, or the
+      // instance's for a local module (apps-mcp git.ts; its builds run in the build box, local-build.ts).
+      const local = all.get(name)!.tier === "local";
+      const pin = local ? instanceRevision : revision;
+      apps.push({ ...rest, path: relative(local ? instanceDir : productDir, join(root, app.path)), ...(untrusted ? { untrusted: true } : {}), module: name, ...(local ? { source: "instance" } : {}), ...(pin ? { pin } : {}) });
     }
     // A secret is one module's own: two modules claiming one name would let either mount the other's.
     for (const sec of ownSecrets(def)) {
@@ -1214,7 +1240,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     for (const schema of Object.values(writers[name] ?? {})) secretOwner[sourceSecret(schema)] = name;
     // Its compose services, generated from `services:` (no module compose); settings substituted as compose text (no $).
     const raw = all.get(name)!.def;
-    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, local: true, remoteMcp: join(productDir, "services/remote-mcp"), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, writes: writers[name], workDir, settings });
+    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, ...(all.get(name)!.tier === "local" ? { instance: { dir: instanceDir, builder: BUILDER_IMAGE } } : {}), ...(all.get(name)!.at ? { remote: { ...all.get(name)!.at, builder: BUILDER_IMAGE, inputs: all.get(name)!.inputs } } : {}), remoteMcp: join(productDir, "services/remote-mcp"), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, writes: writers[name], workDir, settings });
     serviceShares.push(...gen.shares);
     for (const [k, s] of Object.entries(gen.services) as [string, Obj][]) {
       if (k in (base.services ?? {})) fail(`module ${name}: its service ${k} has a root service's name`);
@@ -1233,6 +1259,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
       compose.networks[k] = v;
     }
     dataDirs.push(...gen.dataDirs);
+    localBuilds.push(...gen.localBuilds);
     stateDirs.push(...gen.stateDirs);
     // A module with a data dir: its data_version (spec §6.4.1; compile.ts keeps the marker); the apply snapshots its data when
     // that changes (ops/lib/generations.sh).
@@ -1584,8 +1611,9 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   for (const { id, file } of [...enabledSkills, ...prompts]) {
     const n = readFileSync(file, "utf8").length;
     if (n <= READING_MAX) continue;
-    // An official module is the product's own text and fails; a local or marketplace module's skill (not ours to split, and a local one's reference files can't land through an agent's apply) warns.
-    const message = `${id} (${basename(dirname(file))}/${basename(file)}): ${n} characters; required reading stays under ${READING_MAX} (modules/agent-anatomy.md "Required reading"): move detail to a reference file`;
+    // An official module is the product's own text and fails; a local or marketplace module's skill (not ours to split) warns.
+    // The detail goes in a references/<name>.md beside SKILL.md, which an apply lands.
+    const message = `${id} (${basename(dirname(file))}/${basename(file)}): ${n} characters; required reading stays under ${READING_MAX} (modules/agent-anatomy.md "Required reading"): move detail to references/<name>.md beside SKILL.md`;
     if (all.get(id.slice(0, id.indexOf(".")))?.tier === "official") fail(message); else warnings.push(message);
   }
   const skillTools: Record<string, string[]> = Object.fromEntries(enabledSkills.map((s) => [s.id, s.tools]));
@@ -1621,6 +1649,8 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     apps: (def.apps ?? []).map((a: Obj) => a.name), ...(sha ? { revision: sha } : revision ? { revision } : {}),
     // Where it comes from and its computed tier (spec §6.5): Settings > Modules and the advisories read them.
     marketplace, tier, ...(source ? { source } : {}), ...(at ? { at } : {}), ...(author ? { author } : {}), ...(pinned ? { pinned } : {}),
+    // A marketplace module's services built in a build box: the owner saves the source each one builds from, in the Library.
+    ...(at && boxBuilt(def).length ? { builds: boxBuilt(def) } : {}),
     // A recipe (kind: recipe): what the Library shows and the install dialog plans from.
     ...(def.kind === "recipe" ? { kind: "recipe", needs: def.needs, uses: def.uses, ...(def.group ? { group: def.group } : {}), ...(def.sample ? { sample: String(def.sample) } : {}), ...recipeSchedule(def) } : {}),
     // The board's Settings: each setting's default, allowed values and the comment above it in module.yaml; `setup`, how to set
@@ -1721,7 +1751,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   if (graders.length > 1) fail(`modules ${graders.join(", ")} all request kernel.grader: one grading module at a time`);
   for (const n of graders) if (!(enabledDefs[n]?.checks ?? []).some((c: Obj) => c.at === "task.rubric")) fail(`module ${n}: kernel.grader needs a rubric check (checks: at: task.rubric)`);
   const secretPatterns = Object.fromEntries([...all.values()].flatMap((m) => [m.def.secrets?.provided ?? []].flat().filter((p: Obj) => p?.setup?.pattern).map((p: Obj) => [p.name, p.setup.pattern])));
-  return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
+  return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, localBuilds: { builder: BUILDER_IMAGE, builds: localBuilds }, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
 }
 
 /**

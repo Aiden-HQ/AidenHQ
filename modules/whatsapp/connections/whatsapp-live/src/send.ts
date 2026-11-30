@@ -7,7 +7,7 @@
 // wa) is never retried blind: it answers "outcome unknown".
 import { randomBytes } from "node:crypto";
 import type { ExecuteRequest, Executor } from "./aidenhq-sdk/executor.js";
-import { fence } from "./aidenhq-sdk/fence.js";
+import { fence } from "@aidenhq/sdk/fence";
 import type { Aliases, Excluded } from "./filter.js";
 import { renderWhatsapp } from "./format.js";
 import type { Store } from "./store.js";

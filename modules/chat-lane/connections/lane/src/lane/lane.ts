@@ -13,7 +13,7 @@
 // in the chat and retries once; nothing is dropped silently. A turn the plan stops (`quota`, `auth`) is not retried: it keeps the
 // ask, posts what it had marked interrupted, and the owner's reply "Resume" runs the ask again. Every post carries a key the kernel posts once.
 import { randomUUID } from "node:crypto";
-import { fillMemory } from "../aidenhq-sdk/fence.js";
+import { fillMemory } from "@aidenhq/sdk/fence";
 import { ModelError } from "../aidenhq-sdk/responses.js";
 import type { Chat, ChatLine } from "./chat.js";
 import type { LaneAgent } from "./config.js";

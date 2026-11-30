@@ -23,7 +23,9 @@ lock (`another apply is running: this one waits its turn`) and then applies the 
 so applies queued behind each other converge on main's head. A rollback, the boot recovery and a module secret's restart
 wait for the same lock. The lock is held across the hand-over to a newer script too. The kernel's approved apply
 (`kernel.apply`) lands its commit, queues an apply the same way, and is done by the first good generation whose instance
-commit contains its commit, its own apply's or one queued before it.
+commit contains its commit, its own apply's or one queued before it. A `kernel.apply` that moves the product pin is
+compiled first, at filing: the instance at the commit's base with its own `instance.yaml`, by the target product's staged
+compiler (`kernel/src/compile-check.ts`, the same check the release train runs); a refusal names the compiler's message.
 
 `ops/apply-config-work.sh` is the body:
 
@@ -41,6 +43,19 @@ commit contains its commit, its own apply's or one queued before it.
    `node scripts/paperclip-setup.ts`;
 6. restarts the kernel when what it loads at startup changed (the import closure of `kernel/src/main.ts`, which
    includes the compiler under `scripts/`, plus the host's `.env` it reads at boot), compared by a hash kept in `data/kernel-code`.
+
+The instance repo's own module services never build on the host. Compile names each one `aidenhq-local/<service>:<input>`
+(`pull_policy: never`; the input hash covers the builder and the build context's bytes and modes) and lists them in
+`config/local-builds.json`. Validation, before compose pulls anything, builds each one this host lacks
+(`kernel/src/local-images.ts`): the context comes from `git archive` of the instance commit (a checkout that differs from it
+is refused), a build box builds it (the computer launcher's `/build`: rootless BuildKit under gVisor, no socket, secret or
+private network; [design/sandboxing.md](design/sandboxing.md#build-box)), and the tarball is loaded only if it names its own
+tag and nothing else. Each built image leaves one record in `data/kernel/local-images/<service>@<input>.json`: the source
+(instance repository, commit, context path), the input hash and the loaded digest; a tag that no longer names that digest is
+built again. A failed build refuses the generation (`a local module's image failed to build: …`) and the running one stays.
+A good generation keeps its `local-builds.json` in the state dir (`local-builds/<n>.json`), and the image sweep keeps the
+images of it and the last good generation before it, so a rollback needs no rebuild. The launcher learns `/build` when an
+apply's switch restarts it, so a host first applies a product that has it, then enables an instance service.
 
 `ops/compose-recreate.sh` is the compose step. The images are already built (by validation, or by the switch when nothing
 was validated, as in `--generation`), and only when what they build from moved since this host last built them (each

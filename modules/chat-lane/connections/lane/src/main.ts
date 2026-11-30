@@ -9,7 +9,7 @@ import { timingSafeEqual } from "node:crypto";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import pino from "pino";
 import { buildServer } from "./mcp.js";
-import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.js";
+import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { kernelClient } from "./aidenhq-sdk/kernel-client.js";
 import { laneConfig } from "./lane/config.js";
 import { makeLane } from "./lane/lane.js";

@@ -6,7 +6,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { compile, moduleReads, modulePages, organisations } from "../modules.ts";
-import { MANIFESTS_JSON, manifestsJson } from "../slack-manifest.ts";
+import { MANIFESTS_JSON, manifestsJson, manifests } from "../slack-manifest.ts";
+import { TOOL_SCOPES } from "../../modules/slack/connections/slack-mcp/src/scopes.ts";
 
 const mods = join(dirname(fileURLToPath(import.meta.url)), "fixtures/mods");
 const inst = (modules) => {
@@ -54,6 +55,28 @@ test("organisations: listed clients reach the board for enabled modules, and onl
 
 test("slack-live sends the manifest in slack-app-manifest.yml (node scripts/slack-manifest.ts --write)", () => {
   assert.equal(readFileSync(MANIFESTS_JSON, "utf8"), manifestsJson());
+});
+
+test("the basic Slack app declares the user scope of every write tool it grants, and advanced stays a superset", () => {
+  const { basic, advanced } = manifests();
+  const user = (m: typeof basic) => new Set(((m.oauth_config as { scopes?: { user?: string[] } }).scopes?.user ?? []));
+  const bot = (m: typeof basic) => new Set(((m.oauth_config as { scopes?: { bot?: string[] } }).scopes?.bot ?? []));
+  const module = YAML.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "modules", "slack", "module.yaml"), "utf8"));
+  const slack = module.connections.slack.tools;
+  const grants: string[] = slack.write ?? [];
+  // Every plain write the connection grants must be declared in basic: Slack refuses any scope the app doesn't list, so an
+  // undeclared one can never be requested on Connect and Slack never lists the tool (the draft tool went missing this way).
+  // Destructive tools are not covered: their scopes are added by hand on the app, not pre-selected.
+  for (const tool of grants) {
+    const scope = TOOL_SCOPES[tool];
+    if (scope) assert.ok(user(basic).has(scope), `basic must declare ${scope}, the user scope ${tool} needs`);
+  }
+  assert.ok(user(basic).has(TOOL_SCOPES.slack_send_message_draft!));
+  // The draft tool is the one plain write basic needs; declaring it is not granting it (Connect pre-selects reads only).
+  assert.ok(!bot(basic).size, "basic declares no bot scopes");
+  for (const scope of user(basic)) assert.ok(user(advanced).has(scope), `advanced must keep ${scope}`);
+  for (const scope of ["chat:write", "chat:write.public", "chat:write.customize"]) assert.ok(bot(advanced).has(scope), `advanced must keep bot ${scope}`);
+  assert.ok(grants.includes("slack_send_message_draft"));
 });
 
 test("board.pages: a module's Fleet page compiles onto its own connection, and a destructive view tool is refused", () => {

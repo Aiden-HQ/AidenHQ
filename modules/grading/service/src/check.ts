@@ -3,7 +3,7 @@
 // as met. A criterion is unmet only when the report itself shows it wasn't done. The result is recorded for the board; an unmet
 // one sends the delegating agent one wake notice. Nothing is held, sent back or sent to the owner.
 import type { Criterion, Row, Store } from "./store.ts";
-import { dataBlock } from "./aidenhq-sdk/fence.ts";
+import { dataBlock } from "@aidenhq/sdk/fence";
 import { requestedParentOf } from "./requested-parent.ts";
 
 type Json = any;

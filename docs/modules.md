@@ -32,7 +32,7 @@ the work stays where it is until it comes back.
 ## What a connection answers: a need, or a signed-in success
 
 A connection's MCP server answers a tool call it cannot serve, where only the owner can fix why, with `needsOwner(need)`
-(`kernel/sdk/src/vendor/needs.ts`, byte-identical in every connection). The proxy records the connection as down, tells the
+(`kernel/sdk/src/vendor/needs.ts`, imported from `@aidenhq/sdk` by every connection). The proxy records the connection as down, tells the
 owner, and wakes the waiting task when it clears; the agent reads the kernel's own words, never the need's.
 
 ```ts

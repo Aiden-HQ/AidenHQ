@@ -4,8 +4,9 @@
 // module's own network (aidenhq-mod-<module>, internal), its own egress network if it declares egress, its own secrets
 // and, if declared, its module's data dir and own vault dir. Pure: scripts/modules.ts calls it and writes nothing here.
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
+import { scanFile } from "../supply-chain/pins.ts";
 import { REMOTE_MCP_IMAGE } from "./upstream.ts";
 import { sourceSecret } from "./warehouse.ts";
 
@@ -18,7 +19,94 @@ type Dict = Record<string, unknown>;
 export const LOG_ROTATION = { driver: "json-file", options: { "max-size": "20m", "max-file": "3" } };
 
 export type Share = { name: string; service: string; port: number; share: { host: string; aud?: string; default_role?: string } };
-export type Generated = { services: Record<string, Dict>; networks: Record<string, Dict>; secrets: Record<string, Dict>; roots: Record<string, Dict>; dataDirs: string[]; stateDirs: string[]; shares: Share[] };
+export type Generated = { services: Record<string, Dict>; networks: Record<string, Dict>; secrets: Record<string, Dict>; roots: Record<string, Dict>; dataDirs: string[]; stateDirs: string[]; shares: Share[]; localBuilds: LocalBuild[] };
+
+/**
+ * A service image built in a build box (config/local-builds.json; kernel/src/local-images.ts builds it from an exact commit):
+ * an instance-repo module's, from the instance commit the apply lands, or (`from`) a marketplace module's, from its pinned
+ * commit of its own repository. `context` is relative to that repository (`modules/<m>/<dir>`), `hash` its contextHash,
+ * `input` the cache key (builder, context hash) and `tag` the image compose runs, named by it. A marketplace module's
+ * `hash` is the one its owner saved (instance.yaml `modules: - { inputs }`): any build of exactly that source runs.
+ */
+export type LocalBuild = { service: string; module: string; context: string; hash: string; input: string; tag: string; from?: { url: string; sha: string } };
+export type LocalBuilds = { builder: string; builds: LocalBuild[] };
+
+/**
+ * A build context's content hash, as git stores it: each file's path, whether it is executable and its bytes, in a stable
+ * order. Anything but a regular file or a directory (a symlink, a socket) is refused: git archive could not reproduce it.
+ */
+export function contextHash(dir: string): string {
+  const h = createHash("sha256");
+  const walk = (d: string) => {
+    for (const n of readdirSync(d).sort()) {
+      const p = join(d, n), st = lstatSync(p), rel = relative(dir, p);
+      if (st.isDirectory()) walk(p);
+      else if (st.isFile()) { const b = readFileSync(p); h.update(`${rel}\0${st.mode & 0o111 ? "755" : "644"}\0${b.length}\0`).update(b); }
+      else throw new Error(`${rel} is not a regular file`);
+    }
+  };
+  walk(dir);
+  return h.digest("hex");
+}
+
+/** The cache key of an instance image: the builder and the context's bytes and modes, nothing else. */
+export const localInput = (builder: string, hash: string) => createHash("sha256").update(`${builder}\0${hash}`).digest("hex");
+/** The tag compose runs an instance image by: `aidenhq-local/<service>:` and the input hash's first 16 hex. */
+export const localTag = (service: string, input: string) => `aidenhq-local/${service}:${input.slice(0, 16)}`;
+
+/** A saved build input: a build folder's content hash (instance.yaml `modules: - { inputs: { <service>: … } }`). */
+export const SOURCE_HASH = /^[0-9a-f]{64}$/;
+
+/**
+ * A `build:` service's box build: its folder in the module (`.` or `./…`, holding a Dockerfile whose every image is pinned by
+ * digest), its content hash, cache key and tag. `repoDir`: the folder `context` is relative to (the instance checkout, or the
+ * marketplace module's tree, whose own path in its repository the caller prefixes).
+ */
+export function boxBuild(module: string, svc: string, build: unknown, root: string, repoDir: string, builder: string): Omit<LocalBuild, "from"> {
+  const at = `${module}: services.run.${svc}.build`;
+  const b = typeof build === "string" && /^\.(\/[\w./-]+)?$/.test(build) && noDots(build.slice(1)) ? resolve(root, build) : fail(`${at} must be the module's folder or a folder in it (. or ./…)`);
+  if (!(b === root || b.startsWith(root + sep)) || !existsSync(join(b, "Dockerfile"))) fail(`${at}: ${String(build)} has no Dockerfile in the module`);
+  const context = relative(repoDir, b);
+  let hash = "";
+  try { hash = contextHash(b); } catch (e) { fail(`${at}: ${context}/${(e as Error).message}`); }
+  const dockerfile = readFileSync(join(b, "Dockerfile"), "utf8");
+  const problems = scanFile(`${context}/Dockerfile`, dockerfile).problems;
+  for (const src of unpinnedSources(dockerfile)) problems.push(`${context}/Dockerfile: ${src} is neither one of its stages nor pinned by digest`);
+  if (problems.length) fail(`${at}: every image its Dockerfile names must be pinned by digest: ${problems.join("; ")}`);
+  const key = composeKey(module, svc), input = localInput(builder, hash);
+  return { service: key, module, context, hash, input, tag: localTag(key, input) };
+}
+
+/**
+ * A marketplace module's `build:` service as built in a box from its own repository: `at` is where the module's tree is (its
+ * repository, its folder in it, the commit), `root` that tree checked out.
+ */
+export function remoteBuild(module: string, svc: string, build: unknown, root: string, at: { url: string; path: string; sha: string }, builder: string): LocalBuild {
+  const b = boxBuild(module, svc, build, root, root, builder);
+  return { ...b, context: [at.path, b.context.split(sep).join("/")].filter(Boolean).join("/"), from: { url: at.url, sha: at.sha } };
+}
+
+/**
+ * What scanFile doesn't see in an instance Dockerfile: an image named through a variable (`FROM ${BASE}`), and a
+ * `COPY --from=` or `RUN --mount=…,from=` source that is neither one of its own stages nor pinned by digest.
+ */
+function unpinnedSources(dockerfile: string): string[] {
+  // Logical lines (continuations joined), comments dropped; then each instruction's own image operands.
+  const lines = dockerfile.replace(/\\\r?\n/g, " ").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  const words = (l: string) => l.split(/\s+/);
+  const stages = lines.map(words).filter((w) => /^FROM$/i.test(w[0]!) && /^AS$/i.test(w.at(-2) ?? "")).map((w) => w.at(-1)!.toLowerCase());
+  const bad: string[] = [];
+  for (const w of lines.map(words)) {
+    // The instruction's own leading flags (never its command's words); BuildKit reads their names and mount keys case-insensitively.
+    const end = w.findIndex((x, i) => i > 0 && !x.startsWith("--"));
+    const op = w[0]!.toUpperCase(), flags = w.slice(1, end < 0 ? w.length : end).map((f) => { const i = f.indexOf("="); return i < 0 ? f.toLowerCase() : f.slice(0, i).toLowerCase() + f.slice(i); });
+    if (op === "FROM") { const img = w.slice(1).find((x) => !x.startsWith("--")) ?? ""; if (img.includes("$")) bad.push(img); }
+    const srcs = op === "COPY" || op === "ADD" ? flags.filter((f) => f.startsWith("--from=")).map((f) => f.slice(7))
+      : op === "RUN" ? flags.filter((f) => f.startsWith("--mount=")).flatMap((f) => f.slice(8).split(",").filter((kv) => kv.toLowerCase().startsWith("from=")).map((kv) => kv.slice(5))) : [];
+    for (const src of srcs) if (src.includes("$") || !(/^\d+$/.test(src) || stages.includes(src.toLowerCase()) || /@sha256:[0-9a-f]{64}$/.test(src))) bad.push(src);
+  }
+  return bad;
+}
 
 /**
  * What the caller (the compiler) still lets this module reach of the root stack before its kernel routes exist, from its
@@ -104,13 +192,15 @@ export function ownSecrets(def: Dict): string[] {
  * Validates a module's `services:` (and `board_env`, `secrets.state`, `privileged`) and returns its compose contributions:
  * services keyed `<module>-<svc>` (the old name stays a network alias), networks, secret files, additions to root services
  * (`roots`: environment, secrets and networks added to root services) and the data dirs to create.
- * ctx.local: the module comes from a local-path marketplace source (only those may build). ctx.rootServices, rootNetworks,
+ * Builds: an official module's on the host (its own folder in the product); an instance module's (ctx.instance) and a
+ * marketplace module's (ctx.remote: its repository, commit and folder, and the build inputs the owner saved) in a build
+ * box, never on the host. ctx.rootServices, rootNetworks,
  * rootSecrets: the root compose's, which a module reaches only through ctx.legacy. ctx.writes: the module's source writers
  * (warehouse.sources, compiler/warehouse.ts), service to schema: each gets its login secret as WAREHOUSE_PASSWORD_FILE (that
  * service alone) and the warehouse's `sources` network.
  */
-export function generateCompose(name: string, def: Dict, ctx: { root: string; local: boolean; remoteMcp?: string; rootServices?: string[]; rootNetworks?: string[]; rootSecrets?: string[]; legacy?: Legacy; writes?: Record<string, string>; workDir?: string; settings?: Dict }): Generated {
-  const out: Generated = { services: {}, networks: {}, secrets: {}, roots: {}, dataDirs: [], stateDirs: [], shares: [] };
+export function generateCompose(name: string, def: Dict, ctx: { root: string; instance?: { dir: string; builder: string }; remote?: { url: string; path: string; sha: string; builder: string; inputs: Record<string, string> }; remoteMcp?: string; rootServices?: string[]; rootNetworks?: string[]; rootSecrets?: string[]; legacy?: Legacy; writes?: Record<string, string>; workDir?: string; settings?: Dict }): Generated {
+  const out: Generated = { services: {}, networks: {}, secrets: {}, roots: {}, dataDirs: [], stateDirs: [], shares: [], localBuilds: [] };
   const svcs = def.services;
   const where = (f: string) => `${name}: ${f}`;
   const privileged = def.privileged == null ? [] : strings(def.privileged, where("privileged"));
@@ -182,17 +272,26 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; lo
     const key = composeKey(name, svc);
     const o: Dict = {};
     // Image: the product's remote-mcp for an upstream connection (scripts/compiler/upstream.ts), by digest, or built from a
-    // folder inside the module (local sources only).
+    // folder inside the module.
     if (s.upstream != null) {
       if (s.build != null || s.image != null || !ctx.remoteMcp) fail(`${at("upstream")}: generated from a connection's upstream only`);
       Object.assign(o, { build: ctx.remoteMcp, image: REMOTE_MCP_IMAGE });
     } else if (s.build != null) {
-      if (!ctx.local) fail(`${at("build")}: a module from a remote source needs an image by digest`);
       if (s.image != null) fail(`${at("image")}: a built service names no image (it is aidenhq/${key}:local)`);
-      // `.`: the module's own folder (one image built from more than one of its trees).
-      const b = typeof s.build === "string" && /^\.(\/[\w./-]+)?$/.test(s.build) && noDots(s.build.slice(1)) ? resolve(ctx.root, s.build) : fail(`${at("build")} must be the module's folder or a folder in it (. or ./…)`);
-      if (!(b === ctx.root || b.startsWith(ctx.root + sep)) || !existsSync(join(b, "Dockerfile"))) fail(`${at("build")}: ${s.build} has no Dockerfile in the module`);
-      Object.assign(o, { build: b, image: `aidenhq/${key}:local` });
+      // Code that isn't the product's never builds on the host: a build box builds it from its exact commit
+      // (kernel/src/local-images.ts), and compose runs the tag its content names, never pulled. A marketplace module's runs
+      // only from the source its owner saved (its build folder's content hash): any build of exactly that source, by any builder.
+      if (ctx.remote || ctx.instance) {
+        const b = ctx.remote ? remoteBuild(name, svc, s.build, ctx.root, ctx.remote, ctx.remote.builder) : boxBuild(name, svc, s.build, ctx.root, ctx.instance!.dir, ctx.instance!.builder);
+        if (ctx.remote && ctx.remote.inputs[svc] !== b.hash) fail(`${at("build")}: a marketplace module's service runs only the source you saved, and ${ctx.remote.inputs[svc] ? "this one changed since" : "none is saved"}: install ${name}, or update it, from the Library`);
+        out.localBuilds.push(b);
+        Object.assign(o, { image: b.tag, pull_policy: "never" });
+      } else {
+        // `.`: the module's own folder (one image built from more than one of its trees).
+        const b = typeof s.build === "string" && /^\.(\/[\w./-]+)?$/.test(s.build) && noDots(s.build.slice(1)) ? resolve(ctx.root, s.build) : fail(`${at("build")} must be the module's folder or a folder in it (. or ./…)`);
+        if (!(b === ctx.root || b.startsWith(ctx.root + sep)) || !existsSync(join(b, "Dockerfile"))) fail(`${at("build")}: ${s.build} has no Dockerfile in the module`);
+        Object.assign(o, { build: b, image: `aidenhq/${key}:local` });
+      }
     } else if (typeof s.image === "string" && DIGEST.test(s.image)) o.image = s.image;
     else fail(`${at("image")} must be pinned by digest (name@sha256:…)`);
     const user = s.user ?? "owner";

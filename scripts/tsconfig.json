@@ -15,7 +15,8 @@
       "node"
     ],
     "paths": {
-      "yaml": ["./node_modules/yaml/dist/index.d.ts"]
+      "yaml": ["./node_modules/yaml/dist/index.d.ts"],
+      "@aidenhq/sdk/*": ["../kernel/sdk/src/*.ts"]
     }
   },
   "include": [

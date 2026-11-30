@@ -64,7 +64,7 @@ describe("module apps", () => {
   it("need the host's product checkout, and never go to GitHub without it", async () => {
     const p = product();
     const env = { appsData: `${p.t}/apps`, gitDir: `${p.t}/git2`, orgs: [] };
-    await expect(checkout(env, moduleApp(p.sha))).rejects.toThrow(/product checkout, and none is configured/);
+    await expect(checkout(env, moduleApp(p.sha))).rejects.toThrow(/product checkout \(REPO_DIR\), and none is configured/);
   });
 
   it("are not what exempts a user app: the same repo without module still rejects", async () => {

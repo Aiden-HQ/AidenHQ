@@ -3,7 +3,7 @@
 // for (GET /v1/whoami says module `monitoring`): a forged post files nothing and tells nobody.
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { Caller } from "./aidenhq-sdk/caller.ts";
+import type { Caller } from "@aidenhq/sdk/caller";
 
 export interface Deps {
   serviceKey: string;

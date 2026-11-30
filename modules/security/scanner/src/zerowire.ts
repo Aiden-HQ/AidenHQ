@@ -1,7 +1,7 @@
 // Cloudflare Radar's Zero Wire (briefings on critical CVEs, with what is known about their exploitation) as
 // src_security.zerowire rows, one per briefing. No agent tool reads the whole feed (web_view caps a page at 20 KB), so
 // the scanner keeps it in the warehouse, where Security Watch joins its CVE ids to the findings.
-import { capText, tableDdl, type SourceStore, type Table } from "./source-store.js";
+import { capText, tableDdl, type SourceStore, type Table } from "@aidenhq/sdk/source-store";
 
 export const FEED_URL = "https://radar.cloudflare.com/security/zero-wire/rss";
 

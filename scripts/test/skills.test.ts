@@ -68,5 +68,5 @@ test("a skill's tools must be granted to every agent that lists it", () => {
 test("a local skill longer than agents can read whole is named in the compile's warnings (an official one fails compile: official-modules.test.ts)", () => {
   const warned = (body: string) => compile(product, instance({ skillBody: body })).warnings.filter((w: string) => w.startsWith("acme.nudge"));
   assert.deepEqual(warned("Nudge kindly.\n"), []);
-  assert.match(warned("x".repeat(READING_MAX + 1)).join("\n"), /acme\.nudge \(nudge\/SKILL\.md\): \d+ characters; required reading stays under 10000/);
+  assert.match(warned("x".repeat(READING_MAX + 1)).join("\n"), /acme\.nudge \(nudge\/SKILL\.md\): \d+ characters; required reading stays under 10000 .*references\/<name>\.md/);
 });

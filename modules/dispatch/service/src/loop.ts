@@ -8,7 +8,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { KernelError, type JobView, type Kernel, type Wake } from "./kernel.ts";
 import { buildPrompt, outcome, type Words } from "./prompt.ts";
 import { createAsker } from "./asker.ts";
-import { dataBlock as fence } from "./aidenhq-sdk/fence.ts";
+import { dataBlock as fence } from "@aidenhq/sdk/fence";
 import { createRoutines } from "./routines.ts";
 import { progressTracker } from "./progress.ts";
 import { agentMade, freshWords, moduleMade, ownRequest, redirectNote, speaker, spoke, stripHidden, threadEntries, threadSection, type Agent, type Comment, type Directory, type Issue } from "./thread.ts";

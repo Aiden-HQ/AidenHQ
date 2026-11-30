@@ -7,7 +7,7 @@
 // Lines are built from code-chosen words and ids cleaned to [\w.:@/-], never from manifest prose, because they are shown on
 // the owner's card and in the apply log.
 import { ownSecrets } from "./services.ts";
-import { forksOf, marketplacesOf, OFFICIAL, OFFICIAL_URL } from "./sources.ts";
+import { forksOf, marketplacesOf, OFFICIAL, OFFICIAL_URL, pinsOf } from "./sources.ts";
 import { heir } from "../../kernel/src/successor.ts";
 
 type Dict = Record<string, unknown>;
@@ -483,8 +483,9 @@ export const authorityLines = (diffs: ModuleDiff[]) => diffs.flatMap((d) => d.ch
 /**
  * What a change does to skills, for the reviewer (a shared skill can steer every agent that lists it through tools it already
  * holds): each changed skill (a file under `modules/<m>/skills/<name>/`) with the agents that enable it after the change and the
- * files beside its SKILL.md (code), then each agent's effective list that gains or loses a skill. `before` and `after` are the
- * compiled effective lists (agent key → skill ids) on either side.
+ * files beside its SKILL.md (code: anything but SKILL.md and a `references/<name>.md`, the one place a skill's detail may go),
+ * then each agent's effective list that gains or loses a skill. `before` and `after` are the compiled effective lists (agent
+ * key → skill ids) on either side.
  */
 export function skillLines(a: { files: string[]; before: Record<string, string[]>; after: Record<string, string[]> }): string[] {
   const changed = new Map<string, Set<string>>();
@@ -496,7 +497,7 @@ export function skillLines(a: { files: string[]; before: Record<string, string[]
   for (const [skill, files] of [...changed].sort(([x], [y]) => x.localeCompare(y))) {
     const by = Object.keys(a.after).filter((k) => a.after[k]!.includes(skill)).sort();
     lines.push(`skill ${skill} changed; enabled by ${by.length ? `agent ${by.join(", ")}` : "no agent"} (review)`);
-    const code = [...files].filter((f) => f !== "SKILL.md").length;
+    const code = [...files].filter((f) => f !== "SKILL.md" && !/^references\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.md$/.test(f)).length;
     if (code) lines.push(`skill ${skill} has code: ${code} files besides SKILL.md (review)`);
   }
   for (const k of [...new Set([...Object.keys(a.before), ...Object.keys(a.after)])].sort()) {
@@ -662,5 +663,28 @@ export function forkChanges(base: Dict, head: Dict): ModuleDiff[] {
     else if (was.branch !== k.branch || was.upstream_pr !== k.upstream_pr) add(k.target, "fork branch or upstream_pr changes", false);
   }
   for (const k of b) if (!h.some((x) => x.target === k.target)) add(k.target, "fork → official", false);
+  return out;
+}
+
+/**
+ * The line for a marketplace module's service source the owner saves: the exact build input it runs (its build folder's
+ * content hash at that commit), built in a build box by whichever builder the product pins. One text for the apply card and
+ * the Library's install plan (kernel/src/library-plan.ts).
+ */
+export const inputLine = (svc: string, hash: string, sha: string) => `service ${id(svc)}: builds and runs source ${hash.slice(0, 12)} from its commit ${sha.slice(0, 12)}, in a build box`;
+
+/**
+ * instance.yaml source changes: each marketplace module service's saved build input (`modules: - { inputs }`) that is new or
+ * different is code that will run, so the owner's (after the reviewer), whoever files it. A dropped one is no line: the module
+ * then fails to compile until one is saved.
+ */
+export function inputChanges(base: Dict, head: Dict): ModuleDiff[] {
+  const was = new Map(pinsOf(base).map((p) => [`${p.name}@${p.marketplace}`, p.inputs ?? {}]));
+  const out: ModuleDiff[] = [];
+  for (const p of pinsOf(head)) {
+    const before = was.get(`${p.name}@${p.marketplace}`) ?? {};
+    const changes: Change[] = Object.entries(p.inputs ?? {}).filter(([svc, h]) => before[svc] !== h).map(([svc, h]) => ({ what: inputLine(svc, h, p.sha), owner: true, ownerOnly: true }));
+    if (changes.length) out.push({ module: p.name, changes, code: false });
+  }
   return out;
 }

@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { itemRow, syncOrg, syncPass } from "../src/sources.js";
-import type { SourceStore } from "../src/source-store.js";
+import { itemRow, syncEmails, syncOrg, syncPass } from "../src/sources.js";
+import type { SourceStore } from "@aidenhq/sdk/source-store";
 
 // The writer side against a fake store: what lands, and with which baseline flag (the SQL itself was smoke-run on postgres:17).
 function fakeStore() {
@@ -235,4 +235,73 @@ it("src_github: an org records its own scope row before its first request, so an
   await syncPass(store, failing, [], { info: () => {}, warn: () => {} } as any)();
   expect(retired).toEqual([{ source: "github", scope: "org:acme", error: null, status: "retired" }]);
   expect(deleted).toEqual(["org:acme"]);
+});
+
+it("src_github emails: the public profile email, else a commit address in the configured orgs; noreply and renamed logins never stored; weekly", async () => {
+  const { store, writes, scopes } = fakeStore();
+  (store as any).pool.query = async () => ({ rows: [{ user_id: "1", handle: "ann" }, { user_id: "2", handle: "bob" }, { user_id: "3", handle: "cy" }, { user_id: "4", handle: "di" }, { user_id: "5", handle: "ed" }] });
+  const searches: string[] = [];
+  const gh = {
+    request: async (_o: string, _m: string, path: string) => {
+      if (path.startsWith("/users/")) {
+        const h = path.slice(7);
+        return { id: h === "ed" ? 99 : { ann: 1, bob: 2, cy: 3, di: 4 }[h], email: h === "ann" ? "Ann@Corp.com" : h === "di" ? "1+di@users.noreply.github.com" : h === "ed" ? "ed@evil.io" : null };
+      }
+      const q = decodeURIComponent(path);
+      searches.push(q);
+      const commit = (email: string) => ({ commit: { author: { email } } });
+      return { items: q.includes("author:bob") ? [commit("no-reply@aidenhq.ai"), commit("bob@work.io")] : q.includes("author:di") ? [commit("di@x.org")] : [commit("cy@users.noreply.github.com")] };
+    },
+  };
+  await syncEmails(store, gh as any, ["o", "p"], Date.parse("2026-11-30T00:00:00Z"));
+  expect(writes.map((w) => w.row)).toEqual([{ user_id: "1", email: "ann@corp.com" }, { user_id: "2", email: "bob@work.io" }, { user_id: "4", email: "di@x.org" }]);
+  expect(searches[0]).toContain("author:bob user:o user:p");
+  expect(scopes.get("emails")?.cursor).toBe("done:2026-11-30T00:00:00.000Z");
+  writes.length = 0;
+  expect(await syncEmails(store, gh as any, ["o"], Date.parse("2026-12-02T00:00:00Z"))).toBe(0); // within the week
+  expect(writes).toEqual([]);
+});
+
+it("src_github emails: a pass that runs out of time keeps the round open at its place, and its requests inherit the deadline", async () => {
+  const people = [{ user_id: "1", handle: "ann" }, { user_id: "2", handle: "bob" }, { user_id: "3", handle: "cy" }];
+  const { store, writes, scopes } = fakeStore();
+  const afterParam = (params: any[]) => Number(params[0]);
+  (store as any).pool.query = async (_sql: string, params: any[]) => ({ rows: people.filter((p) => Number(p.user_id) > afterParam(params)) });
+  const ids: Record<string, number> = { ann: 1, bob: 2, cy: 3 };
+  const deadlines: (number | undefined)[] = [];
+  let clock = Date.parse("2026-11-30T00:00:00Z");
+  const gh = {
+    request: async (_o: string, _m: string, path: string, _b?: unknown, o?: { deadline?: number }) => {
+      deadlines.push(o?.deadline);
+      clock += 1000; // every read costs the pass a second
+      if (path.startsWith("/users/")) return { id: ids[path.slice(7)], email: path === "/users/bob" ? "bob@work.io" : null };
+      return { items: [] };
+    },
+  };
+  const realNow = Date.now;
+  Date.now = () => clock;
+  try {
+    // A two-second budget reads one person (two reads), then yields: the cursor holds the round's place, never `done:`.
+    const byTwo = Date.parse("2026-11-30T00:00:02Z");
+    expect(await syncEmails(store, gh as any, ["o"], Date.parse("2026-11-30T00:00:00Z"), undefined, byTwo)).toBe(0);
+    expect(scopes.get("emails")?.cursor).toBe("after:1");
+    expect(deadlines).toEqual([byTwo, byTwo]);
+    expect(writes).toEqual([]);
+    // A budget spent before its first person leaves the round exactly where it was: not `done:`, so the round stays open.
+    const spent = Date.parse("2026-12-01T00:00:00Z");
+    clock = spent;
+    await syncEmails(store, gh as any, ["o"], spent, undefined, spent);
+    expect(scopes.get("emails")?.cursor).toBe("after:1");
+    expect(writes).toEqual([]);
+  } finally {
+    Date.now = realNow;
+  }
+  // The next pass resumes after that person, not from the top, and a list read to its end closes the round.
+  clock = Date.parse("2026-11-30T00:15:00Z");
+  const asked: string[] = [];
+  gh.request = async (_o: string, _m: string, path: string) => (asked.push(path), path.startsWith("/users/") ? { id: ids[path.slice(7)], email: path === "/users/bob" ? "bob@work.io" : null } : { items: [] });
+  await syncEmails(store, gh as any, ["o"], Date.parse("2026-11-30T00:15:00Z"));
+  expect(asked[0]).toBe("/users/bob");
+  expect(writes.map((w) => w.row)).toEqual([{ user_id: "2", email: "bob@work.io" }]);
+  expect(scopes.get("emails")?.cursor).toBe("done:2026-11-30T00:15:00.000Z");
 });

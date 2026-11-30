@@ -12,7 +12,8 @@ transport for owner-channel's notify, and reviewed posting.
 Board, Settings, Slack (`#/setup/slack`). The page shows two options side by side:
 
 - **Read Slack as you** (about a minute): your organisation's app, or one AidenHQ makes for you from a pasted Slack App
-  Configuration Token (`apps.manifest.create`; the token is used once and never kept), then Connect.
+  Configuration Token (`apps.manifest.create`; the token is used once and never kept), then Connect. The app declares
+  `chat:write` for `slack_send_message_draft`; Connect pre-selects the reads, and granting that scope is yours to tick.
 - **Slack with Aiden's bot (recommended)** (about five minutes). What it adds over the basic option: live triage and 📌
   tasks, the `src_slack` warehouse, the bot DM, channel binding and summoning. The basic option has none of them: the same app with the bot, Socket Mode and events (made, or added to
   the app made for the sign-in; beside an organisation's sign-in it is your own app). Install it on its page in Slack,
@@ -63,7 +64,8 @@ summon path). slack-live is the Slack side of the contract:
   again. Writes go to one workspace, never several, and must name it with `workspace`: a filed approval then lands where the owner
   saw it even if the primary moved since. Reads such as
   `slack_search_public`, `slack_read_channel`, `slack_read_thread`; write
-  `slack_send_message_draft` (needs the `chat:write` user scope: without it a call asks the owner for the scope, rather than
+  `slack_send_message_draft` (needs the `chat:write` user scope: the basic app declares it, Connect pre-selects the reads only,
+  and an owner who wants drafts saved as them ticks `chat:write` there, so without it a call asks for the scope rather than
   saying Slack doesn't offer the tool); destructive (reviewed, named grants only) `slack_send_message`, `slack_schedule_message`,
   `slack_add_reaction`, `slack_create_canvas` and others.
 - `slack_live` (advanced): read `slack_owner` (the paired account, else the sign-in's), `slack_channel_context`; write `slack_post` and

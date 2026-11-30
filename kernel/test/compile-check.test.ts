@@ -287,6 +287,12 @@ test("the instance is compiled with the pin the bump writes, not the one it has 
   // And a distinct `pin` is honoured (a fork case: the pin stays while another tree is asked about).
   await check({ product: two, pin: one });
   assert.equal(seen, one);
+  // The planner's pin move brings its commit's own instance.yaml (a release move changes `release:` with the pin): compiled whole.
+  let release;
+  const whole = createCompileCheck({ repo: dir, main: async () => ({ base: git(bare, "rev-parse", "main") }), tree: checkoutTree(bare), inputs: { configDir: project, dataDir: join(inst, "data"), secretsDir: join(inst, "secrets") },
+    run: async (o) => { const y = YAML.parse(readFileSync(join(o.instanceDir, "instance.yaml"), "utf8")); seen = y.product; release = y.release; return { ok: true }; } });
+  await whole({ product: two, pin: two, instance: git(bare, "rev-parse", "main"), instanceYaml: YAML.stringify({ product: two, release: { name: "v9" }, modules: [] }) });
+  assert.deepEqual([seen, release], [two, { name: "v9" }]);
 });
 
 test("a refusal that merely names TLS or SSL is the target's verdict, not a network failure", async () => {

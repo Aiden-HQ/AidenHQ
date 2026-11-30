@@ -71,9 +71,11 @@ export function routinePlan(key: string, r: Obj, agentId: string, hasSecret: (na
   let webhook;
   if (r.webhook) {
     if (r.tier === "local") throw new Error(`routine ${key}: a local routine can't have a webhook`);
-    if (r.secrets_prefix != null && !/^[a-z0-9_]+$/.test(r.secrets_prefix)) throw new Error(`routine ${key}: secrets_prefix must be lowercase letters, digits and _`);
-    // Secret files: <secrets_prefix>_url / _secret (default meeting_webhook, the transcript watcher).
-    webhook = { label: r.secrets_prefix ? `${key} webhook` : "transcript watcher", secret: hasSecret(`${r.secrets_prefix ?? "meeting_webhook"}_secret`) };
+    // Secret files: <webhook_secrets>_url / _secret, named by compile from the routine's module and key (modules.ts webhookSecrets).
+    if (!/^[a-z0-9_]+_webhook$/.test(String(r.webhook_secrets ?? ""))) throw new Error(`routine ${key}: its webhook has no compiled secret name`);
+    // Labelled by its secret name: a trigger whose secret files move is a new trigger, so a rollback still finds the old one
+    // (and the files it signs with) as it left them.
+    webhook = { label: String(r.webhook_secrets), secret: hasSecret(`${r.webhook_secrets}_secret`) };
   }
   const body = {
     title: r.title,

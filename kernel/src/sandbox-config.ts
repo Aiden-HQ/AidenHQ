@@ -24,6 +24,8 @@ export function sandboxConfig(env: (k: string) => string | undefined = (k) => pr
     stateDir,
     logsDir: join(stateDir, "logs"),
     secretsDir: secrets,
+    instanceDir: expand(env("AIDENHQ_INSTANCE_DIR") ?? "~/aidenhq-instance"),
+    sourcesDir: expand(env("AIDENHQ_SOURCES_DIR") ?? "~/.cache/aidenhq/sources"),
     enginesFile: join(configDir, "engines.json"),
     gatewayUrl: y.gateway?.url ?? "http://127.0.0.1:8201",
     boxGatewayUrl: "http://10.231.2.1:8200",

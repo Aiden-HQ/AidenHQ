@@ -1,7 +1,7 @@
 // The owner's GitHub client (src/client.ts) over a fake GitHub: the real limiter, typed needs and footer-free transport, with
 // a fixed sign-in. A fake may answer a real Response or a bare { status, json } (turned into one here).
 import { createAccess, type AppSource, type GitHubAccess } from "../src/client.js";
-import type { Auth } from "../src/vendor/oauth.js";
+import type { Auth } from "@aidenhq/sdk/vendor/oauth";
 
 export const ownerAuth = (token = "gho_owner"): Auth => {
   let state: "ok" | "expired" = "ok";

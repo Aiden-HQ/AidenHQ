@@ -12,7 +12,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import pino from "pino";
 import { afterAll, beforeAll, expect, it } from "bun:test";
 import { slackAnswer } from "../src/slack.js";
-import { SIGNED_IN } from "../src/vendor/needs.js";
+import { SIGNED_IN } from "@aidenhq/sdk/vendor/needs";
 import { adoptTokenFile, workspaces } from "../src/workspaces.js";
 
 const TEAMS: Record<string, { team_id: string; user_id: string; team: string; url: string }> = {

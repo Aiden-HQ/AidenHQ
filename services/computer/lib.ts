@@ -17,7 +17,7 @@ export interface Box { busy: number; lastUsed: number; agentId?: string }
  * A job's box record (see Jobs). A kernel job's box is leased to one job at a time: `job` and `gen` (the lease generation,
  * bumped at every lease) bind it, so a late renew or release of an earlier job never touches its successor's lease. Between
  * its task's jobs the box is parked (`parked`: when): no job, no token, kept warm for the task's next job when that job's box
- * would be the same (`compat`, compatKey).
+ * would be the same (`compat`, compatKey). A check's or a build's box (`check`: its id) is one run's, destroyed on release.
  */
 export interface JobRec { container: string; agentId?: string; issueId?: string; identifier?: string; workspace?: string; codexHome?: string; kernel?: boolean; check?: string; tokenHash?: string; roles?: string[]; leaseUntil: number; job?: string; gen?: number; compat?: string; parked?: number; retired?: boolean; standing?: boolean; leases?: LeaseRec[] }
 /**
@@ -328,15 +328,33 @@ export function jobFolder(given: unknown, root: string, name: string) {
 /** The commit-msg hook every box commit passes through: the AidenHQ trailer is on the message before any commit sha exists to bind. */
 export const COMMIT_MSG_HOOK = '#!/bin/sh\nexec git interpret-trailers --in-place --if-exists addIfDifferent --trailer "Co-authored-by: AidenHQ ${AIDENHQ_AGENT_NAME} <noreply@aidenhq.ai>" "$1"\n';
 
+/** Where each compiled engine tree's folders are (compile's engineEntries `tree`), and the shape of a module's path in it. */
+const ENGINE_TREES: Record<string, RegExp> = { product: /^modules\/[a-z0-9-]+$/, instance: /^modules\/[a-z0-9-]+$/, sources: /^trees\/[0-9a-f]{40}-[0-9a-f]+(\/[\w.-]+)*$/ };
+/**
+ * A job's engine folder on the host (mounted read-only at /opt/aidenhq/engine), from its compiled entry (config/engines.json): the
+ * module's folder in the tree it is applied from: the product checkout, the instance checkout at the applied commit (a local
+ * module), or a marketplace module's pinned tree in the sources cache. Only the product's own engine that calls its vendor
+ * itself (engine-claude, no `gateway: true`) may have the owner's Claude login. A refusal is a 400.
+ */
+export function engineFolder(engine: string, entry: { box?: unknown; tree?: unknown; dir?: unknown; gateway?: unknown } | undefined, roots: { product: string; instance?: string; sources?: string }, claudeLogin: boolean): string {
+  const no = (msg: string): never => { throw Object.assign(new Error(msg), { status: 400 }); };
+  const tree = String(entry?.tree ?? "");
+  if (entry?.box !== true || typeof entry.dir !== "string" || !Object.hasOwn(ENGINE_TREES, tree) || !ENGINE_TREES[tree]!.test(entry.dir) || entry.dir.split("/").includes("..")) no(`engine ${engine} doesn't run in a box (config/engines.json)`);
+  if (claudeLogin && !(tree === "product" && entry!.gateway !== true)) no(`engine ${engine} may not have the owner's Claude login: only the product's own engine that calls its vendor itself does`);
+  const root = roots[tree as keyof typeof roots];
+  if (!root) no(`engine ${engine}: the launcher doesn't know where its ${tree} tree is`);
+  return path.join(root!, entry!.dir as string);
+}
+
 /**
  * A job box's bind mounts. The guard hooks folder is made here, as the launcher's user: a missing bind source
  * is created by Docker as root, and a hook then can't be written into it (EACCES on every repo command).
  */
-export function jobMounts({ resolvConf, workspace, outDir, codexHome, runnerWork, repo, engineDir, roles = [] }: { resolvConf: string; workspace: string; outDir: string; codexHome: string; runnerWork: string; repo: string; engineDir: string; roles?: string[] }) {
+export function jobMounts({ resolvConf, workspace, outDir, codexHome, runnerWork, repo, engineDir, roles = [] }: { resolvConf: string; workspace: string; outDir: string; codexHome: string; runnerWork: string; repo: string; /** engineFolder's */ engineDir: string; roles?: string[] }) {
   const hooks = guardHooks(runnerWork);
   // `repo-checkout` is in the box only for a job frozen with its role: a command the box can't use is a dead end.
   const checkout = mayCheckout({ roles }) ? [`${path.join(repo, "services/computer/images/agent-base/repo-checkout")}:/usr/local/bin/repo-checkout:ro`] : [];
-  return [...checkout, `${resolvConf}:/etc/resolv.conf:ro`, `${workspace}:/workspace`, `${outDir}:/aidenhq-out`, `${codexHome}:/codex-home`, `${hooks}:/opt/aidenhq/hooks:ro`, `${path.join(repo, engineDir)}:/opt/aidenhq/engine:ro`, `${npmCacheDir(runnerWork)}:${NPM_CACHE}`];
+  return [...checkout, `${resolvConf}:/etc/resolv.conf:ro`, `${workspace}:/workspace`, `${outDir}:/aidenhq-out`, `${codexHome}:/codex-home`, `${hooks}:/opt/aidenhq/hooks:ro`, `${engineDir}:/opt/aidenhq/engine:ro`, `${npmCacheDir(runnerWork)}:${NPM_CACHE}`];
 }
 
 /**
@@ -345,9 +363,9 @@ export function jobMounts({ resolvConf, workspace, outDir, codexHome, runnerWork
  * Never another task's folder, the secrets dir, the data dir or the Docker socket. Made here as the launcher's user (Docker
  * would make a missing bind source as root).
  */
-export function standingMounts({ resolvConf, sessionsDir, outDir, stateDir, runnerWork, repo, engineDir }: { resolvConf: string; sessionsDir: string; outDir: string; stateDir: string; runnerWork: string; repo: string; engineDir: string }) {
+export function standingMounts({ resolvConf, sessionsDir, outDir, stateDir, runnerWork, engineDir }: { resolvConf: string; sessionsDir: string; outDir: string; stateDir: string; runnerWork: string; engineDir: string }) {
   for (const d of [sessionsDir, outDir, stateDir]) mkdirSync(d, { recursive: true });
-  return [`${resolvConf}:/etc/resolv.conf:ro`, `${sessionsDir}:/sessions`, `${outDir}:/aidenhq-out`, `${stateDir}:/engine-state`, `${guardHooks(runnerWork)}:/opt/aidenhq/hooks:ro`, `${path.join(repo, engineDir)}:/opt/aidenhq/engine:ro`, `${npmCacheDir(runnerWork)}:${NPM_CACHE}`];
+  return [`${resolvConf}:/etc/resolv.conf:ro`, `${sessionsDir}:/sessions`, `${outDir}:/aidenhq-out`, `${stateDir}:/engine-state`, `${guardHooks(runnerWork)}:/opt/aidenhq/hooks:ro`, `${engineDir}:/opt/aidenhq/engine:ro`, `${npmCacheDir(runnerWork)}:${NPM_CACHE}`];
 }
 
 /** The guard hooks folder and the shared npm cache, made as the launcher's user. */
@@ -430,6 +448,8 @@ export function reapLapsed(jobs: Jobs, now = Date.now()) {
 export const JOB_ROUTES = ["/job", "/job/renew", "/job/release"];
 /** The kernel's check boxes (kernel/src/checkbox.ts): only launcher_kernel_key opens it; /job/release ends one. */
 export const CHECK_ROUTES = ["/check"];
+/** The kernel's build boxes (kernel/src/local-images.ts, services/computer/builder.ts): only launcher_kernel_key opens it; /job/release ends one. */
+export const BUILD_ROUTES = ["/build"];
 /** The claude box on demand (the model step's Claude sign-in, modules/models-claude): only launcher_kernel_key opens it. */
 export const CLAUDE_ROUTES = ["/claude/start"];
 
@@ -472,12 +492,12 @@ export function checkMounts({ resolvConf, workspace, out, readOnly, supplyChain 
 }
 
 /**
- * Whether a control call's bearer opens its route: the kernel's key the job and check routes, the board's progress key only
+ * Whether a control call's bearer opens its route: the kernel's key the job, check and build routes, the board's progress key only
  * /progress. Nothing else is a route. An empty secret is no key.
  */
 export function controlAllowed(bearer: string | undefined, method: string | undefined, url: string | undefined, { kernel, progress }: { kernel?: string; progress?: string }) {
   if (method !== "POST" || !bearer) return false;
-  if ([...JOB_ROUTES, ...CHECK_ROUTES, ...CLAUDE_ROUTES].includes(url as string)) return Boolean(kernel) && bearer === kernel;
+  if ([...JOB_ROUTES, ...CHECK_ROUTES, ...BUILD_ROUTES, ...CLAUDE_ROUTES].includes(url as string)) return Boolean(kernel) && bearer === kernel;
   return url === "/progress" && Boolean(progress) && bearer === progress;
 }
 

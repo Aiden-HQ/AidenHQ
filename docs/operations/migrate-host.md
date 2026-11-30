@@ -129,10 +129,10 @@ Everything else is Tailscale-only. `ops/vm/setup.sh` (step 3.2) sets up the publ
 - **Which interface is public.** It is `AIDENHQ_PUBLIC_IF`, from the environment or the checkout's `.env`. When that
   is unset, it is the default-route interface, whatever its address: the rule fails closed. `AIDENHQ_PUBLIC_IF=none` is
   the opt-out, only for a LAN-only VM. Setup warns whenever it installs no rule.
-- **SSH: keys only.** A drop-in, `/etc/ssh/sshd_config.d/00-aidenhq.conf`, sets `PasswordAuthentication no`,
-  `KbdInteractiveAuthentication no` and `PermitRootLogin no`. Setup skips it with a warning while `<you>` has no
+- **SSH: keys only.** A drop-in, `/etc/ssh/sshd_config.d/00-aidenhq.conf`, sets `PasswordAuthentication no` and
+  `KbdInteractiveAuthentication no`; root login stays as the host has it. Setup skips it with a warning while `<you>` has no
   authorized key, so it can't lock you out.
-- **fail2ban on sshd.** It bans repeated failures for an hour, and never bans the tailnet or loopback.
+- **fail2ban on sshd.** It bans an address for 5 minutes after 30 failures in 10 minutes, and never bans the tailnet or loopback.
 
 Paperclip (3100) and the board (3121, 3122, 3129) publish on `127.0.0.1` by default; the kernel binds 3120 there. **Never publish on `0.0.0.0`
 here:** a LAN-style `compose.override.yaml` or `BOARD_LAN_BIND=0.0.0.0` from the old host must change (step 6). The

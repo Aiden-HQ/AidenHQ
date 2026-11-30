@@ -10,7 +10,7 @@ import YAML from "yaml";
 import { readDigest, productPin, bumpTitle, type Read, type Source } from "./apply.ts";
 import { strayFiles } from "../sdk/src/instance-paths.ts";
 import { applyCard, repoKey } from "./kinds.ts";
-import { authorityLines, diffAll, forkChanges, grantOverrides, marketplaceChanges, moduleInputs, skillLines, withGrantOverrides, type ModuleInput } from "../../scripts/compiler/authority.ts";
+import { authorityLines, diffAll, forkChanges, grantOverrides, inputChanges, marketplaceChanges, moduleInputs, skillLines, withGrantOverrides, type ModuleDiff, type ModuleInput } from "../../scripts/compiler/authority.ts";
 import { effective } from "../../scripts/compiler/release.ts";
 import { hostFetch, libraryAt, officialSides, remoteCodeText, withLibrary, withRemote } from "../../scripts/compiler/sources.ts";
 import { UPDATER, canonical, type Requester } from "./records.ts";
@@ -42,7 +42,7 @@ export function applyParts(s: any): { refusals: string[]; authority: string[]; o
     else if ((m = /^agents\/([a-z0-9][a-z0-9-]*)\/AGENTS\.md$/.exec(f)) && s.base?.[f] === undefined && s.head?.[f] !== undefined && !forked(s, m[1])) refusals.push(`${f} is a module agent's handbook fork, without overrides.agents.${m[1]}.handbook_fork in instance.yaml`);
   }
   const release = standingRelease(parse(s.base?.["instance.yaml"]), parse(s.head?.["instance.yaml"]), s.releaseVerified === true, Boolean(s.pin?.back));
-  const a = authorityArgs(s, release);
+  const a = authorityArgs(s, release, s.local);
   return { refusals, authority: a.authority ?? [], ownerOnly: a.ownerOnly === true };
 }
 
@@ -156,7 +156,7 @@ export function moduleTierState(baseText: string | undefined, headText: string |
     const read = withRemote({ baseInstance: lb, headInstance: lh, ...officialSides(eb, eh, from, to, product, fetch) }, fetch);
     // Each side's agent grants overrides folded into its module defs: the authority diff judges them like module grants.
     const sides = { ...read, baseDefs: withGrantOverrides(read.baseDefs, bi), headDefs: withGrantOverrides(read.headDefs, hi) };
-    return { modules: moduleInputs({ ...sides, always: [] }), marketplaces: [...marketplaceChanges(eb, eh), ...forkChanges(bi, hi)], effective: { base: eb, head: eh }, remote: remoteCodeText(lb, lh, fetch, product) };
+    return { modules: moduleInputs({ ...sides, always: [] }), marketplaces: [...marketplaceChanges(eb, eh), ...forkChanges(bi, hi), ...inputChanges(bi, hi)], effective: { base: eb, head: eh }, remote: remoteCodeText(lb, lh, fetch, product) };
   } catch (err) {
     // A git or tar process that failed or timed out (a fetch that didn't reach the host) is a read to try again; an Error the
     // compiler throws itself (a bad marketplace entry, a name conflict) is the change's own problem.
@@ -182,10 +182,11 @@ export function reviewerFacts(a: { authority?: string[]; release?: string }): st
  * owner changes first, each whole: never cut (a change too large to review is refused by the details cap instead). Each
  * module's `code changes` line folds into one. `release`: the release the owner's auto-updates take (standingRelease): when
  * every change is an official module's, it needs no owner tap. `ownerOnly`: a line brings new authority from foreign code (a
- * marketplace's module, a fork), which the owner decides after the reviewer.
+ * marketplace's module, a fork), which the owner decides after the reviewer. `local`: the local modules the commit itself
+ * changes, read from both instance trees (settings-change.ts applySides).
  */
-export function authorityArgs(st: { modules?: Record<string, ModuleInput>; marketplaces?: ReturnType<typeof marketplaceChanges> }, release?: string): { authority?: string[]; ownerOnly?: true } {
-  const diffs = st.modules ? [...(st.marketplaces ?? []), ...diffAll(st.modules)] : [];
+export function authorityArgs(st: { modules?: Record<string, ModuleInput>; marketplaces?: ReturnType<typeof marketplaceChanges> }, release?: string, local: ModuleDiff[] = []): { authority?: string[]; ownerOnly?: true } {
+  const diffs = [...(st.modules ? [...(st.marketplaces ?? []), ...diffAll(st.modules)] : []), ...local];
   const ownerOnly = diffs.some((d) => d.changes.some((c) => c.ownerOnly));
   const code = diffs.filter((d) => d.changes.some((c) => c.what === "code changes" && !c.owner)).map((d) => d.module);
   const all = authorityLines(diffs.map((d) => ({ ...d, changes: d.changes.filter((c) => !(c.what === "code changes" && !c.owner)) })));
@@ -262,8 +263,11 @@ export type ApplyPlan = {
   /** A raise above the kind's floor (writes.ts): the owner's own card for the identity an agent signs in as. */
   raise?: Raise;
   targets: { diff: string; content: string }; card: Record<string, string>;
-  /** The reviewer's extra input (executor.ts ReviewContext): a pin move's product-commit roll-up. */
-  review?: { productCommits: string };
+  /**
+   * The reviewer's own input (executor.ts ReviewContext): a pin move's product-commit roll-up, and `diff` when the card
+   * summarises a lockfile: the reviewer reads every lockfile change whole (a swapped package or resolved URL is what it catches).
+   */
+  review?: { productCommits?: string; diff?: string };
 };
 export class Refused extends Error {
   status = 422;
@@ -301,10 +305,34 @@ export class Unread extends Error {
   status = 503;
   type = "unavailable";
 }
+/**
+ * The diff as the card and the reviewer read it: each package manager's lockfile section (LOCKFILES, by exact file name: a
+ * broad `*.lock` could be a script a skill runs) becomes one line naming its size,
+ * every other section kept byte for byte, so the code a change brings is always shown whole. The lockfile's bytes are still
+ * bound to the approval (readDigest covers the full read).
+ */
+export const LOCKFILES = new Set(["bun.lock", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "go.sum", "Cargo.lock", "poetry.lock", "uv.lock", "Gemfile.lock", "composer.lock"]);
+export function cardDiff(diff: string): { diff: string; locks: { path: string; added: number; removed: number }[] } {
+  const locks: { path: string; added: number; removed: number }[] = [];
+  const sections = diff.split(/(?=^diff --git )/m);
+  const out = sections.map((sec) => {
+    const path = /^diff --git a\/\S+ b\/(\S+)$/m.exec(sec)?.[1];
+    // Never in a skill or an agent folder: a file there is what an agent reads or runs, whatever its name.
+    if (!path || !LOCKFILES.has(path.split("/").at(-1)!) || /\/(skills|agents)\//.test(path)) return sec;
+    const lines = sec.split("\n"), at = lines.findIndex((l) => l.startsWith("@@"));
+    const body = at < 0 ? [] : lines.slice(at);
+    const added = body.filter((l) => l.startsWith("+")).length, removed = body.filter((l) => l.startsWith("-")).length;
+    locks.push({ path, added, removed });
+    return `${path}: lockfile, +${added} −${removed} lines (not shown; its bytes are bound to this approval)\n`;
+  });
+  return { diff: out.join(""), locks };
+}
 /** The largest diff a card shows: a bigger change is split, never shown in part. */
 export const DIFF_MAX = 60_000;
 /** The largest card details (the diff, the product commits, third-party code): the reviewer reads them whole. */
 export const DETAILS_MAX = 80_000;
+/** The largest reviewer input when the card summarises a lockfile (its details with each lockfile whole): what one review can page through. */
+export const REVIEW_MAX = 500_000;
 
 /**
  * kernel.apply's planner. The requester names the commit (repo, branch, sha); the code host reads it from git (its own copy,
@@ -325,8 +353,13 @@ export function createApplyPlanner(h: {
   verifyRelease(baseText: string, name: string, sha: string): Promise<string | null>;
   /** What the kernel itself says of this commit, shown and reviewed with its diff: a routing experiment's code-made evidence (routing-tune.ts). */
   notes?(sha: string, requester: Requester | undefined, task: string | undefined): string | undefined;
-  /** The compiled effective skill lists at the commit's base and head, and its files with each touched skill folder's (settings-change.ts skillSides). */
-  skills?(c: Read): Promise<{ before: Record<string, string[]>; after: Record<string, string[]>; files: string[]; enabledTexts?: Record<string, string> }>;
+  /**
+   * The compile preflight (compile-check.ts) for a product pin move: does the instance at the commit's base with the commit's
+   * own instance.yaml compile against the pin it moves to? Throws when the check couldn't run (a 503 to file again).
+   */
+  preflight?(o: { product: string; pin: string; instance: string; instanceYaml: string }): Promise<{ ok: boolean; error?: string }>;
+  /** Both sides of the commit (settings-change.ts applySides): the compiled skill lists, its files with each touched skill folder's, and the local modules' authority diffs. */
+  sides?(c: Read): Promise<Sides>;
 }) {
   /**
    * Whether this is the updater's own release move, to exactly the instance.yaml its verification of that release writes.
@@ -356,41 +389,56 @@ export function createApplyPlanner(h: {
     // The updater's same-pin re-apply is an empty commit on the instance's main by design; any other empty commit is refused.
     if (!c.files.length && !reapply) throw new Refused("the commit changes nothing against the instance's main");
     const stray = strayFiles(c.files);
-    if (stray.length) throw new Refused(`it changes files outside the instance config (${stray.join(", ")}). Only instance.yaml, apps.yaml, owner/profile.md, agents/<key>.md, agents/<key>/AGENTS.md (a handbook fork) and a local module's modules/<name>/{module.yaml,agents/<key>/AGENTS.md,skills/<name>/SKILL.md} can be applied; product code and official module handbooks change only upstream, as a product issue`);
+    if (stray.length) throw new Refused(`it changes files outside the instance config and its modules (${stray.join(", ")}). Only instance.yaml, apps.yaml, owner/profile.md, agents/<key>.md, agents/<key>/AGENTS.md (a handbook fork) and a local module's files modules/<name>/… (no hidden files but .dockerignore, no node_modules or dist) can be applied; product code and official module handbooks change only upstream, as a product issue`);
     // The owner's profile is the owner's own save or Aiden's (fleet-admin): never another agent's apply, however filed.
     if (c.files.includes("owner/profile.md") && requester && !(requester.roles ?? []).includes("kernel.fleet-admin")) throw new Refused("owner/profile.md changes only through Aiden (kernel.fleet-admin) or the owner's own save: ask Aiden");
-    if (c.diff.length > DIFF_MAX) throw new Refused(`the diff is too large to review (${c.files.length} files, ${c.diff.length} characters): split the change into smaller ones`);
+    const shown = cardDiff(c.diff).diff;
+    if (shown.length > DIFF_MAX) throw new Refused(`the diff is too large to review (${c.files.length} files, ${shown.length} characters): split the change into smaller ones`);
     const [baseI, headI] = [c.texts.base["instance.yaml"], c.texts.head["instance.yaml"]];
     const bump = await productBump(productPin(baseI), productPin(headI), h.product);
     if (bump && "error" in bump) throw new Refused(bump.error);
     // The updater's own release move, to exactly the instance.yaml its verification writes (which may drop the obsolete
     // `aidenhq` marketplace entry: its only other change).
     const releaseVerified = !eq(parse(baseI)?.release, parse(headI)?.release) && (await updaterMove(requester, baseI, headI));
-    // A product pin move lands alone (the product it moves to compiles the instance on apply; nothing here can compile with it).
+    // A product pin move lands alone: the compile preflight below checks exactly that tree, and nothing else rides with it.
     const alone = ["product", "release", ...(releaseVerified ? ["marketplaces"] : [])];
     if (bump && (c.files.length !== 1 || changedKeys(parse(baseI), parse(headI)).some((k) => !alone.includes(k)))) throw new Refused("a product pin move lands alone: file the other changes in their own commit");
+    // A pin move lands alone, so the base tree with the commit's instance.yaml is exactly what the apply compiles: compiled now
+    // with the target's own compiler, before it is filed (a release move changes `release:` with the pin, so the file goes whole).
+    if (bump && h.preflight) {
+      if (!c.base || headI === undefined) throw new Unread("the commit's base isn't known; try again");
+      const v = await h.preflight({ product: bump.to, pin: bump.to, instance: c.base, instanceYaml: headI }).catch((e: Error) => { throw new Unread(`couldn't compile the instance against ${bump.to.slice(0, 12)} (${String(e?.message ?? e).slice(0, 200)}); try again`); });
+      if (!v.ok) throw new Refused(`the instance doesn't compile against ${bump.to.slice(0, 12)}: ${v.error ?? "the staged compile failed"}`);
+    }
     // The module sides and the skill lines: whenever the change touches instance.yaml or any module folder. Skill lines come from
     // both sides compiled with the running product, so a product pin move (judged by the module authority diff) has none.
     const config = c.files.some((f) => f === "instance.yaml" || f === "apps.yaml" || f.startsWith("modules/") || f.startsWith("agents/"));
+    // Any file checkoutTree reads (owner/ too) can grow the tree past what the next apply can load: the size check below runs
+    // for those, while the module state and skill lines stay with a change to the compiled config.
+    const tree = config || c.files.some((f) => f.startsWith("owner/"));
     const st = { ...(config ? h.modules(baseI, headI) : {}) } as ReturnType<typeof moduleTierState> & { remote?: string };
     // The module side couldn't be read (a fetch or git read that failed): no answer yet, never a refusal, so the caller files again.
     if ("unread" in st && st.unread) throw new Unread(`couldn't read the module changes (${st.modulesError}); try again`);
     // Both sides compiled: a head that doesn't compile is refused here, before it could land on main.
-    const sides = config && !bump && h.skills ? await h.skills(c).catch((e: Error) => { throw new Refused(`it doesn't compile: ${String(e.message).split("\n")[0]!.slice(0, 300)}`); }) : undefined;
+    const sides = tree && !bump && h.sides ? await h.sides(c).catch((e: Error) => { throw new Refused(`it doesn't compile: ${String(e.message).split("\n")[0]!.slice(0, 300)}`); }) : undefined;
     const skills = sides ? skillLines(sides) : [];
     // A local skill an agent starts using: its whole text, for the reviewer (the diff carries it only when the skill itself
     // changed); the details' size limit refuses one too large to review.
-    const enabledText = Object.entries(sides?.enabledTexts ?? {}).map(([id, t]) => `Skill ${id}, newly enabled (its SKILL.md, data):\n${t}`).join("\n\n");
+    const enabledText = Object.entries(sides?.enabledTexts ?? {}).map(([id, t]) => `Skill ${id}, newly enabled (its SKILL.md and references, data):\n${t}`).join("\n\n");
     const notes = h.notes?.(a.sha, requester, task);
     // The routing learning loop's commit: only instance.yaml's teams may move (the rules refuse anything else).
     if (notes && (c.files.length !== 1 || c.files[0] !== "instance.yaml" || changedKeys(parse(baseI), parse(headI)).some((k) => k !== "teams"))) throw new Refused("a routing change moves only instance.yaml's teams");
-    const { refusals, authority: modules, ownerOnly } = applyParts({ files: c.files, base: c.texts.base, head: c.texts.head, pin: bump ? { forward: bump.forward, back: bump.back } : null, routingTune: Boolean(notes), releaseVerified, ...st });
+    const { refusals, authority: modules, ownerOnly } = applyParts({ files: c.files, base: c.texts.base, head: c.texts.head, pin: bump ? { forward: bump.forward, back: bump.back } : null, routingTune: Boolean(notes), releaseVerified, ...st, local: sides?.local ?? [] });
     if (refusals.length) throw new Refused(refusals.join("; "));
     const authority = [...modules, ...skills];
     const release = standingRelease(parse(baseI), parse(headI), releaseVerified, Boolean(bump && bump.back));
     const full = { repo, branch: a.branch, sha: a.sha, files: c.files, ...(authority.length ? { authority } : {}), ...(release ? { release } : {}), ...(reapply ? { reapply: true } : {}) };
     const commits = bump ? productCommits(bump) : "";
-    const details = [notes, c.diff, commits, reviewerFacts(full), st.remote, enabledText].filter(Boolean).join("\n\n");
+    const details = [notes, shown, commits, reviewerFacts(full), st.remote, enabledText].filter(Boolean).join("\n\n");
+    // The card shows a lockfile as one line; the reviewer reads the same details with the whole diff, last, so code's facts
+    // never page out behind a long lockfile.
+    const reviewed = shown === c.diff ? undefined : [notes, commits, reviewerFacts(full), st.remote, enabledText, c.diff].filter(Boolean).join("\n\n");
+    if (reviewed && reviewed.length > REVIEW_MAX) throw new Refused(`the change is too large to review (${reviewed.length} characters with its lockfiles whole): split it into smaller ones`);
     if (details.length > DETAILS_MAX) throw new Refused(`the change is too large to review (${details.length} characters with the commits and code it brings): split it into smaller ones`);
     const identity = testUserIdentity(baseI, headI);
     // New authority from foreign code is the owner's after the reviewer (computeTier's owner raise); it joins the identity raise.
@@ -401,11 +449,13 @@ export function createApplyPlanner(h: {
       args: full, targets: { diff: createHash("sha256").update(details).digest("hex"), content: readDigest(c) }, card: card as unknown as Record<string, string>,
       ...(raise ? { raise } : {}),
       // The reviewer reads the roll-up as its own field, never as part of the change (issue #1639).
-      ...(commits ? { review: { productCommits: commits } } : {}),
+      ...(commits || reviewed ? { review: { ...(commits ? { productCommits: commits } : {}), ...(reviewed ? { diff: reviewed } : {}) } } : {}),
     };
   };
 }
 export type ApplyPlanner = ReturnType<typeof createApplyPlanner>;
+/** What applySides reads of a commit's two sides. */
+export type Sides = { before: Record<string, string[]>; after: Record<string, string[]>; files: string[]; enabledTexts?: Record<string, string>; local?: ModuleDiff[] };
 
 const git = (repo: string, args: string[]) =>
   new Promise<string>((resolve, reject) => execFile("git", ["-C", repo, ...args], { maxBuffer: 16 * 1024 * 1024, timeout: 120_000 }, (err, out, errOut) => (err ? reject(new Error(`git ${args[0]}: ${String(errOut || err.message).trim().slice(0, 300)}`)) : resolve(String(out).trim()))));
@@ -420,11 +470,12 @@ export const hostProduct = (repo: string): ProductGit => ({
 });
 
 /** The planner on this host: the code host's read and the product checkout. */
-export function hostPlanner({ repo, instanceRepo, read, verifyRelease, notes, skills }: {
+export function hostPlanner({ repo, instanceRepo, read, verifyRelease, notes, sides, preflight }: {
   repo: string; instanceRepo: () => string | undefined; read: (s: Source) => Promise<Read>;
   verifyRelease: (baseText: string, name: string, sha: string) => Promise<string | null>;
   notes?: (sha: string, requester: Requester | undefined, task: string | undefined) => string | undefined;
-  skills?: (c: Read) => Promise<{ before: Record<string, string[]>; after: Record<string, string[]>; files: string[]; enabledTexts?: Record<string, string> }>;
+  sides?: (c: Read) => Promise<Sides>;
+  preflight?: (o: { product: string; pin: string; instance: string; instanceYaml: string }) => Promise<{ ok: boolean; error?: string }>;
 }): ApplyPlanner {
-  return createApplyPlanner({ instanceRepo, read, notes, skills, product: hostProduct(repo), modules: (b, h) => moduleTierState(b, h, repo), verifyRelease });
+  return createApplyPlanner({ instanceRepo, read, notes, sides, preflight, product: hostProduct(repo), modules: (b, h) => moduleTierState(b, h, repo), verifyRelease });
 }

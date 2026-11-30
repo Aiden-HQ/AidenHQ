@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { timingSafeEqual } from "node:crypto";
-import { SourceStore } from "./source-store.ts";
+import { SourceStore } from "@aidenhq/sdk/source-store";
 import { STATUSES, SEARCH_MODEL, SEARCH_THRESHOLD, createSearch, embeddingsReady, gatewayModels, type Issue } from "./search.ts";
 
 const env = (k: string, d = "") => process.env[k] || d;

@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { FENCE_CLOSE, FENCE_OPEN } from "./aidenhq-sdk/fence.js";
+import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/sdk/fence";
 import type { KernelAuth } from "./kernel-auth.js";
 import { ChangeSchema } from "./settings-change.js";
 import type { SetupFlowPoint } from "./setup-flows.js";

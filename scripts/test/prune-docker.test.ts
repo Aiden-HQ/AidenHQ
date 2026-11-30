@@ -689,7 +689,7 @@ test("both image prunes skip the computer images, which the browser Dockerfile l
   }
   assert.match(readFileSync(join(repo, "services/computer/images/browser/Dockerfile"), "utf8"), /^LABEL aidenhq\.keep=true$/m);
   // Labelled images are never pruned, so an apply removes the superseded ones itself, once its generation is good.
-  assert.match(apply, /retireUnits\n(    #[^\n]*\n)*    timeout -k 30s 5m bash ops\/prune-computer-images\.sh \|\| true/);
+  assert.match(apply, /retireUnits\n(    [^\n]*\n)*?    timeout -k 30s 5m bash ops\/prune-computer-images\.sh "\$GEN_DIR\/local-builds" \|\| true/);
   assert.doesNotMatch(service, /prune-computer-images/);
 });
 

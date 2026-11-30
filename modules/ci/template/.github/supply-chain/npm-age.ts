@@ -55,6 +55,8 @@ export function parseBunLock(text: string): BunLock {
 // release age, nothing that changes where packages come from (registry, scopes, cafile...). Its only other table is `[test]`
 // (bun test's settings, e.g. a preload); nothing outside a table. Compared line by line, comments and blank lines aside.
 export const BUNFIG = ["[install]", "exact = true", "minimumReleaseAge = 604800"];
+// The one name that may skip the age rule: our own package, published from reviewed main (a bunfig may carry this line, nothing else).
+export const AGE_EXEMPT = 'minimumReleaseAgeExcludes = ["@aidenhq/sdk"]';
 export const bunfigProblem = (file: string, text: string | undefined) => {
   if (text === undefined) return `${file}: missing; every bun.lock has a bunfig.toml beside it (${BUNFIG.join("; ")})`;
   const tables = new Map<string, string[]>();
@@ -66,8 +68,8 @@ export const bunfigProblem = (file: string, text: string | undefined) => {
   }
   const bad = [...tables.keys()].filter((t) => t !== "[install]" && t !== "[test]");
   if (bad.length) return `${file}: ${bad.join(", ")}: only [install] and [test] are allowed (another table could change where or what bun installs)`;
-  return JSON.stringify(["[install]", ...(tables.get("[install]") ?? [])]) === JSON.stringify(BUNFIG) ? undefined
-    : `${file}: [install] must be exactly ${BUNFIG.slice(1).join("; ")} (comments aside): another setting could change where or what bun installs`;
+  return JSON.stringify(["[install]", ...(tables.get("[install]") ?? []).filter((l) => l !== AGE_EXEMPT)]) === JSON.stringify(BUNFIG) ? undefined
+    : `${file}: [install] must be exactly ${BUNFIG.slice(1).join("; ")} (comments aside; the one extra line allowed is ${AGE_EXEMPT}): another setting could change where or what bun installs`;
 };
 
 const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
