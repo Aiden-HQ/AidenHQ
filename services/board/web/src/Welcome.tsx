@@ -1,5 +1,5 @@
 // Onboarding. WelcomeGate wraps the app (main.tsx): every board route sits behind the model gate, and a new owner is sent
-// to #/welcome, where the recovery key and organisation screens (when either applies) come first, full screen. Then the
+// to #/welcome, where the organisation screen (when it applies) comes first, full screen. Then the
 // board's own page (Onboarding, in the app shell): start with one teammate, set up with TeammateSetup, everyone else Aiden
 // can bring in, where the team reaches you (with a real test message), and Home on day one.
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -24,7 +24,7 @@ const go = (hash: string) => {
 export function WelcomeGate({ children }: { children: ReactNode }) {
   const [state, setState] = useState<(WelcomeState & { orgs: boolean }) | null>(null);
   const [hash, setHash] = useState(location.hash);
-  // Whether the gate check has answered: #/welcome renders nothing until then, so onboarding never mounts ahead of the recovery key and organisation screens.
+  // Whether the gate check has answered: #/welcome renders nothing until then, so onboarding never mounts ahead of the organisation screen.
   const [checked, setChecked] = useState(false);
   useEffect(() => {
     const on = () => setHash(location.hash);
@@ -71,12 +71,12 @@ const write = (k: string, v: string | null) => { try { if (v === null) sessionSt
 /** Set while this tab finishes onboarding: Home shows "Step 3 of 3" above its getting-started band. */
 export const WELCOME_SESSION = "aidenhq.welcome.home";
 
-type Screen = { kind: "key" } | { kind: "org" } | { kind: "first" } | { kind: "reach" };
+type Screen = { kind: "org" } | { kind: "first" } | { kind: "reach" };
 const STEPS = ["Your first teammate", "Where we reach you", "Your home"];
 
-/** The recovery key and organisation screens before the board's onboarding page: a full-screen sheet each. */
+/** The organisation screen before the board's onboarding page: a full-screen sheet. */
 function Gates({ state, children }: { state: WelcomeState & { orgs: boolean }; children: ReactNode }) {
-  const gates: Screen[] = [...(state.recoveryKeyWaiting ? [{ kind: "key" as const }] : []), ...(state.orgs ? [{ kind: "org" as const }] : [])];
+  const gates: Screen[] = state.orgs ? [{ kind: "org" as const }] : [];
   const [at, setAt] = useState(() => {
     const was = read(STEP);
     return was === "first" || was === "reach" ? gates.length : Math.max(0, gates.findIndex((g) => g.kind === was));
@@ -90,14 +90,6 @@ function Gates({ state, children }: { state: WelcomeState & { orgs: boolean }; c
   if (!screen) return <>{children}</>;
   return (
     <div className="setup-overlay">
-      {screen.kind === "key" && (
-        <SetupPage title="Save your recovery key" sub="It opens your vault if the sealed password is ever lost. It is shown once.">
-          <section className="setup-card">
-            <a className="btn primary" href={`${admin.url}/recovery-key`}>Show my recovery key</a>
-            <button className="btn" onClick={next}>Skip for now</button>
-          </section>
-        </SetupPage>
-      )}
       {screen.kind === "org" && (
         <SetupPage title="Where do you work?" sub="Your organisation may already run the apps these connections sign in with.">
           <OrganisationPicker onContinue={next} />

@@ -1,13 +1,14 @@
-// A fake OpenAI (OAuth token endpoint, /v1/models, /v1/responses) stands in for the real one.
+// A fake OpenAI (the device-code endpoints, the OAuth token endpoint, the Codex backend's /models and /responses) stands in for the real one.
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAdapter } from "../src/adapter.ts";
-import { REDIRECT, createSignin } from "../src/signin.ts";
-import { read, write, type TokenSet } from "../src/tokens.ts";
+import { createAdapter, toCodex } from "../src/adapter.ts";
+import { createSignin } from "../src/signin.ts";
+import { CLIENT_ID, read, write, type TokenSet } from "../src/tokens.ts";
 
 const jwt = (c: Record<string, unknown>) => `h.${Buffer.from(JSON.stringify(c)).toString("base64url")}.s`;
+const access = (name: string, account = "acct-1") => jwt({ name, exp: Math.floor(Date.now() / 1000) + 3600, "https://api.openai.com/auth": { chatgpt_account_id: account, chatgpt_plan_type: "plus" } });
 const dir = mkdtempSync(join(tmpdir(), "chatgpt-"));
 const vault = {
   secret: (n: string) => (existsSync(join(dir, n)) ? readFileSync(join(dir, n), "utf8") : ""),
@@ -16,44 +17,99 @@ const vault = {
   log: () => {}, now: Date.now,
 };
 
-let refreshes = 0, current = "old", responses: { body: Record<string, unknown>; auth: string }[] = [], lastNonce = "", scopeGranted = "chatgpt.tokens.use.direct openid";
+let approved = false, deviceOff = false, answers = true, refreshes = 0, current = access("old");
+let calls: { path: string; body: Record<string, unknown>; headers: Headers }[] = [];
 const fake = Bun.serve({
   port: 0,
   async fetch(req) {
     const u = new URL(req.url);
-    if (u.pathname === "/api/accounts/oauth/token") {
-      const f = new URLSearchParams(await req.text());
-      if (f.get("grant_type") === "refresh_token") {
+    const text = await req.text();
+    const body = (() => { try { return JSON.parse(text); } catch { return Object.fromEntries(new URLSearchParams(text)); } })();
+    calls.push({ path: u.pathname + u.search, body, headers: req.headers });
+    if (u.pathname === "/api/accounts/deviceauth/usercode") return deviceOff ? new Response("no", { status: 404 }) : Response.json({ device_auth_id: "dev-1", user_code: "WDJB-MJHT", interval: "0" });
+    if (u.pathname === "/api/accounts/deviceauth/token") return approved ? Response.json({ authorization_code: "ac-1", code_verifier: "cv-1", code_challenge: "cc" }) : new Response("pending", { status: 403 });
+    if (u.pathname === "/oauth/token") {
+      if (body.grant_type === "refresh_token") {
         refreshes++;
         await Bun.sleep(30);
-        if (f.get("refresh_token") !== "r-old") return Response.json({ error: "refresh_token_reused" }, { status: 400 });
-        current = "new";
-        return Response.json({ access_token: "new", refresh_token: "r-new", expires_in: 3600 });
+        if (body.refresh_token !== "r-old") return Response.json({ error: { code: "refresh_token_reused" } }, { status: 400 });
+        current = access("new");
+        return Response.json({ access_token: current, refresh_token: "r-new" });
       }
-      return Response.json({ access_token: "old", refresh_token: "r-old", expires_in: 3600, scope: scopeGranted,
-        id_token: jwt({ iss: "https://auth.openai.com", aud: ["oaiapp_1"], exp: Date.now() / 1000 + 600, nonce: lastNonce, sub: "user-1", email: "a@b.c", "https://api.openai.com/auth": { chatgpt_plan_type: "plus" } }) });
+      expect(body).toMatchObject({ grant_type: "authorization_code", code: "ac-1", code_verifier: "cv-1", client_id: CLIENT_ID, redirect_uri: `http://127.0.0.1:${fake.port}/deviceauth/callback` });
+      return Response.json({ access_token: current, refresh_token: "r-old", id_token: jwt({ email: "a@b.c", "https://api.openai.com/auth": { chatgpt_plan_type: "plus" } }) });
     }
-    if (u.pathname === "/v1/models") return Response.json({ models: [{ slug: "gpt-6-luna", display_name: "GPT-6 Luna", visibility: "list" }, { slug: "gpt-6.1-sol", display_name: "Sol", visibility: "list" }, { slug: "gpt-6.2-sol", visibility: "list" }, { slug: "hidden", visibility: "hide" }]});
-    if (u.pathname === "/v1/responses") {
-      const auth = req.headers.get("authorization") ?? "";
-      const body = (await req.json()) as Record<string, unknown>;
-      responses.push({ body, auth });
-      if (!Array.isArray(body.input)) return Response.json({ error: { code: "subscription_sharing_unsupported_capability", param: "input" } }, { status: 400 });
-      if (auth !== `Bearer ${current}`) return Response.json({ detail: "expired" }, { status: 401 });
-      return new Response('data: {"type":"response.completed","response":{}}\n\n', { headers: { "content-type": "text/event-stream" } });
+    if (u.pathname === "/codex/models") {
+      if (req.headers.get("chatgpt-account-id") !== "acct-1") return Response.json({ models: [] });
+      return Response.json({ models: [{ slug: "gpt-6.2-sol", priority: 2 }, { slug: "gpt-6-luna", display_name: "GPT-6 Luna", priority: 1, context_window: 400000 }, { slug: "gpt-6-sol-pro", priority: 3 }, { slug: "hidden", visibility: "hide" }] });
+    }
+    if (u.pathname === "/codex/responses") {
+      if (req.headers.get("authorization") !== `Bearer ${current}`) return Response.json({ detail: "expired" }, { status: 401 });
+      if (!answers) return Response.json({ error: { type: "usage_limit_reached", message: "limit", plan_type: "PLUS", resets_at: 2_000_000_000 } }, { status: 429 });
+      return new Response('data: {"type":"response.completed","response":{"usage":{"input_tokens":3,"output_tokens":1}}}\n\n', { headers: { "content-type": "text/event-stream" } });
     }
     return new Response("no", { status: 404 });
   },
 });
 afterAll(() => fake.stop(true));
-const o = { tokenUrl: `http://127.0.0.1:${fake.port}/api/accounts/oauth/token`, apiBase: `http://127.0.0.1:${fake.port}/v1` };
-const signedIn = (): TokenSet => ({ client_id: "oaiapp_1", ext_agent_host_id: "urn:uuid:x", access_token: "old", refresh_token: "r-old", id_token: "", expires_at: Date.now() + 3600_000, scopes: ["chatgpt.tokens.use.direct"], sub: "user-1", saved_at: "" });
-beforeEach(() => { rmSync(join(dir, "chatgpt_tokens"), { force: true }); refreshes = 0; current = "old"; responses = []; });
+const o = { issuer: `http://127.0.0.1:${fake.port}`, apiBase: `http://127.0.0.1:${fake.port}/codex` };
+const signedIn = (over: Partial<TokenSet> = {}): TokenSet => ({ client_id: CLIENT_ID, access_token: access("old"), refresh_token: "r-old", id_token: "", expires_at: Date.now() + 3600_000, account_id: "acct-1", saved_at: "", ...over });
+beforeEach(() => { rmSync(join(dir, "chatgpt_tokens"), { force: true }); approved = false; deviceOff = false; answers = true; refreshes = 0; current = access("old"); calls = []; });
 
-describe("models-chatgpt", () => {
-  test("refresh serialised", async () => {
+describe("models-chatgpt sign-in (device code)", () => {
+  test("a code, pending until approved, then exchanged, checked and saved", async () => {
+    const s = createSignin(vault, o);
+    expect(s.signedIn()).toBe(false);
+    const via = await s.begin("owner", "");
+    expect(via).toMatchObject({ url: `http://127.0.0.1:${fake.port}/codex/device`, paste: null, device: { code: "WDJB-MJHT" } });
+    expect(calls[0]!.body).toEqual({ client_id: CLIENT_ID });
+    expect(await s.poll!("owner", "WDJB-MJHT")).toBe("pending");
+    expect(read(vault)).toBeUndefined();
+    approved = true;
+    await Bun.sleep(3_100); // the vendor's floor of 3 s between polls
+    expect(await s.poll!("owner", "WDJB-MJHT")).toEqual({ ok: true, account: "acct-1" });
+    expect(await s.poll!("owner", "OLD-CODE")).toMatchObject({ ok: false }); // a page showing another code never takes this one
+    expect(read(vault)).toMatchObject({ client_id: CLIENT_ID, account_id: "acct-1", refresh_token: "r-old", plan: "plus", email: "a@b.c" });
+    expect(s.signedIn()).toBe(true);
+  }, 10_000);
+
+  test("a new login that can't answer leaves the saved one in place", async () => {
+    write(vault, signedIn({ access_token: "kept", account_id: "acct-0" }));
+    const s = createSignin(vault, o);
+    await s.begin("owner", "");
+    approved = true; answers = false;
+    const r = await s.poll!("owner", "WDJB-MJHT");
+    expect(r).toMatchObject({ ok: false, why: expect.stringContaining("Codex limit") });
+    expect(read(vault)?.access_token).toBe("kept");
+  });
+
+  test("device code sign-in turned off: the start says where to turn it on", async () => {
+    deviceOff = true;
+    expect(createSignin(vault, o).begin("owner", "")).rejects.toThrow(/Turn on device code sign-in/);
+  });
+});
+
+describe("models-chatgpt adapter (Codex backend)", () => {
+  test("the request: account and identity headers, instructions hoisted, rejected fields gone, tools flat", async () => {
     write(vault, signedIn());
-    current = "new"; // the upstream already rotated: the held token meets a 401
+    const a = createAdapter(vault, o);
+    const tools = [{ type: "function", name: "read", description: "read a file", parameters: { type: "object", properties: {} } }];
+    const res = await a.invoke("responses", { model: "gpt-6-luna", input: [{ role: "system", content: "be brief" }, { role: "user", content: "hi" }, { role: "system", content: "later" }], tools, tool_choice: "auto", max_output_tokens: 5, temperature: 1, store: true, stream: false, provider: { zdr: true }, reasoning: { effort: "minimal" }, include: ["reasoning.encrypted_content"] }, { signal: AbortSignal.timeout(10_000), headers: {} });
+    expect(res.status).toBe(200);
+    const c = calls.at(-1)!;
+    expect(c.path).toBe("/codex/responses");
+    expect(c.headers.get("chatgpt-account-id")).toBe("acct-1");
+    expect(c.headers.get("originator")).toBe("aidenhq");
+    expect(c.headers.get("openai-beta")).toBe("responses=experimental");
+    expect(c.body).toEqual({ model: "gpt-6-luna", instructions: "be brief", input: [{ role: "user", content: "hi" }, { role: "developer", content: "later" }], tools, tool_choice: "auto", store: false, stream: true, reasoning: { effort: "low" }, include: ["reasoning.encrypted_content"] });
+    expect(toCodex({ model: "m", input: "hi" })).toMatchObject({ instructions: "You are a helpful assistant.", input: [{ role: "user", content: "hi" }] });
+    expect(toCodex({ model: "m", input: [], previous_response_id: "r" })).toHaveProperty("refused");
+    expect((await a.invoke("chat/completions" as never, {}, { signal: AbortSignal.timeout(1000), headers: {} })).status).toBe(400);
+  });
+
+  test("refresh serialised: two calls on a rotated token refresh once", async () => {
+    write(vault, signedIn());
+    current = access("new"); // the upstream already rotated: the held token meets a 401
     const a = createAdapter(vault, o);
     const call = () => a.invoke("responses", { model: "gpt-6-luna", input: "hi" }, { signal: AbortSignal.timeout(10_000), headers: {} });
     const [x, y] = await Promise.all([call(), call()]);
@@ -62,114 +118,27 @@ describe("models-chatgpt", () => {
     expect(read(vault)?.refresh_token).toBe("r-new");
   });
 
-  test("fresh install to connected (chatgpt)", async () => {
-    const s = createSignin(vault, o);
-    expect(s.signedIn()).toBe(false);
-    const { url, paste } = await s.begin("owner", "http://x");
-    const q = new URL(url).searchParams;
-    expect(paste).toBe("address");
-    expect(q.get("client_id")).toBe("dynamic_agent_client");
-    expect(q.get("scope")).toContain("chatgpt.tokens.use.direct");
-    expect(q.get("ext_agent_host_id")).toMatch(/^urn:uuid:/);
-    lastNonce = q.get("nonce")!;
-    const back = `${REDIRECT}?code=c1&state=${q.get("state")}&client_id=oaiapp_1`;
-    expect(await s.finish("someone-else", back)).toMatchObject({ ok: false }); // not the owner who began: and the state is spent
-    const q2 = new URL((await s.begin("owner", "")).url).searchParams;
-    lastNonce = q2.get("nonce")!;
-    const done = await s.finish("owner", `${REDIRECT}?code=c1&state=${q2.get("state")}&client_id=oaiapp_1`);
-    expect(done).toEqual({ ok: true, account: "user-1" });
-    expect(s.signedIn()).toBe(true);
-    expect(await s.finish("owner", `${REDIRECT}?code=c1&state=${q2.get("state")}`)).toMatchObject({ ok: false }); // once
+  test("the catalog: the account's, by priority, without hidden or -pro; suggestions", async () => {
+    write(vault, signedIn());
     const a = createAdapter(vault, o);
-    expect(await a.probe("gpt-6-luna")).toBe(true);
     const c = await a.catalog();
-    expect(c.map((m) => m.id)).toEqual(["gpt-6-luna", "gpt-6.1-sol", "gpt-6.2-sol"]);
-    const p = a.suggest(c);
-    expect(p.default.model).toBe("gpt-6-luna");
-    expect(p.advisor.model).toBe("gpt-6.2-sol");
+    expect(c.map((m) => m.id)).toEqual(["gpt-6-luna", "gpt-6.2-sol"]);
+    expect(c[0]).toMatchObject({ name: "GPT-6 Luna", context: 400000, tools: true });
+    expect(calls.some((x) => x.path === "/codex/models?client_version=99.0.0")).toBe(true);
+    expect(a.suggest(c)).toMatchObject({ default: { model: "gpt-6-luna" }, checker: { model: "gpt-6-luna" }, advisor: { model: "gpt-6.2-sol", effort: "high" } });
   });
 
-  test("an account without the direct scope is told it is ineligible", async () => {
-    scopeGranted = "openid";
-    const s = createSignin({ ...vault, secret: (n) => (n === "chatgpt_tokens" ? "" : vault.secret(n)) }, o);
-    const q = new URL((await s.begin("owner", "")).url).searchParams;
-    lastNonce = q.get("nonce")!;
-    const r = await s.finish("owner", `${REDIRECT}?code=c&state=${q.get("state")}&client_id=oaiapp_1`);
-    scopeGranted = "chatgpt.tokens.use.direct openid";
-    expect(r).toMatchObject({ ok: false, why: expect.stringContaining("Enterprise") });
-  });
-
-  test("strips max_output_tokens and forces store:false", async () => {
-    write(vault, signedIn());
+  test("errors: the plan's limit with its reset, an old sign-in as auth, never a silent 503", async () => {
     const a = createAdapter(vault, o);
-    await a.invoke("responses", { model: "gpt-6-luna", input: [{ role: "system", content: "s" }], max_output_tokens: 5, store: true, stream: false, provider: { zdr: true }, cache_control: { type: "ephemeral" }, usage: {}, temperature: 1 }, { signal: AbortSignal.timeout(10_000), headers: {} });
-    const b = responses[0]!.body;
-    expect(b).toMatchObject({ store: false, stream: true, model: "gpt-6-luna", input: [{ role: "developer" }] });
-    for (const k of ["max_output_tokens", "provider", "cache_control", "usage", "temperature"]) expect(k in b).toBe(false);
-    expect((await a.invoke("chat/completions" as never, {}, { signal: AbortSignal.timeout(1000), headers: {} })).status).toBe(400);
-  });
-
-  test("sends function tools as an additional_tools item, never flat top-level tools", async () => {
-    write(vault, signedIn());
-    const a = createAdapter(vault, o);
-    const tools = [{ type: "function", name: "read", description: "read a file", parameters: { type: "object", properties: {} } }];
-    await a.invoke("responses", { model: "gpt-6-luna", input: [{ role: "user", content: "hi" }], tools }, { signal: AbortSignal.timeout(10_000), headers: {} });
-    const b = responses[0]!.body;
-    expect("tools" in b).toBe(false);
-    expect(b.input).toEqual([{ type: "additional_tools", role: "developer", tools }, { role: "user", content: "hi" }]);
-  });
-
-  test("leaves a namespace or hosted tool in top-level tools, moving only the functions", async () => {
-    write(vault, signedIn());
-    const a = createAdapter(vault, o);
-    const fn = { type: "function", name: "read", parameters: { type: "object", properties: {} } };
-    const ns = { type: "namespace", name: "github", tools: [fn] };
-    const web = { type: "web_search" };
-    await a.invoke("responses", { model: "gpt-6-luna", input: [{ role: "user", content: "hi" }], tools: [fn, ns, web] }, { signal: AbortSignal.timeout(10_000), headers: {} });
-    const b = responses[0]!.body;
-    expect(b.tools).toEqual([ns, web]);
-    expect(b.input).toEqual([{ type: "additional_tools", role: "developer", tools: [fn] }, { role: "user", content: "hi" }]);
-  });
-
-  test("errors are classified once", () => {
-    const a = createAdapter(vault, o);
-    const c = (status: number, code: string, param?: string) => a.classify(status, JSON.stringify({ error: { code, message: "m", ...(param ? { param } : {}) } }));
-    expect(c(429, "subscription_sharing_usage_limit_exceeded")?.kind).toBe("quota");
-    expect(c(403, "subscription_sharing_user_not_eligible")?.kind).toBe("ineligible");
-    expect(c(400, "subscription_sharing_unsupported_capability", "tools")).toMatchObject({ kind: "unsupported", param: "tools" });
-    expect(c(503, "subscription_sharing_usage_unavailable")?.kind).toBe("unavailable");
-    expect(c(401, "subscription_sharing_invalid_user")?.kind).toBe("auth");
-    expect(a.classify(500, "oops")).toBeUndefined();
-    expect(a.classify(200, JSON.stringify({ type: "error", code: "subscription_sharing_usage_limit_exceeded" }))).toMatchObject({ kind: "quota", status: 429 });
-  });
-});
-
-describe("models-chatgpt account pinning", () => {
-  test("a sign-in swapped while the token refreshed ends the request on 409 before its body is sent", async () => {
-    // A signed-in account A, near expiry, that a sign-in to account B replaces mid-refresh: the refresh's answer names B.
-    write(vault, { ...signedIn(), access_token: "old", sub: "user-A", expires_at: Date.now() + 1_000 }); // under SKEW_MS: a refresh runs
-    const swap = Bun.serve({
-      port: 0,
-      async fetch(req) {
-        const u = new URL(req.url);
-        if (u.pathname === "/api/accounts/oauth/token") {
-          await Bun.sleep(5);
-          // A sign-in to account B completes while this refresh runs: the vault now holds B's set (what the refresh then returns).
-          write(vault, { ...signedIn(), access_token: "b", refresh_token: "r-b", sub: "user-B", expires_at: Date.now() + 3600_000 });
-          return Response.json({ access_token: "b", refresh_token: "r-b", expires_in: 3600 });
-        }
-        return new Response("body sent", { status: 200 }); // a request that reaches the API here is the leak
-      },
-    });
-    const before = responses.length;
-    try {
-      const a = createAdapter(vault, { tokenUrl: `http://127.0.0.1:${swap.port}/api/accounts/oauth/token`, apiBase: `http://127.0.0.1:${swap.port}/v1` });
-      const r = await a.invoke("responses", { model: "gpt-6-luna", input: [{ role: "user", content: "secret prompt" }] }, { signal: AbortSignal.timeout(10_000), headers: {} });
-      expect(r.status).toBe(409);
-      expect((await r.json()).error.code).toBe("account_changed");
-      expect(responses.length).toBe(before); // the real API never saw the prompt
-    } finally {
-      swap.stop(true);
-    }
+    const q = a.classify(429, JSON.stringify({ error: { type: "usage_limit_reached", plan_type: "PLUS", resets_at: 2_000_000_000 } }));
+    expect(q).toMatchObject({ kind: "quota", resetAt: new Date(2_000_000_000_000).toISOString() });
+    expect(a.classify(403, JSON.stringify({ error: { code: "usage_not_included" } }))?.kind).toBe("ineligible");
+    expect(a.classify(200, JSON.stringify({ type: "error", code: "usage_limit_reached" }))?.kind).toBe("quota");
+    // A login from the old "Sign in with ChatGPT" client: the call runs and answers auth (the gateway pauses and asks to sign in again).
+    write(vault, signedIn({ client_id: "oaiapp_old" }));
+    expect(a.unready()).toBeUndefined();
+    const r = await a.invoke("responses", { model: "m", input: "hi" }, { signal: AbortSignal.timeout(1000), headers: {} });
+    expect(r.status).toBe(401);
+    expect(a.classify(r.status, await r.text())?.kind).toBe("auth");
   });
 });

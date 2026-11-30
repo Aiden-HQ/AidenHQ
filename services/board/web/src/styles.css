@@ -189,9 +189,10 @@ kbd {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg);
   animation: ui-pop var(--fast) var(--ease-out); transform-origin: top right;
 }
-.menu button { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 8px; border: 0; border-radius: 6px; background: none; cursor: pointer; text-align: left; }
-.menu button:hover { background: var(--hover); }
-.menu button:active { background: var(--pressed); }
+/* Menu items only: an action button in a menu (.btn) keeps the kit's own fill, border and hover. */
+.menu button:not(.btn) { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 8px; border: 0; border-radius: 6px; background: none; cursor: pointer; text-align: left; }
+.menu button:not(.btn):hover { background: var(--hover); }
+.menu button:not(.btn):active { background: var(--pressed); }
 .menu button.current { color: var(--accent); font-weight: 600; }
 .menu-head { padding: 4px 8px 6px; font-size: var(--text-2xs); color: var(--faint); white-space: nowrap; }
 .menu-hint { color: var(--faint); font-size: var(--text-xs); white-space: nowrap; }

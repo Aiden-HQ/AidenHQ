@@ -58,7 +58,7 @@ describe("reconnect routes", () => {
 
   it("finishes the sign-in and returns to the board, or to its page with why not", async () => {
     const ok = await get(`${localBase}/google/callback?state=s&code=good`, "127.0.0.1:3121");
-    expect(ok).toMatchObject({ status: 302, location: "/" });
+    expect(ok).toMatchObject({ status: 302, location: "/#/settings/connections?connected=google_workspace" });
     const bad = await get(`${localBase}/google/callback?state=s&code=bad`, "127.0.0.1:3121");
     expect(bad.status).toBe(302);
     expect(bad.location).toMatch(/^\/#\/settings\/connections\?connect=google&error=/);
