@@ -26,6 +26,8 @@
 //                              open wait is claimed once (200 ok, 409 stale|taken) before it is posted; a failed post releases it (answers.ts)
 //   GET  /v1/cp/read/<path>    (a channel, or a module with role kernel.cp-read) the control plane's read routes, as the owner;
 //                              with the board's key, the board's reads (cp.ts createBoardCp)
+//   POST /v1/cp/tasks          (the board's key) {company, ids, depth?, comments?}: the sub-tasks of those tasks (and theirs, `depth` levels) and the
+//                              newest comments of each task found, in one read (cp.ts createBoardCp)
 //   ANY  /v1/cp/owner/<path>   (the board's key) the owner's writes the board makes, X-AidenHQ-Account the admin's (cp.ts)
 //   POST /v1/brake/notify      (the owner's router) may an agent message the owner about a task again (brake.ts)
 //   POST /v1/channel/exchange  (a module with role kernel.lane) a fast-lane turn written to its agent's chat task (lane.ts)
@@ -217,6 +219,7 @@ export const ROUTES = [
   { method: "POST", path: "/v1/answers/release", auth: "module|board" },
   { method: "GET", path: "/v1/cp/read/*", auth: "module|board" },
   { method: "ANY", path: "/v1/cp/owner/*", auth: "board" },
+  { method: "POST", path: "/v1/cp/tasks", auth: "board" },
   { method: "POST", path: "/v1/brake/notify", auth: "module" },
   { method: "POST", path: "/v1/notify", auth: "board" },
   { method: "POST", path: "/v1/notify/test", auth: "board" },
@@ -804,6 +807,11 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");
           if (!boardCp) throw fail(503, "unavailable", "the board's control-plane routes are off");
           return await boardCp(req, res, read ? "read" : "owner", m[0]!, query);
+        }
+        case "POST /v1/cp/tasks": {
+          if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");
+          if (!boardCp) throw fail(503, "unavailable", "the board's control-plane routes are off");
+          return await boardCp(req, res, "tasks", m[0]!, query);
         }
         case "POST /v1/connections/:module/ok": {
           if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");

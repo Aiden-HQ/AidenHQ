@@ -61,8 +61,8 @@ const pc = {
   issueSummary: async (id: string) => [chat, child].find((i) => i.id === id),
   comments: async (id: string) => [...(comments[id] ?? [])],
   attachments: async () => [],
-  latestComment: async (id: string) => comments[id]?.at(-1),
   children: async (id: string) => (id === chat.id ? [child] : []),
+  tree: async (ids: string[]) => ({ children: new Map(ids.map((id) => [id, id === chat.id ? [child] : []])), comments: new Map([child].map((k) => [k.id, (comments[k.id] ?? []).slice(-1)])), truncated: false }),
   // The board writes with the board key: the owner's own comment.
   addComment: async (id: string, body: string) => add(id, { body, authorType: "user", authorUserId: ME }),
 } as unknown as Paperclip;

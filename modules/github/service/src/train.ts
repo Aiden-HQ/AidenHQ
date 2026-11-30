@@ -25,6 +25,8 @@ import { bumpInstance, trainDescription, trainStep } from "./release.ts";
 
 export type Commit = { repo: string; sha: string; subject: string };
 export type TrainOptions = {
+  /** Whether GitHub is connected; the poll waits while it isn't. */
+  connected?: () => boolean;
   dir: string; productRepo: string; instanceRepo: string; windowMinutes: number;
   /** The kernel with this module's token: POST /v1/tasks, /v1/tasks/:id/close, /v1/writes; GET /v1/work?task=, /v1/tasks?source=. */
   kernel(method: "GET" | "POST", path: string, body?: unknown, timeoutMs?: number): Promise<any>;
@@ -292,6 +294,8 @@ export function createReleaseTrain(o: TrainOptions) {
       // A bump whose task this process never had in hand is still settled: before the train decides whether it has work at all.
       await sweep(flown);
       await settleOrphan(s);
+      // Signed out: what is already filed settles above (kernel only); nothing is fetched from GitHub or filed until it is connected again.
+      if (o.connected && !o.connected()) return;
       const instance = await (instanceText ?? refresh());
       // An instance that installs releases (a `release:` key) is the kernel's updater's: the train stays idle.
       if (pinOwner(instance ?? "") !== "train") return;

@@ -117,8 +117,8 @@ WORKDIR /workspace
 # repo-checkout is not in the image: the launcher mounts it (lib.ts jobMounts) only into a job box whose agent holds the role.
 # ui-review: the UI review engine (a TypeScript package on playwright-core driving the image's Chrome): capture, coverage queue,
 # measurements, axe, web vitals and layout checks for a running app; the design system
-# (synced from modules/apps-platform/design-system by scripts/sync-shared.ts) as the review reference; the app starter (synced from
-# modules/apps-platform/starter: shadcn/ui on Vite + React) to scaffold new apps and mockups from, and to serve /catalog.
+# (the build context design-system: modules/apps-platform/design-system) as the review reference; the app starter (the build context
+# app-starter: modules/apps-platform/starter, shadcn/ui on Vite + React) to scaffold new apps and mockups from, and to serve /catalog.
 # Its dependencies come from the checked-in lockfile (exact pins, nothing new); the build checks Chrome launches through playwright-core.
 COPY ui-review /opt/aidenhq/ui-review
 RUN cd /opt/aidenhq/ui-review && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm \
@@ -142,10 +142,10 @@ RUN mkdir /tmp/ab && cd /tmp/ab && git init -q && git fetch -q --depth 1 https:/
     && git checkout -q FETCH_HEAD && test "$(git rev-parse HEAD)" = d52a5e90c372ec4710c69adc3837ac14bbd852aa \
     && mkdir -p /opt/aidenhq/skills && cp -r skill-data/dogfood /opt/aidenhq/skills/dogfood && cp LICENSE /opt/aidenhq/skills/dogfood/LICENSE \
     && cd / && rm -rf /tmp/ab && test -f /opt/aidenhq/skills/dogfood/SKILL.md
-COPY design-system /opt/aidenhq/design-system
-COPY app-starter /opt/aidenhq/app-starter
+COPY --from=design-system / /opt/aidenhq/design-system
+COPY --from=app-starter / /opt/aidenhq/app-starter
 # The UI review's regression set (modules/design/eval): `node /opt/aidenhq/design-eval/run.ts <suite>`, on request only. It needs no install.
-COPY design-eval /opt/aidenhq/design-eval
+COPY --from=design-eval / /opt/aidenhq/design-eval
 # The starter's dependencies, installed once from its lockfile (exact pins, nothing new), so a mockup or a review's
 # `cp -r /opt/aidenhq/app-starter …` carries node_modules and can build at once, with no download.
 # Its Playwright Test (`bun run screens`) drives the image's pinned Chrome (AGENT_BROWSER_EXECUTABLE_PATH): no browser

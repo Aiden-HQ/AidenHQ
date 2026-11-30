@@ -17,7 +17,7 @@
 import { execFile, spawn, execFileSync } from "node:child_process";
 import http from "node:http";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
 import { configDir, dataDir, env, repo, secret } from "./env.ts";
@@ -46,7 +46,7 @@ import { createNotify } from "./notify.ts";
 import { createReplyRelay } from "./relay.ts";
 import { KERNEL_STAGES, type Stage } from "./flow-stages.ts";
 import { journeysOf } from "./journeys.ts";
-import { createChannels, type Api, type ModulesFile } from "./channels.ts";
+import { createChannels, type ModulesFile } from "./channels.ts";
 import { zone } from "../sdk/src/owner-day.ts";
 import { createLane } from "./lane.ts";
 import { checksFile, createChecks } from "./checks.ts";

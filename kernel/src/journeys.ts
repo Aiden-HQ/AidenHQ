@@ -262,7 +262,6 @@ export function insights(j: Journey, built: Built[], { t0, t1, now, previous, do
   const inWin = (t: number | null) => t !== null && t >= t0 && t < t1;
   const { weeks, days } = buckets(t0, t1);
   const weekOf = (t: number) => weeks.findLast((w) => w <= t)!;
-  const label = new Map(j.phases.map((p) => [p.name, p.label]));
   // finished blocks, by the window their end falls in
   const done = built.flatMap((b) => b.item.blocks.filter((_, i) => i < b.item.blocks.length - 1 || b.ended !== null).map((k) => ({ b, k, end: ms(k.end), s: (ms(k.end) - ms(k.start)) / 1000 })));
   const finished = done.filter((d) => inWin(d.end));

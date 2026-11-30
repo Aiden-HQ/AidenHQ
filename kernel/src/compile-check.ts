@@ -8,7 +8,7 @@
 //
 // It compiles with the *target's* compiler, never the running one: a product that changes what a setting means refuses the
 // instance in its own scripts/modules.ts, and only its compiler catches that (#1730 is exactly that break).
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

@@ -2,7 +2,7 @@
 // (boxes.ts release). The workspace is the agent's to write, so a host process reads it as untrusted: no link on the way to the
 // folder, each file opened without following a link and checked on the open descriptor to be a regular file of at most 10 MB,
 // at most 20 files, none twice (a name and size the task already has is skipped; the caller's once-key makes it once per job).
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, readdirSync } from "node:fs";
 import { extname, join } from "node:path";
 
 export const OUT_DIR = join(".aidenhq", "out");
