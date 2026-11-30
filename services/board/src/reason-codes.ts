@@ -1,7 +1,7 @@
 // Reason codes: one stable word for why a write, a tool call or a model call was decided the way it was, recorded next to
 // the prose reason so the board can show and count them. Plain `as const` lists (no TS enum): Node strips the types.
 //
-// Canonical copy: kernel/sdk/src/reason-codes.ts. Each consumer holds a byte-identical copy (scripts/sync-shared.ts);
+// Shared by the board and the kernel (the board imports @aidenhq/sdk/reason-codes);
 // the reviewer module keeps its own list in modules/ai-reviewer/service/src/review.ts, which
 // modules/ai-reviewer/test/review.test.ts pins to REVIEW_CODES here.
 //

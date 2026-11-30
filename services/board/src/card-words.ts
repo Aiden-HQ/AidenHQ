@@ -2,7 +2,7 @@
 // for what the kernel says on a card (kernel/src/card-context.ts, "why it reached you") and the board's Explain panel
 // (services/board/src/explain.ts).
 //
-// Canonical copy: kernel/sdk/src/card-words.ts. Each consumer holds a byte-identical copy (scripts/sync-shared.ts).
+// Shared by the board and the kernel (the board imports @aidenhq/sdk/card-words).
 
 /** The kernel's own tier rules (kernel/src/tier.ts) in words; a module's own rule shows as its code and reason. */
 export const RULES: Record<string, string> = {
