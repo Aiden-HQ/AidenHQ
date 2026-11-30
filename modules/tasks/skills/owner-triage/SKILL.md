@@ -85,8 +85,9 @@ On the "Owner tasks: re-triage" run, every 6 hours, call `owner_tasks_recheck` o
 takes the next slice. For each task:
 
 1. A row with `close`: the PR its filer put on its `PR:` line (an ask to review, approve or merge that PR) merged after
-   any reopen, or reviewed by the owner at or after the ask (the reopen, else the task's creation). `task_get` it; still
-   open and not reopened since, `task_finish` it citing that line. A row with `cancel`: that PR closed without merging, so
+   any reopen, or, when the ask is a review, reviewed by the owner at or after the ask (the reopen, else the task's
+   creation). An approve ask closes on the owner's approval, a merge ask only on the merge: a comment or a request for
+   changes is not either. `task_get` it; still open and not reopened since, `task_finish` it citing that line. A row with `cancel`: that PR closed without merging, so
    the ask is gone: `task_cancel` it citing it (unless the same task also closed on the owner's review).
 2. Otherwise `task_get` and `task_comments`, then read its source (the `Source:` link or marker) and, where it points
    elsewhere, the related sources you can read: the conversation's later messages, the email thread, the calendar event,

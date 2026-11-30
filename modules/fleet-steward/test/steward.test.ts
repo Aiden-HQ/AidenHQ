@@ -763,6 +763,54 @@ test("the owner-task recheck closes a review-request task on the owner's review,
   assert.equal(by(4).close, undefined);
 });
 
+// Our own review post (as the owner when the GitHub App isn't installed) is not the owner's review: a review-request task stays
+// open, its review evidence dropped, and the row stays compact (`owner_review`, never every review).
+test("the owner-task recheck does not close on a review our own reviewer posted as the owner", async () => {
+  const issue = { id: "7", identifier: "WOR-7", title: "Review PR 7", status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", createdAt: ago(200), updatedAt: ago(200), description: "Ask\n\nPR: https://github.com/acme/app/pull/7" };
+  const ours = { author: { login: "owner1" }, state: "COMMENTED", submittedAt: ago(5), body: "<!-- aidenhq-review: {} -->\n<!-- aidenhq-review-run: cr-1 -->\n### Aiden" };
+  const kernel = {
+    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? [issue] : issue),
+    call: async (_method, p) => {
+      if (p.startsWith("/v1/tasks/state")) return { tasks: [{ task: "7", reopened_at: ago(48) }] };
+      if (p === "/v1/codehost/read") return { repository: { self: "owner1", pullRequest: { state: "OPEN", mergedAt: null, reviews: { nodes: [ours] } } } };
+      throw new Error(`unexpected ${p}`);
+    },
+  };
+  const recheck = await ownerRecheck({ kernel, kv: kvOf(), now: () => NOW });
+  const row = recheck.tasks.find((t) => t.task === "WOR-7")!;
+  assert.equal(row.close, undefined, "our reviewer's own post is not the owner's review");
+  assert.deepEqual(row.prs, [{ pr: "https://github.com/acme/app/pull/7", state: "open" }], "one compact PR row, no review list");
+});
+
+// An approve or merge ask is not finished by any review: an approval needs an approval, a merge needs the merge. A review ask
+// takes any review, as the old rule did.
+test("the owner-task recheck closes an approve ask only on the owner's approval, and a merge ask only on the merge", async () => {
+  const mk = (i, title) => ({ id: i, identifier: `WOR-${i}`, title, status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", createdAt: ago(200), updatedAt: ago(200), description: `Ask\n\nPR: https://github.com/acme/app/pull/${i}` });
+  const issues = [mk("11", "Approve PR 11"), mk("12", "Approve PR 12"), mk("13", "Merge PR 13"), mk("14", "Review and merge PR 14"), mk("15", "Review and approve PR 15")];
+  const nodes = {
+    11: [{ author: { login: "owner1" }, state: "COMMENTED", submittedAt: ago(5) }, { author: { login: "owner1" }, state: "APPROVED", submittedAt: ago(3) }],
+    12: [{ author: { login: "owner1" }, state: "CHANGES_REQUESTED", submittedAt: ago(5) }],
+    13: [{ author: { login: "owner1" }, state: "APPROVED", submittedAt: ago(5) }],
+    14: [{ author: { login: "owner1" }, state: "APPROVED", submittedAt: ago(5) }],
+    15: [{ author: { login: "owner1" }, state: "COMMENTED", submittedAt: ago(5) }],
+  };
+  const kernel = {
+    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? issues : issues.find((i) => p === `/api/issues/${i.id}`)),
+    call: async (_method, p, body) => {
+      if (p.startsWith("/v1/tasks/state")) return { tasks: issues.map((i) => ({ task: i.id })) };
+      if (p === "/v1/codehost/read") return { repository: { self: "owner1", pullRequest: { state: "OPEN", mergedAt: null, reviews: { nodes: nodes[body.number] } } } };
+      throw new Error(`unexpected ${p}`);
+    },
+  };
+  const recheck = await ownerRecheck({ kernel, kv: kvOf(), now: () => NOW });
+  const by = (id) => recheck.tasks.find((t) => t.task === `WOR-${id}`)!;
+  assert.match(by(11).close, /pull\/11 .*\(APPROVED\)/, "the owner's approval finishes the approve ask");
+  assert.equal(by(12).close, undefined, "a request for changes is not the approval asked for");
+  assert.equal(by(13).close, undefined, "a review is not the merge asked for");
+  assert.equal(by(14).close, undefined, "an approval is not the merge a review-and-merge ask needs either");
+  assert.equal(by(15).close, undefined, "a comment is not the approval a review-and-approve ask needs");
+});
+
 test("the owner-task recheck leaves a review-request task open while its PR has no owner review", async () => {
   const issue = { id: "5", identifier: "WOR-5", title: "Review PR 5", status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", createdAt: ago(200), updatedAt: ago(200), description: "Ask\n\nPR: https://github.com/acme/app/pull/5" };
   const kernel = {

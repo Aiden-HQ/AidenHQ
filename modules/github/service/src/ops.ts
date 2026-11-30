@@ -51,7 +51,7 @@ const PR_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
     isFork isArchived
     pullRequest(number: $number) {
       number url state isDraft createdAt closedAt mergedAt mergeCommit { oid }
-      reviews(last: 50) { nodes { author { login } state submittedAt } }
+      reviews(last: 50) { nodes { author { login } state submittedAt body } }
     }
   }
 }`;

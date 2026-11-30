@@ -1003,6 +1003,17 @@ const NOT_ASKS = new Set(["report", "daily-brief", "chat", "settings-change", "r
 const PR_LINK = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/g;
 /** The `PR:` line an agent files on a task whose ask is to review, approve or merge that one PR (the intake skill triage, its Slack reference): the merge finishes it. */
 const PR_LINE = /^PR:\s*https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/m;
+/** Whether a review decides the task's ask, given the task's title: a review ask is finished by any review, an approve ask
+ * only by an approval, and a merge ask by nothing but the merge. When the title names more than one, the strictest wins
+ * ("Review and merge" closes only on the merge, "Review and approve" only on an approval): a comment or a request for changes
+ * is not the approval or merge asked for. The old runner's review ask had no action word, so a title naming none keeps its
+ * rule. */
+function reviewDecides(title: string): ((state: string) => boolean) | undefined {
+  const t = title.toLowerCase();
+  if (/\bmerge\b/.test(t)) return undefined;
+  if (/\bapprov/.test(t)) return (state) => state === "APPROVED";
+  return () => true;
+}
 /** Where a task's description starts the text the board appended when the owner merged another task into it (`mergedDescription`). */
 const MERGED_SECTION = /(?:^|\n)## Merged from /;
 
@@ -1019,26 +1030,30 @@ export function pickRecheck(issues: IssueRow[], checked: Record<string, string>,
     .slice(0, n);
 }
 
-type PrReview = { author?: { login?: string | null } | null; state?: string; submittedAt?: string };
+/** A review state that is action on a review ask, as the removed runner's closeReviewedTasks had it. */
+const OWNER_REVIEW_STATES = new Set(["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"]);
+/** Our own review posts carry this marker in the review body: when the GitHub App isn't installed they are posted as the owner,
+ * so a login match alone would read our reviewer's post as the owner's review. */
+const OUR_REVIEW_MARK = /<!-- aidenhq-review-run: /;
 /** What the code host says of a PR, or undefined when it can't say (no GitHub module, no access, an error): judgment then.
- * The owner's own reviews are marked `by_owner`, newest first, so the recheck can tell they acted after the ask: `self` is the
- * owner's login the answer names, and a review by it is theirs. */
+ * `owner_review` is the owner's latest review that acted on a review ask, compact so the slice stays within a tool reply's
+ * budget: `self` is the owner's login the answer names, and a review by it that isn't one of ours is theirs. */
 async function prState(kernel: KernelClient, repo: string, number: number) {
   const r = await kernel.call("POST", "/v1/codehost/read", { repo, kind: "pr", number }).catch(() => undefined);
   const pr = r?.repository?.pullRequest;
   if (!pr || typeof pr.state !== "string") return undefined;
   const self = typeof r?.repository?.self === "string" ? r.repository.self.toLowerCase() : undefined;
   const nodes: PrReview[] = Array.isArray(pr.reviews?.nodes) ? pr.reviews.nodes : [];
-  // A review not yet submitted (a pending one) has no `submittedAt`: it is not action on the ask.
-  const reviews = nodes
-    .filter((x) => typeof x?.submittedAt === "string")
-    .map((x) => ({ state: String(x.state), at: String(x.submittedAt), by_owner: !!self && x.author?.login?.toLowerCase() === self }))
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  // A review not yet submitted (a pending one) has no `submittedAt`: it is not action on the ask. One of ours posted as the
+  // owner (no App installed) is not the owner's either.
+  const owner = nodes
+    .filter((x) => typeof x?.submittedAt === "string" && OWNER_REVIEW_STATES.has(String(x.state)) && !!self && x.author?.login?.toLowerCase() === self && !OUR_REVIEW_MARK.test(String(x.body ?? "")))
+    .sort((a, b) => Date.parse(String(b.submittedAt)) - Date.parse(String(a.submittedAt)))[0];
   return {
     state: pr.mergedAt ? "merged" : String(pr.state).toLowerCase(),
     ...(pr.mergedAt ? { merged_at: String(pr.mergedAt) } : {}),
     ...(pr.closedAt ? { closed_at: String(pr.closedAt) } : {}),
-    ...(reviews.length ? { reviews } : {}),
+    ...(owner ? { owner_review: { state: String(owner.state), at: String(owner.submittedAt) } } : {}),
   };
 }
 
@@ -1046,10 +1061,11 @@ async function prState(kernel: KernelClient, repo: string, number: number) {
  * The recheck batch (`owner_tasks_recheck`): up to 20 open owner tasks untouched for 48 hours, least recently checked first,
  * stamped as checked now. Each carries the PRs it links with their state; `close` is set when the PR on the `PR:` line an
  * agent filed was merged after the task was last reopened (or ever, when it never was, as the kernel's state for that task
- * says), or when the owner reviewed that PR at or after the ask (the reopen, else the task's creation): either finishes a
- * review ask, and the Steward closes it with `task_finish` citing it. `cancel` is set when that PR closed without merging:
- * the ask is gone, and the Steward cancels it (`task_cancel`). Any other PR is evidence for the Steward to judge. PR reads
- * share one deadline: a slow code host leaves the rest `unknown`, never the slice lost.
+ * says), or when the ask is a review and the owner reviewed that PR at or after the ask (the reopen, else the task's
+ * creation): either finishes the ask, and the Steward closes it with `task_finish` citing it. `cancel` is set when that PR
+ * closed without merging: the ask is gone, and the Steward cancels it (`task_cancel`). Any other PR is evidence for the
+ * Steward to judge. Rows carry one compact review per PR, not every review, so a full slice stays within a tool reply's
+ * budget; PR reads share one deadline: a slow code host leaves the rest `unknown`, never the slice lost.
  */
 export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get" | "set">; now?: () => number }) {
   const t = (d.now ?? (() => Date.now()))();
@@ -1083,7 +1099,7 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
     const refs = [...new Map(links.map((m) => [`${m[1]}/${m[2]}#${m[3]}`.toLowerCase(), m])).values()].slice(0, 3);
     const state = states?.find((s) => s.task === i.id);
     const reopened = state?.reopened_at;
-    type PrRow = { pr: string; state: string; merged_at?: string; closed_at?: string; reviews?: { state: string; at: string; by_owner: boolean }[] };
+    type PrRow = { pr: string; state: string; merged_at?: string; closed_at?: string; owner_review?: { state: string; at: string } };
     const prs: PrRow[] = [];
     for (const m of refs) {
       const s = Date.now() < deadline ? await prState(d.kernel, `${m[1]}/${m[2]}`, Number(m[3])) : undefined;
@@ -1092,10 +1108,12 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
     const own: PrRow | undefined = line && i.createdByAgentId ? prs.find((p) => p.pr === `https://github.com/${line[1]}/${line[2]}/pull/${line[3]}`) : undefined;
     // The ask time the owner's review is matched against: the last reopen (a review before it predates the ask again), else the
     // task's creation. A review by the owner (approve, request changes or comment) at or after it is action on the ask, as the
-    // old runner's closeReviewedTasks had it. A PR the owner hasn't reviewed that closed unmerged no longer needs the review.
+    // old runner's closeReviewedTasks had it, but only when the ask is a review: an `approve` or `merge` ask is not finished by
+    // the owner commenting on the PR. A PR the owner hasn't reviewed that closed unmerged no longer needs the review.
     const asked = reopened ?? i.createdAt;
     // Without the task's state row (a failed read) no reopen is known, so no review is decisive, as no merge is.
-    const reviewed = state && own && asked ? (own.reviews ?? []).find((r) => r.by_owner && Date.parse(r.at) >= Date.parse(asked)) : undefined;
+    const decides = reviewDecides(String(i.title ?? ""));
+    const reviewed = state && own && asked && decides && own.owner_review && decides(own.owner_review.state) && Date.parse(own.owner_review.at) >= Date.parse(asked) ? own.owner_review : undefined;
     const merged = state && own && own.merged_at && (!reopened || Date.parse(own.merged_at) > Date.parse(reopened)) ? own : undefined;
     // A close the owner reopened the task after is stale evidence: only one at or after the ask withdraws it.
     const withdrawn = state && own && !merged && !reviewed && own.state === "closed" && own.closed_at && (!asked || Date.parse(own.closed_at) >= Date.parse(asked)) ? own : undefined;

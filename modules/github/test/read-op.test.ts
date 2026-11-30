@@ -27,7 +27,7 @@ test("the PR read answers the owner's login beside the PR and its reviews", asyn
   assert.equal(j.repository.feedWatched, true);
   assert.equal(j.repository.pullRequest.state, "OPEN");
   assert.deepEqual(j.repository.pullRequest.reviews.nodes[0], { author: { login: "owner1" }, state: "APPROVED", submittedAt: "2026-11-02T00:00:00Z" });
-  assert.match(query, /reviews\(last: 50\) \{ nodes \{ author \{ login \} state submittedAt \} \}/);
+  assert.match(query, /reviews\(last: 50\) \{ nodes \{ author \{ login \} state submittedAt body \} \}/, "a review body lets the Steward skip our own review posts (posted as the owner without the App)");
   assert.match(query, /createdAt closedAt mergedAt/, "a closed PR's own close time lets the Steward ignore a close before the ask");
 });
 
