@@ -60,10 +60,12 @@ medium: cleared by the same upgrade" without per-CVE research.
 **Exploited first.** An exploited finding leads its target's task (priority `high`, "exploited" in the title, listed first,
 filed before plain-severity targets). When that task is already open, comment which findings are exploited so the Engineer
 does them first; when it is closed, `task_comment` with `reopen: true` naming them when a finding came back (`present` false
-to true in `changes`) or the signal it recorded is met. Exploited means present, not already judged (no verdict, or one
+to true in `changes`), the signal it recorded is met, or (with no signal recorded) the task doesn't list them. Exploited means present, not already judged (no verdict, or one
 older than its KEV listing or briefing) and verified (step 4) with `kev`, `epss >= 0.1`, or a Zero Wire briefing from the
 last 30 days whose `exploitation` text reports exploitation or a KEV listing of that CVE (match its `cves` against
-`vuln_id` or `aliases`; page every query until a page is short). A CVE a briefing reports exploited that no finding carries:
+`vuln_id` or `aliases`; page every query until a page is short). Query the findings view directly for this
+(`SELECT finding_id, target, package, version, vuln_id, severity, fixed_version, kev, epss FROM src_security.findings WHERE present AND (kev OR epss >= 0.1) AND (verdict IS NULL OR kev_added > verdict_at) ORDER BY finding_id LIMIT 200 OFFSET <n>`):
+EPSS updates outside the change feed, so a finding past your cursor can cross 0.1 without a new row. A CVE a briefing reports exploited that no finding carries:
 find what we run that it affects (`package ILIKE`, `app_list`, the deployed version); each target to fix gets one task for
 the whole briefing, marker `security:zerowire:<guid>:<target>`, label `security`, priority `high`, routed as in step 5.
 
@@ -160,13 +162,12 @@ the whole briefing, marker `security:zerowire:<guid>:<target>`, label `security`
 7. **Scan health** (nobody else watches these scans): `warehouse_query` on `src_meta.ingest_run` for
    `source in ('security', 'app-auditor')` in the last 2 days. No successful `security` row with scope `pass` in 2 days, a
    target failing two passes in a row, or `sbom-batch` errors (the host inventory timer stopped) each get one task (marker
-   `security:scan-health:<target>`, label `security`, `assignee: fleet-steward`) saying what failed. A target whose row says
+   `security:scan-health:<target>`, label `security`, `assignee: fleet-steward`, or none when `fleet_catalog` has no Fleet Steward, as in step 5) saying what failed. A target whose row says
    `status = 'retired'` with no error is a live target's old name, not a failure. Never retry scans yourself.
 8. **App Auditor:** `tool = 'app-auditor'` rows were already false-positive checked by AppSec's tool; read each high or
    critical one and file it like any other finding (its `description` holds impact and remediation). When there is no
    `app-auditor` row in `src_meta.ingest_run` (the automatic pass is off) and an `app:<name>` target appears for the first
-   time, file one task for the owner (marker `security:vibe-audit:<name>`, label `security`, `assignee: fleet-steward`, who
-   hands it to the owner): "Run `/vibe-audit https://github.com/<repo>` in Slack (AppSec's App Auditor) and forward the
+   time, file one task for the owner (marker `security:vibe-audit:<name>`, label `security`, `assignee: fleet-steward` or none as in step 5; it hands the task to the owner): "Run `/vibe-audit https://github.com/<repo>` in Slack (AppSec's App Auditor) and forward the
    result to Aiden", with the repo from `app_status`. When a forwarded report reaches one of your tasks, file its P0/P1
    findings like any other.
 9. Close your run task with `task_finish`: counts (new, verified, confirmed, not affected, tasks filed, resolved), the Fleet

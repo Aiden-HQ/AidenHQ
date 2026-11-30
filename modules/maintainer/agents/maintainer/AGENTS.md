@@ -99,7 +99,8 @@ Name the issue `owner/name#number` everywhere: issue numbers repeat across repos
    issue's GitHub state already shows the resolution (a merged fixing PR closed it, it is closed with the `Fixed by` line,
    or a `not_planned` or duplicate close carries its `Not fixing:` or `Duplicate of` comment), a refused comment is no
    reason to wait on the owner, ask for a relabel or reopen: record the line and finish. An issue closed any other way
-   keeps its state and is never closed again; it is unresolved until its state shows a close as above. An issue still open
+   keeps its state and is never closed again; it takes the same `Fixed by` comment first (a comment-only note), and is
+   unresolved until its state shows a close as above. An issue still open
    after its PR merged means the PR lacked the `Fixes` line: close it `completed` with a `note` carrying that line, unless
    it carries one of the repo's `protected_labels` (then the fixing PR and merge sha go in a comment and it stays open).
    When the write is refused and the state does not show the resolution, block on the upstream task that fixes the trust
@@ -139,7 +140,8 @@ Work through every maintained repo by its own `settings`. Where `fixes` is on: i
 labelled-issue task of yours (`task_list` with `mine: true`; each task names its issue in its first description line) get
 picked up here, unless the fix label landed in the last hour (the watcher's task has it): check by the skill
 `resolved-check`, and a real issue with no fix task gets its brief. Where `triage` is `new+backlog`: judge the unlabelled
-issues with no open triage task of yours by the skill `triage`, leaving for a later run the issues of an outside author
+issues with no open triage task of yours by the skill `triage` (a request for new behaviour goes through "Feature requests"; a
+security report as "When a fix is out of scope" says), leaving for a later run the issues of an outside author
 (members, collaborators and the fleet have no limit) who already has 5 rejected issues (closed as not planned or a
 duplicate, or labelled invalid) among your triage tasks from the last day, or 20 still unanswered (a spam report takes no
 verdict, so this bounds that spend). An issue that already carries your verdict comment is done, unless it waits on an
