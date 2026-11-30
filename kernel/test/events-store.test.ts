@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openEventsDb } from "../src/events-db.ts";
@@ -29,4 +30,17 @@ test("a batch commits together; a repeated (id, release) is a duplicate; another
     assert.deepEqual(await db.append([row("a", { release: "summon:7" })]), [{ duplicate: true }]);
     assert.deepEqual(db.pending(), { events: 0, bytes: 0 });
   } finally { await db.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an existing log's connections get a delivery marker on first open after the deliveries table existed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "events-store-"));
+  try {
+    // A log written before `deliveries` existed: events, but no marker table.
+    const old = new DatabaseSync(join(dir, "old.db"));
+    old.exec(`CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, connection TEXT NOT NULL, resource TEXT NOT NULL, id TEXT NOT NULL, object TEXT NOT NULL, kind TEXT NOT NULL, author TEXT, bot INTEGER NOT NULL, held INTEGER NOT NULL, release TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE (connection, id, release));
+      INSERT INTO events (connection, resource, id, object, kind, bot, held, release, body, at) VALUES ('slack', 'C1', 'a', 'a', 'message', 0, 0, '', '{}', 1);`);
+    old.close();
+    const db = openEventsDb({ file: join(dir, "old.db") });
+    try { assert.deepEqual(await db.call("deliveries"), ["slack"]); } finally { await db.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

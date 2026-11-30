@@ -52,6 +52,16 @@ const tx = <T>(f: () => T): T => {
   try { const out = f(); db.exec("COMMIT"); return out; } catch (e) { db.exec("ROLLBACK"); throw e; }
 };
 
+// One backfill on the first start after the deliveries table existed: a connection that delivered before it was created (an
+// upgraded instance) keeps a marker. Rows pruned before the upgrade are gone, but `/internal/sources` still covers ingest runs.
+if (!meta("deliveries_seeded")) {
+  tx(() => {
+    db.exec(`INSERT INTO deliveries (connection, first_at, last_at, n)
+      SELECT connection, min(at), max(at), count(*) FROM events GROUP BY connection
+      ON CONFLICT (connection) DO UPDATE SET n = max(n, excluded.n), last_at = max(last_at, excluded.last_at)`);
+    setMeta("deliveries_seeded", 1);
+  });
+}
 const insert = db.prepare("INSERT INTO events (connection, resource, id, object, kind, author, bot, held, release, body, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
 const known = db.prepare("SELECT 1 FROM events WHERE connection = ? AND id = ? AND release = ?");
 /**
