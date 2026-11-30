@@ -483,8 +483,9 @@ export const authorityLines = (diffs: ModuleDiff[]) => diffs.flatMap((d) => d.ch
 /**
  * What a change does to skills, for the reviewer (a shared skill can steer every agent that lists it through tools it already
  * holds): each changed skill (a file under `modules/<m>/skills/<name>/`) with the agents that enable it after the change and the
- * files beside its SKILL.md (code), then each agent's effective list that gains or loses a skill. `before` and `after` are the
- * compiled effective lists (agent key → skill ids) on either side.
+ * files beside its SKILL.md (code: anything but SKILL.md and a `references/<name>.md`, the one place a skill's detail may go),
+ * then each agent's effective list that gains or loses a skill. `before` and `after` are the compiled effective lists (agent
+ * key → skill ids) on either side.
  */
 export function skillLines(a: { files: string[]; before: Record<string, string[]>; after: Record<string, string[]> }): string[] {
   const changed = new Map<string, Set<string>>();
@@ -496,7 +497,7 @@ export function skillLines(a: { files: string[]; before: Record<string, string[]
   for (const [skill, files] of [...changed].sort(([x], [y]) => x.localeCompare(y))) {
     const by = Object.keys(a.after).filter((k) => a.after[k]!.includes(skill)).sort();
     lines.push(`skill ${skill} changed; enabled by ${by.length ? `agent ${by.join(", ")}` : "no agent"} (review)`);
-    const code = [...files].filter((f) => f !== "SKILL.md").length;
+    const code = [...files].filter((f) => f !== "SKILL.md" && !/^references\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.md$/.test(f)).length;
     if (code) lines.push(`skill ${skill} has code: ${code} files besides SKILL.md (review)`);
   }
   for (const k of [...new Set([...Object.keys(a.before), ...Object.keys(a.after)])].sort()) {

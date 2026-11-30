@@ -13,7 +13,7 @@
 // and after (a compile error is the refusal), written on that base and filed as the one kernel.apply with the agent as requester.
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import YAML from "yaml";
@@ -891,19 +891,34 @@ export function skillSides({ product, fetch, tree }: { product: string; fetch: (
       const after = lists();
       const folders = new Set(c.files.map((f) => /^modules\/[^/]+\/skills\/[^/]+(?=\/)/.exec(f)?.[0]).filter((d): d is string => !!d && existsSync(join(dir, d))));
       const inFolders = [...folders].flatMap((d) => readdirSync(join(dir, d), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => `${join(e.parentPath, e.name).slice(dir.length + 1)}`));
-      // Each local skill an agent starts using, with its text (the reviewer reads what it newly steers).
+      // Each local skill an agent starts using, with its text and its references' (the reviewer reads what it newly steers:
+      // a reference directs the agent as its SKILL.md does, and the diff carries only the ones this commit changes).
       const newly = new Set(Object.entries(after).flatMap(([k, ids]) => ids.filter((id) => !(before[k] ?? []).includes(id))));
-      const enabledTexts = Object.fromEntries([...newly].flatMap((id) => { const [m, n] = [id.slice(0, id.indexOf(".")), id.slice(id.indexOf(".") + 1)]; const f = join(dir, "modules", m, "skills", n, "SKILL.md"); return existsSync(f) ? [[id, readFileSync(f, "utf8")]] : []; }));
-      return { before, after, files: [...new Set([...c.files, ...inFolders])], enabledTexts };
+      const enabledTexts = Object.fromEntries([...newly].flatMap((id) => {
+        const [m, n] = [id.slice(0, id.indexOf(".")), id.slice(id.indexOf(".") + 1)];
+        const skillDir = join(dir, "modules", m, "skills", n);
+        const f = join(skillDir, "SKILL.md");
+        if (!existsSync(f)) return [];
+        const refDir = join(skillDir, "references");
+        const refs = existsSync(refDir) ? readdirSync(refDir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".md")).sort((x, y) => x.name.localeCompare(y.name)).map((e) => `references/${e.name}:\n${readFileSync(join(refDir, e.name), "utf8")}`) : [];
+        return [[id, [readFileSync(f, "utf8"), ...refs].join("\n\n")]];
+      }));
+      // The tree as it would be after this commit: an apply may not grow the config past what checkoutTree reads, or the next
+      // apply (even one that removes the detail again) could not load its base.
+      const bytes = readdirSync(dir, { recursive: true, withFileTypes: true }).reduce((n, e) => (e.isFile() ? n + statSync(join(e.parentPath, e.name)).size : n), 0);
+      return { before, after, files: [...new Set([...c.files, ...inFolders])], enabledTexts, bytes };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   };
 }
 
+/** The largest instance config tree the kernel reads (checkoutTree): an apply that would make the tree bigger can't be read as the next apply's base. */
+export const CONFIG_MAX_BYTES = 2 * 1024 * 1024;
+
 /**
  * The instance's config files (instance.yaml, apps.yaml, owner/, agents/, modules/) at a commit of the kernel's instance
- * checkout, written into an empty folder: regular files only, at most 2 MB in all (checked before anything is written).
+ * checkout, written into an empty folder: regular files only, at most CONFIG_MAX_BYTES in all (checked before anything is written).
  */
 export function checkoutTree(dir: string) {
   const git = (args: string[]) => new Promise<string>((ok, no) => execFile("git", ["-C", dir, ...args], { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 }, (e, out) => (e ? no(e) : ok(String(out)))));
@@ -913,7 +928,7 @@ export function checkoutTree(dir: string) {
       const m = /^(\d{6}) (\w+) ([0-9a-f]{40}) +(-|\d+)\t(.+)$/s.exec(l) ?? refuse("the instance tree didn't read");
       return { mode: m[1]!, type: m[2]!, sha: m[3]!, size: Number(m[4]), path: m[5]! };
     }).filter((e) => e.type === "blob" && (e.mode === "100644" || e.mode === "100755"));
-    if (entries.reduce((n, e) => n + e.size, 0) > 2 * 1024 * 1024) refuse("the instance's config is over 2 MB");
+    if (entries.reduce((n, e) => n + e.size, 0) > CONFIG_MAX_BYTES) refuse("the instance's config is over 2 MB");
     for (const e of entries) {
       if (e.path.split("/").some((part) => part === ".." || part === "")) continue;
       mkdirSync(dirname(join(to, e.path)), { recursive: true });
