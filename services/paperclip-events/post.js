@@ -20,7 +20,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX = 100_000;
 const BLOCKER_REFUSAL = /^(Blocking relations cannot contain cycles|Issue cannot be blocked by itself|Blocked-by issues must belong to the same company|Issue is blocked by unresolved blockers)/;
 const text = (s, max) => String(s).replace(/<!--\s*aidenhq:/gi, "<!-- (quoted) aidenhq:").slice(0, max);
-/** The task a delegation asked to be filed under when Paperclip placed it elsewhere (`parentAdjusted.requestedParent`, or the write's source task), recorded in the description as `<!-- aidenhq:requested-parent:<id> -->` (read by services/shared/requested-parent.ts) because a later read carries only the placed `parentId`. Agent text can't forge one: `text` quotes this namespace. */
+/** The task a delegation asked to be filed under when Paperclip placed it elsewhere (`parentAdjusted.requestedParent`, or the write's source task), recorded in the description as `<!-- aidenhq:requested-parent:<id> -->` (read by kernel/sdk/src/requested-parent.ts) because a later read carries only the placed `parentId`. Agent text can't forge one: `text` quotes this namespace. */
 const REQUESTED = /^[A-Za-z0-9_-]{1,100}$/;
 const askedParent = (issue, issueId) => {
   const id = issue?.parentAdjusted?.applied ? issue.parentAdjusted.requestedParent?.id ?? issueId : undefined;

@@ -7,12 +7,12 @@ import YAML from "yaml";
 import { validateImages } from "./computers.ts";
 import { validate } from "../kernel/src/writes.ts";
 import { AUTH_PORT, checkPorts, edgeConfig, GATE_PORT, TEST_LISTENER_PORT } from "./edge.ts";
-import { urlSettingProblem } from "../services/shared/url-setting.ts";
-import { numberProblem } from "../services/shared/number-setting.ts";
-import { isRefusal, MIN_GAP_MINUTES, maxGapMinutes, minGapOf, parseSchedule, refusalText } from "../services/shared/schedule.ts";
+import { urlSettingProblem } from "../kernel/sdk/src/url-setting.ts";
+import { numberProblem } from "../kernel/sdk/src/number-setting.ts";
+import { isRefusal, MIN_GAP_MINUTES, maxGapMinutes, minGapOf, parseSchedule, refusalText } from "../kernel/sdk/src/schedule.ts";
 import { SELECTOR_KEYS, type Selector } from "../kernel/sdk/src/selector.ts";
-import { teammateNameProblem } from "../services/shared/teammate-name.ts";
-import { faceKitProblem, type FaceKit } from "../services/shared/face-kit.ts";
+import { teammateNameProblem } from "../kernel/sdk/src/teammate-name.ts";
+import { faceKitProblem, type FaceKit } from "../kernel/sdk/src/face-kit.ts";
 import { MAX_CHECK_MIN, ROUTABLE_CONNECTION } from "../services/computer/lib.ts";
 import { OWNER_TOOLS } from "../services/board/src/mcp-tools.ts";
 import { generateCompose, ownEndpoint, ownSecrets, subnetFor, type LocalBuild } from "./compiler/services.ts";
@@ -127,8 +127,11 @@ function eventRoutine(key: string, r: Obj, paperclip: Obj, settings: Obj) {
   if ((paperclip.agents[r.agent]?.roles ?? []).includes("kernel.platform-engineer")) fail(`${at}: agent ${r.agent} holds kernel.platform-engineer; an event routine runs as an agent without it`);
   if (!(tools.paperclip_tasks ?? []).includes("routine_events")) fail(`${at}: agent ${r.agent} doesn't hold paperclip_tasks.routine_events, the one way a run reads its events`);
   const crons = (r.schedules ?? []).map((s: Obj) => String(s.cron));
-  const gap = crons.length ? maxGapMinutes(crons) : null;
-  if (gap !== null && gap > RETENTION_MINUTES) fail(`${at}: its schedule would gap ${Math.round(gap / 1440)} days between runs, longer than the 3 days the event log keeps (run it at least every 3 days, or drop the schedule)`);
+  // The event log keeps 72 elapsed hours, so the gap is measured as real instants in the routine's zone (a routine's schedules
+  // share one zone, checked in expandSchedules), never as zone-less clock times across a daylight-saving change.
+  const tz = String(r.schedules?.[0]?.timezone ?? settings.timezone ?? "UTC");
+  const gap = crons.length ? maxGapMinutes(crons, tz) : null;
+  if (gap !== null && gap > RETENTION_MINUTES) fail(`${at}: its schedule would gap ${Math.round(gap / 60)} hours between runs, longer than the 3 days (72 hours) the event log keeps (run it at least every 3 days, or drop the schedule)`);
   r.event = selector;
   r.live = r.wake === "live" || !crons.length;
   delete r.wake;
@@ -867,7 +870,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
           if (d && "default" in d) settings[k] = d.default; else delete settings[k];
         }
       }
-      // `type: url` (and `host:`): checked again here as the gate (services/shared/url-setting.ts).
+      // `type: url` (and `host:`): the board's check, again here, where it is the gate (kernel/sdk/src/url-setting.ts).
       if (d?.type === "url" && applies) {
         const problem = urlSettingProblem(settings[k], d.host);
         if (problem) fail(`settings.${k}: ${problem}`);
@@ -2067,7 +2070,7 @@ export function expandTeams(instance: Obj, paperclip: Obj, warnings: string[]) {
 
 // `heartbeat: true` (every 4 hours) or `<hours>` adds one routine that wakes the agent to check its work: the backstop for what the kernel's wake inbox misses. Engineers have none. Not Paperclip's per-agent `runtimeConfig.heartbeat` timer (kept off).
 const HEARTBEAT_TOOLS = ["task_list", "task_comments", "task_approvals", "task_comment", "task_finish"];
-/** A routine's schedules as Paperclip triggers: each `{ schedule: "<English or cron>", timezone?, label? }` parsed (services/shared/schedule.ts) into one trigger per cron line (labelled `<label>#<n>` when several); the union runs at most every 15 minutes (read as times of day, conservative). `cron:` is the legacy key: an override, local or pinned module may still say it, with a warning. */
+/** A routine's schedules as Paperclip triggers: each `{ schedule: "<English or cron>", timezone?, label? }` parsed (kernel/sdk/src/schedule.ts) into one trigger per cron line (labelled `<label>#<n>` when several); the union runs at most every 15 minutes (read as times of day, conservative). `cron:` is the legacy key (accepted with a warning). */
 function expandSchedules(key: string, list: unknown, legacyOk: boolean, tz: string, warnings: string[]): Obj[] {
   if (list === undefined || list === null) return [];
   if (!Array.isArray(list)) return fail(`routine ${key}: schedules is a list of { schedule, timezone?, label? }`);

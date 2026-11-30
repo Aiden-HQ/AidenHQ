@@ -54,6 +54,7 @@ const pc = {
   comments: async () => [] as Comment[],
   attachments: async () => [],
   children: async () => [],
+  tree: async () => ({ children: new Map(), comments: new Map(), truncated: false }),
 } as unknown as Paperclip;
 
 describe("task truth", () => {

@@ -17,6 +17,9 @@ import type * as Td from "./tdlib-types.js";
 
 export type Settings = { muted: "tagged" | "all"; exclude: Set<number>; backfillDays: number };
 
+/** kv key of the edit-occurrence counter: one for the account, never cleared (ids may only grow), so a disconnect never reuses one. */
+const EDIT_SEQ = "edit_seq";
+
 /** What ingest keeps of a chat: TDLib's chat object, kept current from its updates. */
 export type ChatState = { id: number; kind: ChatKind; title: string; notif: Td.chatNotificationSettings; lists: Td.ChatList[]; last?: { id: number; date: number } };
 
@@ -77,6 +80,9 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     seedCp: db.prepare(`INSERT OR IGNORE INTO checkpoint (chat_id, last_message_id) VALUES (?, ?)`),
     dropCp: db.prepare(`DELETE FROM checkpoint WHERE chat_id = ?`),
     advanceCp: db.prepare(`INSERT INTO checkpoint (chat_id, last_message_id) VALUES (?, ?) ON CONFLICT (chat_id) DO UPDATE SET last_message_id = max(last_message_id, excluded.last_message_id)`),
+    edit: db.prepare(`SELECT occurrence, digest FROM message_edits WHERE chat_id = ? AND message_id = ?`),
+    setEdit: db.prepare(`INSERT INTO message_edits (chat_id, message_id, occurrence, digest) VALUES (?, ?, ?, ?)
+      ON CONFLICT (chat_id, message_id) DO UPDATE SET occurrence = excluded.occurrence, digest = excluded.digest`),
     pending: db.prepare(`SELECT write_id FROM agent_pending WHERE chat_id = ? AND temp_message_id = ?`),
     pendingDone: db.prepare(`UPDATE agent_pending SET final_message_id = ? WHERE chat_id = ? AND temp_message_id = ?`),
     pendingFailed: db.prepare(`UPDATE agent_pending SET error = ? WHERE chat_id = ? AND temp_message_id = ?`),
@@ -242,11 +248,17 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     });
   }
 
-  /** A change to a message we hold: its row, and (an edit's text, a delete) an event about the same message, in one transaction. */
-  const changeRow = (chatId: number, messageId: number, item: WarehouseItem, dedupe?: string, event?: Pick<SourceEvent, "id" | "revision" | "deleted" | "text" | "truncated">) => {
+  /** A change to a message we hold: its row, and (an edit's text, a delete) an event about the same message, in one transaction.
+   * `edit` records the message's last content edit (its occurrence and digest) alongside it, so a retry of that edit reuses
+   * its event id; a new occurrence also moves the account's counter, in the same transaction. */
+  const changeRow = (chatId: number, messageId: number, item: WarehouseItem, dedupe?: string, event?: Pick<SourceEvent, "id" | "revision" | "deleted" | "text" | "truncated">, edit?: { occurrence: number; digest: string; bumped: boolean }) => {
     if (!isIngested(chatId, messageId)) return;
     store.tx(() => {
       pushRow(item, dedupe);
+      if (edit) {
+        q.setEdit.run(chatId, messageId, edit.occurrence, edit.digest);
+        if (edit.bumped) store.setKv(EDIT_SEQ, String(edit.occurrence));
+      }
       // An excluded chat's later edits and deletes stay out of the log, as its new messages do.
       if (event && !settings.exclude.has(chatId)) push("kernel", { connection: "telegram_account", resource: String(chatId), kind: "message", object: `${chatId}:${messageId}`, ...event, id: `${chatId}:${messageId}:${event.id}` } satisfies SourceEvent);
     });
@@ -276,11 +288,19 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       case "updateMessageContent": {
         const x = u as unknown as Td.updateMessageContent;
         const content = await fullContent(td, { chat_id: x.chat_id, id: x.message_id }, x.new_content);
-        // Its revision is the new text's digest: the same edit seen twice is one event, a later edit another.
+        // Its revision is the new text's digest and its occurrence counts the message's content changes, so A -> B -> A
+        // gets three ids (also within one second, where TDLib's edit dates are equal) and a repeat of the last text, a
+        // retry of that occurrence, reuses its id. The occurrence comes from a counter in kv that is never reset, so a
+        // disconnect (which clears message_edits) cannot hand an id the kernel has already logged to a later edit.
+        // The revision stays the new text's digest.
         const text = formatted(content)?.text ?? "";
         const revision = createHash("sha1").update(text).digest("hex").slice(0, 12);
+        const seen = q.edit.get(x.chat_id, x.message_id) as { occurrence: number; digest: string } | undefined;
+        const retry = seen?.digest === revision;
+        const occurrence = retry ? seen.occurrence : (Number(store.getKv(EDIT_SEQ)) || 0) + 1;
         return changeRow(x.chat_id, x.message_id, { t: "message", row: contentRow(x.chat_id, x.message_id, content) }, undefined,
-          { id: `edit:${revision}`, revision, text: text.slice(0, 2000), ...(text.length > 2000 ? { truncated: true } : {}) });
+          { id: `edit:${occurrence}:${revision}`, revision, text: text.slice(0, 2000), ...(text.length > 2000 ? { truncated: true } : {}) },
+          { occurrence, digest: revision, bumped: !retry });
       }
       case "updateMessageEdited": {
         const x = u as unknown as Td.updateMessageEdited;

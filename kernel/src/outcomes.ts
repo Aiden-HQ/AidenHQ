@@ -7,6 +7,7 @@
 // or its `delegate_to`. Every comment carries the job's tag (wakes.ts SELF_TAG), so the wake inbox never wakes on it either.
 // Once: through `once` (once.ts), keyed by the job's tag: a call whose answer was lost (a crash after Paperclip's 201, a 502, a
 // timeout) stays pending, and the retry asks the plugin to look for the tagged write first, so it never posts twice.
+import type { Latency } from "./latency.ts";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { factWriter, iso } from "./factlog.ts";
@@ -82,8 +83,10 @@ export function createPluginPost({ controlUrl, agentKey, postKey, timeoutMs = 30
 }
 export type PluginPost = ReturnType<typeof createPluginPost>;
 
-export function createOutcomes({ db, plugin, once: shared, delegates, finish, snapshot, relay, facts, agentKey = (id) => id, chatTask, task, log = () => {} }: {
+export function createOutcomes({ db, latency, plugin, once: shared, delegates, finish, snapshot, relay, facts, agentKey = (id) => id, chatTask, task, log = () => {} }: {
   db: DatabaseSync; plugin: PluginPost;
+  /** First-reply timing (latency.ts): a job's reply on its task. */
+  latency?: Latency;
   /** The kernel's one durable once-only write (once.ts). Its own is used when a caller has none to share. */
   once?: Once;
   /** A task as the control plane has it now (undefined when gone): a reply is not posted or relayed on a closed one. */
@@ -164,6 +167,7 @@ export function createOutcomes({ db, plugin, once: shared, delegates, finish, sn
       if (r.status < 300 && !data) throw new OutcomeError(502, "unknown", `the post action answered ${r.status} with no result`);
       if (r.status >= 300 || !data || data.refused) throw new OutcomeError(r.status >= 400 && r.status !== 429 ? r.status : r.status >= 300 ? 502 : 422, "refused", data?.refused ?? `the post action answered ${r.status}`);
       log("outcome posted", { job: job.id, kind: req.kind, task: job.task, status: data.status ?? null});
+      if (data.comment && req.kind === "reply" && !silent && !wordless) latency?.jobReplied(job.id, job.task);
       if (data.comment) fact({ type: "task.commented", subject: `task:${job.task}`, version: String(data.comment), at: iso(Date.now()), actor: `agent:${agentKey(job.agent)}`, task: job.task, data: { kind: req.kind, job: job.id } });
       return { comment: data.comment ?? null, status: data.status ?? null };
     });

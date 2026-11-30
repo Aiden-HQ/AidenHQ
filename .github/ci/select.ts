@@ -37,8 +37,9 @@ export function suitesFor(map: AreaMap, files: string[]): Selection {
  * more than a quarter of the longest suite's time (a job costs ~10 s of checkout and install), so a suite longer than the
  * target is the goal itself.
  */
-// At most 3 (owner, 2026-11-22: fewer runner starts after the test trim).
-const MAX_SHARDS = 3, TARGET = 35;
+// At most 5: a full run (a push to main, a change to CI or shared code) spreads over more runners, since seconds matter more than
+// runner starts (owner, 2026-11-28); a change that touches little still gets one or two.
+const MAX_SHARDS = 5, TARGET = 30;
 type Test = { name: string; dir: string; run?: string; secs: number };
 export function shard(tests: Test[]) {
   const sorted = [...tests].sort((a, b) => b.secs - a.secs || a.name.localeCompare(b.name));

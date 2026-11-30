@@ -17,7 +17,7 @@ const vault = {
   log: () => {}, now: Date.now,
 };
 
-let approved = false, deviceOff = false, answers = true, refreshes = 0, current = access("old");
+let approved = false, deviceOff = false, refuse = false, answers = true, refreshes = 0, current = access("old");
 let calls: { path: string; body: Record<string, unknown>; headers: Headers }[] = [];
 const fake = Bun.serve({
   port: 0,
@@ -27,7 +27,7 @@ const fake = Bun.serve({
     const body = (() => { try { return JSON.parse(text); } catch { return Object.fromEntries(new URLSearchParams(text)); } })();
     calls.push({ path: u.pathname + u.search, body, headers: req.headers });
     if (u.pathname === "/api/accounts/deviceauth/usercode") return deviceOff ? new Response("no", { status: 404 }) : Response.json({ device_auth_id: "dev-1", user_code: "WDJB-MJHT", interval: "0" });
-    if (u.pathname === "/api/accounts/deviceauth/token") return approved ? Response.json({ authorization_code: "ac-1", code_verifier: "cv-1", code_challenge: "cc" }) : new Response("pending", { status: 403 });
+    if (u.pathname === "/api/accounts/deviceauth/token") return refuse ? new Response("no", { status: 400 }) : approved ? Response.json({ authorization_code: "ac-1", code_verifier: "cv-1", code_challenge: "cc" }) : new Response("pending", { status: 403 });
     if (u.pathname === "/oauth/token") {
       if (body.grant_type === "refresh_token") {
         refreshes++;
@@ -54,7 +54,7 @@ const fake = Bun.serve({
 afterAll(() => fake.stop(true));
 const o = { issuer: `http://127.0.0.1:${fake.port}`, apiBase: `http://127.0.0.1:${fake.port}/codex` };
 const signedIn = (over: Partial<TokenSet> = {}): TokenSet => ({ client_id: CLIENT_ID, access_token: access("old"), refresh_token: "r-old", id_token: "", expires_at: Date.now() + 3600_000, account_id: "acct-1", saved_at: "", ...over });
-beforeEach(() => { rmSync(join(dir, "chatgpt_tokens"), { force: true }); approved = false; deviceOff = false; answers = true; refreshes = 0; current = access("old"); calls = []; });
+beforeEach(() => { rmSync(join(dir, "chatgpt_tokens"), { force: true }); approved = false; deviceOff = false; refuse = false; answers = true; refreshes = 0; current = access("old"); calls = []; });
 
 describe("models-chatgpt sign-in (device code)", () => {
   test("a code, pending until approved, then exchanged, checked and saved", async () => {
@@ -83,10 +83,23 @@ describe("models-chatgpt sign-in (device code)", () => {
     expect(read(vault)?.access_token).toBe("kept");
   });
 
-  test("device code sign-in turned off: the start says where to turn it on", async () => {
+  test("device code sign-in turned off: the start names the settings path, and no guessed URL", async () => {
     deviceOff = true;
-    expect(createSignin(vault, o).begin("owner", "")).rejects.toThrow(/Turn on device code sign-in/);
+    const p = createSignin(vault, o).begin("owner", "");
+    await expect(p).rejects.toThrow(/Turn on device code sign-in in ChatGPT's settings \(Settings → Security\)/);
+    await expect(p).rejects.toThrow(/on a Business workspace, ask an admin to grant Workspace permissions/);
+    await expect(p).rejects.not.toThrow(/chatgpt\.com/);
   });
+
+  test("a refused poll: the same settings path, and a link to a real OpenAI page", async () => {
+    const s = createSignin(vault, o);
+    await s.begin("owner", "");
+    refuse = true;
+    await Bun.sleep(3_100); // the vendor's floor of 3 s between polls
+    const r = await s.poll!("owner", "WDJB-MJHT");
+    expect(r).toMatchObject({ ok: false, why: expect.stringContaining("Turn on device code sign-in in ChatGPT's settings (Settings → Security)"), link: { label: "Turn on device code sign-in", href: "https://developers.openai.com/codex/auth" } });
+    expect(JSON.stringify(r)).not.toContain("chatgpt.com/#");
+  }, 10_000);
 });
 
 describe("models-chatgpt adapter (Codex backend)", () => {

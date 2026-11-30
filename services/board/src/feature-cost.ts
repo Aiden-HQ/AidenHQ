@@ -8,7 +8,7 @@ import type { Approval } from "./records.js";
 
 const DAY = 864e5;
 /** A feature's tree is read this deep and this wide at most; past that it is cut off (and says so). */
-const MAX_DEPTH = 8;
+export const FEATURE_DEPTH = 8;
 const MAX_TASKS = 300;
 
 /** One task's model calls (the kernel's runs report): their count and dollars, and its kernel jobs (every agent run is one) and their wall time. */
@@ -50,7 +50,7 @@ export async function descendants(root: Pick<Issue, "id">, childrenOf: (id: stri
   let level = [root.id];
   let truncated = false;
   for (let depth = 0; level.length; depth++) {
-    if (depth >= MAX_DEPTH) return { tasks, truncated: true };
+    if (depth >= FEATURE_DEPTH) return { tasks, truncated: true };
     const next: string[] = [];
     // Paperclip limits concurrent list requests per client: a few at a time.
     for (let i = 0; i < level.length; i += 4) {

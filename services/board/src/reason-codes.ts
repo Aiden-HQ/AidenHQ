@@ -1,6 +1,12 @@
-// Reason codes: one stable word for why a write, tool call or model call was decided as it was, recorded beside the prose reason so the board can show and count them. Plain `as const` lists (no TS enum): Node strips types.
-// Canonical copy: byte-identical copies (scripts/sync-shared.ts); the reviewer module keeps its own list in modules/ai-reviewer/service/src/review.ts, pinned to REVIEW_CODES by modules/ai-reviewer/test/review.test.ts.
-// A card's tier rule (kernel/src/tier.ts `rule`, or the board's own) is a reason code too: kebab-case words owned by the classifier, checked by shape (TIER_RULE), not listed here.
+// Reason codes: one stable word for why a write, a tool call or a model call was decided the way it was, recorded next to
+// the prose reason so the board can show and count them. Plain `as const` lists (no TS enum): Node strips the types.
+//
+// Shared by the board and the kernel (the board imports @aidenhq/sdk/reason-codes);
+// the reviewer module keeps its own list in modules/ai-reviewer/service/src/review.ts, which
+// modules/ai-reviewer/test/review.test.ts pins to REVIEW_CODES here.
+//
+// A card's tier rule (kernel/src/tier.ts `rule`, or the board's own for its actions) is a reason code too: those
+// are kebab-case words owned by the classifier, checked by shape (TIER_RULE), not listed here, so a new rule needs no edit.
 
 /** The AI reviewer's code on a card: what it judged (model-chosen, malice only) or what code decided in its place. */
 export const REVIEW_CODES = [
@@ -12,7 +18,8 @@ export const REVIEW_CODES = [
   // the review didn't finish (a call failed, timed out, refused or hit a limit): tried once more, then approved
   "reviewer_failed",
   "fail_open",
-  // code's own refusals before any review: diff differs from the code host's count, a GitHub write carries instance details, or a conn.tool call's arguments can't be read whole
+  // code's own refusals before any review: the diff differs from the code host's own count of the change, a GitHub
+  // write carries the instance's hosts, addresses or paths, or a conn.tool call's arguments can't be read or shown whole
   "files_not_shown",
   "instance_details",
   "tool_call_unreadable",

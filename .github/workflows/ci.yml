@@ -1,6 +1,6 @@
 # Tests and typechecks for every package, on pull requests and pushes to main. The test jobs run their suites side by side,
 # one per CPU (.github/ci/run-suites.sh), each with a timeout from its measured time (`secs` in .github/ci/areas.json), in
-# at most 3 shards (.github/ci/select.ts). Nothing is ever re-run: a flaky test is removed (owner, 2026-11-20). Offline: no
+# at most 5 shards (.github/ci/select.ts). Nothing is ever re-run: a flaky test is removed (owner, 2026-11-20). Offline: no
 # secrets are used, except the reviewer eval's model key (the `reviewer-eval` job, in its one step). A pull request runs the
 # suites its change touches (the map is read from the tested tree: agents are trusted), and so does a push to main (the diff
 # of what it replaced) and a merge train (the diff from main); a diff that can't be computed runs every suite. The slow
@@ -163,6 +163,16 @@ jobs:
         uses: ./.github/actions/bun
         with:
           cache: modules-${{ matrix.shard }}
+      # The Go build and module caches (the WhatsApp bridge's `go test` compiles a pure-Go SQLite: ~60 s cold), saved by pushes to main
+      # only, like the Bun cache; a shard without that suite skips both steps.
+      - id: go
+        if: contains(toJSON(matrix.entries), '/whatsapp-live/wa')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod') }}
       - name: Git identity (the tests make commits)
         run: git config --global user.name ci && git config --global user.email ci@example.com
       - name: Test
@@ -201,6 +211,13 @@ jobs:
         with:
           path: ~/.bun/install/cache
           key: ${{ steps.bun.outputs.key }}
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outcome == 'success' && steps.go.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod') }}
 
   board:
     needs: checks
@@ -285,48 +302,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.x
-      # The monitoring rules, checked with the image modules/monitoring/prometheus/Dockerfile pins. The checker comes from the
-      # commit the change is based on -- the PR's base, main for a merge train, or main's own tree on a push to main -- never
-      # the head, like the suite map and the eval gate below: this step runs code from the image, so a PR able to choose the
-      # image could point it at a promtool that exits 0 and skip the rules. Only the rules under test come from the head; a
-      # change to the Dockerfile still runs on main's push with its own image. `test rules` also runs `check rules`
-      # internally; both are run so a malformed rule file fails with promtool's own message before a test does. A pull request
-      # that leaves modules/monitoring/prometheus alone skips all three steps (a push to main or a merge train always checks them).
-      # They stay here, not in a test suite: only this job has the base commit to read the image from, while the suites' jobs
-      # run PR code on a shallow checkout.
-      - name: promtool image
-        id: promtool
-        run: |
-          # a merge train is a push of main plus the PRs: its base is main, never an earlier train commit
-          [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1)
-          case "$GITHUB_REF" in refs/heads/merge-train/*) PR_BASE=$(git rev-parse origin/main) ;; refs/heads/main) PR_BASE= ;; esac
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet "$PR_BASE" HEAD -- modules/monitoring/prometheus; then
-            echo "the monitoring rules are unchanged: promtool skipped"
-            exit 0
-          fi
-          if [ -n "${PR_BASE:-}" ]; then
-            image=$(git show "$PR_BASE:modules/monitoring/prometheus/Dockerfile" | sed -n 's/^FROM \([^ ]*\).*/\1/p' | head -n 1)
-          else
-            image=$(sed -n 's/^FROM \([^ ]*\).*/\1/p' modules/monitoring/prometheus/Dockerfile | head -n 1)
-          fi
-          # A digest is what makes the image immutable: the base's Dockerfile is pinned (the policy job dates a change to it),
-          # and an unpinned one must fail here rather than resolve a mutable tag.
-          case "$image" in
-            *@sha256:*) ;;
-            *) echo "::error::promtool image ${image:-<none>} is not digest-pinned"; exit 1 ;;
-          esac
-          echo "promtool from ${image}"
-          echo "image=$image" >> "$GITHUB_OUTPUT"
-      - name: promtool check rules
-        if: steps.promtool.outputs.image != ''
-        env:
-          IMAGE: ${{ steps.promtool.outputs.image }}
-        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" check rules rules.yml
-      - name: promtool test rules
-        if: steps.promtool.outputs.image != ''
-        env:
-          IMAGE: ${{ steps.promtool.outputs.image }}
-        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" test rules rules.test.yml
       # The suites to test (.github/ci/select.ts over .github/ci/areas.json, both from the tested tree): those the change's
       # changed files touch, from its base; every suite when the base can't be had (select.ts).
       - id: tests
@@ -430,7 +405,7 @@ jobs:
                   found="$found $df"; break ;;
               esac
             done <<< "$changed"
-          done < <(git ls-files -z | grep -izE '(^|/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$' | grep -zvE '\.(m?[jt]s|json|md|ya?ml|sh)$')
+          done < <(git ls-files -z | grep -izE '(^|/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$' | grep -zvE '\.(m?[jt]s|json|md|ya?ml|sh|dockerignore)$')
           # A module's service image is pinned in its manifest (modules/<name>/module.yaml, services.run.<service>.image), not
           # in a Dockerfile, so a module.yaml-only change would select nothing. The service images whose ref changes between
           # base and head are printed one space-separated line of digest-pinned references (the scan step passes each as
@@ -465,6 +440,70 @@ jobs:
           echo "Service images to scan:${services:- none}"
           echo "dockerfiles=${found# }" >> "$GITHUB_OUTPUT"
           echo "services=$services" >> "$GITHUB_OUTPUT"
+
+  # The monitoring rules (promtool, in a docker image), beside the test jobs: the pull takes longer than most suites.
+  promtool:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # Depth 2: a pull request's merge commit and both its parents (HEAD^1 is main now).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # A merge train's base is main (the other refs need no fetch: a pull request has HEAD^1 and a push to main uses its own tree).
+      - name: Fetch main
+        if: startsWith(github.ref, 'refs/heads/merge-train/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+      # The monitoring rules, checked with the image modules/monitoring/prometheus/Dockerfile pins. The checker comes from the
+      # commit the change is based on -- the PR's base, main for a merge train, or main's own tree on a push to main -- never
+      # the head, like the suite map and the eval gate below: this step runs code from the image, so a PR able to choose the
+      # image could point it at a promtool that exits 0 and skip the rules. Only the rules under test come from the head; a
+      # change to the Dockerfile still runs on main's push with its own image. `test rules` also runs `check rules`
+      # internally; both are run so a malformed rule file fails with promtool's own message before a test does. A pull request
+      # that leaves modules/monitoring/prometheus alone skips all three steps (a push to main or a merge train always checks them).
+      # They are a job of their own, not a test suite: only a job with the base commit can read the image from it, while the suites' jobs
+      # run PR code on a shallow checkout. They are not in `checks` because every test job waits for that, and the docker pull (~15 s) would
+      # delay them; no PR code runs here, so the rules are checked on a clean checkout.
+      - name: promtool image
+        id: promtool
+        run: |
+          # a merge train is a push of main plus the PRs: its base is main, never an earlier train commit
+          [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1)
+          case "$GITHUB_REF" in refs/heads/merge-train/*) PR_BASE=$(git rev-parse origin/main) ;; refs/heads/main) PR_BASE= ;; esac
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet "$PR_BASE" HEAD -- modules/monitoring/prometheus; then
+            echo "the monitoring rules are unchanged: promtool skipped"
+            exit 0
+          fi
+          if [ -n "${PR_BASE:-}" ]; then
+            image=$(git show "$PR_BASE:modules/monitoring/prometheus/Dockerfile" | sed -n 's/^FROM \([^ ]*\).*/\1/p' | head -n 1)
+          else
+            image=$(sed -n 's/^FROM \([^ ]*\).*/\1/p' modules/monitoring/prometheus/Dockerfile | head -n 1)
+          fi
+          # A digest is what makes the image immutable: the base's Dockerfile is pinned (the policy job dates a change to it),
+          # and an unpinned one must fail here rather than resolve a mutable tag.
+          case "$image" in
+            *@sha256:*) ;;
+            *) echo "::error::promtool image ${image:-<none>} is not digest-pinned"; exit 1 ;;
+          esac
+          echo "promtool from ${image}"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - name: promtool check rules
+        if: steps.promtool.outputs.image != ''
+        env:
+          IMAGE: ${{ steps.promtool.outputs.image }}
+        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" check rules rules.yml
+      - name: promtool test rules
+        if: steps.promtool.outputs.image != ''
+        env:
+          IMAGE: ${{ steps.promtool.outputs.image }}
+        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" test rules rules.test.yml
 
   # The 7-day rule (lockfile entries, images, actions, apt packages and global installs this change adds or alters must be
   # 7+ days old, unless an owner-approved security exception in .github/supply-chain-exceptions.yaml (read from the head)
@@ -514,7 +553,7 @@ jobs:
       - name: SDK changes bump the version
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: |
-          if git diff --quiet HEAD^1 HEAD -- kernel/sdk/src kernel/sdk/bin kernel/sdk/package.json kernel/sdk/tsconfig.json scripts/sdk-pack.ts; then exit 0; fi
+          if git diff --quiet HEAD^1 HEAD -- kernel/sdk/src kernel/sdk/bin kernel/sdk/assets kernel/sdk/package.json kernel/sdk/tsconfig.json scripts/sdk-pack.ts; then exit 0; fi
           now=$(jq -r .version kernel/sdk/package.json)
           if [ "$now" = "$(git show HEAD^1:kernel/sdk/package.json | jq -r .version)" ]; then
             echo "::error::kernel/sdk changed: bump its version so the merge publishes it"
@@ -603,6 +642,11 @@ jobs:
           # Likewise a base whose scanner predates --advisory scans without it: its findings still fail the job there, as
           # they did before this flag, and the first PR after the flag lands gets the advisory behaviour.
           grep -q -- '--advisory' "$RUNNER_TEMP/image-scan.ts" && advisory=(--advisory) || advisory=()
+          # The computer images' named build contexts (scripts/computers.ts COMPUTER_CONTEXTS): files of this checkout, not images. A base
+          # whose scanner predates --context can't read a Dockerfile that names one (the first change after the flag lands is scanned).
+          contexts=()
+          df=services/computer/images/agent-base/Dockerfile # = scripts/computers.ts COMPUTER_CONTEXTS (read from the base, so literal here)
+          grep -q -- '--context' "$RUNNER_TEMP/image-scan.ts" && contexts=(--context "$df:design-system=modules/apps-platform/design-system" --context "$df:app-starter=modules/apps-platform/starter" --context "$df:design-eval=modules/design/eval")
           # Likewise a base whose scanner predates --service-image: its scan is the Dockerfile one, and the service image is
           # scanned from the first change after the scanner that reads it lands (the same rule as --accepted).
           if [ -n "$SERVICES" ] && ! grep -q -- '--service-image' "$RUNNER_TEMP/image-scan.ts"; then
@@ -618,7 +662,7 @@ jobs:
           # already grammar-checked; split on spaces like DOCKERFILES and passed one --service-image each, so a ref is one argv word.
           service_args=()
           for ref in $SERVICES; do service_args+=(--service-image "$ref"); done
-          GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db" node "$RUNNER_TEMP/image-scan.ts" "${advisory[@]}" --exceptions "$RUNNER_TEMP/exceptions.yaml" "${accepted[@]}" \
+          GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db" node "$RUNNER_TEMP/image-scan.ts" "${advisory[@]}" --exceptions "$RUNNER_TEMP/exceptions.yaml" "${accepted[@]}" "${contexts[@]}" \
             "${service_args[@]}" \
             --local aidenhq/computer-engineer=services/computer/images/engineer/Dockerfile \
             --local aidenhq/computer-agent-base=services/computer/images/agent-base/Dockerfile \
@@ -688,7 +732,7 @@ jobs:
           path: .eval-state
           key: reviewer-eval-${{ needs.checks.outputs.eval_key }}
 
-  # The one result a merge waits for: every job above passed (packages, modules, board and reviewer-eval may be skipped:
+  # The one result a merge waits for: every job above passed (promtool, packages, modules, board and reviewer-eval may be skipped:
   # the change doesn't touch them). image-scan is advisory, so it is not here. Jobs that
   # need another appear only once it finishes, so without this a PR can look all green for a moment before its tests
   # exist; the code host treats this check as required once the base branch has it (modules/github/service/src/merge-gate.ts withGate).
@@ -699,7 +743,7 @@ jobs:
     # `skipped` aggregate is a pass to GitHub. It posts the head's newest real results instead (below), which clears a
     # title-only red once the title is fixed and keeps a real failure red (merge-gate.ts judgedOnHead, editedTitleCheck).
     if: ${{ !cancelled() }}
-    needs: [checks, policy, packages, modules, board, reviewer-eval]
+    needs: [checks, policy, promtool, packages, modules, board, reviewer-eval]
     runs-on: ubuntu-latest
     # The edit step waits for the head's in-flight checks (up to 9 minutes); a shorter timeout would kill it and post a red
     # that no suite caused.
@@ -756,14 +800,20 @@ jobs:
             // here as `in_progress` and must not become the cutoff (that would keep the edit skips and hide a real failure).
             const judgedGate = gateRuns.filter((r) => r.status === "completed" && !["skipped", "cancelled"].includes(String(r.conclusion ?? "").toLowerCase()));
             const cut = judgedGate.reduce((a, r) => Math.max(a, r.id), 0);
+            const skipOf = (r) => ["skipped", "cancelled"].includes(String(r.conclusion ?? "").toLowerCase());
             const newest = new Map();
             for (const r of runs) {
               if (r.name === "ci-required") continue;
               // Only a skip newer than the run that judged the head belongs to the edit: with no such run (a head whose only
               // gate is this edit) nothing is dropped, so a first run own skips still count as the pass they are.
-              const skip = cut > 0 && ["skipped", "cancelled"].includes(String(r.conclusion ?? "").toLowerCase()) && r.id > cut;
+              const skip = cut > 0 && skipOf(r) && r.id > cut;
               if (skip) continue;
-              if (!newest.has(r.name) || r.id > newest.get(r.name).id) newest.set(r.name, r);
+              const kept = newest.get(r.name);
+              // A skip never replaces a real result: it says the job was not needed for the base that run planned against
+              // (`promtool` skips a PR that leaves the rules alone), so it can neither clear nor pass a result the head has.
+              // So the earlier `promtool` red stays red through a title edit, whatever a later skip says.
+              if (kept && skipOf(r) && !skipOf(kept)) continue;
+              if (!kept || r.id > kept.id) newest.set(r.name, r);
             }
             const judged = [...newest.values()];
             for (const r of judged) console.log(`${r.name}: ${r.conclusion ?? r.status}`);
@@ -799,7 +849,9 @@ jobs:
                 if (r.name === "ci-required") continue;
                 const skip = cut > 0 && ["skipped", "cancelled"].includes(String(r.conclusion ?? "").toLowerCase()) && r.id > cut;
                 if (skip) continue;
-                if (!again.has(r.name) || r.id > again.get(r.name).id) again.set(r.name, r);
+                const kept = again.get(r.name);
+                if (kept && skipOf(r) && !skipOf(kept)) continue;
+                if (!kept || r.id > kept.id) again.set(r.name, r);
               }
               judged.splice(0, judged.length, ...again.values());
             }
@@ -832,7 +884,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.packages, .modules, .board, .["reviewer-eval"]] | all(.result | IN("success", "skipped")))' >/dev/null
+          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.promtool, .packages, .modules, .board, .["reviewer-eval"]] | all(.result | IN("success", "skipped")))' >/dev/null
       # A fork's PR gets no eval key, so its reviewer-eval is skipped: one that changes the reviewer's code fails here until
       # the maintainer pushes its branch to this repo, where the eval runs.
       - if: needs.checks.outputs.eval == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
