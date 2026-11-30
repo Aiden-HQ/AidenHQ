@@ -762,6 +762,14 @@ export async function openAccounts(o: AccountsOptions) {
     },
 
     /** Bootstrap (ops/setup.sh, operator key): the owner's account and its link, only while no owner exists. */
+    /** The email a set-password link is for (read before the link is spent: the page signs the person in after it), or undefined. */
+    async linkEmail(token: string): Promise<string | undefined> {
+      if (!/^[\w-]{16,64}$/.test(token)) return undefined;
+      const v = await ctx.internalAdapter.findVerificationValue(`reset-password:${token}`).catch(() => null);
+      if (!v || new Date(v.expiresAt).getTime() < Date.now()) return undefined;
+      return (await ctx.internalAdapter.findUserById(v.value).catch(() => null))?.email;
+    },
+
     async setup(email: string, name: string): Promise<{ account: Account; url: string }> {
       if (accounts.hasOwner()) throw new AccountError(409, "the owner's account already exists (use ops/setup.sh --reset)");
       const ownerEmail = o.ownerEmail?.()?.trim().toLowerCase();

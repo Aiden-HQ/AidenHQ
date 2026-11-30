@@ -8,8 +8,8 @@
 #                                                      handover): defaults for everything, and a last line
 #                                                      AIDENHQ_SETUP_URL=<url> (exactly one): the kernel's first-run page
 #                                                      /setup?token=… (single use), which takes the owner's password and
-#                                                      authenticator, the model key, channels and a GitHub bot token, and
-#                                                      shows the vault's recovery key once. A rerun reads OWNER_EMAIL from
+#                                                      authenticator, the model key, channels and a GitHub bot token. The
+#                                                      vault's recovery key stays root-only in /root. A rerun reads OWNER_EMAIL from
 #                                                      the instance when it isn't given.
 #                                                      AIDENHQ_SETUP_TOKEN_HASH=<64 hex, sha256 of a token the installer chose>:
 #                                                      the kernel takes that hash as the first-run token instead of minting one,
@@ -335,11 +335,21 @@ check_admin_origin() { # KERNEL_ORIGIN
 }
 # Unattended: the kernel's first-run page (/setup). The installer reads the last line: AIDENHQ_SETUP_URL=<url>, the page's
 # single-use link, or (a token the installer chose, AIDENHQ_SETUP_TOKEN_HASH) AIDENHQ_SETUP_PRESET=ok and no URL, the page
-# being <admin origin>/setup?token=<its token>. The vault's recovery key moves from root's home into the vault for that page,
-# which shows it once.
+# being <admin origin>/setup?token=<its token>. The vault's recovery key stays root-only in root's home.
 setup_link() {
   if [ "$DRY" = 1 ]; then [ "$LINK_ONLY" = 1 ] && link_tunnel; loopback_link_note; echo "  + kernel: the first-run page's $( [ -n "$SETUP_HASH" ] && echo 'preset token, last: AIDENHQ_SETUP_PRESET=ok' || echo 'one-time link, last: AIDENHQ_SETUP_URL=<url>')"; return 0; fi
   for _ in $(seq 60); do curl -fsS -o /dev/null "http://${AIDENHQ_KERNEL_BACKPLANE:-10.231.0.1:3130}/healthz" 2>/dev/null && break; sleep 2; done
+  # Unattended installs before 2026-11-30 moved the recovery key into the vault for a page that showed it once: one never
+  # shown goes back to root's home, root-only (an apply already moved it out of the vault to the instance user's home).
+  # A source is shredded only once /root holds exactly its bytes: a differing /root copy is kept as it is and the source with it,
+  # since the source can be a vault's only key (never destroy one before a copy of its exact bytes is on disk).
+  local rk
+  for rk in "$SECRETS/vault_recovery_key" "$H/aidenhq-vault-recovery.txt"; do
+    [ -s "$rk" ] || continue
+    [ -e /root/aidenhq-vault-recovery.txt ] || (umask 077; tr -d '[:space:]' < "$rk" > /root/aidenhq-vault-recovery.txt)
+    if cmp -s <(tr -d '[:space:]' < "$rk") /root/aidenhq-vault-recovery.txt; then shred -u "$rk"
+    else echo "setup: a vault recovery key at $rk differs from /root/aidenhq-vault-recovery.txt; both are kept — reconcile them by hand" >&2; fi
+  done
   local resp code url admin body=""
   [ -z "$SETUP_HASH" ] || body="{\"hash\":\"$SETUP_HASH\"}"
   resp="$(operator setup_token "$body" -w '\n%{http_code}' 2>/dev/null || true)"
@@ -350,10 +360,6 @@ setup_link() {
   else admin=""; fi
   if [ -n "$admin" ]; then
     check_admin_origin "$admin"
-    if [ -e /root/aidenhq-vault-recovery.txt ]; then
-      tr -d '[:space:]' < /root/aidenhq-vault-recovery.txt | write_user_file "$SECRETS/vault_recovery_key" 600
-      shred -u /root/aidenhq-vault-recovery.txt
-    fi
     if [ -n "$SETUP_HASH" ]; then echo "The first-run page is ready at $admin/setup (its token is the one you chose; until an admin exists, a rerun can replace it)."; echo "AIDENHQ_SETUP_PRESET=ok"; return 0; fi
     echo "Open this page to finish: your account and authenticator, the model key, channels (one use; until an admin exists, a rerun prints a new one):"
     # A --link rerun prints no tunnel block above, so the tunnel the caveat names is printed here when the link is loopback.
@@ -1001,7 +1007,7 @@ fi
 echo
 [ -n "$(cfg GOOGLE_CLIENT_ID)" ] || echo "Google: when you want it, ask Aiden to set it up, or open $BOARD_URL/#/setup/google (steps and a place to paste the client)."
 [ -z "$CONFIG" ] || echo "Delete $CONFIG: it holds secrets (the OpenRouter key)."
-if [ "$UNATTENDED" = 0 ] && [ -e /root/aidenhq-vault-recovery.txt ]; then echo "Vault recovery key: /root/aidenhq-vault-recovery.txt. Store it, then: sudo shred -u /root/aidenhq-vault-recovery.txt"; fi
+if [ -e /root/aidenhq-vault-recovery.txt ]; then echo "Vault recovery key: /root/aidenhq-vault-recovery.txt. Store it, then: sudo shred -u /root/aidenhq-vault-recovery.txt"; fi
 if is_loopback_url "$BOARD_URL"; then
   tunnel="$(ssh_tunnel)"
   echo "The board listens on this host's loopback only. From $OWNER_NAME's laptop, open a tunnel first and leave it open:"
