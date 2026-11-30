@@ -4,8 +4,8 @@
 // Ship's daily sweep's to delete (branch-sweep.ts).
 //
 // Started by main.ts.
-// Not ported: closeReviewedTasks. It closes the owner's own review-request tasks, which the kernel's POST /v1/tasks/:task/close
-// refuses a module (it closes only tasks that module filed); it waits on a kernel route for owner tasks (see the PR).
+// closeReviewedTasks lives in the Fleet Steward's owner-task recheck (fleet-steward detector.ts ownerRecheck, skill owner-triage):
+// a review-request task closes once the owner reviewed its PR at or after the ask, and cancels when the PR closed unmerged.
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
