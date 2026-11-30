@@ -431,6 +431,7 @@ Add it once:
 
 1. Add the server: `claude mcp add -s user --transport http aidenhq https://<board>/mcp` (inside a session: `! claude mcp add ...`).
    Codex CLI: `codex mcp add aidenhq --url https://<board>/mcp`.
+   A second board (a staging instance) gets its own name, e.g. `aidenhq-staging`: the name is shared by every folder.
 2. `/reload-plugins` (no restart needed: a server added mid-session is not listed until Claude Code reloads).
 3. `/mcp`, choose aidenhq, then Authenticate.
 4. In the browser, sign in with your password and authenticator, then Allow on the consent page.
