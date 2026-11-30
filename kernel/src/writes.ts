@@ -125,7 +125,7 @@ function planPaths(p: unknown): string[] | null {
   return out.length ? out.slice(0, 500) : null;
 }
 
-export function createWrites({ records, registry, connections, secret, resolver, reviews, autonomy = () => "full", repos = () => ({}), reviewNow = () => {}, checks = () => ({}), filedChecks = {}, securityPrs, onTask, taskIdentifier, replay, native = {}, planners = {}, executors = () => ({}), resume = [], log = () => {} }: {
+export function createWrites({ records, registry, connections, secret, resolver, reviews, autonomy = () => "full", repos = () => ({}), reviewNow = () => {}, closed = () => false, checks = () => ({}), filedChecks = {}, securityPrs, onTask, taskIdentifier, replay, native = {}, planners = {}, executors = () => ({}), resume = [], log = () => {} }: {
   records: Records; registry: () => { [kind: string]: Kind }; connections: () => { [c: string]: Connection }; secret: (n: string) => string; resolver: Resolver;
   /** The bound reviewer module (reviews.ts): every record's review goes there. */
   reviews?: Reviews;
@@ -134,6 +134,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
   repos?: () => Repos;
   /** Starts a record's review the moment it is filed for one (main.ts: the review loop's sweep); the loop's timer is its recovery. */
   reviewNow?: () => void;
+  /** Whether a task is done or cancelled, from a local mirror (no control-plane read): a Tier 0 write on one doesn't run. */
+  closed?: (task: string) => boolean;
   /** The checks registry (config/kernel/checks.json, the finish gate's too): its write.filed entries run on every filing of their kinds; one that won't load throws. */
   checks?: () => Record<string, FiledCheck>;
   /** The write.filed checks' code, by `<module>.<id>` (the platform check): run in process. */
@@ -400,6 +402,13 @@ export function createWrites({ records, registry, connections, secret, resolver,
     return records.setIdentifier(r.id, identifier) ? records.get(r.id)! : r;
   }
   async function execute(r: Rec, k: Kind | undefined): Promise<void> {
+    // A Tier 0 write never passes run()'s task check: a task closed meanwhile ends it here the same way (a module's write of its
+    // own kind runs regardless, as there).
+    if (r.tier === 0 && r.task && !(r.requester?.kind === "module" && r.requester.module === r.module)) {
+      let shut: boolean;
+      try { shut = closed(r.task); } catch (e) { return void outcomeOf(r.id, false, `not executed: its task's state could not be read (${String((e as Error).message ?? e).slice(0, 300)})`); }
+      if (shut) return void outcomeOf(r.id, false, "Not run: the task is closed, so a leftover request runs nothing.");
+    }
     executing.add(r.id);
     try {
       // The record is claimed by now, so a failed read has no later path back to it (retryApproved reads approved records only,

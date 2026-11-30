@@ -288,6 +288,8 @@ const writes = createWrites({
   taskIdentifier: createTaskIdentifier((method, path) => ownerApi(method, path)),
   // A record filed for the AI reviewer is reviewed at once (the review loop, created below; filings start after it exists).
   reviewNow: () => void reviewLoop.sweep(),
+  // A Tier 0 write's task, from the kernel's issue mirror (no Paperclip read): done or cancelled, it doesn't run.
+  closed: (task) => ["done", "cancelled"].includes(String(taskStates.status(task) ?? "")),
   // The write.filed checks' code, run in process: the platform check (a hard gate, gates.ts) on the code hosts' git writes.
   checks: checksRegistry, filedChecks: { "platform.product-gate": productGate, "code-review.instance-details": instanceDetailsCheck },
   autonomy: () => (["off", "tier0", "full"].includes(grantsTable().autonomy as string) ? grantsTable().autonomy : "off") as never,

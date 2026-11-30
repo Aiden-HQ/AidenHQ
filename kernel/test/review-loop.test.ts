@@ -512,3 +512,21 @@ test("a code review post or reply whose comment text names an instance host, hom
   // what the service files is clean by the same scan, host-then-path included
   assert.equal(reply(withoutInstanceDetails({ body: "see https://node.acme.ts.net/home/sam/b.log and 10.0.0.7" }).body), "ok");
 });
+
+test("a Tier 0 write on a task closed meanwhile doesn't run, with no control-plane read", async () => {
+  const records = openRecords(db());
+  const ran = [];
+  const writes = createWrites({
+    records, secret: () => "", resolver: createResolver(), connections: () => ({}), replay: async () => ({ ok: false, text: "" }),
+    registry: () => ({ "acme.note": { module: "acme", floor: 0, tools: [] } }),
+    planners: { "acme.note": async (b) => ({ args: b.args, card: { sentence: "Note.", changes: "c", reads: "r", cost: "none", details: "d" } }) },
+    native: { "acme.note": async (r) => (ran.push(r.id), { ok: true, text: "done" }) },
+    onTask: { open: async () => { throw new Error("no control-plane read"); }, notify: async () => {} },
+    closed: (task) => task === "TASK-CLOSED",
+  });
+  const job = (task) => ({ kind: "run", job: `job-${task}`, task, writes: ["acme.note"], agent: "ag-ada", key: "ada", name: "Ada", roles: [], tools: {} }) as never;
+  const shut = await writes.request(job("TASK-CLOSED"), { kind: "acme.note", args: {} });
+  assert.deepEqual([records.get(shut.id).state, ran], ["failed", []]);
+  const open = await writes.request(job("TASK-OPEN"), { kind: "acme.note", args: {} });
+  assert.deepEqual([records.get(open.id).state, ran], ["done", [open.id]]);
+});

@@ -5,7 +5,7 @@ import { headChecks, productMergeEligible, type Verdict } from "./merge-gate.ts"
 
 interface Part { tier: 0 | 1 | 2; rule: string; reason: string; reject?: boolean }
 interface Check { name?: string; kind?: "run" | "status"; rank?: number; ok?: boolean; pending?: boolean; skipped?: boolean }
-interface Branch { repo: string; branch: string; files?: string[]; empty?: boolean; defaultBranch?: string; deployBranch?: string; sha?: string; base?: string; /** A push onto an adopted PR's branch (ship). */ ship?: Ship; /** An explicit handoff: an open PR on this branch whose recorded owner task is no longer open (service.ts reads both facts). */ handoff?: boolean; /** A PR on this branch already recorded to this task (a successor republishing what it adopted): the branch name is the old task's. */ adopted?: boolean; /** The base the change is reviewed against (the PR's own base); `defaultBranch` stays the repo's, so the default-branch guard still holds. */ destination?: string }
+interface Branch { repo: string; branch: string; files?: string[]; empty?: boolean; defaultBranch?: string; sha?: string; base?: string; /** A push onto an adopted PR's branch (ship). */ ship?: Ship; /** An explicit handoff: an open PR on this branch whose recorded owner task is no longer open (service.ts reads both facts). */ handoff?: boolean; /** A PR on this branch already recorded to this task (a successor republishing what it adopted): the branch name is the old task's. */ adopted?: boolean; /** The base the change is reviewed against (the PR's own base); `defaultBranch` stays the repo's, so the default-branch guard still holds. */ destination?: string }
 interface Pr { repo: string; number?: number; files?: string[]; headMatches?: boolean; checks: Check[]; ciTemplate?: boolean; sensitive?: boolean; ownHead?: boolean; dependabot?: boolean; head?: string; base?: string; /** Code review's verdict for the head (product merges). */ verdict?: Verdict; /** A merge the ship module filed for an adoption. */ ship?: Ship }
 /** A hold ship reports on an adoption: `stalled` (a repair or check stopped it), `handed_back` or `stopped` (a pause reads as `stopped`), with its reason. */
 export type ShipHold = { kind: string; reason?: string };
@@ -135,7 +135,7 @@ const SHIP_SCRATCH = /^ship-pr-\d+$/;
 /**
  * A push or a PR: Tier 0 wherever code doesn't refuse it (owner, 2026-12-01: in 7 days the AI reviewer rejected none of 409 pushes
  * and 539 PR opens; merges stay its), except what runs before any merge review: a push straight onto an agents-org repo's default
- * or deploy branch, and a `.github/` change on any branch (its workflows run with the repo's secrets on the push itself).
+ * branch, and a `.github/` change on any branch (its workflows run with the repo's secrets on the push itself).
  * The rule names where it lands, for the record.
  */
 function publishParts(action: string, b: Branch, s: State): Part[] {
@@ -178,9 +178,9 @@ function publishPart(action: string, b: Branch, s: State): Part {
   }
   // An agents-org repo: any branch there is an ordinary one. Outside it, its default branch and, for a non-platform task, another
   // task's branch are refused (a handoff relaxes the second only).
-  // Straight onto the branch apps deploy from or merge into: no merge follows, so the AI reviewer reads it.
-  if (inAgentsOrg(b.repo, s)) return !b.empty && (b.branch === b.defaultBranch || (b.deployBranch && b.branch === b.deployBranch))
-    ? T(1, "default-branch", `\`${b.branch}\` is ${b.repo}'s default or deploy branch, past its PR checks`)
+  // Straight onto the default branch: no merge follows, so the AI reviewer reads it.
+  if (inAgentsOrg(b.repo, s)) return !b.empty && b.branch === b.defaultBranch
+    ? T(1, "default-branch", `\`${b.branch}\` is ${b.repo}'s default branch, past its PR checks`)
     : T(0, "agents-org-branch", `${b.empty ? "the first push to empty" : `\`${b.branch}\` of`} ${b.repo} in the agents org`);
   if (b.empty || b.branch === b.defaultBranch) return REJECT("outside-default-branch", `\`${b.branch}\` is ${b.repo}'s default branch, outside the agents org: publish a branch and open a PR`);
   if (foreign) return grant() ?? namespace();
