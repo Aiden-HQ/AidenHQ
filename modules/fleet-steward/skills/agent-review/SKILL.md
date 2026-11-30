@@ -25,7 +25,7 @@ then a handbook line (cutting beats adding). Every fix task has marker `coach:<a
 
 - An official module's handbook or skill, or a shared section: a product issue, never an instance edit or an instance rule
   standing in for it: `assignee: maintainer`, the Coach marker, briefed as `fleet-check`'s product-bug reference says with
-  fingerprint `product-bug:coach-<agent key>-<slug>`. A grant or a module
+  fingerprint `product-bug:<module>-<slug>` (the defective text and symptom, not the agent). A grant or a module
   agent's schedule: `deliverable` `apply`. An agent's definition: `assignee: architect` if in `fleet_catalog`, else the Engineer.
 - The agent's own handbook ("Instance rules" for what the owner asked, a local agent's `AGENTS.md`), a library skill it uses, its own routine or a fact it
   keeps getting wrong: `assignee: chief-of-staff`; the chief of staff hands it to the agent, which changes itself (`self_change`,
