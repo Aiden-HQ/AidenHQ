@@ -52,7 +52,8 @@ export function repoKey(v: unknown): string | undefined {
  * The kernel's roles: each opens one backplane route, a kernel check or, for kernel.apply, filing that kernel kind. `holder`:
  * a module's own token holds it (module.yaml roles.requests) or its agents do (the module requests it and an agent lists it
  * under roles). `product`: only the pinned product's modules may request it (scripts/compiler/capabilities.ts). No module
- * declares a kernel.* role or a role named after a write kind (compile refuses both).
+ * declares a kernel.* role or a role named after a write kind (compile refuses both). kernel.security-fixes marks the security
+ * agent rather than opening anything: work rooted in it pushes and opens PRs only where the owner allowed (security-prs.ts).
  */
 export type KernelRole = { holder: "module" | "agent"; product?: true };
 const M = (product?: true): KernelRole => ({ holder: "module", ...(product ? { product } : {}) });
@@ -64,7 +65,7 @@ export const KERNEL_ROLES: Record<string, KernelRole> = {
   "kernel.tasks": M(), "kernel.test-session": M(true), "kernel.wake": M(), "kernel.work-read": M(),
   "kernel.session": A(true), "kernel.platform-engineer": A(true), "kernel.architect": A(true), "kernel.fleet-admin": A(true),
   "kernel.fleet-audit": A(true), "kernel.fleet-settle": A(true), "kernel.routing-tuner": A(true), "kernel.librarian": A(true),
-  "kernel.repo-checkout": A(true), "kernel.app-tester": A(true), "kernel.board-writer": A(), "kernel.fleet-read": A(), "kernel.ops-key": A(),
+  "kernel.repo-checkout": A(true), "kernel.app-tester": A(true), "kernel.board-writer": A(), "kernel.fleet-read": A(), "kernel.ops-key": A(), "kernel.security-fixes": A(true),
 };
 
 /** The kernel's kinds, beside the modules' compiled ones (config/kernel/writes.json). */

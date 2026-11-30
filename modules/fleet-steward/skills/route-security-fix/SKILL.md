@@ -17,4 +17,8 @@ description: "Routes a `security`-labelled task from the security agent (`securi
 - **Host step** (package, kernel, reboot): `task_delegate` to the Engineer to build the capability, with the CVE, step and
   done "the host applies this kind of fix on its own and the next scan no longer shows it", `deliverable` `pr` on the product repo. Only an owner sign-in goes to `fleet-check`'s "The owner".
 
+- **A repo that doesn't take security PRs** (the security agent's handbook, "Where a fix may be a PR"; the kernel refuses such a
+  push or PR with `security_prs_off`): the finding is the owner's to receive privately, so comment it back to the security agent
+  (`security-watch`) to report and close your routing; no Engineer task, nothing on GitHub.
+
 Log each routing on Fleet issues with a marker (never delegate twice). When the work finishes, `task_finish` the security task with its `issue`.

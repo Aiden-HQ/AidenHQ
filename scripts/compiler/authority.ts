@@ -115,6 +115,7 @@ const KERNEL_ROLE_GRANTS: Record<string, string> = {
   "kernel.app-tester": "its agent signs in as the test user on its own open task (read-only, or app_page_canary's one submission)",
   "kernel.board-writer": "its agent moves board tasks and makes tasks recurring",
   "kernel.ops-key": "ops-mcp acts in Paperclip as its agent",
+  "kernel.security-fixes": "its agent's work pushes and opens PRs only on the fleet's own repos and those the owner set to take security PRs",
 };
 const ISOLATION_RANK: Record<string, number> = { untrusted: 0, "code-exec": 1, trusted: 2 };
 

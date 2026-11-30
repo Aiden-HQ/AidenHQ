@@ -131,6 +131,7 @@
 //                              agent granted it -> {ok, ms, error?}, never the tool's answer; scripts/healthcheck.sh's reads
 //   POST /v1/views/<module>/mcp (the board's key) {view, method, params}: a module view's resources/read of itself or tools/call of a
 //                              tool its page lists (board.pages), sent to the module as the owner (views.ts) -> {result} | {error}
+import { SECURITY_PRS_OFF } from "./security-prs.ts";
 import type { Projects } from "./projects.ts";
 import { pipeline } from "node:stream/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -382,7 +383,7 @@ function flowRead(flow: Flow, p: URLSearchParams) {
   return flow.summary({ since, to, by: by as By, scope: p.get("scope")?.slice(0, 100) || undefined, journey: p.get("insights")?.slice(0, 100) || undefined });
 }
 
-export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, log = () => {} }: {
+export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
   /** Projects (projects.ts): a code host's new PR fills in its task's project. */
@@ -447,6 +448,8 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
   precheck?: (who: Identity, b: { kind: string; args: unknown }, slot: () => (failure: unknown) => void) => Promise<{ text: string; reason?: string; decision?: string }>;
   /** A session job's git token for a repo (codehost.ts appToken): the App's, narrowed to that repo. */
   appToken?: (repo: string) => Promise<{ token: string; expires_at: string }>;
+  /** Why a git token for this repo is refused to work on this task (security-prs.ts), or undefined. */
+  securityPrs?: (task: string, repos: string[]) => Promise<string | undefined>;
   /** A repo's bundle for a job's `aidenhq clone`, under its dispatcher's clone grant (codehost.ts bundle): the code host's answer. */
   repoBundle?: (module: string, repo: string, head?: string) => Promise<Answer>;
   /** The code host's snapshot of `repo` at `ref`, the answer as it came: the checkout route reads its outside header before serving. */
@@ -736,6 +739,12 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
               const j = e as { name?: string; status?: number; code?: string; message: string };
               if (j.name === "JobToolError") throw fail(j.status!, j.code!, j.message);
               throw e;
+            }
+            // Security work pushes only to repos that take security PRs (security-prs.ts): the same rule as a push or PR filing.
+            if (securityPrs) {
+              const w = await whoami(bearer(req)).catch((e: Error) => { throw fail(401, "unauthorized", e.message); });
+              const why = await securityPrs(w.task ?? "", [c.repo]).catch((e: { status?: number; message: string }) => { throw fail(e.status ?? 503, "unavailable", e.message); });
+              if (why) throw fail(403, SECURITY_PRS_OFF, why);
             }
             return send(res, 200, await appToken(c.repo).catch((e: { status?: number; message: string }) => { throw fail(e.status ?? 502, "no-token", e.message); }));
           }

@@ -1,8 +1,9 @@
 name: security
 description: "Security Watch (CVE scans of everything we run, verified with the web, fix tasks) and the Red Teamer (attacks our own apps and agents, reports with a proof of concept, never patches)."
 roles:
-  # kernel.app-tester: the Red Teamer's app_page_canary signs in as the test user.
-  requests: [ kernel.app-tester ]
+  # kernel.app-tester: the Red Teamer's app_page_canary signs in as the test user. kernel.security-fixes: Security Watch's work
+  # pushes and opens PRs only where the owner allows security PRs (kernel/src/security-prs.ts).
+  requests: [ kernel.app-tester, kernel.security-fixes ]
   declares:
     - { id: security-verdict, description: "finding_verdict: apps-mcp records a verdict on a src_security finding." }
 requires:
@@ -52,9 +53,12 @@ agents:
       apps: [ app_list, app_status, app_view, web_view, warehouse_query, source_new, source_ack, finding_verdict ]
       owner_channel: [ notify ]
       paperclip_tasks: [ task_current, task_get, task_comments, task_search, task_list, task_create, task_comment, task_block, task_cancel, task_finish, fleet_catalog ]
+      # Whether a maintained repo takes security fix PRs (its entry's security_prs), read before filing a fix task there.
+      maintainer?: [ maintainer_config ]
     # Its fix tasks go to the Fleet Steward, which routes them to the owner's chosen engineer (`?`: only when it is installed).
     delegate_to: [ fleet-steward? ]
-    roles: [ security-verdict ]
+    # kernel.security-fixes: the work it roots pushes and opens PRs only where security PRs are allowed (above).
+    roles: [ security-verdict, kernel.security-fixes ]
   red-teamer:
     name: Red Teamer
     title: Attacks our own apps and agents, reports each finding with a proof of concept; never patches.

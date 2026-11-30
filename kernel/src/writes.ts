@@ -21,6 +21,7 @@ import type { Reviews } from "./reviews.ts";
 import { LOCAL_ORG, repoKey, type Repos } from "./kinds.ts";
 import { openRefusals, markRefusal } from "./refusals.ts";
 import { CODEHOST, CODEHOSTS, routeKind } from "./codehost.ts";
+import { SECURITY_PRS_OFF } from "./security-prs.ts";
 import type { Executor, ReviewContext } from "../sdk/src/executor.ts";
 import { gateMode } from "./gates.ts";
 import { identifierRefused } from "./task-identifier.ts";
@@ -137,7 +138,7 @@ function planPaths(p: unknown): string[] | null {
   return out.length ? out.slice(0, 500) : null;
 }
 
-export function createWrites({ records, registry, connections, secret, resolver, reviews, autonomy = () => "full", repos = () => ({}), reviewCode = () => ({}), checks = () => ({}), filedChecks = {}, onTask, taskIdentifier, replay, native = {}, planners = {}, executors = () => ({}), resume = [], log = () => {} }: {
+export function createWrites({ records, registry, connections, secret, resolver, reviews, autonomy = () => "full", repos = () => ({}), reviewCode = () => ({}), checks = () => ({}), filedChecks = {}, securityPrs, onTask, taskIdentifier, replay, native = {}, planners = {}, executors = () => ({}), resume = [], log = () => {} }: {
   records: Records; registry: () => { [kind: string]: Kind }; connections: () => { [c: string]: Connection }; secret: (n: string) => string; resolver: Resolver;
   /** The bound reviewer module (reviews.ts): every record's review goes there. */
   reviews?: Reviews;
@@ -150,6 +151,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
   checks?: () => Record<string, FiledCheck>;
   /** The write.filed checks' code, by `<module>.<id>` (the platform check): run in process. */
   filedChecks?: Record<string, FiledCheckFn>;
+  /** Why a code host push or PR on these repos is refused for work on this task (security-prs.ts), or undefined. */
+  securityPrs?: (task: string, repos: string[]) => Promise<string | undefined>;
   /** The task a record is on: still open (and its parent), and a notice on it (fixed text; the module's words only fenced). */
   onTask: {
     /** `parent`: the notice goes to the task's parent (notices.ts), if it has one. */
@@ -314,6 +317,12 @@ export function createWrites({ records, registry, connections, secret, resolver,
     // re-plan, and refiled blank again. A plan that can't say which head it is of is refused here, never carded.
     if (k.binds?.length && boundOf(targets, k.binds) === undefined)
       throw fail(422, "refused", `its plan names no ${k.binds.join("/")} target: a ${kind} is of one ${k.binds.join(", ")} and must say which`);
+    // Security work opens branches and PRs only on repos that take security PRs (security-prs.ts): refused here, so request()
+    // and the precheck (preview) both say why.
+    if (securityPrs && CODEHOSTS.includes(k.module) && /\.(push|pr)$/.test(kind)) {
+      const why = await securityPrs(task, Object.values(targets).map((t) => String((t as { repo?: unknown })?.repo ?? "")).filter(Boolean));
+      if (why) throw fail(422, "refused", why, SECURITY_PRS_OFF);
+    }
     // The kernel's planner writes its card whole; a module's kind renders its manifest's templates.
     const whole = render(own ? literal(plan.card ?? {}) : k.card ?? {}, { ...(plan.args && typeof plan.args === "object" ? plan.args : {}), ...plan.facts, ...plan.card }, Infinity);
     // Cut for storage only with code's note: an open record's card is shown whole from its context (backplane GET /v1/writes).

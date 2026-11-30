@@ -63,7 +63,9 @@ settings:
     host: api.githubcopilot.com
   # The repos the Maintainer watches, triages and fixes (issues only: pull requests are Ship's), each reachable by the owner's GitHub sign-in: a bare "owner/name"
   # (every default) or { repo, ... } with any of these fields (kernel/sdk/src/maintained-repos.ts parses and defaults them;
-  # the Maintainer page edits them). Duties: `fixes` (default true: validate `fix_label` issues and see fixes through), `triage`
+  # the Maintainer page edits them). Duties: `fixes` (default true: validate `fix_label` issues and see fixes through), `security_prs`
+  # (default false: the security agent's verified fixes are built and opened as PRs here; off, they go to the owner privately and the
+  # kernel refuses security work's pushes, PRs and git tokens here, kernel/src/security-prs.ts), `triage`
   # (off, new, new+backlog; default new), `features` (default false: label feature requests feature-request and build those
   # a trusted collaborator labels agent-build). `actions` ({ duplicate, invalid, fixed }, each comment, label or close; default label): what a verdict
   # does, always with a comment saying why; label adds the verdict's label (duplicate, invalid, fixed) and leaves the issue

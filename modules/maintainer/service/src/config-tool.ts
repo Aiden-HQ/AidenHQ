@@ -1,5 +1,6 @@
-// The Maintainer's settings tools, on the module's MCP connection `maintainer` (the Fleet page's, the owner's alone):
-// `maintainer_config` reads each maintained repo's settings, `maintainer_configure` proposes one change.
+// The Maintainer's settings tools, on the module's MCP connection `maintainer` (the Fleet page's): `maintainer_config` reads each
+// maintained repo's settings (the owner's, and an agent's it is granted to: Security Watch reads security_prs), `maintainer_configure`
+// proposes one change (the owner's alone).
 // The change is the owner's own call: it comes back as a typed settings change for the board to show and file on his Save
 // (structuredContent._aidenhq.settings_change), the same as ship's. Nothing is filed here.
 import { ACTIONS, addListed, INACTIVE_GRACE_DAYS, TRIAGE, TRUST_ROLES, parseRepos } from "@aidenhq/sdk/maintained-repos";
@@ -52,8 +53,7 @@ export function configTools(d: { repos: () => string }): Tool[] {
       name: "maintainer_config",
       description: "What the Maintainer does on each repo in maintainer_repos: the entry as the instance sets it (`set`), what applies (`effective`: fixes, triage, features, what each verdict does, no-reply and inactive-issue days, fix label, trusted roles, protected labels), and the defaults (`defaults`).",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
-      run: async (_a, who) => {
-        ownerOnly(who.kind);
+      run: async () => {
         const set = rawRepos(d.repos());
         return { repos: parseRepos(d.repos()).map(({ owner: _o, name: _n, ...effective }, i) => ({ repo: effective.repo, set: Object.fromEntries(Object.entries(set[i]!).filter(([k]) => k !== "repo")), effective })), defaults: defaults() };
       },
