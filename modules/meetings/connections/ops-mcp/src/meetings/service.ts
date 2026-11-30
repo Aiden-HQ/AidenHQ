@@ -7,13 +7,13 @@ import { escapeRegExp } from "../matching/text.js";
 import type { CalendarEvent, MatchDecision, MatchHints, ScoredCandidate, SourceEvidence } from "../matching/types.js";
 import type { TaskOutcome, TaskService } from "../paperclip/tasks.js";
 import type { Extraction } from "../render/extraction.js";
-import { ExtractionSchema, inline } from "../render/extraction.js";
+import { ExtractionSchema, hasUsableText, inline, stubExtraction } from "../render/extraction.js";
 import { canonicalNotePath, meetingMarker, type MeetingInfo, renderCanonicalNote, renderMeetingLogEntry, type SourceRef, wikiTarget } from "../render/notes.js";
 import type { Router } from "../routing/routing.js";
 import type { SourceMetadata, SourceRow, SourceStore } from "../sources/store.js";
 import { deleteAudio, renameTranscript } from "../sources/organize.js";
 import { parseMeetDocTitle } from "../sources/parse.js";
-import { ACTIONABLE_STATUSES } from "../sources/store.js";
+import { ACTIONABLE_STATUSES, NO_CONTENT_DETAIL } from "../sources/store.js";
 import { parseMatchCommand } from "./review-commands.js";
 import type { TranscriptScanner } from "../sources/transcripts.js";
 import { ConflictError, UserFacingError } from "../util/errors.js";
@@ -240,6 +240,7 @@ export class MeetingService {
         end_hint: input.modified_time,
         time_basis: hints.startMs !== undefined ? "provider" : "mtime",
         drive: { file_id: input.file_id, mime_type: input.mime_type, web_link: input.web_link, version: input.version, account: input.account },
+        no_usable_text: !hasUsableText(input.content) || undefined,
       },
     });
     return { created, ...this.describe(source) };
@@ -273,6 +274,18 @@ export class MeetingService {
     }
 
     const md = this.sources.metadata(s);
+    // A source already matched to a meeting keeps the match: re-scoring the same unchanged document
+    // must not flip it back to unmatched (which re-reported the same meeting as failed every scan).
+    if (s.status === "matched" && existing?.chosen_event_id) {
+      // Repair a decision row left partial/unmatched by an earlier re-score, so the reported state
+      // and `next_step` agree: one stable "matched", not a flip back to unmatched each scan.
+      if (existing.status !== "matched") {
+        this.db.prepare("UPDATE match_decisions SET status = 'matched', decided_at = ? WHERE source_id = ?").run(nowIso(), s.id);
+      }
+      return { source_id: s.id, status: "matched", decided_by: existing.decided_by, event_id: existing.chosen_event_id, explanation: existing.explanation };
+    }
+    const noText = !hasUsableText(this.sourceText(s, input.source_text));
+
     const evidence = this.evidence(s, md, input.hints, input.source_text);
     const candidates = scoreCandidates(evidence, input.events, this.cfg);
     const decision = decide(candidates, this.cfg);
@@ -286,11 +299,17 @@ export class MeetingService {
       if (decision.status === "matched") {
         const chosen = stored.find((c) => c.event_id === decision.chosen!.event_id)!;
         this.linkMeeting(s.id, chosen, decision.score, "auto");
-        this.sources.setStatus(s.id, "matched");
+        this.sources.setStatus(s.id, "matched", noText ? "no usable text; publishes a stub note" : undefined);
+      } else if (decision.status === "unmatched" && noText) {
+        // A permanently empty source with no meeting has nothing left to give: one terminal disposition,
+        // not a failed row re-listed by every scan.
+        this.sources.bumpAttempts(s.id);
+        this.sources.setStatus(s.id, "failed", NO_CONTENT_DETAIL);
       } else {
         if (decision.status === "unmatched") this.sources.bumpAttempts(s.id);
         this.sources.setStatus(s.id, decision.status === "needs_review" ? "needs_review" : "unmatched", decision.explanation.slice(0, 500));
       }
+      this.sources.setMetadata(s.id, { ...this.sources.metadata(s), no_usable_text: noText || undefined });
     });
     if (decision.status === "needs_review") {
       reviewTask = await this.requestMatchReview(s, md, decision, stored);
@@ -312,17 +331,20 @@ export class MeetingService {
     };
   }
 
-  private evidence(s: SourceRow, md: SourceMetadata, hints: MatchHints, suppliedText?: string): SourceEvidence {
-    let text = "";
+  /** The source's own text, or (Drive documents) the text the agent supplied as evidence. */
+  private sourceText(s: SourceRow, suppliedText?: string): string {
     if (s.source_type === "local_transcript") {
       try {
-        text = this.scanner.readText(s);
+        return this.scanner.readText(s);
       } catch {
-        text = "";
+        return "";
       }
-    } else if (suppliedText) {
-      text = suppliedText;
     }
+    return suppliedText ?? "";
+  }
+
+  private evidence(s: SourceRow, md: SourceMetadata, hints: MatchHints, suppliedText?: string): SourceEvidence {
+    const text = this.sourceText(s, suppliedText);
     return {
       startMs: md.start_hint ? Date.parse(md.start_hint) : undefined,
       endMs: md.end_hint ? Date.parse(md.end_hint) : undefined,
@@ -643,6 +665,10 @@ export class MeetingService {
       extraction = parsed.data;
     } else if (meeting.extraction_json) {
       extraction = JSON.parse(meeting.extraction_json) as Extraction;
+    } else if (this.isEmptySource(s)) {
+      // The recording produced no usable text: publish a stub so the meeting stays in the record
+      // instead of dropping out of `src_meetings` forever.
+      extraction = stubExtraction();
     } else {
       throw new UserFacingError("An extraction is required for the first publish", "bad_request");
     }
@@ -838,6 +864,16 @@ export class MeetingService {
   }
 
   // ---------------------------------------------------------------- internals
+
+  /**
+   * A matched source with no usable text (empty or whitespace-only document). A Drive source's text is
+   * only known at registration or match, so its recorded flag decides; a local transcript is read.
+   */
+  private isEmptySource(s: SourceRow): boolean {
+    const md = this.sources.metadata(s);
+    if (md.no_usable_text !== undefined) return md.no_usable_text;
+    return s.source_type === "local_transcript" && !hasUsableText(this.sourceText(s));
+  }
 
   private writeCanonical(meeting: MeetingRow, x: Extraction, s: SourceRow): PublishResult["canonical_note"] {
     const info = this.meetingInfo(meeting);
