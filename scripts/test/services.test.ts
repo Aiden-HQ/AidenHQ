@@ -57,7 +57,8 @@ test("an instance build context with a symlink, or an image not pinned by digest
   refused("FROM node:24\n", /pinned by digest: .*node:24 has no digest/);
   refused("ARG BASE=node:24\nFROM ${BASE}\n", /\$\{BASE\} is neither one of its stages nor pinned/);
   refused(`FROM ${IMG}\nCOPY --from=$X /a /a\n`, /\$X is neither/);
-  refused(`FROM ${IMG} AS b\nFROM ${IMG}\nCOPY --from=b /a /a\nRUN --mount=type=bind,from=alpine,target=/x true\n`, /alpine is neither/);
+  refused("ARG B=node:24\nFROM \\\n  ${B}\n", /\$\{B\} is neither/);
+  refused(`FROM ${IMG} AS b\nFROM ${IMG}\n# COPY --from=anything\nCOPY --from=b /a /a\nRUN echo from=x && \\\n  true\nRUN --mount=type=bind,from=alpine,target=/x true\n`, /: alpine is neither/);
   symlinkSync("/etc/passwd", join(dir, "link"));
   refused(`FROM ${IMG}\n`, /echo: services\.run\.svc\.build: modules\/echo\/service\/link is not a regular file/);
   unlinkSync(join(dir, "link"));

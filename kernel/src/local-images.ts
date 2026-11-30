@@ -13,7 +13,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { contextHash, localInput, localTag, type LocalBuild, type LocalBuilds } from "../../scripts/compiler/services.ts";
 import { BUILDER_REF, LOCAL_TAG } from "../../services/computer/builder.ts";
 import { launcherClient } from "./boxes.ts";
@@ -266,8 +266,8 @@ if (process.argv[1] && import.meta.url === new URL(`file://${resolve(process.arg
           }
         }
       };
-      // The work dir the compile beside this plan named (the launcher's, from the same host config).
-      const workDir = (JSON.parse(readFileSync(join(dirname(planFile!), "computers.json"), "utf8")) as { work_dir: string }).work_dir;
+      // The running launcher's work dir (it mounts only folders under it), which a staged config can't move before the switch.
+      const workDir = (JSON.parse(readFileSync("config/computers.json", "utf8")) as { work_dir: string }).work_dir;
       const r = await ensureLocalImages(plan, {
         instanceDir: instanceDir!, commit: commit!, workDir, call, docker: dockerRun,
         store: join(resolve(process.env.AIDENHQ_DATA_DIR ?? "data"), "kernel", "local-images"),

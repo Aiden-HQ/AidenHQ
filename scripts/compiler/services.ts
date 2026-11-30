@@ -56,11 +56,17 @@ export const localTag = (service: string, input: string) => `aidenhq-local/${ser
  * `COPY --from=` or `RUN --mount=…,from=` source that is neither one of its own stages nor pinned by digest.
  */
 function unpinnedSources(dockerfile: string): string[] {
-  const stages = [...dockerfile.matchAll(/^\s*FROM\s+.*?\s+AS\s+(\S+)\s*$/gim)].map((m) => m[1]!.toLowerCase());
-  const bad = [...dockerfile.matchAll(/^\s*FROM\s+(?:--\S+\s+)*(\S*\$\S*)/gim)].map((m) => m[1]!);
-  for (const m of dockerfile.matchAll(/(?:--from=|[\s,]from=)([^\s,]+)/gi)) {
-    const src = m[1]!;
-    if (!(/^\d+$/.test(src) || stages.includes(src.toLowerCase()) || /@sha256:[0-9a-f]{64}$/.test(src)) || src.includes("$")) bad.push(src);
+  // Logical lines (continuations joined), comments dropped; then each instruction's own image operands.
+  const lines = dockerfile.replace(/\\\r?\n/g, " ").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  const words = (l: string) => l.split(/\s+/);
+  const stages = lines.map(words).filter((w) => /^FROM$/i.test(w[0]!) && /^AS$/i.test(w.at(-2) ?? "")).map((w) => w.at(-1)!.toLowerCase());
+  const bad: string[] = [];
+  for (const w of lines.map(words)) {
+    const op = w[0]!.toUpperCase(), flags = w.slice(1).filter((x) => x.startsWith("--"));
+    if (op === "FROM") { const img = w.slice(1).find((x) => !x.startsWith("--")) ?? ""; if (img.includes("$")) bad.push(img); }
+    const srcs = op === "COPY" || op === "ADD" ? flags.filter((f) => f.startsWith("--from=")).map((f) => f.slice(7))
+      : op === "RUN" ? flags.filter((f) => f.startsWith("--mount=")).flatMap((f) => f.slice(8).split(",").filter((kv) => kv.startsWith("from=")).map((kv) => kv.slice(5))) : [];
+    for (const src of srcs) if (src.includes("$") || !(/^\d+$/.test(src) || stages.includes(src.toLowerCase()) || /@sha256:[0-9a-f]{64}$/.test(src))) bad.push(src);
   }
   return bad;
 }
