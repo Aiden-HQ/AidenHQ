@@ -10,7 +10,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import pino from "pino";
 import { buildServer } from "./mcp.js";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
-import { kernelClient } from "./aidenhq-sdk/kernel-client.js";
+import { kernelClient } from "@aidenhq/sdk/kernel-client";
 import { laneConfig } from "./lane/config.js";
 import { makeLane } from "./lane/lane.js";
 import { kernelChat } from "./lane/chat.js";

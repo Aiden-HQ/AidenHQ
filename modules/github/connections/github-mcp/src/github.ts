@@ -7,8 +7,8 @@
 // request (never an approval: an agent's review never counts as a person's), and re-running failed CI jobs. Text it posts
 // ends with the AidenHQ footer naming the agent. Which repos a write may touch is the AI reviewer's call on each record, plus
 // what the chosen identity can reach. Never add a route or a GraphQL document without checking what it does.
-import { hasFooter, withFooter } from "./aidenhq-sdk/attribution.js";
-import { CLOSED_EVENT_SELECTION, closedBy } from "./aidenhq-sdk/closed-event.js";
+import { hasFooter, withFooter } from "@aidenhq/sdk/attribution";
+import { CLOSED_EVENT_SELECTION, closedBy } from "@aidenhq/sdk/closed-event";
 import { GitHubNeed, MUTATIONS, RESOLVE_MAX, resolveThreadsDoc, type Actor, type GitHubAccess, type Op, type Target } from "./client.js";
 
 const API = "https://api.github.com";

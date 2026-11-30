@@ -1,4 +1,4 @@
-import type { Lane } from "../../src/aidenhq-sdk/task-state-types";
+import type { Lane } from "@aidenhq/sdk/task-state-types";
 import type { ShownState } from "../../src/task-state";
 import type { FaceKit } from "../../src/face-kit";
 import type { IconName } from "./ui/icons";

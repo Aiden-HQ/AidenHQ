@@ -27,7 +27,7 @@ import { shipRoutes } from "./ship-routes.ts";
 import { isModule } from "../../connections/github-mcp/dist/src/module-caller.js";
 import { startTidy } from "./tidy.ts";
 import { createFeed } from "./feed.ts";
-import { kernelClient } from "./aidenhq-sdk/kernel-client.ts";
+import { kernelClient } from "@aidenhq/sdk/kernel-client";
 
 const env = process.env;
 const read = (f?: string) => (f && existsSync(f) ? readFileSync(f, "utf8").trim() : "");

@@ -2,7 +2,7 @@
 // src_github sync and product issues. Every call goes through the owner's client (client.ts),
 // so its rate limiter and typed needs apply; there is no other identity.
 import type { GitHubAccess } from "./client.js";
-import { withFooter } from "./aidenhq-sdk/attribution.js";
+import { withFooter } from "@aidenhq/sdk/attribution";
 import { scrubProblems, scrubText } from "./scrub.js";
 
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;

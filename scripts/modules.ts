@@ -949,6 +949,9 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // outside the product declares a kernel's or a product module's setting only exactly as they do (a fork's copy), never with
   // another default, values, bounds or requirement.
   const productSetting: Obj = {};
+  // A forked product module's own declarations stay the product's: the fork is an ordinary module, so neither it nor another
+  // module may declare those settings any other way.
+  for (const n of enabled) for (const [k, d] of Object.entries<Obj>(all.get(n)!.productDef?.settings ?? {})) (productSetting[k] ??= { who: n, defs: new Set<string>() }).defs.add(sameShape(d));
   for (const [who, defs] of first) for (const [k, d] of Object.entries<Obj>(defs)) {
     if (rank(who) < 2) (productSetting[k] ??= { who, defs: new Set<string>() }).defs.add(sameShape(d));
     // A fork of an official module may keep that module's own declaration (productDef) as it is.

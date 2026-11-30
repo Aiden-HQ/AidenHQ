@@ -13,7 +13,7 @@ import { adoptedPass } from "../service/src/adopted.ts";
 import { ciRecover } from "../service/src/ci-recover.ts";
 import { PRESETS } from "../service/src/settings.ts";
 import { openState } from "../service/src/state.ts";
-import { namedChecks } from "../service/src/aidenhq-sdk/checks.ts";
+import { namedChecks } from "@aidenhq/sdk/checks";
 // The merge gate's rule is github's (ship asks it through /internal/ship/decision): the test asks the same function on the list node.
 import { decide } from "../../github/service/src/merge-gate.ts";
 

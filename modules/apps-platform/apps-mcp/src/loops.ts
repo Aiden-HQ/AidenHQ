@@ -88,8 +88,9 @@ async function watchRollback(p: Platform, app: App, last: Deploy, s: Streak, now
   // A rollback whose rebuild failed before anything started (a local module's app in the build box) left the failing revision
   // running: nothing was rolled back, so the deploy stays as it is and the outage is raised as such.
   if (r.status === "build_failed" && !r.stopped) {
-    // It stays the running deploy, but never a fallback again: a later failed deploy must not roll back to it.
-    p.store.disqualify(last.id, `${s.why} on ${s.count} probes; its rollback to ${r.sha.slice(0, 8)} could not be built`);
+    // It stays the running deploy, but never a fallback again (none of its healthy records): a later failed deploy must not
+    // roll back to it.
+    for (const g of p.store.goodDeploys(app.name)) if (g.sha === last.sha) p.store.disqualify(g.id, `${s.why} on ${s.count} probes; its rollback to ${r.sha.slice(0, 8)} could not be built`);
     p.store.closeIncident(app.name, ["unhealthy", "exited"]); // the outage incident its first failures opened: this one says more
     await p.raise(app.name, "unhealthy", `${what}; rollback to ${r.sha.slice(0, 8)} could not be built, so ${last.sha.slice(0, 8)} still runs`);
     return true;

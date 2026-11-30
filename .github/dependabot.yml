@@ -13,6 +13,7 @@ updates:
       - /kernel
       - /modules/security/scanner
       - /modules/clickhouse/connections/clickhouse-mcp
+      - /modules/github
       - /modules/github/connections/github-mcp
       - /services/remote-mcp
       - /modules/google/connections/google-workspace-mcp

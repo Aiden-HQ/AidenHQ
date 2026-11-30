@@ -1,7 +1,7 @@
 // Every kernel call the dispatch module makes, with its own module token (roles kernel.jobs and kernel.cp-read): it holds no
 // other credential, reads Paperclip only through the kernel's read routes and writes to tasks only through the kernel.
 import type { Step } from "./progress.ts";
-import { KernelError, kernelClient } from "./aidenhq-sdk/kernel-client.ts";
+import { KernelError, kernelClient } from "@aidenhq/sdk/kernel-client";
 import type { Agent, Comment, Directory, Issue } from "./thread.ts";
 import { requesterOfListed } from "./requested-parent.ts";
 

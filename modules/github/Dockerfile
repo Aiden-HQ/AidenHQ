@@ -1,9 +1,13 @@
 # syntax=docker/dockerfile:1.28@sha256:bb22d9815c728170f72750f4e5b0d672e06176142e1d602c7e66c050100b7e5b
 # The GitHub process (spec 2026-11-20-github-owner-identity §1): github-mcp (built here) and the code host (service/, Node's own
-# modules and git) in one image and one Node process, on the owner's one sign-in. The tree mirrors the module's, so the code host
+# modules, git and @aidenhq/sdk from npm) in one image and one Node process, on the owner's one sign-in. The tree mirrors the module's, so the code host
 # imports github-mcp's built entry by its relative path.
 FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS build
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
+# The code host's own dependency (@aidenhq/sdk, from npm at an exact pin) installs at the module root, where service/src resolves it.
+WORKDIR /app
+COPY package.json bun.lock bunfig.toml ./
+RUN bun install --frozen-lockfile --ignore-scripts --production
 WORKDIR /app/connections/github-mcp
 COPY connections/github-mcp/package.json connections/github-mcp/bun.lock connections/github-mcp/bunfig.toml ./
 RUN bun install --frozen-lockfile --ignore-scripts
@@ -44,6 +48,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
          done \
       && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
+COPY --from=build /app/node_modules ./node_modules
+COPY package.json ./
 COPY --from=build /app/connections/github-mcp/node_modules ./connections/github-mcp/node_modules
 COPY --from=build /app/connections/github-mcp/dist ./connections/github-mcp/dist
 COPY connections/github-mcp/package.json ./connections/github-mcp/
