@@ -490,4 +490,11 @@ describe("dayBounds: the owner's own day", () => {
     // Santiago skips midnight on 2026-09-06 (clocks to 01:00): the day starts at the first minute it exists, not 00:00Z.
     expect(dayBounds("2026-09-05", "America/Santiago")).toEqual(["2026-09-05T04:00:00.000Z", "2026-09-06T04:00:00.000Z"]);
   });
+  it("a date the calendar does not have is refused, not rolled into another day's window", () => {
+    // Date.parse would roll 2026-02-30 to March 2 and quote a different day's meetings without an error.
+    expect(() => dayBounds("2026-02-30", "UTC")).toThrow("day 2026-02-30 is not a calendar date");
+    expect(() => dayBounds("2026-02-31", "Europe/Athens")).toThrow("day 2026-02-31 is not a calendar date");
+    expect(() => dayBounds("2026-13-01", "Asia/Dubai")).toThrow("day 2026-13-01 is not a calendar date");
+    expect(dayBounds("2026-02-28", "UTC")).toEqual(["2026-02-28T00:00:00.000Z", "2026-03-01T00:00:00.000Z"]);
+  });
 });
