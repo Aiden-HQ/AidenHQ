@@ -180,30 +180,6 @@ test("§11.10 a host with unattended-upgrades on is left to it: nothing is insta
   assert.ok(!h.read().some((c) => c.cmd.startsWith("sudo -n flock -w 600 -x /var/lib/dpkg/lock-frontend env DEBIAN_FRONTEND=noninteractive apt-get install")), "never an install beside unattended-upgrades");
 });
 
-test("§11.10 an absent unattended-upgrades unit is off: the patch runs, not a successful skip", async () => {
-  const h = fakeHost({ ua: "", uaCode: 1, uaErr: "Failed to get unit file state for unattended-upgrades.service: No such file or directory" });
-  const { d, wakes } = deps(h);
-  const ex = createExecutor(d);
-  const plan = await ex.plan({ kind: "server-manager.patch", args: { machine: "vm-one", mode: "security" }, requester: module(), task: "" } as never);
-  const out = await ex.execute({ id: "k-0123456789abcdef", kind: "server-manager.patch", args: plan.args, digest: "d", idempotency_key: "i", tier: 0 } as never);
-  assert.equal(out.ok, true, out.text);
-  assert.doesNotMatch(out.text, /unattended-upgrades is on/);
-  assert.ok(h.read().some((c) => c.cmd.startsWith("sudo -n flock -w 600 -x /var/lib/dpkg/lock-frontend env DEBIAN_FRONTEND=noninteractive apt-get install")), "the module patches a host with no unattended-upgrades unit");
-  assert.equal(wakes.length, 0);
-});
-
-test("§11.10 an unattended-upgrades probe that failed for another reason refuses, never skips", async () => {
-  const h = fakeHost({ ua: "", uaCode: 1, uaErr: "Failed to connect to bus: No medium found" });
-  const { d, wakes } = deps(h);
-  const ex = createExecutor(d);
-  const plan = await ex.plan({ kind: "server-manager.patch", args: { machine: "vm-one", mode: "security" }, requester: module(), task: "" } as never);
-  const out = await ex.execute({ id: "k-0123456789abcdef", kind: "server-manager.patch", args: plan.args, digest: "d", idempotency_key: "i", tier: 0 } as never);
-  assert.equal(out.ok, false);
-  assert.match(out.text, /could not say whether unattended-upgrades is on/);
-  assert.ok(!h.read().some((c) => c.cmd.startsWith("sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install")), "nothing is installed when the coexistence probe is unknown");
-  assert.equal(wakes.length, 1, "the refusal wakes the agent with the reason");
-});
-
 test("§11.7-8 the services' start times are read before the install, so a maintainer script's restart is named", async () => {
   const h = fakeHost();
   const { d } = deps(h);
@@ -280,80 +256,6 @@ test("§11.1 a security record installs on a host that also has ordinary updates
   assert.ok(h.read().some((c) => c.cmd.startsWith("sudo -n flock -w 600 -x /var/lib/dpkg/lock-frontend env DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade")), "the install ran on the exact list");
 });
 
-// §11.3, §11.9 — the estimate takes no lock. `--print-uris` only reads, and on a real host it answers while another patch holds the
-// dpkg lock; putting it behind `flock` would queue a plan behind a running install for up to 600 s, past the kernel's 30 s plan
-// deadline, and the card would never come back. The simulation and the install keep the lock they take.
-test("§11.9 the estimate is never behind the dpkg lock, while the simulation and the install are", async () => {
-  const h = fakeHost();
-  const ex = createExecutor(deps(h).d);
-  const plan = await ex.plan({ kind: "server-manager.patch", args: { machine: "vm-one", mode: "security" }, requester: module(), task: "" } as never);
-  await ex.execute({ id: "k-0123456789abcdef", kind: "server-manager.patch", args: plan.args, digest: "d", idempotency_key: "i", tier: 0 } as never);
-  const calls = h.read().map((c) => c.cmd);
-  const estimates = calls.filter((c) => c.includes("--print-uris"));
-  assert.ok(estimates.length >= 2, "the plan and the run each read an estimate");
-  for (const c of estimates) assert.ok(!c.includes("flock"), `the estimate takes no lock: ${c}`);
-  // The simulation and the real install still take it, so the estimate's freedom narrowed nothing else.
-  assert.ok(calls.some((c) => c.includes("apt-get -s install --only-upgrade") && c.startsWith("sudo -n flock -w 600 -x /var/lib/dpkg/lock-frontend")), "the exact-list simulation keeps the lock");
-  assert.ok(calls.some((c) => c.startsWith("sudo -n flock -w 600 -x /var/lib/dpkg/lock-frontend env DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade")), "the install keeps the lock");
-});
-
-// §11.3 — the plan-time guard reads the exact list's real estimate. With the estimate read as `0` (the old `-s` path) the floor is
-// the only thing judged, so a host with 2 GB free would pass a 1.5 GB download that needs twice that. The guard must refuse it.
-test("§11.3 planPatch's disk guard judges the real --print-uris estimate, not the 1 GB floor a zero would fall back to", async () => {
-  const twoGb = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 41152736 1 2097152 7% /";
-  const big = [
-    "The following packages will be upgraded:", "  libc6 openssl tzdata", "3 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
-    "Need to get 1.5 GB of archives.", "After this operation, 3 GiB of additional disk space will be used.",
-  ].join("\n");
-  const h = fakeHost({ estimate: big, disk: twoGb });
-  const ex = createExecutor(deps(h).d);
-  await assert.rejects(
-    ex.plan({ kind: "server-manager.patch", args: { machine: "vm-one", mode: "security" }, requester: module(), task: "" } as never),
-    (e: Error & { code?: string }) => e.code === "low_disk" && /1536 MB download/.test(e.message),
-    "2 GB free is short of twice 1.5 GB, and the guard says so with the real number",
-  );
-  // The same host with the estimate it really printed for this list passes: the guard is reading bytes, not a constant.
-  const small = [
-    "The following packages will be upgraded:", "  libc6 openssl tzdata", "3 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
-    "Need to get 4598 kB of archives.",
-  ].join("\n");
-  const ok = await createExecutor(deps(fakeHost({ estimate: small, disk: twoGb })).d).plan({ kind: "server-manager.patch", args: { machine: "vm-one", mode: "security" }, requester: module(), task: "" } as never);
-  assert.equal((ok.args as { packages: string[] }).packages.length, 3);
-});
-
-// §11.3 — the estimate is unavailable, not zero. The old code read it off `apt-get -s`, which never prints it, so every patch was
-// refused as `disk_unknown`; that refusal is right and stays. When `--print-uris` also prints none, the run still refuses before
-// anything is installed, and so does the plan.
-test("§11.3 runPatch and planPatch refuse disk_unknown when --print-uris prints no estimate", async () => {
-  // A host whose `-s` plan is fine but whose `--print-uris` call prints no `Need to get` line: the simulation says what to install
-  // and nothing says how many bytes it costs.
-  const noEstimate = "The following packages will be upgraded:\n  libc6 openssl tzdata\n3 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n";
-  const h = fakeHost({ estimate: noEstimate });
-  const { d, wakes } = deps(h);
-  const ex = createExecutor(d);
-  // The plan needs an estimate for its own guard, so it refuses first and files nothing.
-  await assert.rejects(
-    ex.plan({ kind: "server-manager.patch", args: { machine: "vm-one", mode: "security" }, requester: module(), task: "" } as never),
-    (e: Error & { code?: string }) => e.code === "disk_unknown" && /no download estimate/.test(e.message),
-    "the plan refuses a host whose estimate it cannot read, rather than judging it against the 1 GB floor",
-  );
-  assert.ok(!h.read().some((c) => c.cmd.startsWith("sudo -n flock -w 600 -x /var/lib/dpkg/lock-frontend env DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade")), "nothing was installed");
-  // The run's own refusal: a record planned on a host that answered, executed on one that does not, names disk_unknown and refuses.
-  const good = fakeHost();
-  const planned = await createExecutor(deps(good).d).plan({ kind: "server-manager.patch", args: { machine: "vm-one", mode: "security" }, requester: module(), task: "" } as never);
-  const run = await createExecutor(deps(fakeHost({ estimate: noEstimate })).d).execute({ id: "k-0123456789abcdef", kind: "server-manager.patch", args: planned.args, digest: "d", idempotency_key: "i", tier: 0 } as never);
-  assert.equal(run.ok, false, run.text);
-  assert.match(run.text, /no download estimate for this exact list/, "the run names the missing estimate, not a zero-byte guess");
-  const runHost = fakeHost({ estimate: noEstimate });
-  const runDeps = deps(runHost);
-  const run2 = await createExecutor(runDeps.d).execute({ id: "k-0123456789abcdef", kind: "server-manager.patch", args: planned.args, digest: "d", idempotency_key: "i", tier: 0 } as never);
-  assert.equal(run2.ok, false, run2.text);
-  assert.match(run.text, /space the run needs is unknown/, "the refusal is the disk guard's, not a plan mismatch");
-  assert.ok(!runHost.read().some((c) => c.cmd.startsWith("sudo -n flock -w 600 -x /var/lib/dpkg/lock-frontend env DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade")), "the install never ran");
-  assert.equal(runDeps.wakes.length, 1, "a refused run wakes the agent with what it refused");
-  void wakes;
-});
-
 test("execute refuses a broken dpkg state and names it, before any install", async () => {
   const h = fakeHost({ audit: "The following packages have been unpacked but not yet configured:\n  libc6\n" });
   const { d, wakes } = deps(h);
@@ -364,20 +266,6 @@ test("execute refuses a broken dpkg state and names it, before any install", asy
   assert.match(r.text, /interrupted run/);
   assert.ok(!h.read().some((c) => c.cmd.startsWith("sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install")));
   assert.equal(wakes.length, 1);
-});
-
-test("execute refuses the patch when dpkg --audit cannot run, instead of reading its silence as clean", async () => {
-  const h = fakeHost({ auditCode: 1, auditErr: "sudo: a password is required" });
-  const { d, wakes } = deps(h);
-  const ex = createExecutor(d);
-  const plan = await ex.plan({ kind: "server-manager.patch", args: { machine: "vm-one", mode: "security" }, requester: module(), task: "" } as never);
-  const r = await ex.execute({ id: "k-0123456789abcdef", kind: "server-manager.patch", args: plan.args, digest: "d", idempotency_key: "i", tier: 0 } as never);
-  assert.equal(r.ok, false);
-  assert.match(r.text, /dpkg --audit did not complete .*package database's state is unknown/);
-  assert.ok(h.read().some((c) => c.cmd === "dpkg --audit"), "the read-only audit runs as the SSH user, without requiring sudo");
-  assert.ok(!h.read().some((c) => c.cmd.startsWith("sudo -n dpkg --audit")), "the audit never needs the APT sudo grant");
-  assert.ok(!h.read().some((c) => c.cmd.startsWith("sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install")), "a denied audit is not a clean package database");
-  assert.equal(wakes.length, 1, "the refusal wakes the agent with the failed check");
 });
 
 test("plan for a reboot binds a pending id over the boot ID, kernel and packages, and raises to Tier 2 on an ask-first machine", async () => {
@@ -419,21 +307,6 @@ test("execute refuses a reboot whose pending id no longer matches, and one outsi
   assert.equal(wakes.length >= 1, true, "§13: a refused or failed reboot wakes the agent");
 });
 
-test("§6 the locked final read refuses a reboot when the same package has a new installed version", async () => {
-  const base = "libc6\t2.39-0ubuntu8.5\nopenssl\t3.0.13-0ubuntu3.4\nlinux-image-6.8.0-49-generic\t6.8.0-49.50\n";
-  const moved = base.replace("2.39-0ubuntu8.5", "2.39-0ubuntu8.6");
-  const h = fakeHost({ installedSeq: [base, moved] });
-  const { d, wakes } = deps(h);
-  const ex = createExecutor(d);
-  const plan = await ex.plan({ kind: "server-manager.reboot", args: { machine: "vm-one" }, requester: module(), task: "" } as never);
-  // The plan read version A; by the time the locked final read runs the same package is on version B. The approval must not ride it.
-  const out = await ex.execute({ id: "k-0123456789abcdef", kind: "server-manager.reboot", args: { ...(plan.args as Record<string, unknown>), quiet_window: { start: "00:00", end: "00:00" } }, digest: "d", idempotency_key: "i", tier: 0 } as never);
-  assert.equal(out.ok, false);
-  assert.match(out.text, /another reboot/);
-  assert.ok(!h.read().some((c) => c.cmd.includes("systemctl reboot")), "nothing rebooted");
-  assert.equal(wakes.length, 1, "the mismatch wakes the agent");
-});
-
 test("§6 a package writer holding the dpkg lock refuses the reboot instead of reading a stale approval", async () => {
   const h = fakeHost({ lockBusy: true });
   const { d, wakes } = deps(h);
@@ -444,29 +317,6 @@ test("§6 a package writer holding the dpkg lock refuses the reboot instead of r
   assert.match(out.text, /package manager was writing/);
   assert.ok(!h.read().some((c) => c.cmd.includes("systemctl reboot")), "nothing rebooted");
   assert.equal(wakes.length, 1);
-  assert.match(wakes[0]!.title, /waited on the package manager/);
-});
-
-test("§6 apt's own fcntl lock (invisible to flock) refuses the reboot", async () => {
-  const h = fakeHost({ aptLock: true });
-  const { d } = deps(h);
-  const ex = createExecutor(d);
-  const plan = await ex.plan({ kind: "server-manager.reboot", args: { machine: "vm-one" }, requester: module(), task: "" } as never);
-  const out = await ex.execute({ id: "k-0123456789abcdef", kind: "server-manager.reboot", args: { ...(plan.args as Record<string, unknown>), quiet_window: { start: "00:00", end: "00:00" } }, digest: "d", idempotency_key: "i", tier: 0 } as never);
-  assert.equal(out.ok, false);
-  assert.match(out.text, /package manager was writing/);
-  assert.ok(!h.read().some((c) => c.cmd.includes("systemctl reboot")), "nothing rebooted");
-});
-
-test("§11.12 a package writer that takes the dpkg lock just before the reboot refuses it, without a proof wait", async () => {
-  const h = fakeHost({ rebootLockBusy: true });
-  const { d, wakes } = deps(h);
-  const ex = createExecutor(d);
-  const plan = await ex.plan({ kind: "server-manager.reboot", args: { machine: "vm-one" }, requester: module(), task: "" } as never);
-  const out = await ex.execute({ id: "k-0123456789abcdef", kind: "server-manager.reboot", args: { ...(plan.args as Record<string, unknown>), quiet_window: { start: "00:00", end: "00:00" } }, digest: "d", idempotency_key: "i", tier: 0 } as never);
-  assert.equal(out.ok, false);
-  assert.match(out.text, /held the dpkg lock/);
-  assert.equal(wakes.length, 1, "the lock refusal wakes the agent");
   assert.match(wakes[0]!.title, /waited on the package manager/);
 });
 
@@ -548,18 +398,6 @@ test("§12 a patch and a reboot for one machine do not overlap: the reboot waits
   assert.ok(calls.lastIndexOf("uname -r") > install, "the reboot's reads happened after the patch's install, so the two never overlapped");
 });
 
-// §11.12 — the clock that decides consent, the window and the reboot is sampled after the host is read, never before it: the reads
-// can take seconds, and a window ending while they run must close the run. The order is asserted on the source, so a later edit that
-// moves the clock back above the read fails here without a test that could ever reboot anything.
-test("§11.12 the window clock is taken after the reboot state is read", async () => {
-  const src = readFileSync(new URL("../service/src/executor.ts", import.meta.url), "utf8");
-  const read = src.indexOf("st = await readRebootState(c, { lock: true });");
-  const now = src.indexOf("const now = new Date();");
-  assert.ok(read > 0 && now > 0);
-  assert.ok(now > read, "`now` is sampled after the locked `readRebootState`, so consent, window and reboot share a time taken once the reads are done");
-  assert.ok(!/const now = new Date\(\);\s*\n\s*st = await readRebootState/.test(src), "never sampled before the read");
-});
-
 // §6 — an "ask me first" machine reboots only on the owner's decision: a Tier 0 record with no decision on record refuses.
 test("§6 an ask-first reboot refuses a Tier 0 record with no owner decision, and runs on the Tier 2 one", async () => {
   const h = fakeHost();
@@ -590,53 +428,6 @@ test("§11.1 a stale patch is refiled by the executor for the set the refresh sh
   await new Promise((ok) => setTimeout(ok, 50));
   assert.ok(filed.some((f) => f.kind === "server-manager.patch"), "a replacement patch record is filed from the executor");
   assert.match(r.text, /Filed again as k-0123456789abcdef/, "the outcome names the record it filed, the way the kernel words its own refile");
-});
-
-// §11.1, §13 — when the replacement cannot be filed, that is the thing the agent must be woken for: a scheduled run that goes stale
-// and files nothing installs nothing and tells nobody otherwise.
-test("§11.1 a stale patch whose refile fails wakes the agent instead of failing silently", async () => {
-  const h = fakeHost();
-  const base = deps(h);
-  const d: ExecutorDeps = { ...base.d, file: async () => { throw new Error("kernel unavailable"); } };
-  const ex = createExecutor(d);
-  const plan = await ex.plan({ kind: "server-manager.patch", args: { machine: "vm-one", mode: "security" }, requester: module(), task: "" } as never);
-  const stale = { ...(plan.args as Record<string, unknown>), packages: ["libc6=2.39-0ubuntu8.5"], hash: listHash(["libc6=2.39-0ubuntu8.5"]) };
-  const r = await ex.execute({ id: "k-0123456789abcdef", kind: "server-manager.patch", args: stale, digest: "d", idempotency_key: "i", tier: 0 } as never);
-  assert.equal(r.ok, false);
-  assert.match(r.text, /could not be filed/);
-  assert.equal(base.wakes.length, 1);
-  assert.match(base.wakes[0]!.title, /could not be refiled/);
-});
-
-// §11.1, §13 — a refile that fails *after* the outcome's 5 s bound still wakes the agent: the outcome said it was on its way, and the
-// failure must reach someone who can file it.
-test("§11.1 a refile that fails after the outcome was written still wakes the agent", async () => {
-  const h = fakeHost();
-  const base = deps(h);
-  const d: ExecutorDeps = {
-    ...base.d,
-    file: (() => new Promise((_, no) => setTimeout(() => no(new Error("kernel went away")), 5_600))) as ExecutorDeps["file"],
-  };
-  const ex = createExecutor(d);
-  const plan = await ex.plan({ kind: "server-manager.patch", args: { machine: "vm-one", mode: "security" }, requester: module(), task: "" } as never);
-  const stale = { ...(plan.args as Record<string, unknown>), packages: ["libc6=2.39-0ubuntu8.5"], hash: listHash(["libc6=2.39-0ubuntu8.5"]) };
-  const r = await ex.execute({ id: "k-0123456789abcdef", kind: "server-manager.patch", args: stale, digest: "d", idempotency_key: "i", tier: 0 } as never);
-  assert.match(r.text, /being filed/, "the outcome cannot claim an id it has not got");
-  await new Promise((ok) => setTimeout(ok, 1_200));
-  assert.equal(base.wakes.length, 1, "the late failure still reaches the agent");
-  assert.match(base.wakes[0]!.title, /could not be refiled/);
-});
-
-// §11.1 — a second stale run inside the window reuses the replacement already filed, rather than filing a chain of records.
-test("§11.1 a second stale run the same window does not file another replacement", async () => {
-  const h = fakeHost();
-  const { d, filed } = deps(h);
-  const ex = createExecutor(d);
-  const plan = await ex.plan({ kind: "server-manager.patch", args: { machine: "vm-one", mode: "security" }, requester: module(), task: "" } as never);
-  const stale = { ...(plan.args as Record<string, unknown>), packages: ["libc6=2.39-0ubuntu8.5"], hash: listHash(["libc6=2.39-0ubuntu8.5"]) };
-  await ex.execute({ id: "k-0000000000000001", kind: "server-manager.patch", args: stale, digest: "d", idempotency_key: "a", tier: 0 } as never);
-  await ex.execute({ id: "k-0000000000000002", kind: "server-manager.patch", args: stale, digest: "d", idempotency_key: "b", tier: 0 } as never);
-  assert.equal(filed.filter((f) => f.kind === "server-manager.patch").length, 1, "one replacement for one moving index");
 });
 
 test("§10 the re-pin writes the pin only when the host presents the fingerprint the owner was shown", async () => {

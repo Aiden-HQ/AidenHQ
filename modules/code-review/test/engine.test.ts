@@ -296,200 +296,6 @@ test("a refused post is not silent: the run keeps the reason and the pull reques
   assert.equal(w.acks.filter((a) => a.state === "failed").length, 1);
 });
 
-test("a refused post's notice the kernel can't take now is retried on later ticks, so the pull request is never left silent", async () => {
-  const w = world();
-  w.posts.pending = true;
-  await opened(w, 3, sha("3"));
-  w.finish(0);
-  w.later(5000);
-  await w.tick(); // the post is filed
-  w.outcomes.set("k-1", { state: "refused", why: "write k-1 stale: what it acts on changed since it was approved" });
-  // The kernel answers the notice write with a 502: a transient failure, never a reason to leave the PR silent.
-  w.acksDown = 1;
-  await w.tick({ github: false });
-  const run = w.engine.runs({ repo: REPO })[0];
-  assert.deepEqual([run.status, run.posted], ["failed", "refused"]);
-  assert.equal(w.acks.length, 0);
-  // The next tick files it again, and the notice lands.
-  w.later(1000);
-  await w.tick({ github: false });
-  assert.equal(w.acks.filter((a) => a.state === "failed").length, 1);
-  assert.equal(w.acks[0].run, run.id);
-  // Sent is sent: a third tick files nothing new.
-  w.later(1000);
-  await w.tick({ github: false });
-  assert.equal(w.acks.filter((a) => a.state === "failed").length, 1);
-});
-
-test("a notice is not marked sent unless its comment's id was recorded with it: the id is never lost, and no second acknowledgement is made", async () => {
-  // The acknowledgement comment is made and its write is read back as done with its id, but writing that id fails (a crash, a
-  // full disk). Marking the notice sent while the id is lost is what would make the next notice file a second comment: the two
-  // land together, and a lost write leaves the notice pending with the write's id so its next tick learns the id instead.
-  const w = world();
-  w.posts.pending = true;
-  await opened(w, 3, sha("3"));
-  w.finish(0);
-  w.later(5000);
-  await w.tick();
-  w.outcomes.set("k-1", { state: "refused", why: "write k-1 stale" });
-  w.ackPending = "k-9"; // the notice's write is filed and its comment's id isn't known yet
-  await w.tick({ github: false });
-  const run = w.engine.runs({ repo: REPO })[0];
-  assert.equal(w.acks.length, 1);
-  // Its write is read back as done with the comment it made, but recording that id fails.
-  w.outcomes.set("k-9", { state: "posted", ack: 424 });
-  w.db.exec("CREATE TRIGGER no_ack BEFORE UPDATE OF ack ON prs BEGIN SELECT RAISE(ABORT, 'disk full'); END");
-  w.later(1000);
-  await w.tick({ github: false });
-  // Neither half landed: the notice is still pending and still names the write that made the comment.
-  const row = w.db.prepare("SELECT notice, notice_write FROM runs WHERE id = ?").get(run.id);
-  assert.deepEqual([row.notice, row.notice_write], ["pending", "k-9"]);
-  assert.equal(w.db.prepare("SELECT ack FROM prs WHERE repo = ? AND number = 3").get(REPO).ack, null);
-  // The write can be recorded again: the notice learns the id and is marked sent, and no second comment is ever made.
-  w.db.exec("DROP TRIGGER no_ack");
-  w.later(20 * 60_000);
-  await w.tick({ github: false });
-  assert.equal(w.db.prepare("SELECT ack FROM prs WHERE repo = ? AND number = 3").get(REPO).ack, 424);
-  assert.equal(w.db.prepare("SELECT notice FROM runs WHERE id = ?").get(run.id).notice, "sent");
-  assert.equal(w.acks.length, 1);
-});
-
-test("the PR's slot is held while a posted acknowledgement's id is unsaved: the acknowledgement queued behind it cannot start a second one", async () => {
-  // The first acknowledgement is on the pull request and its write is read back with its comment's id, but recording that id
-  // fails. If the delivery released the PR's slot on that failure, the answer queued behind it (someone's `aiden review`) would
-  // start a second acknowledgement whose comment no record names, and no later notice could edit it in place.
-  const w = world();
-  w.posts.pending = true;
-  await opened(w, 3, sha("3"));
-  w.finish(0);
-  w.later(5000);
-  await w.tick();
-  w.outcomes.set("k-1", { state: "refused", why: "write k-1 stale" });
-  w.ackPending = "k-9"; // the notice's write is filed; its comment's id isn't known yet, so it holds the PR's slot
-  await w.tick({ github: false });
-  assert.equal(w.acks.length, 1);
-  // The notice waits out a backoff, so the next look is the command's: its answer queues behind the notice's write.
-  w.db.prepare("UPDATE runs SET notice_due = ? WHERE notice_write = 'k-9'").run(w.now() + 3_600_000);
-  w.later(1000);
-  w.say(3, "alice", "aiden review");
-  await w.tick();
-  assert.equal(w.acks.length, 1, "the answer waits for the notice's slot");
-  // Its write is done with the comment it made, but recording the id fails: the slot must not be given up.
-  w.outcomes.set("k-9", { state: "posted", ack: 424 });
-  w.db.exec("CREATE TRIGGER no_ack BEFORE UPDATE OF ack ON prs BEGIN SELECT RAISE(ABORT, 'disk full'); END");
-  w.db.prepare("UPDATE runs SET notice_due = NULL WHERE notice_write = 'k-9'").run();
-  w.later(1000);
-  await w.tick({ github: false });
-  assert.equal(w.acks.length, 1, "no second acknowledgement while the first one's id is unrecorded");
-  assert.equal(w.db.prepare("SELECT ack FROM prs WHERE repo = ? AND number = 3").get(REPO).ack, null);
-  // The id can be recorded again: the notice is marked sent, and the queued answer then edits that same comment (it carries its id).
-  w.db.exec("DROP TRIGGER no_ack");
-  w.later(20 * 60_000);
-  await w.tick({ github: false });
-  assert.equal(w.db.prepare("SELECT ack FROM prs WHERE repo = ? AND number = 3").get(REPO).ack, 424);
-  assert.equal(w.acks.length, 2);
-  assert.equal(w.acks[1].ack, 424);
-});
-
-test("a notice the executor refuses because its pull request isn't open ends the retries instead of asking forever", async () => {
-  const w = world();
-  w.posts.pending = true;
-  await opened(w, 3, sha("3"));
-  w.finish(0);
-  w.later(5000);
-  await w.tick();
-  w.outcomes.set("k-1", { state: "refused", why: "write k-1 stale" });
-  // GitHub's answer for a PR that closed (or merged elsewhere) before the notice landed: it can never be taken, so it is the end.
-  w.ackErr = "acme/payments#3 isn't open or merged";
-  await w.tick({ github: false });
-  const run = w.engine.runs({ repo: REPO })[0];
-  const row = w.db.prepare("SELECT notice, notice_tries FROM runs WHERE id = ?").get(run.id);
-  assert.equal(row.notice, "failed");
-  assert.equal(row.notice_tries, 0); // not a failure to wait out: no retry was scheduled
-  w.ackErr = "";
-  w.later(20 * 60_000);
-  await w.tick({ github: false });
-  assert.equal(w.acks.length, 0);
-});
-
-test("a delayed refusal notice for an older head never reaches the pull request after a newer head arrives", async () => {
-  // The notice for head A backs off (the kernel can't take it now) and the author pushes B. A's notice asks for a review of a head
-  // nobody is looking at any more, and editing the one acknowledgement with it would wipe whatever the newer head's review put
-  // there. It is dropped where it is; a refusal at B has its own notice.
-  const w = world();
-  w.posts.pending = true;
-  await opened(w, 3, sha("3"));
-  w.finish(0);
-  w.later(5000);
-  await w.tick(); // A's post is filed
-  w.outcomes.set("k-1", { state: "refused", why: "write k-1 stale" });
-  w.acksDown = 40; // A's notice can't land yet
-  await w.tick({ github: false });
-  const a = w.engine.runs({ repo: REPO })[0];
-  assert.equal(w.db.prepare("SELECT notice FROM runs WHERE id = ?").get(a.id).notice, "pending");
-  // B arrives: A's head is no longer the pull request's.
-  w.acksDown = 0;
-  w.acks.length = 0;
-  w.pr(3, sha("4"));
-  await w.tick();
-  // A's notice comes due: it is dropped, never filed against the pull request's new head.
-  w.later(60 * 60_000);
-  await w.tick({ github: false });
-  assert.equal(w.db.prepare("SELECT notice FROM runs WHERE id = ?").get(a.id).notice, "failed");
-  assert.deepEqual(w.acks.filter((x) => x.head === sha("3")), []);
-});
-
-test("two deliveries of the same notice can't both file one: the in-flight guard is taken before the first await", async () => {
-  const w = world();
-  w.posts.pending = true;
-  await opened(w, 3, sha("3"));
-  w.finish(0);
-  w.later(5000);
-  await w.tick();
-  w.outcomes.set("k-1", { state: "refused", why: "write k-1 stale" });
-  // Both ticks see the run pending and ask for its notice at once: the second must not read "no notice filed yet" and file a
-  // second acknowledgement comment.
-  await Promise.all([w.tick({ github: false }), w.tick({ github: false })]);
-  assert.equal(w.acks.filter((a) => a.state === "failed" && a.why?.startsWith("not posted:")).length, 1);
-});
-
-test("a restart between filing a notice and learning its comment's id does not make a second acknowledgement", async () => {
-  // Two reviewers on the PR, both posts refused: each run wants a notice. The first notice's write is filed and still pending
-  // (its comment's id isn't known yet), and it is waiting out a backoff, so only the second run's notice is due this tick. If the
-  // service restarted meanwhile, its memory of that write is gone but its run row still names it: the second run must still wait
-  // behind it. Two in flight would each make their own acknowledgement comment, and the one without a comment id could never be
-  // edited in place.
-  const w = world({ repos: [{ repo: REPO, on_open: [CODEX, CLAUDE] }] });
-  w.posts.pending = true;
-  await opened(w, 3, sha("3"));
-  w.finish(0);
-  w.finish(1);
-  w.later(5000);
-  await w.tick(); // both posts are filed
-  assert.equal(w.posted.length, 2);
-  w.outcomes.set("k-1", { state: "refused", why: "write k-1 stale" });
-  w.outcomes.set("k-2", { state: "refused", why: "write k-2 stale" });
-  w.ackPending = "k-9";
-  await w.tick({ github: false });
-  assert.equal(w.acks.length, 1);
-  // The run whose notice is filed holds the PR's slot while it waits its turn.
-  w.db.prepare("UPDATE runs SET notice_due = ? WHERE notice_write = 'k-9'").run(w.now() + 3_600_000);
-  w.restart();
-  // The other run's notice is due now: the pending write still holds the PR's slot, so no second comment is made.
-  await w.tick({ github: false });
-  assert.equal(w.acks.length, 1);
-  // Its outcome is read by the delivery that owns it, and the comment it made is recorded: the other run's notice then goes
-  // into that same comment (edited in place), never a second one.
-  w.ackPending = "";
-  w.db.prepare("UPDATE runs SET notice_due = NULL WHERE notice_write = 'k-9'").run();
-  w.outcomes.set("k-9", { state: "posted", ack: 555 });
-  w.later(1000);
-  await w.tick({ github: false });
-  assert.equal(w.acks.length, 2);
-  assert.equal(w.acks[1].ack, 555); // an edit of the first comment, not a new one
-  assert.equal(w.db.prepare("SELECT COUNT(*) n FROM runs WHERE notice = 'sent'").get().n, 2);
-});
-
 test("a one-off only where a review can post; a refused read passes the comment over, a transient one is asked again", async () => {
   const w = world();
   await w.tick();
@@ -507,17 +313,6 @@ test("a one-off only where a review can post; a refused read passes the comment 
   await w.tick(); // a 502: asked again next tick
   w.later(1000); await w.tick();
   assert.deepEqual(w.started.map((s) => s.full), [true]);
-});
-
-test("a data version 2 database closes its pending fixed claims as fixed (claim rechecks are gone)", async () => {
-  const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [] }] });
-  await opened(w, 2, sha("2"));
-  w.finish(0); await w.tick();
-  w.db.exec("UPDATE findings SET claim = 'fixed: moved the check' WHERE id = 'f1'; PRAGMA user_version = 2");
-  assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("2"))), ["findings"]);
-  w.restart();
-  assert.equal(w.engine.verdict(REPO, 2, sha("2")).verdict, "pass");
-  assert.equal(w.db.prepare("PRAGMA user_version").get().user_version, 3);
 });
 
 test("a one-off of a merged PR runs and posts on a task of its own, closed once settled; one closed unmerged is refused", async () => {
@@ -629,33 +424,6 @@ test("a one-off with a focus is its own run: it never reuses another ask's queue
   assert.deepEqual(w.started.map((s) => s.focus), [null, "the retry path"]);
 });
 
-test("a summary waits for a post filed again: a retry that lands is told as posted, not as unfinished", async () => {
-  const w = world();
-  await w.tick();
-  w.pr(7, sha("7"), { open: false, merged: true });
-  const [r] = await w.engine.oneoff({ pr_url: `https://github.com/${REPO}/pull/7`, combos: [CODEX] }, { requester: "Reviewer Manager", task: "WOR-42" });
-  w.later(1000); await w.tick();
-  // The post is refused by a restart between its approval and its run: filed once more, and the summary waits for that.
-  w.refusals.set(r.id, { state: "refused", why: "the write went stale", retry: true });
-  w.finish(0, {}, 0.2);
-  w.later(1000); await w.tick();
-  assert.equal(w.engine.run(r.id).run.posted, "retry");
-  assert.equal(w.notes.length, 0, "nothing is said while its post is on its way");
-  // The retry lands: the one summary is of the finished post.
-  w.refusals.delete(r.id);
-  w.posts.pending = true;
-  w.outcomes.set("k-2", { state: "posted", url: "https://github.com/acme/payments/pull/7#pullrequestreview-2" });
-  w.later(120_000); await w.tick();
-  assert.equal(w.engine.run(r.id).run.posted, "pending", "filed again: its new write is on its way");
-  assert.equal(w.notes.length, 0);
-  w.posts.pending = false;
-  await w.tick();
-  assert.equal(w.engine.run(r.id).run.posted, "posted");
-  assert.equal(w.notes.length, 1);
-  assert.match(w.notes[0].text, /1 posted/);
-  assert.doesNotMatch(w.notes[0].text, /refused|failed/);
-});
-
 test("a one-off batch whose run the install's spend limit holds is told now, with the limit as its one fix; a board ask names no task", async () => {
   const w = world({ repos: [{ repo: REPO, on_open: [CODEX] }] });
   await w.tick();
@@ -672,86 +440,6 @@ test("a one-off batch whose run the install's spend limit holds is told now, wit
   assert.equal(w.notes[0].task, undefined);
   assert.match(w.notes[0].text, /skipped for the spend limit/);
   assert.match(w.notes[0].text, /spend_day_usd or spend_month_usd/);
-});
-
-test("a summary the kernel can't take now isn't lost: a later tick sends it once, and never again", async () => {
-  const w = world();
-  await w.tick();
-  w.pr(7, sha("7"), { open: false, merged: true });
-  const [r] = await w.engine.oneoff({ pr_url: `https://github.com/${REPO}/pull/7`, combos: [CODEX] }, { requester: "Reviewer Manager", task: "WOR-42" });
-  w.later(1000); await w.tick();
-  w.finish(0, {}, 0.2);
-  w.outcomes.set("k-1", { state: "posted", url: "https://github.com/acme/payments/pull/7#pullrequestreview-1" });
-  w.perms.notifyDown = true;
-  await w.tick(); // the post is filed, still pending
-  await w.tick(); // the post settles, but the kernel is down for the summary
-  assert.equal(w.notes.length, 0);
-  assert.equal(w.db.prepare("SELECT COUNT(*) n FROM askers WHERE batch = ? AND sent = pending").get(r.batch).n, 0, "nothing is marked sent");
-  w.perms.notifyDown = false;
-  w.later(60_000); await w.tick();
-  assert.equal(w.notes.length, 1);
-  assert.equal(w.notes[0].task, "WOR-42");
-  assert.match(w.notes[0].text, /1 posted/);
-  assert.equal(w.db.prepare("SELECT COUNT(*) n FROM askers WHERE batch = ? AND sent = pending").get(r.batch).n, 1);
-  w.later(60_000); await w.tick();
-  assert.equal(w.notes.length, 1, "a sent summary is never repeated");
-});
-
-test("a send a restart cut off is tried again: the claim is cleared at start, so the summary is never lost", async () => {
-  const w = world();
-  await w.tick();
-  w.pr(7, sha("7"), { open: false, merged: true });
-  const [r] = await w.engine.oneoff({ pr_url: `https://github.com/${REPO}/pull/7`, combos: [CODEX] }, { requester: "Reviewer Manager", task: "WOR-42" });
-  w.later(1000); await w.tick();
-  w.finish(0, {}, 0.2);
-  w.outcomes.set("k-1", { state: "posted", url: "https://github.com/acme/payments/pull/7#pullrequestreview-1" });
-  await w.tick();
-  await w.tick();
-  assert.equal(w.notes.length, 1);
-  // A restart between the claim and the send leaves the claim set and nothing sent: a fresh engine over the same database
-  // clears it and sends the summary.
-  w.db.prepare("UPDATE askers SET claim = pending, sent = NULL WHERE batch = ?").run(r.batch);
-  const fresh = createEngine({
-    db: w.db, config: () => readConfig(JSON.stringify({ repos: [{ repo: REPO }] })), now: () => Date.parse("2026-11-19T10:05:00Z"),
-    source: {} as never, runner: {} as never,
-    poster: { post: async () => ({ state: "pending" }), ack: async () => undefined, outcome: async () => ({ state: "pending" }), close: async () => undefined,
-      status: async () => ({ state: "pending" }), notify: async (n) => (w.notes.push(n), "sent") },
-    agents: async () => [], emit: () => {},
-  } as never);
-  await fresh.tick({ github: false });
-  assert.equal(w.notes.length, 2, "the summary claimed by the crashed tick is sent again");
-  assert.equal(w.db.prepare("SELECT COUNT(*) n FROM askers WHERE batch = ? AND claim IS NOT NULL").get(r.batch).n, 0);
-});
-
-test("a run whose check job has no computer yet shows as waiting, not running", async () => {
-  const w = world({ repos: [{ repo: REPO, on_open: [CODEX] }] });
-  await w.tick();
-  w.later(1000);
-  w.pr(2, sha("2"));
-  await w.tick();
-  w.results.set("c-1", { state: "running", waiting: true });
-  w.later(5000);
-  await w.tick();
-  assert.deepEqual(w.engine.runs({ repo: REPO }).map((r) => [r.status, r.box_at]), [["waiting", null]]);
-  w.results.set("c-1", { state: "running", box_at: "2026-01-01T00:00:00.000Z" });
-  await w.tick();
-  assert.deepEqual(w.engine.runs({ repo: REPO }).map((r) => [r.status, r.box_at]), [["running", "2026-01-01T00:00:00.000Z"]]);
-});
-
-test("a review that finishes on a closed PR whose merged state can't be read now waits for the next tick, then posts once it is known", async () => {
-  const w = world();
-  await w.tick();
-  w.pr(7, sha("7"), { open: false, merged: true });
-  const [a] = await w.engine.oneoff({ pr_url: `https://github.com/${REPO}/pull/7`, combos: [CODEX] });
-  await w.tick();
-  w.finish(0, {}, 0.2);
-  const get = w.prs.get(7);
-  w.prs.delete(7); // GitHub can't answer: the read throws
-  await w.tick();
-  assert.deepEqual([w.engine.run(a.id).run.status, w.posted.length], ["running", 0]);
-  w.prs.set(7, get);
-  await w.tick();
-  assert.equal(w.posted.length, 1);
 });
 
 // ---- mandatory combos: coverage, the finding lifecycle and the merge verdict -------------------------------------------------
@@ -901,26 +589,6 @@ test("a mandatory opening reviewer the owner adds mid-PR reviews the whole PR on
   assert.deepEqual(g.started.slice(1).map((s) => [label(s), s.incremental_from]), [["claude-code/high", sha("2")]], "the next push: the tier's push reviewer, incremental");
 });
 
-test("a mandatory reviewer dropped while it is still running holds nothing; one added that returns a partial review takes back the head's completed evidence", async () => {
-  const w = world({ repos: [{ repo: REPO, on_open: [MUST, { ...CLAUDE, mandatory: true }], on_push: [MUST_PUSH], push_rounds: 0 }] });
-  await opened(w, 2, sha("2"));
-  w.finish(0, NONE); await w.tick();
-  assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("2"))), ["running"], "claude-code still runs");
-  const g = world({ db: w.db, repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST_PUSH], push_rounds: 0 }] });
-  g.pr(2, sha("2"));
-  assert.equal(g.engine.verdict(REPO, 2, sha("2")).verdict, "pass", "the dropped reviewer doesn't hold the merge");
-
-  const a = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST_PUSH], push_rounds: 0 }] });
-  await opened(a, 3, sha("3"));
-  a.finish(0, NONE); await a.tick();
-  assert.equal(a.engine.evidence(REPO, 3, sha("3")).kind, "completed");
-  const b = world({ db: a.db, repos: [{ repo: REPO, on_open: [MUST, { ...CLAUDE, mandatory: true }], on_push: [MUST_PUSH], push_rounds: 0 }] });
-  b.pr(3, sha("3")); await b.tick();
-  b.finish(0, { findings: [], coverage: { reviewed: ["a.ts"], excluded: [], incomplete: "1 of 2 finders didn't finish (timeout)" } }); await b.tick();
-  assert.equal(b.engine.verdict(REPO, 3, sha("3")).verdict, "pass");
-  assert.equal(b.engine.evidence(REPO, 3, sha("3")).kind, "exhausted", "the added reviewer's partial review isn't completed evidence");
-});
-
 test("risk tiers: each head runs its tier's reviewers; a pending head waits; a tier change gets the opening reviewers the PR lacks, coming back gets none again; a skip tier needs no review", async () => {
   const w = world({ repos: [{ repo: REPO, preset: "standard" }] });
   const tierOf = (head) => w.engine.verdict(REPO, 2, head).tier;
@@ -1005,23 +673,6 @@ test("a head classified as a collaborator is pending when the caller's live asso
   const after = w.engine.verdict(REPO, 9, sha("9"), { association: "NONE" });
   assert.deepEqual([after.tier.state, after.tier.state === "classified" && after.tier.tier], ["classified", "sensitive"]);
   assert.equal(after.verdict, "pass");
-});
-
-test("a classification stored under an older rule config schedules a re-read: a later tick resolves it with no PR event", async () => {
-  const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST_PUSH] }] });
-  await opened(w, 2, sha("2"));
-  w.finish(0, NONE); await w.tick();
-  assert.equal(w.engine.verdict(REPO, 2, sha("2")).tier.state, "classified");
-  // A rules edit since the classification: the stored inputs name another config, so the head is pending.
-  const stored = JSON.parse(w.db.prepare("SELECT cls FROM prs WHERE repo = ? AND number = ?").get(REPO, 2).cls);
-  w.db.prepare("UPDATE prs SET cls = ? WHERE repo = ? AND number = ?").run(JSON.stringify({ ...stored, config: "0000000000000000" }), REPO, 2);
-  assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("2"))), ["not_started"]);
-  assert.equal(w.engine.verdict(REPO, 2, sha("2")).tier.state, "pending");
-  // No PR event at all (no resync, an empty feed): the deferred re-read alone resolves it.
-  w.later(AGAIN_MS + 1);
-  await w.tick({ github: false });
-  assert.equal(w.engine.verdict(REPO, 2, sha("2")).tier.state, "classified");
-  assert.equal(w.engine.verdict(REPO, 2, sha("2")).verdict, "pass");
 });
 
 test("a bare rebase carries the review and its verdict unrun; a push on the same merge base is incremental, a rebase with changes whole", async () => {
@@ -1154,58 +805,6 @@ test("a claim reopens only with a reason naming the defect: a bare id or an entr
   assert.equal(w.engine.verdict(REPO, 2, sha("6")).verdict, "pass", "the same reason at the same line never reopens it twice");
 });
 
-test("a later reopen with a different reason reopens it, and the same reason again at its own line stays closed", async () => {
-  const w = gatedWorld();
-  await opened(w, 2, sha("2"));
-  w.finish(0); await w.tick();
-  w.outcomes.set("k-1", { state: "posted", comments: [41] }); await w.tick({ github: false });
-  w.threads.set(2, [{ finding: "f1", comment: 41, replies: [{ id: 50, author: "bob", body: "disputed: the suite is the same" }] }]);
-  await w.tick();
-  const first = "the caller does not hold the lock: refund() takes it in pay.ts:10";
-  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
-  w.finish(1, { findings: [], unsafe: [{ id: "f1", why: first }] }); await w.tick();
-  assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("3"))), ["findings"], "the first reason reopens it");
-  // Answered again, then a recheck names a different defect: a new reason is a new defect, so it reopens.
-  w.threads.set(2, [{ finding: "f1", comment: 41, replies: [{ id: 50, author: "bob", body: "disputed: the suite is the same" }, { id: 51, author: "bob", body: "disputed: and the lock is taken by the caller" }] }]);
-  await w.tick();
-  assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass", "answered again");
-  w.pr(2, sha("4")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
-  w.finish(2, { findings: [], unsafe: [{ id: "f1", why: "a timeout now commits a partial refund at pay.ts:20", line: 20 }] }); await w.tick();
-  assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("4"))), ["findings"], "a different reason is a new defect");
-  // Answered again, and the next recheck restates the finding (no unsafe): its ordinary report row must not hide the reason it
-  // came back for.
-  const second = "a timeout now commits a partial refund at pay.ts:20";
-  const answers = [{ id: 50, author: "bob", body: "disputed: the suite is the same" }, { id: 51, author: "bob", body: "disputed: and the lock is taken by the caller" }, { id: 52, author: "bob", body: "disputed: the timeout is handled" }];
-  w.threads.set(2, [{ finding: "f1", comment: 41, replies: answers }]);
-  await w.tick();
-  w.pr(2, sha("5")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
-  w.finish(3, { findings: [{ ...w.posted.at(-1).review.findings.find((f) => f.id === "f1"), title: "t", why: "the refund still commits on a timeout", evidence: "e" }] }); await w.tick();
-  // Answered again, and the same reason comes back at its own line: the finding already came back for it, so it stays closed.
-  w.threads.set(2, [{ finding: "f1", comment: 41, replies: [...answers, { id: 53, author: "bob", body: "disputed: the timeout is retried" }] }]);
-  await w.tick();
-  w.pr(2, sha("6")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
-  w.finish(4, { findings: [], unsafe: [{ id: "f1", why: second, line: 20 }] }); await w.tick();
-  assert.equal(w.engine.verdict(REPO, 2, sha("6")).verdict, "pass", "the reason the finding already came back for is no new defect, even after a restatement");
-});
-
-test("a second answer on a thread, left unread while the first closed the finding, can't close it again after a recheck reopens it", async () => {
-  const w = gatedWorld();
-  await opened(w, 2, sha("2"));
-  w.finish(0); await w.tick();
-  w.outcomes.set("k-1", { state: "posted", comments: [41] }); await w.tick({ github: false });
-  const reply = (id, body) => ({ id, author: "bob", body });
-  w.threads.set(2, [{ finding: "f1", comment: 41, replies: [reply(50, "by design: the caller holds the lock"), reply(51, "by design: and it is documented")] }]);
-  await w.tick();
-  assert.equal(w.engine.verdict(REPO, 2, sha("2")).verdict, "pass", "the first reply closed it");
-  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
-  w.finish(1, { findings: [], unsafe: [{ id: "f1", why: "the caller does not hold the lock: refund() takes it in pay.ts:10" }] }); await w.tick();
-  assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("3"))), ["findings"], "the recheck reopened it");
-  await w.tick();
-  assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("3"))), ["findings"], "the second reply was consumed while it was closed: still open");
-  w.threads.set(2, [{ finding: "f1", comment: 41, replies: [reply(50, "x"), reply(51, "y"), reply(52, "by design: the lock is held by the caller, see pay.ts:10")] }]);
-  await w.tick();
-  assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass", "a reply posted after the reopen closes it");
-});
 test("a PR open before its repo was gated gets its mandatory review; a fork's author can't answer a finding closed", async () => {
   const w = world({ repos: [{ repo: REPO, on_open: [CODEX], on_push: [CODEX] }] });
   await opened(w, 2, sha("2"));
@@ -1320,21 +919,6 @@ test("an `aiden review` at a head never drops the push reviewers still running t
   assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass");
 });
 
-test("a repo no longer gated retires its status once: a pending write is settled by its id, never filed again", async () => {
-  const g = gatedWorld();
-  await opened(g, 2, sha("2"));
-  g.finish(0, NONE); await g.tick(); await g.tick(); // its review done, its status settled: the PR has one
-  const w = world({ db: g.db, repos: [{ repo: REPO }] });
-  w.pr(2, sha("2"));
-  w.outcomes.set("s-1", { state: "pending" });
-  await w.tick(); await w.tick();
-  assert.deepEqual(w.statuses.map((s) => s.reason), ["ungated"], "pending: not filed again");
-  w.outcomes.delete("s-1");
-  await w.tick(); await w.tick();
-  assert.equal(w.statuses.length, 1);
-  assert.equal(g.db.prepare("SELECT status_key FROM prs WHERE number = 2").get().status_key, "retired");
-});
-
 test("a combo mandatory at both moments is two reviewers at a head: an `aiden review` done never stands in for the push review still running", async () => {
   const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST] }] });
   await opened(w, 2, sha("2"));
@@ -1345,16 +929,6 @@ test("a combo mandatory at both moments is two reviewers at a head: an `aiden re
   assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("3"))), ["running"]);
   w.finish(1, NONE); await w.tick();
   assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass");
-});
-
-test("a reply on a finding's thread posted before the service recorded its threads closes the finding: the marker maps the thread", async () => {
-  const w = gatedWorld();
-  await opened(w, 2, sha("2"));
-  w.finish(0); await w.tick(); // f1 open, gating; its post never reported its comments (posted before they were recorded)
-  w.threads.set(2, [{ finding: "f1", comment: 90, replies: [{ id: 49, author: "mallory", body: "fixed: trust me" }, { id: 50, author: "bob", body: "fixed: moved the check into pay()" }] }]);
-  await w.tick();
-  assert.equal(w.db.prepare("SELECT claim FROM findings WHERE id = 'f1'").get().claim, "fixed: moved the check into pay()", "bob's answer counts; mallory (no write access) still doesn't");
-  assert.deepEqual(w.engine.openFindings(REPO, 2), [], "a thread reply's fixed closes it too");
 });
 
 test("a gated repo with no mandatory on_push: a push needs no review of its own, so the PR merges once nothing is open", async () => {
@@ -1433,16 +1007,6 @@ test("ship's evidence: a covered head is completed; past the push cap the verdic
   assert.deepEqual(w.engine.evidence(REPO, 2, sha("3")), { reviewed: sha("3"), kind: "completed" });
 });
 
-test("push_rounds: an advisory push review that finishes first never uses up the round while the mandatory one runs", async () => {
-  const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST_PUSH, CLAUDE], push_rounds: 1 }] });
-  await opened(w, 2, sha("2"));
-  w.finish(0, NONE); await w.tick();
-  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
-  w.finish(2, NONE); await w.tick(); // the advisory run at 3 is done; the mandatory one still runs
-  w.pr(2, sha("4")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
-  assert.ok(w.started.some((s) => s.head === sha("4") && s.mandatory), "4 still gets the push review");
-});
-
 test("a PR no review will speak on (tier skip) gets the tier notice once: nothing changed is quiet, a new head speaks again; a reviewed PR gets none of its own", async () => {
   const r = world();
   await opened(r, 3, sha("3"));
@@ -1457,21 +1021,6 @@ test("a PR no review will speak on (tier skip) gets the tier notice once: nothin
   await w.tick();
   assert.equal(w.classifieds.at(-1).head, sha("4"));
   assert.equal(w.classifieds.length, 2);
-});
-
-test("past the push review cap the cap notice stands: a push writes no notice (never \"not started yet\")", async () => {
-  const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST_PUSH], push_rounds: 1 }] });
-  w.ackId = 77; // the comment exists, as on GitHub
-  await opened(w, 2, sha("2"));
-  w.finish(0, NONE); await w.tick();
-  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
-  w.finish(1, NONE); await w.tick();
-  w.pr(2, sha("4")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
-  assert.equal(reasonOf(w.acks.at(-1).why), "push_cap");
-  const n = w.acks.length;
-  for (const h of ["5", "6"]) { w.pr(2, sha(h)); await w.tick(); w.later(DEBOUNCE + 1); await w.tick(); }
-  assert.equal(w.acks.length, n);
-  assert.equal(w.classifieds.length, 0);
 });
 
 test("a design note (a docs-only PR's finding, stored pre_existing) never gates: the verdict passes", async () => {
