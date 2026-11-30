@@ -176,10 +176,10 @@ export class Paperclip {
     if (method !== "GET") {
       this.writes++;
       if (/\/routine/.test(path)) this.cache.delete("routines");
-      for (const k of this.cache.keys()) if (k.startsWith("tree:")) this.cache.delete(k);
+      this.forgetTrees();
     }
     if (method === "GET") return this.client.request<T>(method, path, body || undefined);
-    return this.client.request<T>(method, path, body || undefined).finally(() => void this.writes++);
+    return this.client.request<T>(method, path, body || undefined).finally(() => (this.writes++, this.forgetTrees()));
   }
 
   /**
@@ -330,8 +330,14 @@ export class Paperclip {
    * whose sub-tasks were read; `comments` is oldest first.
    */
   tree(ids: string[], depth = 1, comments = 0): Promise<{ children: Map<string, Issue[]>; comments: Map<string, Comment[]>; truncated: boolean }> {
-    // Kept briefly (the task drawer polls) and dropped by any write of the board's own.
+    // Kept briefly (the task drawer polls) and dropped by any write of the board's own, at its start and its end.
+    this.forgetTrees(true);
     return this.cached(`tree:${ids.join(",")}:${depth}:${comments}`, 5_000, () => this.readTree(ids, depth, comments));
+  }
+
+  /** The kept trees go: a write was made or finished (also those past their time, which nothing else removes). */
+  private forgetTrees(expiredOnly = false) {
+    for (const [k, v] of this.cache) if (k.startsWith("tree:") && (!expiredOnly || (v.done && Date.now() - v.at >= 5_000))) this.cache.delete(k);
   }
 
   private async readTree(ids: string[], depth: number, comments: number): Promise<{ children: Map<string, Issue[]>; comments: Map<string, Comment[]>; truncated: boolean }> {

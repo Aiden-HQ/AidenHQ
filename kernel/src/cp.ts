@@ -460,8 +460,8 @@ export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, obser
     const children: Record<string, unknown[]> = {}, seen = new Set(roots);
     let level = roots, truncated = false;
     for (let d = 0; d < (depth as number) && level.length; d++) {
-      // The asked tasks' own lists must read; a deeper list or a comment preview that fails leaves that branch out.
-      const lists = await each(level, async (parent) => (await read(`/api/companies/${company}/issues?${new URLSearchParams({ parentId: parent, status: BATCH_STATUS, limit: "200" })}`).catch((e) => { if (d === 0) throw e; return []; })).filter((i) => (i as { parentId?: unknown }).parentId === parent));
+      // The asked tasks' own lists must read; a deeper list that fails leaves its branch out and marks the answer `truncated`; a comment preview that fails is left out.
+      const lists = await each(level, async (parent) => (await read(`/api/companies/${company}/issues?${new URLSearchParams({ parentId: parent, status: BATCH_STATUS, limit: "200" })}`).catch((e) => { if (d === 0) throw e; truncated = true; return []; })).filter((i) => (i as { parentId?: unknown }).parentId === parent));
       const next: string[] = [];
       level.forEach((parent, i) => {
         // Only the tasks admitted under the cap are returned.
