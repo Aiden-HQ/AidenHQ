@@ -94,7 +94,7 @@ type Log = (msg: string, f?: Record<string, unknown>) => void;
 const ms = (t?: string) => (t ? Date.parse(t) || 0 : 0);
 const str = (v: unknown) => (typeof v === "string" && v ? v : null);
 
-export function createWakes({ db, owner, post, dispatches, containers = () => new Set(), routineKey = () => undefined, grants = () => ({}), knownRepo = () => false, tellBlocked = async () => {}, facts, log = () => {}, now = Date.now, debounceMs = 1500 }: {
+export function createWakes({ db, owner, post, dispatches, containers = () => new Set(), routineKey = () => undefined, grants = () => ({}), knownRepo = () => false, tellBlocked = async () => {}, facts, log = () => {}, now = Date.now, debounceMs = 200 }: {
   /** How long a task's events are gathered before its one scan (duplicates and echoes of a burst merge into it). */
   debounceMs?: number;
   /** Flow's fact log (facts.ts): task changes the scan sees, and each wake's opening, binding and dropping. */
@@ -160,13 +160,16 @@ export function createWakes({ db, owner, post, dispatches, containers = () => ne
   // Strict: every fact here is written in the move it describes, which fails with it.
   const fact = facts ? strictFact(facts) : () => {};
   const keyOf = (agent: string | null | undefined) => (agent ? grants()[agent]?.key ?? agent : null);
+  // A claim waiting for work (`claimWait`) is rung when a row opens or a live job ends: the next claim runs at once.
+  const bells = new Set<() => void>();
+  const ring = () => { for (const b of [...bells]) b(); };
   const insert = (key: string, task: string, agent: string, cause: string, at: number, until: number | null = null, author = "unknown") => {
     const opened = inTx(db, "wake_open", () => {
       const r = q("INSERT OR IGNORE INTO wakes (key, task, agent, cause, at, until) VALUES (?, ?, ?, ?, ?, ?)").run(key, task, agent, cause, at, until);
       if (r.changes) fact({ type: "wake.opened", subject: `wake:${key}`, version: "opened", at: iso(at), actor: author, task, data: { cause, author } });
       return r.changes > 0;
     });
-    if (opened) log("wake", { key, task, cause });
+    if (opened) { log("wake", { key, task, cause }); ring(); }
     return opened;
   };
   /**
@@ -181,7 +184,7 @@ export function createWakes({ db, owner, post, dispatches, containers = () => ne
       if (r.changes) fact({ type: "wake.opened", subject: `wake:${key}`, version: `reopened@${t}`, at: iso(t), actor: author, task, data: { cause, author } });
       return r.changes > 0;
     });
-    if (reopened) log("wake reopened", { key, task });
+    if (reopened) { log("wake reopened", { key, task }); ring(); }
   };
   const dropped = (w: { key: string; task: string }, why: string) => fact({ type: "wake.dropped", subject: `wake:${w.key}`, version: "dropped", at: iso(now()), actor: "kernel", task: w.task, data: { why: why.slice(0, 200) } });
   /** A comment a job consumed (its prompt, or its live input, carried it): bound to that job, as admission binds a starter. */
@@ -1185,6 +1188,27 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
       } catch (e) {
         db.exec("ROLLBACK");
         throw e;
+      }
+    },
+    /** A live job ended: rows that waited for it can start the next one. */
+    ring,
+    /**
+     * `claim`, held up to `waitMs` until it has rows: it runs again when a wake opens or a job ends, and when the next row's
+     * `until` (a timer, a lease) passes. Gives up with none at `waitMs`, or when `signal` aborts (the caller hung up).
+     */
+    async claimWait(module: string, limit: number, waitMs: number, signal?: AbortSignal) {
+      const end = now() + waitMs;
+      for (;;) {
+        const rows = this.claim(module, limit);
+        const t = now();
+        if (rows.length || t >= end || signal?.aborted) return rows;
+        const next = (q("SELECT MIN(until) AS u FROM wakes WHERE until > ? AND state IN ('open', 'claimed')").get(t) as { u: number | null }).u;
+        await new Promise<void>((res) => {
+          const done = () => { clearTimeout(timer); bells.delete(done); signal?.removeEventListener("abort", done); res(); };
+          const timer = setTimeout(done, Math.min(end, next ?? end) - t);
+          bells.add(done);
+          signal?.addEventListener("abort", done);
+        });
       }
     },
     /** The claimer gives a row up for good. */

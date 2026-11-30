@@ -511,11 +511,11 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
   }
 
   return {
-    async tick() {
+    async tick(waitS = 0) {
       await follow();
       await routines.sweep(async () => Object.keys(await kernel.directory()));
       const tick = { agents: new Map<string, Agent>(), redirected: new Set<string>() };
-      for (const w of await kernel.claim(20)) {
+      for (const w of await kernel.claim(20, waitS)) {
         // A wake refused for a reason a recompile clears waits out its backoff: left alone, its lease runs out and it comes back.
         if (Math.max(refusals.get(w.key)?.next ?? 0, deferred.get(w.key)?.next ?? 0) > now()) continue;
         // A claim whose handling was lost (the answer never came) leaves the row claimed: its lease brings it back if no job came of

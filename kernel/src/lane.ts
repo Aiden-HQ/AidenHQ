@@ -8,6 +8,7 @@
 // neutralised, so neither can forge a marker.
 import { neutral, type Api } from "./channels.ts";
 import type { Once } from "./once.ts";
+import type { Latency } from "./latency.ts";
 import type { Facts } from "./facts.ts";
 import { factWriter, iso } from "./factlog.ts";
 import { fail } from "./proxy.ts";
@@ -18,9 +19,11 @@ export type PostAsAgent = (agent: string, task: string, job: string, body: strin
 const TURN = /^[A-Za-z0-9_-]{1,59}$/;
 const ownerTag = (job: string) => `<!-- aidenhq:job=${job} kind=owner -->`;
 
-export function createLane({ once, owner, postAsAgent, grantsFile, facts, log = () => {} }: {
+export function createLane({ latency, once, owner, postAsAgent, grantsFile, facts, log = () => {} }: {
   /** The fact log: the owner's words are a task.commented fact (actor `account:<via>`). */
   facts?: Facts;
+  /** First-reply timing (latency.ts). */
+  latency?: Latency;
   /** The one durable once-only write (once.ts). */
   once: Once;
   /** The control plane as the owner. */
@@ -63,12 +66,14 @@ export function createLane({ once, owner, postAsAgent, grantsFile, facts, log = 
       const out: { task: string; owner?: string; agent?: string } = { task };
       if (said) {
         out.owner = await ownerOnce(task, job, `[${via}] ${said}`);
+        latency?.said(out.owner, "lane", task);
         factWriter(facts, log)({ type: "task.commented", subject: `task:${task}`, version: out.owner, at: iso(Date.now()), actor: `account:${via}`, task, data: { kind: "comment" } });
       }
       if (reply)
         out.agent = (await postAsAgent(agent, task, answers ? `${job}_${answers}` : job, reply).catch((e: Error & { status?: number; code?: string }) => {
           throw e.name === "OutcomeError" ? fail(e.status!, e.code!, e.message) : e;
         })).id;
+      if (reply && answers) latency?.replied(answers);
       log("lane exchange", { module, agent, turn, owner: Boolean(said), reply: Boolean(reply) });
       return out;
     },

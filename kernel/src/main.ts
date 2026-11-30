@@ -49,6 +49,7 @@ import { journeysOf } from "./journeys.ts";
 import { createChannels, type Api, type ModulesFile } from "./channels.ts";
 import { zone } from "../sdk/src/owner-day.ts";
 import { createLane } from "./lane.ts";
+import { createLatency } from "./latency.ts";
 import { checksFile, createChecks } from "./checks.ts";
 import { createAsCaller, createBoardCp, createCp } from "./cp.ts";
 import { createIdentity, type Connection, type Grant, type Jobcap } from "./identity.ts";
@@ -558,8 +559,9 @@ const mayDispatch = dispatchesFrom(() => (modulesFile().modules ?? {}) as never,
 // Metering at admission (meter.ts) for engines that call their vendor themselves: the gateway's holds, once the gateway is up.
 let meterGateway: MeterGateway | undefined;
 const meter = createMeter({ db: records.db, cfg: sandbox, gateway: () => meterGateway, log });
+let ringWakes = () => {};   // wakes.ts `ring`, set once the wake inbox exists (a job adopted at start can end first)
 const jobs = createJobs({
-  db: records.db, cfg: sandbox, log, facts, agentKey, boxWrap: BOX_EXEC_WRAP, onEnd: (id) => boxes?.ended(id), mayDispatch, stateNeed: (e, episode) => warnStateNeed(e, episode),
+  db: records.db, cfg: sandbox, log, facts, agentKey, boxWrap: BOX_EXEC_WRAP, onEnd: (id) => { boxes?.ended(id); ringWakes(); }, mayDispatch, stateNeed: (e, episode) => warnStateNeed(e, episode),
   budget: (id) => meter.budget(id), onTurn: (id, more) => meter.turn(id, more), onBegin: (id) => meter.begin(id), onDue: (id) => meter.due(id), beforeEnd: (id) => meter.end(id),
   cp: {
     task: async (id) => { const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`); return r.ok ? ((await r.json()) as never) : undefined; },
@@ -568,7 +570,8 @@ const jobs = createJobs({
 // The wake inbox (wakes.ts): Paperclip events scan their task now; the reconcile poll scans every polled agent's open tasks.
 // Outcomes posted on a job's task as its agent, once (outcomes.ts): the agent's own Paperclip key, setup's paperclip-agents/<id>.
 const plugin = createPluginPost({ controlUrl, agentKey: (id) => secret(`paperclip-agents/${id}`), postKey: () => secret("paperclip_post_key") });
-const outcomes = createOutcomes({ db: records.db, facts, agentKey, plugin, once: onceOnly, log, relay: createReplyRelay({ owner: ownerApi, queue: notify.queue, log }), delegates: (id) => delegateIds(grantsTable().agents, id, appOwners), finish: (task, before) => checks.finish(task, before), snapshot: (task) => checks.snapshot(task), chatTask: (id) => { const t = grantsTable().agents?.[id]?.chat_task; return typeof t === "string" ? t : undefined; },
+const latency = createLatency(records.db);
+const outcomes = createOutcomes({ db: records.db, latency, facts, agentKey, plugin, once: onceOnly, log, relay: createReplyRelay({ owner: ownerApi, queue: notify.queue, log }), delegates: (id) => delegateIds(grantsTable().agents, id, appOwners), finish: (task, before) => checks.finish(task, before), snapshot: (task) => checks.snapshot(task), chatTask: (id) => { const t = grantsTable().agents?.[id]?.chat_task; return typeof t === "string" ? t : undefined; },
   // A reply on a closed task is not posted or relayed (outcomes.ts): one read of the task, as the owner reads it.
   task: async (id) => { const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`); if (r.status === 404) return undefined; if (r.status !== 200) throw Object.assign(new Error(`control plane GET task ${id} → ${r.status}`), { status: r.status }); return (await r.json()) as { status?: string }; } });
 const KNOWN_REPOS = ["@agents/*", "@product", "@instance", "@orgs", "@listed"];
@@ -838,7 +841,8 @@ const codehost = createCodehost({ repos: codehostRepos, grants: codehostGrants, 
   local: () => (localHost() ? { snapshot: localSnapshot({ bare: localCode.bare }), bundle: (repo) => localCode.bundle(repo) } : undefined) , noteObject: (ref, record) => records.addObjects(record, [ref]) });
 // Check jobs (checkjobs.ts): credential-free boxes of the launcher's, snapshots from the module that provides them.
 const checkJobs = checkJobsFrom({ pool, db: records.db, secret, recipes: () => modulesFile().check_jobs ?? {}, ask: codehost.ask, call: launcherClient(launcherUrl, () => secret("launcher_kernel_key")), workDir: sandbox.workDir, gatewayUrl: `${sandbox.boxGatewayUrl}/api/v1`, spent: (runKey) => gw.spentByKey(runKey), tokens: (runKey) => gw.tokensByKey(runKey), refused: (runKey) => gw.refusedByKey(runKey), log });
-const lane = createLane({ once: outcomes.once, owner: ownerApi, grantsFile: grantsTable, facts, log, postAsAgent: lanePoster(outcomes) });
+ringWakes = wakes.ring;
+const lane = createLane({ latency, once: outcomes.once, owner: ownerApi, grantsFile: grantsTable, facts, log, postAsAgent: lanePoster(outcomes) });
 // The board's reads of module services that declare a board API (providers.board), through the kernel.
 const moduleBoardApi = createBoardApi({ decl: (m) => (modulesFile().modules?.[m] as { board?: { url: string; auth_secret: string } } | undefined)?.board, secret, resolver });
 // The board's Connect and setup pairing for every module (its board.signins, upstream connection or pairing flow), through the kernel.
