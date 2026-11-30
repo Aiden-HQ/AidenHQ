@@ -1199,9 +1199,10 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     async claimWait(module: string, limit: number, waitMs: number, signal?: AbortSignal) {
       const end = now() + waitMs;
       for (;;) {
+        if (signal?.aborted) return [];
         const rows = this.claim(module, limit);
         const t = now();
-        if (rows.length || t >= end || signal?.aborted) return rows;
+        if (rows.length || t >= end) return rows;
         const next = (q("SELECT MIN(until) AS u FROM wakes WHERE until > ? AND state IN ('open', 'claimed')").get(t) as { u: number | null }).u;
         await new Promise<void>((res) => {
           const done = () => { clearTimeout(timer); bells.delete(done); signal?.removeEventListener("abort", done); res(); };

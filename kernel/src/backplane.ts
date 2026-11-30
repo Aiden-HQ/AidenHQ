@@ -1200,8 +1200,8 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
         }
         const b = await json(req);
         if (hit.path === "/v1/wakes/claim") {
-          // `?wait=<s>` (up to 30): held until a wake opens or a job ends, so a claim never waits out a poll interval.
-          const waitMs = Math.min(Math.max(Number(new URLSearchParams(q ?? "").get("wait")) || 0, 0), 30) * 1000;
+          // `?wait=<s>` (up to 25, under the client's 30 s timeout): held until a wake opens or a job ends, so a claim never waits out a poll interval.
+          const waitMs = Math.min(Math.max(Number(new URLSearchParams(q ?? "").get("wait")) || 0, 0), 25) * 1000;
           const gone = new AbortController();
           res.on("close", () => gone.abort());
           return send(res, 200, { wakes: await wakes.claimWait(w.module!, Math.min(Math.max(Number(b.limit) || 20, 1), 100), waitMs, gone.signal) });

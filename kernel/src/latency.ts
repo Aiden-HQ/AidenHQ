@@ -6,17 +6,25 @@
 // `via`: `task` (a comment on a task: its time to the reply of the job that answered it) or `lane` (the fast chat lane's turn).
 import type { DatabaseSync } from "node:sqlite";
 
-export function createLatency(db: DatabaseSync) {
+export function createLatency(db: DatabaseSync, log: (msg: string, f?: Record<string, unknown>) => void = () => {}) {
   db.exec("CREATE TABLE IF NOT EXISTS reply_latency (id TEXT PRIMARY KEY, via TEXT NOT NULL, task TEXT NOT NULL, owner_at INTEGER NOT NULL, reply_at INTEGER)");
+  // Measurement never fails the write it measures.
+  const safe = (f: () => void) => { try { f(); } catch (e) { log("reply latency not recorded", { err: (e as Error).message }); } };
   return {
-    /** The owner's message arrived (a lane turn's words, posted as the owner). */
-    said: (id: string, via: string, task: string, at = Date.now()) => void db.prepare("INSERT OR IGNORE INTO reply_latency (id, via, task, owner_at) VALUES (?, ?, ?, ?)").run(id, via, task, at),
+    /** The owner's message arrived (a lane turn's words, or a board chat message read back when its reply lands). */
+    said: (id: string, via: string, task: string, at = Date.now()) => safe(() => void db.prepare("INSERT OR IGNORE INTO reply_latency (id, via, task, owner_at) VALUES (?, ?, ?, ?)").run(id, via, task, at)),
+    has: (id: string) => Boolean(db.prepare("SELECT 1 FROM reply_latency WHERE id = ?").get(id)),
     /** The reply to message `id` landed: the first one counts. */
-    replied: (id: string, at = Date.now()) => void db.prepare("UPDATE reply_latency SET reply_at = ? WHERE id = ? AND reply_at IS NULL").run(at, id),
-    /** A job's first reply on a task: counted from the earliest comment its wakes covered. */
+    replied: (id: string, at = Date.now()) => safe(() => void db.prepare("UPDATE reply_latency SET reply_at = ? WHERE id = ? AND reply_at IS NULL").run(at, id)),
+    /**
+     * A job's first reply on a task, counted from the comment that started it (its wake). Comments delivered into a live run
+     * are not sampled: this measures the wake-to-job path.
+     */
     jobReplied(job: string, task: string, at = Date.now()) {
-      const c = db.prepare("SELECT MIN(at) AS at FROM wakes WHERE job = ? AND key LIKE 'comment:%'").get(job) as { at: number | null };
-      if (c.at) db.prepare("INSERT OR IGNORE INTO reply_latency (id, via, task, owner_at, reply_at) VALUES (?, 'task', ?, ?, ?)").run(job, task, c.at, at);
+      safe(() => {
+        const c = db.prepare("SELECT key, at FROM wakes WHERE job = ? AND key LIKE 'comment:%' ORDER BY at LIMIT 1").get(job) as { key: string; at: number } | undefined;
+        if (c) db.prepare("INSERT OR IGNORE INTO reply_latency (id, via, task, owner_at, reply_at) VALUES (?, 'task', ?, ?, ?)").run(c.key, task, c.at, at);
+      });
     },
   };
 }

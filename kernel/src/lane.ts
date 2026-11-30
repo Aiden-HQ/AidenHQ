@@ -73,6 +73,13 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, fact
         out.agent = (await postAsAgent(agent, task, answers ? `${job}_${answers}` : job, reply).catch((e: Error & { status?: number; code?: string }) => {
           throw e.name === "OutcomeError" ? fail(e.status!, e.code!, e.message) : e;
         })).id;
+      if (reply && answers && latency && !latency.has(answers)) {
+        // A board chat message is posted by the board, not through `said`: its time is the comment's own.
+        const r = await owner("GET", `/api/issues/${encodeURIComponent(task)}/comments?order=desc&limit=100`).catch(() => undefined);
+        const c = (Array.isArray(r?.json) ? r.json : []).find((x: { id?: unknown }) => x.id === answers) as { createdAt?: string } | undefined;
+        const at = Date.parse(c?.createdAt ?? "");
+        if (Number.isFinite(at)) latency.said(answers, "lane", task, at);
+      }
       if (reply && answers) latency?.replied(answers);
       log("lane exchange", { module, agent, turn, owner: Boolean(said), reply: Boolean(reply) });
       return out;
