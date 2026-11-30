@@ -206,15 +206,15 @@ export function oauth(o: OAuthOptions): Auth {
   const resourceOf = () => { if (o.resource === false || !URL.canParse(o.mcpUrl)) return undefined; const u = new URL(o.mcpUrl); return u.origin + u.pathname; };
   // The tenant a token is for: the extra headers sent with it (Grafana Cloud's x-grafana-url), hashed; none without any.
   const tenantOf = () => (o.headers && Object.keys(o.headers).length ? createHash("sha256").update(JSON.stringify(Object.entries(o.headers).map(([k, v]) => [k.toLowerCase(), v]).sort())).digest("hex") : undefined);
-  // The saved token while it is bound to this connection's resource and tenant. A token saved before binding keeps working
-  // only where its identity is on record: its resource matches and the connection picks no tenant. One saved without the
-  // tenant a connection now sends (Grafana Cloud's stack) can't be verified, so it reads as Connect again.
+  // The saved token while it is bound to this connection's resource and tenant, exactly. A token saved before binding keeps
+  // working only where its identity is on record: every sign-in saved its resource, so it matches, and the connection picks no
+  // tenant. One saved without the tenant a connection now sends (Grafana Cloud's stack) can't be verified: Connect again.
   let unbound = false;
   const current = (): StoredToken | undefined => {
     const t = store.read();
     if (!t) return (unbound = false), undefined;
     const resource = resourceOf();
-    unbound = Boolean((resource && t.resource !== undefined && t.resource !== resource) || t.tenant !== tenantOf());
+    unbound = Boolean((resource && t.resource !== resource) || t.tenant !== tenantOf());
     return unbound ? undefined : t;
   };
   const changed = () => `${o.name}'s address changed since it was connected: Connect again`;

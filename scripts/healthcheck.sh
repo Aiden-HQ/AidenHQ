@@ -203,7 +203,9 @@ for id in $(docker ps -q --filter "label=com.docker.compose.project=${COMPOSE_PR
   up_health="$(curl -s -m 10 "$at/healthz" 2>&1)"
   if echo "$up_health" | grep -q '"ok":true'; then
     uptoken="$(cat "${AIDENHQ_SECRETS_DIR:-/nonexistent}/${conn}_mcp_read_token" 2>/dev/null)"
-    check "$conn (read tools)" sh -c "curl -fsS -m 30 -X POST '$at/mcp/read' -H 'Authorization: Bearer $uptoken' -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | grep -q '\"name\"'"
+    # A connection that tags no read tool lists none there: then an answer at all is the check.
+    want='"name"'; docker inspect "$id" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -qx 'READ_TOOLS=' && want='"tools"'
+    check "$conn (read tools)" sh -c "curl -fsS -m 30 -X POST '$at/mcp/read' -H 'Authorization: Bearer $uptoken' -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | grep -qF '$want'"
   elif echo "$up_health" | grep -q '"ok":false' && ! unconfigured "$up_health"; then
     # Set up but not signed in, or the vendor stopped accepting the sign-in.
     check "$conn sign-in" sign_in_detail "$up_health" "$conn"

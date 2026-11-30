@@ -51,10 +51,11 @@ describe("oauth binding", () => {
     expect(await a.headers()).toMatchObject({ authorization: "Bearer old" });
     // A connection that now picks a tenant (Grafana Cloud's stack) can't verify it: Connect again.
     expect(oauth({ name: "Acme", mcpUrl: MCP, stateDir: dir, headers: { "x-stack": "a" } }).status().detail).toMatch(/address changed/);
-    // A connection that sends no resource (fixed endpoints) keeps a token that never had one.
+    // A connection that sends no resource (fixed endpoints) keeps a token that never had one; a bound connection doesn't.
     const plain = tmp();
     writeFileSync(join(plain, "token.json"), JSON.stringify({ access_token: "old" }));
     expect(oauth({ name: "Acme", mcpUrl: MCP, stateDir: plain, resource: false }).status().state).toBe("ok");
+    expect(oauth({ name: "Acme", mcpUrl: MCP, stateDir: plain }).signedIn()).toBe(false);
     // A cleared address with a token still on disk reads as not set up, never an error.
     expect(() => oauth({ name: "Acme", mcpUrl: "", stateDir: dir }).status()).not.toThrow();
   });

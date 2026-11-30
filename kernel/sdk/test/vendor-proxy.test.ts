@@ -1591,7 +1591,7 @@ describe("sign-in", () => {
 describe("a working sign-in is never marked expired", () => {
   it("a refused refresh (a reused single-use refresh token) keeps a token the vendor still answers; a real refusal marks expired and heals when the token answers", async () => {
     const dir = tmp();
-    writeFileSync(join(dir, "token.json"), JSON.stringify({ access_token: "at", refresh_token: "used", expires_at: Date.now() + 60_000, client_id: "cid", token_endpoint: "https://auth.example.com/token" }));
+    writeFileSync(join(dir, "token.json"), JSON.stringify({ access_token: "at", refresh_token: "used", expires_at: Date.now() + 60_000, client_id: "cid", token_endpoint: "https://auth.example.com/token", resource: "https://mcp.example.com/mcp" }));
     let accepted = true;
     const fetchImpl = (async () => Response.json({ error: "bad_refresh_token" }, { status: 200 })) as unknown as typeof fetch;
     const auth = oauth({ name: "Acme", mcpUrl: "https://mcp.example.com/mcp", stateDir: dir, scopes: { recommended: [] }, fetchImpl, accepts: async () => accepted, healMs: 10 });
