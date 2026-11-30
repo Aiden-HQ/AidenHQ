@@ -22,7 +22,7 @@ import { brief, clean, downgrade, scrub } from "./brief.ts";
 import { checklistText, matchChecklist } from "./review-checklist.ts";
 import { comboProblem, gitListed, gitSafe, runEngine, type Combo } from "./engines.ts";
 import { changed, generatedRules, guidePaths, place, scope } from "./scope.ts";
-import { call } from "./tools-client.ts";
+import { call, ToolError } from "./tools-client.ts";
 
 const MINUTES = 20, REVIEWS = 2;
 
@@ -94,8 +94,9 @@ async function main(): Promise<{ out: string[]; code: number }> {
   }
   // The reviews the gate runs on this change: its tier from the whole change as GitHub lists it (renames detected), asked of code review
   // as this job (the token goes with the call, so before it is taken out of the env below).
-  const repo = /^aidenhq:\/\/([\w.-]+\/[\w.-]+)$/.exec(git("remote", "get-url", "origin"))?.[1];
-  if (!repo) throw new Error("origin isn't an aidenhq clone (aidenhq clone <org/repo>)");
+  // The repo as the CLI reads a clone's origin (aidenhq://, or a GitHub https or ssh address).
+  const repo = /^(?:aidenhq:\/\/|https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/*$/i.exec(git("remote", "get-url", "origin"))?.[1];
+  if (!repo) throw new Error("origin isn't a clone of a repository (aidenhq clone <org/repo>)");
   const numstat = raw("diff", "--numstat", "-z", "-M", "--ignore-submodules=none", base, head).split("\0");
   const files: { path: string; previous?: string; additions: number; deletions: number }[] = [];
   for (let i = 0; i < numstat.length;) { // `add<TAB>del<TAB>path`, or a rename: `add<TAB>del<TAB>` then the old and the new path
@@ -105,7 +106,13 @@ async function main(): Promise<{ out: string[]; code: number }> {
     if (m[3]) files.push({ path: m[3], additions, deletions }); else { const previous = numstat[i++]!; files.push({ path: numstat[i++]!, previous, additions, deletions }); }
   }
   // The connection returns untrusted text: its answer comes fenced, so the data is read from inside the fence and each combo checked.
-  const fenced = (await call("code_review", "code_review_combos", { repo, base: baseBranch, files }, { timeoutS: 60 })).text;
+  let fenced = "";
+  try { fenced = (await call("code_review", "code_review_combos", { repo, base: baseBranch, files }, { timeoutS: 60 })).text; } catch (e) {
+    // Not this job's to call: code review isn't in this install (a connection that fails is an error, below).
+    if (!(e instanceof ToolError && ["tool-unlisted", "no-grant"].includes(e.code))) throw e;
+    remember(INCOMPLETE);
+    return { out: [`self-review: ${at}: not reviewed: code review isn't connected, so which reviews gate this change isn't known; no model ran`], code: 0 };
+  }
   const gate = JSON.parse(/<untrusted-data[^>]*>\n([^]*)\n<\/untrusted-data>\s*$/.exec(fenced)?.[1] ?? "") as { tier: string; on_open: Combo[]; on_push: Combo[] };
   const wanted = rerun && gate.on_push.length ? gate.on_push : gate.on_open;
   for (const c of wanted) { const bad = comboProblem(c); if (bad) throw new Error(`code review named a combo that can't run: ${bad}`); }
@@ -129,9 +136,9 @@ async function main(): Promise<{ out: string[]; code: number }> {
     const instructions = brief({ guides, checks, focus: "", excluded: [], incremental, addressed: false });
     const unfinished = (out: string[]) => { if (moved()) return { out: [`self-review: ${at}: incomplete`, detail("the checkout changed during the review")], code: 2 }; remember(INCOMPLETE); return { out, code: 2 }; };
     // Each combo of the gate on its own run, side by side. Its model and effort as the gate has them, on the codex-native engine (claude-code's max is xhigh).
-    const done = await Promise.all(wanted.map(async (c) => {
+    const done = await Promise.all(wanted.map(async (c, i) => {
       try {
-        const ran = await runEngine("codex-native", { prompt: "", instructions, model: c.model, effort: c.effort === "max" ? "xhigh" : c.effort, root, base: from, minutes: MINUTES, scratch, own: true, files: reviewed, head, left: [...left] });
+        const ran = await runEngine("codex-native", { prompt: "", instructions, model: c.model, effort: c.effort === "max" ? "xhigh" : c.effort, root, base: from, minutes: MINUTES, scratch: mkdtempSync(join(scratch, `combo${i}-`)), own: true, files: reviewed, head, left: [...left] });
         const r = scrub(ran, [token]);
         // Redaction changed the output (something credential-shaped, a file name included): what was validated is no longer what is shown.
         if (r.message !== ran.message || r.cause !== ran.cause) return { bad: "the reviewer's output held something that looks like a credential and was redacted", n: 0, findings: [] };
@@ -142,8 +149,6 @@ async function main(): Promise<{ out: string[]; code: number }> {
         return { incomplete: r.incomplete, n: down.n, findings: place(down.findings, root, new Set(reviewed), new Set(mine.reviewed), left, head) };
       } catch (e) { return { bad: (e as Error).message, n: 0, findings: [] }; }
     }));
-    const bad = done.find((d) => d.bad);
-    if (bad) return unfinished([`self-review: ${at}: incomplete`, detail(bad.bad)]);
     const findings = done.flatMap((d) => d.findings), n = done.reduce((t, d) => t + d.n, 0);
     const important = findings.filter((f) => f.severity === "important");
     const lines = [
@@ -151,8 +156,8 @@ async function main(): Promise<{ out: string[]; code: number }> {
         ...findings.map((f) => JSON.stringify({ severity: f.severity, path: f.path, line: f.line, title: f.title, why: f.why }))] : []),
       ...(n ? [`(${n} important finding${n === 1 ? "" : "s"} without a failure scenario counted as a nit)`] : []),
     ];
-    // Some of the patch was not reviewed (a part that failed, a hunk too big to send): nothing counts as clean.
-    const partial = [...done.map((d) => d.incomplete), gapNote].filter(Boolean);
+    // A combo that failed, or some of the patch not reviewed (a part that failed, a hunk too big to send): nothing counts as clean; the findings of the rest still print.
+    const partial = [...done.map((d) => d.bad ?? d.incomplete), gapNote].filter(Boolean);
     if (partial.length) return unfinished([`self-review: ${at}: incomplete`, detail(partial.join("; ")), ...lines]);
     if (moved()) return unfinished([]);
     remember(important.length, runs + 1); // a finished review
