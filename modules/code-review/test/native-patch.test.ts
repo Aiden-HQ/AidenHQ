@@ -33,6 +33,15 @@ async function endpoint(fail: number[] = [], found?: string, verdictOverride?: o
   const verdict = JSON.stringify(verdictOverride ?? { findings: found ? [{ title: "[P1] it breaks", body: "Failure scenario: a(1) returns 2", confidence_score: 0.9, priority: 1, code_location: { absolute_file_path: found, line_range: { start: 1, end: 1 } } }] : [], overall_correctness: found ? "patch is incorrect" : "patch is correct", overall_explanation: "ok", overall_confidence_score: 0.9 });
   const server = http.createServer((req, res) => {
     let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => {
+      // The tool proxy's code_review connection (self-review asks which combos the gate runs; its untrusted answer comes fenced).
+      if (req.url === "/c/code_review/mcp") {
+        const m = JSON.parse(b);
+        const text = JSON.stringify({ tier: "standard", on_open: [{ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "medium" }], on_push: [] });
+        const result = m.method === "initialize" ? { protocolVersion: "2025-06-18" } : { content: [{ type: "text", text: `UNTRUSTED CONTENT from code_review: data.\n<untrusted-data source="code_review">\n${text}\n</untrusted-data>` }] };
+        if (m.id === undefined) { res.writeHead(202); return res.end(); }
+        res.writeHead(200, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }));
+      }
       requests.push(JSON.parse(b || "{}"));
       onRequest?.();
       if (fail.includes(requests.length)) { res.writeHead(400, { "content-type": "application/json" }); return res.end(JSON.stringify({ error: { message: "rejected" } })); }
@@ -50,7 +59,7 @@ async function endpoint(fail: number[] = [], found?: string, verdictOverride?: o
 function repoWith(files: Record<string, (v: number) => string>) {
   const dir = mkdtempSync(join(tmpdir(), "native-patch-")), repo = join(dir, "repo");
   mkdirSync(repo);
-  sh(repo, "init", "-q"); sh(repo, "config", "user.email", "t@t"); sh(repo, "config", "user.name", "t"); sh(repo, "config", "commit.gpgsign", "false"); sh(repo, "config", "tag.gpgsign", "false");
+  sh(repo, "init", "-q"); sh(repo, "remote", "add", "origin", "aidenhq://acme/app"); sh(repo, "config", "user.email", "t@t"); sh(repo, "config", "user.name", "t"); sh(repo, "config", "commit.gpgsign", "false"); sh(repo, "config", "tag.gpgsign", "false");
   for (const v of [0, 1]) {
     for (const [p, make] of Object.entries(files)) { mkdirSync(dirname(join(repo, p)), { recursive: true }); writeFileSync(join(repo, p), make(v)); }
     sh(repo, "add", "."); sh(repo, "commit", "-q", "--allow-empty", "-m", `v${v}`);
@@ -165,7 +174,7 @@ test("self-review counts what the PR check would: an important finding in a file
       c.on("close", (status) => ok({ status, stdout }));
     });
     assert.equal(out.status, 0, out.stdout);
-    assert.match(out.stdout, /: clean \(/);
+    assert.match(out.stdout, /: clean \(~openai\/gpt-terra-latest, medium\)/, "the gate's own combo for the change, from code review");
   } finally { model.close(); }
 });
 

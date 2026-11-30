@@ -52,8 +52,9 @@ agents:
       # GitHub reads, a PR's review threads, a reply on one, resolving a fixed one (a reviewed write) and one comment on the PR: answering a
       # code review finding (write-code skill, Checks) or the members' comments on a PR ship works (ship skill).
       github?: [ github_whoami, github_project_read, github_issue_read, github_search_issues, github_issue_comment, github_job_log, github_pr_files, github_product_issue_status, github_pr_threads, github_pr_thread_reply, github_pr_thread_resolve ]
-      # Closing a code review finding in code review's own store (write-code skill, Checks): no GitHub write.
-      code_review?: [ code_review_findings, code_review_resolve ]
+      # Closing a code review finding in code review's own store (write-code skill, Checks): no GitHub write. code_review_combos: the reviews the
+      # gate runs on a change, which the self-review before publish runs (skill publish).
+      code_review?: [ code_review_findings, code_review_resolve, code_review_combos ]
       # A ship task's generate command, proposed when discovery couldn't settle it (ship skill; role ship-admin), when ship is on.
       ship?: [ ship_configure ]
       # Its own task only, never another's text, and the kernel enforces that: every tasks-mcp write goes through the
