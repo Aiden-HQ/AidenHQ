@@ -23,7 +23,7 @@ const ModulesPanel = lazy(() => VIEW_CHUNKS.modules().then((m) => ({ default: m.
 
 // Claude Desktop and claude.ai call from Anthropic's cloud, so they need a public https address: not a tailnet name (*.ts.net) or loopback.
 const cloudReachable = (origin: string) => { const u = new URL(origin); return u.protocol === "https:" && !u.hostname.endsWith(".ts.net"); };
-const mcpSteps = (origin: string) => `**Claude Code:** \`claude mcp add --transport http aidenhq ${origin}/mcp\`, then \`/mcp\`, choose aidenhq, Authenticate, sign in and Allow.
+const mcpSteps = (origin: string) => `**Claude Code:** \`claude mcp add -s user --transport http aidenhq ${origin}/mcp\`, then \`/mcp\`, choose aidenhq, Authenticate, sign in and Allow.
 
 **Codex CLI:** \`codex mcp add aidenhq --url ${origin}/mcp\`
 

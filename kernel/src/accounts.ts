@@ -415,6 +415,8 @@ export async function openAccounts(o: AccountsOptions) {
 
   /** Reset links waiting for the owner channel to send them to the owner's Telegram (never back to the caller). */
 
+  // The first-run account being made: a second submit of the same form waits for it instead of finding the link spent.
+  let claiming: Promise<unknown> | null = null;
   const accounts = {
     db,
     secret,
@@ -730,6 +732,11 @@ export async function openAccounts(o: AccountsOptions) {
      * /setup's submit: checks and spends the token in one synchronous step (before any await, so one request wins), then
      * makes the owner's account with the password they chose (an admin, TOTP next on /auth/enrol).
      */
+    /** Settles once no first-run account is being made (a duplicate /setup submit waits on it). */
+    async claimSettled(): Promise<void> {
+      await claiming?.catch(() => {});
+    },
+
     async claimSetup(token: string, input: { email: string; name: string; password: string }): Promise<Account> {
       const ownerEmail = o.ownerEmail?.()?.trim().toLowerCase();
       if (ownerEmail && input.email.trim().toLowerCase() !== ownerEmail) throw new AccountError(400, "the owner's account is settings.owner_email");
@@ -737,10 +744,12 @@ export async function openAccounts(o: AccountsOptions) {
       const spent = db.prepare("SELECT hash, expires FROM setup_token").get() as { hash: string; expires: number };
       db.exec("DELETE FROM setup_token");
       // A refused account (a weak password, a taken email) hands the link back.
-      const account = await create({ ...input, role: "admin", owner: true }).catch((e: unknown) => {
+      const made = create({ ...input, role: "admin", owner: true }).catch((e: unknown) => {
         if (!accounts.hasAdmin() && !db.prepare("SELECT 1 FROM setup_token").get()) db.prepare("INSERT INTO setup_token (hash, expires) VALUES (?, ?)").run(spent.hash, spent.expires);
         throw e;
       });
+      claiming = made;
+      const account = await made.finally(() => { claiming = null; });
       log.info({ account: account.id }, "owner account created on the first-run page");
       return account;
     },
