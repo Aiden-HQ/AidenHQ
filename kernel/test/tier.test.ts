@@ -16,6 +16,15 @@ test("an apply is the reviewer's unless refused, the owner's save or autonomy of
   assert.deepEqual(at({ floor: 0 }), [0, "claimed"], "floor 0 runs");
 });
 
+test("a raise that names the owner is the reviewer's first, then the owner's, even for a session; his own save stays one card", () => {
+  const foreign = { tier: 2 as const, owner: true as const, rule: "foreign-authority" };
+  const t = computeTier({ floor: 1, raise: foreign, autonomy: "full" });
+  assert.deepEqual([t.tier, t.state, t.cap, t.rule], [1, "review", { by: "foreign-authority", value: "tier0" }, "foreign-authority"]);
+  assert.equal(computeTier({ floor: 1, raise: foreign, session: true, autonomy: "full" }).state, "review", "never a session's Tier 0");
+  assert.deepEqual([computeTier({ floor: 1, raise: foreign, ownerSave: true, autonomy: "full" }).state, computeTier({ floor: 1, raise: foreign, ownerSave: true, autonomy: "full" }).rule], ["owner", undefined], "his Save decides it at filing");
+  assert.equal(computeTier({ floor: 1, raise: foreign, autonomy: "off" }).state, "owner");
+});
+
 test("a session's writes run at once; a refusal, the owner's veto and autonomy off still hold", () => {
   const state = (i: Partial<Parameters<typeof computeTier>[0]>) => computeTier({ floor: 1, session: true, autonomy: "full", ...i }).state;
   assert.equal(state({}), "claimed");

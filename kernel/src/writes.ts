@@ -797,8 +797,9 @@ export function createWrites({ records, registry, connections, secret, resolver,
           v = { decision: "approve", code: "fail_open", reason: `Approved without a finished review (fail open): ${v.reason}`.slice(0, 1990), model: "kernel/code" };
         }
         retries.delete(id);
-        // The autonomy cap holds every requester but the release updater, whose record takes the verdict as given.
-        const mode = isUpdater(r.requester) ? "full" : [autonomy(), r.cap?.value ?? "full"].filter((c) => AUTONOMY.includes(c as Autonomy)).reduce((a, c) => (AUTONOMY.indexOf(c as Autonomy) < AUTONOMY.indexOf(a) ? c as Autonomy : a), "full" as Autonomy);
+        // The autonomy cap holds every requester but the release updater, whose record takes the verdict as given; a foreign
+        // authority cap holds the updater too.
+        const mode = isUpdater(r.requester) && r.cap?.by !== "foreign-authority" ? "full" : [autonomy(), r.cap?.value ?? "full"].filter((c) => AUTONOMY.includes(c as Autonomy)).reduce((a, c) => (AUTONOMY.indexOf(c as Autonomy) < AUTONOMY.indexOf(a) ? c as Autonomy : a), "full" as Autonomy);
         // Code's own refusals (a diff mismatch, instance details, malice resent) are never shadowed into an owner card.
         const post = v.model === "kernel/code" && v.decision === "reject" ? v : shadowed(v, mode);
         if (!MODEL.test(post.model) && post.model !== "kernel/code") return { record: r, refused: "the verdict names no model" };

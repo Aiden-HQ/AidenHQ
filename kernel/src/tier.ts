@@ -1,27 +1,35 @@
 // K5, the tier formula (spec §5.1): Tier 0 runs at once (still a record), Tier 1 is the AI reviewer's, Tier 2 the owner's. A
-// tier is the kind's floor, code's hard refusals, the owner's veto or save, autonomy off, and a session job's `session` role;
+// tier is the kind's floor, code's hard refusals, the owner's veto or save, autonomy off, a raise that names the owner (new
+// authority from foreign code: the reviewer reads it, then the owner decides) and a session job's `kernel.session` role;
 // nothing else. The AI reviewer
 // blocks only malice and fails open (owner, 2026-11-22: "AI agents we use are trusted, not threat actors"): no write reaches
 // the owner on its merits. Pure.
 export type Tier = 0 | 1 | 2;
 export type Autonomy = "off" | "tier0" | "full";
-/** A requester's raise: any raise means the AI reviewer reads it. */
-export type Raise = { tier: 1 | 2; reason?: string; rule?: string };
-/** The cap a write was tiered under, kept on its record: the instance's autonomy below full. */
-export type Cap = { by: "autonomy"; value: Autonomy };
+/**
+ * A requester's raise: any raise means the AI reviewer reads it. `owner`: the owner decides after the reviewer (the apply
+ * planner's raise for new authority from a marketplace's module or a fork).
+ */
+export type Raise = { tier: 1 | 2; reason?: string; rule?: string; owner?: true };
+/**
+ * The cap a write was tiered under, kept on its record: the instance's autonomy below full, or foreign authority (a raise that
+ * names the owner), which holds every requester at tier0: the reviewer's verdict is a note and the owner decides.
+ */
+export type Cap = { by: "autonomy" | "foreign-authority"; value: Autonomy };
 /** One part of a request's tier, as the requesters' rules build it. */
 export type Part = { tier: number; rule?: string; reason?: string; reject?: boolean; [k: string]: unknown };
 /** A model's verdict, or code's in its place. */
 export type Verdict = { decision: "approve" | "reject" | "escalate"; reason: string; model: string; code?: string; same_family?: true };
 
 /** What a cap says, for a card's reason and the reviewer's label. */
-export const capText = (c: Cap) => `autonomy is ${c.value}`;
+export const capText = (c: Cap) => (c.by === "foreign-authority" ? "it brings authority from a marketplace or a fork, so the owner decides after the AI reviewer" : `autonomy is ${c.value}`);
 
 /**
  * The one tier function every write goes through (writes.ts: module kinds, conn.tool, the kernel's kinds). `refusal`: code's
  * hard refusal (rejected, never reviewed). The owner's (Tier 2) only: his veto on the task (`priorVeto`), his own settings save
- * (`ownerSave`: his Save is his approval, decided as his account at filing), and autonomy off. Otherwise the floor or any
- * raise above 0 is the AI reviewer's (Tier 1), and 0 runs. `session`: the requester is a kernel job holding the `session`
+ * (`ownerSave`: his Save is his approval, decided as his account at filing), and autonomy off. A raise that names the owner
+ * is the reviewer's first and then his (Tier 1 capped at tier0: the verdict is his note), for every requester, a session
+ * included. Otherwise the floor or any raise above 0 is the AI reviewer's (Tier 1), and 0 runs. `session`: the requester is a kernel job holding the `session`
  * role on its frozen authority (a long-lived session the owner or Aiden started, unrestricted by the owner's decision): its
  * writes run at once, after the refusal, the veto and autonomy off. The release updater's filing passes `autonomy: "full"`
  * (it acts on the owner's standing auto-update authority).
@@ -33,6 +41,7 @@ export function computeTier({ floor, raise, refusal, priorVeto = false, ownerSav
   if (refusal) return { tier: merit, merit, rule: refusal, state: "rejected" };
   if (ownerSave || priorVeto) return { tier: 2, merit, state: "owner" };
   if (autonomy === "off") return { tier: 2, merit, cap: { by: "autonomy", value: "off" }, rule: "autonomy-off", state: "owner" };
+  if (raise?.owner) return { tier: 1, merit, cap: { by: "foreign-authority", value: "tier0" }, ...(raise.rule ? { rule: raise.rule } : {}), state: "review" };
   if (session) return { tier: 0, merit, rule: "session", state: "claimed" };
   if (merit === 0) return { tier: 0, merit, state: "claimed" };
   return { tier: 1, merit, ...(autonomy === "tier0" ? { cap: { by: "autonomy" as const, value: autonomy } } : {}), state: "review" };

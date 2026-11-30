@@ -8,7 +8,7 @@ import { RULES, REVIEW_WORDS, capWords } from "./card-words.js";
 /** The kernel's record as GET /v1/writes/:id gives the board (kernel/src/records.ts Rec), as far as an explanation reads it. */
 export type RecordWhole = {
   id: string; kind: string; tier: 0 | 1 | 2; merit?: 0 | 1 | 2 | null; state: string; review: string | null; review_code?: string | null;
-  rule?: string | null; cap?: { by: "autonomy"; value: string } | null; decided_by: string | null; via?: string | null; decided_at?: string | null; owner_reason?: string | null;
+  rule?: string | null; cap?: { by: string; value: string } | null; decided_by: string | null; via?: string | null; decided_at?: string | null; owner_reason?: string | null;
   outcome: { ok: boolean; text: string } | null; created_at: string; identifier?: string | null; task: string;
   card: { sentence: string; changes: string; reads: string; cost: string; details: string; reason?: string; target?: string }; requester: { name?: string; key?: string };
 };
@@ -42,7 +42,7 @@ const models = (by: string) => (by.startsWith("reviewer:") && by !== "reviewer:k
  * escalation sets the record's tier to 2 without a cap, so a record without one reads its merits, never "at Tier 2" for
  * what the reviewer sent to the owner.
  */
-const tierWords = (r: { tier: number; merit?: number | null; cap?: { by: "autonomy"; value: string } | null; review?: string | null; decided_by: string | null }) => {
+const tierWords = (r: { tier: number; merit?: number | null; cap?: { by: string; value: string } | null; review?: string | null; decided_by: string | null }) => {
   const merit = r.merit ?? r.tier;
   // A record the AI reviewer read filed at Tier 1; if it is Tier 2 without a cap, the reviewer's escalation put it there
   // (records.review sets tier 2), so the history says Tier 1 whether it waits on the owner or the owner has decided.

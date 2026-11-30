@@ -140,7 +140,10 @@ test("an install is measured from untrusted: a trusted module, agent or app says
 
 test("H6: a provided secret named like a model key is still only owner:true (the reviewer rejects it)", () => {
   const d = authorityDiff("acme-crm", base, with_({ secrets: { provided: [{ name: "openai_api_key" }] } }), false);
-  assert.deepEqual(d.changes, [{ what: "adds secret openai_api_key", owner: true, ownerOnly: true }]);
+  assert.deepEqual(d.changes, [{ what: "adds secret openai_api_key", owner: true }], "a local module's: the reviewer's, never ownerOnly");
+  // Foreign code (a marketplace's module or a fork carries an origin): the owner decides after the reviewer.
+  const foreign = authorityDiff("acme-crm", base, with_({ secrets: { provided: [{ name: "openai_api_key" }] } }), false, [], { head: "acme at 0123456789ab (tier unlisted)" });
+  assert.deepEqual(foreign.changes.at(-1), { what: "adds secret openai_api_key", owner: true, ownerOnly: true });
 });
 
 test("a module folded into one that already ran: moved authority is no line, only what is new (distro#70)", () => {
