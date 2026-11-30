@@ -21,7 +21,7 @@ const here = dirname(fileURLToPath(import.meta.url));
  * systemctl serving the named service's ExecStart. `healthz` maps a service's port to its /healthz body (a fake curl
  * serves it; every other request fails).
  */
-function checkout({ modules = true, timer = true, healthz = {}, name = "host-metrics", service = "aidenhq-host-metrics.service", timerUnit = "aidenhq-host-metrics.timer" } = {}) {
+function checkout({ modules = true, timer = true, healthz = {}, upstreams = [] as string[], name = "host-metrics", service = "aidenhq-host-metrics.service", timerUnit = "aidenhq-host-metrics.timer" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "healthcheck-"));
   for (const d of ["scripts", "ops", "bin", "config", "home/.config/systemd/user", "healthz"]) mkdirSync(join(dir, d), { recursive: true });
   copyFileSync(join(here, "../healthcheck.sh"), join(dir, "scripts/healthcheck.sh"));
@@ -30,6 +30,8 @@ function checkout({ modules = true, timer = true, healthz = {}, name = "host-met
   if (timer) writeFileSync(join(dir, "home/.config/systemd/user", timerUnit), "[Timer]\n");
   writeFileSync(join(dir, "execstart"), "");
   for (const [port, body] of Object.entries(healthz)) writeFileSync(join(dir, `healthz/${port}`), body);
+  // The running upstream connections' services (docker ps --filter label=aidenhq.upstream), each answering on 127.0.0.1:8080.
+  writeFileSync(join(dir, "upstreams"), upstreams.map((c) => `${c}\n`).join(""));
   writeFileSync(join(dir, "bin/systemctl"), `#!/usr/bin/env bash
 case "$*" in
   *"show ${service}"*) cat "$EXECSTART" ;;
@@ -53,6 +55,13 @@ cat "$HEALTHZ/$port"
 if [ "$1" = compose ]; then
   [ -f "$MODULES" ] && { cat "$MODULES"; exit 0; }
   exit 1
+fi
+if [ "$1" = ps ] && printf '%s\n' "$@" | grep -qx 'label=aidenhq.upstream'; then
+  sed 's/^/up-/' "$UPSTREAMS"; exit 0
+fi
+if [ "$1" = inspect ] && [ "\${2#up-}" != "$2" ]; then
+  case "$4" in *aidenhq.upstream*) echo "\${2#up-}" ;; *) echo "127.0.0.1" ;; esac
+  exit 0
 fi
 if [ "$1" = ps ]; then
   label=""; mod=""; running=""; for a in "$@"; do
@@ -87,7 +96,7 @@ function run(dir) {
   return new Promise((resolve) => {
     execFile("bash", [join(dir, "scripts/healthcheck.sh")], {
       cwd: dir,
-      env: { ...process.env, PATH: `${join(dir, "bin")}:${NODE_DIR}:/usr/bin:/bin`, HOME: join(dir, "home"), EXECSTART: join(dir, "execstart"), AIDENHQ_SECRETS_DIR: join(dir, "secrets"), HEALTHZ: join(dir, "healthz"), MODULES: join(dir, "modules.json"), STATE: join(dir, "state") },
+      env: { ...process.env, PATH: `${join(dir, "bin")}:${NODE_DIR}:/usr/bin:/bin`, HOME: join(dir, "home"), EXECSTART: join(dir, "execstart"), AIDENHQ_SECRETS_DIR: join(dir, "secrets"), HEALTHZ: join(dir, "healthz"), MODULES: join(dir, "modules.json"), STATE: join(dir, "state"), UPSTREAMS: join(dir, "upstreams") },
     }, (error, stdout, stderr) => resolve({ status: error ? error.code : 0, out: `${stdout}${stderr}` }));
   });
 }
@@ -161,7 +170,7 @@ test("a timeout-wrapped container step still resolves to the applied checkout", 
 });
 
 const services = [
-  { port: "8085", name: "glean", label: "Glean", check: "glean sign-in" },
+  { port: "8080", name: "glean", label: "Glean", check: "glean sign-in", upstreams: ["glean"] },
   { port: "8087", name: "grafana", label: "Grafana", check: "grafana sign-in" },
   { port: "8088", name: "clickhouse", label: "ClickHouse", check: "clickhouse sign-in" },
 ];
@@ -169,7 +178,7 @@ const services = [
 test("a set-up connection whose sign-in failed fails with its detail, apostrophes and all", async () => {
   for (const s of services) {
     const detail = `${s.label} sign-in expired: it's no longer valid (Reconnect on the board)`;
-    const dir = checkout({ healthz: { [s.port]: JSON.stringify({ ok: false, state: "expired", detail }) } });
+    const dir = checkout({ healthz: { [s.port]: JSON.stringify({ ok: false, state: "expired", detail }) }, upstreams: s.upstreams ?? [] });
     const r = await run(dir);
     const line = r.out.split("\n").find((l) => l.startsWith(`  FAIL  ${s.check}  `));
     assert.ok(line, r.out);

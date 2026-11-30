@@ -49,7 +49,6 @@ gen_secret paperclip_auth_secret
 gen_secret paperclip_agent_jwt_secret
 gen_secret slack_mcp_read_token    # jobs' reads, /mcp/read on 127.0.0.1:3125
 gen_secret primer_mcp_read_token   # jobs' reads, /mcp/read on 127.0.0.1:3123
-gen_secret glean_mcp_read_token    # jobs' reads, /mcp/read on 127.0.0.1:3126
 gen_secret grafana_mcp_token     # jobs' reads, on 127.0.0.1:3124
 gen_secret clickhouse_mcp_token  # jobs' reads, on 127.0.0.1:3127
 gen_secret board_internal_token   # the board's internal API

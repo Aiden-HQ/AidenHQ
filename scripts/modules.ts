@@ -19,6 +19,7 @@ import { OWNER_TOOLS } from "../services/board/src/mcp-tools.ts";
 import { generateCompose, ownEndpoint, ownSecrets, subnetFor } from "./compiler/services.ts";
 import { capabilityProblems, conflictProblems, danglingBindings } from "./compiler/bindings.ts";
 import { checkCapabilities } from "./compiler/capabilities.ts";
+import { expandUpstreams } from "./compiler/upstream.ts";
 import { current, MANIFEST_KEYS, moduleName } from "./compiler/authority.ts";
 import type { Fetch } from "./compiler/sources.ts";
 import { browseMarketplaces, checkout, forkBase, forksOf, hostFetch, marketplaceEntries, marketplacesOf, OFFICIAL, onFork, pinsOf, remoteModules, THIRD_PARTY, withLibrary } from "./compiler/sources.ts";
@@ -499,6 +500,8 @@ function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: 
     out.set(name, { name, root: join(local, name), def, marketplace: "local", tier: "local" });
   }
   for (const m of out.values()) {
+    // A connection's `upstream` becomes its service, keys and endpoints before anything reads them (scripts/compiler/upstream.ts).
+    m.def = expandUpstreams(m.name, m.def);
     const unknown = Object.keys(m.def).filter((k) => !MANIFEST_KEYS.has(k) && k !== "compose");
     if (unknown.length) fail(`module ${m.name}: unknown module.yaml key${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")}`);
     settingRules(m.name, m.def);
@@ -1221,7 +1224,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     }
     // Its compose services, generated from `services:` (no module compose); settings substituted as compose text (no $).
     const raw = all.get(name)!.def;
-    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, local: true, rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, workDir, settings });
+    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, local: true, remoteMcp: join(productDir, "services/remote-mcp"), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, workDir, settings });
     serviceShares.push(...gen.shares);
     for (const [k, s] of Object.entries(gen.services) as [string, Obj][]) {
       if (k in (base.services ?? {})) fail(`module ${name}: its service ${k} has a root service's name`);

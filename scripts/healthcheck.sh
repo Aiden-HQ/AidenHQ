@@ -192,18 +192,24 @@ else
   printf '  skip  primer (not connected: %s)\n' "$(echo "$p_health" | cut -c1-80)"
 fi
 
-gl_health="$(curl -s -m 10 "$(svc glean-mcp 8085)/healthz" 2>&1)"
-if echo "$gl_health" | grep -q '"ok":true'; then
-  # Listing tools signs in to Glean without running a search.
-  # The jobs' read endpoint, with its own token (agents reach /mcp only through the kernel).
-  gltoken="$(cat "${AIDENHQ_SECRETS_DIR:-/nonexistent}/glean_mcp_read_token" 2>/dev/null)"
-  check "glean (read tools)" sh -c "curl -fsS -m 30 -X POST '$(svc glean-mcp 8085)/mcp/read' -H 'Authorization: Bearer $gltoken' -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | grep -q '\"search\"'"
-elif echo "$gl_health" | grep -q '"ok":false' && ! unconfigured "$gl_health"; then
-  # Set up but not signed in, or Glean stopped accepting the sign-in.
-  check "glean sign-in" sign_in_detail "$gl_health" glean
-else
-  printf '  skip  glean (off, or its address is not set: its setup on the board)\n'
-fi
+# Each `upstream` connection's service (the remote-mcp image, labelled aidenhq.upstream=<connection>; Glean, Lightdash): its
+# read tools with its jobs' token (listing tools signs in without running a query), else its sign-in's detail, else a skip
+# while it is off or its address isn't set.
+for id in $(docker ps -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-aidenhq}" --filter label=aidenhq.upstream); do
+  conn="$(docker inspect "$id" --format '{{index .Config.Labels "aidenhq.upstream"}}')"
+  ip="$(docker inspect "$id" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' | awk '{print $1}')"
+  at="http://${ip:-not-running}:8080"
+  up_health="$(curl -s -m 10 "$at/healthz" 2>&1)"
+  if echo "$up_health" | grep -q '"ok":true'; then
+    uptoken="$(cat "${AIDENHQ_SECRETS_DIR:-/nonexistent}/${conn}_mcp_read_token" 2>/dev/null)"
+    check "$conn (read tools)" sh -c "curl -fsS -m 30 -X POST '$at/mcp/read' -H 'Authorization: Bearer $uptoken' -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | grep -q '\"tools\"'"
+  elif echo "$up_health" | grep -q '"ok":false' && ! unconfigured "$up_health"; then
+    # Set up but not signed in, or the vendor stopped accepting the sign-in.
+    check "$conn sign-in" sign_in_detail "$up_health" "$conn"
+  else
+    printf '  skip  %s (off, or its address is not set: its setup on the board)\n' "$conn"
+  fi
+done
 
 # Grafana for the runner's Engineer jobs (through the kernel); listing tools signs in without running a query.
 gf_health="$(curl -s -m 10 "$(svc grafana-mcp 8087)/healthz" 2>/dev/null)"

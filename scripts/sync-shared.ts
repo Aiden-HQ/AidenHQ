@@ -58,7 +58,7 @@ export function sharedCopies(root = repo) {
     "services/board/src",
     "modules/clickhouse/connections/clickhouse-mcp/src",
     "modules/github/connections/github-mcp/src",
-    "modules/glean/connections/glean-mcp/src",
+    "services/remote-mcp/src",
     "modules/google/connections/google-workspace-mcp/src",
     "modules/grafana/connections/grafana-mcp/src",
     "modules/hubspot/connections/hubspot-mcp/src",
@@ -97,7 +97,9 @@ export function sharedCopies(root = repo) {
   ...Object.fromEntries(["tests.sh", "history.sh"].map((f) => [`modules/github/checks/${f}`, [`modules/codehost-local/checks/${f}`]])),
   // The vendor connections' shared pass-through (owner, 2026-11-18: every connection exposes its vendor's whole MCP server),
   // in each vendor connection's src/vendor/.
-  ...Object.fromEntries(["proxy.ts", "oauth.ts", "needs.ts"].map((f) => [`kernel/sdk/src/vendor/${f}`, [...["clickhouse/connections/clickhouse-mcp", "glean/connections/glean-mcp", "grafana/connections/grafana-mcp", "hubspot/connections/hubspot-mcp", "github/connections/github-mcp", "jira/connections/jira-mcp", "primer/connections/primer-mcp", "slack/connections/slack-mcp"].map((d) => `modules/${d}/src/vendor/${f}`),
+  ...Object.fromEntries(["proxy.ts", "oauth.ts", "needs.ts"].map((f) => [`kernel/sdk/src/vendor/${f}`, [...["clickhouse/connections/clickhouse-mcp", "grafana/connections/grafana-mcp", "hubspot/connections/hubspot-mcp", "github/connections/github-mcp", "jira/connections/jira-mcp", "primer/connections/primer-mcp", "slack/connections/slack-mcp"].map((d) => `modules/${d}/src/vendor/${f}`),
+    // The remote MCP image every `upstream` connection runs.
+    `services/remote-mcp/src/vendor/${f}`,
     // The needs_owner answer, in the one hand-written connection without the vendor proxy.
     ...(f === "needs.ts" ? ["modules/google/connections/google-workspace-mcp/src/aidenhq-sdk/needs.ts"] : [])]])),
   // The reviewer side of reviewer@1, in the reviewer module's service (its own Docker build context).

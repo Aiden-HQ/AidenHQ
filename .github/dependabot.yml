@@ -14,7 +14,7 @@ updates:
       - /modules/security/scanner
       - /modules/clickhouse/connections/clickhouse-mcp
       - /modules/github/connections/github-mcp
-      - /modules/glean/connections/glean-mcp
+      - /services/remote-mcp
       - /modules/google/connections/google-workspace-mcp
       - /modules/grafana/connections/grafana-mcp
       - /modules/slack/connections/slack-live
