@@ -210,8 +210,10 @@ outcomes:
   marketplace module's from its pinned tree, `tree: sources`), and only the product's engine that calls its vendor itself
   gets the owner's Claude login. A local module's services and apps build in a build box from the instance commit, never on
   the host: the apply builds its services before the switch (`config/local-builds.json`), and apps-mcp asks the kernel to
-  build an app's service at the app's pin (`POST /v1/builds/app`; the app deploys from the instance checkout, `source:
-  instance`). A fresh install with local services seeds the launcher's `config/computers.json` from the staged compile so its
+  build an app's service at the app's pin or a commit below it (a rollback) (`POST /v1/builds/app`, role `kernel.app-build`;
+  the app deploys from the instance checkout, `source: instance`). Such a build is a folder of the app's own path with its
+  own Dockerfile, every image it names pinned by digest, no other compose build option (`target`, `args`, extra contexts),
+  and the app runs on this host (`host: local`). A fresh install with local services seeds the launcher's `config/computers.json` from the staged compile so its
   first apply can build them.
 - **A fast-lane tool of an optional connection.** An agent's `chat.tools` entry is `connection.tool`, and must be one of its granted tools. Written `connection?.tool`, it is kept while that connection is granted (its grant is `connection?:`) and dropped while the module is off, so the lane works either way.
 - `image: engineer` on an Engineer (`profile: engineer`): every Engineer has one; its jobs run in that agent computer (a job for an
