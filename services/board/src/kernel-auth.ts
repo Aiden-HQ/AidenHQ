@@ -9,6 +9,7 @@
 //   every API request    the token is checked with the kernel (POST /v1/auth/session; cached a few seconds), so a sign-out,
 //                        a disable, a role change or a reset there ends it here too.
 // The kernel's own session cookie reaches this origin too (cookies ignore ports) and is never read here.
+import { kernelCall } from "./kernel-client.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Logger } from "pino";
@@ -124,7 +125,7 @@ export function createKernelAuth(o: KernelAuthOptions) {
   const checked = new Map<string, { at: number; who: AccountSession | null }>();
 
   async function post<T>(path: string, body: unknown, timeout = 15_000): Promise<T> {
-    const r = await fetch(`${o.kernel.url}${path}`, { method: "POST", headers: { authorization: `Bearer ${o.kernel.token}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeout) });
+    const r = await kernelCall(o.kernel, path, { body, ms: timeout });
     const j = (await r.json().catch(() => ({}))) as { error?: { message?: string } } & T;
     if (!r.ok) throw new AccountError(r.status, j.error?.message ?? `the kernel answered ${r.status}`);
     return j;

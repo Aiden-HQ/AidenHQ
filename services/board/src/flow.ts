@@ -1,6 +1,7 @@
 // The Flow page's reads (web/src/Flow.tsx): the kernel's GET /v1/flow (kernel/src/flow.ts, docs/design/flow.md §5), read the way
 // runs.ts reads /v1/work: summary (bottlenecks, DORA, churn, fleet, insights), idle items, one item's waterfall, and the journeys
 // (docs/design/flow-insights.md: the timeline, a piece of work's or a PR's). Seconds throughout.
+import { kernelCall } from "./kernel-client.js";
 
 /** One stage's row of the summary. With fewer than five occurrences the percentiles are absent and `samples` has the raw durations. */
 export interface FlowStage {
@@ -149,7 +150,7 @@ export interface Flow {
 
 export function kernelFlow(k: { url: string; token: string }): Flow {
   const get = async (q: URLSearchParams) => {
-    const res = await fetch(`${k.url}/v1/flow?${q}`, { headers: { authorization: `Bearer ${k.token}` }, signal: AbortSignal.timeout(15_000) });
+    const res = await kernelCall(k, `/v1/flow?${q}`);
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`the kernel answered ${res.status}`);
     return res.json();

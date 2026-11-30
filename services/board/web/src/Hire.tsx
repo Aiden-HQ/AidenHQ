@@ -3,6 +3,7 @@
 // filtered per marketplace and by area. Nobody on the team is left out. Add sets one up in the
 // detail pane (TeammateSetup, with its name step). "Describe who you need" hands the description to the agent holding the
 // architect role, renders its answer form, and takes the short path (install, or extend a teammate) or hands off to its chat.
+import { usePoll } from "./settings-ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { AnswerForm } from "./AnswerForm";
 import { SignInRequired, api } from "./api";
@@ -254,13 +255,9 @@ function Describe({ data, chat: chatId, owner, onBack, reload, onSignIn }: { dat
   };
   const [trial, setTrial] = useState<TrialView | null>(null);
   const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)), [onSignIn]);
-  useEffect(() => {
-    if (!chatId || next) return;
-    const look = () => api.chat(chatId).then(setChat, fail);
-    void look();
-    const t = setInterval(() => document.visibilityState === "visible" && void look(), 4000);
-    return () => clearInterval(t);
-  }, [chatId, next, fail]);
+  const look = useCallback(() => (chatId && !next ? api.chat(chatId).then(setChat, fail) : undefined), [chatId, next, fail]);
+  useEffect(() => void look(), [look]);
+  usePoll(look, 4000);
   const team = data.rows.filter((r) => r.onTeam).length;
   const markets = [...new Set(data.rows.map((r) => market(r.marketplace)))];
   const submit = async () => {

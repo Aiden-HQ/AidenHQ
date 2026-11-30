@@ -1,3 +1,4 @@
+import { kernelCall } from "./kernel-client.js";
 import pino from "pino";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -63,7 +64,7 @@ setInterval(rollover, 60_000).unref();
 if (cfg.gateway) startNotify({ url: (process.env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130").replace(/\/+$/, ""), token: cfg.gateway.token }, log);
 // The app alerts (app-watch.ts): a task for the chief of staff through the kernel, never the owner. apps-mcp unreachable: skipped.
 const fileAlert = async (a: Alert) => {
-  const r = await fetch(`${kernelUrl}/v1/board-tasks`, { method: "POST", headers: { authorization: `Bearer ${cfg.gateway!.token}`, "content-type": "application/json" }, body: JSON.stringify({ ...a, role: "kernel.fleet-admin" }), signal: AbortSignal.timeout(20_000) });
+  const r = await kernelCall({ url: kernelUrl, token: cfg.gateway!.token }, "/v1/board-tasks", { body: { ...a, role: "kernel.fleet-admin" }, ms: 20_000 });
   if (!r.ok) throw new Error(`the kernel answered ${r.status} filing an app alert`);
 };
 const appWatch = () => void appWatchTick({ apps: () => appsApi<AppStatus[]>("/internal/status"), diskPct: async () => (await appsApi<{ disk_pct: number }>("/internal/host")).disk_pct, store, file: fileAlert, timezone: cfg.timezone }).catch((err) => log.warn({ err: String(err) }, "app alerts tick failed"));
@@ -87,7 +88,7 @@ const sessionKey = process.env.COMPUTER_SESSION_KEY_FILE ?? "/run/secrets/comput
 const terminals = { kernel: kernelSessions({ url: kernelUrl, token: cfg.gateway.token }), launcher: process.env.AIDENHQ_LAUNCHER_URL && existsSync(sessionKey) ? { url: process.env.AIDENHQ_LAUNCHER_URL.replace(/\/+$/, ""), key: readFileSync(sessionKey, "utf8").trim() } : undefined };
 // The kernel's push test (onboarding's "Send a test"): its answer, unchanged.
 const notifyTest = async (to: string) => {
-  const r = await fetch(`${kernelUrl}/v1/notify/test`, { method: "POST", headers: { authorization: `Bearer ${cfg.gateway!.token}`, "content-type": "application/json" }, body: JSON.stringify({ to }), signal: AbortSignal.timeout(40_000) });
+  const r = await kernelCall({ url: kernelUrl, token: cfg.gateway!.token }, "/v1/notify/test", { body: { to }, ms: 40_000 });
   if (r.status === 404) return { sent: false, off: true as const, reason: "not set up yet" };
   if (!r.ok) throw new Error(`the kernel answered ${r.status} to the push test`);
   return (await r.json()) as { sent: boolean; off?: true; reason?: string };

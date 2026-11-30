@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { usePoll } from "./settings-ui";
 import { FeatureCostStrip } from "./FeatureCost";
 import { LineageStrip, useLineage } from "./Lineage";
 import { api } from "./api";
@@ -58,12 +59,11 @@ export function Drawer({ refId, focus, board, onClose, onChanged, onMove, onSnoo
     live.current = true;
     setIssue(null);
     void load();
-    const t = setInterval(() => document.visibilityState === "visible" && void load(), 6000);
     return () => {
       live.current = false;
-      clearInterval(t);
     };
   }, [load]);
+  usePoll(load, 6000);
 
   /** Saves a change to the task; false when it failed (the toast says why). */
   async function update(u: Update, note?: string): Promise<boolean> {
@@ -438,12 +438,12 @@ function AgentPane({ task, member, focus, board, reload, onChanged, toast, moved
     live.current = true;
     setPart(null);
     void load();
-    const t = setInterval(() => document.visibilityState === "visible" && void load(), 6000);
     return () => {
       live.current = false;
-      clearInterval(t);
     };
   }, [load, self]);
+  const pollPart = useCallback(() => void (self || load()), [self, load]);
+  usePoll(pollPart, 6000);
   // The working line and what the agent says sit under the chat: keep them in view as they change.
   const scroll = useFollow(part?.comments ?? [], true, part?.working ? JSON.stringify([part.working.queued, part.working.said, part.working.plan]) : "");
   const sub = member.issues.find((i) => i.identifier === selected);
