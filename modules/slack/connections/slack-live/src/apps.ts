@@ -3,6 +3,7 @@
 // logged or answered. The app's id and which manifest it got are kept (not secret), so the page knows what to offer next.
 // Install stays on the app's own page in Slack: an OAuth install of the bot can't return to every board (see
 // slack-app-manifest.yml), and no Slack API makes the app-level token (xapp-).
+import { isIP } from "node:net";
 import { createHash } from "node:crypto";
 import { installs } from "./installs.js";
 import manifests from "./manifests.json" with { type: "json" };
@@ -83,6 +84,8 @@ export function named(manifest: unknown, slug: string): unknown {
  */
 export function withBoardCallback(manifest: unknown, boardUrl?: string): unknown {
   if (!isMap(manifest) || !boardUrl?.startsWith("https://") || !URL.canParse(boardUrl)) return manifest;
+  // A bare IP address is the public front door: the board keeps Slack on loopback there (named_host), so the app doesn't list it.
+  if (isIP(new URL(boardUrl).hostname.replace(/^\[|\]$/g, ""))) return manifest;
   const oauth = isMap(manifest.oauth_config) ? manifest.oauth_config : {};
   const urls = Array.isArray(oauth.redirect_urls) ? (oauth.redirect_urls as string[]) : [];
   return { ...manifest, oauth_config: { ...oauth, redirect_urls: [...urls, `${new URL(boardUrl).origin}/slack/callback`] } };

@@ -193,4 +193,5 @@ it("lists the board's https callback beside loopback in the sign-in app's redire
   expect(urls(withBoardCallback(MANIFESTS.basic, "https://aiden.example.ts.net"))).toEqual(["http://localhost:3121/slack/callback", "https://aiden.example.ts.net/slack/callback"]);
   expect(withBoardCallback(MANIFESTS.basic, "http://aidenhq.local")).toBe(MANIFESTS.basic);
   expect(withBoardCallback(MANIFESTS.basic, undefined)).toBe(MANIFESTS.basic);
+  expect(withBoardCallback(MANIFESTS.basic, "https://203.0.113.5")).toBe(MANIFESTS.basic); // public front door: loopback
 });
