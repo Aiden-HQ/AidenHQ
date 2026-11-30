@@ -28,7 +28,6 @@ import type { DatabaseSync } from "node:sqlite";
 import { neutral } from "./channels.ts";
 import { requestedParentOf } from "../../services/shared/requested-parent.ts";
 import type { Notice } from "./notify.ts";
-import type { FactRow } from "./facts.ts";
 import type { StateRow } from "../sdk/src/task-state-types.ts";
 import { MARKER, fenced } from "./writes.ts";
 
