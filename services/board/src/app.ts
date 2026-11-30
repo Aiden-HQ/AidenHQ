@@ -3621,7 +3621,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
 /** ops/setup.sh's welcome chat (the operator's key): written as the owner, and never an approver. */
 const statusOf = (err: unknown) => (err instanceof HttpError || err instanceof SessionError || err instanceof AccountError ? err.status : err instanceof BadRequest ? 400 : err instanceof PaperclipError ? (err.status === 404 || err.status === 503 ? err.status : 502) : 500);
 /** What the owner reads of an error: Paperclip restarting during an apply is one plain sentence, never the request's method, path and status. */
-const messageOf = (err: unknown) => (err instanceof PaperclipError && err.status === 503 ? "AidenHQ is applying a change; this updates by itself." : (err as Error).message ?? "error");
+const messageOf = (err: unknown) => (err instanceof PaperclipError && err.status === 503 ? "AidenHQ is applying a change; give it a few seconds and try again." : (err as Error).message ?? "error");
 
 /** A percent-decoded path part; a malformed escape is the caller's 400, not a thrown URIError. */
 function dec(part: string): string {

@@ -119,6 +119,7 @@ export function Onboarding({ session, onSignIn }: { session: Session | null; onS
   const [settings, setSettings] = useState<SettingRow[]>([]);
   const [error, setError] = useState("");
   const [retrying, setRetrying] = useState(false);
+  const retry = useRef<ReturnType<typeof setTimeout>>();
   const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)), [onSignIn]);
   const load = useCallback(
     () =>
@@ -135,11 +136,14 @@ export function Onboarding({ session, onSignIn }: { session: Session | null; onS
         fail(e);
         // The control plane restarting during an apply: keep trying, the page fills in by itself.
         setRetrying(e instanceof HttpStatusError && e.status === 503);
-        if (e instanceof HttpStatusError && e.status === 503) setTimeout(() => void load(), 3000);
+        if (e instanceof HttpStatusError && e.status === 503) retry.current = setTimeout(() => void load(), 3000);
       }),
     [fail],
   );
-  useEffect(() => void load(), [load]);
+  useEffect(() => {
+    void load();
+    return () => clearTimeout(retry.current);
+  }, [load]);
 
   const finishing = useRef(false);
   // True from the finish's first save check to the end: queue changes stop, so nothing is saved after the check.
