@@ -7,14 +7,25 @@ import type { DriveSearchArgs } from "./accounts.js";
 export interface DriveReader {
   recentFilesPaged(since: string, max?: number, pageToken?: string, account?: string): Promise<{ files: object[]; next_page_token?: string; truncated: boolean }>;
   searchFiles(a: DriveSearchArgs): Promise<{ files: object[]; next_page_token?: string; truncated: boolean }>;
+  meetingDocuments(since: string, nameHints: string[], max?: number, pageToken?: string, account?: string): Promise<{ files: object[]; next_page_token?: string; truncated: boolean }>;
 }
 
 type Run<W> = <A extends { account?: string }>(name: string, fn: (ws: W, a: A) => Promise<unknown>, sweep?: boolean) => (a: A) => Promise<CallToolResult>;
 
 /** The paged Drive reads: their schemas and the page/token contract the descriptions spell out. */
-export function registerDriveReads<W extends DriveReader>(server: McpServer, run: Run<W>, account: z.ZodOptional<z.ZodString>): void {
+export function registerDriveReads<W extends DriveReader>(server: McpServer, run: Run<W>, account: z.ZodOptional<z.ZodString>, nameHints: string[] = []): void {
   const ro = { readOnlyHint: true, openWorldHint: true } as const;
   const pageToken = z.string().max(2048).optional().describe("next_page_token from an earlier call: continues the same sweep");
+  server.registerTool(
+    "drive_list_meeting_documents",
+    {
+      description:
+        "List likely meeting documents (Google Meet transcripts, Gemini notes) modified since an ISO-8601 time, across accounts unless one is given (each account's rows newest first, accounts one after another). Walks Drive page by page up to `max_results`: rows carry their `account`, and `next_page_token` (pass it back as `page_token`) plus `truncated` are present while more remain — walk every page before advancing a sync cursor, so a meeting document behind a full page of other changes is never skipped.",
+      inputSchema: { since: z.string(), max_results: z.number().int().min(1).max(100).default(50), page_token: pageToken, account },
+      annotations: ro,
+    },
+    run("drive_list_meeting_documents", (ws, a: { since: string; max_results: number; page_token?: string; account?: string }) => ws.meetingDocuments(a.since, nameHints, a.max_results, a.page_token, a.account), true),
+  );
   server.registerTool(
     "drive_list_recent_files",
     {

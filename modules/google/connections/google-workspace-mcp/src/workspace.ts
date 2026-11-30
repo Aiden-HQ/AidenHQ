@@ -422,14 +422,18 @@ export class Workspace {
     return this.collectFiles(`modifiedTime > '${new Date(since).toISOString()}' and trashed = false`, max, pageToken);
   }
 
-  /** Google Meet transcripts and Gemini notes modified since a time. */
-  async meetingDocuments(since: string, nameHints: string[], max = 50): Promise<DriveFile[]> {
+  /**
+   * Google Meet transcripts and Gemini notes modified since a time, `max` of them at most, fetched page by page
+   * (newest first) so a meeting document behind a full page of unrelated Drive changes is still in the answer.
+   * `truncated` is true only when the cap stopped it while a page was still to come.
+   */
+  meetingDocuments(since: string, nameHints: string[], max = 50, pageToken?: string) {
     const names = nameHints.map((h) => `name contains '${escapeQ(h)}'`).join(" or ");
-    const { files } = await this.listFiles(
+    return this.collectFiles(
       `modifiedTime > '${new Date(since).toISOString()}' and trashed = false and mimeType = 'application/vnd.google-apps.document' and (${names})`,
       max,
+      pageToken,
     );
-    return files;
   }
 
   /** `max` files matching a text query or a Drive expression, fetched page by page. */
