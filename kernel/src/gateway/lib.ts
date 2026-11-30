@@ -47,7 +47,8 @@
 // holding the call's estimated input cost plus its granted output (output price x the bound it got), so calls in flight
 // count in full: concurrent calls share one room instead of each buying all of it. Settlement replaces the row's cost with what
 // OpenRouter billed (the answer's usage.cost, which it always sends; tokens x list price only if a usage block lacks it). No
-// final usage (a stream cut or ended without one, an upstream failure) leaves the estimate; an answer that began without one
+// final usage leaves the estimate (an upstream failure) or, for a stream cut or ended without one, what is known used: the
+// input estimate plus the streamed text's tokens, never past the reservation; an answer that began without one
 // is closed as `unsettled` (a hold, not a bill, for the board) and, with a generation id (`gen`), settled from OpenRouter's
 // record of that generation as `interrupted`, at what it billed. A reservation whose kernel died (its `owner`, boot and pid)
 // is closed as `unsettled` at that amount (fail closed) and trued up the same way. A restart lets calls in flight finish in
@@ -360,9 +361,12 @@ function opening(data: string): boolean {
  * (a finish event without final usage included: what it billed is unknown); undefined for an answer with final usage. `[DONE]` is only the transport's end, never a finish.
  * Never model text: the reason is safe to log.
  */
-export function usageTap(sse: boolean): { feed(text: string): void; done(): Usage | undefined; failure(): { reason: string; inBand: boolean; data?: string } | undefined } {
+export function usageTap(sse: boolean): { feed(text: string): void; done(): Usage | undefined; failure(): { reason: string; inBand: boolean; data?: string } | undefined; streamed(): number } {
+  let chars = 0;
   let tail = "", body = "", event: string[] = [], held = 0, last = "none", error: string | undefined, errorData: string | undefined, finished = false, final = false, found: (Answer & { usage: UsageBlock }) | undefined;
   const line = (data: string) => {
+    // Generated text so far (any vendor's delta events): what an answer that ends without usage is known to have produced.
+    if (data.includes('"delta"')) for (const m of data.matchAll(/"(?:content|text|delta|reasoning|reasoning_content|thinking|partial_json|arguments)"\s*:\s*"((?:[^"\\]|\\.)*)"/g)) chars += m[1]!.length;
     if (data !== "[DONE]") last = eventType(data) ?? "chunk";
     const err = streamError(data);
     if (err && error === undefined) { error = `error event: ${err.reason}`; errorData = data; }
@@ -400,6 +404,7 @@ export function usageTap(sse: boolean): { feed(text: string): void; done(): Usag
       tail = lines.pop()!;
       for (const l of lines) field(l);
     },
+    streamed: () => chars,
     failure() {
       if (final) return undefined;
       return { reason: error ?? (finished ? `a finish without final usage; last event: ${last}` : `no usage or finish; last event: ${last}`), inBand: error !== undefined, ...(errorData ? { data: errorData } : {}) };
@@ -1105,14 +1110,17 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     }
     // Settled once, however the call ends: at what the provider billed (usage.cost; tokens x list price if a usage block lacks it,
     // never 0); nothing when the upstream refused before any output or a stream failed in-band (`free`: OpenRouter bills
-    // neither; the latter as `stream_error`, so it stays visible); else the reservation (a stream cut or ended without final
-    // usage, a restart); an answer that began (2xx) without final usage is closed as `unsettled`, which trueUp settles at
+    // neither; the latter as `stream_error`, so it stays visible); else what is known used (a stream cut or ended without final
+    // usage: the input estimate plus the streamed text's tokens, at most the reservation; a restart: the reservation); an answer that began (2xx) without final usage is closed as `unsettled`, which trueUp settles at
     // what OpenRouter billed when it has a generation id. An error answer keeps its `upstream_<status>` (the board counts it
     // as an error) at the input estimate: an error answer carries no output.
     live++;
-    const settle = (status: string, u?: Usage, free = false) => {
+    const settle = (status: string, u?: Usage, free = false, outChars = 0) => {
       live--;
-      const billed = u ? (u.costUsd ?? (u.input * price.in + u.cached * price.cached_in + u.output * price.out) / 1e6) : free ? 0 : up && !up.ok ? inUsd : hold;
+      // No usage on an answer that began: what is known used (the input sent, the text streamed at 3 chars a token, rounded up),
+      // never past the reservation; a generation's record, when OpenRouter has one, trues it up.
+      const known = Math.min(hold, inUsd + Math.ceil(outChars / 3) * price.out / 1e6);
+      const billed = u ? (u.costUsd ?? (u.input * price.in + u.cached * price.cached_in + u.output * price.out) / 1e6) : free ? 0 : up && !up.ok ? inUsd : known;
       const row = [new Date(now()).toISOString(), String(u?.model || body.model).slice(0, 120), u?.input ?? 0, u?.cached ?? 0, u?.output ?? 0, billed, now() - t0, !u && !free && up?.ok ? "unsettled" : status, gen || null, id];
       try { q.settle.run(u?.key ?? id, ...row); } catch { q.settle.run(id, ...row); } // a generation id already used keeps the reservation's key
     };
@@ -1300,7 +1308,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       if (named?.kind === "quota" || named?.kind === "auth") pause(named.kind, named.resetAt);
       if (failed && RATE_LIMITED.test(failed.reason)) cool(body.model, null);
       if (failed?.inBand && status === "ok") settle("stream_error", u && { ...u, costUsd: 0 }, true);
-      else if (failed) settle(status);
+      else if (failed) settle(status, undefined, false, tap.streamed());
       else settle(status, u, !up.ok && !sse && status !== "upstream_aborted"); // free: a definite error answer, no stream started
     }
     if (!res.destroyed) res.end();

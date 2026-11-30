@@ -150,13 +150,13 @@ test("gateway: attribution, billed cost, the task cap, the delegator told once, 
   now += 120_000;
   assert.equal((await call(jobToken("ag1", "run3", exp))).status, 401);
 
-  // OpenRouter's stream breaks mid-body: the call still lands in the ledger, charged its reservation (the input's estimate and
-  // its 4,096 output tokens) as `unsettled` until OpenRouter's record of its generation trues it up.
+  // OpenRouter's stream breaks mid-body: the call still lands in the ledger as `unsettled` until OpenRouter's record of its
+  // generation trues it up, charged what is known used (the input's estimate and the text streamed: none here), not its reservation.
   await call(jobToken("ag1", "run4"));
   await call(jobToken("ag1", "run4"), { model: "breaks" }).catch(() => {});
   const aborted = (await usage()).filter((r) => r.status === "unsettled");
   assert.deepEqual(aborted.map((r) => r.runId), ["run4"]);
-  assert.ok(aborted[0].costUsd > 0.004096 && aborted[0].costUsd < 0.0042, String(aborted[0].costUsd));
+  assert.ok(aborted[0].costUsd > 0 && aborted[0].costUsd < 0.004096, String(aborted[0].costUsd));
 
   // A chat task's cap counts the UTC day: refused at $0.09 today, open again tomorrow.
   for (const r of ["c1", "c2", "c3"]) await call(jobToken("ag1", r));
@@ -439,22 +439,26 @@ test("gateway: a stream that fails in-band is booked free as stream_error (OpenR
   assert.deepEqual(rig.rows().map((x) => [x.status, x.cost_usd]), [["ok", 0.02]]);
 
   // A clean end with neither usage nor a finish (no error event) is no in-band failure: OpenRouter may have billed it, so it
-  // keeps its reservation (input estimate plus its output bound), then is settled from OpenRouter's record of its generation.
+  // is charged what is known used (the input estimate plus the streamed text at 3 chars a token), well under its reservation,
+  // then settled from OpenRouter's record of its generation.
   rig.fresh();
-  rig.answers = [streamed(sse([...opened("gen-c"), { type: "response.output_text.delta", delta: "Hi" }]))];
+  const text = "x".repeat(3000);
+  rig.answers = [streamed(sse([...opened("gen-c"), { type: "response.output_text.delta", delta: text }]))];
   await rig.call();
   [row] = rig.rows();
+  const input = Math.ceil(JSON.stringify(rig.body).length / 3) / 1e6; // the input estimate at $1 a million
   assert.equal(row.status, "unsettled");
-  assert.ok(row.cost_usd > 0.01, String(row.cost_usd));
+  assert.ok(row.cost_usd > input + 0.0009 && row.cost_usd < 0.05, `${row.cost_usd} vs input ${input}`); // streamed text counted, not the 4,096-token bound
+  const known = row.cost_usd;
   rig.answers = [(res) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: { model: "m", total_cost: 0.0042, native_tokens_prompt: 10_000, native_tokens_completion: 3 } }))];
   await rig.gw.trueUp();
   assert.deepEqual(rig.rows().map((x) => [x.status, x.cost_usd]), [["interrupted", 0.0042]]);
-  // Without a generation id it stays at the reservation, never $0, still `unsettled` (a hold, not a bill, for the board).
+  // Without a generation id it stays at what is known used, never $0 (the input was sent), still `unsettled` (a hold, not a bill, for the board).
   rig.fresh();
   rig.answers = [streamed(sse([{ type: "response.output_text.delta", delta: "Hi" }]))];
   await rig.call();
   [row] = rig.rows();
-  assert.deepEqual([row.status, row.cost_usd > 0.01], ["unsettled", true]);
+  assert.deepEqual([row.status, row.cost_usd > 0.01, row.cost_usd < known], ["unsettled", true, true]);
   assert.doesNotMatch(JSON.stringify(rig.logged), /secret provider text/, "provider and model text stay out of the journal");
 });
 
