@@ -1,5 +1,6 @@
 // The kernel's records, read-only (kernel/src/records.ts keeps them; the board keeps no approval store). Cards are decided
 // by the kernel (a channel, or a card's Approve or Reject here through /v1/owner/decide); the board lists them with the board's key (gateway_board_key) and shows them.
+import { kernelCall } from "./kernel-client.js";
 import type { ReviewCode } from "./reason-codes.js";
 import type { Probe } from "./settings.js";
 import { explain, type Explanation, type RecordWhole } from "./explain.js";
@@ -170,7 +171,7 @@ export function kernelRecords(k: { url: string; token: string } | undefined, log
       return [];
     }
     try {
-      const res = await fetch(`${k.url}/v1/writes?state=${state}${task ? `&task=${encodeURIComponent(task)}` : ""}${limit ? `&limit=${limit}` : ""}${tier0 ? "&tier0=1" : ""}${kinds?.length ? `&kinds=${encodeURIComponent(kinds.join(","))}` : ""}${after ? `&after=${encodeURIComponent(after)}` : ""}`, { headers: { authorization: `Bearer ${k.token}` }, signal: AbortSignal.timeout(15_000) });
+      const res = await kernelCall(k, `/v1/writes?state=${state}${task ? `&task=${encodeURIComponent(task)}` : ""}${limit ? `&limit=${limit}` : ""}${tier0 ? "&tier0=1" : ""}${kinds?.length ? `&kinds=${encodeURIComponent(kinds.join(","))}` : ""}${after ? `&after=${encodeURIComponent(after)}` : ""}`);
       if (!res.ok) throw new Error(`the kernel answered ${res.status}`);
       const { records } = (await res.json()) as { records: KernelRecord[] };
       down = false;
@@ -226,23 +227,23 @@ export function kernelRecords(k: { url: string; token: string } | undefined, log
   };
   const advisories = async (): Promise<Advisory[]> => {
     if (!k) return [];
-    const res = await fetch(`${k.url}/v1/advisories`, { headers: { authorization: `Bearer ${k.token}` }, signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+    const res = await kernelCall(k, "/v1/advisories").catch(() => undefined);
     return res?.ok ? (((await res.json()) as { advisories: Advisory[] }).advisories ?? []) : [];
   };
   const connectionHealth = async (): Promise<Record<string, Probe>> => {
     if (!k) return {};
-    const res = await fetch(`${k.url}/v1/connections/health`, { headers: { authorization: `Bearer ${k.token}` }, signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+    const res = await kernelCall(k, "/v1/connections/health").catch(() => undefined);
     return res?.ok ? (((await res.json()) as { probes: Record<string, Probe> }).probes ?? {}) : {};
   };
   const connectionOk = async (module: string): Promise<void> => {
     if (!k) return;
-    const res = await fetch(`${k.url}/v1/connections/${encodeURIComponent(module)}/ok`, { method: "POST", headers: { authorization: `Bearer ${k.token}`, "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(15_000) });
+    const res = await kernelCall(k, `/v1/connections/${encodeURIComponent(module)}/ok`, { body: {} });
     if (!res.ok) throw new Error(`POST /v1/connections/${module}/ok -> ${res.status}`);
   };
   const settingsChange: Records["settingsChange"] = async (task, changes, credential) => {
     if (!k) throw Object.assign(new Error("the board has no kernel to write the change"), { refused: true });
     // Only the kernel's own 4xx says nothing was written; a refused connection never reached it, but a lost response, a timeout or a 5xx may follow a write.
-    const res = await fetch(`${k.url}/v1/settings/change`, { method: "POST", headers: { authorization: `Bearer ${k.token}`, "content-type": "application/json" }, body: JSON.stringify({ task, changes, ...(credential ? { credential } : {}) }), signal: AbortSignal.timeout(180_000) }).catch((e: Error & { cause?: Cause }) => { throw Object.assign(e, { refused: neverConnected(e.cause) }); });
+    const res = await kernelCall(k, "/v1/settings/change", { body: { task, changes, ...(credential ? { credential } : {}) }, ms: 180_000 }).catch((e: Error & { cause?: Cause }) => { throw Object.assign(e, { refused: neverConnected(e.cause) }); });
     const j = (await res.json().catch(() => ({}))) as { record?: string; tier?: number; state?: string; message?: string; error?: string };
     // The backplane's refusal is { error: { code, type, message } }.
     const err = j.error as { message?: unknown } | string | undefined;
@@ -252,7 +253,7 @@ export function kernelRecords(k: { url: string; token: string } | undefined, log
   /** POST to the kernel: its answer, or its reason thrown (`refused`: the kernel's own 4xx or never reached, so nothing was filed). */
   const post = async (path: string, body: unknown, ms: number) => {
     if (!k) throw Object.assign(new Error("the board has no kernel to ask"), { refused: true });
-    const res = await fetch(`${k.url}${path}`, { method: "POST", headers: { authorization: `Bearer ${k.token}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(ms) }).catch((e: Error & { cause?: Cause }) => { throw Object.assign(e, { refused: neverConnected(e.cause) }); });
+    const res = await kernelCall(k, path, { body, ms }).catch((e: Error & { cause?: Cause }) => { throw Object.assign(e, { refused: neverConnected(e.cause) }); });
     const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     // The backplane's refusal is { error: { code, type, message } }.
     const err = j.error as { message?: unknown } | string | undefined;
@@ -273,14 +274,14 @@ export function kernelRecords(k: { url: string; token: string } | undefined, log
   };
   const validate: Records["validate"] = async (module, settings) => {
     if (!k) return { ok: true };
-    const res = await fetch(`${k.url}/v1/validate`, { method: "POST", headers: { authorization: `Bearer ${k.token}`, "content-type": "application/json" }, body: JSON.stringify({ module, settings }), signal: AbortSignal.timeout(20_000) });
+    const res = await kernelCall(k, "/v1/validate", { body: { module, settings }, ms: 20_000 });
     const j = (await res.json().catch(() => ({}))) as Validation & { message?: string; error?: string };
     if (!res.ok) throw new Error(String(j.message ?? j.error ?? `the kernel answered ${res.status}`));
     return j;
   };
   const explainOf: Records["explain"] = async (id) => {
     if (!k) throw new Error("the board has no kernel to read the record from");
-    const get = (path: string) => fetch(`${k.url}${path}`, { headers: { authorization: `Bearer ${k.token}` }, signal: AbortSignal.timeout(15_000) });
+    const get = (path: string) => kernelCall(k, path);
     const [rec, chain] = await Promise.all([get(`/v1/writes/${encodeURIComponent(id)}`), get(`/v1/writes/${encodeURIComponent(id)}/chain`).catch(() => undefined)]);
     if (!rec.ok) throw Object.assign(new Error(rec.status === 404 ? "no such record" : `the kernel answered ${rec.status}`), { status: rec.status === 404 ? 404 : 502 });
     // The chain is the task as it reads now: a task that is gone (or a kernel without the read) explains without it.
@@ -290,7 +291,7 @@ export function kernelRecords(k: { url: string; token: string } | undefined, log
   const one: Records["one"] = async (id) => {
     if (!k) return undefined;
     // The list route's one-record form: the card as every list shows it (the whole diff under review, the shown state).
-    const res = await fetch(`${k.url}/v1/writes?id=${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${k.token}` }, signal: AbortSignal.timeout(15_000) });
+    const res = await kernelCall(k, `/v1/writes?id=${encodeURIComponent(id)}`);
     if (!res.ok) throw new Error(`the kernel answered ${res.status}`);
     const [r] = ((await res.json()) as { records: KernelRecord[] }).records;
     return r ? recordApproval(r) : undefined;

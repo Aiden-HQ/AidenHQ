@@ -1,7 +1,7 @@
 // The kernel, as telegram-live calls it with the module's own token (telegram_token): the event log (role kernel.events),
 // owner notices and connection needs (role kernel.owner-notice).
 import type { Logger } from "pino";
-import { kernelEvents } from "./aidenhq-sdk/event-send.js";
+import { kernelEvents } from "@aidenhq/sdk/event-send";
 
 /** An event for the kernel's log (kernel/src/events.ts SourceEvent), as telegram-live sends it. */
 export type SourceEvent = {
@@ -25,7 +25,7 @@ export type SourceEvent = {
 };
 
 export interface Kernel {
-  /** The event log's calls (aidenhq-sdk/event-send.ts): the batch POST the drain sends through, and the chats it states as its scope. */
+  /** The event log's calls (@aidenhq/sdk/event-send): the batch POST the drain sends through, and the chats it states as its scope. */
   events: ReturnType<typeof kernelEvents>;
   /** notify and need throw when the kernel can't be reached or answers 429 or 5xx (the caller retries); any other refusal is logged and dropped. */
   notify(text: string, dedupeKey: string): Promise<void>;

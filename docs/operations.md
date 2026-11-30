@@ -58,8 +58,8 @@ images of it and the last good generation before it, so a rollback needs no rebu
 apply's switch restarts it, so a host first applies a product that has it, then enables an instance service.
 
 `ops/compose-recreate.sh` is the compose step. The images are already built (by validation, or by the switch when nothing
-was validated, as in `--generation`), and only when what they build from moved since this host last built them (each
-build's compose config and the tracked content of its context; `imageInputs`), or one is missing. It stops before dumping
+was validated, as in `--generation`), and only the services whose build inputs moved since this host last built them (each
+service's compose build config and the tracked content of what it builds from, plus any built service it builds on; `buildImages`, one stamp per service), or whose image is missing. It stops before dumping
 or removing anything when the config lists no services; recreates only the services whose image, compose config or
 mounted secret content moved, and when there are any, dumps the warehouse first, when this host runs one (a fresh file
 created exclusively under `umask 077` in a `0700` directory, so a taken name is skipped rather than truncated and the dump

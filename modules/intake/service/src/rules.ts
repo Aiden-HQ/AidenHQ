@@ -11,7 +11,7 @@
 // row under a stable effect key, done later by effects.ts, so a retry never posts twice. Message text is data: it is fenced in
 // anything filed, never read as an instruction.
 import { createHash } from "node:crypto";
-import { matches } from "./aidenhq-sdk/selector.ts";
+import { matches } from "@aidenhq/sdk/selector";
 import { fence } from "@aidenhq/sdk/fence";
 import type { Marker, Match, Rule, Store } from "./store.ts";
 

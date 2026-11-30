@@ -2,6 +2,7 @@
 // /search, through the kernel's /v1/board-api/warehouse/search with the board's key). The module ranks; the board keeps its
 // lanes, so it takes the ranked hit ids (what its inventory holds: open, and closed in the last 48 hours), and draws the tasks
 // closed before that, a page at a time newest first, as Done cards. Without the module the kernel answers 404: unavailable.
+import { kernelCall } from "./kernel-client.js";
 import { inColumns, isWork, onMyDay, workCard, type Assignee, type WorkCard } from "./board.js";
 import type { Issue, Label } from "./paperclip.js";
 
@@ -22,7 +23,7 @@ export function kernelSearch(k: { url: string; token: string }): TaskSearch {
   return {
     async search(q, page) {
       const body = { q, closed_before: page.closedBefore, limit: page.limit, ...(page.after ? { after: page.after } : {}), ...(page.keyword ? { keyword: true } : {}) };
-      const res = await fetch(`${k.url}/v1/board-api/warehouse/search`, { method: "POST", headers: { authorization: `Bearer ${k.token}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
+      const res = await kernelCall(k, "/v1/board-api/warehouse/search", { body, ms: 10_000 });
       if (!res.ok) throw new Error(`task search answered ${res.status}`);
       return (await res.json()) as SearchAnswer;
     },

@@ -145,6 +145,37 @@ describe("calendar writes: recurring series", () => {
     expect(changed.recurrence).toEqual(moved.recurrence);
   });
 
+  it("turning a timed event into a series sends its start and end zoned, from the times it holds", async () => {
+    const held = { id: "one", etag: '"o1"', summary: "Sync", start: { dateTime: "2026-12-01T13:00:00+04:00" }, end: { dateTime: "2026-12-01T13:30:00+04:00" } };
+    const rule = ["RRULE:FREQ=WEEKLY;BYDAY=TU"];
+    const g = google({ [`GET ${EV}/one`]: held, [`PATCH ${EV}/one`]: { ...held, recurrence: rule } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    await ws.updateEvent("one", { recurrence: rule, timezone: "Asia/Dubai" }, "all");
+
+    expect(g.calls.find((c) => c.method === "PATCH")!.body).toEqual({
+      recurrence: rule,
+      start: { dateTime: "2026-12-01T13:00:00+04:00", timeZone: "Asia/Dubai" },
+      end: { dateTime: "2026-12-01T13:30:00+04:00", timeZone: "Asia/Dubai" },
+    });
+    // No zone given and none on record: refused, naming what it needs, before Google is written.
+    await expect(ws.updateEvent("one", { recurrence: rule }, "all")).rejects.toThrow(/pass timezone/);
+    expect(g.calls.filter((c) => c.method === "PATCH")).toHaveLength(1);
+  });
+
+  it("clearing a series moves its master without checking the occurrences it no longer has", async () => {
+    const master = { id: "series1", etag: '"s1"', summary: "Rent", start: { dateTime: "2026-12-01T09:00:00Z" }, end: { dateTime: "2026-12-01T09:30:00Z" }, recurrence: ["RRULE:FREQ=WEEKLY"] };
+    const g = google({ [`GET ${EV}/series1`]: master, [`GET ${EV}`]: { items: [] }, [`PATCH ${EV}/series1`]: { ...master, recurrence: undefined } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    await ws.updateEvent("series1", { recurrence: [], start: "2026-12-01T10:00:00Z", end: "2026-12-01T10:30:00Z" }, "all");
+
+    // One window read: the first event's own conflict check. The 12-week shifted-occurrence scan is skipped.
+    const reads = g.calls.filter((c) => c.method === "GET" && c.url.pathname === EV);
+    expect(reads).toHaveLength(1);
+    expect(Date.parse(reads[0]!.url.searchParams.get("timeMax")!) - Date.parse(reads[0]!.url.searchParams.get("timeMin")!)).toBe(1_800_000);
+  });
+
   it("a recurrence line that is not an RFC 5545 kind is refused before Google is called", async () => {
     const g = google({ [`GET ${EV}`]: { items: [] } });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);

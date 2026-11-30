@@ -4,7 +4,7 @@
 // warehouse upserts, the kernel's log in batches by event id, the owner-message and decide routes' keys), so a crash never loses or double-fires a message.
 // Nothing here marks anything read: wa has no call for it.
 import type { Logger } from "pino";
-import { sendEvents } from "./aidenhq-sdk/event-send.js";
+import { sendEvents } from "@aidenhq/sdk/event-send";
 import { classify, dropped, kindOf, memberIds, stripDevice, storesChat, type Aliases, type Excluded, type Me, type Msg } from "./filter.js";
 import type { Kernel, SourceEvent } from "./kernel.js";
 import { messageRow, reactionRow, userRow, tombstone, editedRow, DDL, writeRow, type StoredMessage, type WarehouseItem } from "./sources.js";

@@ -5,6 +5,7 @@ import { useEvents } from "./events";
 import { QUERIES, agentOpenQuery, agentProfileQuery, scorecardQuery, useQuery } from "./queries";
 import { Bone, FleetSkeleton, SkeletonLines, Updating } from "./Skeleton";
 import type { Assignee, Finished, RosterAgent, Session, TaskRef } from "./types";
+import { usePoll } from "./settings-ui";
 import { ago, elapsed, runAt as when, stampOpts } from "./util";
 import { Face, StatusDot, faceProps, faceStateOf, type StatusTone } from "./ui";
 
@@ -120,11 +121,11 @@ export function CrewView({ crew, onSignIn }: { crew: Assignee[]; onSignIn: () =>
   const [open, setOpen] = useState<Set<string>>(new Set());
 
   const { reload } = runs;
+  usePoll(reload, 5000);
   useEffect(() => {
-    const poll = setInterval(() => document.visibilityState === "visible" && void reload(), 5000);
     const tick = setInterval(() => setNow(Date.now()), 1000);
-    return () => (clearInterval(poll), clearInterval(tick));
-  }, [reload]);
+    return () => clearInterval(tick);
+  }, []);
   // A Fleet Ops check or a card changes: refresh now (events.ts); the roster too, for a new or paused agent.
   useEvents(["fleet", "approvals"], () => void Promise.all([runs.reload(), fleet.reload()]));
 

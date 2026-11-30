@@ -9,6 +9,7 @@
 // responses carry `Content-Security-Policy: sandbox …` without allow-same-origin, which gives the page an opaque origin even when
 // it is opened on its own, and the board frames it in an iframe with the same sandbox. So it holds no board cookie and can't call
 // the board's API; its only authority is the capability in its own URL.
+import { kernelCall } from "./kernel-client.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { request as httpRequest } from "node:http";
@@ -53,7 +54,7 @@ export interface SessionsKernel {
 /** The kernel's reads, with the board's key. */
 export function kernelSessions({ url, token }: { url: string; token: string }): SessionsKernel {
   const read = async (query: string) => {
-    const r = await fetch(`${url.replace(/\/+$/, "")}/v1/work?${query}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) });
+    const r = await kernelCall({ url: url.replace(/\/+$/, ""), token }, `/v1/work?${query}`);
     if (!r.ok) throw new Error(`the kernel answered ${r.status} reading sessions`);
     return r.json();
   };
