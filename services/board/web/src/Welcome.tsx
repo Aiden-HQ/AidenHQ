@@ -118,6 +118,8 @@ export function Onboarding({ session, onSignIn }: { session: Session | null; onS
   const [queue, setQueue] = useState<TeammateQueue | null>(null);
   const [settings, setSettings] = useState<SettingRow[]>([]);
   const [error, setError] = useState("");
+  const [retrying, setRetrying] = useState(false);
+  const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)), [onSignIn]);
   const load = useCallback(
     () =>
@@ -128,10 +130,20 @@ export function Onboarding({ session, onSignIn }: { session: Session | null; onS
         setFirst(t.first);
         setQueue(q);
         setSettings(s?.settings ?? []);
-      }, fail),
+        setError("");
+        setRetrying(false);
+      }, (e) => {
+        fail(e);
+        // The control plane restarting during an apply: keep trying, the page fills in by itself.
+        setRetrying(e instanceof HttpStatusError && e.status === 503);
+        if (e instanceof HttpStatusError && e.status === 503) retry.current = setTimeout(() => void load(), 3000);
+      }),
     [fail],
   );
-  useEffect(() => void load(), [load]);
+  useEffect(() => {
+    void load();
+    return () => clearTimeout(retry.current);
+  }, [load]);
 
   const finishing = useRef(false);
   // True from the finish's first save check to the end: queue changes stop, so nothing is saved after the check.
@@ -184,7 +196,7 @@ export function Onboarding({ session, onSignIn }: { session: Session | null; onS
     return (
       <Page className="wl" label="Getting started">
         {top(0)}
-        {error ? <p className="tms-error" role="alert">Couldn't load your teammates: {error}</p> : <div className="wl-loading" aria-busy="true" />}
+        {error ? <p className="tms-error" role="alert">{retrying ? error : `Couldn't load your teammates: ${error}`}</p> : <div className="wl-loading" aria-busy="true" />}
       </Page>
     );
   // The teammate this owner chose (Set up writes it before anything is filed), else the recommended one.

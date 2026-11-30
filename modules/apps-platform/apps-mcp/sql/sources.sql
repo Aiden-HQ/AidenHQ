@@ -11,6 +11,10 @@
 -- `login` is the SCRAM verifier compile derived from the writer's secret (never the password). A source without one (its
 -- secret has no value yet) is left as it is; a source that leaves the list is never dropped.
 
+-- This session only (apps-mcp's psql): a held lock fails the run within seconds, so the loop tick ends and the next one retries
+-- (the provisioner records success only after the run returns).
+SET lock_timeout = '5s';
+SET statement_timeout = '60s';
 SET client_min_messages = warning;
 DO $$
 DECLARE

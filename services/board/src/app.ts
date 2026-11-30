@@ -3557,7 +3557,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       } catch (err) {
         const status = statusOf(err);
         if (status >= 500 || status === 401) log[status === 401 ? "warn" : "error"]({ err: String((err as Error).message ?? err).slice(0, 500), path: loggedPath(url.pathname) }, "internal request failed");
-        if (!res.headersSent) send(res, status, JSON.stringify({ error: (err as Error).message ?? "error" }), "application/json");
+        if (!res.headersSent) send(res, status, JSON.stringify({ error: messageOf(err) }), "application/json");
       }
       return;
     }
@@ -3568,7 +3568,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       } catch (err) {
         const status = statusOf(err);
         if (status >= 500) log.error({ err: String((err as Error).message ?? err).slice(0, 500), path: loggedPath(url.pathname) }, "request failed");
-        if (!res.headersSent) send(res, status, JSON.stringify({ error: (err as Error).message ?? "error" }), "application/json");
+        if (!res.headersSent) send(res, status, JSON.stringify({ error: messageOf(err) }), "application/json");
       }
       return;
     }
@@ -3600,7 +3600,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     } catch (err) {
       const status = statusOf(err);
       if (status >= 500) log.error({ err: String((err as Error).message ?? err).slice(0, 500), path: loggedPath(url.pathname) }, "request failed");
-      if (!res.headersSent) send(res, status, JSON.stringify({ error: (err as Error).message ?? "error", ...(err instanceof HttpError && err.errors ? { errors: err.errors } : {}), ...(err instanceof HttpError && err.redo ? { redo: err.redo } : {}), ...(err instanceof ViewConflict ? { current: err.current } : {}) }), "application/json");
+      if (!res.headersSent) send(res, status, JSON.stringify({ error: messageOf(err), ...(err instanceof HttpError && err.errors ? { errors: err.errors } : {}), ...(err instanceof HttpError && err.redo ? { redo: err.redo } : {}), ...(err instanceof ViewConflict ? { current: err.current } : {}) }), "application/json");
     }
   });
   // A session's terminal and phone UI speak WebSocket: the same sign-in, origin and creator checks as its HTTP (sessions.ts).
@@ -3619,7 +3619,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
 }
 
 /** ops/setup.sh's welcome chat (the operator's key): written as the owner, and never an approver. */
-const statusOf = (err: unknown) => (err instanceof HttpError || err instanceof SessionError || err instanceof AccountError ? err.status : err instanceof BadRequest ? 400 : err instanceof PaperclipError ? (err.status === 404 ? 404 : 502) : 500);
+const statusOf = (err: unknown) => (err instanceof HttpError || err instanceof SessionError || err instanceof AccountError ? err.status : err instanceof BadRequest ? 400 : err instanceof PaperclipError ? (err.status === 404 || err.status === 503 ? err.status : 502) : 500);
+/** What the owner reads of an error: Paperclip restarting during an apply is one plain sentence, never the request's method, path and status. */
+const messageOf = (err: unknown) => (err instanceof PaperclipError && err.status === 503 ? "AidenHQ is applying a change; give it a few seconds and try again." : (err as Error).message ?? "error");
 
 /** A percent-decoded path part; a malformed escape is the caller's 400, not a thrown URIError. */
 function dec(part: string): string {
