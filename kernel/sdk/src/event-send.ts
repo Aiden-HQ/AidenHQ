@@ -14,20 +14,20 @@ export const SEND_EVENTS = 500, SEND_BYTES = 1_000_000;
 /** An event's serialized size in a batch: its JSON and the comma after it. */
 function size(e: SourceEventLike): number { return Buffer.byteLength(JSON.stringify(e)) + 1; }
 
-/** A batch's body as the kernel measures it: `JSON.stringify(events)`, with the `[` and `]` around them. */
-function body(events: SourceEventLike[]): number { return Buffer.byteLength(JSON.stringify(events)); }
+/** A batch's request body as the kernel receives and limits it: `{"events":[...]}`, envelope included. */
+function request(events: SourceEventLike[]): number { return Buffer.byteLength(JSON.stringify({ events })); }
 
 /**
  * `events` cut into the kernel's batch limits, in order. An event that cannot fit a batch on its own is refused, never batched:
- * the kernel refuses the whole batch it is in, so batching it would block every event behind it. The test is against the
- * kernel's own limit, not the batching cushion: an event too big to group is still sent alone, as before.
+ * the kernel refuses the whole request it is in, so batching it would block every event behind it. The test is against the
+ * kernel's own request-body limit, not the batching cushion: an event too big to group is still sent alone, as before.
  */
 function chunks(events: SourceEventLike[]): { batches: SourceEventLike[][]; refused: { id: string; why: string }[] } {
   const batches: SourceEventLike[][] = [], refused: { id: string; why: string }[] = [];
   let cur: SourceEventLike[] = [], bytes = 0;
   for (const e of events) {
     const n = size(e);
-    if (body([e]) > SEND_BYTES) { refused.push({ id: e.id, why: "too large" }); continue; }
+    if (request([e]) > SEND_BYTES) { refused.push({ id: e.id, why: "too large" }); continue; }
     if (cur.length && (cur.length >= SEND_EVENTS || bytes + n > SEND_BYTES - 100)) { batches.push(cur); cur = []; bytes = 0; }
     cur.push(e);
     bytes += n;

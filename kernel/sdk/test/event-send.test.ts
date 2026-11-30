@@ -64,8 +64,8 @@ test("an event over the batch byte limit is refused on its own; the events behin
   const store = fileStore(path);
   const big: SourceEventLike = { ...ev("big"), text: "x".repeat(1_100_000) };
   store.save([big, ev("small")]);
-  // The kernel refuses any batch over its byte limit, as kernel/src/events.ts does: a 422 for the whole body.
-  const post: EventPost = async (body) => (Buffer.byteLength(JSON.stringify(body.events)) > SEND_BYTES ? { status: 422 } : k.post(body));
+  // The kernel refuses any request over 1,000,000 bytes (413), or any event list over it (422).
+  const post: EventPost = async (body) => (Buffer.byteLength(JSON.stringify(body)) > SEND_BYTES ? { status: 413 } : k.post(body));
 
   assert.deepEqual(await sendEvents(post, [big, ev("small")]), { sent: ["small"], refused: [{ id: "big", why: "too large" }] });
   assert.deepEqual(k.seen, ["small"]);
@@ -77,11 +77,25 @@ test("an event over the batch byte limit is refused on its own; the events behin
   assert.deepEqual(k.seen, ["small"]);
 });
 
-test("an event too big to group but inside the kernel's limit is still sent, alone", async () => {
+const req = (e: SourceEventLike) => Buffer.byteLength(JSON.stringify({ events: [e] }));
+const arr = (e: SourceEventLike) => Buffer.byteLength(JSON.stringify([e]));
+
+test("an event too big to group but inside the kernel's request limit is still sent, alone", async () => {
   const k = fakeKernel();
-  // 999,900 bytes of text: over the batching cushion, under the kernel's 1,000,000-byte batch limit.
+  // Over the batching cushion, under the kernel's 1,000,000-byte request limit: sent alone, as before.
   const alone: SourceEventLike = { ...ev("alone"), text: "x".repeat(999_850) };
-  const post: EventPost = async (body) => (Buffer.byteLength(JSON.stringify(body.events)) > SEND_BYTES ? { status: 422 } : k.post(body));
+  assert.ok(arr(alone) > SEND_BYTES - 100 && req(alone) <= SEND_BYTES);
+  const post: EventPost = async (body) => (Buffer.byteLength(JSON.stringify(body)) > SEND_BYTES ? { status: 413 } : k.post(body));
   assert.deepEqual(await sendEvents(post, [alone, ev("small")]), { sent: ["alone", "small"], refused: [] });
   assert.deepEqual(k.seen, ["alone", "small"]);
+});
+
+test("an event whose request body would exceed the kernel's limit is refused, though its bare array fits", async () => {
+  const k = fakeKernel();
+  // The bare array is inside 1,000,000 but the `{"events":[...]}` the kernel limits is not: posting it would 413 forever.
+  const edge: SourceEventLike = { ...ev("edge"), text: "x".repeat(999_920) };
+  assert.ok(arr(edge) <= SEND_BYTES && req(edge) > SEND_BYTES);
+  const post: EventPost = async (body) => (Buffer.byteLength(JSON.stringify(body)) > SEND_BYTES ? { status: 413 } : k.post(body));
+  assert.deepEqual(await sendEvents(post, [edge, ev("small")]), { sent: ["small"], refused: [{ id: "edge", why: "too large" }] });
+  assert.deepEqual(k.seen, ["small"]);
 });
