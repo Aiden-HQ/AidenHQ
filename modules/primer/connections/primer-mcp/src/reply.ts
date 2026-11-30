@@ -6,7 +6,7 @@
 // unparseable answer or no exact match is Tier 2. The document_id is for this check only: the upstream tools take just the thread. A `body` is a reply; no `body` resolves the thread.
 // The card says which thread without ids: the document's title and the thread's first comment (lookup.ts, bounded), so two
 // resolve cards on different documents, or two replies sending the same words, are told apart.
-import type { Executor } from "./aidenhq-sdk/executor.js";
+import type { Executor } from "@aidenhq/sdk/executor";
 import { fileOwners, type Owners } from "./owners.js";
 import { few, threadOf, type Call as Lookup } from "./lookup.js";
 

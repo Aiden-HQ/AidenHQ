@@ -5,12 +5,15 @@
     "": {
       "name": "ui-review",
       "dependencies": {
+        "@aidenhq/sdk": "0.4.0",
         "axe-core": "4.14.1",
         "playwright-core": "1.65.1",
       },
     },
   },
   "packages": {
+    "@aidenhq/sdk": ["@aidenhq/sdk@0.4.0", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-7sTtrpEwlvm4jMyL7dxi+Qg4fCdy8Gu8HmeLEm8VlhMg5zz44KG+IDgipr6DdwL/FbylWXwUHX+WXp95a4El1w=="],
+
     "axe-core": ["axe-core@4.14.1", "", {}, "sha512-FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ=="],
 
     "playwright-core": ["playwright-core@1.65.1", "", { "bin": "cli.js" }, "sha512-hqPpz7blSMPxWVdoeE1yiBSzXsKiVOd2k+kjCvmUywD2GPO2Dd9HfcWnq9NN0GHbNZDFgZ9JfBFr+X5/BLo0qw=="],

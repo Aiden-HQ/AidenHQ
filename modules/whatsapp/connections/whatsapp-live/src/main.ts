@@ -19,7 +19,7 @@ import { createSummon } from "./summon.js";
 import { openStore } from "./store.js";
 import { openWa } from "./wa.js";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
-import { serveExecutor } from "./aidenhq-sdk/executor.js";
+import { serveExecutor } from "@aidenhq/sdk/executor";
 import { SourceStore } from "@aidenhq/sdk/source-store";
 import { purge } from "./sources.js";
 

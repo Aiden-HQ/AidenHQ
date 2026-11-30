@@ -4,7 +4,7 @@
 // never a tap). A DM is always outside it, because the setting lists channels. execute posts from the instance's bot, headed
 // with the agent's name as an AI agent. Never as the owner: only the bot token is used.
 import { createHash } from "node:crypto";
-import type { Executor } from "./aidenhq-sdk/executor.js";
+import type { Executor } from "@aidenhq/sdk/executor";
 import { bindings } from "./bind.js";
 import { toSlackMrkdwn } from "./mrkdwn.js";
 import type { Store } from "./store.js";

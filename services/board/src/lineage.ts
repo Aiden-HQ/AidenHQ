@@ -3,7 +3,7 @@
 // posted on the task and never waking its agent.
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { respond } from "./aidenhq-sdk/responses.js";
+import { respond } from "@aidenhq/sdk/responses";
 import { shortModel } from "./activity.js";
 import { isActive, needsOwner, type ShownState } from "./task-state.js";
 import type { Agent, Comment, Issue } from "./paperclip.js";
