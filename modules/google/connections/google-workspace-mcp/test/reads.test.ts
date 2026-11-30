@@ -87,6 +87,25 @@ describe("calendar reads: a series' recurrence", () => {
     expect(masterRead.searchParams.get("fields")).toBeNull();
     expect(listed[0]).toMatchObject({ id: "weekly_20261201", series_id: "weekly", recurrence: master.recurrence });
   });
+
+  it("a series master that can't be read leaves its rows in the listing, without a rule", async () => {
+    const gone = { ...occurrence, id: "gone_20261201", recurringEventId: "gone" };
+    const calls: URL[] = [];
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      calls.push(url);
+      const id = /\/events\/(.+)$/.exec(url.pathname)?.[1];
+      if (id === "gone") return new Response("rate limited", { status: 429 });
+      return Response.json(id ? master : { items: [occurrence, gone] });
+    }) as typeof fetch;
+
+    const listed = await ws(impl).listEvents("2026-11-24T00:00:00Z", "2027-01-01T00:00:00Z");
+
+    expect(listed.map((e) => e.id)).toEqual(["weekly_20261201", "gone_20261201"]);
+    expect(listed[0]!.recurrence).toEqual(master.recurrence);
+    expect(listed[1]!.recurrence).toBeUndefined();
+  });
 });
 
 describe("sheets_read", () => {
