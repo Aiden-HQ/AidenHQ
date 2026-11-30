@@ -42,7 +42,7 @@ test("a github.pr filing under the security agent's task is refused on an off re
   let repo = "acme-co/off";
   const gate = createSecurityPrs({ issue: async (id) => issues[id], agents: () => agents, listed: () => listed, agentsOrgs: () => ["acme-agents"] });
   let handler: (req: unknown, res: unknown) => Promise<boolean> = async () => false;
-  const ex = await serve(async (req: any, res: any) => { if (!(await handler(req, res))) res.writeHead(404).end(); });
+  const ex = (await serve(async (req: any, res: any) => { if (!(await handler(req, res))) res.writeHead(404).end(); })) as { url: string; s: { close(): void; closeAllConnections?(): void } };
   t.after(() => { ex.s.closeAllConnections?.(); ex.s.close(); });
   const executor = { url: `${ex.url}/aidenhq/v1/executor`, auth_secret: "github_service_key" };
   const k = await kernel(t, { secrets: { github_service_key: "gh-key" }, writes: { "github.pr": { module: "github", floor: 1, tools: [], executor } }, securityPrs: gate.refusal } as never);
