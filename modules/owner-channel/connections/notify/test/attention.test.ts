@@ -138,7 +138,7 @@ it("a connection line keeps its whole reconnect link in the digest (d5305a6e)", 
 // the /connect link) reaches the owner whole, never through the digest line's 300-character clip (AidenHQ#1755).
 it("a connection decision reaches the owner whole on a channel, caveat included, and is never digested", async () => {
   const store = openStore(":memory:");
-  const caveat = "(this link only opens on the server itself, or through the SSH tunnel from setup; to give AidenHQ a web address you can open anywhere, run the installer again on the server: curl -fsSL https://get.aidenhq.ai | sh -s -- --exposure public)";
+  const caveat = "(this link only opens on the server itself, or through the SSH tunnel from setup; to give AidenHQ a web address you can open anywhere, on the server, in the folder AidenHQ was installed to, run: sudo ops/setup.sh --unattended --exposure public)";
   const text = `Google needs you to connect it so I can carry on with "${"x".repeat(80)}": http://localhost:3121/connect/google ${caveat}`;
   const sent: { kind: string; text: string }[] = [];
   const attention = { timezone: "UTC" };
