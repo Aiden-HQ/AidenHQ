@@ -401,6 +401,38 @@ it("a close whose answer still reports the old reason throws rather than reporti
   expect((err as Error).message).toMatch(/answered the close of acme\/product#1 as "completed", not the requested "not_planned", after reopening it/);
 });
 
+it("a retried reason change on a closed issue reuses its note instead of reading the internal reopen as a new close", async () => {
+  const f = fake({
+    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
+    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
+    states: { 1: "closed" },
+    reasons: { 1: "completed" },
+  });
+  const note = "Fixed by acme/product#7, merge 0ba0db1.";
+  const m = maintainer(f);
+  expect(await m.state(PRODUCT, 1, "closed", "not_planned", note)).toMatchObject({ state: "closed", state_reason: "not_planned" });
+  // The reopen this call made sits after the note in the timeline; a retry must still reuse the note, not post it again.
+  expect(await m.state(PRODUCT, 1, "closed", "not_planned", note)).toMatchObject({ state: "closed", state_reason: "not_planned" });
+  expect(f.posted.filter((p) => p.path.endsWith("/comments"))).toHaveLength(1);
+  expect(f.posted.filter((p) => p.path.endsWith("/issues/1")).map((p) => p.body)).toEqual([{ state: "open" }, { state: "closed", state_reason: "not_planned" }]);
+});
+
+it("a reopen after the note that someone else made still posts the note again on a new close", async () => {
+  const f = fake({
+    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
+    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
+    states: { 1: "closed" },
+    reasons: { 1: "completed" },
+  });
+  const note = "Fixed by acme/product#7, merge 0ba0db1.";
+  const m = maintainer(f);
+  expect(await m.state(PRODUCT, 1, "closed", "not_planned", note)).toMatchObject({ state: "closed", state_reason: "not_planned" });
+  // A maintainer reopens it, then the fix ships again: this is a new close, with its own note.
+  f.opts.timelines![1]!.push({ event: "reopened", created_at: "2026-01-05T00:00:00Z" });
+  expect(await m.state(PRODUCT, 1, "closed", "completed", note)).toMatchObject({ state: "closed", state_reason: "completed" });
+  expect(f.posted.filter((p) => p.path.endsWith("/comments"))).toHaveLength(2);
+});
+
 it("a close of an issue already closed with the same reason sends no state PATCH", async () => {
   const f = fake({
     issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
