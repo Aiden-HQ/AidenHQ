@@ -288,3 +288,28 @@ describe("fast chat lane", () => {
   });
 
 });
+
+  it("the deadline acknowledgement carries the owner comment it answers, so the kernel's first-reply latency counts it", async () => {
+    const gw = await serve((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        // Hold the model long enough for the deadline timer to fire its acknowledgement first.
+        setTimeout(() => say(res, "Here is the answer."), 120);
+      });
+    });
+    const m = memChat();
+    const store = openLaneStore(":memory:");
+    const answers: (string | undefined)[] = [];
+    const chat: Chat = {
+      ...m.chat,
+      reply: async (a, key, text, a1) => { answers.push(a1); return m.chat.reply(a, key, text, a1); },
+    };
+    const lane = makeLane({ memory: async () => "", store, chat, agents: () => ({ aria: { ...agent, deadlineS: 0.05 } }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    m.owner("what's the weather?");
+    await lane.poke("aria");
+    await until(() => !lane.busy("aria"));
+    // The owner's comment id is the first line's id, and the acknowledgement carries it.
+    expect(answers[0]).toBe("c1");
+    expect(m.texts().some((t) => t.startsWith("On it"))).toBe(true);
+    expect(m.texts().at(-1)).toBe("Here is the answer.");
+  });

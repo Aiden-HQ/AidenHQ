@@ -1339,3 +1339,14 @@ test("a todo task with an open blocker still files the move's wake, so it is nev
   assert.match(w.rows("t1").join("\n"), /^issue:t1:.* open$/m, "the move's wake is filed");
   assert.deepEqual(w.wakes.claim("dispatch").filter((x) => x.task === "t1").map((x) => x.cause), ["status"]);
 });
+
+test("a held claim returns when a wake opens, without waiting out its wait", async () => {
+  const w = world();
+  const held = w.wakes.claimWait("dispatch", 20, 30_000);
+  const slow = new Promise((r) => setTimeout(() => r("timed out"), 3000));
+  w.issue("t9");
+  await w.wakes.poll();
+  const got = await Promise.race([held, slow]);
+  assert.notEqual(got, "timed out");
+  assert.equal((got as unknown[]).length, 1);
+});
