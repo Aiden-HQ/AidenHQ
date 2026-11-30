@@ -82,6 +82,17 @@ function setup(o: { message?: string } = {}) {
 }
 
 describe("post-deploy watch", () => {
+  it("a rollback whose rebuild failed before anything started is no rollback: the deploy stays, the outage is raised", async () => {
+    const { p, st, store, engine, raised, deployed, ticks } = setup();
+    await deployed();
+    (p as unknown as { engine: unknown }).engine = { ...engine, rollback: async () => ({ sha: "v1", status: "build_failed", images: [] }) };
+    st.good.delete("v2");
+    st.failure = "health answered HTTP 500";
+    await ticks(4);
+    expect(store.lastDeploy("demo")).toMatchObject({ sha: "v2", status: "healthy" });
+    expect(store.goodDeploys("demo").find((g) => g.sha === "v2")?.disqualified).toBeTruthy();
+    expect(raised.at(-1)!.detail).toMatch(/could not be built, so v2 still runs/);
+  });
   it("rolls back only after consecutive app-side failures over five minutes, once, and says why", async () => {
     const { p, st, store, engine, raised, deployed, ticks } = setup();
     await deployed();

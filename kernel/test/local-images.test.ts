@@ -226,6 +226,7 @@ test("a local app context the commit doesn't have is the commit's build failure;
   const work = join(f.root, "work"), h = host(work, goodBox);
   const deps = { instanceDir: f.inst, commit: f.commit, workDir: work, store: join(f.root, "store"), call: h.call, docker: h.run };
   await assert.rejects(ensureContextImage({ module: "echo", service: "app-x-web", context: "modules/echo/nowhere", builder: BUILDER_IMAGE }, deps), (e: Error & { build?: boolean }) => e.build === true && /isn't a folder of commit/.test(e.message));
+  await assert.rejects(ensureContextImage({ module: "echo", service: "app-x-web", context: "modules/echo/service/Dockerfile", builder: BUILDER_IMAGE }, deps), (e: Error & { build?: boolean }) => e.build === true && /isn't a folder of commit/.test(e.message), "a file is no build context");
   const lost = async (args: string[]) => (args[0] === "wait" ? { exitCode: 1, stdout: "", stderr: "Error response from daemon: No such container" } : h.run(args));
   await assert.rejects(ensureContextImage({ module: "echo", service: "app-x-web", context: "modules/echo/service", builder: BUILDER_IMAGE }, { ...deps, docker: lost }), (e: Error & { build?: boolean }) => !e.build && /build box was lost/.test(e.message));
 });

@@ -939,10 +939,21 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // Settings: the kernel's and the modules' defaults, then the instance; required ones must end up set.
   const declaredSettings: [string, Obj][] = [["the kernel", KERNEL_SETTINGS], ...enabled.map((n): [string, Obj] => [n, all.get(n)!.def.settings ?? {}])];
   const rank = (who: string) => (who === "the kernel" ? 0 : all.get(who)?.tier === "official" ? 1 : 2);
+  // A declaration as one comparable value: maps by sorted keys, lists in order.
+  const sameShape = (v: unknown): string => JSON.stringify(v ?? null, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
   const settings: Obj = {};
   // A setting's default is its first declarer's: the kernel's, then the product's modules', then the others'. A module that
   // declares a setting again (to read it) never replaces its default, a spend limit's or a gate's included.
   const first = [...declaredSettings].sort(([a], [b]) => rank(a) - rank(b));
+  // Its rules too (values, bounds, required) are read from the first declaration the board and the kernel find: a module
+  // outside the product declares a kernel's or a product module's setting only exactly as they do (a fork's copy), never with
+  // another default, values, bounds or requirement.
+  const productSetting: Obj = {};
+  for (const [who, defs] of first) for (const [k, d] of Object.entries<Obj>(defs)) {
+    if (rank(who) < 2) (productSetting[k] ??= { who, defs: new Set<string>() }).defs.add(sameShape(d));
+    // A fork of an official module may keep that module's own declaration (productDef) as it is.
+    else if (productSetting[k] && !productSetting[k].defs.has(sameShape(d)) && !(Object.hasOwn(all.get(who)?.productDef?.settings ?? {}, k) && sameShape(all.get(who)!.productDef.settings[k]) === sameShape(d))) fail(`module ${who}: setting ${k} is ${productSetting[k].who === "the kernel" ? "the kernel's" : `module ${productSetting[k].who}'s`}: a module outside the product declares it only exactly as that does, or reads it without declaring it`);
+  }
   for (const [, defs] of first) for (const [k, d] of Object.entries(defs)) if (d && "default" in d && !(k in settings)) settings[k] = d.default;
   Object.assign(settings, instance.settings ?? {});
   spendGone(instance);
@@ -1221,7 +1232,10 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       // instance's for a local module (apps-mcp git.ts; its builds run in the build box, local-build.ts).
       const local = all.get(name)!.tier === "local";
       const pin = local ? instanceRevision : revision;
-      apps.push({ ...rest, path: relative(local ? instanceDir : productDir, join(root, app.path)), ...(untrusted ? { untrusted: true } : {}), module: name, ...(local ? { source: "instance" } : {}), ...(pin ? { pin } : {}) });
+      // An app's folder is its own module's: `path` stays inside the module's folder, never through a link out of it.
+      const modRoot = resolve(root), appDir = resolve(modRoot, String(app.path ?? "."));
+      if (!(appDir === modRoot || appDir.startsWith(modRoot + sep)) || (existsSync(appDir) && !(realpathSync(appDir) === realpathSync(modRoot) || realpathSync(appDir).startsWith(realpathSync(modRoot) + sep)))) fail(`app ${app.name}: path ${String(app.path)} is outside module ${name}'s folder`);
+      apps.push({ ...rest, path: relative(local ? instanceDir : productDir, appDir), ...(untrusted ? { untrusted: true } : {}), module: name, ...(local ? { source: "instance" } : {}), ...(pin ? { pin } : {}) });
     }
     // A secret is one module's own: two modules claiming one name would let either mount the other's.
     for (const sec of ownSecrets(def)) {
