@@ -25,6 +25,7 @@ import type { Fetch } from "./compiler/sources.ts";
 import { browseMarketplaces, checkout, forkBase, forksOf, hostFetch, marketplaceEntries, marketplacesOf, OFFICIAL, onFork, pinsOf, remoteModules, THIRD_PARTY, withLibrary } from "./compiler/sources.ts";
 import { effective } from "./compiler/release.ts";
 import { compilePoints } from "./compiler/points.ts";
+import { sourceSecret, warehouseWriters } from "./compiler/warehouse.ts";
 import { gateMode } from "../kernel/src/gates.ts";
 import { oldShape, validate as validateShip } from "../modules/ship/service/src/settings.ts";
 import { parseRepos } from "../kernel/sdk/src/maintained-repos.ts";
@@ -936,6 +937,8 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   // Module-owned points (spec §3.6): config/points/<owner>.json, one file for every module that defines any ({} when off).
   const compiled = compilePoints(enabledDefs, Object.fromEntries(enabled.map((n) => [n, all.get(n)!.root])));
   const points = Object.fromEntries([...all.values()].filter((m) => m.def.points).map((m) => [m.name, compiled[m.name] ?? {}]));
+  // Each source's writer service (warehouse.sources): compile wires its login and the warehouse's network (services.ts).
+  const writers = warehouseWriters(compiled.warehouse?.sources ?? [], enabledDefs, ownSecrets);
   const warnings: string[] = [];
 
   // Settings: the kernel's and the modules' defaults, then the instance; required ones must end up set.
@@ -1222,9 +1225,10 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
       if (secretOwner[sec] && secretOwner[sec] !== name) fail(`modules ${secretOwner[sec]} and ${name} both declare the secret ${sec}`);
       secretOwner[sec] = name;
     }
+    for (const schema of Object.values(writers[name] ?? {})) secretOwner[sourceSecret(schema)] = name;
     // Its compose services, generated from `services:` (no module compose); settings substituted as compose text (no $).
     const raw = all.get(name)!.def;
-    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, local: true, remoteMcp: join(productDir, "services/remote-mcp"), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, workDir, settings });
+    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, local: true, remoteMcp: join(productDir, "services/remote-mcp"), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, writes: writers[name], workDir, settings });
     serviceShares.push(...gen.shares);
     for (const [k, s] of Object.entries(gen.services) as [string, Obj][]) {
       if (k in (base.services ?? {})) fail(`module ${name}: its service ${k} has a root service's name`);
@@ -1660,7 +1664,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   // Secrets of channels the owner may not use: created empty when missing so compose starts (compile.ts).
   const optionalSecrets = enabled.flatMap((name) => all.get(name)!.def.optional_secrets ?? []);
   // Host-only tokens a module needs: created random when missing (compile.ts).
-  const generatedSecrets = [...KERNEL_DEFAULTS.generated_secrets, ...enabled.flatMap((name) => all.get(name)!.def.generated_secrets ?? [])];
+  const generatedSecrets = [...KERNEL_DEFAULTS.generated_secrets, ...enabled.flatMap((name) => all.get(name)!.def.generated_secrets ?? []), ...Object.values(writers).flatMap((w) => Object.values(w).map(sourceSecret))];
   validateImages(paperclip.agents); // image: an agent computer (module, local module or instance override)
   // Every agent's jobs run on an engine (after the overrides that may set it): its own `engine:`, else the one enabled engine
   // that runs in a computer (when several do, the one marked `default: true`).

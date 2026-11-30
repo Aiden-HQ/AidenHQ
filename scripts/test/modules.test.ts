@@ -192,6 +192,45 @@ test("H4: a module can't take another's network or service name (a link network'
   add("boardy", `services:\n  run:\n    board: { ${img} }\n`);
   assert.throws(() => compile(dir, finst(["boardy"])), /module boardy: the service name board is already a root service's/);
 });
+test("warehouse.sources: each writer gets its own login and the warehouse network; one module per schema", () => {
+  const dir = mkdtempSync(join(tmpdir(), "prod-"));
+  cpSync(join(here, "fixtures/mods"), dir, { recursive: true });
+  cpSync(join(here, "../../compose.yaml"), join(dir, "compose.yaml")); // the root `sources` network
+  const add = (name, yaml) => {
+    mkdirSync(join(dir, "modules", name), { recursive: true });
+    writeFileSync(join(dir, "modules", name, "module.yaml"), `name: ${name}\ndescription: ${name}\n${yaml}`);
+    const m = JSON.parse(readFileSync(join(dir, "modules/marketplace.json"), "utf8"));
+    m.plugins.push({ name, source: `./${name}` });
+    writeFileSync(join(dir, "modules/marketplace.json"), JSON.stringify(m));
+  };
+  add("warehouse", "points:\n  sources: { schema: schemas/sources.json }\n");
+  cpSync(join(here, "../../modules/warehouse/schemas"), join(dir, "modules/warehouse/schemas"), { recursive: true });
+  const img = `image: "example.com/acme/x:1@sha256:${"b".repeat(64)}"`;
+  const views = "about: src_alpha.items, views: [{ name: items, time: ingested_at }]";
+  add("alpha", `requires: [warehouse]\ncontributes:\n  warehouse.sources:\n    - { schema: src_alpha, writer: sync, ${views} }\nservices:\n  run:\n    sync: { ${img}, links: [] }\n    web: { ${img} }\n`);
+  add("beta", `requires: [warehouse]\ncontributes:\n  warehouse.sources:\n    - { schema: src_beta, writer: ingest, extensions: true }\nservices:\n  run:\n    ingest: { ${img} }\n`);
+  const r = compile(dir, finst(["warehouse", "alpha", "beta"]));
+  const sync = r.compose.services["alpha-sync"];
+  assert.equal(sync.environment.WAREHOUSE_PASSWORD_FILE, "/run/secrets/warehouse_src_alpha_password");
+  assert.deepEqual(sync.secrets, ["warehouse_src_alpha_password"]);
+  assert.ok("sources" in sync.networks);
+  assert.equal(sync.labels["aidenhq.links"], "sources"); // verify-security's isolation check allows the network
+  assert.equal(r.compose.services["alpha-web"].secrets, undefined);
+  assert.ok(!("sources" in r.compose.services["alpha-web"].networks));
+  assert.equal(r.compose.services["beta-ingest"].environment.WAREHOUSE_PASSWORD_FILE, "/run/secrets/warehouse_src_beta_password");
+  assert.ok(r.generatedSecrets.includes("warehouse_src_alpha_password") && r.generatedSecrets.includes("warehouse_src_beta_password"));
+  assert.deepEqual(r.points.warehouse.sources.map((s) => [s.schema, s.writer, s.module]), [["src_alpha", "sync", "alpha"], ["src_beta", "ingest", "beta"]]);
+  // The login is that one service's: another service of the module can't mount it, and no module declares one itself.
+  writeFileSync(join(dir, "modules/alpha/module.yaml"), readFileSync(join(dir, "modules/alpha/module.yaml"), "utf8").replace(`web: { ${img} }`, `web: { ${img}, env: { P: "\${secrets.warehouse_src_alpha_password}" } }`));
+  assert.throws(() => compile(dir, finst(["warehouse", "alpha"])), /secret warehouse_src_alpha_password isn't one of alpha's own/);
+  add("gamma", `requires: [warehouse]\ngenerated_secrets: [warehouse_src_gamma_password]\n`);
+  assert.throws(() => compile(dir, finst(["warehouse", "gamma"])), /module gamma declares warehouse_src_gamma_password: a source's login is compile's/);
+  // One module per schema; the writer is one of the module's own services.
+  add("copy", `requires: [warehouse]\ncontributes:\n  warehouse.sources:\n    - { schema: src_beta, writer: ingest }\nservices:\n  run:\n    ingest: { ${img} }\n`);
+  assert.throws(() => compile(dir, finst(["warehouse", "beta", "copy"])), /warehouse.sources: src_beta is contributed by both beta and copy: one module per schema/);
+  add("stray", `requires: [warehouse]\ncontributes:\n  warehouse.sources:\n    - { schema: src_stray, writer: alpha-sync }\n`);
+  assert.throws(() => compile(dir, finst(["warehouse", "stray"])), /module stray: warehouse.sources src_stray: writer alpha-sync is not one of its services/);
+});
 test("legacy lists stay closed: links, root secrets and host variables may only shrink", () => {
   const was = {
     links: { "owner-channel": ["board", "paperclip", "sources"], monitoring: ["board"], tasks: ["backplane"], meetings: ["backplane", "sources"], google: ["board", "sources"], jira: ["board", "sources"], hubspot: ["board", "sources"], glean: ["board"], grafana: ["board"], clickhouse: ["board"], github: ["board", "sources"], primer: ["board"], slack: ["board"], security: ["paperclip", "sources"] },
