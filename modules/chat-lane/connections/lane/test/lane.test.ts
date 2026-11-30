@@ -278,13 +278,19 @@ describe("fast chat lane", () => {
     const store = openLaneStore(":memory:");
     const m = memChat();
     const created: string[] = [];
-    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [{ type: "function", function: { name: "task_create", parameters: { type: "object" } } }], call: async (_a, name) => (created.push(name), '{"ok":true}') }, telegram: async () => {} });
+    const sent: { key: string; answers?: string; firstFor?: string }[] = [];
+    const chat: Chat = { ...m.chat, reply: async (a, key, text, a1, a2) => { sent.push({ key, answers: a1, firstFor: a2 }); return m.chat.reply(a, key, text, a1, a2); } };
+    const lane = makeLane({ memory: async () => "", store, chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [{ type: "function", function: { name: "task_create", parameters: { type: "object" } } }], call: async (_a, name) => (created.push(name), '{"ok":true}') }, telegram: async () => {} });
     m.owner("research the market");
     await lane.poke("aria").catch(() => {});
     expect(created).toEqual(["task_create"]);
     expect(store.owesContinue("aria")).toBe(false); // no continuation: it would file the task again
     expect(store.due("task", Date.now() + 3600_000 * 24)).toHaveLength(1); // the stall notice tracks the task
     expect(m.texts().at(-1)).toMatch(/^On it/);
+    // The post-filing acknowledgement is not the answer: it times the first reply with `firstFor`, so the board's `ask` keeps
+    // waiting for the background task's chat_send instead of returning "On it".
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ answers: undefined, firstFor: "c1" });
   });
 
 });

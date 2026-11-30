@@ -1231,9 +1231,15 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
           // The re-run is cap-checked and sized like a new call, in the call's own periods, with the discarded attempt's cost
           // counted (refused: this attempt goes to the caller and settles on the call's own row). The discarded attempt keeps
           // its own row with the token counts it reported: free `stream_error` when it failed in-band; one that just ended
-          // before any output may be billed, so it holds the input estimate as `unsettled`, trued up from its generation.
+          // before any output may be billed, so it holds the input estimate as `unsettled` and, when its stream named a
+          // generation, is trued up from that. Without a generation id nothing reconciles what the provider charged, so it
+          // keeps the whole reservation (as the final attempt's `settle` does), never the input estimate alone.
           const held = `gw:${randomUUID()}`;
-          const billable = failed === NO_OUTPUT, spent = billable ? inUsd : 0;
+          const billable = failed === NO_OUTPUT;
+          // A generation id is what a true-up reconciles the cut against; without one the whole reservation stays (as the
+          // final attempt's settle does), so the re-run is sized against it too.
+          const g = billable ? genOf(up, peeked?.text ?? "") : "";
+          const spent = billable ? (g ? inUsd : hold) : 0;
           const again = rehold(who, t0, id, held, body.model, spent, inUsd, price.out / 1e6, Math.min(price.max_output, ...asked), floor);
           if (!("usd" in again)) break;
           hold = again.usd;
@@ -1243,7 +1249,6 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
           const tk = usageTap(true);
           tk.feed(peeked?.text ?? "");
           const ku = tk.done();
-          const g = billable ? genOf(up, peeked?.text ?? "") : "";
           q.settle.run(held, new Date(now()).toISOString(), String(body.model).slice(0, 120), ku?.input ?? 0, ku?.cached ?? 0, ku?.output ?? 0, spent, now() - t0, billable ? "unsettled" : "stream_error", g || null, held);
         }
         const after = retryAfterMs(up?.headers.get("retry-after") ?? null, now());

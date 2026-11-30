@@ -149,7 +149,9 @@ export function makeLane(d: LaneDeps) {
     else if (x.wake === undefined) d.store.settleAsk(x.agent.key, x.ask, now());
     d.store.owe(x.agent.key, "task", x.ask, now() + TASK_GRACE_MS, now(), undefined, x.filed);
     if (!x.first) d.store.firstSent(x.turnId, now());
-    await send(x.agent, `t${x.turnId}${x.first ? "" : "-ack"}`, ACK, x.telegram, x.answered); // first: this is the turn's only post; else its "on it" never posted
+    // The acknowledgement is not the answer: it carries `firstFor` (the owner comment, for the kernel's first-reply timing only),
+    // never `answers`, so the board's `ask` keeps waiting for the background task's chat_send. `first`: this is the turn's only post.
+    await send(x.agent, `t${x.turnId}${x.first ? "" : "-ack"}`, ACK, x.telegram, undefined, x.answered);
     d.log.warn({ agent: x.agent.key, task: x.filed }, "lane turn failed after its task was filed");
   }
 

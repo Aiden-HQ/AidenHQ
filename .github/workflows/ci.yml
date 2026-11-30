@@ -270,6 +270,7 @@ jobs:
     outputs:
       dockerfiles: ${{ steps.find.outputs.dockerfiles }}
       services: ${{ steps.find.outputs.services }}
+      contexts: ${{ steps.find.outputs.contexts }}
       tests: ${{ steps.tests.outputs.tests }}
       packages: ${{ steps.tests.outputs.packages }}
       modules: ${{ steps.tests.outputs.modules }}
@@ -394,27 +395,39 @@ jobs:
           fi
           changed=$(git diff --name-only "$base" "$HEAD_SHA")
           found=""
+          contexts=""
           # A computer image's named build contexts (scripts/computers.ts COMPUTER_CONTEXTS) are part of its build: a dependency file
-          # under a context root selects that image's Dockerfile too. One "<Dockerfile> <dir>" line each, read from this commit.
+          # under a context root selects that image's Dockerfile too. One "<Dockerfile> <name> <dir>" line each, read from this
+          # commit; the scan step takes the same mapping (the `contexts` output) as its --context arguments, so selection and scan
+          # never disagree about where a context lives.
           ctx=$(node --input-type=module -e '
             const { COMPUTER_CONTEXTS } = await import("./scripts/computers.ts");
-            for (const [image, dirs] of Object.entries(COMPUTER_CONTEXTS)) for (const dir of Object.values(dirs)) console.log(`services/computer/images/${image}/Dockerfile ${dir}`);
+            for (const [image, dirs] of Object.entries(COMPUTER_CONTEXTS)) for (const [name, dir] of Object.entries(dirs)) console.log(`services/computer/images/${image}/Dockerfile ${name} ${dir}`);
           ') || exit 1
           while IFS= read -r -d '' df; do
             # A path with whitespace would split in DOCKERFILES, one starting with - could pass for an option: refuse both.
             case "$df" in *[[:space:]]*|-*) echo "::error::Dockerfile path $(printf '%q' "$df") has whitespace or starts with -"; exit 1 ;; esac
             d=$(dirname "$df"); prefix=""; [ "$d" = . ] || prefix="$d/"
-            roots=("$prefix")
-            while read -r cdf cdir; do if [ "$cdf" = "$df" ]; then roots+=("$cdir/"); fi; done <<< "$ctx"
+            roots=("$prefix"); mine=""
+            while read -r cdf cname cdir; do
+              if [ "$cdf" != "$df" ]; then continue; fi
+              # Each is one `--context <Dockerfile>:<name>=<dir>` argv word: refuse a name or path that would split or pass for an option.
+              case "$cname" in ""|*[!A-Za-z0-9_.-]*) echo "::error::context name $(printf '%q' "$cname") is not a plain name"; exit 1 ;; esac
+              case "$cdir" in ""|*[[:space:]]*|-*) echo "::error::context dir $(printf '%q' "$cdir") has whitespace or starts with -"; exit 1 ;; esac
+              roots+=("$cdir/"); mine="$mine $cdf:$cname=$cdir"
+            done <<< "$ctx"
+            selected=""
             while IFS= read -r f; do
               hit=""
               for r in "${roots[@]}"; do case "$f" in "$r"*) hit=1 ;; esac; done
               if [ -z "$hit" ]; then continue; fi
               case "${f##*/}" in
                 [Dd]ockerfile*|[Cc]ontainerfile*|*.dockerfile|.dockerignore|package.json|bun.lock|bunfig.toml|package-lock.json|npm-shrinkwrap.json|yarn.lock|pnpm-lock.yaml|requirements*.txt|poetry.lock|Pipfile.lock|uv.lock|go.mod|go.sum|Cargo.lock|Gemfile.lock)
-                  found="$found $df"; break ;;
+                  found="$found $df"; selected=1; break ;;
               esac
             done <<< "$changed"
+            # A selected image's contexts go to the scan with it (the same mapping selection just read); one not selected needs none.
+            [ -n "$selected" ] && contexts="$contexts$mine"
           done < <(git ls-files -z | grep -izE '(^|/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$' | grep -zvE '\.(m?[jt]s|json|md|ya?ml|sh|dockerignore)$')
           # A module's service image is pinned in its manifest (modules/<name>/module.yaml, services.run.<service>.image), not
           # in a Dockerfile, so a module.yaml-only change would select nothing. The service images whose ref changes between
@@ -448,8 +461,10 @@ jobs:
           ') || exit 1
           echo "Images to scan:${found:- none}"
           echo "Service images to scan:${services:- none}"
+          echo "Named build contexts:${contexts:- none}"
           echo "dockerfiles=${found# }" >> "$GITHUB_OUTPUT"
           echo "services=$services" >> "$GITHUB_OUTPUT"
+          echo "contexts=${contexts# }" >> "$GITHUB_OUTPUT"
 
   # The monitoring rules (promtool, in a docker image), beside the test jobs: the pull takes longer than most suites.
   promtool:
@@ -610,6 +625,7 @@ jobs:
     env:
       DOCKERFILES: ${{ needs.checks.outputs.dockerfiles }}
       SERVICES: ${{ needs.checks.outputs.services }}
+      CONTEXTS: ${{ needs.checks.outputs.contexts }}
       PR_BASE: ${{ github.event.pull_request.base.sha }}
       PUSH_BEFORE: ${{ github.event.before }}
     steps:
@@ -652,11 +668,16 @@ jobs:
           # Likewise a base whose scanner predates --advisory scans without it: its findings still fail the job there, as
           # they did before this flag, and the first PR after the flag lands gets the advisory behaviour.
           grep -q -- '--advisory' "$RUNNER_TEMP/image-scan.ts" && advisory=(--advisory) || advisory=()
-          # The computer images' named build contexts (scripts/computers.ts COMPUTER_CONTEXTS): files of this checkout, not images. A base
+          # The computer images' named build contexts (scripts/computers.ts COMPUTER_CONTEXTS): files of this checkout, not images.
+          # They are the find step's own mapping (its `contexts` output), so the scan reads the same paths the selection did. A base
           # whose scanner predates --context can't read a Dockerfile that names one (the first change after the flag lands is scanned).
           contexts=()
-          df=services/computer/images/agent-base/Dockerfile # = scripts/computers.ts COMPUTER_CONTEXTS (read from the base, so literal here)
-          grep -q -- '--context' "$RUNNER_TEMP/image-scan.ts" && contexts=(--context "$df:design-system=modules/apps-platform/design-system" --context "$df:app-starter=modules/apps-platform/starter" --context "$df:design-eval=modules/design/eval")
+          set -f # CONTEXTS is split on spaces below, never globbed
+          if grep -q -- '--context' "$RUNNER_TEMP/image-scan.ts"; then
+            for entry in $CONTEXTS; do contexts+=(--context "$entry"); done
+          elif [ -n "$CONTEXTS" ]; then
+            echo "::warning::the base commit's scanner predates --context: its named build contexts are not scanned; the first change after it lands is"
+          fi
           # Likewise a base whose scanner predates --service-image: its scan is the Dockerfile one, and the service image is
           # scanned from the first change after the scanner that reads it lands (the same rule as --accepted).
           if [ -n "$SERVICES" ] && ! grep -q -- '--service-image' "$RUNNER_TEMP/image-scan.ts"; then
@@ -665,9 +686,8 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/grype-db"
           # The computer images build FROM each other (an ARG default: session on engineer, engineer on agent-base, agent-base on the browser
-          # image): each scanned through its own Dockerfile, never pulled from a registry image of the same name. DOCKERFILES is split on spaces, never globbed (set -f); the
+          # image): each scanned through its own Dockerfile, never pulled from a registry image of the same name. DOCKERFILES is split on spaces, never globbed (set -f above); the
           # find step refused any path with whitespace or a leading -, and -- ends the options.
-          set -f
           # SERVICES is a module's changed service images (services.run.<service>.image), each a digest-pinned ref the find step
           # already grammar-checked; split on spaces like DOCKERFILES and passed one --service-image each, so a ref is one argv word.
           service_args=()

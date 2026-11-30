@@ -551,6 +551,17 @@ test("gateway: an answer that failed before any output is re-run once when its e
   assert.deepEqual(rows.map((x) => x.status), ["ok", "unsettled"]);
   assert.equal(rows[1].cost_usd, Math.ceil(JSON.stringify(rig.body).length / 3) / 1e6); // the input estimate at $1 a million
 
+  // The same attempt with no generation id: nothing reconciles what the provider charged, so the discarded attempt keeps its
+  // whole reservation (not the input estimate), and the re-run is sized against that.
+  rig.fresh();
+  rig.answers = [streamed(sse([])), streamed(completed)];
+  assert.match((await rig.call()).text, /response\.completed/);
+  assert.equal(rig.posts, 2);
+  const noGen = rig.rows(); // the call's own row, then the discarded attempt's
+  assert.deepEqual(noGen.map((x) => x.status), ["ok", "unsettled"]);
+  const input = Math.ceil(JSON.stringify(rig.body).length / 3) / 1e6; // the input estimate at $1 a million
+  assert.ok(noGen[1].cost_usd > input + 0.003, `${noGen[1].cost_usd} vs input ${input}`); // the output hold is kept too
+
   // Keep-alives past the first-output wait (a quarter of the idle cut here): passed through as they come, and still billed.
   rig.fresh();
   rig.answers = [(res) => { res.writeHead(200, { "content-type": "text/event-stream" }); res.write(": OPENROUTER PROCESSING\n\n"); setTimeout(() => res.end(completed), 150); }];
