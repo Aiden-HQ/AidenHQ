@@ -903,7 +903,18 @@ export class Maintainer {
         if (!mayHaveApplied(e) && noteObj) noteObj.ownReopens!--;
         throw e;
       }
-      const res = await patch({ state: "closed", state_reason: wanted }, "closed");
+      // The reopen has landed by now: a refused, rate-limited or unanswered close leaves the issue open (or, when the answer was
+      // lost or a gateway's 5xx, open unless that close landed). Say so, or the caller reads a failed close and never learns the
+      // previously closed issue is now open.
+      let res: Awaited<ReturnType<typeof patch>>;
+      try {
+        res = await patch({ state: "closed", state_reason: wanted }, "closed");
+      } catch (e) {
+        const now = mayHaveApplied(e) ? "the issue is open unless that close landed" : "the issue is open now";
+        const said = `this call reopened ${r.repo}#${number} before that close: ${now}`;
+        if (e instanceof GitHubNeed) throw new GitHubNeed(e.need, `${e.message}. ${said}`);
+        throw Object.assign(new Error(`${(e as Error).message}. ${said}`), mayHaveApplied(e) ? { mayHaveApplied: true } : {});
+      }
       if (res.body.state_reason !== wanted)
         throw new Error(`GitHub answered the close of ${r.repo}#${number} as ${JSON.stringify(res.body.state_reason ?? null)}, not the requested ${JSON.stringify(wanted)}, after reopening it${url ? `. ${reset(state)}` : ""}`);
       // The comment is this call's own GitHub object whether it posted it or reused it: the kernel records it for provenance.
