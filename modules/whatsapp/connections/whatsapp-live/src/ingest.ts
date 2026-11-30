@@ -1,9 +1,10 @@
-// Ingest: every kept wa event commits, in one SQLite transaction, its warehouse rows, its kernel event (or its Aiden-chat
-// delivery) and the dedupe guard into a local outbox; the caller (wa.ts) acknowledges the event to WhatsApp only after this
+// Ingest: every kept wa event commits, in one SQLite transaction, its warehouse rows, its kernel event (a new message, a history
+// one, an edit, a delete; or its Aiden-chat delivery) and the dedupe guard into a local outbox; the caller (wa.ts) acknowledges the event to WhatsApp only after this
 // returns, so WhatsApp redelivers anything lost in a crash. Three drains then empty the outbox into idempotent sinks (keyed
-// warehouse upserts, the kernel's event ids, the owner-message and decide routes' keys), so a crash never loses or double-fires a message.
+// warehouse upserts, the kernel's log in batches by event id, the owner-message and decide routes' keys), so a crash never loses or double-fires a message.
 // Nothing here marks anything read: wa has no call for it.
 import type { Logger } from "pino";
+import { sendEvents } from "./aidenhq-sdk/event-send.js";
 import { classify, dropped, kindOf, memberIds, stripDevice, storesChat, type Aliases, type Excluded, type Me, type Msg } from "./filter.js";
 import type { Kernel, SourceEvent } from "./kernel.js";
 import { messageRow, reactionRow, userRow, tombstone, editedRow, DDL, writeRow, type StoredMessage, type WarehouseItem } from "./sources.js";
@@ -26,7 +27,7 @@ export interface Ingest {
   markAgentSend(chat: string, id: string): void;
   startDrains(o: { warehouse: SourceStore | undefined; kernel: Kernel; owner: (payload: any) => Promise<void> }): void;
   /** Delivers everything queued, then returns; throws on the first failed delivery (it stays queued). */
-  drain(o: { warehouse: SourceStore | undefined; kernel: Pick<Kernel, "event">; owner?: (payload: any) => Promise<void> }): Promise<void>;
+  drain(o: { warehouse: SourceStore | undefined; kernel: Pick<Kernel, "events">; owner?: (payload: any) => Promise<void> }): Promise<void>;
   /** The history sync's state, for the setup card. */
   historyLine(): string | undefined;
   stop(): void;
@@ -60,6 +61,8 @@ export function createIngest(o: {
     revoke: db.prepare(`UPDATE message SET text = NULL, deleted = 1 WHERE chat = ? AND id = ?`),
     outbox: db.prepare(`INSERT INTO outbox (target, payload, created_at) VALUES (?, ?, ?)`),
     next: db.prepare(`SELECT seq, payload FROM outbox WHERE target = ? AND dead = 0 ORDER BY seq LIMIT 100`),
+    nextEvents: db.prepare(`SELECT seq, payload FROM outbox WHERE target = 'kernel' AND dead = 0 ORDER BY seq LIMIT 500`),
+    chatJids: db.prepare(`SELECT jid FROM chat`),
     done: db.prepare(`DELETE FROM outbox WHERE seq = ?`),
     dead: db.prepare(`UPDATE outbox SET dead = 1 WHERE seq = ?`),
     agentSent: db.prepare(`SELECT 1 FROM agent_sent WHERE chat = ? AND id = ?`),
@@ -150,7 +153,12 @@ export function createIngest(o: {
     if (d.reaction) return changeRow(chat, d.reaction.target, { t: "reaction", row: reactionRow(chat, d.reaction.target, canon(d.sender), d.reaction.emoji) });
     if (d.is_revoke && d.revoke_target) {
       if (!isIngested(chat, d.revoke_target)) return false;
-      return store.tx(() => (q.revoke.run(chat, d.revoke_target!), pushRow({ t: "tombstone", row: tombstone(chat, d.revoke_target!), alt: aliases.lidsOf(chat) }), true));
+      return store.tx(() => {
+        q.revoke.run(chat, d.revoke_target!);
+        pushRow({ t: "tombstone", row: tombstone(chat, d.revoke_target!), alt: aliases.lidsOf(chat) });
+        push("kernel", { connection: "whatsapp_account", resource: chat, id: `${chat}:${d.revoke_target}:deleted`, kind: "message", object: `${chat}:${d.revoke_target}`, deleted: true } satisfies SourceEvent);
+        return true;
+      });
     }
     if (d.is_edit && d.edit_target) {
       if (!isIngested(chat, d.edit_target)) return false;
@@ -159,6 +167,9 @@ export function createIngest(o: {
         // A stale edit, or one to a revoked message, changes nothing here and must not reach the warehouse either.
         if (!q.edit.run(text, d.ts, chat, d.edit_target, d.ts).changes) return false;
         pushRow({ t: "message", row: editedRow(chat, d.edit_target!, text, d.ts) });
+        // Its revision is the edit's own timestamp: a redelivered edit is the same event, a later one another.
+        const shown = text ?? "";
+        push("kernel", { connection: "whatsapp_account", resource: chat, id: `${chat}:${d.edit_target}:edit:${d.ts}`, kind: "message", object: `${chat}:${d.edit_target}`, revision: String(d.ts), text: shown.slice(0, 2000), ...(shown.length > 2000 ? { truncated: true } : {}) } satisfies SourceEvent);
         return true;
       });
     }
@@ -173,7 +184,7 @@ export function createIngest(o: {
     const verdict = classify({ ...d, chat }, {
       chat: { jid: chat, kind, muted: muted(c) }, owner: own, excluded: settings.exclude, canon,
       isOwnMessage: (ch, id) => isIngested(ch, id)?.outgoing === 1,
-      agentSent: byAgent, history, summoned: !!q.summoned.get(chat, now()),
+      agentSent: byAgent, summoned: !!q.summoned.get(chat, now()),
     });
     if (!verdict.store) return false;
     const quoted = d.quoted_id || null;
@@ -197,7 +208,7 @@ export function createIngest(o: {
           connection: "whatsapp_account", resource: chat, id: `${chat}:${d.id}`, kind: "message", author: sender,
           text: shown.slice(0, 2000), ...(shown.length > 2000 ? { truncated: true } : {}),
           from_owner: d.from_me && !d.forwarded, labels: verdict.labels,
-          data: { chat_type: kind, mentions_me: verdict.mentions_me, replies_to_me: verdict.replies_to_me, outgoing: d.from_me && !d.forwarded, ...(thread ? { thread } : {}) },
+          data: { chat_type: kind, mentions_me: verdict.mentions_me, replies_to_me: verdict.replies_to_me, outgoing: d.from_me && !d.forwarded, ...(thread ? { thread } : {}), ...(history ? { backfill: true } : {}) },
         };
         push("kernel", e);
       }
@@ -207,7 +218,7 @@ export function createIngest(o: {
     return kept;
   }
 
-  /** A non-message change to a message we hold: rows only, never an event. */
+  /** A change to a message we hold that is no event (a reaction): its row only. */
   function changeRow(chat: string, id: string, item: WarehouseItem): boolean {
     if (!isIngested(chat, id)) return false;
     store.tx(() => pushRow(item));
@@ -290,12 +301,32 @@ export function createIngest(o: {
       }
     }
   }
+  /** The kernel target, in batches: a row leaves only when the kernel answered for its event (a refusal sets it aside, reported). */
+  async function drainKernel(kernel: Pick<Kernel, "events">): Promise<number> {
+    // The chats stored are the scope the owner approved; stated when it changes, tried again on the next pass when it failed.
+    await kernel.events.scope((q.chatJids.all() as { jid: string }[]).map((r) => r.jid));
+    let n = 0;
+    for (;;) {
+      const rows = q.nextEvents.all() as { seq: number; payload: string }[];
+      if (!rows.length || stopped) return n;
+      const events = rows.map((r) => JSON.parse(r.payload) as SourceEvent);
+      const seqs = new Map<string, number[]>();
+      rows.forEach((r, i) => seqs.set(events[i]!.id, [...(seqs.get(events[i]!.id) ?? []), r.seq]));
+      const r = await sendEvents(kernel.events.post, events);
+      for (const id of r.sent) for (const seq of seqs.get(id) ?? []) { q.done.run(seq); n++; }
+      for (const x of r.refused) {
+        log.error({ id: x.id, why: x.why.slice(0, 200) }, "the kernel's log refused an event; set aside");
+        for (const seq of seqs.get(x.id) ?? []) { q.dead.run(seq); n++; }
+      }
+      if (r.sent.length + r.refused.length < events.length) throw Object.assign(new Error("the kernel did not take the events yet"), { retryAfterMs: r.retryAfterMs });
+    }
+  }
   const toWarehouse = (wh: SourceStore) => async (item: WarehouseItem) => {
     await wh.migrate(DDL);
     await writeRow(wh, item);
   };
 
-  function loop(target: "warehouse" | "kernel" | "owner", deliver: () => ((p: any) => Promise<void>) | undefined) {
+  function loop(target: "warehouse" | "kernel" | "owner", drain: () => (() => Promise<number>) | undefined) {
     let backoff = 1000;
     const sleep = (ms: number, wakeable = false) =>
       new Promise<void>((resolve) => {
@@ -311,18 +342,18 @@ export function createIngest(o: {
       });
     void (async () => {
       while (!stopped) {
-        const d = deliver();
+        const d = drain();
         if (!d) {
           await sleep(60_000);
           continue;
         }
         try {
-          const n = await drainTarget(target, d);
+          const n = await d();
           backoff = 1000;
           if (!n) await sleep(1000, true);
         } catch (err) {
           log.warn({ target, err: String((err as Error).message ?? err).slice(0, 300) }, "outbox delivery failed; retrying");
-          await sleep(backoff);
+          await sleep(Math.max(backoff, (err as { retryAfterMs?: number }).retryAfterMs ?? 0));
           backoff = Math.min(backoff * 2, 60_000);
         }
       }
@@ -338,14 +369,15 @@ export function createIngest(o: {
       let wh = warehouse;
       loop("warehouse", () => {
         wh ??= SourceStore.fromEnv("whatsapp");
-        return wh ? toWarehouse(wh) : undefined;
+        const sink = wh;
+        return sink ? () => drainTarget("warehouse", toWarehouse(sink)) : undefined;
       });
-      loop("kernel", () => (e: SourceEvent) => kernel.event(e));
-      loop("owner", () => deliverOwner);
+      loop("kernel", () => () => drainKernel(kernel));
+      loop("owner", () => () => drainTarget("owner", deliverOwner));
     },
     async drain({ warehouse, kernel, owner: deliverOwner }) {
       if (warehouse) await drainTarget("warehouse", toWarehouse(warehouse));
-      await drainTarget("kernel", (e: SourceEvent) => kernel.event(e));
+      await drainKernel(kernel);
       if (deliverOwner) await drainTarget("owner", deliverOwner);
     },
     historyLine: () => (typeof progress === "number" ? `syncing, ${Math.round(progress)}%` : progress === undefined ? undefined : "synced"),

@@ -33,11 +33,15 @@ export function scriptedWa(answers: Partial<Record<WaCall, (args: any) => any>> 
 
 export function fakeKernel() {
   const events: SourceEvent[] = [];
+  const scopes: string[][] = [];
   const owner: { text: string; task?: string }[] = [];
   const decided: string[] = [];
   const cards = new Map<string, any>();
   const kernel: Kernel = {
-    event: async (e) => void events.push(e),
+    events: {
+      post: async ({ events: batch }) => ({ status: 200, json: { results: batch.map((e) => (events.some((x) => x.id === e.id) ? { id: e.id, duplicate: true } : (events.push(e as unknown as SourceEvent), { id: e.id, seq: events.length }))) } }),
+      scope: async (r) => void scopes.push(r as string[]),
+    },
     notify: async () => undefined,
     need: async () => undefined,
     card: async (id) => cards.get(id),
@@ -46,7 +50,7 @@ export function fakeKernel() {
     releaseAnswer: async () => undefined,
     ownerMessage: async (m) => void owner.push({ text: m.text, ...(m.task ? { task: m.task } : {}) }),
   };
-  return { kernel, events, owner, decided, cards };
+  return { kernel, events, scopes, owner, decided, cards };
 }
 
 /** The whole service wired in process: store, aliases, ingest, channel, a scripted wa and a fake kernel. */
