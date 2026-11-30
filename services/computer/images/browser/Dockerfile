@@ -42,13 +42,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local /usr/local
 RUN npm i -g agent-browser@0.41.2 && npm cache clean --force
-# Chrome for Testing 157.0.8103.78 (2026-11-11, critical CVE fixes; supply-chain exception), checksummed, readable by every uid. ops/vm/setup.sh installs the same build
-# on the host for Engineer jobs: move both together.
+# Chrome for Testing 158.0.8127.88 (2026-11-23, fixes critical CVE-2026-134401: a crafted page could run code outside the
+# sandbox), checksummed, readable by every uid. ops/vm/setup.sh installs the same build on the host for Engineer jobs:
+# move both together.
 RUN case "$(dpkg --print-architecture)" in \
-      amd64) cft=linux64 sum=9223832977a13db3646201b1341c1f9cf08afa3ceae92540116d7b0c062364fb ;; \
-      arm64) cft=linux-arm64 sum=f354d666822a11d8fe99e923c44be77dd226fab2750c5b5947e6318818bf10f1 ;; \
+      amd64) cft=linux64 sum=59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e ;; \
+      arm64) cft=linux-arm64 sum=91669b5de79af808d498037dd974e4b09461776a1b5240b3bb656abd17e5d3ab ;; \
     esac \
-    && curl -fsSLo /tmp/chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/157.0.8103.78/$cft/chrome-$cft.zip" \
+    && curl -fsSLo /tmp/chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/$cft/chrome-$cft.zip" \
     && echo "$sum  /tmp/chrome.zip" | sha256sum -c - \
     && unzip -q /tmp/chrome.zip -d /tmp && mv "/tmp/chrome-$cft" /opt/chrome && rm /tmp/chrome.zip \
     && chmod -R a+rX /opt/chrome && /opt/chrome/chrome --version
