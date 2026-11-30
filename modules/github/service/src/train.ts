@@ -294,6 +294,8 @@ export function createReleaseTrain(o: TrainOptions) {
       // A bump whose task this process never had in hand is still settled: before the train decides whether it has work at all.
       await sweep(flown);
       await settleOrphan(s);
+      // Signed out: what is already filed settles above (kernel only); nothing is fetched from GitHub or filed until it is connected again.
+      if (o.connected && !o.connected()) return;
       const instance = await (instanceText ?? refresh());
       // An instance that installs releases (a `release:` key) is the kernel's updater's: the train stays idle.
       if (pinOwner(instance ?? "") !== "train") return;
@@ -337,8 +339,7 @@ export function createReleaseTrain(o: TrainOptions) {
     refresh: (at?: string) => refresh(at).then(() => undefined),
     start(everyMs = 60_000) {
       let busy = false;
-      // Signed out: nothing is fetched or filed until GitHub is connected again.
-      const tick = () => { if (busy || (o.connected && !o.connected())) return; busy = true; step().catch((e: Error) => log("release train step failed", { err: e.message.slice(0, 300) })).finally(() => { busy = false; }); };
+      const tick = () => { if (busy) return; busy = true; step().catch((e: Error) => log("release train step failed", { err: e.message.slice(0, 300) })).finally(() => { busy = false; }); };
       setInterval(tick, everyMs).unref();
       tick();
     },
