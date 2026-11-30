@@ -403,6 +403,8 @@ const PATHS: Record<string, (ch: Change, localOf: LocalOf) => string[]> = {
   module: () => ["instance.yaml"],
   routine: () => ["instance.yaml"],
   pin: () => ["instance.yaml"],
+  // Only the Library's own plan writes it (libraryPlan); checkTyped has no case for it, so no typed change files it.
+  images: () => ["instance.yaml"],
   marketplace: () => ["instance.yaml"],
   grants: () => ["instance.yaml"],
   rules: (ch, localOf) => [localOf(ch.agent) ? `modules/${localOf(ch.agent)}/agents/${ch.agent}/AGENTS.md` : `agents/${ch.agent}.md`],

@@ -3,12 +3,14 @@
 // it would install moved since his dialog read the plan, and otherwise written on that base and filed as his own save.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { compile } from "../../scripts/modules.ts";
+import { imageChanges } from "../../scripts/compiler/authority.ts";
 import { createSettingsChanges } from "../src/settings-change.ts";
 
 const mods = join(dirname(fileURLToPath(import.meta.url)), "../../scripts/test/fixtures/mods");
@@ -81,4 +83,62 @@ test("a required setting instance.yaml already sets is not asked again", async (
   assert.deepEqual([asked.needsSettings, asked.settingsNeeded.map((x: any) => x.key)], [true, ["digest_days"]]);
   const plan = (await sc.libraryPlan("digest", { digest_days: 2 })) as any;
   assert.deepEqual([plan.needsSettings, plan.settingsNeeded.map((x: any) => x.key)], [undefined, ["digest_days"]]);
+});
+
+test("a marketplace module's services: the plan names each image digest the box built, the install saves it, and another build needs a fresh save", async () => {
+  process.env.AIDENHQ_SOURCES_DIR = mkdtempSync(join(tmpdir(), "sources-"));
+  // A marketplace holding `notes`, whose service builds from its own folder.
+  const mkt = mkdtempSync(join(tmpdir(), "mkt-"));
+  const git = (...a: string[]) => execFileSync("git", ["-C", mkt, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" }).trim();
+  mkdirSync(join(mkt, "notes/web"), { recursive: true });
+  writeFileSync(join(mkt, "notes/module.yaml"), YAML.stringify({ name: "notes", description: "Notes", services: { run: { web: { build: "./web", port: 8080 } } } }));
+  writeFileSync(join(mkt, "notes/web/Dockerfile"), `FROM node:24.22.3-bookworm-slim@sha256:${"d".repeat(64)}\nCOPY . /app\n`);
+  writeFileSync(join(mkt, "marketplace.json"), JSON.stringify({ name: "acme", plugins: [{ name: "notes", source: "./notes" }] }));
+  git("init", "-q"); git("add", "."); git("commit", "-qm", "notes");
+  const sha = git("rev-parse", "HEAD");
+  const product = mkdtempSync(join(tmpdir(), "product-"));
+  cpSync(mods, product, { recursive: true });
+  const inst = mkdtempSync(join(tmpdir(), "inst-"));
+  writeFileSync(join(inst, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: ["core"], marketplaces: [{ name: "acme", source: { source: "url", url: mkt }, sha }], settings: { timezone: "UTC", owner_name: "Sam", owner_email: "me@example.com" } }));
+  mkdirSync(join(inst, "agents"));
+  const config = mkdtempSync(join(tmpdir(), "config-"));
+  const live = compile(product, inst, { browse: true });
+  writeFileSync(join(config, "paperclip.yaml"), YAML.stringify(live.paperclip));
+  writeFileSync(join(config, "modules.json"), JSON.stringify(live.catalog));
+  // The build box, stood in: each image's digest by tag; a rebuild comes out as another image.
+  let built = `sha256:${"a".repeat(64)}`;
+  const written: { files: Record<string, string | null> }[] = [];
+  const sc = createSettingsChanges({
+    product, configDir: config, instanceRepo: () => "local/acme-instance",
+    main: async () => ({ base: "b".repeat(40), texts: new Map() }), tree: async (_b, to) => cpSync(inst, to, { recursive: true }),
+    task: async (id) => ({ id, identifier: "WOR-1", createdByUserId: "owner", labels: [{ name: "settings-change" }], status: "todo" }), owner: async () => "owner", filed: () => false,
+    write: async (w) => (written.push(w as never), { sha: "c".repeat(40) }),
+    file: async () => ({ id: "k-1", tier: 2, state: "approved" }),
+    credentialAccount: async () => "acct-1",
+    images: async (plan) => Object.fromEntries(plan.builds.map((b) => [b.tag, built])),
+  });
+  const plan = (await sc.libraryPlan("notes@acme")) as any;
+  assert.equal(plan.authority.lines[0].class, "serious");
+  assert.equal(plan.authority.lines[0].text, `service web: runs image ${built}, built in a build box from its commit ${sha.slice(0, 12)}`);
+  // Built again before the save, it is another image: the save of what the owner read is refused (409), nothing written.
+  built = `sha256:${"b".repeat(64)}`;
+  await assert.rejects(sc.install(TASK, { entry: "notes@acme", digest: plan.digest }, { board: "session" }), (e: any) => e.status === 409);
+  assert.equal(written.length, 0);
+  const again = (await sc.libraryPlan("notes@acme")) as any;
+  await sc.install(TASK, { entry: "notes@acme", digest: again.digest }, { board: "session" });
+  const entry = YAML.parse(written[0]!.files["instance.yaml"]!).modules.find((m: any) => m.id === "notes@acme");
+  assert.deepEqual([entry.sha, entry.images], [sha, { web: built }]);
+  // The apply runs exactly that digest; saving another is the owner's line (after the reviewer), whoever files it.
+  const head = YAML.parse(written[0]!.files["instance.yaml"]!);
+  writeFileSync(join(inst, "instance.yaml"), written[0]!.files["instance.yaml"]!);
+  assert.deepEqual(compile(product, inst).localBuilds.builds.map((b) => [b.service, b.from?.sha, b.digest]), [["notes-web", sha, built]]);
+  const moved = { ...head, modules: head.modules.map((m: any) => (m.id === "notes@acme" ? { ...m, images: { web: `sha256:${"c".repeat(64)}` } } : m)) };
+  assert.deepEqual(imageChanges(head, moved).flatMap((d) => d.changes), [{ what: `service web: runs image sha256:${"c".repeat(64)}, built in a build box from its commit ${sha.slice(0, 12)}`, owner: true, ownerOnly: true }]);
+  // A fresh save once it is installed: the plan builds again at the commit its marketplace lists and saves the new image.
+  writeFileSync(join(config, "modules.json"), JSON.stringify(compile(product, inst).catalog));
+  await assert.rejects(sc.libraryPlan("notes@acme"), /already runs the images you saved/);
+  built = `sha256:${"e".repeat(64)}`;
+  const resave = (await sc.libraryPlan("notes@acme")) as any;
+  await sc.install(TASK, { entry: "notes@acme", digest: resave.digest }, { board: "session" });
+  assert.deepEqual(YAML.parse(written[1]!.files["instance.yaml"]!).modules.find((m: any) => m.id === "notes@acme").images, { web: built });
 });
