@@ -45,7 +45,17 @@ const scopes = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: str
   if (path === "/auth/scopes") return Response.json({ supported: ["read:things", "write:things"], recommended: ["read:things"] });
   return Response.json({}, { status: 404 });
 }) as typeof fetch);
-const signIn = (id: string, auth: McpAuth, fields: { secret: string; label: string; pattern: string }[] = []) => ({ id, label: "Acme", connect: `/${id}/connect`, callback: `/${id}/callback`, missing: "m", stopped: "s", fields, auth });
+const signIn = (id: string, auth: McpAuth, fields: { secret: string; label: string; pattern: string }[] = [], redirect: "register" | "loopback" = "loopback") => ({ id, label: "Acme", connect: `/${id}/connect`, callback: `/${id}/callback`, redirect, missing: "m", stopped: "s", fields, auth });
+// A vendor that registers the board's own callback (dynamic client registration): its sign-in finishes on the board, with no paste.
+let regOk = false;
+const reg = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL, init?: RequestInit) => {
+  const path = new URL(String(u)).pathname;
+  seen.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+  if (path === "/auth/status") return Response.json({ state: regOk ? "ok" : "missing", configured: true, since: "2026-11-30T00:00:00Z" });
+  if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=r" });
+  if (path === "/auth/finish") return (regOk = true, Response.json({ ok: true }));
+  return Response.json({}, { status: 404 });
+}) as typeof fetch);
 const kernelOk: string[] = [];
 const records = { ...fakeRecords(), connectionOk: async (m: string) => void kernelOk.push(m) };
 const app = createApp({
@@ -55,7 +65,7 @@ const app = createApp({
   log: pino({ level: "silent" }),
   staticDir: "/nonexistent",
   timezone: "UTC",
-  signIns: [signIn("acme", proxy(true)), signIn("plain", proxy(false)), signIn("multi", multi), signIn("scope", scopes), signIn("site", proxy(false, false), [{ secret: "site_url", label: "Site address", pattern: "^https://.+$" }])],
+  signIns: [signIn("reg", reg, [], "register"), signIn("acme", proxy(true)), signIn("plain", proxy(false)), signIn("multi", multi), signIn("scope", scopes), signIn("site", proxy(false, false), [{ secret: "site_url", label: "Site address", pattern: "^https://.+$" }])],
   organisations: [{ id: "acmeorg", name: "Acme", domains: ["acme.example.com"], clients: [{ module: "acme", secret: "acme_client_id", value: "1234.5678" }, { module: "scope", secret: "scope_client_id", value: "2222.3333" }], read_only: ["scope"] }],
   session: () => ({ accountId: "owner", role: "admin" as const }),
   allowedHosts: ["localhost:3121", "board.example.ts.net"],
@@ -159,7 +169,7 @@ it("offers the scopes a signed-in connection already grants, so the picker opens
 it("finishes a loopback sign-in from the pasted address, refusing any other address", async () => {
   await get("/plain/connect", "board.example.ts.net");
   expect(seen.at(-1)?.body).toEqual({ redirect_uri: "http://localhost:3121/plain/callback" });
-  expect(JSON.parse((await get("/api/sign-ins/plain", "board.example.ts.net")).body)).toMatchObject({ redirect: "http://localhost:3121/plain/callback", oneClick: "board.example.ts.net", state: "missing" });
+  expect(JSON.parse((await get("/api/sign-ins/plain", "board.example.ts.net")).body)).toMatchObject({ via: "loopback", redirect: "http://localhost:3121/plain/callback", state: "missing" });
   for (const url of [
     "https://localhost:3121/plain/callback?state=s&code=c",
     "http://evil.example.com:3121/plain/callback?state=s&code=c",
@@ -180,9 +190,25 @@ it("finishes a loopback sign-in from the pasted address, refusing any other addr
   expect(JSON.parse((await get("/api/sign-ins/plain", "board.example.ts.net")).body).state).toBe("ok");
 });
 
-it("keeps one click to the board's https address as the other way", async () => {
-  expect(await get("/plain/connect?oneclick=1", "board.example.ts.net")).toMatchObject({ status: 302, location: "https://auth.example.com/authorize?state=s" });
-  expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "https://board.example.ts.net/plain/callback" } });
+it("goes back to the board's own callback when the vendor takes it: one click, the tab finishes, the dialog sees it land", async () => {
+  const before = JSON.parse((await get("/api/sign-ins/reg", "board.example.ts.net")).body);
+  expect(before).toMatchObject({ via: "callback", redirect: null, state: "missing" });
+  expect(await get("/reg/connect", "board.example.ts.net")).toMatchObject({ status: 302, location: "https://auth.example.com/authorize?state=r" });
+  expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "https://board.example.ts.net/reg/callback" } });
+  expect(await get("/reg/callback?state=r&code=c0de", "board.example.ts.net")).toMatchObject({ status: 302, location: "/#/settings/connections?connected=reg" });
+  expect(seen.filter((x) => x.path === "/auth/finish").at(-1)?.body).toEqual({ state: "r", code: "c0de" });
+  const after = JSON.parse((await get("/api/sign-ins/reg", "board.example.ts.net")).body);
+  expect(after.state).toBe("ok");
+  expect(after.landed).toBeTruthy(); // a waiting dialog closes when this changes
+  expect(after.landed).not.toBe(before.landed);
+});
+
+it("starts a fresh loopback attempt when the owner chooses the paste way, keeping the target; a tunnel lands on the board itself", async () => {
+  expect(JSON.parse((await get("/api/sign-ins/reg?via=paste", "board.example.ts.net")).body)).toMatchObject({ via: "loopback", redirect: "http://localhost:3121/reg/callback" });
+  await get("/reg/connect?via=paste&account=T1", "board.example.ts.net");
+  expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/reg/callback", account: "T1" } });
+  await get("/reg/connect");
+  expect(seen.at(-1)?.body).toEqual({ redirect_uri: "http://localhost:3121/reg/callback" });
 });
 
 // The one link the kernel gives the owner (connection-state.ts): the same path in every exposure mode, redirecting to what that

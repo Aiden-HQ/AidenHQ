@@ -134,7 +134,7 @@ export interface SetupFlowDeps {
   /** The board's own address, where its sign-ins return (the flows' {board_url}). */
   boardUrl: (host: string) => string;
   /** The exact redirect the sign-in `signin` sends for a request to `host` (the flows' {redirect_url}). */
-  redirectUrl: (signin: string, host: string) => string | undefined;
+  redirectUrl: (signin: string, host: string) => string | undefined | Promise<string | undefined>;
   /** The compiled config's settings (what is live now). */
   settings: () => SettingsView;
   /** Files settings changes as the owner's own task (the board's settings change path); resolves to its task. */
@@ -366,7 +366,7 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
             const done = flowDone(full, signedIn, pairing?.paired, present);
             if (!f.signin && !connect_url && !f.pair_url && f.secrets?.length) d.store.setMeta(secretsKey(f.module), JSON.stringify({ done, secrets: f.secrets }));
             const adv = advanced && ((a: NonNullable<typeof advanced>) => ({ ...a, done: (a.secrets ?? []).every((s) => present[s]) && (a.pair_url ? pairing?.paired === true : true) }))(advanced);
-            const redirect_url = f.signin ? d.redirectUrl(f.signin, host) : undefined;
+            const redirect_url = f.signin ? await d.redirectUrl(f.signin, host) : undefined;
             const choose = full.choose ? { choose: chooseView(full.choose, f.module) } : {};
             const app = appSpec ? { app: { label: appSpec.label, pattern: appSpec.pattern, help: appSpec.help, ...(appSpec.console_url ? { console_url: appSpec.console_url } : {}), status: (await appStatusOf(full)) ?? null, org_secrets: (d.orgSecrets?.(f.module) ?? []).filter((x) => [...(f.secrets ?? []), ...(advanced?.secrets ?? [])].includes(x)) } } : {};
             const mode = f.signin ? d.signInMode?.(f.signin) : undefined;

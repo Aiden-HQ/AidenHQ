@@ -2,7 +2,7 @@
 // then what is built in; a tile opens its dialog (state, grants, health, Google accounts). Connect is one click (Connect.tsx).
 import { useEffect, useState } from "react";
 import { api, type Redo, type TestResult } from "./api";
-import { ConnectButton, ConnectDialog, GoogleConnect, RedoLinks } from "./Connect";
+import { ConnectButton, ConnectDialog, GoogleButton, GoogleConnect, RedoLinks } from "./Connect";
 import { OrganisationPicker } from "./Organisation";
 import { STATUS_LABEL, connectionStatus, displayName, sourceStatus, type ConnectionRow, type ConnectionsData, type Status, type Verdict } from "./connections";
 import { Group, Page, Row } from "./settings-ui";
@@ -56,7 +56,7 @@ export function ConnectionsPage({ conns, can, refresh, onRefresh }: { conns: Con
         </Button>
       }
     >
-      {done && <Banner>{displayName(done)} is connected.</Banner>}
+      {done && <Banner>{displayName(done)} is connected. You can close this tab.</Banner>}
       {/* A failed sign-in of a connection without a tile here (Google's): its reason, and the way on. */}
       {q.get("error") && !conns.connections.some((r) => r.name === q.get("connect")) && (
         <Banner tone="danger" action={<Button size="sm" onClick={clear}>Dismiss</Button>}>
@@ -93,6 +93,8 @@ function ConnectionTile({ r, v, can, connect: asked, onAsked, onRefresh }: { r: 
   const connect = v.action ? (
     r.signIn ? (
       <ConnectButton c={c} variant={v.status === "error" ? undefined : "primary"} size="sm" word={v.action.label} />
+    ) : r.google ? (
+      <GoogleButton variant={v.status === "signed_out" ? "primary" : undefined} size="sm" word={v.action.label} />
     ) : (
       <LinkButton variant={v.status === "signed_out" ? "primary" : undefined} size="sm" href={v.action.href}>
         {v.action.label}
@@ -263,16 +265,12 @@ function GoogleAccounts({ g }: { g: NonNullable<ConnectionRow["google"]> }) {
             {a.primary && <span className="muted"> (calendar and meeting notes)</span>}
           </span>
           {a.state !== "ok" && (
-            <a className="link-btn" href={`/google/connect?account=${encodeURIComponent(a.email)}`}>
-              Reconnect
-            </a>
+            <GoogleButton account={a.email} word="Reconnect" variant="quiet" size="sm" />
           )}
         </li>
       ))}
       <li>
-        <a className="link-btn" href="/google/connect">
-          Add a Google account
-        </a>
+        <GoogleButton word="Add a Google account" variant="quiet" size="sm" />
       </li>
     </ul>
   );

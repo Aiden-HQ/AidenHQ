@@ -6,7 +6,7 @@ requires:
 # registration); the scopes picked there (read, write, mcp:read, mcp:write) are what Lightdash enforces.
 contributes:
   board.signins:
-    - { id: lightdash, label: Lightdash, connection: lightdash, connect_url: /lightdash/connect, callback: /lightdash/callback,
+    - { id: lightdash, label: Lightdash, connection: lightdash, connect_url: /lightdash/connect, callback: /lightdash/callback, redirect: register,
         missing: "Agents can't read your Lightdash metrics until it is.", stopped: "Agents can't read your Lightdash metrics." }
 settings:
   # Lightdash's MCP endpoint: Lightdash Cloud's by default. An organisation on its own Lightdash Cloud host sets its own.

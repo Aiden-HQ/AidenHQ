@@ -185,10 +185,12 @@ The board renders every flow with one component: instructions, then paste fields
   - Onboarding and hiring show the ones a teammate's modules need, inline (`SetupFlow inline`).
 
 **A plain sign-in is not a flow (owner, 2026-11-18).** A connection connects with one Connect from wherever it is listed
-(Settings, Connections; its module's page; its banner): the vendor's sign-in opens in a new tab, ends on a loopback address
-that doesn't load (`http://localhost:3121/...`: no company domain allowlist applies), and the owner pastes that address into
-the same dialog; the tile turns Connected when it lands. One click back to the board's https address is the dialog's
-secondary link (owner, 2026-11-18), and the only path for an `https_only` vendor. Fixed or discoverable values are module defaults (ClickHouse's MCP address); only a genuinely per-install
+(Settings, Connections; its module's page; its banner): the vendor's sign-in opens in a new tab. Where the vendor takes the board's own https address
+(dynamic client registration, or a hand-made client that lists it; owner, 2026-11-30: callback first) the tab returns to the
+board and the dialog turns Connected by itself. Where it can't (a Desktop client, a documented loopback) the tab ends on a
+loopback address that doesn't load (`http://localhost:3121/...`: no company domain allowlist applies) and the owner pastes it
+into the same dialog; a callback that doesn't work offers "Use the paste way". The decision is one resolver in the board
+(`signin-route.ts`) that Connect, the setup steps' redirect and the start all share. Fixed or discoverable values are module defaults (ClickHouse's MCP address); only a genuinely per-install
 value (a company's own Glean, Grafana or Primer address) is asked for, as a field in Connect's dialog (the sign-in's
 `secrets`), next to the scope picker where the vendor offers scopes. Flows remain only where the owner must make something
 elsewhere first (Google's OAuth client, the Slack app, HubSpot's MCP connector, a GitHub token, a bot) or pair a channel.

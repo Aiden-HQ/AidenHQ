@@ -50,6 +50,7 @@ import { descendants, featureCost, recentFeatures, runsOf } from "./feature-cost
 import { MergeSchema, mergedDescription } from "./merge.js";
 import { deviceRoutes } from "./device-signin.js";
 import { McpAuthFailed, SIGNIN_LOOPBACK, asksValues, pastedCallback, refusalWords, type McpAuth, type McpAuthStatus } from "./mcpauth.js";
+import { resolveRoute, type Redirect } from "./signin-route.js";
 import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organisations.js";
 import { setupFlowRoutes, type SetupFlowPoint } from "./setup-flows.js";
 import type { SetupField } from "./config.js";
@@ -77,7 +78,7 @@ import { AsideSchema, askGateway, asideMessages, lineageTotal, modelOf, stillSet
 /** One module sign-in (board.signins), with its proxy client. */
 /** The board's record of a chat's opening message (store meta key prefix + the chat's id). */
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-export interface SignIn { id: string; label: string; connect: string; callback: string; mode?: "redirect" | "device" | "qr"; disconnect?: boolean; phone?: boolean; httpsOnly?: boolean; missing: string; stopped: string; fields: SetupField[]; auth: McpAuth }
+export interface SignIn { id: string; label: string; connect: string; callback: string; mode?: "redirect" | "device" | "qr"; disconnect?: boolean; phone?: boolean; redirect: Redirect; namedHost?: boolean; missing: string; stopped: string; fields: SetupField[]; auth: McpAuth }
 
 export interface AppOptions {
   /** Paperclip through the kernel, as the owner: every read and every write (all admins write as the owner, 2026-11-12). */
@@ -1615,8 +1616,28 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     if (loopbackPort(h)) return `http://${h}`;
     return httpsBoard && h.replace(/:\d+$/, "") === httpsBoard.hostname ? httpsBoard.origin : undefined;
   };
-  /** Where a sign-in started at `host` returns: loopback (pasted back) unless the vendor takes only https (`https_only`). */
-  const redirectOrigin = (s: SignIn, host: string, oneClick = false) => (s.httpsOnly || oneClick ? vendorOrigin(host) : SIGNIN_LOOPBACK);
+  /**
+   * Where a sign-in started at `host` returns: the one decision (signin-route.ts) Connect's view, the setup steps' {redirect_url}
+   * and the start all share. `paste`: the owner chose the loopback way after the callback didn't work.
+   */
+  const routeOf = async (s: SignIn, host: string, paste = false) =>
+    resolveRoute({
+      redirect: s.redirect,
+      namedHost: s.namedHost,
+      board: httpsBoard,
+      host,
+      remembered: store.meta(`signin_redirect:${s.id}`) ?? undefined,
+      signedBefore: ["ok", "expired", "unknown"].includes((await s.auth.status())?.state ?? ""),
+      paste,
+    });
+  /**
+   * A sign-in finished at `host` (the callback, or a pasted address: ""): what it returned to is kept (a hand-made client, HubSpot,
+   * keeps the redirect list it was made with), and when it landed (a Connect dialog waiting on it closes when that changes).
+   */
+  const signInLanded = (s: SignIn, host: string) => {
+    store.setMeta(`signin_redirect:${s.id}`, httpsBoard && host.toLowerCase().replace(/:\d+$/, "") === httpsBoard.hostname ? httpsBoard.origin : SIGNIN_LOOPBACK);
+    store.setMeta(`signin_landed:${s.id}`, new Date().toISOString());
+  };
 
   // ------------------------------------------------------------------ Settings (settings.ts)
 
@@ -1805,6 +1826,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         };
         const which = { account: target("account"), client_id: target("client_id") };
         const [status, offered] = await Promise.all([s.auth.status(0), s.auth.scopes(which)]);
+        const route = await routeOf(s, String(req.headers.host ?? ""), u.searchParams.get("via") === "paste");
         // The chosen organisation's app for this module grants reads only: its writes aren't offered (Slack would refuse them). That is
         // the app in place for the primary sign-in; a workspace or app signed in here with its own app is governed by that one.
         const module = opts.setupFlows?.flows.find((f) => f.signin === s.id)?.module;
@@ -1829,16 +1851,12 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           mode: s.mode ?? "redirect",
           ...(s.disconnect ? { disconnect: true } : {}),
           ...(s.phone ? { phone: true } : {}),
-          // What stops this sign-in before it starts, in words (checked here, so the vendor's page never shows a bare refusal).
-          // The same rule the Connect path applies (vendorOrigin): from here, can the vendor send the browser back?
-          preflight: s.mode !== "device" && s.mode !== "qr" && s.httpsOnly && !vendorOrigin(String(req.headers.host ?? ""))
-            ? httpsBoard
-              ? `${s.label} sends you back only to ${httpsBoard.origin}. Open the board there to connect it.`
-              : `${s.label} sends you back only to an https address, and this board has none yet. Give the board its https address (docs/setup.md, Tailscale), then connect from there.`
-            : null,
-          // The address the default sign-in ends on (pasted back below), and the domain one click returns to instead.
-          redirect: s.httpsOnly || s.mode === "device" || s.mode === "qr" ? null : `${SIGNIN_LOOPBACK}${s.callback}`,
-          oneClick: s.httpsOnly ? null : (httpsBoard?.hostname ?? null),
+          // How it returns from here (callback: the tab finishes by itself; loopback: the owner pastes the address back; none: not from this address), in words.
+          via: route.via,
+          landed: store.meta(`signin_landed:${s.id}`) ?? null,
+          preflight: s.mode !== "device" && s.mode !== "qr" && route.via === "none" ? `${s.label}: ${route.why}. ${httpsBoard ? `Open the board at ${httpsBoard.origin} to connect it.` : "Give the board its https address (docs/setup.md, Tailscale), then connect from there."}` : null,
+          // The address a loopback sign-in ends on, pasted back; null when it returns to the board itself.
+          redirect: s.mode === "device" || s.mode === "qr" || route.via !== "loopback" ? null : `${SIGNIN_LOOPBACK}${s.callback}`,
         };
       },
     },
@@ -1903,7 +1921,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       method: "POST",
       path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/finish$/,
       handle: async (m, body) => {
-        const s = (opts.signIns ?? []).find((x) => x.id === m[1] && !x.httpsOnly);
+        const s = (opts.signIns ?? []).find((x) => x.id === m[1] && x.redirect !== "https");
         if (!s) throw new HttpError(404, "no such sign-in");
         const { url: pasted } = parse(z.object({ url: z.string().max(8000) }).strict(), body);
         try {
@@ -1915,6 +1933,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           throw err instanceof McpAuthFailed ? new HttpError(400, `Couldn't connect ${s.label}: ${err.message}`) : new HttpError(502, `Couldn't connect ${s.label}: ${s.label.toLowerCase()}-mcp isn't answering`);
         }
         log.info(`${s.label} connected`);
+        signInLanded(s, "");
         connected(s.id);
         return { ok: true };
       },
@@ -3044,9 +3063,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     signInMode: (id) => (opts.signIns ?? []).find((x) => x.id === id)?.mode ?? "redirect",
     connected: connectionSignedIn,
     boardUrl: (host) => httpsBoard?.origin ?? `http://${host}`,
-    redirectUrl: (signin, host) => {
+    redirectUrl: async (signin, host) => {
       const s = (opts.signIns ?? []).find((x) => x.id === signin);
-      return s && `${redirectOrigin(s, host) ?? httpsBoard?.origin ?? SIGNIN_LOOPBACK}${s.callback}`;
+      return s && `${(await routeOf(s, host)).origin ?? httpsBoard?.origin ?? SIGNIN_LOOPBACK}${s.callback}`;
     },
   }) : undefined;
   const hiring = createTeammates({
@@ -3345,9 +3364,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * A module's sign-in (board.signins): /<id>/connect sends the browser to the service's sign-in, which sends it back to
    * the callback, and the proxy keeps the token. By default the redirect is loopback (SIGNIN_LOOPBACK plus the callback): the
    * owner pastes the address that tab ends on into Connect (POST /api/sign-ins/<id>/finish), or a tunnel lands it here.
-   * `?oneclick=1` (and an `https_only` vendor) return to the board's https address instead, which a company may first have
-   * to allow. The proxy registers its client for the redirect it is given (or the owner's hand-made client lists it: the
-   * setup flow shows it). A vendor may permit only the bare /callback shape.
+   * The redirect is decided once (routeOf: the vendor's `redirect` capability, the exposure and the request's address):
+   * the board's own https callback where the vendor takes it, else loopback; `?via=paste` forces loopback after a
+   * callback that didn't work (a fresh start: its target and scopes ride along). The proxy registers its client for the
+   * redirect it is given (or the owner's hand-made client lists it: the setup flow shows it). A vendor may permit only the
+   * bare /callback shape.
    */
   const signInFor = (path: string) => (opts.signIns ?? []).find((s) => s.connect === path || s.callback === path);
   /** The setup flow (board.setup_flows) whose sign-in this is: Connect starts there while its secrets are missing. */
@@ -3376,8 +3397,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const { label: name, connect, callback, auth } = s;
     // A callback lands only where a redirect can: the loopback board (a tunnel) or its https name.
     const host = String(req.headers.host ?? "");
-    const origin = url.pathname === connect ? redirectOrigin(s, host, url.searchParams.has("oneclick")) : vendorOrigin(host);
-    if (!origin) return signInFailed(res, s.id, `Couldn't connect ${name}: ${httpsBoard ? `sign in from ${httpsBoard.origin}` : `sign in from ${TUNNEL}`}`);
+    const route = url.pathname === connect ? await routeOf(s, host, url.searchParams.get("via") === "paste") : undefined;
+    const origin = route ? route.origin : vendorOrigin(host);
+    if (!origin) return signInFailed(res, s.id, `Couldn't connect ${name}: ${route?.why ?? "sign in from the board's own address"}; ${httpsBoard ? `sign in from ${httpsBoard.origin}` : `sign in from ${TUNNEL}`}`);
     // Which of the sign-in's accounts this Connect is for (`account`: reconnect it) or which app to sign a new one in with
     // (`client_id`): passed on to the proxy, and kept when the dialog comes first.
     const pick = (key: string) => {
@@ -3427,6 +3449,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         if (!code) throw new McpAuthFailed(`${name} didn't grant access: ${refusalWords(name, url.searchParams.get("error") ?? "no_code", url.searchParams.get("error_description"), (await auth.status(0))?.blocked)}`);
         await auth.finish(state, code);
         log.info(`${name} connected`);
+        signInLanded(s, host);
         // The tab that pressed Connect turns Connected now (events.ts); this one, opened for the sign-in, closes itself or shows it.
         connected(s.id);
         res.writeHead(302, { ...SECURITY_HEADERS, location: `/#/settings/connections?connected=${s.id}`, "cache-control": "no-store" }).end();

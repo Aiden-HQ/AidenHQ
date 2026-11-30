@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { HttpStatusError, SignInRequired, api, type SetupChoice, type SetupFlowView, type SetupWay } from "./api";
 import { OrganisationPicker } from "./Organisation";
-import { ConnectButton, QrCode } from "./Connect";
+import { ConnectButton, GoogleButton, QrCode } from "./Connect";
 import { forgetFlows } from "./SetupButton";
 import { SetupPaths } from "./SetupPaths";
 import { useEvents } from "./events";
@@ -234,6 +234,8 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
               ) : secretsDone ? (
                 flow.signin ? (
                   <ConnectButton c={{ id: flow.signin, label: flow.title, signIn: { state: "missing", offer: flow.scopes, mode: flow.signin_mode } }} variant="primary" />
+                ) : connect === "/google/connect" ? (
+                  <GoogleButton word={`Connect ${flow.title}`} variant="primary" />
                 ) : (
                   <a className="btn primary" href={connect}>Connect {flow.title}</a>
                 )

@@ -1,9 +1,10 @@
 // One Connect for every module sign-in (board.signins), wherever a connection is listed: Settings > Connections, a module's
-// page, the sign-in banners, a setup flow. The vendor's sign-in opens in a new tab and ends on a loopback address that
-// doesn't load (no domain for a company to allow): the dialog asks for that address and finishes the sign-in with it. The
-// board turns Connected when it lands (the server's `connections` event). Before that, in the same dialog and only when
-// needed: the sign-in's per-install values (its `secrets`: saved to the vault, then the proxy restarts with them) and the
-// choice of scopes the vendor offers. One click (back to the board's https address) stays as a link where it exists.
+// page, the sign-in banners, a setup flow. The vendor's sign-in opens in a new tab. Where the vendor takes the board's own
+// https address (the server decides: signin-route.ts, `via: callback`) that tab returns to the board, which finishes the
+// sign-in and says Connected; this dialog follows by itself. Only where the vendor can't (`via: loopback`) the tab ends on
+// an address that doesn't load, and the dialog asks for it and finishes the sign-in with it; "Use the paste way" starts that
+// fresh from a callback that didn't work. Before that, in the same dialog and only when needed: the sign-in's per-install
+// values (its `secrets`: saved to the vault, then the proxy restarts with them) and the choice of scopes the vendor offers.
 import { useEffect, useMemo, useRef, useState } from "react";
 import qrcode from "qrcode-generator";
 import { HttpStatusError, SignInRequired, api, type DeviceCode, type DeviceProgress, type Redo, type SignInView } from "./api";
@@ -61,10 +62,6 @@ function newTab(): Window | null {
   return w;
 }
 const abs = (path: string) => new URL(path, location.href).href;
-const go = (w: Window | null, path: string) => {
-  if (w) w.location.href = abs(path);
-  else location.href = abs(path); // the browser refused a tab: sign in here, and come back to Connections
-};
 /** How a Connect with nothing to ask started its sign-in: in a new tab, or (the browser refused one) a link in the dialog. */
 type Started = "tab" | "link";
 
@@ -106,7 +103,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; error: string | null; started?: Started; onClose: () => void }) {
   const [view, setView] = useState<SignInView | null>(null);
   // "paste": the sign-in is open; waiting for the address it ended on. `link`: where it is, when the browser refused a tab.
-  const [phase, setPhase] = useState<"ask" | "paste">(started ? "paste" : "ask");
+  // "wait": the sign-in is open in its tab and returns to the board by itself. "paste": it ends on an address that doesn't load; waiting for it.
+  const [phase, setPhase] = useState<"ask" | "wait" | "paste">(started ? "wait" : "ask");
   const [link, setLink] = useState<string | null>(started === "link" ? abs(connectPath(`/${c.id}/connect`, c)) : null);
   const [pasted, setPasted] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
@@ -117,18 +115,24 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
   useEffect(() => {
     api.signIn(c.id, c.params).then(
       (v) => {
-        // A vendor that takes only https redirects (Slack) finishes on the board by itself: nothing to paste.
-        if (started && !v.redirect) return started === "link" ? go(null, connectPath(v.connect, c)) : onClose();
+        landed.current = v.landed;
+        if (started) setPhase(v.via === "loopback" ? "paste" : v.via === "callback" ? "wait" : "ask");
         setView(v);
         setOn(v.scopes ? new Set((v.scopes.granted ?? v.scopes.recommended).filter((s) => v.scopes!.supported.includes(s))) : null);
       },
       (e) => setProblem(e instanceof SignInRequired ? "Your session ended. Sign in again, then press Connect." : `Couldn't load this connection: ${(e as Error).message}`),
     );
   }, [c.id]);
-  // Through a tunnel (or one click) the sign-in lands on the board itself: a first sign-in turning ok closes the dialog.
-  useEvents(["connections"], () => {
-    if (phase === "paste" && view && view.state !== "ok") void api.signIn(c.id, c.params).then((v) => v.state === "ok" && onClose(), () => {});
-  });
+  // A sign-in that lands (the callback, or a tunnel that brings the loopback address to the board) closes the dialog: the board
+  // says so by `landed` changing, on a first sign-in and on a Reconnect alike. Polled as well as pushed, so a missed event can't strand it.
+  const landed = useRef<string | null | undefined>(undefined);
+  const check = () => void api.signIn(c.id, c.params).then((v) => landed.current !== undefined && v.landed !== landed.current && onClose(), () => {});
+  useEvents(["connections"], () => phase !== "ask" && check());
+  useEffect(() => {
+    if (phase === "ask") return;
+    const t = setInterval(check, 3000);
+    return () => clearInterval(t);
+  }, [phase]);
   const fields = view?.asks ? view.fields : [];
   /** The owner's pick of scopes, for the Connect path. */
   const picked = () => {
@@ -139,12 +143,17 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
     }
     return q;
   };
-  /** The sign-in back to the board's https address (one click, where a company allows that domain). */
-  const oneClick = () => {
+  /** The callback didn't work: a fresh sign-in on the loopback way, with the same target and scopes. */
+  const pasteWay = () => {
+    const w = newTab();
     const q = picked();
-    q.set("oneclick", "1");
-    go(newTab(), connectPath(view!.connect, c, q));
-    onClose();
+    q.set("via", "paste");
+    const path = connectPath(view!.connect, c, q);
+    if (w) w.location.href = abs(path);
+    setLink(w ? null : abs(path));
+    setProblem("");
+    setPhase("paste");
+    void api.signIn(c.id, { ...c.params, via: "paste" }).then(setView, () => {});
   };
   const finish = async () => {
     if (!pasted.trim()) return;
@@ -166,6 +175,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
     // A device or QR sign-in continues in this dialog once its fields are saved: no tab.
     const inDialog = view.mode === "device" || view.mode === "qr";
     const w = inDialog ? null : newTab();
+    let now = view;
     setProblem("");
     try {
       if (fields.length) {
@@ -184,6 +194,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         if (fresh.asks) throw new Error(fresh.detail ?? "That value didn't work.");
         if (fresh.state === "ok") return (w?.close(), onClose());
         if (inDialog) return (setView(fresh), setBusy(""));
+        now = fresh;
         // Its scopes are on offer only once it knows its address: the picker comes now, and Connect again.
         if (fresh.scopes && !on) {
           w?.close();
@@ -194,10 +205,10 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         }
       }
       const path = connectPath(view.connect, c, on ? picked() : undefined);
-      if (!view.redirect) return (go(w, path), onClose());
       if (w) w.location.href = abs(path);
       setLink(w ? null : abs(path));
-      setPhase("paste");
+      setView(now);
+      setPhase(now.via === "loopback" ? "paste" : "wait");
       setBusy("");
     } catch (e) {
       w?.close();
@@ -217,7 +228,9 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
       title={connectWord(c.signIn) === "Change access" ? `${label} access` : `${connectWord(c.signIn)} ${label}`}
       wide={Boolean(view?.scopes)}
       actions={
-        phase === "paste" ? (
+        phase === "wait" ? (
+          <Button onClick={onClose}>Close</Button>
+        ) : phase === "paste" ? (
           <>
             <Button onClick={onClose}>Cancel</Button>
             <Button variant="primary" disabled={!view || Boolean(busy) || !pasted.trim()} onClick={() => void finish()}>
@@ -236,6 +249,19 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
     >
       {problem && <Banner tone="danger">{problem}</Banner>}
       {view?.preflight && <Banner tone="warn">{view.preflight}</Banner>}
+      {phase === "wait" && view?.via !== "loopback" && (
+        <>
+          <ol className="connect-steps">
+            <li>
+              Sign in to {label} in {link ? <a href={link} target="_blank" rel="noopener noreferrer">its sign-in page</a> : "the tab that opened"} and allow access.
+            </li>
+            <li>The tab returns to the board, and this page turns Connected by itself. You can close that tab.</li>
+          </ol>
+          <p className="connect-alt">
+            Not coming back? <Button size="sm" variant="quiet" onClick={pasteWay}>Use the paste way</Button>
+          </p>
+        </>
+      )}
       {phase === "paste" && view?.redirect && (
         <>
           <ol className="connect-steps">
@@ -260,11 +286,6 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
             />
             <span className="ui-field-help">It starts with {view.redirect} and holds a one-time code for this sign-in.</span>
           </label>
-          {view.oneClick && (
-            <p className="connect-alt">
-              <Button size="sm" variant="quiet" onClick={oneClick}>Use one-click sign-in</Button> (needs your admin to allow {view.oneClick})
-            </p>
-          )}
         </>
       )}
       {phase === "ask" && fields.map((f) => {
@@ -517,16 +538,19 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
  * Google with a Desktop client: its sign-in ends on a loopback address that doesn't load (Google sends a Desktop client back
  * only there). The tab opens Google's consent; the person pastes the address it ended on.
  */
-export function GoogleConnect({ account, error, redo: redoFrom, onClose }: { account?: string | null; error?: string | null; redo?: Redo | null; onClose: () => void }) {
-  const [opened, setOpened] = useState(false);
+export function GoogleConnect({ account, error, redo: redoFrom, started, onClose }: { account?: string | null; error?: string | null; redo?: Redo | null; started?: Started; onClose: () => void }) {
+  const [opened, setOpened] = useState(Boolean(started));
   const [redo, setRedo] = useState<Redo | null>(redoFrom ?? null);
   const [pasted, setPasted] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState(error ? error.replace(/^Couldn't connect Google: /, "") : "");
   const path = `/google/connect?go=1${account ? `&account=${encodeURIComponent(account)}` : ""}`;
+  // The browser refused the tab: the same sign-in as a link, which opens one on a click.
+  const [link, setLink] = useState<string | null>(started === "link" ? abs(path) : null);
   const open = () => {
     const w = newTab();
-    go(w, path);
+    if (w) w.location.href = abs(path);
+    setLink(w ? null : abs(path));
     setOpened(true);
   };
   const finish = async () => {
@@ -561,7 +585,7 @@ export function GoogleConnect({ account, error, redo: redoFrom, onClose }: { acc
     >
       {problem && <Banner tone="danger">{problem}{redo && <RedoLinks redo={redo} onGo={onClose} />}</Banner>}
       <ol className="connect-steps">
-        <li>Sign in to Google in the tab that opens and allow access. If Google says <strong>hasn't verified this app</strong>, press <strong>Advanced</strong>, then <strong>Go to AidenHQ (unsafe)</strong>.</li>
+        <li>Sign in to Google in {link ? <a href={link} target="_blank" rel="noopener noreferrer">its sign-in page</a> : "the tab that opens"} and allow access. If Google says <strong>hasn't verified this app</strong>, press <strong>Advanced</strong>, then <strong>Go to AidenHQ (unsafe)</strong>.</li>
         <li>Google then sends you to a page that can't load (your browser says it can't connect to 127.0.0.1 or localhost). That is expected: copy the page's full address and paste it below.</li>
       </ol>
       <label className="ui-field">
@@ -570,6 +594,26 @@ export function GoogleConnect({ account, error, redo: redoFrom, onClose }: { acc
         <span className="ui-field-help">It starts with http://localhost:3121/google/callback and holds a one-time code for this sign-in.</span>
       </label>
     </Dialog>
+  );
+}
+
+/**
+ * Connect or reconnect a Google account in one press: Google's consent opens in a new tab in the click itself, and the dialog
+ * waits for the address it ends on (GoogleConnect). `account`: the one to reconnect.
+ */
+export function GoogleButton({ account, word, variant, size }: { account?: string; word: string; variant?: ButtonVariant; size?: "sm" }) {
+  const [started, setStarted] = useState<Started | undefined>();
+  const press = () => {
+    const w = newTab();
+    const path = `/google/connect?go=1${account ? `&account=${encodeURIComponent(account)}` : ""}`;
+    if (w) w.location.href = abs(path);
+    setStarted(w ? "tab" : "link");
+  };
+  return (
+    <>
+      <Button variant={variant} size={size} onClick={press}>{word}</Button>
+      {started && <GoogleConnect account={account} started={started} onClose={() => setStarted(undefined)} />}
+    </>
   );
 }
 

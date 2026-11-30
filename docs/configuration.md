@@ -37,11 +37,19 @@ ships no compose file: compile generates its services from `services:`. There is
 | `summon` | `{ connection, url, auth }`: the module's summon contract (`kernel/src/summon.ts`). Needs `roles.requests: [kernel.attest-owner]`, which lets it mark each event of `connection` it posts with `from_owner` (decided in code from the signed-in account), `to_agent` (the message was sent to an agent's entry point: an agent key, or `"*"` for "the teammate named, else the chief of staff") and `entry` (its entry-point id, e.g. `slack:bot`, `slack:app:<app_id>`, `gmail:<account>:<address>`); the kernel drops all three from any other module, and honours `to_agent` only for `"*"` or a teammate. `author_name` (any module) is the sender's display name. The kernel calls `POST {url}/context` `{entry, resource, thread?, before?, n}` → `{messages: [{id, author, is_owner, text, ts}]}`, `/react` `{entry, resource, message, emoji}`, optionally `/prepare` `{entry, resource, thread?, in_reply_to, text, reply_as, agent: {key, name}}` → `{preview, payload}` (while planning a reply: `payload` is stored in the reviewed record; a 404 means the module has no prepare), and `/reply` `{entry, resource, thread?, in_reply_to, text, key, reply_as, agent, payload?}` → `{id}` (one post per `key`; `payload` exactly as prepared), with `auth` (one of its own secrets) as the bearer; `url` is one of its own services. `entry` is the conversation's entry point as its first event named it (`""` for the owner's own account); `reply_as` is `owner` (post as the owner; the kernel has appended the signature) or `agent` (post as the agent, through that entry point). Every message id is the event id as posted to `/v1/events`; a 403 means the conversation is excluded; react must answer 2xx for every entry point it serves, or the summons is never filed. Only `kind: message` events that carry `from_owner` or `to_agent` take part; the module drops or marks `bot: true` its own posts. |
 
 A connection connects with one Connect click from wherever the board lists it (a `board.signins` entry; the vendor's sign-in
-does the rest). The sign-in returns to loopback, `http://localhost:3121` plus the entry's `callback` (fixed, so a hand-made
-client registers it once): that page doesn't load, and the owner pastes its address into the same Connect, which finishes it.
-Vendors don't hold a loopback redirect to a company's domain allowlist, so no admin has to allow the board's name. One click
-back to the board's https address stays as a link on Connect; `https_only: true` on the entry makes it the only path (for a vendor
-that takes https redirects alone). A fixed or discoverable value is a module default; only a genuinely per-install value is asked for, as one
+does the rest). Where the sign-in returns is decided once, in the board (`services/board/src/signin-route.ts`), from the entry's
+`redirect` (what the vendor accepts), how the board is reached (exposure) and the address the request came by; Connect, a
+setup flow's `{redirect_url}` and the start all use that answer. `redirect: register` (the service registers the exact redirect
+as it starts: dynamic client registration) returns to the board's own https callback, `BOARD_LAN_URL` plus the entry's
+`callback`: one click, the tab says Connected and the Connect dialog turns Connected by itself. `redirect: preregistered` (a
+client the owner made by hand, e.g. HubSpot) does the same for a new sign-in (the setup steps show that callback), and a
+connected one keeps the redirect its client was made with; `named_host: true` keeps it on loopback while the board is reached
+at an IP address. `redirect: https` takes the callback only. `redirect: loopback` (the default: a Desktop client, a vendor that
+documents loopback) returns to `http://localhost:3121` plus `callback` (fixed, so a hand-made client registers it once): that
+page doesn't load, and the owner pastes its address into the same Connect, which finishes it; no company domain allowlist
+applies. Without an https address (local exposure) or from the SSH tunnel (`http://localhost:3121`), every sign-in is loopback.
+A callback that doesn't work (the vendor refused the board's name) has a "Use the paste way" link on Connect, which starts a fresh
+loopback attempt with the same target and scopes. A fixed or discoverable value is a module default; only a genuinely per-install value is asked for, as one
 field on that Connect (the sign-in's `secrets`, each a provided secret with `setup:`). `board.setup_flows` is only for what
 the owner must make elsewhere first (an OAuth client, an app, a token, a bot) or a channel to pair.
 
@@ -454,8 +462,8 @@ Copy `.env.example` to `.env`. It holds host paths and endpoints, never agent-ed
   signed-in admins only) `BOARD_LAN_BIND`, `BOARD_LAN_PORT`, `BOARD_LAN_HOSTS`, `BOARD_LAN_URL`. It stays on loopback:
   it trusts `X-Forwarded-Proto` from whoever reaches it. Only a LAN-only VM in `local` exposure with
   `AIDENHQ_PUBLIC_IF=none` may publish it on the LAN; `scripts/verify-security.sh` fails it anywhere else. An https
-  `BOARD_LAN_URL` is where a one-click vendor sign-in (board.signins: Connect's secondary link, and every `https_only` one)
-  returns, from a request that reached the board by that name; the default returns to `http://localhost:3121` and is pasted back; a module contributing board.signins may pass it to its service (`${BOARD_LAN_URL:-}`) as its allowed redirect, and one contributing board.setup_flows (a chat message links back to the board) may pass it so an in-app `#/route` link resolves to the board's own address.
+  `BOARD_LAN_URL` is where a sign-in whose vendor takes it (board.signins `redirect: register`, `preregistered`, `https`)
+  returns, from a request that reached the board by that name; the others return to `http://localhost:3121` and are pasted back; a module contributing board.signins may pass it to its service (`${BOARD_LAN_URL:-}`) as its allowed redirect, and one contributing board.setup_flows (a chat message links back to the board) may pass it so an in-app `#/route` link resolves to the board's own address.
 - Host firewall: `AIDENHQ_PUBLIC_IF`, read by `ops/vm/setup.sh` with `settings.exposure` (default: the default-route interface; see
   [operations/migrate-host.md](operations/migrate-host.md#2-the-new-host-what-reaches-it-from-the-internet)).
 - `PAPERCLIP_DISABLE_SIGN_UP` (unset means closed; `.env.example` opens it for the first account), `TELEGRAM_TASK_URL`, `COMPOSE_FILE`.
