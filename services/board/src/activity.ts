@@ -1,6 +1,6 @@
 // What the agents are doing: the kernel's jobs.
 import { z } from "zod";
-import { agentPaused } from "./aidenhq-sdk/agent-paused.js";
+import { agentPaused } from "@aidenhq/sdk/agent-paused";
 import type { Step } from "./codex-activity.js";
 import type { KernelActivity, LiveRun, PastRun } from "./runs.js";
 import { type Agent, type Issue, type Routine } from "./paperclip.js";

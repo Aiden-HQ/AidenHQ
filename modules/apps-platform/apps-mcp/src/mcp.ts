@@ -9,7 +9,7 @@ import { METHODS } from "./api.js";
 import { canView, viewApp, viewContent, webView } from "./view.js";
 import { decideIdentity } from "./people.js";
 import { canaryContent, pageCanary, type CanaryRequest, type CanaryResult } from "./canary.js";
-import { pageRows } from "./aidenhq-sdk/repeat.js";
+import { pageRows } from "@aidenhq/sdk/repeat";
 import { findingVerdict, sourceAck, sourceNew, SOURCES, VIEWS, warehouseQuery } from "./sources.js";
 
 /** POSTs to the kernel's /v1/apps/<op> with this module's token (main.ts): in-app requests, app roles. */

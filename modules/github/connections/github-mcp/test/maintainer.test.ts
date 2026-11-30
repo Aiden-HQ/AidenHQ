@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "bun:test";
 import { Maintainer } from "../src/maintainer.js";
 import { GitHubRefused } from "../src/github.js";
 import { GitHubNeed, withWriteBudget } from "../src/client.js";
-import { inMaintained, parseRepos } from "../src/aidenhq-sdk/maintained-repos.js";
+import { inMaintained, parseRepos } from "@aidenhq/sdk/maintained-repos";
 import { accessFor } from "./fake-access.js";
 import type { AppSource } from "../src/client.js";
 

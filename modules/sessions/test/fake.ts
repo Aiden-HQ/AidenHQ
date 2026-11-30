@@ -1,5 +1,5 @@
 // A fake kernel for the sessions tests: the event log, the wake inbox, the code host's PR read and the control plane's task read.
-import { KernelError } from "../service/src/aidenhq-sdk/kernel-client.ts";
+import { KernelError } from "@aidenhq/sdk/kernel-client";
 
 type Ev = { seq: number; id: string; kind: string; resource: string; url?: string; data: Record<string, unknown> };
 export function fakeKernel() {

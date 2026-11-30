@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "bun:test";
-import { TRUST_ROLES } from "../src/aidenhq-sdk/maintained-repos.js";
+import { TRUST_ROLES } from "@aidenhq/sdk/maintained-repos";
 
 const manifest = readFileSync(join(import.meta.dirname, "..", "..", "..", "module.yaml"), "utf8");
 const MAINTAINER_READS = ["github_issue_list", "github_label_events", "github_repo_tree", "github_repo_file"];

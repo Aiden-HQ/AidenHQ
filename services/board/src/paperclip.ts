@@ -27,7 +27,7 @@ export interface Agent {
   /** The agent's one-line routing description (setup writes it from the agent definition). */
   title?: string | null;
   status: string;
-  /** Paperclip's lifecycle holds (manual, setup, budget, company archived): what makes an agent paused (aidenhq-sdk/agent-paused.ts). */
+  /** Paperclip's lifecycle holds (manual, setup, budget, company archived): what makes an agent paused (@aidenhq/sdk/agent-paused). */
   lifecycleHolds?: string[];
   /** The agent it reports to (the org chart). */
   reportsTo?: string | null;
