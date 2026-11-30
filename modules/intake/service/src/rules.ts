@@ -170,7 +170,7 @@ export function apply(store: Store, ev: Ev, s: Settled, now: number) {
     const key = keysOf(ev)[0]?.key ?? null;
     // The pinned Slack message is also its own thread's conversation (a later reply in it notes on the pin's task).
     const convs = ev.connection === "slack" && ev.kind === "reaction_added" ? [c, safe(`slack:${ev.resource}:${reactedTs(ev)}`)] : [c];
-    store.enqueue("file", `file:${s.source}`, { convs, key, author: ev.author ?? null, task: { title, description, source: s.source, ...(s.target === "owner" ? { owner: true } : { agent: s.target }), ...(s.labels ? { labels: s.labels } : {}) } }, now);
+    store.enqueue("file", `file:${s.source}`, { convs, key, author: ev.author ?? null, ...(ev.connection === "google_workspace" ? { account: ev.resource } : {}), task: { title, description, source: s.source, ...(s.target === "owner" ? { owner: true } : { agent: s.target }), ...(s.labels ? { labels: s.labels } : {}) } }, now);
   }
   if (s.action === "note") {
     const who = ev.author_name ?? ev.author ?? "someone";

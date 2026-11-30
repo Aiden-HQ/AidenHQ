@@ -207,6 +207,14 @@ test("an owner cancel fact makes one owner drop rule and removes a contradicting
   const mine = s.rules().filter((r) => r.origin === "owner" || r.origin === "learned");
   assert.deepEqual(mine.map((r) => [r.origin, r.key, r.action, r.source]), [["owner", key, "drop", "fact:10"]]);
   assert.equal(s.marker("gmail:t2")!.open, 0, "an agent's cancel only closes the task's conversation");
+  // Each closed email task's thread loses `Aiden`, once, in its own mailbox when known.
+  const called: unknown[][] = [];
+  await drain({ call: async () => ({}) }, s, { now: () => T0, log, tool: async (c, t, a) => void called.push([c, t, a]) });
+  assert.deepEqual(called, [["google_workspace", "gmail_label", { thread_id: "t1", remove: ["Aiden"] }], ["google_workspace", "gmail_label", { thread_id: "t2", remove: ["Aiden"] }]] as unknown[][]);
+  s.set("facts", "9");
+  await corrections(kernel, s, T0, log);
+  await drain({ call: async () => ({}) }, s, { now: () => T0, log, tool: async (c, t, a) => void called.push([c, t, a]) });
+  assert.equal(called.length, 2, "a replayed close clears nothing twice");
 });
 
 test("look-back settles replayed items through the same rules, once per object", async () => {

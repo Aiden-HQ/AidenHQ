@@ -68,7 +68,7 @@ export function sharedCopies(root = repo) {
   "kernel/sdk/src/owner-day.ts": ["services/board/src", "modules/fleet-steward/service/src", "modules/design/service/src", "modules/code-review/service/src"].map((d) => `${d}/aidenhq-sdk/owner-day.ts`),
   // The box's one MCP client (code mode): the engineer image's /opt/aidenhq/lib/tools.ts, which the in-box `aidenhq` CLI and a
   // session's generated tool files import; and the ui-review engine's (`ui-review put` and `get`: evidence files to the design tools).
-  "kernel/sdk/src/tools-client.ts": ["services/computer/images/agent-base/lib/tools.ts", "services/computer/images/agent-base/ui-review/tools-client.ts"],
+  "kernel/sdk/src/tools-client.ts": ["services/computer/images/agent-base/lib/tools.ts", "services/computer/images/agent-base/ui-review/tools-client.ts", "modules/intake/service/src/aidenhq-sdk/tools-client.ts"],
   // The executor side of write kinds (executor@1), in each module server that declares an executor.
   "kernel/sdk/src/executor.ts": ["modules/apps-platform/apps-mcp/src/aidenhq-sdk/executor.ts", "modules/github/service/src/aidenhq-sdk/executor.ts", "modules/intake/service/src/aidenhq-sdk/executor.ts"],
   // A change's tests (the secret scan, supply chain, lint, tests and build), run the same for a change request on this server.

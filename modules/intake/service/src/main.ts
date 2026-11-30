@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { kernelClient } from "./aidenhq-sdk/kernel-client.ts";
+import { mcp as mcpClient } from "./aidenhq-sdk/tools-client.ts";
 import { serveExecutor } from "./aidenhq-sdk/executor.ts";
 import { createMcp, pageHtml, serveMcp } from "./mcp.ts";
 import { drain } from "./effects.ts";
@@ -22,6 +23,14 @@ const kernelUrl = env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130";
 // The token file is read on every call: the vault may write it after the service starts.
 const kernel = { call: (m: string, p: string, b?: unknown) => kernelClient(kernelUrl, file(env.INTAKE_TOKEN_FILE)).call(m, p, b) };
 // A source's replay can take minutes.
+/** A tool of another connection, called through the kernel's proxy with Intake's own token (module.yaml `calls:`). */
+const tool = async (connection: string, name: string, args: Record<string, unknown>) => {
+  const { message } = await mcpClient({ url: (c: string) => `${kernelUrl.replace(/\/$/, "")}/c/${encodeURIComponent(c)}/mcp`, headers: { authorization: `Bearer ${file(env.INTAKE_TOKEN_FILE)}` } })
+    .request(connection, "tools/call", { name, arguments: args }, { signal: AbortSignal.timeout(60_000), tool: name });
+  // The tool's own refusal is final (422: the outbox drops it, logged); a transport failure throws and is retried.
+  if (message.error || message.result?.isError) throw Object.assign(new Error(`${connection}.${name}: ${String(message.error?.message ?? JSON.stringify(message.result?.content ?? "")).slice(0, 200)}`), { status: 422 });
+  return message.result;
+};
 const slow = { call: (m: string, p: string, b?: unknown) => kernelClient(kernelUrl, file(env.INTAKE_TOKEN_FILE), { timeoutMs: 20 * 60_000 }).call(m, p, b) };
 const now = () => Date.now();
 const store = openStore(env.INTAKE_DB ?? "/data/intake.db");
@@ -88,7 +97,7 @@ async function rebuildMarkers() {
 
 const status = () => ({ ...judgment.status(now()), lookback: lookbackRuns(store), rules: store.rules().length, today: store.counts(new Date().toISOString().slice(0, 10)) });
 const reader = createReader({ kernel, store, ctx, now, log });
-const kick = async () => { await drain(kernel, store, { now, log, logged: judgment.logged, agentId: (key) => team.ids[key] }); };
+const kick = async () => { await drain(kernel, store, { now, log, logged: judgment.logged, agentId: (key) => team.ids[key], tool }); };
 
 void (async () => {
   let last = 0, rebuilt = false;

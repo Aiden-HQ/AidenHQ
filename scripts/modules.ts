@@ -1961,6 +1961,28 @@ export function signinOf(name: string, def: Obj): { auth?: Obj; pair?: Obj } | u
   return Object.keys(out).length ? out : undefined;
 }
 
+/**
+ * A module's `calls:` (connection -> [tools]): the tools of other modules' connections its own code calls through the kernel's
+ * proxy with its own token, as an agent's grant (Intake's service clears the `Aiden` label with google_workspace.gmail_label).
+ * Each is a tagged tool of that connection; `conn?` is dropped while no enabled module serves it. A write runs through the
+ * kernel's write records like an agent's.
+ */
+export function callsOf(name: string, def: Obj, paperclip: Obj, token: string): Record<string, string[]> | undefined {
+  if (def.calls == null) return undefined;
+  const at = `module ${name}: calls`;
+  if (typeof def.calls !== "object" || Array.isArray(def.calls)) fail(`${at} maps a connection to a list of its tools`);
+  if (!(def.generated_secrets ?? []).includes(token)) fail(`${at}: its code calls with its own token (generated_secrets: [${token}])`);
+  const out: Record<string, string[]> = {};
+  for (const [raw, tools] of Object.entries<unknown>(def.calls)) {
+    const conn = raw.replace(/\?$/, ""), c = paperclip.mcp_servers?.[conn];
+    if (!c) { if (raw.endsWith("?")) continue; fail(`${at}.${conn}: no enabled module serves that connection`); }
+    const tagged = [...c.tools.read, ...c.tools.write, ...(c.tools.destructive ?? [])];
+    if (!Array.isArray(tools) || !tools.length || tools.some((t) => !tagged.includes(t))) fail(`${at}.${conn} is a list of its tools (${tagged.slice(0, 6).join(", ")}…)`);
+    out[conn] = [...(tools as string[])];
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function kernelModuleTable(defs: Obj, settings: Obj = {}, paperclip: Obj = {}) {
   const out: Obj = {};
   const declared = new Set(KERNEL_FACT_TYPES);
@@ -2036,11 +2058,13 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, paperclip: Obj 
     }
     const label = displayName(name, def);
     const signin = signinOf(name, def);
+    const calls = callsOf(name, def, paperclip, token ?? "");
     const e = {
       ...(label ? { label } : {}),
       ...(roles.length ? { roles } : {}), ...(facts ? { facts } : {}), ...(stages ? { stages } : {}), ...(journeys ? { journeys } : {}), ...(subscribes ? { subscribes } : {}), ...(privileged.length ? { privileged } : {}), ...(codehost != null ? { codehost } : {}),
       // A module that generates its own `<module>_token` is known to the kernel by it (whoami): its roles are the kernel.* ones it requests, none otherwise.
       ...((def.generated_secrets ?? []).includes(token) ? { token } : {}),
+      ...(calls ? { tools: calls } : {}),
       ...(bd != null ? { board: { url: String(bd.url), auth_secret: String(bd.auth) } } : {}),
       ...(signin ? { signin } : {}),
       ...(jt != null ? { jobtools: { url: String(jt.url), auth_secret: String(jt.auth), ops: [...jt.ops] } } : {}),

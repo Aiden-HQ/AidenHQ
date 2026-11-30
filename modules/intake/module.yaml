@@ -21,6 +21,9 @@ roles:
   requests: [ kernel.events, kernel.tasks, kernel.flow-read, kernel.owner-notice ]
   declares:
     - { id: intake-judge, description: "Judges the items Intake's rules leave (the judgment queue); the service files its holder task for learned-rule proposals to the agent holding it." }
+# Its code clears `Aiden` from a Gmail thread whose email task closed, so the label marks open work only (service/src/effects.ts).
+calls:
+  google_workspace: [ gmail_label ]
 # Every item of every source Intake is granted, read with its own committed cursor (service/src/reader.ts).
 subscribes:
   "*":

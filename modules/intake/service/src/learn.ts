@@ -142,7 +142,12 @@ export async function corrections(kernel: Kernel, store: Store, now: number, log
     const full = ((await kernel.call("GET", `/v1/flow?task=${encodeURIComponent(f.task)}`)) as { facts?: Fact[] }).facts?.find((x) => x.seq === f.seq);
     if (!full) continue;
     const to = String(full.data?.to ?? "");
-    if (f.type === "task.status_changed" && (to === "done" || to === "cancelled")) store.closeTask(f.task);
+    if (f.type === "task.status_changed" && (to === "done" || to === "cancelled")) {
+      // A Gmail thread whose task closes loses `Aiden` (once per task: a stable effect key), unless Intake closed it because the
+      // label was already removed (its marker is closed by then).
+      for (const g of marks.filter((x) => x.open && x.conv.startsWith("gmail:") && !x.conv.startsWith("gmail:label:"))) store.enqueue("unlabel", `unlabel:${f.task}:${g.conv}`, { thread: g.conv.slice("gmail:".length), account: g.account ?? null }, now);
+      store.closeTask(f.task);
+    }
     if (!String(full.actor ?? "").startsWith("account:")) continue;
     const m = marks.find((x) => x.key) ?? marks[0]!;
     if (!m.key) continue;
