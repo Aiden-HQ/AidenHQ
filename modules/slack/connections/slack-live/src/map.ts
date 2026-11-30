@@ -1,5 +1,5 @@
 const KINDS = new Set(["message", "app_mention"]);
-// The owner's task emoji: reacting with it hands a message to Intake (the slack-triage routine).
+// The owner's task emoji: reacting with it hands a message to Intake, whose service opens its task in code.
 const TASK_EMOJI = "pushpin";
 const SYSTEM_SUBTYPES = new Set(["channel_join", "channel_leave", "group_join", "group_leave"]);
 
