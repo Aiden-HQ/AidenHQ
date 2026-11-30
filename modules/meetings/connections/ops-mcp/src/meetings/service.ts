@@ -284,7 +284,8 @@ export class MeetingService {
       }
       return { source_id: s.id, status: "matched", decided_by: existing.decided_by, event_id: existing.chosen_event_id, explanation: existing.explanation };
     }
-    const noText = !hasUsableText(this.sourceText(s, input.source_text));
+    const known = this.sourceText(s, input.source_text);
+    const noText = known !== undefined && !hasUsableText(known);
 
     const evidence = this.evidence(s, md, input.hints, input.source_text);
     const candidates = scoreCandidates(evidence, input.events, this.cfg);
@@ -333,20 +334,23 @@ export class MeetingService {
     };
   }
 
-  /** The source's own text, or (Drive documents) the text the agent supplied as evidence. */
-  private sourceText(s: SourceRow, suppliedText?: string): string {
+  /**
+   * The source's own text, or (Drive documents) the text the agent supplied as evidence. `undefined`
+   * means the text is unknown (a transcript read failed, or no text was supplied): never "empty".
+   */
+  private sourceText(s: SourceRow, suppliedText?: string): string | undefined {
     if (s.source_type === "local_transcript") {
       try {
         return this.scanner.readText(s);
       } catch {
-        return "";
+        return undefined;
       }
     }
-    return suppliedText ?? "";
+    return suppliedText;
   }
 
   private evidence(s: SourceRow, md: SourceMetadata, hints: MatchHints, suppliedText?: string): SourceEvidence {
-    const text = this.sourceText(s, suppliedText);
+    const text = this.sourceText(s, suppliedText) ?? "";
     return {
       startMs: md.start_hint ? Date.parse(md.start_hint) : undefined,
       endMs: md.end_hint ? Date.parse(md.end_hint) : undefined,
@@ -874,7 +878,9 @@ export class MeetingService {
   private isEmptySource(s: SourceRow): boolean {
     const md = this.sources.metadata(s);
     if (md.no_usable_text !== undefined) return md.no_usable_text;
-    return s.source_type === "local_transcript" && !hasUsableText(this.sourceText(s));
+    if (s.source_type !== "local_transcript") return false; // its text is only known when supplied or recorded at registration
+    const text = this.sourceText(s);
+    return text !== undefined && !hasUsableText(text); // a read error stays a failure to retry, not an empty recording
   }
 
   private writeCanonical(meeting: MeetingRow, x: Extraction, s: SourceRow): PublishResult["canonical_note"] {
