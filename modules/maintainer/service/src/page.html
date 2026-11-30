@@ -128,6 +128,7 @@
   function summary(d) {
     const bits = [];
     if (d.fixes) bits.push("fixes labelled issues");
+    if (d.security_prs) bits.push("opens PRs for security fixes");
     if (d.triage !== "off") bits.push(d.triage === "new" ? "triages new issues" : "triages new and existing issues");
     if (d.features) bits.push("builds approved features");
     const names = { duplicate: "duplicates", invalid: "invalid issues", fixed: "already fixed" };
@@ -156,6 +157,7 @@
     return [
       sec("Issues", null,
         srow("Fix labelled issues", ["Issues a trusted collaborator labels ", code(d.fix_label), " are checked, fixed, and closed by the merged PR."], seg(repo, "fixes", onoff, d.fixes, (v) => change(repo, { fixes: v === "true" }))),
+        srow("Security fixes open PRs", ["On: a verified security fix is built and opened as a PR. Off: it is reported to you privately."], seg(repo, "security_prs", onoff, d.security_prs, (v) => change(repo, { security_prs: v === "true" }))),
         srow("Triage unlabelled issues", ["Reads each issue and gives one verdict: label it for a fix (where Fix labelled issues is on), ask for details, or one of the outcomes below."], seg(repo, "triage", [["off", "Off"], ["new", "New"], ["new+backlog", "New + existing"]], d.triage, (v) => change(repo, { triage: v }))),
         srow("Feature requests", ["Labels requests ", code("feature-request"), " and builds the ones you approve with ", code("agent-build"), "."], seg(repo, "features", onoff, d.features, (v) => change(repo, { features: v === "true" })))),
       sec("When triage finds", "Label adds a GitHub label and leaves it open",

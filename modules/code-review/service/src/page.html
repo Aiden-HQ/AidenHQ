@@ -238,8 +238,11 @@
   const tokens = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
   const engineLabel = (k) => ov?.engines?.[k]?.label ?? k;
   // Whether the active model provider can run an id: a plan lists its own bare ids (a role on any), OpenRouter a vendor/name id.
-  // The pickers rank a model it can run first, so Enter's first match is one the page will accept.
+  // The pickers list only models it can run.
   const modelUsable = (id) => { const p = ov?.provider ?? "openrouter"; if (/^role:/.test(id)) return true; return p === "openrouter" ? id.includes("/") : !/[/~]/.test(id) && (p === "chatgpt" ? id.startsWith("gpt-") : p === "claude" ? /^(sonnet|opus|fable)$/.test(id) : true); };
+  // The engines list OpenRouter ids; on a plan the picker offers that plan's own: its bare ids, and the checker role (any provider runs it).
+  const PLAN_MODELS = { claude: ["sonnet", "opus", "fable"], chatgpt: [] };
+  const offered = (list) => { const p = ov?.provider ?? "openrouter"; return p === "openrouter" ? list : [...(PLAN_MODELS[p] ?? []), "role:checker"]; };
   const comboLabel = (c) => `${engineLabel(c.engine)} · ${String(c.model).replace(/^~/, "").split("/").pop()} · ${c.effort}`;
   const fail = (e) => say(e.message, true);
   const gh = (url, text) => (/^https:\/\/github\.com\//.test(String(url ?? "")) ? link(url, text) : h("span", { textContent: text ?? "" }));
@@ -303,16 +306,16 @@
     if (!list.length) box.append(t("span", "soft", gates ? "None" : "The repo's own default"));
     list.forEach((c, i) => {
       const e = ov.engines[c.engine] ?? Object.values(ov.engines)[0];
-      const swap = (v) => onChange(list.map((x, j) => (j === i ? { engine: v, model: ov.engines[v].models[0], effort: ov.engines[v].efforts.includes(x.effort) ? x.effort : "medium", ...(x.mandatory ? { mandatory: true } : {}) } : x)));
+      const swap = (v) => onChange(list.map((x, j) => (j === i ? { engine: v, model: offered(ov.engines[v].models)[0], effort: ov.engines[v].efforts.includes(x.effort) ? x.effort : "medium", ...(x.mandatory ? { mandatory: true } : {}) } : x)));
       const set = (patch) => onChange(list.map((x, j) => (j === i ? { ...x, ...patch } : x)));
-      const model = modelPicker({ label: `${label} ${i + 1} model`, value: c.model, models: e.models, suggested: e.models[0], custom: true, usable: modelUsable, className: "model", onChange: (v) => set({ model: v }) });
+      const model = modelPicker({ label: `${label} ${i + 1} model`, value: c.model, models: offered(e.models), suggested: offered(e.models)[0], custom: true, usable: modelUsable, className: "model", onChange: (v) => set({ model: v }) });
       box.append(h("div", { className: "combo" },
         select(Object.entries(ov.engines).map(([k, v]) => [k, v.label]), c.engine, swap, `${label} ${i + 1} engine`), model,
         select(e.efforts.map((x) => [x, x]), c.effort, (x) => set({ effort: x }), `${label} ${i + 1} effort`),
         gates ? h("label", {}, check(c.mandatory, `${label} ${i + 1} mandatory`, (on) => { const { mandatory: _m, ...rest } = c; onChange(list.map((x, j) => (j === i ? (on ? { ...rest, mandatory: true } : rest) : x))); }), "Mandatory", help("Mandatory", "The PR can merge only after this reviewer has looked at its latest version and every important finding is fixed, answered or dismissed. Leave it off for an advisory review.", { bare: true })) : h("span"),
         btn("Remove", () => onChange(list.filter((_, j) => j !== i)), "", { ariaLabel: `Remove ${label} ${i + 1}` })));
     });
-    if (list.length < 4) box.append(h("div", {}, btn("Add", () => onChange([...list, { engine: "codex", model: ov.engines.codex.models[0], effort: "medium" }]))));
+    if (list.length < 4) box.append(h("div", {}, btn("Add", () => onChange([...list, { engine: "codex", model: offered(ov.engines.codex.models)[0], effort: "medium" }]))));
     return box;
   }
 
@@ -473,7 +476,7 @@
       }
       const cant = catalog.options.filter((o) => o.unavailable);
       if (cant.length) list.append(h("div", { className: "lens" }, h("h4", { textContent: "Can't run on this repo" }), ...cant.map(opt)));
-      const model = modelPicker({ label: "Review model", value: form.model, models: ov.engines.codex.models, suggested: ov.engines.codex.models[0], none: "Each check's own model", custom: true, usable: modelUsable, onChange: (v) => { form.model = v; render(); } });
+      const model = modelPicker({ label: "Review model", value: form.model, models: offered(ov.engines.codex.models), suggested: offered(ov.engines.codex.models)[0], none: "Each check's own model", custom: true, usable: modelUsable, onChange: (v) => { form.model = v; render(); } });
       const run = btn("Run review", async () => {
         run.disabled = true;
         try {

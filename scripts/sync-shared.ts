@@ -99,9 +99,9 @@ export function sharedCopies(root = repo) {
   // engineer image: its context is its own folder, so it holds the copy (/opt/aidenhq/code-review).
   ...Object.fromEntries(["brief.ts", "engines.ts", "deepsec.ts", "proc.ts", "review-checklist.ts", "scope.ts", "self-review.ts"].map((f) => [`modules/code-review/recipe/${f}`, [`services/computer/images/engineer/code-review/${f}`]])),
   // The design system: the app starter vendors its theme (tokens.css, shadcn.css), and the agent computers carry it all at
-  // /opt/aidenhq/design-system. components.css and kit.js are the deprecated plain-CSS kit (its README).
+  // /opt/aidenhq/design-system.
   ...Object.fromEntries(
-    ["tokens.css", "shadcn.css", "components.css", "kit.js", "guidelines.md", "review-checklist.md", "README.md", "LICENSE"].map((f) => [
+    ["tokens.css", "shadcn.css", "guidelines.md", "review-checklist.md", "README.md", "LICENSE"].map((f) => [
       `modules/apps-platform/design-system/${f}`,
       [...(f === "tokens.css" || f === "shadcn.css" ? [`modules/apps-platform/starter/src/styles/${f}`] : []), `services/computer/images/agent-base/design-system/${f}`],
     ]),
