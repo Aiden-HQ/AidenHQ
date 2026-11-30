@@ -288,6 +288,9 @@ const recipeSchedule = (def: Obj) => { const sc = (Object.values<Obj>(def.routin
 /** An agent's profile (kernel/src/admission.ts PROFILES): which tools, writes and computer its kernel jobs get. */
 const JOB_PROFILES = ["crew", "engineer", "check", "session"];
 
+/** The prefix of a webhook routine's signing secret files (`<prefix>_url`, `<prefix>_secret`): its module and routine key. */
+export const webhookSecrets = (module: string, routine: string) => `${module}_${routine}_webhook`.replace(/-/g, "_");
+
 const ENGINE_FIELDS = ["kind", "bin", "live_input", "label", "effort_key", "model_prefix", "gateway", "box", "state", "reset", "seed", "default", "tools"];
 const relPath = (p: string) => typeof p === "string" && p && !p.split("/").includes("..") && !/^\/\//.test(p);
 /**
@@ -1210,7 +1213,14 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       if (when != null && JSON.stringify(when) !== '{"forks":true}' && !(typeof when.module === "string" && Object.keys(when).length === 1)) fail(`routine ${key}: when must be { forks: true } or { module: <name> }`);
       if (when?.forks && !forksOf(instance).length) continue;
       if (when?.module && !enabled.some((n) => n === when.module)) continue;
-      put(paperclip.routines, key, { ...r, tier, ...(def.kind === "recipe" ? { uses: def.uses, ...(def.web_search ? { web: true } : {}) } : {}) }, "routine");
+      // A webhook's signing secrets are named from the module and the routine that own them (<module>_<routine>_webhook_url and
+      // _secret, webhookSecrets), never by the routine: no routine can name, and so overwrite, another's secret.
+      if (r.secrets_prefix != null) fail(`routine ${key}: secrets_prefix is gone: a webhook's secrets are ${webhookSecrets(name, key)}_url and _secret`);
+      if (r.webhook) {
+        const w = webhookSecrets(name, key);
+        for (const n of [`${w}_url`, `${w}_secret`]) { if (secretOwner[n] && secretOwner[n] !== name) fail(`routine ${key}: its webhook secret ${n} is module ${secretOwner[n]}'s`); secretOwner[n] = name; }
+      }
+      put(paperclip.routines, key, { ...r, tier, ...(r.webhook ? { webhook_secrets: webhookSecrets(name, key) } : {}), ...(def.kind === "recipe" ? { uses: def.uses, ...(def.web_search ? { web: true } : {}) } : {}) }, "routine");
     }
     for (const app of def.apps ?? []) {
       const { isolation: iso, ...rest } = app;

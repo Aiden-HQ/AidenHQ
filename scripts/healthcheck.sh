@@ -257,7 +257,7 @@ fi
 
 
 if module_on meetings; then
-  check "watcher webhook configured" test -s "$secrets/meeting_webhook_url"
+  check "watcher webhook configured" test -s "$secrets/meetings_meeting_scan_webhook_url"
 else
   skip "watcher webhook (meetings module not installed)"
 fi

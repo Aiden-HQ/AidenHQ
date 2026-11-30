@@ -46,7 +46,7 @@ export interface PlatformConfig {
   edgeDir: string; // the apps node's serve config dir (tailnet.ts)
   healthImage: string; // apps-mcp's own image (self-image.ts): helper containers run in it
   git: GitEnv;
-  webhookDir?: string; // holds apps_incident_webhook_url and _secret
+  webhookDir?: string; // holds apps_platform_app_incident_webhook_url and _secret
   gateFile?: string; // the gate's compiled config (config/gate.json): its `previews` turns on shared apps' previews
   appsNodeFile?: string; // config/apps-node (compile): `tailnet` when the apps' tailnet node is the instance's door (tailnet.ts tailnetNode)
   previewsFile?: string; // which shared apps' previews run, for the gate (scripts/edge.ts PREVIEWS_FILE)
@@ -322,7 +322,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
   /** Wakes the DevOps Engineer: signed like slack-live's triage webhook. Skipped when the routine's secrets aren't mounted. */
   async function fire(app: string, kind: string, detail: string): Promise<boolean> {
     const read = (f: string) => (cfg.webhookDir && existsSync(`${cfg.webhookDir}/${f}`) ? readFileSync(`${cfg.webhookDir}/${f}`, "utf8").trim() : "");
-    const [webhook, secret] = [read("apps_incident_webhook_url"), read("apps_incident_webhook_secret")];
+    const [webhook, secret] = [read("apps_platform_app_incident_webhook_url"), read("apps_platform_app_incident_webhook_secret")];
     if (!webhook || !secret) return true; // not wired: nothing to retry
     const ts = String(Math.floor(Date.now() / 1000));
     const body = JSON.stringify({ app, kind, detail: detail.slice(0, 200) });

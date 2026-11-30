@@ -70,7 +70,6 @@ routines:
     concurrency: coalesce_if_active
     webhook: true # fired by security-scanner after a pass that wrote anything
     webhook_base: http://paperclip:3100 # the scanner calls it from inside the compose network
-    secrets_prefix: security_scan_webhook # setup saves <prefix>_url / _secret for the scanner
     schedules:
       - { schedule: "0 10 * * *", timezone: "${settings.timezone}", label: "daily" }
   security-weekly:
@@ -125,8 +124,8 @@ services:
         GRYPE_DB_CACHE_DIR: /cache/grype-db
         TMPDIR: /cache/tmp
         # The security agent's (`security-watch`) routine's signed webhook (read at fire time; setup writes the files).
-        SCAN_WEBHOOK_URL_FILE: ${secrets.security_scan_webhook_url}
-        SCAN_WEBHOOK_SECRET_FILE: ${secrets.security_scan_webhook_secret}
+        SCAN_WEBHOOK_URL_FILE: ${secrets.security_security_scan_webhook_url}
+        SCAN_WEBHOOK_SECRET_FILE: ${secrets.security_security_scan_webhook_secret}
         # App Auditor (optional): vibe audits of app repos, off while the token files are empty.
         AUDITOR_URL: "${settings.app_auditor_url}"
         AGENTS_ORG: "${settings.agents_org}"
@@ -137,8 +136,8 @@ services:
 # Webhook files setup writes after compose is up (created empty first so compose starts), and App Auditor's Cloudflare
 # Access service token (from AppSec; empty = the App Auditor pass is off).
 optional_secrets:
-  - security_scan_webhook_url
-  - security_scan_webhook_secret
+  - security_security_scan_webhook_url
+  - security_security_scan_webhook_secret
   - app_auditor_cf_client_id
   - app_auditor_cf_client_secret
 generated_secrets:

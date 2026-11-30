@@ -125,7 +125,6 @@ routines:
     concurrency: coalesce_if_active
     webhook: true # fired by apps-mcp
     webhook_base: http://paperclip:3100 # apps-mcp calls it from inside the compose network
-    secrets_prefix: apps_incident_webhook # setup saves <prefix>_url / _secret for apps-mcp
   app-request:
     title: App requests
     agent: app-maintainer
@@ -136,14 +135,16 @@ routines:
     concurrency: coalesce_if_active
     webhook: true # fired by the kernel when a request arrives
     webhook_base: http://127.0.0.1:3100 # the kernel calls it from the host
-    secrets_prefix: app_request_webhook # setup saves <prefix>_url / _secret for the kernel
 # The apps' tailnet node's join key (compose.yaml apps-edge; docs/setup.md): optional. Without it the node signs in once
 # through a link sent to the owner.
 optional_secrets:
   - tailscale_apps_authkey
-  # The app-request routine's webhook, for the kernel (paperclip-setup.ts fills it; empty = no wake).
-  - app_request_webhook_url
-  - app_request_webhook_secret
+  # The app-incident routine's webhook, for apps-mcp, and the app-request routine's, for the kernel (named from the module and
+  # routine; paperclip-setup.ts fills them; empty = no wake).
+  - apps_platform_app_incident_webhook_url
+  - apps_platform_app_incident_webhook_secret
+  - apps_platform_app_request_webhook_url
+  - apps_platform_app_request_webhook_secret
 settings:
   # Shared apps' sign-in (with `edge`): "access" = Cloudflare Access on every gate host; "password" =
   # the gate signs people in with their AidenHQ account (the kernel's sign-in listener); a host with an Access aud keeps Access too;

@@ -897,7 +897,7 @@ const accounts = await import("./accounts.ts").then((a) => a.openAccounts({
   ...(ttl > 0 ? { linkTtlHours: ttl } : {}), // settings.owner_email (compile writes it to config/kernel/modules.json): the only email setup makes the owner's account.
   ownerEmail: () => modulesFile().owner?.email,
   notify: toOwner("done"), manifest,
-  wake: webhookWake(path.join(env("AIDENHQ_SECRETS_DIR", ""), "app_request_webhook_url"), path.join(env("AIDENHQ_SECRETS_DIR", ""), "app_request_webhook_secret"), accountLog, controlUrl),
+  wake: webhookWake(path.join(env("AIDENHQ_SECRETS_DIR", ""), "apps_platform_app_request_webhook_url"), path.join(env("AIDENHQ_SECRETS_DIR", ""), "apps_platform_app_request_webhook_secret"), accountLog, controlUrl),
   feedbackWake: routineWake(ownerApi, accountLog),
   // The canary sessions' task read: a task as the control plane has it now, for the mint's and check's own assignment test.
   task: async (id: string) => {
