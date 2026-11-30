@@ -151,6 +151,14 @@ test("a form from an origin the listener doesn't accept names both sides; a miss
   assert.ok(!cut.html.includes(long), "the whole oversized Origin is not echoed");
 });
 
+test("kernel pages carry the theme switch, and the CSP allows exactly its one script", async (t) => {
+  const { url } = await adminOn(t, kernelData(), () => Date.now());
+  const r = await browser(url)("GET", "/auth/sign-in");
+  const script = /<script>([\s\S]*?)<\/script>/.exec(r.html)![1]!;
+  assert.ok(csp(r).includes(`script-src 'sha256-${createHash("sha256").update(script).digest("base64")}'`));
+  assert.match(r.html, /data-theme-set="dark"/);
+});
+
 // Last: its burst spends Better Auth's per-address limit for the shared loopback peer (module-wide memory) for a minute.
 test("every kernel page refuses a frame (A7); unidentified guessing hits its ceiling while the owner over the tailnet signs in; a forged tailnet identity counts for nothing", async (t) => {
   const dir = kernelData();

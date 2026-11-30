@@ -1733,7 +1733,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       const v = recurringView(rec, r, timeFormat());
       return [{ agent, title: r.title, task: r.title.replace(ROUTINE_PREFIX, ""), summary: v.summary, paused: v.paused, zone: r.triggers?.find((t) => t.kind === "schedule" && t.label === "repeats")?.timezone ?? undefined, ...(v.nextRunAt ? { next: v.nextRunAt } : {}) }];
     });
-    // The signed-in owner's own account: the Profile page shows its sign-in email, never the settings value as a login.
+    // The signed-in owner's own account: the General page shows its sign-in email, never the settings value as a login.
     const account = perRequest.getStore()?.session?.accountId;
     const me = account && opts.accounts ? (await opts.accounts.names().catch(() => [])).find((a) => a.id === account) : undefined;
     const view = settingsView({
