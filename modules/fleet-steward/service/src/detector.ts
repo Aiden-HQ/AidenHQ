@@ -1019,20 +1019,37 @@ export function pickRecheck(issues: IssueRow[], checked: Record<string, string>,
     .slice(0, n);
 }
 
-/** What the code host says of a PR, or undefined when it can't say (no GitHub module, no access, an error): judgment then. */
+type PrReview = { author?: { login?: string | null } | null; state?: string; submittedAt?: string };
+/** What the code host says of a PR, or undefined when it can't say (no GitHub module, no access, an error): judgment then.
+ * The owner's own reviews are marked `by_owner`, newest first, so the recheck can tell they acted after the ask: `self` is the
+ * owner's login the answer names, and a review by it is theirs. */
 async function prState(kernel: KernelClient, repo: string, number: number) {
   const r = await kernel.call("POST", "/v1/codehost/read", { repo, kind: "pr", number }).catch(() => undefined);
   const pr = r?.repository?.pullRequest;
   if (!pr || typeof pr.state !== "string") return undefined;
-  return { state: pr.mergedAt ? "merged" : String(pr.state).toLowerCase(), ...(pr.mergedAt ? { merged_at: String(pr.mergedAt) } : {}) };
+  const self = typeof r?.repository?.self === "string" ? r.repository.self.toLowerCase() : undefined;
+  const nodes: PrReview[] = Array.isArray(pr.reviews?.nodes) ? pr.reviews.nodes : [];
+  // A review not yet submitted (a pending one) has no `submittedAt`: it is not action on the ask.
+  const reviews = nodes
+    .filter((x) => typeof x?.submittedAt === "string")
+    .map((x) => ({ state: String(x.state), at: String(x.submittedAt), by_owner: !!self && x.author?.login?.toLowerCase() === self }))
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  return {
+    state: pr.mergedAt ? "merged" : String(pr.state).toLowerCase(),
+    ...(pr.mergedAt ? { merged_at: String(pr.mergedAt) } : {}),
+    ...(pr.closedAt ? { closed_at: String(pr.closedAt) } : {}),
+    ...(reviews.length ? { reviews } : {}),
+  };
 }
 
 /**
  * The recheck batch (`owner_tasks_recheck`): up to 20 open owner tasks untouched for 48 hours, least recently checked first,
  * stamped as checked now. Each carries the PRs it links with their state; `close` is set when the PR on the `PR:` line an
- * agent filed merged after the task was last reopened (or ever, when it never was, as the kernel's state for that task says):
- * that merge finishes it, and the Steward closes it with `task_finish` citing it. Any other PR is evidence for the Steward to
- * judge. PR reads share one deadline: a slow code host leaves the rest `unknown`, never the slice lost.
+ * agent filed was merged after the task was last reopened (or ever, when it never was, as the kernel's state for that task
+ * says), or when the owner reviewed that PR at or after the ask (the reopen, else the task's creation): either finishes a
+ * review ask, and the Steward closes it with `task_finish` citing it. `cancel` is set when that PR closed without merging:
+ * the ask is gone, and the Steward cancels it (`task_cancel`). Any other PR is evidence for the Steward to judge. PR reads
+ * share one deadline: a slow code host leaves the rest `unknown`, never the slice lost.
  */
 export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get" | "set">; now?: () => number }) {
   const t = (d.now ?? (() => Date.now()))();
@@ -1066,18 +1083,28 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
     const refs = [...new Map(links.map((m) => [`${m[1]}/${m[2]}#${m[3]}`.toLowerCase(), m])).values()].slice(0, 3);
     const state = states?.find((s) => s.task === i.id);
     const reopened = state?.reopened_at;
-    const prs = [];
+    type PrRow = { pr: string; state: string; merged_at?: string; closed_at?: string; reviews?: { state: string; at: string; by_owner: boolean }[] };
+    const prs: PrRow[] = [];
     for (const m of refs) {
       const s = Date.now() < deadline ? await prState(d.kernel, `${m[1]}/${m[2]}`, Number(m[3])) : undefined;
       prs.push({ pr: `https://github.com/${m[1]}/${m[2]}/pull/${m[3]}`, ...(s ?? { state: "unknown" }) });
     }
-    const own = line && i.createdByAgentId ? prs.find((p) => p.pr === `https://github.com/${line[1]}/${line[2]}/pull/${line[3]}`) : undefined;
-    const merged = state && own && "merged_at" in own && own.merged_at && (!reopened || Date.parse(String(own.merged_at)) > Date.parse(reopened)) ? own : undefined;
+    const own: PrRow | undefined = line && i.createdByAgentId ? prs.find((p) => p.pr === `https://github.com/${line[1]}/${line[2]}/pull/${line[3]}`) : undefined;
+    // The ask time the owner's review is matched against: the last reopen (a review before it predates the ask again), else the
+    // task's creation. A review by the owner (approve, request changes or comment) at or after it is action on the ask, as the
+    // old runner's closeReviewedTasks had it. A PR the owner hasn't reviewed that closed unmerged no longer needs the review.
+    const asked = reopened ?? i.createdAt;
+    // Without the task's state row (a failed read) no reopen is known, so no review is decisive, as no merge is.
+    const reviewed = state && own && asked ? (own.reviews ?? []).find((r) => r.by_owner && Date.parse(r.at) >= Date.parse(asked)) : undefined;
+    const merged = state && own && own.merged_at && (!reopened || Date.parse(own.merged_at) > Date.parse(reopened)) ? own : undefined;
+    // A close the owner reopened the task after is stale evidence: only one at or after the ask withdraws it.
+    const withdrawn = state && own && !merged && !reviewed && own.state === "closed" && own.closed_at && (!asked || Date.parse(own.closed_at) >= Date.parse(asked)) ? own : undefined;
     tasks.push({
       task: i.identifier ?? i.id, title: String(i.title ?? "").slice(0, 120), status: i.status,
       idle_days: Math.floor(age(i.updatedAt, t) / DAY_MS), filed_by: i.createdByAgentId ? "agent" : "user",
       ...(reopened ? { reopened_at: reopened } : {}), ...(prs.length ? { prs } : {}),
-      ...(merged ? { close: `${merged.pr} merged ${merged.merged_at}` } : {}),
+      ...(reviewed ? { close: `${own!.pr} reviewed by the owner at ${reviewed.at} (${reviewed.state})` } : merged ? { close: `${merged.pr} merged ${merged.merged_at}` } : {}),
+      ...(withdrawn ? { cancel: `${withdrawn.pr} was closed without merging at ${withdrawn.closed_at}` } : {}),
     });
   }
   return { tasks, due: pickRecheck(open, {}, t, Infinity).length };

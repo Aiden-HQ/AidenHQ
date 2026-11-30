@@ -727,3 +727,71 @@ test("the owner-task recheck never closes on a PR line a merged task left in the
   assert.match(own.close, /pull\/9 merged/, "the survivor's own line before the merged section still closes the task");
   assert.deepEqual(own.prs.map((p) => p.pr), ["https://github.com/acme/app/pull/9", "https://github.com/acme/app/pull/90"]);
 });
+
+// The recheck closes a review ask once the owner acted on it, as the removed runner's closeReviewedTasks did: a review by the
+// owner at or after the ask (the reopen, else creation), or the PR merged; a PR closed without merging withdraws the ask. A
+// review by someone else, or one before the ask, is no evidence.
+test("the owner-task recheck closes a review-request task on the owner's review, cancels a PR closed unmerged, and leaves an unreviewed one open", async () => {
+  const pr = (n) => `Ask\n\nPR: https://github.com/acme/app/pull/${n}`;
+  const at = (i, description = "Ask") => ({ id: i, identifier: `WOR-${i}`, title: `Review PR ${i}`, status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", createdAt: ago(200), updatedAt: ago(200), description: pr(i) });
+  const issues = [at("1"), at("2"), at("3"), at("4")];
+  const review = (login, h) => ({ author: { login }, state: "APPROVED", submittedAt: ago(h) });
+  const prs = {
+    1: { state: "OPEN", reviews: { nodes: [review("owner1", 5)] } }, // the owner approved after the ask (reopened 48 h ago)
+    2: { state: "OPEN", reviews: { nodes: [review("owner1", 60)] } }, // approved before the reopen: not this ask
+    3: { state: "OPEN", reviews: { nodes: [review("someone", 5)] } }, // someone else approved after it
+    4: { state: "CLOSED", closedAt: ago(2), reviews: { nodes: [] } }, // closed without merging, after the ask
+  };
+  const kernel = {
+    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? issues : issues.find((i) => p === `/api/issues/${i.id}`)),
+    call: async (_method, p, body) => {
+      if (p.startsWith("/v1/tasks/state")) return { tasks: [{ task: "1", reopened_at: ago(48) }, { task: "2", reopened_at: ago(48) }, { task: "3" }, { task: "4" }] };
+      if (p === "/v1/codehost/read") {
+        const pr = prs[body.number];
+        return { repository: { self: "Owner1", pullRequest: { state: pr.state, mergedAt: null, ...(pr.closedAt ? { closedAt: pr.closedAt } : {}), reviews: pr.reviews } } };
+      }
+      throw new Error(`unexpected ${p}`);
+    },
+  };
+  const recheck = await ownerRecheck({ kernel, kv: kvOf(), now: () => NOW });
+  const by = (id) => recheck.tasks.find((t) => t.task === `WOR-${id}`)!;
+  assert.match(by(1).close, /pull\/1 reviewed by the owner/, "the owner's review after the ask closes it");
+  assert.equal(by(1).cancel, undefined);
+  assert.equal(by(2).close, undefined, "a review before the reopen predates the ask");
+  assert.equal(by(3).close, undefined, "someone else's review is not the owner's");
+  assert.match(by(4).cancel, /pull\/4 was closed without merging/, "a PR closed unmerged after the ask cancels the review ask");
+  assert.equal(by(4).close, undefined);
+});
+
+test("the owner-task recheck leaves a review-request task open while its PR has no owner review", async () => {
+  const issue = { id: "5", identifier: "WOR-5", title: "Review PR 5", status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", createdAt: ago(200), updatedAt: ago(200), description: "Ask\n\nPR: https://github.com/acme/app/pull/5" };
+  const kernel = {
+    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? [issue] : issue),
+    call: async (_method, p) => {
+      if (p.startsWith("/v1/tasks/state")) return { tasks: [{ task: "5", reopened_at: ago(48) }] };
+      if (p === "/v1/codehost/read") return { repository: { self: "owner1", pullRequest: { state: "OPEN", mergedAt: null, reviews: { nodes: [] } } } };
+      throw new Error(`unexpected ${p}`);
+    },
+  };
+  const recheck = await ownerRecheck({ kernel, kv: kvOf(), now: () => NOW });
+  const row = recheck.tasks.find((t) => t.task === "WOR-5")!;
+  assert.equal(row.close, undefined);
+  assert.equal(row.cancel, undefined, "an open, unreviewed PR leaves the task open");
+});
+
+// A PR the owner closed before reopening the task is stale evidence: the reopened ask is not cancelled on it.
+test("the owner-task recheck does not cancel a reopened review task on a PR that closed before the reopen", async () => {
+  const issue = { id: "6", identifier: "WOR-6", title: "Review PR 6", status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", createdAt: ago(300), updatedAt: ago(200), description: "Ask\n\nPR: https://github.com/acme/app/pull/6" };
+  const kernel = {
+    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? [issue] : issue),
+    call: async (_method, p) => {
+      if (p.startsWith("/v1/tasks/state")) return { tasks: [{ task: "6", reopened_at: ago(48) }] };
+      if (p === "/v1/codehost/read") return { repository: { self: "owner1", pullRequest: { state: "CLOSED", closedAt: ago(100), mergedAt: null, reviews: { nodes: [] } } } };
+      throw new Error(`unexpected ${p}`);
+    },
+  };
+  const recheck = await ownerRecheck({ kernel, kv: kvOf(), now: () => NOW });
+  const row = recheck.tasks.find((t) => t.task === "WOR-6")!;
+  assert.equal(row.cancel, undefined, "the close predates the owner's reopen");
+  assert.equal(row.close, undefined);
+});

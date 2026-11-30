@@ -24,8 +24,8 @@ The `fleet_steward` connection.
 
 - Read: `fleet_detector`, `coach_due`, `coach_evidence`, `fleet_generation_status`, `fleet_stale_followups`,
   `flow_report`, `routing_evidence`, `routing_replay`, `fleet_owner_cards`, `owner_tasks_recheck` (the recheck's slice: at
-  most 20 open owner tasks untouched for 48 hours, least recently checked first, with each linked PR's state read from the
-  code host; the check times live in the service's own state, never on the task).
+  most 20 open owner tasks untouched for 48 hours, least recently checked first, with each linked PR's state and the owner's
+  reviews read from the code host; the check times live in the service's own state, never on the task).
 - Write: `fleet_followup_snooze`, `routing_tune`, `routing_judge`, `fleet_operate` (the kernel's `kernel.fleet_op`).
 - The agent also reads apps and the warehouse, and notifies you.
 
