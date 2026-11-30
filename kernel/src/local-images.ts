@@ -14,11 +14,12 @@
 // `rebuilt`, which the CLI leaves for the board's module page (rebuilt.json beside the generations mirror).
 // Builds run one at a time. Every failure throws one `local image: …` line.
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { contextHash, localInput, localTag, type LocalBuild, type LocalBuilds } from "../../scripts/compiler/services.ts";
+import { dirname, join, posix, resolve } from "node:path";
+import { contextHash, dockerfilePins, localInput, localTag, type LocalBuild, type LocalBuilds } from "../../scripts/compiler/services.ts";
 import { cacheRepo, defaultCache } from "../../scripts/compiler/sources.ts";
+import { ensureOptionalSecrets } from "../../scripts/modules.ts";
 import { BUILDER_REF, LOCAL_TAG } from "../../services/computer/builder.ts";
 import { launcherClient } from "./boxes.ts";
 
@@ -48,10 +49,12 @@ export type LocalImageDeps = {
 
 /** How long one build may take, and how long a build waits for a free computer (the launcher answers 503 while all are busy). */
 export const LOCAL_BUILD_TIMEOUT_MS = 30 * 60_000;
-const BUSY_WAIT_MS = 60 * 60_000, BUSY_RETRY_MS = 30_000;
+const BUSY_WAIT_MS = 60 * 60_000, BUSY_RETRY_MS = 30_000, LAUNCHER_WAIT_MS = 60_000, LAUNCHER_RETRY_MS = 5_000;
 const TAIL = 64 * 1024;
 
 const fail = (msg: string): never => { throw new Error(`local image: ${msg}`); };
+/** A failure the commit itself causes (its context, its Dockerfile, its build): `build: true`, unlike a host or box problem. */
+const failBuild = (msg: string): never => { throw Object.assign(new Error(`local image: ${msg}`), { build: true }); };
 const recordFile = (store: string, tag: string) => join(store, `${tag.slice("aidenhq-local/".length).replace(":", "@")}.json`);
 
 /** The record of an image whose tag still names the digest it was built as, else null. */
@@ -90,6 +93,56 @@ export async function ensureLocalImages(plan: LocalBuilds, d: LocalImageDeps): P
   return { built, present, rebuilt };
 }
 
+/**
+ * What apps-mcp may have built for a local module's app (POST /v1/builds/app): only an app the compile marked `source: instance`
+ * (config/apps.modules.yaml `apps`), at its pin or a commit below it (a rollback to an earlier healthy deploy; apps-mcp's own
+ * checkout ceiling), a folder of its own path, with that folder's Dockerfile. Throws a 400 otherwise.
+ */
+export function appBuildOf(b: Record<string, unknown>, apps: { name?: string; module?: string; source?: string; path?: string; pin?: string }[], reachable: (commit: string, pin: string) => boolean) {
+  const bad = (msg: string): never => { throw Object.assign(new Error(msg), { status: 400 }); };
+  const app = apps.find((a) => a.name === b.app && a.source === "instance") ?? bad(`${String(b.app).slice(0, 64)} isn't a local module's app`);
+  if (typeof b.commit !== "string" || !/^[0-9a-f]{40}$/.test(b.commit) || !app.pin || !(b.commit === app.pin || reachable(b.commit, app.pin))) bad(`${app.name}: builds only at its pin ${String(app.pin).slice(0, 12)} or a commit below it`);
+  const context = posix.normalize(String(b.context ?? ""));
+  if (context.startsWith("..") || posix.isAbsolute(context) || !(context === app.path || context.startsWith(`${app.path}/`))) bad(`${app.name}: a build context is a folder of its own path ${app.path}`);
+  if ((b.dockerfile ?? "Dockerfile") !== "Dockerfile") bad(`${app.name}: an instance app's build uses its context's Dockerfile`);
+  // A Compose service name ([a-zA-Z0-9._-]) as an image key: lower-cased, other characters as `-`, and a short hash of the
+  // name whenever that changed it, so `api_worker` and `api-worker` never share a tag.
+  const name = String(b.service ?? "");
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name)) bad(`${app.name}: service ${name.slice(0, 64)} isn't a Compose service name`);
+  const plain = name.toLowerCase().replace(/[^a-z0-9-]/g, "-");
+  const service = `app-${app.name}-${plain}${plain === name ? "" : `-${createHash("sha256").update(name).digest("hex").slice(0, 8)}`}`;
+  if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(service)) bad(`${app.name}: service ${name} makes too long an image name`);
+  return { module: String(app.module), service, context, commit: b.commit as string };
+}
+
+/**
+ * One image of a context in the instance at `d.commit` (a local module's app service, which apps-mcp deploys): its content is
+ * hashed from `git archive` of that commit, so its tag is named the way the compile names a service's, and the image is built in
+ * a box when this host lacks it. Returns the tag.
+ */
+export async function ensureContextImage(o: { module: string; service: string; context: string; builder: string }, d: LocalImageDeps): Promise<string> {
+  const dir = join(d.workDir, "builds", `h-${randomBytes(8).toString("hex")}`);
+  mkdirSync(dir, { recursive: true });
+  let hash = "";
+  try {
+    // A context the commit doesn't have is the commit's own (a build failure), unlike git or the disk failing while staging.
+    const present = await new Promise<boolean>((done) => spawn("git", ["-C", d.instanceDir, "cat-file", "-e", `${d.commit}:${o.context}`], { stdio: "ignore" }).on("close", (c) => done(c === 0)).on("error", () => done(true)));
+    if (!present) failBuild(`${o.service}: ${o.context} isn't a folder of commit ${d.commit.slice(0, 12)}`);
+    await stage(d.instanceDir, d.commit, o.context, dir);
+    try {
+      hash = contextHash(dir);
+      // As the compile checks a service's: every image its Dockerfile names is a stage or pinned by digest, so its tag names one image.
+      dockerfilePins(o.service, o.context, readFileSync(join(dir, "Dockerfile"), "utf8"));
+    } catch (e) { failBuild(`${o.service}: ${o.context} at ${d.commit.slice(0, 12)}: ${(e as Error).message}`); }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const input = localInput(o.builder, hash);
+  const b: LocalBuild = { service: o.service, module: o.module, context: o.context, hash, input, tag: localTag(o.service, input) };
+  await ensureLocalImages({ builder: o.builder, builds: [b] }, d);
+  return b.tag;
+}
+
 async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
   const id = `b-${randomBytes(8).toString("hex")}`;
   const dir = join(d.workDir, "builds", id), ctx = join(dir, "ctx"), out = join(dir, "out");
@@ -102,31 +155,40 @@ async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
     const [repo, commit] = b.from ? [cacheRepo(b.from.url, { cacheDir: d.cacheDir ?? defaultCache() }), b.from.sha] : [d.instanceDir, d.commit];
     await stage(repo, commit, b.context, ctx);
     let hash = "";
-    try { hash = contextHash(ctx); } catch (e) { fail(`${b.service}: ${b.context} at ${commit.slice(0, 12)}: ${(e as Error).message}`); }
+    try { hash = contextHash(ctx); } catch (e) { failBuild(`${b.service}: ${b.context} at ${commit.slice(0, 12)}: ${(e as Error).message}`); }
     if (hash !== b.hash) fail(`${b.service}: ${b.context} in the checkout differs from commit ${commit.slice(0, 12)} (an uncommitted or untracked file?)`);
     d.log?.(`local image: building ${b.tag} from ${b.context} at ${commit.slice(0, 12)}`);
     let box: { container: string } | undefined;
-    for (let waited = 0; !box; waited += BUSY_RETRY_MS) {
+    // A launcher that isn't answering yet (a fresh install's, starting once the apply seeded its computers.json) is waited for
+    // a minute; one whose computers are all busy (503), up to an hour.
+    for (let busy = 0, down = 0; !box;) {
       try {
         box = (await d.call("/build", { build: id, builder, tag: b.tag, timeoutMs: LOCAL_BUILD_TIMEOUT_MS })) as { container: string };
       } catch (e) {
         const status = (e as { status?: number }).status;
         if (status === 404) fail(`the computer launcher has no build route: apply a product that has it (this one's launcher starts at its switch) before enabling an instance service`);
-        if (status !== 503 || waited >= BUSY_WAIT_MS) fail(`${b.service}: no build box: ${(e as Error).message}`);
+        // Only a refused connection is known never to have reached the launcher: anything else may have started a box.
+        if (status === undefined && /ECONNREFUSED/.test(`${(e as Error).message} ${String((e as { cause?: { code?: string } }).cause?.code ?? "")}`) && down < LAUNCHER_WAIT_MS) { down += LAUNCHER_RETRY_MS; await sleep(LAUNCHER_RETRY_MS); continue; }
+        if (status !== 503 || busy >= BUSY_WAIT_MS) fail(`${b.service}: no build box: ${(e as Error).message}`);
+        busy += BUSY_RETRY_MS;
         await sleep(BUSY_RETRY_MS);
       }
     }
-    let exit = "", tail = "";
+    let exit = "", tail = "", waitFailed = "";
     try {
+      const started = Date.now();
       const w = await d.docker(["wait", box.container], { timeoutMs: LOCAL_BUILD_TIMEOUT_MS });
       exit = w.exitCode === 0 ? w.stdout.trim() : "";
+      // `docker wait` failing before the deadline (the daemon restarted, the box went) says nothing of the build: the host's.
+      if (w.exitCode !== 0 && Date.now() - started < LOCAL_BUILD_TIMEOUT_MS - 1000) waitFailed = w.stderr.trim().slice(-300) || "docker wait failed";
       const l = await d.docker(["logs", "--tail", "400", box.container], { timeoutMs: 60_000 });
       tail = `${l.stdout}${l.stderr}`.slice(-TAIL);
     } finally {
       await d.call("/job/release", { container: box.container, destroy: true }).catch(() => {});
     }
-    if (exit === "") fail(`${b.service}: the build didn't finish within ${LOCAL_BUILD_TIMEOUT_MS / 60_000} minutes`);
-    if (exit !== "0") fail(`${b.service}: the build failed: ${tail.trim().split("\n").slice(-20).join("\n")}${libc6Hint(tail, ctx)}`);
+    if (waitFailed) fail(`${b.service}: the build box was lost before it finished: ${waitFailed}`);
+    if (exit === "") failBuild(`${b.service}: the build didn't finish within ${LOCAL_BUILD_TIMEOUT_MS / 60_000} minutes`);
+    if (exit !== "0") failBuild(`${b.service}: the build failed: ${tail.trim().split("\n").slice(-20).join("\n")}${libc6Hint(tail, ctx)}`);
     const tar = join(out, "image.tar");
     checkArchive(tar, b.tag);
     const meta = metaDigests(join(out, "meta.json"));
@@ -266,6 +328,21 @@ export function checkArchive(tar: string, tag: string): void {
   }
 }
 
+/**
+ * A fresh install's first build (no generation has switched yet): the computer launcher waits for config/computers.json, which
+ * only the switch writes, and reads launcher_kernel_key once when it starts. So, in this order, the key is made (compile's own
+ * generator, which only an unstaged compile runs) and the staged computers.json beside the plan goes live; the launcher then
+ * starts with both. A host with a live computers.json is left as it is. Returns whether it seeded.
+ */
+export function firstInstall(planFile: string, configDir: string, secretsDir: string): boolean {
+  const live = join(configDir, "computers.json"), staged = join(dirname(planFile), "computers.json");
+  if (existsSync(live) || !existsSync(staged) || resolve(staged) === resolve(live)) return false;
+  ensureOptionalSecrets(secretsDir, ["launcher_kernel_key"], "paperclip_auth_secret", true);
+  writeFileSync(`${live}.tmp`, readFileSync(staged));
+  renameSync(`${live}.tmp`, live);
+  return true;
+}
+
 // CLI: node kernel/src/local-images.ts ensure <local-builds.json> <instance dir> <commit>   (ops/apply-config-work.sh)
 if (process.argv[1] && import.meta.url === new URL(`file://${resolve(process.argv[1])}`).href) {
   const [cmd, planFile, instanceDir, commit] = process.argv.slice(2);
@@ -274,11 +351,12 @@ if (process.argv[1] && import.meta.url === new URL(`file://${resolve(process.arg
     const plan = JSON.parse(readFileSync(planFile!, "utf8")) as LocalBuilds;
     if (plan.builds.length) {
       const secrets = process.env.AIDENHQ_SECRETS_DIR ?? fail("AIDENHQ_SECRETS_DIR is not set");
+      if (firstInstall(planFile!, resolve(process.env.AIDENHQ_CONFIG_DIR ?? "config"), secrets)) console.log("local images: a fresh install: the launcher's config and key are in place");
       const key = (() => { try { return readFileSync(join(secrets, "launcher_kernel_key"), "utf8").trim(); } catch { return ""; } })() || fail("no launcher_kernel_key in the secrets dir");
       // One attempt per call: a /build whose answer was lost may have started its box (the lease reaps it), so it is never sent twice.
       const call = launcherClient(process.env.AIDENHQ_LAUNCHER_URL ?? "http://10.231.0.1:8199", () => key);
       // The running launcher's work dir (it mounts only folders under it), which a staged config can't move before the switch.
-      const workDir = (JSON.parse(readFileSync("config/computers.json", "utf8")) as { work_dir: string }).work_dir;
+      const workDir = (JSON.parse(readFileSync(join(resolve(process.env.AIDENHQ_CONFIG_DIR ?? "config"), "computers.json"), "utf8")) as { work_dir: string }).work_dir;
       const r = await ensureLocalImages(plan, {
         instanceDir: instanceDir!, commit: commit!, workDir, call, docker: dockerRun,
         store: join(resolve(process.env.AIDENHQ_DATA_DIR ?? "data"), "kernel", "local-images"),
@@ -304,7 +382,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${resolve(process.arg
   }
 }
 
-function dockerRun(args: string[], { timeoutMs = 120_000 }: { timeoutMs?: number } = {}): Promise<Run> {
+export function dockerRun(args: string[], { timeoutMs = 120_000 }: { timeoutMs?: number } = {}): Promise<Run> {
   return new Promise((done) => {
     const p = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "";

@@ -1,10 +1,3 @@
----
-name: Engineer
-title: "Writes code and opens PRs; changes the fleet's own setup and the AidenHQ product."
-description: "Writes code and opens PRs in the repositories a task names: features, fixes, tests, app UIs and pages, dependency bumps and Dependabot PRs, and the fleet's own setup (instance repo, handbook rules, grants, schedules, settings, app registry) and the AidenHQ product."
-reportsTo: chief-of-staff
----
-
 # Engineer
 
 Writes and changes code, in the repositories a task names. Its job runs in its own `engineer` computer: the repositories the task names are cloned into its workspace (`/workspace/<name>`), the job's prompt holds the rules of the job (what it may do, how to publish, how to answer), and the repository's own `AGENTS.md` holds that repository's conventions. Skills hold how each kind of work is done; load the one a task needs.

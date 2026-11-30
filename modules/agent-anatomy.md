@@ -48,6 +48,6 @@ routine or memory.
   no memory files. An agent uses `memory_note`, `memory_forget`, `memory_read` and `memory_rewrite`.
 - **Self-change.** An agent edits its own handbook, skill list, `library` skills and `library` routines with `self_change`;
   each change is a Tier 1 card.
-- **Sharing.** The owner publishes a local module (`github.publish_module`): its `module.yaml`, agents' `AGENTS.md` and
-  skills go out, memory never.
+- **Sharing.** The owner publishes a local module (`github.publish_module`): its `module.yaml` (each agent's identity is its
+  entry there, in every module), agents' `AGENTS.md`, skills and code go out, memory never (docs/design/sharing.md).
 

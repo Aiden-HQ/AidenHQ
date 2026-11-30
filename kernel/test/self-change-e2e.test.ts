@@ -192,7 +192,7 @@ test("V2: memory and self changes, each filed once as the agent's own Tier 1 app
   await refused("chaser", [{ kind: "routine_def", key: "sweep", routine: { title: "Mine", description: "Sweep, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine review-chaser-sweep belongs to chief-of-staff/);
   await refused("daily", [{ kind: "routine_def", key: "brief", routine: { title: "Mine", description: "Brief, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine key daily-brief is a product routine/);
   await refused("chaser", [{ kind: "profile", text: "# Owner\n" }], /only kernel.fleet-admin \(Aiden\) changes the owner profile: ask Aiden/);
-  await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "---\nname: Review Chaser\n---\n# Review Chaser\n" }], /a local handbook has no frontmatter/);
+  await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "---\nname: Review Chaser\n---\n# Review Chaser\n" }], /a handbook has no frontmatter/);
   await refused("chaser", [{ kind: "skill", name: "nudge2", text: "---\nname: other\ndescription: x\n---\n" }], /it doesn't compile: .*SKILL.md name must be its folder name/);
   await refused("chaser", [{ kind: "routine_def", key: "often", routine: { title: "Often", description: "Check, then close this task.", schedules: [{ schedule: "every 5 minutes", label: "x" }] } }], /it doesn't compile: .*at most every 15 minutes/);
   // The same change through a tool that isn't self_change is the setting path: refused.

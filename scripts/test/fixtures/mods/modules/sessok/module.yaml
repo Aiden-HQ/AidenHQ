@@ -6,4 +6,4 @@ providers:
   engine:
     - { kind: live, bin: bin/engine, live_input: true, box: true, state: task, tools: code }
 agents:
-  s: { profile: session, roles: [kernel.session], engine: live }
+  s: { name: S, title: T, description: A fixture agent., profile: session, roles: [ kernel.session ], engine: live }

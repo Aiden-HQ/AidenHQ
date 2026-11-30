@@ -63,14 +63,12 @@ export interface RoutinePlan { key: string; title: string; body: Obj; status: st
 
 /**
  * A compiled routine (config/paperclip.yaml `routines.<key>`) as setup writes it, run as the Paperclip agent `agentId`.
- * `hasSecret(name)`: whether this host holds that secret (a webhook trigger's, else it is rotated). Throws on a webhook a
- * local routine names: webhooks come from product modules only (a local routine, writable through apply, could otherwise
- * take another routine's secret).
+ * `hasSecret(name)`: whether this host holds that secret (a webhook trigger's, else it is rotated). A webhook's secret names
+ * are compiled from its module and routine (modules.ts webhookSecrets), so no routine can take another's.
  */
 export function routinePlan(key: string, r: Obj, agentId: string, hasSecret: (name: string) => boolean): RoutinePlan {
   let webhook;
   if (r.webhook) {
-    if (r.tier === "local") throw new Error(`routine ${key}: a local routine can't have a webhook`);
     // Secret files: <webhook_secrets>_url / _secret, named by compile from the routine's module and key (modules.ts webhookSecrets).
     if (!/^[a-z0-9_]+_webhook$/.test(String(r.webhook_secrets ?? ""))) throw new Error(`routine ${key}: its webhook has no compiled secret name`);
     // Labelled by its secret name: a trigger whose secret files move is a new trigger, so a rollback still finds the old one

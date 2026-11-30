@@ -27,6 +27,22 @@ settings:
     type: url
 agents:
   security-watch:
+    name: Vik
+    title: Verifies vulnerability scan hits and security news for our stack; files fix tasks.
+    description: Verifies vulnerability scanner hits and security news for the stack, files one fix task per remediation, logs the day's posture for the Fleet Ops digest and tells the owner only what needs their decision.
+    reports_to: chief-of-staff
+    teammate:
+      job: Security
+      sample: 1 high CVE in an image you run. Fix PR ready.
+      staff:
+        - red-teamer?
+      face:
+        hair: short
+        accessory: headband
+        body: shield
+        skin: 8
+        hair_color: 0
+        palette: 8
     skills: [ tasks.delegate-work, tasks.owner-triage ]
     department: security
     reasoning_effort: high
@@ -40,6 +56,10 @@ agents:
     delegate_to: [ fleet-steward? ]
     roles: [ security-verdict ]
   red-teamer:
+    name: Red Teamer
+    title: Attacks our own apps and agents, reports each finding with a proof of concept; never patches.
+    description: Attacks the fleet's own apps and agents and reports each finding with a reproducible proof of concept and a fix task.
+    reports_to: chief-of-staff
     skills: [ tasks.delegate-work ]
     department: security
     # GLM: a lower refusal rate for offensive security work (owner, 2026-11-11). GLM Flash at high since 2026-11-13 (the
@@ -114,7 +134,7 @@ services:
       build: ./scanner
       tmp: 64m
       egress: true # grype's vulnerability database, Cloudflare's Zero Wire feed, App Auditor
-      links: [paperclip] # Paperclip's webhook
+      links: [ paperclip ] # Paperclip's webhook
       data:
         - sbom:/sbom:ro # written by the host timer
         - cache:/cache

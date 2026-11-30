@@ -92,12 +92,12 @@ It is validated at the instance's main as the kernel fetched it (`base`), never 
 (`instance.yaml`, `apps.yaml`, `owner/`, `agents/`, `modules/`, regular files, at most 2 MB) go into a scratch folder and compile
 there with the staged compiler's own inputs (`scripts/compiler/inputs.ts`); paths, local or not, routine ownership and product
 routine keys come from that compile. The edits are written into the folder and it compiles again: a compile error (a skill's
-frontmatter, a routine's fields, more than 20 local routines for one agent, a schedule faster than hourly) is the refusal.
+frontmatter, a routine's fields, a schedule faster than hourly) is the refusal.
 Refusals come before any branch: `<k> changes only itself` (a present `agent` naming another agent), ``rules: `agent` is your own key``
 (or the same for `skills`) when `agent` is missing or empty, `text must be at most 20,000 characters, without control characters`
 (a module agent's rules or a skill's text) or `text must be at most 120,000 characters, without control characters` (a local
 agent's handbook and a `handbook`), `routine <key> belongs to <other>`, `routine key <key> is a product
-routine`, `only kernel.fleet-admin (Aiden) changes the owner profile: ask Aiden`, `a local handbook has no frontmatter`. The commit is
+routine`, `only kernel.fleet-admin (Aiden) changes the owner profile: ask Aiden`, `a handbook has no frontmatter`. The commit is
 written on that same `base`, so a main that moved since is the code host's "main moved on … try again". The record is Tier 1:
 the AI reviewer reads it, with the agents each changed skill steers (apply-tier.ts).
 

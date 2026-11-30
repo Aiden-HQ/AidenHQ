@@ -1,4 +1,5 @@
 // apps-mcp: deploys and runs sandboxed apps from the git registry; MCP over streamable HTTP behind the kernel (service key bearer, caller assertion).
+import { kernelBuilder } from "./local-build.js";
 import { readdirSync, readFileSync, statfsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -78,6 +79,7 @@ const p = createPlatform(
     healthImage: helperImage,
     git: { appsData, gitDir: "/data/git", productDir: repoDir, instanceDir, orgs, ...(agentsOrg ? { agentsOrg } : {}), ops, ...(codehost ? { localRoot: codehost } : {}), sshCommand: "ssh -i /secrets/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts" },
     webhookDir: "/run/secrets",
+    buildLocalImage: kernelBuilder(kernelUrl, serviceKey),
     gateFile: `${repoDir}/config/gate.json`,
     appsNodeFile: `${repoDir}/config/apps-node`,
     previewsFile: process.env.APPS_PREVIEWS_FILE ?? "/previews/previews.json",

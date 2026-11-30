@@ -138,6 +138,7 @@
     "route POST /v1/auth/mcp/:op": {"state":"experimental","fp":"auth=board"},
     "route POST /v1/board-tasks": {"state":"experimental","fp":"auth=board"},
     "route POST /v1/brake/notify": {"state":"experimental","fp":"auth=module"},
+    "route POST /v1/builds/app": {"state":"experimental","fp":"auth=module"},
     "route POST /v1/channel/decide": {"state":"experimental","fp":"auth=module"},
     "route POST /v1/channel/exchange": {"state":"experimental","fp":"auth=module"},
     "route POST /v1/channel/owner-message": {"state":"experimental","fp":"auth=module"},
