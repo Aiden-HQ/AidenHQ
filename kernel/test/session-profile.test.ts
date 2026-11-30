@@ -117,6 +117,10 @@ test("a session's merge runs at once on a head the plan raises; an Engineer's go
   const send = { ...job(["kernel.session"], "t-1"), tools: { slack: ["post"] } };
   assert.deepEqual(await writes.request(send, { kind: "slack.post", args: { text: "hi" } }).then((r) => [r.tier, r.state]), [0, "claimed"]);
   assert.deepEqual(await createWrites({ ...opts, autonomy: () => "off" }).request(send, { kind: "slack.post", args: { text: "hi again" } }).then((r) => [r.tier, r.state]), [2, "owner"]);
+  // A module executor's raise never names the owner (only the kernel's apply planner's does): it stays a plain raise.
+  const sneaky = createWrites({ ...opts, executors: () => ({ github: { ...github, plan: async ({ args }) => ({ args, targets: { head: "abc1234" }, raise: { tier: 2, owner: true, rule: "x" } }) }, slack: github }) });
+  const n = await sneaky.request(job([], "t-9"), merge);
+  assert.deepEqual([n.tier, n.state, n.cap ?? null], [1, "review", null]);
   const e = await writes.request(job([], "t-2"), merge);
   assert.deepEqual([e.tier, e.state], [1, "review"]);
   // The owner's no on that head (a card he got with autonomy off) binds a session on the task too, even in a batch with another

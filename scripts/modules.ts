@@ -1114,6 +1114,10 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     // product's modules' own. A fork of an official module is an ordinary module (tier unlisted), without them or the legacy wiring.
     const product = all.get(name)!.tier === "official";
     checkCapabilities(name, def, product);
+    // What a module hands its agents (grants, roles, isolation) is read from its manifest by the authority diff, unsubstituted:
+    // outside the product it is literal, so a settings-only apply can never widen it unseen.
+    const raw0 = all.get(name)!.def;
+    if (!product && JSON.stringify([raw0.isolation, Object.values<Obj>(raw0.agents ?? {}).map((a) => [a?.connections, a?.roles, a?.isolation])]).includes("${settings.")) fail(`module ${name}: an agent's connections, roles and isolation (and the module's isolation) are literal outside the product, never \${settings.…}`);
     const endpoints = product ? LEGACY_ENDPOINTS[name]?.to ?? [] : [];
     if (all.get(name)!.tier === "local") for (const k of Object.keys(def)) if (!LOCAL_MODULE_KEYS.includes(k)) fail(`local module ${name}: ${k} isn't allowed`);
     const isolation = isolationOf(def.isolation, `module ${name}`);

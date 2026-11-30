@@ -52,10 +52,10 @@ recorder ops/vm/setup.sh ':'
 # The vault: its cipher dir (setup's "already made" marker) and a recovery key in root's home, as ops/vault/init.sh leaves it.
 recorder ops/vault/init.sh "runuser -u $U -- mkdir -p $H/.local/share/aidenhq/vault.enc; printf '0123456789abcdef%.0s' 1 2 3 4 > /root/aidenhq-vault-recovery.txt"
 # The apply (as the user): the real compile (the kernel's generated secrets, the modules' /setup fields in
-# config/kernel/modules.json), then what Paperclip's setup records: the company, and the grants table (Aiden, fleet-admin).
+# config/kernel/modules.json), then what Paperclip's setup records: the company, and the grants table (Aiden, kernel.fleet-admin).
 recorder ops/apply-config.sh 'cd "$(dirname "${BASH_SOURCE[0]}")/.." && node scripts/compile.ts > /dev/null || exit 1
 sed -i "s/^  company_id: \"\"/  company_id: \"00000000-0000-4000-8000-000000000001\"/" config/system.yaml
-mkdir -p config/grants && echo "{\"agents\":{\"agent-aiden\":{\"key\":\"chief-of-staff\",\"roles\":[\"fleet-admin\"]}}}" > config/grants/grants.json'
+mkdir -p config/grants && echo "{\"agents\":{\"agent-aiden\":{\"key\":\"chief-of-staff\",\"roles\":[\"kernel.fleet-admin\"]}}}" > config/grants/grants.json'
 g -C "$work/k" init -q && g -C "$work/k" add -A && g -C "$work/k" commit -qm kernel
 g clone -q --bare "$work/k" "$work/git/kernel.git"
 KSHA="$(git -C "$work/k" rev-parse HEAD)"

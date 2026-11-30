@@ -121,3 +121,8 @@ test("a module's endpoints are its own services: never another module's, an addr
 test("a service a module declares but doesn't run keeps its names: another module's running service can't answer to them", () => {
   assert.throws(() => compileTwin((d) => Object.assign(d, { isolation: "trusted", settings: { mode: { title: "Mode", default: "off" } }, services: { run: { "a-mcp": { image: DIGEST, when: { mode: "on" } } } } }), ["a"]), /the service name a-mcp is already module a's/);
 });
+
+test("outside the product, what a module hands its agents is literal: a setting can't widen a grant unseen", () => {
+  const agent = (grant: string) => (d: any) => Object.assign(d, { settings: { level: { title: "Level", default: "read" } }, agents: { helper: { connections: { tasks: grant } } } });
+  assert.throws(() => compileTwin(agent("${settings.level}")), /module twin: an agent's connections, roles and isolation .* are literal outside the product/);
+});
