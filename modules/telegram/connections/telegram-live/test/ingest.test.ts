@@ -45,7 +45,7 @@ describe("ingest", () => {
     ingest.stop();
   });
 
-  it("edits, deletes and reactions store without events", async () => {
+  it("edits and deletes are events about their message; reactions store without one", async () => {
     const store = openStore(tmpDb());
     const { td } = scriptedTd([chat(7, "dm")], {});
     const ingest = ingestOn(store, td);
@@ -61,13 +61,36 @@ describe("ingest", () => {
     td.emit({ _: "updateDeleteMessages", chat_id: 7, message_ids: [99], is_permanent: true, from_cache: false }); // never ingested
     td.emit({ _: "updateMessageEdited", chat_id: 7, message_id: 98, edit_date: 1 }); // never ingested
     await ingest.idle();
-    expect(outbox(store, "kernel")).toHaveLength(1);
+    // The message, its edit (once per revision: a repeat of the same text adds none) and its delete, the last two about "7:1".
+    const events = outbox(store, "kernel");
+    expect(events.map((e) => e.id)).toEqual(["7:1", expect.stringMatching(/^7:1:edit:[0-9a-f]{12}$/), "7:1:deleted"]);
+    expect(events[1]).toMatchObject({ object: "7:1", text: "first, edited", revision: events[1].id.split(":").pop() });
+    expect(events[2]).toMatchObject({ object: "7:1", deleted: true });
     const items = outbox(store, "warehouse").filter((i) => i.t !== "chat");
     expect(items.map((i) => i.t)).toEqual(["message", "message", "message", "reaction", "tombstone"]);
     expect(items[1].row).toMatchObject({ message_id: "1", text: "first, edited" });
     expect(items[2].row.edited_at).toBe(new Date(1_800_000_100_000).toISOString());
     expect(items[3].row.reactions).toEqual([{ reaction: "👍", count: 1, mine: false }]);
     expect(items[4].row).toMatchObject({ chat_id: "7", message_id: "1", deleted: true, text: null });
+    ingest.stop();
+  });
+
+  it("telegram: a warehouse write and its kernel enqueue commit together", async () => {
+    const store = openStore(tmpDb());
+    const { td } = scriptedTd([chat(7, "dm")], {});
+    const ingest = ingestOn(store, td);
+    td.emit(newMessage(msg(7, 1, { text: "first" })));
+    await ingest.idle();
+    const queued = () => ({ warehouse: outbox(store, "warehouse").filter((i) => i.t === "tombstone").length, kernel: outbox(store, "kernel").filter((e) => e.deleted).length });
+    // The kernel's half of the delete can't be written: the warehouse half rolls back with it.
+    store.db.exec(`CREATE TRIGGER no_kernel_delete BEFORE INSERT ON outbox WHEN NEW.target = 'kernel' AND json_extract(NEW.payload, '$.deleted') = 1 BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+    td.emit({ _: "updateDeleteMessages", chat_id: 7, message_ids: [1], is_permanent: true, from_cache: false });
+    await ingest.idle();
+    expect(queued()).toEqual({ warehouse: 0, kernel: 0 });
+    store.db.exec(`DROP TRIGGER no_kernel_delete`);
+    td.emit({ _: "updateDeleteMessages", chat_id: 7, message_ids: [1], is_permanent: true, from_cache: false });
+    await ingest.idle();
+    expect(queued()).toEqual({ warehouse: 1, kernel: 1 });
     ingest.stop();
   });
 

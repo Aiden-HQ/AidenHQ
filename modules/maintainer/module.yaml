@@ -17,8 +17,8 @@ roles:
 # module's own committed cursor). The declaration is the grant: the log answers only these kinds and repos.
 subscribes:
   github:
-    kinds: [ issues.opened, issues.labeled, issues.unlabeled, issues.closed, issues.reopened, github.resync ]
-    resources: { setting: maintainer_repos, path: "[].repo" }
+    kind: [ issues.opened, issues.labeled, issues.unlabeled, issues.closed, issues.reopened, github.resync ]
+    resource: { setting: maintainer_repos, path: "[].repo" }
 # Flow (docs/design/flow.md): an issue is triaged when its fix label lands; the stage runs from the issue's creation.
 facts:
   issue.triaged: { subject: issue }

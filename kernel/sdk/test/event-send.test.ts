@@ -1,0 +1,59 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileStore, flushEvents, sendEvents, type EventPost, type SourceEventLike } from "../src/event-send.ts";
+
+const ev = (id: string): SourceEventLike => ({ connection: "c", resource: "r", id, kind: "message" });
+const dir = () => join(mkdtempSync(join(tmpdir(), "event-send-")), "out.json");
+
+/** A kernel that answers `status` and, on a 200, logs each id once (a repeat is a duplicate). */
+function fakeKernel() {
+  const k = { status: 200, retryAfterS: undefined as number | undefined, seen: [] as string[], refuse: new Set<string>() };
+  const post: EventPost = async ({ events }) => {
+    if (k.status !== 200) return { status: k.status, retryAfterS: k.retryAfterS };
+    return { status: 200, json: { results: events.map((e, index) => (k.refuse.has(e.id) ? { index, refused: "bad" } : k.seen.includes(e.id) ? { id: e.id, duplicate: true } : (k.seen.push(e.id), { id: e.id, seq: k.seen.length }))) } };
+  };
+  return Object.assign(k, { post });
+}
+
+test("429, 503 and a dead kernel keep the store; a restart sends each event once", async () => {
+  const path = dir();
+  const k = fakeKernel();
+  const first = fileStore(path);
+  first.save([ev("a"), ev("b"), ev("c")]);
+  k.status = 429; k.retryAfterS = 2;
+  assert.deepEqual(await flushEvents(first, k.post), { sent: 0, left: 3, retryAfterMs: 2000 });
+  k.status = 503; k.retryAfterS = 5;
+  assert.equal((await flushEvents(first, k.post)).left, 3);
+  const dead: EventPost = async () => { throw new Error("ECONNREFUSED"); };
+  assert.equal((await flushEvents(first, dead)).left, 3);
+  assert.deepEqual(k.seen, []);
+  // A new process on the same file: it holds the three, and a flush sends each once, even when the kernel saw some earlier.
+  const restarted = fileStore(path);
+  assert.equal(restarted.load().length, 3);
+  k.status = 200;
+  assert.deepEqual(await flushEvents(restarted, k.post), { sent: 3, left: 0 });
+  assert.deepEqual(k.seen, ["a", "b", "c"]);
+  assert.deepEqual(fileStore(path).load(), []);
+});
+
+test("a whole-batch 403 or 422 keeps every event; only per-event refusals leave", async () => {
+  const path = dir();
+  const k = fakeKernel();
+  const store = fileStore(path);
+  store.save([ev("a"), ev("b")]);
+  for (const status of [403, 422]) {
+    k.status = status;
+    const r = await sendEvents(k.post, store.load());
+    assert.deepEqual(r, { sent: [], refused: [] });
+    assert.equal((await flushEvents(store, k.post)).left, 2);
+  }
+  k.status = 200;
+  k.refuse.add("a");
+  const reported: string[] = [];
+  const r = await flushEvents(store, k.post, (x) => reported.push(x.id));
+  assert.deepEqual({ sent: r.sent, left: r.left, reported }, { sent: 1, left: 0, reported: ["a"] });
+  assert.deepEqual(k.seen, ["b"]);
+});

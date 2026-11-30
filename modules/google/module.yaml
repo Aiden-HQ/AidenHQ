@@ -112,8 +112,9 @@ connections:
     health_probes:
       gmail: { tool: gmail_search, args: { query: "in:inbox", max_results: 1 } }
       calendar: { tool: calendar_list_events, args: { start: "2000-01-01T00:00:00Z", end: "2000-01-01T00:00:01Z", max_results: 1 } }
-# kernel.events: the agent-address poller sends each message to or cc an agent's address to the kernel's event router (POST /v1/events)
-# with this module's own token (google_token). kernel.attest-owner: it marks which of them the owner sent (from_owner: the account's own
+# kernel.events: the agent-address poller stores each message to or cc an agent's address in a durable outbox file and posts it to the kernel's event
+# log (POST /v1/events, in batches, removed once the kernel answered; PUT /v1/events/scope names the addresses it covers) with this
+# module's own token (google_token). kernel.attest-owner: it marks which of them the owner sent (from_owner: the account's own
 # sent mail that no agent sent), so the owner's mail cc'ing an agent's address summons it.
 roles:
   requests: [ kernel.events, kernel.attest-owner ]

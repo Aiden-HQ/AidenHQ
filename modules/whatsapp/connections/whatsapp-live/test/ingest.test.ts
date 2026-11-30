@@ -64,3 +64,19 @@ test("an agent send's id is persisted before wa is called, and its echo fires no
   expect(s.events).toHaveLength(0);
   expect(s.store.db.prepare(`SELECT 1 FROM message WHERE chat = ? AND id = 'AG1'`).get(chat)).toBeTruthy();
 });
+
+test("an edit and a delete are events about their message, once per revision; the chats stored are the scope", async () => {
+  const chat = "5551@s.whatsapp.net";
+  const s = setup();
+  await s.ingest.handle(message(chat, { id: "A1", text: "first" }));
+  const edit = (ts: number, text: string) => ({ ...message(chat, { id: `E${ts}`, text, ts }), data: { ...message(chat, { id: `E${ts}`, text, ts }).data, is_edit: true, edit_target: "A1" } });
+  await s.ingest.handle(edit(2_000_000_100, "first, edited"));
+  await s.ingest.handle(edit(2_000_000_100, "first, edited")); // redelivered: nothing changes
+  const revoke = message(chat, { id: "R1", ts: 2_000_000_200 });
+  await s.ingest.handle({ ...revoke, data: { ...revoke.data, is_revoke: true, revoke_target: "A1" } });
+  await s.drain();
+  expect(s.events.map((e) => e.id)).toEqual([`${chat}:A1`, `${chat}:A1:edit:2000000100`, `${chat}:A1:deleted`]);
+  expect(s.events[1]).toMatchObject({ object: `${chat}:A1`, revision: "2000000100", text: "first, edited" });
+  expect(s.events[2]).toMatchObject({ object: `${chat}:A1`, deleted: true });
+  expect(s.scopes.at(-1)).toEqual([chat]);
+});

@@ -32,13 +32,13 @@ test("a LID-form chat matches an exclusion written as a phone number once the pa
   expect(s.events).toHaveLength(1);
 });
 
-test("status updates, channels and history never wake triage", async () => {
+test("status updates and channels are no events; history is, marked as backfill, inside the window", async () => {
   const s = setup();
   await s.ingest.handle(message("status@broadcast", { id: "S1" }));
   await s.ingest.handle(message("1203@newsletter", { id: "N1" }));
   await s.ingest.handle({ event: "history", data: { messages: [message("5551@s.whatsapp.net", { id: "H1", ts: NOW_S - 86_400 }).data, message("5551@s.whatsapp.net", { id: "H2", ts: NOW_S - 40 * 86_400 }).data], progress: 50 } });
   await s.drain();
-  expect(s.events).toHaveLength(0);
+  expect(s.events.map((e) => [e.id, e.data?.backfill])).toEqual([["5551@s.whatsapp.net:H1", true]]);
   expect(stored(s, "5551@s.whatsapp.net")).toBe(1);
 });
 

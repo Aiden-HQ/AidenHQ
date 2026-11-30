@@ -24,7 +24,7 @@ function boot(db: string, chats: Td.chat[], hist: Record<number, Td.message[]>, 
 }
 
 describe("backfill", () => {
-  it("resumes after a crash, stays in the window, fires no events", async () => {
+  it("resumes after a crash, stays in the window, sends each as a backfill event", async () => {
     const db = tmpDb();
     const a = chat(-2001, "supergroup", { last: 250 });
     const b = chat(9, "dm", { last: 30 });
@@ -55,10 +55,12 @@ describe("backfill", () => {
     p = boot(db, [a, b, muted], hist);
     bf = startBackfill({ td: p.td, store: p.store, ingest: p.ingest, days: 30, log, now: () => NOW_MS, sleep: async () => {} });
     await bf.done;
-    expect(outbox(p.store, "kernel")).toEqual([]);
+    expect(outbox(p.store, "kernel").every((e) => e.data.backfill === true)).toBe(true);
     await p.ingest.drain({ warehouse: wh.store, kernel });
     methods.push(...p.methods);
-    expect(kernel.ids).toEqual([]);
+    // Each in-window message reached the log once, as a backfill event; the muted channel's none.
+    expect([...kernel.ids].sort()).toEqual([...inWindow(-2001).map((i) => `-2001:${i}`), ...inWindow(9).map((i) => `9:${i}`)].sort());
+    expect(kernel.sent.every((e) => e.data.backfill === true)).toBe(true);
     expect(wh.messageIds(-2001)).toEqual(inWindow(-2001));
     expect(wh.messageIds(9)).toEqual(inWindow(9));
     expect(wh.messageIds(-2002)).toEqual([]);

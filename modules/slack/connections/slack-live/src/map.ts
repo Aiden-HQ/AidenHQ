@@ -11,7 +11,7 @@ export function permalink(channel: string, ts: string, domain?: string): string 
   return `https://${domain ? `${domain}.` : ""}slack.com/archives/${channel}/p${ts.replace(".", "")}`;
 }
 
-/** A routine's event (the kernel's event router, POST /v1/events). `to_agent` and `entry` are the reach path's (agent-reach design):
+/** An event for the kernel's log (POST /v1/events). `to_agent` and `entry` are the reach path's (agent-reach design):
  * an agent key (a dedicated app, a bound channel) or "*" (the instance bot: route by name, else the chief of staff), and the
  * connector-owned entry-point id the conversation keeps (`slack:bot`, `slack:app:<app id>`). `author_name` names the sender. */
 export type SourceEvent = { connection: "slack"; resource: string; id: string; kind: string; author?: string; author_name?: string; text: string; bot: boolean; url: string; thread?: string; from_owner?: boolean; to_agent?: string; entry?: string; truncated?: true };
