@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { BUNDLE } from "./bundle.ts";
 import { ensureIdentityKeys } from "../identity.ts";
-import { productsOf } from "../modules.ts";
+import { engineEntries, productsOf } from "../modules.ts";
 import { chatBlock, checkEntries, checkJobs, codeReviewGated, compile, composeSecretFiles, ensureMountedSecrets, writeKinds, ensureOptionalSecrets, grantEntry, hostMounts, kernelModuleTable, LEGACY_ENDPOINTS, LEGACY_HOST_ENV, LEGACY_LINKS, LEGACY_SECRETS, mapLimit, OPS_NETWORKS } from "../modules.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -574,4 +574,12 @@ test("a chat lane tool of an optional connection (`slack?.tool`) is kept while i
 test("an official routine that declares status paused starts paused with quiet start off; one that declares none stays active", () => {
   const r = compile(mods, finst(["pausedrt"])).paperclip.routines;
   assert.deepEqual([r.nightly.status, r.daily.status], ["paused", "active"]);
+});
+
+test("a local module's engine runs from the instance checkout at the applied commit, by its path there", () => {
+  const inst = mkdtempSync(join(tmpdir(), "inst-engine-"));
+  mkdirSync(join(inst, "modules/echo/bin"), { recursive: true });
+  writeFileSync(join(inst, "modules/echo/bin/engine"), "#!/bin/sh\n");
+  const e = engineEntries("echo", { providers: { engine: [{ kind: "echo", bin: "bin/engine", box: true, gateway: true }] } }, join(inst, "modules/echo"), "/nonexistent/product", { name: "instance", dir: inst });
+  assert.deepEqual([e.echo.tree, e.echo.dir, e.echo.bin], ["instance", "modules/echo", "modules/echo/bin/engine"]);
 });

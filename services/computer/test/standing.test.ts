@@ -33,7 +33,7 @@ function setup() {
   let issue = 0;
   const lease = (identifier = `PEN-${++issue}`, agentId = "a1") => standing.lease({
     agentId, issueId: `i-${identifier}`, identifier, workspace: join(dir, "work/sessions", identifier), token: `ahqj_${identifier}.sig`, roles: ["kernel.session"], stateIn: `/engine-state/a1_i-${identifier}`,
-    runArgs: (name) => ["run", "-d", "--name", name, ...standingMounts({ resolvConf: join(dir, "resolv.conf"), sessionsDir: join(dir, "work/sessions"), outDir: join(envDir, "standing"), stateDir: join(dir, "state/opencode"), runnerWork: join(dir, "work"), repo, engineDir: "modules/engine-opencode" }).flatMap((m) => ["-v", m]), image, "sleep", "infinity"],
+    runArgs: (name) => ["run", "-d", "--name", name, ...standingMounts({ resolvConf: join(dir, "resolv.conf"), sessionsDir: join(dir, "work/sessions"), outDir: join(envDir, "standing"), stateDir: join(dir, "state/opencode"), runnerWork: join(dir, "work"), engineDir: join(repo, "modules/engine-opencode") }).flatMap((m) => ["-v", m]), image, "sleep", "infinity"],
     env: (l) => jobEnvFile({ token: `ahqj_${identifier}.sig`, gatewayUrl: "http://gw", lease: l }),
   });
   const done = () => rmSync(dir, { recursive: true, force: true });

@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { createApplyPlanner } from "../src/apply-tier.ts";
 import { fillMemory } from "../src/memory.ts";
-import { checkoutMain, checkoutTree, compileTree, createSettingsChanges, planFiles, skillSides } from "../src/settings-change.ts";
+import { checkoutMain, checkoutTree, compileTree, createSettingsChanges, planFiles, applySides } from "../src/settings-change.ts";
 import { localApply } from "../../modules/codehost-local/src/apply.ts";
 import { kernel, moduleServer } from "./helpers.ts";
 
@@ -66,7 +66,7 @@ test("V2: memory and self changes, each filed once as the agent's own Tier 1 app
     }
     return r;
   };
-  const planner = createApplyPlanner({ instanceRepo: () => REPO, read: (s) => host.read(s), product: { onMain: async () => true, isAncestor: async () => true, log: async () => "" }, modules: () => ({}), verifyRelease: async () => null, skills: skillSides({ product, fetch: async () => {}, tree: checkoutTree(bare) }) });
+  const planner = createApplyPlanner({ instanceRepo: () => REPO, read: (s) => host.read(s), product: { onMain: async () => true, isAncestor: async () => true, log: async () => "" }, modules: () => ({}), verifyRelease: async () => null, sides: applySides({ product, fetch: async () => {}, tree: checkoutTree(bare) }) });
   let k: any;
   // The live compiled config, which only the setting path reads (a self change reads the tree at its base).
   mkdirSync(join(dir, "config"));
@@ -151,7 +151,7 @@ test("V2: memory and self changes, each filed once as the agent's own Tier 1 app
     const r = await self("chaser", [{ kind: "skill", name: "fleet-check", text: moduleSkill }]);
     assert.ok(r.status >= 400, "a module's skill name was accepted as a library skill");
     assert.match(r.body.error.message, /modules\/fleet-steward\/skills\/fleet-check\/SKILL\.md/);
-    assert.match(r.body.error.message, /module skills change through an Engineer PR on the product repo/);
+    assert.match(r.body.error.message, /changes only upstream, as a product issue/);
     assert.deepEqual(branches(), beforeModule);
     assert.equal(applies().length, 2);
   }

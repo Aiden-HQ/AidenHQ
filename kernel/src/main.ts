@@ -77,7 +77,7 @@ import { createWrites, type Kind } from "./writes.ts";
 import { createTaskIdentifier } from "./task-identifier.ts";
 import type { Executor } from "../sdk/src/executor.ts";
 import { createApply, hostApply } from "./apply.ts";
-import { checkoutMain, checkoutTree, createSettingsChanges, skillSides } from "./settings-change.ts";
+import { applySides, checkoutMain, checkoutTree, createSettingsChanges } from "./settings-change.ts";
 import { createCompileCheck } from "./compile-check.ts";
 import { createSharing, vaultValues } from "./module-share.ts";
 import { createMemory, fillMemory } from "./memory.ts";
@@ -259,7 +259,10 @@ const applyHost = hostApply({ repo, instanceDir, stateDir: env("AIDENHQ_STATE_DI
   local: () => (localHost() && repos().instance?.toLowerCase().startsWith(`${LOCAL_ORG}/`) ? { bare: localCode.bare(repos().instance!), repo: repos().instance!, ingest: (s) => ingest(tasksDir, localScratch, localCode.bare(s.repo), s.workspace, s) } : undefined) });
 const applies = createApply({ db: records.db, log, providerRefusal: (headText, baseText) => providerRemovalRefusal(headText, baseText, gw.provider().provider, providerModuleOf(gw.provider().provider)), ...applyHost });
 // Its planner (apply-tier.ts): the same code host read and the product checkout.
-const applyPlanner = hostPlanner({ repo, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), skills: skillSides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir) }) });
+const applyPlanner = hostPlanner({ repo, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), sides: applySides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir) }),
+  // Every product pin move compiles the instance with the target's own compiler before it is filed (compileCheck, below).
+  // The instance checkout is fetched first: the commit's base is on the instance's main, which this checkout may not have yet.
+  preflight: async (o) => (await checkoutMain(instanceDir)([]), compileCheck(o)) });
 // The modules' checks (config/kernel/checks.json): the task.rubric ones (module-filed rubrics) and the write.filed ones every filing runs.
 const checksRegistry = checksFile(path.join(configDir, "kernel", "checks.json"));
 const writes = createWrites({
@@ -920,7 +923,7 @@ const accounts = await import("./accounts.ts").then((a) => a.openAccounts({
   ...(ttl > 0 ? { linkTtlHours: ttl } : {}), // settings.owner_email (compile writes it to config/kernel/modules.json): the only email setup makes the owner's account.
   ownerEmail: () => modulesFile().owner?.email,
   notify: toOwner("done"), manifest,
-  wake: webhookWake(path.join(env("AIDENHQ_SECRETS_DIR", ""), "app_request_webhook_url"), path.join(env("AIDENHQ_SECRETS_DIR", ""), "app_request_webhook_secret"), accountLog, controlUrl),
+  wake: webhookWake(path.join(env("AIDENHQ_SECRETS_DIR", ""), "apps_platform_app_request_webhook_url"), path.join(env("AIDENHQ_SECRETS_DIR", ""), "apps_platform_app_request_webhook_secret"), accountLog, controlUrl),
   feedbackWake: routineWake(ownerApi, accountLog),
   // The canary sessions' task read: a task as the control plane has it now, for the mint's and check's own assignment test.
   task: async (id: string) => {

@@ -1,7 +1,7 @@
 // kernel.apply (spec §4.4 "Land"): what an apply may land, and its executor. An apply lands one instance commit on the
 // instance repo's main (instance.yaml, apps.yaml, handbook additions only) through the code host, then queues an apply on
 // this host through ops/aidenhq-apply (a transient user unit, which outlives the kernel restart the apply itself causes).
-// Product code and module handbooks change through Engineer PRs; the instance pins the product (`product: <sha>`), so
+// Product code and official module handbooks change only upstream (a product issue); the instance pins the product (`product: <sha>`), so
 // upgrading the product is itself an instance change that the owner sees with its commit log.
 //
 // An apply applies the instance's main as it is when it gets the host's apply lock, so a record is done by the first good
@@ -225,7 +225,7 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
         // And exactly what was reviewed: every text and the diff, not only the file names.
         if ((r.targets as { content?: unknown })?.content !== readDigest(c)) return { ok: false, text: "Not applied: what the commit changes is no longer exactly what was approved; it needs a new approval." };
         const stray = strayFiles(c.files);
-        if (stray.length) return { ok: false, text: `Not applied: it changes files outside the instance config (${stray.join(", ")}).` };
+        if (stray.length) return { ok: false, text: `Not applied: it changes files outside the instance config and its modules (${stray.join(", ")}).` };
         const official = officialMove(c.texts.base["instance.yaml"], c.texts.head["instance.yaml"]);
         if ("error" in official) return { ok: false, text: `Not applied: ${official.error}.` };
         // The provider guard read again against the live provider: the owner may have switched to the very module this turns

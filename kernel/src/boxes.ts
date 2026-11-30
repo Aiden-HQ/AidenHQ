@@ -20,7 +20,7 @@ import { JobError, insideNoLinks, type Jobs } from "./jobs.ts";
 import type { Once } from "./once.ts";
 import { outFiles } from "./outfiles.ts";
 import { publishTools, TOOLS_DIR } from "./codemode.ts";
-import { engineEntry, engineState, type Box, type SandboxConfig } from "./sandbox.ts";
+import { engineEntry, engineState, planLogin, readEngines, type Box, type SandboxConfig } from "./sandbox.ts";
 import { METERED_JOBS_MAX, type Meter } from "./meter.ts";
 import { trashAway } from "./trash.ts";
 
@@ -244,10 +244,11 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     // 409: the task's box is still going (the computers are full for it); a 5xx, a timeout or no answer: the launcher can't now.
     // `shellTools`: the image's shell tools (its `aidenhq.tools` label, services/computer/lib.ts builtImage), for the prompt only.
     const { shellTools, ...box } = (await call("/job", { job: job.id, agentId: job.agent, issueId: job.task, identifier: job.identifier, workspace, engine: a.engine, state, image: a.image, token, mcp, roles: a.roles, identity: await identity(job.agent), ...(session ? { standing: true } : {}),
-      // An engine that calls its vendor itself does so on the plan login the claude box holds: its folder, mounted into this box
-      // read-write at /claude-login (Claude Code rewrites the login on a token refresh). Write access to the owner's login from an
-      // agent's box is an accepted risk (owner decision 5): own agents are trusted, the box is the boundary.
-      ...(metered ? { claudeLogin: true } : {}) }).catch((e: Error & { status?: number }) => {
+      // The product's engine that calls its vendor itself (engine-claude) does so on the plan login the claude box holds: its
+      // folder, mounted into this box read-write at /claude-login (Claude Code rewrites the login on a token refresh). Write access
+      // to the owner's login from an agent's box is an accepted risk (owner decision 5): own agents are trusted, the box is the
+      // boundary. Another module's metered engine runs without it (planLogin; the launcher refuses it too).
+      ...(metered && planLogin(readEngines(cfg)[a.engine]) ? { claudeLogin: true } : {}) }).catch((e: Error & { status?: number }) => {
       if (e.status === 409) throw Object.assign(e, { status: 503 });
       if (e.status === undefined || e.status >= 500) unavailable(e);
       throw e;

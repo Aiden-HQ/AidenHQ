@@ -36,7 +36,7 @@ type Deps = {
     sessionOf: (req: IncomingMessage) => Promise<AdminSession | null>; step: (req: IncomingMessage, sub: string, body: Record<string, unknown>) => Promise<Step>; secret: string;
     mintUiCode: (who: AdminSession, module: string, origin: string, state: string) => string;
     mintDoorCode?: (who: AdminSession, origin: string, state: string) => string;
-    setupOpen: (token: string) => boolean; claimSetup: (token: string, input: { email: string; name: string; password: string }) => Promise<{ id: string }>;
+    hasAdmin: () => boolean; claimSettled: () => Promise<void>; setupOpen: (token: string) => boolean; claimSetup: (token: string, input: { email: string; name: string; password: string }) => Promise<{ id: string }>;
     oauth: (req: IncomingMessage, res: ServerResponse, sub: string, search?: string) => Promise<void>; mcpClientName: (clientId: string) => string;
   };
   /** First-run setup's vault side: the owner email settings fix, the recovery key shown once, and secret writes. */
@@ -366,7 +366,16 @@ export function createAdmin(d: Deps) {
           const fr = d.firstRun;
           const f = req.method === "POST" ? await body(req) : url.searchParams;
           const token = f.get("token") ?? "";
-          if (!fr || !/^[\w-]{43}$/.test(token) || !d.accounts.setupOpen(token)) throw new Refusal(410, "This setup link was used or has expired. While no admin exists, sudo ops/setup.sh --unattended on the server prints a new one.");
+          if (!fr || !/^[\w-]{43}$/.test(token) || !d.accounts.setupOpen(token)) {
+            // A second submit of the form (a double-click), a refresh or the back button: once the account another request is
+            // making exists, the owner carries on where setup is (/auth/enrol: sign-in, the authenticator or past it).
+            await d.accounts.claimSettled();
+            if (d.accounts.hasAdmin()) {
+              log("setup link used again after the account exists", { method: req.method });
+              return redirect(res, "/auth/enrol");
+            }
+            throw new Refusal(410, "This setup link has expired. For a new one, run this on the server as the service user, in the AidenHQ checkout (~/aidenhq by default): sudo OWNER_EMAIL=<your email> ops/setup.sh --unattended --link");
+          }
           if (req.method === "GET") return send(res, 200, setupPage(token, fr));
           const email = (f.get("email") ?? "").trim(), name = (f.get("name") ?? "").trim(), password = f.get("password") ?? "";
           const bad =

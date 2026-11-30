@@ -336,12 +336,15 @@ export function createWrites({ records, registry, connections, secret, resolver,
     // The reason and rule shown: the strictest raise, the plan's on a tie.
     const top = filedRaises(kind, plan).reduce<Raise | undefined>((a, b) => ((b.tier > (a?.tier ?? 0)) ? b : a), raise);
     // Code's refusals read the whole planned diff (never the card cut for storage), whatever the tier.
-    const refused = codeRefusal({ kind, args: plan.args, card, context: { ...plan.review, diff: whole.details } as ReviewContext });
+    // The reviewer reads the card's details whole, set here over anything a plan sends; only the kernel's own apply planner
+    // (apply-tier.ts) hands it a fuller diff: the card's details with each summarised lockfile shown whole.
+    const reviewDiff = kind === "kernel.apply" && typeof plan.review?.diff === "string" ? plan.review.diff : whole.details;
+    const refused = codeRefusal({ kind, args: plan.args, card, context: { ...plan.review, diff: reviewDiff } as ReviewContext });
     const t = computeTier({ floor: k.floor, raise: top, refusal: refused?.code, priorVeto: task ? records.vetoed(task, kind, { digest: digestOf(base) }) || (session && Boolean(ownerVeto(records, { kind, args: plan.args, task, digest: digestOf(base) }))) : false, autonomy: autonomyOf(requester), ownerSave, session });
     if (t.state === "rejected") throw fail(422, "refused", refused!.reason, String(t.rule));
     // A reviewer reads a reviewed card's details whole (in parts when they are large): code's own copy rides in the record's
     // context while it is open (records.ts drops it once closed), and the card keeps what it shows.
-    return { base, filed: { ...base, card: { ...card, reason: [top?.reason, t.cap && capText(t.cap)].filter(Boolean).join("; ").slice(0, 300) }, tier: t.tier, merit: t.merit, rule: t.rule ?? top?.rule ?? null, cap: t.cap ?? null, state: t.state, ...(t.tier > 0 ? { context: { ...plan.review, diff: whole.details } } : {}) } };
+    return { base, filed: { ...base, card: { ...card, reason: [top?.reason, t.cap && capText(t.cap)].filter(Boolean).join("; ").slice(0, 300) }, tier: t.tier, merit: t.merit, rule: t.rule ?? top?.rule ?? null, cap: t.cap ?? null, state: t.state, ...(t.tier > 0 ? { context: { ...plan.review, diff: reviewDiff } } : {}) } };
   }
 
   /** Plan, tier, card and file. Tier 0 comes back claimed (the caller executes it); `satisfied` comes back done. */

@@ -18,13 +18,15 @@ Only these files; a branch touching anything else can't be applied.
   `routines.<key>.{schedules, model}`; a routine's pause and resume are its live controls, never a file; models default to the
   provider's default; `role:default`, `role:checker` or `role:advisor` name its picks), and forks (skill `forks`).
 - `apps.yaml`: app registry (fields: `modules/apps-platform/apps-mcp/src/registry.ts` in the product).
-- `agents/<key>.md`: rules added to a module agent's handbook ("Instance rules"); a correction to a module agent goes here.
+- `agents/<key>.md`: rules added to a module agent's handbook ("Instance rules"); the owner's own instructions for a module agent go here; any other fix to its official text is a product issue.
 - `agents/<key>/AGENTS.md`: a module agent's handbook fork, with `overrides.agents.<key>.handbook_fork` in `instance.yaml`.
 - `modules/<name>/`: a local module, the instance's own agents, skills and routines: `module.yaml` (only `name`,
   `description`, `agents`, `routines`), `agents/<key>/AGENTS.md` (plain Markdown, no frontmatter) and
   `skills/<name>/SKILL.md`, written exactly as the Agent Architect designed it (template:
   `modules/agent-builder/templates/pr-review-chaser/`); add no grants. Each routine names the `agent` it runs as and has at
-  most one schedule, whose cron minute is one number.
+  most one schedule, whose cron minute is one number. A local module's other files (its code, Dockerfile, lockfile) land
+  the same way: no hidden file but `.dockerignore`, no `node_modules` or `dist`. The card shows a lockfile as one line;
+  a change over the card's 60,000-character diff or 200 files lands in several applies, code first.
 - `owner/profile.md` (how the owner works, at most 4 KB) changes only through the chief of staff.
 
 Commit, run `aidenhq apply <instance repo> <branch>` (the diff becomes a tiered apply card), and reply on the task in one
@@ -58,8 +60,8 @@ product text (a module handbook, skill or shared section); new agents go to the 
    task ids, run links or warehouse rows with a verification condition). Decline an incident-specific case, an unsupported
    claim, a conflict with a shared section or the owner, or a grant without a stated need. Write a rule
    as the action to take.
-2. Place it: a grant or schedule in `instance.yaml` or the local module's `module.yaml`, a module handbook, skill or shared
-   section flaw as a product PR. A recurring correction is fixed in code first, plus a fast lint rule where it can be caught statically (its
+2. Place it: a grant or schedule in `instance.yaml` or the local module's `module.yaml`. An official module's handbook, skill
+   or shared section flaw is a product issue (the chief of staff files it), never an instance edit. A recurring correction is fixed in code first, plus a fast lint rule where it can be caught statically (its
    message says how to fix the cause); handbook text is for judgment calls. One change per proposal.
 3. Report one line: taken (with the apply card), changed, or rejected with the reason (files nothing).
 

@@ -97,7 +97,7 @@ you (skill `report-product-bug`).
   (agent-build)"): "A build task".
 - The daily `maintainer-triage` run ("Each run — the daily run"), over every maintained repo: the backstop for issues the per-issue runs missed.
 - The 4-hour heartbeat, the backstop for anything the watcher missed and the check on fixes waiting for a merge.
-- A task assigned to you; a `product-bug:` task from the Fleet Steward follows the skill `report-product-bug`.
+- A task assigned to you; a `product-bug:` task from the Fleet Steward, or its Coach fix briefed as a product issue (marker `coach:` or `coach-prune:`), follows the skill `report-product-bug`.
 
 ## Each run — a labelled issue
 
