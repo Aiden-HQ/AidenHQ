@@ -444,3 +444,18 @@ test("a cancelled task under a running job takes no outcome at all, for any kind
   assert.equal(k.jobs.get("j1").acked, true);
   assert.deepEqual(k.notified, [], "nothing to page him about");
 });
+
+test("a follow() that throws claims nothing: a wake is never leased for a tick that never handles it", async () => {
+  const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Fix", description: "Do it", status: "todo", assigneeAgentId: "eng", createdByUserId: "u1" } });
+  // The follow reads the open list first: a 5xx there throws before the claim is issued.
+  k.kernel.open = async () => { throw new KernelError(502, "kernel GET /v1/jobs → 502"); };
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await assert.rejects(() => k.dispatch.tick(), /502/);
+  assert.equal(k.inbox.length, 1, "the wake stays open, never claimed");
+  assert.equal(k.started.length, 0, "no job started");
+  // The next tick, with the kernel healthy, claims and starts it as usual.
+  k.kernel.open = async () => [];
+  await k.dispatch.tick();
+  assert.equal(k.inbox.length, 0, "claimed");
+  assert.equal(k.started.length, 1, "the wake starts its job");
+});
