@@ -9,14 +9,26 @@ export const THEMES: readonly (readonly [Theme, string])[] = [["system", "System
 const KEY = "aidenhq.theme";
 const BAR = { light: "#f6f5f2", dark: "#000000" };
 const listeners = new Set<() => void>();
+/** The applied choice: storage is best-effort (blocked in some browsers), so this, not a re-read, is the live state. */
+let chosen: Theme | undefined;
 
-export function getTheme(): Theme {
+const stored = (): Theme => {
   try {
     const t = localStorage.getItem(KEY);
     return t === "light" || t === "dark" ? t : "system";
   } catch {
     return "system";
   }
+};
+export const getTheme = (): Theme => (chosen ??= stored());
+
+function apply(t: Theme) {
+  chosen = t;
+  const root = document.documentElement;
+  if (t === "system") delete root.dataset.theme;
+  else root.dataset.theme = t;
+  document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => (m.content = BAR[t === "system" ? (m.media.includes("dark") ? "dark" : "light") : t]));
+  listeners.forEach((l) => l());
 }
 
 export function setTheme(t: Theme) {
@@ -24,12 +36,11 @@ export function setTheme(t: Theme) {
     if (t === "system") localStorage.removeItem(KEY);
     else localStorage.setItem(KEY, t);
   } catch {}
-  const root = document.documentElement;
-  if (t === "system") delete root.dataset.theme;
-  else root.dataset.theme = t;
-  document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => (m.content = BAR[t === "system" ? (m.media.includes("dark") ? "dark" : "light") : t]));
-  listeners.forEach((l) => l());
+  apply(t);
 }
+
+// Another tab picked a theme: follow it (a module's frame here reads this one's theme).
+window.addEventListener("storage", (e: StorageEvent) => (e.key === KEY || e.key === null) && apply(stored()));
 
 /** The theme in force: the chosen one, else the device's. */
 export const resolvedTheme = (): "light" | "dark" => {

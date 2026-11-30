@@ -144,7 +144,7 @@ footer.theme{max-width:760px;margin:0 auto;padding:0 16px 24px;container-type:in
 
 // The theme choice is this browser's (localStorage "aidenhq.theme": light or dark; absent follows the device), the same key and
 // before-paint apply as the board's public/theme.js. The one inline script is allowed by its hash, so a page can run nothing else.
-const THEME_JS = `var K="aidenhq.theme",R=document.documentElement,get=function(){try{var t=localStorage.getItem(K);return t==="light"||t==="dark"?t:"system"}catch(e){return"system"}},put=function(t){try{t==="system"?localStorage.removeItem(K):localStorage.setItem(K,t)}catch(e){}t==="system"?delete R.dataset.theme:R.dataset.theme=t;show()},show=function(){var t=get();document.querySelectorAll("[data-theme-set]").forEach(function(b){b.setAttribute("aria-pressed",String(b.dataset.themeSet===t))});document.querySelectorAll("select[data-theme-pick]").forEach(function(s){s.value=t})};
+const THEME_JS = `var K="aidenhq.theme",R=document.documentElement,cur,get=function(){if(cur)return cur;try{var t=localStorage.getItem(K);return t==="light"||t==="dark"?t:"system"}catch(e){return"system"}},put=function(t){cur=t;try{t==="system"?localStorage.removeItem(K):localStorage.setItem(K,t)}catch(e){}t==="system"?delete R.dataset.theme:R.dataset.theme=t;show()},show=function(){var t=get();document.querySelectorAll("[data-theme-set]").forEach(function(b){b.setAttribute("aria-pressed",String(b.dataset.themeSet===t))});document.querySelectorAll("select[data-theme-pick]").forEach(function(s){s.value=t})};
 get()!=="system"&&(R.dataset.theme=get());
 addEventListener("DOMContentLoaded",function(){show();document.querySelectorAll("[data-theme-set]").forEach(function(b){b.onclick=function(){put(b.dataset.themeSet)}});document.querySelectorAll("select[data-theme-pick]").forEach(function(s){s.onchange=function(){put(s.value)}})});`;
 const THEME_HASH = `'sha256-${createHash("sha256").update(THEME_JS).digest("base64")}'`;
@@ -197,6 +197,8 @@ export function createAdmin(d: Deps) {
       // door: browsers apply form-action to the whole redirect chain.
       "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; script-src ${THEME_HASH}; form-action 'self'${boardOrigin()}${d.doorSource?.() ? ` ${d.doorSource()}` : ""}; base-uri 'none'; frame-ancestors ${frame?.length ? frame.join(" ") : "'none'"}`,
       ...extra,
+      // a page's own policy (the GitHub and consent redirects) allows the theme script too
+      ...(typeof extra["content-security-policy"] === "string" ? { "content-security-policy": extra["content-security-policy"].replace("default-src 'none';", `default-src 'none'; script-src ${THEME_HASH};`) } : {}),
     }).end(frame ? html : themed(html));
   }
   const doc = (title: string, body: string, s?: AdminSession | null, head = "") =>
