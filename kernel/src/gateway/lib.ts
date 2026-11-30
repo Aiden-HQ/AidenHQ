@@ -1274,9 +1274,11 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
           // The re-run is cap-checked and sized like a new call, in the call's own periods, with the discarded attempt's cost
           // counted (refused: this attempt goes to the caller and settles on the call's own row). The discarded attempt keeps
           // its own row with the token counts it reported: free `stream_error` when it failed in-band; one that just ended
-          // before any output may be billed, so it holds the input estimate as `unsettled`, trued up from its generation.
+          // before any output may be billed, so it mirrors settle(): the whole reservation when no true-up can reconcile it
+          // (the adapter has none), else what is known used (the input sent, no output streamed), trued up from its generation.
           const held = `gw:${randomUUID()}`;
-          const billable = failed === NO_OUTPUT, spent = billable ? inUsd : 0;
+          const billable = failed === NO_OUTPUT;
+          const spent = billable ? (!a.trueUp ? hold : inUsd) : 0;
           const again = rehold(who, t0, id, held, body.model, spent, inUsd, price.out / 1e6, Math.min(price.max_output, ...asked), floor);
           if (!("usd" in again)) break;
           hold = again.usd;

@@ -842,6 +842,30 @@ test("gateway: a usage-less plan stream with no true-up settles at the reservati
   assert.ok(g.usd > 0.004, `priced: ${g.usd}`);
 });
 
+test("gateway: a plan stream that ends before output and is retried keeps the whole reservation on the discarded attempt", async (t) => {
+  // The plan adapter has no trueUp. An attempt that ends before any output is re-run; the discarded attempt has no way to be
+  // reconciled, so it settles at the whole reservation as `estimated` (as settle() does), not the input estimate alone — and
+  // the re-run is sized against that. A reduced hold here would release output the provider may still have charged.
+  let n = 0;
+  const upstream = await serve((req, res) => {
+    void read(req);
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    if (++n === 1) res.end(sse([...opened("resp-q")]) + "data: [DONE]\n\n");
+    else res.end(sse([...opened("resp-ok"), { type: "response.output_text.delta", delta: "Hi" }, { type: "response.completed", response: { id: "resp-ok", model: "plan-m", usage: { input_tokens: 10, output_tokens: 5, cost: 0.02 } } }]) + "data: [DONE]\n\n");
+  });
+  const rig = await planRig(t, upstream);
+  const r = await rig.post(rig.job(1), "/api/v1/responses", { model: "role:default", stream: true, input: "x".repeat(30_000) });
+  assert.equal(r.status, 200);
+  await r.text().catch(() => {});
+  for (let i = 0; i < 200 && rig.gw.inflight() > 0; i++) await new Promise((ok) => setTimeout(ok, 10));
+  assert.equal(n, 2, "re-run once");
+  const rows = rig.gw.db.prepare("SELECT status, cost_usd FROM calls ORDER BY rowid").all().map((x) => ({ ...x }));
+  const discarded = rows.find((x) => x.status === "estimated");
+  assert.ok(discarded, `a discarded estimated row: ${JSON.stringify(rows)}`);
+  const inUsd = Math.ceil(JSON.stringify({ model: "role:default", stream: true, input: "x".repeat(30_000) }).length / 3) / 1e6;
+  assert.ok(discarded.cost_usd > inUsd + 0.001, `${discarded.cost_usd} > ${inUsd} (the whole reservation, not the input estimate)`);
+});
+
 test("gateway: interactive slot: with one agent call in flight on {max: 2, interactive: 1}, a second agent call waits while a lane call goes through", async (t) => {
   const held = [];
   const upstream = await serve(async (req, res) => { const body = await read(req); held.push(() => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse(body.model)); }); });
