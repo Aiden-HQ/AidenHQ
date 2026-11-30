@@ -61,9 +61,9 @@ describe("ingest", () => {
     td.emit({ _: "updateDeleteMessages", chat_id: 7, message_ids: [99], is_permanent: true, from_cache: false }); // never ingested
     td.emit({ _: "updateMessageEdited", chat_id: 7, message_id: 98, edit_date: 1 }); // never ingested
     await ingest.idle();
-    // The message, its edit (once per revision: a repeat of the same text adds none) and its delete, the last two about "7:1".
+    // The message, its edit (once per edit occurrence: a repeat of the same text adds none) and its delete, the last two about "7:1".
     const events = outbox(store, "kernel");
-    expect(events.map((e) => e.id)).toEqual(["7:1", expect.stringMatching(/^7:1:edit:[0-9a-f]{12}$/), "7:1:deleted"]);
+    expect(events.map((e) => e.id)).toEqual(["7:1", expect.stringMatching(/^7:1:edit:\d+:[0-9a-f]{12}$/), "7:1:deleted"]);
     expect(events[1]).toMatchObject({ object: "7:1", text: "first, edited", revision: events[1].id.split(":").pop() });
     expect(events[2]).toMatchObject({ object: "7:1", deleted: true });
     const items = outbox(store, "warehouse").filter((i) => i.t !== "chat");
@@ -72,6 +72,38 @@ describe("ingest", () => {
     expect(items[2].row.edited_at).toBe(new Date(1_800_000_100_000).toISOString());
     expect(items[3].row.reactions).toEqual([{ reaction: "👍", count: 1, mine: false }]);
     expect(items[4].row).toMatchObject({ chat_id: "7", message_id: "1", deleted: true, text: null });
+    ingest.stop();
+  });
+
+  it("an edit back to an earlier text is a new event: A -> B -> A gets three ids, a retry of one edit still one", async () => {
+    const store = openStore(tmpDb());
+    const { td } = scriptedTd([chat(7, "dm")], {});
+    const ingest = ingestOn(store, td);
+    const edit = (text: string) => td.emit({ _: "updateMessageContent", chat_id: 7, message_id: 1, new_content: { _: "messageText", text: { _: "formattedText", text, entities: [] } } });
+    const dated = (editDate: number) => td.emit({ _: "updateMessageEdited", chat_id: 7, message_id: 1, edit_date: editDate });
+    td.emit(newMessage(msg(7, 1, { text: "original" })));
+    await ingest.idle();
+    // TDLib sends each edit's content first and then its date; each edit is a distinct occurrence.
+    edit("A"); dated(1_800_000_100);
+    edit("B"); dated(1_800_000_200);
+    edit("A"); dated(1_800_000_300);
+    await ingest.idle();
+    const editIds = () => outbox(store, "kernel").filter((e) => e.id.includes(":edit:")).map((e) => e.id);
+    const ids = editIds();
+    expect(ids).toHaveLength(3);
+    expect(new Set(ids).size).toBe(3);
+    expect(ids[0].split(":")[4]).toBe(ids[2].split(":")[4]); // the same text...
+    expect(ids[0]).not.toBe(ids[2]); // ...and a different edit, so a different id
+    expect(ids[2]).toMatch(/^7:1:edit:1800000200:/); // dated by the preceding edit's updateMessageEdited
+
+    // A retry of the last edit, with or without its date again, is the same occurrence: the same id, so one kernel event.
+    edit("A"); dated(1_800_000_300);
+    edit("A");
+    await ingest.idle();
+    expect(new Set(editIds())).toEqual(new Set(ids));
+    const kernel = fakeKernel();
+    await ingest.drain({ warehouse: undefined, kernel: kernel as any });
+    expect(kernel.ids.filter((id) => id.includes(":edit:"))).toEqual(ids);
     ingest.stop();
   });
 

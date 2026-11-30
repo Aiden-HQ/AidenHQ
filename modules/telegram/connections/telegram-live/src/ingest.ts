@@ -77,6 +77,10 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     seedCp: db.prepare(`INSERT OR IGNORE INTO checkpoint (chat_id, last_message_id) VALUES (?, ?)`),
     dropCp: db.prepare(`DELETE FROM checkpoint WHERE chat_id = ?`),
     advanceCp: db.prepare(`INSERT INTO checkpoint (chat_id, last_message_id) VALUES (?, ?) ON CONFLICT (chat_id) DO UPDATE SET last_message_id = max(last_message_id, excluded.last_message_id)`),
+    edit: db.prepare(`SELECT edit_date, digest, event_id FROM message_edits WHERE chat_id = ? AND message_id = ?`),
+    setEdit: db.prepare(`INSERT INTO message_edits (chat_id, message_id, edit_date, digest, event_id) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (chat_id, message_id) DO UPDATE SET edit_date = max(edit_date, excluded.edit_date),
+      digest = coalesce(excluded.digest, digest), event_id = coalesce(excluded.event_id, event_id)`),
     pending: db.prepare(`SELECT write_id FROM agent_pending WHERE chat_id = ? AND temp_message_id = ?`),
     pendingDone: db.prepare(`UPDATE agent_pending SET final_message_id = ? WHERE chat_id = ? AND temp_message_id = ?`),
     pendingFailed: db.prepare(`UPDATE agent_pending SET error = ? WHERE chat_id = ? AND temp_message_id = ?`),
@@ -242,11 +246,13 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     });
   }
 
-  /** A change to a message we hold: its row, and (an edit's text, a delete) an event about the same message, in one transaction. */
-  const changeRow = (chatId: number, messageId: number, item: WarehouseItem, dedupe?: string, event?: Pick<SourceEvent, "id" | "revision" | "deleted" | "text" | "truncated">) => {
+  /** A change to a message we hold: its row, and (an edit's text, a delete) an event about the same message, in one transaction.
+   * `edit` records the message's last edit (its date and, for a content change, its digest and event id) alongside it. */
+  const changeRow = (chatId: number, messageId: number, item: WarehouseItem, dedupe?: string, event?: Pick<SourceEvent, "id" | "revision" | "deleted" | "text" | "truncated">, edit?: { date: number; digest?: string; id?: string }) => {
     if (!isIngested(chatId, messageId)) return;
     store.tx(() => {
       pushRow(item, dedupe);
+      if (edit) q.setEdit.run(chatId, messageId, edit.date, edit.digest ?? null, edit.id ?? null);
       // An excluded chat's later edits and deletes stay out of the log, as its new messages do.
       if (event && !settings.exclude.has(chatId)) push("kernel", { connection: "telegram_account", resource: String(chatId), kind: "message", object: `${chatId}:${messageId}`, ...event, id: `${chatId}:${messageId}:${event.id}` } satisfies SourceEvent);
     });
@@ -276,15 +282,21 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       case "updateMessageContent": {
         const x = u as unknown as Td.updateMessageContent;
         const content = await fullContent(td, { chat_id: x.chat_id, id: x.message_id }, x.new_content);
-        // Its revision is the new text's digest: the same edit seen twice is one event, a later edit another.
+        // TDLib sends this before the updateMessageEdited that dates the same edit, so the id takes the last date recorded
+        // for the message (0 before its first edit): A -> B -> A gets three distinct ids. A repeat of the last edit's text
+        // is a retry of that occurrence and reuses its id, whatever date the message has gained since. The revision
+        // stays the new text's digest.
         const text = formatted(content)?.text ?? "";
         const revision = createHash("sha1").update(text).digest("hex").slice(0, 12);
+        const seen = q.edit.get(x.chat_id, x.message_id) as { edit_date: number; digest: string | null; event_id: string | null } | undefined;
+        const id = seen?.digest === revision && seen.event_id ? seen.event_id : `edit:${seen?.edit_date ?? 0}:${revision}`;
         return changeRow(x.chat_id, x.message_id, { t: "message", row: contentRow(x.chat_id, x.message_id, content) }, undefined,
-          { id: `edit:${revision}`, revision, text: text.slice(0, 2000), ...(text.length > 2000 ? { truncated: true } : {}) });
+          { id, revision, text: text.slice(0, 2000), ...(text.length > 2000 ? { truncated: true } : {}) },
+          { date: seen?.edit_date ?? 0, digest: revision, id });
       }
       case "updateMessageEdited": {
         const x = u as unknown as Td.updateMessageEdited;
-        return changeRow(x.chat_id, x.message_id, { t: "message", row: editedRow(x.chat_id, x.message_id, x.edit_date) });
+        return changeRow(x.chat_id, x.message_id, { t: "message", row: editedRow(x.chat_id, x.message_id, x.edit_date) }, undefined, undefined, { date: x.edit_date });
       }
       case "updateDeleteMessages": {
         const x = u as unknown as Td.updateDeleteMessages;
