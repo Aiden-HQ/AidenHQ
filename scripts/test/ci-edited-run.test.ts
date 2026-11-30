@@ -241,6 +241,16 @@ test("an edit's ci-required restates the head's real verdict: a fixed title clea
   // The edit's own skips of suites the change did not touch are no failure.
   assert.equal(await gate([at("modules (1)", "skipped", 1), at("ci-required", "success", 2), at("policy", "success", 3), at("ci-required", "skipped", 4)]), 0,
     "a suite skipped by the run that judged the head stays a pass");
+  // A `promtool` failure on the head is not hidden by a skip a later run planned: the job skips a PR that leaves the rules
+  // alone, so an earlier base's run (or a run that planned the PR against a base without the rules change) skips it while this
+  // head's run still tests. The skip is newer than the red and must not replace it: the failure stays red through the edit.
+  // A retarget's run plans against a base without the rules change and skips `promtool`: its skip is older than the run that
+  // judged the head (`cut`) and must not replace the head's red, or the edit would post green over a failed rules check.
+  assert.equal(await gate([at("promtool", "failure", 1), at("promtool", "skipped", 3), at("ci-required", "success", 4), at("policy", "success", 5), at("ci-required", "skipped", 6)]), 1,
+    "a later base's promtool skip does not clear an earlier promtool red");
+  // The reverse still passes: a base without the rules change plans no `promtool`, and its skip is the pass.
+  assert.equal(await gate([at("promtool", "skipped", 1), at("ci-required", "success", 2), at("policy", "success", 3), at("ci-required", "skipped", 4)]), 0,
+    "a skip planned for a base without the rules change still counts as the pass it is");
   // `image-scan` is advisory here (not in `ci-required`): a red scan beside a green aggregate is not promoted by a body edit.
   assert.equal(await gate([at("image-scan", "failure", 1), at("ci-required", "success", 2), at("policy", "success", 3), at("ci-required", "skipped", 4)]), 0,
     "an advisory scan's red does not fail the edited verdict while ci-required is green");

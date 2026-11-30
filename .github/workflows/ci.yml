@@ -795,14 +795,20 @@ jobs:
             // here as `in_progress` and must not become the cutoff (that would keep the edit skips and hide a real failure).
             const judgedGate = gateRuns.filter((r) => r.status === "completed" && !["skipped", "cancelled"].includes(String(r.conclusion ?? "").toLowerCase()));
             const cut = judgedGate.reduce((a, r) => Math.max(a, r.id), 0);
+            const skipOf = (r) => ["skipped", "cancelled"].includes(String(r.conclusion ?? "").toLowerCase());
             const newest = new Map();
             for (const r of runs) {
               if (r.name === "ci-required") continue;
               // Only a skip newer than the run that judged the head belongs to the edit: with no such run (a head whose only
               // gate is this edit) nothing is dropped, so a first run own skips still count as the pass they are.
-              const skip = cut > 0 && ["skipped", "cancelled"].includes(String(r.conclusion ?? "").toLowerCase()) && r.id > cut;
+              const skip = cut > 0 && skipOf(r) && r.id > cut;
               if (skip) continue;
-              if (!newest.has(r.name) || r.id > newest.get(r.name).id) newest.set(r.name, r);
+              const kept = newest.get(r.name);
+              // A skip never replaces a real result: it says the job was not needed for the base that run planned against
+              // (`promtool` skips a PR that leaves the rules alone), so it can neither clear nor pass a result the head has.
+              // So the earlier `promtool` red stays red through a title edit, whatever a later skip says.
+              if (kept && skipOf(r) && !skipOf(kept)) continue;
+              if (!kept || r.id > kept.id) newest.set(r.name, r);
             }
             const judged = [...newest.values()];
             for (const r of judged) console.log(`${r.name}: ${r.conclusion ?? r.status}`);
@@ -838,7 +844,9 @@ jobs:
                 if (r.name === "ci-required") continue;
                 const skip = cut > 0 && ["skipped", "cancelled"].includes(String(r.conclusion ?? "").toLowerCase()) && r.id > cut;
                 if (skip) continue;
-                if (!again.has(r.name) || r.id > again.get(r.name).id) again.set(r.name, r);
+                const kept = again.get(r.name);
+                if (kept && skipOf(r) && !skipOf(kept)) continue;
+                if (!kept || r.id > kept.id) again.set(r.name, r);
               }
               judged.splice(0, judged.length, ...again.values());
             }
