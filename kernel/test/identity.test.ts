@@ -9,12 +9,14 @@ test("a connection's key holds no role of a module that has its own token; the t
   const whoami = createIdentity({
     grants: () => ({}), jobcaps: () => ({}), secret: (n) => secrets[n] ?? "",
     connections: () => ({ github: { url: "http://github-mcp:8086/mcp", auth_secret: "github_service_key", module: "github" }, lane: { url: "http://lane:8090/mcp", auth_secret: "chat_service_key", module: "chat-lane" } }),
-    modules: () => ({ github: { roles: ["kernel.apply", "kernel.tasks"], token: "codehost_github_token" }, "chat-lane": { roles: ["kernel.wake"] } }),
+    modules: () => ({ github: { roles: ["kernel.apply", "kernel.tasks"], token: "codehost_github_token", tools: { lane: ["chat_send"] } }, "chat-lane": { roles: ["kernel.wake"] } }),
   });
   const conn = await whoami("svc");
   assert.deepEqual([conn.module, conn.roles, conn.connection], ["github", [], "github-mcp"]);
   const own = await whoami("own");
   assert.deepEqual([own.module, own.roles, own.connection], ["github", ["kernel.apply", "kernel.tasks"], undefined]);
+  // The tools its code calls (module.yaml calls:) go with its own token only, never its connection's key.
+  assert.deepEqual([own.tools, conn.tools], [{ lane: ["chat_send"] }, {}]);
   // A module with no token of its own keeps its roles on its connection's key.
   assert.deepEqual((await whoami("chat")).roles, ["kernel.wake"]);
 });

@@ -7,7 +7,7 @@ requires:
 # (modules/warehouse/schemas/sources.json).
 contributes:
   board.signins:
-    - { id: hubspot, label: HubSpot, status_url: "http://hubspot-mcp:8092/auth/status", connect_url: /hubspot/connect, callback: /hubspot/callback,
+    - { id: hubspot, label: HubSpot, status_url: "http://hubspot-mcp:8092/auth/status", connect_url: /hubspot/connect, callback: /hubspot/callback, redirect: preregistered, named_host: true,
         missing: "The agents have no CRM context until it is.", stopped: "The agents can't read the CRM." }
   board.setup_flows:
     - order: 135
@@ -19,9 +19,9 @@ contributes:
       console_url: https://app.hubspot.com/l/mcp-auth-apps/
       steps: |
         1. Press **Open HubSpot** below. It opens **Development → MCP Connectors** in your HubSpot account (pick the account if HubSpot asks).
-        2. Press **Create MCP connector**. Give it any name (for example `AidenHQ`) and set its **Redirect URL** to `{redirect_url}` exactly (a loopback address, so no domain needs allowing).
+        2. Press **Create MCP connector**. Give it any name (for example `AidenHQ`) and set its **Redirect URL** to `{redirect_url}` exactly.
         3. Save. HubSpot opens the connector's details page: copy its **Client ID** and **Client secret** into the fields here and save.
-        4. Press **Connect** and allow access. HubSpot then sends that tab to the redirect URL, which can't load: copy its full address into the Connect dialog and press **Finish**.
+        4. Press **Connect** and allow access. The tab returns to the board and Connect turns Connected. If the redirect URL is a `localhost` address, HubSpot instead sends the tab to a page that can't load: copy its full address into the Connect dialog and press **Finish**.
 
         Agents read as you, so they see only what you can see in HubSpot. Every change they make to the CRM is reviewed first.
   warehouse.sources:

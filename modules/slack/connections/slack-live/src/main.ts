@@ -23,7 +23,7 @@ import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { serveExecutor } from "@aidenhq/sdk/executor";
 import { drainLoop, flushEvents, kernelEvents } from "./aidenhq-sdk/event-send.js";
 import { SourceStore } from "@aidenhq/sdk/source-store";
-import { primaryTeam, replayQueue, slackApi as relayApi, slackTee, startGapSync, type Workspaces } from "./sources.js";
+import { primaryTeam, reconcileSince, replayQueue, slackApi as relayApi, slackTee, startGapSync, type Workspaces } from "./sources.js";
 import { attest, postedByAgent, relayWrites, summon, SummonError } from "./summon.js";
 import { AppError, apps as appsOf, type Part } from "./apps.js";
 import { adoptLegacy } from "./installs.js";
@@ -39,6 +39,8 @@ const env = (name: string): string => {
 };
 
 const port = Number(process.env.PORT ?? 8089);
+// The `slack` connection's own key: the kernel presents it on /reconcile (its gap replay), as it does on every call to a connection.
+const connectionKey = env("SLACK_SERVICE_KEY");
 const inboundToken = env("MCP_BEARER_TOKEN");
 if (!inboundToken) throw new Error("MCP_BEARER_TOKEN(_FILE) is required");
 // `token`: the channel routes (/v1/channel/*) take only the module's own token; everything else, the connection's key.
@@ -313,6 +315,25 @@ const http = createServer(async (req, res) => {
       return void res.writeHead(500).end();
     }
   }
+  if (url.pathname === "/reconcile") {
+    // The kernel's gap replay (POST /v1/events/reconcile forwards here): the messages since `since` of every connected workspace, replayed as run `run`.
+    const presented = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer\s+/i, "")), expected = Buffer.from(connectionKey);
+    if (!connectionKey || presented.length !== expected.length || !timingSafeEqual(presented, expected)) return void res.writeHead(401).end();
+    if (req.method !== "POST") return void res.writeHead(405).end();
+    const json = (status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    if (!relayKey || !channelToken || !bot) return json(503, { error: "Slack's events are off here (no sign-in relay, module token or bot)" });
+    try {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const b = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as { since?: unknown; run?: unknown };
+      const since = typeof b.since === "string" ? Date.parse(b.since) : NaN;
+      if (!Number.isFinite(since) || typeof b.run !== "string" || !b.run || b.run.length > 100) return json(400, { error: "since (an ISO time) and run are required" });
+      return json(200, await reconcileSince((team) => relayApi(slackMcp, relayKey, team), await workspaces(), since, b.run, (e) => forward(e), { ...(cfg.ownerId ? { ownerId: cfg.ownerId } : {}), route: route(), log, ...(sources ? { active: async (team, channel, at) => (await sources.pool.query(`SELECT DISTINCT thread_ts FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND thread_ts IS NOT NULL AND source_ts > $3`, [team, channel, new Date(at)])).rows.map((r: { thread_ts: unknown }) => String(r.thread_ts)) } : {}) }));
+    } catch (err) {
+      log.error({ err: String((err as Error).message).slice(0, 200) }, "reconcile failed");
+      return json(500, { error: "reconcile failed" });
+    }
+  }
   if (url.pathname.startsWith("/summon/")) {
     // The kernel's summon calls (summon.ts), with the connection's key.
     if (!authorized(req)) return void res.writeHead(401).end();
@@ -427,6 +448,18 @@ const binding = cfg.botToken ? {
 // An addressed message is one event: its `message` and `app_mention` envelopes, and a gap replay, share the id and the seen mark.
 const agentPosted = postedByAgent(slackMcp, relayKey);
 const nameOf = namer();
+const NAME_MS = 1500;
+/** A channel's name as `#name`, read once through the owner's sign-in (conversations.info); a failed lookup names nothing. */
+const channelNames = new Map<string, string>();
+const channelName = async (channel: string): Promise<string | undefined> => {
+  if (!relayKey) return undefined;
+  if (!channelNames.has(channel)) {
+    const name = await relayApi(slackMcp, relayKey)("conversations.info", { channel }).then((r) => (r.channel as { name?: string } | undefined)?.name, () => undefined);
+    if (!name) return undefined;
+    channelNames.set(channel, `#${name.slice(0, 80)}`);
+  }
+  return channelNames.get(channel);
+};
 const slackApi = (method: string, body: unknown) => fetch(`https://slack.com/api/${method}`, { method: "POST", headers: { authorization: `Bearer ${cfg.botToken}`, "content-type": "application/json; charset=utf-8" }, body: JSON.stringify(body) });
 const seen = once(store);
 const forward = (event: SourceEvent): Promise<void> => (event.to_agent ? seen(event.id, () => deliver(event)) : deliver(event));
@@ -437,7 +470,12 @@ const deliver = async (event: SourceEvent) => {
     await slackApi("reactions.add", { channel: event.resource, timestamp: event.id.slice(event.id.lastIndexOf(":") + 1), name: "hourglass_flowing_sand" }).catch(() => undefined);
     return;
   }
-  const named = event.to_agent ? { ...event, ...(await nameOf(botFor(event.entry ?? ""), event.author).then((n) => (n ? { author_name: n } : {}))) } : event;
+  // Names, never ids, for readers (Intake's rules and page): the sender's and, in a channel, the channel's (each looked up once).
+  // Best effort and bounded: a slow lookup never holds the event back from its durable outbox.
+  const quick = <T,>(p: Promise<T>) => Promise.race([p.catch(() => undefined), new Promise<undefined>((r) => { setTimeout(r, NAME_MS); })]);
+  const author = await quick(nameOf(botFor(event.entry ?? BOT_ENTRY), event.author));
+  const channel = /^[CG]/.test(event.resource) ? await quick(channelName(event.resource)) : undefined;
+  const named = { ...event, ...(author ? { author_name: author } : {}), ...(channel ? { data: { ...event.data, resource_name: channel } } : {}) };
   retry.keep(await attest(named, agentPosted));
   outbox?.kick();
 };

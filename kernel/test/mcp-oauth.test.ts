@@ -208,7 +208,7 @@ test("mcp-oauth round trip: metadata, registration, sign-in and consent, a token
   // An admin without an authenticator is refused at authorize: no code.
   const ann = at(k.url);
   assert.equal((await ann("POST", "/auth/set-password", { form: { token: OWNER.invited.link, password: "a long enough password" }, headers: page })).status, 200);
-  assert.equal((await ann("POST", "/auth/sign-in", { form: { email: OWNER.invited.email, password: "a long enough password" }, headers: page })).status, 303);
+  assert.equal((await ann("POST", "/auth/sign-in", { form: { email: OWNER.invited.email, password: "a long enough password" }, headers: page })).status, 200); // signed in, shown the authenticator's QR
   const no = await ann("GET", authorizeUrl(client).path);
   assert.equal(no.status, 403);
   assert.equal(no.headers.location, undefined);

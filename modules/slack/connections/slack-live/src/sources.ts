@@ -609,6 +609,66 @@ export async function gapPass(store: SourceStore, relay: (team: string) => Api, 
 }
 
 /**
+ * One reconcile (the kernel's gap replay, `POST /reconcile { since, run }`): the same read the gap pass makes, from `since` (ms) instead of
+ * from each channel's cursor, over every connected workspace, and every message it finds is forwarded as an event of the run `run` (its
+ * original id, so a consumer settles each message once). It reads only: no warehouse row, cursor, tombstone or cycle is touched, so it
+ * runs beside the 15-minute pass. A message addressed to one of our bots is not replayed (a replay never summons), and neither is a
+ * pairing code. `complete` is false when the time budget ran out or a workspace or conversation could not be read for a reason that
+ * may pass; a conversation Slack will never let us read (left, archived) is skipped as the gap pass skips it.
+ */
+export async function reconcileSince(relay: (team: string) => Api, ws: Workspaces, since: number, run: string, forward: (e: SourceEvent) => Promise<void>, o: { ownerId?: string; route?: Route; budgetMs?: number; log?: Pick<Logger, "warn">; active?: (team: string, channel: string, since: number) => Promise<string[]> } = {}): Promise<{ posted: number; complete: boolean }> {
+  // Without the warehouse (`active`), a reply under a parent older than the window can't be found: the replay says so.
+  let complete = Boolean(o.active);
+  const started = Date.now(), budgetMs = o.budgetMs ?? PASS_BUDGET_MS;
+  let posted = 0;
+  const oldest = tsAt(since);
+  for (const w of ws.workspaces) {
+    const api = relay(w.team_id);
+    const send = async (id: string, type: string | undefined, m: Record<string, any>) => {
+      if ((type === "im" || type === "mpim" || type === undefined) && carriesCode(m)) return;
+      const e = toSourceEvent({ event: { ...m, type: "message", channel: id, channel_type: type }, authorizations: [{ is_bot: false }] }, o.ownerId, o.route);
+      if (!e || e.to_agent) return;
+      await forward({ ...e, replay: run });
+      posted++;
+    };
+    try {
+      for await (const c of pages(api, "users.conversations", { types: "public_channel,private_channel,mpim,im", exclude_archived: "true" }, "channels")) {
+        const type = conversationType(c), id = String(c.id);
+        if (type === "im" && c.user) o.route?.peers?.set(id, String(c.user));
+        if (Date.now() - started >= budgetMs) { complete = false; break; }
+        try {
+          const threads = new Set<string>();
+          // The budget holds inside a conversation too: a page past it stops the replay, which then says it is incomplete.
+          const over = () => { if (Date.now() - started < budgetMs) return false; complete = false; return true; };
+          for await (const m of pages(api, "conversations.history", { channel: id, oldest }, "messages")) {
+            if (over()) break;
+            await send(id, type, m);
+            if (m.reply_count && Number(m.latest_reply) > Number(oldest)) threads.add(m.ts);
+          }
+          // Threads under older parents with replies in the window (the warehouse saw them, live or by a gap pass).
+          for (const ts of (await o.active?.(w.team_id, id, since)) ?? []) threads.add(ts);
+          for (const ts of threads) {
+            try {
+              if (over()) break;
+              for await (const m of pages(api, "conversations.replies", { channel: id, ts, oldest }, "messages")) { if (over()) break; if (m.ts !== ts) await send(id, type, m); }
+            } catch (err) {
+              if (!GONE_THREAD.test(String((err as Error)?.message ?? err))) throw err;
+            }
+          }
+        } catch (err) {
+          const msg = String((err as Error)?.message ?? err);
+          if (!PERMANENT.test(msg)) throw err;
+        }
+      }
+    } catch (err) {
+      complete = false;
+      o.log?.warn({ team: w.team_id, err: String((err as Error)?.message ?? err).slice(0, 200) }, "slack reconcile could not read a workspace");
+    }
+  }
+  return { posted, complete };
+}
+
+/**
  * Runs the gap pass every `everyMs` (15 minutes), one at a time, over the workspaces slack-mcp lists (`workspaces`), read as the
  * owner through its relay (`relay`). While no workspace is connected only removed ones are cleaned up.
  */

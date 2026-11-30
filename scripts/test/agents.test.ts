@@ -74,7 +74,7 @@ test("a local agent compiles like today's instance agent, with no trial", () => 
   assert.equal(r.paperclip.routines["x-sweep"].tier, "local");
   assert.equal(r.paperclip.routines["daily-brief"].status, "paused", "a product module's schedule waits under quiet start");
   const quiet = compile(product, withAgents({}, ["slack", "intake"], { quiet_start: "on" })).paperclip.routines;
-  assert.deepEqual([quiet["slack-triage"].status, quiet["inbox-scan"].status], ["paused", "paused"], "a product module's event routine waits too");
+  assert.equal(quiet["intake-judgment"].status, "paused", "a product module's event routine waits too");
   // A heartbeat the instance turned on runs: quiet start held it off until then.
   const hb = withAgents({}, [], { quiet_start: "on" });
   writeFileSync(join(hb, "instance.yaml"), YAML.stringify({ ...YAML.parse(readFileSync(join(hb, "instance.yaml"), "utf8")), overrides: { agents: { "chief-of-staff": { heartbeat: true } } } }));
@@ -157,9 +157,9 @@ test("event routines compile and the lints hold", () => {
   refuses({ "x-r": { title: "R", agent: "x", description: "Go.", schedules: [{ cron: "0 99 * * *", label: "x" }] } }, /didn't understand|isn't a valid cron line/);
   refuses({ "x-r": { title: "Repeats: DEMO-1", agent: "x", description: "Go.", schedules: [{ cron: "0 9 * * *", label: "x" }] } }, /"Repeats: " is the board's/);
   refuses(ev(slack), /doesn't hold paperclip_tasks\.routine_events/, { connections: { slack: "read", paperclip_tasks: ["task_current"] }, profile: "engineer" });
-  // The bundle's slack-triage is a product event routine (any resource, "*" is no longer a product-only value): no webhook, no secrets.
+  // The bundle's intake-judgment is a product event routine (any resource, "*" is no longer a product-only value): no webhook, no secrets.
   const bundle = compile(product, withAgents({}, ["slack", "intake"])).paperclip;
-  const r = bundle.routines["slack-triage"];
+  const r = bundle.routines["intake-judgment"];
   assert.deepEqual([r.event.resource, r.concurrency, r.live, r.webhook, r.secrets_prefix], ["*", "skip_if_active", true, undefined, undefined]);
   assert.match(r.description, /read them with routine_events, ack each page/);
   assert.ok(bundle.agents[r.agent].enabled_tools.paperclip_tasks.includes("routine_events"), "its agent reads its events");
@@ -193,9 +193,9 @@ test("the web for every crew agent: web_view and app_view granted (an agent may 
   for (const [k, a] of intake) {
     assert.equal(a.web_search, "disabled", k);
     assert.ok(!a.enabled_tools.apps?.includes("web_view"), k);
-    // Reads only, plus the owner's page, its own tasks, its own source and inbox cursors and the owner's own Gmail labels
+    // Reads only, plus the owner's page, its own tasks, its own source cursors, Intake's own decisions and look-back and the owner's own Gmail labels
     // (gmail_label: no system label, no new one, nobody else sees it): no tool a connection tags write that reaches anyone else.
-    const own = ["notify", "source_ack", "gmail_inbox_ack", "gmail_label"];
+    const own = ["notify", "source_ack", "gmail_label", "intake_decide", "intake_lookback"];
     const writes = Object.entries(a.enabled_tools).flatMap(([c, list]) => list.filter((t) => c !== "paperclip_tasks" && !own.includes(t) && writeTools(r.paperclip.mcp_servers[c]).includes(t)).map((t) => `${c}.${t}`));
     assert.deepEqual(writes, [], k);
   }
@@ -262,4 +262,17 @@ test("a webhook's secrets are named from its module and routine, and owned by th
   assert.equal(webhookSecrets("apps-platform", "app-incident"), "apps_platform_app_incident_webhook");
   const r = compile(product, withAgents({}, ["apps-platform", "meetings", "security"])).paperclip.routines;
   assert.deepEqual(["app-incident", "app-request", "meeting-scan", "security-scan"].map((k) => r[k]?.webhook_secrets), ["apps_platform_app_incident_webhook", "apps_platform_app_request_webhook", "meetings_meeting_scan_webhook", "security_security_scan_webhook"]);
+});
+
+test("intake compiles one live judgment routine and no per-source triage routines; Aria reads calendar replies live and Intake leaves them to her", () => {
+  const r = compile(product, withAgents({}, ["slack", "intake", "telegram", "whatsapp"]));
+  const intake = Object.entries(r.paperclip.routines).filter(([, x]) => (x as { agent: string }).agent === "inbox-agent").map(([k]) => k).sort();
+  assert.deepEqual(intake, ["inbox-lookback", "intake-judgment", "primer-digest"].filter((k) => r.paperclip.routines[k]));
+  assert.ok(!intake.some((k) => /triage|inbox-scan/.test(k)));
+  assert.deepEqual([r.paperclip.routines["intake-judgment"].live, r.paperclip.routines["intake-judgment"].event.connection], [true, "intake"]);
+  const aria = r.paperclip.routines["calendar-replies"];
+  assert.deepEqual([aria.live, aria.event], [true, { connection: "google_workspace", resource: "*", kind: ["calendar_reply"] }]);
+  assert.deepEqual(r.points.intake.rules, [{ match: { connection: "google_workspace", kind: ["calendar_reply"] }, action: "leave", module: "aria" }]);
+  // Intake's code clears the Gmail label with its own token: that one tool, through the kernel's proxy.
+  assert.deepEqual(r.kernelModules.modules.intake.tools, { google_workspace: ["gmail_label"] });
 });

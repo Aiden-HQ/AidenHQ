@@ -18,7 +18,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { ensureBackupRetention, ensureChatTasks, ensureFleetIssues, ensureReviewLogs, holdFleetIssues, grantEntry, mapLimit, retireIdeaTasks } from "./modules.ts";
-import { busyRemovedMembers, retireUnconfigured } from "./retire-agents.ts";
+import { busyRemovedMembers, carryRetiredLogs, retireUnconfigured } from "./retire-agents.ts";
 import { routinePlan, syncAgents, syncRoutines } from "./paperclip-diff.ts";
 import { ensureAgentKeys, ensureEventsPlugin } from "./paperclip-events.ts";
 import { agentSkills, forRun, handbookParts, laneHandbook, publishHandbooks, readInstructions as readHandbook } from "./handbook.ts";
@@ -469,14 +469,33 @@ function appendRevs(table: Obj) {
  * Paperclip lets agents edit their own metadata (setupKey, roles). Written in place, never renamed: the board bind-mounts
  * its directory read-only.
  */
-/** The last grants table: the first write of an apply keeps its routine keys until ensureRoutines adds each routine's. */
-const lastGrants = (() => {
+/**
+ * The grants table's log tasks, as the kernel reads them (task-scope.ts logTasks): each agent's review_log and chat_task, and
+ * the shared `fleet_issues`. They name the tasks nobody but setup may change, so the retired-agent sweep skips them.
+ */
+type LogGrants = { agents?: Record<string, { review_log?: string; chat_task?: string } | undefined>; fleet_issues?: string; retired_logs?: { chat_task?: string[]; review_log?: string[] } };
+/** The table as written last (see lastGrants), or {} on a first run: its agents' log tasks. */
+const readGrantsTable = (): LogGrants & { routine_keys?: Record<string, string>; routine_events?: Record<string, Obj> } => {
   try {
     return JSON.parse(readFileSync(join(configDir, "grants", "grants.json"), "utf8"));
   } catch {
     return {};
   }
-})();
+};
+/** The last grants table: the first write of an apply keeps its routine keys until ensureRoutines adds each routine's. */
+const lastGrants = readGrantsTable();
+/**
+ * Every log task this apply must leave alone (retire-agents.ts rehomeStranded): the table's before and after writeGrants, since
+ * the write drops a retired agent's entry (its chat task and review log are then named only by the table from the start).
+ */
+const logGrants = (): LogGrants => {
+  const now = readGrantsTable();
+  return {
+    agents: { ...lastGrants.agents, ...now.agents },
+    fleet_issues: now.fleet_issues || lastGrants.fleet_issues,
+    retired_logs: { chat_task: [...new Set([...(lastGrants.retired_logs?.chat_task ?? []), ...(now.retired_logs?.chat_task ?? [])])], review_log: [...new Set([...(lastGrants.retired_logs?.review_log ?? []), ...(now.retired_logs?.review_log ?? [])])] },
+  };
+};
 /** Each routine's compiled key by Paperclip routine id: a routine run's wake names it (`routine:<key>`), so its own model applies. */
 const routineKeys = { ...lastGrants.routine_keys };
 /** Whether this pass has written the routines (ensureRoutines): only then are their event subscriptions published. */
@@ -499,8 +518,6 @@ function writeGrants(agents: Record<string, Obj>, reviewLogs: Record<string, str
   // stand: a new or changed one is published only once Paperclip has the routine as compiled.
   const events = !routinesReady ? Object.entries<Obj>(lastGrants.routine_events ?? {}) : Object.entries<string>(routineKeys).flatMap(([id, key]) => { const r = cfg.routines?.[key]; return r?.event && agents[r.agent] ? [[id, { key, agent: agents[r.agent]!.id, selector: r.event, live: r.live === true }]] : []; });
   if (events.length) table.routine_events = Object.fromEntries(events);
-  // The grants this table writes are the reader contract's (selectors, ranges): the kernel's cutover gate (events.ts activation) reads it.
-  table.events_contract = 2;
   // Each fleet-audit agent's review log issue id (ensureReviewLogs): the tasks bridge's coach_record writes there, coach_due reads it.
   for (const [key, a] of Object.entries(agents)) if (reviewLogs[key]) table.agents[a.id].review_log = reviewLogs[key];
   // Each lane agent's chat task (ensureChatTasks): the kernel writes the fast lane's turns there, and only there; and its lane
@@ -508,6 +525,10 @@ function writeGrants(agents: Record<string, Obj>, reviewLogs: Record<string, str
   for (const [key, a] of Object.entries(agents)) if (chatTasks[key]) Object.assign(table.agents[a.id], { chat_task: chatTasks[key], chat_tools: cfg.agents[key].chat?.tools ?? [] });
   // Each agent's skills (compile resolved them): the runner copies exactly these into its jobs' engine home.
   for (const [key, a] of Object.entries(agents)) if (agentSkills(cfg, key).length) table.agents[a.id].skills = agentSkills(cfg, key);
+  // A retired agent's log tasks stay named in `retired_logs`, so the next setup's sweep still skips them (and retries a chat
+  // cancellation) after its grants entry is gone. The kernel reads log tasks from `agents`; this field is setup's memory.
+  const retired = carryRetiredLogs(lastGrants, new Set(Object.values(agents).map((a) => a.id)));
+  if (retired.chat_task?.length || retired.review_log?.length) table.retired_logs = retired;
   const file = join(configDir, "grants", "grants.json");
   mkdirSync(dirname(file), { recursive: true });
   appendRevs(table);
@@ -576,7 +597,7 @@ if (opsAgent && (keyChanged || cfgChanged)) restartOpsMcp(); // ops-mcp exists o
 writeCatalog();
 lap("keys");
 await ensureRoutines(company.id, agents); // writes each routine's key into the grants table before its triggers
-await retireUnconfigured({ api, companyId: company.id, cfg, step });
+await retireUnconfigured({ api, companyId: company.id, cfg, grants: logGrants(), step });
 lap("routines");
 
 console.log("\nPaperclip is configured.");

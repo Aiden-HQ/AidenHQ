@@ -85,8 +85,8 @@ no key, file or command they have to understand.
 - A Mac or a server without a public IP stays `local`:
   - On a Mac, the link is `http://127.0.0.1:3121/...`, opened on the Mac itself.
   - On a server without a public IP, the tunnel stays, as the documented fallback.
-- The vault recovery key is shown once by the kernel, from onboarding's recovery-key screen (Part 3), never as a file for
-  the person to fetch.
+- The vault recovery key is never shown in a browser (owner, 2026-11-30): it stays root-only on the server
+  (`/root/aidenhq-vault-recovery.txt`), where anyone who can recover the server can read it over SSH.
 
 **A short, visible wait.** Everything installs before the link: there is no background stage, and when the link arrives
 everything works (Aiden runs through Paperclip from the first message).
@@ -124,8 +124,7 @@ One short page, in this order:
 The authenticator step explains itself in one line ("an app on your phone, like Google Authenticator, that shows a
 6-digit code"). It shows the QR code and the manual key.
 
-Every other module `setup:` field leaves this page and moves to setup flows. The recovery-key box moves to
-onboarding. On finish, the kernel signs them in and sends them to the board, which opens onboarding.
+Every other module `setup:` field leaves this page and moves to setup flows. On finish, the kernel signs them in and sends them to the board, which opens onboarding.
 
 ### Part 3: onboarding (board)
 
@@ -185,10 +184,12 @@ The board renders every flow with one component: instructions, then paste fields
   - Onboarding and hiring show the ones a teammate's modules need, inline (`SetupFlow inline`).
 
 **A plain sign-in is not a flow (owner, 2026-11-18).** A connection connects with one Connect from wherever it is listed
-(Settings, Connections; its module's page; its banner): the vendor's sign-in opens in a new tab, ends on a loopback address
-that doesn't load (`http://localhost:3121/...`: no company domain allowlist applies), and the owner pastes that address into
-the same dialog; the tile turns Connected when it lands. One click back to the board's https address is the dialog's
-secondary link (owner, 2026-11-18), and the only path for an `https_only` vendor. Fixed or discoverable values are module defaults (ClickHouse's MCP address); only a genuinely per-install
+(Settings, Connections; its module's page; its banner): the vendor's sign-in opens in a new tab. Where the vendor takes the board's own https address
+(dynamic client registration, or a hand-made client that lists it; owner, 2026-11-30: callback first) the tab returns to the
+board and the dialog turns Connected by itself. Where it can't (a Desktop client, a documented loopback) the tab ends on a
+loopback address that doesn't load (`http://localhost:3121/...`: no company domain allowlist applies) and the owner pastes it
+into the same dialog; a callback that doesn't work offers "Use the paste way". The decision is one resolver in the board
+(`signin-route.ts`) that Connect, the setup steps' redirect and the start all share. A first connect never shows the scope picker (owner, 2026-11-30): Connect goes straight to the vendor with the recommended scopes; **Change access** on a connected connection opens the picker. A module's optional second setup path (`mode: advanced`, e.g. Slack's bot) is not a choice at first install: the setup page is the default path, and the advanced one is the connection's "Advanced: <title>" link in Settings, Connections. A flow with `ways` (Google) opens on one primary Connect when the organisation's app matches the person's email (it applies that app, then starts the sign-in); otherwise the likeliest way by email domain is preselected, and the other ways sit under "Other ways to connect". Fixed or discoverable values are module defaults (ClickHouse's MCP address); only a genuinely per-install
 value (a company's own Glean, Grafana or Primer address) is asked for, as a field in Connect's dialog (the sign-in's
 `secrets`), next to the scope picker where the vendor offers scopes. Flows remain only where the owner must make something
 elsewhere first (Google's OAuth client, the Slack app, HubSpot's MCP connector, a GitHub token, a bot) or pair a channel.
@@ -215,14 +216,7 @@ The flow is done when paired.
     notice.
 
 **The channel and key steps.**
-1. **Save your recovery key** (kernel-provided, not a module flow):
-   - The step opens a **kernel-rendered** page (`/recovery-key` on the kernel's admin listener). The key never passes
-     through the board.
-   - The page shows the key once, with Copy and Download, and an "I saved it" tick, which deletes the kernel's readable
-     copy.
-   - Skip keeps the readable copy where unattended setup already puts it: inside the vault, as `vault_recovery_key`,
-     moved out of `/root`. Aiden reminds the owner later, once. "I don't want it" deletes it: the vault still opens
-     with its sealed password, but there is no recovery if that is lost.
+1. (Removed 2026-11-30: no recovery-key step; the key stays root-only on the server.)
 2. **Aiden on your phone** (`channel-telegram`, `secret` then `pair`):
    - The step reads: "In Telegram, open BotFather, send /newbot, choose a name, paste the token here", then "Tap this link
      on your phone".

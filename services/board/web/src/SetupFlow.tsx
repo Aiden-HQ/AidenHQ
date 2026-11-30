@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { HttpStatusError, SignInRequired, api, type SetupChoice, type SetupFlowView, type SetupWay } from "./api";
 import { OrganisationPicker } from "./Organisation";
-import { ConnectButton, QrCode } from "./Connect";
+import { ConnectButton, GoogleButton, QrCode } from "./Connect";
 import { forgetFlows } from "./SetupButton";
 import { SetupPaths } from "./SetupPaths";
 import { useEvents } from "./events";
@@ -69,7 +69,7 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
           {flow === null && <button className="btn" onClick={onDone}>Back</button>}
         </Page>
       ) : (
-        <FlowBody flow={flow} change={change} board={board} reload={load} onDone={onDone} onSignIn={onSignIn} />
+        <FlowBody flow={flow} change={change} board={board} reload={load} onDone={onDone} onSignIn={onSignIn} path={path} />
       )}
     </div>
   );
@@ -102,6 +102,13 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
   const [orgListed, setOrgListed] = useState(false);
   const [suggested, setSuggested] = useState<string | null>(null);
   const [wayId, setWayId] = useState<string | null>(null);
+  // The organisation whose app matches the person's email, and whether they asked for the other ways: the page opens on one
+  // primary Connect (that app applied, the sign-in started) and keeps the other ways behind "Other ways to connect".
+  const [orgMatch, setOrgMatch] = useState<{ id: string; name: string } | null>(null);
+  const [more, setMore] = useState(false);
+  // The Connect that applied the organisation's app: its sign-in dialog (with the paste step) belongs to that button, which
+  // stays mounted through the reload that follows the save.
+  const [launched, setLaunched] = useState(false);
   const allWays = flow.ways;
   useEffect(() => {
     void Promise.all([api.organisations().catch(() => null), allWays ? api.session().catch(() => null) : null]).then(([o, s]) => {
@@ -112,6 +119,8 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
       const domain = s?.account?.email.split("@")[1]?.toLowerCase();
       const pick = (mine.some((x) => x.id === o?.suggested) ? allWays?.find((w) => w.organisation)?.id : undefined) ?? allWays?.find((w) => domain && w.domains?.includes(domain))?.id ?? allWays?.find((w) => w.fallback)?.id ?? null;
       setSuggested(pick);
+      const m = mine.find((x) => x.id === o?.suggested);
+      setOrgMatch(m ? { id: m.id, name: m.name } : null);
       setWayId((cur) => cur ?? pick);
     });
   }, [flow.module, allWays]);
@@ -134,6 +143,8 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
   }, [pending, allWays, orgListed, wayId, suggested]);
   const ways = allWays?.filter((w) => !w.organisation || orgListed);
   const way = ways?.find((w) => w.id === wayId);
+  // One primary Connect when the organisation's app matches the email: nothing to choose, nothing to paste.
+  const quick = Boolean(ways && orgMatch && flow.connect_url === "/google/connect" && !flow.signin && !flow.signedIn && !more && !requestedStep() && (launched || !fields.every((f) => flow.present[f.secret])));
   const viaOrg = org !== null && !ownApp && fields.length > 0 && secretsDone;
   const fill = (text: string) =>
     text
@@ -145,9 +156,8 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
       Skip this step
     </button>
   );
-  // Two options: each card says its own effort; the header says there is a choice.
-  const head = inline ? null : flow.advanced ? (
-    <PageHeader title={flow.title} sub="Two ways to set it up. Start with either; the first can take the second's extras later." />
+  const head = inline ? null : flow.advanced && path === "advanced" ? (
+    <PageHeader title={flow.advanced.title} sub={flow.advanced.effort} />
   ) : (
     <PageHeader title={flow.title} sub={flow.why} status={viaOrg ? <Effort effort="about a minute" /> : <Effort effort={way?.effort ?? flow.effort} admin={flow.admin} />} />
   );
@@ -168,6 +178,33 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
             </p>
           )}
         </>
+      ) : quick ? (
+        <div className="setup-grid">
+          <Step n={1} title={`Connect ${flow.title}`} state="open">
+            <p className="setup-hint">Uses {orgMatch!.name}'s app (it matches your email). Google opens in a new tab; allow access there.</p>
+            <div className="setup-actions">
+              <GoogleButton word={`Connect ${flow.title}`} variant="primary" before={async () => {
+                setError("");
+                const r = await api.organisationApply(orgMatch!.id, flow.module).catch((e: unknown) => (fail(e), null));
+                const failed = r?.results.find((x) => !x.ok);
+                if (!r || !r.ok || failed) {
+                  if (r) setError(failed?.error ?? "Couldn't use the organisation's app.");
+                  throw new Error("organisation app not applied");
+                }
+                setLaunched(true);
+                await reload();
+              }} />
+            </div>
+            {flow.before_connect && (
+              <details className="paths-more">
+                <summary>Having trouble?</summary>
+                <Steps text={fill(flow.before_connect)} />
+              </details>
+            )}
+            <button className="link-btn setup-own-app" onClick={() => setMore(true)}>Other ways to connect</button>
+            {error && <p className="setup-error" role="alert">{error}</p>}
+          </Step>
+        </div>
       ) : (
       <div className="setup-grid">
         {viaOrg ? (
@@ -179,8 +216,17 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
             </button>
           </Step>
         ) : ways ? (
-          <Step n={n++} title="Choose one" state="open">
-            <Steps text={fill(flow.steps)} />
+          <Step n={n++} title={way ? way.title : "Choose one"} state="open">
+            {way ? (
+              <div className="setup-way" key={way.id}>
+                {way.organisation && <OrganisationPicker bare module={flow.module} onApplied={() => void reload()} />}
+                {way.steps && <Steps text={fill(way.steps)} />}
+              </div>
+            ) : (
+              <Steps text={fill(flow.steps)} />
+            )}
+            <details className="paths-more" open={!way || more}>
+              <summary>Other ways to connect</summary>
             <div className="setup-options" role="radiogroup" aria-label="How to get it">
               {ways.map((w) => (
                 <label key={w.id} className={`setup-option${w.id === wayId ? " on" : ""}`}>
@@ -195,12 +241,7 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
                 </label>
               ))}
             </div>
-            {way && (
-              <div className="setup-way" key={way.id}>
-                {way.organisation && <OrganisationPicker bare module={flow.module} onApplied={() => void reload()} />}
-                {way.steps && <Steps text={fill(way.steps)} />}
-              </div>
-            )}
+            </details>
           </Step>
         ) : (
           <Step n={n++} title="Instructions" state="open">
@@ -225,7 +266,12 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
           )}
           {connect && (
             <Step n={n++} title="Connect" state={flow.signedIn ? "done" : secretsDone ? "open" : "wait"}>
-              {flow.before_connect && !flow.signedIn && <Steps text={fill(flow.before_connect)} />}
+              {flow.before_connect && !flow.signedIn && (
+                <details className="paths-more">
+                  <summary>Having trouble?</summary>
+                  <Steps text={fill(flow.before_connect)} />
+                </details>
+              )}
               {flow.signedIn ? (
                 <div className="setup-actions setup-paired">
                   <p className="setup-ok-line">Connected.</p>
@@ -234,6 +280,8 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
               ) : secretsDone ? (
                 flow.signin ? (
                   <ConnectButton c={{ id: flow.signin, label: flow.title, signIn: { state: "missing", offer: flow.scopes, mode: flow.signin_mode } }} variant="primary" />
+                ) : connect === "/google/connect" ? (
+                  <GoogleButton word={`Connect ${flow.title}`} variant="primary" />
                 ) : (
                   <a className="btn primary" href={connect}>Connect {flow.title}</a>
                 )

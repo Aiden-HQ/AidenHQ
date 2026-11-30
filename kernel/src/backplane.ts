@@ -3,7 +3,9 @@
 //   GET  /healthz              ok
 //   GET  /v1/jwks              the caller-assertion keys
 //   GET  /v1/whoami            (a kernel job's or a module's token) who the bearer is and its granted tools
-//   GET  /v1/agents            (module token) every agent's key, roles, profile and the fields setup records for it, never its tools
+//   GET  /v1/agents            (module token) every agent's key, roles, profile and the fields setup records for it, and the event
+//                              connections it may read (`connections`), and for the module's own agents whom they may hand a task to
+//                              (`delegates`, ids), never its tools
 //   POST /c/<connection>/mcp   (run or module token) the tool proxy (proxy.ts)
 //   ANY  /v1/cp/agent/<path>   (module token + caller assertion) cp.ts; a status change to done passes the finish gate
 //   POST /v1/builds/app        (a module with role kernel.app-build) {app, service, context, dockerfile, commit}: one service image of a local module's app
@@ -45,9 +47,10 @@
 //                              agent it dispatches, cancelled as that agent (wakes.ts)
 //   POST /v1/wakes/:key/note   (the module that claimed it) {body}: a note on its task as its agent, once (no job answers it)
 //   POST /v1/board-tasks       (the board's key) {title, description, role | agent, source}: the same, as module "board" (app incidents for the chief of staff)
-//   POST /v1/tasks             (a module with role kernel.tasks) {title, description, role | agent, source, parent?, quiet?, untrusted?}: a task of the module's
-//                              fixed text for the agent holding `role` (or `agent`, by id), once per source (modtasks.ts); GET /v1/tasks?source=
-//                              the open tasks of a source family of the module's own (`<module>:…`, or the code host's `release:instance:`); POST /v1/tasks/:task/close
+//   POST /v1/tasks             (a module with role kernel.tasks) {title, description, role | agent | owner: true, source, labels?, parent?, quiet?, untrusted?}: a task of the module's
+//                              fixed text for the agent holding `role` (or `agent`, by id, or the owner), once per source (modtasks.ts); GET /v1/tasks?source=
+//                              the open tasks of a source family of the module's own (`<module>:…`, the code host's `release:instance:`, or any family its
+//                              own agents' tasks carry); POST /v1/tasks/:task/comment {body, key?} (once per key); POST /v1/tasks/:task/close
 //                              {status: done|cancelled, body}: one it filed. `quiet: true` files it in the backlog, a holder for
 //                              records whose assignment wakes nobody.
 //   POST /v1/reviews           (the runner's reviewer key) a check before filing: one review by the bound reviewer module → its verdict
@@ -118,11 +121,14 @@
 //   PUT  /v1/events/scope      (the connection's module) {connection, resources: [...] | "*"}: what the owner approved on it; every
 //                              reader is limited to it from its next page. GET /v1/events/sources?connection= the resources its
 //                              readers select ("*" for all).
+//   POST /v1/events/reconcile  (role kernel.events, a module whose subscription reads the connection) {connection, since}: the source
+//                              replays the gap through its compiled events.reconcile, posting with `replay: <run>` -> {run, posted, complete}
 //   GET  /v1/events/log?connection=&after=&limit= (a module whose compiled `subscribes:` has that key: a connection or "*")
 //                              {events, next, gap, more, tail}: its selector's page after `after` (which it acknowledges); no `after`:
 //                              its acknowledged cursor. Caught up when `more` is false.
-//   GET  /v1/events/readers    (role kernel.flow-read) every reader: its cursor, last read, events waiting, gap and skipped ranges, and
-//                              `seen_at` (when a connection it reads last delivered an event; absent: never).
+//   GET  /v1/events/readers    (role kernel.flow-read) every reader: its cursor, last read, events waiting, gap and skipped ranges,
+//                              the connections it reads and which can replay, a routine's `paused`, and
+//                              `seen_at` (when a connection it reads last delivered an event; absent: certainly never).
 //   GET  /v1/events/range?after= and POST /v1/events/range/ack {through} (role kernel.events, serving a job's routine_events call
 //                              in flight) the job's routine's range page by page, and what it finished (events.ts range, ack)
 //   GET  /v1/conversations?task= (a summon module) -> {connection, resource, thread, entry}: the conversation a task was filed for
@@ -283,6 +289,7 @@ export const ROUTES = [
   { method: "GET", path: "/v1/events/log", auth: "module" },
   { method: "GET", path: "/v1/events/readers", auth: "module" },
   { method: "PUT", path: "/v1/events/scope", auth: "module" },
+  { method: "POST", path: "/v1/events/reconcile", auth: "module" },
   { method: "GET", path: "/v1/events/range", auth: "module+assertion" },
   { method: "POST", path: "/v1/events/range/ack", auth: "module+assertion" },
   { method: "POST", path: "/v1/conversation/context", auth: "module+assertion" },
@@ -383,7 +390,7 @@ function flowRead(flow: Flow, p: URLSearchParams) {
   return flow.summary({ since, to, by: by as By, scope: p.get("scope")?.slice(0, 100) || undefined, journey: p.get("insights")?.slice(0, 100) || undefined });
 }
 
-export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, log = () => {} }: {
+export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
   /** Projects (projects.ts): a code host's new PR fills in its task's project. */
@@ -477,6 +484,8 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
   memory?: Memory;
   /** The event router (events.ts). */
   events?: Events;
+  /** The ids of the agents an agent may hand a task to (outcomes.ts delegateIds, the one place the rule lives). */
+  delegates?: (agent: string) => Promise<string[]>;
   /** Summons (summon.ts): conversation_context reads the calling job's summoned conversation. */
   summon?: Summon;
   /** A module view's calls for the owner (views.ts): its own resource and its page's tools. */
@@ -605,7 +614,12 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           const w = await whoami(bearer(req)).catch(() => undefined);
           if (w?.kind !== "module") throw fail(401, "unauthorized", "a module's own token is required");
           const t = grantsFile();
-          const agents = Object.fromEntries(Object.entries(t.agents ?? {}).map(([id, g]) => [id, Object.fromEntries(DIRECTORY.filter((k) => g[k] !== undefined).map((k) => [k, g[k]]))]));
+          // `connections`: the event connections it may read (events.ts readable), never its tools: where a module may route an item.
+          // The module's own agents also carry `delegates`: the ids they may hand a task to, resolved by the kernel's one rule.
+          const agents = Object.fromEntries(await Promise.all(Object.entries(t.agents ?? {}).map(async ([id, g]) => [id, {
+            ...Object.fromEntries(DIRECTORY.filter((k) => g[k] !== undefined).map((k) => [k, g[k]])), ...(events ? { connections: events.readable(id) } : {}),
+            ...(delegates && w.module && g.module === w.module ? { delegates: await delegates(id) } : {}),
+          }])));
           // The repos the instance reaches (the agents orgs, product, github_orgs, the listed repos): what a deliverable may name.
           // Setup's log tasks (task-scope.ts logTasks): the tasks bridge keeps them out of an agent's own work.
           return send(res, 200, { agents, repos: repos(), log_tasks: [...logTasks(t as never)] });
@@ -1027,6 +1041,7 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
         try {
           if (hit.path === "/v1/events") return send(res, 200, await events.ingest(w.module!, await json(req, 1_100_000)));
           if (hit.path === "/v1/events/scope") { const b = await json(req, 1_000_000); events.scope(w.module!, String(b.connection ?? ""), b.resources); return send(res, 200, { ok: true }); }
+          if (hit.path === "/v1/events/reconcile") { const b = await json(req, 10_000); return send(res, 200, await events.reconcile(w.module!, String(b.connection ?? ""), b.since)); }
           if (hit.path === "/v1/events/sources") return send(res, 200, { resources: events.resources(w.module!, String(new URLSearchParams(q ?? "").get("connection") ?? "")) });
           // A kernel job's routine_events call in flight: the job, its task, agent and routine from its own token and row.
           const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);

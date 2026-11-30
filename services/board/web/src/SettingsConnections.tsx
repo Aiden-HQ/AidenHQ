@@ -2,11 +2,11 @@
 // then what is built in; a tile opens its dialog (state, grants, health, Google accounts). Connect is one click (Connect.tsx).
 import { useEffect, useState } from "react";
 import { api, type Redo, type TestResult } from "./api";
-import { ConnectButton, ConnectDialog, GoogleConnect, RedoLinks } from "./Connect";
+import { ConnectButton, ConnectDialog, GoogleButton, GoogleConnect, RedoLinks } from "./Connect";
 import { OrganisationPicker } from "./Organisation";
 import { STATUS_LABEL, connectionStatus, displayName, sourceStatus, type ConnectionRow, type ConnectionsData, type Status, type Verdict } from "./connections";
 import { Group, Page, Row } from "./settings-ui";
-import { SetupButton } from "./SetupButton";
+import { SetupButton, useFlows } from "./SetupButton";
 import { SignInAccounts } from "./SignInAccounts";
 import { SignInLines, linesNeeding } from "./SignInLines";
 import { Banner, Button, Dialog, LinkButton, Section, StatusDot, Tile, TileGrid, type StatusTone } from "./ui";
@@ -56,7 +56,7 @@ export function ConnectionsPage({ conns, can, refresh, onRefresh }: { conns: Con
         </Button>
       }
     >
-      {done && <Banner>{displayName(done)} is connected.</Banner>}
+      {done && <Banner>{displayName(done)} is connected. You can close this tab.</Banner>}
       {/* A failed sign-in of a connection without a tile here (Google's): its reason, and the way on. */}
       {q.get("error") && !conns.connections.some((r) => r.name === q.get("connect")) && (
         <Banner tone="danger" action={<Button size="sm" onClick={clear}>Dismiss</Button>}>
@@ -87,12 +87,16 @@ export function ConnectionsPage({ conns, can, refresh, onRefresh }: { conns: Con
 /** One connection: a tile with its state and its one action (Connect, Reconnect, Set up); everything else in its dialog. */
 function ConnectionTile({ r, v, can, connect: asked, onAsked, onRefresh }: { r: ConnectionRow; v: Verdict; can: Can; connect?: { error: string | null; account?: string | null; clientId?: string | null; redo?: Redo | null }; onAsked: () => void; onRefresh: () => void }) {
   const [open, setOpen] = useState(false);
+  // A module's optional second setup path (a bot, its own app) is the connection's "Advanced" link, not a choice at first connect.
+  const advanced = useFlows()?.find((f) => f.module === r.module)?.advanced;
   const c = { id: r.signIn?.id ?? r.name, label: displayName(r.name), signIn: r.signIn };
   // A module sign-in connects in one click (Connect.tsx); Google's own Connect is a link; one that needs its client made first
   // (a setup flow) says Set up.
   const connect = v.action ? (
     r.signIn ? (
       <ConnectButton c={c} variant={v.status === "error" ? undefined : "primary"} size="sm" word={v.action.label} />
+    ) : r.google ? (
+      <GoogleButton account={new URL(v.action.href, location.href).searchParams.get("account") ?? undefined} variant={v.status === "signed_out" ? "primary" : undefined} size="sm" word={v.action.label} />
     ) : (
       <LinkButton variant={v.status === "signed_out" ? "primary" : undefined} size="sm" href={v.action.href}>
         {v.action.label}
@@ -143,6 +147,11 @@ function ConnectionTile({ r, v, can, connect: asked, onAsked, onRefresh }: { r: 
           {!connect && r.setup && v.status === "not_configured" && <p className="st-hint">{r.setup}</p>}
           <Facts r={r} />
           {r.google && <GoogleAccounts g={r.google} />}
+          {advanced && (
+            <p className="st-hint">
+              <a href={`#/setup/${r.module}?path=advanced`}>Advanced: {advanced.title}</a>
+            </p>
+          )}
         </div>
       </Dialog>
     </>
@@ -263,16 +272,12 @@ function GoogleAccounts({ g }: { g: NonNullable<ConnectionRow["google"]> }) {
             {a.primary && <span className="muted"> (calendar and meeting notes)</span>}
           </span>
           {a.state !== "ok" && (
-            <a className="link-btn" href={`/google/connect?account=${encodeURIComponent(a.email)}`}>
-              Reconnect
-            </a>
+            <GoogleButton account={a.email} word="Reconnect" variant="quiet" size="sm" />
           )}
         </li>
       ))}
       <li>
-        <a className="link-btn" href="/google/connect">
-          Add a Google account
-        </a>
+        <GoogleButton word="Add a Google account" variant="quiet" size="sm" />
       </li>
     </ul>
   );

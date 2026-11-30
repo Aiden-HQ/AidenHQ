@@ -1,5 +1,6 @@
 // Module-owned extension points (spec §3.6). A module declares `points: { <p>: { schema: schemas/<file>.json } }`; another
-// contributes `contributes: { "<owner>.<p>": [ ... ] }` after `requires: [<owner>]`. The loader validates each entry against the
+// contributes `contributes: { "<owner>.<p>": [ ... ] }` after `requires: [<owner>]`, or `"<owner>.<p>?"` with no requires: an
+// optional owner (Aria's rules for Intake), dropped while that module is off and validated like any other while it is on. The loader validates each entry against the
 // owner's schema and compiles every point to config/points/<owner>.json; only the owner's services mount that file. The kernel
 // validates and compiles, it never interprets.
 import { existsSync, readFileSync } from "node:fs";
@@ -11,6 +12,8 @@ type Def = { requires?: unknown; points?: unknown; contributes?: unknown };
 export type Points = { [owner: string]: { [point: string]: { [k: string]: unknown }[] } };
 
 const NAME = /^[a-z][a-z0-9_-]{0,40}$/;
+/** Owners whose points compile turns into endpoints, logins and pages (modules.ts, warehouse.ts): no optional contributions. */
+const WIRED = ["board", "warehouse"];
 
 /** Compiles the enabled modules' points (`defs` by name, `roots` their folders). Throws on the first problem, naming its module. */
 export function compilePoints(defs: { [name: string]: Def }, roots: { [name: string]: string }): Points {
@@ -33,9 +36,14 @@ export function compilePoints(defs: { [name: string]: Def }, roots: { [name: str
     if (c == null) continue;
     if (typeof c !== "object" || Array.isArray(c)) throw new Error(`module ${name}: contributes maps "<module>.<point>" to a list`);
     const requires = [def.requires ?? []].flat().map(String);
-    for (const [id, list] of Object.entries(c as { [k: string]: unknown })) {
+    for (const [key, list] of Object.entries(c as { [k: string]: unknown })) {
+      const optional = key.endsWith("?"), id = key.replace(/\?$/, "");
       const [owner = "", p = ""] = id.split(".");
-      if (owner !== name && !requires.includes(owner)) throw new Error(`module ${name}: contributes to ${id} without requires: [${owner}]`);
+      // The points compile itself wires into authority (the board's sign-ins and pages, the warehouse's writers) are read, and
+      // reviewed on an update, under their plain key only: those are never optional.
+      if (optional && WIRED.includes(owner)) throw new Error(`module ${name}: contributes to ${id} as optional; the ${owner} module's points take requires: [${owner}]`);
+      if (optional && !defs[owner]) continue;
+      if (owner !== name && !optional && !requires.includes(owner)) throw new Error(`module ${name}: contributes to ${id} without requires: [${owner}]`);
       const schema = schemas[id];
       const into = out[owner]?.[p];
       if (!schema || !into) throw new Error(`module ${name}: contributes to ${id}, which no enabled module defines`);

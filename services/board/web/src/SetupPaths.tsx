@@ -1,27 +1,17 @@
-// A setup flow with two options (a basic flow and its `mode: advanced` one, e.g. Slack: read as you, or that plus the bot):
-// both side by side in plain words, then only the chosen option's steps. The vendor app is made or updated from a pasted
+// A setup flow with a default path and an advanced one (a basic flow and its `mode: advanced` one, e.g. Slack: read as you, or
+// that plus the bot). The page is the default path; the advanced path opens only when asked (`initial: "advanced"`, from the
+// connection's "Advanced" link in Settings, Connections). The vendor app is made or updated from a pasted
 // short-lived token (the flow's `app`); an option can be added to later, and an app that predates today's manifest is
 // offered its update. Nothing here knows which module it is.
 import { useState, type ReactNode } from "react";
 import { api, type SetupAppView, type SetupFlowView } from "./api";
 import { ConnectButton } from "./Connect";
-import { Effort, Pairing, SecretFields, Step, Steps } from "./SetupFlow";
+import { Pairing, SecretFields, Step, Steps } from "./SetupFlow";
 import { Button } from "./ui";
 
 type Path = "basic" | "advanced";
 type Board = { url: string };
 type Stage = { key: string; title: string; state: "open" | "done" | "wait"; body: ReactNode };
-
-const Check = () => (
-  <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden>
-    <path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-  </svg>
-);
-const Dash = () => (
-  <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden>
-    <path d="M4 8h8" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-  </svg>
-);
 
 /** `initial`: the path to open when the flow hasn't started one (a host that knows which it needs, e.g. onboarding's Slack DM). */
 export function SetupPaths({ flow, board, org, reload, fail, restartFor, onSaved, initial }: { flow: SetupFlowView; board: Board; org: string | null; reload: () => Promise<void>; fail: (e: unknown) => void; restartFor?: number; onSaved: (ms: number) => void; initial?: Path }) {
@@ -56,7 +46,7 @@ export function SetupPaths({ flow, board, org, reload, fail, restartFor, onSaved
       /* no storage: this page only */
     }
   };
-  const [path, setPath] = useState<Path | null>(a.done || botStarted ? "advanced" : initial ?? (flow.done || clientReady ? "basic" : null));
+  const path: Path = initial ?? "basic";
   const appUrl = status?.url ?? app?.console_url ?? "";
   // {app_url}/<page> is that page of the app made here; for an app made elsewhere (id unknown), the vendor's list of apps.
   const fill = (text: string) => text.split("{board_url}").join(board.url).split("{redirect_url}").join(flow.redirect_url ?? "").replace(/\{app_url\}(\/[\w-]+)?/g, (_, page: string | undefined) => (status?.url ? `${status.url}${page ?? ""}` : appUrl));
@@ -84,10 +74,12 @@ export function SetupPaths({ flow, board, org, reload, fail, restartFor, onSaved
           </details>
         </>
       )}
-      <details className="paths-more">
-        <summary>What you grant</summary>
-        <Steps text={fill(flow.steps)} />
-      </details>
+      {flow.signedIn && (
+        <details className="paths-more">
+          <summary>Change what agents may do</summary>
+          <Steps text={fill(flow.steps)} />
+        </details>
+      )}
       </>
     ),
   };
@@ -181,71 +173,31 @@ export function SetupPaths({ flow, board, org, reload, fail, restartFor, onSaved
     // After pairing, and optional: the bot's DM works without agents reading Slack as the owner.
     ...(flow.signin ? [{ ...connect, title: flow.paired || !a.pair_url ? "Let agents read Slack as you" : "Later: let agents read Slack as you" }] : []),
   ];
-  const steps = path === "basic" ? basicSteps : path === "advanced" ? advancedSteps : [];
+  const steps = path === "advanced" ? advancedSteps : basicSteps;
 
   return (
     <>
-      <div className="paths" role="radiogroup" aria-label={`How to set up ${flow.title}`}>
-        <PathCard
-          id="basic"
-          picked={path}
-          onPick={setPath}
-          title={flow.label ?? flow.title}
-          why={flow.why}
-          gives={flow.capabilities ?? []}
-          lacks={a.capabilities}
-          effort={orgSigns ? "about a minute" : flow.effort}
-          admin={orgSigns ? undefined : flow.admin}
-          state={flow.done && !botStarted ? "Set up" : undefined}
-        />
-        <PathCard id="advanced" picked={path} onPick={setPath} title={a.title} why={a.why} gives={a.capabilities} effort={a.effort} admin={a.admin} state={a.done ? (update ? "Update available" : "Set up") : flow.done && !botStarted ? "Add it any time" : undefined} />
-      </div>
-      {path === null ? (
-        <p className="setup-hint paths-pick">Pick one to see its steps. You can start with the first and add the bot later.</p>
-      ) : (
-        <div className="paths-steps">
-          {steps.map((s, i) => (
-            <Step key={s.key} n={i + 1} title={s.title} state={s.state}>
-              {s.body}
-            </Step>
-          ))}
-        </div>
+      {path === "advanced" && (
+        <>
+          <p className="setup-hint">{a.why}</p>
+          <ul className="paths-gives">
+            {a.capabilities.map((g) => (
+              <li key={g}>{g}</li>
+            ))}
+          </ul>
+          <p className="setup-hint">
+            <a href={`#/setup/${flow.module}`}>Back to {flow.title}</a>
+          </p>
+        </>
       )}
+      <div className="paths-steps">
+        {steps.map((s, i) => (
+          <Step key={s.key} n={i + 1} title={s.title} state={s.state}>
+            {s.body}
+          </Step>
+        ))}
+      </div>
     </>
-  );
-}
-
-/** One option: what it gives (and, for the first, what only the second adds), how long it takes, who may need to approve. */
-function PathCard({ id, picked, onPick, title, why, gives, lacks, effort, admin, state }: { id: Path; picked: Path | null; onPick: (p: Path) => void; title: string; why: string; gives: string[]; lacks?: string[]; effort: string; admin?: string; state?: string }) {
-  const on = picked === id;
-  return (
-    <button type="button" role="radio" aria-checked={on} className={`path path-${id}${on ? " on" : ""}`} onClick={() => onPick(id)}>
-      <span className="path-head">
-        <span className="path-radio" aria-hidden />
-        <strong>{title}</strong>
-        {state && <em className="path-state">{state}</em>}
-      </span>
-      <span className="path-why">{why}</span>
-      <span className="path-list">
-        {gives.map((g) => (
-          <span key={g} className="path-give">
-            <Check />
-            <span>{g}</span>
-          </span>
-        ))}
-        {lacks?.map((g) => (
-          <span key={g} className="path-lack">
-            <Dash />
-            <span>
-              {g} <small>needs the bot</small>
-            </span>
-          </span>
-        ))}
-      </span>
-      <span className="path-foot">
-        <Effort effort={effort} admin={admin} />
-      </span>
-    </button>
   );
 }
 

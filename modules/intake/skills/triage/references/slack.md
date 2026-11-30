@@ -1,13 +1,8 @@
----
-name: triage-slack
-description: "Decides each event of the Slack live feed as nothing, a task (needs-response, todo, waiting-on or a pinned message), the close of a task the owner answered, or (rarely) an urgent page to the owner. Use on the Slack live-feed triage run (Intake)."
----
+# Slack: what needs the owner
 
-# Slack triage
-
-`slack_owner` once gives the owner's Slack ID, `<me>`; null: finish "Slack not connected". `routine_events` page by page (`next` until `done`): decide every event of a page, then call it again with `ack` set to that page's `next` (it returns the page after it); no events: finish. A page you don't acknowledge is read again on a later run. Each event has `id`, `resource` (the channel), `kind`, `author` (a Slack user ID), `text`, `url` (the permalink) and, on a reply, `thread` (its thread's root ts). A message's `id` is `<channel>:<ts>`.
-
-Decide each event on its own text the moment you see it, however recent. Default is nothing. An event marked `truncated` carries only its first 2000 characters: read the whole message (`slack_read_thread` with its thread, or its own ts) before you decide it.
+Moved verbatim from the Slack triage skill (its Nothing, Task, Pinned, Answered and Alert criteria, the task fields and the
+alert). The code now reads the feed: each item arrives in a judgment batch from `intake_items`, and an item in a conversation
+that has an open task is already noted on it. The owner's task emoji now opens its task in code (a reaction removed reaches you as a note on that task, to judge). Decide each item by these criteria.
 
 - **Nothing** as well: a channel message that neither @mentions `<me>` nor sits in a thread `<me>` started or replied in (an incident in a support channel is its team's), and a promise that names no person or no concrete item.
 - **Task**, one label: `needs-response`, a direct ask for `<me>`'s own decision, answer, review, approval or access (@mention, DM, or reply to their message; a thread reply is for whoever started it or is @mentioned, so "I need your call" in someone else's thread is for them); `todo`, `<me>` (author) promises something concrete; `waiting-on`, someone explicitly promises `<me>` something concrete, titled by what is owed and by whom.
@@ -18,5 +13,3 @@ Decide each event on its own text the moment you see it, however recent. Default
 Task: `marker: source:slack:<channel>:<thread or ts>` (a reply's `thread` is its root, and `slack_read_thread` with it shows the thread; `deduplicated: true` means done, `task_comment` only genuinely new information), `title` `Reply to <person>: <topic>` or the action or owed item and owner, `priority` `medium` (`high` only for a deadline today or tomorrow or a blocker; `low` for nice-to-haves), `description` your mission's format plus `PR: https://github.com/<owner>/<repo>/pull/<n>` under Source when the ask is to review, approve or merge that one PR (the task closes with it). Before filing, look for the same person and ask, and right after, place the task (skill `owner-triage`). Use names, not ids (`slack_read_user_profile`, `slack_search_channels`; on failure "someone in #channel" or "a DM").
 
 Alert: `notify` `kind: "alert"`, one-line `text` (what, who, what is needed) ending with the event's `url`, `dedupe_key: "slack:<channel>:<thread or ts>"`; one alert per thread an hour across all agents, one per incident thread per run. `reason: "duplicate"`: call again with the key ending `:worse` and a text saying what changed only if the thread got worse (spread, second incident, customer impact). `reason: "error"`: a `needs-response` task instead.
-
-Finish the run with a count line, e.g. "12 events: 8 ignored, 2 tasks (1 needs-response, 1 waiting-on), 1 pinned, 1 closed as answered, 1 urgent". On a run task you did not file (your routine's own run task) that count line goes in `task_finish`; when the run is woken on a task you filed for the owner, which is therefore this run's own task, `task_finish` only closes it on its evidence (skill `owner-triage`); otherwise post the count line as the `task_comment` and, when the task is assigned to you, arm `task_wait` `for: "owner"` with `question: "Nothing left on this task; please close it."`, so it waits on them instead of sitting as idle work of yours.

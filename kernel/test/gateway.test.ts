@@ -641,7 +641,7 @@ test("gateway: openrouter call unchanged: role:default with no provider file goe
 
 test("gateway: quota: one notice, no retry; the provider pauses and later calls never go up", async (t) => {
   let hits = 0;
-  const upstream = await serve(async (req, res) => { hits++; await read(req); json(res, 429, { error: { code: "subscription_sharing_usage_limit_exceeded", message: "limit" } }); });
+  const upstream = await serve(async (req, res) => { hits++; await read(req); json(res, 429, { error: { code: "usage_limit_reached", message: "limit" } }); });
   const rig = await planRig(t, upstream);
   for (let i = 0; i < 2; i++) {
     const r = await rig.post(rig.job(1));

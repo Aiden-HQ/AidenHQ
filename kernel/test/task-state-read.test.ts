@@ -83,3 +83,24 @@ test("a holder Paperclip reports terminated is named and marked gone; a failed a
   bad.add("task.assignee_changed", "t1", 1, { from: null, to: A1 });
   assert.equal((await bad.reader.named(bad.reader.read({ ids: ["t1"] }))).tasks[0].holder_name, undefined);
 });
+
+test("a read whose facts per chunk exceed V8's spread limit returns every state instead of throwing", (t) => {
+  // `chunked()` reads its ids in pages of 400 and used to spread every row of a page: 200 tasks × 900 comment facts (180k rows)
+  // already pass node 24's ~130k argument ceiling (Aiden-HQ/AidenHQ#2284), but bun's is higher, so the fixture is 400 tasks ×
+  // 2,000 comment facts (800k rows in one page) to fail the spread under either runtime. The rows go in directly: they are
+  // plain facts, and the read is what is under test.
+  const w = setup(t, 30);
+  const insert = w.db.prepare("INSERT INTO facts (id, type, subject, version, task, at, seen_at, actor, source, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  const comment = JSON.stringify({ body: "a comment" });
+  w.db.exec("BEGIN");
+  try {
+    for (let i = 0; i < 400; i++) {
+      const id = `t${i}`, subject = `task:${id}`;
+      w.task(id, `WOR-${i}`);
+      for (let j = 0; j < 2000; j++) insert.run(`task.commented:${subject}:${j}`, "task.commented", subject, String(j), id, iso(1), iso(1), "agent:x", "live", comment);
+    }
+  } finally { w.db.exec("COMMIT"); }
+  const r = w.reader.read({ open: true });
+  assert.equal(r.tasks.length, 400, "every open task is read");
+  assert.equal(new Set(r.tasks.map((x) => x.task)).size, 400, "once each");
+});
