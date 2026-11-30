@@ -365,8 +365,16 @@ export function usageTap(sse: boolean): { feed(text: string): void; done(): Usag
   let chars = 0;
   let tail = "", body = "", event: string[] = [], held = 0, last = "none", error: string | undefined, errorData: string | undefined, finished = false, final = false, found: (Answer & { usage: UsageBlock }) | undefined;
   const line = (data: string) => {
-    // Generated text so far (any vendor's delta events): what an answer that ends without usage is known to have produced.
-    if (data.includes('"delta"')) for (const m of data.matchAll(/"(?:content|text|delta|reasoning|reasoning_content|thinking|partial_json|arguments)"\s*:\s*"((?:[^"\\]|\\.)*)"/g)) chars += m[1]!.length;
+    // Generated text so far (decoded, from any vendor's delta events): what an answer that ends without usage is known to have produced.
+    if (data.includes('"delta"')) {
+      try {
+        const j = JSON.parse(data) as { type?: unknown; delta?: unknown; choices?: { delta?: Record<string, unknown> }[] };
+        const str = (v: unknown) => (typeof v === "string" ? v.length : 0);
+        if (typeof j.delta === "string") chars += typeof j.type === "string" && j.type.endsWith(".delta") ? j.delta.length : 0; // a Responses delta (its `done` repeats the text)
+        else if (j.delta && typeof j.delta === "object") { const d = j.delta as Record<string, unknown>; chars += str(d.text) + str(d.thinking) + str(d.partial_json); } // Anthropic
+        for (const c of j.choices ?? []) chars += str(c.delta?.content) + str(c.delta?.reasoning) + str(c.delta?.reasoning_content); // chat completions
+      } catch {}
+    }
     if (data !== "[DONE]") last = eventType(data) ?? "chunk";
     const err = streamError(data);
     if (err && error === undefined) { error = `error event: ${err.reason}`; errorData = data; }
@@ -1115,11 +1123,12 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     // what OpenRouter billed when it has a generation id. An error answer keeps its `upstream_<status>` (the board counts it
     // as an error) at the input estimate: an error answer carries no output.
     live++;
-    const settle = (status: string, u?: Usage, free = false, outChars = 0) => {
+    const settle = (status: string, u?: Usage, free = false, outChars?: number) => {
       live--;
-      // No usage on an answer that began: what is known used (the input sent, the text streamed at 3 chars a token, rounded up),
-      // never past the reservation; a generation's record, when OpenRouter has one, trues it up.
-      const known = Math.min(hold, inUsd + Math.ceil(outChars / 3) * price.out / 1e6);
+      // No usage on a stream that began: what is known used (the input sent, the text streamed at 3 chars a token, rounded up),
+      // never past the reservation; a generation's record trues it up. Without a count (no stream tap) or a true-up (hidden
+      // output, such as a plan's reasoning, may have been billed) the reservation stays.
+      const known = outChars === undefined || !a.trueUp ? hold : Math.min(hold, inUsd + Math.ceil(outChars / 3) * price.out / 1e6);
       const billed = u ? (u.costUsd ?? (u.input * price.in + u.cached * price.cached_in + u.output * price.out) / 1e6) : free ? 0 : up && !up.ok ? inUsd : known;
       const row = [new Date(now()).toISOString(), String(u?.model || body.model).slice(0, 120), u?.input ?? 0, u?.cached ?? 0, u?.output ?? 0, billed, now() - t0, !u && !free && up?.ok ? "unsettled" : status, gen || null, id];
       try { q.settle.run(u?.key ?? id, ...row); } catch { q.settle.run(id, ...row); } // a generation id already used keeps the reservation's key
