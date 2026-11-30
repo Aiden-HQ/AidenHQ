@@ -12,10 +12,11 @@ import { strayFiles } from "../sdk/src/instance-paths.ts";
 import { openRecords } from "../src/records.ts";
 import { createWrites } from "../src/writes.ts";
 
-test("only instance config can be applied: a local module, a library skill, a handbook fork; never an agent.yaml", () => {
-  assert.deepEqual(strayFiles(["instance.yaml", "apps.yaml", "owner/profile.md", "agents/chief-of-staff.md", "agents/chief-of-staff/AGENTS.md", "modules/review-chaser/module.yaml", "modules/review-chaser/agents/review-chaser/AGENTS.md", "modules/library/skills/triage-notes/SKILL.md"]), []);
+test("only instance config can be applied: a local module, a library skill with its references, a handbook fork; never an agent.yaml", () => {
+  assert.deepEqual(strayFiles(["instance.yaml", "apps.yaml", "owner/profile.md", "agents/chief-of-staff.md", "agents/chief-of-staff/AGENTS.md", "modules/review-chaser/module.yaml", "modules/review-chaser/agents/review-chaser/AGENTS.md", "modules/library/skills/triage-notes/SKILL.md", "modules/library/skills/triage-notes/references/detail.md"]), []);
   assert.deepEqual(strayFiles(["agents/x/agent.yaml", "modules/x/run.sh", "agents/x/memory.md"]), ["agents/x/agent.yaml", "modules/x/run.sh", "agents/x/memory.md"]);
-  assert.deepEqual(strayFiles(["instance.yaml", "ops/apply-config.sh", "agents/x/evil.md", "agents/x/y/AGENTS.md", "modules/X/module.yaml", "modules/x/skills/s/run.sh"]), ["ops/apply-config.sh", "agents/x/evil.md", "agents/x/y/AGENTS.md", "modules/X/module.yaml", "modules/x/skills/s/run.sh"]);
+  // A skill folder takes SKILL.md and one references/<name>.md level: no other file, no .md at the skill root, no nested one.
+  assert.deepEqual(strayFiles(["instance.yaml", "ops/apply-config.sh", "agents/x/evil.md", "agents/x/y/AGENTS.md", "modules/X/module.yaml", "modules/x/skills/s/run.sh", "modules/x/skills/s/references/run.sh", "modules/x/skills/s/references/a/b.md", "modules/x/skills/s/reference.md", "modules/x/skills/s/SKILL.md.bak"]), ["ops/apply-config.sh", "agents/x/evil.md", "agents/x/y/AGENTS.md", "modules/X/module.yaml", "modules/x/skills/s/run.sh", "modules/x/skills/s/references/run.sh", "modules/x/skills/s/references/a/b.md", "modules/x/skills/s/reference.md", "modules/x/skills/s/SKILL.md.bak"]);
 });
 const SHA = "d".repeat(40);
 const until = async (fn) => { for (let i = 0; i < 300 && !(await fn()); i++) await new Promise((r) => setTimeout(r, 10)); assert.ok(await fn()); };
