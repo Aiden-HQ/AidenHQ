@@ -95,8 +95,9 @@ connections:
       write: [ slack_send_message_draft ]
       destructive: [ slack_send_message, slack_schedule_message, slack_add_reaction, slack_create_conversation, slack_create_list, slack_update_list, slack_add_list_record, slack_update_list_record, slack_create_canvas, slack_update_canvas, slack_get_file_upload_url, slack_complete_file_upload ]
     # Routines' events (kernel events.ts), from the live listener (advanced mode): a routine subscribes to a channel its agent's
-    # slack_read_channel reaches.
-    events: { resource: "channel id", kinds: [ message, app_mention, reaction_added, reaction_removed ], filter: [ kind, author, contains, bot ], reads: [ slack_read_channel ] }
+    # slack_read_channel reaches. `reconcile`: the kernel asks slack-live to replay a gap (a read of every workspace from `since`, posted as
+    # events of that run), with this connection's key.
+    events: { resource: "channel id", kinds: [ message, app_mention, reaction_added, reaction_removed ], filter: [ kind, author, contains, bot ], reads: [ slack_read_channel ], reconcile: http://slack-live:8089/reconcile }
   slack_live:
     setup: "Set it up on the board (#/setup/slack, Slack with Aiden's bot): make or update the app from an App Configuration Token, install it, paste its two tokens, then DM the bot the pairing code. The app's manifest: slack-app-manifest.yml."
     url: http://slack-live:8089/mcp
@@ -237,6 +238,8 @@ services:
         # resolve against it, since Slack cannot open a bare `#/` route.
         BOARD_LAN_URL: "${BOARD_LAN_URL:-}"
         MCP_BEARER_TOKEN_FILE: ${secrets.slack_live_service_key}
+        # The `slack` connection's key, which the kernel presents on /reconcile (its gap replay).
+        SLACK_SERVICE_KEY_FILE: ${secrets.slack_service_key}
         # The kernel's bearer on /transport/send: this module's own token.
         CHANNEL_TOKEN_FILE: ${secrets.slack_token}
         PAIR_TOKEN_FILE: ${secrets.slack_pair_token}

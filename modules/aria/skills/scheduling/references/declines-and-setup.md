@@ -1,5 +1,16 @@
 # Declines, double bookings, time away, holds
 
+- **A counter-proposal** (a calendar reply with `method: COUNTER`: someone used "propose new time"; read it before any decline
+  rule, so a proposal is never "everyone declined"):
+  1. Act only when `sender_is_attendee` is true.
+  2. `calendar_find_occurrence` with its `uid`, and its `recurrence_id` as `original_start` when it has one (a single event has
+     none). No match, `organizer_self` false, or its `attendee` not among the occurrence's `attendees`: note it on your task and
+     stop.
+  3. `task_create` with marker `calendar-counter:<key>` (the reply's `key`) and `dedupe_closed: true`: this task holds the work.
+     Comment each step on it as you finish it (moved, told the person, told the owner); on a retry, start at the first step not
+     commented.
+  4. Accept the proposed time if it fits your booking rules; otherwise offer the next good time. Either way, one
+     `calendar_update_event` on that occurrence with its `etag`. Never cancel it. Then tell the person and the owner.
 - **Someone declined a meeting you arranged:** find the next good time for everyone, re-book it and tell them and the owner.
   After two re-books, ask the owner.
 - **Everyone else declined a meeting the owner organises that you did not arrange:** cancel that occurrence and tell the owner;

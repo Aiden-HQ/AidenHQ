@@ -203,15 +203,25 @@ export class SourceStore {
   }
 
   /**
-   * Every actionable row of `sourceType`, oldest first, whatever its attempts: a Drive document is only rediscovered by
-   * the cursor sweep, so attempt exhaustion must never take it out of the scan's sight before it is published. Queried on
-   * its own, so no row cap or fill from older rows can hide it.
+   * One page of actionable rows, oldest first, after a keyset position. A Drive row is always included whatever its
+   * attempts: the Drive sweep only reads the cursor window, so attempt exhaustion must never hide it before it is
+   * published. Other rows are left out once an unmatched or failed row has used its attempts.
    */
-  listActionableOfType(sourceType: SourceType, statuses: SourceStatus[]): SourceRow[] {
+  listActionablePage(
+    statuses: SourceStatus[],
+    limit: number,
+    maxAttempts: number,
+    after?: { first_seen_at: string; id: string },
+  ): SourceRow[] {
     const placeholders = statuses.map(() => "?").join(",");
+    const afterSql = after ? " AND (first_seen_at > ? OR (first_seen_at = ? AND id > ?))" : "";
     return this.db
-      .prepare(`SELECT * FROM sources WHERE source_type = ? AND status IN (${placeholders}) AND ${NOT_NO_CONTENT} ORDER BY first_seen_at ASC`)
-      .all(sourceType, ...statuses) as unknown as SourceRow[];
+      .prepare(
+        `SELECT * FROM sources WHERE status IN (${placeholders}) AND ${NOT_NO_CONTENT}
+         AND ((status NOT IN ('unmatched','failed') OR attempts < ?) OR source_type = 'google_drive')
+         ${afterSql} ORDER BY first_seen_at ASC, id ASC LIMIT ?`,
+      )
+      .all(...statuses, maxAttempts, ...(after ? [after.first_seen_at, after.first_seen_at, after.id] : []), limit) as unknown as SourceRow[];
   }
 
   metadata(row: SourceRow): SourceMetadata {

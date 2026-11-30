@@ -26,6 +26,11 @@ first) and uses `calendar_find_times`. She holds `aria_config`, `aria_configure`
 is a declared routine, `optimize-calendar`, paused until you resume it (Settings, Modules, Aria), at 2:00 AM on your clock; its
 prompt is the `aria_optimizer_prompt` setting. A page cannot resume a routine or change its time today, so the page edits the prompt
 and says where to resume it. Rules for booking live once, in the skill `scheduling`; the tidy-up's in `optimize-calendar`.
+A calendar reply in your mail (someone's "propose new time", an iTIP COUNTER that Google sends only as email) reaches her live,
+any hour, through the `calendar-replies` routine (Google's mail events, `wake: live`): she finds that exact occurrence
+(`calendar_find_occurrence`) and, on a meeting you organise, accepts the time or offers the next good one with one reviewed
+change, never a cancel; on anyone else's meeting she only notes it. While Intake is installed it leaves calendar replies to her
+(her `intake.rules` contribution).
 `evals/` holds the owner rulings and injection cases as scenarios (`ru-*`, `adv-*`); a case with a `status` marks one written
 for the old standalone assistant's harness.
 

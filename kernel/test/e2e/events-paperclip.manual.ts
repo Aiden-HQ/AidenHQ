@@ -79,7 +79,6 @@ if (!process.env.V3_INSIDE) {
   step("Paperclip up; company, agent and two live reader routines made (one paused)");
 
   const grants = {
-    events_contract: 2,
     agents: { [agent.id]: { key: "inbox-agent", tools: { slack: ["slack_read_channel"] } } } as Record<string, any>,
     routine_events: {
       [triage.id]: { key: "slack-triage", agent: agent.id, live: true, selector: { connection: "slack", resource: "*", kind: ["message"], bot: false } },

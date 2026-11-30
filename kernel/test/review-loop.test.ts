@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openRecords } from "../src/records.ts";
+import { createHash } from "node:crypto";
+import { canonical, openRecords } from "../src/records.ts";
 import { createReviews } from "../src/reviews.ts";
 import { createWrites } from "../src/writes.ts";
 import { createReviewLoop } from "../src/review-loop.ts";
@@ -20,7 +21,7 @@ const KIND = "acme.post";
 const OK = { decision: "approve", code: "clean", reason: "fine", model: "~acme/model-a" };
 
 /** A kernel's review side over `file` (a restart is a second one on the same db), with a fake reviewer module. */
-async function side(t, file, module, { comments = [], autonomy = () => "full", timeoutMs = 5_000, stallMs, probeMs, probeTimeoutMs = 2_000 } = {}) {
+async function side(t, file, module, { comments = [], autonomy = () => "full", timeoutMs = 5_000, stallMs, probeMs, probeTimeoutMs = 2_000, executed = undefined as unknown[] | undefined } = {}) {
   const records = openRecords(file);
   const reviews = createReviews({ slot: () => ({ module: "ai-reviewer", url: module.url, auth_secret: "reviewer_service_key" }), secret: () => "svc-key", resolver: createResolver(), modelToken: () => "model-token", timeoutMs, ...(stallMs !== undefined ? { stallMs } : {}), ...(probeMs !== undefined ? { probeMs, probeTimeoutMs } : {}) });
   const ran = [], notices = [];
@@ -28,7 +29,9 @@ async function side(t, file, module, { comments = [], autonomy = () => "full", t
     records, reviews, autonomy, secret: () => "", resolver: createResolver(), connections: () => ({}), replay: async () => ({ ok: false, text: "" }),
     registry: () => ({ [KIND]: { module: "acme", floor: 1, tools: [] } }),
     planners: { [KIND]: async (b) => ({ args: b.args, card: { sentence: "Post a note.", changes: "c", reads: "r", cost: "none", details: `note: ${b.args.note}` } }) },
-    native: { [KIND]: async (r) => (ran.push(r.id), { ok: true, text: "posted" }) },
+    // `executed`: the module's own executor (in process) runs it instead, and keeps each execute request it got.
+    native: executed ? {} : { [KIND]: async (r) => (ran.push(r.id), { ok: true, text: "posted" }) },
+    ...(executed ? { executors: () => ({ acme: { plan: async (b) => ({ args: b.args, card: { sentence: "Post a note.", changes: "c", reads: "r", cost: "none", details: `note: ${b.args.note}` } }), execute: async (req) => (executed.push(req), ran.push(req.id), { ok: true, text: "posted" }) } as never }) } : {}),
     onTask: { open: async () => true, notify: async (task, text) => void notices.push({ task, text }) },
   });
   const task = {
@@ -60,8 +63,8 @@ async function reviewer(t) {
   t.after(() => m.s.close());
   return { url: `${m.url}/aidenhq/v1/reviewer`, seen, mod };
 }
-const fileRecord = (records, { args = { note: "hello" }, model, requester } = {}) => records.file({
-  kind: KIND, module: "acme", args, targets: {}, executor: { module: "acme" }, policy: "p", card: { sentence: "Post a note.", changes: "c", reads: "r", cost: "none", details: `note: ${args.note}` },
+const fileRecord = (records, { args = { note: "hello" }, model, requester, policy = "p" } = {}) => records.file({
+  kind: KIND, module: "acme", args, targets: {}, executor: { module: "acme" }, policy, card: { sentence: "Post a note.", changes: "c", reads: "r", cost: "none", details: `note: ${args.note}` },
   requester: requester ?? { agent: "ag-ada", key: "ada", name: "Ada", roles: [], kind: "job", ...(model ? { model } : {}) }, task: "TASK-1", tier: 1, merit: 1, rule: null, state: "review",
 });
 const db = () => join(mkdtempSync(join(tmpdir(), "review-loop-")), "kernel.db");
@@ -123,6 +126,31 @@ test("a reviewer outage is tried once more, then the record is approved (fail op
   await k.loop.tick();
   await until(() => k.records.get(r.id).state === "done");
   assert.equal(k.records.get(r.id).review_code, "fail_open");
+});
+
+test("execute carries the review; a fail-open is visible as code fail_open", async (t) => {
+  const mod = await reviewer(t);
+  const executed: { review?: unknown }[] = [];
+  const k = await side(t, db(), mod, { executed });
+  // The kind's declaration as the kernel hashes it (writes.ts policy): an approved record is run again only under the same one.
+  const policy = createHash("sha256").update(canonical({ module: "acme", floor: 1, tools: [], executor: undefined })).digest("hex").slice(0, 32);
+  fileRecord(k.records, { policy });
+  const sweep = k.loop.tick();
+  await until(() => mod.seen.length === 1);
+  k.reviews.verdict(mod.seen[0].id, mod.seen[0].token, OK);
+  await sweep;
+  await until(() => executed.length === 1);
+  assert.deepEqual(executed[0]!.review, { decision: "approve", code: "clean" });
+  const down = await serve((req, res) => res.writeHead(200).end());
+  down.s.close();
+  const k2 = await side(t, db(), { url: `${down.url}/aidenhq/v1/reviewer` }, { executed });
+  fileRecord(k2.records, { policy });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  await k2.loop.tick();
+  t.mock.timers.tick(RETRY_MS);
+  await k2.loop.tick();
+  await until(() => executed.length === 2);
+  assert.deepEqual(executed[1]!.review, { decision: "approve", code: "fail_open" }, "an executor can tell a finished approval from a fail-open");
 });
 
 test("autonomy below full makes the reviewer's verdict a note for the owner", async (t) => {

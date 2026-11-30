@@ -99,9 +99,8 @@ connections:
     url: http://google-workspace-mcp:8081/mcp
     auth: google_service_key
     tools:
-      read: [ calendar_list_events, calendar_today, calendar_search_events, calendar_get_event, calendar_find_times, calendar_free_busy, calendar_check_times, drive_list_recent_files, drive_list_meeting_documents, drive_search_files, drive_read_file, gmail_search, gmail_inbox_new, gmail_read_thread, docs_read, sheets_read ]
-      # gmail_inbox_ack moves only the caller's own inbox cursor (like source_ack).
-      write: [ gmail_inbox_ack ]
+      read: [ calendar_list_events, calendar_today, calendar_search_events, calendar_get_event, calendar_find_occurrence, calendar_find_times, calendar_free_busy, calendar_check_times, drive_list_recent_files, drive_list_meeting_documents, drive_search_files, drive_read_file, gmail_search, gmail_read_thread, docs_read, sheets_read ]
+      write: []
       # Writes act as the owner on one account (`account`, default the primary): destructive, so only a grant naming one reaches
       # it and every call is a record the AI reviewer decides first (floor 1), except gmail_label: upkeep of the owner's own
       # labels (never system ones, never a new one; checked in code), which runs at once (Tier 0) like GitHub issue labels.
@@ -112,10 +111,16 @@ connections:
     health_probes:
       gmail: { tool: gmail_search, args: { query: "in:inbox", max_results: 1 } }
       calendar: { tool: calendar_list_events, args: { start: "2000-01-01T00:00:00Z", end: "2000-01-01T00:00:01Z", max_results: 1 } }
-# kernel.events: the agent-address poller stores each message to or cc an agent's address in a durable outbox file and posts it to the kernel's event
-# log (POST /v1/events, in batches, removed once the kernel answered; PUT /v1/events/scope names the addresses it covers) with this
-# module's own token (google_token). kernel.attest-owner: it marks which of them the owner sent (from_owner: the account's own
-# sent mail that no agent sent), so the owner's mail cc'ing an agent's address summons it.
+    # The mail feed's events (kernel events.ts): one reader per connected mailbox (resource: its address; an agent's own address is
+    # `<account>:<address>`), `message` (data: automated, category, cc_only, from_owner), `calendar_reply` (an invitation's REPLY or
+    # COUNTER, read from its calendar part) and `label_change` (data: added, removed). A routine subscribes to a mailbox its agent's
+    # gmail_read_thread reaches. `reconcile`: the kernel asks this service to replay a gap (POST, { since, run }, with the connection's key).
+    events: { resource: "account address", kinds: [ message, calendar_reply, label_change ], filter: [ kind, author, label, contains, bot, data.automated, data.method, data.from_owner ], reads: [ gmail_read_thread ], reconcile: http://google-workspace-mcp:8081/reconcile }
+# kernel.events: the mail feed stores each event (every message of a connected mailbox, its calendar replies and label changes, and mail to or
+# cc an agent's address) in a durable outbox file and posts it to the kernel's event log (POST /v1/events, in batches, removed once the
+# kernel answered; PUT /v1/events/scope names the mailboxes and addresses it covers) with this module's own token (google_token).
+# kernel.attest-owner: it marks which of the agent-address mail the owner sent (from_owner: the account's own sent mail that no agent
+# sent), so the owner's mail cc'ing an agent's address summons it.
 roles:
   requests: [ kernel.events, kernel.attest-owner ]
 # The kernel's calls for an agent's email conversation (kernel/src/summon.ts): the thread, the reply prepared and frozen (recipients,
@@ -126,8 +131,8 @@ summon:
   auth: google_service_key
 settings:
   # Agent email addresses: an address that lands in your Gmail and that you can send as (a Workspace alias or group, or a plus-address
-  # of your own) can be an agent's own. Each entry is { agent, address }; the poller reads mail to or cc it every minute and the agent
-  # replies from it (reply-all), after Gmail's send-as check. Empty: nothing runs.
+  # of your own) can be an agent's own. Each entry is { agent, address }; the mail feed reads mail to or cc it every 20 seconds and the agent
+  # replies from it (reply-all), after Gmail's send-as check. Empty: no agent has an address.
   google_agent_addresses:
     title: Agent email addresses
     type: array
@@ -175,7 +180,7 @@ services:
         CALENDAR_ID: "${GOOGLE_CALENDAR_ID:-primary}"
         # calendar_today's day is the owner's.
         OWNER_TIMEZONE: "${settings.timezone}"
-        # Agent email addresses (reach): the poller's list, and this module's own token at the kernel (events).
+        # Agent email addresses (reach): the mail feed's list, and this module's own token at the kernel (events).
         AGENT_ADDRESSES: "${settings.google_agent_addresses}"
         MODULE_TOKEN_FILE: ${secrets.google_token}
         # Shared sources (src_docs): summaries go through the model gateway with the source writers' key, never OpenRouter's.
