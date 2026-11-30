@@ -36,7 +36,9 @@ export async function drain(kernel: Kernel, store: Store, o: { now: () => number
         const agent = b.task.agent ? o.agentId?.(b.task.agent) : undefined;
         if (b.task.agent && !agent) { o.log("routed task waits: its agent isn't in the directory yet", { agent: b.task.agent }); continue; }
         const t = await kernel.call("POST", "/v1/tasks", agent ? { ...b.task, agent } : b.task);
-        store.tx(() => { for (const conv of b.convs as string[]) store.putMarker({ conv, task: String(t.id), key: b.key, name: b.name ?? null, author: b.author, account: b.account ?? null }, o.now()); store.done(x.key, o.now()); });
+        // Only the owner's tasks track their conversation (later messages noted on them): a task routed to another module's
+        // teammate is that teammate's, and Intake never posts on it (a follow-up there is judged instead).
+        store.tx(() => { if (b.task.owner) for (const conv of b.convs as string[]) store.putMarker({ conv, task: String(t.id), key: b.key, name: b.name ?? null, author: b.author, account: b.account ?? null }, o.now()); store.done(x.key, o.now()); });
       } else {
         if (x.op === "comment") {
           const r = await kernel.call("POST", `/v1/tasks/${encodeURIComponent(b.task)}/comment`, { body: b.body, key: b.key });

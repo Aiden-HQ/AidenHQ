@@ -197,16 +197,26 @@ export class MailFeed {
       for (const t of (await ws.gmailLabelledThreads(aiden[0])).slice(0, SEED_MAX))
         events.push({ connection: "google_workspace", resource: account, id: `${account}:${t}:label:seed`, object: `${account}:${t}`, kind: "label_change", labels: [aiden[1].name], bot: false, url: this.o.link(t, account), thread: t, data: { added: [aiden[1].name], removed: [] } });
     }
+    // Up to the profile read only (whole seconds, Gmail's grain): later mail is the History poll's, live, and a listed copy
+    // would shadow it as seen.
+    const before = ` before:${Math.floor(this.now() / 1000)}`;
+    const gaps: string[] = [];
+    // Agent-address mail the old poller had not reached: live, as that poller would have delivered it (its summons included).
     const since = mine.map((a) => this.o.state.legacyCursor(a.address)).filter((x): x is number => x !== undefined);
+    if (since.length && mine.length) {
+      const r = await this.listed(account, ws, Math.min(...since) - OVERLAP_MS, { agents: true, mine, unknown }, ` ${agentQuery(mine.map((a) => a.address))}${before}`);
+      events.push(...r.events);
+      if (!r.complete) gaps.push(`agent-address mail since ${isoAt(Math.min(...since) - OVERLAP_MS)}`);
+    }
+    // The rest of the mailbox since the retired inbox feed's last read: history, posted as a replay (run `first-poll`), so it never
+    // summons and no live routine acts on it, while Intake's reader still settles each item through its rules.
     const inbox = this.o.legacyInbox?.(account);
-    // The whole mailbox since the earlier of the retired inbox feed's last read and the agent addresses' (the inbox feed skipped
-    // agent mail); with no inbox cursor, only the agent addresses' catch-up. A listing cut at its limit is a gap, recorded.
-    const from = inbox !== undefined ? Math.min(inbox, ...since) - OVERLAP_MS : since.length ? Math.min(...since) - OVERLAP_MS : undefined;
-    const r = from === undefined ? undefined : await this.listed(account, ws, from, { agents: true, mine, unknown }, inbox !== undefined ? "" : ` ${agentQuery(mine.map((a) => a.address))}`);
-    // The backlog is history, not live mail: posted as a replay (run `first-poll`), it never summons an agent and no live routine
-    // acts on it, while Intake's reader still settles every item through its rules. Only mail after this poll's History id is live.
-    if (r) events.push(...r.events.map((e) => ({ ...e, replay: FIRST_POLL })));
-    await this.commit(account, events, profile.historyId, now, r && !r.complete ? () => this.o.gap(account, `The first Gmail poll of ${account} listed the mail since ${isoAt(from!)} only in part: older mail in that window was not read`) : undefined);
+    if (inbox !== undefined) {
+      const r = await this.listed(account, ws, inbox - OVERLAP_MS, { agents: false, mine: [], unknown: new Set() }, `${mine.length ? ` -${agentQuery(mine.map((a) => a.address))}` : ""}${before}`);
+      events.push(...r.events.map((e) => ({ ...e, replay: FIRST_POLL })));
+      if (!r.complete) gaps.push(`the mailbox since ${isoAt(inbox - OVERLAP_MS)}`);
+    }
+    await this.commit(account, events, profile.historyId, now, gaps.length ? () => this.o.gap(account, `The first Gmail poll of ${account} listed ${gaps.join(" and ")} only in part: older mail in that window was not read`) : undefined);
   }
 
   /** Gmail no longer holds the saved History id: current id first, then the listing, then the gap, then the new id. */
