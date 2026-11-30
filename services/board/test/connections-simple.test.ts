@@ -58,9 +58,9 @@ describe("simple connections", () => {
     const pair = (async () => Response.json({ paired: false })) as unknown as typeof fetch;
     app = createApp({ paperclip, store, records: fakeRecords(), log: pino({ level: "trace" }, { write: (l: string) => void logged.push(l) }), staticDir: "/nonexistent", timezone: "UTC", accounts, allowedHosts: ["localhost:3121", "lan.example.com:3121"], mode: "lan", lan: { url: "https://aiden.example.com" },
       signIns: [
-        { id: "chat", label: "Chat", connect: "/chat/connect", callback: "/chat/callback", mode: "device", missing: "m", stopped: "s", fields: [], auth: chat as never },
-        { id: "telegram", label: "Telegram", connect: "/telegram/connect", callback: "/telegram/callback", mode: "qr", disconnect: true, phone: true, missing: "m", stopped: "s", fields: [], auth: tg as never },
-        { id: "team", label: "Team", connect: "/team/connect", callback: "/team/callback", httpsOnly: true, missing: "m", stopped: "s", fields: [], auth: { ...chat, status: async () => ({ state: "missing", configured: true }) } as never },
+        { id: "chat", label: "Chat", connect: "/chat/connect", callback: "/chat/callback", mode: "device", redirect: "loopback", missing: "m", stopped: "s", fields: [], auth: chat as never },
+        { id: "telegram", label: "Telegram", connect: "/telegram/connect", callback: "/telegram/callback", mode: "qr", disconnect: true, phone: true, redirect: "loopback", missing: "m", stopped: "s", fields: [], auth: tg as never },
+        { id: "team", label: "Team", connect: "/team/connect", callback: "/team/callback", redirect: "https", missing: "m", stopped: "s", fields: [], auth: { ...chat, status: async () => ({ state: "missing", configured: true }) } as never },
       ],
       setupFlows: { flows: flows.map((f) => ({ ...f, token: "pair-secret" })), fetchImpl: pair }, organisations });
     await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));

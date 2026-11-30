@@ -86,6 +86,8 @@ export interface SignInView {
   state: string;
   /** How the vendor sends the browser back from here: `callback` (the board's own https address: the tab finishes by itself), `loopback` (an address that may not load: pasted back), `none` (not from this address: see `preflight`). */
   via: "callback" | "loopback" | "none";
+  /** A loopback (paste) attempt is possible for it: false for a vendor that takes https only. */
+  canPaste: boolean;
   /** The loopback address a `loopback` sign-in ends on, whose full address (with its code) the owner pastes back; null otherwise. */
   redirect: string | null;
   /** When the last sign-in landed (changes when one finishes, so a waiting dialog sees it even on a Reconnect); null: never. */

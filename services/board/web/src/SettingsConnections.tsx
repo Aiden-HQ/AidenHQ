@@ -94,7 +94,7 @@ function ConnectionTile({ r, v, can, connect: asked, onAsked, onRefresh }: { r: 
     r.signIn ? (
       <ConnectButton c={c} variant={v.status === "error" ? undefined : "primary"} size="sm" word={v.action.label} />
     ) : r.google ? (
-      <GoogleButton variant={v.status === "signed_out" ? "primary" : undefined} size="sm" word={v.action.label} />
+      <GoogleButton account={new URL(v.action.href, location.href).searchParams.get("account") ?? undefined} variant={v.status === "signed_out" ? "primary" : undefined} size="sm" word={v.action.label} />
     ) : (
       <LinkButton variant={v.status === "signed_out" ? "primary" : undefined} size="sm" href={v.action.href}>
         {v.action.label}

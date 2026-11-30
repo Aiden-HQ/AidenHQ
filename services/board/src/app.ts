@@ -1853,6 +1853,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           ...(s.phone ? { phone: true } : {}),
           // How it returns from here (callback: the tab finishes by itself; loopback: the owner pastes the address back; none: not from this address), in words.
           via: route.via,
+          // A loopback attempt can be started from here (the dialog's "paste way" after a callback that didn't work).
+          canPaste: s.redirect !== "https",
           landed: store.meta(`signin_landed:${s.id}`) ?? null,
           preflight: s.mode !== "device" && s.mode !== "qr" && route.via === "none" ? `${s.label}: ${route.why}. ${httpsBoard ? `Open the board at ${httpsBoard.origin} to connect it.` : "Give the board its https address (docs/setup.md, Tailscale), then connect from there."}` : null,
           // The address a loopback sign-in ends on, pasted back; null when it returns to the board itself.
@@ -3065,7 +3067,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     boardUrl: (host) => httpsBoard?.origin ?? `http://${host}`,
     redirectUrl: async (signin, host) => {
       const s = (opts.signIns ?? []).find((x) => x.id === signin);
-      return s && `${(await routeOf(s, host)).origin ?? httpsBoard?.origin ?? SIGNIN_LOOPBACK}${s.callback}`;
+      if (!s) return undefined;
+      const origin = (await routeOf(s, host)).origin ?? httpsBoard?.origin ?? SIGNIN_LOOPBACK;
+      // A hand-made client is registered with the redirect these steps show: keep it, so Connect asks for exactly that one.
+      if (s.redirect === "preregistered" && !store.meta(`signin_redirect:${s.id}`)) store.setMeta(`signin_redirect:${s.id}`, origin);
+      return `${origin}${s.callback}`;
     },
   }) : undefined;
   const hiring = createTeammates({
@@ -3350,7 +3356,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const { email } = await opts.google.finish(state, code, code ? undefined : (url.searchParams.get("error") ?? "no_code").slice(0, 100));
         log.info({ account: email }, "Google account connected");
         connected("google");
-        res.writeHead(302, { ...SECURITY_HEADERS, location: "/", "cache-control": "no-store" }).end();
+        res.writeHead(302, { ...SECURITY_HEADERS, location: "/#/settings/connections?connected=google_workspace", "cache-control": "no-store" }).end();
         return;
       }
     } catch (err) {

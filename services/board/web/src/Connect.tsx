@@ -249,7 +249,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
     >
       {problem && <Banner tone="danger">{problem}</Banner>}
       {view?.preflight && <Banner tone="warn">{view.preflight}</Banner>}
-      {phase === "wait" && view?.via !== "loopback" && (
+      {phase === "wait" && view?.via === "callback" && (
         <>
           <ol className="connect-steps">
             <li>
@@ -257,9 +257,11 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
             </li>
             <li>The tab returns to the board, and this page turns Connected by itself. You can close that tab.</li>
           </ol>
-          <p className="connect-alt">
-            Not coming back? <Button size="sm" variant="quiet" onClick={pasteWay}>Use the paste way</Button>
-          </p>
+          {view.canPaste && (
+            <p className="connect-alt">
+              Not coming back? <Button size="sm" variant="quiet" onClick={pasteWay}>Use the paste way</Button>
+            </p>
+          )}
         </>
       )}
       {phase === "paste" && view?.redirect && (
@@ -544,6 +546,11 @@ export function GoogleConnect({ account, error, redo: redoFrom, started, onClose
   const [pasted, setPasted] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState(error ? error.replace(/^Couldn't connect Google: /, "") : "");
+  // Through a tunnel the sign-in lands on the board itself and the accounts change: the dialog closes then, nothing to paste.
+  const accountsNow = useRef<string | undefined>(undefined);
+  const looked = () => api.connections().then((d) => JSON.stringify(d.connections.find((r) => r.google)?.google?.accounts ?? []), () => undefined);
+  useEffect(() => void looked().then((k) => (accountsNow.current = k)), []);
+  useEvents(["connections"], () => void looked().then((k) => k !== undefined && accountsNow.current !== undefined && k !== accountsNow.current && onClose()));
   const path = `/google/connect?go=1${account ? `&account=${encodeURIComponent(account)}` : ""}`;
   // The browser refused the tab: the same sign-in as a link, which opens one on a click.
   const [link, setLink] = useState<string | null>(started === "link" ? abs(path) : null);
