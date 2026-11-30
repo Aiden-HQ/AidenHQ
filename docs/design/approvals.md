@@ -19,8 +19,8 @@ autonomy he set below full, and new authority from foreign code (a marketplace's
   authority from a marketplace's module or a fork, `scripts/compiler/authority.ts`) is raised with `owner: true`. `computeTier` (`kernel/src/tier.ts`) is the one function that sets the final
   tier: 0 runs at once, a floor or raise above 0 is the AI reviewer's (Tier 1), and Tier 2 (the owner's) is only his veto on
   the task, his settings save (`ownerSave`), autonomy off, or that raise: filed at Tier 1 capped at tier0 (`cap.by:
-  foreign-authority`), so the AI reviewer still reads it: its reject goes back to the agent as anywhere, its yes becomes a
-  note and the owner decides, for every requester (a session's too). His own Library Save of such a module is one card, decided at filing. A local
+  foreign-authority`), so the AI reviewer still reads it: at full autonomy its reject goes back to the agent as anywhere (below full, as for every write, any verdict is his note), its
+  yes becomes a note and the owner decides, for every requester (a session's too). His own Library Save of such a module is one card, decided at filing. A local
   module's new authority (the instance's own git) stays the reviewer's. A request with several parts takes its highest part; anything
   unrecognised is reviewed. The plan runs when the record is
   filed and again before it executes; a changed target closes the record as stale and it is filed again. A kind that declares
