@@ -1,5 +1,5 @@
 // Home's Get started card and Tips (the board's only onboarding): what is left is derived from the instance's own state, never
-// stored (a model connected, the recovery key acknowledged, the recommended teammate started, the owner's channel set). Only the
+// stored (a model connected, the recommended teammate started, the owner's channel set). Only the
 // owner's choices are kept: items skipped, the card dismissed, the start asked for, and the tips hidden or dismissed. An install
 // that finished the old onboarding (the marker file, or the meta row it set) has no card.
 import { existsSync } from "node:fs";
@@ -9,11 +9,11 @@ import type { SetupRoute } from "./setup-flows.js";
 import type { Store } from "./store.js";
 import type { HireRow, TrialState } from "./teammates.js";
 
-export const STEPS = ["model", "key", "teammate", "reach"] as const;
+export const STEPS = ["model", "teammate", "reach"] as const;
 export type StepId = (typeof STEPS)[number];
 export type StepState = "todo" | "done" | "skipped";
 /** The model step can't be skipped: nothing a model does works without it. */
-const SKIPPABLE: readonly StepId[] = ["key", "teammate", "reach"];
+const SKIPPABLE: readonly StepId[] = ["teammate", "reach"];
 
 /** What an account chose on Home, the only thing stored. */
 export interface Saved {
@@ -28,8 +28,6 @@ const EMPTY: Saved = { skipped: [], dismissed: false, tips: { hidden: false, dis
 /** The live state each step is derived from. */
 export interface Facts {
   model: { ready: boolean; state: "ready" | "quota" | "auth" };
-  /** The vault's recovery key still waits for the owner to save or decline it. */
-  keyWaiting: boolean;
   /** The recommended teammate (null: none to offer) and whether its start ran. */
   teammate: { row: HireRow; started: boolean; look: TrialState } | null;
   /** notify_transports: the owner's own choice is in instance.yaml. */
@@ -47,7 +45,7 @@ export interface GetStarted {
 }
 
 export function derive(facts: Facts, saved: Saved, legacyFinished: boolean): GetStarted {
-  const done: Record<StepId, boolean> = { model: facts.model.ready, key: !facts.keyWaiting, teammate: facts.teammate?.started ?? true, reach: facts.reach.set };
+  const done: Record<StepId, boolean> = { model: facts.model.ready, teammate: facts.teammate?.started ?? true, reach: facts.reach.set };
   const steps = STEPS.filter((id) => id !== "teammate" || facts.teammate).map((id) => ({ id, state: (done[id] ? "done" : saved.skipped.includes(id) && SKIPPABLE.includes(id) ? "skipped" : "todo") as StepState }));
   const phase = legacyFinished || saved.dismissed ? "hidden" : steps.some((s) => s.state === "todo") ? "open" : "done";
   const t = facts.teammate;
@@ -65,7 +63,7 @@ export function derive(facts: Facts, saved: Saved, legacyFinished: boolean): Get
 const KEY = (account: string) => `get-started:${account}`;
 const TIP = z.string().regex(/^[a-z][a-z0-9-]{0,30}$/);
 const Act = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("skip"), step: z.enum(["key", "teammate", "reach"]), skipped: z.boolean().default(true) }).strict(),
+  z.object({ action: z.literal("skip"), step: z.enum(["teammate", "reach"]), skipped: z.boolean().default(true) }).strict(),
   z.object({ action: z.literal("dismiss") }).strict(),
   z.object({ action: z.literal("start"), ref: z.string().max(200) }).strict(),
   z.object({ action: z.literal("tip"), id: TIP }).strict(),
@@ -73,11 +71,11 @@ const Act = z.discriminatedUnion("action", [
 ]);
 
 export interface GetStartedDeps {
-  accounts: Pick<KernelAuth, "call">;
+  accounts: Pick<KernelAuth, "modelReady">;
   store: Store;
   /** The marker file an install that finished the old onboarding carries (data/board/welcome-sent). */
   marker: string;
-  teammates: { recommended: (prefer?: string) => Promise<HireRow | null>; startedOf: (ref: string) => boolean; lookOf: (row: HireRow) => Promise<TrialState> };
+  teammates: { recommended: (prefer?: string) => Promise<HireRow | null>; startedOf: (ref: string) => boolean; lookOf: (row: HireRow) => Promise<TrialState>; runStart: (row: HireRow) => Promise<unknown> };
   /** The compiled `notify_transports` setting. */
   reach: () => { value: unknown; set: boolean } | undefined;
 }
@@ -85,7 +83,7 @@ export interface GetStartedDeps {
 /** The old onboarding's finish, as a row in the board's store: an install that has it shows no card. */
 export const LEGACY_FINISHED = "welcome_finished";
 
-export function getStartedRoutes(d: GetStartedDeps): SetupRoute[] {
+export function getStartedRoutes(d: GetStartedDeps): { routes: SetupRoute[]; dispatch: () => Promise<void> } {
   const read = (account: string): Saved => {
     try {
       const j = JSON.parse(d.store.meta(KEY(account)) ?? "null") as Partial<Saved> | null;
@@ -101,9 +99,8 @@ export function getStartedRoutes(d: GetStartedDeps): SetupRoute[] {
     // Only the owner is walked through setup (saving a secret and pairing are the owner's).
     if (!who.account.owner) return null;
     const saved = read(who.account.id);
-    const [model, waiting, row] = await Promise.all([
-      d.accounts.call<{ ready: boolean; model_state: "ready" | "quota" | "auth" }>("model_ready", who),
-      d.accounts.call<{ waiting: boolean }>("recovery_key_waiting", who).catch(() => ({ waiting: false })),
+    const [model, row] = await Promise.all([
+      d.accounts.modelReady(),
       // The teammate the owner pressed Start on stays the one offered, whatever turning its module on does to the ranking.
       d.teammates.recommended(saved.wanted),
     ]);
@@ -112,14 +109,24 @@ export function getStartedRoutes(d: GetStartedDeps): SetupRoute[] {
     const started = row ? d.teammates.startedOf(row.ref) : false;
     const facts: Facts = {
       model: { ready: model.ready, state: model.model_state },
-      keyWaiting: waiting.waiting,
       teammate: row ? { row, started, look: started ? await d.teammates.lookOf(row) : "none" } : null,
       reach: { set: Boolean(reach?.set), transports },
     };
     return derive(facts, saved, legacy());
   }
 
-  return [
+  /** The starts the owner asked for, run once everything they wait on is ready: the module on, its connections done, a model connected.
+   * Needs no session (the board's key reads the model), so it runs from a timer, whether or not Home is open. */
+  async function dispatch(): Promise<void> {
+    const wanted = d.store.metaWithPrefix("get-started:").flatMap(([, v]) => { try { return [(JSON.parse(v) as Partial<Saved>).wanted].filter((x): x is string => Boolean(x)); } catch { return []; } });
+    if (!wanted.length || !(await d.accounts.modelReady()).ready) return;
+    for (const ref of new Set(wanted)) {
+      const row = await d.teammates.recommended(ref);
+      if (row && row.ref === ref && row.onTeam && !row.connections.length && !d.teammates.startedOf(ref)) await d.teammates.runStart(row);
+    }
+  }
+
+  const routes: SetupRoute[] = [
     {
       method: "GET",
       path: /^\/api\/get-started$/,
@@ -148,4 +155,5 @@ export function getStartedRoutes(d: GetStartedDeps): SetupRoute[] {
       },
     },
   ];
+  return { routes, dispatch };
 }

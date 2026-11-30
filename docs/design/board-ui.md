@@ -273,7 +273,7 @@ teammates as "Name · Role" everywhere (`TeammateChip`), never a module name in 
   it still needs inline, its routines resumed, its trial once, its name). "Describe who you need" is a chat with the
   agent holding the architect role; its answer form's `Install <id>` and `Extend <key>` options (checked against the
   page's own rows) take the short path, anything else continues in that chat.
-- **Get started** (the card on Home, `GettingStarted.tsx`): connect a model, save the recovery key, start the recommended
+- **Get started** (the card on Home, `GettingStarted.tsx`): connect a model, start the recommended
   teammate, where the team reaches you (with a real test message); Ask Aiden is a secondary button while it is open, then the
   Tips ([guided-setup.md](guided-setup.md) Part 3). There is no onboarding page or gate.
 - **The model picker** (`ui/ModelPicker.tsx`, one everywhere: Settings › Model provider's three picks, agent settings, the task

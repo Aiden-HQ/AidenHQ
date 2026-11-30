@@ -10,7 +10,7 @@ afterEach(unmountApp);
 const row = { key: "open-loops", name: "Tess", job: "Follow-up chaser", sample: "Priya hasn't replied.", description: "Follows up with people.", department: "Ops", module: "open-loops", id: "open-loops", ref: "open-loops:open-loops", marketplace: "aidenhq", browse: false, onTeam: true, face: null, requires: [], connections: ["slack"] };
 const fresh = {
   phase: "open",
-  steps: [{ id: "model", state: "todo" }, { id: "key", state: "todo" }, { id: "teammate", state: "todo" }, { id: "reach", state: "todo" }],
+  steps: [{ id: "model", state: "todo" }, { id: "teammate", state: "todo" }, { id: "reach", state: "todo" }],
   model: { ready: false, state: "ready" },
   teammate: { row, wanted: false, started: false, look: "none" },
   reach: { set: false, transports: ["slack"] },
@@ -28,8 +28,8 @@ describe("Home without a model", () => {
     expect(el.textContent).not.toContain("Connect a model to start");
     expect(el.textContent).not.toContain("Step 1 of 3");
     const titles = [...el.querySelectorAll(".gs-title")].map((t) => t.textContent);
-    expect(titles).toEqual(["Connect a model", "Save your recovery key", "Set up Tess", "Choose where we reach you"]);
-    expect(el.querySelector(".gs-count")?.textContent).toBe("0 of 4 done");
+    expect(titles).toEqual(["Connect a model", "Set up Tess", "Choose where we reach you"]);
+    expect(el.querySelector(".gs-count")?.textContent).toBe("0 of 3 done");
     // One filled primary in the card (the open item's); Ask Aiden is not one.
     const ask = [...el.querySelectorAll<HTMLButtonElement>(".gs-ask button")].find((b) => b.textContent === "Ask Aiden")!;
     expect(ask.className).not.toContain("primary");

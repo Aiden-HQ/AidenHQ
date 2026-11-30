@@ -16,8 +16,7 @@
 #   - /setup takes the account only, then the TOTP enrolment, then /setup/model the model key (paste first on a plain-http
 #     loopback address, "Add credit" and Retry on a 402, then the board's welcome); the recovery key then shows once on
 #     /recovery-key; a second /setup is refused;
-#   - the board's session comes through the kernel's handoff; Home's Get started is open (the model ready, the recovery key
-#     saved) and dismissing it twice is fine; the welcome chat is one task for Aiden (source welcome) and no chat.
+#   - the board's session comes through the kernel's handoff; Home's Get started is open (the model ready) and dismissing it twice is fine; the welcome chat is one task for Aiden (source welcome) and no chat.
 #   sudo bash ops/test/unattended-install.sh   (root, git, curl, node 24, kernel/, scripts/ and services/board installed (bun install); it adds a user and
 #                                               /opt/aidenhq, so it runs only where /.dockerenv exists or CI is set)
 # Not in CI: our runners' job containers set no-new-privileges, so sudo can't reach root there. Run it in a container,
@@ -256,7 +255,7 @@ let hop = await call("GET", "/auth/start", undefined, 3121);
 for (let i = 0; i < 2 && hop.location?.startsWith("http://127.0.0.1:"); i++) { const l = new URL(hop.location); hop = await call("GET", l.pathname + l.search, undefined, Number(l.port)); }
 want(hop.status === 303 && hop.location === "/" && jar.has("aidenhq-board"), "the board's session comes through the kernel's handoff");
 const first = (await board("GET", "/api/get-started")).json.getStarted;
-want(first && first.phase === "open" && first.model.ready === true && first.steps.find((s) => s.id === "key").state === "done", `Get started is open with the model ready and the recovery key saved (${JSON.stringify(first)})`);
+want(first && first.phase === "open" && first.model.ready === true, `Get started is open with the model ready (${JSON.stringify(first)})`);
 const fin2 = await board("POST", "/api/get-started", { action: "dismiss" });
 want(fin2.status === 200 && fin2.json.ok === true, `dismissing it answers ok (${fin2.text})`);
 want((await board("GET", "/api/get-started")).json.getStarted.phase === "hidden", "the card is hidden");

@@ -1,4 +1,4 @@
-// Home works without a model, and a model-backed send says so (src/app.ts requireModel): a new chat and a fast-lane message are
+// Home works without a model, and a model-backed send says so (src/app.ts requireModel, read with the board key): a new chat and a fast-lane message are
 // refused with "Connect a model first" before any task or message exists; once a model is ready the same send goes through.
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,7 +31,7 @@ describe("a send before a model is connected", () => {
     createIssue: async (i: unknown) => (created.push(i), { id: "i1", identifier: "WOR-1" }),
   } as unknown as Paperclip;
   const who = { account: { id: "owner", email: "o@example.com", name: "Sam", role: "admin", owner: true }, session: { id: "s", expiresAt: "" }, ready: true, token: "t" };
-  const accounts = { sessionOf: async () => who, call: async () => ({ ready }) };
+  const accounts = { sessionOf: async () => who, modelReady: async () => ({ ready, model_state: "ready" }) };
   const app = createApp({ taskStates: fakeStates([]), paperclip: pc, store: new Store(":memory:"), records: fakeRecords([]), log: pino({ level: "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "UTC", session: () => ({ accountId: "owner", role: "admin" as const }), accounts: accounts as never });
   let port = 0;
   beforeAll(async () => {

@@ -172,6 +172,49 @@ export function createTeammates(d: TeammatesDeps) {
 
   const owner = (who: AccountSession) => { if (!who.account.owner) throw new AccountError(403, "only the owner sets up a teammate"); };
 
+  /** Resume the teammate's routines and run its trial once (idempotent). The route and Get started's queued start both run it. */
+  async function runStart(row: HireRow, trial?: boolean) {
+    const p = plan(row);
+    const resumed: string[] = [];
+    for (const key of p.resume) {
+      const id = liveId(key);
+      const r = id ? await d.pc.routine(id) : undefined;
+      if (r?.status === "paused") { await setRoutinePaused(d.pc, r, false); resumed.push(key); }
+    }
+    // Started once everything below ran: a trial launch that fails leaves it open, so the start can be retried.
+    const started = <T,>(r: T): T => (d.store.setMeta(`${STARTED}${row.ref}`, new Date(now()).toISOString()), r);
+    const runnable = p.trials.filter((t) => liveId(t.key));
+    if (trial === false || !runnable.length) return started({ resumed, trials: [] });
+    // One trial per teammate: the reservation is set once (of two calls only one wins); a rerun only when it failed.
+    const mkey = `trial:${row.ref}`;
+    let t: Trial = { at: new Date(now()).toISOString(), attempt: 1, runs: {} };
+    if (!d.store.claimMeta(mkey, JSON.stringify(t))) {
+      const was = trialOf(row.ref)!;
+      if ((await stateOf(was, runnable.length)) !== "failed") {
+        // A reservation whose launch never recorded its runs is still pending (or being retried): not started yet.
+        const launched = Object.keys(was.runs).length >= runnable.length;
+        return launched ? started({ resumed, trials: [] }) : { resumed, trials: [] };
+      }
+      // Only routines whose run failed (or never recorded one) go again: a run that succeeded or still runs is kept, so the
+      // owner's data is never read twice. A failed run means a new attempt (a new idempotency key); with none, the same
+      // attempt again, so Paperclip's key dedupes any run it already accepted.
+      const ids = Object.values(was.runs);
+      const got = ids.length ? (await d.states.read({ ids })).tasks : [];
+      const bad = new Set(got.filter((r) => r.attention.some((a) => a.why === "failed") || (r.kind === "done" && r.reason === "cancelled")).map((r) => r.task));
+      const kept = Object.fromEntries(Object.entries(was.runs).filter(([, id]) => !bad.has(id)));
+      t = { at: was.at, tried: new Date(now()).toISOString(), attempt: bad.size ? was.attempt + 1 : was.attempt, runs: kept };
+      d.store.setMeta(mkey, JSON.stringify(t));
+    }
+    const trials: string[] = [];
+    for (const r of runnable) {
+      if (t.runs[r.key]) continue;
+      const run = await d.pc.request<{ status?: string; linkedIssueId?: string }>("POST", `/api/routines/${encodeURIComponent(liveId(r.key)!)}/run`, { source: "manual", idempotencyKey: `aidenhq-trial:${row.ref}:${t.attempt}:${r.key}` });
+      if (run?.linkedIssueId) { t.runs[r.key] = run.linkedIssueId; d.store.setMeta(mkey, JSON.stringify(t)); }
+      trials.push(r.key);
+    }
+    return started({ resumed, trials });
+  }
+
   const routes: SetupRoute[] = [
     {
       method: "GET",
@@ -189,45 +232,7 @@ export function createTeammates(d: TeammatesDeps) {
         if (!row.onTeam) throw new AccountError(409, `${row.name} isn't on the team yet: turn on ${row.id} first`);
         // Its schedules and first look are model-backed: they stay paused until a model is connected.
         if (d.modelReady && !(await d.modelReady(who))) throw new AccountError(409, MODEL_FIRST_TEXT);
-        const p = plan(row);
-        const resumed: string[] = [];
-        for (const key of p.resume) {
-          const id = liveId(key);
-          const r = id ? await d.pc.routine(id) : undefined;
-          if (r?.status === "paused") { await setRoutinePaused(d.pc, r, false); resumed.push(key); }
-        }
-        // Started once everything below ran: a trial launch that fails leaves it open, so the start can be retried.
-        const started = <T,>(r: T): T => (d.store.setMeta(`${STARTED}${row.ref}`, new Date(now()).toISOString()), r);
-        const runnable = p.trials.filter((t) => liveId(t.key));
-        if (trial === false || !runnable.length) return started({ resumed, trials: [] });
-        // One trial per teammate: the reservation is set once (of two calls only one wins); a rerun only when it failed.
-        const mkey = `trial:${row.ref}`;
-        let t: Trial = { at: new Date(now()).toISOString(), attempt: 1, runs: {} };
-        if (!d.store.claimMeta(mkey, JSON.stringify(t))) {
-          const was = trialOf(row.ref)!;
-          if ((await stateOf(was, runnable.length)) !== "failed") {
-            // A reservation whose launch never recorded its runs is still pending (or being retried): not started yet.
-            const launched = Object.keys(was.runs).length >= runnable.length;
-            return launched ? started({ resumed, trials: [] }) : { resumed, trials: [] };
-          }
-          // Only routines whose run failed (or never recorded one) go again: a run that succeeded or still runs is kept, so the
-          // owner's data is never read twice. A failed run means a new attempt (a new idempotency key); with none, the same
-          // attempt again, so Paperclip's key dedupes any run it already accepted.
-          const ids = Object.values(was.runs);
-          const got = ids.length ? (await d.states.read({ ids })).tasks : [];
-          const bad = new Set(got.filter((r) => r.attention.some((a) => a.why === "failed") || (r.kind === "done" && r.reason === "cancelled")).map((r) => r.task));
-          const kept = Object.fromEntries(Object.entries(was.runs).filter(([, id]) => !bad.has(id)));
-          t = { at: was.at, tried: new Date(now()).toISOString(), attempt: bad.size ? was.attempt + 1 : was.attempt, runs: kept };
-          d.store.setMeta(mkey, JSON.stringify(t));
-        }
-        const trials: string[] = [];
-        for (const r of runnable) {
-          if (t.runs[r.key]) continue;
-          const run = await d.pc.request<{ status?: string; linkedIssueId?: string }>("POST", `/api/routines/${encodeURIComponent(liveId(r.key)!)}/run`, { source: "manual", idempotencyKey: `aidenhq-trial:${row.ref}:${t.attempt}:${r.key}` });
-          if (run?.linkedIssueId) { t.runs[r.key] = run.linkedIssueId; d.store.setMeta(mkey, JSON.stringify(t)); }
-          trials.push(r.key);
-        }
-        return started({ resumed, trials });
+        return runStart(row, trial);
       },
     },
     {
@@ -271,5 +276,5 @@ export function createTeammates(d: TeammatesDeps) {
     return t && runnable.length ? stateOf(t, runnable.length) : "none";
   }
 
-  return { routes, rows, recommended, startedOf, lookOf };
+  return { routes, rows, recommended, startedOf, lookOf, runStart };
 }

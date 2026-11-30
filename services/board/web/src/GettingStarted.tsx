@@ -25,7 +25,7 @@ export function useGetStarted(onSignIn: () => void) {
     [onSignIn],
   );
   useLive(["home", "setup", "connections"], load, 15_000);
-  // Back from the recovery key or the model step (kernel pages in another tab or this one): read again.
+  // Back from the model step (a kernel page in another tab or this one): read again.
   useEffect(() => {
     window.addEventListener("focus", load);
     return () => window.removeEventListener("focus", load);
@@ -85,7 +85,6 @@ export function GetStartedCard({ gs, reload, act, onSignIn }: { gs: GetStartedVi
   }
   const body = (id: GetStartedStep): ReactNode => {
     if (id === "model") return <ModelItem gs={gs} />;
-    if (id === "key") return <KeyItem />;
     if (id === "teammate") return gs.teammate && <TeammateItem t={gs.teammate} modelReady={gs.model.ready} reload={reload} act={act} onSignIn={onSignIn} run={run} />;
     return <ReachItem gs={gs} reload={reload} onSignIn={onSignIn} />;
   };
@@ -98,7 +97,7 @@ export function GetStartedCard({ gs, reload, act, onSignIn }: { gs: GetStartedVi
       <div className="gs-bars" aria-hidden>{steps.map((s) => <i key={s.id} className={s.state === "done" ? "on" : ""} />)}</div>
       <ol className="gs-items">
         {steps.map((s, i) => (
-          <Item key={s.id} n={i + 1} step={s} title={titleOf(s.id, gs)} open={shown === s.id} onToggle={() => setOpen(shown === s.id ? null : s.id)} canSkip={s.id !== "model"} onSkip={() => void run(() => act({ action: "skip", step: s.id as Exclude<GetStartedStep, "model"> }))} onUnskip={() => void run(() => act({ action: "skip", step: s.id as Exclude<GetStartedStep, "model">, skipped: false }))} tag={s.id === "model" ? "Required" : s.id === "key" ? "Important" : undefined}>
+          <Item key={s.id} n={i + 1} step={s} title={titleOf(s.id, gs)} open={shown === s.id} onToggle={() => setOpen(shown === s.id ? null : s.id)} canSkip={s.id !== "model"} onSkip={() => void run(() => act({ action: "skip", step: s.id as Exclude<GetStartedStep, "model"> }))} onUnskip={() => void run(() => act({ action: "skip", step: s.id as Exclude<GetStartedStep, "model">, skipped: false }))} tag={s.id === "model" ? "Required" : undefined}>
             {body(s.id)}
           </Item>
         ))}
@@ -109,13 +108,12 @@ export function GetStartedCard({ gs, reload, act, onSignIn }: { gs: GetStartedVi
 }
 
 const titleOf = (id: GetStartedStep, gs: GetStartedView) =>
-  id === "model" ? "Connect a model" : id === "key" ? "Save your recovery key" : id === "teammate" ? `Set up ${gs.teammate?.row.name ?? "a teammate"}` : "Choose where we reach you";
+  id === "model" ? "Connect a model" : id === "teammate" ? `Set up ${gs.teammate?.row.name ?? "a teammate"}` : "Choose where we reach you";
 
 function summary(gs: GetStartedView): string {
   const bits: string[] = [];
   for (const s of gs.steps) {
-    if (s.id === "key") bits.push(s.state === "done" ? "Recovery key saved" : "Recovery key skipped");
-    else if (s.id === "teammate") bits.push(`${gs.teammate?.row.name ?? "Teammate"} ${s.state === "done" ? "started" : "skipped"}`);
+    if (s.id === "teammate") bits.push(`${gs.teammate?.row.name ?? "Teammate"} ${s.state === "done" ? "started" : "skipped"}`);
     else if (s.id === "reach") bits.push(s.state === "done" ? (gs.reach.transports.length ? `${channelName(gs.reach.transports[0]!)} connected` : "Board only") : "Channel skipped");
   }
   return `${bits.join(", ")}.`;
@@ -151,18 +149,6 @@ function ModelItem({ gs }: { gs: GetStartedView }) {
       {gs.model.state !== "ready" && <p className="gs-text gs-warn">{gs.model.state === "quota" ? "Your plan's usage limit is reached." : "The sign-in expired or was revoked."}</p>}
       <div className="gs-actions">
         {admin.url ? <LinkButton variant="primary" href={`${admin.url}/setup/model`}>Connect a model</LinkButton> : <LinkButton variant="primary" href="#/settings/model">Connect a model</LinkButton>}
-      </div>
-    </>
-  );
-}
-
-/** The kernel's own page shows the key once and records the answer; this item is done when it no longer waits. */
-function KeyItem() {
-  return (
-    <>
-      <p className="gs-text">It opens your vault if the sealed password is ever lost. It is shown once: copy it into your password manager.</p>
-      <div className="gs-actions">
-        <LinkButton variant="primary" href={`${admin.url}/recovery-key`} external>Show my recovery key</LinkButton>
       </div>
     </>
   );

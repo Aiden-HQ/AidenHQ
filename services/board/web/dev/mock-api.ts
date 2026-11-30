@@ -4,7 +4,7 @@
 // (only Aiden on the team; hiring's writes are kept in memory, a module change goes live in 5 s, a trial finds 4 tasks in 3 s,
 // none with ?empty=1); ?gs=fresh|mid|wait|look|done|off sets Home's Get started (a fresh install with no model; a model and the key done;
 // the start queued for a model; the first look running; everything done; off: an install that finished the old onboarding);
-// ?connected=1 marks every setup flow done; ?key=1 keeps the recovery key waiting;
+// ?connected=1 marks every setup flow done;
 // GET /__mock?empty=1 empties every list (empty states, Home's fresh install); ?nocal=1 drops Home's calendar block; ?quiet=1 is Home after the owner has looked (nothing needs him, nothing new); ?updates=diverged shows a pin that didn't install; ?slow=<ms> delays every answer (loading states); ?search=keyword|down
 // answers task search with keyword hits only, or fails it (its degraded notes). ?email=<address> signs the mock owner in as it;
 // ?org=1 lists an organisation with its own Google app. The Google flow is a short sample of modules/google/module.yaml's `ways`. ?slack=none|signin|org|full|old sets the
@@ -367,7 +367,7 @@ const gsView = () => {
   const row = hireRow(HIRE.find((h) => h.first === 1)!);
   const started = g === "done" || g === "look" || (hireMock.trials.has(row.ref) && g !== "wait");
   const state = (id: string, done: boolean) => ({ id, state: done ? "done" : gsMock.skipped.has(id) ? "skipped" : "todo" });
-  const steps = [state("model", model), state("key", g === "mid" || g === "look" || g === "done" || (g === "wait" && !mock.key)), state("teammate", started), state("reach", g === "done" || gsMock.picked)];
+  const steps = [state("model", model), state("teammate", started), state("reach", g === "done" || gsMock.picked)];
   const phase = gsMock.dismissed ? "hidden" : steps.some((x) => x.state === "todo") ? "open" : "done";
   return {
     phase, steps, model: { ready: model, state: "ready" },

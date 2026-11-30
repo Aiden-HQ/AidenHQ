@@ -92,10 +92,9 @@ describe("teammates", () => {
     const store2 = new Store(":memory:");
     const fresh = createTeammates({ pc, store: store2, states, sources: () => ({ compiled: compiled as never, catalog, grants }), flowStates: async () => [] });
     let model = { ready: false, model_state: "ready" };
-    let waiting = true;
-    const accounts = { call: async (op: string) => (op === "model_ready" ? model : { waiting }) } as never;
+    const accounts = { modelReady: async () => model } as never;
     let reach: { value: unknown; set: boolean } | undefined = { value: ["slack"], set: false };
-    const routes = getStartedRoutes({ accounts, store: store2, marker: join(mkdtempSync(join(tmpdir(), "gs-")), "welcome-sent"), teammates: fresh, reach: () => reach });
+    const { routes, dispatch } = getStartedRoutes({ accounts, store: store2, marker: join(mkdtempSync(join(tmpdir(), "gs-")), "welcome-sent"), teammates: fresh, reach: () => reach });
     const get = routes.find((r) => r.method === "GET")!;
     const post = routes.find((r) => r.method === "POST")!;
     const read = async (as = who("owner")) => ((await get.handle([] as never, undefined, as, "")) as { getStarted: any }).getStarted;
@@ -104,17 +103,17 @@ describe("teammates", () => {
     // Fresh: no model, the key waits, the lowest-`first` teammate (hired or not) is the one offered, no channel chosen.
     let gs = await read();
     expect(gs.phase).toBe("open");
-    expect(gs.steps).toEqual([{ id: "model", state: "todo" }, { id: "key", state: "todo" }, { id: "teammate", state: "todo" }, { id: "reach", state: "todo" }]);
+    expect(gs.steps).toEqual([{ id: "model", state: "todo" }, { id: "teammate", state: "todo" }, { id: "reach", state: "todo" }]);
     expect(gs.teammate.row.ref).toBe("open-loops:open-loops");
     expect(await read(who("pat", false))).toBeNull();
 
     // Skips are kept, the model can't be skipped, a start is only for the offered teammate and waits for the start to run.
     await expect(act({ action: "skip", step: "model" })).rejects.toThrow(/send/);
-    await act({ action: "skip", step: "key" });
+    await act({ action: "skip", step: "reach" });
     await expect(act({ action: "start", ref: "twin@acme:scout" })).rejects.toThrow(/isn't the teammate/);
     await act({ action: "start", ref: "open-loops:open-loops" });
     gs = await read();
-    expect(gs.steps.find((s: { id: string }) => s.id === "key").state).toBe("skipped");
+    expect(gs.steps.find((s: { id: string }) => s.id === "reach").state).toBe("skipped");
     expect([gs.teammate.wanted, gs.teammate.started]).toEqual([true, false]);
 
     // Once started, a teammate stays the one offered even if the ranking would pick another.
@@ -126,13 +125,17 @@ describe("teammates", () => {
     const startPath = `/api/teammates/${encodeURIComponent("open-loops:open-loops")}/start`;
     await expect(gatedStart.handle(startPath.match(gatedStart.path)!, {}, who("owner"), "")).rejects.toThrow(/Connect a model first/);
 
-    // Everything is derived from live state: a model connects, the key is saved, the start runs, the channel is set.
+    await dispatch();
+    expect((await read()).teammate.started).toBe(false);
+
+    // Everything is derived from live state: a model connects, the start runs, the channel is set.
     model = { ready: true, model_state: "ready" };
-    waiting = false;
     reach = { value: ["channel-telegram"], set: true };
-    await gatedStart.handle(startPath.match(gatedStart.path)!, {}, who("owner"), "");
+    // The queued start waits for the model, then runs by itself (no session needed).
+    await dispatch();
+    expect((await read()).teammate.started).toBe(true);
     gs = await read();
-    expect(gs.steps.map((s: { state: string }) => s.state)).toEqual(["done", "done", "done", "done"]);
+    expect(gs.steps.map((s: { state: string }) => s.state)).toEqual(["done", "done", "done"]);
     expect([gs.phase, gs.teammate.wanted, gs.teammate.started]).toEqual(["done", false, true]);
 
     // Dismissed, then hidden; tips are the owner's own.

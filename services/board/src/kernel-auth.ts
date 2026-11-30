@@ -66,7 +66,7 @@ export class WriteOutcomeUnknown extends AccountError {
   }
 }
 /** The account calls that only read: every other op writes, so a dropped connection on it may already have applied. */
-const READ_OPS = new Set(["list", "sessions", "model_ready", "model_provider", "app_admins", "setup_status", "secret_keys", "recovery_key_waiting"]);
+const READ_OPS = new Set(["list", "sessions", "model_ready", "model_provider", "app_admins", "setup_status", "secret_keys"]);
 /** A post to the kernel, its network failure read by phase: a read, and a write that never reached the kernel, are retryable. */
 const answered = async <T>(r: Promise<T>, write = false): Promise<T> =>
   r.catch((e: unknown) => {
@@ -222,6 +222,8 @@ export function createKernelAuth(o: KernelAuthOptions) {
     // a duplicate retry. A timeout is its own answer and stays one.
     call: <T = unknown>(op: string, who: AccountSession, body: Record<string, unknown> = {}) => answered(post<T>(`/v1/accounts/${op}`, { ...body, token: who.token }), !READ_OPS.has(op)),
     /** Every account's id, name, email and whether it is the owner's (labels; no session needed). */
+    /** Whether a model is connected (the board's key alone: no admin session needed). */
+    modelReady: () => post<{ ready: boolean; model_state: "ready" | "quota" | "auth"; provider?: string }>("/v1/accounts/model_ready", {}),
     names: () => post<{ accounts: { id: string; name: string; email: string; owner: boolean }[] }>("/v1/accounts/names", {}).then((j) => j.accounts),
     /** An MCP client's bearer, checked by the kernel for this resource: the account behind it, or null (expired, revoked, another audience, no longer a ready admin). */
     mcpGrant: (token: string, resource: string, refused?: (why: string) => void) =>
