@@ -114,7 +114,7 @@ GRANT SELECT ON src_meta.cursor TO agents_open;
 
 -- People across sources: one row per human, and each source identity (src_<source>.users) linked to one. apps-mcp
 -- (modules/apps-platform/apps-mcp/src/people.ts) is the one writer: it proposes links only on an exact email match across sources,
--- never on names. Approving (or rejecting) is the owner's alone; a proposal is never overwritten.
+-- never on names. Approving (or rejecting) is the librarian's (person_identity_decide); a proposal is never overwritten.
 CREATE TABLE IF NOT EXISTS src_meta.person (
   person_id bigserial PRIMARY KEY,
   display_name text,
@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS src_meta.person (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS src_meta.person_identity (
-  source text NOT NULL, -- slack | github | jira
+  source text NOT NULL, -- a source with a users table (slack, github, jira, hubspot, ...)
   source_user_id text NOT NULL, -- that source's users.user_id
   person_id bigint NOT NULL REFERENCES src_meta.person ON DELETE CASCADE,
   confidence real NOT NULL,
@@ -142,5 +142,5 @@ CREATE OR REPLACE VIEW src_meta.people_identities AS
   SELECT p.person_id, p.display_name AS person_name, p.email AS person_email, i.source, i.source_user_id, i.display_name, i.email,
     i.status, i.confidence, i.evidence, i.proposed_at, i.decided_at, i.decided_by, i.decision_reason
   FROM src_meta.person p JOIN src_meta.person_identity i USING (person_id);
-COMMENT ON VIEW src_meta.people_identities IS 'Who is who across sources: each source user id (join src_<source>.users on user_id) linked to a person. status proposed = matched on the same email in two or more sources, not yet confirmed by the owner; approved = confirmed. Users not listed are unlinked. Never link people by name yourself.';
+COMMENT ON VIEW src_meta.people_identities IS 'Who is who across sources: each source user id (join src_<source>.users on user_id) linked to a person. status proposed = matched on the same email in two or more sources, not yet confirmed by the librarian; approved = confirmed. Users not listed are unlinked. Never link people by name yourself.';
 GRANT SELECT ON src_meta.person, src_meta.person_identity, src_meta.people_identities TO agents_open;
