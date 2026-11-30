@@ -1,8 +1,4 @@
-// The Slack app, made or updated by Slack's API from the owner's pasted App Configuration Token (the board's Slack setup page,
-// through its /setup/app route with the module's pair token). The token is used for the one call and dropped: never stored,
-// logged or answered. The app's id and which manifest it got are kept (not secret), so the page knows what to offer next.
-// Install stays on the app's own page in Slack: an OAuth install of the bot can't return to every board (see
-// slack-app-manifest.yml), and no Slack API makes the app-level token (xapp-).
+// The Slack app, made or updated by Slack's API from the owner's pasted App Configuration Token (the board's Slack setup page via /setup/app with the module's pair token). The token is used for the one call and dropped: never stored, logged or answered. The app's id and which manifest it got are kept (not secret). Install stays on the app's own page in Slack (an OAuth bot install can't return to every board: see slack-app-manifest.yml); no Slack API makes the app-level token (xapp-).
 import { isIP } from "node:net";
 import { createHash } from "node:crypto";
 import { installs } from "./installs.js";
@@ -19,10 +15,7 @@ const isMap = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof
 export const BOT_NAME_MAX = 21;
 export const APP_NAME_MAX = 35;
 
-/**
- * The instance's slug for a Slack app's name: lowercased, anything outside `a-z0-9-` becomes `-`, no leading or trailing `-`.
- * `instance_name` (a DNS label) is preferred; `owner_name` (always set) is the fallback.
- */
+/** The instance's slug for a Slack app's name: lowercased, outside `a-z0-9-` becomes `-`, no leading or trailing `-`; `instance_name` preferred, `owner_name` the fallback. */
 export function slugOf(name: string | undefined): string {
   return String(name ?? "")
     .toLowerCase()
@@ -35,18 +28,13 @@ export function hasBotUser(manifest: unknown): boolean {
   return isMap(manifest) && isMap(manifest.features) && isMap(manifest.features.bot_user);
 }
 
-/** Our manifest without the bot's display name, for an app that has a bot already: its label (like its name) stays the owner's. */
 function withoutBotName(manifest: unknown): unknown {
   if (!isMap(manifest) || !isMap(manifest.features) || !isMap(manifest.features.bot_user)) return manifest;
   const { display_name: _kept, ...botUser } = manifest.features.bot_user;
   return { ...manifest, features: { ...manifest.features, bot_user: botUser } };
 }
 
-/**
- * The bot display name, which Slack builds the @handle from (21 at most). A slug that fits is used whole
- * (`aidenhq-acme`); a longer one keeps its head and adds a short hash of the whole slug, so two instances whose names share a
- * long head (`acme-finance-eu` and `acme-finance-us`) still ask for different handles — a plain cut would make them equal.
- */
+/** The bot display name (Slack builds the @handle from it, 21 at most): a slug that fits is used whole; a longer one keeps its head plus a short hash of the whole slug, so `acme-finance-eu` and `acme-finance-us` ask for different handles. */
 export function botName(slug: string): string {
   const full = `aidenhq-${slug}`.replace(/[-_.]+$/, "");
   if (full.length <= BOT_NAME_MAX) return full;
@@ -55,18 +43,12 @@ export function botName(slug: string): string {
   return `aidenhq-${head}-${createHash("sha256").update(slug).digest("hex").slice(0, 4)}`;
 }
 
-/**
- * The manifest for an app's first bot install: ours with the instance's own names, so several AidenHQ bots in one workspace
- * don't all want `@AidenHQ` (Slack fixes the @handle at that first install; renaming later changes only the label). The update
- * path keeps the app's own display_information and an existing bot, and Slack won't change a handle after install, so a name is
- * set only here.
- */
+/** The manifest for an app's first bot install, with the instance's own names so several AidenHQ bots in one workspace don't all want `@AidenHQ`. Slack fixes the @handle at first install (renaming changes only the label), so a name is set only here; updates keep the app's display_information and an existing bot. */
 export function named(manifest: unknown, slug: string): unknown {
   if (!isMap(manifest)) return manifest;
   // A name with no a-z0-9 left (an owner name in another script, no instance name) keeps the manifest's own labels.
   if (!slug) return manifest;
-  // Cut the slug, not the finished name, and drop a separator the cut left at the end: `AidenHQ (<slug>)` keeps its closing
-  // parenthesis.
+  // Cut the slug, not the finished name, and drop a trailing separator so the closing parenthesis stays.
   const appSlug = slug.slice(0, APP_NAME_MAX - "AidenHQ ()".length).replace(/-+$/, "");
   const app = `AidenHQ (${appSlug})`;
   const bot = botName(slug);
@@ -77,11 +59,7 @@ export function named(manifest: unknown, slug: string): unknown {
   };
 }
 
-/**
- * The sign-in app's redirect URLs besides loopback: the board's own https callback (BOARD_LAN_URL + /slack/callback), so a Connect
- * from the board's address finishes there with no paste. Loopback stays for a board without an https address or opened by tunnel.
- * An existing app keeps its other URLs (`onto` adds ours to its list).
- */
+/** The sign-in app's redirect URLs besides loopback: the board's https callback (BOARD_LAN_URL + /slack/callback), so Connect from the board finishes with no paste. Loopback stays for a board without an https address; `onto` adds ours to an existing app's list. */
 export function withBoardCallback(manifest: unknown, boardUrl?: string): unknown {
   if (!isMap(manifest) || !boardUrl?.startsWith("https://") || !URL.canParse(boardUrl)) return manifest;
   // A bare IP address is the public front door: the board keeps Slack on loopback there (named_host), so the app doesn't list it.
@@ -91,10 +69,7 @@ export function withBoardCallback(manifest: unknown, boardUrl?: string): unknown
   return { ...manifest, oauth_config: { ...oauth, redirect_urls: [...urls, `${new URL(boardUrl).origin}/slack/callback`] } };
 }
 
-/**
- * The manifest of an agent's dedicated app: the advanced one without what only the instance's app uses (the owner's user token
- * and events, the `/aiden` command, the PKCE sign-in). It listens for the bot's DMs and mentions and answers as itself.
- */
+/** The manifest of an agent's dedicated app: the advanced one without what only the instance's app uses (owner user token and events, the `/aiden` command, PKCE sign-in). */
 export function agentManifest(advanced: unknown): unknown {
   if (!isMap(advanced)) return advanced;
   const oauth = isMap(advanced.oauth_config) ? advanced.oauth_config : {};
@@ -127,7 +102,6 @@ export function agentNamed(manifest: unknown, agentName: string): unknown {
 export const CONFIG_TOKEN = /^xoxe\.xoxp-[A-Za-z0-9-]{20,400}$/;
 const APP_ID = /^A[A-Z0-9]{6,20}$/;
 
-/** Slack's refusals in words: what happened and what to do. */
 const WORDS: Record<string, string> = {
   invalid_auth: "Slack didn't accept that token. Make a new App Configuration Token and paste its Access Token (it starts xoxe.xoxp-).",
   token_expired: "That token has expired (they last 12 hours). Make a new one.",
@@ -137,10 +111,7 @@ const WORDS: Record<string, string> = {
   ratelimited: "Slack is busy. Try again in a minute.",
 };
 
-/**
- * Our manifest added onto the app's own: maps merge, lists keep the app's entries and add ours (a slash command by its name),
- * a value ours sets wins, and the app's display information (its name, description, colour) stays as the owner has it.
- */
+/** Our manifest onto the app's own: maps merge, lists keep the app's entries and add ours (a slash command by name), a value ours sets wins, display information stays as the owner has it. */
 export function onto(theirs: unknown, ours: unknown, key = ""): unknown {
   if (key === "display_information" && isMap(theirs)) return theirs;
   if (isMap(theirs) && isMap(ours)) return Object.fromEntries([...new Set([...Object.keys(theirs), ...Object.keys(ours)])].map((k) => [k, k in ours ? (k in theirs ? onto(theirs[k], ours[k], k) : ours[k]) : theirs[k]]));
@@ -155,7 +126,6 @@ export function onto(theirs: unknown, ours: unknown, key = ""): unknown {
 export interface AppStatus {
   app_id: string | null;
   part: Part | null;
-  /** The app has today's manifest for its part (it was made or updated here since the manifest last changed). */
   current: boolean;
   url: string | null;
 }
@@ -179,7 +149,6 @@ export function apps(store: Store, fetchImpl: typeof fetch = fetch) {
   };
   const records = installs(store);
   const base = (part: Part, agent: boolean): unknown => (agent ? agentManifest(MANIFESTS.advanced) : withBoardCallback(MANIFESTS[part], process.env.BOARD_LAN_URL));
-  /** The instance's app, or (with an agent key) that agent's dedicated app. */
   const status = (agent?: string): AppStatus => {
     const r = agent ? records.ofAgent(agent) : records.instance();
     const part = (r?.part as Part | undefined) ?? null;
@@ -187,10 +156,7 @@ export function apps(store: Store, fetchImpl: typeof fetch = fetch) {
   };
   return {
     status,
-    /**
-     * Makes the app for `part`, or updates `app_id` to it. With `agent` it is that agent's dedicated app: the advanced manifest for
-     * a bot of its own, named after the agent. Answers the public client id a new app has, as the board saves it.
-     */
+    /** Makes the app for `part`, or updates `app_id`; with `agent`, that agent's dedicated app. Answers the public client id a new app has. */
     async apply(input: { token: string; part: Part; app_id?: string; agent?: { key: string; name: string } }): Promise<AppStatus & { secrets?: { slack_client_id: string } }> {
       if (!CONFIG_TOKEN.test(input.token)) throw new AppError(400, "That isn't an App Configuration Token: paste the Access Token (it starts xoxe.xoxp-).");
       if (input.app_id !== undefined && !APP_ID.test(input.app_id)) throw new AppError(400, "An App ID starts with A, then letters and digits (Basic Information, App ID).");
@@ -207,15 +173,12 @@ export function apps(store: Store, fetchImpl: typeof fetch = fetch) {
       if (id) {
         // The app's own settings stay (scopes the owner added, other redirect URLs, its name): ours are added on top.
         const current = (await call("apps.manifest.export", input.token, { app_id: id })).manifest;
-        // Adding the bot to an app that has none is its first install, and Slack fixes the @handle then: name it per instance
-        // like a new app. An app that already has a bot keeps both its handle and its label (Slack won't change a handle after
-        // install, and the owner may have renamed it): only the rest of our bot settings are added.
+        // Adding the bot to an app with none is its first install: name it per instance like a new app. An app with a bot keeps its handle and label; only the rest of our bot settings are added.
         const hasBot = hasBotUser(current);
         const overlay = hasBot ? withoutBotName(manifest) : agent ? agentNamed(manifest, agent.name) : input.part === "advanced" ? named(manifest, instanceName) : manifest;
         await call("apps.manifest.update", input.token, { app_id: id, manifest: JSON.stringify(onto(current, overlay)) });
       }
       else {
-        // A new app is named after this instance (or its agent): Slack fixes its @handle at this first install, so it must be distinct now.
         const created = agent ? agentNamed(manifest, agent.name) : named(manifest, instanceName);
         const r = await call("apps.manifest.create", input.token, { manifest: JSON.stringify(created) });
         id = String(r.app_id ?? "");
@@ -225,11 +188,7 @@ export function apps(store: Store, fetchImpl: typeof fetch = fetch) {
       records.put(id, { part: input.part, hash: hash(manifest), ...(agent ? { agent: agent.key } : {}) });
       return { ...status(agent?.key), ...(clientId && !agent ? { secrets: { slack_client_id: clientId } } : {}) };
     },
-    /**
-     * A new sign-in app for another Slack workspace, made in the token's workspace from the basic manifest and named like the
-     * instance's. Its public client id is the answer (slack-mcp's Connect signs that workspace in with it); it is recorded as a
-     * workspace's app, so the instance's own app, and the bot's identity, never change.
-     */
+    /** A new sign-in app for another Slack workspace, from the basic manifest named like the instance's; its client id is the answer (slack-mcp's Connect signs that workspace in with it). Recorded as a workspace's app so the instance's own app and bot identity never change. */
     async workspaceApp(token: string): Promise<{ app_id: string; client_id: string; url: string }> {
       if (!CONFIG_TOKEN.test(token)) throw new AppError(400, "That isn't an App Configuration Token: paste the Access Token (it starts xoxe.xoxp-).");
       const manifest = withBoardCallback(MANIFESTS.basic, process.env.BOARD_LAN_URL);

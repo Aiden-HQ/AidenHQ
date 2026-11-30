@@ -1,9 +1,4 @@
-// src_meetings writer (shared sources, docs/design/sources.md). ops-mcp files
-// every published meeting as a canonical note in the vault; this copies each one into the warehouse in full (the owner's
-// policy: meeting notes are stored whole, other long docs only as summaries) so agents read them with warehouse_query and
-// source_new instead of the vault. Keyed by ops-mcp's meeting id, which survives a note's rename. Every 15 minutes; the
-// first pass is the baseline. Notes gone from the vault become tombstones. No LLM: the summary and actions are the Meeting
-// Librarian's extraction, already validated when it published (owners and names in them are model-written text, never ids).
+// src_meetings writer (docs/design/sources.md): ops-mcp files every published meeting as a canonical note in the vault; this copies each into the warehouse whole (owner's policy: meeting notes whole, other long docs as summaries) so agents read them with warehouse_query and source_new. Keyed by ops-mcp's meeting id, which survives a rename; every 15 minutes, the first pass is the baseline; notes gone from the vault become tombstones. No LLM: summary and actions are the Librarian's extraction, validated at publish (owners and names are model-written text, never ids).
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { shortHash } from "./util/ids.js";
@@ -11,7 +6,6 @@ import type { Logger } from "./util/log.js";
 import { capText, type SourceStore, tableDdl, type Table } from "@aidenhq/sdk/source-store";
 import type { Vault } from "./vault/vault.js";
 
-/** A note is stored up to 200 KB (note_truncated past that; note_path has the rest). */
 const NOTE_CAP = 200_000;
 
 const MEETING: Table = {
@@ -55,7 +49,6 @@ interface MeetingRow {
   html_link: string | null;
 }
 
-/** What the writer reads: ops-mcp's SQLite and the vault. */
 export interface MeetingsSource {
   db: Pick<DatabaseSync, "prepare">;
   vault: Pick<Vault, "exists" | "read">;
@@ -83,10 +76,7 @@ function row(m: MeetingRow, note: string | null | undefined) {
   return { ...meta, note: capped.text, note_bytes: Buffer.byteLength(note), note_truncated: capped.truncated, note_hash: createHash("sha256").update(note).digest("hex"), deleted: false };
 }
 
-/**
- * One pass over every published meeting; returns rows written with a difference. `sent` (meeting id → the row's hash as
- * last written by this process) skips unchanged notes, so a pass doesn't resend every note's text.
- */
+/** One pass over every published meeting; returns rows written with a difference. `sent` (meeting id → row hash last written by this process) skips unchanged notes. */
 export async function syncMeetings(store: SourceStore, src: MeetingsSource, sent = new Map<string, string>()): Promise<number> {
   await store.migrate(DDL);
   const baseline = !(await store.scope("meetings")).baselined;
@@ -114,7 +104,6 @@ export async function syncMeetings(store: SourceStore, src: MeetingsSource, sent
   return written;
 }
 
-/** Every 15 minutes, each pass recorded in src_meta.ingest_run. */
 export function startMeetingsSync(store: SourceStore, src: MeetingsSource, log: Logger, everyMs = 15 * 60_000): void {
   const sent = new Map<string, string>();
   const tick = async () => {

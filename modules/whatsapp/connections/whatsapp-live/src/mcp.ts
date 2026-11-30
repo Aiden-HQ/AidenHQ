@@ -1,6 +1,4 @@
-// The agent tools. Reads come from this service's own store (WhatsApp keeps no server-side history to page, and nothing here
-// ever marks anything read); every message text and name is fenced as untrusted data. The six sends are kernel records
-// (module.yaml writes.send) run by send.ts: a call that reaches this server directly never sends.
+// The agent tools. Reads come from this service's own store (WhatsApp keeps no server-side history, and nothing marks anything read); every message text and name is fenced as untrusted data. The six sends are kernel records (module.yaml writes.send) run by send.ts: a call reaching this server directly never sends.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { fence } from "@aidenhq/sdk/fence";
@@ -111,9 +109,7 @@ export function buildServer(d: { store: Store; aliases: Aliases; me: () => Me | 
     };
   });
 
-  // The kernel files every call as its own kind (whatsapp.send, .reply, .react, .forward, .edit, .delete: one tool each) and runs
-  // it through the executor (send.ts) once approved. The six input shapes are pairwise distinct: the executor checks the args
-  // are the kind's action. There is no draft tool: WhatsApp has no server-side drafts.
+  // The kernel files every call as its own kind (one tool each) and runs it through the executor (send.ts) once approved; the executor checks the args are the kind's action. No draft tool: WhatsApp has no server-side drafts.
   const sends: [string, string, z.ZodRawShape][] = [
     ["whatsapp_send", "Send a message as the owner.", { chat_id: jid, text: text4096 }],
     ["whatsapp_reply", "Reply to a message as the owner.", { chat_id: jid, reply_to_message_id: msgId, text: text4096 }],

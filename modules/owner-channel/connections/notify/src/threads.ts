@@ -1,18 +1,12 @@
 // Which chat a notify message belongs to, and where the owner last wrote in it (their reply goes back there).
 import type { Via } from "./notify.js";
 
-/** The chat's recorded agent (the marker the board and channel-telegram append to a chat's description). */
 function chatAgentOf(description: string | null | undefined): string | undefined {
   // Only the marker appended at the very end counts (one pasted into the text above it is ignored).
   return /\n\n<!-- aidenhq-chat-agent:([A-Za-z0-9_-]+) -->\s*$/.exec(description ?? "")?.[1] ?? undefined;
 }
 
-/**
- * The task a notify(task) message may claim: an open task with an agent assignee, whose name heads the message. notify then
- * keeps it only when that agent is the caller (any open task assigned to it, not only the one its job runs on: a sweep asks
- * on its part of the owner's task), so one agent never heads a message with another's name or routes the owner's reply onto
- * another agent's task.
- */
+/** The task a notify(task) message may claim: an open task with an agent assignee, whose name heads the message. notify keeps it only when that agent is the caller (any open task assigned to it, e.g. a sweep's part of the owner's task), so one agent never heads a message with another's name or routes the owner's reply onto another agent's task. */
 export function taskForNotify(
   issue: { id: string; status?: string | null; assigneeAgentId: string | null },
   agents: { id: string; name: string }[],
@@ -22,18 +16,11 @@ export function taskForNotify(
   return { issueId: issue.id, agentId: agent.id, agentName: agent.name };
 }
 
-/** A task the kernel filed for a summons (its `summon:` source marker): it answers in that conversation, never in the owner's channel. */
 export const isSummoned = (description: string | null | undefined) => /<!--\s*source:summon:\S+\s*-->/.test(description ?? "");
 
-/**
- * Where the owner last wrote in a chat: the kernel labels a channel's messages with its id ("[telegram] …"); anything else they
- * wrote is the board. Agent comments and system notices (aidenhq markers) don't count; the opening message counts when
- * nothing later does.
- */
+/** Where the owner last wrote in a chat: the kernel labels a channel's messages with its id ("[telegram] …"); anything else is the board. Agent comments and system notices (aidenhq markers) don't count; the opening message counts when nothing later does. */
 export function ownerVia(description: string | null | undefined, comments: { body: string; authorType?: string | null }[]): Via | undefined {
-  // A summoned task (the kernel's `summon:` source) answers in the owner's conversation it was summoned in (conversation_reply),
-  // never in their channel with the agents: its messages stay on the board. The owner's words on it are labelled by that
-  // conversation's module, not by where they talk to us.
+  // A summoned task answers in the conversation it was summoned in (conversation_reply), never in the owner's channel with the agents: its messages stay on the board.
   if (isSummoned(description)) return "board";
   const from = (t: string): Via => (/^\[(telegram|slack|whatsapp|push)\b/.exec(t)?.[1] as Via | undefined) ?? "board";
   for (let i = comments.length - 1; i >= 0; i--) {

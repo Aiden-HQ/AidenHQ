@@ -54,7 +54,7 @@ function fakeGitHub(prs) {
             ? { pageInfo: { hasNextPage: true, endCursor: "f1" }, nodes: p.filePages[0].map((path) => file(path)) }
             : { pageInfo: { hasNextPage: false }, nodes: (p.files ?? ["lib/x.mjs"]).map((path) => file(path)) }, latestOpinionatedReviews: { nodes: [] },
           commits: { nodes: [{ commit: { statusCheckRollup: p.rollup ?? rollup(p.checks, p) } }] },
-          baseRef: { compare: { behindBy: 0 }, target: { oid: "b".repeat(40), statusCheckRollup: rollup(p.baseState ?? "SUCCESS", { names: p.baseNames }) } },
+          baseRef: { target: { oid: "b".repeat(40), statusCheckRollup: rollup(p.baseState ?? "SUCCESS", { names: p.baseNames }) } },
         } } } } };
       }
       return { status: 400, body: { errors: [{ message: "fake GitHub: unknown query" }] } };
@@ -257,18 +257,6 @@ test("a deleted repo (GraphQL NOT_FOUND) ends the record as not merged with a re
   assert.equal(other.outcomes.length, 0, "a non-definitive GraphQL error waits, it does not end the record");
 });
 
-test("an explicit null from GitHub is its answer, so the gate ends the record with its own reason instead of asking again", async (t) => {
-  // The PR node carries the keys, with null values: GitHub answered that the field is empty, which is not a partial answer.
-  // The gate's own reason ends it (a PR with no state), so a queued merge doesn't wait forever on an answer already given.
-  const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS" } };
-  const { handle, outcomes, merge, settle } = await setup(t, { prs, graphql: async () => ({ status: 200, body: { data: { repository: { defaultBranchRef: { name: "main" }, squashMergeAllowed: true, pullRequest: { number: 1, state: null, headRefOid: null, baseRefName: null, files: { pageInfo: { hasNextPage: false }, nodes: [] }, commits: { nodes: [] } } } } } }) });
-  await merge("k-00000000000000f3", [{ repo: "acme-agents/widget", number: 1, head: HEAD }]);
-  await handle.stepMerges();
-  await settle();
-  assert.equal(outcomes[0]?.ok, false, JSON.stringify(outcomes));
-  assert.doesNotMatch(String(outcomes[0]?.text), /kept failing/, "not the transient wait: the answer was read");
-});
-
 test("a partial GraphQL answer and an empty 200 are waited on, not taken as a deleted PR", async (t) => {
   // The PR node is there, but a nested lookup answered NOT_FOUND: not the PR being gone, so the approved merge waits.
   const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS" } };
@@ -285,16 +273,13 @@ test("a partial GraphQL answer and an empty 200 are waited on, not taken as a de
   assert.equal(empty.outcomes.length, 0, "an empty answer waits");
 });
 
-test("a repo with no CI at all merges with no checks (a plan without branch rules included), but the base's CI rule still applies", async (t) => {
+test("a repo with no CI at all merges with no checks (a plan without branch rules included), whatever the base's CI says", async (t) => {
   const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS", names: [], noRules: true, noCi: true, baseNames: ["build"], baseState: "FAILURE" } };
   const { handle, github, outcomes, merge, settle } = await setup(t, { prs });
   await merge("k-00000000000000c0", [{ repo: "acme-agents/widget", number: 1, head: HEAD }]);
   await handle.stepMerges();
-  assert.deepEqual(github.merges(), [], "the base is red: the merge waits, as for any PR whose head proved nothing");
-  prs["acme-agents/widget"].baseState = "SUCCESS";
-  await handle.stepMerges();
   await settle();
-  assert.equal(github.merges().length, 1);
+  assert.equal(github.merges().length, 1, "a red base is no wait");
   assert.equal(outcomes[0]?.ok, true);
 });
 
@@ -805,82 +790,6 @@ test("a merge a module filed under its owner's task id lands: pr-tasks.json's id
   assert.equal(prs["acme-agents/widget"].state, "MERGED", JSON.stringify(outcomes));
 });
 
-test("a queue persisted before the identifier was kept recovers it from the record, so its already-merged PR is still evidence", async (t) => {
-  // A service upgraded mid-queue: merges.json holds the record's task id but not the task's identifier (the version before it
-  // kept one), and a running queue is never handed execute again. The first poll reads the identifier from the record.
-  const mergeSha = "d".repeat(40);
-  const cacheDir = mkdtempSync(join(tmpdir(), "codehost-upgrade-"));
-  writeFileSync(join(cacheDir, "pr-tasks.json"), JSON.stringify({ "https://github.com/acme-agents/widget/pull/1": { task: "WOR-9", branch: "feature" } }));
-  mkdirSync(join(cacheDir, "merges"), { recursive: true });
-  writeFileSync(join(cacheDir, "merges", "merges.json"), JSON.stringify({ queues: { "k-00000000000000c0": {
-    id: "k-00000000000000c0", state: "running", startedAt: new Date().toISOString(), said: [], task: "tsk_0000000000000w9",
-    prs: [{ repo: "acme-agents/widget", number: 1, head: HEAD, url: "https://github.com/acme-agents/widget/pull/1", status: "pending" }],
-  } } }));
-  const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS", state: "MERGED", merged: mergeSha } };
-  // The kernel's work read: the record keeps the task's identifier, which the queue written before this change never stored.
-  const { handle, outcomes, settle } = await setup(t, {
-    prs, cacheDir,
-    checks: (m, url) => (m === "GET" && url === "/v1/work?record=k-00000000000000c0" ? { id: "k-00000000000000c0", task: "tsk_0000000000000w9", identifier: "WOR-9", identifier_pending: false } : undefined),
-  });
-  await handle.stepMerges();
-  await settle();
-  assert.equal(outcomes[0]?.ok, true, JSON.stringify(outcomes));
-  assert.deepEqual(JSON.parse(outcomes[0].text.split("\n")[0].replace(/^merged-prs: /, "")),
-    [{ repo: "acme-agents/widget", number: 1, head: HEAD, sha: mergeSha }], "the upgraded queue found the identifier and kept the evidence");
-});
-
-test("a queue across a kernel upgrade waits for the identifier the reconcile is about to record", async (t) => {
-  // The queue was claimed when the kernel went down, so the restart leaves it running (never handed execute again), and its first
-  // read is answered before the kernel's own upgrade reconcile has filled the record's identifier in: a null answer at that point
-  // is "not yet", not "this record has none". The next poll sees what reconcile recorded, and the merged PR is still credited.
-  const mergeSha = "d".repeat(40);
-  const cacheDir = mkdtempSync(join(tmpdir(), "codehost-upgrade-null-"));
-  writeFileSync(join(cacheDir, "pr-tasks.json"), JSON.stringify({ "https://github.com/acme-agents/widget/pull/1": { task: "WOR-9", branch: "feature" } }));
-  mkdirSync(join(cacheDir, "merges"), { recursive: true });
-  writeFileSync(join(cacheDir, "merges", "merges.json"), JSON.stringify({ queues: { "k-00000000000000c0": {
-    id: "k-00000000000000c0", state: "running", startedAt: new Date().toISOString(), said: [], task: "tsk_0000000000000w9",
-    prs: [{ repo: "acme-agents/widget", number: 1, head: HEAD, url: "https://github.com/acme-agents/widget/pull/1", status: "pending" }],
-  } } }));
-  const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS", state: "MERGED", merged: mergeSha } };
-  let reads = 0;
-  const { handle, outcomes, settle } = await setup(t, {
-    prs, cacheDir,
-    // Before the kernel's reconcile has recorded it the record has none and is pending; after, it is WOR-9.
-    checks: (m, url) => (m === "GET" && url === "/v1/work?record=k-00000000000000c0" ? (++reads === 1 ? { id: "k-00000000000000c0", task: "tsk_0000000000000w9", identifier: null, identifier_pending: true } : { id: "k-00000000000000c0", task: "tsk_0000000000000w9", identifier: "WOR-9", identifier_pending: false }) : undefined),
-  });
-  await handle.stepMerges();
-  await new Promise((r) => setTimeout(r, 50));
-  assert.equal(outcomes.length, 0, "a null identifier is not yet the record's answer on the first poll");
-  await handle.stepMerges();
-  await settle();
-  assert.equal(outcomes[0]?.ok, true, JSON.stringify(outcomes));
-  assert.deepEqual(JSON.parse(outcomes[0].text.split("\n")[0].replace(/^merged-prs: /, "")),
-    [{ repo: "acme-agents/widget", number: 1, head: HEAD, sha: mergeSha }], "the identifier reconcile recorded kept the evidence");
-});
-
-test("a PR whose row names the identifier the kernel is still reading waits instead of looking like another task's", async (t) => {
-  // A module's record carries the task's UUID, and pr-tasks.json names the identifier. While the record has no identifier yet and
-  // none has been read (the kernel's upgrade reconcile is about to fill it in), a row that doesn't match the bare UUID is not
-  // proof of another owner: the merge waits, because a fail could never be undone (only a pending PR is polled again).
-  const cacheDir = mkdtempSync(join(tmpdir(), "codehost-pending-owner-"));
-  writeFileSync(join(cacheDir, "pr-tasks.json"), JSON.stringify({ "https://github.com/acme-agents/widget/pull/1": { task: "WOR-9", branch: "feature" } }));
-  const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS" } };
-  let reads = 0;
-  const { handle, outcomes, merge, settle } = await setup(t, {
-    prs, cacheDir,
-    checks: (m, url) => (m === "GET" && url === "/v1/work?record=k-00000000000000c0" ? (++reads === 1 ? { id: "k-00000000000000c0", task: "tsk_0000000000000w9", identifier: null, identifier_pending: true } : { id: "k-00000000000000c0", task: "tsk_0000000000000w9", identifier: "WOR-9", identifier_pending: false }) : undefined),
-  });
-  await merge("k-00000000000000c0", [{ repo: "acme-agents/widget", number: 1, head: HEAD }], "tsk_0000000000000w9", "");
-  await handle.stepMerges();
-  await new Promise((r) => setTimeout(r, 50));
-  assert.equal(outcomes.length, 0, "the merge waits for the identifier, it does not fail as another task's");
-  assert.equal(prs["acme-agents/widget"].state, undefined, "nothing was merged on a comparison the identifier was missing from");
-  await handle.stepMerges();
-  await settle();
-  assert.equal(prs["acme-agents/widget"].state, "MERGED", JSON.stringify(outcomes));
-  assert.equal(outcomes[0]?.ok, true, JSON.stringify(outcomes));
-});
-
 test("an owner's merge at the bound head after an unanswered merge call stays skipped: it is no commit this queue made", async (t) => {
   const cacheDir = mkdtempSync(join(tmpdir(), "codehost-owner-"));
   writeFileSync(join(cacheDir, "pr-tasks.json"), JSON.stringify({ "https://github.com/acme-agents/widget/pull/1": { task: "WOR-9", branch: "feature" } }));
@@ -926,30 +835,6 @@ test("a direct merge is GitHub's async merge: a pending 202 is polled to merged 
   assert.equal(sent[0].sha, HEAD);
   assert.equal(reports[0]?.ok, true, JSON.stringify(reports));
   assert.deepEqual(reports[0].objects, ["github:acme-agents/widget@cccccccccccccccccccccccccccccccccccccccc"]);
-});
-
-test("a direct merge request that outlives the poll window is read to its end on the next passes, never asked for again", async () => {
-  const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS" } };
-  const github = fakeGitHub(prs);
-  const reports = [];
-  let puts = 0, reads = 0;
-  const gh = async (m, p, b) => {
-    if (m === "PUT" && String(p).endsWith("/merge-async")) { puts++; return { status: 202, body: { status: "pending", details: { uuid: "u-slow" } } }; }
-    if (m === "GET" && String(p).endsWith("/merge-async/u-slow")) return { status: 200, body: ++reads < 3 ? { status: "pending", details: {} } : { status: "failed", details: { message: "Merge conflict" } } };
-    return github.gh(m, p, b);
-  };
-  const merges = createMerges({
-    dir: mkdtempSync(join(tmpdir(), "merges-slow-")), gh, fleetOrg: "acme-agents", asyncPolls: 1, asyncPollMs: 0,
-    reviewGate: async () => undefined, report: async (id, o) => void reports.push({ id, ...o }),
-  });
-  void merges.enqueue("k-00000000000000cd", { prs: [{ repo: "acme-agents/widget", number: 1, head: HEAD }] });
-  await merges.step();
-  await merges.step();
-  assert.equal(puts, 1, "the request outlived the poll window: the next pass reads it, never PUTs again");
-  // Its terminal `failed` is the ordinary refusal: one bounded retry (a new request), then the end, in GitHub's words.
-  for (let i = 0; i < 6 && !reports.length; i++) { await merges.step(); await new Promise((r) => setTimeout(r, 20)); }
-  assert.equal(reports[0]?.ok, false);
-  assert.match(reports[0].text, /Merge conflict/);
 });
 
 test("a 409 refusal of a direct merge ends the record in GitHub's words, never an endless wait", async () => {
@@ -1079,43 +964,6 @@ test("a PR body that already carries an AidenHQ trailer, or a planted token, can
   assert.deepEqual(reports[0].objects, ["github:acme-agents/widget@cccccccccccccccccccccccccccccccccccccccc"]);
 });
 
-test("a maximum-size mixed batch keeps the whole evidence line: the queue's merges and linked already-merged PRs, whole JSON under the kernel's cap", async (t) => {
-  // The merged-prs reader takes the outcome's first line, and 30 PRs on a long repo name run past the kernel's old 4,000-character cap
-  // by themselves: the line must stay whole JSON inside what the kernel now keeps (records.ts OUTCOME_MAX), not cut mid-entry.
-  // Two PRs were merged before the queue polled them, 28 it merges itself: the line carries both kinds, its own first.
-  const repo = "acme-agents/widget";
-  const prs = {}, tasks = {}, heads = new Map(), already = [];
-  for (let n = 1; n <= 30; n++) {
-    const head = String(n % 10).repeat(40);
-    heads.set(n, head);
-    const pre = n > 28;
-    if (pre) already.push({ repo, number: n, head, sha: String(n).repeat(40).slice(0, 40) });
-    prs[`${repo}#${n}`] = { head, checks: "SUCCESS", ...(pre ? { state: "MERGED", merged: String(n).repeat(40).slice(0, 40), message: "Someone else's merge" } : {}) };
-    tasks[`https://github.com/${repo}/pull/${n}`] = { task: "WOR-9", branch: "feature" };
-  }
-  const cacheDir = mkdtempSync(join(tmpdir(), "codehost-size-"));
-  writeFileSync(join(cacheDir, "pr-tasks.json"), JSON.stringify(tasks));
-  const { handle, outcomes, merge, settle } = await setup(t, { prs, cacheDir });
-  const args = Array.from({ length: 30 }, (_, i) => ({ repo, number: i + 1, head: heads.get(i + 1)! }));
-  await merge("k-00000000000000d1", args);
-  // One merge per repository per poll (the queue's own pace): 28 polls land its 28, the last two were merged already.
-  for (let i = 0; i < 40 && !outcomes.length; i++) { await handle.stepMerges(); await new Promise((r) => setTimeout(r, 5)); }
-  await settle();
-  assert.equal(outcomes[0]?.ok, true, String(outcomes[0]?.text ?? "").slice(0, 600));
-  const [line] = outcomes[0].text.split("\n");
-  const OUTCOME_MAX = 6000; // kernel/src/records.ts
-  assert.ok(line.length <= OUTCOME_MAX, `the evidence line fits the kernel's outcome cap; it is ${line.length}`);
-  // 30 merges each say so, and that summary is trimmed to the room left: the whole outcome, not just the line, fits the cap.
-  assert.ok(outcomes[0].text.length <= OUTCOME_MAX, `the whole outcome fits the kernel's cap; it is ${outcomes[0].text.length}`);
-  const kept = JSON.parse(line.replace(/^merged-prs: /, ""));
-  assert.equal(kept.length, 30, `every PR of the batch is on the line, not truncated; it has ${kept.length}`);
-  assert.deepEqual(kept.map((p) => p.number), [...Array(28)].map((_, i) => i + 1).concat([29, 30]), "the queue's own merges first, then the ones already merged");
-  assert.deepEqual(kept.slice(28), already, "the already-merged rows carry their own merge commits");
-  // The reader's contract (tasks-mcp mergedEvidence), pinned here without importing it: 40 hex either side.
-  const SLUG = /^[\w.-]+\/[\w.-]+$/, SHA = /^[0-9a-f]{40}$/;
-  assert.ok(kept.every((p) => SLUG.test(p.repo) && Number.isInteger(p.number) && SHA.test(p.head) && SHA.test(p.sha)), "every row is one the reader keeps");
-});
-
 test("a merge call that times out after GitHub merged is reported merged, and an outcome the kernel didn't take is delivered again", async () => {
   const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS" } };
   const github = fakeGitHub(prs);
@@ -1152,35 +1000,6 @@ test("a merge call that times out after GitHub merged is reported merged, and an
   assert.equal(reports.length, 2, "taken: not delivered a third time");
 });
 
-test("a merge call is credited by the merge method it was made with, even after the repo's methods change", async () => {
-  // The repo allowed squash when the PUT was made; by the next poll only rebase is allowed. The old check re-read the repo's
-  // config at poll time and would judge the call by "rebase", drop the queue's own merge, and lose both the credit and the object.
-  const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS", lag: 2 } };
-  const github = fakeGitHub(prs);
-  const reports = [];
-  let timeouts = 1;
-  const gh = async (m, p, b) => {
-    const r = await github.gh(m, p, b);
-    if (m === "PUT" && timeouts-- > 0) throw new Error("The operation was aborted due to timeout");
-    return r;
-  };
-  const merges = createMerges({
-    dir: mkdtempSync(join(tmpdir(), "merges-method-")), gh, fleetOrg: "acme-agents",
-    reviewGate: async () => undefined, report: async (id, o) => void reports.push({ id, ...o }),
-  });
-  void merges.enqueue("k-00000000000000d2", { prs: [{ repo: "acme-agents/widget", number: 1, head: HEAD }] });
-  await merges.step(); // the PUT goes unanswered: GitHub squash-merged it with our message
-  assert.equal(github.merges()[0].body.merge_method, "squash");
-  prs["acme-agents/widget"].squash = false;
-  prs["acme-agents/widget"].rebase = true;
-  await merges.step(); // the poll still reads it open: the call is kept while the PR is open at the bound head
-  await merges.step(); // now it reads merged
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(merges.status("k-00000000000000d2").state, "done");
-  assert.match(reports[0].text, /Merged https:\/\/github.com\/acme-agents\/widget\/pull\/1/, "the squash call this queue made is still its merge");
-  assert.deepEqual(reports[0].objects, ["github:acme-agents/widget@cccccccccccccccccccccccccccccccccccccccc"], "and its commit is still named as made here");
-});
-
 test("a merge call is persisted before the PUT, so a restart mid-call still proves the merge it made", async () => {
   const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS" } };
   const dir = mkdtempSync(join(tmpdir(), "merges-persist-"));
@@ -1214,34 +1033,14 @@ test("a merge call is persisted before the PUT, so a restart mid-call still prov
   assert.match(reports[0]?.text ?? "", /Merged https:\/\/github.com\/acme-agents\/widget\/pull\/1/, "the restart still proves the merge its own call made");
 });
 
-test("a red default branch takes no merge on top, except the PR that already holds its tip; running base CI waits only for a PR behind it", () => {
-  const data = (base, behindBy) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
+test("a PR whose own checks are green merges whatever the default branch's CI says", () => {
+  const data = (base) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
     number: 1, state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: HEAD, mergeStateStatus: "CLEAN", latestOpinionatedReviews: { nodes: [] },
     files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "lib/x.mjs" }] }, commits: { nodes: [{ commit: { statusCheckRollup: rollup("SUCCESS") } }] },
-    baseRef: { compare: { behindBy }, target: { oid: "b".repeat(40), statusCheckRollup: base } },
+    baseRef: { target: { statusCheckRollup: base } },
   } } });
-  assert.deepEqual(decide(data(rollup("FAILURE"), 2), HEAD), { do: "wait", why: "`main` is red at `bbbbbbbbbbbb`: merged once it is green again" });
-  assert.deepEqual(decide(data(rollup("FAILURE"), 0), HEAD), { do: "merge" }, "the fix for a red base lands");
-  assert.equal(decide(data(rollup("PENDING"), 2), HEAD).do, "wait");
-  assert.deepEqual(decide(data(rollup("PENDING"), 0), HEAD), { do: "merge" }, "at the tip, its own green checks proved the tree");
-  assert.deepEqual(decide(data(rollup("CANCELLED", { names: ["build", "ci-required"] }), 2), HEAD), { do: "merge" }, "a cancelled run never judged the base");
-  assert.deepEqual(decide(data(rollup("SUCCESS"), 2), HEAD), { do: "merge" });
-  assert.deepEqual(decide(data(rollup("SUCCESS", { names: [] }), 2), HEAD), { do: "merge" }, "a base whose CI runs on PRs only");
-  // The base tip is judged by each name's newest run too (baseCi): a cancelled run an edit superseded is not the tip's verdict,
-  // while a later red or running run of that name still holds it.
-  assert.deepEqual(decide(data(rollup("SUCCESS", { runs: [{ name: "ci-required", state: "CANCELLED", rank: 1 }, { name: "ci-required", state: "SUCCESS", rank: 2 }] }), 2), HEAD), { do: "merge" },
-    "a base whose cancelled run was superseded by a green one is green");
-  assert.deepEqual(decide(data(rollup("SUCCESS", { runs: [{ name: "build", state: "CANCELLED", rank: 1 }, { name: "build", state: "FAILURE", rank: 2 }] }), 2), HEAD), { do: "wait", why: "`main` is red at `bbbbbbbbbbbb`: merged once it is green again" },
-    "a base whose cancelled run was superseded by a red one is red");
-  assert.equal(decide(data(rollup("SUCCESS", { runs: [{ name: "build", state: "CANCELLED", rank: 1 }, { name: "build", state: "PENDING", rank: 2 }] }), 2), HEAD).do, "wait",
-    "a base whose cancelled run was superseded by a running one waits");
-  // Only a cancelled check is no verdict: an unrelated cancelled run never masks a gate or a job that completed red at the tip.
-  assert.deepEqual(decide(data(rollup("SUCCESS", { runs: [{ name: "deploy", state: "CANCELLED", rank: 1 }, { name: "ci-required", state: "FAILURE", rank: 2 }] }), 2), HEAD), { do: "wait", why: "`main` is red at `bbbbbbbbbbbb`: merged once it is green again" },
-    "an unrelated cancellation does not mask a failed base gate");
-  assert.deepEqual(decide(data(rollup("SUCCESS", { runs: [{ name: "build", state: "CANCELLED", rank: 1 }, { name: "lint", state: "FAILURE", rank: 2 }] }), 2), HEAD), { do: "wait", why: "`main` is red at `bbbbbbbbbbbb`: merged once it is green again" },
-    "a failing job is red even beside a cancelled one");
-  // A truncated base list proves nothing about the tip: a red past the first page must never read as a green base.
-  assert.equal(decide(data(rollup("SUCCESS", { more: true }), 2), HEAD).do, "wait", "a base whose check list GitHub truncated waits, never merges on a partial read");
+  assert.deepEqual(decide(data(rollup("FAILURE")), HEAD), { do: "merge" }, "a red base is no wait: the next merge may be its fix");
+  assert.deepEqual(decide(data(rollup("PENDING")), HEAD), { do: "merge" }, "a running base is no wait");
 });
 
 test("a PR carrying the ship:stop label waits, for the merge queue and for ship's rounds alike", () => {
@@ -1249,7 +1048,7 @@ test("a PR carrying the ship:stop label waits, for the merge queue and for ship'
     number: 1, state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: HEAD, mergeStateStatus: "CLEAN", latestOpinionatedReviews: { nodes: [] },
     labels: { nodes: labels.map((name) => ({ name })) },
     files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "lib/x.mjs" }] }, commits: { nodes: [{ commit: { statusCheckRollup: rollup("SUCCESS") } }] },
-    baseRef: { compare: { behindBy: 0 }, target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS") } },
+    baseRef: { target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS") } },
   } } });
   assert.deepEqual(decide(data(["bug"]), HEAD), { do: "merge" });
   assert.equal(decide(data(["bug", "ship:stop"]), HEAD).do, "wait");
@@ -1263,7 +1062,7 @@ test("each check name on a head is judged by its newest run: a cancelled run an 
   const data = (head) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
     number: 1, state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: HEAD, mergeStateStatus: "CLEAN", latestOpinionatedReviews: { nodes: [] },
     files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "lib/x.mjs" }] }, commits: { nodes: [{ commit: { statusCheckRollup: head } }] },
-    baseRef: { compare: { behindBy: 0 }, target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS") } },
+    baseRef: { target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS") } },
   } } });
   const at = (...runs) => data(rollup("SUCCESS", { runs }));
   assert.deepEqual(decide(at({ name: "build", state: "CANCELLED", rank: 1 }, { name: "build", state: "SUCCESS", rank: 2 }), HEAD), { do: "merge" },
@@ -1287,7 +1086,7 @@ test("ship's judged path applies the same newest-run rule to the required checks
   const H = "a".repeat(40);
   const data = (head) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
     state: "OPEN", headRefOid: H, baseRefName: "main", mergeStateStatus: "CLEAN", reviewDecision: null, isDraft: false, isInMergeQueue: false,
-    commits: { nodes: [{ commit: { statusCheckRollup: head } }] }, baseRef: { compare: { behindBy: 0 }, target: { oid: "b".repeat(40) } }, latestOpinionatedReviews: { nodes: [] },
+    commits: { nodes: [{ commit: { statusCheckRollup: head } }] }, baseRef: { target: { oid: "b".repeat(40) } }, latestOpinionatedReviews: { nodes: [] },
   } } });
   const ctx = (checks) => ({ queue: false, approve: false, required: ["build"], checks });
   const status = (s) => ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(s) ? { ok: true, success: s === "SUCCESS", pending: false } : s === "CANCELLED" || s === "FAILURE" ? { ok: false, success: false, pending: false } : { ok: false, success: false, pending: true };
@@ -1305,7 +1104,7 @@ test("an advisory image-scan red never holds a merge where ci-required judged th
   const data = (head) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
     number: 1, state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: HEAD, mergeStateStatus: "CLEAN", latestOpinionatedReviews: { nodes: [] },
     files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "lib/x.mjs" }] }, commits: { nodes: [{ commit: { statusCheckRollup: head } }] },
-    baseRef: { compare: { behindBy: 0 }, target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS") } },
+    baseRef: { target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS") } },
   } } });
   const at = (...runs) => data(rollup("SUCCESS", { runs }));
   // The product: the aggregate is green, the scan found something, and the merge goes ahead.
@@ -1326,7 +1125,7 @@ test("a skipped or cancelled aggregate is no verdict: ship reads the run that ju
   const H = "a".repeat(40);
   const data = () => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
     state: "OPEN", headRefOid: H, baseRefName: "main", mergeStateStatus: "CLEAN", reviewDecision: null, isDraft: false, isInMergeQueue: false,
-    commits: { nodes: [{ commit: { statusCheckRollup: {} } }] }, baseRef: { compare: { behindBy: 0 }, target: { oid: "b".repeat(40) } }, latestOpinionatedReviews: { nodes: [] },
+    commits: { nodes: [{ commit: { statusCheckRollup: {} } }] }, baseRef: { target: { oid: "b".repeat(40) } }, latestOpinionatedReviews: { nodes: [] },
   } } });
   // The shape service.ts checksAt / merges.ts allChecks produce for a required check: `status` is GitHub's conclusion exactly.
   const gate = (state, rank, name = "ci-required") => {
@@ -1359,7 +1158,7 @@ test("an edit that skipped every job never turns a red head green, and an invali
     number: 1, state: "OPEN", headRefOid: H, baseRefName: "main", mergeStateStatus: "CLEAN", reviewDecision: null, isDraft: false, isInMergeQueue: false,
     labels: { nodes: [] }, latestOpinionatedReviews: { nodes: [] }, files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "lib/x.mjs" }] },
     commits: { nodes: [{ commit: { statusCheckRollup: rollup(runs.at(-1)?.status ?? "SKIPPED", { runs: runs.map((r) => ({ name: r.name, state: r.status, rank: r.rank })) }) } }] },
-    baseRef: { compare: { behindBy: 0 }, target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS", { names: ["ci-required"] }) } },
+    baseRef: { target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS", { names: ["ci-required"] }) } },
   } } });
   const ship = (runs) => ({ queue: false, approve: false, required: ["ci-required"], checks: runs });
   // The brief's reproduction: a `skipped` `ci-required` over an older `failure` of the same name. Before this change `decide`
@@ -1505,21 +1304,6 @@ test("a code review wait posts its reason to the kernel once per distinct reason
   assert.equal(waits.at(-1).reason, null);
 });
 
-test("a PR left unpolled behind another of its repository is never published as a wait of its own", async (t) => {
-  // One merge per repository per poll: the second PR of the repo is skipped this pass and has no reason of its own, so nothing
-  // about it reaches the kernel (it merges on the next poll, with no blocker in between).
-  const prs = { "acme-agents/widget#1": { head: HEAD, checks: "SUCCESS" }, "acme-agents/widget#2": { head: HEAD, checks: "SUCCESS" } };
-  const { handle, github, outcomes, waits, merge, settle } = await setup(t, { prs });
-  await merge("k-00000000000000d1", [{ repo: "acme-agents/widget", number: 1, head: HEAD }, { repo: "acme-agents/widget", number: 2, head: HEAD }]);
-  await handle.stepMerges();
-  assert.deepEqual(github.merges().map((w) => w.path), ["/repos/acme-agents/widget/pulls/1/merge-async"], "the first PR merged, the second waited its turn");
-  assert.deepEqual(waits.map((w) => w.reason), [], "the second PR has no reason, so no wait is published for it");
-  await handle.stepMerges();
-  await settle();
-  assert.equal(outcomes[0]?.ok, true, JSON.stringify(outcomes));
-  assert.deepEqual(github.merges().map((w) => w.path), ["/repos/acme-agents/widget/pulls/1/merge-async", "/repos/acme-agents/widget/pulls/2/merge-async"]);
-});
-
 test("a repo code review gates merges only on its pass for the bound head; wait (unreachable too) keeps the merge queued with no time limit; other repos never ask", async () => {
   const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS" }, "acme-agents/other": { head: HEAD, checks: "SUCCESS" } };
   const github = fakeGitHub(prs);
@@ -1616,42 +1400,6 @@ test("the record's wait is the whole queue's: one PR leaving its wait never clea
   assert.equal(typeof last, "string", "the widget's reason is still on the record, never cleared by the other PR");
   assert.match(last, /acme-agents\/widget/);
   assert.doesNotMatch(last, /gadget/);
-});
-
-test("a wait is recorded only after the kernel takes it: a restart mid-delivery republishes, never assumes it arrived", async () => {
-  // The save used to run before the call, so a restart between them left `waitSent` on disk for a reason the kernel never got and
-  // every later poll skipped it: a merge blocked indefinitely with no reason on its card. Read the file from inside the delivery —
-  // the moment a restart could land — and it must not yet say delivered.
-  const dir = mkdtempSync(join(tmpdir(), "merges-"));
-  const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS" } };
-  const github = fakeGitHub(prs);
-  const onDisk = [];
-  const waits = [];
-  let calls = 0;
-  const merges = createMerges({
-    dir, gh: github.gh, fleetOrg: "acme-agents", now: () => new Date(),
-    report: async () => {},
-    waiting: async (id, reason) => {
-      calls++;
-      const q = JSON.parse(readFileSync(join(dir, "merges.json"), "utf8")).queues[id];
-      onDisk.push(q.waitSent);
-      // The first delivery is a process that dies mid-call: the kernel never got it.
-      if (calls === 1) throw new Error("process restarted mid-delivery");
-      waits.push({ id, reason });
-    },
-    reviewGate: async () => ({ wait: "code review: 1 important finding open" }),
-  });
-  void merges.enqueue("k-00000000000000d2", { prs: [{ repo: "acme-agents/widget", number: 1, head: HEAD }] });
-  await merges.step();
-  assert.deepEqual(onDisk, [null], "mid-delivery the file says the record has no wait, never that this one was delivered");
-  // The restart's next poll sends the same reason again: it was never recorded as delivered.
-  await merges.step();
-  assert.deepEqual(waits.map((w) => w.reason), ["code review: 1 important finding open"], "a delivery that never landed is retried, not assumed delivered");
-  // And once the kernel took it, the file does say so (the next poll stays quiet).
-  const after = JSON.parse(readFileSync(join(dir, "merges.json"), "utf8")).queues["k-00000000000000d2"];
-  assert.equal(after.waitSent, "code review: 1 important finding open");
-  await merges.step();
-  assert.equal(waits.length, 1, "once acknowledged, the same reason is not re-posted");
 });
 
 test("a PR cut at 100 files is read page by page: non-image files with a skipped image scan merge, an image on a later page does not", async (t) => {

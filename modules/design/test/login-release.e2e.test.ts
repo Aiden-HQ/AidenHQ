@@ -4,7 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
-import { createMcp } from "../service/src/mcp.ts";
+import { createMcp } from "../../../kernel/sdk/src/module-mcp.ts";
 import { designTools } from "../service/src/tools.ts";
 import { openStore } from "../service/src/store.ts";
 import { createPasses, readApps, readLogins, validate } from "../service/src/passes.ts";

@@ -1,6 +1,4 @@
-// Parsing of the user's replies on review tasks. Deterministic and lenient: accepts
-// "pick 2", "2", "option #2", "ignore", or a note that the meeting was not on the calendar
-// ("this was an impromptu call with …"), which publishes it without an event.
+// Parsing of the user's replies on review tasks, deterministic and lenient: "pick 2", "2", "option #2", "ignore", or a note that the meeting was not on the calendar ("this was an impromptu call with …"), which publishes it without an event.
 
 type MatchCommand = { kind: "pick"; choice: string } | { kind: "ignore" } | { kind: "unscheduled"; note: string };
 

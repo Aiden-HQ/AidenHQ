@@ -33,8 +33,9 @@ everyone. An invite from someone else: `calendar_respond` (`accepted`, `declined
 note to them is an email, skill `gmail-writes`); `calendar_delete_event` only removes it from his calendar without telling the organiser.
 
 **After.** The call answers that it is waiting for review, then posts its outcome on your task. Confirm a change only
-from that outcome, once it reports success, with the event's time in the owner's timezone and its link: "Moved: Design
-review to Thu 15:00 (link)". Until then it is "requested", not done.
+from that outcome, once it reports success, with its link and the event's time in the owner's zone: quote the converted
+`owner_start`/`owner_end` the tool returned (converted from the event's own offset), never the event-local `start`, and never
+convert by hand. "Moved: Design review to Thu 15:00 (link)". Until then it is "requested", not done.
 
 **A conflict.** A write answers that the time is taken (another event holds it) or that the event changed: nothing was
 changed. Report it to the owner in one line with what holds the time. When he named that exact time, never pick another

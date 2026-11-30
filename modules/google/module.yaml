@@ -5,16 +5,11 @@ requires:
   - board # its guided setup
 # Its schema and the views agents read with source_new (the warehouse's point, modules/warehouse/schemas/sources.json).
 contributes:
-  # AidenHQ needs one Google app (a Desktop-app OAuth client) per Workspace, pasted on the board (#/setup/google): the owner uses
-  # their organisation's (modules/marketplace.json organisations: its client ID and secret fill the two fields), takes a colleague's,
-  # or creates one (Workspace, or a personal Gmail with its own steps). Connect Google is the board's own route (/google/connect),
-  # not a board.signins entry, so the flow names it as `connect_url` and its sign-in service as `status_url` (the board reaches
-  # it through the kernel's /v1/signin/google); the board shows its button and marks the flow done once an
-  # account is connected. A Desktop client takes a loopback redirect only: Connect runs on the board's loopback address, or the
-  # person pastes the redirected address back. The board's address never matters, so this works on a bare-IP board too.
-  # Steps carry ids (`{#enable}`): the connection's errors name the one to redo (google-errors.ts redoFor) and the board links to it.
-  # `console_scopes` is the one place the scopes the steps ask for are listed (keep it equal to SCOPES in
-  # connections/google-workspace-mcp/src/google.ts).
+  # One Google app (a Desktop-app OAuth client) per Workspace, pasted on the board (#/setup/google): the owner's organisation's (modules/marketplace.json organisations fill the two fields),
+  # a colleague's, or a new one. Connect Google is the board's own route (/google/connect), not a board.signins entry, so the flow names it as `connect_url` with `status_url` (via the kernel's
+  # /v1/signin/google); the board marks the flow done once an account is connected. A Desktop client takes a loopback redirect only: Connect runs on the board's loopback address, or the person pastes
+  # the redirected address back, so a bare-IP board works too. Steps carry ids (`{#enable}`): the connection's errors name the one to redo (google-errors.ts redoFor).
+  # `console_scopes` is the one place the steps' scopes are listed (keep equal to SCOPES in connections/google-workspace-mcp/src/google.ts).
   board.setup_flows:
     - order: 40
       title: Google
@@ -79,10 +74,8 @@ contributes:
             5. {#audience} On [Audience](https://console.cloud.google.com/auth/audience) add your Gmail address under **Test users**, then press **Publish app** and confirm. Publishing keeps your sign-in from expiring every 7 days. You do not need to submit the app for verification.
             6. {#client} Open [Clients](https://console.cloud.google.com/auth/clients/create): type **Desktop app**, name `AidenHQ`, **Create**.
             7. {#paste} Copy the **Client ID** and **Client secret** it shows and enter them under **Paste the details**, then press **Connect**.
-  # The teammate page's "How to reach" card: an agent's own email address, set in google_agent_addresses.
   board.reach:
     - { id: google_address, label: Email, kind: address, setting: google_agent_addresses }
-  # The owner's day on Home (the board's own read, by id).
   board.reads:
     - { id: calendar_today, connection: google_workspace, tool: calendar_today }
   warehouse.sources:
@@ -101,38 +94,31 @@ connections:
     tools:
       read: [ calendar_list_events, calendar_today, calendar_search_events, calendar_get_event, calendar_find_occurrence, calendar_find_times, calendar_free_busy, calendar_check_times, drive_list_recent_files, drive_list_meeting_documents, drive_search_files, drive_read_file, gmail_search, gmail_read_thread, docs_read, sheets_read ]
       write: []
-      # Writes act as the owner on one account (`account`, default the primary): destructive, so only a grant naming one reaches
-      # it and every call is a record the AI reviewer decides first (floor 1), except gmail_label: upkeep of the owner's own
-      # labels (never system ones, never a new one; checked in code), which runs at once (Tier 0) like GitHub issue labels.
-      # Rules for agents: skills calendar-changes, gmail-writes and docs-writes.
+      # Writes act as the owner on one account (`account`, default the primary): destructive, so only a grant naming one reaches it and every call is a record the AI reviewer decides first (floor 1),
+      # except gmail_label: upkeep of the owner's own existing labels (checked in code), which runs at once (Tier 0). Rules for agents: skills calendar-changes, gmail-writes, docs-writes.
       destructive: [ calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond, gmail_draft, gmail_send, gmail_label, docs_write, sheets_write, slides_write ]
       unreviewed: [ gmail_label ]
     # The host's health probes (kernel/src/health.ts): one read each, as the narrowest agent granted the tool.
     health_probes:
       gmail: { tool: gmail_search, args: { query: "in:inbox", max_results: 1 } }
       calendar: { tool: calendar_list_events, args: { start: "2000-01-01T00:00:00Z", end: "2000-01-01T00:00:01Z", max_results: 1 } }
-    # The mail feed's events (kernel events.ts): one reader per connected mailbox (resource: its address; an agent's own address is
-    # `<account>:<address>`), `message` (data: automated, category, cc_only, from_owner), `calendar_reply` (an invitation's REPLY or
-    # COUNTER, read from its calendar part) and `label_change` (data: added, removed). A routine subscribes to a mailbox its agent's
-    # gmail_read_thread reaches. `reconcile`: the kernel asks this service to replay a gap (POST, { since, run }, with the connection's key).
+    # The mail feed's events (kernel events.ts), one reader per connected mailbox (resource: its address; an agent's own is `<account>:<address>`): `message` (data: automated, category, cc_only, from_owner),
+    # `calendar_reply` (an invitation's REPLY or COUNTER) and `label_change` (data: added, removed). A routine subscribes to a mailbox its agent's gmail_read_thread reaches.
+    # `reconcile`: the kernel asks this service to replay a gap (POST, { since, run }, with the connection's key).
     events: { resource: "account address", kinds: [ message, calendar_reply, label_change ], filter: [ kind, author, label, contains, bot, data.automated, data.method, data.from_owner ], reads: [ gmail_read_thread ], reconcile: http://google-workspace-mcp:8081/reconcile }
-# kernel.events: the mail feed stores each event (every message of a connected mailbox, its calendar replies and label changes, and mail to or
-# cc an agent's address) in a durable outbox file and posts it to the kernel's event log (POST /v1/events, in batches, removed once the
-# kernel answered; PUT /v1/events/scope names the mailboxes and addresses it covers) with this module's own token (google_token).
-# kernel.attest-owner: it marks which of the agent-address mail the owner sent (from_owner: the account's own sent mail that no agent
-# sent), so the owner's mail cc'ing an agent's address summons it.
+# kernel.events: the mail feed stores every event (messages of a connected mailbox, calendar replies, label changes, mail to or cc an agent's address) in a durable outbox file and posts it to the kernel's
+# event log (POST /v1/events in batches, removed once answered; PUT /v1/events/scope names the covered mailboxes) with google_token.
+# kernel.attest-owner: marks which agent-address mail the owner sent (from_owner), so the owner's mail cc'ing an agent's address summons it.
 roles:
   requests: [ kernel.events, kernel.attest-owner ]
-# The kernel's calls for an agent's email conversation (kernel/src/summon.ts): the thread, the reply prepared and frozen (recipients,
-# From, anchor), the reply sent as that address, and a no-op reaction.
+# The kernel's calls for an agent's email conversation (kernel/src/summon.ts): thread, frozen reply, send as that address, no-op reaction.
 summon:
   connection: google_workspace
   url: http://google-workspace-mcp:8081/summon
   auth: google_service_key
 settings:
-  # Agent email addresses: an address that lands in your Gmail and that you can send as (a Workspace alias or group, or a plus-address
-  # of your own) can be an agent's own. Each entry is { agent, address }; the mail feed reads mail to or cc it every 20 seconds and the agent
-  # replies from it (reply-all), after Gmail's send-as check. Empty: no agent has an address.
+  # Agent email addresses: an address landing in your Gmail that you can send as (a Workspace alias or group, or a plus-address) can be an agent's own. Each entry is { agent, address }; the mail feed reads
+  # mail to or cc it every 20 seconds and the agent replies from it (reply-all) after Gmail's send-as check. Empty: no agent has an address.
   google_agent_addresses:
     title: Agent email addresses
     type: array
@@ -158,8 +144,7 @@ secrets:
         public_client: true # a Desktop client's secret is not confidential (Google's definition), so the catalog may carry it
         pattern: '^GOCSPX-[A-Za-z0-9_-]{20,60}$'
         help: "Starts with GOCSPX-."
-  # Its own vault dir, read-write at /state: google_oauth.json, which a reconnect from the board (or google-auth.sh on the
-  # host) rewrites with the new refresh token; the service reloads on change.
+  # Its own vault dir, read-write at /state: google_oauth.json, rewritten by a board reconnect (or google-auth.sh on the host) with the new refresh token; the service reloads on change.
   state: true
 services:
   run:
@@ -170,17 +155,13 @@ services:
       state: /state
       env:
         GOOGLE_CREDENTIALS_FILE: /state/google_oauth.json
-        # The client pasted on the board; over the one in google_oauth.json when set.
         GOOGLE_CLIENT_ID_FILE: ${secrets.google_client_id}
         GOOGLE_CLIENT_SECRET_FILE: ${secrets.google_client_secret}
         MCP_TOKEN_FILE: ${secrets.google_service_key}
-        # The kernel's key to its sign-in endpoints (/auth/*: state per account and reconnecting one, the board's Connect
-        # Google through the kernel's /v1/signin).
+        # The kernel's key to its sign-in endpoints (/auth/*, the board's Connect Google via /v1/signin).
         GOOGLE_AUTH_TOKEN_FILE: ${secrets.google_auth_token}
         CALENDAR_ID: "${GOOGLE_CALENDAR_ID:-primary}"
-        # calendar_today's day is the owner's.
         OWNER_TIMEZONE: "${settings.timezone}"
-        # Agent email addresses (reach): the mail feed's list, and this module's own token at the kernel (events).
         AGENT_ADDRESSES: "${settings.google_agent_addresses}"
         MODULE_TOKEN_FILE: ${secrets.google_token}
         # Shared sources (src_docs): summaries go through the model gateway with the source writers' key, never OpenRouter's.

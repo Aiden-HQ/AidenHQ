@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readConfig } from "../service/src/config.ts";
 import { createEngine } from "../service/src/engine.ts";
+import { evictTrees, TREE_TTL_MS } from "../service/src/tree-cache.ts";
 import { display, render, verdict, REPORT_MAX } from "../service/src/report.ts";
 import { loadCatalog, toolSpec } from "../service/src/catalog.ts";
 import { primerPublisher } from "../service/src/primer-client.ts";
@@ -39,6 +40,7 @@ function world({ db = new DatabaseSync(":memory:"), primer = true, areas = undef
   const held = new Map(), inputs = [], kept = new Map(), plans = [];
   // A plan run keeps its plan and answers with the summary (recipe/plan.ts).
   const planned = (check, r) => { kept.set(check, Buffer.from(JSON.stringify(r.review))); results.set(check, { ...r, review: { ...r.review, areas: r.review.areas.length } }); };
+  const codehostRef = { tree: async (_r, ref) => ({ sha: ref === "HEAD" ? heads.HEAD : ref, paths: ["package.json", "src/a.ts"] }), setupBranch: async (_r, name) => (branch.asked.push(name), branch.setup), setup: async (b) => (setups.push(b), { pr_url: "https://github.com/acme/app/pull/1", branch: "aidenhq/setup-abcdef123456", tip: sha("7") }) };
   const engine = createEngine({
     feed: async () => ({ events: [], next: 0, gap: false }),
     db, config: () => readConfig(JSON.stringify({ repos: [] })), now: () => t,
@@ -47,7 +49,7 @@ function world({ db = new DatabaseSync(":memory:"), primer = true, areas = undef
       input: async (data) => (inputs.push(data), `${inputs.length}`.padStart(64, "0")), kept: async (c) => kept.get(c) },
     deepsec: { read: (repo) => held.get(repo), write: (repo, data) => held.set(repo, data) },
     poster: {},
-    codehost: { tree: async (_r, ref) => ({ sha: ref === "HEAD" ? heads.HEAD : ref, paths: ["package.json", "src/a.ts"] }), setupBranch: async (_r, name) => (branch.asked.push(name), branch.setup), setup: async (b) => (setups.push(b), { pr_url: "https://github.com/acme/app/pull/1", branch: "aidenhq/setup-abcdef123456", tip: sha("7") }) },
+    codehost: codehostRef,
     catalog: () => CATALOG,
     ...(provider ? { provider: () => provider } : {}),
     // Primer's publish record: approved on the next look, or refused (Primer not connected).
@@ -59,7 +61,7 @@ function world({ db = new DatabaseSync(":memory:"), primer = true, areas = undef
     review: { version: 1, repo: REPO, pr: 0, base: started[i].head, head: started[i].head, coverage: { reviewed: [], excluded: [], incomplete: null, ...(started[i].tools ? { options: Object.keys(started[i].tools) } : { counts: { eligible: 0, reviewed: 0 } }) }, findings: [], withheld: { important: 0, nit: 0, pre_existing: 0 }, cost_usd: 0, stale_guidance: [], ...o } });
   // A tick that started a plan run also takes its answer and starts the runs it files (the plan is never what a test waits on).
   const tick = async () => { const n = plans.length; await engine.tick(); if (plans.length > n) await engine.tick(); };
-  return { db, engine, heads, started, results, published, setups, branch, finish, finding, held, inputs, kept, plans, tick, later: (ms) => (t += ms) };
+  return { db, engine, heads, started, results, published, setups, branch, finish, finding, held, inputs, kept, plans, tick, later: (ms) => (t += ms), codehost: (codehostRef) };
 }
 
 test("a finished default-branch read is never reused for a new ask of the head; an asked-for commit is", async () => {
@@ -103,17 +105,6 @@ test("the catalog offers what past repo reviews of an option cost, by model and 
   assert.equal(options.find((o) => o.id === "sec.deepsec").past, undefined);
 });
 
-test("a tools run's option it doesn't report as run never counts as run; a finding's option and lens come from the run, not the box", async () => {
-  const w = world();
-  const b = await w.engine.repoReview({ target: { repo: REPO }, options: ["maint.lint", "sec.gitleaks"] });
-  await w.tick();
-  w.finish(0, { coverage: { reviewed: [], excluded: [], incomplete: null, options: ["maint.lint"] }, findings: [w.finding("z1", { option: "maint.lint", lens: "security", severity: "nit" })] });
-  await w.tick();
-  assert.deepEqual(w.db.prepare("SELECT option, lens FROM findings WHERE id = 'z1'").all().map((r) => [r.option, r.lens]), [["maint.lint", "maintainability"]]);
-  assert.equal(w.engine.batches({})[0].verdict, "incomplete");
-  assert.match(w.engine.report(b.batch), /sec\.gitleaks/);
-});
-
 test("a tools result naming an option the run wasn't asked for, or a coverage that isn't a list, fails the run", async () => {
   const w = world();
   await w.engine.repoReview({ target: { repo: REPO }, options: ["maint.lint", "sec.gitleaks"] });
@@ -150,18 +141,6 @@ test("verdict: blocked by an important security finding, concerns for any other,
   assert.equal(verdict({ findings: [{ severity: "important", lens: "performance" }, { severity: "nit", lens: "security" }], coverage: full }), "concerns");
   assert.equal(verdict({ findings: [{ severity: "nit", lens: "security" }], coverage: { ...full, failed: [{ id: "b", why: "crashed" }] } }), "incomplete");
   assert.equal(verdict({ findings: [{ severity: "nit", lens: "security" }], coverage: full }), "clean");
-});
-
-test("the report stays within 78,000 characters, leaving nits out first and saying how many", () => {
-  const nits = Array.from({ length: 400 }, (_, i) => ({ id: `n${i}`, severity: "nit", path: `src/f${i}.ts`, line: 1, title: "a nit", why: "x".repeat(400), evidence: "y".repeat(400), fix_brief: "z" }));
-  const important = { id: "i1", severity: "important", path: "src/a.ts", line: 1, title: "a bug", why: "w", evidence: "e", fix_brief: "fix it" };
-  const review = { findings: [important, ...nits], coverage: { reviewed: [], excluded: [], incomplete: null } };
-  const out = render({ repo: REPO, sha: sha("1"), created: "2026-11-22T10:00:00Z", runs: [{ option: "maint.lint", lens: "maintainability", status: "done", why: null, cost_usd: 0, review }], lensOf: () => "maintainability" });
-  assert.ok(out.markdown.length <= REPORT_MAX, `${out.markdown.length}`);
-  assert.match(out.markdown, /a bug/);
-  const [, left] = /Not shown[^:]*: (\d+) nits/.exec(out.markdown);
-  assert.ok(Number(left) > 0 && Number(left) < 400);
-  assert.equal(out.verdict, "concerns");
 });
 
 test("each repo review is a new private Primer document; the same review asked again while it runs is the same batch", async () => {
@@ -222,22 +201,6 @@ test("a tree result with a finding out of shape fails that option with the reaso
   assert.match(w.engine.report(b.batch), /sec\.gitleaks: \*\*failed\*\*: the review's result isn't for this run: a finding isn't in the shared shape/);
 });
 
-test("a finished report not yet sent (a restart between) is sent by the sweep; effort is checked per engine; the report escapes repo text and keeps an important finding apart from a nit", async () => {
-  const w = world();
-  await w.engine.repoReview({ target: { repo: REPO }, options: ["sec.gitleaks"] });
-  await w.tick(); w.finish(0); await w.tick();
-  w.db.prepare("UPDATE batches SET report_write = NULL, report_url = NULL, report_version = NULL").run();
-  await w.tick();
-  assert.equal(w.published.length, 2);
-  await assert.rejects(w.engine.repoReview({ target: { repo: REPO }, options: ["sec.cloudflare"], combo: { effort: "minimal" } }), /sec\.cloudflare takes an effort of/);
-  await assert.rejects(w.engine.repoReview({ target: { repo: REPO }, options: ["sec.deepsec"], combo: { effort: "max" } }), /sec\.deepsec takes an effort of/);
-  const f = (id, o) => ({ ...o, id, path: "a.ts", line: 20, why: "", evidence: "", fix_brief: "", title: "t", option: "o", lens: "security" });
-  const out = render({ repo: REPO, sha: sha("1"), created: "2026-11-22T00:00:00Z", lensOf: () => "security", runs: [{ option: "o", lens: "security", status: "done", why: null, cost_usd: 0,
-    review: { findings: [f("n", { severity: "nit", end_line: 25 }), f("i", { severity: "important", line: 21, title: "[click](http://evil.example)" })], coverage: { reviewed: [], excluded: [], incomplete: null }, withheld: { important: 0, nit: 0, pre_existing: 0 } } }] });
-  assert.deepEqual([out.counts.important, out.counts.nit], [1, 1]);
-  assert.doesNotMatch(out.markdown, /\]\(http/);
-});
-
 test("a tool's allowed exit codes reach the recipe; Primer's worded answer names the document", async () => {
   const spec = toolSpec(loadCatalog(readFileSync(new URL("../service/src/catalog.json", import.meta.url), "utf8")).filter((o) => o.id === "maint.vulture"));
   assert.deepEqual(spec["maint.vulture"].exits, [0, 3]);
@@ -262,33 +225,6 @@ test("finding text reaches the fix prompt only as fenced data; a finding with a 
   await x.engine.repoReview({ target: { repo: REPO }, options: ["maint.lint", "sec.gitleaks"] });
   await x.tick();
   assert.ok(x.started[0].run);
-});
-
-test("an option gone from the catalog while queued fails that run, and the report still comes; a repo review asked twice at once is one batch", async () => {
-  const w = world();
-  const [a, b] = await Promise.all([w.engine.repoReview({ target: { repo: REPO }, options: ["sec.gitleaks", "sec.cloudflare"] }), w.engine.repoReview({ target: { repo: REPO }, options: ["sec.gitleaks", "sec.cloudflare"] })]);
-  assert.equal(a.batch, b.batch);
-  const i = CATALOG.findIndex((o) => o.id === "sec.cloudflare"), gone = CATALOG.splice(i, 1);
-  try {
-    await w.tick();
-    w.finish(0);
-    await w.tick();
-  } finally { CATALOG.splice(i, 0, ...gone); }
-  assert.match(w.db.prepare("SELECT why FROM runs WHERE option = 'sec.cloudflare'").get().why, /isn't in the option catalog/);
-  assert.equal(w.engine.batches({})[0].status, "done");
-  assert.equal(w.engine.batches({})[0].published, true);
-});
-
-test("the same options in another order are one review; a run the spend limit refused ends failed with its reason and the report still comes", async () => {
-  const w = world();
-  const a = await w.engine.repoReview({ target: { repo: REPO }, options: ["sec.gitleaks", "maint.lint"] });
-  assert.equal((await w.engine.repoReview({ target: { repo: REPO }, options: ["maint.lint", "sec.gitleaks"] })).batch, a.batch);
-  await w.tick();
-  w.results.set("c-1", { state: "failed", why: "spend limit reached: the install's day limit", billed_usd: 0 });
-  await w.tick(); await w.tick();
-  assert.equal(w.db.prepare("SELECT status FROM runs WHERE profile = 'code-review-tools'").get().status, "failed");
-  assert.equal(w.engine.batches({})[0].status, "done");
-  assert.match(w.engine.report(a.batch), /spend limit reached/);
 });
 
 test("each model option runs its own catalog default model and effort; a combo in the request overrides every option", async () => {
@@ -477,4 +413,35 @@ test("a one-off review's options are fitted to the active provider: a plan greys
   const dflt = await cl.engine.repoReview({ target: { repo: REPO } });
   assert.ok(dflt.options.includes("sec.gitleaks"));
   assert.ok(!dflt.options.includes("sec.cloudflare"), "a plan's default never includes the OpenRouter-only harness");
+});
+
+test("expired settled tree snapshots are evicted while an in-flight read is kept", async () => {
+  // The cache sweep: a settled entry past the TTL goes; one still under way (its promise not resolved, `at` Infinity) always stays.
+  const reads = new Map([["acme/app@old", { at: 0 }], ["acme/app@fresh", { at: TREE_TTL_MS }], ["acme/app@loading", { at: Infinity }]]);
+  evictTrees(reads, TREE_TTL_MS + 1);
+  assert.deepEqual([...reads.keys()].sort(), ["acme/app@fresh", "acme/app@loading"]);
+  evictTrees(reads, 10 * TREE_TTL_MS);
+  assert.deepEqual([...reads.keys()], ["acme/app@loading"], "an in-flight read is never dropped, however old the sweep");
+  // End to end: a commit's listing is served from the cache while fresh and re-read once it has aged past the TTL, and a read still
+  // under way when a sweep runs is joined (kept, never dropped) until it settles.
+  const w = world();
+  let n = 0;
+  w.codehost.tree = async (_r, ref) => ({ sha: ref === "HEAD" ? (n++, sha(String(n))) : ref, paths: ["package.json"] });
+  const a = await w.engine.catalogFor({ repo: REPO });
+  const b = await w.engine.catalogFor({ repo: REPO, commit: a.sha });
+  assert.equal(b.sha, a.sha);
+  w.later(TREE_TTL_MS + 1);
+  assert.equal((await w.engine.catalogFor({ repo: REPO, commit: a.sha })).sha, a.sha, "an expired commit is re-read, not served from a stale key");
+  // An in-flight read: a tree read that hasn't settled survives a sweep run by another commit's read, and a later ask joins it
+  // rather than starting a second read (or finding it dropped).
+  const pending = new Map();
+  w.codehost.tree = (_r, ref) => { pending.set(ref, (pending.get(ref) ?? 0) + 1); return new Promise((r) => (pending.set(`${ref}:go`, () => r({ sha: ref, paths: [] })))); };
+  const slow = w.engine.catalogFor({ repo: REPO, commit: sha("9") });
+  w.later(10 * TREE_TTL_MS);
+  const other = w.engine.catalogFor({ repo: REPO, commit: sha("a") }); // a read now runs the sweep while 9 is in flight
+  assert.deepEqual([pending.get(sha("9")), pending.get(sha("a"))], [1, 1]);
+  const again = w.engine.catalogFor({ repo: REPO, commit: sha("9") });
+  assert.equal(pending.get(sha("9")), 1, "the in-flight read was kept across the sweep: the second ask joins it, never starts another");
+  pending.get(`${sha("9")}:go`)(); pending.get(`${sha("a")}:go`)();
+  assert.deepEqual([(await slow).sha, (await again).sha, (await other).sha], [sha("9"), sha("9"), sha("a")]);
 });

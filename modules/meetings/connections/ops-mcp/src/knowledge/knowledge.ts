@@ -8,7 +8,6 @@ import { resolveVaultPath, walkMarkdown } from "../util/paths.js";
 interface KnowledgeBaseInfo {
   name: string;
   description?: string;
-  /** How to read the base, from its agent skill (SKILL.md body). */
   guide?: string;
   documents: number;
 }
@@ -31,15 +30,10 @@ interface SearchHit {
 const MAX_DOC_BYTES = 512 * 1024;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
-/**
- * Read-only reference documentation mounted under `knowledge.root`, one folder per base (for
- * example the wallet-brain and aggbrain doc repositories). Bases are the folder's visible
- * subdirectories; reads are confined to .md files inside one base, hidden paths excluded.
- */
+/** Read-only reference documentation under `knowledge.root`, one folder per base (e.g. wallet-brain, aggbrain). Reads are confined to .md files inside one base, hidden paths excluded. */
 export class KnowledgeBases {
   constructor(private readonly cfg: Config["knowledge"]) {}
 
-  /** Names of the mounted bases, sorted. Empty when the root is missing. */
   names(): string[] {
     if (!existsSync(this.cfg.root)) return [];
     return readdirSync(this.cfg.root, { withFileTypes: true })
@@ -71,7 +65,6 @@ export class KnowledgeBases {
     });
   }
 
-  /** The base's README plus every document's title, status and summary from its frontmatter. */
   index(name: string): { base: string; readme?: string; documents: IndexEntry[] } {
     const dir = this.baseDir(name);
     const documents: IndexEntry[] = [];
@@ -84,10 +77,6 @@ export class KnowledgeBases {
     return { base: name, ...(readme ? { readme } : {}), documents };
   }
 
-  /**
-   * Case-insensitive search for documents containing every word of the query (in the path or
-   * the text), ranked by how often the words occur. One base, or all of them.
-   */
   search(query: string, base?: string, limit = this.cfg.max_search_results): SearchHit[] {
     const terms = [...new Set(query.toLowerCase().split(/\s+/).filter((t) => t.length >= 2))];
     if (!terms.length) throw new UserFacingError("Query too short", "bad_request");

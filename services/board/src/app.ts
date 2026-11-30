@@ -23,7 +23,7 @@ import { cachedActivity, lastRunsOf, liveRunsOf, makeRuns, pastRunsOf, type Live
 import { agentsView, roster, runTasks, workingOn, type RunContext, type TaskRef, type Working } from "./activity.js";
 import { type TimeFormat, timeFormatOf } from "./clock.js";
 import { OwnerWordsSchema, ROUTINE_PREFIX, RecurringSchema, change as recurringChange_, changeRecurring, exclusive, readyKey, recurringView, withLabel } from "./recurring.js";
-import { findSchedule } from "./schedule.js";
+import { findSchedule } from "@aidenhq/sdk/schedule";
 import { ScheduleSchema, scheduleMove } from "./scheduled-moves.js";
 import { moveStale, staleTasks } from "./stale.js";
 import { grantsTable as grantsReader } from "./grants.js";

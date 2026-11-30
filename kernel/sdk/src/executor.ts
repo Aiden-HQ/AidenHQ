@@ -22,6 +22,8 @@ export type ReviewContext = {
   /** A product pin move's roll-up (apply-tier.ts productCommits): commits already on main, never the change under review; its own field so change text can't pass for it. */
   productCommits?: string; files?: { list: { name: string; text?: string; note?: string }[]; leftOut: string[]; changed?: { path: string; add?: number; del?: number }[] }; sources?: { where: string; records: Record<string, unknown>[] };
   /** The task's other PRs merged into the change's base: `files` its own, `changed` those the base changed again since (undefined: not read). */
+  /** A merge's member-authored PR text (title, body, commit messages): the member's own words, read as a stated reason beside the request chain. */
+  memberText?: string;
   siblings?: { repo: string; number: number; base: string; mergeCommit: string; files?: string[]; changed?: string[] }[] };
 export interface ExecuteRequest {
   id: string; kind: string; args: any; digest: string; idempotency_key: string;

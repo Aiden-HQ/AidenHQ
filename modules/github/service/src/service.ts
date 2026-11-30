@@ -183,7 +183,12 @@ const PENDING = "ship-enqueue-pending:";
 
 export function createService(o: Options) {
   const log = o.log ?? (() => {});
-  const remote = o.remoteUrl ?? ((slug: string) => `https://github.com/${slug}.git`);
+  // Each remote URL a push names, back to its repo: a push that lands is announced (git below).
+  const remotes = new Map<string, string>();
+  const remote = (slug: string) => { const url = (o.remoteUrl ?? ((s: string) => `https://github.com/${s}.git`))(slug); remotes.set(url, slug); return url; };
+  // The change feed (feed.ts, started by main.ts): the train's product tip comes from its snapshot, and every branch this process
+  // moves is announced through it at once.
+  let feed: Pick<Feed, "tip" | "moved" | "merged"> | undefined;
   mkdirSync(o.cacheDir, { recursive: true });
   // The only git config any command here reads: safe.directory for workspaces another uid owns, nothing that runs a program.
   const gitconfig = join(o.cacheDir, "gitconfig");
@@ -192,7 +197,11 @@ export function createService(o: Options) {
   async function git(dir: string, args: string[], token?: string): Promise<string> {
     const env = token ? { ...ENV, AIDENHQ_GIT_TOKEN: token } : ENV;
     const full = [...SAFE_GIT_ARGS, ...(token ? CREDENTIAL_ARGS : []), "--git-dir", dir, ...args];
-    return (await run("git", full, { env, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
+    const out = (await run("git", full, { env, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
+    // A push that landed (`… <remote> <sha>:refs/heads/<branch>`, the one form pushed here) moved that branch on GitHub.
+    const spec = args[0] === "push" ? /^([0-9a-f]{40}):refs\/heads\/(.+)$/.exec(args.at(-1) ?? "") : null, slug = remotes.get(args.at(-2) ?? "");
+    if (spec && slug) feed?.moved(slug, spec[2]!, spec[1]!);
+    return out;
   }
   /**
    * The same clone, read for tree data: git's own bytes, never trimmed (a tree path may start with whitespace).
@@ -257,10 +266,14 @@ export function createService(o: Options) {
     }
     return dir;
   }
-  /** A branch (name) or commit (sha) of the repo on GitHub, fetched into the cache at refs/remote/<name>: { dir, ref, sha }. */
+  /**
+   * A branch (name) or commit (sha) of the repo on GitHub, fetched into the cache: { dir, ref, sha }. The ref is keyed by a
+   * digest, not the name: `release` and `release/v2` are both valid branches and git cannot hold `refs/remote/release` beside
+   * `refs/remote/release/v2` (the stale parent would keep the child from being written).
+   */
   async function fetchRemote(s: ReturnType<typeof slugOf>, name: string, kind: "github" | "ws" = "github") {
     const dir = await cache(s, kind);
-    const ref = `refs/remote/${name}`;
+    const ref = `refs/remote/${createHash("sha256").update(name).digest("hex")}`;
     // git says only "Repository not found" for every refusal: the API's answer names the cause (an org's OAuth App
     // restriction or SSO, a stale sign-in) as a typed need, and tells the owner.
     await git(dir, ["fetch", "--quiet", "--no-tags", remote(s.slug), `+${/^[0-9a-f]{40}$/.test(name) ? name : `refs/heads/${name}`}:${ref}`], await token())
@@ -313,25 +326,28 @@ export function createService(o: Options) {
    * - "free": no open PR on it, the ordinary first publish.
    * - "refused": a PR on it belongs to another task still open, a PR on it is recorded to nobody, or an owner cannot be read.
    *   Never a guess: a failed read is "refused", so an unreachable kernel never hands a branch over.
-   * The unit is one base: the open PRs from this head into the same base (the first one's) are what a push rewrites. A sibling
-   * into another base is a different proposal, so it neither blocks this one nor is taken over with it.
-   * `base` is that base ref: the change is reviewed against the base the PR actually targets, not today's default branch (a PR into
-   * a release or a former default branch is still that PR).
+   * The unit is the head ref, not one base: the push moves `refs/heads/<branch>`, so every open PR on it advances together, into
+   * every base it targets. A sibling into another base is a different proposal the reviewer did not read, but it is still rewritten
+   * by this push, so it is gated too: one a live other task owns refuses the publish (open that task's PR from its own head branch
+   * instead), the one bound here is what the change is reviewed against, and a handoff takes all of them over together.
+   * `base` is the base the change is reviewed against: the PR's own, not today's default branch (a PR into a release or a former
+   * default branch is still that PR). Which PR is bound is `openOrUpdatePr`'s: an already-owned one, or the default-base one.
    */
-  async function ownershipOf(s: { slug: string; org: string }, branch: string, task: string): Promise<{ state: "own" | "handoff" | "free" | "refused"; base?: string }> {
+  async function ownershipOf(s: { slug: string; org: string }, branch: string, task: string, def: string): Promise<{ state: "own" | "handoff" | "free" | "refused"; base?: string }> {
     const all = await api("GET", `/repos/${s.slug}/pulls?state=open&head=${encodeURIComponent(`${s.org}:${branch}`)}`).catch(() => undefined);
     if (!Array.isArray(all)) return { state: "refused" };
     if (!all.length) return { state: "free" };
-    const at = String(all[0].base?.ref ?? "");
-    const open = all.filter((p: { base?: { ref?: string } }) => String(p.base?.ref ?? "") === at);
-    // Every open PR into it is this task's, or none are: one a live other task owns is never force-pushed by this one.
-    const owners = open.map((p: { html_url?: string }) => prTasks()[String(p.html_url ?? "").toLowerCase()]?.task ?? "").filter(Boolean) as string[];
-    if (owners.length !== open.length) return { state: "refused" }; // an open PR on it that nobody here opened: not this task's to take
+    // Every open PR the push rewrites, whatever base it targets: one a live other task owns is never force-pushed by this one.
+    const owners = all.map((p: { html_url?: string }) => prTasks()[String(p.html_url ?? "").toLowerCase()]?.task ?? "").filter(Boolean) as string[];
+    if (owners.length !== all.length) return { state: "refused" }; // an open PR on it that nobody here opened: not this task's to take
     const status = async (t: string) => {
       const r = await kernel("GET", `/v1/work?task=${encodeURIComponent(t)}`).catch(() => undefined);
       const v = (r as { status?: unknown } | undefined)?.status;
       return typeof v === "string" ? v : undefined;
     };
+    // The base the change is reviewed against: the PR openOrUpdatePr binds (an already-owned one, whatever base it targets), and
+    // every PR here is recorded by the check above, so it is the first. A handoff is a PR of this branch, so it takes that one over.
+    const at = String(all[0].base?.ref ?? def);
     // Every owner is this task, and it is open: its own PR. (A closed task cannot claim work back.)
     if (owners.every((t) => t === task)) return (await status(task)) ? { state: "own", base: at || undefined } : { state: "refused" };
     if (owners.some((t) => t === task)) return { state: "refused" }; // some its own, some another's: one push would rewrite both
@@ -347,10 +363,11 @@ export function createService(o: Options) {
    * Record `task` as the task of every open PR `branch` stands on (notePrTask): a push-only handoff's ownership write, so the PR
    * watch works the handed-over PR for its successor. Run under the branch lock with the push that precedes it.
    */
-  async function adoptPrs(s: { slug: string; org: string }, branch: string, task: string, base: string) {
+  async function adoptPrs(s: { slug: string; org: string }, branch: string, task: string) {
     const open = await api("GET", `/repos/${s.slug}/pulls?state=open&head=${encodeURIComponent(`${s.org}:${branch}`)}`);
-    // Only the same-base PRs a push rewrites: a sibling into another base is not this publish's to take over.
-    for (const p of Array.isArray(open) ? open : []) if (p?.html_url && String(p.base?.ref ?? base) === base) notePrTask(o.cacheDir, String(p.html_url), { task, branch });
+    // Every open PR from this head: the push moved the shared head ref, so a sibling into another base advanced too and belongs to
+    // the task whose commits it now carries. The handoff gate (ownershipOf) already required every one of them to be closed-owner.
+    for (const p of Array.isArray(open) ? open : []) if (p?.html_url) notePrTask(o.cacheDir, String(p.html_url), { task, branch });
   }
 
   /**
@@ -438,6 +455,19 @@ export function createService(o: Options) {
    * The verified state plan.ts tiers a request on (its `s`) and the card's facts (target, sentence, the diff the reviewer
    * reads): read from the workspace, the cache and GitHub, never the args.
    */
+  /**
+   * A repo member's own PR body for the reviewer: their stated reason, bound to the files that PR changes. Never the title (an
+   * agent's github.retitle changes it under the member's name) nor commit messages (any contributor may write them). Each entry
+   * is at most 3,000 characters, which the reviewer's MAX_MEMBER_TEXT covers for a whole 30-PR batch.
+   */
+  async function memberTextOf(slug: string, number: number, pr: any, files: string[] = []): Promise<string | undefined> {
+    if ((await flow.kindOf(pr.user?.login, pr.author_association, slug, { number, body: String(pr.body ?? "") })) !== "owner") return undefined;
+    // Whole paths only, in order, up to a budget: the rest are counted, never cut mid-name.
+    const named: string[] = [];
+    for (const f of files) if (named.join(", ").length + f.length < 1200) named.push(f); else break;
+    const list = named.join(", ") + (files.length > named.length ? `, and ${files.length - named.length} more files` : "");
+    return `${slug}#${number} by ${String(pr.user?.login ?? "")}, which changes only: ${list}\n\n${String(pr.body ?? "").slice(0, 2000)}`;
+  }
   async function stateFor(kind: string, a: any, requester?: PlanRequest["requester"], task?: string) {
     // The Platform Engineer's line: a requester holding the platform-engineer role (the kernel's record of who asked, never the
     // args); it may push to any branch, others to their own task's (plan.ts branch-namespace).
@@ -504,7 +534,7 @@ export function createService(o: Options) {
       return { ...(kind.endsWith(".retitle") ? { from: String(pr.title ?? "") } : {}), state: { ...base, prs: [{ repo: s.slug, number: n, head: pr.head?.sha, base: pr.base?.sha, headMatches: pr.head?.sha === a.head, checks: kind.endsWith(".enqueue") ? await checksAt(s, String(pr.head?.sha)) : [], ship, ...(files ? { files } : {}),
         // A product enqueue takes the product merge's eligibility: ci-required green and code review's pass on this head.
         ...(kind.endsWith(".enqueue") && same(s.slug, o.productRepo) ? { verdict: await o.reviewGate(s.slug, n, String(pr.head?.sha), { base: String(pr.base?.ref ?? ""), association: String(pr.author_association ?? "") }) } : {}),
-        ownHead: pushedHeads().includes(pushedKey(s.slug, String(pr.head?.sha))) }] }, facts: { target: url, sentence: `${what} (generation ${a.generation}).`, diff } };
+        ownHead: pushedHeads().includes(pushedKey(s.slug, String(pr.head?.sha))) }] }, facts: { target: url, sentence: `${what} (generation ${a.generation}).`, diff }, ...(kind.endsWith(".enqueue") && diff ? { memberText: await memberTextOf(s.slug, n, pr, files ?? []) } : {}) };
     }
     // What the reviewer reads beside the diff (review): each changed file at the reviewed head, and the PR's Evidence section.
     const reads: { name: string; read: () => Promise<string> }[] = [];
@@ -521,6 +551,7 @@ export function createService(o: Options) {
       const prs = [];
       const changed: Changed[] = [];
       let diff = "";
+      const memberText: string[] = [];
       for (const p of a.prs ?? []) {
         const s = slugOf(p.repo);
         const pr = await api("GET", `/repos/${s.slug}/pulls/${Number(p.number)}`);
@@ -538,6 +569,8 @@ export function createService(o: Options) {
           files = (await git(head.dir, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", mb || EMPTY_TREE, head.sha])).split("\0").filter(Boolean);
           for (const f of files) reads.push({ name: `${s.slug} ${f}`, read: () => git(head.dir, ["show", `${head.sha}:${f}`]) });
           bases.push({ repo: s.slug, base: String(pr.base?.ref ?? ""), read: (path) => git(into.dir, ["show", `${into.sha}:${path}`]), dir: into.dir, tip: into.sha });
+          const said = await memberTextOf(s.slug, Number(p.number), pr, files ?? []);
+          if (said) memberText.push(said);
         }
         own.add(`${s.slug.toLowerCase()}#${Number(p.number)}`);
         if (merge && byShip && a.generation === undefined && typeof p.head === "string") noteShipMerge(mergeKey(s.slug, Number(p.number), p.head));
@@ -553,7 +586,7 @@ export function createService(o: Options) {
       const urls = prs.map((p) => `https://github.com/${p.repo}/pull/${p.number}`).join(", ");
       // The task a merge is for: the one that opened its PRs (pr-tasks.json), as the flow facts name it.
       const task = prs.map((p) => prTasks()[`https://github.com/${p.repo}/pull/${p.number}`.toLowerCase()]?.task).find(Boolean);
-      return { state: { ...base, prs }, facts: { target: urls, sentence: `${merge ? "Merge" : "Close"} ${urls}${merge ? " at its approved head, once its checks are green" : ""}.`, diff: diff.trim() }, reads, changed, bases, own, task };
+      return { state: { ...base, prs }, facts: { target: urls, sentence: `${merge ? "Merge" : "Close"} ${urls}${merge ? " at its approved head, once its checks are green" : ""}.`, diff: diff.trim() }, reads, changed, bases, own, task, memberText: memberText.join("\n\n") };
     }
     const branches = [];
     const heads: Record<string, string | null> = {};
@@ -575,7 +608,7 @@ export function createService(o: Options) {
       // first publish. Elsewhere -- an agents-org branch, a platform engineer, a ship push onto an adopted PR -- the publish is the
       // one it had, and no PR is read.
       const gated = !onto && !base.requester.platform && namespaced(s.slug, { agentsOrg: o.fleetOrg, productRepo: o.productRepo });
-      const { state: ownership, base: prBase } = gated ? await ownershipOf(s, b.branch, base.workspace) : { state: "own" as const, base: undefined };
+      const { state: ownership, base: prBase } = gated ? await ownershipOf(s, b.branch, base.workspace, def) : { state: "own" as const, base: undefined };
       // Refused here as well as under the branch lock: the plan is what the reviewer reads, and a branch this task may not push (a
       // PR another live task owns, one nobody here opened, or ownership that could not be read) must never reach a filed card.
       if (ownership === "refused") throw fail(409, `\`${b.branch}\` isn't this task's branch: name it \`agent/${base.workspace}/<topic>\` and publish again`);
@@ -583,8 +616,8 @@ export function createService(o: Options) {
       // the same change, into the base the executor updates. A branch with no PR of this task's targets the default, as before --
       // so the base the plan binds is the one the push produces, in every case.
       const target = prBase && prBase !== def ? prBase : def;
-      // The ref `fetchRemote` wrote (`refs/remote/<name>`), or "" when the base could not be fetched: the branch is then diffed against
-      // the empty tree, exactly as a repo with no base is.
+      // The ref `fetchRemote` wrote (refs/remote/<digest of the name>), or "" when the base could not be fetched: the branch is then
+      // diffed against the empty tree, exactly as a repo with no base is.
       const baseRef = await fetchRemote(s, target, "ws").then((r) => r.ref, () => "");
       const tip = baseRef ? await git(dir, ["rev-parse", "--verify", `${baseRef}^{commit}`]).catch(() => "") : "";
       const empty = !tip;
@@ -646,7 +679,7 @@ export function createService(o: Options) {
   const executor: Executor = {
     async plan(req: PlanRequest) {
       if (req.kind.endsWith(".setup")) return setupWrite.plan(api, req.args, (text) => (ownRepo(String(req.args?.repo), o.fleetOrg, o.productRepo) ? undefined : leakIn(text)));
-      const { state, facts, reads, changed, bases, heads, own, task, from } = (await stateFor(req.kind, req.args ?? {}, req.requester, req.task)) as Awaited<ReturnType<typeof stateFor>> & { reads?: { name: string; read: () => Promise<string> }[]; changed?: Changed[]; bases?: Base[]; heads?: Record<string, string | null>; own?: Set<string>; task?: string; from?: string };
+      const { state, facts, reads, changed, bases, heads, own, task, from, memberText } = (await stateFor(req.kind, req.args ?? {}, req.requester, req.task)) as Awaited<ReturnType<typeof stateFor>> & { memberText?: string; reads?: { name: string; read: () => Promise<string> }[]; changed?: Changed[]; bases?: Base[]; heads?: Record<string, string | null>; own?: Set<string>; task?: string; from?: string };
       // The head each published branch had when this plan read it rides in the record's own args: the kernel stores the plan's
       // args (never the caller's) and its digest covers them, so a card can only ever rewrite the branch from the head it was
       // filed at -- and a later plan of the same request, at a head that has moved, is its own record instead of widening this
@@ -668,7 +701,7 @@ export function createService(o: Options) {
       const sources = req.revalidate ? undefined : await readCardSourceExceptions(bases ?? [], (repo: string, base: string) => bases!.find((b) => b.repo === repo && b.base === base)!.read(SOURCE_EXCEPTIONS_FILE));
       // The task's other PRs already merged into these bases; a read that fails leaves them out, never the plan.
       const siblings = req.revalidate || !bases?.length ? [] : await readSiblings({ candidates: candidatesOf(prTasks(), task, own), bases, pr: async (repo: string, n: number) => api("GET", `/repos/${repo}/pulls/${n}`), git }).catch((e: Error) => (log("siblings unread", { err: String(e.message ?? e).slice(0, 200) }), []));
-      const out = req.revalidate || (!reads?.length && !changed?.length && !sources && !siblings.length) ? planned : { ...planned, review: { ...(reads?.length || changed?.length ? { files: { ...(reads?.length ? await readFiles(reads) : { list: [], leftOut: [] }), ...(changed?.length ? { changed } : {}) } } : {}), ...(sources ? { sources } : {}), ...(siblings.length ? { siblings } : {}) } };
+      const out = req.revalidate || (!reads?.length && !changed?.length && !sources && !siblings.length && !memberText) ? planned : { ...planned, review: { ...(reads?.length || changed?.length ? { files: { ...(reads?.length ? await readFiles(reads) : { list: [], leftOut: [] }), ...(changed?.length ? { changed } : {}) } } : {}), ...(sources ? { sources } : {}), ...(siblings.length ? { siblings } : {}), ...(memberText ? { memberText } : {}) } };
       return out;
     },
     async execute(rec) {
@@ -695,7 +728,7 @@ export function createService(o: Options) {
    * one is not what was reviewed). Both filters are GitHub's, so paging can't hide it. Run under the branch lock with the push that
    * precedes it, so the ownership it records (notePrTask) is never seen lagging the ref it describes.
    */
-  async function openOrUpdatePr(s: ReturnType<typeof slugOf>, b: { branch: string }, def: string, rec: { kind: string; args: any }, sha: string, objects: string[], done: string[], targetBase: string, byOwner: boolean, pushedBy: string) {
+  async function openOrUpdatePr(s: ReturnType<typeof slugOf>, b: { branch: string }, def: string, rec: { kind: string; args: any }, sha: string, objects: string[], done: string[], targetBase: string, byOwner: boolean, handoff: boolean, pushedBy: string) {
     const a = rec.args ?? {};
     const ref = (slug: string) => `github:${slug.toLowerCase()}`;
     // The PR this publish is for, whatever base it targets: an already-owned one (recorded to this task, or the cancelled task's it
@@ -733,11 +766,13 @@ export function createService(o: Options) {
     // The head GitHub holds, by its full sha: a merge names exactly that head (`aidenhq merge <PR> <head>`), never the box's commit.
     done.push(`${pr.html_url ?? `${s.slug}#${pr.number}`} at \`${sha}\``);
     if (pr.number && !open[0]) objects.push(`${ref(s.slug)}#${Number(pr.number)}`); // ours only when this write opened it
-    // Ownership moves to this task for every open PR from this head into the *same* base, not only the one bound above: two such
-    // PRs (a publish into a changed default branch opens a second) advance together with this push, so leaving one recorded to the
-    // old owner would meet the next publish as mixed ownership and refuse it. A sibling into another base is a different
-    // proposal whose diff was not what the reviewer read, so it stays where it is.
-    for (const p of onBranch as { html_url?: string; base?: { ref?: string } }[]) if (p?.html_url && String(p.base?.ref ?? def) === targetBase) notePrTask(o.cacheDir, String(p.html_url), { task: a.workspace, branch: b.branch });
+    // Ownership moves to this task for every open PR from this head, not only the one bound above: the push moves the shared head
+    // ref, so every PR on it advances together, whatever base it targets. Leaving a sibling recorded to an old owner would meet the
+    // next publish as mixed ownership and refuse it, or -- a cancelled opener's sibling -- leave a shipped PR looking unowned by the
+    // task that now carries its commits. A sibling into another base is a different proposal, so it is never edited here; only its
+    // ownership follows the head. A handoff takes all of them over; an ordinary own publish records the same-base ones it planned,
+    // and a sibling into another base it does not own is refused above, so only same-base PRs can reach this loop then.
+    for (const p of onBranch as { html_url?: string; base?: { ref?: string } }[]) if (p?.html_url && (handoff || String(p.base?.ref ?? def) === targetBase)) notePrTask(o.cacheDir, String(p.html_url), { task: a.workspace, branch: b.branch });
     if (!pr.number) return;
     // A hold is the stop label every automatic merge respects (merge-gate decide, ship's rounds): put on with this write, and lifted
     // by the next publish without `hold`, but only when it was this path that put it on (a person's label stays).
@@ -809,7 +844,7 @@ export function createService(o: Options) {
           await withBranch(s.slug, b.branch, async () => {
             // "free" is the ordinary first publish of this task's own branch; "own" a PR recorded to this task; "handoff" the
             // cancelled or done task's PR a successor finishes; anything else is refused before anything is pushed.
-            const { state: ownership, base: prBase } = gatedOwnership ? await ownershipOf(s, b.branch, a.workspace) : { state: "own" as const, base: undefined };
+            const { state: ownership, base: prBase } = gatedOwnership ? await ownershipOf(s, b.branch, a.workspace, def) : { state: "own" as const, base: undefined };
             if (ownership === "refused") throw fail(409, `\`${b.branch}\` isn't this task's branch: name it \`agent/${a.workspace}/<topic>\` and publish again`);
             if (ownership === "free" && !b.branch.startsWith(`agent/${a.workspace}/`)) throw fail(409, `\`${b.branch}\` isn't this task's branch: name it \`agent/${a.workspace}/<topic>\` and publish again`);
             const handoff = ownership === "handoff";
@@ -900,11 +935,11 @@ export function createService(o: Options) {
               objects.push(`${ref(s.slug)}@${b.sha}`);
             }
             try {
-              if (action === "pr") await openOrUpdatePr(s, b, def, rec, sha, objects, done, base0, gatedOwnership && (ownership === "own" || handoff), (await pusher.identity()).login);
+              if (action === "pr") await openOrUpdatePr(s, b, def, rec, sha, objects, done, base0, gatedOwnership && (ownership === "own" || handoff), handoff, (await pusher.identity()).login);
               else {
                 // A push-only handoff still takes the PR over: notePrTask is what the watcher reads for the PR's task, so without it a
                 // successor's push would leave the PR looking cancelled and unworked. Any open PR on the branch moves to this task.
-                if (handoff) await adoptPrs(s, b.branch, a.workspace, base0);
+                if (handoff) await adoptPrs(s, b.branch, a.workspace);
                 done.push(`${s.slug} ${b.branch} at \`${sha}\``);
               }
             } catch (e) {
@@ -1280,6 +1315,8 @@ export function createService(o: Options) {
   }
   /** Where a signed write lands: `url` names it in outcomes (the PR, or the repo and branch), `publish` a task publish (its refusal is the task's, not ship's). */
   type At = { s: ReturnType<typeof slugOf>; url: string; into: string; ref: string; dir: string; publish?: boolean; /** The write attempt's push actor: every commit and ref write of it. */ actor: Actor };
+  /** A signed write that moved its branch to `r.sha`: announced through the change feed at once (feed.ts moved). */
+  const announced = <T extends { sha: string }>(at: At, r: T): T => (feed?.moved(at.into, at.ref, r.sha), r);
   /** The branch's ref read now: its full sha, or "" where GitHub didn't answer it. */
   const tipOf = async (at: At) => { const now = await gh("GET", refPath(at.into, at.ref)).catch(() => undefined); return now && now.status < 300 ? String(now.body?.object?.sha ?? "") : ""; };
   /** A GitHub answer that is no answer (a 5xx, a rate limit): the write fails as an error and is asked again, never a refusal held for a person. */
@@ -1303,7 +1340,7 @@ export function createService(o: Options) {
     const made = r.body?.data?.createCommitOnBranch?.commit;
     if (r.status < 300 && !r.body?.errors?.length && made?.oid) {
       if (made.tree?.oid !== want) return { text: refusedPush(at, `GitHub's commit holds tree \`${String(made.tree?.oid).slice(0, 12)}\`, not git's \`${want.slice(0, 12)}\` (a file mode its signed commits don't keep)`, String(made.oid)) };
-      return { sha: String(made.oid) };
+      return announced(at, { sha: String(made.oid) });
     }
     const why = String((r.body?.errors ?? []).map((e: { message?: unknown }) => String(e?.message ?? "")).filter(Boolean).join("; ") || r.body?.message || `HTTP ${r.status}`);
     if (workflowRefusal(why)) await needWorkflow();
@@ -1401,7 +1438,7 @@ export function createService(o: Options) {
     // A lost answer is read back from the branch: at the merge, it landed; still at the head, the error stands; else someone moved it.
     const settle = async (e: unknown): Promise<{ sha: string } | { text: string }> => {
       const tip = await tipOf(at);
-      if (tip === sha) return { sha };
+      if (tip === sha) return announced(at, { sha });
       if (!tip || tip === m.head) throw e;
       return { text: refusedPush(at, `GitHub didn't answer moving the branch (${String((e as Error)?.message ?? e).slice(0, 150)}), and it is now at \`${tip.slice(0, 12)}\``, tip) };
     };
@@ -1410,13 +1447,13 @@ export function createService(o: Options) {
       r = await at.actor.mutate("UPDATE_REFS", { input: { repositoryId: repo.body.node_id, refUpdates: [{ name: `refs/heads/${at.ref}`, beforeOid: m.head, afterOid: sha }] } });
     } catch (e) { return settle(e); }
     const errors = (r.body?.errors ?? []) as { message?: unknown; type?: unknown }[];
-    if (r.status < 300 && !errors.length && r.body?.data?.updateRefs) return { sha };
+    if (r.status < 300 && !errors.length && r.body?.data?.updateRefs) return announced(at, { sha });
     const why = String(errors.map((e) => String(e?.message ?? "")).filter(Boolean).join("; ") || r.body?.message || `HTTP ${r.status}`);
     if (workflowRefusal(why)) await needWorkflow();
     if (unanswered(r.status, why) || errors.some((e) => e?.type === "RATE_LIMITED") || (!errors.length && r.status < 300)) return settle(fail(502, `GitHub didn't answer moving ${at.url}'s branch: ${why.slice(0, 200)}`));
     // A ref update GitHub refused: a push in between (the branch isn't at the head), else its own reason (a rule).
     const tip = await tipOf(at);
-    if (tip === sha) return { sha };
+    if (tip === sha) return announced(at, { sha });
     if (tip && tip !== m.head) return { text: `ship-head-moved: ${at.url} moved while writing (it is at \`${tip.slice(0, 12)}\`, not \`${m.head.slice(0, 12)}\`): nothing was pushed; read it again.` };
     if (!tip) throw fail(502, `GitHub refused moving ${at.url}'s branch and its head couldn't be read: ${why.slice(0, 200)}`);
     return { text: refusedPush(at, `GitHub refused moving the branch to the merge: ${why}`) };
@@ -1956,7 +1993,7 @@ export function createService(o: Options) {
   const merges = createMerges({
     ship: o.ship, approvals: (repo: string, n: number) => appApprovals.of(repo, n), actorFor: (repo: string) => actorOn(repo, "merge"), actorByKey: (key: string) => access.actorByKey(key),
     bot: async () => (await o.app?.identity())?.login,
-    flow, taskOf: (repo, n) => flow.taskOf(repo, n),
+    flow, taskOf: (repo, n) => flow.taskOf(repo, n), merged: (repo, n, head, sha, at) => feed?.merged(repo, n, head, sha, at),
     taskStatus: async (task) => String(((await kernel("GET", `/v1/work?task=${encodeURIComponent(task)}`)) as { status?: unknown })?.status ?? "") || null,
     // A task's id from its identifier: the kernel's work read resolves it by its jobs, which carry the id.
     taskIdOf: async (identifier) => {
@@ -2340,8 +2377,6 @@ export function createService(o: Options) {
     });
     return { sha };
   }
-  // The change feed (feed.ts, started by main.ts): the train's product tip comes from its snapshot.
-  let feed: Pick<Feed, "tip"> | undefined;
   // The train lands the bump through GitHub: an instance repo on this server (local/…, codehost-local's) is not its to move.
   const train = o.productRepo && o.instanceRepo && slugOf(o.instanceRepo).org.toLowerCase() !== LOCAL_ORG ? createReleaseTrain({
     dir: join(o.cacheDir, "release"), productRepo: o.productRepo, instanceRepo: o.instanceRepo, windowMinutes: 60, kernel, log, now: o.now, connected: () => access.connected(),
@@ -2433,7 +2468,7 @@ export function createService(o: Options) {
     startReleases: () => train?.start(),
     train, managedRepos: () => (access.connected() ? managedRepos() : Promise.resolve([] as string[])),
     /** The change feed this service's train reads its product tip from. */
-    useFeed: (f: Pick<Feed, "tip">) => { feed = f; },
+    useFeed: (f: Pick<Feed, "tip" | "moved" | "merged">) => { feed = f; },
     /** Held writes run once GitHub is connected again: checked every 30 s. */
     startHeld: () => { const t = setInterval(() => void stepHeld(), 30_000); t.unref?.(); return () => clearInterval(t); },
     stepHeld,

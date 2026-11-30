@@ -16,19 +16,16 @@ import type { Match, Store } from "./store.ts";
 export const LEARN_RUN = 20, LEARN_WINDOW_MS = 14 * 864e5, CANCEL_WINDOW_MS = 48 * 3600_000;
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 
-/** A narrow key (`<connection>|author|<x>` or `<connection>|resource|<x>`) as a rule's match. */
 export function matchOf(key: string): Match {
   const [connection, field, ...rest] = key.split("|");
   const v = rest.join("|");
   return field === "author" ? { connection: connection!, author: [v] } : { connection: connection!, resource: [v] };
 }
-/** The rule action an outcome becomes; an alert or a note is never learned. */
 const STALE_PROPOSAL_MS = 24 * 3600_000;
 const actionOf = (outcome: string) => (outcome === "nothing" ? "drop" : outcome === "owner" ? "route:owner" : outcome.startsWith("agent:") ? `route:${outcome.slice(6)}` : undefined);
 
 export type RuleArgs = { key: string; name?: string; match: Match; action: string; evidence: { at: string; kind: string; from: string; text: string }[] };
 
-/** The keys due a proposal now: LEARN_RUN identical decisions in a row, after the last dropped proposal, no owner rule, no open one. */
 export function dueProposals(store: Store, now: number): RuleArgs[] {
   const q = (sql: string) => store.db.prepare(sql);
   const keys = q("SELECT DISTINCT key FROM decisions WHERE at >= ?").all(now - LEARN_WINDOW_MS) as { key: string }[];
@@ -49,14 +46,12 @@ export function dueProposals(store: Store, now: number): RuleArgs[] {
       const e = JSON.parse(row.refs);
       return [{ at: String(e.at ?? ""), kind: String(e.kind), from: String(e.author_name ?? e.author ?? ""), text: String(e.text ?? "").slice(0, 200) }];
     });
-    // The name a person reads for the key (the sender's or the channel's), from the items it learned from.
     const name = last.map((d) => q("SELECT refs FROM pending WHERE id = ?").get(d.item) as { refs: string } | undefined).flatMap((r) => (r ? keysOf(JSON.parse(r.refs)) : [])).find((k) => k.key === key)?.name;
     out.push({ key, ...(name ? { name } : {}), match: matchOf(key), action, evidence });
   }
   return out;
 }
 
-/** Files each due proposal as an `intake.rule` write on Intake's quiet holder task (a reviewed write needs a task). */
 export async function proposeLearned(kernel: Kernel, store: Store, now: number, holder: () => Promise<string>, log: Log): Promise<number> {
   let n = 0;
   for (const args of dueProposals(store, now)) {
@@ -69,10 +64,7 @@ export async function proposeLearned(kernel: Kernel, store: Store, now: number, 
   return n;
 }
 
-/**
- * Adds an owner rule (a correction or the page's "Never show me this"). The latest word on a key wins: any learned rule and any
- * earlier owner rule on the same key go.
- */
+/** Adds an owner rule: the latest word on a key wins, so any learned rule and earlier owner rule on it go. */
 export function ownerRule(store: Store, r: { key: string; action: string; source: string; name?: string | null }, now: number): number {
   return store.tx(() => {
     for (const x of store.db.prepare("SELECT id FROM rules WHERE origin IN ('learned', 'owner') AND key = ? AND source != ?").all(r.key, r.source) as { id: number }[]) store.dropRule(x.id);
@@ -82,7 +74,6 @@ export function ownerRule(store: Store, r: { key: string; action: string; source
 
 const ACTION = /^(drop|note|leave|route:owner|route:[a-z0-9][a-z0-9-]{0,40})$/;
 
-/** The `intake.rule` executor (executor@1): plan checks and describes the rule; execute activates it on a finished approval. */
 export function ruleExecutor(store: Store, now: () => number): Executor {
   const check = (a: RuleArgs) => {
     if (!a || typeof a.key !== "string" || !/^[\w.-]+\|(author|resource)\|.{1,200}$/.test(a.key) || !ACTION.test(String(a.action))) throw Object.assign(new Error("a rule is { key: <connection>|author|resource|<value>, action, evidence }"), { code: "bad_rule" });
@@ -129,11 +120,7 @@ export function ruleExecutor(store: Store, now: () => number): Executor {
 
 type Fact = { seq: number; type: string; task: string | null; actor?: string; at?: string; data?: Record<string, unknown> };
 
-/**
- * Reads the fact log after Intake's cursor (GET /v1/facts: seq, type, task) and, for a status or assignee change on a task one
- * of Intake's conversations points at, its full fact (GET /v1/flow?task=: actor and data). A close marks the task closed; the
- * owner's cancel soon after filing and the owner's reassign to an agent become owner rules on the item's sender.
- */
+/** Reads the fact log after Intake's cursor and, for a status or assignee change on a task one of Intake's conversations points at, its full fact (GET /v1/flow?task=). A close marks the task closed; the owner's cancel soon after filing and the owner's reassign to an agent become owner rules on the item's sender. */
 export async function corrections(kernel: Kernel, store: Store, now: number, log: Log): Promise<number> {
   const since = store.get("facts");
   if (since === undefined) { store.set("facts", String((await kernel.call("GET", "/v1/facts")).tail)); return 0; }

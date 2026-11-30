@@ -1,23 +1,14 @@
-// The one transport to a server (spec §4): one SSH connection per run, a key named from the map, a pinned host key, batch mode
-// and fixed timeouts. Nothing here is a command the caller wrote: the only things that ever run on a host are the argument lists
-// this module builds (apt.ts), and every one of them is a fixed argv with values this module validated.
-//
-// A key is held only at connect time: its text is written to a mode-0600 file inside the container's tmpfs, named on the ssh
-// command line by path (never by value), and unlinked in a finally. It is never logged, never returned by a tool, never put in a
-// record or a status row, and every error string this file produces is scrubbed of it.
+// The one transport to a server (spec §4): one SSH connection per run, a key named from the map, a pinned host key, batch mode and fixed timeouts. Nothing a caller wrote runs on a host: only the fixed
+// argument lists this module builds (apt.ts) with validated values.
+// A key is held only at connect time: written to a mode-0600 file in the container's tmpfs, named on the ssh command line by path (never value), unlinked in a finally; never logged, returned or recorded, and every error string is scrubbed of it.
 import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-/**
- * The bounds §4 states: connect 15 s, a read command 120 s, the install 1500 s, the reboot wait 900 s. `lock` is the longer bound a
- * call that may wait on the dpkg lock needs: §11.9 lets `flock` and apt's own `DPkg::Lock::Timeout=600` wait 600 s, so the outer
- * SSH deadline must outlast that wait or a patch would be killed for a lock it was told to wait out.
- */
+/** The bounds §4 states: connect 15 s, read 120 s, install 1500 s, reboot wait 900 s. `lock` is for a call that may wait on the dpkg lock: it must outlast `flock` and apt's `DPkg::Lock::Timeout=600` or a patch would be killed for a lock it was told to wait out (§11.9). */
 export const TIMEOUTS = { connect: 15, read: 120_000, lock: 660_000, install: 1_500_000, reboot: 900_000 };
 
-/** A host key that is not the pinned one. The run stops and only the owner's explicit reset re-pins it (§10). */
 export class HostKeyChanged extends Error {
   readonly machine: string;
   readonly expected: string;
@@ -32,7 +23,6 @@ export class HostKeyChanged extends Error {
   }
 }
 
-/** The map's shape (`servers_keys`): key name -> { private_key }. Read fresh on every use; never written here. */
 export type Keys = Record<string, { private_key?: string } | undefined>;
 
 export function readKeys(file: string | undefined): Keys {
@@ -45,10 +35,7 @@ export function readKeys(file: string | undefined): Keys {
   }
 }
 
-/**
- * Removes every trace of a secret from a string: the whole value, and each of its non-trivial lines. Used on every message this
- * file throws, on the command's stderr, and on an assertion failure, so a key that reached a shell error is still not recorded.
- */
+/** Removes every trace of a secret from a string (the whole value and each non-trivial line); applied to every thrown message, stderr and assertion failure. */
 export function scrub(text: string, ...secrets: (string | undefined)[]): string {
   let out = String(text ?? "");
   for (const s of secrets) {
@@ -68,39 +55,25 @@ export interface SshMachine {
   expected_fingerprint: string;
 }
 
-/** How a run reaches a host: the machine, its key's text, where its pin lives, and the binary (a test replaces it). */
 export interface Transport {
   config: { stateDir: string; tmpDir?: string; sshBin?: string; keygenBin?: string; env?: NodeJS.ProcessEnv };
 }
 
 export type ExecResult = { code: number; stdout: string; stderr: string };
 
-/**
- * What a command word may hold: a package name=version, a path, a number, a flag. Never a quote, `;`, `$`, `|`, `` ` ``, `&`, `<`,
- * `>`, a newline or a space, so no word can end a command or start a second one however it was built. `~` and `:` are the
- * Debian version separators (`1.2-1~deb12u1`, `1:2.3`), and the patch schema permits both.
- */
+/** What a command word may hold: a package name=version, a path, a number, a flag. Never a quote, `;`, `$`, `|`, backtick, `&`, `<`, `>`, newline or space, so no word can end a command or start a second. `~` and `:` are Debian version separators (`1.2-1~deb12u1`, `1:2.3`). */
 const SAFE_WORD = /^[A-Za-z0-9_@%+=:,.~\/\[\]{}-]+$/;
 /** One word for the host's shell: a word with a shell-special character (`~`, `[`, `{`) is single-quoted (no quotes can reach here, so no escaping). */
 const quote = (a: string) => (/^[A-Za-z0-9_@%+=:,.\/-]+$/.test(a) ? a : `'${a}'`);
 
-/** Whether one word may be sent to a host: the module's own values only (a package name=version, a path, a number, a flag). */
 export const commandWordOk = (a: string) => SAFE_WORD.test(a);
 
-/**
- * The words as the host's shell receives them: each quoted, in order. ssh joins the words of its command into one line with single
- * spaces, so `quoteWords(argv).join(" ")` is exactly what the host's shell parses. The live smoke test (test/live-apt.test.ts) runs
- * that line, which is how it proves the words reach apt intact without a key or a real host.
- */
+/** The words as the host's shell receives them: ssh joins them with single spaces, so `quoteWords(argv).join(" ")` is what the host parses (test/live-apt.test.ts runs that line). */
 export const quoteWords = (argv: string[]) => argv.map(quote);
 
 const HOST_KEY_CHANGED = /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/i;
 
-/**
- * The key a host presents right now, read *without* authenticating: ssh does its key exchange and records the host key before any
- * user authentication, and `PreferredAuthentications=none` stops it there, so a private key is never offered to a host whose key
- * has not been checked yet (§4, §10). No `-i` is passed at all: the scan holds no key material.
- */
+/** The key a host presents, read *without* authenticating: ssh records the host key before user authentication and `PreferredAuthentications=none` stops there, so a private key is never offered to an unchecked host (§4, §10). No `-i`: the scan holds no key. */
 function scanPresented(
   t: Transport, machine: SshMachine,
   base: (strict: "accept-new" | "yes", pinFile: string, withKey: boolean) => string[],
@@ -122,7 +95,6 @@ function scanPresented(
   })();
 }
 
-/** `ssh-keygen -l -E sha256` over a known_hosts file: the fingerprints it holds. */
 function fingerprintsOf(t: Transport, file: string): Promise<string[]> {
   try { if (statSync(file).size === 0) return Promise.resolve([]); } catch { return Promise.resolve([]); }
   return new Promise((resolve) => {
@@ -134,10 +106,7 @@ function fingerprintsOf(t: Transport, file: string): Promise<string[]> {
   });
 }
 
-/**
- * The fingerprints a host presents right now, without authenticating (§10's re-pin reads this before it writes anything). The
- * caller compares them with the fingerprint the owner was shown; nothing is pinned here.
- */
+/** The fingerprints a host presents, without authenticating (§10 re-pin reads this before writing); nothing is pinned here. */
 export async function presentedKey(t: Transport, machine: SshMachine): Promise<string[]> {
   const base = (strict: "accept-new" | "yes", pinFile: string, withKey: boolean) => {
     const args = [
@@ -162,11 +131,7 @@ export async function presentedKey(t: Transport, machine: SshMachine): Promise<s
   return seen.fingerprints;
 }
 
-/**
- * The owner's re-pin (§10): the host's key as it presents it right now, written to `<stateDir>/known_hosts/<machine>`. The expected
- * fingerprint — the one the owner was shown — must be among the keys the host presents, or nothing is written at all (a stale click
- * cannot pin a third key). No key material is involved: the scan holds no key.
- */
+/** The owner's re-pin (§10): the host's key as presented now, written to `<stateDir>/known_hosts/<machine>`. The fingerprint the owner was shown must be among the presented keys or nothing is written (a stale click cannot pin a third key). */
 export async function repin(t: Transport, machine: SshMachine, expected: string): Promise<{ fingerprint: string }> {
   const base = (strict: "accept-new" | "yes", pinFile: string) => [
     "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
@@ -204,19 +169,14 @@ export async function repin(t: Transport, machine: SshMachine, expected: string)
   }
 }
 
-/** One connection to one machine, opened for one run and closed at the end. */
 export class Connection {
   private keyFile: string | null = null;
   private dir: string | null = null;
   private closed = false;
   readonly machine: SshMachine;
   private readonly t: Transport;
-  /** Where the machine's pin lives, as the settings name it (what a re-pin writes). */
   readonly pinFile: string;
-  /**
-   * The pin this run verified, copied once at open. Every later command in this run checks against *this* file, so an owner's
-   * re-pin mid-run — a different host behind the same name — cannot move the trust anchor under a write already in flight (§4).
-   */
+  /** The pin this run verified, copied once at open: every later command checks this file, so an owner's re-pin mid-run cannot move the trust anchor under a write in flight (§4). */
   private runPin: string | null = null;
   private readonly secret: string;
 
@@ -229,11 +189,7 @@ export class Connection {
     this.pinFile = join(t.config.stateDir, "known_hosts", machine.name);
   }
 
-  /**
-   * Where a machine's SSH target is spelled: always user@address with -p port, never parsed out of a string. An IPv6 literal is
-   * passed bare: the port is its own flag, and ssh does not strip brackets from a `user@[addr]` destination (it would try to
-   * resolve the brackets themselves).
-   */
+  /** Always user@address with -p port, never parsed from a string. An IPv6 literal is passed bare: ssh does not strip brackets from `user@[addr]` and would resolve them literally. */
   private target(): string {
     const a = this.machine.address.startsWith("[") && this.machine.address.endsWith("]") ? this.machine.address.slice(1, -1) : this.machine.address;
     return `${this.machine.user}@${a}`;
@@ -253,7 +209,6 @@ export class Connection {
     return args;
   }
 
-  /** Writes the key for this one connection (0600, in the tmpfs), and returns its path. */
   private writeKey(): string {
     const tmp = this.t.config.tmpDir ?? tmpdir();
     const dir = mkdtempSync(join(tmp, "sm-"));
@@ -281,21 +236,17 @@ export class Connection {
     });
   }
 
-  /** Runs the local ssh-keygen over a known_hosts file: the fingerprints it holds, as SHA256 strings. */
   private async fingerprints(file: string): Promise<string[]> {
     try { if (statSync(file).size === 0) return []; } catch { return []; }
     const r = await this.spawnKeygen(["-l", "-E", "sha256", "-f", file]);
     if (r.code !== 0) return [];
-    // `<bits> SHA256:… <comment> (<type>)`, one line per key.
     return r.stdout.split("\n").flatMap((l) => { const m = /\b(SHA256:[A-Za-z0-9+/]{43})\b/.exec(l); return m ? [m[1]!] : []; });
   }
 
-  /** The fingerprints already pinned for this machine (empty for a machine nobody has connected to yet). */
   private pinned(): Promise<string[]> {
     return this.fingerprints(this.pinFile);
   }
 
-  /** The key the host presents right now, read without a key at all (§4, §10). */
   private presented(): Promise<{ fingerprints: string[]; knownHosts: string }> {
     return scanPresented(this.t, this.machine, this.baseArgs.bind(this), this.spawnRun.bind(this));
   }
@@ -312,12 +263,9 @@ export class Connection {
   }
 
   /**
-   * Opens the connection, and decides the host key before anything runs or authenticates (§4, §10):
-   *   - the first connection records what the host presents (trust-on-first-use, stated plainly in the spec) — unless the entry
-   *     names an `expected_fingerprint`, which must match or the run refuses with nothing pinned;
-   *   - a machine already pinned must present one of its pinned keys, or the run refuses and the owner's reset is the only way on.
-   * The presented key is read before authentication (PreferredAuthentications=none), so a key the owner did not expect is never
-   * authenticated against, and a refusal names the key the host actually presented.
+   * Opens the connection, deciding the host key before anything runs or authenticates (§4, §10): the first connection records what the host presents (trust-on-first-use) unless the entry names an
+   * `expected_fingerprint`, which must match or the run refuses with nothing pinned; a pinned machine must present a pinned key or the run refuses and only the owner's reset helps.
+   * The key is read before authentication, so an unexpected key is never authenticated against and a refusal names the key presented.
    */
   async open(): Promise<{ fingerprint: string; firstPinned: boolean }> {
     mkdirSync(dirname(this.pinFile), { recursive: true, mode: 0o700 });
@@ -325,13 +273,10 @@ export class Connection {
     const seen = await this.presented();
     const presented = seen.fingerprints;
     if (!presented.length) throw new Error(`${this.machine.name}: unreachable (the host presented no host key)`);
-    // The key is written only once the host key is known to be the one expected: it is never on a command line for a host whose
-    // identity has not been checked.
+    // The key is written only once the host key is known to be the expected one: never on a command line for an unchecked host.
     this.writeKey();
     const first = before.length === 0;
-    // `expected_fingerprint` is the owner's check on the *first* connection (§4: "when it does, the first connection must match it");
-    // once a key is pinned, that pin is the authority. Otherwise a rotated key the owner re-pinned (§10) could never connect again,
-    // because the module cannot rewrite a setting only the owner writes.
+    // `expected_fingerprint` checks only the *first* connection (§4); once pinned, the pin is the authority, or a rotated key the owner re-pinned (§10) could never connect (the module cannot rewrite an owner-only setting).
     if ((first && this.machine.expected_fingerprint) || !first) {
       const expected = first && this.machine.expected_fingerprint ? [this.machine.expected_fingerprint] : before;
       if (!presented.some((f) => expected.includes(f))) {
@@ -345,7 +290,6 @@ export class Connection {
       writeFileSync(this.pinFile, seen.knownHosts, { mode: 0o600 });
       if (!(await this.pinned()).length) throw new Error(`${this.machine.name}: could not pin the host key: nothing ran`);
     }
-    // Freeze the pin this run verified: every command below it checks this copy, never the live file a re-pin could rewrite.
     this.runPin = this.freezePin();
     const r = await this.spawnRun([...this.baseArgs("yes"), this.target(), "true"], TIMEOUTS.connect * 1000);
     if (r.code !== 0) {
@@ -357,11 +301,7 @@ export class Connection {
     return { fingerprint: (after.length ? after : presented).join(", "), firstPinned: first };
   }
 
-  /**
-   * A private copy of the pin as this run checked it, in the run's own 0700 directory (written beside the key's file, and unlinked
-   * with it). A pin file that is empty or unreadable leaves the copy empty, and the next command then fails its host-key check —
-   * nothing at all is trusted where the pin could not be frozen.
-   */
+  /** A private copy of the pin as this run checked it, in the run's 0700 directory, unlinked with the key. An empty or unreadable pin leaves an empty copy, so the next command fails its host-key check: nothing is trusted that could not be frozen. */
   private freezePin(): string {
     if (!this.dir) throw new Error("the connection's directory is missing");
     const copy = join(this.dir, "known_hosts");
@@ -369,7 +309,6 @@ export class Connection {
     return copy;
   }
 
-  /** A plain failure's one-line reason, scrubbed: the readout never quotes a shell's page of output. */
   private reason(msg: string): string {
     const line = msg.split("\n").map((l) => l.trim()).find(Boolean) ?? "the connection failed";
     if (/Permission denied/i.test(line)) return "login refused (the key is not accepted for that user)";
@@ -378,11 +317,7 @@ export class Connection {
     return line.slice(0, 300);
   }
 
-  /**
-   * Runs one fixed argv on the host and returns its output; the timeout is the caller's bound (§4). ssh hands its command words to
-   * the host's shell, so every word is checked against a narrow charset (this module's own values: package names, versions, paths)
-   * and the whole command is refused if any word falls outside it. No word a request wrote ever reaches here.
-   */
+  /** Runs one fixed argv and returns its output; the timeout is the caller's bound (§4). ssh hands the words to the host's shell, so every word is checked against a narrow charset and the command is refused if any falls outside. */
   async exec(argv: string[], timeoutMs = TIMEOUTS.read): Promise<ExecResult> {
     if (!this.keyFile) throw new Error("the connection was not opened");
     for (const a of argv) if (!commandWordOk(a)) throw new Error(`${this.machine.name}: refused a command word outside the allowed characters`);
@@ -391,13 +326,7 @@ export class Connection {
     return { code: r.code, stdout: r.stdout, stderr: scrub(r.stderr, this.secret) };
   }
 
-  /**
-   * Runs one fixed argv and returns its exit status instead of throwing: a read that answers yes or no by exit code (a file's
-   * presence, whether a unit is enabled) is not a failure when it answers no. Same word check as `exec`.
-   *
-   * ssh itself exits 255 when the connection or the session fails, so 255 is rethrown as a failure: a dropped connection must not
-   * read as "the file is not there" (which would say a reboot is not needed on a host nobody could reach).
-   */
+  /** Like `exec` but returns the exit status instead of throwing (a yes/no read by exit code). ssh exits 255 when the connection fails, so 255 is rethrown: a dropped connection must not read as "file not there" (a reboot "not needed" on an unreachable host). */
   async probe(argv: string[], timeoutMs = TIMEOUTS.read): Promise<ExecResult> {
     if (!this.keyFile) throw new Error("the connection was not opened");
     for (const a of argv) if (!commandWordOk(a)) throw new Error(`${this.machine.name}: refused a command word outside the allowed characters`);
@@ -406,7 +335,6 @@ export class Connection {
     return { code: r.code, stdout: scrub(r.stdout, this.secret), stderr: scrub(r.stderr, this.secret) };
   }
 
-  /** Unlinks the key's file and its directory. Safe to call twice; a run always calls it in a finally. */
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -417,7 +345,6 @@ export class Connection {
   }
 }
 
-/** Opens one connection for one run, and closes it whatever happens: one connection per run, never pooled (§4). */
 export async function withConnection<T>(t: Transport, machine: SshMachine, keys: Keys, fn: (c: Connection, pin: { fingerprint: string; firstPinned: boolean }) => Promise<T>): Promise<T> {
   const c = new Connection(machine, t, keys);
   try {

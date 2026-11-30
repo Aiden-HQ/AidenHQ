@@ -4,14 +4,12 @@
 // connector's own Primer identity), wakes that agent's task with a fixed notice naming only ids and whether the author is the
 // owner (never a name or the body: the agent reads them through the fenced Primer tools). Dispatch delivers the notice into the
 // agent's live run, or starts the next.
-//
 // - Who: the connector's identity comes from Primer once (GET /api/me). The owner is the person its agent identity acts via
 //   (viaUserId, self-host); "by the owner" in a notice is set here in code, by author id. In connect mode the connector signs
 //   in as the owner, so its tools' comments (any agent's) carry the owner's id: every author there is "someone else".
 // - Coalesced: after a wake, more comments and edits on that document within COALESCE_MS wake nobody (a burst is one wake);
 //   the agent's next version or reply on the document ends that, and whatever arrived meanwhile and is still unaddressed gets
 //   one wake then. An owner's comment always wakes: its notice is the only place that says it is the owner's.
-//
 // - Echo: the connector acts as the owner in Primer, so its own replies arrive as comments too. Every connector write runs
 //   through guard(), which records the comment ids its receipt names; events are held while a write is in flight (the event
 //   can beat the receipt), then checked against those ids. Never by author.
@@ -26,14 +24,10 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
 export interface Owner { task: string; agent: string }
 export interface Kernel {
-  /** POST /v1/wakes {task, text}: {posted} or {closed} for a done or cancelled task. */
   wake(task: string, text: string): Promise<{ posted?: boolean; closed?: boolean }>;
-  /** POST /v1/tasks: a task for an agent (by id), idempotent by source. */
   file(b: { title: string; description: string; agent: string; source: string; parent?: string }): Promise<{ id: string; identifier?: string }>;
 }
-/** Per document. threads: a pending comment's thread; woken: when its last wake went (ms); quiet: what arrived after it unwoken. */
 interface DocState { pending: string[]; batches: { version?: string; comments: string[] }[]; revisions?: number; threads?: Record<string, string>; woken?: number; quiet?: string[] }
-/** The connector's Primer identity: its own user id, and the owner's (the person its agent identity acts via; none in connect mode). */
 interface Identity { self: string; owner?: string; agent: boolean }
 interface State { cursor?: string; created: string[]; processed: string[]; docs: Record<string, DocState> }
 type Log = (msg: string, f?: Record<string, unknown>) => void;
@@ -43,13 +37,10 @@ const ID = /^[\w:.-]{1,200}$/;
 const KEEP = 5000; // ids remembered (created, processed): far more than a stream replays
 // Primer's reads (main.ts PRIMER_READ): they run unguarded, so a read's comment ids are never taken for the connector's own.
 const READ = /^primer_(whoami|resolve_url|get_|list_|find_)/;
-/** A kernel answer that will never change on a retry (a deleted task, a paused agent): skipped loudly, never replayed. */
 const permanent = (e: unknown) => [400, 403, 404, 409, 422].includes(Number((e as { status?: number }).status));
 const id = (v: unknown) => (typeof v === "string" && ID.test(v) ? v : undefined);
-/** A burst of comments and edits on one document within this of its last wake is one wake. */
 export const COALESCE_MS = 5 * 60_000;
 
-/** The comment ids a write's receipt names (JSON anywhere in the text: comment_id / commentId, or a reply's {comment: {id}}). */
 export function createdIds(text: string): string[] {
   const out = new Set<string>();
   const walk = (v: unknown, key = ""): void => {
@@ -66,7 +57,6 @@ export function createdIds(text: string): string[] {
 }
 
 const by = (owner: boolean) => (owner ? "by the owner" : "by someone else");
-/** The fixed notices: ids and authorship only. */
 export const notice = (doc: string, thread: string | undefined, comment: string, pending: number, owner = false) =>
   `New comment ${by(owner)} on Primer document ${doc} (thread ${thread ?? "unknown"}, comment ${comment}; ${pending} comment${pending === 1 ? "" : "s"} not yet addressed). Read the open threads with the Primer tools and handle them as the primer-docs skill says.`;
 export const editNotice = (doc: string, version: string, owner: boolean) =>
@@ -75,12 +65,9 @@ const followUp = (doc: string, pending: number) =>
   `More happened on Primer document ${doc} since your last wake (${pending} comment${pending === 1 ? "" : "s"} not yet addressed, or direct edits). Read it and its open threads and handle them as the primer-docs skill says.`;
 
 export function createSubscriber(o: {
-  /** Primer's origin (self-hosted http://primer-server:3000, or the hosted MCP address's origin). */
   primer: string;
-  /** The connector's sign-in to Primer (the service token, or the owner's OAuth); throws while there is none. */
   headers: () => Promise<Record<string, string>>;
   kernel: Kernel;
-  /** The ownership map (publish receipts): who published a document, on which task; a Revisions task becomes its owner. */
   owner: (documentId: string) => Owner | undefined;
   recordOwner: (documentId: string, owner: Owner) => void;
   stateFile: string;
@@ -98,7 +85,6 @@ export function createSubscriber(o: {
     renameSync(`${o.stateFile}.tmp`, o.stateFile);
   };
   const doc = (d: string) => (st.docs[d] ??= { pending: [], batches: [] });
-  /** The connector's identity, read once (retried on the next event while Primer doesn't answer). */
   let me: Identity | undefined;
   async function identity(): Promise<Identity | undefined> {
     if (me) return me;
@@ -114,11 +100,7 @@ export function createSubscriber(o: {
   let drained: (() => void)[] = [];
   const idle = () => (inflight ? new Promise<void>((r) => drained.push(r)) : Promise.resolve());
 
-  /**
-   * Runs one connector write (a version, a thread reply). Events wait until it returns; the comment ids its receipt names are
-   * the connector's own. A version (primer_add_version with documentId) covers the comments pending when it started, a reply
-   * its thread's; either ends the document's coalescing, and what arrived unwoken meanwhile and is still pending wakes once.
-   */
+  /** Runs one connector write (a version, a thread reply): events wait until it returns, and the comment ids its receipt names are the connector's own. A version covers the comments pending when it started, a reply its thread's; either ends the document's coalescing, and what arrived unwoken meanwhile and is still pending wakes once. */
   async function guard<T extends { text: string; isError?: boolean }>(tool: string, args: Record<string, unknown>, run: () => Promise<T>, document?: string): Promise<T> {
     if (READ.test(tool)) return run();
     const d = document ?? (typeof args.documentId === "string" ? args.documentId : undefined);
@@ -153,11 +135,7 @@ export function createSubscriber(o: {
     }
   }
 
-  /**
-   * The document's task is closed: one new "Revisions" task for its agent, which becomes the document's owner in the map (so
-   * the agent's versions and replies there are its own, and the next comment wakes it). Numbered, so a closed Revisions task
-   * gets a fresh one rather than the same closed task back from the kernel's idempotency.
-   */
+  /** The document's task is closed: one new numbered "Revisions" task for its agent (a fresh one rather than the closed task back from the kernel's idempotency), which becomes the document's owner in the map so the agent's versions and replies there are its own and the next comment wakes it. */
   async function revisions(d: string, own: Owner): Promise<string> {
     const s = doc(d);
     const n = s.revisions == null ? 0 : s.revisions + 1;
@@ -178,7 +156,6 @@ export function createSubscriber(o: {
     return t.id;
   }
 
-  /** Wakes the document's owning task with a notice (a closed task gets a Revisions task); returns the task woken. */
   async function wake(d: string, text: string): Promise<string | undefined> {
     const own = o.owner(d);
     if (!own) return undefined;
@@ -194,10 +171,8 @@ export function createSubscriber(o: {
     return target;
   }
 
-  /** Whether a wake on this document went out recently and nothing the agent did since ended it. */
   const coalescing = (s: DocState) => s.woken !== undefined && now() - s.woken < COALESCE_MS;
 
-  /** One primer.comment.created: at most one wake, none for the connector's own comment or an unmapped document. */
   async function comment(p: Record<string, unknown>) {
     const d = id(p.document_id), c = id(p.comment_id), thread = id(p.thread_id);
     if (!d || !c) return;
@@ -217,7 +192,6 @@ export function createSubscriber(o: {
     o.log(target ? "comment wake" : "comment coalesced", { document: d, thread, comment: c, task: target });
   }
 
-  /** One primer.version.published: an automatic checkpoint of people's live edits wakes like a comment; the connector's own never. */
   async function version(p: Record<string, unknown>) {
     const d = id(p.document_id), v = id(p.version_id);
     if (!d || !v || p.automatic !== true) return;
@@ -236,14 +210,12 @@ export function createSubscriber(o: {
     o.log(target ? "edit wake" : "edit coalesced", { document: d, version: v, task: target });
   }
 
-  /** Handles one stream event (exported for the stream loop and tests); the cursor moves only after it. */
   async function handle(ev: { id?: string; type: string; data: Record<string, unknown> }) {
     if (ev.type === "primer.comment.created") await comment(ev.data);
     if (ev.type === "primer.version.published") await version(ev.data);
     if (ev.id) { st.cursor = ev.id; save(); }
   }
 
-  /** The SSE loop: reconnects with backoff (a Primer without the stream, 404, waits quietly); stops on stop(). */
   let stopped = false, ctl: AbortController | undefined;
   async function run() {
     let wait = 1000;
@@ -276,7 +248,6 @@ export function createSubscriber(o: {
   return { guard, handle, run, stop: () => { stopped = true; ctl?.abort(); }, state: () => st };
 }
 
-/** Server-sent events from a response body: {id, event, data} per blank-line-terminated block. */
 export async function* sse(body: ReadableStream<Uint8Array>): AsyncGenerator<{ id?: string; event?: string; data: string }> {
   const dec = new TextDecoder();
   let buf = "";

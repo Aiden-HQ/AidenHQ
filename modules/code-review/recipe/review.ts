@@ -41,7 +41,8 @@ import { pathToFileURL } from "node:url";
 import { atReviewer } from "./code-review.ts";
 import { answer, brief, cap, DESIGN_NOTE, clean, downgrade, fence, SCENARIO, SEVERITIES, scenarioOf, scrub } from "./brief.ts";
 import type { Cleaned, Excluded, Placed, Severity } from "./brief.ts";
-import { checklistText, matchChecklist } from "./review-checklist.ts";
+import { checklistText, gitPath, globRe, matchChecklist } from "./review-checklist.ts";
+import type { ChecklistItem } from "./review-checklist.ts";
 import { changed, generatedRules, guidePaths, place, scope } from "./scope.ts";
 import type { Changed } from "./scope.ts";
 import { asker, comboProblem, plan, runEngine } from "./engines.ts";
@@ -194,6 +195,36 @@ export function history(ws: string, out: string, spec: Spec, paths?: string[]) {
 }
 
 /**
+ * The base's checklist items a change triggers, matched over `git diff from HEAD` for `paths`. The diff only feeds that match, so
+ * it is skipped when no item can match a path of the change, and it is read in batches of paths whose arguments stay well inside
+ * the OS argv limit: a whole-repo review's tens of thousands of paths in one `git diff` would throw `E2BIG` before a finder starts.
+ */
+export function checklistDiff(git: Git, from: string, paths: string[], all: ChecklistItem[]) {
+  // Only items that can match a file of the change: one with no path glob or line regex applies to any changed file, and one
+  // whose globs match none of the change's paths never can. No candidate (or no changed file) reads no diff at all.
+  const items = all.filter((i) => {
+    const globs = i.trigger?.paths ?? [];
+    if (!globs.length) return true;
+    return globs.some((g) => { const re = globRe(g); return paths.some((p) => re.test(p)); });
+  });
+  if (!items.length || !paths.length) return [];
+  // 256 KB of argv (the 2 MB Linux limit with room to spare) and at most 1,000 paths a batch, counted in UTF-8 bytes.
+  const MAX = 256 * 1024, COUNT = 1000, batches: string[][] = [];
+  let size = 0;
+  for (const path of paths) {
+    const arg = Buffer.byteLength(`:(literal)${path}`) + 1;
+    if (!batches.length || size + arg > MAX || batches.at(-1)!.length >= COUNT) (batches.push([]), (size = 0));
+    (batches.at(-1)!.push(path), (size += arg));
+  }
+  const matched = new Set<string>();
+  for (const batch of batches) {
+    const diff = git(["diff", "--no-ext-diff", "--no-textconv", "--no-color", from, "HEAD", "--", ...batch.map((p) => `:(literal)${p}`)]);
+    for (const item of matchChecklist(items, diff)) matched.add(item.id);
+  }
+  return items.filter((i) => matched.has(i.id));
+}
+
+/**
  * The reviewed files whose diff no finder read to its end. Code pages the whole diff and each file's as the diff tool does: a
  * file counts as read when some finder fetched every page of its own diff, or every page of the whole diff its lines are on.
  * A finder that never looked can't make a review clean.
@@ -214,7 +245,15 @@ export function unreadDiffs(answers: EngineResult[], reviewed: string[], t: Retu
   const pages = starts(whole), tree = fetched();
   // The whole diff's lines as the pages count them (a line over a page is several), and where each file's part begins.
   const lines = whole.split("\n").flatMap((l) => (l.length > 100_000 ? l.match(/[^]{1,100000}/g)! : [l])); // review-tools' page size
-  const heads = lines.flatMap((l, i) => (/^diff --git a\//.test(l) ? [{ i: i + 1, path: /^diff --git a\/(.+) b\/\1$/.exec(l)?.[1] ?? /^diff --git a\/\S+ b\/(\S+)/.exec(l)?.[1] }] : []));
+  // Git quotes a path with bytes outside ASCII (or a tab, quote or backslash) as a C string, on both sides of `diff --git`.
+  const heads = lines.flatMap((l, i) => {
+    if (!/^diff --git (?:a\/|"a\/)/.test(l)) return [];
+    const path = /^diff --git a\/(.+) b\/\1$/.exec(l)?.[1] ?? /^diff --git a\/\S+ b\/(\S+)/.exec(l)?.[1];
+    if (path !== undefined) return [{ i: i + 1, path }];
+    const q = /^diff --git "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)"$/.exec(l);
+    const b = q ? gitPath(`"${q[2]}"`) : "";
+    return b.startsWith("b/") ? [{ i: i + 1, path: b.slice(2) }] : [];
+  });
   const viaTree = (p: string) => {
     const k = heads.findIndex((h) => h.path === p);
     if (k < 0) return false;
@@ -351,12 +390,14 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   const { reviewed, excluded } = scope(changed(h.git, h.from), combo.ignore ?? [], tree ? new Set() : prChanged, declared, added);
   const mine = tree ? { reviewed, excluded } : scope([...prChanged].map((path) => ({ path, added: 0, removed: 0, binary: false })), combo.ignore ?? [], prChanged, declared, added);
   const reviewedSet = new Set(reviewed), own = new Set(mine.reviewed), out_ = new Set([...excluded, ...mine.excluded].map((e) => e.path));
-  const diff = reviewed.length ? h.git(["diff", "--no-ext-diff", "--no-textconv", "--no-color", h.from, "HEAD", "--", ...reviewed.map((p) => `:(literal)${p}`)]) : "";
   const baseTree = existsSync(join(out, "base")) ? join(out, "base") : undefined;
   const guides = guidance(baseTree, reviewed);
   let checks = "";
   const list = baseTree && plain(baseTree, ".github/code-review-checklist.json") ? readSmall(join(baseTree, ".github/code-review-checklist.json"), 200_000) : undefined;
-  try { if (list) checks = checklistText(matchChecklist(JSON.parse(list).items, diff)); } catch {}
+  try {
+    const items: ChecklistItem[] = list ? JSON.parse(list).items : [];
+    checks = checklistText(checklistDiff(h.git, h.from, reviewed, Array.isArray(items) ? items : []));
+  } catch {}
   // Text addressed to a reviewer is looked for in the whole change, left-out files included (they can't hide it).
   // The PR's title and body (spec.intent) too: steering text there is the same attempt.
   const addressed = h.anyLine(["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--text", h.from, "HEAD"], atReviewer) || (!tree && atReviewer(String(spec.intent ?? "").split("\n").map((l) => `+${l}`).join("\n")));

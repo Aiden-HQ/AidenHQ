@@ -40,7 +40,6 @@ const send = (name: string, args: Record<string, unknown>, document?: string) =>
     log.info({ tool: name, error: Boolean(res.isError) }, "Primer write");
     return { text: (res.content as { text?: string }[]).map((c) => c.text ?? "").join("\n"), isError: Boolean(res.isError) };
   }, document);
-// A new private report document becomes the owner's alone (Primer's REST PATCH, with the sign-in the tools use).
 const patchDoc = async (documentId: string, body: object) => {
   const r = await fetch(`${selfHost ? local : url ? new URL(url).origin : ""}/api/documents/${encodeURIComponent(documentId)}`, { method: "PATCH", headers: { ...(await auth.headers()), "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
   if (!r.ok) throw new Error(`Primer answered ${r.status}`);
@@ -78,7 +77,6 @@ const http = createVendorProxy({
   routes: async (req, res) => Boolean(executor && (await executor(req, res))),
 });
 
-// The comment wake loop (subscriber.ts): Primer's event stream, the ownership map, the kernel's wake and task routes.
 const moduleKey = readToken(process.env.PRIMER_KERNEL_KEY_FILE);
 const subscriber = createSubscriber({
   primer: selfHost ? local : url ? new URL(url).origin : "",

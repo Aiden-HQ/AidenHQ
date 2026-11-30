@@ -728,7 +728,7 @@ const signins = await loadSignins(path.join(configDir, "providers.json"), repo, 
 const wakeCutOff = (sinceMs: number) => wakeParked(records.db, (b) => wakes.open({ ...b, author: "kernel" }), sinceMs);
 const providerSwitch = createProviderSwitch({
   db: records.db, adapters: () => adapters,
-  gw: { provider: () => gw.provider(), setProvider: (v) => gw.setProvider(v), paused: () => gw.paused(), unpause: () => gw.unpause(), inflight: () => gw.inflight() },
+  gw: { provider: () => gw.provider(), setProvider: (v) => gw.setProvider(v), paused: () => gw.paused(), unpause: (credential, was) => gw.unpause(credential, was), inflight: () => gw.inflight() },
   // The machinery's stop (no account): dispatch starts the session again, fresh, on the new provider once it is up.
   stop: (job) => void jobs.stopRunning({ job }, ""),
   // A session is in a turn when its engine says so (opencode sends no per-turn cost, so asked-since-answered never moves for it);
@@ -744,13 +744,13 @@ const recipeSwaps = (to: string) => swapsFor(modulesFile().code_review, to);
 // providers a switch could go to; the switch itself is the model step's page (/setup/model?switch=1).
 const modelProvider = () => {
   const s = gw.provider(), sw = providerSwitch.status();
-  return { provider: s.provider, label: model.signin(s.provider)?.label ?? s.provider, account: s.account ?? null, picks: s.picks[s.provider] ?? null, suggested: model.suggested(s.provider), state: sw.state === "draining" ? "switching" : model.status().model_state, switch: sw, others: model.signins(true).filter((x) => x.id !== s.provider).map((x) => ({ id: x.id, label: x.label })) };
+  return { provider: s.provider, label: model.signin(s.provider)?.label ?? s.provider, account: s.account ?? null, picks: s.picks[s.provider] ?? null, suggested: model.suggested(s.provider), embeddings: gw.providerView().embeddings, state: sw.state === "draining" ? "switching" : model.status().model_state, switch: sw, others: model.signins(true).filter((x) => x.id !== s.provider).map((x) => ({ id: x.id, label: x.label })) };
 };
 const model = createModelStep({
   switch: providerSwitch, swaps: recipeSwaps,
   signins: () => signins,
   adapters: () => adapters,
-  gw: { provider: () => gw.provider(), setProvider: (v) => gw.setProvider(v), paused: () => gw.paused(), unpause: () => gw.unpause() },
+  gw: { provider: () => gw.provider(), setProvider: (v) => gw.setProvider(v), paused: () => gw.paused(), unpause: (credential, was) => gw.unpause(credential, was) },
   dayCap: () => gw.dayLimit(), // the limit the gateway enforces, its default included
   log,
 });

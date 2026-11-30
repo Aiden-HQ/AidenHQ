@@ -1,8 +1,7 @@
 name: server-manager
 description: "Server Manager: keeps the Linux servers you list (Ubuntu LTS and Debian stable) patched over SSH, inside a quiet window, with one approval record per maintenance run and one status row per server. It checks, patches and reboots through typed operations only: no arbitrary commands, no ad hoc service restarts."
-# docs/superpowers/specs/2026-11-27-servers-design.md is the design of record. The one service (services.run.ssh) holds a
-# server's private key only at connect time and speaks to servers over SSH; settings.servers_machines is the whole per-server
-# configuration; the board's Sign-ins panel (contributes.board.pages secret_maps) writes the servers_keys map one key at a time.
+# Design of record: docs/superpowers/specs/2026-11-27-servers-design.md. The one service (services.run.ssh) holds a server's private key only at connect time and speaks SSH; settings.servers_machines is the whole
+# per-server configuration; the board's Sign-ins panel (contributes.board.pages secret_maps) writes the servers_keys map one key at a time.
 requires:
   - board # contributes.board.pages, the page and its Sign-ins panel
   - warehouse # contributes.warehouse.sources (src_servers, the one status row per server)
@@ -17,15 +16,13 @@ contributes:
       view: "ui://server-manager/page"
       tools: [ server_manager_config, server_manager_status, server_manager_check, server_manager_patch, server_manager_reboot, server_manager_host_key_reset ]
       settings: [ servers_machines ]
-      # The board's own Sign-ins panel under the frame: each machine's key by name, typed outside the module, one entry of the
-      # servers_keys map. `keys_from` is exactly the field a machine entry names, so a key's name is what the service looks up.
+      # The board's Sign-ins panel under the frame: each machine's key by name, typed outside the module; `keys_from` is the field a machine entry names, so a key's name is what the service looks up.
       secret_maps:
         - secret: servers_keys
           keys_from: servers_machines[].key
           fields:
             - { name: private_key, label: "Private key", kind: key, maxLength: 4096 }
-  # The status row (§8): one sanitized row per machine, written by src/status.ts after a check, one row at most per run. Never in
-  # the execution path: a failed publish is logged and skipped. No key, address, user name or package list is in it.
+  # The status row (§8): one sanitized row per machine written by src/status.ts after a check, never in the execution path (a failed publish is logged and skipped); no key, address, user name or package list.
   warehouse.sources:
     - schema: src_servers
       writer: ssh
@@ -37,15 +34,13 @@ roles:
   # kernel.tasks: the service files a task for the agent when a run needs a judgement (§13). kernel.wake: it wakes that task.
   requests: [ kernel.tasks, kernel.wake ]
 secrets:
-  # The JSON map of key name -> { private_key }, written only by the board's Sign-ins panel; the service reads it on each use
-  # and never writes it. The pattern accepts any JSON object: the map is multi-line from the first key on.
+  # The JSON map of key name -> { private_key }, written only by the Sign-ins panel and read on each use, never written by the service. The pattern accepts any JSON object: the map is multi-line from the first key on.
   provided:
     - name: servers_keys
       setup:
         label: "SSH keys"
         pattern: '^\{[\s\S]*\}$'
         help: "Each server's private key, by the name its entry uses. Added from this page's Sign-ins panel; never shown again."
-# The service's own token (it files records and tasks through the kernel) and the connection's service key.
 generated_secrets:
   - server_manager_token
   - server_manager_service_key
@@ -100,11 +95,8 @@ writes:
       reads: "Reads the boot ID before and after; a reboot is done only when it changed."
       cost: "No model cost; the machine restarts."
       details: "{{details}}"
-# The servers this module maintains, one entry each: the whole of that server's configuration. The page's Save is the owner's.
 settings:
-  # The servers this module maintains, one entry each: the whole of that server's configuration, from its address and the vault
-  # key it signs in with to when to check and patch it and whether it may reboot on its own. An entry is checked whole by the
-  # module's validate hook; `name` is its identity and never changes (renaming is remove-and-add).
+  # One entry per server, its whole configuration (address and vault key to check/patch timing and reboot permission). Checked whole by the module's validate hook; `name` is its identity and never changes (renaming is remove-and-add).
   servers_machines:
     title: Servers
     type: array
@@ -131,8 +123,7 @@ agents:
     skills: [ server-manager.maintenance, tasks.delegate-work ]
     department: platform
     timeout_sec: 1200
-    # kernel.tasks/kernel.wake: the service files a task here and wakes it (§13). The grant names server_manager_check, which
-    # `server_manager: read` would not hand out.
+    # kernel.tasks/kernel.wake: the service files a task here and wakes it (§13). The grant names server_manager_check, which `server_manager: read` would not hand out.
     connections:
       server_manager: [ server_manager_config, server_manager_status, server_manager_check ]
       apps: [ web_view, app_view ]

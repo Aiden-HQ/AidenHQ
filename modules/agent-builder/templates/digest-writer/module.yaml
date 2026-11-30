@@ -7,7 +7,6 @@ agents:
     name: Digest Writer
     description: Writes a scheduled digest of named sources (Slack channels, GitHub repos, a warehouse query) and posts it to its task; does not triage or act on what it reads.
     reports_to: chief-of-staff
-    # The owner reads its results, so it is a teammate (docs/configuration.md "teammate"); an agent only other agents use has none.
     teammate:
       job: Writes your digest
       sample: "Your digest: 4 threads worth reading, 2 PRs merged, one number moved."
@@ -17,7 +16,6 @@ agents:
       slack?: read
       github?: read
       paperclip_tasks: [ task_current, task_get, task_comments, task_list, task_comment, task_handoff, task_finish, task_block, task_cancel ]
-      # Warehouse reads, plus the apps' live pages (every agent).
       apps: [ web_view, app_view, warehouse_query ]
 routines:
   digest-writer-digest:

@@ -1,6 +1,4 @@
-// jira-mcp: Atlassian's remote MCP server (Rovo MCP, ATLASSIAN_MCP_URL), passed through whole as the owner
-// (src/vendor/proxy.ts; the kernel decides which tools each agent reaches, from module.yaml's tags and its grants), signed in
-// on the board with the scopes the owner picks there, every call pinned to the configured site (src/site.ts).
+// jira-mcp: Atlassian's remote MCP server (Rovo, ATLASSIAN_MCP_URL) passed through whole as the owner (src/vendor/proxy.ts), with the scopes picked on the board, every call pinned to the configured site (src/site.ts).
 import { existsSync, readFileSync } from "node:fs";
 import pino from "pino";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
@@ -32,8 +30,7 @@ const http = createVendorProxy({
   hooks: siteUrl ? siteHooks(siteUrl, log) : undefined,
 });
 
-// src_jira (shared sources): issues and sprints into the warehouse through the same sign-in. Off until the warehouse
-// password (WAREHOUSE_PASSWORD_FILE) is there.
+// src_jira: off until the warehouse password (WAREHOUSE_PASSWORD_FILE) exists.
 const sources = SourceStore.fromEnv("jira");
 if (sources && siteUrl) {
   startSync(sources, http.call, siteUrl, log, { projects: (process.env.HISTORY_PROJECTS ?? "").split(",").map((p) => p.trim()).filter(Boolean), days: 365 });

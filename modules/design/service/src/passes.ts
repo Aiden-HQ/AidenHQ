@@ -12,10 +12,6 @@ export const DEPTHS = ["scan", "signed-in", "tester"] as const;
 export type Depth = (typeof DEPTHS)[number];
 export const SCHEDULES = ["on-request", "after-deploy", "always"] as const;
 export type Schedule = (typeof SCHEDULES)[number];
-/**
- * What a pass does at each spend mode: its depth (a clicking pass is `tester`), how many ranked improvements get a rendered fix,
- * how many clicking passes, and the design review's model when the app names none.
- */
 export const SPEND = {
   scan: { depth: "scan", fixes: 0, clicking: 0, design: undefined },
   standard: { depth: "tester", fixes: 3, clicking: 1, design: undefined },
@@ -24,7 +20,6 @@ export const SPEND = {
 export type Spend = keyof typeof SPEND;
 export const MODEL_ROLES = ["design", "fixes", "clicking"] as const;
 export const DAY_CAP_MAX = 100;
-/** One app in settings.ui_testing.apps, defaults filled in. */
 export interface App {
   name: string; url: string; repo?: string; aidenhq_app: boolean; live_mode: Mode;
   schedule: Schedule; day_cap_usd: number; spend: Spend; models: Partial<Record<(typeof MODEL_ROLES)[number], string>>; recording: boolean;
@@ -35,21 +30,15 @@ export type Trigger = "request" | "deploy" | "always";
 
 const NAME = /^[a-z][a-z0-9-]{1,30}$/;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
-/** A TOTP seed: base32 (spaces, dashes and padding allowed), as jobtools.ts totp() reads it. */
 const BASE32 = /^[A-Za-z2-7\s=-]+$/;
-/** An OpenRouter model id (`~` for its latest alias). */
 const MODEL = /^~?[\w.-]+\/[\w.:~-]{1,100}$/;
 const rank = (m: Mode) => MODES.indexOf(m);
 /** A pass is active this long after it starts, at most (the UI Reviewer's run is 40 minutes; a re-run on unvisited flows fits). */
 export const PASS_MS = 2 * 3_600_000;
 
-/**
- * The most a pass on this app may do. An AidenHQ app is read-only whatever its `live_mode` says (owner, 2026-11-26): its
- * sessions never carry test-write or any. Every other app's ceiling is its own `live_mode`.
- */
+/** The most a pass on this app may do: an AidenHQ app is always read-only whatever its `live_mode` says (owner, 2026-11-26); any other app's ceiling is its own `live_mode`. */
 export const ceiling = (a: App): Mode => (a.aidenhq_app ? "read" : a.live_mode);
 
-/** settings.ui_testing ({ apps: [...] }) as the service got it: the valid apps, defaults filled in, and one error per entry it skipped (naming the field). */
 export function readApps(raw: string | undefined): { apps: App[]; errors: string[] } {
   let v: unknown;
   try { v = JSON.parse(raw || "{}"); } catch { return { apps: [], errors: ["ui_testing isn't JSON"] }; }
@@ -97,10 +86,7 @@ export function readLogins(raw: string): Record<string, Login> {
   return out;
 }
 
-/**
- * The module's validate hook (module.yaml `validate:`): settings.ui_testing as readApps reads it, and a pasted ui_logins as
- * readLogins reads it. An error names the app, never a login's value.
- */
+/** The module's validate hook (module.yaml `validate:`) for settings.ui_testing and a pasted ui_logins. An error names the app, never a login's value. */
 export function validate(input: { settings?: Record<string, unknown>; secret?: { name?: string }; value?: string }): { ok: true } | { ok: false; errors: { field: string; message: string }[] } {
   const errors: { field: string; message: string }[] = [];
   if (input.settings && "ui_testing" in input.settings) for (const e of readApps(JSON.stringify(input.settings.ui_testing ?? {})).errors) errors.push({ field: "ui_testing", message: e });
@@ -117,13 +103,9 @@ export function validate(input: { settings?: Record<string, unknown>; secret?: {
   return errors.length ? { ok: false, errors } : { ok: true };
 }
 
-/** What the passes ask the kernel, with this module's own token (main.ts). */
 export interface PassKernel {
-  /** Files the pass's task (POST /v1/tasks): its id and assignee. */
   fileTask: (t: { title: string; description: string; role: string; source: string }) => Promise<{ id: string; agent: string }>;
-  /** Closes a task this module filed (POST /v1/tasks/:task/close, cancelled): the dispatcher stops its job. */
   closeTask: (task: string, body: string) => Promise<void>;
-  /** The confirmed ledger charges of one owner's day on this module's tasks of a source prefix (GET /v1/work?spend_tasks=&day=). */
   spend: (prefix: string, day: string) => Promise<{ task: string; source: string; cost_usd: number }[]>;
 }
 
@@ -137,9 +119,7 @@ export interface PassDeps {
 
 export type PassStart = { run: string; task: string } | { refused: "already running"; run: string } | { refused: "cap reached today" | "unknown app" | string; /** a transient failure: the trigger may be tried again */ retry?: true };
 
-/** The owner's day of an instant, as the ledger's charges are counted (the kernel reads the same timezone). */
 export const ownerToday = (t: number) => ownerDay(t, ownerZone());
-/** The instant the owner's day of `t` began (ISO). */
 export const ownerDayStart = (t: number) => new Date(dayStart(ownerToday(t), ownerZone())).toISOString();
 /** The source prefix of an app's pass tasks (the ledger's spend on them, the reconcile's listing of all with `design:pass:`). */
 export const passSource = (app: string) => `design:pass:${app}:`;
@@ -148,16 +128,11 @@ export function createPasses(d: PassDeps) {
   const now = d.now ?? Date.now;
   const app = (name: string) => d.apps().find((a) => a.name === name);
 
-  /** What the app's passes billed today (the owner's day), from the kernel's ledger: the cap's sum, and the page's. */
   async function spentToday(name: string): Promise<number> {
     const rows = await d.kernel.spend(passSource(name), ownerToday(now()));
     return Math.round(rows.reduce((n, r) => n + (Number(r.cost_usd) || 0), 0) * 1e6) / 1e6;
   }
 
-  /**
-   * The one function that files a pass (design_pass_start, a deploy, a 24/7 app's next pass). `depth` defaults from the app's
-   * spend mode; `mode` may only narrow the app's ceiling and defaults to it; `model` defaults to the app's design model.
-   */
   async function startPass(name: string, why: Trigger, o: { depth?: Depth; mode?: Mode; model?: string } = {}): Promise<PassStart> {
     const a = app(name);
     if (!a) return { refused: "unknown app" };
@@ -179,16 +154,11 @@ export function createPasses(d: PassDeps) {
     return { refused: filed.refused };
   }
 
-  /** Why a pass may not go ahead under its app's limits as they are now ("" when it may): a lowered live_mode or a reached cap. */
   async function limits(r: PassRow, a: App): Promise<string> {
     return rank(r.mode as Mode) > rank(ceiling(a)) ? `its mode ${r.mode} is above ${a.name}'s live_mode now` : (await spentToday(a.name)) >= a.day_cap_usd ? "cap reached today" : "";
   }
 
-  /**
-   * Files (or files again) a pass's task and binds it to the run. The kernel files one task per source, so filing again after a
-   * lost answer gets the same task back. A refusal (4xx) ends the run and frees the app; any other failure leaves it to the
-   * scheduler, which files it again (schedule.ts reconcile).
-   */
+  /** Files (or re-files) a pass's task and binds it to the run; the kernel files one task per source, so re-filing after a lost answer returns the same task. A 4xx ends the run and frees the app; any other failure is left to the scheduler's reconcile. */
   async function file(r: PassRow, retry = false): Promise<{ task: string } | { refused: string }> {
     const a = app(r.app ?? "");
     if (!a) { d.store.endPass(r.id, "failed", "its app left settings.ui_testing before its task was filed"); return { refused: "unknown app" }; }
@@ -234,10 +204,7 @@ export function createPasses(d: PassDeps) {
     }
   }
 
-  /**
-   * Stops the app's running pass: closes its task (the dispatcher stops a closed task's job) and marks it stopping. The app
-   * stays busy until the scheduler sees the job ended (schedule.ts reconcile): the run then ends `stopped`.
-   */
+  /** Stops the app's running pass: closes its task and marks it stopping; the app stays busy until the scheduler sees the job ended (reconcile), then the run ends `stopped`. */
   async function stopPass(name: string): Promise<{ stopping: string } | { refused: string }> {
     const r = d.store.active(name);
     if (!r) return { refused: `no pass of ${String(name).slice(0, 40)} is running` };
@@ -246,7 +213,6 @@ export function createPasses(d: PassDeps) {
     return { stopping: r.id };
   }
 
-  /** Why `source` may not have a login for `name` now ("" when it may): the app's running pass, filed for that task. */
   function passFor(name: string, source: string | null): { run?: PassRow; app?: App; refused: string } {
     const a = app(name);
     if (!a) return { refused: `no app ${String(name).slice(0, 40)}` };

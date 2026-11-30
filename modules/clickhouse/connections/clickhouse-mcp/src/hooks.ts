@@ -1,4 +1,3 @@
-// The checks clickhouse-mcp applies to every call before it leaves (policy.ts), as the vendor proxy's hooks.
 import { checkCall, isRead, NEVER, QueryRefused, truncateResult } from "./policy.js";
 import type { Hooks } from "@aidenhq/sdk/vendor/proxy";
 

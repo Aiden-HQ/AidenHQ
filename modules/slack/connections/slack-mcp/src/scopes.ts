@@ -1,7 +1,4 @@
-// The user scope that makes Slack's MCP server list each write or destructive tool (probed 2026-11-18), kept free of imports so
-// the product's manifest test (scripts/test/setup-flows.test.ts) reads the same table this service answers with. Slack only
-// serves a tool its token's scopes cover, so a tool this connection declares and the kernel grants can be absent upstream: the
-// app must declare the scope (slack-app-manifest.yml) and the owner must grant it on Connect.
+// The user scope that makes Slack's MCP server list each write or destructive tool, import-free so the manifest test (scripts/test/setup-flows.test.ts) reads the same table. Slack only serves a tool its token's scopes cover, so a declared and granted tool can be absent upstream: the app must declare the scope (slack-app-manifest.yml) and the owner grant it on Connect.
 export const TOOL_SCOPES: Record<string, string> = {
   slack_send_message: "chat:write",
   slack_schedule_message: "chat:write",

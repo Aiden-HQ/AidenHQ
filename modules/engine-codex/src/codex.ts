@@ -1,16 +1,12 @@
-// Codex on engine@1: the command line for a job spec, and its JSON event stream as engine events.
 import { join } from "node:path";
 import type { EngineEvent, JobSpec } from "../sdk/types.ts";
 import { tracker, withArg, clip } from "../sdk/progress.ts";
 
-// Off on OpenRouter, as for Paperclip's Codex agents: ChatGPT connectors, the desktop's browser and computer, OpenAI's
-// image tool, memories across runs, hooks, and plugins fetched from marketplaces (unpinned code).
+// Off on OpenRouter: ChatGPT connectors, the desktop's browser and computer, OpenAI's image tool, memories across runs, hooks, and
+// plugins fetched from marketplaces (unpinned code).
 const CODEX_OFF = ["apps", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "image_generation", "memories", "hooks", "plugins", "remote_plugin", "recommended_plugins", "plugin_discovery_prefetch", "tool_suggest"];
 
-/**
- * The codex command line and the env it adds: OpenRouter models through model.base_url with the token named by model.token_env,
- * in the job's agent computer (the box is the boundary: Codex's own sandbox off, its connections already in the Codex home).
- */
+// The box is the boundary: Codex's own sandbox is off.
 export function codexCommand(spec: JobSpec, jobDir: string, base: NodeJS.ProcessEnv = process.env): { argv: string[]; env: NodeJS.ProcessEnv } {
   const exec = spec.session ? ["codex", "exec", "resume", spec.session] : ["codex", "exec"];
   const search = spec.web ? "live" : "disabled";
@@ -22,13 +18,11 @@ export function codexCommand(spec: JobSpec, jobDir: string, base: NodeJS.Process
     "-c", 'sandbox_mode="danger-full-access"', "-c", 'approval_policy="never"', ...model, "-c", `web_search="${search}"`, ...provider,
     // The box's env holds only the run's own revocable token and its read-only gh token, which its shell tools need.
     "-c", "shell_environment_policy.ignore_default_excludes=true", ...off,
-    // Codex's bundled skills (imagegen, openai-docs, skill-creator, skill-installer) are off: their listing is prompt text every
-    // call. The agent's own skills are in its Codex home, a separate mechanism.
+    // Codex's bundled skills are off: their listing is prompt text every call. The agent's own skills are in its Codex home.
     "-c", "skills.bundled.enabled=false", "-"];
   return { argv, env: { ...base, ...(spec.state ? { CODEX_HOME: spec.state } : {}) } };
 }
 
-/** Codex's --json events as engine events: its thread id, token use, messages, plan and tool calls. */
 export function codexEvents(spec: JobSpec, emit: (e: EngineEvent) => void) {
   const p = tracker();
   let session = "";
