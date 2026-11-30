@@ -198,7 +198,14 @@ outcomes:
   (how code is written here), plus `engineering.publish` when it runs `aidenhq publish`; every agent gets "How we work".
   The Agent Architect designs local agents (templates in `modules/agent-builder/templates/`); a new one starts with its
   designed grants, and the AI reviewer reads it at apply. The old `agents/<key>/agent.yaml` is a compile error naming
-  the move.
+  the move. An apply lands any file of a local module (`kernel/sdk/src/instance-paths.ts` `MODULE_FILE`: no hidden file but
+  `.dockerignore`, no `node_modules` or `dist`; the code hosts' 1 MB text files, 200 files and 8 MB an apply); its card
+  shows each lockfile as one size line (its bytes still bound to the approval) and lists the module's authority from both
+  trees, with `code changes in <module> (review)`. A settings save writes only the config paths (`SETTINGS_PATHS`). A local
+  module's engine runs from the instance checkout at the applied commit (`config/engines.json` `tree: instance`; a
+  marketplace module's from its pinned tree, `tree: sources`), and only the product's engine that calls its vendor itself
+  gets the owner's Claude login. A local module's app deploys from the instance checkout (`source: instance`) and builds
+  only in the build box, never on the host.
 - **A fast-lane tool of an optional connection.** An agent's `chat.tools` entry is `connection.tool`, and must be one of its granted tools. Written `connection?.tool`, it is kept while that connection is granted (its grant is `connection?:`) and dropped while the module is off, so the lane works either way.
 - `image: engineer` on an Engineer (`profile: engineer`): every Engineer has one; its jobs run in that agent computer (a job for an
   agent without one is refused).
