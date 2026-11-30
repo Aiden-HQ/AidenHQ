@@ -248,9 +248,9 @@ export function createAdmin(d: Deps) {
   /** Step 2 of setup: the QR (and its key) beside the code field. `cookies`: the session this page's form belongs to. */
   const qrPage = async (res: ServerResponse, s: AdminSession, uri: string, msg = "", cookies: string[] = []) => {
     const key = new URL(uri).searchParams.get("secret") ?? "";
-    return send(res, msg ? 400 : 200, doc("Set up your authenticator", `${hd("Set up your authenticator", "Admins sign in with a 6-digit code from an app on your phone, such as Google Authenticator or 1Password.")}${msg}
+    return send(res, msg ? 400 : 200, doc("Set up your authenticator", `${hd("Set up your authenticator", "Admins sign in with a 6-digit code from an app on your phone, such as Google Authenticator or 1Password.")}
 <div class="two"><section class="card qrcard"><div class="qr">${(await import("uqr")).renderSVG(uri)}</div><div class="keybox"><span class="l">Can't scan? Enter this key instead</span><code class="key" tabindex="0">${esc(key.replace(/(.{4})/g, "$1 ").trim())}</code><span class="h">Time-based, 6 digits. Click the key to select it.</span></div><a href="${esc(uri)}">Open in an authenticator app on this device</a></section>
-${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add an account.</li><li>Scan the code, or enter the key.</li><li>Type the 6-digit code it shows.</li></ol>${codeField}<button class="btn primary block" data-pending="Checking…">Verify and continue</button>`, s, "card form")}</div>`, null, { step: 2, width: "mid" }), undefined, cookies.length ? { "set-cookie": cookies } : {});
+${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add an account.</li><li>Scan the code, or enter the key.</li><li>Type the 6-digit code it shows.</li></ol>${msg}${codeField}<button class="btn primary block" data-pending="Checking…">Verify and continue</button>`, s, "card form")}</div>`, null, { step: 2, width: "mid" }), undefined, cookies.length ? { "set-cookie": cookies } : {});
   };
   /** An admin without an authenticator whose enrolment isn't in progress (it expired): the password once more shows the QR. */
   const confirmPage = (res: ServerResponse, s: AdminSession, msg = "") => send(res, msg ? 400 : 200, doc("Set up your authenticator", `${hd("Set up your authenticator", "Admins sign in with a 6-digit code from an app on your phone. Confirm your password to show the code to scan.")}${msg}${form("/auth/enrol", `<label class="f"><span class="l">Password</span><input name="password" type="password" autocomplete="current-password" required autofocus></label><button class="btn primary block" data-pending="Checking…">Show the code</button>`, s, "card form")}`, null, { step: 2 }));
@@ -259,13 +259,15 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
    * admin without an authenticator straight to its QR (the same password enables it), anyone else to the board.
    * `refused`: what the caller shows when the sign-in itself is refused.
    */
-  async function enter(req: IncomingMessage, res: ServerResponse, email: string, password: string, next: string, refused: (r: Step) => void) {
+  async function enter(req: IncomingMessage, res: ServerResponse, email: string, password: string, next: string, refused: (r: Step) => void, fresh = false) {
     const r = await step(req, "/sign-in/email", { email, password });
     if (!r.ok) return refused(r);
     if (r.json.twoFactorRedirect) return redirect(res, `/auth/totp?next=${encodeURIComponent(safeNext(next))}`, r.cookies);
     const as = withCookies(req, r.cookies);
     const s = await d.accounts.sessionOf(as);
     if (!s || s.account.role !== "admin" || s.ready) return redirect(res, welcome(), r.cookies);
+    // A set-password link (a new account, or a reset that cleared the authenticator) starts the enrolment afresh.
+    if (fresh) enrolling.delete(s.account.id);
     const e = (await enrolment(as, s, password))!;
     if (!e.v.ok) return redirect(res, "/auth/enrol", r.cookies);
     return qrPage(res, s, e.v.uri, "", [...r.cookies, ...(e.fresh ? e.v.cookies : [])]);
@@ -304,7 +306,7 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
     const cap = m().billing(x.id) === "metered" && m().dayCap() ? `<p class="foot small">The key's own limit applies; AidenHQ also stops at $${m().dayCap()}/day. Change models and limits anytime in Settings.</p>` : `<p class="foot small">Change models anytime in Settings.</p>`;
     // A key's sign-in comes straight back here (its callback): one primary, the paste beside it for a key already made.
     if (via.paste === "key" && via.url) return modelDoc(`Connect ${x.label}`, `${backLink(all)}${hd(`Connect ${esc(x.label)}`, esc(x.blurb))}${msg}<section class="card form"><a class="btn primary block" href="${esc(via.url)}">Continue with ${esc(x.label)}</a><p class="foot small">Sign in (or make an account) and approve: you come straight back here.</p></section><section class="card form"><h2>Or paste a key you have</h2>${finishForm(input, "Save and continue", false)}</section>${cap}`, s);
-    if (via.paste === "key") return modelDoc(`Connect ${x.label}`, `${backLink(all)}${hd(`Connect ${esc(x.label)}`, esc(x.blurb))}${msg}<section class="card">${finishForm(`<ol class="how num"><li><b>Make a key</b><span>${esc(x.blurb)}</span></li><li><b>${esc(way!.label)}</b>${input}</li></ol>`, "Save and continue", true)}${cap}</section>`, s);
+    if (via.paste === "key") return modelDoc(`Connect ${x.label}`, `${backLink(all)}${hd(`Connect ${esc(x.label)}`, "One key runs your agents, and you pay only for what they use.")}${msg}<section class="card">${finishForm(`<ol class="how num"><li><b>Make a key</b><span>${esc(x.blurb)}</span></li><li><b>${esc(way!.label)}</b>${input}</li></ol>`, "Save and continue", true)}${cap}</section>`, s);
     // A code or an address: the sign-in opens in a new tab, so this page and its field stay.
     const open = via.url ? `<a class="btn primary sm" href="${esc(via.url)}" target="_blank" rel="noopener">Sign in to ${esc(x.label)}${icon.ext}</a>${privacyLine(x)}` : privacyLine(x);
     return modelDoc(`Sign in to ${x.label}`, `${backLink(all)}${hd(`Sign in to ${esc(x.label)}`, way ? "Sign in on its site, then bring back what it shows you." : esc(x.blurb))}${msg}<section class="card">${finishForm(`<ol class="how num"><li><b>Sign in</b>${open}</li>${way ? `<li><b>${esc(way.label)}</b>${input}</li>` : ""}</ol>`, way ? "Continue" : "Check again", !via.url)}</section>`, s);
@@ -426,7 +428,7 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
           const r = await step(req, "/reset-password", { token, newPassword: password });
           if (!r.ok) return send(res, 400, pages.setPassword(token, err(r.error)));
           const signIn = () => send(res, 200, pages.signIn(`<p class="ok" role="status">Password set. Sign in with it.</p>`));
-          return email ? await enter(req, res, email, password, "", signIn) : signIn();
+          return email ? await enter(req, res, email, password, "", signIn, true) : signIn();
         }
         case "GET /auth/enrol": case "POST /auth/enrol": {
           const s = await d.accounts.sessionOf(req);

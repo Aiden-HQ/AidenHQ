@@ -75,8 +75,12 @@ test("set-password (an account reset) signs the admin in and shows the authentic
   const ua = browser();
   const r = await ua("POST", "/auth/set-password", { token, password: PW });
   assert.equal(r.status, 200, r.html);
-  const key = keyOf(r.html);
-  assert.match(key, /^[A-Z2-7]{16,}$/);
-  const done = await ua("POST", "/auth/enrol", { csrf: csrfOf(r.html), code: totp(key) });
+  assert.match(keyOf(r.html), /^[A-Z2-7]{16,}$/);
+  // Reset again before the code is entered: the new link starts a new authenticator, whose code works.
+  const second = await accounts.reset("owner@example.com");
+  const r2 = await ua("POST", "/auth/set-password", { token: new URL(second.url).searchParams.get("token")!, password: PW });
+  const key = keyOf(r2.html);
+  assert.notEqual(key, keyOf(r.html));
+  const done = await ua("POST", "/auth/enrol", { csrf: csrfOf(r2.html), code: totp(key) });
   assert.deepEqual([done.status, done.location], [303, `${BOARD}/auth/start`]);
 });

@@ -151,6 +151,8 @@ export function createModelStep(o: {
         const x = signin(d.id);
         const r = x?.poll ? await x.poll(d.account).catch((e: Error) => fail(`The sign-in failed: ${e.message}`)) : fail("That provider has no device sign-in.");
         if (r === "pending") return { state: "pending", attempt: d };
+        // A newer attempt began in this session while the vendor answered: this answer is the old one's, dropped.
+        if (devices.get(session) !== d) return { state: "none" };
         devices.delete(session);
         return { state: "done", id: d.id, outcome: await took(d.id, r) };
       })().finally(() => polling.delete(session));
@@ -196,6 +198,9 @@ export function createModelStep(o: {
       if (!a) return fail("The active provider isn't installed.");
       const label = x?.label ?? id;
       const list = await models(a);
+      // A switch that started (or finished) while the list was read owns the provider state now.
+      const again = o.switch?.status().state;
+      if (again === "validating" || again === "draining" || o.gw.provider().provider !== id) return fail("A provider switch is running: change the models once it is done.");
       const old = o.gw.provider().picks[id] ?? a.suggest([]);
       const next: Picks = { ...old };
       for (const r of ROLES) {

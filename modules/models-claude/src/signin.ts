@@ -49,7 +49,7 @@ export function createSignin(deps: AdapterDeps & { probe?(): Promise<true | Prov
     label: "Claude",
     blurb: "Sign in with the plan you already pay for (Pro, Max, or a Team or Enterprise seat). Agents use Claude models, within your plan's limits.",
     privacy: {
-      text: "Your prompts go to Anthropic under its consumer terms.",
+      text: "Your prompts, code, tool results and screenshots go to Anthropic under its consumer terms.",
       links: [{ label: "How to turn off training", href: "https://claude.ai/settings/data-privacy-controls" }],
     },
     async begin(account) {

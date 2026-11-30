@@ -27,7 +27,7 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
     label: "ChatGPT",
     blurb: "Sign in with the plan you already pay for (Go, Plus, Pro or Business). Agents use its models, within your plan's limits.",
     privacy: {
-      text: "Your prompts go to OpenAI under its consumer terms.",
+      text: "Your prompts, code, tool results and screenshots go to OpenAI under its consumer terms.",
       links: [{ label: "How to turn off training", href: "https://help.openai.com/en/articles/7730893-data-controls-faq" }],
     },
     async begin(account) {
