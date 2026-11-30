@@ -13,7 +13,8 @@ import { SettingsCard, type RowOpts } from "./SettingsForm";
 import { Changes, IN_FLIGHT, Page, Toasts } from "./settings-ui";
 import type { FiledChange, SettingChange, SettingRow, SettingsData } from "./types";
 import "./settings.css";
-import { Banner, Button, Disclosure, FieldRow, LinkButton, Select, StatusDot, safeHref } from "./ui";
+import { Banner, Button, Disclosure, FieldRow, LinkButton, Segmented, Select, StatusDot, safeHref } from "./ui";
+import { THEMES, setTheme, useTheme } from "./ui/theme";
 import { Steps } from "./SetupFlow";
 import { clockOpts, clockText } from "./util";
 
@@ -101,7 +102,7 @@ export function SettingsView({ cat, mobile, session, go, onSignIn, can }: Props)
   );
   const ctx = useMemo(() => ({ changes, file, toast }), [changes, file, toast]);
 
-  const current: Category = cat ?? "profile";
+  const current: Category = cat ?? "general";
   const attention = conns ? needsAttention(conns, can) : false;
   const check = () => (setChecking(true), void loadConns(true).finally(() => setChecking(false)));
 
@@ -193,22 +194,43 @@ function Pane({ cat, data, conns, session, onSignIn, can, checking, check }: { c
   const rows = (page: keyof typeof PAGE_SETTINGS) => find(PAGE_SETTINGS[page]);
   const card = (page: keyof typeof PAGE_SETTINGS, opts?: Record<string, RowOpts>) => <SettingsCard rows={rows(page)} all={data.settings} opts={opts} />;
   switch (cat) {
-    case "profile":
+    case "general": {
+      const [who, display] = [rows("general").slice(0, 2), rows("general").slice(2)];
       return (
-        <Page title="Profile" sub={data.owner.name ? `This AidenHQ belongs to ${data.owner.name}. The board's own Today and Tomorrow use ${data.instance.boardTimezone}.` : `Who this AidenHQ belongs to. The board's own Today and Tomorrow use ${data.instance.boardTimezone}.`}>
-          {card("profile", {
-            owner_name: { sub: "Handbooks say “the owner”; one line names you." },
-            // `owner_email` constrains setup (kernel/src/accounts.ts), it does not rename an existing account: shown read-only as
-            // the account's real sign-in email, never an editable row whose save changes nothing about the login.
-            owner_email: {
-              sub: "Your board sign-in: the account setup created. To change it, make a new account and reset setup (ops/setup.sh --reset).",
-              readonly: data.owner.account?.email ?? (typeof find(["owner_email"])[0]?.value === "string" ? String(find(["owner_email"])[0]!.value) : "—"),
-            },
-            timezone: { sub: "Schedules, spend limits and your day reset at midnight here.", control: (v, set) => <TimezoneInput value={String(v ?? "")} set={set} /> },
-            time_format: { sub: "How times read on the board and in what the agents say.", labels: { "12h": "8:00 PM", "24h": "20:00" } },
-          })}
+        <Page title="General" sub="Who you are to your agents, and how the board looks to you.">
+          <div className="st-general">
+            <section className="st-group">
+              <header className="st-group-head"><h2>Profile</h2></header>
+              <SettingsCard
+                rows={who}
+                all={data.settings}
+                opts={{
+                  owner_name: { sub: "Handbooks say “the owner”; one line names you." },
+                  // `owner_email` constrains setup (kernel/src/accounts.ts), it does not rename an existing account: shown read-only as
+                  // the account's real sign-in email, never an editable row whose save changes nothing about the login.
+                  owner_email: {
+                    sub: "Your board sign-in: the account setup created. To change it, make a new account and reset setup (ops/setup.sh --reset).",
+                    readonly: data.owner.account?.email ?? (typeof find(["owner_email"])[0]?.value === "string" ? String(find(["owner_email"])[0]!.value) : "—"),
+                  },
+                }}
+              />
+            </section>
+            <section className="st-group">
+              <header className="st-group-head"><h2>Display</h2></header>
+              <SettingsCard
+                rows={display}
+                all={data.settings}
+                lead={<ThemeRow />}
+                opts={{
+                  timezone: { sub: `Schedules, spend limits and your day reset at midnight here. The board's own Today and Tomorrow use ${data.instance.boardTimezone}.`, control: (v, set) => <TimezoneInput value={String(v ?? "")} set={set} /> },
+                  time_format: { sub: "How times read on the board and in what the agents say.", labels: { "12h": "8:00 PM", "24h": "20:00" } },
+                }}
+              />
+            </section>
+          </div>
         </Page>
       );
+    }
     case "notifications":
       return <NotificationsPage rows={rows("notifications")} all={data.settings} conns={conns} installed={data.channels ?? []} owner={session?.account?.owner === true} onSignIn={onSignIn} />;
     case "autonomy":
@@ -258,6 +280,20 @@ function Pane({ cat, data, conns, session, onSignIn, can, checking, check }: { c
 
 // ------------------------------------------------------------------ pages
 
+// This browser's theme: applied the moment it is picked and kept in the browser, so it never goes through a saved change.
+// The row holds both controls and a container query shows one: the segmented choice, or a dropdown where the row is narrow.
+function ThemeRow() {
+  const theme = useTheme();
+  return (
+    <div className="st-theme">
+      <FieldRow title="Theme" help="This browser">
+        <Segmented value={theme} label="Theme" options={THEMES} onChange={setTheme} />
+        <Select className="st-theme-select" value={theme} options={THEMES} onChange={setTheme} aria-label="Theme" />
+      </FieldRow>
+    </div>
+  );
+}
+
 /** A timezone: type it or pick one the browser knows. */
 function TimezoneInput({ value, set }: { value: string; set: (v: string) => void }) {
   const zones = useMemo(() => { try { return Intl.supportedValuesOf("timeZone"); } catch { return []; } }, []);
@@ -296,7 +332,20 @@ const TRANSPORT_NAMES: Record<string, string> = { slack: "Slack", "channel-teleg
 const transportName = (id: string) => TRANSPORT_NAMES[id] ?? id.replace(/^channel-/, "").replace(/^./, (c) => c.toUpperCase());
 
 /** The channels a message tries, in order: move one up or down, take one out, add one back. */
-function OrderControl({ value, set, candidates, ready }: { value: string[]; set: (v: string[]) => void; candidates: string[]; ready: (id: string) => boolean | undefined }) {
+function OrderControl({ value, set, candidates, ready, owner, onSignIn }: { value: string[]; set: (v: string[]) => void; candidates: string[]; ready: (id: string) => boolean | undefined; owner: boolean; onSignIn: () => void }) {
+  // Each channel's own test (the phone app has its own, above): a message to that channel alone, whatever the order.
+  const [tests, setTests] = useState<Record<string, string>>({});
+  const test = async (id: string) => {
+    const say = (m: string) => setTests((t) => ({ ...t, [id]: m }));
+    say("Sending…");
+    try {
+      const r = await api.notifyTest(id);
+      say(r.sent ? `Sent to ${transportName(id)}.${r.note ? ` ${r.note}` : ""}` : `Not sent: ${r.off ? "not set up yet" : (r.reason ?? "it wasn't delivered")}.`);
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      say(`Not sent: ${(e as Error).message}.`);
+    }
+  };
   const move = (i: number, d: number) => { const n = [...value]; [n[i], n[i + d]] = [n[i + d]!, n[i]!]; set(n); };
   const rest = candidates.filter((c) => !value.includes(c));
   return (
@@ -310,6 +359,8 @@ function OrderControl({ value, set, candidates, ready }: { value: string[]; set:
             <button type="button" className="st-order-btn" aria-label={`Move ${transportName(id)} up`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
             <button type="button" className="st-order-btn" aria-label={`Move ${transportName(id)} down`} disabled={i === value.length - 1} onClick={() => move(i, 1)}>↓</button>
             <button type="button" className="st-order-btn" aria-label={`Remove ${transportName(id)}`} onClick={() => set(value.filter((x) => x !== id))}>×</button>
+            {owner && id !== "channel-push" && <Button variant="quiet" disabled={tests[id] === "Sending…"} onClick={() => void test(id)}>Send a test</Button>}
+            {tests[id] && <span className="st-order-test" role="status">{tests[id]}</span>}
           </li>
         ))}
       </ol>
@@ -333,7 +384,7 @@ function NotificationsPage({ rows, all, conns, installed, owner, onSignIn }: { r
   const offered = installed.length ? installed : ([transports?.default] as unknown[]).flat().filter((x): x is string => typeof x === "string");
   const candidates = [...new Set([...offered, ...([transports?.value] as unknown[]).flat()].filter((x): x is string => typeof x === "string"))];
   const opts: Record<string, RowOpts> = {
-    notify_transports: { sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={(v as string[]) ?? []} set={set} candidates={candidates} ready={ready} /> },
+    notify_transports: { sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={(v as string[]) ?? []} set={set} candidates={candidates} ready={ready} owner={owner} onSignIn={onSignIn} /> },
     notify_fyi: { sub: "News to read later. Decisions, results and alerts always reach you.", labels: { send: "Send", mute: "Mute" } },
     summon: { sub: "Let your own chats summon an agent." },
     summon_signature: { sub: "The line every summoned agent's reply ends with; {agent} is its name.", required: true },

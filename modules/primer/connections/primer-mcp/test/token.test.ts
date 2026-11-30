@@ -6,7 +6,7 @@ import { join } from "node:path";
 import pino from "pino";
 import { afterAll, beforeAll, expect, it } from "bun:test";
 import { connectorToken, tokenAuth } from "../src/token.js";
-import { createVendorProxy } from "../src/vendor/proxy.js";
+import { createVendorProxy } from "@aidenhq/sdk/vendor/proxy";
 
 // The self-hosted Primer as the board sees it through /auth/status: the connector signs in with primer_pat_<the generated
 // secret> (seeded by modules/primer/server/start.ts), connected with nothing pasted; a token Primer refuses reads expired.

@@ -1,11 +1,11 @@
 // Shared sources (docs/design/sources.md): the writer side. Each source writer (slack-live,
-// github, jira, ops-mcp for meetings, google-workspace for docs) logs in to the warehouse as src_<source>, owns schema src_<source> (ops/warehouse-sources.sh
-// creates both) and writes through this: typed upserts that keep first_seen_at, bump src_meta.seq on any difference and
+// github, jira, ops-mcp for meetings, google-workspace for docs) logs in to the warehouse as src_<source>, owns schema src_<source> (its module's
+// warehouse.sources entry; apps-mcp creates both) and writes through this: typed upserts that keep first_seen_at, bump src_meta.seq on any difference and
 // log tracked-field changes, a baseline flag for first syncs, per-scope sync state, and one src_meta.ingest_run per pass.
 // No LLM anywhere: ingest is code.
 //
-// First-party modules hold byte-identical copies (scripts/sync-shared.ts: edit this one and run it); third-party modules import
-// @aidenhq/sdk/source-store (pg is theirs: a peer dependency).
+// Every module imports it from npm (@aidenhq/sdk/source-store) at an exact pin (pg is theirs: a peer dependency): a change here needs a version bump in package.json,
+// which is what publishes it.
 import { readFileSync } from "node:fs";
 import pg from "pg";
 

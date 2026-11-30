@@ -45,7 +45,7 @@ export function PhoneApp({ owner, onSignIn }: { owner: boolean; onSignIn: () => 
   const test = () => {
     setBusy(true);
     setNote("");
-    api.notifyTest("channel-push").then((r) => setNote(r.sent ? "Sent. It should arrive in a moment." : r.reason ?? "Nothing was sent: turn notifications on first."), fail).finally(() => setBusy(false));
+    api.notifyTest("channel-push").then((r) => setNote(r.sent ? "Sent to the devices above. It should arrive on at least one in a moment." : r.reason ?? "Nothing was sent to the devices above: turn notifications on first."), fail).finally(() => setBusy(false));
   };
 
   const here = hereId();
@@ -72,8 +72,8 @@ export function PhoneApp({ owner, onSignIn }: { owner: boolean; onSignIn: () => 
           </FieldRow>
         ))}
         {hasDevices && (
-          <FieldRow title="Send a test" help={note || "A notification to every device above."}>
-            <Button disabled={busy} onClick={test}>Send a test</Button>
+          <FieldRow title="Test these devices" help={note || "A notification to every device above only. Telegram, Slack and the other chat channels have their own test in the channel list below."}>
+            <Button disabled={busy} onClick={test}>Test these devices</Button>
           </FieldRow>
         )}
         {note && !hasDevices && <FieldRow title={note} />}

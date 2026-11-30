@@ -3,8 +3,8 @@
 import { createServer } from "node:http";
 import type { ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
-import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.ts";
-import type { Caller } from "./aidenhq-sdk/caller.ts";
+import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
+import type { Caller } from "@aidenhq/sdk/caller";
 import { SERVICE_KEY, TOOL_LIST, callTool } from "./tools.ts";
 
 const MODULE = process.env.AIDENHQ_MODULE || "tasks";

@@ -42,14 +42,16 @@ and type, grids that add columns, never a narrow column in the middle of a big s
   overlays `#/t/<task>`, `#/r/<run>`, `#/brief`, `#/help`, `#/setup/<module>` keep the page under them, and closing one
   goes back to it. An old address (`#/c/…`, `#/agents…`, `#/modules…`, `#/fleet/…`, `#/board`, `#/sessions…`,
   `#/costs`, `#/flow…`, `#/approvals`) is rewritten once by `parseRoute`'s `redirectOld`; its view is gone.
-- **Settings** (`#/settings/<page>`, `web/src/settings-layout.ts`): **You** (Profile, Notifications), **Agents** (Autonomy, Spend),
+- **Settings** (`#/settings/<page>`, `web/src/settings-layout.ts`): **You** (General, Notifications), **Agents** (Autonomy, Spend),
   **Connect** (Connections, Accounts) and **System** (Updates, Board access, Backups). Each settings page is one card
   (`SettingsCard`, `SettingsForm.tsx`): a row per setting with its `title`, a one-line help and one control flush right at the card's
   one control width (a collapsed Advanced row holds the rarely changed ones: Board access has the computers limit; a segmented choice for two to four values, on/off included), a local draft, and one Save/Discard bar that files
   one settings change. While that change is being applied every control is disabled, so no edit is typed that the reload would
   drop; when a change touching the card's settings goes live (from any tab) the card reads its settings again. A number's
-  declared range is checked on the card before Save, exactly as compile checks it. Profile shows the signed-in account's real
-  sign-in email read-only: `owner_email` constrains setup, it does not rename an account. A module's own settings are never
+  declared range is checked on the card before Save, exactly as compile checks it. General (Profile and Display groups) shows the signed-in account's real
+  sign-in email read-only: `owner_email` constrains setup, it does not rename an account. Its Theme row (System, Light, Dark) is this
+  browser's own choice in localStorage (`ui/theme.ts`, applied before paint by `public/theme.js`), never a saved change; the
+  palette offers the same switch. A module's own settings are never
   here: they are edited on its feature page or its Settings tab, which uses the same card.
 
 A new board page: add its view to `NavView`/`ITEMS` in `Shell.tsx` and to a section in `SECTIONS` (an existing one

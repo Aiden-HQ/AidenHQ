@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { kernelClient } from "./aidenhq-sdk/kernel-client.ts";
-import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.ts";
+import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { createMcp, serveMcp } from "./mcp.ts";
 import { createReader } from "./reader.ts";
 import { watchTools } from "./tools.ts";

@@ -14,12 +14,14 @@ type View = { time: string; channel?: string; repo?: string; project?: string; t
 /** One source as its module contributes it to the warehouse's point (modules/warehouse/schemas/sources.json). */
 export type Source = { schema: string; about: string; identity?: "users"; module: string; views: ({ name: string; exclude?: { column: string; value: string } } & Omit<View, "skip">)[] };
 
-/** The sources compiled to config/points/warehouse.json (`sources`); none when the warehouse module is off. */
+/**
+ * The sources agents read, compiled to config/points/warehouse.json (`sources`; compile refuses a schema contributed twice):
+ * those with views. None when the warehouse module is off.
+ */
 export const SOURCES: Source[] = (() => {
   const file = process.env.WAREHOUSE_POINTS_FILE ?? "/config/points/warehouse.json";
-  const list: Source[] = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")).sources ?? []) : [];
-  for (const s of list) if (s.schema === "src_meta" || list.filter((x) => x.schema === s.schema).length > 1) throw new Error(`warehouse.sources: ${s.schema} is contributed twice or is the warehouse's own: one module per schema`);
-  return list;
+  const list: Partial<Source>[] = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")).sources ?? []) : [];
+  return list.filter((s): s is Source => !!s.views?.length);
 })();
 
 /**

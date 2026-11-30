@@ -4,7 +4,7 @@
 //   POST /board/grades    the board (grading_board_key): the rows of the tasks it shows
 import http from "node:http";
 import { timingSafeEqual } from "node:crypto";
-import { kernelJwks, verifyCaller, type JWKS } from "./aidenhq-sdk/caller.ts";
+import { kernelJwks, verifyCaller, type JWKS } from "@aidenhq/sdk/caller";
 import { Conflict, Invalid, parseFiling, type Store } from "./store.ts";
 
 class HttpError extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }

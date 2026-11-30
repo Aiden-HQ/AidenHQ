@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createIngest, type Settings } from "../src/ingest.js";
-import type { SourceStore } from "../src/source-store.js";
+import type { SourceStore } from "@aidenhq/sdk/source-store";
 import { openStore, type Store } from "../src/store.js";
 import type * as Td from "../src/tdlib-types.js";
 import { FakeTd } from "./fake-td.js";

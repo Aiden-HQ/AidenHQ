@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
-import type { Caller } from "./aidenhq-sdk/caller.ts";
+import type { Caller } from "@aidenhq/sdk/caller";
 
 type Dict = Record<string, unknown>;
 export interface Tool {

@@ -15,8 +15,8 @@
 // connect (never a crash loop, never a silently empty tool list): a needs_owner answer (needs.ts), which the kernel routes to
 // the owner or the digest.
 //
-// First-party modules hold byte-identical copies (scripts/sync-shared.ts: edit this one and run it); third-party modules import
-// @aidenhq/sdk/vendor/proxy (the MCP SDK, zod and pino are theirs: peer dependencies).
+// Every module imports it from npm (@aidenhq/sdk/vendor/proxy) at an exact pin (the MCP SDK, zod and pino are theirs: peer dependencies): a change here needs a version bump in package.json,
+// which is what publishes it.
 import { timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";

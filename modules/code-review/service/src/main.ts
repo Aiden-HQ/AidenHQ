@@ -17,7 +17,7 @@ import { deepsecStore } from "./deepsec-store.ts";
 import { configTools } from "./config-tool.ts";
 import { createMcp, pageHtml, serveMcp } from "./mcp.ts";
 import { isModule } from "./module-caller.ts";
-import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.ts";
+import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 
 const env = process.env;
 const file = (p: string | undefined) => { try { return p ? readFileSync(p, "utf8").trim() : ""; } catch { return ""; } };

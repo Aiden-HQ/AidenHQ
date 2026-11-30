@@ -5,8 +5,8 @@
 // refused here, so a mutation reaches GitHub only through AidenHQ's typed tools, which sign it and file its write record.
 import type { Logger } from "pino";
 import type { GitHubAccess, StatusLine } from "./client.js";
-import { oauth, type Auth } from "./vendor/oauth.js";
-import { createVendorProxy, type VendorProxy } from "./vendor/proxy.js";
+import { oauth, type Auth } from "@aidenhq/sdk/vendor/oauth";
+import { createVendorProxy, type VendorProxy } from "@aidenhq/sdk/vendor/proxy";
 
 /**
  * Every official tool but the reads the module's manifest tags (`github_official.tools.read`, compiled into

@@ -61,7 +61,7 @@ export const isLoopback = (url: string): boolean => {
   }
 };
 /** Next to a loopback link: it opens on the host or through the SSH tunnel, and this is how the install gets a real address. */
-export const LOOPBACK_CAVEAT = "(this address is loopback-only: open it on this host or through the SSH tunnel setup printed; for a real address, run sudo ops/setup.sh --unattended --exposure public, or --exposure tailscale for remote access over a tailnet)";
+export const LOOPBACK_CAVEAT = "(this link only opens on the server itself, or through the SSH tunnel from setup; to give AidenHQ a web address you can open anywhere, on the server, in the folder AidenHQ was installed to, run: sudo ops/setup.sh --unattended --exposure public)";
 
 const verb = (n: { cause: Cause; scope?: string; org?: string }) =>
   ({ not_connected: "connect it", expired: "reconnect it", scope: `grant the ${n.scope ?? "missing"} permission`, sso: `authorize SSO for ${n.org ?? "the organization"}`, restricted: `request access for ${n.org ?? "the organization"}` })[n.cause];
@@ -234,14 +234,15 @@ export function createConnectionState(o: {
       // Read before claiming `told`, so no await sits between the claim and its notice; then both commit together.
       const agent = root.assigneeAgentId ? await o.agentName(root.assigneeAgentId).catch(() => "AidenHQ") : "AidenHQ";
       const via = ownerVia(root, comments);
-      const what = String(task.title ?? "").replace(/\s+/g, " ").trim().slice(0, 80) || `carry on with ${task.identifier ?? task.id}`;
+      const title = String(task.title ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+      const what = title ? `"${title}"` : String(task.identifier ?? task.id);
       // Connect (or a success) may have landed while the reads above yielded: the row is gone, so there is nothing to wait on.
       if (!q("SELECT 1 FROM connection_state WHERE key = ?").get(key)) return `${label} just connected: try the call again.`;
       inTx(db, "connection_told", () => {
         if (q("UPDATE connection_state SET told = 1 WHERE key = ? AND told = 0").run(key).changes)
           o.queue({
             kind: "decision",
-            text: `${label} needs you to ${verb(n)} so I can ${what}: ${ownerLink(module, row.url)}`,
+            text: `${label} needs you to ${verb(n)} so I can carry on with ${what}: ${ownerLink(module, row.url)}`,
             task: root.identifier ?? root.id,
             dedupe_key: `connect:${key}`,
             ...(via ? { reply: { via, agent, issue: root.id } } : { head: { agent, issue: root.id } }),

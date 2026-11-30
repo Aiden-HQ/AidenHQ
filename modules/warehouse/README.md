@@ -28,5 +28,5 @@ In the default bundle. A fresh warehouse is empty: each source fills its own sch
 Task search indexes from the first task: each task's row appears within about a minute of it changing, and the first pass
 embeds every existing task once. Those embeddings are the module's one spend without the owner turning anything on: cents
 (gemini-embedding-001 through the model gateway, as a source writer, under the install's spend limit). Summaries are off.
-On an install upgrading to it, deploy the warehouse once and apply again (the image brings pgvector); until then the search
-field says search is unavailable and shows every task.
+On an install upgrading to it, deploy the warehouse once (the image brings pgvector); until then the search field says
+search is unavailable and shows every task.

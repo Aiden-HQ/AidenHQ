@@ -6,7 +6,7 @@
 // executor checks it again. The table lives in this module's store; the kernel never reads it.
 import { randomBytes } from "node:crypto";
 import type { Executor } from "./aidenhq-sdk/executor.js";
-import { fence } from "./aidenhq-sdk/fence.js";
+import { fence } from "@aidenhq/sdk/fence";
 import { clearMemory, channelMemoryOf } from "./memory.js";
 import type { Store } from "./store.js";
 

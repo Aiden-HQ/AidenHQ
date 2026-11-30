@@ -9,7 +9,6 @@ import { createHash } from "node:crypto";
 import YAML from "yaml";
 import { readDigest, productPin, bumpTitle, type Read, type Source } from "./apply.ts";
 import { strayFiles } from "../sdk/src/instance-paths.ts";
-import { LOCKS, matches } from "../sdk/src/tiers.ts";
 import { applyCard, repoKey } from "./kinds.ts";
 import { authorityLines, diffAll, forkChanges, grantOverrides, marketplaceChanges, moduleInputs, skillLines, withGrantOverrides, type ModuleDiff, type ModuleInput } from "../../scripts/compiler/authority.ts";
 import { effective } from "../../scripts/compiler/release.ts";
@@ -304,16 +303,18 @@ export class Unread extends Error {
   type = "unavailable";
 }
 /**
- * The diff as the card and the reviewer read it: each lockfile's section (tiers.ts LOCKS) becomes one line naming its size,
+ * The diff as the card and the reviewer read it: each package manager's lockfile section (LOCKFILES, by exact file name: a
+ * broad `*.lock` could be a script a skill runs) becomes one line naming its size,
  * every other section kept byte for byte, so the code a change brings is always shown whole. The lockfile's bytes are still
  * bound to the approval (readDigest covers the full read).
  */
+export const LOCKFILES = new Set(["bun.lock", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "go.sum", "Cargo.lock", "poetry.lock", "uv.lock", "Gemfile.lock", "composer.lock"]);
 export function cardDiff(diff: string): { diff: string; locks: { path: string; added: number; removed: number }[] } {
   const locks: { path: string; added: number; removed: number }[] = [];
   const sections = diff.split(/(?=^diff --git )/m);
   const out = sections.map((sec) => {
     const path = /^diff --git a\/\S+ b\/(\S+)$/m.exec(sec)?.[1];
-    if (!path || !matches(path, LOCKS)) return sec;
+    if (!path || !LOCKFILES.has(path.split("/").at(-1)!)) return sec;
     const lines = sec.split("\n"), at = lines.findIndex((l) => l.startsWith("@@"));
     const body = at < 0 ? [] : lines.slice(at);
     const added = body.filter((l) => l.startsWith("+")).length, removed = body.filter((l) => l.startsWith("-")).length;

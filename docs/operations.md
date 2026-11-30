@@ -44,6 +44,19 @@ compiler (`kernel/src/compile-check.ts`, the same check the release train runs);
 6. restarts the kernel when what it loads at startup changed (the import closure of `kernel/src/main.ts`, which
    includes the compiler under `scripts/`, plus the host's `.env` it reads at boot), compared by a hash kept in `data/kernel-code`.
 
+The instance repo's own module services never build on the host. Compile names each one `aidenhq-local/<service>:<input>`
+(`pull_policy: never`; the input hash covers the builder and the build context's bytes and modes) and lists them in
+`config/local-builds.json`. Validation, before compose pulls anything, builds each one this host lacks
+(`kernel/src/local-images.ts`): the context comes from `git archive` of the instance commit (a checkout that differs from it
+is refused), a build box builds it (the computer launcher's `/build`: rootless BuildKit under gVisor, no socket, secret or
+private network; [design/sandboxing.md](design/sandboxing.md#build-box)), and the tarball is loaded only if it names its own
+tag and nothing else. Each built image leaves one record in `data/kernel/local-images/<service>@<input>.json`: the source
+(instance repository, commit, context path), the input hash and the loaded digest; a tag that no longer names that digest is
+built again. A failed build refuses the generation (`a local module's image failed to build: …`) and the running one stays.
+A good generation keeps its `local-builds.json` in the state dir (`local-builds/<n>.json`), and the image sweep keeps the
+images of it and the last good generation before it, so a rollback needs no rebuild. The launcher learns `/build` when an
+apply's switch restarts it, so a host first applies a product that has it, then enables an instance service.
+
 `ops/compose-recreate.sh` is the compose step. The images are already built (by validation, or by the switch when nothing
 was validated, as in `--generation`), and only when what they build from moved since this host last built them (each
 build's compose config and the tracked content of its context; `imageInputs`), or one is missing. It stops before dumping
@@ -394,12 +407,16 @@ exact email match only).
 - Network: writers and apps-mcp reach Postgres on compose's `sources` network (`aidenhq_sources`), which only the
   warehouse app joins (`connects: [sources]`); apps can't, so they never reach those services. The warehouse is stateful:
   after the apply that adds this, deploy it once (the owner's approval) so its container joins `sources`.
-- `ops/warehouse-sources.sh` (run by every apply) creates the writer roles, their schemas and `src_meta`; each writer
-  creates its own tables and views at start. While the warehouse isn't running it skips; run it again once it is.
-  The warehouse module's task search needs pgvector, which ships in the warehouse image: after the apply that brings it, deploy the
-  warehouse once, then apply again (or run this script) to create the extension; search answers "unavailable" until then.
-- Writer passwords are generated secrets (`warehouse_src_<source>_password`, made by compile). Writers connect lazily and
-  retry each pass, so a role created after they started is picked up without a restart.
+- A module declares each schema it writes and the service that writes it (`warehouse.sources`: `schema`, `writer`). Compile
+  gives that service its login (role `<schema>`, the generated secret `warehouse_<schema>_password`, as
+  `WAREHOUSE_PASSWORD_FILE`) and the `sources` network. apps-mcp creates the writer roles, their schemas and `src_meta`
+  (its `sql/sources.sql`) on the warehouse's first start, after a recreate and whenever the list or apps-mcp's image changes (its loop tick,
+  every 2 minutes; its log says `warehouse sources set up`); each writer creates its own tables and views at start. A role
+  gets its login as a SCRAM verifier compile derives from the secret, so apps-mcp never holds a writer's password. A source
+  that leaves the list keeps its role and data.
+  The warehouse module's task search needs pgvector, which ships in the warehouse image: once the warehouse runs that image,
+  the next tick creates the extension; search answers "unavailable" until then.
+- Writers connect lazily and retry each pass, so a role created after they started is picked up without a restart.
 - The DevOps Engineer checks `src_meta.ingest_run` on each heartbeat and posts a source stale for over an hour to the
   "Fleet issues" task (its handbook, "Shared sources").
 - Slack's gap sync reads as the owner, in every connected workspace, through slack-mcp's relay of the Slack sign-ins

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { eventWrite, gapSync, MESSAGE, messageWrite, type Api } from "../src/sources.js";
-import type { SourceStore } from "../src/source-store.js";
+import type { SourceStore } from "@aidenhq/sdk/source-store";
 
 const A = { team: "T1", domain: "acme" };
 

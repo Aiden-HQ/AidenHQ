@@ -12,6 +12,7 @@ requires:
 contributes:
   warehouse.sources:
     - schema: src_security
+      writer: security-scanner
       about: "src_security.findings (CVE and App Auditor findings in what we run, by target) / changes / zerowire (Cloudflare Zero Wire briefings on critical CVEs)"
       views:
         - { name: findings, time: ingested_at, project: target, tsv: true, exclude: { column: verdict, value: not-affected } }
@@ -113,13 +114,12 @@ services:
       build: ./scanner
       tmp: 64m
       egress: true # grype's vulnerability database, Cloudflare's Zero Wire feed, App Auditor
-      links: [paperclip, sources] # Paperclip's webhook; the warehouse (shared sources)
+      links: [paperclip] # Paperclip's webhook
       data:
         - sbom:/sbom:ro # written by the host timer
         - cache:/cache
         - registry:/registry:ro # the instance's apps.yaml, copied by scripts/compile.ts on every compile
       env:
-        WAREHOUSE_PASSWORD_FILE: ${secrets.warehouse_src_security_password}
         SBOM_DIR: /sbom
         GRYPE_DB_CACHE_DIR: /cache/grype-db
         TMPDIR: /cache/tmp
@@ -140,7 +140,4 @@ optional_secrets:
   - security_security_scan_webhook_secret
   - app_auditor_cf_client_id
   - app_auditor_cf_client_secret
-generated_secrets:
-  # src_security's warehouse login (ops/warehouse-sources.sh gives the role this password).
-  - warehouse_src_security_password
 data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)

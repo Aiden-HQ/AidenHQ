@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, statfsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import pino from "pino";
-import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.js";
+import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { startLoops } from "./loops.js";
 import { openPrs, recordedOpenPrs, type OpenPr, type WarehouseRow } from "./open-prs.js";
 import { startPeople } from "./people.js";

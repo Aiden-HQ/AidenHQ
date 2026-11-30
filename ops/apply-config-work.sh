@@ -253,7 +253,9 @@ main() {
     retireUnits
     # The image prunes skip the computer images (aidenhq.keep=true); the ones this generation no longer names go now that it is
     # good, under the apply lock, so the sweep never races an image build or a rollback that needs them.
-    timeout -k 30s 5m bash ops/prune-computer-images.sh || true
+    # The instance's own images this generation runs, kept by the sweep with the last good generation's before it.
+    keepLocalBuilds "$n"
+    timeout -k 30s 5m bash ops/prune-computer-images.sh "$GEN_DIR/local-builds" || true
     echo "apply timing: total $(apply_secs "$apply_t0")s"
     return 0
   else why="$HEALTH_WHY"; fi
@@ -457,7 +459,7 @@ revertTo() {
   fi
   # The revert's own line was left pending for this check: it is good only now, when both its health check passed and the
   # template systemd has is the returning generation's.
-  if [ "$rrc" -eq 0 ]; then genMark "$rev" good "$rechecked"; fi
+  if [ "$rrc" -eq 0 ]; then genMark "$rev" good "$rechecked"; keepLocalBuilds "$rev"; fi
   if [ "$rrc" -eq 0 ]; then
     echo "apply alert: generation $n failed ($why) and was reverted to generation $lkg ($what; the instance's main is unchanged); this host stays there until the instance's main moves; log $log"
   else
@@ -612,7 +614,7 @@ applyGeneration() {
     # generation being returned to: a parent killed in between leaves it unsettled, and the next recovery reverts again
     # rather than reading a revert as good with the failed generation's template still loaded (AIDENHQ_REVERT_VERIFY).
     if [ -n "${AIDENHQ_REVERT_VERIFY:-}" ]; then echo "generation $m passed its health check; the revert's template check decides it"; return 0; fi
-    genMark "$m" good; echo "generation $m is good"; return 0
+    genMark "$m" good; keepLocalBuilds "$m"; echo "generation $m is good"; return 0
   fi
   genMark "$m" failed "$HEALTH_WHY" "$log"
   echo "generation $m failed: $HEALTH_WHY"
@@ -752,12 +754,35 @@ validateChecks() {
     local inst_args=(); [ -z "$inst_before" ] || inst_args=("$inst" "$inst_before" "$want")
     node scripts/compiler/authority-cli.ts "$before" "$product" "${inst_args[@]}" || { why="the authority diff could not be computed"; return 1; }
   fi
+  # The instance repo's own images, built in a build box before compose pulls anything: a pull of a missing aidenhq-local/*
+  # tag would ask a registry for it (compose's pull ignores a service's pull_policy: never).
+  local lerr; lerr="$(mktemp)"
+  if ! localImages config.next/local-builds.json 2>"$lerr"; then
+    cat "$lerr" >&2
+    local ldiag; ldiag="$(grep -A20 -m1 '^local image:' "$lerr" | grep . | paste -sd $'\036' -)"; ldiag="${ldiag//$'\036'/ | }"
+    [ "${#ldiag}" -le 400 ] || ldiag="${ldiag:0:400}..."
+    why="a local module's image failed to build: ${ldiag:-no error text on stderr}"; rm -f "$lerr"; return 1
+  fi
+  cat "$lerr" >&2; rm -f "$lerr"
   # A release's prebuilt images (compile swapped them in for the builds) are pulled, all at once, by digest; what is already
   # here is kept. Then the images still built locally build beside the running containers (a build never touches one).
   COMPOSE_FILE="$files" docker compose pull --policy missing --ignore-buildable --quiet || { why="a release image failed to pull"; return 1; }
   # Only when what the images build from moved since they were last built here (imageInputs), or one is missing.
   build_files="$files"
   stepRun images imageInputs env COMPOSE_FILE="$files" docker compose build || { why="an image failed to build"; return 1; }
+}
+
+# The instance repo's own service images (config/local-builds.json, from the compile): each one this host lacks is built in a
+# build box from the instance commit and loaded (kernel/src/local-images.ts); the ones already here are its cache. A product
+# from before it has neither file.
+localImages() {
+  [ -f "$1" ] && [ -f kernel/src/local-images.ts ] || return 0
+  node kernel/src/local-images.ts ensure "$1" "$inst" "$(git -C "$inst" rev-parse HEAD)"
+}
+
+# A good generation's instance images (config/local-builds.json), kept per generation: the image sweep keeps the two newest.
+keepLocalBuilds() {
+  [ ! -f config/local-builds.json ] || { mkdir -p "$GEN_DIR/local-builds" && cp config/local-builds.json "$GEN_DIR/local-builds/$1.json"; } || true
 }
 
 # What this host's images were built from, for the compose files in build_files: each service's build config, the tracked
@@ -808,16 +833,8 @@ setupInputs() {
   cat .env config/*.yaml config/*.json 2>/dev/null | sed "s/$(git rev-parse HEAD)//g" || true
 }
 
-# The shared sources read the product's SQL and script, the writers' passwords, and live in the warehouse container: a
-# recreated one (new id) or one that was not running is set up again.
-warehouseInputs() {
-  git ls-tree HEAD modules/warehouse ops/warehouse-sources.sh
-  cat "${AIDENHQ_SECRETS_DIR:-/nonexistent}"/warehouse_src_*_password 2>/dev/null || true
-  docker inspect -f '{{.Id}} {{.State.Running}}' app-warehouse-postgres-1 2>/dev/null || true
-}
-
 # The generated files: the staged copy must be exactly what the real compile wrote.
-GENERATED=(paperclip.yaml apps.modules.yaml modules.json computers.json gateway.json jobcaps.json kernel/connections.json kernel/writes.json engines.json providers.json gate.json cloudflared.yml module-data.json Caddyfile module-door)
+GENERATED=(paperclip.yaml apps.modules.yaml modules.json computers.json local-builds.json gateway.json jobcaps.json kernel/connections.json kernel/writes.json engines.json providers.json gate.json cloudflared.yml module-data.json Caddyfile module-door)
 sameAsStaged() {
   local f
   cmp -s compose.modules.next.yaml compose.modules.yaml || { echo "compose.modules.yaml differs from the validated one" >&2; return 1; }
@@ -998,7 +1015,7 @@ switchOver() {
   mkdir -p "$(dirname "$AIDENHQ_GENERATIONS_MIRROR")"
   [ -e "$AIDENHQ_GENERATIONS_MIRROR" ] || : > "$AIDENHQ_GENERATIONS_MIRROR"
   # validate built the images; a switch nothing validated (--generation, a product from before staging) builds them here.
-  if [ "$staged" = 0 ]; then build_files="$(composeFiles)"; stepRun images imageInputs env COMPOSE_FILE="$build_files" docker compose build; fi
+  if [ "$staged" = 0 ]; then localImages config/local-builds.json; build_files="$(composeFiles)"; stepRun images imageInputs env COMPOSE_FILE="$build_files" docker compose build; fi
   # Paperclip's embedded Postgres settings (jit, random_page_cost, shared_buffers) are read only at start: a changed file restarts
   # Paperclip once after the recreate (a fresh host has no file until its first start, so its second apply restarts it).
   # A rollback to a product from before the script has none to run.
@@ -1020,8 +1037,6 @@ switchOver() {
   lap compose # the kernel unit, data moves, then compose: recreates what changed
   stepRun setup setupInputs node scripts/paperclip-setup.ts
   lap setup
-  stepRun warehouse warehouseInputs ops/warehouse-sources.sh # shared sources: roles, schemas, src_meta (skips while the warehouse isn't running)
-  lap warehouse
 
   # The Docker prune (prune-docker.timer, every four hours): setup installed it once, so a changed unit reaches the host
   # here. Its last EnvironmentFile= names the checkout this apply applied, written every apply like the host-metrics
@@ -1338,7 +1353,7 @@ APPLY_PHASES=(
   "instance|3|checking your instance" "product|3|updating AidenHQ's code" "deps|20|installing tooling"
   "validate|5|checking the configuration" "reconcile|2|checking what changed" "snapshot|5|taking a safety snapshot"
   "compile|10|preparing the services" "computer-images|40|preparing agent computers" "compose|240|downloading and starting the services"
-  "setup|90|setting up Aiden and the agents" "warehouse|20|preparing the data warehouse" "units|5|starting background services"
+  "setup|90|setting up Aiden and the agents" "units|5|starting background services"
   "prune|5|tidying up" "health|60|waiting for the services to be healthy" "agent-check|20|checking the agents"
 )
 # The whole script is read before it runs: the checkout above may rewrite this file.

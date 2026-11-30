@@ -11,6 +11,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@aidenhq/sdk": "0.4.0",
     "pg": "8.23.1"
   },
   "devDependencies": {

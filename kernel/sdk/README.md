@@ -5,12 +5,19 @@ The code AidenHQ modules share, one copy on npm. MIT. Entry points: `types`, `en
 kinds), `reviewer` (reviewer@1), `judge` (the judges' model call), `responses` and `provider` (the one streaming Responses reader, the roles a caller names and the error kinds), `paperclip` (the Paperclip HTTP client), `source-store` (source writers; `pg` is a peer
 dependency) and `vendor/proxy`, `vendor/oauth`, `vendor/needs` (vendor connections; the MCP SDK, zod and pino are peer dependencies).
 
-The official modules in this repo hold synced copies of these files instead (`scripts/sync-shared.ts`), so what they run
-is gated source. A third-party module depends on an exact version (`"@aidenhq/sdk": "X.Y.Z"`). Our own scope is exempt from the 7-day rule, so a module
-may pin a version the day it is published.
+Every module imports it, the official ones in this repo included: a service depends on an exact version
+(`"@aidenhq/sdk": "X.Y.Z"`), its `bun.lock` pins the integrity, and its `bunfig.toml` names `minimumReleaseAgeExcludes =
+["@aidenhq/sdk"]` (our own scope is exempt from the 7-day rule, so a pin may be the day it is published). Not everything here
+is on that path yet: the files `scripts/sync-shared.ts` still copies are not imported from npm.
 
 ## Releasing
 
-Push a tag `sdk-vX.Y.Z` on a commit of `main`. `.github/workflows/sdk-publish.yml` takes the version from the tag and publishes
-with npm trusted publishing (provenance, no token). Pull requests that touch this folder dry-run the same publish. The pack
-step (`scripts/sdk-pack.ts`) compiles with this folder's own TypeScript: `bun install --frozen-lockfile --ignore-scripts` here first.
+Bump `version` in `package.json`: merging the change publishes that version. `.github/workflows/sdk-publish.yml` runs on every
+push to `main` that touches this folder, skips a version already on npm, and otherwise publishes with npm trusted publishing
+(provenance, no token). Pull requests that touch this folder dry-run the same publish, and fail when `src/` or `bin/` changed
+without a version bump (services import the published package, so an unpublished change reaches nobody). The pack step
+(`scripts/sdk-pack.ts`) compiles with this folder's own TypeScript: `bun install --frozen-lockfile --ignore-scripts` here first.
+
+A change to the SDK lands in two steps: the PR that changes it and bumps the version; then, once it is published, the PRs that
+move each consumer's pin (`bun add --exact @aidenhq/sdk@X.Y.Z` in its folder). A consumer's PR never depends on an SDK change that
+is not yet on npm.

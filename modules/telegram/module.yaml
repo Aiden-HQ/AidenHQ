@@ -27,6 +27,7 @@ contributes:
   # Its schema and the views agents read with source_new (the warehouse's point, modules/warehouse/schemas/sources.json).
   warehouse.sources:
     - schema: src_telegram
+      writer: telegram-live
       about: "src_telegram.messages / chats / changes / users"
       identity: users
       views:
@@ -166,8 +167,6 @@ services:
       tmp: 16m
       port: 8090
       egress: true
-      # src_telegram: the warehouse (the shared-sources network).
-      links: [ sources ]
       data: ["telegram-live:/data"]
       env:
         # Its database (telegram-live.sqlite) and TDLib's files (tdlib/) live under this dir, the data volume.
@@ -181,12 +180,9 @@ services:
         TDLIB_KEY_FILE: ${secrets.telegram_tdlib_key}
         API_ID_FILE: ${secrets.telegram_api_id}
         API_HASH_FILE: ${secrets.telegram_api_hash}
-        WAREHOUSE_PASSWORD_FILE: ${secrets.warehouse_src_telegram_password}
 generated_secrets:
   - telegram_live_service_key
   - telegram_auth_token
   - telegram_token
   - telegram_tdlib_key
-  # src_telegram's warehouse login (ops/warehouse-sources.sh gives the role this password).
-  - warehouse_src_telegram_password
 data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)

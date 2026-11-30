@@ -3,8 +3,8 @@
 // connection sends its key from the vault. The module adds only a deny list and lead lines, declared in its module.yaml.
 import type { IncomingMessage } from "node:http";
 import type { Logger } from "pino";
-import { oauth, staticAuth } from "./vendor/oauth.js";
-import { createVendorProxy, type VendorProxy } from "./vendor/proxy.js";
+import { oauth, staticAuth } from "@aidenhq/sdk/vendor/oauth";
+import { createVendorProxy, type VendorProxy } from "@aidenhq/sdk/vendor/proxy";
 import type { RemoteConfig } from "./config.js";
 
 export function createRemote(cfg: RemoteConfig, log: Logger, caller: (req: IncomingMessage) => Promise<unknown>): VendorProxy {

@@ -14,6 +14,7 @@
     "test": "bun test ./test/"
   },
   "dependencies": {
+    "@aidenhq/sdk": "0.4.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "pino": "10.4.0",
     "zod": "4.6.7"

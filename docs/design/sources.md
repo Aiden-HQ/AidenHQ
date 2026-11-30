@@ -9,10 +9,14 @@ look like recent changes.
 ## Writers
 
 Each source has exactly one writer, contributed by its module through the `warehouse.sources` point
-(`modules/warehouse/schemas/sources.json`; compiled to `config/points/warehouse.json`, one module per schema). A writer logs in
-to the warehouse as its own role `src_<source>`, owns the schema `src_<source>`, creates its tables and views at start and grants
-SELECT on its views to `agents_open`. The roles, schemas and shared `src_meta` tables are set up by
-`modules/warehouse/apps/warehouse/sources.sql`.
+(`modules/warehouse/schemas/sources.json`; compiled to `config/points/warehouse.json`, one module per schema): its `schema`, the
+module's own service that writes it (`writer`) and the views agents read. Any module's source plugs in the same way. Compile
+gives the writer service, and only it, its login (role `<schema>`, the generated secret `warehouse_<schema>_password` as
+`WAREHOUSE_PASSWORD_FILE`) and the warehouse's `sources` network. A writer owns its schema, creates its tables and views at
+start and grants SELECT on its views to `agents_open`. apps-mcp sets up the roles, schemas and shared `src_meta` tables
+(`modules/apps-platform/apps-mcp/sql/sources.sql`, run by its `src/warehouse-sources.ts`) on the
+warehouse's first start, after a recreate and whenever the list changes; a source that leaves the list keeps its role and
+data. A fresh install sees an empty warehouse until each source module is connected.
 
 | Schema | Writer | Covers |
 |---|---|---|
@@ -26,7 +30,7 @@ SELECT on its views to `agents_open`. The roles, schemas and shared `src_meta` t
 | `src_meetings` | ops-mcp | Every published meeting note, read from ops-mcp's own records (full note, capped, with a tombstone if it disappears). |
 | `src_security` | security scanner | Findings in what the instance runs, by target. A finding reviewed as not affected is excluded from the `findings` view. |
 | `src_tasks` | warehouse search service | The task search index ([task-search.md](task-search.md)); not readable by `agents_open`. |
-| `src_meta` | apps-mcp and sources.sql | Shared tables, below. |
+| `src_meta` | apps-mcp (and its `sql/sources.sql`) | Shared tables, below. |
 
 Slack is stored in full, including DMs and private channels, and is readable by every agent with warehouse read.
 `channel_type` is a column so a gate could be added later; there is none today.

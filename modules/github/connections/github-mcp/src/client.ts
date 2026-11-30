@@ -15,8 +15,8 @@
 // restriction) is needs_owner (vendor/needs.ts), which the kernel routes to the owner or the digest. The token never leaves this
 // process: token() is for git children here only, and no answer carries it.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { needsOwner } from "./vendor/needs.js";
-import type { Auth } from "./vendor/oauth.js";
+import { needsOwner } from "@aidenhq/sdk/vendor/needs";
+import type { Auth } from "@aidenhq/sdk/vendor/oauth";
 import { AppError, AppGone, covers as levelCovers, type GitHubApp, type Installation } from "./github-app.js";
 
 const API = "https://api.github.com";

@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
 import { gapPass, migrateLegacy, ready, rememberLegacy, slackTee, type Api, type Workspaces } from "../src/sources.js";
-import { SourceStore, tableDdl, type Table } from "../src/source-store.js";
+import { SourceStore, tableDdl, type Table } from "@aidenhq/sdk/source-store";
 
 // src_slack across workspaces against real Postgres SQL (PGlite): a store made before team_id is migrated to the primary
 // workspace, two workspaces' rows stay apart, one failing workspace doesn't fail the others, a removed one is deleted.

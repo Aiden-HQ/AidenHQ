@@ -17,7 +17,7 @@ export interface Box { busy: number; lastUsed: number; agentId?: string }
  * A job's box record (see Jobs). A kernel job's box is leased to one job at a time: `job` and `gen` (the lease generation,
  * bumped at every lease) bind it, so a late renew or release of an earlier job never touches its successor's lease. Between
  * its task's jobs the box is parked (`parked`: when): no job, no token, kept warm for the task's next job when that job's box
- * would be the same (`compat`, compatKey).
+ * would be the same (`compat`, compatKey). A check's or a build's box (`check`: its id) is one run's, destroyed on release.
  */
 export interface JobRec { container: string; agentId?: string; issueId?: string; identifier?: string; workspace?: string; codexHome?: string; kernel?: boolean; check?: string; tokenHash?: string; roles?: string[]; leaseUntil: number; job?: string; gen?: number; compat?: string; parked?: number; retired?: boolean; standing?: boolean; leases?: LeaseRec[] }
 /**
@@ -448,6 +448,8 @@ export function reapLapsed(jobs: Jobs, now = Date.now()) {
 export const JOB_ROUTES = ["/job", "/job/renew", "/job/release"];
 /** The kernel's check boxes (kernel/src/checkbox.ts): only launcher_kernel_key opens it; /job/release ends one. */
 export const CHECK_ROUTES = ["/check"];
+/** The kernel's build boxes (kernel/src/local-images.ts, services/computer/builder.ts): only launcher_kernel_key opens it; /job/release ends one. */
+export const BUILD_ROUTES = ["/build"];
 /** The claude box on demand (the model step's Claude sign-in, modules/models-claude): only launcher_kernel_key opens it. */
 export const CLAUDE_ROUTES = ["/claude/start"];
 
@@ -490,12 +492,12 @@ export function checkMounts({ resolvConf, workspace, out, readOnly, supplyChain 
 }
 
 /**
- * Whether a control call's bearer opens its route: the kernel's key the job and check routes, the board's progress key only
+ * Whether a control call's bearer opens its route: the kernel's key the job, check and build routes, the board's progress key only
  * /progress. Nothing else is a route. An empty secret is no key.
  */
 export function controlAllowed(bearer: string | undefined, method: string | undefined, url: string | undefined, { kernel, progress }: { kernel?: string; progress?: string }) {
   if (method !== "POST" || !bearer) return false;
-  if ([...JOB_ROUTES, ...CHECK_ROUTES, ...CLAUDE_ROUTES].includes(url as string)) return Boolean(kernel) && bearer === kernel;
+  if ([...JOB_ROUTES, ...CHECK_ROUTES, ...BUILD_ROUTES, ...CLAUDE_ROUTES].includes(url as string)) return Boolean(kernel) && bearer === kernel;
   return url === "/progress" && Boolean(progress) && bearer === progress;
 }
 

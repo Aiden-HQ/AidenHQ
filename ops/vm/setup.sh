@@ -293,9 +293,12 @@ fi
 # board can't exchange its sign-in code and sign-in loops. Nothing on the public interface opens.
 bash "$src/ufw-rules.sh" "$fw_mode"
 
-# SSH: keys only and no root login, from a drop-in that sorts before 50-cloud-init.conf (sshd keeps the first value it
-# reads). Skipped while the user has no authorized key, so a run can't lock the owner out; sudo is left as it is.
-# fail2ban bans repeated sshd failures (journal backend: 24.04 may have no auth.log), never from the tailnet or loopback.
+# SSH: keys only, from a drop-in that sorts before 50-cloud-init.conf (sshd keeps the first value it reads). Root login is
+# left as the host has it, so whoever installed as root (a person or their agent) keeps that login. Skipped while the user
+# has no authorized key, so a run can't lock the owner out; sudo is left as it is.
+# fail2ban bans only a real brute force (30 failures in 10 min, for 5 min): one ssh attempt that offers several agent keys
+# logs a failure per key, so a strict jail locks real owners out. Journal backend (24.04 may have no auth.log); never bans
+# the tailnet or loopback.
 home_dir="$(getent passwd "$USER_NAME" | cut -d: -f6)"
 dropin=/etc/ssh/sshd_config.d/00-aidenhq.conf
 if [ ! -d /etc/ssh/sshd_config.d ]; then
@@ -305,11 +308,10 @@ elif ! grep -qE '(ssh|ecdsa|sk)-[a-z0-9@.-]+ AAAA' "$home_dir/.ssh/authorized_ke
 else
   # Ubuntu 24.04 starts sshd on demand (ssh.socket), so /run/sshd, which sshd -t needs, exists only after a first login.
   mkdir -p -m 0755 /run/sshd
-  printf '%s\n' "# AidenHQ (ops/vm/setup.sh): keys only, no root login." "PasswordAuthentication no" \
-    "KbdInteractiveAuthentication no" "PermitRootLogin no" >"$dropin"
+  printf '%s\n' "# AidenHQ (ops/vm/setup.sh): keys only." "PasswordAuthentication no" "KbdInteractiveAuthentication no" >"$dropin"
   sshd -t || { rm -f "$dropin"; echo "sshd -t failed; SSH hardening not applied" >&2; exit 1; }
   systemctl try-reload-or-restart ssh
-  [ "$(sshd -T | grep -cEx '(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) no')" = 3 ] \
+  [ "$(sshd -T | grep -cEx '(passwordauthentication|kbdinteractiveauthentication) no')" = 2 ] \
     || { echo "sshd -T does not show the hardening (another sshd_config.d file wins?)" >&2; exit 1; }
   cat >/etc/fail2ban/jail.d/aidenhq.local <<'EOF'
 # AidenHQ (ops/vm/setup.sh)
@@ -321,13 +323,13 @@ banaction_allports = nftables-allports
 [sshd]
 enabled = true
 backend = systemd
-maxretry = 5
+maxretry = 30
 findtime = 10m
-bantime = 1h
+bantime = 5m
 EOF
   systemctl enable fail2ban
   systemctl restart fail2ban
-  echo "sshd: keys only, no root login; fail2ban watching sshd"
+  echo "sshd: keys only; fail2ban watching sshd"
 fi
 
 echo "setup done"

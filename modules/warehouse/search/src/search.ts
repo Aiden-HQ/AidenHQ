@@ -10,9 +10,9 @@
 // generation is the one rebuilt. Marks come from the kernel's fact log (a cursor), the control plane's recently updated
 // tasks (title and description edits make no fact) and reconcile(), which also backfills.
 import type { DatabaseSync } from "node:sqlite";
-import { tableDdl, type Table } from "./source-store.ts";
+import { tableDdl, type Table } from "@aidenhq/sdk/source-store";
 import { buildDoc, contentHash, embedHash, embedText, headLine, keywordTerms, keywordText, type DocInput } from "./search-doc.ts";
-import { fence } from "./aidenhq-sdk/fence.ts";
+import { fence } from "@aidenhq/sdk/fence";
 import { respond } from "./aidenhq-sdk/responses.ts";
 
 /** What the rows are read and written through: a pg.Pool (or PGlite in tests). */

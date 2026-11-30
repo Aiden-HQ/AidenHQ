@@ -3,7 +3,7 @@
 // keeps the few module settings that live under You and Agents off their module's tab.
 
 export const CATEGORIES = [
-  { key: "profile", name: "Profile", group: "You" },
+  { key: "general", name: "General", group: "You" },
   { key: "notifications", name: "Notifications", group: "You" },
   { key: "modules", name: "Modules", group: "Agents" },
   { key: "autonomy", name: "Autonomy", group: "Agents" },
@@ -20,7 +20,7 @@ export const isCategory = (s: string | null | undefined): s is Category => CATEG
 
 /** The settings each general page edits, in row order. `summon` and `summon_signature` are kernel settings. */
 export const PAGE_SETTINGS = {
-  profile: ["owner_name", "owner_email", "timezone", "time_format"],
+  general: ["owner_name", "owner_email", "timezone", "time_format"],
   notifications: ["notify_transports", "notify_fyi", "summon", "summon_signature"],
   autonomy: ["autonomy"],
   spend: ["spend_day_usd", "spend_month_usd", "task_usd"],

@@ -253,6 +253,8 @@ export function engineState(cfg: Pick<SandboxConfig, "enginesFile" | "stateDir" 
   if (skills.length) stagedPublish(root, join(dir, "skills"), (to) => buildSkills(to, skills));
   else removeEntry(join(dir, "skills"));
   for (const { from, to } of e.seed ?? []) {
+    // A product path seeds only a product engine (compile refuses it elsewhere; refused here too, never copied from the host).
+    if (from.startsWith("/") && e.tree !== "product" && e.tree !== undefined) throw new Error(`engine ${e.kind}: a seed from a product path is the product's engines' only`);
     const src = from.startsWith("/") ? fromProduct(from.slice(1)) : join(engineDir(cfg, e), from);
     mkdirSync(dirname(join(dir, to)), { recursive: true });
     cpSync(src, join(dir, to), { recursive: true, filter: (p) => !/[\\/](node_modules|dist)$/.test(p) });

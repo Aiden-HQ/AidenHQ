@@ -14,7 +14,7 @@ import { KINDS, notify, retry, sendDigest, transportOf, type Deps, type Kind } f
 import { openStore } from "./store.js";
 import { isSummoned, ownerViaOf, taskForNotify } from "./threads.js";
 import { startWatch } from "./watch.js";
-import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.js";
+import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "owner-channel" }, redact: ["authorization", "*.authorization"] });
 const jwks = kernelJwks();
