@@ -764,12 +764,15 @@ validateChecks() {
     why="a local module's image failed to build: ${ldiag:-no error text on stderr}"; rm -f "$lerr"; return 1
   fi
   cat "$lerr" >&2; rm -f "$lerr"
+  lap local-images
   # A release's prebuilt images (compile swapped them in for the builds) are pulled, all at once, by digest; what is already
   # here is kept. Then the images still built locally build beside the running containers (a build never touches one).
   COMPOSE_FILE="$files" docker compose pull --policy missing --ignore-buildable --quiet || { why="a release image failed to pull"; return 1; }
-  # Only when what the images build from moved since they were last built here (imageInputs), or one is missing.
+  lap pull
+  # Only the services whose build inputs moved since they were last built here, or whose image is missing (buildImages).
   build_files="$files"
-  stepRun images imageInputs env COMPOSE_FILE="$files" docker compose build || { why="an image failed to build"; return 1; }
+  buildImages || { why="an image failed to build"; return 1; }
+  lap build
 }
 
 # The instance repo's own service images (config/local-builds.json, from the compile): each one this host lacks is built in a
@@ -785,24 +788,65 @@ keepLocalBuilds() {
   [ ! -f config/local-builds.json ] || { mkdir -p "$GEN_DIR/local-builds" && cp config/local-builds.json "$GEN_DIR/local-builds/$1.json"; } || true
 }
 
-# What this host's images were built from, for the compose files in build_files: each service's build config, the tracked
-# content of every path a build reads (its context, a Dockerfile or extra context outside it) and each image missing here.
-# A path that is not a tracked directory or file of this checkout can't be compared, so it makes the build run. Every build
-# goes through stepRun with these inputs (validate, and the switch when nothing was validated), so the record always says
-# what the images on this host were built from, whichever product built them last.
-imageInputs() {
-  local model path rel img
-  model="$(COMPOSE_FILE="$build_files" docker compose config --format json)" || { echo "unreadable $(date +%s%N)"; return 0; }
-  jq -c '.services // {} | to_entries[] | select(.value.build) | [.key, .value.image, .value.build]' <<< "$model"
-  for path in $(jq -r '.services // {} | .[] | .build // empty | .context as $c | $c, (.dockerfile // empty | if startswith("/") then . else "\($c)/\(.)" end), (.additional_contexts // {} | .[])' <<< "$model"); do
-    rel="${path#"$PWD"/}"
-    if [ "$rel" != "$path" ] && git rev-parse -q --verify "HEAD:$rel" 2>/dev/null; then continue; fi
-    echo "untracked $path $(date +%s%N)"
+# Builds, for the compose files in build_files, only the services whose build inputs moved since this host last built them, or
+# whose image is missing here. A service's inputs are its build config, the tracked content of every path its build reads (its
+# context, a Dockerfile or extra context outside it), and the inputs of any other built service it builds on (a FROM, build arg
+# or extra context naming that service's image or `service:<name>`): that service rebuilding rebuilds it too. A path that is
+# not a tracked directory or file of this checkout can't be compared, so it makes that service build. The stamps are one file per
+# service (image-stamps/<service>, the inputs' hash), dropped before the build and written after it succeeds, so a failed or
+# killed build runs again. Every build goes through here (validate, and the switch when nothing was validated), so the stamps
+# always say what the images on this host were built from, whichever product built them last. Nothing reads the default image
+# attestations (provenance, SBOM: the security module's SBOM comes from ops/security-sbom.sh), so the build skips them.
+buildImages() {
+  local stamps="$GEN_DIR/image-stamps" model svc image paths refs entry path rel sha ref dockerfile d grown=1
+  local -a order=() todo=()
+  local -A hash=() img=() dep=() byimg=() want=()
+  if ! model="$(COMPOSE_FILE="$build_files" docker compose config --format json)"; then
+    echo "images: compose config unreadable: building every service"; rm -rf "$stamps"
+    env BUILDX_NO_DEFAULT_ATTESTATIONS=1 COMPOSE_FILE="$build_files" docker compose build; return
+  fi
+  while IFS='|' read -r svc image paths refs entry; do
+    order+=("$svc"); img[$svc]="$image"; byimg[$(imageName "$image")]="$svc"
+    hash[$svc]="$({
+      printf '%s\n' "$entry"
+      for path in $paths; do
+        rel="${path#"$PWD"/}"
+        if [ "$rel" != "$path" ] && sha="$(git rev-parse -q --verify "HEAD:$rel" 2>/dev/null)"; then echo "$path $sha"; else echo "untracked $path $(date +%s%N)"; fi
+      done
+    } | git hash-object --stdin)"
+    dockerfile="$(jq -r --arg s "$svc" '.services[$s].build | .context as $c | (.dockerfile // "Dockerfile") | if startswith("/") then . else "\($c)/\(.)" end' <<< "$model")"
+    [ ! -f "$dockerfile" ] || refs="$refs $(awk 'toupper($1) == "FROM" { for (i = 2; i <= NF; i++) if ($i !~ /^--/) { print $i; break } } toupper($1) == "COPY" { for (i = 2; i <= NF; i++) if ($i ~ /^--from=/) print substr($i, 8) }' "$dockerfile" | tr '\n' ' ')"
+    dep[$svc]="$refs"
+  done < <(jq -r '.name as $p | .services // {} | to_entries[] | select(.value.build) | .value.build as $b
+    | [.key, (.value.image // "\($p)-\(.key)"),
+       ([$b.context, ($b.dockerfile // empty | if startswith("/") then . else "\($b.context)/\(.)" end), ($b.additional_contexts // {} | .[])] | join(" ")),
+       ([($b.args // {} | .[] | strings), ($b.additional_contexts // {} | .[])] | join(" ")),
+       ($b | tojson)] | join("|")' <<< "$model")
+  for svc in "${order[@]}"; do
+    if [ "$(cat "$stamps/$svc" 2>/dev/null)" != "${hash[$svc]}" ] || ! docker image inspect "${img[$svc]}" >/dev/null 2>&1; then want[$svc]=1; fi
   done
-  for img in $(COMPOSE_FILE="$build_files" docker compose config --images); do
-    docker image inspect "$img" >/dev/null 2>&1 || echo "missing $img"
+  # A service built on one that rebuilds rebuilds too (until none is added).
+  while [ "$grown" = 1 ]; do
+    grown=0
+    for svc in "${order[@]}"; do
+      [ -z "${want[$svc]:-}" ] || continue
+      for ref in ${dep[$svc]}; do
+        ref="${ref#docker-image://}"
+        if [[ "$ref" == service:* ]]; then d="${ref#service:}"; else d="${byimg[$(imageName "$ref")]:-}"; fi
+        if [ -n "$d" ] && [ "$d" != "$svc" ] && [ -n "${want[$d]:-}" ]; then want[$svc]=1; grown=1; break; fi
+      done
+    done
   done
+  for svc in "${order[@]}"; do [ -z "${want[$svc]:-}" ] || todo+=("$svc"); done
+  if [ "${#todo[@]}" = 0 ]; then echo "images: inputs unchanged since each last built: skipped"; return 0; fi
+  echo "images: building ${#todo[@]} of ${#order[@]}: ${todo[*]}"
+  mkdir -p "$stamps"; for svc in "${todo[@]}"; do rm -f "$stamps/$svc"; done
+  env BUILDX_NO_DEFAULT_ATTESTATIONS=1 COMPOSE_FILE="$build_files" docker compose build "${todo[@]}" || return
+  for svc in "${todo[@]}"; do printf '%s\n' "${hash[$svc]}" > "$stamps/$svc"; done
 }
+
+# An image reference without its digest or tag: how a build names the service it builds on.
+imageName() { local n="${1%%@*}"; case "${n##*/}" in *:*) n="${n%:*}";; esac; printf '%s' "$n"; }
 
 # Runs a step unless the inputs it last succeeded on are unchanged. The hash of its inputs (the output of the function
 # <inputs>) is kept per step in the state dir: dropped before the step runs and written after it succeeds, so a failed or
@@ -1015,7 +1059,7 @@ switchOver() {
   mkdir -p "$(dirname "$AIDENHQ_GENERATIONS_MIRROR")"
   [ -e "$AIDENHQ_GENERATIONS_MIRROR" ] || : > "$AIDENHQ_GENERATIONS_MIRROR"
   # validate built the images; a switch nothing validated (--generation, a product from before staging) builds them here.
-  if [ "$staged" = 0 ]; then localImages config/local-builds.json; build_files="$(composeFiles)"; stepRun images imageInputs env COMPOSE_FILE="$build_files" docker compose build; fi
+  if [ "$staged" = 0 ]; then localImages config/local-builds.json; build_files="$(composeFiles)"; buildImages; fi
   # Paperclip's embedded Postgres settings (jit, random_page_cost, shared_buffers) are read only at start: a changed file restarts
   # Paperclip once after the recreate (a fresh host has no file until its first start, so its second apply restarts it).
   # A rollback to a product from before the script has none to run.
