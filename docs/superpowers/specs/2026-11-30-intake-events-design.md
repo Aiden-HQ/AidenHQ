@@ -29,6 +29,7 @@ judgment.
 4. **Scale case: one heavy individual**, 1M items a day across Slack, GitHub, mail and others. No per-user or per-tenant split.
 5. **Mostly mechanical.** Intake's routine decisions run in code; agent runs are for judgment only.
 6. **Simplest long-term design, flexible for future users and modules**, Codex consulted each round.
+7. **Learned rules apply after AI review**, never an owner tap (see Rules).
 
 ## Goals
 
@@ -67,8 +68,9 @@ judgment.
 3. **One log, readers with cursors, Intake as a code-first reader (chosen).** Modules that know what they want read the log
    directly; Intake is one more reader that settles most items in code and gives the residue to its agent. Cut along the way,
    on Codex's advice: regex; a kernel "who else got it" note; matching at ingest plus at read (one matcher, at read);
-   "Intake skips any kind some agent subscribes to" (a subscription is interest, not ownership); learning rules from the
-   agent's own repeated decisions (weak evidence; see Rules).
+   "Intake skips any kind some agent subscribes to" (a subscription is interest, not ownership). Codex also argued against
+   learning rules from the agent's own repeated decisions (weak evidence); the owner kept learning, with each learned rule
+   AI-reviewed before it applies.
 
 ## Design
 
@@ -155,9 +157,12 @@ dropped silently.
 
 **Rules.** One list of small records `{ match, action, scope, origin, counts }`, stored in Intake's own store, never in
 handbook text. `match` uses the reader selector's keys; `action` is `drop | note | route:<agent|owner> | leave`. Origins:
-`owner` (a correction, below), `module` (declared), `builtin` (noise flags). An owner correction (a task closed as noise, a
-reassign, "never show me X") becomes a narrow owner rule at once and can be undone on Intake's page. [OPEN: whether the agent's
-own repeated decisions also become rules; see questions.] Every rule shows its counts; nothing is filtered invisibly.
+`owner` (a correction, below), `module` (declared), `builtin` (noise flags), `learned` (below). An owner correction (a task closed as noise, a
+reassign, "never show me X") becomes a narrow owner rule at once and can be undone on Intake's page. **Learned rules (owner,
+2026-11-30: "auto, but AI-reviewed"):** when the agent makes the same decision for the same narrow key (one sender, channel or
+kind) many times in a row, Intake proposes a `learned` rule; the AI reviewer (the existing write review) checks it, with the
+recent items it would have matched, before it applies. No owner tap. Learned rules are only ever narrow; any owner correction
+that contradicts one removes it. Every rule shows its counts; nothing is filtered invisibly.
 
 **The same code runs the look-back.** The setup look-back (7 days) reads the source's reconciliation through the same rules.
 Existing Intake task markers keep their format, so open tasks carry over.
