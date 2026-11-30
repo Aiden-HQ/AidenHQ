@@ -171,6 +171,7 @@ async function putIssue(put: (t: Table, row: Row, baseline: boolean) => Promise<
 const askedAt = new Map<string, number>();
 const EMAIL_RETRY_MS = 7 * DAY;
 const EMAILS_PER_PASS = 50;
+const EMAIL_BUDGET_MS = 60_000;
 
 /**
  * Emails for people the issue payloads showed without one (Jira hides emailAddress there per profile visibility; getJiraUser,
@@ -179,13 +180,15 @@ const EMAILS_PER_PASS = 50;
  */
 export async function syncUserEmails(store: SourceStore, call: CallJira, put: (t: Table, row: Row, baseline: boolean) => Promise<void>, now: number): Promise<void> {
   const { rows } = await store.pool.query(`SELECT user_id FROM src_jira.users WHERE email IS NULL AND is_bot IS NOT TRUE`);
+  const started = Date.now();
   let n = 0;
   for (const { user_id } of rows as { user_id: string }[]) {
-    if (n >= EMAILS_PER_PASS) break;
+    if (n >= EMAILS_PER_PASS || Date.now() - started >= EMAIL_BUDGET_MS) break; // the rest wait for the next pass
     if (now - (askedAt.get(user_id) ?? -Infinity) < EMAIL_RETRY_MS) continue;
     askedAt.set(user_id, now);
     n++;
-    const email = await call("getJiraUser", { accountId: user_id }).then((r) => toolJson(r, "getJiraUser")?.emailAddress, () => undefined);
+    // A failed lookup (a deleted account, a rate limit) never fails the pass; the person is asked again after the retry window.
+    const email = await call("getJiraUser", { accountId: user_id }).then((r) => toolJson(r, "getJiraUser")?.emailAddress).catch(() => undefined);
     if (typeof email === "string" && email.includes("@")) await put(USERS, { user_id, email }, false);
   }
 }
