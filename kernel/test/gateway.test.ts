@@ -573,6 +573,18 @@ test("usage tap: an echoed finish_reason is no finish, and completed usage outli
   const completed = usageTap(true);
   completed.feed(sseOf({ id: "gen-2", model: "m", choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5, cost: 0.02 } }, { id: "gen-2", error: { code: 500 }, usage: { prompt_tokens: 0, completion_tokens: 0, cost: 0 } }));
   assert.deepEqual([completed.done()?.output, completed.done()?.costUsd, completed.failure()], [5, 0.02, undefined]);
+  // What streamed is counted from any vendor's delta events: chat text and reasoning details; a delta carrying both a legacy
+  // reasoning field and the details is counted once.
+  const counted = usageTap(true);
+  counted.feed(sseOf(
+    { id: "gen-3", choices: [{ delta: { content: "abc" } }] },
+    { id: "gen-3", choices: [{ delta: { reasoning_details: [{ type: "reasoning.text", text: "explain" }] } }] },
+    { id: "gen-3", choices: [{ delta: { reasoning: "explain", reasoning_details: [{ type: "reasoning.text", text: "explain" }] } }] },
+    { id: "gen-3", choices: [{ delta: { reasoning_details: [{ type: "reasoning.summary", summary: "brief" }] } }] },
+    { id: "gen-3", choices: [{ delta: { refusal: "declined" } }] },
+  ));
+  counted.done();
+  assert.equal(counted.streamed(), 3 + 7 + 7 + 5 + 8); // "abc", one "explain", both in one delta (once), a summary, a refusal
 });
 
 test("usage tap: a JSON answer without an id (an embedding) still counts its usage, under the call's own key", () => {
