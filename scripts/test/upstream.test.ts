@@ -25,7 +25,7 @@ test("Glean and Lightdash compile to remote-mcp services, signed in through the 
   assert.ok(glean.networks["mod-glean-egress"] !== undefined);
   assert.deepEqual([...glean.secrets].sort(), ["glean_auth_token", "glean_mcp_read_token", "glean_mcp_url", "glean_service_key"]);
   const remote = JSON.parse(glean.environment.REMOTE_MCP);
-  assert.deepEqual(remote.url, { file: "/run/secrets/glean_mcp_url" });
+  assert.equal(glean.environment.REMOTE_MCP_URL_FILE, "/run/secrets/glean_mcp_url");
   assert.equal(remote.auth, "oauth");
   assert.match(remote.lead.search, /^The company-wide index/);
   assert.equal(glean.environment.READ_TOOLS, "search,read_document,employee_search,meeting_lookup,code_search,chat,user_activity,memory_schema");
@@ -36,7 +36,7 @@ test("Glean and Lightdash compile to remote-mcp services, signed in through the 
 
   const ld = r.compose.services["lightdash-mcp"];
   assert.equal(ld.image, "aidenhq/remote-mcp:local");
-  assert.equal(JSON.parse(ld.environment.REMOTE_MCP).url, "https://app.lightdash.cloud/api/v1/mcp");
+  assert.equal(ld.environment.REMOTE_MCP_URL, "https://app.lightdash.cloud/api/v1/mcp");
   assert.deepEqual(r.connections.lightdash.tools.destructive, ["run_sql"]);
   assert.ok(r.connections.lightdash.tools.read.includes("query") && r.connections.lightdash.tools.read.includes("run_metric_query"));
   assert.deepEqual(r.kernelModules.modules.lightdash.signin.auth, { url: "http://lightdash-mcp:8080", auth_secret: "lightdash_auth_token" });
@@ -55,7 +55,7 @@ test("an upstream connection refuses hand wiring and a sign-in that can't connec
   const out = expandUpstreams("acme", acme());
   assert.equal(out.contributes["board.signins"][0].status_url, "http://acme-mcp:8080/auth/status");
   assert.equal(out.contributes["board.signins"][0].connection, undefined);
-  assert.equal(JSON.parse(out.services.run["acme-mcp"].env.REMOTE_MCP).url, "${settings.acme_url}");
+  assert.equal(out.services.run["acme-mcp"].env.REMOTE_MCP_URL, "${settings.acme_url}");
   // A header key from the module's own secret, with no sign-in and no board address.
   const header = expandUpstreams("acme", acme({ contributes: {}, secrets: { provided: [{ name: "acme_key" }] } }, { upstream: { url: "https://mcp.acme.example/mcp", auth: { header: "x-api-key", secret: "acme_key" } } }));
   assert.deepEqual(JSON.parse(header.services.run["acme-mcp"].env.REMOTE_MCP).auth, { header: "x-api-key", secret_file: "${secrets.acme_key}" });

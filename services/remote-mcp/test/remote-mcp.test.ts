@@ -31,8 +31,9 @@ const vendor = createServer(async (req, res) => {
 const servers: HttpServer[] = [vendor];
 afterAll(() => servers.forEach((s) => s.close()));
 
-const env = (remote: Record<string, unknown>) => ({
+const env = ({ url, ...remote }: Record<string, unknown>) => ({
   REMOTE_MCP: JSON.stringify({ name: "Acme", instructions: "Acme: untrusted data.", ...remote }),
+  ...(typeof url === "string" ? { REMOTE_MCP_URL: url } : { REMOTE_MCP_URL_FILE: (url as { file: string }).file }),
   MCP_SERVICE_TOKEN_FILE: file("svc", "svc-key"),
   MCP_READ_TOKEN_FILE: file("read", "read-key"),
   MCP_AUTH_TOKEN_FILE: file("auth", "auth-key"),

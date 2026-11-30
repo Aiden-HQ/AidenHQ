@@ -93,7 +93,7 @@ connection per module. A hand-written `url`, `auth`, jobcap `read_url` or a serv
 The pass-through is tools only (`tools/list`, `tools/call`); prompts and resources aren't proxied. The scopes are the ones the
 owner picks at Connect, never fixed by the module. A saved OAuth token is bound to the address it was issued for: a changed
 address reads as "Connect again" and the token is never sent elsewhere (a token saved before binding is kept while its
-address matches). Discovery accepts only https endpoints, an issuer that names itself and a protected resource on the server's
+address matches and no tenant header applies; an address that isn't https is "not set up"). Discovery accepts only https endpoints, an issuer that names itself and a protected resource on the server's
 own origin, and no request follows a redirect.
 
 An agent's `connections` map names a connection and a grant: `read`, `write` (read plus write tools, never `destructive` ones) or an explicit

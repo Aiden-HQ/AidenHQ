@@ -193,7 +193,8 @@ else
 fi
 
 # Each `upstream` connection's service (the remote-mcp image, labelled aidenhq.upstream=<connection>; Glean, Lightdash): its
-# read tools with its jobs' token (listing tools signs in without running a query), else its sign-in's detail, else a skip
+# read tools with its jobs' token (at least one listed: an empty list is a failed discovery; listing signs in without running a
+# query), else its sign-in's detail, else a skip
 # while it is off or its address isn't set.
 for id in $(docker ps -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-aidenhq}" --filter label=aidenhq.upstream); do
   conn="$(docker inspect "$id" --format '{{index .Config.Labels "aidenhq.upstream"}}')"
@@ -202,7 +203,7 @@ for id in $(docker ps -q --filter "label=com.docker.compose.project=${COMPOSE_PR
   up_health="$(curl -s -m 10 "$at/healthz" 2>&1)"
   if echo "$up_health" | grep -q '"ok":true'; then
     uptoken="$(cat "${AIDENHQ_SECRETS_DIR:-/nonexistent}/${conn}_mcp_read_token" 2>/dev/null)"
-    check "$conn (read tools)" sh -c "curl -fsS -m 30 -X POST '$at/mcp/read' -H 'Authorization: Bearer $uptoken' -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | grep -q '\"tools\"'"
+    check "$conn (read tools)" sh -c "curl -fsS -m 30 -X POST '$at/mcp/read' -H 'Authorization: Bearer $uptoken' -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | grep -q '\"name\"'"
   elif echo "$up_health" | grep -q '"ok":false' && ! unconfigured "$up_health"; then
     # Set up but not signed in, or the vendor stopped accepting the sign-in.
     check "$conn sign-in" sign_in_detail "$up_health" "$conn"

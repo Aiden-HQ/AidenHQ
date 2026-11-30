@@ -1,5 +1,5 @@
-// A saved OAuth token is bound to the endpoint and tenant it was issued for, a token saved before binding is adopted while its
-// resource matches, and discovery takes only metadata that names this server, its issuer and https endpoints.
+// A saved OAuth token is bound to the endpoint and tenant it was issued for, a token saved before binding keeps working where its
+// identity is on record, and discovery takes only metadata that names this server, its issuer and https endpoints.
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,19 +42,21 @@ describe("oauth binding", () => {
     await expect(other.headers()).rejects.toBeInstanceOf(AuthError);
   });
 
-  it("a token saved before binding is adopted while its resource matches", async () => {
+  it("a token saved before binding keeps working only where its identity is on record", async () => {
     const dir = tmp();
     writeFileSync(join(dir, "token.json"), JSON.stringify({ access_token: "old", refresh_token: "r", resource: MCP, token_endpoint: "https://auth.acme.example/token" }));
-    const a = oauth({ name: "Acme", mcpUrl: MCP, stateDir: dir, headers: { "x-stack": "a" }, fetchImpl: vendor() });
+    // Its resource matches and no tenant applies (Glean, Jira): still connected, no reconnect.
+    const a = oauth({ name: "Acme", mcpUrl: MCP, stateDir: dir, fetchImpl: vendor() });
     expect(a.status().state).toBe("ok");
     expect(await a.headers()).toMatchObject({ authorization: "Bearer old" });
-    // Stamped once: from now on the tenant is checked like a new sign-in's.
-    expect(JSON.parse(readFileSync(join(dir, "token.json"), "utf8")).tenant).toMatch(/^[0-9a-f]{64}$/);
-    expect(oauth({ name: "Acme", mcpUrl: MCP, stateDir: dir, headers: { "x-stack": "b" } }).signedIn()).toBe(false);
+    // A connection that now picks a tenant (Grafana Cloud's stack) can't verify it: Connect again.
+    expect(oauth({ name: "Acme", mcpUrl: MCP, stateDir: dir, headers: { "x-stack": "a" } }).status().detail).toMatch(/address changed/);
     // A connection that sends no resource (fixed endpoints) keeps a token that never had one.
     const plain = tmp();
     writeFileSync(join(plain, "token.json"), JSON.stringify({ access_token: "old" }));
     expect(oauth({ name: "Acme", mcpUrl: MCP, stateDir: plain, resource: false }).status().state).toBe("ok");
+    // A cleared address with a token still on disk reads as not set up, never an error.
+    expect(() => oauth({ name: "Acme", mcpUrl: "", stateDir: dir }).status()).not.toThrow();
   });
 
   it("discovery refuses metadata that doesn't match", async () => {

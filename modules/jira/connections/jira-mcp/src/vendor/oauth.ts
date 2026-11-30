@@ -4,7 +4,7 @@
 // service sees the tokens: the pair lives in /state/token.json (0600), refreshed here, rotated pairs written back atomically.
 // A saved token is bound to what it was issued for: the endpoint (`resource`), the extra headers that pick a tenant (`tenant`,
 // a hash) and its issuer. A changed address or tenant reads as signed out ("Connect again"), so a token never reaches an
-// endpoint it wasn't issued for; a token saved before binding is adopted once while its resource still matches. Discovery
+// endpoint it wasn't issued for; a token saved before binding keeps working while its resource matches and no tenant applies. Discovery
 // takes only https endpoints (http on loopback), an issuer that names itself and a resource on the MCP server's origin, and
 // no request here follows a redirect.
 //
@@ -202,23 +202,20 @@ export function oauth(o: OAuthOptions): Auth {
   const store = o.store ?? fileStore(join(o.stateDir, "token.json"));
   const clientPath = join(o.stateDir, "client.json");
   // The resource a token is for (RFC 8707): the MCP endpoint without its query (Atlassian's ?tools=all).
-  const resourceOf = () => { if (o.resource === false) return undefined; const u = new URL(o.mcpUrl); return u.origin + u.pathname; };
+  // No address yet (a cleared setting): no resource, and the connection reads as not set up rather than failing.
+  const resourceOf = () => { if (o.resource === false || !URL.canParse(o.mcpUrl)) return undefined; const u = new URL(o.mcpUrl); return u.origin + u.pathname; };
   // The tenant a token is for: the extra headers sent with it (Grafana Cloud's x-grafana-url), hashed; none without any.
   const tenantOf = () => (o.headers && Object.keys(o.headers).length ? createHash("sha256").update(JSON.stringify(Object.entries(o.headers).map(([k, v]) => [k.toLowerCase(), v]).sort())).digest("hex") : undefined);
-  // The saved token while it is bound to this connection's resource and tenant; a token saved before binding (no `tenant`, or no
-  // `resource`) is adopted once, stamped with today's, since its resource still matches. Anything else isn't this connection's.
+  // The saved token while it is bound to this connection's resource and tenant. A token saved before binding keeps working
+  // only where its identity is on record: its resource matches and the connection picks no tenant. One saved without the
+  // tenant a connection now sends (Grafana Cloud's stack) can't be verified, so it reads as Connect again.
   let unbound = false;
   const current = (): StoredToken | undefined => {
     const t = store.read();
     if (!t) return (unbound = false), undefined;
-    const resource = resourceOf(), tenant = tenantOf();
-    if ((resource && t.resource !== undefined && t.resource !== resource) || (t.tenant !== undefined && t.tenant !== tenant)) return (unbound = true), undefined;
-    unbound = false;
-    if ((resource && t.resource === undefined) || (tenant && t.tenant === undefined)) {
-      try { store.write({ ...t, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}) }); } catch { return t; }
-      return store.read();
-    }
-    return t;
+    const resource = resourceOf();
+    unbound = Boolean((resource && t.resource !== undefined && t.resource !== resource) || t.tenant !== tenantOf());
+    return unbound ? undefined : t;
   };
   const changed = () => `${o.name}'s address changed since it was connected: Connect again`;
   const pending = new Map<string, { verifier: string; redirectUri: string; ep: Endpoints; client: { id: string; secret?: string }; expires: number }>();
