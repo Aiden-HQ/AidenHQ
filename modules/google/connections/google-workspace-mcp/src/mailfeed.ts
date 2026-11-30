@@ -53,6 +53,8 @@ type Deps = {
   now?: () => number;
 };
 
+/** The replay run a mailbox's first-poll backlog is posted under. */
+const FIRST_POLL = "first-poll";
 const isoAt = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 /** Whether an address header names `address` (To, Cc or Delivered-To: a group or alias delivery). */
@@ -201,7 +203,9 @@ export class MailFeed {
     // agent mail); with no inbox cursor, only the agent addresses' catch-up. A listing cut at its limit is a gap, recorded.
     const from = inbox !== undefined ? Math.min(inbox, ...since) - OVERLAP_MS : since.length ? Math.min(...since) - OVERLAP_MS : undefined;
     const r = from === undefined ? undefined : await this.listed(account, ws, from, { agents: true, mine, unknown }, inbox !== undefined ? "" : ` ${agentQuery(mine.map((a) => a.address))}`);
-    if (r) events.push(...r.events);
+    // The backlog is history, not live mail: posted as a replay (run `first-poll`), it never summons an agent and no live routine
+    // acts on it, while Intake's reader still settles every item through its rules. Only mail after this poll's History id is live.
+    if (r) events.push(...r.events.map((e) => ({ ...e, replay: FIRST_POLL })));
     await this.commit(account, events, profile.historyId, now, r && !r.complete ? () => this.o.gap(account, `The first Gmail poll of ${account} listed the mail since ${isoAt(from!)} only in part: older mail in that window was not read`) : undefined);
   }
 

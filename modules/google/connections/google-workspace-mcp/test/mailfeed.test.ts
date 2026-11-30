@@ -49,13 +49,13 @@ function mailbox(o: { messages?: Wire[]; history?: Record_[]; profile?: string; 
   return { box, impl };
 }
 
-function feedOf(g: ReturnType<typeof mailbox>) {
+function feedOf(g: ReturnType<typeof mailbox>, legacyInbox?: (account: string) => number | undefined) {
   const dir = mkdtempSync(join(tmpdir(), "mailfeed-")), creds = join(dir, "creds.json");
   writeFileSync(creds, JSON.stringify({ client_id: "cid", primary: ME, accounts: { [ME]: { refresh_token: "r1", scopes: SCOPES } } }));
   const ws = new MultiWorkspace(creds, "primary", g.impl), state = new ReachState(join(dir, "state.json"));
   const events: FeedEvent[] = [], gaps: { account: string; why: string; checkpoint?: string }[] = [], scopes: string[][] = [];
   const feed = new MailFeed({
-    mail: () => ws, addresses: [], state, identities: new Identities((a) => ws.workspace(a)), post: async (e) => void events.push(...e), scope: async (r) => (scopes.push(r), true),
+    mail: () => ws, addresses: [], state, identities: new Identities((a) => ws.workspace(a)), post: async (e) => void events.push(...e), scope: async (r) => (scopes.push(r), true), ...(legacyInbox ? { legacyInbox } : {}),
     gap: async (account, why) => void gaps.push({ account, why, checkpoint: state.history(account)?.id }), link: gmailLink, log: { warn: () => {}, info: () => {} }, now: () => NOW,
   });
   return { ws, state, events, gaps, scopes, feed };
@@ -113,6 +113,14 @@ describe("the Gmail feed", () => {
     g.box.expired = false;
     await t.feed.poll();
     expect(t.events).toHaveLength(1);
+  });
+
+  it("the first poll posts the retired inbox's backlog as a replay (never live: no summons, no routine), and only later mail live", async () => {
+    const mail = { id: "m1", threadId: "t1", at: NOW - 3600_000, payload: { mimeType: "text/plain", headers: [{ name: "From", value: "Dana <dana@example.com>" }, { name: "To", value: ME }, { name: "Subject", value: "Deck?" }], body: { data: b64("Can you send the deck?") } } };
+    const g = mailbox({ messages: [mail], profile: "60", listing: ["m1"] });
+    const t = feedOf(g, () => NOW - 2 * 3600_000);
+    await t.feed.poll();
+    expect(t.events.filter((e) => e.kind === "message").map((e) => [e.id, e.replay])).toEqual([[`${ME}:m1`, "first-poll"]]);
   });
 
   it("existing Aiden labels are seeded once", async () => {
