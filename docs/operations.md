@@ -172,7 +172,7 @@ It is idempotent. The Engineer runs it for you after you approve a change.
   repo and number only, never the issue's title). An event naming the repo's fix label (or `agent-build`) costs one trust read of that
   issue through github-mcp (`/internal/maintainer/issue`), whose verdict, never the event's actor, decides; a label from anyone else is
   logged once and starts nothing. An `issue_comment.created` by a member on an issue whose trusted `needs-decision` label the watcher
-  holds costs one trust read of that comment (`/internal/maintainer/comment`: its author's role, newer than the label, no edit since by
+  holds (or whose label event it skipped unread) costs one trust read of that comment (`/internal/maintainer/comment`: its author's role, newer than the label, no edit since by
   anyone outside the trusted roles) and files one decision task (source `maintainer-decision:<repo>#<number>:<comment id>`); every
   other comment costs nothing. At a first start, after a feed gap (the log is kept 3 days), after a `github.resync` and for a repo
   whose settings changed, github-mcp's bootstrap read (`/internal/maintainer/issues`) lists every open labelled issue and files the

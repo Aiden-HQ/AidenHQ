@@ -12,7 +12,7 @@
  *   bootstrapped again, so one failing event cannot hold the feed.
  * - `issues.labeled` with `needs-decision` (duty `features`): the same trust read, and a trusted one joins the repo's `decisions` set:
  *   the valid reports a held issue is let go for, and the issues whose comments are read.
- * - `issue_comment.created` on an issue in `decisions` by a member (the feed's `author_kind` `owner`; the reporter's, a stranger's and the
+ * - `issue_comment.created` on an issue in `decisions` (or `unsure`: its label event was skipped unread) by a member (the feed's `author_kind` `owner`; the reporter's, a stranger's and the
  *   fleet's own comments cost nothing): one trust read of that comment through github-mcp (its author's role, the label older than it, no
  *   edit since), and a trusted one files one decision task keyed `maintainer-decision:<repo>#<n>:<comment id>`.
  * - `issues.opened` with none of the three labels (the fleet's own issues included), on a repo whose `triage` isn't off: one triage task
