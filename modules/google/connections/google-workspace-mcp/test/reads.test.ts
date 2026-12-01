@@ -430,3 +430,34 @@ describe("drive_read_file: a continuation is bound to one revision", () => {
     expect(restart.file.version).toBe("V2");
   });
 });
+
+describe("drive_read_file: a download cut short is not the text's end", () => {
+  it("keeps reporting truncated past the fetched prefix, and the next page fetches further and reaches the whole text", async () => {
+    // 1.2 MB of text: larger than the reader's first download, so a page near the end needs a second, bigger fetch.
+    const original = "abcdefghij".repeat(120_000);
+    const fetches: number[] = [];
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if (!url.searchParams.has("alt")) return Response.json({ id: "F4", name: "Big.txt", mimeType: "text/plain", version: "V1" });
+      fetches.push(1);
+      return new Response(original);
+    }) as typeof fetch;
+    const w = ws(impl);
+
+    // Start beyond what the first download held: the cache cannot answer this page, and truncation must still be reported.
+    let offset = 0;
+    let text = "";
+    for (let pages = 0; ; pages++) {
+      expect(pages).toBeLessThan(400);
+      const r = (await w.readFile("F4", 7_000, offset, offset === 0 ? undefined : "V1")) as { text: string; truncated: boolean; next_offset?: number };
+      text += r.text;
+      if (!r.truncated) break;
+      expect(r.next_offset!).toBeGreaterThan(offset);
+      offset = r.next_offset!;
+    }
+    expect(text).toBe(original);
+    // Consecutive pages of one revision share a download rather than fetching the whole file each time.
+    expect(fetches.length).toBeLessThan(20);
+  });
+});

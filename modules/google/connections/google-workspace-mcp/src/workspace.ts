@@ -762,8 +762,9 @@ export class Workspace {
     const cap = Math.max(1, Math.floor(maxChars));
     // Fetch at least this page (getText's own cap would otherwise stop a later page short): at most 4 bytes a character.
     const maxBytes = Math.max(2_000_000, start * 4 + cap * 4 + 8);
-    // Consecutive pages of one revision reuse the download: a page's offset can only be applied to the text it was counted in.
-    const cached = this.exportCache?.id === id && this.exportCache.revision === revision ? this.exportCache : undefined;
+    // Consecutive pages of one revision reuse the download: a page's offset can only be applied to the text it was counted
+    // in. A download that itself was cut short is not reused: the next page asks for more bytes.
+    const cached = this.exportCache?.id === id && this.exportCache.revision === revision && !this.exportCache.truncated ? this.exportCache : undefined;
     let result: { text: string; truncated: boolean };
     if (file.mimeType === "application/vnd.google-apps.document" || file.mimeType === "application/vnd.google-apps.presentation") {
       result = cached ?? (await this.g.getText(`${DRIVE}/files/${encodeURIComponent(id)}/export`, { mimeType: "text/plain" }, maxBytes));
@@ -781,7 +782,7 @@ export class Workspace {
         revision = after;
         throw changed(revision);
       }
-      this.exportCache = { id, revision, text: result.text, truncated: result.truncated };
+      if (!result.truncated) this.exportCache = { id, revision, text: result.text, truncated: result.truncated };
     }
     // A page for a tool reply (metadata, notice, the serving account) stays under the engine's cut: it shrinks until it
     // fits. A larger read (the summaries pass) is not a reply and keeps its own cap.
@@ -796,6 +797,9 @@ export class Workspace {
         else hi = mid - 1;
       }
     }
+    // The download may itself have been cut (a file larger than this read's byte cap): the page is not the text's end,
+    // and the next page continues past it with a bigger cap.
+    if (result.truncated && !page.truncated) page = { text: page.text, truncated: true, next_offset: start + page.text.length };
     return { file, revision, ...page };
   }
 }

@@ -461,3 +461,19 @@ describe("a document longer than one reply registers page by page", () => {
     expect(md.no_usable_text).toBe(true);
   });
 });
+
+describe("replaying a completed registration", () => {
+  const TITLE = "Liquidity - 2026/10/04 14:00 GMT+02:00 - Notes by Gemini";
+
+  it("leaves it complete and returns its source, so a second read of the same revision does not strand it", () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    const base = { file_id: "drive_replay", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", version: "V1" };
+    const reg = env.app.meetings.registerDriveDocument({ ...base, content: "abcdef", complete: true }) as { source_id: string };
+    // The extraction step reads and registers the same revision again, page by page: the first page must not undo completion.
+    env.app.meetings.registerDriveDocument({ ...base, content: "abc", complete: false });
+    expect((env.app.db.prepare("SELECT complete FROM drive_registrations WHERE file_id = ? AND revision = ?").get("drive_replay", "V1") as { complete: number }).complete).toBe(1);
+    expect(env.app.meetings.registerDriveDocument({ ...base, content: "def", content_offset: 3, complete: true })).toMatchObject({ source_id: reg.source_id });
+    const stored = env.app.db.prepare("SELECT content, complete FROM drive_registrations WHERE file_id = ? AND revision = ?").get("drive_replay", "V1") as { content: string; complete: number };
+    expect(stored).toEqual({ content: "abcdef", complete: 1 });
+  });
+});

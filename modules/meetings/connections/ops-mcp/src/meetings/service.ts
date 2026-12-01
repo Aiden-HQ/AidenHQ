@@ -306,10 +306,12 @@ export class MeetingService {
       throw new UserFacingError(`content_offset ${offset} does not continue version ${revision} of ${input.file_id}: ${have} are registered; pass content_offset ${staged?.content.length ?? 0}`, "bad_request");
     }
     const content = alreadyStored ? staged!.content : offset === 0 ? input.content : `${staged!.content}${input.content}`;
+    // Replaying a completed registration's pages (a second read of the same revision) must not mark it unfinished again.
+    const done = complete || staged?.complete === 1;
     this.db
       .prepare("INSERT INTO drive_registrations (file_id, revision, content, complete, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (file_id, revision) DO UPDATE SET content = excluded.content, complete = excluded.complete, updated_at = excluded.updated_at")
-      .run(input.file_id, revision, content, complete ? 1 : 0, nowIso());
-    if (!complete) return { file_id: input.file_id, revision, content_chars: content.length, complete: false, next_offset: content.length, note: "register the next page at next_offset, then the last page with complete: true" };
+      .run(input.file_id, revision, content, done ? 1 : 0, nowIso());
+    if (!done) return { file_id: input.file_id, revision, content_chars: content.length, complete: false, next_offset: content.length, note: "register the next page at next_offset, then the last page with complete: true" };
     const hints = parseMeetDocTitle(input.title, this.cfg.timezone);
     const noUsableText = !hasUsableText(content) || undefined;
     const { source: upserted, created } = this.sources.upsert({
