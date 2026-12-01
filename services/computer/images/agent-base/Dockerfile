@@ -19,6 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       yq postgresql-client fd-find tree zip xz-utils \
       python3-yaml python3-pil xxd shellcheck imagemagick \
       libkrb5-3 libgssapi-krb5-2 libkrb5support0 libk5crypto3 \
+      libc6=2.43-8 libc-bin=2.43-8 \
     && for p in libkrb5-3 libgssapi-krb5-2 libkrb5support0 libk5crypto3; do \
          v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 1.22.3-1 \
            || { echo "krb5: $p is ${v:-not installed}, need >= 1.22.3-1" >&2; exit 1; }; \
@@ -26,6 +27,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && fv="$(dpkg-query -W -f='${Version}' ffmpeg)" \
     && dpkg --compare-versions "${fv:-0}" ge 7:9.1 \
       || { echo "ffmpeg: ${fv:-not installed}, need >= 7:9.1" >&2; exit 1; } \
+    && for p in libc6 libc-bin libc-gconv-modules-extra; do v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 2.43-8 || { echo "glibc: $p is ${v:-not installed}, need >= 2.43-8" >&2; exit 1; }; done \
     && rm -rf /var/lib/apt/lists/*
 RUN npm i -g @openai/codex@0.166.0 && npm cache clean --force
 # gh in every box, exactly as in a session: the real gh (/usr/bin/gh: 2.105.0, the checksummed release .deb ops/vm/setup.sh
