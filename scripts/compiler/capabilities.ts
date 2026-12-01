@@ -11,7 +11,7 @@ export const CONTROL_PLANE = {
   keys: ["privileged", "codehost", "check_jobs", "board_env", "checks"],
   providers: ["reviewer", "models", "channel"],
   roles: Object.keys(KERNEL_ROLES).filter((r) => KERNEL_ROLES[r]!.product),
-  bypasses: ["connections.<name>.tools.unreviewed", "connections.<name>.returns: trusted", "writes.<kind>.floor: 0"],
+  bypasses: ["connections.<name>.tools.unreviewed", "connections.<name>.tools.owner", "connections.<name>.returns: trusted", "writes.<kind>.floor: 0"],
   ownAgentsOnly: ["prompts", "default_grants"],
 } as const;
 
@@ -23,6 +23,8 @@ export function controlPlaneUses(name: string, def: Obj): string[] {
   for (const r of list(roles.requests).map((x) => String(x).replace(/\?$/, ""))) if ((CONTROL_PLANE.roles as readonly string[]).includes(r)) out.push(`roles.requests: ${r}`);
   for (const [c, d] of Object.entries(isMap(def.connections) ? def.connections : {})) {
     if (filled(isMap(d) && isMap(d.tools) ? d.tools.unreviewed : undefined)) out.push(`connections.${c}.tools.unreviewed`);
+    const owner = isMap(d) && isMap(d.tools) ? d.tools.owner : undefined;
+    if (isMap(owner) && Object.values(owner).some((v) => v === "on")) out.push(`connections.${c}.tools.owner`);
     if (isMap(d) && d.returns === "trusted") out.push(`connections.${c}.returns: trusted`);
   }
   for (const [k, w] of Object.entries(isMap(def.writes) ? def.writes : {})) if (isMap(w) && w.floor === 0) out.push(`writes.${k}.floor: 0`);
