@@ -16,6 +16,7 @@
     "admin route GET /oauth2/authorize": {"state":"experimental","fp":"auth=admin"},
     "admin route GET /owner/confirm": {"state":"experimental","fp":"auth=admin"},
     "admin route GET /owner/message": {"state":"experimental","fp":"auth=admin"},
+    "admin route GET /readyz": {"state":"experimental","fp":"auth=none"},
     "admin route GET /setup": {"state":"experimental","fp":"auth=setup-token"},
     "admin route GET /setup/callback/:state": {"state":"experimental","fp":"auth=pkce-state"},
     "admin route GET /setup/github-app": {"state":"experimental","fp":"auth=admin"},

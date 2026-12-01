@@ -1,4 +1,4 @@
-# Paperclip (tasks and schedules), as compose.yaml runs it; its data on the instance's volume (data/paperclip), the wake
+# Paperclip (the file isn't named paperclip.yaml: scripts/verify-security.sh treats that name as local config) (tasks and schedules), as compose.yaml runs it; its data on the instance's volume (data/paperclip), the wake
 # events plugin copied in from the kernel image, its secrets from the kernel's runtime Secret (written at bootstrap: until
 # then it restarts, as a self-hosted start does without them).
 {{- $img := printf "%s%s%s" .Values.image.repository (ternary "@" ":" (hasPrefix "sha256:" .Values.image.tag)) .Values.image.tag }}
