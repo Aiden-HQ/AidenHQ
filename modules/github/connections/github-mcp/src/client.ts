@@ -22,8 +22,8 @@ export const OPS = {
   actions: { actions: "write" },
   actions_read: { actions: "read" },
   contents: { contents: "write" },
-  /** A release's graduation: the release write, and the run and issue it is checked against (one actor for all of it). */
-  release: { contents: "write", actions: "read", issues: "read" },
+  /** A release's graduation: the release write, the run and issue it is checked against, and the issues it closes (one actor for all of it). */
+  release: { contents: "write", actions: "read", issues: "write" },
   project: { organization_projects: "write" },
   create_repo: null,
   runner_token: null,
