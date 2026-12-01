@@ -4,7 +4,7 @@
 // (job.ts), run by follow.ts as the detached process jobs.ts and checkbox.ts already follow. The pod's files come and go
 // through files.ts. A session's standing box and the owner's Claude login are refused: neither has a hosted form yet.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { COMMIT_MSG_HOOK, engineFolder, jobEnvFile } from "../../../services/computer/lib.ts";
 import { mintToken } from "../gateway/token.ts";
@@ -63,11 +63,10 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
   async function release(container: string) {
     const list = await kube.request<{ items?: { metadata: { name: string; uid: string } }[] }>("GET", `/apis/batch/v1/namespaces/${cluster.jobsNamespace}/jobs?labelSelector=${encodeURIComponent(`aidenhq.ai/box=${container}`)}`);
     if (list.status !== 200) throw fail(list.status >= 500 ? 503 : list.status, `listing ${container}'s Jobs: ${list.status}`);
-    for (const j of list.json.items ?? []) {
-      await kube.remove(`/apis/batch/v1/namespaces/${cluster.jobsNamespace}/jobs/${j.metadata.name}`, { uid: j.metadata.uid });
-      rmSync(join(runsDir, `${j.metadata.name}.json`), { force: true });
-      rmSync(join(runsDir, `${j.metadata.name}.committed`), { force: true });
-    }
+    for (const j of list.json.items ?? []) await kube.remove(`/apis/batch/v1/namespaces/${cluster.jobsNamespace}/jobs/${j.metadata.name}`, { uid: j.metadata.uid });
+    // Every attempt's files access ends with the box, whether or not its Job is still there (a stop may have deleted it first).
+    const mine = (n: string) => n === container || n.startsWith(`${container}-`);
+    for (const f of existsSync(runsDir) ? readdirSync(runsDir) : []) if (/\.(json|committed)$/.test(f) && mine(f.replace(/\.(json|committed)$/, ""))) rmSync(join(runsDir, f), { force: true });
     if (container.startsWith("aj-")) rmSync(join(cfg.boxDir, container), { recursive: true, force: true });
     log("hosted computer released", { container, jobs: (list.json.items ?? []).length });
   }
@@ -87,7 +86,8 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
       writeFileSync(join(dir, "hooks", "commit-msg"), COMMIT_MSG_HOOK, { mode: 0o755 });
       writeFileSync(envFile, jobEnvFile({ token: b.token, mcp: b.mcp, gatewayUrl: cluster.boxUrl, identity: b.identity }), { mode: 0o600 });
       writeFileSync(recordOf(outDir), JSON.stringify({ workspace: b.workspace, state: b.state, engineDir, image: image(b.image), clones: [] } satisfies BoxRecord), { mode: 0o600 });
-      return { container, envFile, outDir, kube: true };
+      // `stateIn`: the engine home as the pod mounts it (a code-mode engine's tool files go there, boxes.ts).
+      return { container, envFile, outDir, kube: true, stateIn: "/codex-home" };
     }
     if (route === "/job/renew") return { ok: true };
     if (route === "/job/release") {

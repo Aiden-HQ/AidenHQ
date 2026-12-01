@@ -1016,13 +1016,15 @@ const uiOrigins = () => Object.fromEntries(boardOrigins.map((o) => [o, "board"])
 // Code review's optional GitHub App (github-app.ts), made from the admin pages while the github module is on: its id and key go
 // into that module's own vault dir, which its process reads at /state.
 const githubVault = path.join(secretsDir, "modules", "github");
-const githubApp = Object.hasOwn(modulesFile().modules ?? {}, "github") ? {
+// Read at each request (a getter below), so the first compile turning github on (hosted bootstrap) needs no restart.
+const githubAppMade = {
   name: () => { const i = /^([a-z0-9-]+)\.aidenhq\.ai$/.exec(String(modulesFile().commit_domain ?? ""))?.[1]; return `AidenHQ review${i ? ` ${i}` : ""}`.slice(0, 34); },
   ready: () => existsSync(path.join(githubVault, "github-app", "key.pem")),
   convert: (code: string) => convertGithubApp(code),
   save: (app: MadeApp) => saveGithubApp(app, githubVault),
   remove: () => removeGithubApp(githubVault),
-} : undefined;
+};
+const githubApp = () => (Object.hasOwn(modulesFile().modules ?? {}, "github") ? githubAppMade : undefined);
 // settings.login oidc (compile writes it to config/kernel/modules.json): the identity provider signs the owner in.
 // Read at each use, so a login set by the first compile (hosted bootstrap) works without a restart; one Oidc per setting.
 // The platform's offboarded state (ops routes) joins here as `offboarded:` once it exists.
@@ -1034,7 +1036,7 @@ const oidc = accounts ? () => {
   if (oidcMade?.key !== key) oidcMade = { key, oidc: createOidc({ issuer: login.issuer, clientId: login.client_id, ownerSubject: login.owner_subject, redirectUri: login.redirect_uri, origin: adminUrl?.origin ?? "", relayKey: () => secret("relay_key"), secret: () => secret("oidc_client_secret"), requireMfa: () => login.require_mfa !== false, signIn: (who, req) => accounts.signInOidc(req, who) }) };
   return oidcMade.oidc;
 } : undefined;
-const admin = accounts && createAdmin({ ...(hosted ? { ready: hostedReady(sandbox.secretsDir, () => applyHost.generations()) } : {}), accounts, ...(oidc ? { oidc } : {}), firstRun, model, githubApp, uiOrigins, updates, doorSource: () => doorSource(gateInfo()), boardUrl: () => boardOrigins[0], ownerMessage: (b) => channels.ownerMessageAs("web", b, () => chiefOfStaff(grantsTable().agents)), owner: ownerApi, hosts: () => adminHosts, origins: () => adminOrigins, frameOrigins: () => boardOrigins, log });
+const admin = accounts && createAdmin({ ...(hosted ? { ready: hostedReady(sandbox.secretsDir, () => applyHost.generations()) } : {}), accounts, ...(oidc ? { oidc } : {}), firstRun, model, get githubApp() { return githubApp(); }, uiOrigins, updates, doorSource: () => doorSource(gateInfo()), boardUrl: () => boardOrigins[0], ownerMessage: (b) => channels.ownerMessageAs("web", b, () => chiefOfStaff(grantsTable().agents)), owner: ownerApi, hosts: () => adminHosts, origins: () => adminOrigins, frameOrigins: () => boardOrigins, log });
 
 // Claimed records a restart left without an outcome: their executors say how they went (never replayed). Executors may
 // still be starting at boot, so once, a minute in.

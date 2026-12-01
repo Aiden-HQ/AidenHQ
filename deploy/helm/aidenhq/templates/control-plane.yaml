@@ -1,6 +1,7 @@
 # Paperclip (the file isn't named paperclip.yaml: scripts/verify-security.sh treats that name as local config) (tasks and schedules), as compose.yaml runs it; its data on the instance's volume (data/paperclip), the wake
 # events plugin copied in from the kernel image, its secrets from the kernel's runtime Secret (written at bootstrap: until
-# then it restarts, as a self-hosted start does without them).
+# then it restarts, as a self-hosted start does without them). Sign-up is open only until the owner's account exists: the
+# kernel's bootstrap writes bootstrap_done after it and restarts this Deployment (ops/setup.sh closes it the same way).
 {{- $img := printf "%s%s%s" .Values.image.repository (ternary "@" ":" (hasPrefix "sha256:" .Values.image.tag)) .Values.image.tag }}
 apiVersion: apps/v1
 kind: Deployment
@@ -37,6 +38,7 @@ spec:
               for s in paperclip_auth_secret paperclip_agent_jwt_secret; do
               test -s "/run/secrets/$s" || { echo "paperclip: the secret $s is missing or empty" >&2; exit 1; };
               done;
+              if test -s /run/secrets/bootstrap_done; then export PAPERCLIP_AUTH_DISABLE_SIGN_UP=true; else export PAPERCLIP_AUTH_DISABLE_SIGN_UP=false; fi;
               export BETTER_AUTH_SECRET="$(cat /run/secrets/paperclip_auth_secret)"
               PAPERCLIP_AGENT_JWT_SECRET="$(cat /run/secrets/paperclip_agent_jwt_secret)";
               exec /usr/bin/tini -- docker-entrypoint.sh "$@"
@@ -51,7 +53,6 @@ spec:
             - { name: PAPERCLIP_PUBLIC_URL, value: "http://localhost:3100" }
             - { name: PAPERCLIP_API_URL, value: "http://localhost:3100" }
             - { name: PAPERCLIP_ALLOWED_HOSTNAMES, value: "paperclip,localhost" }
-            - { name: PAPERCLIP_AUTH_DISABLE_SIGN_UP, value: "false" }
             - { name: USER_UID, value: "1000" }
             - { name: USER_GID, value: "1000" }
             - { name: PAPERCLIP_DB_BACKUP_INTERVAL_MINUTES, value: "360" }
@@ -82,7 +83,7 @@ spec:
         - name: secrets
           projected:
             sources:
-              {{- range list "paperclip_auth_secret" "paperclip_agent_jwt_secret" "paperclip_master_key" "paperclip_events_key" "paperclip_post_key" }}
+              {{- range list "paperclip_auth_secret" "paperclip_agent_jwt_secret" "paperclip_master_key" "paperclip_events_key" "paperclip_post_key" "bootstrap_done" }}
               {{- include "aidenhq.runtimeItem" (list $.Values.secrets.runtime .) | nindent 14 }}
               {{- end }}
 ---

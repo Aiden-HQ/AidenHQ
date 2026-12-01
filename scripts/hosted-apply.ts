@@ -37,8 +37,17 @@ const run = (cmd: string, args: string[], extra: Record<string, string> = {}) =>
 const paused = () => {
   try { return (new DatabaseSync(join(repo, "data", "kernel", "kernel.db"), { readOnly: true }).prepare("SELECT v FROM ops_state WHERE k = 'paused'").get() as { v?: string } | undefined)?.v === "1"; } catch { return false; }
 };
+/** The objects as the pause stands now: unpaused as they are; paused, a copy with every Deployment at 0 (holdForPause). */
+const forPause = (objects: KubeObject[]) => (paused() ? holdForPause(structuredClone(objects)) : objects);
+/** A file's or folder's contents as one short hash: a pod reading it only at start rolls when it changes. */
+function stampOf(path: string): string {
+  const h = createHash("sha256");
+  const add = (p: string) => { const st = lstatSync(p, { throwIfNoEntry: false }); if (!st) return; if (st.isDirectory()) for (const f of readdirSync(p).sort()) { h.update(`${f}\0`); add(join(p, f)); } else if (st.isFile()) h.update(readFileSync(p)); };
+  add(path);
+  return h.digest("hex").slice(0, 16);
+}
 /** Deployments this apply holds at 0 for a pause, added to the pause's record (kernel ops.ts) so its resume starts them. */
-function holdForPause(objects: KubeObject[]) {
+function holdForPause(objects: KubeObject[]): KubeObject[] {
   const db = new DatabaseSync(join(repo, "data", "kernel", "kernel.db"));
   try {
     db.exec("BEGIN IMMEDIATE");
@@ -52,6 +61,7 @@ function holdForPause(objects: KubeObject[]) {
     db.prepare("INSERT OR REPLACE INTO ops_state (k, v) VALUES ('pause', ?)").run(JSON.stringify({ at: rec.at ?? new Date().toISOString(), ...rec }));
     db.exec("COMMIT");
   } catch (e) { try { db.exec("ROLLBACK"); } catch {} throw e; } finally { db.close(); }
+  return objects;
 }
 const MANAGED_KINDS = [["apps/v1", "Deployment"], ["v1", "Service"], ["networking.k8s.io/v1", "NetworkPolicy"]] as const;
 async function applyAll(kube: Kube, objects: KubeObject[]) {
@@ -67,9 +77,10 @@ async function available(kube: Kube, objects: KubeObject[], ms = 10 * 60_000) {
   for (const end = Date.now() + ms; ;) {
     const waiting: string[] = [];
     for (const d of deps) {
-      const r = await kube.request<{ metadata?: { generation?: number }; status?: { observedGeneration?: number; availableReplicas?: number; updatedReplicas?: number } }>("GET", objectPath(d));
-      const st = r.json?.status ?? {};
-      if (!(st.observedGeneration === r.json?.metadata?.generation && (st.availableReplicas ?? 0) >= 1 && (st.updatedReplicas ?? 0) >= 1)) waiting.push(d.metadata.name);
+      const r = await kube.request<{ metadata?: { generation?: number }; spec?: { replicas?: number }; status?: { observedGeneration?: number; replicas?: number; availableReplicas?: number; updatedReplicas?: number } }>("GET", objectPath(d));
+      const st = r.json?.status ?? {}, want = r.json?.spec?.replicas ?? 1;
+      // Every pod is the new template's and available, and no old one is left (an old pod still serving is not this rollout).
+      if (!(st.observedGeneration === r.json?.metadata?.generation && st.updatedReplicas === want && st.availableReplicas === want && st.replicas === want)) waiting.push(d.metadata.name);
     }
     if (!waiting.length) return;
     if (Date.now() > end) throw new Error(`not available after ${ms / 60_000} minutes: ${waiting.join(", ")}`);
@@ -82,6 +93,8 @@ async function main() {
   const unitFile = unit && args.includes("--unit") ? join(stateDir, "units", `${unit}.json`) : undefined;
   const say = (state: string, extra: Record<string, unknown> = {}) => { if (unitFile) { mkdirSync(join(stateDir, "units"), { recursive: true }); writeFileSync(unitFile, JSON.stringify({ state, host: env("HOSTNAME"), pid: process.pid, at: new Date().toISOString(), ...extra })); } };
   say("running");
+  // A rollback to a named generation (the Fleet Steward's `--generation <n>`) has no hosted form yet: refused, never a silent apply of main.
+  if (args.includes("--generation")) { console.error("refusing: a hosted instance can't roll back to a named generation yet; move the instance's main (or the chart's images) instead"); say("failed"); process.exitCode = 1; return; }
   const kube = kubeClient();
   const staticKeys = JSON.parse(env("AIDENHQ_STATIC_KEYS", "[]")) as string[];
   const sync = () => syncRuntime({ kube, namespace: ns, name: env("AIDENHQ_RUNTIME_SECRET"), dir: env("AIDENHQ_SECRETS_DIR"), staticKeys });
@@ -91,9 +104,12 @@ async function main() {
   const instance = execFileSync("git", ["-C", instanceDir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const product = env("AIDENHQ_PRODUCT_SHA");
   const images = createHash("sha256").update(env("AIDENHQ_IMAGES", "{}")).digest("hex").slice(0, 16);
-  const last = gens().filter((g) => !g.revert_of && g.product === product && g.instance === instance && g.images === images && g.health !== "pending").at(-1);
-  if (last?.health === "good" && !force) { console.log(`generation ${last.n} already runs instance ${instance.slice(0, 9)}`); say("done"); return; }
-  if (last?.health === "failed" && !force) { console.log(`held: generation ${last.n} failed on this pair; it applies again once the instance's main moves (or --force)`); say("failed", { held: last.n }); return; }
+  const same = (g: Gen) => g.product === product && g.instance === instance && g.images === images;
+  // What runs is the newest good generation (a failed one put it back): only that one makes this a no-op.
+  const active = gens().filter((g) => g.health === "good").at(-1);
+  if (active && same(active) && !force) { console.log(`generation ${active.n} already runs instance ${instance.slice(0, 9)}`); say("done"); return; }
+  const last = gens().filter((g) => !g.revert_of && same(g) && g.health === "failed" && g.n > (active?.n ?? 0)).at(-1);
+  if (last && !force) { console.log(`held: generation ${last.n} failed on this pair; it applies again once the instance's main moves (or --force)`); say("failed", { held: last.n }); return; }
   const n = gens().reduce((m, g) => Math.max(m, g.n), 0) + 1;
   appendFileSync(genFile, JSON.stringify({ n, at: new Date().toISOString(), product, instance, images, health: "pending", ...(unit ? { log: join(stateDir, "units", `${unit}.log`) } : {}) } satisfies Gen) + "\n");
   console.log(`generation ${n}: instance ${instance.slice(0, 9)}, product ${product.slice(0, 9)}`);
@@ -110,17 +126,18 @@ async function main() {
     run("node", ["scripts/compile.ts"]);
     await sync();
     objects = render(YAML.parse(readFileSync(join(repo, "compose.modules.yaml"), "utf8")), {
+      stamp: (subPath) => stampOf(join(env("AIDENHQ_VOLUME", "/data"), subPath)),
       ns, instance: env("AIDENHQ_INSTANCE", ns), images: JSON.parse(env("AIDENHQ_IMAGES", "{}")), labels: JSON.parse(env("AIDENHQ_KUBE_LABELS", "{}")), reserved: JSON.parse(env("AIDENHQ_RESERVED", "[]")),
       secrets: { static: env("AIDENHQ_STATIC_SECRET"), staticKeys, runtime: env("AIDENHQ_RUNTIME_SECRET") }, claim: env("AIDENHQ_CLAIM", "data"),
     });
     // Each folder a service mounts from the volume, made as this user first (the kubelet would make a missing one as root).
     for (const o of objects) for (const c of (o as any).spec?.template?.spec?.containers ?? []) for (const m of c.volumeMounts ?? []) if (m.name === "data" && m.subPath && !/\.json$/.test(m.subPath)) mkdirSync(join(env("AIDENHQ_VOLUME", "/data"), m.subPath), { recursive: true });
-    // A paused instance (kernel ops.ts) gets its services at 0: an apply never undoes the platform's pause.
-    if (paused()) holdForPause(objects);
     mkdirSync(join(stateDir, "gens", String(n)), { recursive: true });
+    // The generation keeps what it wants; what is applied honours the platform's pause as it stands now.
     writeFileSync(join(stateDir, "gens", String(n), "kube.json"), JSON.stringify(objects));
-    await applyAll(kube, objects);
-    await available(kube, objects);
+    const applied = forPause(objects);
+    await applyAll(kube, applied);
+    await available(kube, applied);
     const settings = (YAML.parse(readFileSync(join(instanceDir, "instance.yaml"), "utf8"))?.settings ?? {}) as Record<string, string>;
     run("node", ["scripts/paperclip-setup.ts"], { PAPERCLIP_URL: env("PAPERCLIP_URL", "http://paperclip:3100"), PAPERCLIP_NAME: String(settings.owner_name ?? "Owner"), AIDENHQ_SKIP_RESTART: "1" });
     await sync();
@@ -145,7 +162,7 @@ async function main() {
           cpSync(kept, live, { recursive: true });
         } catch (c) { console.error(`its config wasn't restored: ${(c as Error).message}`); }
       } else console.error(`generation ${lkg.n} kept no config; the live config stays as this apply left it`);
-      try { await applyAll(kube, JSON.parse(readFileSync(join(stateDir, "gens", String(lkg.n), "kube.json"), "utf8"))); console.error(`generation ${lkg.n}'s services applied again`); } catch (r) { console.error(`the revert failed too: ${(r as Error).message}`); }
+      try { await applyAll(kube, forPause(JSON.parse(readFileSync(join(stateDir, "gens", String(lkg.n), "kube.json"), "utf8")))); console.error(`generation ${lkg.n}'s services applied again`); } catch (r) { console.error(`the revert failed too: ${(r as Error).message}`); }
     }
     say("failed");
     process.exitCode = 1;

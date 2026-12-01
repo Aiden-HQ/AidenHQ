@@ -147,6 +147,12 @@ test("files-out refuses a link escape and an over-cap archive", async () => {
       assert.equal(r.status, 400, `a link to ${target}`);
       assert.equal((await f.send("/commit")).status, 409, "nothing staged");
     }
+    // A link that reads as inside but climbs out through another link (a/b/s points at the root; its `..` climbs from there).
+    const through = mkdtempSync(join(f.dir, "pod-"));
+    mkdirSync(join(through, "a", "b"), { recursive: true });
+    symlinkSync("../..", join(through, "a", "b", "s"));
+    symlinkSync("a/b/s/../../q", join(through, "x"));
+    assert.equal((await f.send("/workspace", f.tgz(through))).status, 400, "a link through a link");
     const big = mkdtempSync(join(f.dir, "pod-"));
     writeFileSync(join(big, "big"), Buffer.alloc(64 * 1024, 1));
     assert.equal((await f.send("/workspace", f.tgz(big))).status, 413);

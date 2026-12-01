@@ -13,8 +13,12 @@ behaves exactly as before. Code: `kernel/src/kube/`, `scripts/kube-render.ts`, `
   `kernel/src/kube/apply.ts`) compiles the instance as self-hosted does, renders compile's module services
   (`compose.modules.yaml`) into Deployments, headless Services and NetworkPolicies (`scripts/kube-render.ts`), applies them
   server-side, prunes what it no longer renders (label `aidenhq.ai/managed: modules`), waits for them and runs Paperclip
-  setup. Generations are written to `generations.jsonl` like self-hosted's; a failed one re-applies the last good one's objects
-  and the same (product, instance, images) stays held until one of them moves.
+  setup. Generations are written to `generations.jsonl` like self-hosted's; an apply is a no-op only when the running (newest
+  good) generation has the same product, instance and images. A failed one restores the last good one's config and objects
+  (at 0 replicas while the instance is paused; an apply during a pause adds its services to the pause's record) and the same
+  triple stays held until one of them moves. A rollback to a named generation is refused for now. A pod that reads mounted
+  config only at start carries a hash of it, so it rolls when the config changes; a rollout counts only once every pod is
+  the new template's and available.
 - **One volume.** Every stateful pod mounts the claim at a subPath in a self-hosted host's layout: `data/…` (the data dir),
   `state/modules/<module>` (a module's writable state folder), `config/…`, `instance/`, `instance.git`, `work/` (job
   workspaces), `runner-state/` (engine homes and job logs). The claim is ReadWriteOnce, so every pod that mounts it has a
@@ -25,6 +29,8 @@ behaves exactly as before. Code: `kernel/src/kube/`, `scripts/kube-render.ts`, `
   (made outside the chart, e.g. by External Secrets; it wins). After bootstrap, each apply and a module's saved secret
   (before its restart), every non-static file is copied into the runtime Secret (`kernel/src/kube/secrets.ts`), awaited. A
   path's `/` is `__` in a key. Module pods mount their secret files as projected items of those Secrets.
+- **Paperclip sign-up** is open only until the owner's account exists: bootstrap writes `bootstrap_done` after the first apply
+  and rolls Paperclip, whose start then closes sign-up.
 - **First start** (`kernel/src/kube/bootstrap.ts`): the starting secrets (`scripts/bootstrap.sh`'s list), Paperclip's owner
   password, the instance repo seeded on the volume from `bootstrap.settings` (the default bundle without `sessions`,
   `monitoring`, `ci`, `server-manager`), then the first apply. Each later kernel start runs one apply, a no-op when its
@@ -50,8 +56,11 @@ only empty folders.
 - **Files** (`kernel/src/kube/files.ts`, the box listener on port 8200): the pod's bootstrap (`aidenhq-pod`) fetches the
   attempt's index (roots and env file) and each root as a tar.gz with the attempt's files token (kind `files`, refused
   everywhere else), runs the Engineer's clones, then the engine. Afterwards it sends back each root the kernel takes (a job's
-  workspace and engine home; a check's out folder): each is unpacked into a staging folder (a link leaving it: 400; over 2 GiB
-  unpacked: 413), and the commit swaps them all in and writes the attempt's marker. follow.ts reports the container's exit
+  workspace and engine home; a check's out folder), only once tar exited 0: each is unpacked into a private folder, checked (a
+  link that leaves it as the filesystem resolves it, through other links: 400; over 2 GiB unpacked: 413) and staged, and the
+  commit swaps them all in and writes the attempt's marker, putting every previous root back if any step fails. follow.ts
+  reads the pod's whole log (read again when the API cut it off) before it reports an end. A box's release ends every
+  attempt's files access, whether or not its Job is still there. follow.ts reports the container's exit
   only with that marker; without it the run fails and the kernel's folders are as they were.
 - **Publishing.** `aidenhq publish` in a pod sends its bundle to the kernel (`PUT /v1/jobtools/bundle/<sha>`) before it files
   the write; the GitHub code host, which mounts no workspaces here, reads it from `GET /v1/bundles/<ident>/<sha>` on the

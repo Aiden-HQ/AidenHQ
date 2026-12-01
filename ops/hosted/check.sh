@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Manual checks of a hosted instance on a real cluster (docs/design/hosted.md, Milestone 1). Needs kubectl on the instance's
 # context. NS: the instance namespace; JOBS: its jobs namespace; REPO: a GitHub repo the instance's GitHub sign-in reaches.
-#   check.sh engineer           a TEST task for the Engineer (a one-line README change in $REPO): waits for its PR write done,
-#                               then shows the attempt's pod: runtime class, no linkerd-proxy, no service-account token
+#   check.sh engineer           a TEST task for the Engineer (a one-line README change in $REPO): shows the attempt's pod while
+#                               it runs (runtime class, no linkerd-proxy, no service-account token), then waits for its PR write
 #   check.sh restart            a TEST task; once its Job runs, the kernel restarts; the job is reattached by UID and finishes
 #                               with no duplicate event line
 #   check.sh burst [n]          n TEST tasks at once (default 10): p50 and p95 of first_output_ms once they finish
@@ -38,11 +38,13 @@ job_finished() { local st; st="$(state_of "$1")" || return 1; case "$st" in none
 case "${1:-}" in
   engineer)
     task="$(file_task)"; echo "task $task"
-    wait_for "the PR write" pr_landed "$task"
-    job="$(job_of "$task")"; echo "job $job"
-    name="$(echo "$job" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(`${JSON.parse(j.box).container}-1`)})')"
-    kubectl -n "$JOBS" get job "$name" -o jsonpath='{.status.conditions[*].type}{"\n"}'
+    # The attempt's pod is read while it runs: the kernel deletes a job's Jobs when it releases the box.
+    wait_for "a running job" job_running "$task"
+    name="$(job_of "$task" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(`${JSON.parse(j.box).container}-1`)})')"
+    wait_for "the attempt's pod" sh -c 'kubectl -n "$1" get pod -l "job-name=$2" -o name | grep -q .' sh "$JOBS" "$name"
     kubectl -n "$JOBS" get pod -l "job-name=$name" -o jsonpath='runtimeClassName={.items[0].spec.runtimeClassName} containers={.items[0].spec.containers[*].name} automount={.items[0].spec.automountServiceAccountToken}{"\n"}'
+    wait_for "the PR write" pr_landed "$task"
+    echo "job $(job_of "$task")"
     ;;
   restart)
     task="$(file_task)"; echo "task $task"

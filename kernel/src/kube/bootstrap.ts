@@ -19,7 +19,9 @@ const run = (cmd: string, args: string[], env: NodeJS.ProcessEnv) => new Promise
   c.on("close", (code) => (code === 0 ? ok() : no(new Error(`${cmd} ${args.slice(0, 2).join(" ")} exited ${code}`))));
 });
 
-export async function bootstrap({ secretsDir, instanceDir, instanceRemote, dataDir, sync, log, env = process.env }: {
+export async function bootstrap({ secretsDir, instanceDir, instanceRemote, dataDir, sync, restart, log, env = process.env }: {
+  /** Rolls a Deployment (kube/apply.ts kubeRestart): Paperclip, so its sign-up closes once the owner exists. */
+  restart: (services: string[]) => Promise<unknown>;
   secretsDir: string; instanceDir: string; instanceRemote: string; dataDir: string;
   /** The vault into the runtime Secret, awaited (secrets.ts syncRuntime). */
   sync: () => Promise<unknown>;
@@ -61,5 +63,6 @@ export async function bootstrap({ secretsDir, instanceDir, instanceRemote, dataD
   await apply(["--unit", "bootstrap", "--force"]);
   writeFileSync(join(secretsDir, "bootstrap_done"), `${new Date().toISOString()}\n`, { mode: 0o600 });
   await sync();
+  await restart(["paperclip"]);
   log("hosted bootstrap: done");
 }

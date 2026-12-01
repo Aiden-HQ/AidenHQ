@@ -55,13 +55,27 @@ function trash(p: string) {
 }
 
 /** Every symlink under `root` must name a path inside it; anything else (an absolute target, a `..` that leaves) refuses all. */
+/** Where `target` lands from `start` as the filesystem walks it: segment by segment, each link on the way expanded (a `..`
+ * after a link climbs from where the link points, never from its name). A missing part is taken as written. */
+function landing(start: string, target: string, depth = 0): string {
+  if (depth > 40) throw fail(400, "a link loop");
+  let cur = isAbsolute(target) ? "/" : start;
+  for (const seg of target.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") { cur = dirname(cur); continue; }
+    const next = join(cur, seg), st = lstatSync(next, { throwIfNoEntry: false });
+    cur = st?.isSymbolicLink() ? landing(cur, readlinkSync(next), depth + 1) : next;
+  }
+  return cur;
+}
 export function linksStayInside(root: string) {
+  const real = realpathSync(root);
   const walk = (dir: string) => {
     for (const n of readdirSync(dir)) {
       const p = join(dir, n), st = lstatSync(p);
       if (st.isSymbolicLink()) {
         const t = readlinkSync(p);
-        const rel = relative(root, resolve(dirname(p), t));
+        const rel = relative(real, landing(realpathSync(dirname(p)), t));
         if (isAbsolute(t) || rel.startsWith("..") || isAbsolute(rel)) throw fail(400, `${relative(root, p)} links outside the folder (${t.slice(0, 100)})`);
       } else if (st.isDirectory()) walk(p);
       else if (!st.isFile()) throw fail(400, `${relative(root, p)} is not a file, folder or link`);
@@ -152,12 +166,24 @@ export function createFiles({ secret, runsDir, tasksDir, whoami, mayReadBundles 
     const outs = reg.roots.filter((r) => r.out);
     const missing = outs.filter((r) => !existsSync(staging(r.dir, name)));
     if (missing.length) throw fail(409, `not sent yet: ${missing.map((r) => r.name).join(", ")}`);
-    for (const r of outs) {
-      mkdirSync(dirname(r.dir), { recursive: true });
-      trash(r.dir);
-      renameSync(staging(r.dir, name), r.dir);
+    // The previous roots stay beside them until the marker is written; any failure puts every one back as it was.
+    const moved: { r: Root; old?: string }[] = [];
+    try {
+      for (const r of outs) {
+        mkdirSync(dirname(r.dir), { recursive: true });
+        const old = existsSync(r.dir) ? `${r.dir}.old-${randomBytes(4).toString("hex")}` : undefined;
+        if (old) renameSync(r.dir, old);
+        moved.push({ r, ...(old ? { old } : {}) });
+        renameSync(staging(r.dir, name), r.dir);
+      }
+      writeFileSync(reg.committed, `${new Date().toISOString()}\n`);
+    } catch (e) {
+      for (const { r, old } of moved.reverse()) {
+        try { if (existsSync(r.dir)) renameSync(r.dir, staging(r.dir, name)); if (old) renameSync(old, r.dir); } catch (u) { log("job files: a root couldn't be put back", { attempt: name, root: r.name, err: (u as Error).message }); }
+      }
+      throw e;
     }
-    writeFileSync(reg.committed, `${new Date().toISOString()}\n`);
+    for (const { old } of moved) if (old) trash(old);
     log("job files returned", { attempt: name, roots: outs.map((r) => r.name) });
   }
   /** `aidenhq publish`'s bundle, written into the job's own workspace by a fresh name and a rename. */

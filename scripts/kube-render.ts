@@ -5,6 +5,7 @@
 // node (a required pod affinity) and roll by Recreate. A secret file is a projected item of the chart's static Secret or the
 // kernel's runtime one. A module that needs the host (host_mounts, the docker socket) or an image built on the instance
 // (Cloud Build, a later step) is refused by name. The core (kernel, Paperclip, board) is the chart's, never rendered here.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import YAML from "yaml";
 import type { KubeObject } from "../kernel/src/kube/client.ts";
@@ -24,6 +25,8 @@ export type RenderOptions = {
   claim: string;
   /** Host env for compose interpolations compile leaves (`${AIDENHQ_PRODUCT_REPO:-}`). */
   env?: Record<string, string | undefined>;
+  /** A hash of what a volume subPath holds now: config a service reads only at start rolls its pods when it changes. */
+  stamp?: (subPath: string) => string;
 };
 export const MANAGED = { "aidenhq.ai/managed": "modules" };
 const fail = (m: string): never => { throw new Error(`kube-render: ${m}`); };
@@ -89,6 +92,7 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
     const test = s.healthcheck?.test as string[] | undefined;
     const probe = test && test[0] !== "NONE" ? { exec: { command: test[0] === "CMD-SHELL" ? ["sh", "-c", test[1]!] : test.slice(test[0] === "CMD" ? 1 : 0) }, periodSeconds: dur(s.healthcheck.interval) ?? 30, timeoutSeconds: dur(s.healthcheck.timeout) ?? 10, failureThreshold: Number(s.healthcheck.retries) || 3 } : undefined;
     const selector = { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": key };
+    const configs = mounts.filter((m) => m.name === "data" && String(m.subPath).startsWith("config")).map((m) => `${m.subPath}=${o.stamp?.(m.subPath) ?? ""}`);
     out.push({
       apiVersion: "apps/v1", kind: "Deployment", metadata: { name: key, namespace: o.ns, labels },
       spec: {
@@ -97,7 +101,7 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
         // The instance's one ReadWriteOnce volume: a holder never overlaps its successor.
         strategy: { type: usesClaim ? "Recreate" : "RollingUpdate" },
         template: {
-          metadata: { labels },
+          metadata: { labels, ...(configs.length && o.stamp ? { annotations: { "aidenhq.ai/config": createHash("sha256").update(configs.join(",")).digest("hex").slice(0, 16) } } : {}) },
           spec: {
             automountServiceAccountToken: false, enableServiceLinks: false, shareProcessNamespace: s.init === true,
             ...(usesClaim ? { affinity: { podAffinity: { requiredDuringSchedulingIgnoredDuringExecution: [{ topologyKey: "kubernetes.io/hostname", labelSelector: { matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": "kernel" } } }] } } } : {}),

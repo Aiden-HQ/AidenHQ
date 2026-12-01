@@ -14,13 +14,21 @@ const { AIDENHQ_FILES_URL: url, AIDENHQ_FILES_TOKEN: token, AIDENHQ_EVENTS: even
 const say = (s) => process.stderr.write(`aidenhq-pod: ${s}\n`);
 if (!url || !token) { say("no files API (AIDENHQ_FILES_URL, AIDENHQ_FILES_TOKEN)"); process.exit(2); }
 const auth = { authorization: `Bearer ${token}` };
-const pipeTo = (args, input, opts = {}) => new Promise((ok, no) => {
-  const t = spawn("tar", args, { stdio: [input ? "pipe" : "ignore", input ? "ignore" : "pipe", "inherit"], ...opts });
+/** An archive unpacked from `input` by tar: resolves once tar exited 0. */
+const pipeTo = (args, input) => new Promise((ok, no) => {
+  const t = spawn("tar", args, { stdio: ["pipe", "ignore", "inherit"] });
   t.on("error", no);
   t.on("close", (code) => (code === 0 ? ok(undefined) : no(new Error(`tar ${args[0]} exited ${code}`))));
-  if (input) { input.pipe(t.stdin); input.on("error", (e) => { t.kill(); no(e); }); }
-  else ok(t.stdout);
+  input.pipe(t.stdin); input.on("error", (e) => { t.kill(); no(e); });
 });
+/** A root sent as a tar.gz: done only when the upload was taken AND tar exited 0 (a file that changed while read fails it). */
+const send = (at, to) => {
+  const t = spawn("tar", ["-czf", "-", "-C", at, "."], { stdio: ["ignore", "pipe", "inherit"] });
+  const exited = new Promise((ok, no) => { t.on("error", no); t.on("close", (code) => (code === 0 ? ok(undefined) : no(new Error(`tar -czf exited ${code}`)))); });
+  const posted = fetch(to, { method: "POST", headers: { ...auth, "content-type": "application/gzip" }, body: Readable.toWeb(t.stdout), duplex: "half" })
+    .then(async (r) => { if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`); });
+  return Promise.all([exited, posted]);
+};
 async function tries(what, fn) {
   for (let n = 1; ; n++) {
     try { return await fn(); } catch (e) { if (n >= 4) throw new Error(`${what}: ${e.message}`); say(`${what} failed (${e.message}), trying again`); await new Promise((r) => setTimeout(r, 2000 * n)); }
@@ -85,9 +93,7 @@ if (code === 0) {
 try {
   for (const root of index.roots.filter((r) => r.out)) {
     await tries(`files out (${root.name})`, async () => {
-      const out = await pipeTo(["-czf", "-", "-C", root.at, "."], undefined);
-      const r = await fetch(`${url}/${root.name}`, { method: "POST", headers: { ...auth, "content-type": "application/gzip" }, body: Readable.toWeb(out), duplex: "half" });
-      if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+      await send(root.at, `${url}/${root.name}`);
     });
   }
   await tries("the commit", async () => { const r = await fetch(`${url}/commit`, { method: "POST", headers: auth }); if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`); });

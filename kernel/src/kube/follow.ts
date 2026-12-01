@@ -91,15 +91,20 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
       await sleep(2000);
       continue;
     }
-    const log = await kube.stream(`${pods}/${pod.metadata.name}/log?container=main&follow=true&timestamps=true`).catch(() => undefined);
-    if (log) {
-      for await (const line of createInterface({ input: log, crlfDelay: Infinity })) {
-        const sp = line.indexOf(" "), ts = line.slice(0, sp), text = line.slice(sp + 1);
-        if (text.startsWith(EV)) event(text.slice(EV.length));
-        else if (ts > lastTs) out(`${text}\n`);
-        if (ts > lastTs) lastTs = ts;
-      }
-    }
+    /** The pod's log read to its end (true), or cut off by the API (false): events are numbered, so a read again adds nothing twice. */
+    const read = async (follow: boolean) => {
+      try {
+        const log = await kube.stream(`${pods}/${pod.metadata.name}/log?container=main&timestamps=true${follow ? "&follow=true" : ""}`);
+        for await (const line of createInterface({ input: log, crlfDelay: Infinity })) {
+          const sp = line.indexOf(" "), ts = line.slice(0, sp), text = line.slice(sp + 1);
+          if (text.startsWith(EV)) event(text.slice(EV.length));
+          else if (ts > lastTs) out(`${text}\n`);
+          if (ts > lastTs) lastTs = ts;
+        }
+        return true;
+      } catch { return false; }
+    };
+    const streamed = await read(true);
     if (signal?.aborted) return 143;
     const after = await kube.request<{ status?: { phase?: string; containerStatuses?: { name: string; state?: { terminated?: { exitCode: number } } }[] } }>("GET", `${pods}/${pod.metadata.name}`);
     const t = after.json?.status?.containerStatuses?.find((c) => c.name === "main")?.state?.terminated;
@@ -110,6 +115,11 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
       await sleep(1000);
       continue;
     }
+    // The run's whole output before its end is reported: a log read the API cut off is read again, and one that can't be read
+    // fails the run rather than lose its last events.
+    let whole = streamed;
+    for (let n = 0; !whole && n < 5; n++) { if (n) await sleep(2000); whole = await read(false); }
+    if (!whole) { note("the pod's output couldn't be read"); return 1; }
     for (let waited = 0; !existsSync(spec.committed); waited += 500) {
       if (waited >= commitWaitMs) { note("files were not returned"); return 1; }
       await sleep(500);
