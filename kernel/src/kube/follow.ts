@@ -86,7 +86,8 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
     const ended = (p = pod) => p?.status?.containerStatuses?.find((c) => c.name === "main")?.state?.terminated;
     const failed = g.json.status?.conditions?.find((c) => c.type === "Failed" && c.status === "True");
     if (!pod || pod.status?.phase === "Pending" || (pod.status?.phase === "Failed" && !ended())) {
-      if ((failed || pod?.status?.phase === "Failed") && !ended()) { note(`the Job failed before its command ran: ${failed?.reason ?? ""} ${failed?.message ?? ""}`.trim()); return 1; }
+      // Its files never arrived, or it never got a node: the attempt is lost (retried), never the command's own failure.
+      if ((failed || pod?.status?.phase === "Failed") && !ended()) return gone(`it failed before its command ran: ${failed?.reason ?? ""} ${failed?.message ?? ""}`.trim());
       await sleep(2000);
       continue;
     }
@@ -105,7 +106,7 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
     if (!t) {
       if (after.status === 404) return gone("its pod was deleted");
       // Its files never arrived (the files-in container failed) or it was stopped before the command started.
-      if (after.json?.status?.phase === "Failed" || failed) { note("the pod ended before its command ran"); return 1; }
+      if (after.json?.status?.phase === "Failed" || failed) return gone("its pod ended before its command ran");
       await sleep(1000);
       continue;
     }

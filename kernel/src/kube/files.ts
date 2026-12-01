@@ -118,6 +118,8 @@ export function createFiles({ secret, runsDir, tasksDir, whoami, mayReadBundles 
   function tarOut(res: ServerResponse, r: Root) {
     const names = existsSync(r.dir) ? readdirSync(r.dir).filter((n) => !(r.exclude ?? []).includes(n)) : [];
     const t = spawn("tar", ["-czf", "-", ...(r.exclude ?? []).flatMap((x) => ["--exclude", x]), "-C", existsSync(r.dir) ? r.dir : "/", "--null", "-T", "-"], { stdio: ["pipe", "pipe", "pipe"] });
+    t.on("error", () => res.destroy());
+    t.stdin.on("error", () => {}); // a pod that hangs up mid-list: only this answer ends
     t.stdin.end(names.map((n) => `${n}\0`).join(""));
     res.writeHead(200, { "content-type": "application/gzip" });
     t.stdout.pipe(res);
@@ -141,8 +143,9 @@ export function createFiles({ secret, runsDir, tasksDir, whoami, mayReadBundles 
   const queues = new Map<string, Promise<unknown>>();
   function serial<T>(name: string, fn: () => T): Promise<T> {
     const p = (queues.get(name) ?? Promise.resolve()).then(fn, fn);
-    queues.set(name, p.catch(() => {}));
-    void p.finally(() => { if (queues.get(name) === p) queues.delete(name); }).catch(() => {});
+    const tail = p.catch(() => {});
+    queues.set(name, tail);
+    void tail.then(() => { if (queues.get(name) === tail) queues.delete(name); });
     return p;
   }
   function commit(name: string, reg: Registry) {
