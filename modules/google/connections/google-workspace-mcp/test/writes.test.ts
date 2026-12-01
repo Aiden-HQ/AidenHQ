@@ -393,6 +393,28 @@ describe("Docs, Sheets and Slides writes", () => {
     g.calls.length = 0;
     await ws.sheetsShare({ file: "S1", role: "reader", type: "domain", domain: "example.com" });
     expect(g.calls[0]!.body).toEqual({ role: "reader", type: "domain", domain: "example.com" });
+    // Drive refuses sendNotificationEmail on a domain or anyone permission: it is sent for user and group only.
+    expect(g.calls[0]!.url.searchParams.get("sendNotificationEmail")).toBeNull();
+    expect(g.calls[0]!.url.searchParams.get("supportsAllDrives")).toBe("true");
+  });
+
+  it("sheets_share reports a grant that landed before a later one failed, so the caller can undo it", async () => {
+    let posts = 0;
+    const half = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      posts += 1;
+      if (posts === 1) return Response.json({ id: "p1", role: "writer" });
+      return Response.json({ error: { message: "Quota exceeded" } }, { status: 429 });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", half);
+
+    const err = await ws.sheetsShare({ file: "S1", role: "writer", type: "user", emails: ["dana@example.com", "lee@example.com"] }).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(String(err.message)).toContain("Quota exceeded");
+    expect(String(err.message)).toContain("dana@example.com");
+    expect(String(err.message)).not.toContain("lee@example.com");
+    expect(toolFailure(err)).toMatchObject({ isError: true });
   });
 
   it("sheets_share on a file the app did not create answers Google's refusal in words, not a crash", async () => {
@@ -422,7 +444,7 @@ describe("Docs, Sheets and Slides writes", () => {
     expect(await ws.sheetsShare({ file: "S1", role: "none", type: "user", emails: ["dana@example.com", "gone@example.com"] })).toMatchObject({ removed: [{ email: "Dana@Example.com", role: "writer", permission_id: "p1" }], not_found: ["gone@example.com"] });
     expect(g.calls[0]!.method).toBe("GET");
     expect(g.calls[0]!.url.pathname).toBe("/drive/v3/files/S1/permissions");
-    expect(g.calls[0]!.url.searchParams.get("fields")).toBe("permissions(id,emailAddress,role,type,domain)");
+    expect(g.calls[0]!.url.searchParams.get("fields")).toBe("nextPageToken,permissions(id,emailAddress,role,type,domain)");
     expect(g.calls.at(-1)).toMatchObject({ method: "DELETE" });
     expect(g.calls.at(-1)!.url.pathname).toBe("/drive/v3/files/S1/permissions/p1");
 
