@@ -547,18 +547,78 @@ test("reconcile is forwarded only for a granted connection, to its own service",
   } finally { await r.done(); }
 });
 
-test("legacy tables stop activation loudly", async () => {
+test("legacy router tables are moved aside on activation, their rows intact, and a second start is quiet", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "events-legacy-"));
+  const store = openEventsDb({ file: join(dir, "events.db"), pruneEveryMs: 3_600_000 });
+  const kdb = new DatabaseSync(":memory:");
+  kdb.exec("CREATE TABLE event_queue (seq INTEGER PRIMARY KEY, body TEXT)");
+  kdb.exec("CREATE TABLE event_batches (id TEXT PRIMARY KEY)");
+  kdb.prepare("INSERT INTO event_queue (seq, body) VALUES (1, '{}'), (2, '{}'), (3, '{}')").run();
+  kdb.prepare("INSERT INTO event_batches (id) VALUES ('b1')").run();
+  const said: { msg: string; f?: Record<string, unknown> }[] = [];
+  const events = createEvents({
+    store, db: kdb, grants: () => ({}), run: async () => ({ status: 500 }), routine: async () => undefined, issue: async () => undefined, log: (msg, f) => void said.push({ msg, f }),
+    connections: () => ({ slack: { module: "slack", events: {} } as never }), subscriptions: () => ({ watcher: { slack: { connection: "slack", resource: "*" } } }),
+  });
+  // A read of the database's own first statement (event_scopes, events.ts) is left out: only the router's tables move.
+  const tables = () => (kdb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'event_%' AND name != 'event_scopes' ORDER BY name").all() as { name: string }[]).map((t) => t.name);
+  try {
+    assert.equal(await events.activate(), true, "the log starts over the legacy tables");
+    assert.equal(events.active(), true);
+    // Each table moved aside, and its rows are still there, never imported into the log.
+    assert.deepEqual(tables(), ["event_batches_legacy_router", "event_queue_legacy_router"]);
+    assert.equal((kdb.prepare("SELECT count(*) AS n FROM event_queue_legacy_router").get() as { n: number }).n, 3);
+    assert.equal((kdb.prepare("SELECT count(*) AS n FROM event_batches_legacy_router").get() as { n: number }).n, 1);
+    assert.equal((await store.call<{ tail: number }>("tail")).tail, 0);
+    // The move is logged with its row counts, so the manual import knows what waits.
+    const moved = said.find((x) => /moved the legacy router's tables aside/.test(x.msg));
+    assert.deepEqual(moved?.f?.rows, { event_queue: 3, event_batches: 1 });
+    // The log serves now: the batch is taken and read back.
+    await events.ingest("slack", { events: [ev("e1")] });
+    assert.deepEqual((await events.log("watcher", "slack", 0)).events.map((e) => e.id), ["e1"]);
+    // A second start finds nothing to move and says nothing about it again.
+    said.length = 0;
+    assert.equal(await events.activate(), true);
+    assert.equal(said.length, 0);
+  } finally { events.close(); await store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a legacy table that cannot be moved aside keeps the log off, and the 503 names it without a Retry-After", async () => {
   const dir = mkdtempSync(join(tmpdir(), "events-legacy-"));
   const store = openEventsDb({ file: join(dir, "events.db"), pruneEveryMs: 3_600_000 });
   const kdb = new DatabaseSync(":memory:");
   kdb.exec("CREATE TABLE event_queue (seq INTEGER PRIMARY KEY)");
+  kdb.exec("INSERT INTO event_queue (seq) VALUES (7)");
+  // A view already holds the name the table would take: the rename fails, and the transaction leaves the table in place.
+  kdb.exec("CREATE VIEW event_queue_legacy_router AS SELECT 1 AS seq");
   const said: string[] = [];
   const events = createEvents({ store, db: kdb, grants: () => ({}), connections: () => ({}), run: async () => ({ status: 500 }), routine: async () => undefined, issue: async () => undefined, log: (m) => void said.push(m) });
+  const refusal = async (f: () => unknown) => { try { await f(); } catch (e) { assert.ok(e instanceof EventsError, String(e)); return e; } assert.fail("expected a 503"); };
   try {
     assert.equal(await events.activate(), false);
     assert.equal(events.active(), false);
-    assert.match(said.join("\n"), /legacy event router's tables[^]*apply the event log's first release/);
-    assert.equal(await status(() => events.ingest("slack", { events: [ev("e1")] })), 503, "sources keep their items");
+    assert.ok((kdb.prepare("SELECT count(*) AS n FROM event_queue").get() as { n: number }).n > 0, "the rows stay in place");
+    assert.match(said.join("\n"), /could not be moved aside/);
+    // Activation has finished and the log is off: the reason is the tables, and nothing invites the source to retry on a timer.
+    const err = await refusal(() => events.ingest("slack", { events: [ev("e1")] }));
+    assert.equal(err.status, 503);
+    assert.equal(err.retry_after_s, undefined);
+    assert.match(err.message, /legacy event router's tables \(event_queue\)/);
+    assert.doesNotMatch(err.message, /is starting/);
+    // A read answers the same reason, not "starting".
+    assert.match((await refusal(() => events.log("watcher", "slack", 0))).message, /could not be moved aside/);
+  } finally { events.close(); await store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("before activation finishes the 503 still says the log is starting, with its Retry-After", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "events-idle-"));
+  const store = openEventsDb({ file: join(dir, "events.db"), pruneEveryMs: 3_600_000 });
+  const kdb = new DatabaseSync(":memory:");
+  const events = createEvents({ store, db: kdb, grants: () => ({}), connections: () => ({}), run: async () => ({ status: 500 }), routine: async () => undefined, issue: async () => undefined });
+  try {
+    let err: EventsError | undefined;
+    try { await events.ingest("slack", { events: [ev("e1")] }); } catch (e) { err = e as EventsError; }
+    assert.deepEqual([err?.status, err?.message, err?.retry_after_s], [503, "the event log is starting", 5]);
   } finally { events.close(); await store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
