@@ -178,3 +178,23 @@ kernel routed (the `module` of the kind's entry in the registry). Neither is any
 executor's, so the kernel records the kind and module it routed itself. All three together name a rule: a dispatcher that acts
 terminally on a code without checking them would let any executor block a task by returning someone else's code, and the
 module alone is too broad, since another kind in the same module could return the same code.
+
+## `POST /v1/state/<name>` — save the module's own runtime state
+
+Grant: the module declares `secrets: { state: true }`. The caller is the module's connection service, known by its service key
+(`MCP_SERVICE_TOKEN_FILE`); the target is that module's own secret store, never the request.
+
+```http
+POST /v1/state/token.json
+content-type: text/plain
+
+{"access_token": "…", "refresh_token": "…"}
+```
+
+The body is the file's text (64 KiB at most), the name one path segment (`[\w.-]{1,100}`: a name with `/` is 400). It answers
+`{ "version": "…" }` only after the write is persisted, so a caller keeps nothing in memory that a restart would lose; a failed
+write is 503. A module without `secrets.state` is refused with 403. A token pair, a registered client or any other sign-in state
+that must survive a restart goes through this route (`saveState` in `@aidenhq/sdk/state-secrets`; the SDK's `oauth()` does it for
+its token and client files when the service has a key). Reads stay local: the module keeps reading `/state/<name>`. Self-hosted, the
+kernel writes the module's vault folder (the same files `/state` mounts); a hosted runtime supplies its own secret store
+(`SecretStore` in `kernel/src/module-secrets.ts`).
