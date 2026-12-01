@@ -65,7 +65,8 @@ const pairToken = env("PAIR_TOKEN");
 // the hosted Connect (bot-token.ts). `socket` (the default) is the self-hosted way.
 const httpEvents = (process.env.SLACK_EVENTS ?? "socket") === "http";
 const signingSecret = env("SLACK_SIGNING_SECRET");
-const startedBotToken = env("SLACK_BOT_TOKEN") || savedBotToken();
+// Hosted: the Connect's saved token wins (the watcher compares against the same source); Socket Mode keeps its configured one.
+const startedBotToken = httpEvents ? savedBotToken() || env("SLACK_BOT_TOKEN") : env("SLACK_BOT_TOKEN") || savedBotToken();
 const cfg: SlackConfig = { botToken: startedBotToken, ownerId: pairing.owner()?.user ?? "", boardUrl: env("BOARD_LAN_URL") };
 // The kernel's bearer on /transport/send: this module's own token.
 const channelToken = env("CHANNEL_TOKEN");

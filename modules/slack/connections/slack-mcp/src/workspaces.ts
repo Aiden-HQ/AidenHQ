@@ -197,6 +197,7 @@ export function workspaces(o: WorkspacesOptions) {
       return other ? { supported: offer.supported, recommended: o.readScopes.filter((s) => offer.supported.includes(s)) } : offer;
     },
     async start(redirectUri, scopes, target) {
+      if (o.hosted && target?.client_id) throw new SignInError("this hosted instance has one Slack app: other workspaces join through it, not another app");
       const primary = ws.primary();
       // Reconnect a workspace (with its own app), add one (with the app made in it), or Connect alone: the setup flow's app, which is the primary's, still bound to the primary's workspace.
       const account = target?.account ?? (target?.client_id ? undefined : primary);

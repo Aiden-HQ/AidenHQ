@@ -42,7 +42,7 @@ export function createOidc(o: OidcOptions) {
   let found: Promise<client.Configuration> | undefined;
   const config = () => (found ??= client.discovery(new URL(o.issuer), o.clientId, o.secret(), undefined, o.execute ? { execute: o.execute } : undefined).catch((e: unknown) => { found = undefined; throw e; }));
   const now = o.now ?? Date.now;
-  const sign = (body: string) => createHmac("sha256", o.relayKey()).update(body).digest("base64url");
+  const sign = (body: string) => createHmac("sha256", o.relayKey() || (() => { throw new OidcRefusal(503, "the relay_key secret isn't set: oidc sign-in is off until it is"); })()).update(body).digest("base64url");
   // state = base64url(JSON {origin, nonce, ts}) "." HMAC-SHA256(relay_key, that part): the relay reads the origin to know where to forward.
   const makeState = () => { const body = Buffer.from(JSON.stringify({ origin: o.origin, nonce: randomBytes(16).toString("base64url"), ts: now() })).toString("base64url"); return `${body}.${sign(body)}`; };
   const stateOk = (state: string): boolean => {
