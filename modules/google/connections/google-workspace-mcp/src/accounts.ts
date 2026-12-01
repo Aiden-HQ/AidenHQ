@@ -528,8 +528,8 @@ export class MultiWorkspace {
     return this.one(account)[1].changedFiles(since, pageToken);
   }
 
-  readFile(id: string, maxChars?: number, account?: string) {
-    return this.firstThat(account, (w) => w.readFile(id, maxChars));
+  readFile(id: string, maxChars?: number, offset?: number, account?: string) {
+    return this.firstThat(account, (w) => w.readFile(id, maxChars, offset));
   }
 
   readSheet(input: string, range?: string, maxChars?: number, account?: string) {

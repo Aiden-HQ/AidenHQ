@@ -138,6 +138,10 @@ export class GoogleClient {
     const res = await this.fetchImpl(u, { headers: { authorization: `Bearer ${await this.token()}` }, signal: AbortSignal.timeout(60_000) });
     if (!res.ok) throw new Error(`Google API ${res.status}: ${(await res.text()).slice(0, 300)}`);
     const buf = Buffer.from(await res.arrayBuffer());
-    return { text: buf.subarray(0, maxBytes).toString("utf8"), truncated: buf.length > maxBytes };
+    const truncated = buf.length > maxBytes;
+    // A cut at a multibyte character is moved back to its start, so the text is an exact prefix of the file.
+    let end = Math.min(buf.length, maxBytes);
+    if (truncated) while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--;
+    return { text: buf.subarray(0, end).toString("utf8"), truncated };
   }
 }

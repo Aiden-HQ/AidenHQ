@@ -16,7 +16,7 @@ sign-in. By hand: `scripts/google-auth.sh <client.json>`.
 ## What agents get
 
 The `google_workspace` connection. Read: `calendar_list_events`, `calendar_search_events`, `calendar_get_event`, `calendar_find_occurrence`, `calendar_today`, `calendar_find_times`, `calendar_free_busy`, `calendar_check_times`,
-`drive_list_recent_files`, `drive_list_meeting_documents`, `drive_search_files`, `drive_read_file`, `gmail_search`,
+`drive_list_recent_files`, `drive_list_meeting_documents`, `drive_search_files`, `drive_read_file` (one page at a time: pass `next_offset` back as `offset` until `truncated` is false), `gmail_search`,
 `gmail_read_thread`, `docs_read`, `sheets_read` (a spreadsheet's tabs, then a tab-qualified A1 range as displayed; long ranges answer `next_range`). `calendar_find_occurrence` finds one occurrence by `ical_uid` and its original start (an invitation reply's
 `uid` and `recurrence_id`) and answers its `id` and `etag` (what `calendar_update_event` takes), whether you organize it, its attendees' answers, start and end
 (UTC), or `{ none: true }`. `calendar_list_events`, `calendar_search_events` and `calendar_get_event` each carry the event's `description` (the agenda or notes; `""` when Google holds none), and `calendar_update_event` replaces it whole. Glean finds Drive documents faster; read them here for the exact current text.

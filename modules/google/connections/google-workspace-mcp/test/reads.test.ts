@@ -281,6 +281,33 @@ describe("docs_read", () => {
     expect(rest.tab.paragraphs.map((p) => p.index)).toEqual([20_002, 20_008, 20_013, 20_018]);
   });
 
+  it("falls back to the Drive export when the Docs API is disabled, and pages it on paragraph_cursor so the whole text is reachable", async () => {
+    const original = Array.from({ length: 400 }, (_, i) => `Line ${i}: ${"z".repeat(40)}\n`).join("");
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if (url.hostname === "docs.googleapis.com") return new Response("Docs API has not been used in project 1 before or it is disabled.", { status: 403 });
+      if (url.pathname === "/drive/v3/files/D1") return Response.json({ id: "D1", name: "Plan", mimeType: "application/vnd.google-apps.document" });
+      return new Response(original);
+    }) as typeof fetch;
+    const w = ws(impl);
+
+    let cursor: number | undefined = 0;
+    let text = "";
+    for (;;) {
+      const r = (await w.readDoc("D1", undefined, 3_000, cursor)) as { tab: { content: string; truncated: boolean; next_paragraph_cursor?: number } };
+      expect(JSON.stringify(r).length).toBeLessThan(8_000);
+      text += r.tab.content;
+      if (!r.tab.truncated) {
+        expect(r.tab.next_paragraph_cursor).toBeUndefined();
+        break;
+      }
+      expect(r.tab.next_paragraph_cursor).toBeGreaterThan(cursor!);
+      cursor = r.tab.next_paragraph_cursor;
+    }
+    expect(text).toBe(original);
+  });
+
   it("pages a table row by row, so a table taller than one reply is never cut", async () => {
     const rows = Array.from({ length: 600 }, (_, i) => ({ tableCells: [{ content: [{ startIndex: 1 + i * 20, paragraph: { elements: [{ textRun: { content: `${"z".repeat(12)}\n` } }] } }] }] }));
     const impl = (async (input: string | URL) => {
@@ -295,5 +322,62 @@ describe("docs_read", () => {
     expect(first.tab.paragraphs.length).toBeGreaterThan(0);
     expect(first.tab.paragraphs.length).toBeLessThan(600);
     expect(first.tab.next_paragraph_cursor).toBe(first.tab.paragraphs.length);
+  });
+});
+
+describe("drive_read_file", () => {
+  it("pages a text file larger than one page: every page under 8,000 characters, and the pages concatenated are the whole text", async () => {
+    // A long document whose characters are cheap to check: each row is numbered, so a lost or doubled middle is visible.
+    const original = Array.from({ length: 1_200 }, (_, i) => `Paragraph ${i}: ${"abcdefghij".repeat(6)}\n`).join("");
+    expect(original.length).toBeGreaterThan(60_000);
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if (!url.searchParams.has("alt")) return Response.json({ id: "F1", name: "Long.txt", mimeType: "text/plain" });
+      return new Response(original, { headers: { "content-type": "text/plain" } });
+    }) as typeof fetch;
+    const w = ws(impl);
+
+    let offset = 0;
+    let pages = 0;
+    let text = "";
+    for (;;) {
+      const r = (await w.readFile("F1", 7_000, offset)) as { file: { name: string }; text: string; truncated: boolean; next_offset?: number };
+      pages++;
+      // The engine drops a long reply's middle, so no page may reach it.
+      expect(JSON.stringify(r).length).toBeLessThan(8_000);
+      expect(r.file.name).toBe("Long.txt");
+      text += r.text;
+      if (!r.truncated) {
+        expect(r.next_offset).toBeUndefined();
+        break;
+      }
+      // A cut page names where the next one starts, ahead of this one; concatenating the pages reaches the end.
+      expect(typeof r.next_offset).toBe("number");
+      expect(r.next_offset!).toBeGreaterThan(offset);
+      offset = r.next_offset!;
+    }
+    expect(pages).toBeGreaterThan(1);
+    expect(text).toBe(original);
+  });
+
+  it("never splits a character or a surrogate pair across pages, so the pages still rebuild the text exactly", async () => {
+    const original = "a😀b".repeat(3_000);
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if (!url.searchParams.has("alt")) return Response.json({ id: "F2", name: "Emoji.txt", mimeType: "text/plain" });
+      return new Response(original);
+    }) as typeof fetch;
+    const w = ws(impl);
+    let offset = 0;
+    let text = "";
+    for (;;) {
+      const r = (await w.readFile("F2", 7, offset)) as { text: string; truncated: boolean; next_offset?: number };
+      text += r.text;
+      if (!r.truncated) break;
+      offset = r.next_offset!;
+    }
+    expect(text).toBe(original);
   });
 });

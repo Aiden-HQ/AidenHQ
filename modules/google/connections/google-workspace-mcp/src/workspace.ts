@@ -489,14 +489,16 @@ export class Workspace {
     try {
       doc = await this.g.get(`https://docs.googleapis.com/v1/documents/${encodeURIComponent(id)}`, { includeTabsContent: true });
     } catch (err) {
-      // Docs API not enabled in the Cloud project: fall back to Drive's text export (first tab only).
+      // Docs API not enabled in the Cloud project: fall back to Drive's text export (first tab only). It pages like any
+      // other document: `paragraph_cursor` is then a character offset, continued by `next_paragraph_cursor` (no paragraphs to index).
       if (!/docs\.googleapis\.com|Docs API has not been used|SERVICE_DISABLED/.test(String(err))) throw err;
-      const { file, text, truncated } = await this.readFile(id, maxChars);
+      const at = Math.max(0, paragraphCursor);
+      const { file, text, truncated, next_offset } = await this.readFile(id, maxChars, at);
       return {
         id,
         title: file.name,
         tabs: [{ id: "", title: "(tabs unavailable: enable the Google Docs API for full tab support)", depth: 0 }],
-        tab: { id: "", title: "first tab (Drive export)", content: text, truncated, paragraphs: [] },
+        tab: { id: "", title: "first tab (Drive export)", content: text, truncated, paragraphs: [], ...(next_offset !== undefined ? { next_paragraph_cursor: next_offset } : {}) },
       };
     }
     const tabs = flattenTabs(doc.tabs);
@@ -731,20 +733,41 @@ export class Workspace {
     return { thread_id: threadId, added: add, removed: remove };
   }
 
-  async readFile(id: string, maxChars = 400_000): Promise<{ file: DriveFile; text: string; truncated: boolean }> {
+  /**
+   * A file's text from `offset` (character offset, 0 for the start): at most `maxChars` characters, `truncated` and
+   * `next_offset` while characters remain, so a caller's reply can page a large file without losing its middle.
+   */
+  async readFile(id: string, maxChars = 400_000, offset = 0): Promise<{ file: DriveFile; text: string; truncated: boolean; next_offset?: number }> {
     const file = await this.g.get<DriveFile>(`${DRIVE}/files/${encodeURIComponent(id)}`, {
       fields: "id,name,mimeType,modifiedTime,createdTime,version,webViewLink,size",
       supportsAllDrives: true,
     });
+    const start = Math.max(0, Math.floor(offset));
+    const cap = Math.max(1, Math.floor(maxChars));
+    // Fetch at least this page (getText's own cap would otherwise stop a later page short): at most 4 bytes a character.
+    const maxBytes = Math.max(2_000_000, start * 4 + cap * 4 + 8);
     let result: { text: string; truncated: boolean };
     if (file.mimeType === "application/vnd.google-apps.document" || file.mimeType === "application/vnd.google-apps.presentation") {
-      result = await this.g.getText(`${DRIVE}/files/${encodeURIComponent(id)}/export`, { mimeType: "text/plain" });
+      result = await this.g.getText(`${DRIVE}/files/${encodeURIComponent(id)}/export`, { mimeType: "text/plain" }, maxBytes);
     } else if (file.mimeType?.startsWith("text/") || file.mimeType === "application/json") {
-      result = await this.g.getText(`${DRIVE}/files/${encodeURIComponent(id)}`, { alt: "media", supportsAllDrives: "true" });
+      result = await this.g.getText(`${DRIVE}/files/${encodeURIComponent(id)}`, { alt: "media", supportsAllDrives: "true" }, maxBytes);
     } else {
       throw new Error(file.mimeType === "application/vnd.google-apps.spreadsheet" ? "A Google Sheet can't be read as a file: use sheets_read (tabs, then a tab-qualified range)" : `Unsupported file type ${file.mimeType}; only Google Docs, Slides and text files can be read`);
     }
-    return { file, text: result.text.slice(0, maxChars), truncated: result.truncated || result.text.length > maxChars };
+    // A page for a tool reply (metadata, notice, the serving account) stays under the engine's cut: it shrinks until it
+    // fits. A larger read (the summaries pass) is not a reply and keeps its own cap.
+    const size = (p: ReturnType<typeof pageText>) => DRIVE_REPLY_ENVELOPE + JSON.stringify({ file, ...p }, null, 2).length;
+    let page = pageText(result.text, start, cap);
+    if (cap <= PAGE_CEILING && size(page) > DRIVE_REPLY_BUDGET) {
+      page = pageText(result.text, start, 1);
+      for (let lo = 1, hi = cap; lo <= hi; ) {
+        const mid = (lo + hi) >> 1;
+        const p = pageText(result.text, start, mid);
+        if (size(p) <= DRIVE_REPLY_BUDGET) (page = p), (lo = mid + 1);
+        else hi = mid - 1;
+      }
+    }
+    return { file, ...page };
   }
 }
 
@@ -868,6 +891,25 @@ export function docBlocks(content: DocsStructural[] = []): { markdown: string; p
   );
 }
 
+/**
+ * One page of `text` from `offset`: at most `maxChars` characters, never splitting a surrogate pair (a boundary moves back
+ * to the pair's start), so concatenating the pages with `next_offset` rebuilds the text exactly.
+ */
+export function pageText(text: string, offset: number, maxChars: number): { text: string; truncated: boolean; next_offset?: number } {
+  let start = Math.min(offset, text.length);
+  if (start > 0 && start < text.length && isLow(text.charCodeAt(start)) && isHigh(text.charCodeAt(start - 1))) start--;
+  const limit = Math.max(1, Math.floor(maxChars));
+  let end = Math.min(text.length, start + limit);
+  if (end < text.length && isHigh(text.charCodeAt(end - 1)) && isLow(text.charCodeAt(end))) end--;
+  if (end <= start) end = Math.min(text.length, start + 1);
+  const page = text.slice(start, end);
+  const more = end < text.length;
+  return { text: page, truncated: more, ...(more ? { next_offset: end } : {}) };
+}
+
+const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
+const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
+
 /** `text` cut to fit `room` characters (never below a stub), with a marker naming how much was left. */
 function cutText(text: string, room: number): string {
   if (text.length <= room) return text;
@@ -902,6 +944,11 @@ export function docsBodyToMarkdown(content: DocsStructural[] = []): string {
 /** A paragraph's text is cut to this in docs_read's offset list; the full text is in `content`. */
 const PARAGRAPH_TEXT_CHARS = 200;
 
+/** drive_read_file's whole reply (file metadata, text, offsets, the untrusted notice, the serving account) stays under this. */
+const DRIVE_REPLY_BUDGET = 7_800;
+const DRIVE_REPLY_ENVELOPE = 700;
+/** A read this size or smaller is a tool reply and is budgeted as one; a larger read serves the summaries pass. */
+const PAGE_CEILING = 8_000;
 /** What main.ts adds around a tool's result (the untrusted notice, the serving account), counted in a reply's budget. */
 const REPLY_ENVELOPE = 600;
 /** docs_read's whole reply (text, offsets, tab list): under the engine's cut, so nothing is lost before a cursor can continue it. */
