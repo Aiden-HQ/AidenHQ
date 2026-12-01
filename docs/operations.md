@@ -166,12 +166,15 @@ It is idempotent. The Engineer runs it for you after you approve a change.
 - The Fleet Steward detects stuck runs, failing apps and sources, and firing alerts and files its "Fleet Ops: check" tasks: [modules/fleet-steward](../modules/fleet-steward/README.md#the-detector).
 - The Maintainer (the maintainer module's `maintainer-watcher` service, `modules/maintainer/service/src/watcher.ts`): it has no GitHub
   timer. The github module's change feed posts each issue event to the kernel, and every few seconds the watcher reads the kernel's
-  log of the `issues.opened`, `issues.labeled`, `issues.closed` and `github.resync` events on the repos in the github setting
+  log of the `issues.*`, `issue_comment.created` and `github.resync` events on the repos in the github setting
   `maintainer_repos` (the module's `subscribes:` selector; `GET /v1/events/log` with its own committed cursor, `more` says it has not caught up) and files one task for the Maintainer
-  per trusted issue (`POST /v1/tasks`, source `maintainer-issue:<repo>#<number>`: the same issue is never two tasks; the text names the
+  per trusted issue (`POST /v1/tasks`, source `maintainer-issue:<repo>#<number>` for a fix, `maintainer-build:<repo>#<number>` for an `agent-build`: the same issue is never two fix tasks; the text names the
   repo and number only, never the issue's title). An event naming the repo's fix label (or `agent-build`) costs one trust read of that
   issue through github-mcp (`/internal/maintainer/issue`), whose verdict, never the event's actor, decides; a label from anyone else is
-  logged once and starts nothing. At a first start, after a feed gap (the log is kept 3 days), after a `github.resync` and for a repo
+  logged once and starts nothing. An `issue_comment.created` by a member on an issue whose trusted `needs-decision` label the watcher
+  holds (or whose label event it skipped unread) costs one trust read of that comment (`/internal/maintainer/comment`: its author's role, newer than the label, no edit since by
+  anyone outside the trusted roles) and files one decision task (source `maintainer-decision:<repo>#<number>:<comment id>`); every
+  other comment costs nothing. At a first start, after a feed gap (the log is kept 3 days), after a `github.resync` and for a repo
   whose settings changed, github-mcp's bootstrap read (`/internal/maintainer/issues`) lists every open labelled issue and files the
   ones with no task. The cursor and the filed issues are in the watcher's data file (`data/modules/maintainer/state.json`); the cursor
   moves only after a batch's effects are written, so a refused filing or a failed read is retried on the next look and a restart repeats
@@ -184,11 +187,11 @@ It is idempotent. The Engineer runs it for you after you approve a change.
   A fix PR closes its issue itself through `Fixes <owner>/<repo>#<n>` in its body (`aidenhq publish <owner/repo> <branch> --body-file <body> --fixes <owner>/<repo>#<n>`; `--fixes` needs a body file, since a publish without one keeps an existing PR's description). It reads the host's
   `generations.jsonl` read-only (`AIDENHQ_STATE_DIR`, its mirror in `board/` mounted at `/generations`) for the
   `fleet_generation_status` tool (now the fleet-steward service's, from the kernel): the current pin (the newest generation that got past validation) and the last 20
-  generations, newest first. The watcher runs once the module's own token (`maintainer_token`, `MAINTAINER_TOKEN_FILE`) has its content; github-mcp lets that token open its two issue reads (`/internal/maintainer/*`, never `/mcp`) by asking the kernel's `/v1/whoami`, so the github module shares no secret with it. Each look reads the token file again: the watcher logs "maintainer issue watcher waiting" until it is filled, then "maintainer issue watcher on", with no restart. On a repo whose `triage` setting isn't `off` (the default is `new`), each `issues.opened` with no fix label, `feature-request` or `agent-build` that the fleet didn't file
+  generations, newest first. The watcher runs once the module's own token (`maintainer_token`, `MAINTAINER_TOKEN_FILE`) has its content; github-mcp lets that token open its three trust reads (`/internal/maintainer/*`: the bootstrap, one issue's label, one comment on a `needs-decision` issue; never `/mcp`) by asking the kernel's `/v1/whoami`, so the github module shares no secret with it. Each look reads the token file again: the watcher logs "maintainer issue watcher waiting" until it is filled, then "maintainer issue watcher on", with no restart. On a repo whose `triage` setting isn't `off` (the default is `new`), each `issues.opened` with no fix label, `needs-decision` or `agent-build` that the fleet didn't file
   files a triage task once (source `maintainer-triage:<repo>#<number>`), naming the repo and number only.
   Issues already open when the watcher starts, and any a per-issue run missed, are the daily triage's.
   Those runs read a stranger's text before a trusted label, so they are capped a day per issue author on rejected issues (5, a product constant in `kernel/sdk/src/maintained-repos.ts`; only an issue closed as not planned or a duplicate, or labelled `invalid` or `duplicate`, counts, and a rejection stops counting when it is reversed:
-  pending and valid issues never do). A second constant, `TRIAGE_ADMISSION_PER_AUTHOR_DAY` (20), bounds the runs still unanswered, because spam takes no GitHub action and so would never be rejected; an accepted report settles on its fix label or feature-request. Past a cap, the issue is held and triaged the look a slot frees (the daily run has it after a day). A fix that a label leads to still passes the Engineer's gates, the AI reviewer and the merge checks.
+  pending and valid issues never do). A second constant, `TRIAGE_ADMISSION_PER_AUTHOR_DAY` (20), bounds the runs still unanswered, because spam takes no GitHub action and so would never be rejected; an accepted report settles on its fix label or needs-decision. Past a cap, the issue is held and triaged the look a slot frees (the daily run has it after a day). A fix that a label leads to still passes the Engineer's gates, the AI reviewer and the merge checks.
 
 - Monitoring (module `monitoring`): Prometheus, Alertmanager and Grafana; every alert becomes a Fleet Ops incident. Setup, alerts and access: [docs/design/monitoring.md](design/monitoring.md).
 

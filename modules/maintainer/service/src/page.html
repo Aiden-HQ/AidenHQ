@@ -159,7 +159,7 @@
         srow("Fix labelled issues", ["Issues a trusted collaborator labels ", code(d.fix_label), " are checked, fixed, and closed by the merged PR."], seg(repo, "fixes", onoff, d.fixes, (v) => change(repo, { fixes: v === "true" }))),
         srow("Security fixes open PRs", ["On: a verified security fix is built and opened as a PR. Off: it is reported to you privately."], seg(repo, "security_prs", onoff, d.security_prs, (v) => change(repo, { security_prs: v === "true" }))),
         srow("Triage unlabelled issues", ["Reads each issue and gives one verdict: label it for a fix (where Fix labelled issues is on), ask for details, or one of the outcomes below."], seg(repo, "triage", [["off", "Off"], ["new", "New"], ["new+backlog", "New + existing"]], d.triage, (v) => change(repo, { triage: v }))),
-        srow("Feature requests", ["Labels requests ", code("feature-request"), " and builds the ones you approve with ", code("agent-build"), "."], seg(repo, "features", onoff, d.features, (v) => change(repo, { features: v === "true" })))),
+        srow("Decisions", ["Holds new features and design changes under ", code("needs-decision"), ". Approve with ", code("agent-build"), " or answer in a comment."], seg(repo, "features", onoff, d.features, (v) => change(repo, { features: v === "true" })))),
       sec("When triage finds", "Label adds a GitHub label and leaves it open",
         act("duplicate", "A duplicate", ["The same problem or request as another issue. Label adds ", code("duplicate"), "."]),
         act("invalid", "Not a bug or request", ["A question, a usage problem, or a claim the code disproves. Label adds ", code("invalid"), ". Another project's own bug stays open."]),

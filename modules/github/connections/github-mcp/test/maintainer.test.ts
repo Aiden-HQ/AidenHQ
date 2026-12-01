@@ -39,6 +39,8 @@ function fake(opts: {
   failCommit?: number;
   /** Issues' lastEditedAt (GraphQL), by number; unset is never edited. */
   edited?: Record<number, string>;
+  /** Comments read one at a time by id (a decision comment), with who last edited them. */
+  byId?: Record<number, { issue: number; user: string; body: string; created_at: string; type?: string; edited?: string[] }>;
   /** Issue comments that already exist (a note an earlier call posted). */
   comments?: { id: number; html_url: string; body: string; created_at?: string }[];
   /** A test's own answer to a state PATCH, consulted at each call (so one Maintainer can meet a failure, then succeed). */
@@ -80,7 +82,15 @@ function fake(opts: {
     const json = (status: number, b: unknown) => ({ status, json: async () => b });
     // The signed-in owner: the fleet acts as this login.
     if (url === "https://api.github.com/user") return json(200, { login: "owner1", id: 1 });
-    if (url === "https://api.github.com/graphql") return json(200, { data: { repository: { issue: { lastEditedAt: opts.edited?.[body.variables.i] ?? null } } } });
+    if (url === "https://api.github.com/graphql") {
+      const c = Object.entries(opts.byId ?? {}).find(([id]) => body.variables.c === `node-${id}`)?.[1];
+      return json(200, { data: { repository: { issue: { lastEditedAt: opts.edited?.[body.variables.i] ?? null } }, ...(body.variables.c ? { node: { userContentEdits: { totalCount: c?.edited?.length ?? 0, nodes: (c?.edited ?? []).map((by) => ({ editor: { login: by } })) } } } : {}) } });
+    }
+    const byId = u.pathname.match(/^\/repos\/[^/]+\/[^/]+\/issues\/comments\/(\d+)$/);
+    if (byId && method === "GET") {
+      const c = opts.byId?.[Number(byId[1])];
+      return c ? json(200, { id: Number(byId[1]), node_id: `node-${byId[1]}`, issue_url: `https://api.github.com/repos/${PRODUCT}/issues/${c.issue}`, html_url: `https://github.com/${PRODUCT}/issues/${c.issue}#issuecomment-${byId[1]}`, user: { login: c.user, type: c.type ?? "User" }, body: c.body, created_at: c.created_at }) : json(404, { message: "Not Found" });
+    }
     const perm = u.pathname.match(/^\/repos\/[^/]+\/[^/]+\/collaborators\/([^/]+)\/permission$/);
     if (perm && opts.failPermission) return json(opts.failPermission, { message: "Forbidden" });
     if (perm) {
@@ -113,6 +123,7 @@ function fake(opts: {
       return i
         ? json(200, {
             number: n,
+            title: `issue ${n}`,
             state: stateOf[n] ?? opts.states?.[n] ?? "open",
             state_reason: reasonOf[n] ?? opts.reasons?.[n] ?? null,
             labels: (i.labels ?? ["agent-fix"]).map((name) => ({ name })),
@@ -630,7 +641,7 @@ it("reads the tree and one file, and errors rather than truncating an oversized 
 it("the label tool changes only agent-fix", async () => {
   const f = fake({ issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }], timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] } });
   const m = maintainer(f);
-  await expect(m.label(PRODUCT, 1, "add", "bug")).rejects.toThrow(/only the agent-fix, feature-request, duplicate, invalid, fixed labels may be changed/);
+  await expect(m.label(PRODUCT, 1, "add", "bug")).rejects.toThrow(/only the agent-fix, needs-decision, duplicate, invalid, fixed labels may be changed/);
   expect(await m.label(PRODUCT, 1, "remove")).toMatchObject({ changed: true });
   expect(f.posted[0]!.path).toBe(`/repos/${PRODUCT}/issues/1/labels/agent-fix`);
 });
@@ -799,31 +810,56 @@ it("agent-build is trusted from an admin (the owner's login included) and a main
   expect((await maintainer(w, [], [{ repo: PRODUCT, features: true, trusted: ["write"] }]).issueList(PRODUCT, BUILD)).issues[0]).toMatchObject({ trusted: true });
 });
 
-it("the label tool adds and removes feature-request, and refuses agent-build", async () => {
+it("the label tool adds and removes needs-decision, refuses agent-build and the retired feature-request", async () => {
   const f = fake({ issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z", labels: [] }] });
   const m = maintainer(f);
   await expect(m.label(PRODUCT, 1, "add", BUILD)).rejects.toThrow("agent-build is the owner's label");
   await expect(m.label(PRODUCT, 1, "remove", "AGENT-BUILD")).rejects.toThrow("agent-build is the owner's label");
-  expect(await m.label(PRODUCT, 1, "add", "feature-request")).toMatchObject({ label: "feature-request", changed: true });
-  expect(f.posted[0]).toMatchObject({ body: { labels: ["feature-request"] } });
+  await expect(m.label(PRODUCT, 1, "add", "feature-request")).rejects.toThrow(/only the agent-fix, needs-decision, duplicate, invalid, fixed labels/);
+  expect(await m.label(PRODUCT, 1, "add", "needs-decision")).toMatchObject({ label: "needs-decision", changed: true });
+  expect(f.posted[0]).toMatchObject({ body: { labels: ["needs-decision"] } });
 });
 
-it("a features repo's bootstrap reads its trusted agent-build issues and its trusted feature requests, a repo without features neither", async () => {
+it("a features repo's bootstrap reads its trusted agent-build issues and its trusted needs-decision issues, a repo without features neither", async () => {
   const f = fake({
     issues: [
-      { number: 1, updated_at: "2026-02-01T00:00:00Z", created_at: "2026-02-01T00:00:00Z", labels: ["feature-request"] },
+      { number: 1, updated_at: "2026-02-01T00:00:00Z", created_at: "2026-02-01T00:00:00Z", labels: ["needs-decision"] },
       { number: 2, updated_at: "2026-02-01T00:00:01Z", created_at: "2026-02-01T00:00:01Z", labels: [BUILD] },
-      { number: 4, updated_at: "2026-02-01T00:00:03Z", created_at: "2026-02-01T00:00:03Z", labels: ["feature-request"] },
+      { number: 4, updated_at: "2026-02-01T00:00:03Z", created_at: "2026-02-01T00:00:03Z", labels: ["needs-decision"] },
     ],
-    timelines: { 1: [labeledAs("feature-request", "owner1", "2026-02-01T00:00:01Z")], 2: [labeledAs(BUILD, "admin-user", "2026-02-01T00:00:03Z")], 4: [labeledAs("feature-request", "stranger", "2026-02-01T00:00:04Z")] },
+    timelines: { 1: [labeledAs("needs-decision", "owner1", "2026-02-01T00:00:01Z")], 2: [labeledAs(BUILD, "admin-user", "2026-02-01T00:00:03Z")], 4: [labeledAs("needs-decision", "stranger", "2026-02-01T00:00:04Z")] },
     permissions: { "admin-user": "admin" },
   });
   const row = (await maintainer(f, [], [{ repo: PRODUCT, features: true, fixes: false }]).bootstrap()).repos[0]! as any;
   expect(row.builds.map((i: any) => [i.number, i.trusted])).toEqual([[2, true]]);
-  expect(row.featured).toEqual([1]);
+  expect(row.decisions).toEqual([1]);
   expect(row.issues).toBeUndefined();
   const plain = (await maintainer(f).bootstrap()).repos[0]! as any;
-  expect([plain.builds, plain.featured]).toEqual([undefined, undefined]);
+  expect([plain.builds, plain.decisions]).toEqual([undefined, undefined]);
+});
+
+it("a decision comment counts only from a trusted collaborator, after the trusted label, with no edit ever by anyone else", async () => {
+  const at = (s: number) => `2026-02-01T00:00:${String(s).padStart(2, "0")}Z`;
+  const say = (user: string, created: number, o = {}) => ({ issue: 1, user, body: "Build it as a setting, default off.", created_at: at(created), ...o });
+  const f = fake({
+    issues: [{ number: 1, updated_at: at(0), labels: ["needs-decision"] }, { number: 2, updated_at: at(0), labels: [] }],
+    timelines: { 1: [labeledAs("needs-decision", "owner1", at(5))] },
+    permissions: { "admin-user": "admin", "writer-user": "write" },
+    edited: { 1: at(3) },
+    byId: {
+      10: say("admin-user", 9), 11: say("reporter", 9), 12: say("writer-user", 9), 13: say("admin-user", 4),
+      14: say("admin-user", 9, { body: "ok\n\n🤖 Generated by Mia with [AidenHQ](https://aidenhq.ai)" }), 15: say("aidenhq[bot]", 9, { type: "Bot" }),
+      16: say("admin-user", 9, { edited: ["writer-user", "owner1"] }), 17: say("admin-user", 9, { edited: ["owner1"] }), 19: say("admin-user", 9, { body: "x".repeat(2001) }), 18: { ...say("admin-user", 9), issue: 2 },
+    },
+  });
+  const m = maintainer(f, [], [{ repo: PRODUCT, features: true }]);
+  const read = (c: number) => m.decisionComment(PRODUCT, 1, c);
+  expect(await read(10)).toMatchObject({ trusted: true, author: "admin-user", body: "Build it as a setting, default off.", issue: expect.stringMatching(/^issue 1\n\n/) });
+  for (const c of [11, 12, 13, 14, 15, 16, 18, 19]) expect((await read(c)).trusted).toBe(false);
+  expect(await read(17)).toMatchObject({ trusted: true });
+  expect(await read(99)).toMatchObject({ trusted: false, reason: "the comment no longer exists" });
+  const later = fake({ issues: [{ number: 1, updated_at: at(0), labels: ["needs-decision"] }], timelines: { 1: [labeledAs("needs-decision", "owner1", at(5))] }, permissions: { "admin-user": "admin" }, edited: { 1: at(30) }, byId: { 10: say("admin-user", 9) } });
+  expect(await maintainer(later, [], [{ repo: PRODUCT, features: true }]).decisionComment(PRODUCT, 1, 10)).toMatchObject({ trusted: false, reason: expect.stringMatching(/edited after the comment/) });
 });
 
 it("oneIssue reads the issue as it stands with its label's trust verdict, and null when it is closed, a PR or no longer labelled", async () => {

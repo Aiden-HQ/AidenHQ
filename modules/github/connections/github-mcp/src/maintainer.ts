@@ -4,9 +4,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { GitHubRefused } from "./github.js";
 import { GitHubNeed, writeBudgetDeadline, writeBudgetSpent } from "./client.js";
 import { publicText } from "./scrub.js";
-import { withFooter } from "@aidenhq/sdk/attribution";
+import { hasFooter, withFooter } from "@aidenhq/sdk/attribution";
 import type { GitHubAccess } from "./client.js";
-import { BUILD_LABEL, FEATURE_LABEL, VERDICT_LABELS, type MaintainedRepo } from "@aidenhq/sdk/maintained-repos";
+import { BUILD_LABEL, DECISION_LABEL, VERDICT_LABELS, type MaintainedRepo } from "@aidenhq/sdk/maintained-repos";
 
 const PAGE_CAP = 10;
 const ISSUE_CAP = 200;
@@ -68,7 +68,7 @@ const labelNames = (i: GhIssue) => (i.labels ?? []).map((l) => (typeof l === "st
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 // The two fixed labels match exactly (the owner's word is `agent-build`, not a case variant); a repo's own label keeps GitHub's
 // case-insensitive reading.
-const named = (x: string, label: string) => (label === BUILD_LABEL || label === FEATURE_LABEL ? x === label : same(x, label));
+const named = (x: string, label: string) => (label === BUILD_LABEL || label === DECISION_LABEL ? x === label : same(x, label));
 
 export interface MaintainerPr {
   number: number;
@@ -472,12 +472,12 @@ export class Maintainer {
     };
   }
 
-  /** Adds or removes the repo's fix label, `feature-request` or a verdict label (`duplicate`, `invalid`, `fixed`), nothing else (`agent-build` is a trusted collaborator's), refusing an issue whose current fix label is untrusted. */
+  /** Adds or removes the repo's fix label, `needs-decision` or a verdict label (`duplicate`, `invalid`, `fixed`), nothing else (`agent-build` is a trusted collaborator's), refusing an issue whose current fix label is untrusted. */
   async label(repo: string | undefined, number: number, action: "add" | "remove", label?: string) {
     const r = this.target(repo);
     if (label !== undefined && same(label, BUILD_LABEL)) throw new GitHubRefused(`${BUILD_LABEL} is the owner's label`);
-    const which = label === undefined || same(label, r.fix_label) ? r.fix_label : [FEATURE_LABEL, ...Object.values(VERDICT_LABELS)].find((l) => same(label, l));
-    if (!which) throw new GitHubRefused(`only the ${[r.fix_label, FEATURE_LABEL, ...Object.values(VERDICT_LABELS)].join(", ")} labels may be changed on ${r.repo}`);
+    const which = label === undefined || same(label, r.fix_label) ? r.fix_label : [DECISION_LABEL, ...Object.values(VERDICT_LABELS)].find((l) => same(label, l));
+    if (!which) throw new GitHubRefused(`only the ${[r.fix_label, DECISION_LABEL, ...Object.values(VERDICT_LABELS)].join(", ")} labels may be changed on ${r.repo}`);
     const cur = await this.assertTrusted(r, number);
     const present = cur.labels.some((l) => named(l, which));
     const out = (changed: boolean) => ({ repo: r.repo, number, label: which, action, changed,  });
@@ -830,11 +830,11 @@ export class Maintainer {
     noteObj.retainUntil = Math.max(noteObj.retainUntil, until + Maintainer.NOTED_KEEP_MS);
   }
 
-  /** The Maintainer's bootstrap read (watcher start, feed gap or resync; `only` narrows the repos): per listed repo, open issues carrying its fix label (`issues` duty), and with `features` on those carrying agent-build (`builds`) and trusted feature-request ones (`featured`, uncounted by the per-author triage cap). A repo's failure, or an unread label event, is its `error`; the bootstrap is retried rather than commit over an unread issue. Read-only, no model call. */
+  /** The Maintainer's bootstrap read (watcher start, feed gap or resync; `only` narrows the repos): per listed repo, open issues carrying its fix label (`issues` duty), and with `features` on those carrying agent-build (`builds`) and trusted needs-decision ones (`decisions`: uncounted by the per-author triage cap, and the issues whose trusted comments are read). A repo's failure, or an unread label event, is its `error`; the bootstrap is retried rather than commit over an unread issue. Read-only, no model call. */
   async bootstrap(only?: string[]) {
     if (this.repos instanceof Error) throw new GitHubRefused(`maintainer_repos is invalid: ${this.repos.message}`);
     type Read = Awaited<ReturnType<Maintainer["repoSince"]>>;
-    type Row = { repo: string; issues?: Read["issues"]; builds?: Read["issues"]; featured?: number[]; incomplete?: string; error?: string };
+    type Row = { repo: string; issues?: Read["issues"]; builds?: Read["issues"]; decisions?: number[]; incomplete?: string; error?: string };
     const out: Row[] = [];
     for (const r of this.repos.filter((x) => !only || only.some((o) => same(o, x.repo)))) {
       const row: Row = { repo: r.repo };
@@ -852,7 +852,7 @@ export class Maintainer {
       if (r.fixes) await tolerate(async () => { row.issues = await part(undefined); });
       if (r.features) {
         await tolerate(async () => { row.builds = await part(BUILD_LABEL); });
-        await tolerate(async () => { row.featured = (await part(FEATURE_LABEL)).map((i) => i.number); });
+        await tolerate(async () => { row.decisions = (await part(DECISION_LABEL)).map((i) => i.number); });
       }
       out.push(row);
     }
@@ -879,6 +879,62 @@ export class Maintainer {
     }
     if (!latest) return { repo: r.repo, number, issue: null };
     return { repo: r.repo, number, issue: { number, trusted: latest.trusted, labeled_at: latest.created_at, actor: latest.actor ?? latest.app_slug ?? null, created_at: i.created_at, labels: labelNames(i) } };
+  }
+
+  /**
+   * A comment on a needs-decision issue, and whether it is a trusted collaborator's decision: written by a person (no App, bot or AidenHQ
+   * footer) whose role is in the repo's `trusted`, on the open issue whose latest needs-decision label is trusted and older than the
+   * comment, with neither the issue edited after it nor the comment ever edited by anyone outside `trusted`. Checks run cheapest first and stop
+   * at the first no. Only a trusted comment's text comes back, with the issue's title and body: together the scope the collaborator approved.
+   */
+  async decisionComment(repo: string | undefined, number: number, comment: number) {
+    const r = this.target(repo);
+    const no = (reason: string) => ({ repo: r.repo, number, comment, trusted: false, reason });
+    const c = await this.gh.rest("GET", `/repos/${r.owner}/${r.name}/issues/comments/${comment}`);
+    if (c.status === 404) return no("the comment no longer exists");
+    if (c.status !== 200) throw new Error(`couldn't read comment ${comment} on ${r.repo} (GitHub said ${c.status})`);
+    const k = c.body as { issue_url?: string; user?: { login?: string; type?: string } | null; performed_via_github_app?: unknown; body?: string; created_at?: string; html_url?: string; node_id?: string };
+    if (Number(String(k.issue_url ?? "").split("/").pop()) !== number) return no(`the comment is not on #${number}`);
+    const author = String(k.user?.login ?? "");
+    const text = String(k.body ?? "");
+    if (!author || k.user?.type === "Bot" || author.endsWith("[bot]") || k.performed_via_github_app) return no("an App or bot wrote it");
+    if (hasFooter(text)) return no("an agent wrote it");
+    const role = await this.role(r.owner, r.name, author);
+    if (role === null || !r.trusted.includes(role)) return no(`${author} is not a collaborator with one of the repo's trusted roles`);
+    const i = await this.gh.rest("GET", `/repos/${r.owner}/${r.name}/issues/${number}`);
+    if (i.status === 404) return no(`#${number} no longer exists`);
+    if (i.status !== 200) throw new Error(`couldn't read ${r.repo}#${number} (GitHub said ${i.status})`);
+    const issue = i.body as GhIssue & { state?: string; body?: string | null };
+    if (issue.pull_request || issue.state !== "open" || !labelNames(issue).some((l) => named(l, DECISION_LABEL))) return no(`#${number} is not an open issue labelled ${DECISION_LABEL}`);
+    let label: LabelEvent | undefined;
+    try {
+      label = this.latestLabel(r, (await this.labelEvents(r.repo, number, DECISION_LABEL)).events, DECISION_LABEL);
+    } catch (err) {
+      // A timeline past the page cap can never be read: a definite no, never a retry that would stall the watcher's feed.
+      if (err instanceof GitHubRefused) return no(err.message.slice(0, 200));
+      throw err;
+    }
+    if (!label?.trusted) return no(`#${number}'s ${DECISION_LABEL} label was not added by a trusted collaborator`);
+    const at = Date.parse(String(k.created_at ?? ""));
+    if (!(at > Date.parse(label.created_at))) return no(`the comment is older than #${number}'s ${DECISION_LABEL} label`);
+    const res = await this.gh.rest("POST", "/graphql", { query: "query($o:String!,$n:String!,$i:Int!,$c:ID!){repository(owner:$o,name:$n){issue(number:$i){lastEditedAt}} node(id:$c){... on IssueComment{userContentEdits(first:20){totalCount nodes{editor{login}}}}}}", variables: { o: r.owner, n: r.name, i: number, c: String(k.node_id ?? "") } });
+    const data = res.body?.data;
+    if (res.status !== 200 || res.body?.errors || data?.repository?.issue === undefined || !data?.node) throw new Error(`couldn't read when ${r.repo}#${number} and its comment were last edited (GitHub said ${res.status})`);
+    const issueEdited = data.repository.issue?.lastEditedAt;
+    if (issueEdited && Date.parse(issueEdited) > at) return no(`#${number} was edited after the comment; a trusted collaborator comments again to approve the new text`);
+    // Every edit counts, not only the last: an untrusted edit a trusted one later touched up still wrote part of the text.
+    const edits = data.node.userContentEdits;
+    if (!edits || edits.totalCount > edits.nodes.length) return no("the comment's edit history can't be read in full; a trusted collaborator comments again");
+    for (const e of edits.nodes) {
+      const editor = String(e?.editor?.login ?? "");
+      const editorRole = editor ? await this.role(r.owner, r.name, editor) : null;
+      if (editorRole === null || !r.trusted.includes(editorRole)) return no(`the comment was edited by ${editor || "an unknown account"}, not a trusted collaborator`);
+    }
+    // The issue as it read when approved comes back with the comment, so a brief never takes a later edit the collaborator never saw.
+    const approved = `${issue.title ?? ""}\n\n${issue.body ?? ""}`;
+    if (text.length > 2000) return no("the comment is longer than 2000 characters; a trusted collaborator posts a shorter decision");
+    if (approved.length > 5000) return no("the issue is too long to return whole with the decision; a trusted collaborator states the scope in a comment of its own words, or adds agent-build");
+    return { repo: r.repo, number, comment, trusted: true, author, created_at: String(k.created_at), url: String(k.html_url ?? ""), body: text, issue: approved };
   }
 
   /** A repo's open issues carrying `label` (default the repo's) with trust verdicts, plus untrusted and unreadable ones in `skipped` (`unread`: label events couldn't be read). Past the page cap the read refuses rather than guess. */

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { maintainerPump, maintainerTriageWake, maintainerWake } from "../service/src/watcher.ts";
+import { maintainerDecisionWake, maintainerPump, maintainerTriageWake, maintainerWake } from "../service/src/watcher.ts";
 import { parseFiling } from "../../grading/service/src/store.ts";
 import { parseRepos } from "@aidenhq/sdk/maintained-repos";
 
@@ -21,13 +21,15 @@ const repo = (o = {}) => parseRepos(JSON.stringify([{ repo: R, ...o }]))[0];
 const ev = (seq, kind, data = {}, o = {}) => ({ seq, resource: R, id: `${kind}:${seq}`, kind, data: { number: 1, ...data }, ...o });
 /** The kernel's log and github-mcp's reads, faked: `log` is every event so far; a look reads those after its cursor. */
 function world(o = {}) {
-  const w = { log: [], gap: false, boots: 0, reads: [], bootstrap: { repos: [{ repo: R, issues: [], builds: [], featured: [] }] }, ones: {}, fired: [], triaged: [], store: kv(), logs: logs(), repos: [repo({ triage: "new" })], ...o };
+  const w = { log: [], gap: false, boots: 0, reads: [], bootstrap: { repos: [{ repo: R, issues: [], builds: [], decisions: [] }] }, ones: {}, fired: [], triaged: [], store: kv(), logs: logs(), repos: [repo({ triage: "new" })], ...o };
   const deps = (extra = {}) => ({
     feed: async (after) => (after === undefined ? { events: [], next: w.log.at(-1)?.seq ?? 0, gap: false } : { events: w.log.filter((e) => e.seq > after), next: w.log.at(-1)?.seq ?? after, gap: w.gap }),
     bootstrap: async () => (w.boots++, w.bootstrap),
     one: async (r, n, label) => (w.reads.push([r, n, label]), w.ones[`${n}:${label}`] ?? null),
     fire: async (_r, i, kind) => (w.fired.push([i.number, kind ?? "fix"]), true),
     triage: async (_r, n) => (w.triaged.push(n), true),
+    comment: async (r, n, c) => (w.reads.push([r, n, `comment:${c}`]), w.comments?.[c] ?? { trusted: false, reason: "not trusted" }),
+    decide: async (_r, n, c) => ((w.decided ??= []).push([n, c]), true),
     repos: () => w.repos, store: w.store, log: w.logs, ...extra,
   });
   const look = (extra) => maintainerPump(deps(extra));
@@ -127,7 +129,7 @@ test("after a skip the repo is bootstrapped again and its issue is filed once", 
   assert.deepEqual(w.fired, []);
   assert.equal(w.state().feed.after, 1);
   assert.deepEqual(w.state().skipped.map((s) => s.seq), [1]);
-  w.bootstrap = { repos: [{ repo: R, issues: [issue(7)], builds: [], featured: [] }] };
+  w.bootstrap = { repos: [{ repo: R, issues: [issue(7)], builds: [], decisions: [] }] };
   assert.equal(await w.look(), 1, "the bootstrap files the skipped issue");
   assert.deepEqual(w.fired, [[7, "fix"]], "the skipped issue is filed once");
   assert.equal(w.boots, 2);
@@ -175,7 +177,7 @@ test("a refused filing during a skip's bootstrap does not stop the row's later i
   for (let i = 0; i < 3; i++) await w.look({ fire: refuse });
   assert.deepEqual(w.fired, [[8, "fix"]], "the later event is filed while the first is refused");
   assert.deepEqual(w.state().skipped.map((s) => s.seq), [1]);
-  w.bootstrap = { repos: [{ repo: R, issues: [issue(7), issue(8)], builds: [], featured: [] }] };
+  w.bootstrap = { repos: [{ repo: R, issues: [issue(7), issue(8)], builds: [], decisions: [] }] };
   assert.equal(await w.look({ fire: refuse }), 0, "the refused issue throws only after its row's later issue is filed");
   assert.deepEqual(w.fired, [[8, "fix"]], "a fired issue is not filed twice");
   assert.equal(w.state().feed.digest[R], undefined, "the row with a refused filing is read again");
@@ -211,11 +213,11 @@ test("a feed gap, a resync and a changed repo setting each bootstrap again, and 
   await w.look();
   assert.equal(w.boots, 3, "a resync marks the repo; the next look bootstraps it");
   w.repos = [repo({ features: true })];
-  w.bootstrap = { repos: [{ repo: R, issues: [issue(3)], builds: [issue(4)], featured: [9] }] };
+  w.bootstrap = { repos: [{ repo: R, issues: [issue(3)], builds: [issue(4)], decisions: [9] }] };
   await w.look();
   assert.equal(w.boots, 4);
   assert.deepEqual(w.fired, [[3, "fix"], [4, "build"]]);
-  assert.deepEqual(w.state().repos[R.toLowerCase()].featured, [9]);
+  assert.deepEqual(w.state().repos[R.toLowerCase()].decisions, [9]);
 });
 
 test("a failed first bootstrap keeps the first watermark, so what was opened meanwhile is still handled; a removed repo is forgotten", async () => {
@@ -231,16 +233,16 @@ test("a failed first bootstrap keeps the first watermark, so what was opened mea
   assert.deepEqual([w.state().feed.digest, w.state().repos], [{}, {}], "a repo that leaves the list leaves no digest or state behind");
 });
 
-test("a reopened issue is read afresh, an unlabelled feature-request leaves the valid reports, and an issue opened and closed in one read is not triaged", async () => {
-  const w = world({ repos: [repo({ features: true, triage: "new+backlog" })], ones: { "7:agent-fix": issue(7), "7:feature-request": issue(7) } });
+test("a reopened issue is read afresh, an unlabelled needs-decision leaves the valid reports, and an issue opened and closed in one read is not triaged", async () => {
+  const w = world({ repos: [repo({ features: true, triage: "new+backlog" })], ones: { "7:agent-fix": issue(7), "7:needs-decision": issue(7) } });
   await w.look();
   w.log.push(ev(1, "issues.reopened", { number: 7 }));
   assert.equal(await w.look(), 1);
   assert.deepEqual(w.fired, [[7, "fix"]]);
-  assert.deepEqual(w.state().repos[R.toLowerCase()].featured, [7]);
-  w.log.push(ev(2, "issues.unlabeled", { number: 7, label: "feature-request" }));
+  assert.deepEqual(w.state().repos[R.toLowerCase()].decisions, [7]);
+  w.log.push(ev(2, "issues.unlabeled", { number: 7, label: "needs-decision" }));
   await w.look();
-  assert.deepEqual(w.state().repos[R.toLowerCase()].featured, []);
+  assert.deepEqual(w.state().repos[R.toLowerCase()].decisions, []);
   const opened = (seq, number) => ev(seq, "issues.opened", { number, author_kind: "outside", created_at: new Date().toISOString() }, { author: `u${number}`, labels: [] });
   w.log.push(opened(3, 8), ev(4, "issues.closed", { number: 8 }), opened(5, 9), opened(6, 10), ev(7, "issues.closed", { number: 10 }), ev(8, "issues.reopened", { number: 10 }));
   await w.look();
@@ -252,13 +254,56 @@ test("a reopened issue is read afresh, an unlabelled feature-request leaves the 
   assert.equal(gone.state().feed.digest["acme/other"], undefined, "a repo the read lacks is not marked bootstrapped");
 });
 
-test("agent-build and feature-request need features on; a trusted feature request joins the valid reports", async () => {
-  const w = world({ repos: [repo({ features: true, triage: "new+backlog" })], ones: { "5:agent-build": issue(5), "6:feature-request": issue(6) } });
+test("a trusted collaborator's comment on a needs-decision issue files one decision task; the reporter's, a stranger's, the fleet's and an untrusted member's do not", async () => {
+  const w = world({ repos: [repo({ features: true })], ones: { "6:needs-decision": issue(6) }, comments: { 101: { trusted: true } } });
   await w.look();
-  w.log.push(ev(1, "issues.labeled", { number: 5, label: "agent-build" }), ev(2, "issues.labeled", { number: 6, label: "feature-request" }));
+  const said = (seq, number, id, kind, o = {}) => ({ seq, resource: R, id: `comment:${id}`, kind: "issue_comment.created", author: `a${id}`, data: { number, pr: false, author_kind: kind, ...o } });
+  w.log.push(said(1, 6, 100, "owner"), ev(2, "issues.labeled", { number: 6, label: "needs-decision" }), said(3, 6, 101, "owner"), said(4, 6, 102, "outside"), said(5, 6, 103, "agent"), said(6, 6, 104, "owner"), said(7, 7, 105, "owner"), said(8, 6, 106, "owner", { pr: true }));
+  assert.equal(await w.look(), 1);
+  assert.deepEqual(w.decided, [[6, 101]], "only the trusted comment on the labelled issue decides");
+  assert.deepEqual(w.reads.filter((x) => String(x[2]).startsWith("comment:")).map((x) => x[2]), ["comment:101", "comment:104"], "one trust read per member comment on a needs-decision issue, none for the rest");
+  w.ones["6:agent-fix"] = issue(6);
+  w.ones["6:agent-build"] = issue(6);
+  w.log.push(ev(9, "issues.labeled", { number: 6, label: "agent-fix" }), ev(10, "issues.labeled", { number: 6, label: "agent-build" }));
+  await w.look();
+  assert.deepEqual(w.fired, [[6, "fix"], [6, "build"]], "a build approved after the issue's fix run still files");
+  const off = world({ ones: { "6:needs-decision": issue(6) }, comments: { 101: { trusted: true } } });
+  await off.look();
+  off.log.push(ev(1, "issues.labeled", { number: 6, label: "needs-decision" }), said(2, 6, 101, "owner"));
+  assert.equal(await off.look(), 0, "features off: no decisions are read");
+  assert.equal(off.decided, undefined);
+});
+
+test("a decision comment whose trust read keeps failing is kept and filed once github-mcp answers again", async () => {
+  const w = world({ repos: [repo({ features: true })], ones: { "6:needs-decision": issue(6) } });
+  await w.look();
+  w.log.push(ev(1, "issues.labeled", { number: 6, label: "needs-decision" }), { seq: 2, resource: R, id: "comment:201", kind: "issue_comment.created", author: "boss", data: { number: 6, pr: false, author_kind: "owner" } });
+  const down = { comment: async () => { throw new Error("github-mcp: 502"); } };
+  for (let i = 0; i < 3; i++) await w.look(down);
+  assert.deepEqual(w.state().repos[R.toLowerCase()].answers.map((a) => a.comment), [201]);
+  w.comments = { 201: { trusted: true } };
+  assert.equal(await w.look(), 1);
+  assert.deepEqual(w.decided, [[6, 201]]);
+  assert.deepEqual(w.state().repos[R.toLowerCase()].answers, []);
+});
+
+test("a comment on an issue whose needs-decision label could not be read is still read, and github-mcp decides", async () => {
+  const w = world({ repos: [repo({ features: true })], comments: { 301: { trusted: true } } });
+  await w.look();
+  w.log.push(ev(1, "issues.labeled", { number: 8, label: "needs-decision" }), { seq: 2, resource: R, id: "comment:301", kind: "issue_comment.created", author: "boss", data: { number: 8, pr: false, author_kind: "owner" } });
+  const down = { one: async () => { throw new Error("github-mcp: 502"); } };
+  for (let i = 0; i < 3; i++) await w.look(down);
+  assert.deepEqual(w.decided, [[8, 301]]);
+  assert.deepEqual(w.state().repos[R.toLowerCase()].decisions ?? [], [], "an unread label is never a trusted decision issue");
+});
+
+test("agent-build and needs-decision need features on; a trusted needs-decision joins the valid reports", async () => {
+  const w = world({ repos: [repo({ features: true, triage: "new+backlog" })], ones: { "5:agent-build": issue(5), "6:needs-decision": issue(6) } });
+  await w.look();
+  w.log.push(ev(1, "issues.labeled", { number: 5, label: "agent-build" }), ev(2, "issues.labeled", { number: 6, label: "needs-decision" }));
   assert.equal(await w.look(), 1);
   assert.deepEqual(w.fired, [[5, "build"]]);
-  assert.deepEqual(w.state().repos[R.toLowerCase()].featured, [6]);
+  assert.deepEqual(w.state().repos[R.toLowerCase()].decisions, [6]);
   const off = world({ ones: { "5:agent-build": issue(5) } });
   await off.look();
   off.log.push(ev(1, "issues.labeled", { number: 5, label: "agent-build" }));
@@ -285,6 +330,10 @@ test("a labelled issue files one task for the maintainer role, keyed by its sour
     parseFiling(body);
     await maintainerWake(env)(R, issue(13), "build");
     parseFiling(JSON.parse(sent[1].init.body));
+    assert.equal(JSON.parse(sent[1].init.body).source, `maintainer-build:${R}#13`, "a build is its own task: an issue whose fix run finished as a decision can still be approved");
+    sent.pop();
+    await maintainerDecisionWake(env)(R, 13, 555);
+    assert.equal(JSON.parse(sent[1].init.body).source, `maintainer-decision:${R}#13:555`, "each decision comment is its own task");
     sent.pop();
     assert.deepEqual(await maintainerTriageWake(env)(R, 9), { id: "task-12" });
     assert.equal(JSON.parse(sent[1].init.body).source, `maintainer-triage:${R}#9`);
@@ -510,9 +559,9 @@ test("new-issue triage follows the repo's triage setting alone, and with `new` a
 });
 
 test("a long silence bootstraps again, an old mixed-case state is kept, features off clears the valid reports, and an author's held issues are released oldest first", async () => {
-  const w = world({ repos: [repo({ features: true })], bootstrap: { repos: [{ repo: R, issues: [], builds: [], featured: [4] }] } });
+  const w = world({ repos: [repo({ features: true })], bootstrap: { repos: [{ repo: R, issues: [], builds: [], decisions: [4] }] } });
   await w.look();
-  assert.deepEqual(w.state().repos[R.toLowerCase()].featured, [4]);
+  assert.deepEqual(w.state().repos[R.toLowerCase()].decisions, [4]);
   const at = w.state();
   at.feed.at = Date.now() - 2 * 3600_000;
   w.store.setMeta("maintainer_issues", JSON.stringify({ ...at, repos: { [R]: at.repos[R.toLowerCase()] } }));
@@ -521,7 +570,7 @@ test("a long silence bootstraps again, an old mixed-case state is kept, features
   assert.deepEqual(Object.keys(w.state().repos), [R.toLowerCase()], "the mixed-case key is normalised, not dropped");
   w.repos = [repo()];
   await w.look();
-  assert.deepEqual(w.state().repos[R.toLowerCase()].featured, [], "features off: no feature exemptions");
+  assert.deepEqual(w.state().repos[R.toLowerCase()].decisions, [], "features off: no feature exemptions");
   const t = world();
   await t.look();
   const o = (seq, n) => ev(seq, "issues.opened", { number: n, author_kind: "outside", created_at: new Date().toISOString() }, { author: "ada", labels: [] });
