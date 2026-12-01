@@ -4,7 +4,7 @@
 // they read it (a file secret is a bind mount of the old file until its container is recreated). The caller names only the module and the
 // secret; never a path or a service. Values are never logged, echoed or put on a command line.
 import { spawn } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { SetupField } from "./admin.ts";
 import { fail } from "./proxy.ts";
@@ -30,6 +30,46 @@ export const secretFits = (f: SetupField, value: string) => value.length > 0 && 
  */
 export const vaultWriter = (dir: string) => (name: string, value: string) => writeFileSync(path.join(dir, name), value, { mode: 0o600 });
 
+/** What a write committed: the store's version of it (a file's mtime; on Kubernetes the Secret's resourceVersion). */
+export type Committed = { version: string };
+
+/**
+ * Where the instance's secrets are persisted: the one seam a hosted runtime replaces (the Kubernetes backend patches the
+ * `secrets.runtime` and `aidenhq-state-<module>` Secrets). A write resolves only once it is persisted, so nothing reports
+ * success, caches the value or restarts a consumer before then.
+ */
+export interface SecretStore {
+  /** A vault secret by name (a board paste). */
+  saveSecret(name: string, text: string): Promise<Committed>;
+  /** One file of a module's own runtime state (a connector's token pair), as the module sees it under /state. */
+  saveState(module: string, name: string, text: string): Promise<Committed>;
+}
+
+const versionOf = (file: string): Committed => ({ version: String(Math.trunc(statSync(file).mtimeMs)) });
+
+/** The self-hosted store: the vault view (AIDENHQ_SECRETS_DIR), the same files compose mounts. */
+export function vaultStore(secretsDir: string): SecretStore {
+  return {
+    async saveSecret(name, text) {
+      vaultWriter(secretsDir)(name, text);
+      return versionOf(path.join(secretsDir, name));
+    },
+    // /state is a directory mount, so the file may be replaced by rename: a reader sees the old or the new text, never half.
+    async saveState(module, name, text) {
+      const dir = path.join(secretsDir, "modules", module);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const file = path.join(dir, name), tmp = path.join(dir, `.${name}.${process.pid}.tmp`);
+      writeFileSync(tmp, text, { mode: 0o600 });
+      renameSync(tmp, file);
+      return versionOf(file);
+    },
+  };
+}
+
+/** A module state file's name as the route takes it: one segment, never a path. */
+export const STATE_NAME = /^[\w.-]{1,100}$/;
+export const STATE_MAX = 64 * 1024;
+
 export type ModuleSecrets = ReturnType<typeof createModuleSecrets>;
 
 export function createModuleSecrets(deps: {
@@ -38,12 +78,16 @@ export function createModuleSecrets(deps: {
   services: (module: string) => string[] | undefined;
   /** Every compose service that mounts the secret, any module's. */
   mounts: (secret: string) => string[];
-  save: (name: string, value: string) => void;
+  /** Persists the secret; resolves once it is committed. */
+  save: (name: string, value: string) => Promise<Committed>;
   /** The vault's value ("" when unset). */
   get: (name: string) => string;
   has: (name: string) => boolean;
-  /** Recreates the services; calls `locked` once it holds the apply lock (from then on it may have read the files). */
-  recreate: (services: string[], locked: () => void) => Promise<void>;
+  /**
+   * Recreates the services; calls `locked` once it holds the apply lock (from then on it may have read the files). `version()` is
+   * the newest committed version of what the services read (a hosted restart stamps it, so the new pods mount that Secret).
+   */
+  recreate: (services: string[], locked: () => void, version: () => string) => Promise<void>;
   log: (msg: string, o: Record<string, unknown>) => void;
 }) {
   const on = (module: string) => {
@@ -53,15 +97,16 @@ export function createModuleSecrets(deps: {
   };
   // One recreate per set of services at a time that hasn't taken the lock yet: saves arriving while it waits (an apply
   // running, a second paste) join it, since it reads the files only after the lock; a save after that starts the next one.
-  const waiting = new Map<string, Promise<void>>();
-  const recreate = (services: string[]) => {
+  const waiting = new Map<string, { p: Promise<void>; version: string }>();
+  const recreate = (services: string[], version: string) => {
     const k = services.join(" ");
     const joined = waiting.get(k);
-    if (joined) return joined;
-    const p = deps.recreate(services, () => { if (waiting.get(k) === p) waiting.delete(k); });
-    waiting.set(k, p);
-    void p.catch(() => {}).finally(() => { if (waiting.get(k) === p) waiting.delete(k); });
-    return p;
+    if (joined) { joined.version = version; return joined.p; }
+    const entry = { p: undefined as unknown as Promise<void>, version };
+    entry.p = deps.recreate(services, () => { if (waiting.get(k) === entry) waiting.delete(k); }, () => entry.version);
+    waiting.set(k, entry);
+    void entry.p.catch(() => {}).finally(() => { if (waiting.get(k) === entry) waiting.delete(k); });
+    return entry.p;
   };
   // One key of a JSON-map secret (a module page's secret_maps): read, merged and written in place whole, one at a time so two
   // saves can't lose each other's key. The module reads the map on each use, so nothing restarts.
@@ -119,7 +164,7 @@ export function createModuleSecrets(deps: {
         if (entry) next[key] = entry; else delete next[key];
         const text = JSON.stringify(next);
         if (!new RegExp(field.pattern).test(text)) throw fail(400, "bad_request", `that doesn't look like a ${field.label}`);
-        deps.save(secret, text);
+        await deps.save(secret, text);
         deps.log("module secret key saved", { module, secret, key, cleared: !entry });
       };
       const p = mapLock.then(run, run);
@@ -143,11 +188,11 @@ export function createModuleSecrets(deps: {
         }
       }
       const services = [...new Set([...own, ...deps.mounts(field.secret)])].sort();
-      // Written first, so the last value saved is the one every later recreate reads.
-      deps.save(field.secret, value);
+      // Written first, and awaited until it is persisted: the last value saved is the one every later recreate reads.
+      const { version } = await deps.save(field.secret, value);
       // The restart follows the answer: it may wait minutes on the apply lock, and the page must not hang on it.
       if (services.length) {
-        recreate(services).catch((e) => deps.log("module secret saved; recreate failed", { module, secret: field.secret, err: String((e as Error).message).slice(0, 300) }));
+        recreate(services, version).catch((e) => deps.log("module secret saved; recreate failed", { module, secret: field.secret, err: String((e as Error).message).slice(0, 300) }));
       }
       deps.log("module secret saved", { module, secret: field.secret, restarting: services });
       return { restarted: services };
@@ -169,7 +214,7 @@ export function createModuleSecrets(deps: {
  */
 const LOCKED = "aidenhq: apply lock held";
 export function composeRecreate({ dir, composeFile, docker = "docker", flock = "flock" }: { dir: string; composeFile?: string; docker?: string; flock?: string }) {
-  return (services: string[], locked: () => void = () => {}) => new Promise<void>((resolve, reject) => {
+  return (services: string[], locked: () => void = () => {}, _version?: () => string) => new Promise<void>((resolve, reject) => {
     const files = composeFile || ["compose.yaml", "compose.modules.yaml", ...(existsSync(path.join(dir, "compose.override.yaml")) ? ["compose.override.yaml"] : [])].join(":");
     const script = `echo '${LOCKED}' >&2; exec "$0" compose up -d --force-recreate --no-deps "$@"`;
     const child = spawn(flock, [path.join(dir, "data", "apply.lock"), "sh", "-c", script, docker, ...services], { cwd: dir, env: { ...process.env, COMPOSE_FILE: files }, stdio: ["ignore", "ignore", "pipe"] });

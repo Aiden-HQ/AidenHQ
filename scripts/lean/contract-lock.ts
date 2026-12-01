@@ -24,6 +24,8 @@ export async function generate(repo: string) {
   for (const r of ROUTES) out[`route ${r.method} ${r.path}`] = `auth=${r.auth}`;
   const { ROUTES: ADMIN } = await import(pathToFileURL(join(repo, "kernel/src/admin.ts")).href);
   for (const r of ADMIN) out[`admin route ${r.method} ${r.path}`] = `auth=${r.auth}`;
+  const { OPS_ROUTES } = await import(pathToFileURL(join(repo, "kernel/src/ops.ts")).href);
+  for (const r of OPS_ROUTES) out[`ops route ${r.method} ${r.path}`] = `auth=${r.auth}`;
 
   const walk = (id: string, node: SchemaNode, req: boolean) => {
     const { description, title, $schema, $id, properties, additionalProperties, items, required, ...shape } = node;

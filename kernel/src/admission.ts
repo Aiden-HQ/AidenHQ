@@ -135,7 +135,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
   /** The active model provider (the gateway's), read before the transaction: a job's engine and model are resolved on it. */
   provider: () => Promise<ActiveProvider>;
   /** The model provider's pause (the gateway's): while it stands nothing is admitted, and the wake waits with its workspace. */
-  paused?: () => { kind: string } | undefined;
+  paused?: (agent: string) => { kind: string } | undefined;
   mayDispatch: (module: string, agent: string) => boolean;
   cp: { task(id: string): Promise<{ id: string; identifier?: string; assigneeAgentId?: string | null; status?: string; description?: string | null; originKind?: string | null; originId?: string | null; createdByAgentId?: string | null; labels?: { name?: string }[] | null } | undefined> };
   wakes: Wakes;
@@ -255,8 +255,8 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
       if (own.profile !== "session" && !pool.mayAgent()) throw new JobError(429, "busy", `the computers agent jobs may take are taken (of ${capacity()}); try again shortly`);
       const mine = (db.prepare(`SELECT COUNT(*) AS n FROM jobs WHERE agent = ? AND ${LIVE}`).get(agent) as { n: number }).n;
       if (mine >= (g.max_parallel ?? 1)) throw new JobError(429, "max-parallel", `agent ${agent} already runs ${mine} job(s), its max_parallel`);
-      const stopped = paused();
-      if (stopped) throw new JobError(429, "provider-paused", `the model provider is paused (${stopped.kind}); the task waits until it is back`);
+      const stopped = paused(agent);
+      if (stopped) throw new JobError(429, "provider-paused", stopped.kind === "instance" || stopped.kind === "agent" ? `${stopped.kind === "agent" ? `agent ${agent}` : "the instance"} is paused by the platform; the task waits until it is resumed` : `the model provider is paused (${stopped.kind}); the task waits until it is back`);
       const over = spend(agent, task);
       if (over.length) throw new JobError(429, "over-cap", `${over.map((o) => (o.scope === "task" ? "the task's spend cap" : `the install's ${o.scope === "day" ? "daily" : "monthly"} spend limit`)).join(" and ")} is used up`);
       // The routine whose run this is: the wake's cause, else the routine its task came from (a retry or reopen of a run).

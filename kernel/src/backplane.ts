@@ -104,6 +104,9 @@
 //   GET  /v1/connections/health (the board's key) every connection's /healthz as the kernel reaches it -> {probes: {name: {ok, status?, state?, detail?, channels?, checkedAt}}} (health.ts)
 //   POST /v1/connections/:module/ok  (the board's key) a sign-in or setup flow of that module finished: its down state clears and
 //                              the tasks waiting on it wake -> {woken} (connection-state.ts); 404 for a module with no connection
+//   POST /v1/state/<name>      (a module with secrets.state, by its connection's service key; body = the file's text, ≤ 64 KiB, name one segment [\w.-]{1,100})
+//                              saves that module's own runtime state (a connector's token pair) through the secret store (module-secrets.ts SecretStore) -> {version},
+//                              answered only once the write is persisted; the target is the caller's module, never the request
 //   POST /v1/connections/need  (a module with role kernel.owner-notice) {connection, need}: its own call (not a tool call through the proxy)
 //                              that only the owner can fix, recorded as that connection's need (needs.ts) and routed like a tool call's -> {ok}
 //   POST /v1/connections/ok    (a module with role kernel.owner-notice) {connection, org}: a call to that org succeeded, so its sso
@@ -166,6 +169,7 @@ import { JOBTOOL_BODY_MAX, JOBTOOL_CLAIM, type JobTools, type ModuleTool } from 
 import type { Routing } from "./routing-tune.ts";
 import { CODEHOSTS, hostOf, type Answer } from "./codehost.ts";
 import { fail } from "./proxy.ts";
+import { STATE_MAX, STATE_NAME } from "./module-secrets.ts";
 import { logTasks } from "./task-scope.ts";
 import type { Records, Requester, State } from "./records.ts";
 import type { BoardApi, SigninApi } from "./board-api.ts";
@@ -272,6 +276,7 @@ export const ROUTES = [
   { method: "GET", path: "/v1/advisories", auth: "board" },
   { method: "GET", path: "/v1/connections/health", auth: "board" },
   { method: "POST", path: "/v1/connections/:module/ok", auth: "board" },
+  { method: "POST", path: "/v1/state/*", auth: "module" },
   { method: "POST", path: "/v1/connections/need", auth: "module" },
   { method: "POST", path: "/v1/connections/ok", auth: "module" },
   { method: "GET", path: "/v1/connections/down", auth: "module" },
@@ -396,7 +401,7 @@ function flowRead(flow: Flow, p: URLSearchParams) {
   return flow.summary({ since, to, by: by as By, scope: p.get("scope")?.slice(0, 100) || undefined, journey: p.get("insights")?.slice(0, 100) || undefined });
 }
 
-export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, log = () => {} }: {
+export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, stateSecrets, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
   /** Projects (projects.ts): a code host's new PR fills in its task's project. */
@@ -502,6 +507,8 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
   boardApi?: BoardApi;
   /** A module's sign-in and pairing (board-api.ts): the board's Connect, through the kernel. */
   signinApi?: SigninApi;
+  /** Persists a module's own runtime state (module-secrets.ts SecretStore.saveState); resolves once it is committed. */
+  stateSecrets?: (module: string, name: string, text: string) => Promise<{ version: string }>;
 }) {
   /** The calling module (its own token), or 401. */
   const moduleOf = async (req: IncomingMessage) => {
@@ -820,6 +827,21 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           if (!connectionState) throw fail(503, "unavailable", "connection state is off");
           if (!connectionState.has(m[0]!)) throw fail(404, "not_found", `no connection of module ${m[0]}`);
           return send(res, 200, { woken: connectionState.okModule(m[0]!) });
+        }
+        // A module saves its own runtime state (a connector's token pair): the target is its token's module, never the request. The
+        // answer comes only after the write is persisted, so the caller keeps nothing in memory that a restart would lose.
+        case "POST /v1/state/*": {
+          const w = await moduleOf(req);
+          if (!stateSecrets) throw fail(503, "unavailable", "runtime secrets are off");
+          if (modules().modules?.[w.module!]?.state !== true) throw fail(403, "forbidden", `${w.module} keeps no state through the kernel (module.yaml secrets.state)`);
+          const name = m[0]!.slice(1);
+          if (!STATE_NAME.test(name)) throw fail(400, "bad_request", "a state file's name is one segment: letters, digits, . _ -");
+          const text = (await bytes(req, STATE_MAX)).toString("utf8");
+          try {
+            return send(res, 200, await stateSecrets(w.module!, name, text));
+          } catch (e) {
+            throw fail(503, "unavailable", `the state could not be saved: ${String((e as Error).message).slice(0, 200)}`);
+          }
         }
         case "POST /v1/connections/need": {
           const w = await moduleOf(req);

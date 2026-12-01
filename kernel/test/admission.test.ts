@@ -11,7 +11,7 @@ import { createPool } from "../src/pool.ts";
 import { createWakes } from "../src/wakes.ts";
 import { createJobTools } from "../src/jobtools.ts";
 
-function setup({ capacity = 12, spend = () => [], launch = async () => {}, grants: g, routineKey = undefined, routineKnown = undefined, provider = OPENROUTER_ACTIVE } = {}) {
+function setup({ capacity = 12, spend = () => [], launch = async () => {}, grants: g, routineKey = undefined, routineKnown = undefined, provider = OPENROUTER_ACTIVE, paused = undefined } = {}) {
   const db = new DatabaseSync(":memory:");
   const facts = openFacts(db);
   const jobs = createJobs({ db, cfg: {}, cp: {}, mayDispatch: () => false, log: () => {}, boxWrap: "" });
@@ -46,6 +46,7 @@ function setup({ capacity = 12, spend = () => [], launch = async () => {}, grant
     release: async (id) => void released.push(id),
     routineKey,
     routineKnown,
+    ...(paused ? { paused } : {}),
     log: () => {},
   });
   return { db, facts, adm, jobs, grants, wake, wakes, inbox, launched, released, origins };
@@ -230,4 +231,21 @@ test("a recipe routine's run gets only its declared tools, through the proxy; th
   origins["task-2"] = { originKind: "routine_execution", originId: "r-digest" };
   db.prepare("UPDATE jobs SET state = 'done'").run();
   await assert.rejects(adm.admit("acme-dispatch", req(wake("w4", "task-2", "agent-1", "routine:pr-digest"))), (e) => e.code === "scoped-profile");
+});
+
+test("the platform's pause stops admission and the running jobs (ops.ts)", async () => {
+  const { createOps } = await import("../src/ops.ts");
+  let held = false;
+  const { adm, wake, db, jobs } = setup({ paused: () => (held ? { kind: "instance" } : undefined) });
+  const live = await adm.admit("acme-dispatch", req(wake("w1", "task-1", "agent-1")));
+  const ops = createOps({
+    db, key: () => "k", owner: async () => ({ status: 200, json: [] }), runtime: { stopWorkloads: async () => [], startWorkloads: async () => {} },
+    live: () => (db.prepare("SELECT id FROM jobs WHERE state IN ('admitted', 'running')").all() as { id: string }[]).map((r) => r.id),
+    stop: (id) => jobs.stopRunning({ job: id }, "platform"), signins: () => [], disconnect: async () => ({ status: 404 }), agents: () => [], today: () => ({ day: "d", month: "m" }),
+  });
+  await ops.enforce();
+  assert.equal(ops.paused(), true);
+  assert.equal(db.prepare("SELECT state FROM jobs WHERE id = ?").get(live.id).state, "cancelled", "the running attempt is stopped");
+  held = ops.paused();
+  await assert.rejects(adm.admit("acme-dispatch", req(wake("w2", "task-2", "agent-1"))), (e) => e.code === "provider-paused" && /instance is paused by the platform/.test(e.message));
 });

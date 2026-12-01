@@ -469,3 +469,25 @@ applies from the next acquire) and
 ## CI runners
 
 Self-hosted GitHub Actions runners for app repos: setup, registration, rotation and scaling are in [modules/ci](../modules/ci/README.md#how-it-runs).
+
+## Platform kill switch and offboarding
+
+A platform that runs instances for people (the hosted setup) holds an `ops_key` for each one. It is a secret named `ops_key` in the
+vault; an instance without it serves none of this. The routes are on the kernel's admin listener (`kernel/src/ops.ts`), each with
+`Authorization: Bearer <ops_key>`, each audited (the kernel's `ops_audit` table and an `ops` event with no content):
+
+- `POST /v1/ops/pause` and `/v1/ops/resume`, body `{ "agent": "<agent id>" }` or `{}`. An agent: its Paperclip lifecycle hold and a stop
+  for its running jobs; resume undoes only a hold this call made. The whole instance: new admissions are refused, running jobs are
+  stopped, active routines are paused, and the runtime scales its module and app workloads to 0 (volumes kept; the kernel, Paperclip,
+  board and gate stay up). Persisted: a restart is still paused. Resume restores exactly what the pause recorded. Setting
+  `AIDENHQ_PAUSED=true` starts the kernel paused unless a platform decision was already made.
+- `POST /v1/ops/revoke-all` offboards: persisted, implies the pause, ends every board session and MCP grant, disables every account,
+  makes the gateway and sign-in refuse, and calls each connection's own `/auth/disconnect`. It answers each step and lists the
+  modules that have none (`no_disconnect`): their vendor-side revoke is the platform's runbook. It can be run again; an offboarded
+  instance does not resume.
+- `GET /v1/ops/agents` answers, per agent: status, running jobs, jobs and errors today, spend today and this month. No task text.
+
+`AIDENHQ_METRICS_LISTEN` (an address) serves `GET /metrics` for Prometheus with `Authorization: Bearer <metrics_token>`:
+`aidenhq_jobs_running`, `aidenhq_jobs_total`, `aidenhq_spend_usd`, `aidenhq_first_output_seconds`, `aidenhq_paused`,
+`aidenhq_apply_health`. The kernel's stdout also carries `{"stream":"ops", …}` lines (job start and end, apply generation,
+connection state, ops calls, errors): fixed fields, numbers and short tokens only, never free text (`kernel/src/ops-events.ts`).
