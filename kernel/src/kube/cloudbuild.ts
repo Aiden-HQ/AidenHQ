@@ -2,6 +2,10 @@
 // builds its Dockerfile as the build identity and pushes it to the builds repo, and the pushed digest is what deploys. The
 // token is the kernel's own (Workload Identity, from the metadata server); nothing here touches a docker daemon.
 import { spawn } from "node:child_process";
+import { createReadStream, mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
 import type { LocalBuild } from "../../../scripts/compiler/services.ts";
 
 /** docker:28.0.4-cli (Docker Hub, published 2025-04-15): it builds with the docker socket Cloud Build mounts into a step. */
@@ -27,17 +31,20 @@ export function cloudBuild(d: CloudBuildDeps) {
     return (await r.json()) as any;
   };
   return async (b: LocalBuild, ctxDir: string): Promise<{ image: string; digest: string }> => {
-    const tgz = await new Promise<Buffer>((done, no) => {
-      const t = spawn("tar", ["-czf", "-", "-C", ctxDir, "."], { stdio: ["ignore", "pipe", "pipe"] });
-      const out: Buffer[] = [];
-      let err = "";
-      t.stdout.on("data", (c) => out.push(c));
-      t.stderr.on("data", (c) => (err += c));
-      t.on("error", no);
-      t.on("close", (code) => (code === 0 ? done(Buffer.concat(out)) : no(new Error(`tar exited ${code}: ${err.slice(-200)}`))));
-    });
+    // Staged as a file and streamed from it: a context never sits in the kernel's memory.
+    const tmp = mkdtempSync(join(tmpdir(), "ctx-")), tgz = join(tmp, "ctx.tgz");
+    try {
+      await new Promise<void>((done, no) => {
+        const t = spawn("tar", ["-czf", tgz, "-C", ctxDir, "."], { stdio: ["ignore", "ignore", "pipe"] });
+        let err = "";
+        t.stderr.on("data", (c) => (err += c));
+        t.on("error", no);
+        t.on("close", (code) => (code === 0 ? done() : no(new Error(`tar exited ${code}: ${err.slice(-200)}`))));
+      });
+      const object = `${d.instance}/${b.service}-${b.input}.tgz`;
+      await api(`https://storage.googleapis.com/upload/storage/v1/b/${d.bucket}/o?uploadType=media&name=${encodeURIComponent(object)}`, { method: "POST", headers: { "content-type": "application/gzip", "content-length": String(statSync(tgz).size) }, body: Readable.toWeb(createReadStream(tgz)) as ReadableStream, duplex: "half" } as RequestInit);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
     const object = `${d.instance}/${b.service}-${b.input}.tgz`;
-    await api(`https://storage.googleapis.com/upload/storage/v1/b/${d.bucket}/o?uploadType=media&name=${encodeURIComponent(object)}`, { method: "POST", headers: { "content-type": "application/gzip" }, body: new Uint8Array(tgz) });
     const name = `${d.repo}/${d.instance}/${b.service}`, tag = `${name}:${b.input}`;
     const builds = `https://cloudbuild.googleapis.com/v1/projects/${d.project}/locations/${location}/builds`;
     const op = await api(builds, {

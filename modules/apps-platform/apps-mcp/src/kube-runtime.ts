@@ -29,6 +29,8 @@ export interface KubeRuntimeOptions {
   appsData: string;
   /** Render each app's CiliumNetworkPolicy (the chart's networkPolicies.enabled); off, the platform owns isolation. */
   cilium?: boolean;
+  /** apps-mcp's own image: the identity gate's scan container (scan). */
+  scanImage?: string;
   /** The runtime class an `untrusted` app runs under (gVisor). */
   untrustedClass?: string;
   sleep?: (ms: number) => Promise<void>;
@@ -36,8 +38,10 @@ export interface KubeRuntimeOptions {
 
 /** Never reached from an app: private, cluster and link-local ranges (the chart's policy keeps the same list). */
 const PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8", "240.0.0.0/4"];
-const LABEL = { managed: "aidenhq.ai/managed", app: "aidenhq.ai/app", sha: "aidenhq.ai/app-sha", oneShot: "aidenhq.ai/app-job" };
-const SERVICES = "aidenhq.ai/app-services"; // pod annotation: container name → compose service
+// serves: the Deployment's pod only (a Service's endpoints), never a one-shot Job's.
+const LABEL = { managed: "aidenhq.ai/managed", app: "aidenhq.ai/app", sha: "aidenhq.ai/app-sha", oneShot: "aidenhq.ai/app-job", serves: "aidenhq.ai/app-serves" };
+const SERVICES = "aidenhq.ai/app-services";
+const SCAN = "aidenhq-scan"; // pod annotation: container name → compose service
 /** `docker compose config` doubles each literal `$` for compose's second parse; an exec probe gets no such parse. */
 const lit = (v: unknown) => String(v).replaceAll("$$", "$");
 const dns = (s: string, max = 63) => s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "");
@@ -97,6 +101,7 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
       } else { claim = true; mounts.push({ name: "data", mountPath: target, subPath: subPath(file), readOnly: true }); }
     }
     const user = /^(\d+)(?::(\d+))?$/.exec(String(s.user ?? ""));
+    if (s.user != null && s.user !== "" && !user) throw new Error(`${app.name}/${n}: user ${s.user} must be numeric (uid[:gid]) on a hosted instance: Kubernetes runs a container only as a number`);
     const test = s.healthcheck?.test as string[] | undefined;
     const probe = test && test[0] !== "NONE" && !s.healthcheck?.disable ? { exec: { command: (test[0] === "CMD-SHELL" ? ["sh", "-c", test[1]!] : test.slice(test[0] === "CMD" ? 1 : 0)).map(lit) }, periodSeconds: dur(s.healthcheck.interval) ?? 30, timeoutSeconds: dur(s.healthcheck.timeout) ?? 30, failureThreshold: Number(s.healthcheck.retries) || 3 } : undefined;
     return {
@@ -127,14 +132,17 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
       },
     };
   };
+  // A one-shot runs once the app pod is up, so nothing may wait for it to finish first: refused before anything changes.
+  for (const [n, s] of services) for (const [dep, c] of Object.entries<any>(s.depends_on ?? {})) if (c?.condition === "service_completed_successfully") throw new Error(`${app.name}/${n}: depends_on ${dep} with service_completed_successfully isn't supported on a hosted instance (one-shot services start after the app); make ${n} wait for it itself`);
   const hostnames = [...new Set([...services.map(([n]) => n), `edge-${app.name}`])];
   const long = services.filter(([, s]) => longRunning(s));
   const once = services.filter(([, s]) => !longRunning(s));
   const out: KubeObject[] = [];
-  if (long.length) out.push({ apiVersion: "apps/v1", kind: "Deployment", metadata: { name: deploymentOf(app), namespace: ns, labels }, spec: { replicas: 1, strategy: { type: "Recreate" }, selector: { matchLabels: { [LABEL.app]: app.name } }, template: pod(long, [{ ip: "127.0.0.1", hostnames }]) } });
+  const tpl = pod(long, [{ ip: "127.0.0.1", hostnames }]);
+  if (long.length) out.push({ apiVersion: "apps/v1", kind: "Deployment", metadata: { name: deploymentOf(app), namespace: ns, labels }, spec: { replicas: 1, strategy: { type: "Recreate" }, selector: { matchLabels: { [LABEL.app]: app.name } }, template: { ...tpl, metadata: { ...tpl.metadata, labels: { ...tpl.metadata.labels, [LABEL.serves]: "1" } } } } });
   for (const [n, s] of long) {
     const ports = [...new Set([...(s.ports ?? []).map((p: any) => Number(p.target)), ...(s.expose ?? []).map((p: unknown) => parseInt(String(p), 10))])].filter((p) => Number.isInteger(p) && p > 0);
-    if (ports.length) out.push({ apiVersion: "v1", kind: "Service", metadata: { name: serviceName(app, n), namespace: ns, labels }, spec: { selector: { [LABEL.app]: app.name, [LABEL.sha]: sha }, ports: ports.map((p) => ({ name: `p${p}`, port: p, targetPort: p })) } });
+    if (ports.length) out.push({ apiVersion: "v1", kind: "Service", metadata: { name: serviceName(app, n), namespace: ns, labels }, spec: { selector: { [LABEL.app]: app.name, [LABEL.sha]: sha, [LABEL.serves]: "1" }, ports: ports.map((p) => ({ name: `p${p}`, port: p, targetPort: p })) } });
   }
   // One-shot services start once the app's pod has an address, which their compose service names resolve to.
   if (o.appPodIp !== undefined || !long.length) for (const [n, s] of once) {
@@ -186,12 +194,29 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
       for (const x of items) if (!keep.has(`${kind}/${x.metadata.name}`)) await kube.remove(objectPath({ apiVersion: api, kind, metadata: { name: x.metadata.name, namespace: ns } }));
     }
   }
+  /**
+   * Until the app's only pods are the new template's (`fresh`) and their containers have started (or 2 minutes pass): the
+   * health wait then judges the new pod, never the old one or an image still pulling.
+   */
+  async function settled(app: { name: string }, fresh: (p: any) => boolean) {
+    for (let i = 0; i < 60; i++) {
+      const pods = (await list("Pod", { [LABEL.app]: app.name })).items.filter((p) => !p.metadata.labels?.[LABEL.oneShot]);
+      if (pods.length && pods.every((p) => live(p) && fresh(p) && (p.status?.containerStatuses ?? []).length && p.status.containerStatuses.every((c: any) => c.state?.running || c.state?.terminated || c.restartCount > 0))) return;
+      await sleep(2000);
+    }
+  }
   const opts = { cilium: o.cilium, instance: o.instance, claim: o.claim, root: o.root, appsData: o.appsData, untrustedClass: o.untrustedClass, namespace: ns };
   return {
     kind: "kubernetes",
     async up(app, compose, sha) {
       const first = kubeObjects(app, compose, sha, opts);
-      for (const v of first.volumes) { mkdirSync(v, { recursive: true }); chmodSync(v, 0o777); } // any uid the image runs as writes it
+      // A Service name is the compose container's, as Docker's is: another app's of the same name fails loudly, as `up` would.
+      for (const x of first.objects.filter((y) => y.kind === "Service")) {
+        const other = (await kube.request<any>("GET", objectPath(x))).json?.metadata?.labels?.[LABEL.app];
+        if (other && other !== app.name) throw new Error(`${app.name}: its service name ${x.metadata.name} is app ${other}'s: rename the service`);
+      }
+      // New ones only: any uid the image runs as writes it; an existing one keeps what its image made of it.
+      for (const v of first.volumes) if (!existsSync(v)) { mkdirSync(v, { recursive: true }); chmodSync(v, 0o777); }
       for (const x of first.objects) await kube.apply(x);
       let all = first.objects;
       if (first.oneShots && first.objects.some((x) => x.kind === "Deployment")) {
@@ -203,12 +228,7 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
         all = [...all, ...jobs];
       }
       await removeAll(app, new Set(all.map((x) => `${x.kind}/${x.metadata.name}`)));
-      // Until only this revision's pod is left (Recreate): the health wait then never takes the old pod as its baseline.
-      for (let i = 0; i < 60 && first.objects.some((x) => x.kind === "Deployment"); i++) {
-        const pods = (await list("Pod", { [LABEL.app]: app.name })).items.filter((p) => !p.metadata.labels?.[LABEL.oneShot]);
-        if (pods.length && pods.every((p) => live(p) && p.metadata.labels?.[LABEL.sha] === sha)) break;
-        await sleep(2000);
-      }
+      if (first.objects.some((x) => x.kind === "Deployment")) await settled(app, (p) => p.metadata.labels?.[LABEL.sha] === sha);
     },
     async down(app, { purge = false } = {}) {
       await removeAll(app);
@@ -221,8 +241,10 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
       if (purge && existsSync(posix.join(o.appsData, ".volumes"))) for (const f of readdirSync(posix.join(o.appsData, ".volumes"), { withFileTypes: true }).filter((e) => e.name.startsWith(`app-${app.name}_`))) rmSync(posix.join(o.appsData, ".volumes", f.name), { recursive: true, force: true });
     },
     async restart(app) {
-      const r = await kube.request("PATCH", `/apis/apps/v1/namespaces/${ns}/deployments/${deploymentOf(app)}`, { spec: { template: { metadata: { annotations: { "aidenhq.ai/restarted-at": new Date().toISOString() } } } } }, "application/strategic-merge-patch+json");
+      const at = new Date().toISOString();
+      const r = await kube.request("PATCH", `/apis/apps/v1/namespaces/${ns}/deployments/${deploymentOf(app)}`, { spec: { template: { metadata: { annotations: { "aidenhq.ai/restarted-at": at } } } } }, "application/strategic-merge-patch+json");
       if (r.status >= 300) throw new Error(`restarting ${app.name}: ${r.status}`);
+      await settled(app, (p) => p.metadata.annotations?.["aidenhq.ai/restarted-at"] === at);
     },
     async snapshot(app) {
       const out = new Map<string, string>();
@@ -270,24 +292,25 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
     },
     address: async (app) => String((await podOf(app)).status?.podIP ?? ""),
     /**
-     * The identity gate's scan (checks.ts IDENTITY_SCRIPT) of the app pod, from apps-mcp: the pod's TCP listeners as one of its
-     * own containers reads them (`cat /proc/net/tcp*`: the pod shares one network namespace), each probed on the pod's address.
-     * A listener bound to loopback only is reachable from nothing outside the pod, so it isn't probed.
+     * The identity gate's scan (checks.ts IDENTITY_SCRIPT) of the app pod, from apps-mcp: the pod's TCP listeners as the
+     * platform's own container in that pod reads them (an ephemeral container of apps-mcp's image, sharing the pod's network
+     * namespace: never the app's own binaries), each probed on the pod's address. A listener bound to loopback only is
+     * reachable from nothing outside the pod, so it isn't probed.
      */
     async scan(app, compose, input) {
-      const p = await podOf(app);
+      let p = await podOf(app);
+      if (!o.scanImage) throw new Error("no scan image (AIDENHQ_SCAN_IMAGE): the identity gate can't read the app's sockets");
+      const scanning = (x: any) => (x.status?.ephemeralContainerStatuses ?? []).some((c: any) => c.name === SCAN && c.state?.running);
+      if (!(p.spec?.ephemeralContainers ?? []).some((c: any) => c.name === SCAN)) {
+        const r = await kube.request("PATCH", `/api/v1/namespaces/${ns}/pods/${p.metadata.name}/ephemeralcontainers`, { spec: { ephemeralContainers: [{ name: SCAN, image: o.scanImage, command: ["sleep", "infinity"], securityContext: { runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } } }] } }, "application/strategic-merge-patch+json");
+        if (r.status >= 300) throw new Error(`adding the scan container to ${p.metadata.name}: ${r.status}`);
+      }
+      for (let i = 0; i < 60 && !scanning(p); i++) { await sleep(2000); p = (await kube.request<any>("GET", `/api/v1/namespaces/${ns}/pods/${p.metadata.name}`)).json; }
+      if (!scanning(p)) throw new Error(`the scan container in ${p.metadata.name} didn't start`);
       const dir = mkdtempSync(join(tmpdir(), "scan-"));
       try {
         mkdirSync(join(dir, "net"));
-        let read = false, why = "";
-        for (const c of Object.keys(services(p))) {
-          try {
-            for (const f of ["tcp", "tcp6"]) writeFileSync(join(dir, "net", f), await execOrThrow(p, c, ["cat", `/proc/net/${f}`], { timeoutMs: 30_000 }));
-            read = true;
-            break;
-          } catch (e) { why = (e as Error).message; }
-        }
-        if (!read) throw new Error(`couldn't read ${app.name}'s listening sockets (no container runs \`cat\`): ${why.slice(0, 200)}`);
+        for (const f of ["tcp", "tcp6"]) writeFileSync(join(dir, "net", f), await execOrThrow(p, SCAN, ["cat", `/proc/net/${f}`], { timeoutMs: 30_000 }));
         const scan = await new Promise<string>((ok, no) => {
           const child = execFile(process.execPath, ["-e", IDENTITY_SCRIPT], { timeout: 300_000, maxBuffer: 10e6 }, (err, stdout) => (err ? no(err) : ok(stdout)));
           child.stdin?.end(JSON.stringify({ ...input, proc: dir, all: true, loopback: false, ips: [p.status?.podIP] }));

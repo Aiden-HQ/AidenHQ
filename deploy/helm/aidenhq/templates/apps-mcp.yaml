@@ -31,6 +31,8 @@ spec:
             - { name: AIDENHQ_NAMESPACE, value: {{ .Release.Namespace | quote }} }
             - { name: AIDENHQ_INSTANCE, value: {{ .Release.Name | quote }} }
             - { name: AIDENHQ_CLAIM, value: data }
+            # Its own image: the identity gate reads an app pod's sockets from an ephemeral container of it.
+            - { name: AIDENHQ_SCAN_IMAGE, value: {{ index .Values.images "apps-mcp" | quote }} }
             - { name: AIDENHQ_CILIUM_POLICIES, value: {{ ternary "true" "" .Values.networkPolicies.enabled | quote }} }
             - { name: AIDENHQ_UNTRUSTED_RUNTIME_CLASS, value: {{ .Values.jobs.runtimeClassName | quote }} }
             - { name: NODE_EXTRA_CA_CERTS, value: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt }

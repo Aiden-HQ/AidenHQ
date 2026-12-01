@@ -50,7 +50,8 @@ subjects:
   - { kind: ServiceAccount, name: aidenhq-kernel, namespace: {{ .Release.Namespace }} }
 ---
 # apps-mcp's account: the agent-built apps it runs here (modules/apps-platform/apps-mcp/src/kube-runtime.ts): their
-# Deployments, Services, one-shot Jobs and Cilium policies, their pods' logs, and `app_run` / the warehouse's psql by exec.
+# Deployments, Services, one-shot Jobs and Cilium policies, their pods' logs, `app_run` / the warehouse's psql by exec, and the
+# identity gate's scan container (an ephemeral container of its own image).
 # No Secrets: an app's secret files are on the instance volume, its identity keys a projected item of the runtime Secret.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -79,6 +80,9 @@ rules:
   - apiGroups: [""]
     resources: [pods/exec]
     verbs: [get, create] # a WebSocket exec is a GET
+  - apiGroups: [""]
+    resources: [pods/ephemeralcontainers]
+    verbs: [patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

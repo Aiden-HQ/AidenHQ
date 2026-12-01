@@ -75,11 +75,12 @@ apps-mcp keeps its app spec, health, rollback, roles, previews and warehouse log
   read-only binds inside the checkout too; secret files are the app's own folder on the volume (`state/apps/<name>`), the
   identity keys a projected item of the runtime Secret. So the pod runs on the kernel's node.
 - **Images**: every built service goes to the kernel as its context folder (`PUT /v1/builds/context`, Cloud Build, below);
-  a hosted build takes only a context and its Dockerfile.
+  a hosted build takes only a context and its Dockerfile. A compose `user` must be numeric, and a service can't
+  `depends_on` a one-shot with `service_completed_successfully` (one-shots start after the app pod): both refused by name.
 - **`app_run`** execs `npm run <script>` in the running container of the approved revision (`pods/exec`). Logs are the pod
   log API, the health probe and `app_api` reach the pod's address from apps-mcp, and the warehouse's psql is an exec in its
-  pod. The identity gate reads the pod's TCP listeners in one of its containers (`cat /proc/net/tcp*`; an image without `cat`
-  fails the gate) and probes each on the pod's address; a loopback-only listener is unreachable from outside the pod, so it
+  pod. The identity gate reads the pod's TCP listeners from the platform's own container in it (an ephemeral container of
+  apps-mcp's image, `pods/ephemeralcontainers`), never the app's binaries, and probes each on the pod's address; a loopback-only listener is unreachable from outside the pod, so it
   isn't probed. Resource stats aren't read.
 - **Not hosted yet:** the page renderer (`app_view`, `web_view`, the deploy's render checks, which become warnings, and the
   test-user canary), and the apps' tailnet node.

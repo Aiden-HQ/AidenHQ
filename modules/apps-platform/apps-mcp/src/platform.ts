@@ -211,7 +211,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     // elsewhere is unreadable (a throw below must not leave a withdrawn route up).
     try {
       const reserved = readDoor(cfg.gateFile)?.reserved ?? [];
-      if (cfg.doorsFile) writeAtomic(cfg.doorsFile, `${JSON.stringify(Object.fromEntries(all.filter((a) => exposes(a) && a.host === "local" && store.publishable(a.name) && !reserved.includes(a.name)).map((a) => [a.name, rt.door(a, engine.deployed(a) ? engine.compose(a) : undefined)]).filter(([, t]) => t !== undefined)), null, 1)}\n`);
+      if (cfg.doorsFile) writeAtomic(cfg.doorsFile, `${JSON.stringify(Object.fromEntries(all.filter((a) => exposes(a) && a.host === "local" && store.publishable(a.name) && !reserved.includes(a.name)).map((a) => { try { return [a.name, rt.door(a, engine.deployed(a) ? engine.compose(a) : undefined)]; } catch (err) { log.warn({ app: a.name, err: String(err) }, "door target unreadable: no door"); return [a.name, undefined]; } }).filter(([, t]) => t !== undefined)), null, 1)}\n`);
     } catch (err) {
       log.warn({ err: String(err) }, "doors file not written");
     }

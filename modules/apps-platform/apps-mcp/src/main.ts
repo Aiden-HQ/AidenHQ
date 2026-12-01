@@ -57,7 +57,7 @@ const codehost = localRoot(repoDir);
 // Hosted (the chart sets AIDENHQ_RUNTIME=kubernetes): apps run in the instance's namespace (kube-runtime.ts), their images
 // build through the kernel (local-build.ts contextBuilder), and there is no Docker daemon for helper containers.
 const hosted = process.env.AIDENHQ_RUNTIME === "kubernetes";
-const kube = hosted ? kubeRuntime({ kube: kubeClient({ namespace: need("AIDENHQ_NAMESPACE") }), instance: need("AIDENHQ_INSTANCE"), claim: process.env.AIDENHQ_CLAIM ?? "data", root: repoDir, appsData, cilium: Boolean(process.env.AIDENHQ_CILIUM_POLICIES), untrustedClass: process.env.AIDENHQ_UNTRUSTED_RUNTIME_CLASS || undefined }) : undefined;
+const kube = hosted ? kubeRuntime({ kube: kubeClient({ namespace: need("AIDENHQ_NAMESPACE") }), instance: need("AIDENHQ_INSTANCE"), claim: process.env.AIDENHQ_CLAIM ?? "data", root: repoDir, appsData, cilium: Boolean(process.env.AIDENHQ_CILIUM_POLICIES), scanImage: process.env.AIDENHQ_SCAN_IMAGE || undefined, untrustedClass: process.env.AIDENHQ_UNTRUSTED_RUNTIME_CLASS || undefined }) : undefined;
 // Helper containers (health, app_api, identity probes) run in apps-mcp's own image; refuse to start without it.
 const helperImage = hosted ? "" : await resolveOwnImage((args) => promisify(execFile)("docker", args).then((r) => r.stdout));
 if (!hosted) log.info({ helperImage }, "helper containers run apps-mcp's own image");

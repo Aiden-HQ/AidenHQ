@@ -68,6 +68,8 @@ spec:
             - { name: AIDENHQ_BOX_LISTEN, value: "0.0.0.0:8200" }
             - { name: AIDENHQ_ADMIN_HOSTS, value: "{{ .Values.domain }},kernel:3120,localhost:3120" }
             - { name: AIDENHQ_ADMIN_URL, value: "https://{{ .Values.domain }}" }
+            # The board shares the host (the gate splits by path): its handoff origin and redirects.
+            - { name: BOARD_LAN_URL, value: "https://{{ .Values.domain }}" }
             {{- with .Values.openrouterBaseUrl }}
             - { name: AIDENHQ_GATEWAY_UPSTREAM, value: {{ trimSuffix "/" . | quote }} }
             {{- end }}

@@ -18,6 +18,8 @@ export function hostEnv(repo: string): (k: string) => string | undefined {
 export function loadInputs(repo: string, env = hostEnv(repo)) {
   let revision: string | undefined;
   try { revision = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch {}
+  // Hosted: the kernel image has the product's files, not its history; the chart names the release commit.
+  revision ||= env("AIDENHQ_PRODUCT_SHA") || undefined;
   // The instance checkout's commit: a local module's app deploys from it (a staged tree without git has none).
   let instanceRevision: string | undefined;
   const inst = env("AIDENHQ_INSTANCE_DIR");
