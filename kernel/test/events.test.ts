@@ -31,9 +31,11 @@ async function rig(o: { pending?: () => { events: number; bytes: number }; repla
   let routineLookup: (id: string) => Promise<{ status: string; assignee: string } | undefined> = async (id) => ({ status: "active", assignee: id === R2 ? "a2" : "a1" });
   const kdb = new DatabaseSync(":memory:");
   // kernel.db's jobs (jobs.ts): a task's run as the sweep reads it. A row's state is what admission/jobs.ts write.
-  kdb.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, task TEXT NOT NULL, identifier TEXT, state TEXT NOT NULL)");
+  kdb.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, task TEXT NOT NULL, identifier TEXT, state TEXT NOT NULL, at INTEGER NOT NULL DEFAULT 0, acked INTEGER)");
   kdb.exec("CREATE TABLE wakes (key TEXT PRIMARY KEY, task TEXT NOT NULL, agent TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', job TEXT)");
-  const job = (task: string, state: string, identifier = task) => void kdb.prepare("INSERT INTO jobs (id, task, identifier, state) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET state = excluded.state").run(`j-${task}`, task, identifier, state);
+  // `acked`: the dispatcher has settled an ended job (posted its outcome or armed its retry). An admitted/running row is never acked.
+  const job = (task: string, state: string, identifier = task, acked: number | null = ["admitted", "running"].includes(state) ? null : 1) =>
+    void kdb.prepare("INSERT INTO jobs (id, task, identifier, state, acked) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET state = excluded.state, acked = excluded.acked").run(`j-${task}`, task, identifier, state, acked);
   const wake = (task: string, state = "open", job: string | null = null) => void kdb.prepare("INSERT OR REPLACE INTO wakes (key, task, agent, state, job) VALUES (?, ?, 'a1', ?, ?)").run(`w-${task}`, task, state, job);
   const events = createEvents({
     store, db: kdb, grants: () => grants, subscriptions: () => subs,
@@ -262,7 +264,11 @@ test("a fired range whose task is open but whose job ended is released; the next
     r.job(task, "admitted");
     await r.events.sweep();
     assert.equal(r.runs.length, 1, "an admitted job holds the range: no second dispatch");
-    r.job(task, "done");
+    // An ended job the dispatcher hasn't settled may still be retried: the range is held until it is acknowledged.
+    r.job(task, "failed", task, null);
+    await r.events.sweep();
+    assert.equal(r.runs.length, 1, "an unsettled ended job holds the range: a retry could still claim it");
+    r.job(task, "failed");
     await r.events.sweep();
     assert.equal(r.runs.length, 2, "the range is released and the wake dispatches the open one");
     assert.match(r.runs[1]!.key, /:1$/, "the reopen counted a try");

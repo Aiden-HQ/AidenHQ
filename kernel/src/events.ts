@@ -210,15 +210,17 @@ export function createEvents(o: {
     if (st?.status !== "active" || st.assignee !== agent) throw new EventsError(403, "this routine is paused or no longer assigned to this agent");
   }
   /**
-   * A task's run as kernel.db records it: any job row (`seen`), whether one is still admitted or running (`live`), and whether
-   * the dispatcher still holds a wake for it (`pending`: queued behind the pool, or a retry due later). A pending wake is what
-   * holds a task whose job hasn't been admitted yet, so a release never races the dispatcher's own start.
+   * A task's newest run as kernel.db records it: `seen` (a job row), `live` (still admitted or running), `settled` (the
+   * dispatcher has acknowledged the ended job: it has posted its outcome or armed its retry, so no second run competes), and
+   * `pending` (the dispatcher still holds a wake for the task: queued behind the pool, or a retry due later).
    */
-  function jobState(task: string): { seen: boolean; live: boolean; pending: boolean } {
+  function jobState(task: string): { seen: boolean; live: boolean; settled: boolean; pending: boolean } {
     const has = (t: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t));
-    const rows = has("jobs") ? db.prepare("SELECT state FROM jobs WHERE task = ? OR identifier = ?").all(task, task) as { state: string }[] : [];
+    const row = has("jobs")
+      ? db.prepare("SELECT state, acked FROM jobs WHERE task = ? OR identifier = ? ORDER BY at DESC LIMIT 1").get(task, task) as { state: string; acked: number | null } | undefined
+      : undefined;
     const pending = has("wakes") && Boolean(db.prepare("SELECT 1 FROM wakes WHERE task = ? AND (state = 'open' OR (state = 'claimed' AND job IS NULL))").get(task));
-    return { seen: rows.length > 0, live: rows.some((r) => r.state === "admitted" || r.state === "running"), pending };
+    return { seen: Boolean(row), live: Boolean(row && (row.state === "admitted" || row.state === "running")), settled: Boolean(row && row.acked != null), pending };
   }
   // Live routines: the first append after a quiet spell arms one wake at a fixed deadline, so a burst lands in one run.
   let armed: ReturnType<typeof setTimeout> | undefined, waking = false, sweeping = false, closed = false, synced = "";
@@ -533,11 +535,11 @@ export function createEvents(o: {
     },
     /**
      * Each fired range whose run ended: Paperclip says its task is terminal (or gone), or kernel.db has no admitted/running job
-     * for the task (a task left open after its run's job ended must not hold the range). A task the dispatcher still holds a wake
-     * for (queued behind the computer pool, or a retry due) keeps its range, and one with no job row and no wake until
-     * JOB_GRACE_MS, so releasing can't double-dispatch. Then done when acknowledged
-     * through its tail; else its remainder is the reader's next range, a try counted only when the run acknowledged nothing, and
-     * skipped at RANGE_TRIES. Then readers are synced and live ones woken.
+     * for the task (a task left open after its run's job ended must not hold the range). A job the dispatcher hasn't acknowledged
+     * yet may still be retried, and a task it still holds a wake for (queued behind the computer pool, or a retry due) is still
+     * in flight; a task with no job row and no wake keeps its range until JOB_GRACE_MS, so releasing can't double-dispatch.
+     * Then done when acknowledged through its tail; else its remainder is the reader's next range, a try counted only when the
+     * run acknowledged nothing, and skipped at RANGE_TRIES. Then readers are synced and live ones woken.
      */
     async sweep(): Promise<void> {
       if (sweeping || !active) return;
@@ -548,10 +550,14 @@ export function createEvents(o: {
           try { st = await o.issue(g.task!); } catch { read = false; }
           const taskEnded = read && (!st || ["done", "cancelled"].includes(st.status));
           const job = jobState(g.task!);
-          if (!taskEnded && (job.live || job.pending || !(job.seen || now() - g.at >= JOB_GRACE_MS))) continue;
-          // The awaits above may have overlapped an acknowledgement: decide on the range as it is now, not the list's snapshot.
+          // Ended only once the run's job is gone and the dispatcher has settled it (or, with no job row at all, once the grace
+          // has passed with no wake queued): a job still unacknowledged may yet be retried, which would compete for these events.
+          const runEnded = job.seen ? !job.live && job.settled : !job.pending && now() - g.at >= JOB_GRACE_MS;
+          if (!taskEnded && !runEnded) continue;
+          // The awaits above may have overlapped a cancel or a scheduled run rebinding the range: decide on the row as it is now,
+          // and only while it is still this task's fired range.
           const fresh = await store.call<RangeRow | undefined>("range.get", { id: g.id });
-          if (!fresh || fresh.state !== "fired") continue;
+          if (!fresh || fresh.state !== "fired" || fresh.task !== g.task) continue;
           g.acked = fresh.acked; g.tries = fresh.tries;
           // The run's job ended but its task stayed open: the range is released on the job, not the task (a task nothing will close
           // must not hold the routine's events forever).
