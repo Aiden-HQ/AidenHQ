@@ -1,6 +1,7 @@
 // @slack/socket-mode is CommonJS: default import, then destructure.
 import socketMode from "@slack/socket-mode";
 import type { Logger } from "pino";
+import { ownCommand } from "./bind.js";
 import { toSourceEvent, type Route, type SourceEvent } from "./map.js";
 import { once } from "./once.js";
 import { carriesCode } from "./pair.js";
@@ -87,7 +88,11 @@ export function handleEnvelope({ store, chat, pair, bind, route, learnDm, tee, f
       // Acked at once (Slack allows 3 s); the answer is private to the sender, through the command's response_url.
       await msg.ack().catch(() => undefined);
       const b = msg.body as { command?: string; response_url?: string };
-      if (b.command !== "/aiden" || !b.response_url) return;
+      if (!ownCommand(b.command) || !b.response_url) {
+        // The other instance's command in a shared workspace Slack routed here by mistake: say so where the owner who sent it reads it.
+        if (b.command && b.response_url) await fetch(b.response_url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ response_type: "ephemeral", text: `${b.command} isn't this instance's command.` }) }).catch(() => undefined);
+        return;
+      }
       const text = await bind.command(b).catch((err: unknown) => `Not done: ${String(err)}`);
       await fetch(b.response_url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ response_type: "ephemeral", text }) }).catch((err: unknown) => log.warn({ err: String(err) }, "slash response failed"));
       return;

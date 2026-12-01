@@ -1021,7 +1021,7 @@ const oidc = accounts ? () => {
   const login = modulesFile().login;
   if (!login) return undefined;
   const key = JSON.stringify(login);
-  if (oidcMade?.key !== key) oidcMade = { key, oidc: createOidc({ issuer: login.issuer, clientId: login.client_id, ownerSubject: login.owner_subject, redirectUri: login.redirect_uri, origin: adminUrl?.origin ?? "", relayKey: () => secret("relay_key"), secret: () => secret("oidc_client_secret"), signIn: (who, req) => accounts.signInOidc(req, who) }) };
+  if (oidcMade?.key !== key) oidcMade = { key, oidc: createOidc({ issuer: login.issuer, clientId: login.client_id, ownerSubject: login.owner_subject, redirectUri: login.redirect_uri, origin: adminUrl?.origin ?? "", relayKey: () => secret("relay_key"), secret: () => secret("oidc_client_secret"), requireMfa: () => login.require_mfa !== false, signIn: (who, req) => accounts.signInOidc(req, who) }) };
   return oidcMade.oidc;
 } : undefined;
 const admin = accounts && createAdmin({ accounts, ...(oidc ? { oidc } : {}), firstRun, model, githubApp, uiOrigins, updates, doorSource: () => doorSource(gateInfo()), boardUrl: () => boardOrigins[0], ownerMessage: (b) => channels.ownerMessageAs("web", b, () => chiefOfStaff(grantsTable().agents)), owner: ownerApi, hosts: () => adminHosts, origins: () => adminOrigins, frameOrigins: () => boardOrigins, log });

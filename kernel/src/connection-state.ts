@@ -96,8 +96,8 @@ export function createConnectionState(o: {
   orgs?: () => string[] | undefined;
   /** Routines that run once, the first time their connection connects (module.yaml `after_connect:`): Paperclip routine id -> connection. */
   afterConnect?: () => Record<string, string>;
-  /** Paperclip's /run as the owner (events.ts routineRun): `issue` only once the run created its task. */
-  run?: (routineId: string, key: string) => Promise<{ status: number; issue?: string }>;
+  /** Paperclip's /run as the owner (events.ts routineRun): `issue` only once the run created its task, `runStatus` when the answer carries the run's own state. */
+  run?: (routineId: string, key: string) => Promise<{ status: number; issue?: string; runStatus?: string }>;
   now?: () => number;
   log?: Log;
 }) {
@@ -140,15 +140,22 @@ export function createConnectionState(o: {
   const marked = (name: string) => Boolean(q("SELECT 1 FROM kernel_once WHERE name = ?").get(name));
   const mark = (name: string) => void q("INSERT OR IGNORE INTO kernel_once (name, at) VALUES (?, ?)").run(name, iso(now()));
   const starting = new Set<string>();
+  /** The failed attempts of a first run so far (each asked under its own key), 0 before the first. */
+  const attempts = (id: string) => Number((q("SELECT at FROM kernel_once WHERE name = ?").get(`after_connect_attempts:${id}`) as { at?: string } | undefined)?.at ?? 0);
   /** Runs every due first run once (`only`: just those routines). A failure stays due for the next `ok` or tick. */
   async function runDue(only?: string[]): Promise<void> {
     for (const id of Object.keys(o.afterConnect?.() ?? {})) {
       if ((only && !only.includes(id)) || !marked(`after_connect_due:${id}`) || marked(`after_connect:${id}`) || starting.has(id)) continue;
       starting.add(id);
       try {
-        const r = await o.run!(id, `after_connect:${id}`);
-        // Paperclip answered: a run that made no task (the routine paused, one already active, the same key again) is its answer, not a failure to retry.
-        if (r.status >= 200 && r.status < 300) mark(`after_connect:${id}`);
+        // A run confirmed failed made nothing and is over: the same key would answer it again, so a retry asks under the next attempt's key.
+        const n = attempts(id);
+        const r = await o.run!(id, `after_connect:${id}${n > 0 ? `#${n + 1}` : ""}`);
+        // Paperclip answered: a run that made no task (the routine paused, one already active, the same key again) is its answer, not a failure to retry; a run it reports failed is retried under a new key.
+        if (r.status >= 200 && r.status < 300 && r.runStatus === "failed") {
+          q("INSERT INTO kernel_once (name, at) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET at = excluded.at").run(`after_connect_attempts:${id}`, String(n + 1));
+          log("after-connect run failed; trying again later", { routine: id, attempt: n + 1 });
+        } else if (r.status >= 200 && r.status < 300) mark(`after_connect:${id}`);
         else log("after-connect run was refused; trying again later", { routine: id, status: r.status });
       } catch (e) {
         log("after-connect run failed; trying again later", { routine: id, err: (e as Error).message });

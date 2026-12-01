@@ -57,3 +57,33 @@ test("a first run that failed is retried by the tend, with the same key", async 
   await settle();
   assert.deepEqual(posts, ["after_connect:r-brief", "after_connect:r-brief"]);
 });
+
+test("a first run Paperclip reports failed is retried under a new attempt key; an unknown answer keeps the key", async () => {
+  const keys: string[] = [];
+  const answers: { status: number; runStatus?: string; issue?: string }[] = [
+    { status: 202, runStatus: "failed" },
+    { status: 202, runStatus: "failed" },
+    { status: 202, runStatus: "issue_created", issue: "i-1" },
+  ];
+  const s = createConnectionState({
+    db: new DatabaseSync(":memory:"),
+    idle: { wait: async () => ({}) as never }, wakes: { open: () => {} }, queue: () => {},
+    issue: async () => undefined, comments: async () => [], agentName: async () => "Aiden", label: (m) => m,
+    connections: () => ({ google_workspace: { module: "google" } }) as never,
+    grants: () => ({}), boardUrl: () => "http://board.example",
+    afterConnect: () => ({ "r-brief": "google_workspace" }),
+    run: async (_id, key) => { keys.push(key); return answers.shift() ?? { status: 202, runStatus: "failed" }; },
+  });
+  s.ok("google_workspace");
+  await settle();
+  s.tick();
+  await settle();
+  s.tick();
+  await settle();
+  // Failed twice: each retry is a new attempt (the old key would answer the same failed run), then the task exists and it is done.
+  assert.deepEqual(keys, ["after_connect:r-brief", "after_connect:r-brief#2", "after_connect:r-brief#3"]);
+  s.ok("google_workspace");
+  s.tick();
+  await settle();
+  assert.equal(keys.length, 3);
+});

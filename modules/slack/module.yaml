@@ -242,7 +242,7 @@ services:
       tmp: 16m
       egress: true
       data: ["slack-live:/data"]
-      state: /state:ro # the bot token a hosted Connect saved (src/bot-token.ts)
+      state: /state/slack_live_bot_token:ro # only the bot token a hosted Connect saved (src/bot-token.ts): never the owner's workspace store
       env:
         SLACK_LIVE_DB: /data/slack-live.sqlite
         SLACK_EVENTS: "${settings.slack_events}"

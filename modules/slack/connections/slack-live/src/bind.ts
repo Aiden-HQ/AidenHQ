@@ -59,10 +59,17 @@ export function binder(store: Store, opts: { ownerId: string; agents: Agents; mo
   };
 }
 
-type Slash = { user_id?: string; channel_id?: string; text?: string };
+type Slash = { user_id?: string; channel_id?: string; text?: string; command?: string };
 /** The reply to `/aiden assign-channel <agent>`, `unassign-channel`, `channels`; the check of who asks is here, from the id Slack asserts. */
+/** A hosted app's own command (`/aiden-<slug>`, scripts/slack-manifest.ts hostedCommand) is the instance's; the self-hosted app's is `/aiden`. */
+export const ownCommand = (command: string | undefined) => {
+  if (command === "/aiden") return true;
+  const slug = String(process.env.INSTANCE_NAME || process.env.OWNER_NAME || "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 26);
+  return slug.length > 0 && command === `/aiden-${slug}`;
+};
+
 export async function slashCommand(body: Slash, { store, ownerId, file }: { store: Store; ownerId: string; file: (args: Record<string, string>) => Promise<{ state: string }> }): Promise<string> {
-  if (!ownerId || body.user_id !== ownerId) return "Only the owner can use /aiden.";
+  if (!ownerId || body.user_id !== ownerId) return `Only the owner can use ${body.command ?? "/aiden"}.`;
   const [cmd, agent] = String(body.text ?? "").trim().split(/\s+/);
   const channel = String(body.channel_id ?? "");
   if (cmd === "channels") {

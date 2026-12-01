@@ -43,6 +43,10 @@ The hosted platform makes the app for the instance from `slack-app-manifest.host
 Client Secret and Signing Secret (`slack_client_secret`, `slack_signing_secret`). Nothing of Socket Mode shows: no App Configuration
 Token, no pasted tokens.
 
+- **Routing (prerequisite):** the product's own front doors (Caddy in `exposure: public`, the Cloudflare tunnel) serve the board and
+  sign-in, not the module services: `/slack/events` must be routed to `slack-live:8089` (its own `port: 8089`) by the ingress the
+  instance runs behind, before Slack can verify and deliver. With no separate ingress (a self-hosted `slack_events: http` behind only the
+  built-in Caddy), add that route there yourself or stay on `socket`.
 - **Events:** Slack posts events, the `/aiden` command and interactivity to one address, `https://<domain>/slack/events`
   (`slack-live` port 8089, `src/events-http.ts`). The `v0` signature is checked over the raw bytes with a 5-minute window before
   anything is parsed; the payload must name this app (`api_app_id`) and a workspace the instance knows (the bot's, or one the owner

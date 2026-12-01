@@ -17,7 +17,7 @@ const CLIENT = "aidenhq-test";
 const OWNER_SUB = "00u-owner";
 const REDIRECT = `https://${HOST}/auth/oidc/callback`;
 
-let issuer, idp, accounts, adminSrv, offboarded = false;
+let issuer, idp, accounts, adminSrv, offboarded = false, requireMfa = true;
 /** code -> what the token endpoint will answer for it. */
 const codes = new Map();
 let key;
@@ -28,24 +28,31 @@ before(async () => {
   idp = await serve(async (req, res) => {
     const u = new URL(req.url, "http://x");
     const json = (o, status = 200) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(o));
-    if (u.pathname === "/.well-known/openid-configuration") return json({ issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks`, response_types_supported: ["code"], subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["client_secret_post"] });
+    if (u.pathname === "/.well-known/openid-configuration") return json({ issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks`, response_types_supported: ["code"], subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"] });
     if (u.pathname === "/jwks") return json({ keys: [jwk] });
     if (u.pathname === "/token" && req.method === "POST") {
       let body = "";
       for await (const c of req) body += c;
       const f = new URLSearchParams(body);
+      // Okta's default: client_secret_basic (HTTP Basic, form body without the secret). POST is still accepted.
+      const basic = /^Basic\s+(\S+)$/.exec(String(req.headers.authorization ?? ""));
+      // Basic credentials are form-encoded (RFC 6749 §2.3.1): the client id comes back as e.g. `aidenhq%2Dtest`.
+      const [rawId, basicSecret] = basic ? Buffer.from(basic[1]!, "base64").toString("utf8").split(":") : [];
+      const basicId = rawId === undefined ? undefined : decodeURIComponent(rawId);
+      const secretOk = f.get("client_secret") === "shh" || (basicId === CLIENT && basicSecret === "shh");
       const c = codes.get(f.get("code"));
       codes.delete(f.get("code")); // single use
-      const verified = c && createHash("sha256").update(f.get("code_verifier") ?? "").digest("base64url") === c.challenge && f.get("client_secret") === "shh" && f.get("redirect_uri") === REDIRECT;
+      const verified = c && createHash("sha256").update(f.get("code_verifier") ?? "").digest("base64url") === c.challenge && secretOk && f.get("redirect_uri") === REDIRECT;
       if (!verified) return json({ error: "invalid_grant" }, 400);
-      const id_token = await new SignJWT({ nonce: c.nonce, email: "owner@example.com" }).setProtectedHeader({ alg: "RS256", kid: "k1" }).setIssuer(c.iss ?? issuer).setSubject(c.sub).setAudience(CLIENT).setIssuedAt().setExpirationTime("5m").sign(key.privateKey);
+      // An enrolled session: the provider recorded a second factor (`amr` without a bare password), unless the case says otherwise.
+      const id_token = await new SignJWT({ nonce: c.nonce, email: "owner@example.com", ...(c.amr === null ? {} : { amr: c.amr ?? ["pwd", "mfa"] }), ...(c.acr !== undefined ? { acr: c.acr } : {}) }).setProtectedHeader({ alg: "RS256", kid: "k1" }).setIssuer(c.iss ?? issuer).setSubject(c.sub).setAudience(CLIENT).setIssuedAt().setExpirationTime("5m").sign(key.privateKey);
       return json({ access_token: "at", token_type: "Bearer", id_token });
     }
     res.writeHead(404).end();
   });
   issuer = idp.url;
   accounts = await openAccounts({ dataDir: ":memory:", hosts: [HOST], adminUrl: `https://${HOST}`, edgeSecret: () => "", notify: () => {}, log: silent, ownerEmail: () => "owner@example.com", ownerName: () => "Owner" });
-  const oidc = createOidc({ issuer, clientId: CLIENT, ownerSubject: OWNER_SUB, redirectUri: REDIRECT, origin: `https://${HOST}`, relayKey: () => "relay-key", secret: () => "shh", signIn: (who, req) => accounts.signInOidc(req, who), offboarded: () => offboarded, execute: [client.allowInsecureRequests] });
+  const oidc = createOidc({ issuer, clientId: CLIENT, ownerSubject: OWNER_SUB, redirectUri: REDIRECT, origin: `https://${HOST}`, relayKey: () => "relay-key", secret: () => "shh", requireMfa: () => requireMfa, signIn: (who, req) => accounts.signInOidc(req, who), offboarded: () => offboarded, execute: [client.allowInsecureRequests] });
   adminSrv = await serve(createAdmin({ accounts, oidc: () => oidc, ownerMessage: async () => ({ task: { identifier: "WOR-1" } }), owner: async () => ({ status: 200, json: {} }), hosts: () => [HOST], origins: () => [`https://${HOST}`], frameOrigins: () => [], boardUrl: () => "https://board.example.com" }));
 });
 after(() => { idp.s.close(); adminSrv.s.close(); accounts.close(); });
@@ -116,6 +123,17 @@ test("only the owner's issuer and subject sign in", async () => {
   const replay = await signIn();
   assert.equal(replay.back.status, 200);
   assert.equal((await get(`/auth/oidc/callback?code=gone&state=${replay.to.searchParams.get("state")}`, { cookie: jar(replay.start.cookies) })).status, 400);
+});
+
+test("a sign-in the provider recorded as password-only is refused: the owner's session is enrolled, so it needs a second factor", async () => {
+  // Okta's amr names pwd alone (a policy that fell back to a password): no session, no account of its own.
+  const passwordOnly = await signIn({ sub: OWNER_SUB, amr: ["pwd"] });
+  assert.equal(passwordOnly.back.status, 403);
+  assert.ok(!passwordOnly.back.cookies.some((c) => c.includes("better-auth.session_token")));
+  // No amr at all and acr 0: the same refusal.
+  assert.equal((await signIn({ sub: OWNER_SUB, amr: null, acr: "0" })).back.status, 403);
+  // An acr above 0 without amr still counts (OIDC `acr`).
+  assert.equal((await signIn({ sub: OWNER_SUB, amr: null, acr: "urn:mace:incommon:iap:silver" })).back.status, 200);
 });
 
 test("an offboarded instance signs nobody in", async () => {

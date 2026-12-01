@@ -38,7 +38,7 @@ export function SignInAccounts({ c, s, can, onChanged }: { c: Connectable; s: Si
           <ConnectButton c={{ ...c, params: { client_id: s.staged.client_id } }} size="sm" word="Connect it again" />
         </li>
       )}
-      {can && c.id === "slack" && (
+      {can && c.id === "slack" && !s.hosted && (
         <li>
           <Button size="sm" onClick={() => setAdding(true)}>Add a Slack workspace</Button>
         </li>

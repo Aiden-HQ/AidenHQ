@@ -273,11 +273,22 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; in
       out.dataDirs.push(`modules/${name}/${m![1]}`);
     }
     if (s.state != null) {
+      // /state (the module's whole vault dir, optionally :ro) or /state/<one file>[:ro] (one file of it, so a service that needs one
+      // secret never sees the others: credential scoping, docs/conventions-design.md).
       const m = typeof s.state === "string" ? /^(\/[^:]+?)(:ro)?$/.exec(s.state) : null;
-      if (!m || !PATH.test(m[1]!) || !noDots(m[1]!)) fail(`${at("state")} is a container path (/state), optionally :ro`);
+      const p = m && PATH.test(m[1]!) && noDots(m[1]!) && /^\/[\w.-]+(?:\/[\w.-]+)*$/.test(m[1]!) && m[1]!.split("/").length <= 3 ? { path: m[1]!, ro: m[2] ?? "" } : null;
+      if (!p) fail(`${at("state")} is a container path (/state or one file under it, /state/<file>), optionally :ro`);
       if (secretsDecl.state !== true) fail(`${at("state")}: declare secrets.state: true (the module's own vault dir)`);
-      volumes.push(`\${AIDENHQ_SECRETS_DIR}/modules/${name}:${m![1]}${m![2] ?? ""}`);
-      out.stateDirs.push(`modules/${name}`);
+      const one = /^\/state\/([\w.-]+)$/.exec(p!.path);
+      if (one) {
+        // One file of the vault (a service that needs one secret never sees the others): the module's own secret of that name, which
+        // must exist at the host path first (a missing bind source is made as a root-owned dir, and the vault is where the owner writes).
+        if (!own.has(one[1]!)) fail(`${at("state")}: ${one[1]} is not one of ${name}'s own secrets`);
+        volumes.push(`\${AIDENHQ_SECRETS_DIR}/modules/${name}/${one[1]}:${p!.path}${p!.ro}`);
+      } else {
+        volumes.push(`\${AIDENHQ_SECRETS_DIR}/modules/${name}:${p!.path}${p!.ro}`);
+        out.stateDirs.push(`modules/${name}`);
+      }
     }
     const mountAt = (f: string) => (typeof s[f] === "string" && PATH.test(s[f] as string) && noDots(s[f] as string) ? (s[f] as string) : fail(`${at(f)} is a container path (/points.json)`));
     if (s.points != null) {

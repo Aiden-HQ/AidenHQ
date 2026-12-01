@@ -400,6 +400,14 @@ test("the reviewer's escalate for a private disclosure puts the record with the 
   assert.equal(k.records.get(p.approval).review_code, "private_disclosure");
 });
 
+test("the colleague-reply hold reads the card the kernel writes", async () => {
+  const { colleagueReply } = await import("../src/colleague-reply.ts");
+  const card = (details: string) => ({ sentence: "Reply in the Slack conversation Bo opened with Aiden.", details });
+  // summon.ts's colleague card starts "Opened by <who>, not the owner"; the owner's own conversation has no such line, and no other kind is a reply.
+  assert.equal(colleagueReply({ kind: "conversation.reply", card: card("Opened by Bo (U-BO), not the owner, through Slack (bot).\n\nThe reply…") } as never), true);
+  assert.equal(colleagueReply({ kind: "conversation.reply", card: card("The conversation, each line under its author…") } as never), false);
+  assert.equal(colleagueReply({ kind: "slack.post", card: card("Opened by Bo, not the owner") } as never), false);
+});
 test("a changed target on revalidate gives stale and a refile; the owner's decision is a channel's token, stamped as one", async (t) => {
   const { k, fx, tool, pending, review } = await twin(t);
   const p = await pending(await tool("post_note", { note: "a" }));

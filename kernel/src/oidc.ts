@@ -28,6 +28,8 @@ export interface OidcOptions {
   now?: () => number;
   /** The vault secret oidc_client_secret, read when the provider is first asked. */
   secret: () => string;
+  /** True when the provider's app policy requires a multi-factor step for this client (settings.oidc_require_mfa): then only an ID token that records a second factor (amr non-password, or acr > 0) signs anyone in. The provider enforces the step; without its claim nothing is assumed. */
+  requireMfa?: () => boolean;
   /** Opens the owner's session once the provider vouched for the pair. */
   signIn: (who: { issuer: string; subject: string }, req: Request) => Promise<{ cookies: string[] }>;
   /** True after the platform offboarded the instance: nobody signs in. */
@@ -40,7 +42,12 @@ export type Oidc = ReturnType<typeof createOidc>;
 
 export function createOidc(o: OidcOptions) {
   let found: Promise<client.Configuration> | undefined;
-  const config = () => (found ??= client.discovery(new URL(o.issuer), o.clientId, o.secret(), undefined, o.execute ? { execute: o.execute } : undefined).catch((e: unknown) => { found = undefined; throw e; }));
+  // openid-client defaults to client_secret_post and never picks from the issuer's token_endpoint_auth_methods_supported. Okta's web
+  // app defaults to client_secret_basic (HTTP Basic), so when the discovery document advertises it (or advertises nothing) the
+  // secret goes that way; only an issuer that names client_secret_post alone (or client_secret_jwt/private_key_jwt without basic) gets POST.
+  const config = () => (found ??= client.discovery(new URL(o.issuer), o.clientId, o.secret(), undefined, o.execute ? { execute: o.execute } : undefined)
+    .then((c) => (clientAuth(c.serverMetadata().token_endpoint_auth_methods_supported) === "client_secret_basic" ? client.discovery(new URL(o.issuer), o.clientId, o.secret(), client.ClientSecretBasic(o.secret()), o.execute ? { execute: o.execute } : undefined) : c))
+    .catch((e: unknown) => { found = undefined; throw e; }));
   const now = o.now ?? Date.now;
   const sign = (body: string) => createHmac("sha256", o.relayKey() || (() => { throw new OidcRefusal(503, "the relay_key secret isn't set: oidc sign-in is off until it is"); })()).update(body).digest("base64url");
   // state = base64url(JSON {origin, nonce, ts}) "." HMAC-SHA256(relay_key, that part): the relay reads the origin to know where to forward.
@@ -78,9 +85,11 @@ export function createOidc(o: OidcOptions) {
       } catch {
         throw new OidcRefusal(400, "the sign-in didn't complete; start again");
       }
-      const claims = tokens.claims();
+      const claims = tokens.claims() as (ReturnType<NonNullable<typeof tokens.claims>> & { amr?: unknown; acr?: unknown }) | undefined;
       // openid-client checked the issuer against the provider's metadata; the pair is checked against the settings, exactly.
       if (claims?.iss !== o.issuer || claims.sub !== o.ownerSubject) throw new OidcRefusal(403, "this account can't sign in here");
+      // The owner's account is flagged enrolled (`ready` every check), so an ID token that records only a password elsewhere is refused when the app requires a second factor (oauth-rs `acr`/`amr`, RFC 8176).
+      if (o.requireMfa?.() && !secondFactor(claims.amr, claims.acr)) throw new OidcRefusal(403, "sign-in needs a second factor: this provider didn't record one for this session");
       const { cookies } = await o.signIn({ issuer: o.issuer, subject: claims.sub }, req).catch(() => { throw new OidcRefusal(403, "this account can't sign in here"); });
       return { cookies, next: attempt.next ?? "" };
     },
@@ -88,4 +97,19 @@ export function createOidc(o: OidcOptions) {
     /** Expires the attempt's cookie. */
     clear: () => `${OIDC_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`,
   };
+}
+
+/** A second factor from the ID token's `amr` (methods used: any but password-only) or `acr` (a level above 0): RFC 8176 / OIDC `acr`. */
+export function secondFactor(amr: unknown, acr: unknown): boolean {
+  const methods = Array.isArray(amr) ? amr.filter((m): m is string => typeof m === "string") : typeof amr === "string" ? [amr] : [];
+  if (methods.some((m) => m !== "pwd" && m !== "password" && m !== "user")) return true;
+  return typeof acr === "string" ? !/^(?:0+|urn:.*:0)$/.test(acr) && !/^(?:none|loa0|ial1)$/i.test(acr) : typeof acr === "number" ? acr > 0 : false;
+}
+
+/** How a discovery document says the client's secret is sent: Basic unless it names POST and not Basic, or names no secret method at all (an absent list is Basic, every major issuer's default). */
+export function clientAuth(methods: readonly string[] | undefined): "client_secret_basic" | "client_secret_post" {
+  const m = (methods ?? []).map(String);
+  if (m.includes("client_secret_basic")) return "client_secret_basic";
+  if (!m.length) return "client_secret_basic";
+  return "client_secret_post";
 }
