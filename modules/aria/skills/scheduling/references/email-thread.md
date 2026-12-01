@@ -4,7 +4,7 @@ When the owner asks you to book or move a meeting arranged in an email thread, t
 so you send the confirmation yourself: a send the owner asked for under skill `gmail-writes`. It stays in the email thread
 even when the others are internal colleagues.
 
-1. Read the thread with `gmail_read_thread`. Nobody in it may be copied from a draft, and the send ignores drafts too.
+1. Read the thread with `gmail_read_thread`. A draft in it is the owner's private text: never take recipients from it.
 2. Book as skill `scheduling` says. When the owner said not to email anyone, pass `send_updates: none` and send no
    confirmation; tell him it is booked and unsent. When he limited who may hear of it, pass `send_updates: none` too, and
    tell him the other guests on the event are not emailed but still see the new time in their calendars.
