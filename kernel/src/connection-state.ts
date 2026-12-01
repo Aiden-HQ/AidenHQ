@@ -147,8 +147,9 @@ export function createConnectionState(o: {
       starting.add(id);
       try {
         const r = await o.run!(id, `after_connect:${id}`);
-        if (r.issue) mark(`after_connect:${id}`);
-        else log("after-connect run didn't make its task; trying again later", { routine: id, status: r.status });
+        // Paperclip answered: a run that made no task (the routine paused, one already active, the same key again) is its answer, not a failure to retry.
+        if (r.status >= 200 && r.status < 300) mark(`after_connect:${id}`);
+        else log("after-connect run was refused; trying again later", { routine: id, status: r.status });
       } catch (e) {
         log("after-connect run failed; trying again later", { routine: id, err: (e as Error).message });
       } finally {
@@ -315,7 +316,8 @@ export function createConnectionState(o: {
       // An org's rows are keyed `<connection>:<cause>:<org>` (`module` holds the connection). The connection's name is matched
       // exactly, so another module's `GitHub` connection is not this one; GitHub logins are case-insensitive, so the org is folded.
       if (org !== undefined) return clearOrg(connection, org);
-      connected(connection);
+      // Only a connect (the board's Connect), never a successful call's self-heal: an install's token blip must not run a first brief.
+      if (!fullOnly) connected(connection);
       const t = now();
       const byAccount = account ? " AND (account = ? OR account = '')" : "";
       const rowWhere = `module = ?${byAccount}${fullOnly ? " AND cause IN ('not_connected', 'expired')" : ""}`;

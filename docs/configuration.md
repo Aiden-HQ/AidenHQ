@@ -189,7 +189,7 @@ outcomes:
 
 - **Overrides** change a fixed set of fields on things that exist: agents (`model`, `reasoning_effort`, `timeout_sec`,
   `image`, `max_parallel` for a bigger host) and routines (`schedules`, `status`, `model`, `autonomy`). Anything else is refused.
-- **A first run after Connect:** `after_connect: <connection>` on a routine (any schedule or event stays): the kernel runs it once, the first time that connection connects (the board's Connect, `connection-state.ts`), through Paperclip's `/run` with the fixed key `after_connect:<routine>`; a failed start is retried on the next connect and every 10 minutes until Paperclip made its task. A name no installed connection has never fires. E.g. the chief of staff's `daily-brief` after `google_workspace`.
+- **A first run after Connect:** `after_connect: <connection>` on a routine (any schedule or event stays): the kernel runs it once, the first time that connection connects (the board's Connect, `connection-state.ts`), through Paperclip's `/run` with the fixed key `after_connect:<routine>`; only a connect (the board's Connect) starts it, never a successful call's self-heal; a start Paperclip refused is retried on the next connect and every 10 minutes until it answers. A name no installed connection has never fires. E.g. the chief of staff's `daily-brief` after `google_workspace`.
 - **A trial routine:** `trial: true` on a product module's routine with no `schedules` and no `event` (compile refuses
   any other combination): it runs once when the owner sets up a teammate of that module or of one that requires it
   (onboarding and hiring, the board's `POST /api/teammates/<ref>/start`), e.g. Intake's `inbox-lookback`. The same setup

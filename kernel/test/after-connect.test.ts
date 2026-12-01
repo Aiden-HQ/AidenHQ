@@ -9,7 +9,7 @@ const settle = () => new Promise((r) => setTimeout(r, 20));
 
 test("a routine declared after_connect runs once, retried until it starts", async () => {
   const posts: { id: string; key: string }[] = [];
-  const answers = [{ status: 503 }, { status: 200, issue: "i-1" }];
+  const answers = [{ status: 503 }, { status: 200 }];
   const s = createConnectionState({
     db: new DatabaseSync(":memory:"),
     idle: { wait: async () => ({}) as never }, wakes: { open: () => {} }, queue: () => {},
@@ -25,7 +25,10 @@ test("a routine declared after_connect runs once, retried until it starts", asyn
 
   s.ok("google_workspace"); // 503: not started, still due
   await settle();
-  s.ok("google_workspace"); // 200: its task exists
+  s.ok("google_workspace", { fullOnly: true }); // a self-heal is no connect
+  await settle();
+  assert.equal(posts.length, 1);
+  s.ok("google_workspace"); // 200 without a task (paused routine, same key): Paperclip answered, so it is done
   await settle();
   assert.deepEqual(posts, [{ id: "r-brief", key: "after_connect:r-brief" }, { id: "r-brief", key: "after_connect:r-brief" }]);
 

@@ -391,6 +391,15 @@ test("a job's plan-time refusal keeps its rule's stable code beside its words, a
   assert.equal(k.records.db.prepare("SELECT 1 FROM job_refusals WHERE job = ?").get("jw:twin.post"), undefined);
 });
 
+test("the reviewer's escalate for a private disclosure puts the record with the owner: no retry, no fail-open, no reject note", async (t) => {
+  const { k, tool, pending, review } = await twin(t);
+  const p = await pending(await tool("post_note", { note: "a colleague's reply" }));
+  const out = await review(p.approval, { decision: "escalate", code: "private_disclosure", reason: "lists the owner's meetings", model: "~acme/model-a" });
+  assert.equal(out.status, 200);
+  assert.equal(out.json.record.state, "owner");
+  assert.equal(k.records.get(p.approval).review_code, "private_disclosure");
+});
+
 test("a changed target on revalidate gives stale and a refile; the owner's decision is a channel's token, stamped as one", async (t) => {
   const { k, fx, tool, pending, review } = await twin(t);
   const p = await pending(await tool("post_note", { note: "a" }));

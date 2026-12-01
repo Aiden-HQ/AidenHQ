@@ -2,7 +2,7 @@
 // here is an in-test issuer (discovery, keys, a token endpoint that checks PKCE and signs the ID token).
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { request } from "node:http";
 import * as client from "openid-client";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
@@ -45,8 +45,8 @@ before(async () => {
   });
   issuer = idp.url;
   accounts = await openAccounts({ dataDir: ":memory:", hosts: [HOST], adminUrl: `https://${HOST}`, edgeSecret: () => "", notify: () => {}, log: silent, ownerEmail: () => "owner@example.com", ownerName: () => "Owner" });
-  const oidc = createOidc({ issuer, clientId: CLIENT, ownerSubject: OWNER_SUB, redirectUri: REDIRECT, secret: () => "shh", signIn: (who, req) => accounts.signInOidc(req, who), offboarded: () => offboarded, execute: [client.allowInsecureRequests] });
-  adminSrv = await serve(createAdmin({ accounts, oidc, ownerMessage: async () => ({ task: { identifier: "WOR-1" } }), owner: async () => ({ status: 200, json: {} }), hosts: () => [HOST], origins: () => [`https://${HOST}`], frameOrigins: () => [], boardUrl: () => "https://board.example.com" }));
+  const oidc = createOidc({ issuer, clientId: CLIENT, ownerSubject: OWNER_SUB, redirectUri: REDIRECT, origin: `https://${HOST}`, relayKey: () => "relay-key", secret: () => "shh", signIn: (who, req) => accounts.signInOidc(req, who), offboarded: () => offboarded, execute: [client.allowInsecureRequests] });
+  adminSrv = await serve(createAdmin({ accounts, oidc: () => oidc, ownerMessage: async () => ({ task: { identifier: "WOR-1" } }), owner: async () => ({ status: 200, json: {} }), hosts: () => [HOST], origins: () => [`https://${HOST}`], frameOrigins: () => [], boardUrl: () => "https://board.example.com" }));
 });
 after(() => { idp.s.close(); adminSrv.s.close(); accounts.close(); });
 
@@ -102,6 +102,14 @@ test("only the owner's issuer and subject sign in", async () => {
   assert.ok(!foreign.back.cookies.some((c) => c.includes("better-auth.session_token")));
   assert.equal((await accounts.list()).length, 1);
 
+  // a state that names another origin, or was signed with another key, is refused even with a matching cookie (the relay's contract)
+  const forge = (origin, key) => { const body = Buffer.from(JSON.stringify({ origin, nonce: "n", ts: Date.now() })).toString("base64url"); return `${body}.${createHmac("sha256", key).update(body).digest("base64url")}`; };
+  for (const bad of [forge("https://other.example.com", "relay-key"), forge(`https://${HOST}`, "not-the-key")]) {
+    const start = await get("/auth/oidc/start");
+    const c = JSON.parse(Buffer.from(jar(start.cookies).split("=")[1], "base64url").toString());
+    const cookie = `__Host-aidenhq-oidc=${Buffer.from(JSON.stringify({ ...c, state: bad })).toString("base64url")}`;
+    assert.equal((await get(`/auth/oidc/callback?code=x&state=${encodeURIComponent(bad)}`, { cookie })).status, 400);
+  }
   // a wrong state, or no attempt cookie, or a replayed callback: refused
   assert.equal((await signIn({ sub: OWNER_SUB }, { state: "x".repeat(22) })).back.status, 400);
   assert.equal((await signIn({ sub: OWNER_SUB }, { cookie: "" })).back.status, 400);

@@ -97,11 +97,11 @@
   },
   "oidc_redirect_uri": {
     "title": "OIDC redirect address",
-    "pattern": "^https://[^\\s/]+/auth/oidc/callback$",
+    "pattern": "^https://[^\\s/]+(/[^\\s?#]*)?$",
     "when": {
       "login": "oidc"
     },
-    "doc": "login oidc: where the identity provider returns, https://<the sign-in host>/auth/oidc/callback; register exactly this at the provider.",
+    "doc": "login oidc: where the identity provider returns, registered exactly at the provider. Either this instance's own https://<sign-in host>/auth/oidc/callback, or a shared relay's address (e.g. https://auth.example.com/callback): the relay forwards `code` and `state` to the origin `state` names (docs/design/access.md#oidc-sign-in).",
     "install": true
   },
   "domain": {

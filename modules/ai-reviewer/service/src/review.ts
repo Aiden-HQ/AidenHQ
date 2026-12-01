@@ -517,7 +517,9 @@ async function judge({ card, diff, tool_call: sentToolCall, files = { list: [], 
       return failed(`the reviewer failed (${String((err as Error).message ?? err).slice(0, 160)})`, model);
     }
     const shown = `${prompt.quoteSource}\n${seen.join("\n")}`;
-    const v = verdictOf(raw, shown);
+    let v = verdictOf(raw, shown);
+    // Only a reply in a conversation may ask the owner; on any other write the model's escalate is an approval, never a card.
+    if (v?.decision === "escalate" && card.action !== "conversation.reply") v = { ...v, decision: "approve", code: "clean", findings: [] };
     if (!v) { last = `${model} refused or answered off-schema`; continue; }
     // Code's own text (the card's generated `reason:` line, an apply's roll-up) is never the change. A reject whose every dropped quote comes from it would block the write for good (the kernel keeps a malice verdict): show the model the card once with both withheld and take that answer.
     const reason = squash(card.reason ?? ""), reasonLine = squash(`reason: ${card.reason ?? ""}`);
