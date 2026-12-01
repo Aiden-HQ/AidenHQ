@@ -483,9 +483,9 @@ export class Workspace {
   }
 
   /** A Google Doc with all its tabs (the Drive text export returns only the first). */
-  async readDoc(input: string, tabId?: string, maxChars = 200_000): Promise<{ id: string; title: string; tabs: { id: string; title: string; depth: number }[]; tab: { id: string; title: string; content: string; truncated: boolean } }> {
+  async readDoc(input: string, tabId?: string, maxChars = DOCS_REPLY_CHARS, paragraphCursor = 0): Promise<{ id: string; title: string; revision_id?: string; tabs: { id: string; title: string; depth: number }[]; tab: { id: string; title: string; content: string; truncated: boolean; revision_id?: string; paragraphs: { index: number; text: string }[]; next_paragraph_cursor?: number } }> {
     const { id, tab: urlTab } = docIdFrom(input);
-    let doc: { documentId: string; title: string; tabs?: DocsTab[] };
+    let doc: { documentId: string; title: string; revisionId?: string; tabs?: DocsTab[] };
     try {
       doc = await this.g.get(`https://docs.googleapis.com/v1/documents/${encodeURIComponent(id)}`, { includeTabsContent: true });
     } catch (err) {
@@ -496,19 +496,31 @@ export class Workspace {
         id,
         title: file.name,
         tabs: [{ id: "", title: "(tabs unavailable: enable the Google Docs API for full tab support)", depth: 0 }],
-        tab: { id: "", title: "first tab (Drive export)", content: text, truncated },
+        tab: { id: "", title: "first tab (Drive export)", content: text, truncated, paragraphs: [] },
       };
     }
     const tabs = flattenTabs(doc.tabs);
     const wanted = tabId ?? urlTab;
     const chosen = (wanted && tabs.find((t) => t.id === wanted || t.title.toLowerCase() === wanted.toLowerCase())) || tabs[0];
-    const content = chosen ? docsBodyToMarkdown(chosen.tab.documentTab?.body?.content) : "";
-    return {
+    // The revision and the paragraphs belong to the read that shows the text: an insert_section's index is checked against them.
+    const revision = doc.revisionId;
+    const blocks = chosen ? docBlocks(chosen.tab.documentTab?.body?.content) : [];
+    const tab = (content: string, truncated: boolean, paragraphs: { index: number; text: string }[], at: number) => ({
       id: doc.documentId,
       title: doc.title,
+      ...(revision ? { revision_id: revision } : {}),
       tabs: tabs.map(({ id, title, depth }) => ({ id, title, depth })),
-      tab: { id: chosen?.id ?? "", title: chosen?.title ?? "", content: content.slice(0, maxChars), truncated: content.length > maxChars },
-    };
+      tab: { id: chosen?.id ?? "", title: chosen?.title ?? "", content, truncated, ...(revision ? { revision_id: revision } : {}), paragraphs, ...(at < blocks.length ? { next_paragraph_cursor: at } : {}) },
+    });
+    // The reply is budgeted whole (text and offset list together, as main.ts sends it): a page the engine cut would hide offsets the cursor had passed.
+    const size = (r: ReturnType<typeof tab>) => REPLY_ENVELOPE + JSON.stringify(r, null, 2).length;
+    const markdown = (from: number, to: number) => docsMarkdown(blocks.slice(from, to).map((b) => b.markdown));
+    const paragraphsOf = (from: number, to: number) => blocks.slice(from, to).flatMap((b) => b.paragraphs);
+    let at = Math.min(Math.max(0, paragraphCursor), blocks.length);
+    let end = at;
+    while (end < blocks.length && size(tab(markdown(at, end + 1), true, paragraphsOf(at, end + 1), end + 1)) <= maxChars) end++;
+    if (end === at && at < blocks.length) end = at + 1;
+    return tab(markdown(at, end), end < blocks.length, paragraphsOf(at, end), end);
   }
 
   /** A spreadsheet's tabs, or a tab-qualified A1 range's formatted values cut after `maxChars` of reply (whole rows), then `truncated` and `next_range`. */
@@ -832,6 +844,23 @@ function paragraphText(p: DocsParagraph): string {
   return (p.elements ?? []).map((e) => e.textRun?.content ?? "").join("").replace(/\n$/, "");
 }
 
+/** Every paragraph in document order, table cells included, with its start offset: an insert_section index is one of these. */
+export function docParagraphs(content: DocsStructural[] = []): { index: number; text: string }[] {
+  return content.flatMap((e) => (e.paragraph ? [{ index: e.startIndex ?? 0, text: paragraphText(e.paragraph).slice(0, PARAGRAPH_TEXT_CHARS) }] : (e.table?.tableRows ?? []).flatMap((r) => (r.tableCells ?? []).flatMap((c) => docParagraphs(c.content)))));
+}
+
+export const paragraphStarts = (content: DocsStructural[] = []): number[] => docParagraphs(content).map((p) => p.index);
+
+/** A tab split into top-level blocks, each with its Markdown and the paragraphs (offsets and text) inside it, so a read pages text and offsets together. */
+export function docBlocks(content: DocsStructural[] = []): { markdown: string; paragraphs: { index: number; text: string }[] }[] {
+  return content.map((e) => ({ markdown: docsBodyToMarkdown([e]), paragraphs: docParagraphs([e]) }));
+}
+
+/** Markdown for whole blocks, collapsed the way docsBodyToMarkdown collapses the whole tab. */
+function docsMarkdown(blocks: string[]): string {
+  return blocks.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 export function docsBodyToMarkdown(content: DocsStructural[] = []): string {
   const out: string[] = [];
   for (const s of content) {
@@ -851,8 +880,13 @@ export function docsBodyToMarkdown(content: DocsStructural[] = []): string {
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+/** A paragraph's text is cut to this in docs_read's offset list; the full text is in `content`. */
+const PARAGRAPH_TEXT_CHARS = 200;
+
 /** What main.ts adds around a tool's result (the untrusted notice, the serving account), counted in a reply's budget. */
 const REPLY_ENVELOPE = 600;
+/** docs_read's whole reply (text, offsets, tab list): under the engine's cut, so nothing is lost before a cursor can continue it. */
+const DOCS_REPLY_CHARS = 7_000;
 const CELL_CHARS = 2_000;
 const NEXT_RANGE_CHARS = 100;
 const cutCell = (c: string, cap: number) => (c.length > cap ? `${c.slice(0, cap)} [cut: ${c.length - cap} more chars]` : c);

@@ -221,3 +221,43 @@ describe("sheets_read", () => {
     expect(r.values[0]![0]!.length).toBeLessThan(2100);
   });
 });
+
+describe("docs_read", () => {
+  it("answers the revision and every paragraph start, table cells included, so insert_section has an offset and a revision to bind it to", async () => {
+    const content = [
+      { startIndex: 1, paragraph: { elements: [{ textRun: { content: "Top\n" } }] } },
+      { startIndex: 5, table: { tableRows: [{ tableCells: [{ content: [{ startIndex: 5, paragraph: { elements: [{ textRun: { content: "Cell\n" } }] } }] }] }] } },
+      { startIndex: 11, paragraph: { elements: [{ textRun: { content: "Next\n" } }] } },
+    ];
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      return Response.json({ documentId: "D1", title: "Plan", revisionId: "R7", tabs: [{ tabProperties: { tabId: "t.0", title: "Tab 1" }, documentTab: { body: { content } } }] });
+    }) as typeof fetch;
+
+    const r = await ws(impl).readDoc("D1");
+
+    expect(r).toMatchObject({ id: "D1", revision_id: "R7", tab: { id: "t.0", revision_id: "R7", paragraphs: [{ index: 1, text: "Top" }, { index: 5, text: "Cell" }, { index: 11, text: "Next" }] } });
+  });
+
+  it("pages a long tab's text and offsets together, so every offset is reachable within the reply budget", async () => {
+    const content = Array.from({ length: 400 }, (_, i) => ({ startIndex: 1 + i * 60, paragraph: { elements: [{ textRun: { content: `${"x".repeat(50)}\n` } }] } }));
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      return Response.json({ documentId: "D1", title: "Long", revisionId: "R9", tabs: [{ tabProperties: { tabId: "t.0", title: "Tab 1" }, documentTab: { body: { content } } }] });
+    }) as typeof fetch;
+    const w = ws(impl);
+
+    const first = (await w.readDoc("D1")) as { tab: { content: string; truncated: boolean; paragraphs: { index: number }[]; next_paragraph_cursor?: number } };
+    expect(first.tab.paragraphs.length).toBeGreaterThan(0);
+    expect(first.tab.paragraphs.length).toBeLessThan(400);
+    expect(first.tab.truncated).toBe(true);
+    expect(JSON.stringify(first).length).toBeLessThan(8_000);
+    // The cursor continues where the page stopped, and the last page reaches the last paragraph with no cursor left.
+    const last = (await w.readDoc("D1", undefined, undefined, 399)) as unknown as { tab: { content: string; paragraphs: { index: number; text: string }[]; next_paragraph_cursor?: number } };
+    expect(last.tab.paragraphs).toEqual([{ index: 1 + 399 * 60, text: "x".repeat(50) }]);
+    expect(last.tab.content).toBe("x".repeat(50));
+    expect(last.tab.next_paragraph_cursor).toBeUndefined();
+  });
+});

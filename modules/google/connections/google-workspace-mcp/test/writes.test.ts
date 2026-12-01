@@ -263,7 +263,7 @@ describe("Docs, Sheets and Slides writes", () => {
     const withBody = { documentId: "D1", revisionId: "R1", tabs: [{ tabProperties: { tabId: "t.0", title: "Tab 1" }, documentTab: { body: { content: [{ startIndex: 1, paragraph: { elements: [{ textRun: { content: "Top\n" } }] } }, { startIndex: 5, paragraph: { elements: [{ textRun: { content: "Next\n" } }] } }] } } }] };
     const g2 = google({ "GET /v1/documents/D1": withBody, "POST /v1/documents/D1:batchUpdate": { replies: [{}] } });
     const ws2 = new MultiWorkspace(creds(), "primary", g2.impl);
-    const out = await ws2.docsWrite({ op: "insert_section", document: "D1", index: 5, blocks: [{ text: "Hi", namedStyle: "HEADING_2" }, { text: "", bullet: true }, { text: "b", bullet: true }, { text: "end" }] });
+    const out = await ws2.docsWrite({ op: "insert_section", document: "D1", index: 5, revision_id: "R1", blocks: [{ text: "Hi", namedStyle: "HEADING_2" }, { text: "", bullet: true }, { text: "b", bullet: true }, { text: "end" }] });
     expect(out).toMatchObject({ inserted_range: { start_index: 5, end_index: 15 } });
     expect(g2.calls.at(-1)!.body).toEqual({
       requests: [
@@ -271,15 +271,28 @@ describe("Docs, Sheets and Slides writes", () => {
         unbullet(5, 8),
         unbullet(11, 15),
         style(5, 8, "HEADING_2"),
-        style(8, 9, "NORMAL", true),
-        style(9, 11, "NORMAL", true),
-        style(11, 15, "NORMAL"),
+        style(8, 9, "NORMAL_TEXT", true),
+        style(9, 11, "NORMAL_TEXT", true),
+        style(11, 15, "NORMAL_TEXT"),
         { createParagraphBullets: { range: { startIndex: 8, endIndex: 11, tabId: "t.0" }, bulletPreset: "BULLET_DISC_CIRCLE_SQUARE" } },
       ],
       writeControl: { requiredRevisionId: "R1" },
     });
-    await expect(ws2.docsWrite({ op: "insert_section", document: "D1", index: 3, blocks: [{ text: "x" }] })).rejects.toThrow(/not the start of a paragraph.*: 1, 5$/);
-    await expect(ws2.docsWrite({ op: "insert_section", document: "D1", index: 1, blocks: [{ text: "a\nb" }] })).rejects.toThrow(/one line/);
+    // An explicit NORMAL is the same Google enum value as no style.
+    await ws2.docsWrite({ op: "insert_section", document: "D1", index: 1, revision_id: "R1", blocks: [{ text: "Plain", namedStyle: "NORMAL" }] });
+    expect(g2.calls.at(-1)!.body).toMatchObject({ requests: [{}, {}, { updateParagraphStyle: { paragraphStyle: { namedStyleType: "NORMAL_TEXT" } } }] });
+    await expect(ws2.docsWrite({ op: "insert_section", document: "D1", index: 3, revision_id: "R1", blocks: [{ text: "x" }] })).rejects.toThrow(/not the start of a paragraph.*: 1, 5$/);
+    await expect(ws2.docsWrite({ op: "insert_section", document: "D1", index: 1, revision_id: "R1", blocks: [{ text: "a\nb" }] })).rejects.toThrow(/one line/);
+    // A character Docs strips on insert is refused before any range is computed, not just the ones the earlier check named.
+    for (const text of ["a\rb", "a\u0001b", "a\u001fb", "a\uE000b"]) {
+      await expect(ws2.docsWrite({ op: "insert_section", document: "D1", index: 1, revision_id: "R1", blocks: [{ text }] })).rejects.toThrow(/control characters/);
+    }
+    // The offset belongs to the revision it was read from: a document that moved on is refused instead of landing elsewhere.
+    const moved = { ...withBody, revisionId: "R2" };
+    const g3 = google({ "GET /v1/documents/D1": moved, "POST /v1/documents/D1:batchUpdate": { replies: [{}] } });
+    const ws3 = new MultiWorkspace(creds(), "primary", g3.impl);
+    await expect(ws3.docsWrite({ op: "insert_section", document: "D1", index: 5, revision_id: "R1", blocks: [{ text: "x" }] })).rejects.toThrow(/changed since revision R1 \(now R2\)/);
+    expect(g3.calls.filter((c) => c.method === "POST")).toEqual([]);
 
     await expect(ws.docsWrite({ op: "append", document: "D2", text: "x" })).rejects.toThrow(/2 tabs: pass tab_id/);
     await expect(ws.docsWrite({ op: "append", document: "D2", text: "x", tab_id: "nope" })).rejects.toThrow(/no tab "nope"/);
