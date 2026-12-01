@@ -7,6 +7,9 @@ image:
 # <module>-<service>, remote-mcp, computer-<image>), plus `paperclip`.
 images:
   paperclip: ghcr.io/paperclipai/paperclip:2026.1117.0@sha256:bdf38d10544dc6c831e16dc027f23ad586353ef3be1a1b2c6979e63b956aceb1
+# Where instance-built images are built (Cloud Build) and pushed; Plan B's platform fills them. `repo` is
+# `<region>-docker.pkg.dev/<project>/<repository>`, `serviceAccount` the build identity (writes only that repository).
+builds: { project: "", bucket: "", repo: "", serviceAccount: "" }
 # The instance's public host, e.g. aiden-<handle>.example.tools.
 domain: ""
 owner:

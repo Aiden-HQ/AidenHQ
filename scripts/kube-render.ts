@@ -3,8 +3,8 @@
 // pod mounts the instance's one volume (claim `data`, the kernel's) at a subPath in the same layout as a self-hosted host
 // (data/modules/<module>/<folder>, state/modules/<module>, config/points/<module>.json), so all of them run on the kernel's
 // node (a required pod affinity) and roll by Recreate. A secret file is a projected item of the chart's static Secret or the
-// kernel's runtime one. A module that needs the host (host_mounts, the docker socket) or an image built on the instance
-// (Cloud Build, a later step) is refused by name. The core (kernel, Paperclip, board) is the chart's, never rendered here.
+// kernel's runtime one. A module that needs the host (host_mounts, the docker socket) is refused by name; an image built on the
+// instance runs as the digest Cloud Build pushed (`built`). The core (kernel, Paperclip, board) is the chart's, never rendered here.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import YAML from "yaml";
@@ -15,6 +15,8 @@ export type RenderOptions = {
   ns: string; instance: string;
   /** The release's image digests by name (`<module>-<service>`, `remote-mcp`). */
   images: Record<string, string>;
+  /** The instance's own builds: `aidenhq-local/<service>:<hash>` → the pushed `repo@sha256:…` (hosted-apply builds them). */
+  built?: Record<string, string>;
   /** Extra labels (`{service}` is the compose key). */
   labels?: Record<string, string>;
   /** Services whose memory is reserved (request = limit): the warehouse's Postgres. */
@@ -48,10 +50,9 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
     const svc = String(s.labels["aidenhq.service"] ?? key);
     const at = `${module}: service ${svc}`;
     const labels = { ...Object.fromEntries(Object.entries(o.labels ?? {}).map(([k, v]) => [k, v.replaceAll("{service}", key)])), "app.kubernetes.io/name": "aidenhq", "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": key, "aidenhq.ai/module": module, "aidenhq.ai/service": svc, ...MANAGED };
-    // Images: the release's digest for a built one, a pinned digest as it is; an instance build waits for Cloud Build.
+    // Images: the release's digest for a built one, an instance build's pushed digest (`built`), a pinned digest as it is.
     const local = /^aidenhq\/([a-z0-9][a-z0-9._-]*):local$/.exec(String(s.image ?? ""));
-    if (String(s.image ?? "").startsWith("aidenhq-local/")) fail(`${at} runs an image built on the instance, which hosted installs can't build yet`);
-    const image = local ? (o.images[local[1]!] ?? fail(`${at}: the release names no image ${local[1]}`)) : /@sha256:[0-9a-f]{64}$/.test(String(s.image ?? "")) ? String(s.image) : fail(`${at}: image ${s.image} is neither the release's nor pinned by digest`);
+    const image = String(s.image ?? "").startsWith("aidenhq-local/") ? (o.built?.[s.image] ?? fail(`${at}: no built image for ${s.image}`)) : local ? (o.images[local[1]!] ?? fail(`${at}: the release names no image ${local[1]}`)) : /@sha256:[0-9a-f]{64}$/.test(String(s.image ?? "")) ? String(s.image) : fail(`${at}: image ${s.image} is neither the release's nor pinned by digest`);
     const mounts: Dict[] = [], volumes: Dict[] = [], items: Dict[] = [];
     let usesClaim = false;
     const claimAt = (subPath: string, mountPath: string, readOnly: boolean) => { usesClaim = true; mounts.push({ name: "data", mountPath, subPath, ...(readOnly ? { readOnly: true } : {}) }); };

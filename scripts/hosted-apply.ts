@@ -2,7 +2,7 @@
 // The hosted apply (AIDENHQ_RUNTIME=kubernetes; docs/design/hosted.md), run by the kernel under the instance's apply lock
 // (`flock data/apply.lock node scripts/hosted-apply.ts --unit <u>`, kernel/src/kube/apply.ts) in its own pod. It applies the
 // instance's main as self-hosted's apply does, minus what Argo CD, Kargo and GKE own (the product checkout and pin, installs,
-// image builds, systemd, the kernel's restart, host networking): compile (staged first, so a bad instance changes nothing),
+// systemd, the kernel's restart, host networking): compile (staged first, so a bad instance changes nothing),
 // the vault into the runtime Secret, the module services rendered (scripts/kube-render.ts), applied and pruned by label,
 // waited on, then Paperclip setup. Good: a generation in generations.jsonl like self-hosted's. Failed: the last good
 // generation's objects applied again; the same pair stays held until the instance's main moves (or --force).
@@ -15,6 +15,9 @@ import { DatabaseSync } from "node:sqlite";
 import YAML from "yaml";
 import { kubeClient, objectPath, type Kube, type KubeObject } from "../kernel/src/kube/client.ts";
 import { syncRuntime } from "../kernel/src/kube/secrets.ts";
+import { noBox, remoteBuilder } from "../kernel/src/kube/cloudbuild.ts";
+import { ensureLocalImages, imageOf } from "../kernel/src/local-images.ts";
+import type { LocalBuilds } from "./compiler/services.ts";
 import { render } from "./kube-render.ts";
 
 const repo = resolve(import.meta.dirname, "..");
@@ -62,6 +65,15 @@ function holdForPause(objects: KubeObject[]): KubeObject[] {
     db.exec("COMMIT");
   } catch (e) { try { db.exec("ROLLBACK"); } catch {} throw e; } finally { db.close(); }
   return objects;
+}
+/** The instance's own service images, built by Cloud Build from `instance`'s commit (cached by content): tag → repo@digest. */
+async function buildImages(instance: string): Promise<Record<string, string>> {
+  const file = join(repo, "config", "local-builds.json");
+  const plan = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as LocalBuilds) : { builder: "", builds: [] };
+  if (!plan.builds.length) return {};
+  const store = join(repo, "data", "kernel", "local-images");
+  await ensureLocalImages(plan, { instanceDir, commit: instance, workDir: join(env("AIDENHQ_VOLUME", "/data"), "work"), store, call: noBox, docker: noBox, remote: remoteBuilder(env), log: (...a) => console.log(...a) });
+  return Object.fromEntries(plan.builds.map((b) => [b.tag, imageOf(store, b.tag)!]));
 }
 const MANAGED_KINDS = [["apps/v1", "Deployment"], ["v1", "Service"], ["networking.k8s.io/v1", "NetworkPolicy"]] as const;
 async function applyAll(kube: Kube, objects: KubeObject[]) {
@@ -125,9 +137,10 @@ async function main() {
   try {
     run("node", ["scripts/compile.ts"]);
     await sync();
+    const built = await buildImages(instance);
     objects = render(YAML.parse(readFileSync(join(repo, "compose.modules.yaml"), "utf8")), {
       stamp: (subPath) => stampOf(join(env("AIDENHQ_VOLUME", "/data"), subPath)),
-      ns, instance: env("AIDENHQ_INSTANCE", ns), images: JSON.parse(env("AIDENHQ_IMAGES", "{}")), labels: JSON.parse(env("AIDENHQ_KUBE_LABELS", "{}")), reserved: JSON.parse(env("AIDENHQ_RESERVED", "[]")),
+      ns, instance: env("AIDENHQ_INSTANCE", ns), images: JSON.parse(env("AIDENHQ_IMAGES", "{}")), built, labels: JSON.parse(env("AIDENHQ_KUBE_LABELS", "{}")), reserved: JSON.parse(env("AIDENHQ_RESERVED", "[]")),
       secrets: { static: env("AIDENHQ_STATIC_SECRET"), staticKeys, runtime: env("AIDENHQ_RUNTIME_SECRET") }, claim: env("AIDENHQ_CLAIM", "data"),
     });
     // Each folder a service mounts from the volume, made as this user first (the kubelet would make a missing one as root).
