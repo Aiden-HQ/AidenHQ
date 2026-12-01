@@ -2,7 +2,8 @@
 // self-hosted launcher (`/job`, `/job/renew`, `/job/release`, `/check`), answered in the kernel. A box is a folder on the
 // kernel's volume (its env file, its out folder, its record) and a Job-name prefix; each attempt of it is one Kubernetes Job
 // (job.ts), run by follow.ts as the detached process jobs.ts and checkbox.ts already follow. The pod's files come and go
-// through files.ts. A session's standing box and the owner's Claude login are refused: neither has a hosted form yet.
+// through files.ts. The owner's Claude login (the claude-box Deployment's folder on the volume) goes to a job as one more
+// root, read-write, and comes back with the commit; a session's standing box has no hosted form yet.
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -20,14 +21,16 @@ const FOLLOW = resolve(import.meta.dirname, "follow.ts");
 const repoRoot = resolve(import.meta.dirname, "../../..");
 const IDENTIFIER = /^[A-Z][A-Z0-9]*-\d+$/;
 /** A job's record of its box, beside its out folder: what each attempt's files are, and the repos its first attempt clones. */
-type BoxRecord = { workspace: string; state: string; engineDir: string; image: string; clones: string[] };
+type BoxRecord = { workspace: string; state: string; engineDir: string; image: string; clones: string[]; claudeLogin?: true };
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
 const recordOf = (outDir: string) => join(dirname(outDir), "box.json");
 const readRecord = (outDir: string) => JSON.parse(readFileSync(recordOf(outDir), "utf8")) as BoxRecord;
 
-export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, product = repoRoot }: {
+export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, product = repoRoot, claudeLoginDir, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms)) }: {
   cluster: Cluster; kube: Kube; cfg: SandboxConfig; secret: (name: string) => string;
   log?: (msg: string, f?: Record<string, unknown>) => void; product?: string;
+  /** The login folder on the volume (CLAUDE_CONFIG_DIR in the claude-box Deployment, which mounts its parent). */
+  claudeLoginDir: string; sleep?: (ms: number) => Promise<unknown>;
 }) {
   const runsDir = join(cfg.boxDir, "runs");
   const api = inCluster() ? `https://${process.env.KUBERNETES_SERVICE_HOST}:${process.env.KUBERNETES_SERVICE_PORT || 443}` : process.env.AIDENHQ_KUBE_API;
@@ -73,19 +76,21 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
 
   const call = async (route: string, b: Record<string, any>): Promise<Record<string, unknown>> => {
     if (route === "/job") {
-      if (b.standing === true || b.claudeLogin === true) throw fail(400, "a session's standing box and the owner's Claude login have no hosted form yet");
+      if (b.standing === true) throw fail(400, "a session's standing box has no hosted form yet");
       if (typeof b.job !== "string" || !b.job || typeof b.identifier !== "string" || !IDENTIFIER.test(b.identifier)) throw fail(400, "the kernel sends the job and its task's identifier");
       if (typeof b.token !== "string" || !b.token.startsWith("ahqj_")) throw fail(400, "the kernel sends the job's token");
       const entry = readEngines(cfg)[String(b.engine)];
       if (entry?.state !== "task") throw fail(400, `engine ${b.engine} keeps no per-task home, which a hosted job needs`);
-      const engineDir = engineFolder(String(b.engine), entry, { product, ...(cfg.instanceDir ? { instance: cfg.instanceDir } : {}), ...(cfg.sourcesDir ? { sources: cfg.sourcesDir } : {}) }, false);
+      const claudeLogin = b.claudeLogin === true;
+      const engineDir = engineFolder(String(b.engine), entry, { product, ...(cfg.instanceDir ? { instance: cfg.instanceDir } : {}), ...(cfg.sourcesDir ? { sources: cfg.sourcesDir } : {}) }, claudeLogin);
+      if (claudeLogin && !existsSync(join(claudeLoginDir, ".credentials.json"))) throw fail(409, "Claude isn't signed in on this server (the model step)");
       const container = jobName("job", b.job, 0).replace(/-0$/, "");
       const dir = join(cfg.boxDir, container), outDir = join(dir, "out"), envFile = join(dir, "env");
       mkdirSync(join(dir, "hooks"), { recursive: true, mode: 0o700 });
       mkdirSync(outDir, { recursive: true, mode: 0o700 });
       writeFileSync(join(dir, "hooks", "commit-msg"), COMMIT_MSG_HOOK, { mode: 0o755 });
       writeFileSync(envFile, jobEnvFile({ token: b.token, mcp: b.mcp, gatewayUrl: cluster.boxUrl, identity: b.identity }), { mode: 0o600 });
-      writeFileSync(recordOf(outDir), JSON.stringify({ workspace: b.workspace, state: b.state, engineDir, image: image(b.image), clones: [] } satisfies BoxRecord), { mode: 0o600 });
+      writeFileSync(recordOf(outDir), JSON.stringify({ workspace: b.workspace, state: b.state, engineDir, image: image(b.image), clones: [], ...(claudeLogin ? { claudeLogin: true as const } : {}) } satisfies BoxRecord), { mode: 0o600 });
       // `stateIn`: the engine home as the pod mounts it (a code-mode engine's tool files go there, boxes.ts).
       return { container, envFile, outDir, kube: true, stateIn: "/codex-home" };
     }
@@ -100,6 +105,20 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
       if (b.claudeLogin !== undefined) throw fail(400, "a check box never gets the Claude login");
       image(b.image);
       return { container: jobName("check", `${b.check}-${randomBytes(3).toString("hex")}`, basename(String(b.out)).replace(/^out-?/, "") || "0") };
+    }
+    if (route === "/claude/start") {
+      // The claude box is the chart's Deployment, at 0 replicas until the owner signs in (or switches back to) Claude.
+      mkdirSync(claudeLoginDir, { recursive: true, mode: 0o700 });
+      const path = `/apis/apps/v1/namespaces/${cluster.namespace}/deployments/claude-box`;
+      const up = await kube.request("PATCH", path, { spec: { replicas: 1 } }, "application/merge-patch+json");
+      if (up.status === 404) throw fail(501, "this release has no claude box (the chart's images.computer-agent-base)");
+      if (up.status >= 300) throw fail(503, `starting the claude box: ${up.status}`);
+      for (let n = 0; n < 60; n++) {
+        const d = await kube.request<{ status?: { replicas?: number; readyReplicas?: number } }>("GET", path);
+        if (d.status === 200 && d.json.status?.replicas === 1 && d.json.status.readyReplicas === 1) return { box: "claude-box", state: "started" };
+        await sleep(2000);
+      }
+      throw fail(503, "the claude box isn't ready yet; ask again");
     }
     throw fail(404, `no route ${route}`);
   };
@@ -120,6 +139,8 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
           { name: "aidenhq-out", dir: box.outDir, at: "/aidenhq-out", out: false },
           { name: "engine", dir: rec.engineDir, at: "/opt/aidenhq/engine", out: false, ro: true, exclude: ["node_modules", "dist"] },
           { name: "hooks", dir: join(dirname(box.outDir), "hooks"), at: "/opt/aidenhq/hooks", out: false, ro: true },
+          // Claude Code rewrites the login when it refreshes it: it comes back with the commit like the engine home.
+          ...(rec.claudeLogin ? [{ name: "claude-login", dir: claudeLoginDir, at: "/claude-login", out: true }] : []),
         ],
         events: join(run.jobDir, "events.jsonl"), eventsIn: `${at}/events.jsonl`, clones: rec.clones, log: run.log, // every attempt: `aidenhq clone --keep` keeps a clone a committed workspace already has
         resources: { cpu: "250m", memory: "1Gi", memoryLimit: "6Gi" },

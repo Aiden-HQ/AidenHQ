@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Idempotently provisions Paperclip from config/paperclip.yaml. Env: PAPERCLIP_URL/EMAIL/PASSWORD/NAME, AIDENHQ_ENV_FILE, AIDENHQ_SKIP_RESTART=1, AIDENHQ_PAPERCLIP_CONFIG. Secrets go to AIDENHQ_SECRETS_DIR (0600), never printed.
+// Idempotently provisions Paperclip from config/paperclip.yaml. Env: PAPERCLIP_URL/EMAIL/PASSWORD/NAME, AIDENHQ_ENV_FILE, AIDENHQ_PAPERCLIP_CONFIG. Secrets go to AIDENHQ_SECRETS_DIR (0600), never printed.
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -462,13 +462,21 @@ function writeGrants(agents: Record<string, Obj>, reviewLogs: Record<string, str
   step(`Wrote the grants table (${Object.keys(table.agents).length} agents)`);
 }
 
-function restartOpsMcp() {
-  if (env("AIDENHQ_SKIP_RESTART") === "1") return;
+async function restartOpsMcp() {
   try {
+    if (env("AIDENHQ_RUNTIME") === "kubernetes") {
+      // Hosted: the new key is in the vault only; it reaches the pod through the runtime Secret, then the Deployment rolls.
+      const [{ kubeClient }, { kubeRestart }, { syncRuntime }] = await Promise.all([import("../kernel/src/kube/client.ts"), import("../kernel/src/kube/apply.ts"), import("../kernel/src/kube/secrets.ts")]);
+      const kube = kubeClient();
+      const sync = () => syncRuntime({ kube, namespace: env("AIDENHQ_NAMESPACE"), name: env("AIDENHQ_RUNTIME_SECRET"), dir: secretsDir, staticKeys: JSON.parse(env("AIDENHQ_STATIC_KEYS", "[]")) });
+      await kubeRestart({ kube, namespace: env("AIDENHQ_NAMESPACE"), sync })(["meetings-ops-mcp"]);
+      step("Restarted ops-mcp to pick up the new key/config");
+      return;
+    }
     execFileSync("docker", ["compose", "up", "-d", "--no-deps", "--force-recreate", "meetings-ops-mcp"], { cwd: repo, stdio: "ignore", env: { ...process.env, ...dotenv } });
     step("Restarted ops-mcp to pick up the new key/config");
-  } catch {
-    console.warn("  warning: could not restart ops-mcp; run `docker compose up -d --force-recreate ops-mcp`");
+  } catch (e) {
+    console.warn(`  warning: could not restart ops-mcp (${(e as Error).message}); restart the meetings-ops-mcp service`);
   }
 }
 
@@ -511,7 +519,7 @@ const keyChanged = opsAgent ? await ensureOpsKey(opsAgent) : false;
 if (isWork) await ensureAgentKeys({ api, agents, secretsDir, baseUrl, step });
 if (isWork) await ensureLaneConfig(agents, chatTasks); // the fast chat lane serves the work company only (phase 1)
 const cfgChanged = isWork ? updateSystemYaml(company.id) : false;
-if (opsAgent && (keyChanged || cfgChanged)) restartOpsMcp(); // ops-mcp exists only with the meetings module
+if (opsAgent && (keyChanged || cfgChanged)) await restartOpsMcp(); // ops-mcp exists only with the meetings module
 writeCatalog();
 lap("keys");
 await ensureRoutines(company.id, agents); // writes each routine's key into the grants table before its triggers

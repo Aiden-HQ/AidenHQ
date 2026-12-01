@@ -15,6 +15,10 @@ export type Kube = {
   apply(obj: KubeObject): Promise<KubeObject>;
   /** A delete that is a no-op when the object is gone; `uid` makes it touch only that object (a precondition). */
   remove(path: string, o?: { uid?: string }): Promise<void>;
+  /** A command in a pod's container (the exec subresource over a WebSocket, channel protocol v5): `stdin` is piped in and closed
+   * at its end, the output goes to `out`/`err` as it comes, and the command's exit code is the answer. Node's WebSocket trusts
+   * the cluster CA only through NODE_EXTRA_CA_CERTS (kube/exec.ts sets it for its own process). */
+  exec(ns: string, pod: string, container: string, argv: string[], o?: { stdin?: Readable; out?: (b: Buffer) => void; err?: (b: Buffer) => void; timeoutMs?: number }): Promise<number>;
 };
 
 const SA = "/var/run/secrets/kubernetes.io/serviceaccount";
@@ -65,6 +69,33 @@ export function kubeClient({ base = process.env.AIDENHQ_KUBE_API || `https://${p
       const r = await request("DELETE", path, { kind: "DeleteOptions", apiVersion: "v1", propagationPolicy: "Background", ...(o.uid ? { preconditions: { uid: o.uid } } : {}) });
       // 404: already gone; 409: the precondition failed, so the name is another object's now, which is never ours to delete.
       if (r.status >= 300 && r.status !== 404 && r.status !== 409) throw fail(`DELETE ${path}`, r);
+    },
+    exec(ns, pod, container, argv, o = {}) {
+      const q = new URLSearchParams([["container", container], ...argv.map((a) => ["command", a]), ["stdout", "1"], ["stderr", "1"], ...(o.stdin ? [["stdin", "1"]] : [])]);
+      const t = token();
+      const ws = new WebSocket(`${tls ? "wss" : "ws"}://${url.host}/api/v1/namespaces/${ns}/pods/${pod}/exec?${q}`, ["v5.channel.k8s.io", ...(t ? [`base64url.bearer.authorization.k8s.io.${Buffer.from(t).toString("base64url")}`] : [])]);
+      ws.binaryType = "arraybuffer";
+      return new Promise<number>((ok, no) => {
+        let code: number | undefined;
+        const timer = o.timeoutMs ? setTimeout(() => (no(new Error(`exec in ${pod} timed out`)), ws.close()), o.timeoutMs) : undefined;
+        ws.onopen = () => {
+          o.stdin?.on("data", (d: Buffer) => ws.send(Buffer.concat([Buffer.from([0]), d])));
+          o.stdin?.on("end", () => ws.send(Buffer.from([255, 0]))); // v5: close the stdin channel
+        };
+        ws.onmessage = (m) => {
+          const b = Buffer.from(m.data as ArrayBuffer);
+          if (b[0] === 1) o.out?.(b.subarray(1));
+          else if (b[0] === 2) o.err?.(b.subarray(1));
+          else if (b[0] === 3) {
+            const st = JSON.parse(b.subarray(1).toString() || "{}");
+            const exit = st.details?.causes?.find((c: { reason?: string }) => c.reason === "ExitCode")?.message;
+            code = st.status === "Success" ? 0 : Number(exit) || 1;
+            if (exit === undefined && st.status !== "Success") o.err?.(Buffer.from(`${st.message ?? "exec failed"}\n`));
+          }
+        };
+        ws.onerror = () => { clearTimeout(timer); no(new Error(`exec in ${pod}: the connection to the Kubernetes API failed`)); };
+        ws.onclose = () => { clearTimeout(timer); code === undefined ? no(new Error(`exec in ${pod}: the connection closed before the command ended`)) : ok(code); };
+      });
     },
   };
 }

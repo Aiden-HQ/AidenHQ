@@ -18,6 +18,13 @@ rules:
   - apiGroups: ["batch"]
     resources: [cronjobs]
     verbs: [get, list, watch, create, update, patch, delete]
+  # kube/exec.ts: `docker exec` into Paperclip (the run prune) and the claude box.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [create]
   - apiGroups: [""]
     resources: [secrets]
     resourceNames:

@@ -78,9 +78,22 @@ only empty folders.
 - **The box listener** admits the jobs namespace (NetworkPolicy) and passes on only what the self-hosted launcher's gateway
   did: the model gateway, the tool proxy, write records and job tools on the job's token, plus the files routes.
 
-Not hosted yet: a session's standing box, the owner's Claude login in a job, `repo-checkout` (`POST /repo` answers 501),
-live input into a running job (comments wait for the next turn), and a clone refusal as a prompt note (the pod logs it
-instead).
+- **Exec** (`kernel/src/kube/exec.ts`): `docker exec` for a hosted kernel, as a small tool over the pod exec API
+  (`Kube.exec`, a WebSocket; the Role's `pods` get/list and `pods/exec` create). `node exec.ts [-i] [-e K=V]… <component> <argv…>`
+  picks a Ready pod of this instance by its component label and exits with the command's code; `kubeRun` is `spawn("docker",
+  ["exec", …])` with it swapped in, so callers keep a real ChildProcess. Retention's Paperclip prune and the sign-in's box
+  commands use it (`AIDENHQ_PAPERCLIP_CONTAINER=paperclip`).
+- **The owner's Claude login** is opt-in. The chart's `claude-box` Deployment (image `images.computer-agent-base`) is at 0
+  replicas until the kernel's launcher answers `/claude/start` (the adapter asks it on loopback, `AIDENHQ_LAUNCHER_URL`) by
+  scaling it to 1 and waiting for Ready; it stays up after that (no stop yet), and a chart upgrade puts it back to 0, which the
+  adapter's next `claude` call starts again. Its login folder (`state/claude/login` on the volume, `CLAUDE_CONFIG_DIR`) goes to an
+  engine-claude job as one more root at `/claude-login` and comes back with the commit like the engine home; a check never
+  gets it. A run that doesn't commit leaves the login as it was, so a refresh it made (Claude rotates the refresh token) is
+  lost with it, and two jobs refreshing at once keep the last commit's.
+
+Not hosted yet: a session's standing box, `repo-checkout` (`POST /repo` answers 501),
+live input into a running job (comments wait for the next turn), and a clone refusal as a prompt note
+(the pod logs it instead).
 
 ## The chart's contract
 

@@ -152,7 +152,7 @@ async function main() {
     await applyAll(kube, applied);
     await available(kube, applied);
     const settings = (YAML.parse(readFileSync(join(instanceDir, "instance.yaml"), "utf8"))?.settings ?? {}) as Record<string, string>;
-    run("node", ["scripts/paperclip-setup.ts"], { PAPERCLIP_URL: env("PAPERCLIP_URL", "http://paperclip:3100"), PAPERCLIP_NAME: String(settings.owner_name ?? "Owner"), AIDENHQ_SKIP_RESTART: "1" });
+    run("node", ["scripts/paperclip-setup.ts"], { PAPERCLIP_URL: env("PAPERCLIP_URL", "http://paperclip:3100"), PAPERCLIP_NAME: String(settings.owner_name ?? "Owner") });
     await sync();
     // This generation's config, kept beside its objects: a later failed apply restores both together.
     cpSync(realpathSync(join(repo, "config")), join(stateDir, "gens", String(n), "config"), { recursive: true });
