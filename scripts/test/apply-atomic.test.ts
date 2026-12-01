@@ -918,6 +918,7 @@ const reverted = (w) => {
   assert.deepEqual(g.map((x) => [x.n, x.health]), [[1, "good"], [2, "good"], [3, "failed"], [4, "good"]]);
   assert.equal(g[2].reason, "the apply died mid-run");
   assert.ok(g[2].recovered_at);
+  assert.equal(g[2].log, w.d("state/apply-3.log"));
   assert.deepEqual([g[3].product, g[3].revert_of, g[3].lkg], [w.p1, 3, 2]);
   assert.equal(w.head("prod"), w.p1);
   w.revertedTo(w.p1);

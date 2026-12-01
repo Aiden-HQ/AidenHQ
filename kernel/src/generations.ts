@@ -2,7 +2,8 @@
 // and the Fleet Steward's `fleet_generation_status`: the current product pin and the last generations, so a fix that rolled back is
 // visible without the host. Read-only, and never a guess: a missing or unreadable file is an explicit error, not an empty list.
 import { execFile, execFileSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { hostOf } from "./codehost.ts";
 import { openFacts } from "./facts.ts";
@@ -11,16 +12,47 @@ export const GENERATIONS_KEPT = 20;
 
 export interface Generation {
   n: number | null; at: string | null; product: string | null; health: string | null; reason: string | null; log: string | null;
+  log_tail: string | null;
   revert_of: number | null; lkg: number | null; data_versions: Record<string, number> | null; reclaimed_bytes: number | null;
+}
+
+/** The most of a failed generation's log that is read: the last 100 lines or 8 KiB, whichever is smaller. */
+const TAIL_BYTES = 8 * 1024, TAIL_LINES = 100;
+/**
+ * The bounded tail of a failed generation's log (`apply-<n>.log` beside the generations file, named from `n` so a ledger row's
+ * own path is never followed): at most the last 100 lines or 8 KiB. A missing or unreadable file, or a row without a usable `n`,
+ * is null, and nothing here throws.
+ */
+function logTail(dir: string, n: number | null): string | null {
+  if (n === null || !Number.isInteger(n) || n < 0) return null;
+  let fd: number | undefined;
+  try {
+    fd = openSync(join(dir, `apply-${n}.log`), "r");
+    const size = fstatSync(fd).size, start = Math.max(0, size - TAIL_BYTES);
+    const buf = Buffer.alloc(size - start);
+    const got = readSync(fd, buf, 0, buf.length, start);
+    const lines = buf.subarray(0, got).toString("utf8").split("\n");
+    if (lines.at(-1) === "") lines.pop(); // a trailing newline does not start a line
+    return lines.slice(-TAIL_LINES).join("\n");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* already closed */ } }
+  }
 }
 
 const num = (v: unknown) => (typeof v === "number" ? v : null);
 const str = (v: unknown) => (typeof v === "string" ? v : null);
-const one = (r: Record<string, unknown>): Generation => ({
-  n: num(r.n), at: str(r.at), product: str(r.product), health: str(r.health), reason: str(r.reason), log: str(r.log),
-  revert_of: num(r.revert_of), lkg: num(r.lkg), data_versions: r.data_versions && typeof r.data_versions === "object" ? (r.data_versions as Record<string, number>) : null,
-  reclaimed_bytes: num(r.reclaimed_bytes),
-});
+/** One ledger row. `dir` is where a failed generation's log sits; without it (the deploy facts never need the text) no tail is read. */
+const one = (r: Record<string, unknown>, dir?: string): Generation => {
+  const n = num(r.n), health = str(r.health);
+  return {
+    n, at: str(r.at), product: str(r.product), health, reason: str(r.reason), log: str(r.log),
+    log_tail: health === "failed" && dir !== undefined ? logTail(dir, n) : null,
+    revert_of: num(r.revert_of), lkg: num(r.lkg), data_versions: r.data_versions && typeof r.data_versions === "object" ? (r.data_versions as Record<string, number>) : null,
+    reclaimed_bytes: num(r.reclaimed_bytes),
+  };
+};
 
 /** `pin`: the product commit of the newest generation that got past validation (a refused apply switched nothing). */
 export function fleetGenerations(file: string): { pin: string | null; generations: Generation[] } | { error: string } {
@@ -36,7 +68,9 @@ export function fleetGenerations(file: string): { pin: string | null; generation
   } catch (err) {
     return { error: `${file} is not JSON lines: ${String(err).slice(0, 200)}` };
   }
-  return { pin: rows.slice().reverse().map(one).find((g) => g.health !== "refused")?.product ?? null, generations: rows.slice(-GENERATIONS_KEPT).reverse().map(one) };
+  const dir = dirname(file);
+  const pin = rows.slice().reverse().find((r) => str(r.health) !== "refused")?.product;
+  return { pin: str(pin), generations: rows.slice(-GENERATIONS_KEPT).reverse().map((r) => one(r, dir)) };
 }
 
 /** The product checkout's GitHub repo (owner/name, lowercase) from its origin, or undefined. */
