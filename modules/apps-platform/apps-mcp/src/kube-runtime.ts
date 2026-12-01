@@ -29,6 +29,8 @@ export interface KubeRuntimeOptions {
   appsData: string;
   /** Render each app's CiliumNetworkPolicy (the chart's networkPolicies.enabled); off, the platform owns isolation. */
   cilium?: boolean;
+  /** Each app's HTTPRoute: its door host (`{app}` in `host`) to the gate, on `gateway` (`<namespace>/<name>`). */
+  route?: { host: string; gateway: string };
   /** apps-mcp's own image: the identity gate's scan container (scan). */
   scanImage?: string;
   /** The runtime class an `untrusted` app runs under (gVisor). */
@@ -150,6 +152,12 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
     out.push({ apiVersion: "batch/v1", kind: "Job", metadata: { name: `${dns(`app-${app.name}-${n}-${sha.slice(0, 8)}`, 62 - (o.run ?? "").length)}-${o.run ?? ""}`.replace(/-$/, ""), namespace: ns, labels: { ...labels, [LABEL.oneShot]: "1" } }, spec: { backoffLimit: 0, ttlSecondsAfterFinished: 86400, template: { metadata: { ...t.metadata, labels: { ...t.metadata.labels, [LABEL.oneShot]: "1" } }, spec: { ...t.spec, restartPolicy: "Never" } } } });
   }
   const peers = [{ matchLabels: { [LABEL.app]: app.name } }, ...["gate", "apps-mcp"].map((c) => ({ matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": c } })), ...nets.map((l) => ({ matchLabels: { [l]: "1" } }))];
+  // The app's door host to the gate (the gate signs people in). "--" parts the handle from the app name, so a name has none.
+  if (o.route && long.some(([, s]) => s.ports?.length)) {
+    if (app.name.includes("--")) throw new Error(`${app.name}: an app name with "--" has no door host on a hosted instance (the handle and the name part there): rename it`);
+    const [gwNs = "", gwName = ""] = o.route.gateway.split("/");
+    out.push({ apiVersion: "gateway.networking.k8s.io/v1", kind: "HTTPRoute", metadata: { name: deploymentOf(app), namespace: ns, labels }, spec: { parentRefs: [{ kind: "Gateway", name: gwName, namespace: gwNs }], hostnames: [o.route.host.replace("{app}", app.name)], rules: [{ matches: [{ path: { type: "PathPrefix", value: "/" } }], backendRefs: [{ name: "gate", port: 8080 }], timeouts: { request: "1h" } }] } });
+  }
   if (o.cilium) out.push({
     apiVersion: "cilium.io/v2", kind: "CiliumNetworkPolicy", metadata: { name: deploymentOf(app), namespace: ns, labels },
     spec: {
@@ -165,8 +173,8 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
   const ns = kube.namespace;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const sel = (l: Record<string, string>) => `labelSelector=${encodeURIComponent(Object.entries(l).map(([k, v]) => `${k}=${v}`).join(","))}`;
-  const list = async (kind: "Deployment" | "Service" | "Job" | "CiliumNetworkPolicy" | "Pod", l: Record<string, string>) => {
-    const api = kind === "Deployment" ? "apps/v1" : kind === "Job" ? "batch/v1" : kind === "CiliumNetworkPolicy" ? "cilium.io/v2" : "v1";
+  const list = async (kind: "Deployment" | "Service" | "Job" | "CiliumNetworkPolicy" | "HTTPRoute" | "Pod", l: Record<string, string>) => {
+    const api = kind === "Deployment" ? "apps/v1" : kind === "Job" ? "batch/v1" : kind === "CiliumNetworkPolicy" ? "cilium.io/v2" : kind === "HTTPRoute" ? "gateway.networking.k8s.io/v1" : "v1";
     const r = await kube.request<{ items?: any[] }>("GET", `${objectPath({ apiVersion: api, kind, metadata: { namespace: ns } }, false)}?${sel(l)}`);
     if (r.status !== 200) throw new Error(`listing ${kind}s: ${r.status}`);
     return { api, items: r.json.items ?? [] };
@@ -189,7 +197,7 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
     return r.out;
   };
   async function removeAll(app: { name: string }, keep: Set<string> = new Set()) {
-    for (const kind of ["Job", "Service", ...(o.cilium ? ["CiliumNetworkPolicy" as const] : []), "Deployment"] as const) {
+    for (const kind of ["Job", "Service", ...(o.cilium ? ["CiliumNetworkPolicy" as const] : []), ...(o.route ? ["HTTPRoute" as const] : []), "Deployment"] as const) {
       const { api, items } = await list(kind, { [LABEL.app]: app.name, [LABEL.managed]: "apps" });
       for (const x of items) if (!keep.has(`${kind}/${x.metadata.name}`)) await kube.remove(objectPath({ apiVersion: api, kind, metadata: { name: x.metadata.name, namespace: ns } }));
     }
@@ -205,7 +213,7 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
       await sleep(2000);
     }
   }
-  const opts = { cilium: o.cilium, instance: o.instance, claim: o.claim, root: o.root, appsData: o.appsData, untrustedClass: o.untrustedClass, namespace: ns };
+  const opts = { route: o.route, cilium: o.cilium, instance: o.instance, claim: o.claim, root: o.root, appsData: o.appsData, untrustedClass: o.untrustedClass, namespace: ns };
   return {
     kind: "kubernetes",
     async up(app, compose, sha) {

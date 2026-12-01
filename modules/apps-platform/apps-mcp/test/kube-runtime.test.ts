@@ -18,7 +18,7 @@ function fakeKube() {
     async request(method: string, path: string): Promise<any> {
       const sel = decodeURIComponent(/labelSelector=([^&]+)/.exec(path)?.[1] ?? "");
       if (method === "GET" && /\/pods\?/.test(path)) return { status: 200, json: { items: pods().filter((p) => matches(p.metadata.labels, sel)) } };
-      const kind = { deployments: "Deployment", services: "Service", jobs: "Job", ciliumnetworkpolicies: "CiliumNetworkPolicy" }[/\/(deployments|services|jobs|ciliumnetworkpolicies)/.exec(path)?.[1] ?? ""];
+      const kind = { deployments: "Deployment", services: "Service", jobs: "Job", ciliumnetworkpolicies: "CiliumNetworkPolicy", httproutes: "HTTPRoute" }[/\/(deployments|services|jobs|ciliumnetworkpolicies|httproutes)/.exec(path)?.[1] ?? ""];
       if (method === "GET" && path.includes("?")) return { status: 200, json: { items: [...objects.values()].filter((o) => o.kind === kind && matches(o.metadata.labels, sel)) } };
       if (method === "GET") { const o = objects.get(`${kind}/${path.split("/").pop()}`); return o ? { status: 200, json: o } : { status: 404, json: {} }; }
       return { status: 200, json: {} };
@@ -35,7 +35,7 @@ it("deploys, runs on the live revision, and rolls a bad deploy back", async () =
   const root = mkdtempSync(`${tmpdir()}/vol-`), src = mkdtempSync(`${tmpdir()}/src-`);
   writeFileSync(`${src}/compose.yaml`, "services: {}\n");
   const { kube, objects, execs } = fakeKube();
-  const rt = kubeRuntime({ kube, cilium: true, instance: "acme", claim: "data", root, appsData: `${root}/data/apps`, sleep: async () => {} });
+  const rt = kubeRuntime({ kube, cilium: true, route: { host: "aidenapp-acme--{app}.example.com", gateway: "gateways/edge" }, instance: "acme", claim: "data", root, appsData: `${root}/data/apps`, sleep: async () => {} });
   const sha = () => objects.get("Deployment/app-demo")?.spec.template.metadata.labels["aidenhq.ai/app-sha"];
   const store = openStore(":memory:");
   let out = "", now = 0;
@@ -53,6 +53,7 @@ it("deploys, runs on the live revision, and rolls a bad deploy back", async () =
   expect(pod.containers[0].volumeMounts.find((m: any) => m.mountPath === "/run/secrets/AIDENHQ_IDENTITY_KEYS")).toBeTruthy();
   expect(objects.get("Service/app-demo-web-1")!.spec.ports).toEqual([{ name: "p8080", port: 8080, targetPort: 8080 }]);
   expect(objects.has("CiliumNetworkPolicy/app-demo")).toBe(true);
+  expect(objects.get("HTTPRoute/app-demo")!.spec).toEqual({ parentRefs: [{ kind: "Gateway", name: "edge", namespace: "gateways" }], hostnames: ["aidenapp-acme--demo.example.com"], rules: [{ matches: [{ path: { type: "PathPrefix", value: "/" } }], backendRefs: [{ name: "gate", port: 8080 }], timeouts: { request: "1h" } }] });
   expect(rt.door(app, engine.compose(app))).toBe("app-demo-web-1:8080");
 
   expect(await engine.run(app, { script: "migrate", service: "web", sha: "v1", timeoutMs: 60_000 })).toMatchObject({ ok: true, output: "migrated\n" });

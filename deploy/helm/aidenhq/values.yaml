@@ -53,10 +53,12 @@ extraLabels: {}
 # The namespace the platform's ingress (an HTTPRoute's gateway) runs in: it alone reaches the gate (8080) and slack-live (8089).
 ingress:
   namespaceSelector: {}
-# Agent-built apps' doors: one host per app, `{app}` in it (e.g. aidenapp-<handle>-{app}.example.tools); empty: no app doors.
-# The platform routes each such host to gate:http.
+# Agent-built apps' doors: one host per app, `{app}` in it. Empty: aidenapp-<handle>--{app}.<rest> when the domain is
+# aiden-<handle>.<rest>, else no app doors.
 apps:
   host: ""
+  # The Gateway apps-mcp attaches each app's HTTPRoute to (its host → gate:http); empty name: no routes (the platform routes).
+  gateway: { name: "", namespace: "" }
 # The chart's own CiliumNetworkPolicies (default-deny, then compose's edges) and the ones the kernel and apps-mcp render for
 # module services and apps. false: the platform owns isolation (e.g. a clusterwide policy keyed on the labels in hosted.md).
 networkPolicies:

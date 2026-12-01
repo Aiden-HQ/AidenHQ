@@ -31,6 +31,10 @@ spec:
             - { name: AIDENHQ_NAMESPACE, value: {{ .Release.Namespace | quote }} }
             - { name: AIDENHQ_INSTANCE, value: {{ .Release.Name | quote }} }
             - { name: AIDENHQ_CLAIM, value: data }
+            - { name: AIDENHQ_APPS_HOST, value: {{ include "aidenhq.appsHost" . | quote }} }
+            {{- with .Values.apps.gateway.name }}
+            - { name: AIDENHQ_APPS_GATEWAY, value: "{{ $.Values.apps.gateway.namespace | default $.Release.Namespace }}/{{ . }}" }
+            {{- end }}
             # Its own image: the identity gate reads an app pod's sockets from an ephemeral container of it.
             - { name: AIDENHQ_SCAN_IMAGE, value: {{ index .Values.images "apps-mcp" | quote }} }
             - { name: AIDENHQ_CILIUM_POLICIES, value: {{ ternary "true" "" .Values.networkPolicies.enabled | quote }} }

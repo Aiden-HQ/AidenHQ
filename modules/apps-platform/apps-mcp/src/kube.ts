@@ -18,7 +18,7 @@ export interface Kube {
 }
 
 const SA = "/var/run/secrets/kubernetes.io/serviceaccount";
-const PLURAL: Record<string, string> = { Deployment: "deployments", Service: "services", Job: "jobs", CiliumNetworkPolicy: "ciliumnetworkpolicies", Pod: "pods" };
+const PLURAL: Record<string, string> = { Deployment: "deployments", Service: "services", Job: "jobs", CiliumNetworkPolicy: "ciliumnetworkpolicies", HTTPRoute: "httproutes", Pod: "pods" };
 export function objectPath(o: { apiVersion: string; kind: string; metadata: { name?: string; namespace?: string } }, named = true) {
   const plural = PLURAL[o.kind] ?? (() => { throw new Error(`no REST path for kind ${o.kind}`); })();
   return `${o.apiVersion.includes("/") ? `/apis/${o.apiVersion}` : `/api/${o.apiVersion}`}/namespaces/${o.metadata.namespace}/${plural}${named ? `/${o.metadata.name}` : ""}`;

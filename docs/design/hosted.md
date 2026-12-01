@@ -57,9 +57,11 @@ instance's one ingress target; the platform's route sends the instance's host th
 - **The instance's host** passes through unchanged: the kernel admin listener's paths (`KERNEL_PATHS`: sign-in and OIDC, the
   owner pages, OAuth, `/healthz`, `/readyz`, `/v1/ops/*`, and `/auth/handoff` with `to`, the kernel's half of the board
   handoff) go to `kernel:3120`, everything else to `board:3121`. Both keep their own sign-in, as behind any front door.
-- **Each app's host** (`apps.host` with `{app}`, e.g. `aidenapp-<handle>-{app}.<domain>`) is its door: signed-in admins
-  only, as a local install's doors (docs/design/app-doors.md), proxied to the app's Service. A module service shared with no
-  host gets one the same way. The platform routes these hosts to `gate:http` too.
+- **Each app's host** (`apps.host` with `{app}`; empty, `aidenapp-<handle>--{app}.<rest>` for a domain `aiden-<handle>.<rest>`)
+  is its door: signed-in admins only, as a local install's doors (docs/design/app-doors.md), proxied to the app's Service. A
+  module service shared with no host gets one the same way. With `apps.gateway` set, apps-mcp creates each app's
+  `HTTPRoute` `app-<app>` (label `aidenhq.ai/app`) on that Gateway: its host, `PathPrefix /` to `gate:8080`, a one-hour
+  request timeout; removed with the app. `--` parts the handle from the app name, so neither may contain one (both refused).
 
 ## Apps
 
@@ -169,7 +171,7 @@ live input into a running job (comments wait for the next turn), and a clone ref
 | `image.repository`, `image.tag` | The kernel image (`kernel/Dockerfile`); a `sha256:` tag is used as a digest. |
 | `images` | `name → repository@sha256:…` for every other image (`board`, `gate`, `apps-mcp`, `<module>-<service>`, `remote-mcp`, `computer-*`, `paperclip`). |
 | `domain`, `owner.email`, `owner.oidc.{issuer,subject}`, `oidc.clientId` | The instance's host and its one owner. |
-| `apps.host` | Each app's door host, with `{app}` in it (`AIDENHQ_APPS_HOST`); empty: no app doors. The platform routes these hosts to `gate:http`. |
+| `apps.host`, `apps.gateway.{name,namespace}` | Each app's door host, with `{app}` in it (`AIDENHQ_APPS_HOST`; default `aidenapp-<handle>--{app}.<rest>` for a domain `aiden-<handle>.<rest>`), and the Gateway apps-mcp attaches each app's `HTTPRoute` to (empty name: the platform routes them). |
 | `secrets.static`, `secrets.staticKeys` | The externally made Secret and the vault names it holds (`oidc_client_secret`, `relay_key`, `gateway_key`, `ops_key`, `metrics_token`, the Slack app's, `primer_token`). |
 | `secrets.runtime`, `secrets.stateModules` | The kernel's Secret (made empty, kept across upgrades) and the per-module state Secrets (one per module that saves state through the kernel; the kernel may get and patch only these). |
 | `paused` | `AIDENHQ_PAUSED` for the kernel. |

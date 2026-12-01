@@ -264,6 +264,8 @@ function gatewayConfig(settings: Obj, { adminUrl, appsHost }: Door, moduleDoors:
   if (settings.edge) fail("settings.edge isn't used with exposure gateway: the platform's ingress is the instance's door");
   const host = (() => { try { return new URL(String(adminUrl)).hostname; } catch { return fail("exposure gateway needs AIDENHQ_ADMIN_URL, the instance's https address (the chart sets it)"); } })();
   if (appsHost !== undefined && appsHost !== "" && !/^[a-z0-9.-]*\{app\}[a-z0-9.-]*\.[a-z]{2,63}$/.test(appsHost)) fail("AIDENHQ_APPS_HOST must be a lowercase host name with {app} in it");
+  // `--` before {app} parts the handle from the app name: the handle itself never has one.
+  if (appsHost && appsHost.split("{app}")[0]!.replace(/--$/, "").includes("--")) fail("AIDENHQ_APPS_HOST: only the separator before {app} may be --");
   const hosts: Obj = {}, urls: Obj = {};
   for (const a of appsHost ? moduleDoors : []) {
     const h = appsHost!.replace("{app}", a.name);
