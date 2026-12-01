@@ -278,6 +278,25 @@ test("a fired range whose task is open but whose job ended is released; the next
   } finally { await r.done(); }
 });
 
+test("an ended, settled job whose retry wake is still armed keeps its range", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("z1"));
+    await r.events.wake();
+    const task = `task-${r.runs[0]!.key}`;
+    // Dispatch armed `retry.<job>` and acknowledged the ended job: the retry is still due, so releasing now would count a try
+    // and could skip unacknowledged events once RANGE_TRIES repeats.
+    r.job(task, "failed");
+    r.wake(task);
+    await r.events.sweep();
+    assert.equal(r.runs.length, 1, "an armed retry holds the range: a new run would compete with it");
+    r.kdb.prepare("UPDATE wakes SET state = 'done'").run();
+    await r.events.sweep();
+    assert.equal(r.runs.length, 2, "with the retry settled and no job, the range is released");
+  } finally { await r.done(); }
+});
+
 test("a run whose job acknowledged events and then ended is done, not offered again", async () => {
   const r = await rig();
   try {

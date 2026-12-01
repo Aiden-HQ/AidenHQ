@@ -536,8 +536,9 @@ export function createEvents(o: {
     /**
      * Each fired range whose run ended: Paperclip says its task is terminal (or gone), or kernel.db has no admitted/running job
      * for the task (a task left open after its run's job ended must not hold the range). A job the dispatcher hasn't acknowledged
-     * yet may still be retried, and a task it still holds a wake for (queued behind the computer pool, or a retry due) is still
-     * in flight; a task with no job row and no wake keeps its range until JOB_GRACE_MS, so releasing can't double-dispatch.
+     * yet may still be retried, and a wake it still holds for the task (queued behind the computer pool, or an armed retry it
+     * scheduled before acknowledging the job) keeps the range whichever branch; a task with no job row and no wake keeps its
+     * range until JOB_GRACE_MS, so releasing can't double-dispatch.
      * Then done when acknowledged through its tail; else its remainder is the reader's next range, a try counted only when the
      * run acknowledged nothing, and skipped at RANGE_TRIES. Then readers are synced and live ones woken.
      */
@@ -551,8 +552,9 @@ export function createEvents(o: {
           const taskEnded = read && (!st || ["done", "cancelled"].includes(st.status));
           const job = jobState(g.task!);
           // Ended only once the run's job is gone and the dispatcher has settled it (or, with no job row at all, once the grace
-          // has passed with no wake queued): a job still unacknowledged may yet be retried, which would compete for these events.
-          const runEnded = job.seen ? !job.live && job.settled : !job.pending && now() - g.at >= JOB_GRACE_MS;
+          // has passed), and no wake for the task is still queued: an unacknowledged job or an armed retry would compete for
+          // these events, and a retry the dispatcher scheduled before acknowledging the job is exactly such a pending wake.
+          const runEnded = !job.pending && (job.seen ? !job.live && job.settled : now() - g.at >= JOB_GRACE_MS);
           if (!taskEnded && !runEnded) continue;
           // The awaits above may have overlapped a cancel or a scheduled run rebinding the range: decide on the row as it is now,
           // and only while it is still this task's fired range.
