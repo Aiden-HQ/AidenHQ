@@ -108,7 +108,8 @@ Name the issue `owner/name#number` everywhere: issue numbers repeat across repos
    `github_issue_state` note on a closed issue patches its close reason, so it can overwrite a `not_planned` close), and is
    unresolved until its state shows a close as above. An issue still open
    after its PR merged means the PR lacked the `Fixes` line (unless it is a bundle, whose PR says `Refs`: comment the
-   `Fixed by` line, take the fix label off and leave it open on its decision): close it `completed` with a `note` carrying that line, unless
+   `Fixed by` line, take the fix label off and leave it open on its decision, unless that decision has since been decided,
+   in which case it has nothing left to wait on and closes `completed` with that line): close it `completed` with a `note` carrying that line, unless
    it carries one of the repo's `protected_labels` (then the fixing PR and merge sha go in a comment and it stays open).
    When the write is refused and the state does not show the resolution, block on the upstream task that fixes the trust
    gate (the product bug filed for it), never on a manual relabel by the owner: a relabel by an agent records the owner as
@@ -203,10 +204,13 @@ trusted collaborator's words decide: the reporter's comments, and anyone else's,
 says, with its words as the approved scope, and take `needs-decision` off once it is decided:
 - **Build it as asked, or a variant it describes, or a setting toggle:** look for active work first (step 4 of "Each run: a
   labelled issue"), then brief an Engineer as "A build task" does, quoting the comment as the approved scope, and see the PR
-  through to its merge and the issue's close.
+  through to its merge. Where the issue is a bundle whose bug part is still unfixed (`fixes` off, so no fix task), the build
+  brief asks the PR to reference the issue with `Refs` and not close it: the merge takes `needs-decision` off nowhere and the
+  issue stays open on its bug diagnosis. Otherwise the PR closes the issue with `Fixes` as usual.
 - **By design, or not wanted:** take `needs-decision` off and comment `Not fixing: <the collaborator's reason>`. On an issue
-  with no fix label or open fix task, that is the repo's `invalid` action; a bundle keeps its fix label and open fix task,
-  so the bug part is still fixed.
+  whose report is only the declined change, with no fix label or open fix task, that is the repo's `invalid` action; a bundle
+  keeps its bug part open on its fix label and open fix task, or where `fixes` is off on its bug diagnosis, so it never takes
+  `invalid` and its bug part is still fixed.
 - **Unclear:** ask one question back on the issue, naming the options; the answer is a new comment and a new task.
 
 ## When a fix is out of scope
@@ -241,6 +245,7 @@ repo's `comment` or `label` action (issue open with that comment, fix label off)
 a bundle's bug part merged and cited with the fix label off and the issue open on its decision; or explicitly parked by the
 owner on the issue. GitHub's issue state is the evidence: the task comment carries `owner/name#number` with its URL, the resolution and
 the close's citation. A decision task is done when the comment's answer is carried out: the build merged and cited, the `invalid` verdict given
-under the repo's action, or the question posted. A triage run is done when each issue it considered has one verdict line; a new issue's run when the
+under the repo's action, the `Not fixing: <reason>` comment of a declined change (the bug part of a bundle stays open on
+its own diagnosis), or the question posted. A triage run is done when each issue it considered has one verdict line; a new issue's run when the
 task comment names it as `owner/name#number`; a run carrying a security handoff only when that report has reached Security
 Watch. End with `task_finish` once the condition holds, or `task_block` (`blocked_by`) naming exactly what you wait on.
