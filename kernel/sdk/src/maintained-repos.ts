@@ -1,7 +1,7 @@
 // `maintainer_repos`, the Maintainer's own repo list (issues only; PRs are Ship's): the compiled setting parsed once for github-mcp and the Maintainer page. Each entry's duties are opt-in.
 export const AGENT_FIX = "agent-fix";
-// Fixed feature-flow labels (not per-repo): a feature request awaiting the owner's word, and the owner's word that it may be built. Trust is a collaborator's role (maintainer.ts); the owner's login is an admin.
-export const FEATURE_LABEL = "feature-request";
+// Fixed decision-flow labels (not per-repo): an issue asking for new or changed behaviour that waits on a trusted collaborator's decision, and that collaborator's word that it may be built as written. Trust is a collaborator's role (maintainer.ts); the owner's login is an admin.
+export const DECISION_LABEL = "needs-decision";
 export const BUILD_LABEL = "agent-build";
 // Roles that may vouch for a label: fixed in code, never wider than write; a repo's `trusted` picks from it (default admin, maintain).
 export const TRUST_ROLES = ["admin", "maintain", "write"] as const;
@@ -39,7 +39,7 @@ export interface MaintainedRepo {
   security_prs: boolean;
   /** Whether unlabelled issues are triaged: no, each new one, or each new one and the backlog (default new). */
   triage: (typeof TRIAGE)[number];
-  /** Triage feature requests, and build the ones carrying BUILD_LABEL (default off). */
+  /** Label issues asking for new or changed behaviour DECISION_LABEL, and act on a trusted collaborator's decision: BUILD_LABEL or a comment (default off). */
   features: boolean;
   /** What each verdict does (default label for all three). */
   actions: Record<(typeof VERDICTS)[number], (typeof ACTIONS)[number]>;
@@ -82,7 +82,7 @@ export function parseRepos(raw: string): MaintainedRepo[] {
     seen.add(key);
     const fix_label = e.fix_label === undefined ? AGENT_FIX : String(e.fix_label);
     if (!/^[A-Za-z0-9][A-Za-z0-9 ._:-]{0,49}$/.test(fix_label)) throw new Error(`${where}: fix_label must be 1-50 letters, digits, spaces or ._:-`);
-    if ([...Object.values(VERDICT_LABELS), FEATURE_LABEL, BUILD_LABEL].includes(fix_label.toLowerCase())) throw new Error(`${where}: fix_label ${fix_label} is a label the Maintainer uses for something else`);
+    if ([...Object.values(VERDICT_LABELS), DECISION_LABEL, BUILD_LABEL].includes(fix_label.toLowerCase())) throw new Error(`${where}: fix_label ${fix_label} is a label the Maintainer uses for something else`);
     const trusted = e.trusted === undefined ? DEFAULT_TRUSTED : e.trusted;
     if (!Array.isArray(trusted) || !trusted.length || trusted.some((r) => !(TRUST_ROLES as readonly string[]).includes(r)))
       throw new Error(`${where}: trusted must be one or more of ${TRUST_ROLES.join(", ")}`);
