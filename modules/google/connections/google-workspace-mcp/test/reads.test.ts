@@ -370,14 +370,19 @@ describe("drive_read_file", () => {
       return new Response(original);
     }) as typeof fetch;
     const w = ws(impl);
-    let offset = 0;
-    let text = "";
-    for (;;) {
-      const r = (await w.readFile("F2", 7, offset)) as { text: string; truncated: boolean; next_offset?: number };
-      text += r.text;
-      if (!r.truncated) break;
-      offset = r.next_offset!;
+    for (const size of [7, 1]) {
+      let offset = 0;
+      let text = "";
+      for (let pages = 0; ; pages++) {
+        // A page too small for one character still moves on: one pair is two units, so a page never repeats.
+        expect(pages).toBeLessThan(20_000);
+        const r = (await w.readFile("F2", size, offset)) as { text: string; truncated: boolean; next_offset?: number };
+        text += r.text;
+        if (!r.truncated) break;
+        expect(r.next_offset!).toBeGreaterThan(offset);
+        offset = r.next_offset!;
+      }
+      expect(text).toBe(original);
     }
-    expect(text).toBe(original);
   });
 });

@@ -892,19 +892,21 @@ export function docBlocks(content: DocsStructural[] = []): { markdown: string; p
 }
 
 /**
- * One page of `text` from `offset`: at most `maxChars` characters, never splitting a surrogate pair (a boundary moves back
- * to the pair's start), so concatenating the pages with `next_offset` rebuilds the text exactly.
+ * One page of `text` from `offset`: at most `maxChars` characters, never splitting a surrogate pair (a page too small to
+ * hold one takes the whole pair instead), so concatenating the pages with `next_offset` rebuilds the text exactly and every
+ * page advances.
  */
 export function pageText(text: string, offset: number, maxChars: number): { text: string; truncated: boolean; next_offset?: number } {
-  let start = Math.min(offset, text.length);
-  if (start > 0 && start < text.length && isLow(text.charCodeAt(start)) && isHigh(text.charCodeAt(start - 1))) start--;
+  let start = Math.min(Math.max(0, Math.floor(offset)), text.length);
+  // A caller's offset inside a pair moves forward to the pair's end: a page never starts on half a character.
+  if (start > 0 && start < text.length && isLow(text.charCodeAt(start)) && isHigh(text.charCodeAt(start - 1))) start++;
   const limit = Math.max(1, Math.floor(maxChars));
   let end = Math.min(text.length, start + limit);
   if (end < text.length && isHigh(text.charCodeAt(end - 1)) && isLow(text.charCodeAt(end))) end--;
-  if (end <= start) end = Math.min(text.length, start + 1);
-  const page = text.slice(start, end);
+  // Too small for even one pair: take the whole pair, so the next page starts after it.
+  if (end <= start) end = Math.min(text.length, start + 2);
   const more = end < text.length;
-  return { text: page, truncated: more, ...(more ? { next_offset: end } : {}) };
+  return { text: text.slice(start, end), truncated: more, ...(more ? { next_offset: end } : {}) };
 }
 
 const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
