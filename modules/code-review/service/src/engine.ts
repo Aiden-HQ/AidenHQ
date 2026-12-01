@@ -1426,9 +1426,18 @@ export function createEngine(d: EngineDeps) {
     const perm = await d.source.permission(cfg.repo, c.author);
     if (!WRITERS.has(perm)) return log("a review command from someone without write access: ignored", { repo: cfg.repo, pr: c.number, author: c.author.slice(0, 40), permission: perm });
     let row = prRow(cfg.repo, c.number);
+    // The row can lag a push the feed never delivered: an ask reviews the live head, never the stale one. The ask is this head's
+    // review, so `handled` moves with it and no push batch is queued beside it.
+    const live = row?.open ? await d.source.get(cfg.repo, c.number) : undefined;
+    if (live?.open && (live.head !== row!.head || live.base !== row!.base)) {
+      upsertPr(live);
+      await classifyPr(cfg, live);
+      run("UPDATE prs SET handled = ? WHERE repo = ? AND number = ?", live.head, live.repo, live.number);
+      row = prRow(cfg.repo, c.number);
+    }
     if (!row || !row.open) {
-      const p = await d.source.get(cfg.repo, c.number);
-      if (!p.open) return;
+      const p = live ?? await d.source.get(cfg.repo, c.number);
+      if (!p?.open) return;
       upsertPr(p);
       row = prRow(cfg.repo, c.number)!;
     }
@@ -1691,8 +1700,21 @@ export function createEngine(d: EngineDeps) {
     }
     if (now() - idleAt >= IDLE_MS) {
       idleAt = now();
-      // The tier comment too: one whose write failed is said again here.
-      for (const r of all<PrRow>("SELECT * FROM prs WHERE open = 1")) { const cfg = repos.get(r.repo); if (cfg) { decide(cfg, rowPr(r), r); void noteTier(rowPr(r)); } }
+      for (const r of all<PrRow>("SELECT * FROM prs WHERE open = 1")) {
+        const cfg = repos.get(r.repo);
+        if (!cfg) continue;
+        // Read the live PR once: a push the feed never delivered (a ship push through GitHub's API) otherwise leaves the row's head stale forever.
+        let p = rowPr(r);
+        try {
+          const live = await d.source.get(r.repo, r.number);
+          if (live && (live.head !== r.head || live.base !== r.base)) { await observe(cfg, live); p = live; }
+        } catch (e) {
+          // A failed read leaves the row as it is: the next idle pass asks again.
+          log("a pull request's live head not read; the idle pass asks again", { repo: r.repo, pr: r.number, err: String((e as Error).message).slice(0, 200) });
+        }
+        decide(cfg, p, prRow(r.repo, r.number) ?? r);
+        void noteTier(p);
+      }
     }
     await replies();
     for (const r of all<RunRow>("SELECT * FROM runs WHERE posted = 'pending' AND write_id IS NOT NULL")) await settle(r);
@@ -1955,7 +1977,11 @@ export function createEngine(d: EngineDeps) {
     if (t.state === "unwatched") return { ...wait({ code: "config", text: `${repo} isn't watched by code review${d.config().errors.length ? ` (the setting has errors: ${d.config().errors.join("; ").slice(0, 300)})` : ""}`, unblock: "watch it on the Reviews page, or fix settings.code_review" }), requires_review: false };
     const p = prRow(repo, n);
     if (!p) return wait({ code: "not_started", text: "the review hasn't started: code review hasn't seen this pull request yet", unblock: "it starts by itself within a minute or two" });
-    if (p.head !== head) return wait({ code: "moved", text: `code review sees the pull request at ${p.head.slice(0, 12)}, not ${head.slice(0, 12)}: the newer head is being reviewed`, unblock: "it resumes by itself once the head is reviewed" });
+    if (p.head !== head) {
+      // An active wait on a head the row hasn't seen: read the PR now rather than waiting for one more idle pass.
+      if (p.open && !again.has(`${repo}#${n}`)) again.set(`${repo}#${n}`, 0);
+      return wait({ code: "moved", text: `code review sees the pull request at ${p.head.slice(0, 12)}, not ${head.slice(0, 12)}: the newer head is being reviewed`, unblock: "it resumes by itself once the head is reviewed" });
+    }
     if (t.state === "pending") return wait({ code: "not_started", text: `classifying: the risk tier of ${head.slice(0, 7)} isn't read yet`, unblock: "it resumes by itself within a minute or two" });
     const cfg = t.c;
     const reasons: Reason[] = [];
