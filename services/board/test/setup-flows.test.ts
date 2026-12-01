@@ -68,7 +68,10 @@ describe("setup flows", () => {
     app = createApp({ paperclip, store, records: fakeRecords(), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", accounts, allowedHosts: ["localhost:3121"], mode: "lan", lan: { url: "https://192.0.2.10" }, google, signIns: [
         { id: "working", label: "Working", connect: "/working/connect", callback: "/working/callback", redirect: "loopback" as const, missing: "m", stopped: "s", fields: [], auth: { status: async () => ({ state: "ok" }), scopes: async () => undefined, offers: async () => false } as never },
         { id: "site", label: "Site", connect: "/site/connect", callback: "/site/callback", redirect: "loopback" as const, missing: "m", stopped: "s", fields: [{ secret: "site_url", label: "Site address", pattern: "^https://.+$" }], auth: { status: async () => ({ state: "missing", configured: false }), scopes: async () => undefined, offers: async () => false } as never },
-        ...["plain", "hub"].map((id) => ({ id, label: id, connect: `/${id}/connect`, callback: `/${id}/callback`, redirect: "loopback" as const, missing: "m", stopped: "s", fields: [], auth: { status: async () => ({ state: "missing" }), scopes: async () => null, offers: async () => false, start: async () => ({ url: `https://${id}.example.com/authorize` }), finish: async () => {} } as never })),
+        ...["plain"].map((id) => ({ id, label: id, connect: `/${id}/connect`, callback: `/${id}/callback`, redirect: "loopback" as const, missing: "m", stopped: "s", fields: [], auth: { status: async () => ({ state: "missing" }), scopes: async () => null, offers: async () => false, start: async () => ({ url: `https://${id}.example.com/authorize` }), finish: async () => {} } as never })),
+        // A hand-made client that lists only the board's sign-in name (Slack's, on a public install): once it has landed there, a
+        // page opened over the tunnel can't start it, but the client's list still holds the name.
+        { id: "hub", label: "hub", connect: "/hub/connect", callback: "/hub/callback", redirect: "preregistered" as const, namedHost: true, missing: "m", stopped: "s", fields: [], auth: { status: async () => ({ state: "missing", configured: true }), scopes: async () => null, offers: async () => false, start: async () => ({ url: "https://hub.example.com/authorize" }), finish: async () => {} } as never },
       ], setupFlows: { flows, fetchImpl: fakePair } });
     await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
     port = (app.address() as AddressInfo).port;
@@ -108,6 +111,19 @@ describe("setup flows", () => {
     const r = await admin("GET", "/api/setup-flows");
     expect(r.json.flows.map((f: { module: string }) => f.module)).toEqual(["phone", "plain", "vaultless", "secrets", "docs", "hub"]);
     expect(JSON.stringify(r.json)).not.toMatch(/pair-secret|v1\/signin/);
+  });
+
+  it("shows the redirect its client holds where this host can't start the sign-in", async () => {
+    // The client landed on the board's sign-in name; over the tunnel no start is possible from there, and the steps must show the
+    // name its list holds rather than the board's bare address (which the vendor refuses).
+    store.setMeta("signin_redirect:hub", "https://0-signin.192-0-2-10.sslip.io");
+    try {
+      const r = await admin("GET", "/api/setup-flows");
+      const hub = r.json.flows.find((f: { module: string }) => f.module === "hub");
+      expect(hub.redirect_url).toBe("https://0-signin.192-0-2-10.sslip.io/hub/callback");
+    } finally {
+      store.delMeta("signin_redirect:hub");
+    }
   });
 
   it("a secret saves as the signed-in admin, and the kernel's refusal comes back inline", async () => {

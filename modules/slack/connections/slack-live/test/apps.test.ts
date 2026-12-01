@@ -1,4 +1,5 @@
 import { expect, it } from "bun:test";
+import { createHash } from "node:crypto";
 import { apps, botName, MANIFESTS, named, slugOf, withBoardCallback } from "../src/apps.js";
 import { adoptLegacy, installs } from "../src/installs.js";
 import { openStore } from "../src/store.js";
@@ -6,6 +7,7 @@ import { openStore } from "../src/store.js";
 // Built at run time, so no secret scanner takes a test value for a real token.
 // The app as the owner left it: their own name, a write scope they added, another redirect.
 const OWNERS = { display_information: { name: "My Slack helper" }, oauth_config: { redirect_urls: ["https://example.com/cb"], scopes: { user: ["chat:write", "search:read.public"] } }, settings: { socket_mode_enabled: false } };
+const hashOf = (m: unknown) => createHash("sha256").update(JSON.stringify(m)).digest("hex").slice(0, 16);
 const TOKEN = ["xoxe", `xoxp-test-${"a".repeat(24)}`].join(".");
 
 it("makes the app from a pasted config token, named after the instance, then updates it to the bot manifest; the token is never kept", async () => {
@@ -67,6 +69,16 @@ it("reads a redirect-only manifest change as an update, not a reinstall: the bot
   const gained = apps(store, slack).status();
   delete process.env.BOARD_LAN_URL;
   expect(gained).toMatchObject({ current: false, redirectStale: true });
+  // An app recorded before the board's callback was listed (its redirect URLs are the basic manifest's own): adding the callback
+  // to that app is a redirect-only change, so it is updated with no bot reinstall even without a stored bot fingerprint.
+  const legacy = openStore(":memory:");
+  legacy.setKv("inst:A0LEGACY", JSON.stringify({ app_id: "A0LEGACY", at: Date.now(), part: "basic", hash: hashOf(MANIFESTS.basic) }));
+  delete process.env.BOARD_LAN_URL;
+  expect(apps(legacy, slack).status()).toEqual({ app_id: "A0LEGACY", part: "basic", current: true, url: "https://api.slack.com/apps/A0LEGACY" });
+  process.env.BOARD_LAN_URL = "https://board.example.ts.net";
+  expect(apps(legacy, slack).status()).toMatchObject({ current: false, redirectStale: true });
+  delete process.env.BOARD_LAN_URL;
+
   // An app whose bot settings changed (an event scope added) is the old reinstall case: neither compare matches, so the update
   // asks for the reinstall.
   store.setKv("inst:A0REDIRECT", JSON.stringify({ ...JSON.parse(store.getKv("inst:A0REDIRECT")!), hash: "stale", bot: "stale" }));

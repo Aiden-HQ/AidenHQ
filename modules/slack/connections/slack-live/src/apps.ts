@@ -156,13 +156,18 @@ export function apps(store: Store, fetchImpl: typeof fetch = fetch) {
   };
   const records = installs(store);
   const base = (part: Part, agent: boolean): unknown => (agent ? agentManifest(MANIFESTS.advanced) : withBoardCallback(MANIFESTS[part], process.env.BOARD_LAN_URL));
+  /** The same manifest without the board's callback: what an app recorded before it listed that callback was made from. */
+  const bare = (part: Part, agent: boolean): unknown => (agent ? agentManifest(MANIFESTS.advanced) : MANIFESTS[part]);
   const status = (agent?: string): AppStatus => {
     const r = agent ? records.ofAgent(agent) : records.instance();
     const part = (r?.part as Part | undefined) ?? null;
     // Compared on the bot's own fingerprint: a redirect-only difference means "update it", never "reinstall it".
     const whole = Boolean(r && part && r.hash === hash(base(part, Boolean(agent))));
-    // `bot`: the recorded fingerprint from before this was stored is absent, so such an app reads as needing the update (as it did).
-    const bot = Boolean(r && part && whole) || Boolean(r && part && r.bot === hash(botFingerprint(base(part, Boolean(agent)))));
+    // `bot`: the recorded fingerprint from before this was stored is absent. Such a record is still today's app but for the board's
+    // callback when its whole hash is the manifest without that callback (what the board listed before this app gained the name):
+    // then only the redirect URLs changed and the bot needs no reinstall; anything else is the old update-and-reinstall.
+    const legacy = Boolean(r && part && !r.bot && r.hash === hash(bare(part, Boolean(agent))));
+    const bot = Boolean(r && part && whole) || legacy || Boolean(r && part && r.bot === hash(botFingerprint(base(part, Boolean(agent)))));
     return { app_id: r?.app_id ?? null, part, current: whole, ...(bot && !whole ? { redirectStale: true } : {}), url: r ? `https://api.slack.com/apps/${r.app_id}` : null };
   };
   return {

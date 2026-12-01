@@ -3174,7 +3174,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     boardUrl: (host) => httpsBoard?.origin ?? `http://${host}`,
     redirectUrl: async (signin, host) => {
       const s = (opts.signIns ?? []).find((x) => x.id === signin);
-      return s && `${(await routeOf(s, host)).origin ?? httpsBoard?.origin ?? SIGNIN_LOOPBACK}${s.callback}`;
+      if (!s) return undefined;
+      const status = await s.auth.status();
+      const route = await routeOf(s, host, false, {}, status);
+      // The setup steps must show a redirect the client's list holds even where no start is possible from this host (a
+      // sign-in finished at the board's sign-in name, opened over the tunnel): then it is the one it landed with.
+      const origin = route.origin ?? redirectMemory(s, targetOf(status, {}), status) ?? httpsBoard?.origin ?? SIGNIN_LOOPBACK;
+      return `${origin}${s.callback}`;
     },
   }) : undefined;
   const hiring = createTeammates({
