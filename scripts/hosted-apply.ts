@@ -9,7 +9,7 @@
 //   --unit <u>   write <state>/units/<u>.{json,log} (the kernel follows it); --force   apply a held pair again
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import YAML from "yaml";
 import { kubeClient, objectPath, type Kube, type KubeObject } from "../kernel/src/kube/client.ts";
@@ -115,7 +115,8 @@ async function main() {
     if (lkg && existsSync(join(stateDir, "gens", String(lkg.n), "kube.json"))) {
       // Its config first (the kernel and the restored pods read it), then its objects.
       const kept = join(stateDir, "gens", String(lkg.n), "config");
-      if (existsSync(join(kept, "kernel", "modules.json"))) {
+      // A real copy only: a link would name the live folder this is about to clear.
+      if (existsSync(kept) && lstatSync(kept).isDirectory() && existsSync(join(kept, "kernel", "modules.json"))) {
         try {
           const live = realpathSync(join(repo, "config"));
           for (const f of readdirSync(live)) rmSync(join(live, f), { recursive: true, force: true });
