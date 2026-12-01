@@ -390,8 +390,10 @@ async function retryAnswers(d: PumpDeps, r: MaintainedRepo, st: RepoState): Prom
   if (!st.answers?.length) return 0;
   let count = 0;
   const left: NonNullable<RepoState["answers"]> = [];
-  for (const a of st.answers.filter((x) => r.features && Date.now() - x.at < DAY)) {
-    try { count += await answer(d, r, a.number, a.comment); } catch { left.push(a); }
+  const due = st.answers.filter((x) => r.features && Date.now() - x.at < DAY);
+  // The first failure ends the pass (github-mcp is still down): the rest wait for the next look rather than hold up the feed.
+  for (const [i, a] of due.entries()) {
+    try { count += await answer(d, r, a.number, a.comment); } catch { left.push(...due.slice(i)); break; }
   }
   st.answers = left;
   return count;

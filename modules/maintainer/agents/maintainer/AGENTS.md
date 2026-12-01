@@ -189,8 +189,8 @@ the task. The tool reads an issue edited after its `agent-build` label as untrus
 was then: the owner relabels to approve new text. A change a trusted collaborator approved needs no "is it real" check: read the issue
 and the code it touches, then brief an Engineer with the issue as the brief, naming the repo, the change wanted and how to
 verify it, asking for a PR on that repo and naming the issue for the PR to close (`Fixes`, as step 4 says). See the PR
-through as a fix, verify the merge closed the issue, and cite the merged PR. On an issue whose fix task is still open, look
-for its active work first (step 4) and build what the fix leaves.
+through as a fix, verify the merge closed the issue, and cite the merged PR. On an issue whose fix task is still open, block on that
+task (`blocked_by`) and build what is left once its PR merges.
 
 ## A decision comment
 
