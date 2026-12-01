@@ -8,7 +8,8 @@ import { lookup } from "node:dns";
 import { request } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { canSaveState, saveState } from "../state-secrets.ts";
 
 /** Sign-in state for the board's banner and the healthcheck; `none`: the connection signs in to nothing. */
 export interface AuthStatus {
@@ -110,7 +111,17 @@ export interface OAuthOptions {
 /** Where a sign-in's token is kept. `read` returns the same object until `write` replaces it, so a refresh can tell a new sign-in saved meanwhile; a throwing `write` saves nothing. */
 export interface TokenStore {
   read(): StoredToken | undefined;
-  write(t: StoredToken): void;
+  /** Resolves once the token is persisted: nothing is kept in memory or used before that. */
+  write(t: StoredToken): void | Promise<void>;
+}
+
+/** Writes `text` as the state file at `path`: through the kernel (awaited, into the module's own secret store) when this service can reach it, else beside the reads (a dev or test run). */
+async function persist(path: string, text: string): Promise<void> {
+  if (canSaveState()) return void (await saveState(basename(path), text));
+  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.tmp`);
+  writeFileSync(tmp, text, { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, path);
 }
 
 /** token.json (0600), written atomically; a file removed from outside reads as signed out. */
@@ -121,11 +132,8 @@ export function fileStore(path: string): TokenStore {
       if (!existsSync(path)) return (token = undefined);
       return (token ??= JSON.parse(readFileSync(path, "utf8")) as StoredToken);
     },
-    write(t) {
-      const tmp = join(dirname(path), `.token.${process.pid}.tmp`);
-      writeFileSync(tmp, JSON.stringify(t, null, 2), { mode: 0o600 });
-      chmodSync(tmp, 0o600);
-      renameSync(tmp, path);
+    async write(t) {
+      await persist(path, JSON.stringify(t, null, 2));
       token = t;
     },
   };
@@ -294,7 +302,14 @@ export function oauth(o: OAuthOptions): Auth {
     return t;
   }
 
-  const save = (t: StoredToken) => store.write(t);
+  // Commits one at a time: a refresh's save checks, inside its turn, that the token it refreshed is still the current one, so a
+  // reconnect that committed while it waited is never overwritten by the older grant.
+  let commits: Promise<unknown> = Promise.resolve();
+  const save = (t: StoredToken, still?: () => boolean): Promise<boolean> => {
+    const p = commits.then(async () => { if (still && !still()) return false; await store.write(t); return true; });
+    commits = p.catch(() => undefined);
+    return p;
+  };
   const token = () => current();
 
   async function doRefresh(): Promise<StoredToken> {
@@ -333,7 +348,7 @@ export function oauth(o: OAuthOptions): Auth {
     }
     // The answer updates the token, never what it is bound to or where the next refresh goes.
     const fresh = Object.fromEntries(Object.entries(next).filter(([k]) => !BOUND.includes(k)));
-    save({ ...t, ...fresh, refresh_token: next.refresh_token ?? t.refresh_token, scope: next.scope ?? t.scope });
+    if (!(await save({ ...t, ...fresh, refresh_token: next.refresh_token ?? t.refresh_token, scope: next.scope ?? t.scope }, () => token() === t))) return token()!;
     return token()!;
   }
 
@@ -408,8 +423,7 @@ export function oauth(o: OAuthOptions): Auth {
     });
     if (!r.ok || typeof r.body.client_id !== "string") throw new SignInError(`${o.name} refused to register AidenHQ (${String(r.body.error_description ?? r.body.error ?? r.status).slice(0, 200)})`);
     const secret = typeof r.body.client_secret === "string" ? r.body.client_secret : undefined;
-    writeFileSync(clientPath, JSON.stringify({ client_id: r.body.client_id, ...(secret ? { client_secret: secret } : {}), redirect_uri: redirectUri, issuer: ep.issuer }, null, 2), { mode: 0o600 });
-    chmodSync(clientPath, 0o600);
+    await persist(clientPath, JSON.stringify({ client_id: r.body.client_id, ...(secret ? { client_secret: secret } : {}), redirect_uri: redirectUri, issuer: ep.issuer }, null, 2));
     return { id: r.body.client_id, ...(secret ? { secret } : {}) };
   }
 
@@ -469,7 +483,7 @@ export function oauth(o: OAuthOptions): Auth {
       } catch (err) {
         throw new SignInError(`${o.name} refused the sign-in: ${String((err as Error).message).slice(0, 200)}`);
       }
-      save({ ...strip(parsed), client_id: p.client.id, ...(p.client.secret ? { client_secret: p.client.secret } : {}), token_endpoint: p.ep.token, issuer: p.ep.issuer, ...binding() });
+      await save({ ...strip(parsed), client_id: p.client.id, ...(p.client.secret ? { client_secret: p.client.secret } : {}), token_endpoint: p.ep.token, issuer: p.ep.issuer, ...binding() });
       signedInCount += 1;
       mark("ok");
     },
@@ -515,7 +529,8 @@ export function oauth(o: OAuthOptions): Auth {
             if (err || !p.ok) throw new AuthError(vendorWords(p.body) || `${o.name} answered ${p.status}`);
             const parsed = parse(p.body);
             if (run !== me || me.state.state !== "pending") return; // cancelled while the answer was on its way: nothing saved
-            save({ ...strip(parsed), client_id: d.client_id, token_endpoint: tokenUrl, issuer, ...binding() });
+            // A cancel that lands while the save waits its turn wins: the token never takes effect.
+            if (!(await save({ ...strip(parsed), client_id: d.client_id, token_endpoint: tokenUrl, issuer, ...binding() }, () => run === me && me.state.state === "pending"))) return;
             signedInCount += 1;
             mark("ok");
             end({ state: "ok" });
