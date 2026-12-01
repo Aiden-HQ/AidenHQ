@@ -110,10 +110,12 @@ connections:
     events: { resource: "account address", kinds: [ message, calendar_reply, label_change ], filter: [ kind, author, label, contains, bot, data.automated, data.method, data.from_owner ], reads: [ gmail_read_thread ], reconcile: http://google-workspace-mcp:8081/reconcile }
 # kernel.events: the mail feed stores every event (messages of a connected mailbox, calendar replies, label changes, mail to or cc an agent's address) in a durable outbox file and posts it to the kernel's
 # event log (POST /v1/events in batches, removed once answered; PUT /v1/events/scope names the covered mailboxes) with google_token.
-# kernel.attest-owner: marks which agent-address mail the owner sent (from_owner), so the owner's mail cc'ing an agent's address summons it.
+# kernel.attest-owner: marks which mail the owner sent (from_owner: the mailbox's SENT label, never the From header), so the owner's own words naming a teammate
+# ("cc Aria") or cc'ing an agent's address summon it.
 roles:
   requests: [ kernel.events, kernel.attest-owner ]
-# The kernel's calls for an agent's email conversation (kernel/src/summon.ts): thread, frozen reply, send as that address, no-op reaction.
+# The kernel's calls for an email conversation (kernel/src/summon.ts), an agent's address or the owner's own mailbox: thread, frozen reply-all, send as
+# that address (in the owner's mailbox: the teammate's own address, else the account), no-op reaction.
 summon:
   connection: google_workspace
   url: http://google-workspace-mcp:8081/summon
