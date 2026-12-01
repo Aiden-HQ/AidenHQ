@@ -7,7 +7,7 @@ import { copyFileSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createOps, type RuntimeOps, type Workload } from "../src/ops.ts";
+import { createOps, offboardedAllows, type RuntimeOps, type Workload } from "../src/ops.ts";
 import { openAccounts } from "../src/accounts.ts";
 import { opsSink } from "../src/ops-events.ts";
 
@@ -44,7 +44,7 @@ function rig(o: { db?: DatabaseSync; key?: string; live?: string[]; accounts?: {
   const ops = createOps({
     db, key: () => o.key ?? "ops-key", owner: cp.owner, live: () => live.filter((j) => !stopped.includes(j)), stop: (j) => void stopped.push(j), runtime,
     ...(o.accounts ? { accounts: o.accounts } : {}), signins: () => ["google", "github"], disconnect: o.disconnect ?? (async (m) => ({ status: m === "google" ? 200 : 404 })),
-    agents: () => [{ id: "a1", name: "cos" }], today: () => ({ day: "2026-12-01", month: "2026-12", start: Date.now() - 864e5 }),
+    agents: () => [{ id: "a1", name: "cos" }], warmupMs: 1, today: () => ({ day: "2026-12-01", month: "2026-12", start: Date.now() - 864e5 }),
   });
   return { db, ops, cp, stopped, scaled };
 }
@@ -187,6 +187,27 @@ test("revoke-all after a pause starts only the paused services a pending disconn
   assert.deepEqual(scaled, ["stop", "--revoke", "start ready deployment:slack-live:1", "stop"]);
   assert.equal(r.json.steps.connectors_started, "ok");
   assert.deepEqual(order, ["disconnect google", "disconnect github"]);
+});
+
+test("a service just started is tried again until its endpoint answers, and a finished offboarding starts nothing", async (t) => {
+  let asked = 0;
+  const { ops, scaled } = rig({ disconnect: async (m) => { if (m === "google" && asked++ < 2) { if (asked === 1) throw new Error("ECONNREFUSED"); return { status: 503 }; } return { status: m === "google" ? 200 : 404 }; } });
+  const call = await serveOps(t, ops);
+  await call("POST", "/v1/ops/pause", {});
+  const r = await call("POST", "/v1/ops/revoke-all");
+  assert.equal(r.json.steps["disconnect:google"], "ok");
+  assert.equal(asked, 3, "refused, 503, then answered");
+  // Everything is disconnected now: a repeat starts no workload.
+  scaled.length = 0;
+  await call("POST", "/v1/ops/revoke-all");
+  assert.equal(scaled.some((x) => x.startsWith("start")), false);
+});
+
+test("an offboarded backplane still takes a module's state save, and nothing else", () => {
+  assert.equal(offboardedAllows("POST", "/v1/state/workspaces.json"), true);
+  assert.equal(offboardedAllows("POST", "/v1/state/a/b"), false);
+  assert.equal(offboardedAllows("GET", "/v1/state/x"), false);
+  assert.equal(offboardedAllows("POST", "/v1/connections/need"), false);
 });
 
 test("revokeEverything ends every session and grant and disables every account", async () => {

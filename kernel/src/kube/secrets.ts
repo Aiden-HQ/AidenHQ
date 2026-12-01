@@ -6,7 +6,7 @@
 // next kernel see it. A file's path is its key with `/` written `__`. The vault's modules/ (each module's own state folder) is
 // the volume's state/modules instead, where the module's pod mounts it: never in a Secret.
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import type { SecretStore } from "../module-secrets.ts";
 import type { Kube } from "./client.ts";
@@ -38,12 +38,27 @@ function files(dir: string): string[] {
   return out;
 }
 
-/** One Secret write or bulk sync at a time in this process: a sync that read a Secret between a write-through's patch and its vault write would put the old value back. */
-let chain: Promise<unknown> = Promise.resolve();
-const serial = <T>(f: () => Promise<T>): Promise<T> => { const p = chain.then(f, f); chain = p.catch(() => {}); return p; };
+/**
+ * One Secret write or bulk sync at a time, across the processes of this pod (the kernel's saves, the apply's syncs): a sync that
+ * read a Secret between a write-through's patch and its vault write would put the old value back. A lock folder beside the vault,
+ * taken by an atomic mkdir; one left by a crashed holder is broken after a minute.
+ */
+async function locked<T>(vaultDir: string, f: () => Promise<T>): Promise<T> {
+  const lock = `${vaultDir}.lock`;
+  const give = Date.now() + 30_000;
+  for (;;) {
+    try { mkdirSync(lock); break; } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      try { if (Date.now() - statSync(lock).mtimeMs > 60_000) rmSync(lock, { recursive: true, force: true }); } catch {}
+      if (Date.now() > give) throw new Error("another write of the secrets holds the lock");
+      await new Promise((ok) => setTimeout(ok, 25));
+    }
+  }
+  try { return await f(); } finally { rmSync(lock, { recursive: true, force: true }); }
+}
 
 /** The vault folder's non-static files into the runtime Secret (only changed keys), awaited; how many changed. */
-export const syncRuntime = (o: Parameters<typeof syncRuntimeNow>[0]) => serial(() => syncRuntimeNow(o));
+export const syncRuntime = (o: Parameters<typeof syncRuntimeNow>[0]) => locked(o.dir, () => syncRuntimeNow(o));
 async function syncRuntimeNow({ kube, namespace, name, dir, staticKeys }: { kube: Kube; namespace: string; name: string; dir: string; staticKeys: string[] }) {
   const path = `/api/v1/namespaces/${namespace}/secrets/${name}`;
   const cur = await kube.request<{ data?: Record<string, string> }>("GET", path);
@@ -98,7 +113,7 @@ export function kubeSecretStore({ kube, namespace, runtimeSecret, staticKeys, se
     async saveSecret(name, text) {
       // A key the static Secret (ESO's) holds is not this one's to write; the vault view keeps it as before.
       if (staticKeys.includes(name) || !KEY.test(keyOf(name))) return vault.saveSecret(name, text);
-      return serial(async () => {
+      return locked(secretsDir, async () => {
         const version = await patchKey({ kube, namespace, secret: runtimeSecret, key: keyOf(name), text });
         await vault.saveSecret(name, text);
         return { version };

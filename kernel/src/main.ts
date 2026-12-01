@@ -31,7 +31,7 @@ import { createModuleValidate } from "./module-validate.ts";
 import { createModelStep } from "./model-step.ts";
 import { createProviderSwitch, swapsFor } from "./provider-switch.ts";
 import { wakeParked } from "./parked.ts";
-import { createOps, composeRuntime } from "./ops.ts";
+import { createOps, composeRuntime, offboardedAllows } from "./ops.ts";
 import { metricsHandler, opsEvent, opsFromFact, type MetricsSource } from "./ops-events.ts";
 import { composeRecreate, createModuleSecrets, secretFits, vaultStore, vaultWriter } from "./module-secrets.ts";
 import { doorSource, readGate } from "./accounts.ts";
@@ -1126,10 +1126,10 @@ function listen(addr: string, ci = false, handler: http.RequestListener = (req, 
 }
 for (const addr of env("AIDENHQ_GATEWAY_LISTEN", "127.0.0.1:8201,10.231.0.1:8201").split(",").map((s) => s.trim()).filter(Boolean)) listen(addr);
 // The backplane listener: containers on the backplane reach it (Codex in the control plane, modules); jobs never do.
-// An offboarded instance answers modules and channels nothing (a paired channel could otherwise still speak as the owner).
+// An offboarded instance answers modules and channels nothing (a paired channel could otherwise still speak as the owner), except a module's state save (ops.ts offboardedAllows): a disconnect saves before it revokes.
 // Hosted: the code host reads job bundles here (kube/files.ts serveBundle).
 const backplaneHandler: http.RequestListener = (req, res) => void backplane(req, res);
-listen(backplaneAddr, false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : hosted ? void hosted.files.serveBundle(req, res).then((hit) => { if (!hit) backplaneHandler(req, res); }) : backplaneHandler(req, res)));
+listen(backplaneAddr, false, (req, res) => (ops.offboarded() && !offboardedAllows(req.method, req.url) ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : hosted ? void hosted.files.serveBundle(req, res).then((hit) => { if (!hit) backplaneHandler(req, res); }) : backplaneHandler(req, res)));
 // Hosted: what a job pod reaches (kube/box.ts), on the port the NetworkPolicy opens to the jobs namespace.
 if (hosted) listen(env("AIDENHQ_BOX_LISTEN", "0.0.0.0:8200"), false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : boxListener({ gateway: (q, r) => gw.handle(q, r, { ci: false }), backplane: backplaneHandler, files: hosted.files })(req, res)));
 

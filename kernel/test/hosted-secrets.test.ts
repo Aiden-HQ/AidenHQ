@@ -2,7 +2,7 @@
 // Secret's resourceVersion, a module's state file becomes a link to its Secret's key, and its pod mounts that Secret inside /state.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { kubeSecretStore } from "../src/kube/secrets.ts";
@@ -62,6 +62,22 @@ test("a board paste is written through to the runtime Secret before the vault vi
   assert.equal(patches.length, 1);
   await store.saveSecret("slack_client_secret", "static");
   assert.equal(patches.length, 1, "a static key is not written to the runtime Secret");
+});
+
+test("a write waits for another writer of the secrets, in any process (the lock folder beside the vault)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kube-lock-"));
+  const vault = join(dir, "secrets");
+  mkdirSync(vault);
+  const { kube, patches } = fakeKube(["runtime"]);
+  mkdirSync(`${vault}.lock`);
+  const store = kubeSecretStore({ kube, namespace: "ns", runtimeSecret: "runtime", staticKeys: [], secretsDir: vault, vault: vaultStore(vault) });
+  const done = store.saveSecret("openrouter_key", "sk-or-2");
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(patches.length, 0, "held back while another writer has the lock");
+  rmSync(`${vault}.lock`, { recursive: true });
+  await done;
+  assert.equal(patches.length, 1);
+  assert.equal(existsSync(`${vault}.lock`), false, "the lock is released");
 });
 
 test("a pause's start can wait for the pods to be ready", async () => {

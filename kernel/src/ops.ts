@@ -42,6 +42,7 @@ export const OPS_ROUTES = [
 
 type Record_ = { at: string; routines: Record<string, string[]>; workloads: Workload[] };
 const METHOD = { pause: "POST", resume: "POST", "revoke-all": "POST", agents: "GET" } as const;
+const WARM_TRIES = 6;
 const refuse = (status: number, message: string) => Object.assign(new Error(message), { status });
 const AGENT = /^[\w-]{1,100}$/;
 
@@ -60,6 +61,8 @@ export function createOps(d: {
   /** The modules that sign in to something (compiled `signin`), and a call to one's /auth/disconnect (200 when it ended the sign-in). */
   signins: () => string[];
   disconnect: (module: string) => Promise<{ status: number }>;
+  /** The wait between tries of a disconnect to a service just started (default 5 s). */
+  warmupMs?: number;
   /** The granted agents (grants table keys) and each one's name. */
   agents: () => { id: string; name: string }[];
   /** The owner's day (YYYY-MM-DD) and month (YYYY-MM) now, as the gateway's ledger keys them, and when that day began (ms). */
@@ -184,18 +187,19 @@ export function createOps(d: {
     for (const j of d.live()) d.stop(j);
     await step("sessions_and_grants", () => { if (d.accounts) d.accounts.revokeEverything(); });
     const without: string[] = [];
-    if (neededNow().length) await step("connectors_started", reachConnectors);
-    for (const m of d.signins()) await step(`disconnect:${m}`, () => disconnect(m, without));
+    const warm = neededNow().length > 0;
+    if (warm) await step("connectors_started", reachConnectors);
+    for (const m of d.signins()) await step(`disconnect:${m}`, () => disconnect(m, without, warm));
     const pending = Object.entries(steps).some(([k, v]) => k.startsWith("disconnect:") && v !== "ok");
     await step("pause", () => pauseInstance(!pending));
     if (pending) steps.workloads = "kept up until the pending disconnects are done: run revoke-all again";
     return { steps, no_disconnect: without };
   }
 
-  /** A pause scaled the services to 0, and a stopped connection service cannot revoke its vendor sign-in: while any disconnect is still to do, the paused workloads are started (and awaited), then `pauseInstance` stops them again. */
-  /** The paused services of the modules whose disconnect is still to do (never another module's or a CronJob; a record with no module, from before it was kept, is started too). */
+  /** A pause scaled the services to 0, and a stopped connection service cannot revoke its vendor sign-in: while any disconnect is still to do, the paused services of those modules are started (and awaited), then `pauseInstance` stops them again. Never another module's or a CronJob; a record with no module (from before it was kept) is started with them, and only while a disconnect is pending. */
   const neededNow = () => {
     const pending = d.signins().filter((m) => !disconnected()[m]);
+    if (!pending.length) return [];
     return (record()?.workloads ?? []).filter((w) => w.kind === "deployment" && (w.module === undefined || pending.includes(w.module)));
   };
   async function reachConnectors() {
@@ -203,11 +207,16 @@ export function createOps(d: {
     if (need.length) await d.runtime.startWorkloads(need, { ready: true });
   }
 
-  /** One connection's disconnect, remembered once done (or once it has none), so a restart finishes only the rest. */
-  async function disconnect(m: string, without: string[]) {
+  /** One connection's disconnect, remembered once done (or once it has none), so a restart finishes only the rest. `warm`: its service was just started, so a refused connection or a 5xx is tried again for a while (ready is the pod's, not yet the endpoint's). */
+  async function disconnect(m: string, without: string[], warm = false) {
     const done = disconnected();
     if (done[m]) { if (done[m] === "none") without.push(m); return; }
-    const r = await d.disconnect(m);
+    let r = { status: 0 };
+    for (let i = 0; i < (warm ? WARM_TRIES : 1); i++) {
+      if (i) await new Promise((ok) => setTimeout(ok, d.warmupMs ?? 5_000));
+      try { r = await d.disconnect(m); } catch (e) { if (!warm || i === WARM_TRIES - 1) throw e; continue; }
+      if (r.status < 500) break;
+    }
     if (r.status === 404) without.push(m);
     else if (r.status >= 300) throw new Error(`answered ${r.status}`);
     set("disconnected", JSON.stringify({ ...disconnected(), [m]: r.status === 404 ? "none" : "ok" }));
@@ -220,8 +229,9 @@ export function createOps(d: {
     // Each part on its own, so one failing never keeps the others from running; the first failure is thrown after all were tried.
     const failed: Error[] = [];
     const attempt = async (f: () => unknown) => { try { await f(); } catch (e) { failed.push(e as Error); } };
+    const warm = neededNow().length > 0;
     await attempt(reachConnectors);
-    for (const m of d.signins().filter((x) => !disconnected()[x])) await attempt(() => disconnect(m, []));
+    for (const m of d.signins().filter((x) => !disconnected()[x])) await attempt(() => disconnect(m, [], warm));
     const pending = failed.length > 0;
     await attempt(() => d.accounts?.revokeEverything());
     await attempt(() => pauseInstance(!pending));
@@ -295,4 +305,6 @@ export function createOps(d: {
     },
   };
 }
+/** What an offboarded instance's backplane still answers: a module saving its own state, which its disconnect does before revoking at the vendor. Authenticated as the module like any state save, and nothing else. */
+export const offboardedAllows = (method: string | undefined, url: string | undefined) => method === "POST" && /^\/v1\/state\/[\w.-]{1,100}$/.test(String(url ?? "").split("?")[0]!);
 export type Ops = ReturnType<typeof createOps>;
