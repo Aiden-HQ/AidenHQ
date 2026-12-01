@@ -5,7 +5,8 @@
 //   GET  /v1/whoami            (a kernel job's or a module's token) who the bearer is and its granted tools
 //   GET  /v1/agents            (module token) every agent's key, roles, profile and the fields setup records for it, and the event
 //                              connections it may read (`connections`), and for the module's own agents whom they may hand a task to
-//                              (`delegates`, ids), never its tools
+//                              (`delegates`, ids), never its tools; `board_origin` (the board's public address, when it isn't
+//                              loopback) for a link a tool returns to the owner
 //   POST /c/<connection>/mcp   (run or module token) the tool proxy (proxy.ts)
 //   ANY  /v1/cp/agent/<path>   (module token + caller assertion) cp.ts; a status change to done passes the finish gate
 //   POST /v1/builds/app        (a module with role kernel.app-build) {app, service, context, dockerfile, commit}: one service image of a local module's app
@@ -184,7 +185,7 @@ import { wakeNotice, type Wakes } from "./wakes.ts";
 import type { ModuleTasks } from "./modtasks.ts";
 import { CONN_TOOL, type Writes } from "./writes.ts";
 import { requestChain } from "./review-loop.ts";
-import { NAME, type ConnectionState } from "./connection-state.ts";
+import { NAME, isLoopback, type ConnectionState } from "./connection-state.ts";
 import { MemoryError, memoryOp, view as memoryView, type Memory } from "./memory.ts";
 import { EventsError, type Events } from "./events.ts";
 import type { Summon } from "./summon.ts";
@@ -402,7 +403,7 @@ function flowRead(flow: Flow, p: URLSearchParams) {
   return flow.summary({ since, to, by: by as By, scope: p.get("scope")?.slice(0, 100) || undefined, journey: p.get("insights")?.slice(0, 100) || undefined });
 }
 
-export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, stateSecrets, log = () => {} }: {
+export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), boardOrigin = () => "", graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, stateSecrets, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
   /** Projects (projects.ts): a code host's new PR fills in its task's project. */
@@ -443,6 +444,9 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
   answers?: Answers;
   /** The repos the instance reaches (codehostRepos in main.ts): GET /v1/agents hands them to modules. */
   repos?: () => Record<string, unknown>;
+  /** The board's own public address (its first configured origin), or "": GET /v1/agents hands its origin to modules as
+   * `board_origin` when it is not loopback, so a link a tool returns opens for the owner (a loopback or container address never does). */
+  boardOrigin?: () => string;
   /** A grader-kind gateway token for a task (the kernel is the only minter). */
   graderToken?: (task: string, agent: string) => string;
   /** 4e: the open marketplace advisories. */
@@ -638,7 +642,10 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           }])));
           // The repos the instance reaches (the agents orgs, product, github_orgs, the listed repos): what a deliverable may name.
           // Setup's log tasks (task-scope.ts logTasks): the tasks bridge keeps them out of an agent's own work.
-          return send(res, 200, { agents, repos: repos(), log_tasks: [...logTasks(t as never)] });
+          // The board's public address: a link a module returns opens for the owner, never on the module's own network or the host's loopback.
+          const board = boardOrigin();
+          const origin = (() => { try { const u = new URL(board); return isLoopback(u.origin) ? "" : u.origin; } catch { return ""; } })();
+          return send(res, 200, { agents, repos: repos(), log_tasks: [...logTasks(t as never)], ...(origin ? { board_origin: origin } : {}) });
         }
         case "POST /c/:connection/mcp": case "DELETE /c/:connection/mcp": return await proxy(req, res, m[0]!);
         case "ANY /v1/board-api/:module/*": {

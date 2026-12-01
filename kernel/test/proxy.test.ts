@@ -102,6 +102,15 @@ test("A5: a module token without services.grants cannot call another connection;
   assert.equal(docs.seen.filter((s) => s.method === "tools/call").length, 0);
   const dir = await fetch(`${k.url}/v1/agents`, { headers: { authorization: "Bearer other-key" } }).then((x) => x.json());
   assert.deepEqual(dir, { agents: { "ag-ada": { key: "ada", roles: ["writer"], profile: "engineer" }, "ag-bo": { key: "bo", roles: [] } }, repos: {}, log_tasks: [] });
+  // With the board's public address configured, modules get its origin so a link they return opens for the owner; without one
+  // the field is absent (never a loopback or container address).
+  const dirOf = async (origin: string) => (await kernel(t, { agents, grants, secrets, boardOrigin: origin, connections: { docs: conn(docs.url, "docs", { read: ["doc_read"] }), other: conn(other.url, "other", { read: ["x"] }) } })).url;
+  const withBoard = await dirOf("https://board.example.ts.net/");
+  const shown = await fetch(`${withBoard}/v1/agents`, { headers: { authorization: "Bearer other-key" } }).then((x) => x.json());
+  assert.equal(shown.board_origin, "https://board.example.ts.net");
+  // A loopback board's address never opens for the owner: the field stays absent rather than pointing at the host.
+  const local = await fetch(`${await dirOf("http://localhost:3121")}/v1/agents`, { headers: { authorization: "Bearer other-key" } }).then((x) => x.json());
+  assert.equal("board_origin" in local, false);
   assert.equal((await fetch(`${k.url}/v1/agents`, { headers: { authorization: `Bearer ${k.token("run-jwt-ada")}` } })).status, 401);
   const me = await fetch(`${k.url}/v1/whoami`, { headers: { authorization: `Bearer ${k.token("run-jwt-ada")}` } }).then((x) => x.json());
   assert.deepEqual(me, { kind: "run", agent: "ag-ada", roles: ["writer"], task: "TASK-1", tools: { docs: ["doc_read", "doc_write"] } });

@@ -18,7 +18,7 @@ const listen = (handler) => new Promise((ok) => { const s = createServer(handler
 const url = (s) => `http://127.0.0.1:${s.address().port}`;
 const read = async (req) => { let b = ""; for await (const c of req) b += c; return b; };
 
-let current = { handler: () => {}, board: undefined, directory: { agents: {} }, states: {}, repos: undefined };
+let current = { handler: () => {}, board: undefined, directory: { agents: {} }, states: {}, repos: undefined, boardOrigin: undefined };
 /** Requests the kernel forwarded to the control plane, with the assertion and module key they came with. */
 export const cpSeen = [];
 /** Waits the tasks server asked the kernel to record (POST /v1/wait), for a bridge made with `acceptWaits`; else /v1/wait is a 404. */
@@ -45,7 +45,7 @@ const kernel = await listen(async (req, res) => {
   if (u === "/v1/agents") {
     if (!moduleKey) return send(401, {});
     const agents = Object.fromEntries(Object.entries(current.directory.agents).map(([id, g]) => [id, Object.fromEntries(DIRECTORY.filter((k) => g[k] !== undefined).map((k) => [k, g[k]]))]));
-    return send(200, { agents, ...(current.repos ? { repos: current.repos } : {}) });
+    return send(200, { agents, ...(current.repos ? { repos: current.repos } : {}), ...(current.boardOrigin ? { board_origin: current.boardOrigin } : {}) });
   }
   if (u.startsWith("/v1/tasks/state?ids=")) {
     if (!moduleKey) return send(401, {});
@@ -104,8 +104,8 @@ export async function rpc(msg, headers = {}) {
  * every gate passes), `agents` the grants table the directory comes from, `states` the kernel's task state rows by task id, `agent` the caller (its key and roles from
  * `agents`), `task`/`run` what the kernel knows of its run. call(name, args) resolves with the JSON-RPC reply ({ result }).
  */
-export function bridge({ handler, board, agents = {}, agent = "me", task, run, states = {}, repos, acceptWaits = false }) {
-  current = { handler, board, directory: { agents }, states, repos, acceptWaits };
+export function bridge({ handler, board, agents = {}, agent = "me", task, run, states = {}, repos, boardOrigin, acceptWaits = false }) {
+  current = { handler, board, directory: { agents }, states, repos, boardOrigin, acceptWaits };
   forget();
   const g = agents[agent] ?? {};
   const caller = { agent, key: g.key ?? agent, roles: [...(g.roles ?? [])], task, run };

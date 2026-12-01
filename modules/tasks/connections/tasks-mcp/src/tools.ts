@@ -28,7 +28,7 @@ const fileSecret = (f: Json) => {
 export const SERVICE_KEY = process.env.MCP_TOKEN || fileSecret(process.env.MCP_TOKEN_FILE);
 
 export const als = new AsyncLocalStorage<Ctx>();
-interface Dir { agents: Record<string, Json>; log_tasks: string[]; repos?: { instance?: string } }
+interface Dir { agents: Record<string, Json>; log_tasks: string[]; repos?: { instance?: string }; board_origin?: string }
 interface Ctx { caller: Caller; assertion: string; dir: Dir; company?: string; memo: Map<string, Json> }
 const cx = () => {
   const c = als.getStore();
@@ -53,7 +53,7 @@ export async function directory(): Promise<Dir> {
     const res = await fetch(`${KERNEL}/v1/agents`, { headers: { authorization: `Bearer ${SERVICE_KEY}` }, signal: AbortSignal.timeout(10_000) });
     if (!res.ok) throw new Error(String(res.status));
     const j = await res.json();
-    dirCache = { agents: j.agents ?? {}, log_tasks: j.log_tasks ?? [], ...(j.repos && typeof j.repos === "object" ? { repos: j.repos } : {}) };
+    dirCache = { agents: j.agents ?? {}, log_tasks: j.log_tasks ?? [], ...(j.repos && typeof j.repos === "object" ? { repos: j.repos } : {}), ...(typeof j.board_origin === "string" && j.board_origin ? { board_origin: j.board_origin } : {}) };
     dirAt = Date.now();
   } catch (err) {
     if (!dirCache) throw new Error(`Refused: the agent directory is unavailable (${String((err as Error).message ?? err).slice(0, 100)}).`);
@@ -146,9 +146,20 @@ const IMAGE_FILE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"
 const TEXT_CHUNK = 40_000;
 const MAX_IMAGE = 5 * 1024 * 1024;
 
-const fileBrief = (a: Json, all: Json) => {
+/** The board's public address from the kernel's directory, or "" when the install has none (a loopback-only board): a link built
+ * from a container address never opens for the owner, so the tools leave `url` out instead. */
+const boardOrigin = () => (cx().dir.board_origin ?? "").replace(/\/+$/, "");
+
+/** A file's absolute download link on the board, as the owner opens it; absent without a public board address. */
+const fileUrl = (issue: Json, file: Json) => {
+  const origin = boardOrigin();
+  return origin ? `${origin}/api/issues/${encodeURIComponent(issue)}/files/${encodeURIComponent(file.id)}` : undefined;
+};
+
+const fileBrief = (a: Json, all: Json, issue: Json) => {
   const name = a.originalFilename ?? "file";
   const text = all.find((b: Json) => b.originalFilename === `${name}.txt`);
+  const url = fileUrl(issue, a);
   return {
     id: a.id,
     name,
@@ -157,6 +168,7 @@ const fileBrief = (a: Json, all: Json) => {
     createdAt: a.createdAt,
     from: a.createdByUserId ? "user" : "agent",
     ...(text ? { text_version: text.id } : {}),
+    ...(url ? { url } : {}),
   };
 };
 
@@ -1567,7 +1579,7 @@ const TOOLS: Record<string, Tool> = {
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async ({ issue }: Args) => {
       const list = await api("GET", `/api/issues/${issueRef(issue)}/attachments`);
-      return { files: list.map((a: Json) => fileBrief(a, list)).sort((a: Json, b: Json) => String(a.createdAt).localeCompare(String(b.createdAt))) };
+      return { files: list.map((a: Json) => fileBrief(a, list, issue)).sort((a: Json, b: Json) => String(a.createdAt).localeCompare(String(b.createdAt))) };
     },
   },
   task_file_read: {
@@ -1635,7 +1647,8 @@ const TOOLS: Record<string, Tool> = {
       const base64 = data === undefined ? Buffer.from(String(text), "utf8").toString("base64") : String(data).replace(/\s+/g, "");
       const body = { name: String(name), type: String(type ?? ""), data: base64 };
       const { file } = await boardApi(`/internal/issues/${issueRef(issue)}/files`, body, 60_000);
-      return { file };
+      const url = fileUrl(issue, file);
+      return { file: { ...file, ...(url ? { url } : {}) } };
     },
   },
   task_pass_on: {
