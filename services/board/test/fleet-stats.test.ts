@@ -58,3 +58,16 @@ describe("fleet summary: spend is the ledger's own week", () => {
     expect(got.spend.yesterdayUsd).toBe(6.5);
   });
 });
+
+describe("fleet summary: a blocked task is its own list, never waiting on the owner", () => {
+  it("lists an open blocked issue under summary.blocked and leaves summary.waiting.cards to owner cards", () => {
+    // WOYW: an owner card whose exact text would previously have sat beside the blocked task.
+    const ownerCard = card(9, "WOR-1", "applied", "merge");
+    ownerCard.state = "pending"; ownerCard.tier = 2; ownerCard.outcome = null; ownerCard.decidedBy = null; ownerCard.decidedAt = null;
+    const blocked = issue(42, "blocked");
+    const got = fleetSummary({ ...facts([ownerCard]), closed: [] }, { window: "24h", blocked: [blocked], names: new Map(), now });
+    expect(got.blocked).toEqual([{ identifier: "WOR-42", title: "Task 42", link: "#/t/WOR-42" }]);
+    expect(got.waiting.cards.map((c) => c.task)).toEqual(["WOR-1"]);
+    expect("blocked" in got.waiting).toBe(false);
+  });
+});

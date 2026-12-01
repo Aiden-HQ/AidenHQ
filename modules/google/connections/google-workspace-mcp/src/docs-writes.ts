@@ -10,7 +10,7 @@ export type DocsOp =
 export type SectionBlock = { text: string; namedStyle?: "HEADING_1" | "HEADING_2" | "NORMAL"; bullet?: boolean };
 export type Cell = string | number | boolean | null;
 export type SheetsOp =
-  | { op: "create"; title: string; values?: Cell[][] }
+  | { op: "create"; title: string; values?: Cell[][]; tabs?: string[] }
   | { op: "update"; spreadsheet: string; range: string; values: Cell[][] }
   | { op: "append"; spreadsheet: string; range: string; values: Cell[][] };
 export type SlideInput = { title: string; body?: string };
@@ -128,14 +128,29 @@ export function checkShape(range: string, values: Cell[][]): void {
 export async function sheetsWrite(g: GoogleClient, o: SheetsOp): Promise<Record<string, unknown>> {
   // RAW: values are stored as typed literals, so text from a document is never executed as a formula.
   if (o.op === "create") {
+    // Every named tab is created in the same spreadsheets.create; without tabs Google's single default tab is kept.
+    const tabs = o.tabs?.length ? o.tabs : undefined;
+    if (tabs) {
+      const seen = new Set<string>();
+      for (const t of tabs) {
+        if (!t.trim()) throw new Error("tab titles must not be empty");
+        if (seen.has(t.toLowerCase())) throw new Error(`tab title "${t}" is given twice: every tab needs its own title`);
+        seen.add(t.toLowerCase());
+      }
+    }
     // Google's default grid (1000 rows by 26 columns) stays; it grows only when the initial values need more.
     const cols = o.values?.length ? widthOf(o.values) : 0;
     const big = cols > 26 || (o.values?.length ?? 0) > 1000;
     const grid = { gridProperties: { rowCount: Math.max(o.values?.length ?? 0, 1000), columnCount: Math.max(cols, 26) } };
-    const s = await g.request<{ spreadsheetId: string; sheets: { properties: { title: string } }[] }>("POST", SHEETS, {}, { properties: { title: o.title }, ...(big ? { sheets: [{ properties: grid }] } : {}) });
-    const out = { id: s.spreadsheetId, url: link("spreadsheets", s.spreadsheetId) };
+    // With named tabs the first one takes the grid growth (and the values); the rest keep Google's default grid.
+    const sheets = tabs ? tabs.map((title, i) => ({ properties: { title, ...(big && i === 0 ? grid : {}) } })) : big ? [{ properties: grid }] : undefined;
+    const s = await g.request<{ spreadsheetId: string; sheets: { properties: { title: string } }[] }>("POST", SHEETS, {}, { properties: { title: o.title }, ...(sheets ? { sheets } : {}) });
+    const titles = s.sheets?.map((x) => x.properties.title) ?? [];
+    const out = { id: s.spreadsheetId, url: link("spreadsheets", s.spreadsheetId), ...(tabs ? { tabs: titles } : {}) };
     if (!o.values?.length) return out;
-    const range = `'${s.sheets[0]!.properties.title.replace(/'/g, "''")}'!A1`;
+    const target = tabs ? titles[0] : s.sheets[0]!.properties.title;
+    if (target === undefined) throw new Error("Google created the spreadsheet without naming its first tab, so the values can't be placed");
+    const range = `'${target.replace(/'/g, "''")}'!A1`;
     const u = await put(g, s.spreadsheetId, `${range}:${endCell(o.values)}`, o.values).catch((e) => { throw partial(e, out.url); });
     return { ...out, updated_range: u };
   }

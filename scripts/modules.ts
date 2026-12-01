@@ -1763,6 +1763,8 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, paperclip: Obj 
       ...(roles.length ? { roles } : {}), ...(facts ? { facts } : {}), ...(stages ? { stages } : {}), ...(journeys ? { journeys } : {}), ...(subscribes ? { subscribes } : {}), ...(privileged.length ? { privileged } : {}), ...(codehost != null ? { codehost } : {}),
       // A module generating its own `<module>_token` is known to the kernel by it (whoami): its roles are the kernel.* ones it requests.
       ...((def.generated_secrets ?? []).includes(token) ? { token } : {}),
+      // secrets.state: the module may save its own runtime state through the kernel (POST /v1/state/<name>).
+      ...(def.secrets?.state === true ? { state: true } : {}),
       ...(calls ? { tools: calls } : {}),
       ...(bd != null ? { board: { url: String(bd.url), auth_secret: String(bd.auth) } } : {}),
       ...(signin ? { signin } : {}),

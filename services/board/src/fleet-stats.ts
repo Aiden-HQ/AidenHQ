@@ -60,8 +60,10 @@ export interface FleetSummary {
   shipped: { tasks: { identifier: string; title: string; agent: string; link: string }[]; landed: { id: string; action: string; target: string; task: string }[] };
   /** Failed outcomes and failed runs (open incidents are added by the caller from the detector). */
   failed: { outcomes: { id: string; action: string; target: string; task: string; text: string }[]; runs: number };
-  /** Cards waiting on the owner and blocked tasks. */
-  waiting: { cards: { id: string; action: string; target: string; task: string; ageHours: number }[]; blocked: { identifier: string; title: string; link: string }[] };
+  /** Cards waiting on the owner; blocked tasks are their own list below, never waiting on the owner. */
+  waiting: { cards: { id: string; action: string; target: string; task: string; ageHours: number }[] };
+  /** Open tasks the kernel's lane calls blocked (waiting on another task or agent): each reads as blocked, not as waiting on the owner. */
+  blocked: { identifier: string; title: string; link: string }[];
   spend: { yesterdayUsd: number; avg7dUsd: number; top: { agent: string; usd: number }[] };
   /** Reverts by who approved the change over the window (the cards of the last 14 days; reverts the fleet opened itself): the line for the owner's weekly digest. */
   quality: { line: string; reverted: { change: string; tier: string; link: string; revert: string }[] };
@@ -108,8 +110,8 @@ export function fleetSummary(f: Facts, o: { window: "24h" | "7d"; blocked: Issue
     },
     waiting: {
       cards: f.approvals.filter((a) => a.state === "pending" && a.tier === 2).map((a) => ({ ...card(a), ageHours: Math.round((now - Date.parse(a.createdAt)) / 36e5) })),
-      blocked: o.blocked.map((i) => ({ identifier: i.identifier, title: i.title, link: link(i.identifier) })),
     },
+    blocked: o.blocked.map((i) => ({ identifier: i.identifier, title: i.title, link: link(i.identifier) })),
     spend: {
       yesterdayUsd: total((d) => d === yesterday),
       avg7dUsd: total((d) => week.includes(d)) / 7,

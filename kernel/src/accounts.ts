@@ -632,6 +632,21 @@ export async function openAccounts(o: AccountsOptions) {
     },
 
     /**
+     * Offboarding (ops.ts revoke-all): every board session, module UI session, app host session and MCP grant ends, and every
+     * account is disabled, so nothing signs in again. Re-runnable; a disabled account is enabled again only by an admin's hand
+     * on the data (the platform's decision, never a button).
+     */
+    revokeEverything(): { sessions: number; grants: number; accounts: number } {
+      const n = (sql: string) => Number(db.prepare(sql).run().changes);
+      db.exec("DELETE FROM handoff_session; DELETE FROM ui_session");
+      const sessions = n("DELETE FROM session");
+      const grants = ["oauthAccessToken", "oauthRefreshToken", "oauthConsent"].reduce((t, tb) => t + n(`DELETE FROM ${tb}`), 0);
+      const accounts = n("UPDATE user SET banned = 1, banReason = 'offboarded', banExpires = NULL WHERE banned IS NOT 1 OR banReason IS NOT 'offboarded'");
+      log.info({ sessions, grants, accounts }, "every session and grant revoked; every account disabled");
+      return { sessions, grants, accounts };
+    },
+
+    /**
      * The OAuth authorization server's endpoints on the admin listener (admin.ts routes them): metadata, authorize (with the
      * browser's session; admin.ts lets only a ready admin reach it), token, register and revoke (no cookies: a client's
      * own credentials).
