@@ -23,7 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3-yaml python3-pil xxd shellcheck imagemagick \
       libkrb5-3 libgssapi-krb5-2 libkrb5support0 libk5crypto3 \
     && { apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 \
-         || apt-get upgrade -y libc6 libc-bin; } \
+         || apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin; } \
     && for p in libkrb5-3 libgssapi-krb5-2 libkrb5support0 libk5crypto3; do \
          v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 1.22.3-1 \
            || { echo "krb5: $p is ${v:-not installed}, need >= 1.22.3-1" >&2; exit 1; }; \
