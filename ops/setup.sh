@@ -30,8 +30,10 @@
 #                sign-in link: open it, pick the domain, click Authorize. Setup then makes the tunnel, keeps its credentials
 #                in the vault, writes the settings, routes the DNS (one record per name plus *.<domain>), applies and checks
 #                the board answers through the tunnel. Nothing is applied until provisioning succeeds, so a failure there
-#                keeps a public install on its public address (its ports stay open until cloudflared is compiled); once the
-#                apply has run and the tunnel still doesn't answer, it falls back to local, as public mode does.
+#                keeps a public install on its public address (its ports stay open until cloudflared is compiled). An apply
+#                that fails after the switch was written puts the previous working mode back (public stays public, anything
+#                else goes local) and re-applies it, then names the mode it ended in; once the apply has run and the tunnel
+#                still doesn't answer, it falls back to local, as public mode does.
 #     local      the board on loopback, reached through the SSH tunnel it prints (AIDENHQ_SSH_TUNNEL=...).
 #     Unset: a rerun keeps the mode it has; a new install takes tailscale when this host is on a tailnet (or TS_AUTHKEY
 #     is given), else public, else (no public IPv4) local. Given on a rerun, it switches the instance to that mode.
@@ -477,6 +479,52 @@ back_to_local() {
   as_user PAPERCLIP_EMAIL="$OWNER_EMAIL" PAPERCLIP_PASSWORD="$PW" PAPERCLIP_NAME="$OWNER_NAME" bash "$REPO/ops/apply-config.sh" --force
   as_user systemctl --user restart aidenhq-kernel
 }
+# A cloudflare switch whose apply fails after the new mode was written (settings.exposure, .env, the firewall) goes back to
+# the one that was working, never staying on the half-switched mode. The mode this checkout last compiled (FW_PREV) is that
+# one: public is put back as public (its Caddy front door and .env URLs, re-applied, then its firewall opened, as the normal
+# public path does), and anything else -- local, tailscale, or a fresh install with no previous mode -- through local's own
+# path (fall_back_local + back_to_local), which writes .env, settings.exposure, the firewall and the stack together. It ends
+# the run: the switch did not happen, so setup must not go on to compose or the setup link as if it had. The loud message it
+# ends with names the mode the host is on and the command that retries the switch.
+restore_after_failed_switch() { # WHY
+  local mode="${FW_PREV:-}" ip="" again_domain="$CF_DOMAIN"
+  case "$mode" in
+    public) ip="${PUBLIC_IP:-$(sed -n 's/^AIDENHQ_PUBLIC_IP=//p' "$ENVF" 2>/dev/null | tail -1 || true)}"; [ -n "$ip" ] || mode=local ;;
+    *) mode=local ;;
+  esac
+  if [ "$mode" = public ]; then
+    echo; echo "!!! CLOUDFLARE MODE IS NOT WORKING: $1"
+    echo "!!! The board goes back to the public address it already had: https://$ip (sign-in https://$ip:8446); the cloudflare settings are undone."
+    echo "!!! To try cloudflare again once that is fixed: sudo ops/setup.sh --unattended --exposure cloudflare --domain $again_domain"; echo
+    EXPOSURE=public PUBLIC=1 AUTO_PUBLIC=0 NO_TS=1 PUBLIC_IP="$ip"
+    CF_DOMAIN="" CF_BOARD="" CF_ADMIN="" CF_APPS="" CF_TUNNEL=""
+    BOARD_URL="https://$ip"; ADMIN_URL="https://$ip:8446"
+    set_instance_exposure public "cloudflare mode isn't working"
+    set_env AIDENHQ_EXPOSURE public
+    set_env BOARD_LAN_HOSTS "$ip,127.0.0.1:3121,localhost:3121"
+    set_env BOARD_LAN_URL "$BOARD_URL"
+    set_env AIDENHQ_ADMIN_URL "$ADMIN_URL"
+    set_env AIDENHQ_LINK_TTL_HOURS 24
+    # The order public's own path uses: the apply compiles Caddy, then the firewall opens 443 and 8446 (never a window with
+    # the ports open and nothing behind them), then the kernel restarts on the restored URLs.
+    as_user PAPERCLIP_EMAIL="$OWNER_EMAIL" PAPERCLIP_PASSWORD="$PW" PAPERCLIP_NAME="$OWNER_NAME" bash "$REPO/ops/apply-config.sh" --force \
+      || die "the cloudflare switch failed and the board could not be put back on public (above); fix the cause and run: sudo ops/setup.sh --unattended --exposure public"
+    run env AIDENHQ_EXPOSURE=public AIDENHQ_NO_TAILSCALE=1 AIDENHQ_USER="$U" AIDENHQ_CHECKOUT="$REPO" bash "$SRC/ops/vm/setup.sh"
+    as_user systemctl --user restart aidenhq-kernel
+    echo; echo "!!! SETUP ENDED ON PUBLIC MODE: the board is at $BOARD_URL (sign-in $ADMIN_URL), as it was before the switch."
+    echo "!!! Retry cloudflare once its apply failure is fixed: sudo ops/setup.sh --unattended --exposure cloudflare --domain $again_domain"; echo
+    exit 1
+  else
+    fall_back_local "$1"
+    # A subshell with errexit on: back_to_local's apply is the step that must land, and called with `||` its own failures
+    # would be swallowed.
+    ( set -e; back_to_local ) || die "the cloudflare switch failed and the board could not be put back on local (above); fix the cause and run setup again"
+    echo; echo "!!! SETUP ENDED ON LOCAL MODE: the board is on this host's loopback; open the SSH tunnel:"
+    echo "!!!   $(ssh_tunnel)"
+    echo "!!! Retry cloudflare once its apply failure is fixed: sudo ops/setup.sh --unattended --exposure cloudflare --domain $again_domain"; echo
+    exit 1
+  fi
+}
 # settings.exposure in an existing instance (a new one is written with it, step 5): replaced, or added under `settings:`,
 # committed and pushed before the apply compiles it.
 SETTING_CHANGED=0
@@ -915,7 +963,14 @@ if ! as_user AIDENHQ_PROGRESS_BASE="$(progress_slice SETUP_PHASES apply)" PAPERC
   [ -z "$PIN_COMMIT" ] || as_user sh -c 'set -e; t="$(mktemp -d)"; git clone -q "$1" "$t/c"; cd "$t/c"; git revert --no-commit "$2"
     git -c user.name="AidenHQ updates" -c user.email=updates@aidenhq.invalid commit -q -m "update: back from $3 (its apply failed)"; git push -q origin HEAD:main; rm -rf "$t"' _ "$REMOTE" "$PIN_COMMIT" "$AIDENHQ_RELEASE" \
     || echo "!!! the instance still pins $AIDENHQ_RELEASE: revert its last commit ($PIN_COMMIT) in $INST"
-  die "the apply failed (above)${PIN_COMMIT:+; the pin of the instance is back on the release before $AIDENHQ_RELEASE}"
+  # A cloudflare switch leaves the host on the new mode the moment its settings, .env and firewall are written: an apply that
+  # fails now must not strand it there. Go back to the mode that was working and re-apply; a switch away from cloudflare (or
+  # the apply of any other mode) still stops here with the error.
+  if [ "$EXPOSURE" = cloudflare ] && [ "$DRY" = 0 ]; then
+    restore_after_failed_switch "the apply failed (above)${PIN_COMMIT:+; the pin of the instance is back on the release before $AIDENHQ_RELEASE}"
+  else
+    die "the apply failed (above)${PIN_COMMIT:+; the pin of the instance is back on the release before $AIDENHQ_RELEASE}"
+  fi
 fi
 if [ "$DRY" = 1 ]; then echo "  + .env: WORK_COMPANY_ID=<from config/system.yaml>, PAPERCLIP_DISABLE_SIGN_UP=true; docker compose up -d"
 else

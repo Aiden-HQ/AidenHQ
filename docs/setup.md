@@ -642,9 +642,13 @@ If a DNS record already exists for one of those names and points elsewhere, setu
 Cloudflare's DNS page (or pick another domain) and run setup again; it resumes with the same tunnel. A switch from a
 working `public` install is kept reachable there until Cloudflare's provisioning (the sign-in, the tunnel, the DNS)
 succeeds: nothing is applied before it, and its 443 and 8446 stay open, so a provisioning failure leaves the board on its
-public address, not on `local`. Once the apply has run and the tunnel still doesn't answer within 5 minutes, the switch
-falls back to `local` loudly (Caddy is gone by then); on any other host a failed switch falls back to `local` too.
-Switching away is a rerun with another `--exposure`; the tunnel keeps serving My apps and shared apps.
+public address, not on `local`. If the apply itself fails after the switch was written, setup puts the previous mode back
+and re-applies it: a working `public` install returns to its public address (Caddy and its URL lines restored), and any
+other host, or a fresh install with no previous mode, goes back to `local`. Setup then ends by naming the mode it is on and
+how to retry the switch: `sudo ops/setup.sh --unattended --exposure cloudflare --domain <your domain>`. Once the apply has
+run and the tunnel still doesn't answer within 5 minutes, the switch falls back to `local` loudly (Caddy is gone by then);
+on any other host a failed switch falls back to `local` too. Switching away is a rerun with another `--exposure`; the
+tunnel keeps serving My apps and shared apps.
 
 ### Accounts and sign-in mode
 

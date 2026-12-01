@@ -60,6 +60,12 @@ if (/multiline: true/.test(inst)) {
   process.exit(1);
 }
 if (/broken: true/.test(inst)) { console.error("compile: broken"); process.exit(1); }
+// scripts/compile.ts:106-107: settings.exposure must be the mode this host is set up for (.env's AIDENHQ_EXPOSURE, exported
+// by the apply, which sources .env before it compiles), so a revert that writes one without the other is refused.
+const mode = /^  exposure: *"?([a-z]+)"?/m.exec(inst)?.[1];
+if (mode && process.env.AIDENHQ_EXPOSURE && process.env.AIDENHQ_EXPOSURE !== mode) {
+  console.error("compile: settings.exposure is " + mode + ", but this host is set up for " + process.env.AIDENHQ_EXPOSURE); process.exit(1);
+}
 const v = fs.readFileSync("VERSION", "utf8");
 const out = stage ? "config.next" : "config";
 fs.mkdirSync(out + "/kernel", { recursive: true });
@@ -134,6 +140,8 @@ echo "  ok    kernel (10.231.0.1:3130)"
   "ops/compose-recreate.sh": `#!/usr/bin/env bash
 touch "$CTRL/switched"
 echo recreate >> "$CALLS"
+# ctrl/fail-compose-once: this generation's switch fails at compose, and the next (the auto-revert's) does not.
+[ -f "$CTRL/fail-compose-once" ] && { rm -f "$CTRL/fail-compose-once"; echo "compose: recreate failed"; exit 1; }
 [ -f "$CTRL/badrevert" ] && { echo "compose: recreate failed in the revert"; exit 1; }
 if [ -f "$CTRL/block" ]; then touch "$CTRL/blocked"; while [ ! -f "$CTRL/release" ]; do sleep 0.1; done; rm -f "$CTRL/block"; fi
 echo "compose: recreated what moved"
@@ -665,6 +673,59 @@ test("a failed pin rollback to a product without the runner helper puts that pro
   // predates the restore: P2's ExecStartPre is not left on units that P3's scripts don't serve. A revert whose template
   // cannot be put back (a failed reload here) is not reported as a good revert.
   assert.equal(readFileSync(join(units, "aidenhq-ci-runner@.service"), "utf8"), "[Unit]\nDescription=p3\n", "the template is the one the hosted product carries, not P2's");
+});
+
+// A generation whose instance commit moves exposure cannot compile after its own revert unless .env moves with
+// settings.exposure: compile refuses a board set up for one mode and configured for another (scripts/compile.ts:106-107),
+// so the reverted generation's switch failed and the revert never landed. revertInstance writes both in one step.
+test("an auto-revert of an exposure move puts .env back with settings.exposure, so the returning generation compiles", async () => {
+  const w = world();
+  writeFileSync(w.d("prod/.env"), "AIDENHQ_EXPOSURE=public\nAIDENHQ_PUBLIC_IP=203.0.113.7\nBOARD_LAN_URL=https://203.0.113.7\nAIDENHQ_ADMIN_URL=https://203.0.113.7:8446\nBOARD_LAN_HOSTS=203.0.113.7,127.0.0.1:3121,localhost:3121\n# kept\nOTHER=keep\n");
+  w.commitInstance(w.p1, "settings:\n  exposure: public\n");
+  assert.equal((await w.run()).status, 0);
+
+  // The switch wrote cloudflare's settings and .env (as ops/setup.sh does), then its apply failed.
+  writeFileSync(w.d("prod/.env"), "AIDENHQ_EXPOSURE=cloudflare\nBOARD_LAN_URL=https://board.acme.com\nAIDENHQ_ADMIN_URL=https://signin.acme.com\nBOARD_LAN_HOSTS=board.acme.com,127.0.0.1:3121,localhost:3121\nAIDENHQ_LINK_TTL_HOURS=24\nAIDENHQ_PUBLIC_IP=203.0.113.7\n# kept\nOTHER=keep\n");
+  writeFileSync(w.d("ctrl/fail-compose-once"), "");
+  const i2 = w.commitInstance(w.p1, "settings:\n  exposure: cloudflare\n  board_hostname: board.acme.com\n  admin_hostname: signin.acme.com\n");
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  const g = w.gens();
+  assert.deepEqual(g.map((x) => [x.n, x.health]), [[1, "good"], [2, "good"], [3, "failed"], [4, "good"]], r.out);
+  assert.equal(g[3].revert_of, 3);
+  assert.equal(w.head("prod"), w.p1, "the product is back at the last known good");
+  assert.equal(git(w.d("inst"), "rev-parse", "origin/main"), i2, "the instance's main is not moved");
+  assert.equal(w.head("inst"), g[3].instance, "the revert's generation runs the reverted instance");
+  assert.match(git(w.d("inst"), "show", "HEAD:instance.yaml"), /^  exposure: public$/m, "settings.exposure is back to public");
+  assert.equal(w.gens().at(-1).instance, w.head("inst"));
+  assert.match(readFileSync(w.d("state/apply-3.log"), "utf8"), /exposure: \.env moved to public with settings\.exposure/);
+  // .env names public again, with public's URLs, so the returning generation compiled and was marked good.
+  const e = readFileSync(w.d("prod/.env"), "utf8");
+  assert.match(e, /^AIDENHQ_EXPOSURE=public$/m);
+  assert.match(e, /^BOARD_LAN_URL=https:\/\/203\.0\.113\.7$/m);
+  assert.match(e, /^AIDENHQ_ADMIN_URL=https:\/\/203\.0\.113\.7:8446$/m);
+  assert.match(e, /^BOARD_LAN_HOSTS=203\.0\.113\.7,127\.0\.0\.1:3121,localhost:3121$/m);
+  assert.match(e, /^AIDENHQ_LINK_TTL_HOURS=24$/m, "public's links live 24 hours");
+  assert.match(e, /^# kept$/m, "lines the revert does not own are kept");
+  assert.match(e, /^OTHER=keep$/m);
+  assert.doesNotMatch(e, /board\.acme\.com|signin\.acme\.com/, "no cloudflare URL survives");
+  assert.equal((e.match(/^AIDENHQ_EXPOSURE=/gm) ?? []).length, 1, "one live AIDENHQ_EXPOSURE line");
+});
+
+// A revert of a change that is not an exposure move must leave .env exactly as it was (a comment, a line order and all):
+// the exposure rewrite is keyed on the revert actually changing settings.exposure.
+test("an auto-revert of a non-exposure instance change leaves .env untouched", async () => {
+  const w = world();
+  const env = "AIDENHQ_EXPOSURE=local\nBOARD_LAN_URL=http://localhost:3121\n# a comment kept as it is\nOTHER=keep\n";
+  writeFileSync(w.d("prod/.env"), env);
+  w.commitInstance(w.p1, "settings:\n  exposure: local\n");
+  assert.equal((await w.run()).status, 0);
+  writeFileSync(w.d("ctrl/fail-compose-once"), "");
+  w.commitInstance(w.p1, "settings:\n  exposure: local\n  company_name: acme\n");
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  assert.equal(w.gens().at(-1).health, "good", "the revert landed");
+  assert.equal(readFileSync(w.d("prod/.env"), "utf8"), env);
 });
 
 // A revert's own line is recorded good only by the parent, after it has seen the template systemd ends with: the child that

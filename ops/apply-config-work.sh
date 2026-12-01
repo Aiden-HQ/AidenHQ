@@ -488,7 +488,7 @@ revertTo() {
   if [ "$rrc" -eq 0 ]; then
     echo "apply alert: generation $n failed ($why) and was reverted to generation $lkg ($what; the instance's main is unchanged); this host stays there until the instance's main moves; log $log"
   else
-    echo "apply alert: generation $n failed ($why) and the revert to generation $lkg failed too ($what): restore from the drill checkpoint; log $log"
+    echo "apply alert: generation $n failed ($why) and the revert to generation $lkg failed too ($what): restore with sudo ops/rollback.sh $lkg; log $log"
   fi
   return 1
 }
@@ -505,11 +505,21 @@ revertTo() {
 #                                                         (a failed commit still on main) undone again, theirs winning.
 # Any step that fails leaves the checkout clean at generation n's instance, and nothing is reverted. A new commit is local and detached, anchored by refs/aidenhq/revert-of-<n>: apply never pushes the instance (its main is
 # fast-forward only), so the instance's main stays as it is and the alert says what was undone.
+#
+# The host's .env says which mode it is set up for, and compile refuses when settings.exposure disagrees (scripts/compile.ts):
+# a revert that puts an earlier settings.exposure back therefore rewrites the .env lines that mode needs in the same step,
+# before the returning generation compiles. The two are compared as compile compares them (.env's AIDENHQ_EXPOSURE against
+# the reverted settings), so a revert that leaves the mode where it was writes nothing to .env.
 revertInstance() {
   local n="$1" lkg="$2" i="$AIDENHQ_INSTANCE_DIR" head good m=() id=(-c user.name=aidenhq-apply -c user.email=apply@aidenhq.invalid)
   head="$(genGet "$n" instance)" && good="$(genGet "$lkg" instance)" || return 1
   if git -C "$i" merge-base --is-ancestor "$head" "$good"; then echo "$good the instance did not move"; return 0; fi
   git -C "$i" checkout --quiet --detach "$head" || return 1
+  local env_before="" env_mode=""
+  if [ -f .env ]; then
+    env_before="$(mktemp)" && cp .env "$env_before" || { rm -f "$env_before"; git -C "$i" reset --quiet --hard "$head"; return 1; }
+    env_mode="$(sed -n 's/^AIDENHQ_EXPOSURE=//p' .env 2>/dev/null | tail -1 | tr -d '[:space:]' || true)"
+  fi
   if [ "$(genGet "$n" product)" != "$(genGet "$lkg" product)" ]; then
     # Top-level blocks of instance.yaml (a key line with the indented, blank and comment lines after it): the pin blocks are
     # swapped for the last known good's, where the first one stood.
@@ -522,7 +532,7 @@ const cur = blocks(fs.readFileSync(process.argv[1], "utf8")), rest = cur.filter(
 rest.splice(Math.max(0, cur.findIndex(pin)), 0, ...blocks(fs.readFileSync(0, "utf8")).filter(pin));
 fs.writeFileSync(process.argv[1], rest.flat().join("\n") + "\n");' "$i/instance.yaml" \
       && git -C "$i" "${id[@]}" commit --quiet -m "Revert generation $n's product move: generation $lkg's pins (local to this host)" -- instance.yaml; } \
-      || { git -C "$i" reset --quiet --hard "$head"; return 1; }
+      || { rm -f "$env_before"; git -C "$i" reset --quiet --hard "$head"; return 1; }
     echo "$(git -C "$i" rev-parse HEAD) the product is back to generation $lkg's and the rest of the instance is kept at ${head:0:12}"
   else
     git -C "$i" rev-parse -q --verify "$head^2" >/dev/null && m=(-m 1)
@@ -530,10 +540,80 @@ fs.writeFileSync(process.argv[1], rest.flat().join("\n") + "\n");' "$i/instance.
     { git -C "$i" "${id[@]}" revert --no-edit "${m[@]}" "$head" >&2 \
       && { [ -z "$(git -C "$i" rev-list --no-merges "$head..$good")" ] \
         || git -C "$i" "${id[@]}" cherry-pick -X theirs --keep-redundant-commits $(git -C "$i" rev-list --reverse --no-merges "$head..$good") >&2; }; } \
-      || { git -C "$i" revert --abort >/dev/null 2>&1; git -C "$i" cherry-pick --abort >/dev/null 2>&1; git -C "$i" reset --quiet --hard "$head"; return 1; }
+      || { rm -f "$env_before"; git -C "$i" revert --abort >/dev/null 2>&1; git -C "$i" cherry-pick --abort >/dev/null 2>&1; git -C "$i" reset --quiet --hard "$head"; return 1; }
     echo "$(git -C "$i" rev-parse HEAD) instance commit ${head:0:12} is reverted and the rest of the instance is kept"
   fi
+  # The exposure the revert left in instance.yaml: when it differs from the mode .env is set up for, .env moves with it
+  # (both or neither). A failure restores .env and the checkout, so the revert fails cleanly rather than leaving a pair
+  # that cannot compile. A .env that names no mode predates the check and is left alone.
+  local env_after; env_after="$(setting_of "$i/instance.yaml" exposure)"; env_after="${env_after:-tailscale}"
+  if [ -n "$env_mode" ] && [ "$env_mode" != "$env_after" ]; then
+    if revertEnvExposure "$env_after" "$i"; then
+      echo "exposure: .env moved to $env_after with settings.exposure (revert of generation $n)" >&2
+    else
+      cp "$env_before" .env 2>/dev/null || true; git -C "$i" reset --quiet --hard "$head"
+      echo "apply alert: generation $n's exposure move back to ${env_after:-its unset mode} could not be written to .env; nothing was reverted" >&2
+      rm -f "$env_before"; return 1
+    fi
+  fi
+  rm -f "$env_before"
   git -C "$i" update-ref "refs/aidenhq/revert-of-$n" HEAD
+}
+
+# One line under `settings:` in instance.yaml (its quoted or plain value), or nothing.
+setting_of() { # FILE KEY
+  sed -n "s/^  $2: *\"\{0,1\}\([^\" #]*\)\"\{0,1\} *\(#.*\)\{0,1\}\$/\1/p" "$1" 2>/dev/null | head -1 || true
+}
+
+# Put the .env lines the given exposure needs beside AIDENHQ_EXPOSURE, as ops/setup.sh writes them. Public's compile checks
+# BOARD_LAN_URL and AIDENHQ_ADMIN_URL exactly, and cloudflare's tunnel serves the board/admin hostnames, so those two modes
+# get their URLs from the instance (public from the host's own IP); local gets loopback. Tailscale's names live only in .env
+# (from the tailnet), so there it sets AIDENHQ_EXPOSURE and leaves the rest unless the host can name its tailnet. Every name
+# it writes is replaced where it stood (the last line wins) and written once, so a half-written .env is impossible.
+revertEnvExposure() { # MODE INSTANCE_DIR
+  local mode="$1" inst="$2" board admin ttl hosts ip name="" pairs out
+  case "$mode" in
+    public)
+      ip="$(sed -n 's/^AIDENHQ_PUBLIC_IP=//p' .env 2>/dev/null | tail -1 || true)"
+      [ -n "$ip" ] || { echo "the .env has no AIDENHQ_PUBLIC_IP for exposure public" >&2; return 1; }
+      board="https://$ip"; admin="https://$ip:8446"; ttl=24; hosts="$ip,127.0.0.1:3121,localhost:3121" ;;
+    cloudflare)
+      board="https://$(setting_of "$inst/instance.yaml" board_hostname)"
+      admin="https://$(setting_of "$inst/instance.yaml" admin_hostname)"
+      [ "$board" != https:// ] && [ "$admin" != https:// ] || { echo "settings.board_hostname and admin_hostname are missing for exposure cloudflare" >&2; return 1; }
+      ttl=24; hosts="${board#https://},127.0.0.1:3121,localhost:3121" ;;
+    local)
+      board="http://localhost:3121"; admin="http://localhost:3120"; ttl=""; hosts="127.0.0.1:3121,localhost:3121" ;;
+    tailscale)
+      if command -v tailscale >/dev/null 2>&1 && name="$(tailscale status --json 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const n=JSON.parse(s).Self.DNSName;if(n)console.log(n.replace(/\.$/,""))}catch{}})' )" && [ -n "$name" ]; then
+        board="https://$name"; admin="https://$name:8446"; ttl=""; hosts="$name,127.0.0.1:3121,localhost:3121"
+      else
+        echo "exposure: back to tailscale, but this host's tailnet name could not be read; its URL lines are left as they are (rerun sudo ops/setup.sh --unattended --exposure tailscale if the board's links are wrong)" >&2
+        board=""; admin=""; ttl=""; hosts=""
+      fi ;;
+    *) echo "exposure '$mode' is not public, tailscale, cloudflare or local" >&2; return 1 ;;
+  esac
+  pairs="$(mktemp)" && out="$(mktemp)" || { rm -f "${pairs:-}" "${out:-}"; return 1; }
+  { echo "AIDENHQ_EXPOSURE=$mode"
+    # An unresolved tailscale (no name) leaves its URL lines alone; every other mode writes all four, empty where that mode
+    # has none, so no public or cloudflare URL survives into a local board's links.
+    if [ "$mode" != tailscale ] || [ -n "$hosts" ]; then
+      echo "BOARD_LAN_HOSTS=$hosts"; echo "BOARD_LAN_URL=$board"; echo "AIDENHQ_ADMIN_URL=$admin"; echo "AIDENHQ_LINK_TTL_HOURS=$ttl"
+    fi
+  } > "$pairs" || { rm -f "$pairs" "$out"; return 1; }
+  # The pairs file first: its values are printed where the key stood in .env (any earlier copy dropped), and appended when
+  # the key is absent, so exactly one live line per name remains.
+  ( umask 077
+    awk -F= '
+      FNR == NR { val[$1] = substr($0, length($1) + 2); want[$1] = 1; next }
+      { if (match($0, /^#? *[A-Za-z_][A-Za-z0-9_]*=/)) {
+          k = substr($0, 1, RLENGTH - 1); sub(/^#? */, "", k)
+          if (k in want) { if (!(k in done)) { print k "=" val[k]; done[k] = 1 }; next } }
+        print }
+      END { for (k in want) if (!(k in done)) print k "=" val[k] }' "$pairs" .env > "$out" ) \
+    || { rm -f "$pairs" "$out"; return 1; }
+  mv -f "$out" .env || { rm -f "$pairs" "$out"; return 1; }
+  rm -f "$pairs"
 }
 
 # An apply that died (killed, or its shell gone mid-step) leaves its generation pending, or marked failed before its

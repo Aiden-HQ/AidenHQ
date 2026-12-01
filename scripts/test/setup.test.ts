@@ -283,3 +283,68 @@ test("a rerun repairs the empty VAULT_FOLDERS the old installer wrote", () => {
   assert.ok(out.includes("+ .env: VAULT_FOLDERS=Meetings"), out);
 });
 // An unquoted value ends at ' #' as the shell ends it; a quoted one keeps the text. Either way the folder is the apply's.
+
+// A cloudflare switch whose apply fails must not strand the host on the half-switched mode. restore_after_failed_switch
+// goes back to the mode the checkout last compiled: public through public's own path (settings, .env, the apply, then the
+// firewall), anything else through fall_back_local + back_to_local, which write .env, settings.exposure and the stack.
+test("a cloudflare switch whose apply fails goes back to the previous mode, not the half-switched one", () => {
+  const src = readFileSync(setup, "utf8");
+  // The apply's failure branch calls it; every other apply failure still stops setup with the error.
+  const apply = src.slice(src.indexOf('bash "$REPO/ops/apply-config.sh" --force; then'));
+  assert.match(apply.slice(0, 1400), /if \[ "\$EXPOSURE" = cloudflare \] && \[ "\$DRY" = 0 \]; then\s+restore_after_failed_switch /);
+  assert.match(apply.slice(0, 1600), /else\s+die "the apply failed/);
+  // The function exists once, with both modes routed through the existing fallback paths.
+  const start = src.indexOf("restore_after_failed_switch() {");
+  assert.ok(start > 0, "restore_after_failed_switch is defined");
+  const body = src.slice(start, src.indexOf("\n}\n", start) + 3);
+  assert.match(body, /fall_back_local "\$1"/);
+  assert.match(body, /\( set -e; back_to_local \)/, "local's re-apply is not swallowed by `||`");
+  assert.match(body, /set_instance_exposure public/);
+  assert.match(body, /set_env AIDENHQ_EXPOSURE public/);
+  assert.match(body, /AIDENHQ_EXPOSURE=public AIDENHQ_NO_TAILSCALE=1/);
+  // Run it: local (no previous mode), tailscale, and public each end where the brief says, with the loud line naming the mode.
+  const dir = mkdtempSync(join(tmpdir(), "setup-fallback-"));
+  const fn = join(dir, "fn.sh");
+  writeFileSync(fn, `set -eu\n${body}\n`);
+  // It ends the run (exit 1: the switch failed), so capture the output whatever the status.
+  const run = (fwPrev: string) => {
+    try { return execFileSync("bash", ["-c", `
+    . ${JSON.stringify(fn)}
+    ENVF=${JSON.stringify(join(dir, ".env"))}
+    OWNER_EMAIL=alice@example.com OWNER_NAME=Alice PW= U=alice REPO=${JSON.stringify(dir)} SRC=${JSON.stringify(dir)} DRY=0 NO_FALLBACK=0
+    CF_DOMAIN=example.com CF_BOARD=board.example.com CF_ADMIN=signin.example.com
+    FW_PREV=${JSON.stringify(fwPrev)}
+    fall_back_local() { echo "fall_back_local:$1" >> ${JSON.stringify(join(dir, "calls"))}; EXPOSURE=local; PUBLIC=0; BOARD_URL=http://localhost:3121; ADMIN_URL=http://localhost:3120; }
+    back_to_local() { echo "back_to_local" >> ${JSON.stringify(join(dir, "calls"))}; }
+    set_instance_exposure() { echo "setting:$1" >> ${JSON.stringify(join(dir, "calls"))}; }
+    set_env() { echo "env:$1=$2" >> ${JSON.stringify(join(dir, "calls"))}; }
+    as_user() ( echo "as_user:\${*: -1}" >> ${JSON.stringify(join(dir, "calls"))}; )
+    systemctl() { :; }
+    run() { echo "run:$*" >> ${JSON.stringify(join(dir, "calls"))}; }
+    restore_after_failed_switch "the apply failed (above)"
+  `], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { assert.equal((e as { status?: number }).status, 1, "the run ends: the switch failed"); return String((e as { stdout?: string }).stdout ?? ""); }
+  };
+  writeFileSync(join(dir, ".env"), "");
+  const local = run("");
+  assert.match(local, /SETUP ENDED ON LOCAL MODE/);
+  assert.match(local, /--exposure cloudflare --domain example\.com/);
+  assert.match(readFileSync(join(dir, "calls"), "utf8"), /fall_back_local:.*\nback_to_local/);
+  writeFileSync(join(dir, "calls"), "");
+  writeFileSync(join(dir, ".env"), "");
+  const ts = run("tailscale");
+  assert.match(ts, /SETUP ENDED ON LOCAL MODE/, "a tailscale host goes local too");
+  assert.match(readFileSync(join(dir, "calls"), "utf8"), /fall_back_local:.*\nback_to_local/);
+  writeFileSync(join(dir, "calls"), "");
+  writeFileSync(join(dir, ".env"), "AIDENHQ_PUBLIC_IP=203.0.113.7\n");
+  const pub = run("public");
+  assert.match(pub, /SETUP ENDED ON PUBLIC MODE/);
+  assert.match(pub, /https:\/\/203\.0\.113\.7/);
+  const calls = readFileSync(join(dir, "calls"), "utf8");
+  assert.match(calls, /setting:public/);
+  assert.match(calls, /env:AIDENHQ_EXPOSURE=public/);
+  assert.match(calls, /as_user:--force/, "public re-applies through the apply");
+  assert.match(calls, /run:env AIDENHQ_EXPOSURE=public AIDENHQ_NO_TAILSCALE=1/, "its firewall opens after the apply");
+  assert.doesNotMatch(calls, /fall_back_local|back_to_local/);
+  // It ends the run: setup does not fall through into compose and the setup link as if the switch had worked.
+  for (const out of [local, ts, pub]) assert.doesNotMatch(out, /AIDENHQ_SETUP_URL/);
+});
