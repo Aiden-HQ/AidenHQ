@@ -9,6 +9,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import pino from "pino";
 import { admit, bindings, binder, slashCommand } from "./bind.js";
+import { healthBody } from "./health.js";
 import { buildServer } from "./mcp.js";
 import { memoryWriter } from "./memory.js";
 import { BOT_ENTRY, type Route, type SourceEvent } from "./map.js";
@@ -176,26 +177,14 @@ const health = async () => {
   // Only a missing bot has to ask slack-mcp whether Slack is signed in at all: for a configured bot the answer cannot change
   // `ok`, so a stalled relay must not hold this health check past Docker's timeout.
   const ownerNow = bot ? undefined : await owner().catch(() => null);
-  const paired = pairing.paired();
-  const pairedAt = pairing.pairedAt();
-  const socket = appToken ? socketState : "off";
-  const channels = { slack: bot };
-  // Nothing configured at all (no bot, no sign-in): up and idle, as it always answered, and no "add the bot" wording,
-  // because nothing asked for it yet.
-  const idle = !bot && !ownerNow;
-  const missing = idle ? [] : [
-    ...(bot ? [] : ["Bot not set up: Slack triage and 📌 tasks need it. Add it on the Slack setup page (Slack with Aiden's bot)."]),
-    ...(socket === "connected" ? [] : [listenError ? `Socket not running: ${listenError}.` : socket === "off" ? "Socket not running: no app-level token (SLACK_APP_TOKEN)." : "Socket not connected: reconnecting to Slack."]),
-    ...(updateNote ? [`${updateNote[0]!.toUpperCase()}${updateNote.slice(1)}.`] : []),
-    ...(paired ? [] : ["Not paired: DM the bot the code on the Slack setup page."]),
-  ];
-  const detail = missing.length ? missing.join(" ") : undefined;
-  // A signed-in Slack with no bot is a real misconfiguration (the board should show it); a token with a blip is not.
-  const ok = bot || !ownerNow;
-  const app = slackApps.status();
   // The app made or updated for the bot lists the summon user scopes: slack-mcp's Connect pre-selects them then (and only then).
   // The dedicated agent apps, from their installation records and workers (reach.ts): the board's "How to reach" card reads this.
-  return JSON.stringify({ ok, summon_scopes: app.part === "advanced" && app.current, ...(detail ? { detail } : {}), channels, socket, paired, agent_apps: agentApps.status(), ...(paired && pairedAt ? { paired_at: pairedAt } : {}) });
+  const app = slackApps.status();
+  return healthBody({
+    bot, signedIn: Boolean(ownerNow), socket: appToken ? socketState : "off", listenError, updateNote,
+    paired: pairing.paired(), pairedAt: pairing.pairedAt(),
+    summonScopes: Boolean(app.part === "advanced" && app.current), agentApps: agentApps.status(),
+  });
 };
 
 // The pair of tokens proven one app, and the app made here (one Socket Mode consumer per token: a pair from another app is not ours to start).
