@@ -66,6 +66,26 @@ describe("reconnect from the board", () => {
     expect(exchange.get("redirect_uri")).toBe(redirect);
   });
 
+  it("saves the new refresh token through the kernel's state route, and a restart reads it back", async () => {
+    const path = credsFile();
+    const posts: { url: string; auth: string }[] = [];
+    // The kernel's route: the write lands in the module's vault dir before it answers.
+    const kernel = (async (url: string | URL, init?: RequestInit) => {
+      posts.push({ url: String(url), auth: String((init?.headers as Record<string, string>).authorization) });
+      writeFileSync(path, String(init?.body));
+      return json({ version: "1" });
+    }) as typeof fetch;
+    const r = new Reconnect(path, google("me@work.com").impl, 10 * 60_000, { key: "module-key", url: "http://kernel", fetchImpl: kernel });
+    await r.finish(stateOf(r.start("me@work.com", redirect).url), "code-1");
+    expect(posts).toEqual([{ url: `http://kernel/v1/state/${path.split("/").pop()}`, auth: "Bearer module-key" }]);
+    expect(loadAccounts(path).accounts.get("me@work.com")!.refresh_token).toBe("new");
+    // A refused save fails the sign-in and leaves the file as it was.
+    const refused = new Reconnect(path, google("me@work.com").impl, 10 * 60_000, { key: "k", url: "http://kernel", fetchImpl: (async () => new Response("{}", { status: 500 })) as typeof fetch });
+    const kept = readFileSync(path, "utf8");
+    await expect(refused.finish(stateOf(refused.start("me@work.com", redirect).url), "c")).rejects.toThrow(/did not save/);
+    expect(readFileSync(path, "utf8")).toBe(kept);
+  });
+
   it("changes nothing when someone else signs in", async () => {
     const path = credsFile();
     const before = readFileSync(path, "utf8");

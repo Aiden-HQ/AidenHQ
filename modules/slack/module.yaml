@@ -190,6 +190,7 @@ services:
       egress: true
       state: /state
       env:
+        AIDENHQ_KERNEL_URL: http://10.231.0.1:3130
         SLACK_CLIENT_ID_FILE: ${secrets.slack_client_id}
         SLACK_CLIENT_ID: "${SLACK_CLIENT_ID:-}"
         BOARD_URL: "${BOARD_LAN_URL:-}"

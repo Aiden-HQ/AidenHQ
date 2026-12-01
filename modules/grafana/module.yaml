@@ -65,6 +65,7 @@ services:
       egress: true
       state: /state
       env:
+        AIDENHQ_KERNEL_URL: http://10.231.0.1:3130
         GRAFANA_URL_FILE: ${secrets.grafana_url}
         GRAFANA_MCP_URL: "${settings.grafana_mcp_url}"
         GRAFANA_SOURCE: "${settings.grafana_source}"

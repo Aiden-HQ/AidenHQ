@@ -35,6 +35,7 @@ services:
       egress: true
       state: /state
       env:
+        AIDENHQ_KERNEL_URL: http://10.231.0.1:3130
         CLICKHOUSE_MCP_URL: "${settings.clickhouse_mcp_url}"
         CLICKHOUSE_STATE_DIR: /state
         # Connect's one-click link returns to the board's https address (the default is loopback).

@@ -61,6 +61,7 @@ services:
       egress: true
       state: /state
       env:
+        AIDENHQ_KERNEL_URL: http://10.231.0.1:3130
         JIRA_URL_FILE: ${secrets.jira_url}
         ATLASSIAN_MCP_URL: "${settings.atlassian_mcp_url}"
         JIRA_STATE_DIR: /state
