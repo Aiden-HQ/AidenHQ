@@ -66,6 +66,16 @@ describe("connectionsView: which connection a sign-in belongs to", () => {
   });
 });
 
+describe("connectionsView: Slack over http (hosted)", () => {
+  const mcp = { url: "http://x:1/mcp", tools: { read: ["a"] } };
+  const catalog = [{ name: "slack", enabled: true, connections: ["slack"] }] as never;
+  const slack = (events: string) => connectionsView({ compiled: { mcp_servers: { slack: mcp }, settings: { slack_events: { value: events, set: true } } } as never, catalog, probes: {}, signIns: { slack: { id: "slack", state: "ok", configured: true, since } as never }, google: null, sources: [] }).connections[0]!.signIn;
+  it("marks the one hosted app, which hides Add a Slack workspace; Socket Mode keeps it", () => {
+    expect(slack("http")?.hosted).toBe(true);
+    expect(slack("socket")?.hosted).toBeUndefined();
+  });
+});
+
 describe("the Google reconnect line", () => {
   it("names the permissions the account lacks, not a fixed list", () => {
     const google = { client: true, accounts: [{ email: "me@work.com", primary: true, state: "ok", since, missing: ["documents", "drive.file", "presentations", "calendar.events.freebusy"] }] };

@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import YAML from "yaml";
 import type { KubeObject } from "../kernel/src/kube/client.ts";
+import { STATE_SECRET_DIR, stateSecretName } from "../kernel/src/kube/state-secret-name.ts";
 
 type Dict = Record<string, any>;
 export type RenderOptions = {
@@ -63,7 +64,13 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
       const ro = mode.split(",").includes("ro");
       let m: RegExpExecArray | null;
       if ((m = /^\$\{AIDENHQ_DATA_DIR:-\.\/data\}\/(.+)$/.exec(src))) claimAt(`data/${m[1]}`, dst, ro);
-      else if ((m = /^\$\{AIDENHQ_SECRETS_DIR\}\/(modules\/[a-z0-9-]+)$/.exec(src))) claimAt(`state/${m[1]}`, dst, ro); // a module's state: writable, on the volume
+      else if ((m = /^\$\{AIDENHQ_SECRETS_DIR\}\/(modules\/[a-z0-9-]+)$/.exec(src))) {
+        // A module's state folder: writable, on the volume (its non-secret files), and its saved tokens (kernel/src/kube/secrets.ts
+        // `linkState`: a link per file into `.secret`) are the module's own KMS-encrypted Secret mounted inside it, live.
+        claimAt(`state/${m[1]}`, dst, ro);
+        volumes.push({ name: "state-secret", secret: { secretName: stateSecretName(module), optional: true } });
+        mounts.push({ name: "state-secret", mountPath: `${dst}/${STATE_SECRET_DIR}`, readOnly: true });
+      }
       else if ((m = /^\$\{AIDENHQ_CONFIG_DIR:-\.\/config\}(\/.*)?$/.exec(src))) claimAt(`config${m[1] ?? ""}`, dst, ro);
       else if (dst === "/tasks" || /\/tasks$/.test(src)) environment.TASKS_URL = "http://kernel:3130/v1/bundles"; // job bundles through the kernel (kube/files.ts)
       else if (src === "/var/run/docker.sock" || /^\/(sys|proc)?$/.test(src) || src.startsWith("/")) fail(`${at} mounts the host (${src}), which a hosted instance has none of`);
