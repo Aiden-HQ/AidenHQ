@@ -82,7 +82,9 @@ that comment alone.
      recommend, why, and the alternatives you ruled out.
    - **Not a bug or a request** (a question, a usage problem, a claim the code disproves): the repo's `invalid` action.
    - **Low impact, or a defect that belongs to an upstream project or another owner:** a short comment saying why (or where
-     it belongs); it stays open for the owner and for new evidence.
+     it belongs); it stays open for the owner and for new evidence. On the product repo, everything in it (the kernel, the
+     official modules' code, handbooks and skills, the shared sections) is this repo's own: a defect there is fixed here
+     under the rules above, never left for a module release or another project.
    - **Missing details, or an empty body or untouched template:** one comment asking once for exactly what is missing
      (version, steps, the log line); the issue stays open and unlabelled.
    - **Spam:** no action.
