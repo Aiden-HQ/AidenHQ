@@ -20,6 +20,7 @@ function github(o: { candidateBody?: string; gradJobs?: { name: string; conclusi
   const routes: Record<string, unknown> = {
     [`/repos/${REPO}/releases?per_page=100&page=1`]: releases,
     [`/repos/${REPO}/releases/latest`]: o.graduated ? { ...releases.at(-1), prerelease: false, body: `${releases.at(-1)!.body}\n\ngraduated by hand: ${RUN} failed before the candidate stage\n` } : releases[0],
+    ...(o.graduated ? { [`/repos/${REPO}/releases/tags/2026.11.22`]: { ...releases.at(-1), prerelease: false, body: `${releases.at(-1)!.body}\n\ngraduated by hand: ${RUN} failed before the candidate stage\n` } } : {}),
     [`/repos/${REPO}/contents/releases/2026.11.22.json?ref=2026.11.22`]: { content: Buffer.from(JSON.stringify({ release: "2026.11.22", kernel: KERNEL })).toString("base64") },
     [`/repos/${REPO}/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100`]: [{ number: 7, title: "Graduation of 2026.11.22 didn't finish", user: { login: "github-actions[bot]" } }, { number: 8, title: "Graduation of 2026.11.23 didn't finish", user: { login: "someone" } }],
     [`/repos/${REPO}/actions/runs/500`]: { path: ".github/workflows/release.yml", head_branch: "2026.11.22", head_sha: "a".repeat(40), status: "completed", conclusion: o.tagConclusion ?? "success" },

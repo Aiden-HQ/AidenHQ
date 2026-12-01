@@ -5,6 +5,7 @@
 //  3. the latest completed graduate.yml run since publish failed before the candidate stage: no other release's notes name it, its `reject` job succeeded and opened the "Graduation of <tag> didn't finish" issue naming it, and the candidate isn't marked `graduation: failed` or `graduation: incomplete <run>`.
 // Then the release becomes a full release and latest, with a notes line naming the failed run, and what the distro's promote and mirror steps do is done too: the issues it settles are closed and the product repo gets its release (a repeat call finishes whatever is missing).
 // A last resort: the default is to fix what broke graduation (the harness, the baseline) and run graduate again; this is for an emergency or when the owner asks.
+import { GitHubNeed } from "./client.js";
 import { GitHubRefused } from "./github.js";
 
 type Rest = (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }>;
@@ -118,10 +119,11 @@ export async function graduate(rest: Rest, repo: string, tag: string, product: P
   if (!product.repo) throw new GitHubRefused("no product repo is configured (settings.product_repo): graduation publishes the product's release too");
   let release: { id: number; body: string };
   let run: string;
-  const latest = await get(rest, `/repos/${repo}/releases/latest`);
-  const handRun = latest.tag_name === tag ? BY_HAND.exec(String(latest.body ?? ""))?.[1] : undefined;
+  // A release this tool already graduated is found by its own tag, whatever became latest since.
+  const there = NAME.test(tag) ? await rest("GET", `/repos/${repo}/releases/tags/${tag}`) : undefined;
+  const handRun = there?.status === 200 && there.body.prerelease === false ? BY_HAND.exec(String(there.body.body ?? ""))?.[1] : undefined;
   if (handRun) {
-    release = { id: latest.id, body: String(latest.body) };
+    release = { id: there!.body.id, body: String(there!.body.body) };
     run = handRun;
   } else {
     ({ release, run } = await graduationCheck(rest, repo, tag));
@@ -131,10 +133,12 @@ export async function graduate(rest: Rest, repo: string, tag: string, product: P
     release = { id: release.id, body };
   }
   try {
-    await closeIssues(rest, repo, tag, run);
+    // A repeat call after a newer release took over leaves that release's issues alone.
+    if (!handRun || (await get(rest, `/repos/${repo}/releases/latest`)).tag_name === tag) await closeIssues(rest, repo, tag, run);
     const page = await mirror(rest, repo, tag, release.body, product);
     return { graduated: tag, repo, because: run, product_release: page };
   } catch (e) {
+    if (e instanceof GitHubNeed || e instanceof GitHubRefused) throw e;
     throw new Error(`${tag} is a full release, but finishing it failed: ${(e as Error).message}. Call again to finish what is missing.`);
   }
 }
