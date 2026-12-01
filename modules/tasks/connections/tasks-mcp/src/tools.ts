@@ -97,6 +97,65 @@ function authHeaders() {
   return { authorization: `Bearer ${SERVICE_KEY}`, "x-aidenhq-caller": cx().assertion };
 }
 
+const kindOf = (v: Json) => (v === null ? "null" : Array.isArray(v) ? "array" : typeof v);
+const isPlainObject = (v: Json) => v !== null && typeof v === "object" && !Array.isArray(v);
+const at = (path: string) => (path ? ` at ${path}` : "");
+function typeMatches(v: Json, type: string) {
+  switch (type) {
+    case "string": return typeof v === "string";
+    case "boolean": return typeof v === "boolean";
+    case "number": return typeof v === "number" && Number.isFinite(v);
+    case "integer": return typeof v === "number" && Number.isInteger(v);
+    case "array": return Array.isArray(v);
+    case "object": return isPlainObject(v);
+    case "null": return v === null;
+    default: return true;
+  }
+}
+/**
+ * Check one value against a declared JSON-schema node: its `type` (or `anyOf`), `enum`, and, for objects, its `properties`,
+ * `required` and `additionalProperties`; arrays are checked item by item. Returns the first mismatch, phrased like the GitHub
+ * tool's (`expected string, received undefined at body`), or undefined when the value conforms.
+ */
+function schemaMismatch(schema: Json, value: Json, path: string): string | undefined {
+  if (!schema || typeof schema !== "object") return undefined;
+  if (Array.isArray(schema.anyOf)) {
+    const errors = schema.anyOf.map((s: Json) => schemaMismatch(s, value, path));
+    return errors.every((e: string | undefined) => e === undefined) ? undefined : errors.find((e: string | undefined) => e !== undefined);
+  }
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) return `expected one of ${schema.enum.map((e: Json) => JSON.stringify(e)).join(", ")}, received ${JSON.stringify(value)}${at(path)}`;
+  if (schema.type) {
+    const types: string[] = Array.isArray(schema.type) ? schema.type : [schema.type];
+    if (!types.some((t) => typeMatches(value, t))) return `expected ${types.join(" or ")}, received ${kindOf(value)}${at(path)}`;
+  }
+  if (isPlainObject(value)) {
+    const props: Json = schema.properties ?? {};
+    for (const [k, sub] of Object.entries(props) as [string, Json][]) {
+      if (value[k] === undefined) continue;
+      const e = schemaMismatch(sub, value[k], path ? `${path}.${k}` : k);
+      if (e) return e;
+    }
+    for (const k of Array.isArray(schema.required) ? schema.required : []) {
+      if (value[k] === undefined || value[k] === null) return `expected ${props[k]?.type ?? "value"}, received ${kindOf(value[k])}${at(path ? `${path}.${k}` : k)}`;
+    }
+    if (schema.additionalProperties === false) {
+      for (const k of Object.keys(value)) if (!Object.hasOwn(props, k)) return `unexpected key \`${k}\`${at(path ? `${path}.${k}` : k)}`;
+    }
+  }
+  if (Array.isArray(value) && schema.items) {
+    for (let i = 0; i < value.length; i++) {
+      const e = schemaMismatch(schema.items, value[i], `${path}[${i}]`);
+      if (e) return e;
+    }
+  }
+  return undefined;
+}
+/** Refuse a call whose `args` don't match the tool's declared `inputSchema`: a missing or wrong-typed field fails loudly, by name. */
+function argsMismatch(schema: Json, args: Json): string | undefined {
+  if (!isPlainObject(args)) return `expected object, received ${kindOf(args)} at arguments`;
+  return schemaMismatch(schema.type === "object" ? schema : { ...schema, type: "object" }, args, "");
+}
+
 function toolMarkup(args: Json) {
   for (const [k, v] of Object.entries(args ?? {})) {
     if (typeof v === "string" && hasToolMarkup(v)) return k;
@@ -2255,6 +2314,8 @@ export async function callTool(caller: Caller, assertion: string, name: string, 
       ctx.company = await companyOf(caller.agent);
       const leaked = toolMarkup(args);
       if (leaked) throw new Error(`Refused: \`${leaked}\` holds raw tool-call markup, not words for people. Make that call as a real tool call, and write only the message here.`);
+      const mismatch = argsMismatch(tool.inputSchema, args ?? {});
+      if (mismatch) throw new Error(mismatch);
       const result = await tool.run(args ?? {});
       return { content: result?.mcpContent ?? [{ type: "text", text: JSON.stringify(result, null, 2) }] };
     } catch (err) {

@@ -19,5 +19,6 @@ test("routine_events passes the caller through to /v1/events/range and /ack", as
   assert.equal(eventsSeen.at(-1).path, "/v1/events/range?after=7");
   assert.ok(cpSeen.every((c) => c.method === "GET" && c.path === "/api/agents/me"), "no Paperclip write");
   assert.match(JSON.stringify(parse(await call("routine_events", { ack: -1 }))), /ack is a whole number/);
-  assert.match(JSON.stringify(parse(await call("routine_events", { after: "../../v1/agents" }))), /after is a whole number/);
+  // callTool's schema check names the field and its type before the tool runs; the tool's own check keeps `ack` below 0.
+  assert.match(JSON.stringify(parse(await call("routine_events", { after: "../../v1/agents" }))), /after is a whole number|expected integer, received string at after/);
 });
