@@ -31,7 +31,7 @@ import type { Notice } from "./notify.ts";
 import type { StateRow } from "../sdk/src/task-state-types.ts";
 import { MARKER, fenced } from "./writes.ts";
 
-type Issue = { id: string; identifier?: string; status?: string; parentId?: string | null; description?: string | null; assigneeAgentId?: string | null; assigneeUserId?: string | null; createdByAgentId?: string | null };
+type Issue = { id: string; identifier?: string; title?: string; status?: string; parentId?: string | null; description?: string | null; assigneeAgentId?: string | null; assigneeUserId?: string | null; createdByAgentId?: string | null };
 const CLOSED = ["done", "cancelled"];
 /** Marks a comment as a wake notice: it wakes the task's agent and is never read as the owner's words (dispatch thread.ts). */
 export const WAKE_NOTICE = "<!-- aidenhq-wake -->";
@@ -106,14 +106,31 @@ export function createEscalate({ db, issue, state, asker, notice, owner, chief, 
   db.exec("CREATE TABLE IF NOT EXISTS escalations (key TEXT PRIMARY KEY, task TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL)");
   const seen = (key: string) => Boolean(db.prepare("SELECT 1 FROM escalations WHERE key = ?").get(key));
   const mark = (key: string, task: string, kind: string) => db.prepare("INSERT OR IGNORE INTO escalations (key, task, kind, at) VALUES (?, ?, ?, ?)").run(key, task, kind, now());
+  /** The task that asked for this one, open or not (requestedParentOf): undefined when nobody did. */
+  async function parentOf(t: Issue) {
+    const asked = requestedParentOf(t);
+    return asked ? await issue(asked) : undefined;
+  }
   /**
    * The task's open delegator task whose agent takes wakes, if any (else the chief of staff hears it): the task that asked
    * for it, which is its parent unless the control plane placed it beside that task (requestedParentOf).
    */
   async function delegatorOf(t: Issue) {
-    const asked = requestedParentOf(t);
-    const d = asked ? await issue(asked) : undefined;
+    const d = await parentOf(t);
     return d && !CLOSED.includes(String(d.status)) && d.assigneeAgentId && reachable(d.assigneeAgentId) ? d : undefined;
+  }
+  /** The title the Fleet Steward gives a task it files for the chief of staff with a call only the owner can make (deciding.md). */
+  const OWNER_CALL = /^Decide for the owner:\s/;
+  /**
+   * Whether the Fleet Steward filed this task for its agent as an owner's call ("Decide for the owner: …"): the one thing the
+   * Steward hands the chief so the chief can bring it to the owner. A Steward task to fix another agent's rule, or any other
+   * agent's delegation, is a handback.
+   */
+  async function ownersCall(t: Issue) {
+    if (!OWNER_CALL.test(String(t.title ?? ""))) return false;
+    const d = await parentOf(t);
+    const roles = d?.assigneeAgentId ? (await asker(d.assigneeAgentId).catch(() => undefined))?.roles : undefined;
+    return Boolean(roles?.includes(SETTLER));
   }
   /** Whether the task is an agent's part of the owner's own task (task_join): its open parent is held by a person, not an agent. */
   async function ownersPart(t: Issue) {
@@ -247,7 +264,9 @@ export function createEscalate({ db, issue, state, asker, notice, owner, chief, 
       // and reaching the owner instead would leave the asking task waiting on an answer that can't move its delegator's work.
       // Nobody else but the owner answers the chief's own question on a task nobody delegated to it (its call to make for them).
       const withOwner = ownerChat(t) || (await ownersPart(t)) || (await conversing(t.id));
-      if (who === "owner" && settler === "owner" && !withOwner && requestedParentOf(t)) return { sent: "chief" };
+      // A handback stays on its task; an owner's call the Fleet Steward filed for the chief is the one the chief brings to the
+      // owner, so it keeps that route.
+      if (who === "owner" && settler === "owner" && !withOwner && requestedParentOf(t) && !(await ownersCall(t))) return { sent: "chief" };
       // A delegator question with no open delegator is the Steward's to settle, even from the chief of staff: the owner is the
       // settler of the chief's own asks, never of a handback.
       const to: AskTo = who === "owner" ? (settler === "owner" || withOwner ? "owner" : settler) : d ? "delegator" : settler === "owner" ? "steward" : settler;

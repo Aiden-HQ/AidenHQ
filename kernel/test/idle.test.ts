@@ -99,7 +99,7 @@ function world(t, { polls = true } = {}) {
     const f = facts.forTask(task).filter((x) => x.type === "work.waiting" && x.subject === `wait:${task}` && x.data.reason === "delegator_wait").at(-1);
     return f ? { at: f.at, ...(typeof f.data.question === "string" ? { question: f.data.question } : {}), ...(typeof f.data.detail === "string" ? { detail: f.data.detail } : {}) } : undefined;
   };
-  const escalate = createEscalate({ db, issue: async (id) => issues[id], state: (id) => row(id), asker: async () => ({ name: "Kai", key: "kai", roles: who.roles }), notice: (task, body) => asked.notices.push({ task, body }), owner: (n) => asked.owner.push(n), chief: async (b) => { asked.chief.push(b); }, settle: async (b) => { asked.steward.push(b); }, settleAgent: () => "steward-id", conversing: async () => who.conversing, lastAsk, now: () => clock });
+  const escalate = createEscalate({ db, issue: async (id) => issues[id], state: (id) => row(id), asker: async (id) => ({ name: "Kai", key: "kai", roles: who.rolesById?.[id] ?? who.roles }), notice: (task, body) => asked.notices.push({ task, body }), owner: (n) => asked.owner.push(n), chief: async (b) => { asked.chief.push(b); }, settle: async (b) => { asked.steward.push(b); }, settleAgent: () => "steward-id", conversing: async () => who.conversing, lastAsk, now: () => clock });
   const idle = createIdle({ db, facts, state, wakes, owner, escalate, now: () => clock });
   const rows = () => db.prepare("SELECT key, cause, state FROM wakes ORDER BY at, key").all().map((r) => `${r.key.replace(/:[0-9TZ:.-]+$/, "")} ${r.cause} ${r.state}`);
   /** A job on t1 from its wake to its end. */
@@ -320,6 +320,26 @@ test("the owner hears a question directly only on a task they are talking to its
   w.add("task.status_changed", "task:t3", "t3", { from: null, to: "todo" });
   assert.equal((await w.idle.wait({ agent: AGENT, key: "aiden", task: "t3" }, { reason: "x", for: "owner", question: "Raise the spend cap?" })).to, "owner");
   assert.deepEqual([w.asked.owner.length, w.asked.steward.length], [4, 0]);
+  // The Fleet Steward's owner call, filed for the chief as a child of the Steward's task, is the one thing the chief brings
+  // to the owner: it keeps that route, though it carries a delegator and the owner isn't on it.
+  w.issues.steward = { id: "steward", identifier: "T9", status: "todo", assigneeAgentId: "a-steward" };
+  w.issues.t4 = { id: "t4", identifier: "T4", title: "Decide for the owner: WOR-3", status: "todo", assigneeAgentId: AGENT, parentId: "steward" };
+  w.add("task.created", "task:steward", "steward", { parent: null, identifier: "T9" });
+  w.add("task.status_changed", "task:steward", "steward", { from: null, to: "todo" });
+  w.add("task.created", "task:t4", "t4", { parent: "steward", identifier: "T4" });
+  w.add("task.status_changed", "task:t4", "t4", { from: null, to: "todo" });
+  w.who.rolesById = { [AGENT]: ["kernel.fleet-admin"], "a-steward": ["kernel.fleet-settle"] };
+  assert.equal((await w.idle.wait({ agent: AGENT, key: "aiden", task: "t4" }, { reason: "x", for: "owner", question: "Which contract do we sign?" })).to, "owner");
+  assert.deepEqual([w.asked.owner.length, w.asked.steward.length], [5, 0]);
+  // A Steward task that is not an owner call (a fix for another agent's rule) is a handback like any other: refused.
+  w.issues.t4 = { ...w.issues.t4, title: "Fix another agent's rule" };
+  await assert.rejects(w.idle.wait({ agent: AGENT, key: "aiden", task: "t4" }, { reason: "x", for: "owner", question: "Which rule now?" }), { status: 409 });
+  assert.deepEqual([w.asked.owner.length, w.asked.steward.length], [5, 0]);
+  // A handback from any other agent on the same shape stays refused.
+  w.issues.t4 = { ...w.issues.t4, title: "Decide for the owner: WOR-3" };
+  w.who.rolesById = { [AGENT]: ["kernel.fleet-admin"], "a-steward": [] };
+  await assert.rejects(w.idle.wait({ agent: AGENT, key: "aiden", task: "t4" }, { reason: "x", for: "owner", question: "Which contract now?" }), { status: 409, message: "A decision form on this task reaches the owner; use `task_wait` `for: delegator` or a comment on the task." });
+  assert.deepEqual([w.asked.owner.length, w.asked.steward.length], [5, 0]);
 });
 
 test("a delegator question goes to the open delegator, else the Fleet Steward, the chief of staff's own included", async (t) => {
