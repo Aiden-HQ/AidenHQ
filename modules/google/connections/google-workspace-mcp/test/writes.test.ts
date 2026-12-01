@@ -278,7 +278,7 @@ describe("Docs, Sheets and Slides writes", () => {
       ],
       writeControl: { requiredRevisionId: "R1" },
     });
-    await expect(ws2.docsWrite({ op: "insert_section", document: "D1", index: 3, blocks: [{ text: "x" }] })).rejects.toThrow(/not the start of a paragraph.*5 "Next"/);
+    await expect(ws2.docsWrite({ op: "insert_section", document: "D1", index: 3, blocks: [{ text: "x" }] })).rejects.toThrow(/not the start of a paragraph.*: 1, 5$/);
     await expect(ws2.docsWrite({ op: "insert_section", document: "D1", index: 1, blocks: [{ text: "a\nb" }] })).rejects.toThrow(/one line/);
 
     await expect(ws.docsWrite({ op: "append", document: "D2", text: "x" })).rejects.toThrow(/2 tabs: pass tab_id/);

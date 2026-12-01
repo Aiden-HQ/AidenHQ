@@ -48,10 +48,9 @@ export async function docsWrite(g: GoogleClient, o: DocsOp): Promise<Record<stri
   if (!tab) throw new Error(`${byTitle.length > 1 ? `several tabs are titled "${wanted}": use tab_id` : `no tab "${wanted}" in this document`} (docs_read lists the tabs)`);
   const url = `${DOCS}/${encodeURIComponent(id)}:batchUpdate`;
   if (o.op === "insert_section") {
-    const starts = (tab.tab.documentTab?.body?.content ?? []).filter((e) => e.paragraph).map((e) => ({ at: e.startIndex ?? 0, text: (e.paragraph?.elements ?? []).map((x) => x.textRun?.content ?? "").join("").trim() }));
-    if (!starts.some((p) => p.at === o.index)) {
-      throw new Error(`index ${o.index} is not the start of a paragraph in this tab; paragraph starts: ${starts.slice(0, 60).map((p) => `${p.at} "${p.text.slice(0, 30)}"`).join(", ")}`);
-    }
+    const starts = paragraphStarts(tab.tab.documentTab?.body?.content);
+    // Offsets only: paragraph text is untrusted document content and this error is not fenced as such.
+    if (!starts.includes(o.index)) throw new Error(`index ${o.index} is not the start of a paragraph in this tab; the paragraph starts, in order: ${starts.slice(0, 200).join(", ")}`);
     const { requests, end } = sectionRequests(o.index, o.blocks, tab.id);
     await g.request("POST", url, {}, { requests, ...(doc.revisionId ? { writeControl: { requiredRevisionId: doc.revisionId } } : {}) });
     return { id: doc.documentId, tab_id: tab.id, url: link("document", doc.documentId), inserted_range: { start_index: o.index, end_index: end } };
@@ -69,6 +68,11 @@ export async function docsWrite(g: GoogleClient, o: DocsOp): Promise<Record<stri
  * paragraph the run lands in front of never leaks its list or heading into the new text. An empty bullet is its newline alone, which still takes a bullet. Bullets go last: they only
  * strip leading tabs, and the blocks hold none, so the indexes computed here stay exact.
  */
+type Structural = { startIndex?: number; paragraph?: unknown; table?: { tableRows?: { tableCells?: { content?: Structural[] }[] }[] } };
+function paragraphStarts(content: Structural[] = []): number[] {
+  return content.flatMap((e) => (e.paragraph ? [e.startIndex ?? 0] : (e.table?.tableRows ?? []).flatMap((r) => (r.tableCells ?? []).flatMap((c) => paragraphStarts(c.content)))));
+}
+
 export function sectionRequests(index: number, blocks: SectionBlock[], tabId: string): { requests: unknown[]; end: number } {
   const range = (startIndex: number, endIndex: number) => ({ startIndex, endIndex, tabId });
   const spans: { start: number; end: number; block: SectionBlock }[] = [];
