@@ -425,6 +425,34 @@ describe("a document longer than one reply registers page by page", () => {
     expect(r.status).toBe("processed");
   });
 
+  it("answers a retried page with the same result instead of rejecting it, so a lost reply is recoverable", () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    const base = { file_id: "drive_retry", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", version: "V1" };
+    const first = env.app.meetings.registerDriveDocument({ ...base, content: "abc", complete: false }) as { next_offset: number; retried?: boolean };
+    expect(first.next_offset).toBe(3);
+    // The reply to page one was lost: the same call again is a no-op naming the same next page.
+    expect(env.app.meetings.registerDriveDocument({ ...base, content: "abc", complete: false })).toMatchObject({ next_offset: 3, retried: true });
+    const reg = env.app.meetings.registerDriveDocument({ ...base, content: "def", content_offset: 3, complete: true }) as { source_id: string };
+    // The last page's reply was lost: retrying it answers the source it registered.
+    const retried = env.app.meetings.registerDriveDocument({ ...base, content: "def", content_offset: 3, complete: true }) as { source_id: string; retried?: boolean };
+    expect(retried).toMatchObject({ source_id: reg.source_id, retried: true });
+  });
+
+  it("keeps a completed revision's text while an unfinished read of a newer one replaces only its own pages", () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    const base = { file_id: "drive_keep", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00" };
+    env.app.meetings.registerDriveDocument({ ...base, version: "V1", content: "old text", complete: true });
+    // A read of V2 starts and the document is edited again before its second page: V1's text must survive, or its pending
+    // source would match with no evidence.
+    env.app.meetings.registerDriveDocument({ ...base, version: "V2", content: "new ", complete: false });
+    env.app.meetings.registerDriveDocument({ ...base, version: "V3", content: "newer text", complete: true });
+    const kept = (env.app.db.prepare("SELECT content FROM drive_registrations WHERE file_id = ? AND revision = ?").get("drive_keep", "V1") as { content: string }).content;
+    expect(kept).toBe("old text");
+    // V2's unfinished page was replaced; V3 is complete.
+    expect(env.app.db.prepare("SELECT content FROM drive_registrations WHERE file_id = ? AND revision = ?").get("drive_keep", "V2")).toBeUndefined();
+    expect((env.app.db.prepare("SELECT content FROM drive_registrations WHERE file_id = ? AND revision = ?").get("drive_keep", "V3") as { content: string }).content).toBe("newer text");
+  });
+
   it("treats a document that arrives empty page by page as empty", async () => {
     const env = makeEnv({ routing: "routes: []\n" });
     env.app.meetings.registerDriveDocument({ file_id: "drive_blank", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", version: "V1", content: " \n", complete: false });

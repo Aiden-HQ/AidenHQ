@@ -289,18 +289,23 @@ export class MeetingService {
   }): Record<string, unknown> {
     const revision = input.version ?? input.modified_time;
     const offset = Math.max(0, Math.floor(input.content_offset ?? 0));
-    const staged = this.db.prepare("SELECT content FROM drive_registrations WHERE file_id = ? AND revision = ?").get(input.file_id, revision) as { content: string } | undefined;
+    const staged = this.db.prepare("SELECT content, complete FROM drive_registrations WHERE file_id = ? AND revision = ?").get(input.file_id, revision) as { content: string; complete: number } | undefined;
+    const complete = input.complete ?? true;
+    // A page retried after its reply was lost is already stored: answering the same result keeps the retry a no-op
+    // instead of rejecting text the bookkeeping has moved past. A completed revision keeps its text (an older source of
+    // the same file may still be read from it); only a page that does not line up is refused.
+    const alreadyStored = staged !== undefined && offset + input.content.length <= staged.content.length && staged.content.slice(offset, offset + input.content.length) === input.content;
+    if (alreadyStored && staged!.complete !== 1) return { file_id: input.file_id, revision, content_chars: staged!.content.length, complete: false, next_offset: staged!.content.length, retried: true };
     // A page after the first continues exactly where the registered text ends: an offset anywhere else would drop or
-    // duplicate characters.
+    // duplicate characters. The retried page above is already in the stored text, so it settles the same way.
     if (offset === 0) {
-      // A new revision of the same file replaces the text a previous read staged.
-      this.db.prepare("DELETE FROM drive_registrations WHERE file_id = ? AND revision != ?").run(input.file_id, revision);
-    } else if (!staged || staged.content.length !== offset) {
+      // A restarted read of a new revision replaces only the unfinished pages of an earlier attempt.
+      this.db.prepare("DELETE FROM drive_registrations WHERE file_id = ? AND revision != ? AND complete = 0").run(input.file_id, revision);
+    } else if (!alreadyStored && (!staged || staged.content.length !== offset)) {
       const have = staged ? `${staged.content.length} characters` : "no characters";
       throw new UserFacingError(`content_offset ${offset} does not continue version ${revision} of ${input.file_id}: ${have} are registered; pass content_offset ${staged?.content.length ?? 0}`, "bad_request");
     }
-    const content = offset === 0 ? input.content : `${staged!.content}${input.content}`;
-    const complete = input.complete ?? true;
+    const content = alreadyStored ? staged!.content : offset === 0 ? input.content : `${staged!.content}${input.content}`;
     this.db
       .prepare("INSERT INTO drive_registrations (file_id, revision, content, complete, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (file_id, revision) DO UPDATE SET content = excluded.content, complete = excluded.complete, updated_at = excluded.updated_at")
       .run(input.file_id, revision, content, complete ? 1 : 0, nowIso());
@@ -352,7 +357,8 @@ export class MeetingService {
         source = this.sources.get(source.id)!;
       }
     }
-    return { created, ...this.describe(source) };
+    // A completed page sent again (its reply lost) is the same registration, so it answers the same source.
+    return { created, ...this.describe(source), ...(alreadyStored ? { retried: true } : {}) };
   }
 
 

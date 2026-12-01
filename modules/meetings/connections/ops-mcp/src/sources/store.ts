@@ -86,6 +86,11 @@ export class SourceStore {
     return this.db.prepare("SELECT * FROM sources WHERE id = ?").get(id) as SourceRow | undefined;
   }
 
+  /** The row for exactly this content of a file, whatever its revision number. */
+  byContent(sourceType: SourceType, externalId: string, contentHash: string): SourceRow | undefined {
+    return this.db.prepare("SELECT * FROM sources WHERE source_type = ? AND external_id = ? AND content_hash = ?").get(sourceType, externalId, contentHash) as SourceRow | undefined;
+  }
+
   latestRevision(sourceType: SourceType, externalId: string): SourceRow | undefined {
     return this.db
       .prepare("SELECT * FROM sources WHERE source_type = ? AND external_id = ? ORDER BY revision DESC LIMIT 1")

@@ -175,6 +175,9 @@ function conflictRange(e: { start: string; end: string; timezone?: string }): [n
 }
 
 export class Workspace {
+  /** The last file text this workspace downloaded, for consecutive pages of one revision. */
+  private exportCache?: { id: string; revision: string; text: string; truncated: boolean };
+
   constructor(
     private readonly g: GoogleClient,
     private readonly calendarId = "primary",
@@ -744,26 +747,41 @@ export class Workspace {
    * refuses the page rather than apply an old offset to new text.
    */
   async readFile(id: string, maxChars = 400_000, offset = 0, expectVersion?: string): Promise<{ file: DriveFile; revision: string; text: string; truncated: boolean; next_offset?: number }> {
-    const file = await this.g.get<DriveFile>(`${DRIVE}/files/${encodeURIComponent(id)}`, {
-      fields: "id,name,mimeType,modifiedTime,createdTime,version,webViewLink,size",
-      supportsAllDrives: true,
-    });
+    const meta = () =>
+      this.g.get<DriveFile>(`${DRIVE}/files/${encodeURIComponent(id)}`, {
+        fields: "id,name,mimeType,modifiedTime,createdTime,version,webViewLink,size",
+        supportsAllDrives: true,
+      });
+    let file = await meta();
     // What a continuation is bound to: the file's version, or its mtime where Drive gives none.
-    const revision = String(file.version ?? file.modifiedTime ?? "");
-    if (expectVersion !== undefined && revision !== expectVersion) {
-      throw new Error(`The document changed while it was being read (now version ${revision}; the page was counted in version ${expectVersion}): call drive_read_file again with offset 0 to read it whole`);
-    }
+    const versionOf = (f: DriveFile) => String(f.version ?? f.modifiedTime ?? "");
+    let revision = versionOf(file);
+    const changed = (seen: string) => new Error(`The document changed while it was being read (now version ${seen}; the page was counted in version ${revision}): call drive_read_file again with offset 0 to read it whole`);
+    if (expectVersion !== undefined && revision !== expectVersion) throw changed(revision);
     const start = Math.max(0, Math.floor(offset));
     const cap = Math.max(1, Math.floor(maxChars));
     // Fetch at least this page (getText's own cap would otherwise stop a later page short): at most 4 bytes a character.
     const maxBytes = Math.max(2_000_000, start * 4 + cap * 4 + 8);
+    // Consecutive pages of one revision reuse the download: a page's offset can only be applied to the text it was counted in.
+    const cached = this.exportCache?.id === id && this.exportCache.revision === revision ? this.exportCache : undefined;
     let result: { text: string; truncated: boolean };
     if (file.mimeType === "application/vnd.google-apps.document" || file.mimeType === "application/vnd.google-apps.presentation") {
-      result = await this.g.getText(`${DRIVE}/files/${encodeURIComponent(id)}/export`, { mimeType: "text/plain" }, maxBytes);
+      result = cached ?? (await this.g.getText(`${DRIVE}/files/${encodeURIComponent(id)}/export`, { mimeType: "text/plain" }, maxBytes));
     } else if (file.mimeType?.startsWith("text/") || file.mimeType === "application/json") {
-      result = await this.g.getText(`${DRIVE}/files/${encodeURIComponent(id)}`, { alt: "media", supportsAllDrives: "true" }, maxBytes);
+      result = cached ?? (await this.g.getText(`${DRIVE}/files/${encodeURIComponent(id)}`, { alt: "media", supportsAllDrives: "true" }, maxBytes));
     } else {
       throw new Error(file.mimeType === "application/vnd.google-apps.spreadsheet" ? "A Google Sheet can't be read as a file: use sheets_read (tabs, then a tab-qualified range)" : `Unsupported file type ${file.mimeType}; only Google Docs, Slides and text files can be read`);
+    }
+    // The export is a separate request from the metadata above: a document edited in between would hand back new text
+    // labelled with the old revision, so the revision is read again after the text and a moved one is refused.
+    if (!cached) {
+      file = await meta();
+      const after = versionOf(file);
+      if (after !== revision) {
+        revision = after;
+        throw changed(revision);
+      }
+      this.exportCache = { id, revision, text: result.text, truncated: result.truncated };
     }
     // A page for a tool reply (metadata, notice, the serving account) stays under the engine's cut: it shrinks until it
     // fits. A larger read (the summaries pass) is not a reply and keeps its own cap.
