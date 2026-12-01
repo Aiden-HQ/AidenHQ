@@ -183,6 +183,30 @@ test("a cursor past the tail after a selector reset resumes at the reset boundar
   } finally { await r.done(); }
 });
 
+test("a reader recreated after a tidy is not rewound to an old reset fence", async () => {
+  const r = await rig();
+  try {
+    await r.post("slack", ev("e1"), ev("e2"), ev("e3"));
+    const first = await r.events.log("watcher", "slack");
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", contains: ["hello"] };
+    // The reset is recorded, but the module never acknowledges it: the subscription is removed and its reader row tidied.
+    await r.events.sync();
+    delete r.subs.watcher!.slack;
+    await r.events.sync();
+    // Events arrive while the subscription is absent, then it is re-added and its reader recreated at the live tail.
+    await r.post("slack", ev("e4"), ev("e5"));
+    r.tick(2 * 3600_000);
+    await r.events.sync();
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", contains: ["hello"] };
+    await r.events.sync();
+    const cur = await r.store.call<{ acked: number }>("reader.get", { reader: "module:watcher:slack" });
+    assert.equal(cur.acked, 5, "the recreated reader starts at the live tail");
+    // A poll with the old cursor answers the reader's own cursor, never the old fence: events from the absence stay unread.
+    const page = await r.events.log("watcher", "slack", first.next);
+    assert.deepEqual([page.events, page.gap, page.next], [[], true, 5], "the recreated reader is not rewound");
+  } finally { await r.done(); }
+});
+
 test("a reset cursor still retained fences a stale cursor that is already below the prune boundary", async () => {
   const r = await rig();
   try {

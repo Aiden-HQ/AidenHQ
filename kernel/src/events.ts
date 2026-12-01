@@ -471,7 +471,9 @@ export function createEvents(o: {
       // and deliver events from before the reset. The reset boundary is where the reader resumes.
       const fence = await store.call<number | null | undefined>("meta.get", { k: resetKey(r.id) });
       if ((reset || (typeof fence === "number" && start < fence)) && cur.acked >= pruned) {
-        const next = typeof fence === "number" ? Math.max(fence, pruned) : cur.acked;
+        // The reader's own cursor is never moved back: a row recreated after a tidy starts at the tail, and an old fence left
+        // behind by the dropped row must not rewind it into events from while its subscription was absent.
+        const next = Math.max(cur.acked, typeof fence === "number" ? fence : 0);
         if (past) await store.call("reader.put", { reader: r.id, set: { acked: next, gap_at: now(), gap_why: "the cursor was past the log's tail (a legacy cursor); it was reset to the reset boundary", at: now() } });
         return { events: [], next, gap: true, more: false, tail };
       }
