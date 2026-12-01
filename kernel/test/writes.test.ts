@@ -618,6 +618,31 @@ test("an agent's message is signed in code before it is filed: forwarded, carded
   assert.match(await text(await tool("post_note", { note: "x".repeat(95) })), /over the 100 limit/);
 });
 
+test("a send rule holds a record queued before the signing upgrade: it is never sent unsigned, and is filed again signed for a fresh review", async (t) => {
+  const { k, fx, tool, pending, review } = await twin(t, { signed: true });
+  const sig = "Sent by Ada from [AidenHQ](https://aidenhq.ai)";
+  // A record as the version before this one filed it: an agent's note_drop whose stored text carries no signature (an approved
+  // card waiting on the owner across the upgrade). Its args are exactly what was approved, so they are never rewritten under it.
+  const card = { sentence: "s", changes: "c", reads: "r", cost: "c", details: "d" };
+  const old = k.records.file({ kind: "twin.post", module: "twin", args: { note: "Done." }, targets: {}, executor: { module: "twin", url: fx.url, rev: undefined } as never, policy: "", tier: 1, card, requester: { agent: "ag-ada", key: "ada", name: "Ada", roles: [], kind: "run", task: "TASK-1" }, task: "TASK-1", state: "review" });
+  // The reviewer approves it (as it would have before the upgrade): the run is where the missing signature is caught.
+  await review(old.id, { decision: "approve", reason: "ok", model: "~acme/model-a" }, { tier: 1 });
+  await until(() => k.records.get(old.id).state === "failed" && k.records.list(["review"], 10).some((r) => r.id !== old.id));
+  // Nothing reached the module: the untouched (unsigned) record did not run.
+  assert.equal(fx.executes.length, 0);
+  assert.match(k.records.get(old.id).outcome.text, /queued before sends were signed/);
+  const again = k.records.list(["review"], 10).find((r) => r.id !== old.id)!;
+  // Filed again signed: the stored args carry the signature, and the fresh card is what the reviewer decides next.
+  assert.equal((again.args as { note: string }).note, `Done.\n\n${sig}`);
+  await review(again.id, { decision: "approve", reason: "ok", model: "~acme/model-a" }, { tier: 1 });
+  await until(() => k.records.get(again.id).state === "done");
+  assert.equal(fx.executes.map((e) => e.args.note).at(-1), `Done.\n\n${sig}`);
+  // An agent's call that already carries the signature never trips it, and the owner's own (a module's filing) is never signed.
+  const p = await pending(await tool("note_drop", { id: 9, text: "Please." }));
+  await review(p.approval, { decision: "approve", reason: "ok", model: "~acme/model-a" });
+  await until(() => k.records.get(p.approval).state === "done");
+});
+
 test("satisfied posts its evidence and files no card", async (t) => {
   const { k, fx, tool } = await twin(t, { satisfied: "the note is already there" });
   assert.match(await text(await tool("post_note", { note: "hi" })), /Nothing to do: the note is already there/);

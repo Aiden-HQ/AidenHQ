@@ -31,7 +31,9 @@ channels; `all` treats muted like unmuted), `telegram_exclude_chats` (chat ids n
   `telegram_chat_info`, `telegram_owner` (your id, usernames and name). Message text is fenced data.
 - Write: `telegram_save_draft`.
 - Destructive (named grants only; each a record the AI reviewer decides first, filed as its own kind: `telegram.send`, `.reply`, `.react`, `.forward`, `.edit`, `.delete`, so a grant names exactly the actions it allows): `telegram_send`,
-  `telegram_reply`, `telegram_react`, `telegram_forward`, `telegram_edit_own`, `telegram_delete_own`.
+  `telegram_reply`, `telegram_react`, `telegram_forward`, `telegram_edit_own`, `telegram_delete_own`. An agent's
+  `telegram_forward` is refused (plan and execution): a native forward carries no room for the agent's signature, and an
+  agent's sends from your account are always signed.
 - Intake's inbox agent reads, and the chief of staff reads, drafts, sends and replies when you ask.
 - Warehouse views: `src_telegram.messages`, `chats`, `changes` (edits and deletes), `users`.
 

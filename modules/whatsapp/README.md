@@ -61,6 +61,8 @@ group may decide). Muted groups follow a fixed rule: they are stored, and only m
 - Destructive (named grants only; each a record the AI reviewer decides first, filed as its own kind: `whatsapp.send`,
   `.reply`, `.react`, `.forward`, `.edit`, `.delete`): `whatsapp_send`, `whatsapp_reply`, `whatsapp_react`,
   `whatsapp_forward`, `whatsapp_edit_own`, `whatsapp_delete_own`. There is no draft tool: WhatsApp has no server-side drafts.
+  An agent's `whatsapp_forward` is refused (plan and execution): a forward resends the source's words with no room for the agent's
+  signature, and an agent's sends from your account are always signed.
 - Intake's inbox agent reads (`whatsapp_account?: read`).
 - Warehouse views: `src_whatsapp.messages`, `chats`, `changes` (edits, revokes, reactions), `users`.
 

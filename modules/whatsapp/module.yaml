@@ -52,7 +52,7 @@ connections:
     guide: "Your WhatsApp as you: chats, stored history (the last 30 days at link time, then live), search, a message with its reply context; reviewed sends. Search src_whatsapp in the warehouse for older or cross-chat questions."
     url: http://whatsapp-live:8090/mcp
     auth: whatsapp_live_service_key
-    # Reads come from the module's own store and touch no read state. Every send, reply, reaction, forward, edit and delete acts as the owner: `destructive` (only a named grant reaches it) and a record the AI reviewer decides first. No server-side drafts, so no draft tool.
+    # Reads come from the module's own store and touch no read state. Every send, reply, reaction, forward, edit and delete acts as the owner: `destructive` (only a named grant reaches it) and a record the AI reviewer decides first. No server-side drafts, so no draft tool. An agent's forward is refused at plan and at execution: a forward resends the source's words with the Forwarded flag and can carry no signature, and an agent's send from the owner's account is always signed (setting `agent_signature`).
     tools:
       read: [ whatsapp_list_chats, whatsapp_read_chat, whatsapp_search, whatsapp_get_message, whatsapp_chat_info, whatsapp_owner ]
       write: []

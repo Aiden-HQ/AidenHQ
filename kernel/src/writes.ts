@@ -499,6 +499,27 @@ export function createWrites({ records, registry, connections, secret, resolver,
     return true;
   }
 
+  /**
+   * A record queued before the agent-signing upgrade whose message text was never signed: signing kinds and a connection's
+   * `tools.signed` sending tools, an agent's call only. Its stored args are exactly what an approval decided on, so it is never
+   * rewritten under that approval (or sent unsigned): the caller files the signed text again for a fresh review. Undefined when the
+   * text is already signed, nothing here signs, or the caller isn't an agent.
+   */
+  function unsignedText(r: Rec, k: Kind | undefined): { field: string; args: unknown } | undefined {
+    if (!sign || r.requester?.kind !== "run") return undefined;
+    const a = r.args as Record<string, unknown> | undefined;
+    if (!a || typeof a !== "object" || Array.isArray(a)) return undefined;
+    const connTool = r.kind === CONN_TOOL;
+    const tool = String(a.tool ?? "");
+    const field = k?.signs ?? (connTool ? conn(String(a.connection ?? ""))?.tools.signed?.[tool] : undefined);
+    const box = connTool ? (a.arguments as Record<string, unknown> | undefined) : a;
+    const text = box && typeof box[field ?? ""] === "string" ? box[field!] as string : undefined;
+    if (!field || !text || !text.trim()) return undefined;
+    const sig = sign({ key: r.requester.key ?? "", name: r.requester.name ?? "" }, text);
+    if (sig === text) return undefined;
+    return { field, args: connTool ? { ...a, arguments: { ...(a.arguments as object), [field]: sig } } : { ...a, [field]: sig } };
+  }
+
   /** A failure that a later try may not have: a 5xx, a timeout, an executor or control plane that didn't answer. */
   const transient = (e: unknown) => { const st = (e as { status?: number }).status; return st === undefined ? !(e instanceof TypeError || e instanceof SyntaxError || e instanceof RangeError || e instanceof ReferenceError) : st >= 500 || st === 429; };
 
@@ -572,6 +593,16 @@ export function createWrites({ records, registry, connections, secret, resolver,
     const r = records.get(id)!;
     try {
       if (!open) return void records.finish(id, false, "Not run: the task is closed, so a leftover request runs nothing.");
+      // Queued before the agent-signing upgrade: its stored text carries no signature (the approval decided on exactly that text,
+      // so it is never rewritten under it, nor sent unsigned). It gets its own fresh review, signed, and this record stops here.
+      const unsigned = unsignedText(r, k);
+      if (unsigned) {
+        const next = await file(r.kind, k!, r.requester, unsigned.args, r.task, undefined, r.identifier ?? undefined).catch((e: Error) => e);
+        const said = next instanceof Error ? `It was not filed again (${next.message.slice(0, 200)}): ask again.` : `Filed again as approval ${next.id}, signed, for review.`;
+        records.finish(id, false, `Not run: its ${unsigned.field} was queued before sends were signed, so it is reviewed again signed. ${said}`);
+        if (!(next instanceof Error) && next.state === "claimed") await execute(next, k!);
+        return void onTask.notify(r.task, `**Not run: unsigned** (approval ${id}, ${r.kind}): it was queued before agent sends were signed, so it did not go out as it was. ${said}\n\n${MARKER}`);
+      }
       // An owner-only kind is never filed again on its own: only the owner's save files one.
       if (stale && (k?.stale === "fail" || k?.filer === "owner")) return void outcomeOf(id, false, "Not run: what it acts on changed since your preview, so nothing was written. Preview again and save that.");
       if (stale) {
