@@ -232,7 +232,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
   const signedArgs = (who: Identity, args: unknown, field: string | undefined, max?: number) => {
     if (!field || !sign || who.kind !== "run" || !args || typeof args !== "object" || Array.isArray(args)) return args;
     const text = (args as Record<string, unknown>)[field];
-    if (typeof text !== "string") return args;
+    if (typeof text !== "string" || !text.trim()) return args;
     const out = sign({ key: who.key ?? "", name: who.name ?? "" }, text);
     if (max !== undefined && out.length > max) throw fail(400, "bad_args", `${field} with your signature is ${out.length} characters, over the ${max} limit: shorten it by ${out.length - max}`);
     return { ...args, [field]: out };
