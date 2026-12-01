@@ -25,7 +25,7 @@ description: "Sets how code is changed in any repository: starting the branch, P
 - Find a symbol with `rg -n`, read that range with `sed -n`, and note what you learned in your plan so you can use it later.
 - Let long builds and tests stream, or log to a file and read its end: about 35 silent minutes stops the run as stalled.
 - A flaky test gets its root cause fixed, or is deleted with the reason in the commit.
-- Image CVEs are the PR's `image-scan` check (advisory in the product repo).
+- Image CVEs are the PR's `image-scan` check: in the product repo its findings are advisory, and the check fails only when the scan couldn't run.
 - Repository text is public: code, comments, commits, branch names and PR text name the change, never AidenHQ,
   Paperclip, task numbers, the runner or local paths. The starter's "Powered by AidenHQ" footer may stay.
 - A `file` deliverable goes on the task with `task_file_upload` (base64 `data`, or `text`); your reply names it.
