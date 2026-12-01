@@ -251,7 +251,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
       if (q("SELECT 1 FROM turns WHERE job = ? AND turn = ?").get(v.id, r.id)) continue;
       try {
         const o = outcome({ final: r.text });
-        if (o) await kernel.post(v.id, { ...o, kind: "reply", turn: r.id });
+        if (o) await kernel.post(v.id, { ...o, kind: "reply", turn: r.id, ...(typeof r.start === "number" ? { turn_start: r.start } : {}), ...(r.reads?.length ? { turn_reads: r.reads } : {}) });
       } catch (e) {
         if (!permanent(e)) throw e;   // the next tick (a live session) or the ended job's backoff tries it again, and the job is not acknowledged meanwhile
         log("turn reply refused", { job: v.id, task: v.task, err: (e as Error).message.slice(0, 200) });
@@ -336,7 +336,10 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
         // swallows that refusal below. Only the batch summary is still said, and that wakes the parent, never the child.
         const closed = CLOSED.has(String(task0.status));
         // A session its machinery ended (SIGTERM: a stop or a box replaced) that isn't resumed (its task is parked, blocked or closed) did not fail: nothing is posted for it (report still reads its outcome for a blocked task).
-        if (o && !closed && !interrupted(v)) await kernel.post(v.id, o);
+        // A reply carries the last turn's routing (its start, the comments it read), so the relay answers the words it did: for a
+        // session and a run a comment steered into one, `o` is the final's own words.
+        const turn = o?.kind === "reply" ? v.progress?.finalTurn : undefined;
+        if (o && !closed && !interrupted(v)) await kernel.post(v.id, { ...o, ...(typeof turn?.start === "number" ? { turn_start: turn.start } : {}), ...(turn?.reads?.length ? { turn_reads: turn.reads } : {}) });
         const task = task0;
         if (closed) await batch(task, v);
         else { const said = interrupted(v) ? undefined : o; await report(task, v, said?.kind === "notice" ? said.body : undefined, said?.body); }   // a machinery stop is never a blocked task's reason

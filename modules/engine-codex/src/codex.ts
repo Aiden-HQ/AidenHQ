@@ -41,9 +41,12 @@ export function codexEvents(spec: JobSpec, emit: (e: EngineEvent) => void) {
       if (m.method === "thread/tokenUsage/updated" && q.tokenUsage?.total) {
         const t = q.tokenUsage.total;
         const now = { input: t.inputTokens ?? 0, cached: t.cachedInputTokens ?? 0, output: t.outputTokens ?? 0 };
-        // Cumulative per thread: each of our turns reports the delta since the last total. inputTokens includes the cached ones,
-        // outputTokens the reasoning ones. A turn's start repeats the last total: nothing new, nothing emitted.
-        const cached = Math.max(0, now.cached - used.cached), input = Math.max(0, now.input - used.input - cached), output = Math.max(0, now.output - used.output);
+        // Cumulative per thread: each of our turns reports the delta since the last total. `last` (this model request's own count) is
+        // the delta even on a resumed thread whose earlier total was never shown here (excludeTurns). Either way inputTokens includes
+        // the cached ones and outputTokens the reasoning ones. A turn's start repeats the last total: nothing new, nothing emitted.
+        const l = q.tokenUsage.last;
+        const d = l && Number.isFinite(l.inputTokens) ? { input: l.inputTokens ?? 0, cached: l.cachedInputTokens ?? 0, output: l.outputTokens ?? 0 } : undefined;
+        const cached = d ? d.cached : Math.max(0, now.cached - used.cached), input = d ? Math.max(0, d.input - d.cached) : Math.max(0, now.input - used.input - cached), output = d ? d.output : Math.max(0, now.output - used.output);
         if (ours.has(q.turnId) && input + cached + output > 0) emit({ t: "usage", input, cached, output, model: spec.model.id || "codex" });
         used = now;
         return;

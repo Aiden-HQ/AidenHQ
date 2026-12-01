@@ -15,13 +15,19 @@ const spec = io.spec;
 const { argv, env } = codexCommand(spec);
 const ev = codexEvents(spec, io.emit);
 
+// How long the inbox stays open after the last turn's final (the kernel refuses a comment once it has read that final, but it reads
+// and appends as two steps): a comment accepted in that gap is answered by one more turn here, not marked delivered to a dead run.
+const CLOSING_GRACE_MS = 1_000, CLOSING_POLL_MS = 50;
+
 // Comments codex hasn't read yet, kept on disk: dispatch counts a comment delivered once it is in the inbox. `steered`: accepted by
-// turn/steer but not yet read (its user message not seen), which an interrupted turn drops.
-const queue: string[] = [], steered: string[] = [];
+// turn/steer or turn/start but not yet read (its user message not seen), which an interrupted turn drops. `readThisTurn`: the owner's
+// comment ids this turn has read (a queued line carries the comment's id), so its reply names where its own words came from.
+const queue: { text: string; comment?: string }[] = [], steered: { text: string; comment?: string }[] = [];
 const pendingFile = env.CODEX_HOME ? join(env.CODEX_HOME, "pending.json") : "";
-const save = () => { if (pendingFile) writeFileSync(`${pendingFile}.tmp`, JSON.stringify([...steered, ...queue])), renameSync(`${pendingFile}.tmp`, pendingFile); };
-try { queue.push(...(JSON.parse(readFileSync(pendingFile, "utf8")) as string[]).filter((t) => typeof t === "string")); } catch {}
-const keepUnread = () => { try { for (const c of io.drain()) queue.push(c.text); save(); } catch {} };
+const saved = () => [...steered, ...queue].map((c) => c.text);
+const save = () => { if (pendingFile) writeFileSync(`${pendingFile}.tmp`, JSON.stringify(saved())), renameSync(`${pendingFile}.tmp`, pendingFile); };
+try { queue.push(...(JSON.parse(readFileSync(pendingFile, "utf8")) as string[]).filter((t) => typeof t === "string").map((text) => ({ text }))); } catch {}
+const keepUnread = () => { try { for (const c of io.drain()) queue.push({ text: c.text, ...(typeof c.comment === "string" ? { comment: c.comment } : {}) }); save(); } catch {} };
 
 let stopping = false;
 const end = (code: number): never => { stopping = true; keepUnread(); process.exit(code); };
@@ -71,28 +77,56 @@ child.stdout.on("data", (d: string) => {
 
 const text = (t: string) => ({ type: "text", text: t, text_elements: [] });
 let thread = "", turnId = "", active = false, turnStart = 0;
+/** The owner's comment ids this turn has read (a steer read mid-turn included): its reply names them, so the relay routes to where
+ * their words came from. */
+let readThisTurn: string[] = [];
 // Turn starts, steers and turn ends run one at a time, in order, so a comment is never both steered and sent in a new turn.
 let chain: Promise<void> = Promise.resolve();
 const serial = (f: () => Promise<void>) => { chain = chain.then(f).catch(fail); };
 
-async function startTurn(texts: string[], comments: number) {
+/** `batch`: the turn's input, its first `comments` entries the inbox's (the rest is the job's own prompt). */
+async function startTurn(batch: { text: string; comment?: string }[], comments: number) {
   active = true;
   turnId = "";
   turnStart = Date.now();
+  readThisTurn = [];
   io.emit({ t: "turn", busy: true });
-  const r = await call("turn/start", { threadId: thread, input: texts.map(text) });
-  turnId ||= String(r.turn.id);
-  queue.splice(0, comments);
+  // Not read yet: turn/start's answer only means codex took the request. A turn it recorded but never ran (the box stops first) must
+  // keep these in pending.json, so they leave `queue` before the request and leave `steered` when their userMessage starts, as a
+  // steer does. Counted first for the same reason as `steer`: the message can arrive in the same read as the answer.
+  const inbox = batch.slice(0, comments);
+  steered.push(...inbox);
   save();
-  if (comments) ev.read(comments);
+  try {
+    const r = await call("turn/start", { threadId: thread, input: batch.map((c) => text(c.text)) });
+    turnId ||= String(r.turn.id);
+  } catch (e) {
+    // Refused: the turn never ran, so its comments go back to the inbox's tail.
+    const back = [...inbox].reverse().filter((c) => take(steered, c)).reverse();
+    queue.unshift(...back);
+    save();
+    throw e;
+  }
+}
+
+/** Takes one matching entry (the last, as a batch is undone from its tail) out of `from`; false when it is no longer there. */
+function take(from: { text: string; comment?: string }[], c: { text: string; comment?: string }): boolean {
+  const i = from.findLastIndex((x) => x.text === c.text);
+  if (i < 0) return false;
+  from.splice(i, 1);
+  return true;
 }
 
 // A steered comment is read once its user message starts.
 function read(content: unknown) {
   let n = 0;
   for (const c of Array.isArray(content) ? content : []) {
-    const i = typeof c?.text === "string" ? steered.indexOf(c.text) : -1;
-    if (i >= 0) steered.splice(i, 1), n++;
+    if (typeof c?.text !== "string") continue;
+    const i = steered.findLastIndex((x) => x.text === c.text);
+    if (i < 0) continue;
+    const [got] = steered.splice(i, 1);
+    if (got?.comment) readThisTurn.push(got.comment);
+    n++;
   }
   if (n) save(), ev.read(n);
 }
@@ -105,10 +139,10 @@ async function steer() {
   const batch = queue.splice(0, queue.length);
   steered.push(...batch);
   try {
-    await call("turn/steer", { threadId: thread, expectedTurnId: turnId, input: batch.map(text) });
+    await call("turn/steer", { threadId: thread, expectedTurnId: turnId, input: batch.map((c) => text(c.text)) });
   } catch {
     // This batch is the tail of `steered` (less any it read): taken back from the end, so an earlier identical comment stays.
-    const back = [...batch].reverse().filter((t) => { const i = steered.lastIndexOf(t); return i >= 0 && steered.splice(i, 1).length; }).reverse();
+    const back = [...batch].reverse().filter((c) => take(steered, c)).reverse();
     queue.unshift(...back);
   }
   save();
@@ -128,15 +162,31 @@ async function ended(turn: { status?: string; error?: { message?: string } | nul
   }
   // A steer the turn ended without reading goes in the next turn.
   queue.unshift(...steered.splice(0));
-  for (const c of io.drain()) queue.push(c.text);
-  if (!queue.length) {
-    if (said) io.emit({ t: "final", text: said });
-    end(0);
-  }
-  save();
+  for (const c of io.drain()) queue.push({ text: c.text, ...(typeof c.comment === "string" ? { comment: c.comment } : {}) });
   const reply = silentReply(said);
-  if (!reply.silent && reply.text.trim()) io.emit({ t: "reply", id: `turn-${turnId}`, text: reply.text.trim(), start: turnStart, end: Date.now() });
-  await startTurn([...queue], queue.length);
+  // Only a turn with a successor is a reply; the last one's words are the final. Either way the turn's routing rides it: `reads` and
+  // `start` name the owner's words it read (a steer read mid-turn included), so a reply goes where those words came from, the final's
+  // channel message too. An earlier turn's note that ends in NO_REPLY is still posted on the task (`silent`: no channel), not dropped.
+  const routing = { start: turnStart, reads: readThisTurn.slice(0, 50) };
+  // A note keeps its NO_REPLY line, so the kernel posts the words on the task and sends nothing to the owner's channel (outcomes.ts).
+  const replyEvent = () => { const text = reply.silent ? said.trim() : reply.text.trim(); if (text) io.emit({ t: "reply", id: `turn-${turnId}`, text, end: Date.now(), ...routing }); };
+  if (!queue.length) {
+    // Say the final (with the turn's routing, so its channel message answers the words it read), then keep reading the inbox for a
+    // poll's grace before closing: the kernel checks for `final` and appends a comment as one step, so a comment it accepted just
+    // before it read the final lands here after the closing check. Answering it in one more turn is what keeps the comment from being
+    // marked delivered to a run that has stopped reading its inbox (a successful exit schedules no retry). The earlier `final` is
+    // superseded by the next turn's; the kernel ends the run on exit.
+    if (said) io.emit({ t: "final", text: said, ...routing });
+    for (let i = 0; i < CLOSING_GRACE_MS / CLOSING_POLL_MS && !queue.length; i++) {
+      await new Promise((r) => setTimeout(r, CLOSING_POLL_MS));
+      for (const c of io.drain()) queue.push({ text: c.text, ...(typeof c.comment === "string" ? { comment: c.comment } : {}) });
+    }
+    if (!queue.length) { save(); end(0); }
+  }
+  replyEvent();
+  save();
+  const next = queue.splice(0, queue.length);
+  await startTurn(next, next.length);
   await steer();
 }
 
@@ -152,13 +202,18 @@ async function stop() {
 }
 process.on("SIGTERM", () => void stop());
 
+// The inbox is followed from the start, before the thread is ready: a comment that lands while codex initializes or resumes is on
+// disk (pending.json) at once, so a stop in that window keeps it for the task's next job instead of losing it with the box.
+void (async () => { for await (const c of io.comments()) { if (stopping) return; queue.push({ text: c.text, ...(typeof c.comment === "string" ? { comment: c.comment } : {}) }); save(); serial(steer); } })().catch(fail);
+
 try {
   await call("initialize", { clientInfo: { name: "aidenhq", title: "AidenHQ", version: "1" }, capabilities: { experimentalApi: true } });
   child.stdin.write(`${JSON.stringify({ method: "initialized", params: {} })}\n`);
   const base = { cwd: process.cwd(), approvalPolicy: "never", sandbox: "danger-full-access", ...(spec.model.id ? { model: spec.model.id } : {}) };
   let r;
   try {
-    r = spec.session ? await call("thread/resume", { ...base, threadId: spec.session }) : await call("thread/start", base);
+    // Resume without the thread's turns: only its id is needed here, and a long task's history would be replayed into every job's log.
+    r = spec.session ? await call("thread/resume", { ...base, threadId: spec.session, excludeTurns: true }) : await call("thread/start", base);
   } catch (e) {
     // "no rollout found for thread id …": the kernel's stale-session path (jobs.ts STALE_SESSION) reruns the job with its full prompt.
     console.error(`Error: ${(e as Error).message}`);
@@ -167,8 +222,7 @@ try {
   thread = String(r.thread.id);
   io.emit({ t: "session", id: thread });
   // Comments a previous job kept come first.
-  serial(async () => { await startTurn([...queue, spec.prompt], queue.length); await steer(); });
-  void (async () => { for await (const c of io.comments()) { if (stopping) return; queue.push(c.text); save(); serial(steer); } })().catch(fail);
+  serial(async () => { const kept = queue.splice(0, queue.length); await startTurn([...kept, { text: spec.prompt }], kept.length); await steer(); });
 } catch (e) {
   fail(e);
 }

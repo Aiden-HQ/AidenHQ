@@ -282,3 +282,29 @@ test("a summoned task's reply is never relayed to the owner's channel, even when
     assert.equal(queued.length, n, description);
   }
 });
+
+test("an earlier turn's reply is relayed where its own words came from, not by a comment that arrived after it", async () => {
+  const queued = [];
+  const issue = { id: TASK, identifier: "WOR-9", description: "A chat.", createdByUserId: null, createdByAgentId: null };
+  // Newest first, as the kernel lists them: the board words came after the turn began, the channel words it read.
+  const comments = [
+    { id: "c-late", body: "Something else entirely", authorUserId: "u-1", createdAt: "2026-12-01T10:05:00.000Z" },
+    { id: "c-turn", body: "[telegram] Which deals closed?", authorUserId: "u-1", createdAt: "2026-12-01T10:00:00.000Z" },
+  ];
+  const owner = async (_m, p) => ({ status: 200, json: p.endsWith("/comments?order=desc&limit=50") ? comments : p.startsWith("/api/agents/") ? { name: "Aiden" } : issue });
+  const relay = createReplyRelay({ owner, queue: (n) => void queued.push(n) });
+  // The turn read the Telegram comment: its reply goes there, whatever was written later.
+  await relay({ agent: AGENT, task: TASK }, "Latest deals: …", { start: Date.parse("2026-12-01T10:01:00.000Z"), reads: ["c-turn"] });
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].reply.via, "telegram", "routed by the words the turn read");
+  // A steer read mid-turn names a comment written after the turn began.
+  queued.length = 0;
+  const steered = [{ ...comments[0], body: "[slack] and the pipeline?", createdAt: "2026-12-01T10:02:00.000Z", id: "c-steer" }, ...comments];
+  const owner2 = async (_m, p) => ({ status: 200, json: p.endsWith("/comments?order=desc&limit=50") ? steered : p.startsWith("/api/agents/") ? { name: "Aiden" } : issue });
+  await createReplyRelay({ owner: owner2, queue: (n) => void queued.push(n) })({ agent: AGENT, task: TASK }, "Here it is: …", { start: Date.parse("2026-12-01T10:01:00.000Z"), reads: ["c-steer"] });
+  assert.equal(queued[0].reply.via, "slack", "a steer after the turn began still routes its answer");
+  // With no turn (a one-off reply), the newest words decide as before.
+  queued.length = 0;
+  await relay({ agent: AGENT, task: TASK }, "Latest deals: …");
+  assert.equal(queued[0].reply.via, "push");
+});

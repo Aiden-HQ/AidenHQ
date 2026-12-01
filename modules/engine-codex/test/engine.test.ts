@@ -21,7 +21,7 @@ function job(o: { session?: string; env?: Record<string, string> }) {
   const log = join(root, "codex.log");
   const child = spawn(bin, [dir], { cwd: work, env: { ...process.env, PATH: `${join(import.meta.dirname, "bin")}:${process.env.PATH}`, FAKE_CODEX_LOG: log, ...o.env }, stdio: "ignore" });
   const exit = new Promise<number | null>((r) => child.on("exit", r));
-  return { child, exit, state, events: () => read(join(dir, "events.jsonl")), calls: () => read(log), comment: (text: string) => appendLine(join(dir, "inbox.jsonl"), { t: "comment", from: "owner", text }) };
+  return { child, exit, state, events: () => read(join(dir, "events.jsonl")), calls: () => read(log), comment: (text: string, comment?: string) => appendLine(join(dir, "inbox.jsonl"), { t: "comment", from: "owner", text, ...(comment ? { comment } : {}) }) };
 }
 const running = (events: any[]) => events.some((e) => e.t === "progress" && e.steps?.some((s: any) => s.text === "Running make test"));
 
@@ -33,7 +33,12 @@ test("codex app-server: a comment steers the running turn, and a stop keeps the 
   assert.equal(await a.exit, 0);
   const ev = a.events();
   assert.deepEqual(ev.find((e) => e.t === "session"), { t: "session", id: "thread-1" });
-  assert.deepEqual(ev.filter((e) => e.t === "final"), [{ t: "final", text: "ok: earlier | P + steer: mid" }]);
+  // The final also carries the turn's routing (its start; the comment ids it read), so its channel message answers those words.
+  const finals = ev.filter((e) => e.t === "final").map(({ start, reads, ...e }: any) => e);
+  assert.deepEqual(finals, [{ t: "final", text: "ok: earlier | P + steer: mid" }]);
+  const last = ev.filter((e) => e.t === "final").at(-1) as any;
+  assert.ok(last.start > 0 && Array.isArray(last.reads));
+  assert.deepEqual(last.reads, [], "this comment carried no id, so none is named");
   assert.deepEqual(ev.filter((e) => e.t === "usage"), [{ t: "usage", input: 60, cached: 40, output: 5, model: "m" }]);
   assert.deepEqual(ev.filter((e) => e.t === "turn").map((e) => e.busy), [true, false]);
   // The kept comment and the steer: each a step, so the kernel marks it seen.
@@ -66,4 +71,61 @@ test("codex app-server: a comment steers the running turn, and a stop keeps the 
   assert.deepEqual(JSON.parse(readFileSync(join(b.state, "pending.json"), "utf8")), ["late"]);
   assert.ok(b.calls().some((c) => c.method === "turn/interrupt"));
   assert.ok(!b.events().some((e) => e.t === "usage" || e.t === "final"));
+});
+
+test("codex app-server: a resume asks for the thread without its turns, so a long task's history is not replayed into the log", async () => {
+  const a = job({ session: "thread-1", env: { FAKE_TURN_MS: "300" } });
+  assert.equal(await a.exit, 0);
+  const resume = a.calls().find((c) => c.method === "thread/resume");
+  assert.equal(resume.params.excludeTurns, true, "thread/resume leaves out the turns it doesn't need");
+  assert.equal(resume.params.threadId, "thread-1");
+});
+
+test("codex app-server: a comment sent as the next turn stays pending until codex records its userMessage", async () => {
+  // The comment can't steer (the turn just ended for codex), so it starts the next turn; that turn/start is accepted, but no
+  // userMessage starts: as if the box stopped right after.
+  const b = job({ env: { FAKE_TURN_MS: "600", FAKE_NO_STEER: "1", FAKE_NO_USER_MESSAGE: "1" } });
+  await until(() => running(b.events()));
+  b.comment("late");
+  await until(() => b.calls().some((c) => c.method === "turn/start" && c.params.input.some((i: any) => i.text === "late")));
+  b.child.kill("SIGTERM");
+  assert.equal(await b.exit, 143);
+  assert.ok(JSON.parse(readFileSync(join(b.state, "pending.json"), "utf8")).includes("late"), "kept for the next job: codex never started its message");
+});
+
+test("codex app-server: a comment that lands just after the final is answered by this run, not left to an exit that schedules no retry", async () => {
+  const a = job({ env: { FAKE_TURN_MS: "300" } });
+  await until(() => a.events().some((e) => e.t === "final"));
+  a.comment("just after the final");
+  assert.equal(await a.exit, 0);
+  const ev = a.events();
+  assert.deepEqual(ev.filter((e) => e.t === "final").map((e) => e.text), ["ok: P", "ok: just after the final"]);
+  assert.deepEqual(ev.filter((e) => e.t === "turn").map((e) => e.busy), [true, false, true, false]);
+  assert.deepEqual(JSON.parse(readFileSync(join(a.state, "pending.json"), "utf8")), []);
+});
+
+test("codex app-server: a turn's reply names the owner's comments it read", async () => {
+  // No steering: each comment waits for its own turn, so a turn gets a successor and its words become a reply.
+  const a = job({ env: { FAKE_TURN_MS: "700", FAKE_NO_STEER: "1" } });
+  await until(() => running(a.events()));
+  a.comment("mid", "c-mid");
+  await until(() => a.calls().filter((c) => c.method === "turn/start").length >= 2);
+  a.comment("later", "c-later");
+  assert.equal(await a.exit, 0);
+  const ev = a.events();
+  // Each finished turn's words are a reply while one follows; the one that read c-mid's comment names it, and only that one.
+  const replies = ev.filter((e) => e.t === "reply") as any[];
+  assert.deepEqual(replies.map((r) => r.text), ["ok: P", "ok: mid"]);
+  assert.deepEqual(replies.map((r) => r.reads), [[], ["c-mid"]]);
+  assert.deepEqual(ev.filter((e) => e.t === "final").map((e) => e.text), ["ok: later"]);
+});
+
+test("codex app-server: a comment that lands while codex initializes is kept before the thread is ready", async () => {
+  const a = job({ env: { FAKE_START_MS: "1200" } });
+  a.comment("during startup");
+  await until(() => a.calls().some((c) => c.method === "thread/start"));
+  assert.ok(JSON.parse(readFileSync(join(a.state, "pending.json"), "utf8")).includes("during startup"), "on disk before the thread exists");
+  a.child.kill("SIGTERM");
+  assert.equal(await a.exit, 143);
+  assert.ok(JSON.parse(readFileSync(join(a.state, "pending.json"), "utf8")).includes("during startup"), "kept for the next job");
 });

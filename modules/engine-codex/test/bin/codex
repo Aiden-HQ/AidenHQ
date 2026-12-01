@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // A stand-in `codex app-server`: a thread (the resumed one when asked; "gone" has no rollout), each turn a command then an answer
 // echoing its input and any steers, with a cumulative token count. FAKE_TURN_MS: how long a turn runs; FAKE_NO_STEER: refuse
-// steers; FAKE_STEER_UNREAD: accept steers but never read them; FAKE_CODEX_LOG: the argv and each request, one JSON line each.
+// steers; FAKE_STEER_UNREAD: accept steers but never read them; FAKE_NO_USER_MESSAGE: accept turn/start but never start its
+// userMessage (a turn recorded then cut off); FAKE_START_MS: how long initialize and thread/start take; FAKE_CODEX_LOG: the argv
+// and each request, one JSON line each.
 import { appendFileSync } from "node:fs";
 const log = (v) => process.env.FAKE_CODEX_LOG && appendFileSync(process.env.FAKE_CODEX_LOG, `${JSON.stringify(v)}\n`);
 log({ argv: process.argv.slice(2) });
@@ -15,7 +17,7 @@ function finish(status) {
   if (status === "completed") {
     note("item/completed", { threadId: thread, turnId: t.id, item: { type: "agentMessage", id: `m${n}`, text: `ok: ${t.said.join(" + ")}` } });
     total += 100;
-    note("thread/tokenUsage/updated", { threadId: thread, turnId: t.id, tokenUsage: { total: { inputTokens: total, cachedInputTokens: total * 0.4, outputTokens: total / 20 }, last: {} } });
+    note("thread/tokenUsage/updated", { threadId: thread, turnId: t.id, tokenUsage: { total: { inputTokens: total, cachedInputTokens: total * 0.4, outputTokens: total / 20 }, last: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 5 } } });
   }
   note("turn/completed", { threadId: thread, turn: { id: t.id, status, error: null } });
 }
@@ -29,8 +31,9 @@ process.stdin.on("data", (d) => {
     if (m.id === undefined) continue;
     log({ method: m.method, params: m.params });
     const ok = (result) => out({ id: m.id, result }), no = (message) => out({ id: m.id, error: { code: -32600, message } });
-    if (m.method === "initialize") ok({});
-    else if (m.method === "thread/start") { thread = "thread-1"; ok({ thread: { id: thread } }); note("thread/started", { thread: { id: thread } }); }
+    const slow = () => new Promise((r) => setTimeout(r, Number(process.env.FAKE_START_MS ?? 0)));
+    if (m.method === "initialize") (async () => { await slow(); ok({}); })();
+    else if (m.method === "thread/start") (async () => { await slow(); thread = "thread-1"; ok({ thread: { id: thread } }); note("thread/started", { thread: { id: thread } }); })();
     else if (m.method === "thread/resume") {
       if (m.params.threadId === "gone") { no("no rollout found for thread id gone"); continue; }
       thread = m.params.threadId;
@@ -41,7 +44,7 @@ process.stdin.on("data", (d) => {
       turn = { id: `turn-${++n}`, said: [words(m.params.input)] };
       ok({ turn: { id: turn.id, status: "inProgress" } });
       note("turn/started", { threadId: thread, turn: { id: turn.id, status: "inProgress" } });
-      note("item/started", { threadId: thread, turnId: turn.id, item: { type: "userMessage", id: `u${n}`, content: m.params.input } });
+      if (!process.env.FAKE_NO_USER_MESSAGE) note("item/started", { threadId: thread, turnId: turn.id, item: { type: "userMessage", id: `u${n}`, content: m.params.input } });
       note("item/started", { threadId: thread, turnId: turn.id, item: { type: "commandExecution", id: `c${n}`, command: "make test" } });
       const t = turn;
       setTimeout(() => turn === t && finish("completed"), Number(process.env.FAKE_TURN_MS ?? 800));
