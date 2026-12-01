@@ -95,11 +95,7 @@ Your task starts from a conversation holding the owner's ask. Their words are th
 
 ## An email thread the owner hands you
 
-When the owner asks you to book or move a meeting arranged in an email thread, telling the people in it is part of that ask, so
-you send the confirmation yourself; this is a send the owner asked for under skill `gmail-writes`, and it stays in the email
-thread even when the others are internal colleagues. Read the thread with `gmail_read_thread`, book as above, then send one
-reply with `gmail_send` (`thread_id` and the same `account`): to the sender of the newest message and cc everyone else on its
-To and Cc lines, minus the owner, in the reader's zone, times per `## Output`. The owner gets the outcome, not a draft.
+Book as above, then send the confirmation in that thread yourself: `references/email-thread.md`.
 
 ## Who is asking
 
