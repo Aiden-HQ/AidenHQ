@@ -114,20 +114,39 @@ spec:
       toPorts: [{ ports: [{ port: "80", protocol: TCP }] }]
     - toCIDR: [169.254.169.252/32]
       toPorts: [{ ports: [{ port: "988", protocol: TCP }] }]
-{{- with $ingress }}
 ---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
   name: aidenhq-ingress
-  labels: {{- include "aidenhq.labels" (list $ "gate") | nindent 4 }}
+  labels: {{- include "aidenhq.labels" (list . "gate") | nindent 4 }}
 spec:
   endpointSelector:
     matchLabels: {{ $self | toJson }}
     matchExpressions: [{ key: app.kubernetes.io/component, operator: In, values: [gate, slack-live] }]
   ingress:
+    # apps-mcp is always admitted: the deploy's door check calls the gate from it (ops/hosted/check.sh apps).
+    - fromEndpoints: [{ matchLabels: {{ merge (dict "app.kubernetes.io/component" "apps-mcp") $self | toJson }} }]
+      toPorts: [{ ports: [{ port: "8080", protocol: TCP }] }]
+    # The platform's gateway, when its namespace is set: the one route an install's host arrives by, and its metrics
+    # scrape of the kernel (AIDENHQ_METRICS_LISTEN, docs/operations.md). With ingress.namespaceSelector empty nothing
+    # outside the namespace reaches either, and the render says so (values.yaml).
+    {{- with $ingress }}
     - fromEndpoints: [{ matchLabels: {{ . | toJson }} }]
       toPorts: [{ ports: [{ port: "8080", protocol: TCP }, { port: "8089", protocol: TCP }] }]
+    {{- end }}
+{{- with $ingress }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aidenhq-metrics
+  labels: {{- include "aidenhq.labels" (list $ "kernel") | nindent 4 }}
+spec:
+  endpointSelector: { matchLabels: {{ merge (dict "app.kubernetes.io/component" "kernel") $self | toJson }} }
+  ingress:
+    - fromEndpoints: [{ matchLabels: {{ . | toJson }} }]
+      toPorts: [{ ports: [{ port: "9464", protocol: TCP }] }]
 {{- end }}
 
 {{- end }}
