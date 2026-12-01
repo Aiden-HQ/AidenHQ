@@ -96,7 +96,7 @@ more than routing. The card lists the module authority changes from the authorit
 Module write kinds are records too: a tool a module routes into a kind (manifest `writes:`) goes to that module's executor
 (`executor@1`): its plan checks the caller and pins what runs, the kernel tiers it, and the executor runs it only once
 approved, claimed and revalidated. Any other write is `conn.tool` at Tier 0 (a destructive one at Tier 1, replayed once, unless its connection lists it in
-`tools.unreviewed`: GitHub's issue labels and state and PR thread replies run at Tier 0, still granted only by name). Apps
+`tools.unreviewed`: GitHub's issue labels and state and PR thread replies run at Tier 0, still granted only by name). A connection's `tools.owner` (Google's `google_send_needs_owner` sets it for `gmail_send`) makes a destructive tool's calls the owner's at once: Tier 2, no reviewer, rule `owner-approval`. Apps
 platform kinds (`modules/apps-platform/module.yaml`): a stateful `app_deploy` is Tier 1 (labelled when it touches a
 migration or schema file), refused when too large to review; restarts, rollbacks and app API writes are Tier 0.
 

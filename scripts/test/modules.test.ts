@@ -391,6 +391,11 @@ test("an install with no model key: an optional mounted secret starts empty, a m
     assert.deepEqual(ensureMountedSecrets(fresh, m, [...g.optionalSecrets, ...g.askedSecrets], "paperclip_auth_secret").missing, [], extra.join());
   }
 });
+test("google_send_needs_owner: off keeps gmail_send with the AI reviewer, on reserves it for the owner", () => {
+  const owned = (extra: Record<string, unknown>) => compile(product, pinst(["google"], { ...owner, ...extra })).connections.google_workspace.tools.owner;
+  assert.equal(owned({}), undefined);
+  assert.deepEqual(owned({ google_send_needs_owner: "on" }), ["gmail_send"]);
+});
 test("autonomy: off by default, reaches the compiled config, a bad value fails; the reviewer key is generated, no decide key", () => {
   assert.equal(compile(product, pinst([], owner)).paperclip.autonomy, "off");
   assert.equal(compile(product, pinst([], { ...owner, autonomy: "tier0" })).paperclip.autonomy, "tier0");

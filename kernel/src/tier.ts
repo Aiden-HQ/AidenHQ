@@ -26,7 +26,7 @@ export const capText = (c: Cap) => (c.by === "foreign-authority" ? "it brings au
 
 /**
  * The one tier function every write goes through (writes.ts: module kinds, conn.tool, the kernel's kinds). `refusal`: code's
- * hard refusal (rejected, never reviewed). The owner's (Tier 2) only: his veto on the task (`priorVeto`), his own settings save
+ * hard refusal (rejected, never reviewed). The owner's (Tier 2) only: his veto on the task (`priorVeto`), a tool his setting reserves for him (`ownerTool`: a connection's `tools.owner`), his own settings save
  * (`ownerSave`: his Save is his approval, decided as his account at filing), and autonomy off. A raise that names the owner
  * is the reviewer's first and then his (Tier 1 capped at tier0: a yes is his note, a reject stands), for every requester, a session
  * included. Otherwise the floor or any raise above 0 is the AI reviewer's (Tier 1), and 0 runs. `session`: the requester is a kernel job holding the `kernel.session`
@@ -34,12 +34,13 @@ export const capText = (c: Cap) => (c.by === "foreign-authority" ? "it brings au
  * writes run at once, after the refusal, the veto and autonomy off. The release updater's filing passes `autonomy: "full"`
  * (it acts on the owner's standing auto-update authority).
  */
-export function computeTier({ floor, raise, refusal, priorVeto = false, ownerSave = false, autonomy, session = false }: {
-  floor: Tier; raise?: Raise; refusal?: string; priorVeto?: boolean; ownerSave?: boolean; autonomy: Autonomy; session?: boolean;
+export function computeTier({ floor, raise, refusal, priorVeto = false, ownerSave = false, ownerTool = false, autonomy, session = false }: {
+  floor: Tier; raise?: Raise; refusal?: string; priorVeto?: boolean; ownerSave?: boolean; ownerTool?: boolean; autonomy: Autonomy; session?: boolean;
 }): { tier: Tier; merit: Tier; cap?: Cap; rule?: string; state: "claimed" | "review" | "owner" | "rejected" } {
   const merit = Math.max(floor, raise?.tier ?? 0) as Tier;
   if (refusal) return { tier: merit, merit, rule: refusal, state: "rejected" };
   if (ownerSave || priorVeto) return { tier: 2, merit, state: "owner" };
+  if (ownerTool) return { tier: 2, merit, rule: "owner-approval", state: "owner" };
   if (autonomy === "off") return { tier: 2, merit, cap: { by: "autonomy", value: "off" }, rule: "autonomy-off", state: "owner" };
   if (raise?.owner) return { tier: 1, merit, cap: { by: "foreign-authority", value: "tier0" }, ...(raise.rule ? { rule: raise.rule } : {}), state: "review" };
   if (session) return { tier: 0, merit, rule: "session", state: "claimed" };

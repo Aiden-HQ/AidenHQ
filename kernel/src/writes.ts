@@ -747,7 +747,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
       // The owner's no on a destructive tool (an unreviewed one too), or on any tool a session calls (its writes all run at Tier 0
       // but this no), holds for that tool on the task, never for the task's other writes.
       const vetoable = c.tools.destructive.includes(tool) || session;
-      const t = computeTier({ floor, refusal: refused?.code, priorVeto: vetoable && record ? records.vetoed(record, CONN_TOOL, { tool: `${connection}.${tool}` }) : false, autonomy: autonomy(), session });
+      const t = computeTier({ floor, refusal: refused?.code, priorVeto: vetoable && record ? records.vetoed(record, CONN_TOOL, { tool: `${connection}.${tool}` }) : false, ownerTool: (c.tools.owner ?? []).includes(tool), autonomy: autonomy(), session });
       if (t.state === "rejected") throw fail(422, "refused", refused!.reason, String(t.rule));
       if (t.tier > 0 && !record) throw fail(400, "no_task", `${connection}.${tool} needs approval: pass your current task`);
       if (t.tier > 0 && shown.length > CONN_TOOL_ARGS_MAX) throw fail(400, "args_too_large", `${connection}.${tool}: the arguments are ${shown.length.toLocaleString("en-US")} characters, over the ${CONN_TOOL_ARGS_MAX.toLocaleString("en-US")}-character limit for a call that needs a card; shorten the arguments`);

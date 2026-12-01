@@ -98,6 +98,8 @@ connections:
       # except gmail_label: upkeep of the owner's own existing labels (checked in code), which runs at once (Tier 0). Rules for agents: skills calendar-changes, gmail-writes, docs-writes.
       destructive: [ calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond, gmail_draft, gmail_send, gmail_label, docs_write, sheets_write, slides_write ]
       unreviewed: [ gmail_label ]
+      # gmail_send is the AI reviewer's by default; the owner's setting google_send_needs_owner makes every send wait for the owner's approval card instead.
+      owner: { gmail_send: "${settings.google_send_needs_owner}" }
     # The host's health probes (kernel/src/health.ts): one read each, as the narrowest agent granted the tool.
     health_probes:
       gmail: { tool: gmail_search, args: { query: "in:inbox", max_results: 1 } }
@@ -125,6 +127,12 @@ settings:
     default: []
     entry: address
     pattern: '^[^\s<>,;:"()\\@]+@[^\s<>,;:"()\\@]+\.[^\s<>,;:"()\\@]+$'
+    writers: [ owner ]
+  # "on": every gmail_send, an email sent as the owner, waits for the owner's approval card with no AI review first (connections.google_workspace.tools.owner). An agent's own address replies in a conversation (summon) are not gmail_send.
+  google_send_needs_owner:
+    title: Email sends need your approval
+    default: "off"
+    values: [ "on", "off" ]
     writers: [ owner ]
 # Empty until pasted: with them empty, the client already in google_oauth.json (set up before the guided flow) stands.
 optional_secrets:

@@ -124,7 +124,7 @@ Every module, official, local or a marketplace's, has the same manifest. One com
   lane, routing, test-session and app-build routes, and the agent-held `kernel.session`, `kernel.platform-engineer`,
   `kernel.architect`, `kernel.fleet-admin`, `kernel.fleet-audit`, `kernel.fleet-settle`, `kernel.routing-tuner`,
   `kernel.librarian`, `kernel.repo-checkout`, `kernel.app-tester`, `kernel.security-fixes`);
-- the bypasses: `connections.<name>.tools.unreviewed`, `connections.<name>.returns: trusted` and `writes.<kind>.floor: 0`;
+- the bypasses: `connections.<name>.tools.unreviewed`, `connections.<name>.tools.owner`, `connections.<name>.returns: trusted` and `writes.<kind>.floor: 0`;
 - `prompts` and `default_grants` that reach other modules' agents (one limited to `when: { fields: { module: <itself> } }` is
   open).
 

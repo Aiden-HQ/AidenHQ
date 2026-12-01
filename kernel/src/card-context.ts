@@ -30,7 +30,7 @@ export function whyOwner(r: Pick<Rec, "rule" | "review" | "review_code" | "reque
     r.review_code === "owner_veto" ? REVIEW_WORDS.owner_veto!
     : r.review_code === "shadow" ? `${r.rule === "foreign-authority" ? RULES["foreign-authority"] : REVIEW_WORDS.shadow} The reviewer's note: ${note}`
     : r.review ? `The AI reviewer sent it to you: ${note}`
-    : r.rule === "autonomy-off" ? RULES["autonomy-off"]!
+    : r.rule === "autonomy-off" || r.rule === "owner-approval" ? RULES[r.rule]!
     : REVIEW_WORDS.owner_veto!;
   const by = oneLine(r.requester.name || r.requester.key || r.requester.module || "", 60);
   return `${reason}${by ? ` ${by} filed it.` : ""}`;

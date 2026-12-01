@@ -52,6 +52,7 @@ test("every control-plane power is refused to a module outside the product and a
     { roles: { requests: ["kernel.apply"] } },
     { roles: { requests: ["kernel.fleet-admin?"] } },
     { connections: { c: { tools: { read: [], write: [], destructive: ["d"], unreviewed: ["d"] } } } },
+    { connections: { c: { tools: { read: [], write: [], destructive: ["d"], owner: { d: "on" } } } } },
     { connections: { c: { returns: "trusted" } } },
     { writes: { k: { floor: 0 } } },
     { prompts: [{ id: "p", file: "prompts/p.md" }] },
@@ -66,7 +67,7 @@ test("every control-plane power is refused to a module outside the product and a
 
 test("ordinary powers stay open", () => {
   checkCapabilities("acme", {
-    connections: { c: { returns: "untrusted", model_as_caller: true, tools: { read: ["r"], write: ["w"], destructive: ["d"] } } },
+    connections: { c: { returns: "untrusted", model_as_caller: true, tools: { read: ["r"], write: ["w"], destructive: ["d"], owner: { d: "off" } } } },
     services: { run: { api: { image: DIGEST } } },
     secrets: { generated: ["acme_key"] },
     settings: { mode: { title: "Mode", default: "a" } },
