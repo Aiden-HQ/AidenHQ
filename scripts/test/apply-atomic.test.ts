@@ -299,7 +299,7 @@ function world() {
   git(root, "clone", "-q", d("i.git"), "inst");
   const env = () => ({
     PATH: `${d("bin")}:${NODE_DIR}:/usr/bin:/bin`, HOME: d("home"), AIDENHQ_STATE_DIR: d("state"), AIDENHQ_INSTANCE_DIR: d("inst"),
-    CTRL: d("ctrl"), CALLS: d("calls"), AIDENHQ_HEALTH_DEADLINE_S: "2", AIDENHQ_KERNEL_DEADLINE_S: "2", AIDENHQ_HEALTH_INTERVAL_S: "1", AIDENHQ_KERNEL_READ_S: "1",
+    CTRL: d("ctrl"), CALLS: d("calls"), AIDENHQ_PUBLIC_FW_FILE: d("ctrl/public-fw"), AIDENHQ_HEALTH_DEADLINE_S: "2", AIDENHQ_KERNEL_DEADLINE_S: "2", AIDENHQ_HEALTH_INTERVAL_S: "1", AIDENHQ_KERNEL_READ_S: "1",
     GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com",
   });
   const sh = (script, ...args) => new Promise((resolve) => {
@@ -1059,7 +1059,7 @@ test("a manual rollback to a generation from another exposure moves .env with it
   assert.ok(exposure < plan && exposure < restore, "before it plans or restores any module data, and only then");
   assert.ok(fn.slice(0, exposure).includes('if [ -z "${AIDENHQ_REVERT_OF:-}" ]'), "the auto-revert keeps its own (revertInstance's) rewrite");
   // It reads the returning generation's instance.yaml, not the tree's: the checkout comes after the data restore.
-  assert.match(fn.slice(exposure - 1600, exposure), /git -C "\$inst" show "\$instance:instance.yaml"/);
+  assert.match(fn.slice(fn.indexOf('if [ -z "${AIDENHQ_REVERT_OF:-}" ]'), exposure), /git -C "\$inst" show "\$instance:instance.yaml"/);
 });
 
 test("an auto-revert whose data restore fails stops there, and the rollback its alert names puts the data back", async () => {
@@ -1436,7 +1436,7 @@ test("a module service this apply starts is waited on: healthy on its second pro
 test("a manual rollback that changes exposure refuses until the firewall is reconciled, then re-sources .env", () => {
   const src = readFileSync(join(repo, "ops/apply-config-work.sh"), "utf8");
   const fn = src.slice(src.indexOf("applyGeneration() {"), src.indexOf("\n}\n", src.indexOf("applyGeneration() {")) + 2);
-  const fw = fn.indexOf("AIDENHQ_FW_RECONCILED");
+  const fw = fn.indexOf("AIDENHQ_PUBLIC_FW_FILE");
   const rewrite = fn.indexOf("revertEnvExposure");
   const plan = fn.indexOf("genJs plan");
   assert.ok(fw > 0, "the cross-exposure rollback checks the firewall");
@@ -1447,4 +1447,30 @@ test("a manual rollback that changes exposure refuses until the firewall is reco
   const resrc = fn.indexOf("set -a; . ./.env; set +a");
   assert.ok(resrc > rewrite, "the rewritten .env is re-sourced");
   assert.ok(resrc < plan || resrc < fn.indexOf("switchOver"), "before the compile");
+});
+
+// The auto-revert goes through revertInstance, which moves .env when the failed generation changed exposure. Like a manual
+// rollback it cannot reconcile the root-owned public firewall: a public host that moved to local (or cloudflare) and failed
+// has 443/8446 closed, so rewiring .env back to public without reopening them would pass loopback health checks over a host
+// unreachable at its own address. It stops, leaves the instance as the failed generation had it, and names setup.
+test("an auto-revert that changes exposure stops when the root-owned firewall says another mode", async () => {
+  const w = world();
+  writeFileSync(w.d("prod/.env"), "AIDENHQ_EXPOSURE=public\nAIDENHQ_PUBLIC_IP=203.0.113.7\nBOARD_LAN_URL=https://203.0.113.7\nAIDENHQ_ADMIN_URL=https://203.0.113.7:8446\n");
+  w.commitInstance(w.p1, "settings:\n  exposure: public\n");
+  assert.equal((await w.run()).status, 0);
+  // The switch wrote local's settings and .env, closed the public firewall, and its apply then failed.
+  const before = readFileSync(w.d("prod/.env"), "utf8");
+  writeFileSync(w.d("prod/.env"), "AIDENHQ_EXPOSURE=local\nBOARD_LAN_URL=http://localhost:3121\nAIDENHQ_ADMIN_URL=http://localhost:3120\n");
+  writeFileSync(w.d("ctrl/public-fw"), "PUBLIC_IF=eth0\nEXPOSURE=local\n");
+  writeFileSync(w.d("ctrl/fail-compose-once"), "");
+  const i2 = w.commitInstance(w.p1, "settings:\n  exposure: local\n");
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  assert.match(readFileSync(w.d("state/apply-3.log"), "utf8") + r.out, /cannot be reverted from this apply: the public firewall is set up for local/);
+  assert.match(readFileSync(w.d("state/apply-3.log"), "utf8") + r.out, /sudo ops\/setup\.sh --unattended --exposure public/);
+  // Nothing was reverted: no good return generation, the instance's main is still the failed commit, .env stays local.
+  assert.ok(!w.gens().some((x: { revert_of?: number }) => x.revert_of === 3), "no revert generation");
+  assert.equal(git(w.d("inst"), "rev-parse", "HEAD"), i2, "the instance checkout is left as the failed generation had it");
+  assert.match(readFileSync(w.d("prod/.env"), "utf8"), /^AIDENHQ_EXPOSURE=local$/m, "the .env was not moved to a mode the firewall does not serve");
+  assert.notEqual(before, "");
 });

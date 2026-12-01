@@ -626,11 +626,15 @@ set_instance_exposure() { # MODE WHY
     set_instance_setting domain "$CF_DOMAIN"; set_instance_setting board_hostname "$CF_BOARD"; set_instance_setting admin_hostname "$CF_ADMIN"
     set_instance_setting app_login password
     # A new tunnel's settings (one line, only when there is no edge yet: an existing block is the owner's, never rewritten).
-    grep -q '^  edge:' "$INST/instance.yaml" || set_instance_setting edge "{ tunnel_id: $CF_TUNNEL, my_apps: { host: $CF_APPS } }"
+    # Remember that this switch made it: its my_apps carries no Access audience, so it only compiles with app_login password,
+    # and the fallback below (which restores the previous app_login) must take it away again with it.
+    grep -q '^  edge:' "$INST/instance.yaml" || { set_instance_setting edge "{ tunnel_id: $CF_TUNNEL, my_apps: { host: $CF_APPS } }"; EDGE_CREATED=1; }
   else
     set_instance_setting domain ""; set_instance_setting board_hostname ""; set_instance_setting admin_hostname ""
-    # Back to a mode the switch left: app_login with it (see the capture above), in this same commit.
+    # Back to a mode the switch left: app_login with it (see the capture above), in this same commit, and the edge block this
+    # switch made when there was none: it has no Access audience, so the restored app_login would refuse to compile it.
     if [ "${APP_LOGIN_PREV_SET:-0}" = 1 ]; then set_instance_setting app_login "$APP_LOGIN_PREV"; APP_LOGIN_PREV_SET=0; fi
+    if [ "${EDGE_CREATED:-0}" = 1 ]; then set_instance_setting edge ""; EDGE_CREATED=0; fi
   fi
   [ "$SETTING_CHANGED" = 1 ] || return 0
   as_user git -C "$INST" -c user.name=setup -c user.email=setup@aidenhq.invalid commit --quiet -m "exposure: $1 ($2)" -- instance.yaml

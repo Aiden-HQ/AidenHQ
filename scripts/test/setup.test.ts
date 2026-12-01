@@ -470,6 +470,32 @@ test("a failed switch back from cloudflare restores the previous app_login, unse
   assert.match(readFileSync(join(w, "instance.yaml"), "utf8"), /^  app_login: password$/m);
 });
 
+// A fresh cloudflare install has no settings.edge; the switch makes one (no Access audience), and a failed switch's return to
+// public restores the previous app_login. Left together, the default Access login would refuse that edge block for its missing
+// audience (scripts/edge.ts) and the restore would not compile: the switch's own edge block goes back with the app_login it made.
+test("a failed switch away from a fresh cloudflare install removes the edge block it created", () => {
+  const src = readFileSync(setup, "utf8");
+  const pick = (name: string) => src.slice(src.indexOf("\n" + name + "() {") + 1, src.indexOf("\n}\n", src.indexOf("\n" + name + "() {")) + 2);
+  const dir = mkdtempSync(join(tmpdir(), "setup-edge-"));
+  const opt = { cwd: dir, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } };
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", "i.git"], opt);
+  execFileSync("git", ["clone", "-q", "i.git", "w"], opt);
+  const w = join(dir, "w"), g = (...a: string[]) => execFileSync("git", a, { ...opt, cwd: w, encoding: "utf8" }).trim();
+  writeFileSync(join(w, "instance.yaml"), "settings:\n  exposure: public\n");
+  g("add", "-A"); g("commit", "-qm", "public"); g("push", "-q", "origin", "HEAD:main");
+  const fn = join(dir, "fn.sh");
+  writeFileSync(fn, `set -eo pipefail\n${pick("inst_setting")}\n${pick("set_instance_setting")}\n${pick("set_instance_exposure")}\n`);
+  // One process, as setup runs it: the switch, then the failed apply's fallback to public.
+  execFileSync("bash", ["-c", `INST=${JSON.stringify(w)}; DRY=0; CF_DOMAIN=example.com; CF_BOARD=board.example.com; CF_ADMIN=signin.example.com; CF_APPS=apps.example.com; CF_TUNNEL=11111111-1111-1111-1111-111111111111; DOMAIN_ARG=; EXPOSURE=; SETTING_CHANGED=0; export INST DRY CF_DOMAIN CF_BOARD CF_ADMIN CF_APPS CF_TUNNEL
+    as_user() { "$@"; }
+    . ${JSON.stringify(fn)}
+    set_instance_exposure cloudflare "switch"
+    set_instance_exposure public "cloudflare mode isn't working"`], { cwd: w, stdio: ["ignore", "pipe", "pipe"] });
+  const back = readFileSync(join(w, "instance.yaml"), "utf8");
+  assert.doesNotMatch(back, /^  edge:/m, "the block the switch made goes back with app_login");
+  assert.doesNotMatch(back, /^  app_login:/m);
+});
+
 // The failed switch's apply can leave the instance checkout detached at its own local revert. instance_on_main must put it
 // back on main at origin's tip first: settings.exposure committed on a detached HEAD never reaches main, and the re-apply
 // then compiles the failed mode over a .env that says the previous one.

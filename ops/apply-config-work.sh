@@ -550,6 +550,19 @@ fs.writeFileSync(process.argv[1], rest.flat().join("\n") + "\n");' "$i/instance.
   # that cannot compile. A .env that names no mode predates the check and is left alone.
   local env_after; env_after="$(setting_of "$i/instance.yaml" exposure)"; env_after="${env_after:-tailscale}"
   if [ -n "$env_mode" ] && [ "$env_mode" != "$env_after" ]; then
+    # The public firewall is root-owned (ops/vm/setup.sh writes /etc/default/aidenhq-public-fw) and this apply runs as the
+    # instance user: it cannot move it. A revert that changes exposure needs it to already say the mode .env goes back to, or
+    # the board is restored behind a firewall still open only for tcp 22 (returning to public) or left with 443/8446 open
+    # and nothing behind them (returning to cloudflare), and the loopback health checks pass over a host unreachable where
+    # the owner expects it. setup's own failed-switch restore writes it (as root); the auto-revert stops and names it instead.
+    # AIDENHQ_PUBLIC_FW_FILE names the same file setup writes; it is a test hook, not a switch to skip the check.
+    local fw_file="${AIDENHQ_PUBLIC_FW_FILE:-/etc/default/aidenhq-public-fw}" fw_mode=""
+    [ ! -f "$fw_file" ] || fw_mode="$(sed -n 's/^EXPOSURE=//p' "$fw_file" 2>/dev/null | tail -1 | tr -d '[:space:]')"
+    if [ -n "$fw_mode" ] && [ "$fw_mode" != "$env_after" ]; then
+      git -C "$i" reset --quiet --hard "$head" 2>/dev/null || true; rm -f "$env_before"
+      echo "apply alert: generation $n's exposure move back to $env_after cannot be reverted from this apply: the public firewall is set up for $fw_mode, it is root-owned, and only setup writes it. Reconcile it with sudo ops/setup.sh --unattended --exposure $env_after (which restores the mode and the firewall together), then run sudo ops/rollback.sh $lkg if wanted; nothing was reverted" >&2
+      return 1
+    fi
     if revertEnvExposure "$env_after" "$i"; then
       echo "exposure: .env moved to $env_after with settings.exposure (revert of generation $n)" >&2
     else
@@ -720,7 +733,9 @@ applyGeneration() {
       # anything: going cloudflare->public would leave Caddy restored behind a firewall still open only for tcp 22 (the board
       # unreachable), and public->cloudflare would leave 443/8446 open with nothing behind them. The owner runs setup for the
       # mode, which writes the firewall and .env together, then rolls back if they still want to.
-      [ "${AIDENHQ_FW_RECONCILED:-0}" = 1 ] \
+      local fw_file="${AIDENHQ_PUBLIC_FW_FILE:-/etc/default/aidenhq-public-fw}" fw_mode=""
+      [ ! -f "$fw_file" ] || fw_mode="$(sed -n 's/^EXPOSURE=//p' "$fw_file" 2>/dev/null | tail -1 | tr -d '[:space:]')"
+      [ -z "$fw_mode" ] || [ "$fw_mode" = "$env_want" ] \
         || { rm -rf "$tmp"; echo "refusing: generation $gen is exposure $env_want and this host is set up for $env_mode; the firewall is root-owned and only setup writes it. Switch with sudo ops/setup.sh --unattended --exposure $env_want, then roll back again if wanted (nothing was rolled back)" >&2; exit 1; }
       revertEnvExposure "$env_want" "$tmp" \
         || { rm -rf "$tmp"; echo "refusing: this host is set up for exposure $env_mode but generation $gen is $env_want, and .env could not be moved to $env_want; nothing was rolled back" >&2; exit 1; }
