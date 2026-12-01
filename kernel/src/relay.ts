@@ -41,14 +41,25 @@ export function createReplyRelay({ owner, queue, log = () => {} }: {
   queue: (n: Notice) => void;
   log?: (msg: string, f?: Record<string, unknown>) => void;
 }) {
-  /** Queues `body`, the reply `agent` just posted on `task`, for the channel the owner wrote from (if any). */
-  return async (job: { agent: string; task: string }, body: string): Promise<void> => {
+  /** Queues `body`, the reply `agent` just posted on `task`, for the channel the owner wrote from (if any). A turn of many names the
+   * owner's comments it read (`reads`) and when it began (`start`): its reply is routed by those words, never by one that arrived
+   * after it ended (a steer it read mid-turn counts). Without them, the task's newest words decide, as before. */
+  return async (job: { agent: string; task: string }, body: string, turn?: { start?: number; reads?: string[] }): Promise<void> => {
     const t = encodeURIComponent(job.task);
-    const [issue, comments, agent] = await Promise.all([owner("GET", `/api/issues/${t}`), owner("GET", `/api/issues/${t}/comments?order=desc&limit=50`), owner("GET", `/api/agents/${encodeURIComponent(job.agent)}`)]);
+    const [issue, comments, agent] = await Promise.all([owner("GET", `/api/issues/${t}`), owner("GET", `/api/issues/${t}/comments?order=desc&limit=500`), owner("GET", `/api/agents/${encodeURIComponent(job.agent)}`)]);
     // A task that is gone has no one to relay to; any other failed read throws with its status (outcomes.ts retries a 5xx).
     if (issue.status === 404) return;
     for (const [what, r] of [["task", issue], ["comments", comments]] as const) if (r.status !== 200) throw Object.assign(new Error(`reading task ${job.task}'s ${what}: ${r.status}`), { status: r.status });
-    const origin = ownerOrigin(issue.json ?? {}, Array.isArray(comments.json) ? comments.json : []);
+    const listed = Array.isArray(comments.json) ? comments.json : [];
+    const reads = new Set(turn?.reads ?? []);
+    // Written before the turn began: its prompt's own words, for a turn that names no comment id.
+    const before = (c: { createdAt?: unknown }) => turn?.start === undefined || !Number.isFinite(Date.parse(String(c.createdAt ?? ""))) || Date.parse(String(c.createdAt)) <= turn.start;
+    // The turn's own words: the comments it read, where it names them; else those written before it began. A long-lived task can
+    // push a read comment past any listing's window, so a turn whose ids are all absent falls back to the time filter instead of
+    // relaying nothing. Newest-first, as ownerOrigin reads them; a comment with no time is kept (no word it could be dated by).
+    const read = turn ? listed.filter((c) => reads.has(String((c as { id?: unknown }).id ?? ""))) : [];
+    const spoken = turn ? (read.length ? read : listed.filter(before)) : listed;
+    const origin = ownerOrigin(issue.json ?? {}, spoken);
     // Words typed on the board: the reply is already on the task, so only the phone app is told.
     const via = origin === "board" ? "push" : origin;
     if (!via) return;
