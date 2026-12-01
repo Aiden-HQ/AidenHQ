@@ -22,12 +22,14 @@ function setup() {
   const docker = async (args: string[]) => { calls.push(args); return boxState === "running" || args[0] !== "exec" ? { exitCode: 0, stdout: "", stderr: "" } : { exitCode: 1, stdout: "", stderr: "container is not running" }; };
   const removed: string[] = [];
   const destroy = async (name: string) => { removed.push(name); boxes.delete(name); jobs.delete(name); return true; };
+  const swept: string[] = [];
   const standing = new Standing({
     jobs, boxes, docker, save: () => {}, log: () => {}, envDir,
     newName: () => `aidenhq-computer-b${++n}`,
     jobState: async () => boxState,
     retire: async (name) => { jobs.retire(name); return destroy(name); },
     destroy,
+    sweepImages: async () => { swept.push("sweep"); },
     draining: () => false,
   });
   let issue = 0;
@@ -37,7 +39,7 @@ function setup() {
     env: (l) => jobEnvFile({ token: `ahqj_${identifier}.sig`, gatewayUrl: "http://gw", lease: l }),
   });
   const done = () => rmSync(dir, { recursive: true, force: true });
-  return { dir, jobs, calls, setState: (st: string) => { boxState = st; }, removed, lease, standing, setImage: (i: string) => { image = i; }, done, runs: () => calls.filter((c) => c[0] === "run"), stops: () => calls.filter((c) => c[2] === SESSION_STOP).map((c) => c[3]) };
+  return { dir, jobs, calls, swept, setState: (st: string) => { boxState = st; }, removed, lease, standing, setImage: (i: string) => { image = i; }, done, runs: () => calls.filter((c) => c[0] === "run"), stops: () => calls.filter((c) => c[2] === SESSION_STOP).map((c) => c[3]) };
 }
 
 test("two sessions share one box", async () => {
@@ -164,4 +166,21 @@ test("the claude box follows the provider, and the model step can start it", asy
   writeFileSync(join(loginDir, ".credentials.json"), "");
   assert.equal(claudeLoginMount(loginDir), `${loginDir}:/claude-login`);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("a stale box is retired once no session is left in it, never while one is", async () => {
+  const t = setup();
+  const a = await t.lease("PEN-1");
+  await t.standing.refresh("sha256:new");
+  assert.deepEqual(t.removed, [], "a box with a session stays");
+  assert.deepEqual(t.swept, [], "nothing was retired, so no sweep");
+  await t.standing.stop(a.container, a.lease);
+  await t.standing.refresh("sha256:new");
+  assert.deepEqual(t.removed, [a.container]);
+  // The image is only free once the box is gone, and an apply's own sweep may have run while it held it: this retirement
+  // runs the superseded-image sweep again, so the old image doesn't linger until the next apply.
+  assert.deepEqual(t.swept, ["sweep"], "the sweep runs after the box is removed");
+  await t.standing.refresh("sha256:new");
+  assert.deepEqual(t.swept, ["sweep"], "a box already gone is not swept again each minute");
+  t.done();
 });

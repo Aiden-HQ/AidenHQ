@@ -115,9 +115,19 @@ export function writeLastMessage(logPath: string, text: string, log: (msg: strin
 const WARNING = /^(\[[^\]]*\]\s*)?W:/;
 const ERRORISH = /error|fail|fatal|exception|panic|cannot|can't|unable|denied|refused|invalid|not set|not found|enoent|timed out/i;
 export function firstError(logPath: string): string {
-  let head = "";
-  try { head = readFrom(logPath, 0, 256 * 1024).toString("utf8"); } catch { return ""; }
-  const line = diagnostics(head).find((l) => !WARNING.test(l) && ERRORISH.test(l));
+  const HEAD = 256 * 1024;
+  let head = "", more = false;
+  try {
+    head = readFrom(logPath, 0, HEAD).toString("utf8");
+    more = statSync(logPath).size > HEAD;
+  } catch { return ""; }
+  // A long log's head ends mid-line; that fragment only continues past the window, so it isn't a whole line of its own.
+  if (more) {
+    const cut = head.lastIndexOf("\n");
+    head = cut < 0 ? "" : head.slice(0, cut);
+  }
+  // The head first (an engine that fails to start says so there); a long run's own final diagnostic is at the end.
+  const line = [head, logTail(logPath)].flatMap((t) => diagnostics(t)).find((l) => !WARNING.test(l) && ERRORISH.test(l));
   return line ? clip(redact(line), 300) : "";
 }
 /**
@@ -135,11 +145,19 @@ const STALE_SESSION = /no rollout found for thread id|No conversation found with
 const diagnostics = (log: string) => log.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("{"));
 /** `log`'s diagnostics where the engine says the session it resumed is gone (STALE_SESSION): true when one does. */
 export const staleSession = (log: string) => diagnostics(log).some((line) => STALE_SESSION.test(line));
-/** The last `bytes` of a job's log (its end carries the engine's own error), or "" when it can't be read. */
+/**
+ * The last `bytes` of a job's log (its end carries the engine's own error), or "" when it can't be read. A window that starts
+ * mid-line (inside a long record) begins at the next whole line: a fragment of JSON or of text the run read never reads as the
+ * engine's own line, and its `error:` never becomes the failure's reason.
+ */
 export function logTail(logPath: string, bytes = 64 * 1024): string {
   try {
     const size = statSync(logPath).size;
-    return readFrom(logPath, Math.max(0, size - bytes), bytes).toString("utf8");
+    const from = Math.max(0, size - bytes);
+    const text = readFrom(logPath, from, bytes).toString("utf8");
+    if (from === 0 || readFrom(logPath, from - 1, 1)[0] === 10) return text;
+    const whole = text.indexOf("\n");
+    return whole < 0 ? "" : text.slice(whole + 1);
   } catch {
     return "";
   }

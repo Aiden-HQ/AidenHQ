@@ -31,6 +31,8 @@ export interface StandingDeps {
   jobState: (name: string) => Promise<string>;
   retire: (name: string, why: string) => Promise<boolean>;
   destroy: (name: string, why: string) => Promise<boolean>;
+  /** The superseded computer-image sweep (ops/prune-computer-images.sh): the one path that frees a labelled image, under the host's apply lock. */
+  sweepImages: () => Promise<void>;
   draining: () => boolean;
 }
 
@@ -148,6 +150,27 @@ export class Standing {
     await rm(path.join(standingOut(d.envDir), lease), { recursive: true, force: true }).catch(() => {});
     d.log("session lease ended", lease);
     return true;
+  }
+
+  /**
+   * A box with no sessions left on a superseded image is retired, so its image can be pruned (a box holds its image for as long
+   * as it exists) and the next lease starts on the current one. A box with a session is left alone: nothing here can tell that a
+   * turn started from its terminal is not running.
+   *
+   * Retiring frees the image, but nothing removes it until the sweep runs again: the 48 h prune skips every labelled computer
+   * image, and an apply's own sweep could not remove it while the box held it. So the sweep runs here, after the box is gone.
+   * It is outside the serial section: a sweep parses images for seconds and must never delay the next session's lease.
+   */
+  async refresh(currentImage: string) {
+    const retired = await this.#serial(async () => {
+      const d = this.#d, box = d.jobs.standingBox();
+      if (!box || box.retired || d.draining() || d.jobs.leases(box.container).length) return false;
+      const r = await d.docker(["inspect", "-f", "{{.Image}}", box.container], { timeoutMs: 15_000 });
+      if (r.exitCode !== 0 || !currentImage || r.stdout.trim() === currentImage) return false;
+      d.log("standing box image is stale and no session is in it; retiring it", box.container);
+      return d.retire(box.container, "stale image");
+    });
+    if (retired) await this.#d.sweepImages();
   }
 
   reap(lapsed: { container: string; lease?: string }[]) {

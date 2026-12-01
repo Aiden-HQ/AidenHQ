@@ -31,7 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local /usr/local
 RUN npm i -g agent-browser@0.41.2 && npm cache clean --force
-# Chrome for Testing (critical CVE fix), checksummed; ops/vm/setup.sh installs the same build on the host: move both together.
+# Chrome for Testing (critical CVE fix), checksummed.
 RUN case "$(dpkg --print-architecture)" in \
       amd64) cft=linux64 sum=59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e ;; \
       arm64) cft=linux-arm64 sum=91669b5de79af808d498037dd974e4b09461776a1b5240b3bb656abd17e5d3ab ;; \
