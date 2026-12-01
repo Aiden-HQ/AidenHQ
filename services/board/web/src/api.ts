@@ -7,13 +7,26 @@ import type { CatalogModel } from "../../src/model-catalog";
 import type { ModelProviderView } from "../../src/settings-provider";
 import type { PushDevice, BrowseModule, GrantConnection, LibraryPlan, MarketplaceRow, NotifyTestResult, SavedView, ScheduledRow, GetStartedAct, GetStartedView, TeammateReach, TeammateStart, TeammatesList, TrialView, ViewSpec, WorkCard } from "./types";
 
-async function call<T>(method: string, path: string, body?: unknown, answered?: Response): Promise<T> {
-  const res = answered ?? await fetch(path, {
-    method,
-    headers: { accept: "application/json", ...(method === "GET" ? {} : { "content-type": "application/json", "x-aidenhq-board": "1" }) },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const text = await res.text();
+/** A request that took longer than its own deadline: the client stops waiting, the server may still finish it. */
+class SlowRequest extends Error {}
+
+async function call<T>(method: string, path: string, body?: unknown, answered?: Response, timeoutMs?: number): Promise<T> {
+  // The deadline is its own signal, so any abort of it (fetch or a stalled body read) reads as this call's timeout.
+  const signal = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
+  let res: Response;
+  let text: string;
+  try {
+    res = answered ?? await fetch(path, {
+      method,
+      headers: { accept: "application/json", ...(method === "GET" ? {} : { "content-type": "application/json", "x-aidenhq-board": "1" }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      ...(signal ? { signal } : {}),
+    });
+    text = await res.text();
+  } catch (e) {
+    if (signal?.aborted) throw new SlowRequest("the board took too long to answer — check the board before trying again");
+    throw e;
+  }
   const data = text ? JSON.parse(text) : {};
   // Not signed in, or no authenticator yet: the app shows the right screen.
   if ((res.status === 401 && data.error === "sign in") || (res.status === 403 && data.error === "totp")) throw new SignInRequired();
@@ -431,7 +444,9 @@ export const api = {
   move: (ref: string, bucket: Bucket, position: "top" | "bottom" = "top") => call("POST", `/api/issues/${encodeURIComponent(ref)}/move`, { bucket, position }),
   order: (bucket: Bucket, ids: string[]) => call("PUT", `/api/buckets/${bucket}`, { ids }),
   carried: (action: "keep" | "tomorrow" | "later") => call<{ ok: true; count: number }>("POST", "/api/buckets/today/carried", { action }),
-  create: (title: string, bucket: Bucket, description = "") => call<{ id: string; identifier: string }>("POST", "/api/issues", { title, bucket, description }),
+  // The only call with a deadline: a create that stalls must hand the dialog back. 45s clears the server's four bounded
+  // context() reads and the create write, so a normal create is never cut off.
+  create: (title: string, bucket: Bucket, description = "") => call<{ id: string; identifier: string }>("POST", "/api/issues", { title, bucket, description }, undefined, 45_000),
   schedule: (ref: string, body: { date: string; bucket?: Bucket; park?: Bucket } | { clear: true }) =>
     call<{ scheduled: IssueView["scheduled"]; movedNow: boolean }>("POST", `/api/issues/${encodeURIComponent(ref)}/schedule`, body),
   recurring: (ref: string, body: { action: "set"; schedule: string; repos?: string[] } | { action: "pause" | "resume" | "stop" | "run_now" }) =>
