@@ -550,10 +550,10 @@ test("listed repos: the Maintainer's list and Ship's, the Maintainer's only whil
   assert.throws(() => compile(product, pinst(["github", "ship"], { ...owner, ship: { repos: { "x/y": null } } })), /settings.ship: x\/y: a preset name or a map of fields/);
 });
 
-test("code review: every watched repo asks its verdict; old shapes fail", () => {
+test("code review: a repo with a mandatory reviewer in any tier is gated (its status required); an advice-only one isn't; old shapes fail", () => {
   const c = (mandatory?: boolean) => ({ engine: "codex", model: "~a/b", effort: "low", ...(mandatory ? { mandatory } : {}) });
   const advice = { on_open: [c()], on_push: [] };
-  assert.deepEqual(codeReviewGated({ repos: [{ repo: "Acme/App" }, { repo: "acme/lib", by_tier: { trivial: advice } }] }), ["acme/app", "acme/lib"]);
+  assert.deepEqual(codeReviewGated({ repos: [{ repo: "Acme/App" }, { repo: "acme/lib", by_tier: { trivial: advice } }, { repo: "acme/docs", by_tier: { trivial: advice, standard: advice, sensitive: advice } }] }), ["acme/app", "acme/lib"]);
   assert.throws(() => codeReviewGated({ repos: [{ repo: "acme/app", on_open: [c(true)] }] }), /per tier now: by_tier/);
   assert.throws(() => codeReviewGated({ repos: [{ repo: "acme/app", by_tier: { standard: { on_open: [c()], on_push: [c(true)] } } }] }), /needs a mandatory on_open one/);
 });

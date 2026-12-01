@@ -1,4 +1,4 @@
-// Code review's watcher reads (PrSource seam, modules/code-review/service/src/seams.ts): read-only, through the same GitHub client as other reads (client.ts readerFor: the App's installation where it can read the repo, else the owner's sign-in), except the open list, which the change feed's snapshot answers while fresh (`useFeed`).
+// Code review's watcher reads (PrSource seam, modules/code-review/service/src/seams.ts): read-only, through the same GitHub client as other reads (client.ts readerFor: the App's installation where it can read the repo, else the owner's sign-in), except the open list, which only the change feed's snapshot answers (`useFeed`): code review reconciles from it every minute at no GitHub cost.
 import { createHash } from "node:crypto";
 import { GitHubRefused, type GitHub } from "./github.js";
 
@@ -79,24 +79,15 @@ export class CodeReviewReader {
     return { identity: await this.identity(owner!, name!), org: owner! };
   }
 
-  /** Open PRs come from the change feed's snapshot while fresh (it lists them the same way and every event code review acts on came from it), else GitHub. `get` always reads GitHub: callers ask whether a head moved or a PR closed just now (a free 304 via the ETag cache when unchanged). */
+  /** Open PRs from the change feed's snapshot only (it lists them the same way, and every event code review acts on came from it): never a GitHub read. A snapshot that isn't fresh (the feed paused, failing or not yet read the repo) throws, and the caller asks again. `get` reads GitHub: a closed PR's merge state. */
   async open(repo: string): Promise<PullRequest[]> {
     const snap = this.feed?.(repo.toLowerCase());
-    if (snap) {
-      const self = (await (await this.self()))?.toLowerCase();
-      return this.elevate(snap.map((p) => ({
-        repo: repo.toLowerCase(), number: p.n, head: p.head, base: p.base, base_ref: p.base_ref, draft: p.draft, fork: p.fork, author: p.author, open: true, merged: false, url: p.url,
-        title: p.title.slice(0, 200), body: p.body.slice(0, 2000), association: p.association || "NONE", own: !!self && p.author.toLowerCase() === self,
-      })));
-    }
-    const out: PullRequest[] = [];
-    const self = await this.self();
-    for (let page = 1; page <= MAX_PAGES; page++) {
-      const rows = await this.github.request<GhPr[]>("GET", `/repos/${repo}/pulls`, { query: { state: "open", per_page: 100, page } });
-      out.push(...rows.map((p) => shape(repo, p, self)));
-      if (rows.length < 100) return this.elevate(out);
-    }
-    throw new Error(`more than ${MAX_PAGES * 100} open pull requests in ${repo}`);
+    if (!snap) throw new Error(`the change feed hasn't read ${repo} recently: its open pull requests are asked for again`);
+    const self = (await this.self())?.toLowerCase();
+    return this.elevate(snap.map((p) => ({
+      repo: repo.toLowerCase(), number: p.n, head: p.head, base: p.base, base_ref: p.base_ref, draft: p.draft, fork: p.fork, author: p.author, open: true, merged: false, url: p.url,
+      title: p.title.slice(0, 200), body: p.body.slice(0, 2000), association: p.association || "NONE", own: !!self && p.author.toLowerCase() === self,
+    })));
   }
 
   async get(repo: string, number: number): Promise<PullRequest> {

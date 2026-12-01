@@ -16,7 +16,7 @@ test("ship's GitHub calls: its token only, the loop's own calls only, on a repo 
   const called = [], sent = [];
   const routes = shipRoutes({
     gh: async (method, path, body) => (called.push(`${method} ${path}`), sent.push(body), { status: 200, body: path === "/repos/acme/app" ? { default_branch: "main" } : { ok: true } }),
-    gate: async () => undefined, cacheDir,
+    cacheDir,
     allowed: (repo) => repo === "acme/app", isShip: async (auth) => auth === "Bearer ship",
   });
   const s = createServer((req, res) => void routes(req, res).then((done) => done || res.writeHead(404).end()));
@@ -76,7 +76,7 @@ test("a close whose PR a successor took over while the lock was held is skipped"
       called.push(`${method} ${path}`);
       return { status: 200, body: path === "/repos/acme/app" ? { default_branch: "main" } : path === "/repos/acme/app/pulls/6" ? { head: { ref: "b6" } } : { ok: true } };
     },
-    gate: async () => undefined, cacheDir,
+    cacheDir,
     allowed: (repo) => repo === "acme/app", isShip: async (auth) => auth === "Bearer ship",
   });
   const s = createServer((req, res) => void routes(req, res).then((done) => done || res.writeHead(404).end()));
@@ -91,7 +91,7 @@ test("a close whose PR a successor took over while the lock was held is skipped"
   let sent;
   const own = shipRoutes({
     gh: async (method, path, body) => { sent = body; return { status: 200, body: path === "/repos/acme/app" ? { default_branch: "main" } : { ok: true } }; },
-    gate: async () => undefined, cacheDir,
+    cacheDir,
     allowed: (repo) => repo === "acme/app", isShip: async () => true,
   });
   const s2 = createServer((req, res) => void own(req, res).then((done) => done || res.writeHead(404).end()));
@@ -108,7 +108,7 @@ test("a head's check-run list comes from the change feed's fresh snapshot when i
   const runs = [{ id: 1, node_id: "CR_1", name: "test", status: "in_progress", app: { slug: "github-actions" }, check_suite: { id: 9 } }];
   const routes = shipRoutes({
     gh: async (method, path) => (called.push(`${method} ${path}`), { status: 200, body: { total_count: 0, check_runs: [] } }),
-    gate: async () => undefined, cacheDir: mkdtempSync(join(tmpdir(), "ship-routes-")),
+    cacheDir: mkdtempSync(join(tmpdir(), "ship-routes-")),
     checkRuns: (_repo, sha) => (sha === head ? runs : undefined),
     allowed: (repo) => repo === "acme/app", isShip: async () => true,
   });
@@ -131,7 +131,7 @@ test("POST /internal/ship/sweep: ship's token, a repo the fleet works, the push 
     graphql: async (_q, vars) => (graphql.push(vars), { data: { repository: { id: "R1", deleteBranchOnMerge: true, defaultBranchRef: { name: "main" },
       refs: { pageInfo: { hasNextPage: false }, nodes: [{ name: "feat/a", target: { oid: "a1" }, associatedPullRequests: { nodes: [{ number: 1, headRefOid: "a1", isCrossRepository: false }] } }] }, pullRequests: { pageInfo: { hasNextPage: false }, nodes: [] } } } }),
     mutate: async (name, vars) => (mutations.push([name, vars.input]), { status: 200, body: { data: {} } }),
-    gate: async () => undefined, cacheDir: mkdtempSync(join(tmpdir(), "ship-routes-")),
+    cacheDir: mkdtempSync(join(tmpdir(), "ship-routes-")),
     allowed: (repo) => repo === "acme/app", isShip: async (auth) => auth === "Bearer ship",
   });
   const s = createServer((req, res) => void routes(req, res).then((done) => done || res.writeHead(404).end()));

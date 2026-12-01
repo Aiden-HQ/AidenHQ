@@ -253,7 +253,7 @@ export class ReviewPoster {
         facts: {
           target: `${a.repo}#${a.pr} @ ${a.head.slice(0, 7)}`,
           sentence: `Set the commit status ${STATUS_CONTEXT} on ${a.repo}#${a.pr} to ${s.state}.`,
-          changes: `One commit status on ${a.head.slice(0, 12)}, as AidenHQ's GitHub App where it is installed with the permission, else as the owner: code review's merge verdict mirrored, in fixed words.`,
+          changes: `One commit status on ${a.head.slice(0, 12)}, as AidenHQ's GitHub App where it is installed with the permission, else as the owner: code review's verdict on that commit, in fixed words.`,
           details: `${s.state}: ${s.description}`,
         },
         targets: { [`${a.repo}#${a.pr}`]: { repo: a.repo, ref: `pull/${a.pr}`, commit: a.head, base_sha: null } },
@@ -326,16 +326,11 @@ export class ReviewPoster {
     return { ok: true, text: JSON.stringify({ identity: w.who.identity, login: w.who.login, ack: ack.url, ack_id: ack.id }), objects: [ack.object] };
   }
 
-  /** Mirrors code review's verdict to the head's `aidenhq/review` status (the service writes only on a change). */
+  /** Writes code review's verdict to the head's `aidenhq/review` status. No read first: the service files a status only when the commit's verdict changed (its `statuses` table). */
   private async status(a: StatusArgs): Promise<{ ok: boolean; text: string; objects: string[] }> {
     const ref = { ...split(a.repo), number: a.pr };
     const w = await this.attempt(a.repo, "status");
     const s = renderStatus(a);
-    // The latest status of this context on the commit: the same state and words write nothing.
-    const now = await this.gh.request<{ statuses?: { context: string; state: string; description: string | null; target_url?: string | null; creator?: Author }[] }>("GET", `${api(ref)}/commits/${a.head}/status`, { query: { per_page: 100 } });
-    const had = now.statuses?.find((x) => x.context === STATUS_CONTEXT);
-    // The writer's own, word for word: one the other identity set (the owner's, before the App) is set again by the writer.
-    if (had?.state === s.state && isWho(w.who, had.creator) && had.description === s.description && had.target_url === `https://github.com/${a.repo}/pull/${a.pr}`) return { ok: true, text: JSON.stringify({ identity: w.who.identity, login: w.who.login, state: s.state, unchanged: true }), objects: [] };
     await w.gh.request("POST", `${api(ref)}/statuses/${a.head}`, { body: { state: s.state, context: STATUS_CONTEXT, description: s.description, target_url: `https://github.com/${a.repo}/pull/${a.pr}` } });
     return { ok: true, text: JSON.stringify({ identity: w.who.identity, login: w.who.login, state: s.state }), objects: [] };
   }

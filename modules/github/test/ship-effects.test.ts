@@ -798,11 +798,12 @@ test("one readiness rule: ship's actions with its context, the merge queue's wit
   assert.equal(go({ mergeStateStatus: "DIRTY" }).do, "repair");
   assert.equal(go({ mergeStateStatus: "DIRTY" }, { checks: [] }).do, "repair", "a conflict is repaired before waiting on checks that can't run");
   assert.equal(go({}, { queue: true }).do, "enqueue", "no review needed: the hand-off is enough");
-  // A gated repo merges on code review's pass: no GitHub approval unless GitHub's own rules ask for one.
-  assert.equal(go({}, { verdict: { wait: "code review: running" } }).do, "wait");
-  assert.equal(go({}, { verdict: { wait: "code review: findings", findings: "code review: findings", findingsKey: "k" } }).do, "fix_review");
-  assert.equal(go({}, { verdict: { pass: true } }).do, "merge", "code review's pass is the review");
-  assert.equal(go({}, { verdict: { wait: "code review can't be reached: the merge waits until it answers" } }).do, "wait", "code review unreachable is a wait, never a merge");
+  // A gated repo (its status required) merges on code review's green status: no GitHub approval unless GitHub's own rules ask for one.
+  const gated = (state) => ({ required: ["build", "aidenhq/review"], checks: [...ok, ...(state ? [{ name: "aidenhq/review", kind: "status", ok: state === "SUCCESS", success: state === "SUCCESS", pending: state === "PENDING" }] : [])] });
+  assert.equal(go({}, gated()).do, "wait", "not reported yet: a wait, never a merge");
+  assert.equal(go({}, gated("FAILURE")).do, "fix_review", "red is a review repair, never fix_ci");
+  assert.equal(go({}, gated("SUCCESS")).do, "merge", "code review's green status is the review");
+  assert.equal(go({}, { ...gated(), checks: [...ok, { name: "aidenhq/review", kind: "run", ok: true, success: true, pending: false }] }).do, "wait", "a repo's own job named aidenhq/review is no review");
   // Where GitHub's rules ask for a review, the approval must be on this head, by someone who can push (or an App): an earlier
   // commit's approval GitHub still counts (stale approvals not dismissed), or a drive-by one on the head, is none.
   const approval = (commit, writer = true, bot = "", id = "r1") => ({ latestOpinionatedReviews: { nodes: [{ fullDatabaseId: id, state: "APPROVED", authorCanPushToRepository: writer, author: { __typename: bot ? "Bot" : "User", login: bot || "maria" }, commit: { oid: commit } }] } });
@@ -1086,18 +1087,20 @@ test("ship's repair takes the box's files only on generated paths and conflicted
   }
 });
 
-test("ship's decision from its list read: no PR or check read, the branch rules read once, code review's pass is the review", async () => {
+test("ship's decision from its list read: no PR or check read, the branch rules read once, code review's status is the review", async () => {
   const H = "b".repeat(40), calls = [];
   const gh = async (method, path) => (calls.push(`${method} ${path}`), path.includes("/rules/branches/") ? { status: 200, body: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "build" }] } }] } : { status: 404, body: {} });
-  let verdict = { wait: "code review: running" };
-  const merges = createMerges({ dir: mkdtempSync(join(tmpdir(), "decision-")), gh, fleetOrg: "acme-agents", reviewGate: async () => verdict, report: async () => {} });
-  const rollup = { state: "SUCCESS", contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS" }] } };
-  const pr = { number: 3, headRefOid: H, baseRefName: "main", mergeStateStatus: "CLEAN", reviewDecision: null, isDraft: false, isInMergeQueue: false, latestOpinionatedReviews: { nodes: [] }, reviews: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] } };
-  const view = { pr, main: { name: "main", oid: "c".repeat(40), rollup: { state: "SUCCESS" } } };
-  assert.equal((await merges.decision("acme-agents/widget", 3, H, view)).do, "wait");
-  verdict = { pass: true };
-  assert.equal((await merges.decision("acme-agents/widget", 3, H, view)).do, "merge", "a gated repo merges on code review's pass, no GitHub approval");
-  assert.deepEqual(calls, ["GET /repos/acme-agents/widget/rules/branches/main", "GET /repos/acme-agents/widget/branches/main/protection/required_status_checks"]);
+  const merges = createMerges({ dir: mkdtempSync(join(tmpdir(), "decision-")), gh, fleetOrg: "acme-agents", reviewGate: async () => ({ wait: "code review: running" }), report: async () => {} });
+  const status = (state, description = "") => ({ __typename: "StatusContext", id: 9, context: "aidenhq/review", state, description, createdAt: "2026-01-01T00:00:00Z" });
+  const view = (...review) => ({ pr: { number: 3, headRefOid: H, baseRefName: "main", mergeStateStatus: "CLEAN", reviewDecision: null, isDraft: false, isInMergeQueue: false, latestOpinionatedReviews: { nodes: [] }, reviews: { nodes: [] },
+    commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS", contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS" }, ...review] } } } }] } }, main: { name: "main", oid: "c".repeat(40), rollup: { state: "SUCCESS" } } });
+  assert.deepEqual(await merges.decision("acme-agents/widget", 3, H, view()).then((v) => [v.do, v.why]), ["wait", "waiting for code review's verdict on its head"], "required on a gated repo whatever the ruleset says");
+  assert.equal((await merges.decision("acme-agents/widget", 3, H, view(status("SUCCESS")))).do, "merge", "a gated repo merges on code review's green status, no GitHub approval");
+  // Red is a review repair with the status's own words, never a CI fix, and never counted as a failing CI check.
+  const red = await merges.decision("acme-agents/widget", 3, H, view(status("FAILURE", "Not reviewed: the review failed past its retries. Comment \"aiden review\" to run it again")));
+  assert.deepEqual([red.do, red.why, red.failing], ["fix_review", "code review: Not reviewed: the review failed past its retries. Comment \"aiden review\" to run it again", []]);
+  assert.equal((await merges.decision("acme-agents/widget", 3, H, view(status("PENDING")))).do, "wait", "a green taken back while the commit is reviewed again");
+  assert.deepEqual(calls.slice(0, 2), ["GET /repos/acme-agents/widget/rules/branches/main", "GET /repos/acme-agents/widget/branches/main/protection/required_status_checks"]);
 });
 
 // The ordinary publish path (`github.push` / `github.pr`) leases its push on the branch's head, read under the branch lock: an

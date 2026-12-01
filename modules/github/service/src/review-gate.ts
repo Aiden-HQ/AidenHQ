@@ -1,4 +1,4 @@
-// Code review's gate on the merge queue (docs/design/code-review.md "Merge gate"): for a gated repo (code_review: a mandatory combo, compiled into GITHUB_REVIEW_GATED) the queue asks the code-review verdict for the head about to merge, with this module's own token. Anything but pass waits, an unreachable or 5xx code review included: no merge goes without its verdict. Ungated repos never call it.
+// Code review's API for a gated repo (code_review: a mandatory combo, compiled into GITHUB_REVIEW_GATED), with this module's own token: whether the repo is gated (undefined: not), the findings' words and key for ship's repair, and the pass a Tier 0 product merge and the merge queue's enqueue rest on. Readiness itself is the head's `aidenhq/review` status (merge-gate.ts decide), never this answer. Ungated repos never call it.
 
 import { createHash } from "node:crypto";
 

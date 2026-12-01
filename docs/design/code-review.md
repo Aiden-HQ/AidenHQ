@@ -8,9 +8,9 @@ until a repo is added: nothing runs or spends by itself. Everything is set up by
 
 Rules that bind (owner and design):
 
-- A review never approves on GitHub and never pushes fixes. On a gated repo (a mandatory combo) the merge queue merges a PR only
-  once code review's verdict for its head is pass: its mandatory combos reviewed the head whole and none of their important
-  findings is open. Elsewhere a review is advice. Nits and pre-existing findings never gate.
+- A review never approves on GitHub and never pushes fixes. On a gated repo (a mandatory combo) a PR merges only once its head's
+  `aidenhq/review` status is green, a required check that GitHub's Merge button and ship both wait on: its mandatory combos
+  reviewed the head whole and none of their important findings is open. Elsewhere a review is advice. Nits and pre-existing findings never gate.
 - An outside PR's text never steers the reviewer; a review box holds no credentials.
 - Spend is visible and limited by the install's spend limit (`spend_day_usd`, `spend_month_usd`); partial coverage is never presented as clean.
 
@@ -166,8 +166,8 @@ code review's service and recipe, the engineer image and the CI template (`.gith
   code review doesn't watch has no tier and `requires_review: false`. The product repo's Tier 0 merge (`productMergeEligible`)
   needs a pass backed by a review, so a head no mandatory review covered never skips the AI reviewer.
 - **Gated list.** The compile derives `GITHUB_REVIEW_GATED` from the same parser (`config.ts`, imported by
-  `scripts/modules.ts`): every watched repo (the merge queue asks the verdict, which says per head whether a review is
-  required). An entry in an old shape (`on_open`, `on_push` or `push_rounds` at the top level) fails the compile.
+  `scripts/modules.ts`): every watched repo with a mandatory combo in some tier (`gatesAny`), the repos whose merges need the
+  `aidenhq/review` status. An advice-only repo gets no status and merges as before. An entry in an old shape (`on_open`, `on_push` or `push_rounds` at the top level) fails the compile.
 - **Readers.** Ship reads `tier`, `requires_review` and `policy`: its per-tier `by_tier.<tier>.approve` and `merge` (and
   `unwatched.merge`), waiting on `pending` and binding its approval to the policy (`modules/ship/README.md`). The CI template
   classifies the whole PR with the same file and the gateway's per-repo rules, and picks its review depth by tier
@@ -175,9 +175,9 @@ code review's service and recipe, the engineer image and the CI template (`.gith
 
 ## Triggers
 
-When a repo is first watched, only its newest open PR (the highest number, the last opened) and every PR opened after it are reviewed; the other PRs open at that look are backlog: no automatic review and no tier comment until `aiden review` or a request asks for one (`cutoffs` holds their numbers, the exact set, so one closed and reopened later is reviewed; a repo taken off the list and added again starts over), and a backlog PR's commit status says to comment `aiden review` rather than that a review is starting. The service hears what changed on the watched repos from the github module's change feed (its PR and comment events in the kernel's log, a selector under `subscribes:` in module.yaml; within about a minute): each PR an event names is read once, a comment is checked for a command, and a review reply reads that PR's threads. A repo is read whole at the service's start, after a gap in the log, on the feed's resync and when an event's handling failed. Every 2 seconds it also moves finished checks, filed posts, due runs and the status mirror (only the kernel is asked), so a review posts within seconds of its check ending. A new PR (or one leaving draft) runs each `on_open`
-combo; a push runs each `on_push` combo incrementally, debounced 5 seconds (a burst is one batch; another push replaces the
-queued batch). Only the first `push_rounds` pushes of a PR (default 1; null: every push) get one: a round is a pushed head
+When a repo is first watched, only its newest open PR (the highest number, the last opened) and every PR opened after it are reviewed; the other PRs open at that look are backlog: no automatic review and no tier comment until `aiden review` or a request asks for one (`cutoffs` holds their numbers, the exact set, so one closed and reopened later is reviewed; a repo taken off the list and added again starts over), and a backlog PR's commit status fails, saying to comment `aiden review`. The service learns the open PRs from the github module's change feed and reads no PR list from GitHub: one reconcile loop compares the feed's snapshot of each watched repo's open PRs (`openPrs`: number, head, base, draft, author; served by github-mcp's `prs` route from the feed's cache, an error when the feed hasn't read the repo in two minutes) with its rows, at start, every minute (every open PR's triggers run again) and every tick for a minute after a feed event names the repo (only a new, moved, retargeted, draft-changed or reclassifiable PR). An event only wakes the loop: our own push is announced about a second after the write, before the feed's next pass has the head in its snapshot, so the loop keeps looking rather than trusting one read (#2382 lost a push that way). A PR the snapshot drops is closed, merged or not from its close event, else from one read of it. A comment is checked for a command, and a review reply reads that PR's threads. A repo is read whole (the reconcile plus its comments since the last read) at the service's start, after a gap in the log, on the feed's resync and when an event's handling failed. Every 2 seconds it also moves finished checks, filed posts, due runs and the status mirror (only the kernel is asked), so a review posts within seconds of its check ending. A new PR (or one leaving draft) runs each `on_open`
+combo; a push runs each `on_push` combo incrementally (pushes the feed's snapshot never saw are one batch, of the last head; a
+push the loop sees replaces a batch still queued). Only the first `push_rounds` pushes of a PR (default 1; null: every push) get one: a round is a pushed head
 whose push review completed (a superseded one doesn't count); later heads are skipped ("push review cap reached") and gated
 as a repo with no mandatory `on_push` (the findings still open decide); `aiden review` and `aiden review always` still run. One trigger is a batch: one run per combo, each posting its own review; its first mandatory run (else its first)
 rechecks the PR's still-open findings (whichever combo found them). A new head is a push once any review of the PR (but a one-off)
@@ -318,8 +318,8 @@ changed; the acknowledgement is left to the newer head), while a run whose PR mo
   risk tier and the rule's one-line why sit under the title. A clean review is one line. A run that did not finish never
   reads as clean (`Incomplete review`). Each finding appears once. Partial coverage says so (`coverage_note`, codex-native's
   "which parts it read isn't tracked", is never shown: it isn't a gap).
-- **A comment is for what no review says.** A review posts no acknowledgement of its own (the `aidenhq/review` commit status
-  already shows queued and running). The acknowledgement comment exists for a PR no review will speak on (tier skip), a skipped,
+- **A comment is for what no review says.** A review posts no acknowledgement of its own (the required `aidenhq/review` check
+  already shows it as expected until the verdict). The acknowledgement comment exists for a PR no review will speak on (tier skip), a skipped,
   failed or refused review, and the answers to `aiden review` commands; an existing one is kept current.
 - **What makes a finding important** is the brief's one definition (`recipe/brief.ts`; the verifier's prompt points at it): a concrete failure scenario, reachable in normal use, checked against the head, and not already covered by the PR's
   description, comments in the code, the guidance files or a thread already on the PR (the check is given those threads as one
@@ -357,17 +357,40 @@ record existed aren't Aiden's own to it (no answer or resolve on them): the next
 made only by the notice (one in flight per PR until its comment id is recorded); a post never touches it, and a done notice
 follows each settled post of the PR's current head.
 
-**The status `aidenhq/review`.** On a gated repo, each open non-draft PR's head carries the commit status `aidenhq/review`, so
-people and `gh pr checks --watch` see the verdict (nothing is written while the head's mandatory review is queued or running: an unreported
-status already waits, and each write counts against the owner's GitHub rate limit): failure while important findings are open or the review failed or was partial (with the count and how to unblock),
-success when the verdict passes. The service computes it from the same `verdict()` the merge queue asks and writes it only when
-it changes (one writer). It is a mirror: the merge queue still asks the service, and `kernel/sdk/src/checks.ts` leaves the
-status out of the named checks, so it never becomes a second gate. It is advice for people and agents watching a PR, not a gate:
-a status belongs to a commit, not a PR, so a new PR at a head another PR already passed shows that pass until the next poll. A
-repo admin may still add `aidenhq/review` as a required status in a ruleset (the admin's choice per repo; AidenHQ never changes
-rulesets) knowing that; the merge queue's gate is the verdict. Such a required status must accept any source: the App and the
-owner both write it (a ruleset's check with no `integration_id`; classic protection's `app_id: -1`). Adding it in GitHub's UI
-after the App has posted it can pin it to the App, and then a repo without the App never passes.
+**The status `aidenhq/review`.** On a gated repo, each open non-draft PR's head gets one final commit status `aidenhq/review`, a
+required check beside `ci-required`: GitHub's Merge button and ship's merge both wait on it, and GitHub shows it as expected
+until it is written. Only final verdicts are written (each write counts against the owner's GitHub limits; #1330), from the
+same `verdict()`, by one writer (`mirror()`), one verdict per commit:
+
+| Head | Status |
+|---|---|
+| reviewed, no important finding open | success "Reviewed" (with "partial coverage" when a reviewer didn't read it all) |
+| a tier with no mandatory reviewer (`not_required`) | success "No review needed" |
+| important findings open | failure, with the count and how to answer them |
+| a mandatory review failed past its retries (`failed`), wasn't posted (`not_posted`), hit the spend limit (`spend_limit`) or was skipped (`not_reviewed`) | failure naming the action: `aiden review`, or raise the limit |
+| backlog: open when the repo was first watched, never asked for (`backlog`) | failure: comment `aiden review` (explicit, never a silent expected check) |
+| classifying, queued, running or being posted | nothing (expected) |
+| shown green, its verdict no longer final (a review asked again, a stricter tier, another PR at the commit) | pending "Being reviewed again" until the new verdict |
+
+- **Per commit.** A status belongs to a commit, so the verdict does too: PRs at one head share one status, the worst of their
+  verdicts (open findings, another failure, not final, success). Whatever changes a verdict without a new commit (a late post,
+  an answer, a dismissal, a re-review, a setting) changes that commit's status on the next tick; a green is never left on a
+  commit whose verdict turned red or isn't final any more. A red stays while the commit is reviewed again.
+- **Durable writes.** Table `statuses` keeps, per repo and commit, the verdict to show (`want`), the payload of the write in
+  flight (`filed`, saved before it is filed), its kernel write record (`write`) and what GitHub was last told (`sent`). One write
+  is in flight per commit; its outcome acknowledges its own payload only; a refused one is filed again five minutes later. A
+  restart reads the write in flight back by its record; a crash between saving the intent and filing it files it once more (at
+  worst one identical status twice). github-mcp writes the status without reading the commit first: the table already knows
+  what GitHub has.
+- **Cost.** Reading: none (the feed's snapshot). Writing: one status per commit per verdict change; a typical head gets one
+  (green, or red then green after a fix push, which is a new commit). The first deploy writes each open head's verdict once.
+- **Readers.** The merge gate (`modules/github/service/src/merge-gate.ts` `decide`) treats the status as required on every gated
+  repo, whatever the ruleset says: green merges, red is ship's review repair (`fix_review`, never `fix_ci`, with the status's
+  words; a merge record ship didn't file ends with them), none or pending waits with no time limit. Code review's API serves only
+  facts: the findings and their key, the tier, and the pass a Tier 0 product merge and ship's approval rest on.
+- **Identity.** The App writes it where installed with the permission, else the owner, so a required check must accept any
+  source (a ruleset's check with no `integration_id`; classic protection's `app_id: -1`). Adding it in GitHub's UI after the App
+  has posted it can pin it to the App, and then a repo without the App never passes.
 
 An infrastructure refusal of a post is a connection problem, not a verdict. github-mcp's review route carries an owner-fixable
 `GitHubNeed` (an org that restricts OAuth apps, an expired sign-in, a missing scope, org SSO) out as the kernel's `needs_owner`
@@ -435,12 +458,12 @@ A combo marked `mandatory` gates its repo's merges (the two compiled lists are u
   at every new head, one that changes only lockfiles or ignored files included. There is no judge.
 - **Verdict.** `GET /v1/verdict?repo=&pr=&head=` (only the github module's own token, which the service checks with the kernel's
   `/v1/whoami`: no shared secret): `pass` once each mandatory reviewer that reviewed the head has a run there that is done
-  (whole, partial or carried) or failed past its retries, and no gating finding is open; else `wait` with each reason and how it unblocks
-  (not started, the PR moved, queued or running, skipped, findings open). There is no fail.
-- **Merge gate.** `modules/github/service/src/review-gate.ts`: before the merge call at the bound head, a gated repo's PR asks
-  the verdict; a wait waits with no time limit, until it passes or the PR moves or closes. Code review unreachable (or
-  answering 5xx) is a wait too, for as long as it lasts: no merge goes without its verdict. A repo not on the list never asks, so an install without code review merges as
-  before. The owner's own merges on GitHub are not gated.
+  (whole, partial or carried), and no gating finding is open; else `wait` with each reason and how it unblocks (not started, the
+  PR moved, queued or running, skipped, failed past its retries, not posted, spend limit, findings open). A mandatory review that
+  can't run blocks until it is reviewed (owner, 2026-12-01). The status above is its final form.
+- **Merge gate.** The head's `aidenhq/review` status (above, Readers): a repo not on the gated list never needs it, so an install
+  without code review merges as before. With the check required in the repo's ruleset, the owner's own merges on GitHub wait for
+  it too.
 - **Fail closed where it counts.** A mandatory run is never skipped, reviews a fork's PR by itself, and `aiden review stop`
   never stops it (anyone posting as the owner can write a command).
 - **Owner.** The Reviews page shows each gated PR's verdict and reasons on its review, with a Dismiss (and a reason) per open

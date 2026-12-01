@@ -1,14 +1,14 @@
 // The code host's merge gate: whether an approved merge record's PR merges now, from GitHub's view of it. One decision per PR
 // (`decide`); merges.ts polls, merges and reports. A PR merges only when it is open on the default branch, at the head the
 // record bound (only our own repos: agents org and product; the approved record is the review), every named
-// check is green on that head and GitHub can merge it (the default branch's own CI is no wait: the next merge may be its fix).
+// check is green on that head (on a repo code review gates, its `aidenhq/review` status too) and GitHub can merge it (the default branch's own CI is no wait: the next merge may be its fix).
 // Anything else waits (with no
 // time limit: merges.ts) or fails with the reason: nothing here updates, rebases, retargets,
 // re-runs or forces. A moved head, a moved base (behind, conflicts) or a red check goes back to the PR's own path, which asks
 // for a new merge at its new head. Missing evidence (no checks, a truncated page of checks, the base's aggregate gate
 // check not yet on the head) never counts as passing.
 
-import { CODE_REVIEW_STATUS, GATE_CHECK, POLICY_CHECK, contextStatus, gateJudgedNothing, judgedOnHead, judgedSomething, latestChecks, namedChecks, newestGateSkipped, skippedImageScan } from "./aidenhq-sdk/checks.ts";
+import { CODE_REVIEW_STATUS, GATE_CHECK, POLICY_CHECK, contextChecks, contextStatus, gateJudgedNothing, judgedOnHead, judgedSomething, latestChecks, namedChecks, newestGateSkipped, skippedImageScan } from "./aidenhq-sdk/checks.ts";
 import type { ReviewGate } from "./review-gate.ts";
 
 /** A check on a head, by name (service.ts checksAt, checks.ts namedChecks): `kind` and `rank` are what pick the newest of a name. */
@@ -103,8 +103,8 @@ export function mergeMethod(repo: Json) {
 
 /** What to do next with a PR. The merge queue's records use `merge`, `done`, `wait` and `fail`; the rest are ship's. */
 export type Action = "wait" | "repair" | "fix_ci" | "fix_review" | "approve" | "enqueue" | "merge" | "done" | "stall" | "fail";
-/** Ship's view of an adopted PR, which only ship knows: `queue`: its branch merges through the merge queue (mergePath); `approve`: ship may post the App's approval now (its `approve` setting and code review's pass for this head, ship's call); `verdict`: code review's answer for the head (review-gate.ts), read once by the caller, undefined where the repo isn't gated (a gated repo merges on its pass; open important findings are a fix, anything else a wait; GitHub's own REVIEW_REQUIRED rule asks for the approval); `required`: the check names the target branch's rules require (requiredChecks): only those are judged, none required is green; `checks`: every check on the head, every page. */
-export type ShipContext = { queue: boolean; approve: boolean; verdict?: Verdict; /** The review ids ship's approve write made as the App on this PR (approvals.ts): only those App approvals count. */ mine?: string[]; required: string[]; checks: NamedCheck[]; /** The open PR whose head branch this PR's base is (a stack): it waits on that PR. */ stackedOn?: number; /** Members' review comments nobody has answered (member-comments.ts): open like findings. */ comments?: boolean };
+/** Ship's view of an adopted PR, which only ship knows: `queue`: its branch merges through the merge queue (mergePath); `approve`: ship may post the App's approval now (its `approve` setting and code review's pass for this head, ship's call); `required`: the check names the target branch's rules require (requiredChecks), plus code review's `aidenhq/review` status on a repo it gates (the caller adds it, whatever the ruleset says): only those are judged, none required is green; a red review status is a fix_review, one not reported yet a wait; `checks`: every check on the head, every page. */
+export type ShipContext = { queue: boolean; approve: boolean; /** The review ids ship's approve write made as the App on this PR (approvals.ts): only those App approvals count. */ mine?: string[]; required: string[]; checks: NamedCheck[]; /** The open PR whose head branch this PR's base is (a stack): it waits on that PR. */ stackedOn?: number; /** Members' review comments nobody has answered (member-comments.ts): open like findings. */ comments?: boolean };
 
 /** The title the head's newest `policy` run judged, always: the title isn't part of the commit, so the aggregate's verdict on it goes stale when the title changes. An edit running only `policy` posts the newest title check, which holds even when the full run posts a newer `ci-required` (it judged the title before the edit). A skipped or cancelled `policy` judged nothing (undefined). */
 export function editedTitleCheck(checks: NamedCheck[]): NamedCheck | undefined {
@@ -125,8 +125,8 @@ export function judgedCheck<T extends NamedCheck>(checks: T[], name: string): T 
 /** How long after the head's last check GitHub's BLOCKED may still be its merge state catching up. */
 export const SETTLE_MS = 2 * 60_000;
 
-/** The one readiness rule: what to do with one PR from `data` (PR_QUERY's answer, withGate applied) and its bound `head`. Without `ship` it is the merge queue's for an approved record: { do: "merge" | "done" | "wait" | "fail", why }; before a "merge" merges.ts still asks code review's gate; only our own repos and listed ones reach it, so the record is the review. With `ship` (an adopted PR) it never fails what a round can move (a conflict is a repair, red is a fix, a missing review is a wait), judges only the required checks, needs code review's pass where it gates the repo, and an approval on the head only where GitHub asks for one. A PR on a non-default base waits for ship, said each pass and never stored: on the PR whose branch it stands on (a stack, which ship retargets once that PR merges), else as unsupported. */
-export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk = false): { do: Action; why?: string } {
+/** The one readiness rule: what to do with one PR from `data` (PR_QUERY's answer, withGate applied) and its bound `head`. Without `ship` it is the merge queue's for an approved record: { do: "merge" | "done" | "wait" | "fail", why }, with code review's status required where `gated` (red fails, none waits); only our own repos and listed ones reach it, so the record is the review. With `ship` (an adopted PR) it never fails what a round can move (a conflict is a repair, red is a fix, a missing review is a wait), judges only the required checks (code review's status among them where it gates the repo), and an approval on the head only where GitHub asks for one. A PR on a non-default base waits for ship, said each pass and never stored: on the PR whose branch it stands on (a stack, which ship retargets once that PR merges), else as unsupported. */
+export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk = false, gated = false): { do: Action; why?: string } {
   const pr = data?.repository?.pullRequest;
   if (!pr) return { do: "fail", why: "not found on GitHub" };
   if (pr.state === "MERGED") return pr.headRefOid === head ? { do: "done", why: "already merged" } : { do: "fail", why: `merged by someone else at \`${String(pr.headRefOid).slice(0, 12)}\`, not the approved head` };
@@ -141,10 +141,15 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
   if (ship && pr.isInMergeQueue) return { do: "wait", why: "in the merge queue" };
   // A conflict or a branch behind comes first for ship: checks on a conflicted PR may never run until it is repaired.
   if (ship && (pr.mergeStateStatus === "DIRTY" || pr.mergeStateStatus === "BEHIND")) return { do: "repair", why: pr.mergeStateStatus === "DIRTY" ? `it conflicts with \`${def}\`` : `it is behind \`${def}\`` };
+  // Code review's status, where it gates (`gated`, or ship's required list naming it): its own report on the head, never a check run a
+  // repo's job named the same.
+  const reviewed = (checks: NamedCheck[]) => headChecks(checks.filter((c) => c.name === CODE_REVIEW_STATUS && c.kind === "status"));
+  const review = ship ? (ship.required.includes(CODE_REVIEW_STATUS) ? reviewed(ship.checks) : undefined) : gated ? reviewed(contextChecks(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup)) : undefined;
   if (ship) {
     // Only required checks: an optional red check doesn't hold the PR, a required one not reported yet is running. Each name is judged by its newest run (headChecks): a name whose only runs were cancelled stays red rather than looking still running; a check run and a status sharing a name are separate judgements, the worst counts. An edit's run plans no suite, so its `ci-required` and every job check are skips newer than the run that tested the head: judgedOnHead drops those and keeps the reports that judged the head (the edit's `policy` run included), so an invalid title edited after a green head is still a required red and a real failure still fails.
     const onHead = judgedOnHead(ship.checks);
-    const judged = ship.required.map((name) => ({ name, check: judgedCheck(onHead, name) }));
+    const ci = ship.required.filter((name) => name !== CODE_REVIEW_STATUS);
+    const judged = ci.map((name) => ({ name, check: judgedCheck(onHead, name) }));
     const title = editedTitleCheck(ship.checks);
     if (title && !(title.ok ?? title.success) && !title.pending) return { do: "fix_ci", why: "the title edited after the head's last CI run does not pass the Conventional Commit check" };
     const red = judged.filter(({ check: c }) => c && !(c.ok ?? c.success) && !c.pending);
@@ -155,7 +160,7 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
     // An edit's `policy` run is the newest title check: still running is a wait, as any required check in flight is.
     if (title?.pending) return { do: "wait", why: "the title check the edit re-ran is still running" };
     // A required name nothing reported on this head (renamed, path-filtered) is named: GitHub won't merge until it reports.
-    const missing = ship.required.filter((name) => !ship.checks.some((c) => c.name === name));
+    const missing = ci.filter((name) => !ship.checks.some((c) => c.name === name));
     if (missing.length && !ship.checks.some((c) => c.pending)) return { do: "wait", why: `required check(s) never reported on its head: ${missing.map((m) => `\`${m.replace(/`/g, "")}\``).join(", ")} (a person reruns or fixes the workflow)` };
     if (judged.some((c) => c.check?.pending)) return { do: "wait", why: "required checks are still running on its head" };
   } else {
@@ -175,12 +180,15 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
     if (newestGateSkipped(all) && !judgedCheck(all, GATE_CHECK)) return { do: "wait", why: "the aggregate that judged its head was superseded; waiting for the run that replaces it (`ci-required`)" };
   }
   if (skippedImageScan(pr)) return { do: ship ? "fix_ci" : "fail", why: "it changes an image but its image-scan check was skipped" };
-  // Code review gates the repo: its pass is the review (code review unreachable is a wait); open important findings are the PR's to fix.
-  const v = ship?.verdict;
-  if (v && "findings" in v && v.findings) return { do: "fix_review", why: "code review has open findings on its head" };
+  // Code review gates the repo: its final status on the head is the review. Red (open findings, or a review that couldn't run) is the
+  // PR's to repair, with the status's own words; none yet is a wait (GitHub shows the required check as expected meanwhile).
+  if (review) {
+    const red = review.find((c) => !c.pending && !(c.ok ?? c.success));
+    if (red) return { do: ship ? "fix_review" : "fail", why: `code review: ${reviewWords(pr) ?? "its status is red on its head"}` };
+    if (!review.length || review.some((c) => c.pending)) return { do: "wait", why: "waiting for code review's verdict on its head" };
+  }
   // Members' open review comments (owner, 2026-11-26) stand where findings do: the PR is fixed before it is approved or merged.
   if (ship?.comments) return { do: "fix_review", why: "members have open review comments on it" };
-  if (v && "wait" in v) return { do: "wait", why: v.wait };
   // An approval on the head is needed only where GitHub's rules ask for a review (reviewDecision set); elsewhere the hand-off and code review suffice. It must be on this exact head: GitHub keeps an earlier commit's approval as APPROVED when stale ones aren't dismissed.
   if (ship && (pr.reviewDecision === "REVIEW_REQUIRED" || pr.reviewDecision === "APPROVED") && !approvedAt(pr, head, ship.mine)) {
     return ship.approve ? { do: "approve", why: "ready, and no approval on its head yet" } : { do: "wait", why: pr.reviewDecision === "APPROVED" ? "its approval is on an earlier commit: someone with write access approves this head" : reviewWait(pr) };
@@ -208,12 +216,12 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
       // enqueue is the judge, and GitHub's refusal (a thread to resolve, a signature) is a hold with its reason (queue.ts). The
       // queue tests the merged tree itself.
       if (ship.queue) return { do: "enqueue", why: "ready" };
-      // GitHub also reports BLOCKED while a check still runs on the head even when every required check is green (a duplicate workflow run's jobs in flight): the required guard judges only `ship.required`, so the whole head is judged here by its newest run per name and any pending check is a wait. Code review's advisory *status* (commit status API) isn't what GitHub holds a merge for; a check run sharing its name is the repo's own job and still holds.
-      const advisory = (c: NamedCheck) => c.kind === "status" && c.name === CODE_REVIEW_STATUS;
+      // GitHub also reports BLOCKED while a check still runs on the head even when every required check is green (a duplicate workflow run's jobs in flight): the required guard judges only `ship.required`, so the whole head is judged here by its newest run per name and any pending check is a wait. Code review's *status* on a repo it doesn't gate (commit status API) is advisory: GitHub doesn't hold a merge for it; a check run sharing its name is the repo's own job and still holds.
+      const advisory = (c: NamedCheck) => c.kind === "status" && c.name === CODE_REVIEW_STATUS && !review;
       const held = headChecks(ship.checks).filter((c) => !advisory(c));
       if (held.some((c) => c.pending)) return { do: "wait", why: "checks are still running on its head" };
       // GitHub works out the merge state a few seconds after the head's last check lands and reads BLOCKED meanwhile (#2073: a stall 4 s after `ci-required` passed, cleared 18 s later): a wait, judged again. Every report on the head counts (all pages, superseded runs too), code review's status only where the branch requires it.
-      const landed = Math.max(0, ...ship.checks.filter((c) => !advisory(c) || ship.required.includes(CODE_REVIEW_STATUS)).map((c) => Date.parse(c.at ?? "") || 0));
+      const landed = Math.max(0, ...ship.checks.filter((c) => !advisory(c)).map((c) => Date.parse(c.at ?? "") || 0));
       if (Date.now() - landed < SETTLE_MS) return { do: "wait", why: "GitHub is still working out whether it can merge" };
       // Any other rule (conversations to resolve, signed commits, a deployment) is one ship doesn't handle: a visible stall.
       return { do: "stall", why: "blocked by a branch rule ship doesn't handle" };
@@ -221,6 +229,13 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
     default:
       return { do: "wait", why: "GitHub is still working out whether it can merge" };
   }
+}
+
+/** Code review's own words on its status at the head (what unblocks it), from the PR's rollup where it lists them. */
+function reviewWords(pr: Json): string | undefined {
+  const s = (pr?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? []).filter((n: Json) => n?.__typename === "StatusContext" && n.context === CODE_REVIEW_STATUS);
+  const d = s.sort((a: Json, b: Json) => (Date.parse(b.createdAt ?? "") || 0) - (Date.parse(a.createdAt ?? "") || 0))[0]?.description;
+  return d ? String(d).replace(/`/g, "'").slice(0, 200) : undefined;
 }
 
 /** The merge path from the branch's rules (GET /repos/{r}/rules/branches/{b}, every applying ruleset): the merge queue when one requires it, else the direct merge. */
