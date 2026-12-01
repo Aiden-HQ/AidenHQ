@@ -1543,12 +1543,14 @@ const TOOLS: Record<string, Tool> = {
       const list = comment ? all.filter((c: Json) => c.id === comment) : all;
       if (comment && !list.length) throw new Error("comment not found among the task's latest 100");
       const live = list.filter((c: Json) => !c.deletedAt && (after === undefined || Date.parse(c.createdAt) > after)).reverse();
-      // Only what fits the reply's first ~8k characters counts as read: a client can cut a long reply, and a comment it dropped must still wake.
+      // The reply holds the comments that fit ~8k characters (at least one); a `since` read returns the rest next. Exactly these count as read: what a reply leaves out must still wake.
       let room = 8000;
-      await commentsRead(live.filter((c: Json) => (room -= Math.min(String(c.body ?? "").length, comment ? 8000 : READ_COMMENT_MAX) + 200) >= 0).map((c: Json) => String(c.id)));
-      const names = await Promise.all(live.map((c: Json) => (c.authorType === "agent" ? nameOf(c.authorAgentId) : undefined)));
+      const shown = live.filter((c: Json, n: number) => n === 0 || (room -= Math.min(String(c.body ?? "").length, comment ? 8000 : READ_COMMENT_MAX) + 200) >= 0);
+      await commentsRead(shown.map((c: Json) => String(c.id)));
+      const names = await Promise.all(shown.map((c: Json) => (c.authorType === "agent" ? nameOf(c.authorAgentId) : undefined)));
       return once(`task_comments:${issueRef(issue)}:${limit ?? ""}:${comment ?? ""}:${since ?? ""}`, {
-        comments: live.map((c: Json, n: Json) => {
+        ...(shown.length < live.length ? { more: `${live.length - shown.length} newer comments follow: call task_comments with since ${shown.at(-1).createdAt}` } : {}),
+        comments: shown.map((c: Json, n: Json) => {
           // Posted with the owner's key for someone else (a colleague's Slack mention): never the owner's instruction.
           // A module's wake notice or a system note is posted with the owner's key too: never the owner's instruction.
           const relayed = forOthers(c.body) || /<!-- aidenhq-(wake|notice) -->/.test(String(c.body ?? ""));
