@@ -112,14 +112,18 @@ test("into a live session, an agent's comment goes fenced with its author; the o
 });
 
 test("a session's finished turn is posted on its task once, and a turn that said nothing is not", async () => {
-  const replies = [{ id: "prt_1", text: "It merged." }, { id: "prt_2", text: "NO_REPLY" }];
+  const replies = [{ id: "prt_1", text: "It merged.", start: 1.7e12, reads: ["c-1"] }, { id: "prt_2", text: "NO_REPLY" }];
   const k = fake({ jobs: [{ id: "j1", task: "t1", agent: "ses", profile: "session", state: "running", at: 1, acked: false, progress: { replies } }] });
   const posted = [];
   k.kernel.post = async (job, b) => void posted.push({ job, ...b });
   await k.dispatch.tick();
   await k.dispatch.tick();
-  assert.deepEqual(posted, [{ job: "j1", kind: "reply", body: "It merged.", turn: "prt_1" }]);
+  // The turn's own start goes with its reply, so the relay reads the owner's words as of then (relay.ts).
+  // The turn's start and the comments it read go with its reply, so the relay reads the owner's words as of that turn (relay.ts).
+  assert.deepEqual(posted, [{ job: "j1", kind: "reply", body: "It merged.", turn: "prt_1", turn_start: 1.7e12, turn_reads: ["c-1"] }]);
   replies.push({ id: "prt_3", text: "Merged #2 too." });
   await k.dispatch.tick();
   assert.deepEqual(posted.map((p) => p.turn), ["prt_1", "prt_3"]);
+  assert.equal(posted.at(-1).turn_start, undefined, "a turn with no recorded start carries none");
+  assert.equal(posted.at(-1).turn_reads, undefined, "nor one with no read comments");
 });

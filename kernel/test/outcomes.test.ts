@@ -266,7 +266,7 @@ test("words typed on the board relay the reply to the phone app only (via push)"
   const queued = [];
   const issue = { id: TASK, identifier: "WOR-9", description: "A chat.", createdByUserId: null, createdByAgentId: null };
   const comments = [{ body: "Which deals closed?", authorUserId: "u-1" }];
-  const owner = async (_m, p) => ({ status: 200, json: p.endsWith("/comments?order=desc&limit=50") ? comments : p.startsWith("/api/agents/") ? { name: "Aiden" } : issue });
+  const owner = async (_m, p) => ({ status: 200, json: /\/comments\?order=desc&limit=\d+$/.test(p) ? comments : p.startsWith("/api/agents/") ? { name: "Aiden" } : issue });
   await createReplyRelay({ owner, queue: (n) => void queued.push(n) })({ agent: AGENT, task: TASK }, "Latest deals: …");
   assert.equal(queued.length, 1);
   assert.equal(queued[0].reply.via, "push");
@@ -277,8 +277,54 @@ test("a summoned task's reply is never relayed to the owner's channel, even when
   const issue = (description) => ({ id: TASK, identifier: "WOR-9", description, createdByUserId: null, createdByAgentId: null });
   const comments = [{ body: "[telegram] Which are the latest deals we have closed? cc Aiden\n\n<!-- summon-ask:1 -->", authorUserId: "u-1" }];
   for (const [description, n] of [["Summoned.\n\n<!-- source:summon:abc123:aiden -->", 0], ["A chat.", 1]]) {
-    const owner = async (_m, p) => ({ status: 200, json: p.endsWith("/comments?order=desc&limit=50") ? comments : p.startsWith("/api/agents/") ? { name: "Aiden" } : issue(description) });
+    const owner = async (_m, p) => ({ status: 200, json: /\/comments\?order=desc&limit=\d+$/.test(p) ? comments : p.startsWith("/api/agents/") ? { name: "Aiden" } : issue(description) });
     await createReplyRelay({ owner, queue: (n) => void queued.push(n) })({ agent: AGENT, task: TASK }, "Latest deals: …");
     assert.equal(queued.length, n, description);
   }
+});
+
+test("an earlier turn's reply is relayed where its own words came from, not by a comment that arrived after it", async () => {
+  const queued = [];
+  const issue = { id: TASK, identifier: "WOR-9", description: "A chat.", createdByUserId: null, createdByAgentId: null };
+  // Newest first, as the kernel lists them: the board words came after the turn began, the channel words it read.
+  const comments = [
+    { id: "c-late", body: "Something else entirely", authorUserId: "u-1", createdAt: "2026-12-01T10:05:00.000Z" },
+    { id: "c-turn", body: "[telegram] Which deals closed?", authorUserId: "u-1", createdAt: "2026-12-01T10:00:00.000Z" },
+  ];
+  const owner = async (_m, p) => ({ status: 200, json: /\/comments\?order=desc&limit=\d+$/.test(p) ? comments : p.startsWith("/api/agents/") ? { name: "Aiden" } : issue });
+  const relay = createReplyRelay({ owner, queue: (n) => void queued.push(n) });
+  // The turn read the Telegram comment: its reply goes there, whatever was written later.
+  await relay({ agent: AGENT, task: TASK }, "Latest deals: …", { start: Date.parse("2026-12-01T10:01:00.000Z"), reads: ["c-turn"] });
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].reply.via, "telegram", "routed by the words the turn read");
+  // A steer read mid-turn names a comment written after the turn began.
+  queued.length = 0;
+  const steered = [{ ...comments[0], body: "[slack] and the pipeline?", createdAt: "2026-12-01T10:02:00.000Z", id: "c-steer" }, ...comments];
+  const owner2 = async (_m, p) => ({ status: 200, json: /\/comments\?order=desc&limit=\d+$/.test(p) ? steered : p.startsWith("/api/agents/") ? { name: "Aiden" } : issue });
+  await createReplyRelay({ owner: owner2, queue: (n) => void queued.push(n) })({ agent: AGENT, task: TASK }, "Here it is: …", { start: Date.parse("2026-12-01T10:01:00.000Z"), reads: ["c-steer"] });
+  assert.equal(queued[0].reply.via, "slack", "a steer after the turn began still routes its answer");
+  // With no turn (a one-off reply), the newest words decide as before.
+  queued.length = 0;
+  await relay({ agent: AGENT, task: TASK }, "Latest deals: …");
+  assert.equal(queued[0].reply.via, "push");
+});
+
+test("a turn whose read comment is outside the listing is relayed by its start, not dropped", async () => {
+  const queued = [];
+  const paths = [];
+  const issue = { id: TASK, identifier: "WOR-9", description: "A chat.", createdByUserId: null, createdByAgentId: null };
+  // Newest first. The turn read a channel comment that is no longer in the payload (long-lived task, deleted since); the owner's
+  // earlier words are still there, written before the turn began.
+  const comments = [
+    { id: "c-late", body: "Something else entirely", authorUserId: "u-1", createdAt: "2026-12-01T10:05:00.000Z" },
+    { id: "c-turn", body: "[telegram] Which deals closed?", authorUserId: "u-1", createdAt: "2026-12-01T10:00:00.000Z" },
+  ];
+  const owner = async (_m, p) => {
+    paths.push(p);
+    return { status: 200, json: /\/comments\?order=desc&limit=\d+$/.test(p) ? comments : p.startsWith("/api/agents/") ? { name: "Aiden" } : issue };
+  };
+  await createReplyRelay({ owner, queue: (n) => void queued.push(n) })({ agent: AGENT, task: TASK }, "Latest deals: …", { start: Date.parse("2026-12-01T10:01:00.000Z"), reads: ["c-gone"] });
+  assert.ok(paths.some((p) => p.endsWith("/comments?order=desc&limit=500")), "asks for the longest window the API takes");
+  assert.equal(queued.length, 1, "not dropped for its ids being outside the window");
+  assert.equal(queued[0].reply.via, "telegram", "routed by the words written before the turn began");
 });

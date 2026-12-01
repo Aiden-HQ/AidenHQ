@@ -52,7 +52,7 @@ function sandbox() {
   // An engine that dies at start on stderr, as Codex does resuming a session its home doesn't have.
   const dies = engine("dies.mjs", `console.log(JSON.stringify({ type: "noise" }));\nconsole.error("Error: thread/resume failed: no rollout found for thread id s-gone; OPENROUTER_API_KEY=sk-or-v1-abc123 Bearer sk-or-v1-def456 run ahqj_body.sig");\nprocess.exit(1);`);
   // A session's three turns, once released: each a reply with its turn's bounds (epoch ms from 1.7e12, a second apart).
-  const turns = engine("turns.mjs", `while (!existsSync(join(dir, "..", "..", "..", "state", "logs", "release"))) await new Promise((r) => setTimeout(r, 50));\nfor (const i of [0, 1, 2]) emit({ t: "reply", id: "prt_" + i, text: "turn " + i, start: 1.7e12 + i * 1000, end: 1.7e12 + (i + 1) * 1000 });\nemit({ t: "final", text: "" });`);
+  const turns = engine("turns.mjs", `while (!existsSync(join(dir, "..", "..", "..", "state", "logs", "release"))) await new Promise((r) => setTimeout(r, 50));\nfor (const i of [0, 1, 2]) emit({ t: "reply", id: "prt_" + i, text: "turn " + i, start: 1.7e12 + i * 1000, end: 1.7e12 + (i + 1) * 1000, reads: i === 1 ? ["c-1", "not a comment id!"] : [] });\nemit({ t: "final", text: "" });`);
   // A session engine that reports its own turn boundary: not busy while it waits, busy while it answers.
   const boundary = engine("boundary.mjs", `emit({ t: "session", id: "live-1" });\nemit({ t: "turn", busy: false });\nawait new Promise((r) => setTimeout(r, 1200));\nemit({ t: "turn", busy: true });\nawait new Promise((r) => setTimeout(r, 2000));\nemit({ t: "turn", busy: false });\nemit({ t: "final", text: "done" });`);
   const engines = {
@@ -466,6 +466,8 @@ test("a turn's reply is dropped only when its job commented on its own task insi
   writeFileSync(join(sb.cfg.logsDir, "release"), "");
   const v = await finished(jobs, j.id);
   assert.deepEqual(v.progress.replies.map((r) => r.id), ["prt_1", "prt_2"]);
+  // The comments a turn read ride its reply (a mid-turn steer included), filtered to ids the kernel would have written.
+  assert.deepEqual(v.progress.replies.map((r) => r.reads), [["c-1"], undefined]);
 });
 
 test("a session engine's own turn boundary: an idle run reads as idle and a busy one as answering, and the boundary is saved on the row", async () => {
