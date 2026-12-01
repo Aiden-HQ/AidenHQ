@@ -414,7 +414,25 @@ describe("Docs, Sheets and Slides writes", () => {
     expect(String(err.message)).toContain("Quota exceeded");
     expect(String(err.message)).toContain("dana@example.com");
     expect(String(err.message)).not.toContain("lee@example.com");
-    expect(toolFailure(err)).toMatchObject({ isError: true });
+    // The answer an agent sees is cut at 300 characters: the grant that landed has to survive that cut, not just the raw message.
+    const seen = JSON.parse((toolFailure(err).content[0] as { text: string }).text).detail as string;
+    expect(seen.length).toBeLessThanOrEqual(300);
+    expect(seen).toContain("dana@example.com");
+  });
+
+  it("sheets_share keeps a refused sign-in's reconnect answer, with whatever landed named in it", async () => {
+    let posts = 0;
+    const dead = (async (input: string | URL) => {
+      if (new URL(String(input)).hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      posts += 1;
+      if (posts === 1) return Response.json({ id: "p1", role: "reader" });
+      return Response.json({ error: { message: "invalid_grant", status: "UNAUTHENTICATED" } }, { status: 401 });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", dead);
+
+    const err = await ws.sheetsShare({ file: "S1", role: "reader", type: "user", emails: ["dana@example.com", "lee@example.com"] }).catch((e) => e);
+    expect(readNeed(toolFailure(err))).toMatchObject({ cause: "expired" });
+    expect(String(err.message)).toContain("dana@example.com");
   });
 
   it("sheets_share on a file the app did not create answers Google's refusal in words, not a crash", async () => {

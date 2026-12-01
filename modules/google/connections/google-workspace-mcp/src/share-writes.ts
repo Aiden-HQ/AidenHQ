@@ -58,13 +58,20 @@ type Granted = { email?: string; domain?: string; role: string; permission_id: s
  */
 function refusal(e: unknown, id: string, done: Granted[] = [], kind: "grant" | "remove" = "grant"): unknown {
   const isRefusal = (e instanceof GoogleAuthError && !e.expired) || (e instanceof GoogleApiError && (e.status === 403 || e.status === 404));
-  // What landed before the failure stays visible on every failure, not only a 403: the caller must be able to undo it.
+  // What landed before the failure leads the message on every failure, not only a 403: toolFailure keeps 300 characters, so
+  // the caller must be able to see and undo it before Google's own text is cut.
+  // The count and the first names come first, so toolFailure's 300 characters keep what the caller must act on.
   const who = done.map((p) => p.email ?? p.domain ?? "anyone").join(", ");
-  const partial = done.length ? (kind === "grant" ? ` Already granted (undo with sheets_share remove): ${who}.` : ` Already removed: ${who}.`) : kind === "grant" ? " Nothing was shared." : " Nothing was removed.";
-  const said = `${(e as Error).message}${partial}`;
+  const named = who.length > 80 ? `${who.slice(0, 77)}… (${done.length} in all)` : who;
+  const partial = done.length
+    ? `${kind === "grant" ? `Granted before it stopped (undo with sheets_share remove)` : "Removed before it stopped"}: ${named}. `
+    : kind === "grant" ? "Nothing was shared. " : "Nothing was removed. ";
+  const said = `${partial}${(e as Error).message}`;
+  // A dead sign-in keeps its type (and its partial detail): the kernel turns it into the owner's reconnect request.
+  if (e instanceof GoogleAuthError && e.expired) return new GoogleAuthError(said, true);
   if (!isRefusal) return new Error(said, { cause: e });
   return new Error(
-    `Google refused this ${kind === "grant" ? "share" : "removal"} of ${fileUrl(id)}: the app's drive.file access covers only files it created, so a file the owner already had cannot be ${kind === "grant" ? "shared" : "changed"} (or this account can't manage the file's permissions).${partial} (Google said: ${(e as Error).message})`,
+    `${partial}Google refused this ${kind === "grant" ? "share" : "removal"} of ${fileUrl(id)}: the app's drive.file access covers only files it created, so a file the owner already had cannot be ${kind === "grant" ? "shared" : "changed"} (or this account can't manage the file's permissions). (Google said: ${(e as Error).message})`,
     { cause: e },
   );
 }
