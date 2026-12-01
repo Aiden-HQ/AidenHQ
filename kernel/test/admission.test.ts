@@ -241,8 +241,9 @@ test("the platform's pause stops admission and the running jobs (ops.ts)", async
   const ops = createOps({
     db, key: () => "k", owner: async () => ({ status: 200, json: [] }), runtime: { stopWorkloads: async () => [], startWorkloads: async () => {} },
     live: () => (db.prepare("SELECT id FROM jobs WHERE state IN ('admitted', 'running')").all() as { id: string }[]).map((r) => r.id),
-    stop: (id) => jobs.stopRunning({ job: id }, "platform"), signins: () => [], disconnect: async () => ({ status: 404 }), agents: () => [], today: () => ({ day: "d", month: "m" }),
+    stop: (id) => jobs.stopRunning({ job: id }, "platform"), signins: () => [], disconnect: async () => ({ status: 404 }), agents: () => [], today: () => ({ day: "d", month: "m", start: 0 }),
   });
+  ops.startPaused(true);
   await ops.enforce();
   assert.equal(ops.paused(), true);
   assert.equal(db.prepare("SELECT state FROM jobs WHERE id = ?").get(live.id).state, "cancelled", "the running attempt is stopped");

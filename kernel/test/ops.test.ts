@@ -44,7 +44,7 @@ function rig(o: { db?: DatabaseSync; key?: string; live?: string[]; accounts?: {
   const ops = createOps({
     db, key: () => o.key ?? "ops-key", owner: cp.owner, live: () => live.filter((j) => !stopped.includes(j)), stop: (j) => void stopped.push(j), runtime,
     ...(o.accounts ? { accounts: o.accounts } : {}), signins: () => ["google", "github"], disconnect: o.disconnect ?? (async (m) => ({ status: m === "google" ? 200 : 404 })),
-    agents: () => [{ id: "a1", name: "cos" }], today: () => ({ day: "2026-12-01", month: "2026-12" }),
+    agents: () => [{ id: "a1", name: "cos" }], today: () => ({ day: "2026-12-01", month: "2026-12", start: Date.now() - 864e5 }),
   });
   return { db, ops, cp, stopped, scaled };
 }
@@ -80,7 +80,7 @@ test("an instance pause stops the jobs, the routines and the workloads, and resu
   const { ops, cp, stopped, scaled, db } = rig();
   const call = await serveOps(t, ops);
   const r = await call("POST", "/v1/ops/pause", {});
-  assert.deepEqual(r, { status: 200, json: { paused: true, jobs_stopped: 2 } });
+  assert.deepEqual(r, { status: 200, json: { paused: true, jobs_stopped: 2, workloads_stopped: 2 } });
   assert.equal(ops.paused(), true);
   assert.deepEqual(stopped, ["j-1", "j-2"]);
   assert.deepEqual([cp.routines.r1, cp.routines.r2, cp.routines.r3], ["paused", "paused", "paused"]);
@@ -89,8 +89,10 @@ test("an instance pause stops the jobs, the routines and the workloads, and resu
   assert.equal((await call("POST", "/v1/ops/pause", {})).status, 200);
   assert.deepEqual(JSON.parse(db.prepare("SELECT v FROM ops_state WHERE k = 'pause'").get().v).workloads.length, 2);
   // r2 was paused by someone else: resume brings back only r1 and r3, and the workloads pause stopped.
+  // r3 was archived by an apply while paused: it stays as it is.
+  cp.routines.r3 = "archived";
   assert.equal((await call("POST", "/v1/ops/resume", {})).status, 200);
-  assert.deepEqual([cp.routines.r1, cp.routines.r2, cp.routines.r3], ["active", "paused", "active"]);
+  assert.deepEqual([cp.routines.r1, cp.routines.r2, cp.routines.r3], ["active", "paused", "archived"]);
   assert.equal(scaled.at(-1), "start deployment:slack-live:1,cronjob:digest:-");
   assert.equal(ops.paused(), false);
   // Every call was audited, with an ops event and no content.
@@ -123,7 +125,8 @@ test("revoke-all persists offboarded, lists the modules with no disconnect, and 
   const call = await serveOps(t, a.ops);
   const r = await call("POST", "/v1/ops/revoke-all");
   assert.equal(r.status, 200);
-  assert.deepEqual(r.json.steps, { pause: "ok", sessions_and_grants: "ok", "disconnect:google": "ok", "disconnect:github": "ok" });
+  assert.deepEqual(r.json.steps, { sessions_and_grants: "ok", "disconnect:google": "ok", "disconnect:github": "ok", pause: "ok" });
+  assert.deepEqual(a.scaled, ["stop"], "the workloads are stopped after the disconnects, not before");
   assert.deepEqual(r.json.no_disconnect, ["github"]);
   assert.equal(a.ops.offboarded(), true);
   assert.equal(a.ops.paused(), true, "offboarding implies the pause");
@@ -133,12 +136,15 @@ test("revoke-all persists offboarded, lists the modules with no disconnect, and 
   assert.equal(b.ops.offboarded(), true);
   const call2 = await serveOps(t, b.ops);
   assert.deepEqual(Object.values((await call2("POST", "/v1/ops/revoke-all")).json.steps), ["ok", "ok", "ok", "ok"]);
-  assert.equal(revoked, 2);
+  // A restart enforces it again, and fails (so the caller retries) while a part is incomplete.
+  await b.ops.enforce();
+  assert.equal(revoked, 3);
   // A step that fails is reported by name and the rest still run.
   const c = rig({ accounts: { revokeEverything: () => { throw new Error("auth db locked"); } } });
   const bad = (await (await serveOps(t, c.ops))("POST", "/v1/ops/revoke-all")).json;
   assert.equal(bad.steps.sessions_and_grants, "auth db locked");
   assert.equal(bad.steps["disconnect:google"], "ok");
+  await assert.rejects(c.ops.enforce(), /auth db locked/);
 });
 
 test("revokeEverything ends every session and grant and disables every account", async () => {
@@ -152,6 +158,17 @@ test("revokeEverything ends every session and grant and disables every account",
   assert.ok(first.accounts >= 1);
   assert.equal((await accounts.list()).every((x) => x.disabled), true);
   assert.equal(accounts.revokeEverything().accounts, 0, "re-running changes nothing more");
+});
+
+test("a delayed startup enforcement never undoes a resume", async (t) => {
+  const { ops, stopped } = rig();
+  ops.startPaused(true);
+  const call = await serveOps(t, ops);
+  // The restart's enforcement waited for the previous kernel; a resume landed meanwhile: it finds the instance resumed, and does nothing.
+  assert.equal((await call("POST", "/v1/ops/resume", {})).status, 200);
+  await ops.enforce();
+  assert.equal(ops.paused(), false);
+  assert.deepEqual(stopped, []);
 });
 
 test("agents read from the jobs and the ledger, with no task text", async (t) => {

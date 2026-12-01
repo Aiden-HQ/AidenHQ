@@ -302,7 +302,14 @@ export function oauth(o: OAuthOptions): Auth {
     return t;
   }
 
-  const save = async (t: StoredToken) => { await store.write(t); };
+  // Commits one at a time: a refresh's save checks, inside its turn, that the token it refreshed is still the current one, so a
+  // reconnect that committed while it waited is never overwritten by the older grant.
+  let commits: Promise<unknown> = Promise.resolve();
+  const save = (t: StoredToken, still?: () => boolean): Promise<boolean> => {
+    const p = commits.then(async () => { if (still && !still()) return false; await store.write(t); return true; });
+    commits = p.catch(() => undefined);
+    return p;
+  };
   const token = () => current();
 
   async function doRefresh(): Promise<StoredToken> {
@@ -341,7 +348,7 @@ export function oauth(o: OAuthOptions): Auth {
     }
     // The answer updates the token, never what it is bound to or where the next refresh goes.
     const fresh = Object.fromEntries(Object.entries(next).filter(([k]) => !BOUND.includes(k)));
-    await save({ ...t, ...fresh, refresh_token: next.refresh_token ?? t.refresh_token, scope: next.scope ?? t.scope });
+    if (!(await save({ ...t, ...fresh, refresh_token: next.refresh_token ?? t.refresh_token, scope: next.scope ?? t.scope }, () => token() === t))) return token()!;
     return token()!;
   }
 

@@ -49,7 +49,7 @@ import { createReplyRelay } from "./relay.ts";
 import { KERNEL_STAGES, type Stage } from "./flow-stages.ts";
 import { journeysOf } from "./journeys.ts";
 import { createChannels, type ModulesFile } from "./channels.ts";
-import { ownerDay, zone } from "../sdk/src/owner-day.ts";
+import { dayStart, ownerDay, zone } from "../sdk/src/owner-day.ts";
 import { createLane } from "./lane.ts";
 import { createLatency } from "./latency.ts";
 import { checksFile, createChecks } from "./checks.ts";
@@ -864,12 +864,13 @@ const signinApi = createSigninApi({ decl: (m) => (modulesFile().modules?.[m] as 
 const ops = createOps({
   db: records.db, key: () => secret("ops_key"), owner: ownerApi, runtime: composeRuntime,
   live: (agent) => (records.db.prepare(`SELECT id FROM jobs WHERE state IN ('admitted', 'running')${agent ? " AND agent = ?" : ""}`).all(...(agent ? [agent] : [])) as { id: string }[]).map((r) => r.id),
-  stop: (job) => jobs.stopRunning({ job }, "platform"),
+  // By the machinery (an empty `by`, as a provider switch stops a job): dispatch retries the interrupted work after the resume.
+  stop: (job) => jobs.stopRunning({ job }, ""),
   accounts: { revokeEverything: () => { if (!accounts) throw new Error("accounts are off"); return accounts.revokeEverything(); } },
   signins: () => Object.entries(modulesFile().modules ?? {}).filter(([, m]) => (m as { signin?: unknown }).signin).map(([n]) => n),
   disconnect: async (m) => { const r = await signinApi(m, "POST", "/auth/disconnect", "", "{}"); return { status: r.status }; },
   agents: () => Object.entries(grantsTable().agents ?? {}).filter(([, g]) => !(g as { team?: unknown }).team).map(([id, g]) => ({ id, name: String((g as { key?: string }).key ?? id) })),
-  today: () => { const day = ownerDay(Date.now(), zone(modulesFile().owner?.timezone)); return { day, month: day.slice(0, 7) }; },
+  today: () => { const tz = modulesFile().owner?.timezone, day = ownerDay(Date.now(), tz); return { day, month: day.slice(0, 7), start: dayStart(day, tz) }; },
   log,
 });
 // A job's precheck (`aidenhq review`): the write it would file, planned and tiered but never filed, read as the review loop reads
@@ -1114,7 +1115,8 @@ if (metricsAddr) {
   const spend = (period: "day" | "month") => { const { day, month } = (() => { const d = ownerDay(Date.now(), zone(modulesFile().owner?.timezone)); return { day: d, month: d.slice(0, 7) }; })(); try { return rows(`SELECT agent_id AS agent, COALESCE(SUM(cost_usd), 0) AS usd FROM calls WHERE agent_id IS NOT NULL AND status NOT IN ('cap_reached', 'reserved') AND ${period === "day" ? "day = ?" : "day >= ?"} GROUP BY agent_id`, period === "day" ? day : `${month}-01`).map((r) => ({ agent: String(r.agent), period, usd: Math.round(Number(r.usd) * 1e4) / 1e4 })); } catch { return []; } };
   const source: MetricsSource = {
     running: () => rows("SELECT agent, COUNT(*) AS n FROM jobs WHERE state IN ('admitted', 'running') GROUP BY agent").map((r) => ({ agent: String(r.agent), n: Number(r.n) })),
-    jobs: () => rows("SELECT agent, state, COUNT(*) AS n FROM jobs GROUP BY agent, state").map((r) => ({ agent: String(r.agent), state: String(r.state), n: Number(r.n) })),
+    // Finished jobs only: a counter never falls, and a job moving from running to done would make one fall.
+    jobs: () => rows("SELECT agent, state, COUNT(*) AS n FROM jobs WHERE state NOT IN ('admitted', 'running') GROUP BY agent, state").map((r) => ({ agent: String(r.agent), state: String(r.state), n: Number(r.n) })),
     spend: () => [...spend("day"), ...spend("month")],
     paused: () => ops.paused(),
     applyHealth: () => { const g = lastGeneration(); return g?.health ? (g.health === "good" ? 1 : 0) : undefined; },

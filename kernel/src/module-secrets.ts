@@ -4,7 +4,8 @@
 // they read it (a file secret is a bind mount of the old file until its container is recreated). The caller names only the module and the
 // secret; never a path or a service. Values are never logged, echoed or put on a command line.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, openSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { SetupField } from "./admin.ts";
 import { fail } from "./proxy.ts";
@@ -58,8 +59,11 @@ export function vaultStore(secretsDir: string): SecretStore {
     async saveState(module, name, text) {
       const dir = path.join(secretsDir, "modules", module);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const file = path.join(dir, name), tmp = path.join(dir, `.${name}.${process.pid}.tmp`);
-      writeFileSync(tmp, text, { mode: 0o600 });
+      // The module owns this folder's contents: a fresh, exclusively created temp file (never one it planted, or a link it left) is
+      // renamed over the name; rename replaces a link at the name itself and follows nothing.
+      const file = path.join(dir, name), tmp = path.join(dir, `.${name}.${randomBytes(6).toString("hex")}.tmp`);
+      const fd = openSync(tmp, "wx", 0o600);
+      try { writeFileSync(fd, text); } finally { closeSync(fd); }
       renameSync(tmp, file);
       return versionOf(file);
     },

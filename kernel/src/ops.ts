@@ -59,8 +59,8 @@ export function createOps(d: {
   disconnect: (module: string) => Promise<{ status: number }>;
   /** The granted agents (grants table keys) and each one's name. */
   agents: () => { id: string; name: string }[];
-  /** The owner's day (YYYY-MM-DD) and month (YYYY-MM) now, as the gateway's ledger keys them. */
-  today: () => { day: string; month: string };
+  /** The owner's day (YYYY-MM-DD) and month (YYYY-MM) now, as the gateway's ledger keys them, and when that day began (ms). */
+  today: () => { day: string; month: string; start: number };
   log?: (msg: string, f?: Record<string, unknown>) => void;
 }) {
   const log = d.log ?? (() => {});
@@ -133,7 +133,8 @@ export function createOps(d: {
       if (!rec.workloads.some((x) => x.kind === w.kind && x.name === w.name)) rec.workloads.push(w);
       set("pause", JSON.stringify(rec));
     }
-    return { paused: true, jobs_stopped: jobs.length };
+    // What the runtime stopped is told, so a runtime with no workloads to scale (compose) never reads as one that stopped them.
+    return { paused: true, jobs_stopped: jobs.length, workloads_stopped: rec.workloads.length };
   }
 
   async function resumeInstance() {
@@ -143,7 +144,8 @@ export function createOps(d: {
       await d.runtime.startWorkloads(rec.workloads);
       for (const ids of Object.values(rec.routines)) for (const id of ids) {
         const t = await d.owner("GET", `/api/routines/${encodeURIComponent(id)}`);
-        if (t.status === 404) continue;
+        // A routine an apply archived or someone else changed while paused is left as it is now.
+        if (t.status === 404 || (t.json as { status?: string }).status !== "paused") continue;
         // Re-saved first, so each schedule's next run is the next tick from now, not a catch-up of every missed one.
         for (const tr of ((t.json as { triggers?: { id?: string; kind?: string; enabled?: boolean; cronExpression?: string; timezone?: string }[] }).triggers ?? []).filter((x) => x.kind === "schedule" && x.enabled && x.id && x.cronExpression)) {
           const s = await d.owner("PATCH", `/api/routine-triggers/${tr.id}`, { cronExpression: tr.cronExpression, ...(tr.timezone ? { timezone: tr.timezone } : {}), enabled: true });
@@ -159,22 +161,33 @@ export function createOps(d: {
   }
 
   async function revokeAll() {
+    // Admissions stop at once, but the workloads stay up until each connection has been asked to disconnect: a stopped service
+    // cannot revoke its vendor sign-in, and a re-run could not reach it.
     set("offboarded", "1");
+    set("paused", "1");
     const steps: Record<string, string> = {};
     const step = async (name: string, f: () => unknown) => { try { await f(); steps[name] = "ok"; } catch (e) { steps[name] = String((e as Error).message ?? e).slice(0, 200); } };
-    await step("pause", pauseInstance);
     await step("sessions_and_grants", () => { if (d.accounts) d.accounts.revokeEverything(); });
     const without: string[] = [];
     for (const m of d.signins()) await step(`disconnect:${m}`, async () => { const r = await d.disconnect(m); if (r.status === 404) { without.push(m); return; } if (r.status >= 300) throw new Error(`answered ${r.status}`); });
+    await step("pause", pauseInstance);
     return { steps, no_disconnect: without };
   }
 
+  /** What a restart enforces again of a persisted pause or offboarding (not the vendor disconnects: the workloads are stopped by then). Throws while any part is incomplete, so the caller retries. */
+  async function enforcePersisted() {
+    if (offboarded()) {
+      if (d.accounts) d.accounts.revokeEverything();
+      return void (await pauseInstance());
+    }
+    if (paused()) await pauseInstance();
+  }
+
   async function agents() {
-    const { day, month } = d.today();
+    const { day, month, start } = d.today();
     const q = (sql: string, ...a: (string | number)[]) => db.prepare(sql).all(...a) as Record<string, number | string>[];
-    const startOfDay = Date.now() - 864e5;
     const running = new Map(q("SELECT agent, COUNT(*) AS n FROM jobs WHERE state IN ('admitted', 'running') GROUP BY agent").map((r) => [String(r.agent), Number(r.n)]));
-    const jobs = new Map(q("SELECT agent, COUNT(*) AS n, SUM(state IN ('failed', 'lost', 'timeout')) AS e FROM jobs WHERE at >= ? GROUP BY agent", startOfDay).map((r) => [String(r.agent), r]));
+    const jobs = new Map(q("SELECT agent, COUNT(*) AS n, SUM(state IN ('failed', 'lost', 'timeout')) AS e FROM jobs WHERE at >= ? GROUP BY agent", start).map((r) => [String(r.agent), r]));
     const spend = (sql: string, v: string) => { try { return new Map(q(sql, v).map((r) => [String(r.agent_id), Number(r.s)])); } catch { return new Map<string, number>(); } };
     const dayS = spend("SELECT agent_id, COALESCE(SUM(cost_usd), 0) AS s FROM calls WHERE day = ? AND status NOT IN ('cap_reached', 'reserved') GROUP BY agent_id", day);
     const monthS = spend("SELECT agent_id, COALESCE(SUM(cost_usd), 0) AS s FROM calls WHERE day >= ? AND status NOT IN ('cap_reached', 'reserved') GROUP BY agent_id", `${month}-01`);
@@ -208,7 +221,7 @@ export function createOps(d: {
       return paused();
     },
     /** Enforces a persisted pause again after a restart (routines and workloads), once the control plane is up; the caller retries on failure. */
-    enforce: (): Promise<unknown> => serial<unknown>(() => (offboarded() ? revokeAll() : pauseInstance())),
+    enforce: (): Promise<void> => serial(enforcePersisted),
     /** The routes. True when it answered. */
     async handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
       const path = String(req.url ?? "").split("?")[0]!;
