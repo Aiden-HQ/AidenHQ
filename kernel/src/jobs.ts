@@ -27,7 +27,10 @@ export interface ControlPlane {
 }
 /** `stepCount` and `expired`: a finished job's progress after retention (retention.ts) keeps the last words and how many steps there were. */
 /** `replies`: a session's finished turns not yet dropped (the last REPLIES_KEPT), each posted on the task by its dispatcher once. */
-type Progress = { replies?: { id: string; text: string }[]; said?: string; saidAt?: string; plan?: unknown[]; steps?: unknown[]; stepCount?: number; expired?: boolean;
+type Progress = { replies?: { id: string; text: string; start?: number; reads?: string[] }[];
+  /** The last turn's routing (its start, the owner's comments it read) from the final that ended it: the ended job's reply is relayed
+   * where that turn's words came from. */
+  finalTurn?: { start?: number; reads?: string[] }; said?: string; saidAt?: string; plan?: unknown[]; steps?: unknown[]; stepCount?: number; expired?: boolean;
   /** A long-lived session engine's own turn boundary (`turn` events), kept across a restart: an idle session adopted by the next kernel reads as idle. */
   turn?: boolean;
   /** Turns asked for (the run's prompt, comments since) that no result has answered yet, kept across a restart (meter.ts holds for them). */
@@ -434,12 +437,13 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     const save = () => db.prepare("UPDATE jobs SET offset = ?, session = ?, final = ?, vendor_error = ?, progress = ?, usage = ? WHERE id = ?").run(offset, session, final ?? "", vendorError, JSON.stringify(progress), usage.seen ? JSON.stringify({ input: usage.input, cached: usage.cached, output: usage.output, ...(usage.n ? { cost: usage.cost, n: usage.n } : {}) }) : null, id);
     /**
      * A turn whose job already commented on its own task (the task.commented fact the control plane records for each comment a
-     * job writes, by job id) between the turn's start and end: its last words were said there, so no reply is queued.
+     * job writes, by job id) between the turn's start and end: its last words were said there, so no reply is queued. Dispatch's
+     * post of an earlier turn's reply (kind `reply`) is not the job's own comment.
      */
     const commentedIn = (e: { start?: unknown; end?: unknown }) => {
       if (!facts || !Number.isFinite(e.start) || !Number.isFinite(e.end)) return false;
       try {
-        return Boolean(db.prepare("SELECT 1 FROM facts WHERE type = 'task.commented' AND task = ? AND json_extract(data, '$.job') = ? AND at >= ? AND at <= ? LIMIT 1").get(r.task, id, iso(Number(e.start)), iso(Number(e.end))));
+        return Boolean(db.prepare("SELECT 1 FROM facts WHERE type = 'task.commented' AND task = ? AND json_extract(data, '$.job') = ? AND json_extract(data, '$.kind') = 'cp' AND at >= ? AND at <= ? LIMIT 1").get(r.task, id, iso(Number(e.start)), iso(Number(e.end))));
       } catch { return false; }
     };
     const read = () => {
@@ -454,10 +458,18 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       offset = got.offset;
       for (const e of got.events) {
         if (e.t === "session" && typeof e.id === "string" && SESSION.test(e.id)) session = e.id;
-        if (e.t === "final" && typeof e.text === "string") final = e.text;
+        if (e.t === "final" && typeof e.text === "string") {
+          final = e.text;
+          // The turn's routing, for the ended job's reply below: which owner's words its last words answer.
+          const reads = Array.isArray(e.reads) ? (e.reads as unknown[]).filter((x): x is string => typeof x === "string" && SAW.test(x)).slice(0, 50) : [];
+          progress.finalTurn = { ...(Number.isFinite(e.start) ? { start: Number(e.start) } : {}), ...(reads.length ? { reads } : {}) };
+        }
         if (e.t === "final" && typeof e.vendor_error === "string") vendorError = e.vendor_error.slice(0, 2000);
         if (e.t === "reply" && typeof e.text === "string" && typeof e.id === "string" && TURN.test(e.id) && !progress.replies?.some((x) => x.id === e.id) && !commentedIn(e)) {
-          progress.replies = [...(progress.replies ?? []), { id: e.id, text: e.text.slice(0, REPLY_MAX) }];
+          // `start` (when the turn began) and `reads` (the owner's comments it read): a reply is relayed where that turn's own words came
+          // from, not by whatever is newest when it is posted.
+          const reads = Array.isArray(e.reads) ? (e.reads as unknown[]).filter((x): x is string => typeof x === "string" && SAW.test(x)).slice(0, 50) : [];
+          progress.replies = [...(progress.replies ?? []), { id: e.id, text: e.text.slice(0, REPLY_MAX), ...(Number.isFinite(e.start) ? { start: Number(e.start) } : {}), ...(reads.length ? { reads } : {}) }];
           // Dispatch drains these every tick; a backlog past the cap (its post failing for that long) loses the oldest, loudly.
           if (progress.replies.length > REPLIES_KEPT) log("session turn reply dropped: dispatch has not posted the backlog", { job: id, task: r.task, dropped: progress.replies.length - REPLIES_KEPT });
           progress.replies = progress.replies.slice(-REPLIES_KEPT);
@@ -608,7 +620,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
           // A hold taken now covers any queued turn the tick was still retrying (the same row), so the tick has nothing left.
           setHoldDue(false);
           try {
-            appendLine(join(jobDir, "inbox.jsonl"), { t: "comment", from, text });
+            // The owner's comment id rides the line: the engine names the ones a turn read, so its relay routes to where that turn's
+            // own words came from (engine.ts, a steer read mid-turn included).
+            appendLine(join(jobDir, "inbox.jsonl"), { t: "comment", from, text, ...(comment && SAW.test(comment) ? { comment } : {}) });
             asked += 1;
             progress.owed = asked - answered;
             save();

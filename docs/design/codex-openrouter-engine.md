@@ -1,7 +1,8 @@
 # The Codex engine (codex-openrouter)
 
-The one engine for Engineer jobs. Codex (`codex exec`, or `codex exec resume <session>`) runs OpenRouter models through the
-model gateway, inside the job's agent computer. Code: `modules/engine-codex` (engine@1: `bin/engine`, `src/codex.ts`);
+The one engine for Engineer jobs. Codex (`codex app-server`, JSON-RPC over stdio: `thread/start`, or `thread/resume` with the
+session) runs OpenRouter models through the model gateway, inside the job's agent computer. Code: `modules/engine-codex`
+(engine@1: `bin/engine`, `src/engine.ts`, `src/codex.ts`);
 the kernel builds the job in `kernel/src/sandbox.ts` (`buildJob`, `engineState`).
 
 ## How a job runs
@@ -14,13 +15,21 @@ the kernel builds the job in `kernel/src/sandbox.ts` (`buildJob`, `engineState`)
   effort its `reasoning_effort:` (`-c model_reasoning_effort`). The gateway forces Zero Data Retention routing and records
   and caps usage.
 - **Off:** ChatGPT connectors, browser and computer use, image generation, memories, hooks and plugins.
-- **Events.** `--json` events become engine events (session id from `thread.started`, usage, messages, plan, tool calls);
-  `-o` gives the final message.
+- **Events.** App-server notifications become engine events: the thread id is the session, usage is the delta of the
+  thread's cumulative token count for this job's turns (a resumed thread replays its old total first), plus messages, plan
+  and tool calls. The job's last turn's last message is the final.
+- **Comments steer the running job** (`live_input: true`). A comment on the task while a turn runs goes in as `turn/steer`
+  (read at the turn's next model request; a running tool call finishes first); one that arrives as a turn ends starts the
+  next turn, and the earlier turn's words are posted as a reply. The job ends when a turn completes with no comment waiting.
+  A stop or timeout (SIGTERM) interrupts the turn and keeps the comments Codex never took in `pending.json` in the Codex
+  home, which the task's next job sends first.
+- **Pinned protocol.** app-server is experimental and changed between Codex releases; the engine is built against the
+  version `services/computer/images/agent-base/Dockerfile` pins, and a bump checks it against the regenerated schema.
 
 ## Codex home, instructions, skills
 
-`CODEX_HOME` is per task (`state: task`), so no task reads another's transcripts, and `exec resume` finds the task's
-sessions. Before every run the kernel removes `AGENTS.md`, `AGENTS.override.md`, `skills`, `config.toml`, `auth.json`,
+`CODEX_HOME` is per task (`state: task`), so no task reads another's transcripts, and `thread/resume` finds the task's
+threads. Before every run the kernel removes `AGENTS.md`, `AGENTS.override.md`, `skills`, `config.toml`, `auth.json`,
 `hooks.json`, `rules`, `plugins` and `.agents` (the module's `reset`), then places the agent's compiled handbook as
 `AGENTS.md` and its module skills as `skills/<name>` (regular files only, read-only), so no run leaves instructions or
 skills for a later one. The handbook is the one for the job's kind of run (`config/handbooks/<id>.<task|routine|heartbeat>.md`,

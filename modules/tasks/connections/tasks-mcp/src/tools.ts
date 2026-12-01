@@ -1489,7 +1489,7 @@ const TOOLS: Record<string, Tool> = {
     },
   },
   task_update: {
-    description: "Update a Paperclip task's title, description, priority or project (e.g. refresh today's brief). The source markers are preserved.",
+    description: "Update a Paperclip task's title, description, priority, project or labels (e.g. refresh today's brief). The source markers are preserved.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1498,17 +1498,20 @@ const TOOLS: Record<string, Tool> = {
         description: { type: "string" },
         priority: { type: "string", enum: PRIORITIES },
         project: PROJECT_INPUT,
+        labels: { type: "array", items: { type: "string" }, description: "replace the task's labels with these label names" },
       },
       required: ["issue"],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    run: async ({ issue, title, description, priority, project }: Args) => {
+    run: async ({ issue, title, description, priority, project, labels }: Args) => {
       const body: Args = {};
       let current;
       if (title) body.title = String(title).slice(0, 200);
       if (typeof project === "string" && project.trim()) body.project = project.trim();
       if (priority && PRIORITIES.includes(priority)) body.priority = priority;
+      // A replace, not a merge: an empty array clears every label, and an omitted `labels` leaves them alone.
+      if (labels !== undefined) body.labelIds = await labelIds([...new Set((labels as Json[]).map(String))]);
       if (description !== undefined) {
         current = await api("GET", `/api/issues/${issueRef(issue)}`);
         const markers = String(current.description ?? "").match(/<!-- (?:merged-)?source:[^>]*-->/g) ?? [];
@@ -1928,7 +1931,7 @@ function libraryOf(rows: Json[], query = "", id = ""): Json {
 
 Object.assign(TOOLS, {
   fleet_status: {
-    description: "Read-only fleet overview: every agent (status, last run, open tasks), every routine (status, next/last run) and stuck tasks (in_progress/blocked and untouched for over 24h, with assignee). `summary` is the compact fleet report for the window: shipped (tasks done, changes landed), failed (failed outcomes, failed runs), waiting (owner cards, blocked tasks) and spend (yesterday against the 7-day average, top 3 agents), each entry with its board link. The reply is always whole JSON: when it is long, the lists are cut from their tails, `truncated` names each cut (`path: kept of total`) and `continues` holds the `cursor` that pages each cut list's dropped rows, whole rows at a time.",
+    description: "Read-only fleet overview: every agent (status, last run, open tasks), every routine (status, next/last run) and stuck tasks (in_progress/blocked and untouched for over 24h, with assignee). `summary` is the compact fleet report for the window: shipped (tasks done, changes landed), failed (failed outcomes, failed runs), waiting (owner cards) and blocked (tasks blocked elsewhere) and spend (yesterday against the 7-day average, top 3 agents), each entry with its board link. The reply is always whole JSON: when it is long, the lists are cut from their tails, `truncated` names each cut (`path: kept of total`) and `continues` holds the `cursor` that pages each cut list's dropped rows, whole rows at a time.",
     inputSchema: { type: "object", properties: { window: { type: "string", enum: ["24h", "7d"], description: "the summary's window; default 24h; keep it the same when you page with `cursor`" }, full: { type: "boolean", description: "the whole reply (up to 24k characters; the default is cut to about 4k, `truncated` says what) and, when this run read the same status before, the whole one again" }, cursor: { type: "string", description: "a `continues` cursor from a cut reply (or a page's `more`): that list's next page, about 4k characters of whole rows, `more` naming the cursor after, and none when it is the end" } }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async ({ window, full, cursor }: Args = {}) => typeof cursor === "string" && cursor

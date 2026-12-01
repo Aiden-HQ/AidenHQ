@@ -242,7 +242,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
   }
 
   /**
-   * A session's finished turns (its job never ends, so never posts a final): each turn's last words are its reply on the task,
+   * A run's finished turns before its last (a session's job never ends, so never posts a final): each turn's last words are its reply on the task,
    * posted once through the same kernel post as any outcome. NO_REPLY is a turn with nothing to say. A refused post (4xx) is
    * logged and not tried again; a transient one is thrown, so the job is followed again (and an ended one not acknowledged).
    */
@@ -251,7 +251,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
       if (q("SELECT 1 FROM turns WHERE job = ? AND turn = ?").get(v.id, r.id)) continue;
       try {
         const o = outcome({ final: r.text });
-        if (o) await kernel.post(v.id, { ...o, kind: "reply", turn: r.id });
+        if (o) await kernel.post(v.id, { ...o, kind: "reply", turn: r.id, ...(typeof r.start === "number" ? { turn_start: r.start } : {}), ...(r.reads?.length ? { turn_reads: r.reads } : {}) });
       } catch (e) {
         if (!permanent(e)) throw e;   // the next tick (a live session) or the ended job's backoff tries it again, and the job is not acknowledged meanwhile
         log("turn reply refused", { job: v.id, task: v.task, err: (e as Error).message.slice(0, 200) });
@@ -284,8 +284,10 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
           // A task moved to another agent while its run goes on (re-routed): the new assignee has its own wake, and this run's
           // reply would be refused, so it is stopped rather than left to run out its time.
           if ((cur.assigneeAgentId || v.profile === "session") && cur.assigneeAgentId !== v.agent) { q("INSERT OR REPLACE INTO stopped (job, why) VALUES (?, ?)").run(v.id, MOVED); await kernel.stop(v.id); log(cur.assigneeAgentId ? "task moved while running: run stopped" : "session stopped: its task was handed back (no agent assignee)", { job: v.id, task: v.task, to: cur.assigneeAgentId }); continue; }
-          // A session waits for days with no steps by design: never judged on progress; its finished turns are its replies.
-          if (v.profile === "session") { await turnReplies(v); continue; }
+          // A run's finished turns (a session's, or a run a comment steered into another turn) are its replies. A session waits
+          // for days with no steps by design: never judged on progress.
+          await turnReplies(v);
+          if (v.profile === "session") continue;
           // A run that stops making progress is stopped here (progress.ts); the kernel keeps only the hard deadline.
           const judge = judges.get(v.id) ?? judges.set(v.id, progressTracker()).get(v.id)!;
           judge.add(v.progress?.steps);
@@ -294,7 +296,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
           continue;
         }
         judges.delete(v.id);
-        if (v.profile === "session") await turnReplies(v);
+        await turnReplies(v);
         const stopped = (q("SELECT why FROM stopped WHERE job = ?").get(v.id) as { why: string } | undefined)?.why;
         // A run stopped because its task moved has nothing to say or report: the task's new agent answers it.
         if (stopped === MOVED) { await kernel.ack(v.id); q("DELETE FROM stopped WHERE job = ?").run(v.id); q("DELETE FROM turns WHERE job = ?").run(v.id); log("job ended: its task had moved", { job: v.id, task: v.task }); continue; }
@@ -334,7 +336,10 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
         // swallows that refusal below. Only the batch summary is still said, and that wakes the parent, never the child.
         const closed = CLOSED.has(String(task0.status));
         // A session its machinery ended (SIGTERM: a stop or a box replaced) that isn't resumed (its task is parked, blocked or closed) did not fail: nothing is posted for it (report still reads its outcome for a blocked task).
-        if (o && !closed && !interrupted(v)) await kernel.post(v.id, o);
+        // A reply carries the last turn's routing (its start, the comments it read), so the relay answers the words it did: for a
+        // session and a run a comment steered into one, `o` is the final's own words.
+        const turn = o?.kind === "reply" ? v.progress?.finalTurn : undefined;
+        if (o && !closed && !interrupted(v)) await kernel.post(v.id, { ...o, ...(typeof turn?.start === "number" ? { turn_start: turn.start } : {}), ...(turn?.reads?.length ? { turn_reads: turn.reads } : {}) });
         const task = task0;
         if (closed) await batch(task, v);
         else { const said = interrupted(v) ? undefined : o; await report(task, v, said?.kind === "notice" ? said.body : undefined, said?.body); }   // a machinery stop is never a blocked task's reason

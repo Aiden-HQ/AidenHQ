@@ -27,6 +27,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && dpkg --compare-versions "${fv:-0}" ge 7:9.1 \
       || { echo "ffmpeg: ${fv:-not installed}, need >= 7:9.1" >&2; exit 1; } \
     && rm -rf /var/lib/apt/lists/*
+# engine-codex drives `codex app-server`, an experimental protocol that changes between releases: a bump regenerates its schema
+# (`codex app-server generate-json-schema`) and checks modules/engine-codex/src against it.
 RUN npm i -g @openai/codex@0.166.0 && npm cache clean --force
 # gh in every box, exactly as in a session: the real gh (/usr/bin/gh: 2.105.0, the checksummed release .deb ops/vm/setup.sh
 # installs on the host), and ahead of it on PATH (/opt/aidenhq/bin) the wrapper that hands it the job's one-hour, repo-narrowed

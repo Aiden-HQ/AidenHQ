@@ -28,6 +28,9 @@ An issue carrying one of the repo's `protected_labels` stays open: under `close`
 - **Cost** is what the fix adds to maintain for good: lines, new interfaces, breaking changes.
 - **The fix is ours to choose.** The reporter's patch is a claim about the cause. Read the code, pick the best fix
   yourself, and state the requirement as the behaviour the product should have.
+- **Ownership** is the repo's code. On the product repo that is everything in it: the kernel, and the official modules'
+  code, handbooks and skills and the shared sections. A defect there is never another project's or a module release's;
+  it takes the verdict its impact and cost give.
 
 ## Fix it, or wait for a decision
 

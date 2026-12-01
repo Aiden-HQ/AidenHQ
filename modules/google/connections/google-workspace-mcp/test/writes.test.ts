@@ -49,7 +49,7 @@ describe("module.yaml: the write tools are reviewed records", () => {
   const yaml = readFileSync(join(import.meta.dirname, "../../../module.yaml"), "utf8");
   const list = (tag: string) => (new RegExp(`^\\s+${tag}: \\[([^\\]]*)\\]`, "m").exec(yaml)?.[1] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   it("tags every calendar, Gmail, Docs, Sheets and Slides write destructive, and only gmail_label unreviewed", () => {
-    expect(list("destructive").sort()).toEqual(["calendar_create_event", "calendar_delete_event", "calendar_respond", "calendar_update_event", "docs_write", "gmail_draft", "gmail_label", "gmail_send", "sheets_write", "slides_write"]);
+    expect(list("destructive").sort()).toEqual(["calendar_create_event", "calendar_delete_event", "calendar_respond", "calendar_update_event", "docs_write", "gmail_draft", "gmail_label", "gmail_send", "sheets_share", "sheets_write", "slides_write"]);
     expect(list("unreviewed")).toEqual(["gmail_label"]);
     expect(list("write")).toEqual([]);
   });
@@ -314,6 +314,36 @@ describe("Docs, Sheets and Slides writes", () => {
     expect(g.calls.at(-1)!.url.searchParams.get("valueInputOption")).toBe("RAW");
   });
 
+  it("sheets create with tabs sends every title in one spreadsheets.create, values land in the first, and the titles come back", async () => {
+    const g = google({ "POST /v4/spreadsheets": { spreadsheetId: "S2", sheets: [{ properties: { title: "Alpha" } }, { properties: { title: "Beta" } }] }, "PUT /v4/spreadsheets/S2/values/'Alpha'!A1%3AB1": { updatedRange: "Alpha!A1:B1" } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    const made = await ws.sheetsWrite({ op: "create", title: "Teams", tabs: ["Alpha", "Beta"], values: [["a", "b"]] });
+
+    const posts = g.calls.filter((c) => c.method === "POST");
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.url.pathname).toBe("/v4/spreadsheets");
+    expect(posts[0]!.body).toEqual({ properties: { title: "Teams" }, sheets: [{ properties: { title: "Alpha" } }, { properties: { title: "Beta" } }] });
+    expect(made).toMatchObject({ id: "S2", tabs: ["Alpha", "Beta"], updated_range: "Alpha!A1:B1" });
+    const fill = g.calls.filter((c) => c.method === "PUT");
+    expect(fill).toHaveLength(1);
+    expect(fill[0]!.url.searchParams.get("valueInputOption")).toBe("RAW");
+
+    g.calls.length = 0;
+    await ws.sheetsWrite({ op: "create", title: "Empty", tabs: ["One", "Two"] });
+    expect(g.calls.map((c) => c.method)).toEqual(["POST"]);
+    expect(g.calls[0]!.body).toEqual({ properties: { title: "Empty" }, sheets: [{ properties: { title: "One" } }, { properties: { title: "Two" } }] });
+  });
+
+  it("sheets create refuses an empty or duplicate tab title before calling Google", async () => {
+    const g = google({ "POST /v4/spreadsheets": { spreadsheetId: "S1", sheets: [{ properties: { title: "A" } }] } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    await expect(ws.sheetsWrite({ op: "create", title: "x", tabs: ["A", " "] })).rejects.toThrow(/must not be empty/);
+    await expect(ws.sheetsWrite({ op: "create", title: "x", tabs: ["Alpha", "alpha"] })).rejects.toThrow(/given twice/);
+    expect(g.calls).toEqual([]);
+  });
+
   it("slides: a new deck gets one Title and body slide per entry and loses its empty first slide; a theme without the layout is refused", async () => {
     const layouts = [{ layoutProperties: { name: "TITLE_AND_BODY" } }];
     const g = google({ "POST /v1/presentations": { presentationId: "P1", slides: [{ objectId: "blank" }], layouts }, "POST /v1/presentations/P1:batchUpdate": {}, "GET /v1/presentations/P2": { presentationId: "P2", layouts: [{ layoutProperties: { name: "BLANK" } }] } });
@@ -343,12 +373,166 @@ describe("Docs, Sheets and Slides writes", () => {
     expect(readNeed(toolFailure(err))).toMatchObject({ cause: "expired" });
   });
 
+  it("sheets_share grants one Drive permission per email, quietly and with shared-drive support, and answers each", async () => {
+    const g = google({ "POST /drive/v3/files/S1/permissions": { id: "p1", role: "writer" } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    const out = await ws.sheetsShare({ file: "https://docs.google.com/spreadsheets/d/S1/edit", role: "writer", type: "user", emails: ["dana@example.com", "lee@example.com"] });
+
+    expect(out).toMatchObject({ id: "S1", url: "https://drive.google.com/file/d/S1/view", permissions: [{ email: "dana@example.com", role: "writer", permission_id: "p1" }, { email: "lee@example.com", role: "writer", permission_id: "p1" }] });
+    expect(g.calls).toHaveLength(2);
+    for (const c of g.calls) {
+      expect(c.method).toBe("POST");
+      expect(c.url.pathname).toBe("/drive/v3/files/S1/permissions");
+      expect(c.url.searchParams.get("sendNotificationEmail")).toBe("false");
+      expect(c.url.searchParams.get("supportsAllDrives")).toBe("true");
+    }
+    expect(g.calls[0]!.body).toEqual({ role: "writer", type: "user", emailAddress: "dana@example.com" });
+    expect(g.calls[1]!.body).toEqual({ role: "writer", type: "user", emailAddress: "lee@example.com" });
+
+    g.calls.length = 0;
+    await ws.sheetsShare({ file: "S1", role: "reader", type: "domain", domain: "example.com" });
+    expect(g.calls[0]!.body).toEqual({ role: "reader", type: "domain", domain: "example.com" });
+    // Drive refuses sendNotificationEmail on a domain or anyone permission: it is sent for user and group only.
+    expect(g.calls[0]!.url.searchParams.get("sendNotificationEmail")).toBeNull();
+    expect(g.calls[0]!.url.searchParams.get("supportsAllDrives")).toBe("true");
+  });
+
+  it("sheets_share reports a grant that landed before a later one failed, so the caller can undo it", async () => {
+    let posts = 0;
+    const half = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      posts += 1;
+      if (posts === 1) return Response.json({ id: "p1", role: "writer" });
+      return Response.json({ error: { message: "Quota exceeded" } }, { status: 429 });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", half);
+
+    const err = await ws.sheetsShare({ file: "S1", role: "writer", type: "user", emails: ["dana@example.com", "lee@example.com"] }).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(String(err.message)).toContain("Quota exceeded");
+    expect(String(err.message)).toContain("dana@example.com");
+    expect(String(err.message)).not.toContain("lee@example.com");
+    // The answer an agent sees is cut at 300 characters: the grant that landed has to survive that cut, not just the raw message.
+    const seen = JSON.parse((toolFailure(err).content[0] as { text: string }).text).detail as string;
+    expect(seen.length).toBeLessThanOrEqual(300);
+    expect(seen).toContain("dana@example.com");
+  });
+
+  it("sheets_share reads back a grant whose answer was cut off, and reports it as landed rather than unshared", async () => {
+    let posts = 0;
+    const cut = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if ((init?.method ?? "GET") === "POST") {
+        posts += 1;
+        // The first grant is created but its answer never arrives.
+        if (posts === 1) throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+        return Response.json({ id: "p2", role: "writer" }, { status: 200 });
+      }
+      return Response.json({ permissions: [{ id: "p1", type: "user", role: "writer", emailAddress: "Dana@Example.com" }] });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", cut);
+
+    const out = await ws.sheetsShare({ file: "S1", role: "writer", type: "user", emails: ["dana@example.com", "lee@example.com"] });
+    // The timed-out grant is in the answer (matched case-insensitively), and the second one still goes out.
+    expect(out).toMatchObject({ permissions: [{ email: "dana@example.com", role: "writer", permission_id: "p1" }, { email: "lee@example.com", role: "writer", permission_id: "p2" }] });
+    expect(posts).toBe(2);
+  });
+
+  it("sheets_share says an unanswered grant's outcome is unknown, never that it was not shared", async () => {
+    const cut = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if ((init?.method ?? "GET") === "POST") throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+      return Response.json({ permissions: [] });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", cut);
+
+    const err = await ws.sheetsShare({ file: "S1", role: "writer", type: "user", emails: ["dana@example.com"] }).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(String(err.message)).toContain("dana@example.com: outcome unknown");
+    expect(String(err.message)).not.toContain("Nothing was shared");
+    // The 300-character answer an agent sees keeps the unknown target, the one thing it must not misread.
+    const seen = JSON.parse((toolFailure(err).content[0] as { text: string }).text).detail as string;
+    expect(seen).toContain("dana@example.com: outcome unknown");
+  });
+
+  it("sheets_share reports a removal whose answer was cut off as removed once the file no longer grants it", async () => {
+    let deletes = 0;
+    const cut = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if ((init?.method ?? "GET") === "DELETE") {
+        deletes += 1;
+        throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+      }
+      // The delete landed: the permission is gone on the read that follows.
+      return Response.json({ permissions: deletes ? [] : [{ id: "p1", type: "user", role: "writer", emailAddress: "dana@example.com" }] });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", cut);
+
+    expect(await ws.sheetsShare({ file: "S1", role: "none", type: "user", emails: ["dana@example.com"] })).toMatchObject({ removed: [{ email: "dana@example.com", permission_id: "p1" }] });
+  });
+
+  it("sheets_share keeps a refused sign-in's reconnect answer, with whatever landed named in it", async () => {
+    let posts = 0;
+    const dead = (async (input: string | URL) => {
+      if (new URL(String(input)).hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      posts += 1;
+      if (posts === 1) return Response.json({ id: "p1", role: "reader" });
+      return Response.json({ error: { message: "invalid_grant", status: "UNAUTHENTICATED" } }, { status: 401 });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", dead);
+
+    const err = await ws.sheetsShare({ file: "S1", role: "reader", type: "user", emails: ["dana@example.com", "lee@example.com"] }).catch((e) => e);
+    expect(readNeed(toolFailure(err))).toMatchObject({ cause: "expired" });
+    expect(String(err.message)).toContain("dana@example.com");
+  });
+
+  it("sheets_share on a file the app did not create answers Google's refusal in words, not a crash", async () => {
+    const deny = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      return Response.json({ error: { message: "The user does not have sufficient permissions for this file." } }, { status: 403 });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", deny);
+
+    const err = await ws.sheetsShare({ file: "S9", role: "reader", type: "user", emails: ["dana@example.com"] }).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(String(err.message)).toMatch(/drive\.file/);
+    expect(String(err.message)).toContain("S9");
+    expect(toolFailure(err)).toMatchObject({ isError: true });
+    expect(JSON.parse((toolFailure(err).content[0] as { text: string }).text).error).toBe("google_api_error");
+  });
+
+  it("sheets_share removes a member's permission by role none (or op remove), listing permissions first", async () => {
+    const g = google({
+      "GET /drive/v3/files/S1/permissions": { permissions: [{ id: "owner", type: "user", role: "owner", emailAddress: "me@work.com" }, { id: "p1", type: "user", role: "writer", emailAddress: "Dana@Example.com" }, { id: "p2", type: "domain", role: "reader", domain: "example.com" }] },
+      "DELETE /drive/v3/files/S1/permissions/p1": null,
+      "DELETE /drive/v3/files/S1/permissions/p2": null,
+    });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    expect(await ws.sheetsShare({ file: "S1", role: "none", type: "user", emails: ["dana@example.com", "gone@example.com"] })).toMatchObject({ removed: [{ email: "Dana@Example.com", role: "writer", permission_id: "p1" }], not_found: ["gone@example.com"] });
+    expect(g.calls[0]!.method).toBe("GET");
+    expect(g.calls[0]!.url.pathname).toBe("/drive/v3/files/S1/permissions");
+    expect(g.calls[0]!.url.searchParams.get("fields")).toBe("nextPageToken,permissions(id,emailAddress,role,type,domain)");
+    expect(g.calls.at(-1)).toMatchObject({ method: "DELETE" });
+    expect(g.calls.at(-1)!.url.pathname).toBe("/drive/v3/files/S1/permissions/p1");
+
+    g.calls.length = 0;
+    expect(await ws.sheetsShare({ file: "S1", op: "remove", type: "domain", domain: "EXAMPLE.com" })).toMatchObject({ removed: [{ domain: "example.com", permission_id: "p2" }] });
+    expect(g.calls.at(-1)!.url.pathname).toBe("/drive/v3/files/S1/permissions/p2");
+  });
+
   it("an account signed in before these scopes answers needs_owner scope naming the capability, without calling Google", async () => {
     const g = google({});
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
     const err = await ws.docsWrite({ op: "create", title: "x", markdown: "x" }, "me@side.io").catch((e) => e);
     expect(readNeed(toolFailure(err))).toMatchObject({ cause: "scope", scope: "drive.file", account: "me@side.io" });
-    expect(String(err.message)).toContain("creating Google Docs");
+    expect(String(err.message)).toContain("creating and sharing Google files");
     const err2 = await ws.sheetsWrite({ op: "create", title: "x" }, "me@side.io").catch((e) => e);
     expect(readNeed(toolFailure(err2))).toMatchObject({ cause: "scope", scope: "spreadsheets" });
     expect(String(err2.message)).toContain("writing Google Sheets");
@@ -365,6 +549,50 @@ describe("Docs, Sheets and Slides writes", () => {
     const res = await client.callTool({ name: "docs_write", arguments: { change: { op: "create", title: "x", markdown: "x" } } });
     expect(res.isError).toBe(true);
     expect(JSON.stringify(res.content)).toContain("not available in fixture mode");
+  });
+});
+
+describe("sheets_share and tabs over MCP", () => {
+  it("the tool list carries sheets_share, and its schema refuses a grant whose type has no matching target", async () => {
+    const g = google({ "POST /drive/v3/files/S1/permissions": { id: "p1", role: "reader" } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    const server = new McpServer({ name: "t", version: "0" });
+    registerWrites(server, <A,>(_name: string, fn: (w: MultiWorkspace, a: A) => Promise<unknown>) => async (a: A) => {
+      try {
+        return { content: [{ type: "text" as const, text: JSON.stringify(await fn(ws, a)) }] };
+      } catch (e) {
+        return { isError: true, content: [{ type: "text" as const, text: JSON.stringify({ error: (e as Error).message }) }] };
+      }
+    });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    const client = new Client({ name: "agent", version: "0" });
+    await client.connect(ct);
+
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    expect(names).toContain("sheets_share");
+
+    const ok = JSON.parse(((await client.callTool({ name: "sheets_share", arguments: { file: "S1", role: "reader", type: "user", emails: ["dana@example.com"] } })).content as { text: string }[])[0]!.text);
+    expect(ok).toMatchObject({ id: "S1", permissions: [{ email: "dana@example.com", role: "reader" }] });
+    expect(g.calls.at(-1)!.body).toEqual({ role: "reader", type: "user", emailAddress: "dana@example.com" });
+
+    const before = g.calls.length;
+    for (const args of [
+      { file: "S1", role: "reader", type: "user" },
+      { file: "S1", role: "reader", type: "domain", domain: "example.com", emails: ["dana@example.com"] },
+      { file: "S1", type: "user", emails: ["dana@example.com"] },
+      { file: "S1", role: "reader", type: "anyone", domain: "example.com" },
+      { file: "S1", role: "reader" },
+    ]) {
+      const bad = await client.callTool({ name: "sheets_share", arguments: args });
+      expect(bad.isError).toBe(true);
+    }
+    expect(JSON.stringify((await client.callTool({ name: "sheets_share", arguments: { file: "S1", role: "reader", type: "user" } })).content)).toMatch(/emails/);
+    expect(g.calls).toHaveLength(before);
+
+    const sheet = await client.callTool({ name: "sheets_write", arguments: { change: { op: "create", title: "x", tabs: ["a", "A"] } } });
+    expect(sheet.isError).toBe(true);
+    expect(JSON.stringify(sheet.content)).toMatch(/distinct/);
   });
 });
 
