@@ -30,7 +30,7 @@ behaves exactly as before. Code: `kernel/src/kube/`, `scripts/kube-render.ts`, `
   (before its restart), every non-static file is copied into the runtime Secret (`kernel/src/kube/secrets.ts`), awaited. A
   path's `/` is `__` in a key. Module pods mount their secret files as projected items of those Secrets. A board paste is
   written through: the runtime Secret is patched (awaited) and its `resourceVersion` is the save's version, which the module
-  restart stamps on the pod template; only then does the kernel's vault view hold it.
+  restart stamps on the pod template. The vault view takes the value first (so a sync can't put the old one back) and is put back if the API refuses.
 - **Runtime state.** A connector's saved tokens (`POST /v1/state/<name>`, the SDK's `saveState`) are KMS-encrypted Kubernetes
   Secrets: the kernel patches the key in the module's `aidenhq-state-<module>` Secret (awaited; a module the chart made no
   Secret for fails the save) and answers its `resourceVersion`. The module's `/state` is its volume folder (its non-secret

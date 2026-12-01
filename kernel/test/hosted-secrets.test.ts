@@ -2,7 +2,7 @@
 // Secret's resourceVersion, a module's state file becomes a link to its Secret's key, and its pod mounts that Secret inside /state.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { kubeSecretStore } from "../src/kube/secrets.ts";
@@ -51,33 +51,26 @@ test("a module's state is written through to its Secret, answers its resourceVer
   await assert.rejects(store.saveState("slack", "..x", "x"), /not a Secret key/);
 });
 
-test("a board paste is written through to the runtime Secret before the vault view holds it; ESO's keys stay out", async () => {
+test("a board paste is written through to the runtime Secret and the vault view; ESO's keys stay out", async () => {
   const dir = mkdtempSync(join(tmpdir(), "kube-store-"));
   const { kube, patches } = fakeKube(["runtime"]);
   const store = kubeSecretStore({ kube, namespace: "ns", runtimeSecret: "runtime", staticKeys: ["slack_client_secret"], secretsDir: dir, vault: vaultStore(dir) });
-  const p = store.saveSecret("openrouter_key", "sk-or-1");
-  assert.equal(existsSync(join(dir, "openrouter_key")), false, "not in the vault view before the API has it");
-  assert.deepEqual(await p, { version: "101" });
+  assert.deepEqual(await store.saveSecret("openrouter_key", "sk-or-1"), { version: "101" });
   assert.equal(readFileSync(join(dir, "openrouter_key"), "utf8"), "sk-or-1");
   assert.equal(patches.length, 1);
   await store.saveSecret("slack_client_secret", "static");
   assert.equal(patches.length, 1, "a static key is not written to the runtime Secret");
 });
 
-test("a write waits for another writer of the secrets, in any process (the lock folder beside the vault)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "kube-lock-"));
-  const vault = join(dir, "secrets");
-  mkdirSync(vault);
-  const { kube, patches } = fakeKube(["runtime"]);
-  mkdirSync(`${vault}.lock`);
-  const store = kubeSecretStore({ kube, namespace: "ns", runtimeSecret: "runtime", staticKeys: [], secretsDir: vault, vault: vaultStore(vault) });
-  const done = store.saveSecret("openrouter_key", "sk-or-2");
-  await new Promise((r) => setTimeout(r, 120));
-  assert.equal(patches.length, 0, "held back while another writer has the lock");
-  rmSync(`${vault}.lock`, { recursive: true });
-  await done;
-  assert.equal(patches.length, 1);
-  assert.equal(existsSync(`${vault}.lock`), false, "the lock is released");
+test("a refused paste leaves the vault view as it was", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kube-store-"));
+  writeFileSync(join(dir, "openrouter_key"), "sk-or-old");
+  const { kube } = fakeKube([]);
+  const store = kubeSecretStore({ kube, namespace: "ns", runtimeSecret: "runtime", staticKeys: [], secretsDir: dir, vault: vaultStore(dir) });
+  await assert.rejects(store.saveSecret("openrouter_key", "sk-or-new"), /403/);
+  assert.equal(readFileSync(join(dir, "openrouter_key"), "utf8"), "sk-or-old");
+  await assert.rejects(store.saveSecret("fresh_key", "x"), /403/);
+  assert.equal(existsSync(join(dir, "fresh_key")), false);
 });
 
 test("a pause's start can wait for the pods to be ready", async () => {
