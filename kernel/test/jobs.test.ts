@@ -423,6 +423,23 @@ test("a long run's failure line at the end of its log is the reason", () => {
   assert.equal(firstError(log), "codex failed: unexpected status 402 Payment Required");
 });
 
+test("a tail that starts inside a long JSON record never reports the record's text as the failure", () => {
+  const log = join(mkdtempSync(join(tmpdir(), "first-error-")), "job.log");
+  // The 64 KiB tail begins inside this record (it is longer than the tail and only the last line follows it), so its
+  // `error:` is text the run read, not the engine's own line.
+  const record = `{"type":"item.completed","tool":"read","text":"${"x".repeat(120_000)} error: no such file ${"y".repeat(10_000)}"}\n`;
+  writeFileSync(log, `${'{"type":"progress"}\n'.repeat(11_000)}${record}codex failed: unexpected status 402 Payment Required\n`);
+  assert.equal(firstError(log), "codex failed: unexpected status 402 Payment Required");
+});
+
+test("a head window that ends inside a long line never reports that fragment as the failure", () => {
+  const log = join(mkdtempSync(join(tmpdir(), "first-error-")), "job.log");
+  // The only line in the head is cut by the 256 KiB window: its `error:` is a fragment, and the whole line is text the run
+  // read. The engine's own line is the last one.
+  writeFileSync(log, `${'x'.repeat(300_000)} error: no such file\ncodex failed: unexpected status 402 Payment Required\n`);
+  assert.equal(firstError(log), "codex failed: unexpected status 402 Payment Required");
+});
+
 // A session turn's reply is queued unless the job commented on its own task during that turn (the control plane's
 // task.commented fact, by job id): adjacent turns are told apart, a comment on another task doesn't count, nor does one never
 // written (a pending comment records no fact).

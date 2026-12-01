@@ -232,7 +232,24 @@ async function makeRoom() {
   }
 }
 const newName = () => CFG.prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-const standing = new Standing({ jobs, boxes, docker, save: saveJobs, log, envDir: jobEnvDir, newName, jobState, retire, destroy, draining: () => draining });
+/**
+ * The superseded computer-image sweep (ops/prune-computer-images.sh) for a fresh retirement: the only path that frees a
+ * labelled image, taken under the host's apply lock (fd 8, as ops/security-sbom.sh does) so it never races an apply's build or
+ * its own sweep. An apply holding the lock already frees the image once it is good, so a busy lock skips this pass.
+ */
+const sweepImages = () =>
+  new Promise<void>((resolve) => {
+    const records = path.join(env("AIDENHQ_STATE_DIR", path.join(os.homedir(), ".local/state/aidenhq")), "local-builds");
+    mkdirSync(dataDir, { recursive: true });
+    const c = spawn("bash", ["-c", 'exec 8>>"$1" || exit 1; flock -n 8 || exit 75; exec bash "$2" "$3"', "sweep", path.join(dataDir, "apply.lock"), path.join(repo, "ops/prune-computer-images.sh"), records], { cwd: repo, stdio: "ignore" });
+    c.on("error", (e) => { log("computer-image sweep:", e.message); resolve(); });
+    c.on("close", (code) => {
+      if (code === 75) log("computer-image sweep skipped: an apply holds the lock and frees the image once it is good");
+      else if (code !== 0) log("computer-image sweep failed", code ?? "signal");
+      resolve();
+    });
+  });
+const standing = new Standing({ jobs, boxes, docker, save: saveJobs, log, envDir: jobEnvDir, newName, jobState, retire, destroy, sweepImages, draining: () => draining });
 
 async function progress({ agentId }: { agentId?: unknown }) {
   // Only a leased box runs a job; a parked one holds the last job's log.
