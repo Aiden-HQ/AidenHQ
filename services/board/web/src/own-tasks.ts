@@ -113,6 +113,12 @@ export function progressOf(c: WorkCard): string {
     if (a?.why === "card") return "Approval card ready";
     if (s.question) return `Asked you: ${s.question}`;
   }
+  // A blocker puts a task in Blocked whatever else it carries (a queued job outranks it as the primary reason): the row says
+  // what blocks it, as the board's card does, not the queued run.
+  if (laneOf(c) === "blocked" && s.blocker) {
+    const named = s.refs?.[s.blocker];
+    return named ? `Blocked by ${named}` : "Blocked";
+  }
   const w = stateWords(s);
   return cap(w.detail) || w.word;
 }

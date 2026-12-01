@@ -2,7 +2,7 @@
 // delegated groups follow the kernel's lanes.
 import { afterEach, describe, expect, it } from "bun:test";
 import { act } from "react";
-import { cardsOf, delegatedCount, delegatedOf, mineCount, mineOf, upcomingGroups, waitingOf } from "../../web/src/own-tasks";
+import { cardsOf, delegatedCount, delegatedOf, mineCount, mineOf, progressOf, upcomingGroups, waitingOf } from "../../web/src/own-tasks";
 import { answer, board, mountApp, settle, unmountApp } from "./app-fixture";
 import type { Card, WorkCard } from "../../web/src/types";
 
@@ -39,6 +39,12 @@ describe("tasks lists", () => {
   it("says who waits on the owner from Intake's title", () => {
     expect(waitingOf(c("x", "me", { title: "Reply to Priya: audit timeline", labels: [{ name: "needs-response", color: "" }] }))).toMatch(/^Priya is waiting for you · /);
     expect(waitingOf(c("y", "me"))).toBeUndefined();
+  });
+
+  it("names the blocker on a blocked row whose primary reason is a queued job", () => {
+    // The kernel keeps the queued job as the representative reason but still puts the task in Blocked: the row names the blocker.
+    const queuedBlocker = { ...c("8", "agent"), closedAt: null, state: { lane: "blocked", kind: "waiting", attention: [], reason: "job_queued", blocker: "task:9", since: "2026-11-26T07:00:00Z", refs: { "task:9": "WOR-9" } } } as unknown as WorkCard;
+    expect(progressOf(queuedBlocker)).toBe("Blocked by WOR-9");
   });
 });
 
