@@ -116,8 +116,9 @@ export function SetupPaths({ flow, board, org, reload, fail, restartFor, onSaved
   // event or scope, so only it leaves the install step done (no reinstall). The update is offered for either.
   const upToDate = status?.part === "advanced" && Boolean(status.current || status.redirectStale);
   // Offered whenever the saved bot's app isn't today's: a redirect-only difference, a changed manifest, and an app made outside
-  // the board (its tokens pasted here, so no record and no `part` at all, whose form takes its App ID).
-  const update = botSaved && !status?.current;
+  // the board (its tokens pasted here: the module answers with no record, `part: null`, and its form takes the App ID).
+  // No status at all is a failed read, never a stale app: the saved bot is shown as it is.
+  const update = botSaved && status !== null && !status.current;
   // A reinstall changes what Slack applies: events, scopes and the redirect list together. A redirect-only change needs no reinstall.
   const botEventsChange = update && !status?.redirectStale;
   const addTo = !orgSigns && status?.part === "basic" && status.app_id ? status.app_id : undefined;

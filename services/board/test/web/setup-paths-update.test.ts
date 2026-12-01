@@ -58,6 +58,16 @@ describe("the Slack bot step", () => {
     expect(el.textContent).not.toContain("Your app is made");
   });
 
+  it("shows a working bot as it is when the module's status read failed (null, not stale)", async () => {
+    const f = flow({ app_id: null, part: null, current: false, url: null });
+    const el = await mount({ ...f, app: { ...f.app!, status: null } });
+    // A null status is a failed read: the app step is not reopened for an update the owner never asked for, and the saved
+    // tokens still read as saved.
+    expect(el.textContent).not.toContain("Update your bot app");
+    const app = [...document.querySelectorAll(".setup-step")].find((x) => (x.textContent ?? "").includes("Your Slack app"))!;
+    expect(app.className).toContain("done");
+  });
+
   it("keeps the update form for a bot made outside the board, with no app record", async () => {
     const el = await mount(flow({ app_id: null, part: null, current: false, url: null }));
     expect(el.textContent).toContain("Update your bot app");
