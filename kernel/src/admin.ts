@@ -68,11 +68,14 @@ type Deps = {
   /** Release updates (updates.ts): what the updater recorded, and Update now (an admin's tap) for the release it shows. */
   updates?: { view: () => UpdateState; requestNow: (release: string, by: string) => string; requestPin: (by: string) => Promise<string> };
   log?: (msg: string, f?: Record<string, unknown>) => void;
+  /** Hosted readiness for GET /readyz (kube/apply.ts); none: up is ready. */
+  ready?: () => boolean;
 };
 
 /** What the listener serves: the router dispatches from this table and scripts/lean/contract-lock.ts reads it. */
 export const ROUTES = [
   { method: "GET", path: "/healthz", auth: "none" },
+  { method: "GET", path: "/readyz", auth: "none" },
   { method: "GET", path: "/setup", auth: "setup-token" },
   { method: "POST", path: "/setup", auth: "origin+setup-token" },
   { method: "GET", path: "/auth/sign-in", auth: "none" },
@@ -353,6 +356,8 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
     const host = String(req.headers.host ?? "").toLowerCase();
     try {
       if (url.pathname === "/healthz") return void res.writeHead(200, { "content-type": "text/plain" }).end("ok");
+      // Hosted readiness (kube/apply.ts ready): 503 until the first start's setup and a good apply; self-hosted: up is ready.
+      if (url.pathname === "/readyz") return void (d.ready?.() ?? true ? res.writeHead(200, { "content-type": "text/plain" }).end("ready") : res.writeHead(503, { "content-type": "text/plain" }).end("starting"));
       if (!d.hosts().includes(host)) throw new Refusal(421, "unknown host");
       // A page a browser opens at 127.0.0.1 moves to localhost (the sign-in's own origin); the cookie hop across the two dead-ends
       // otherwise. Only a browser navigation moves: health checks and probes on 127.0.0.1 get their answer.

@@ -1,0 +1,103 @@
+# The kernel: the model gateway, the tool proxy, the jobs, and the apply that runs every module service (scripts/hosted-apply.ts).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kernel
+  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: {{- include "aidenhq.selector" (list .Release.Name "kernel") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 8 }}
+    spec:
+      serviceAccountName: aidenhq-kernel
+      enableServiceLinks: false
+      securityContext: { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      # A drain lets model calls in flight finish (kernel main.ts DRAIN_MS).
+      terminationGracePeriodSeconds: 300
+      containers:
+        - name: kernel
+          image: "{{ required "image.repository" .Values.image.repository }}{{ if hasPrefix "sha256:" .Values.image.tag }}@{{ else }}:{{ end }}{{ required "image.tag" .Values.image.tag }}"
+          env:
+            - { name: AIDENHQ_RUNTIME, value: kubernetes }
+            - { name: AIDENHQ_NAMESPACE, value: {{ .Release.Namespace | quote }} }
+            - { name: AIDENHQ_INSTANCE, value: {{ .Release.Name | quote }} }
+            - { name: AIDENHQ_JOBS_NAMESPACE, value: {{ .Values.jobs.namespace | quote }} }
+            - { name: AIDENHQ_JOBS_RUNTIME_CLASS, value: {{ .Values.jobs.runtimeClassName | quote }} }
+            - { name: AIDENHQ_JOBS_NODE_SELECTOR, value: {{ .Values.jobs.nodeSelector | toJson | quote }} }
+            - { name: AIDENHQ_JOBS_TOLERATIONS, value: {{ .Values.jobs.tolerations | toJson | quote }} }
+            - { name: AIDENHQ_KUBE_LABELS, value: {{ .Values.extraLabels | toJson | quote }} }
+            - { name: AIDENHQ_IMAGES, value: {{ .Values.images | toJson | quote }} }
+            - { name: AIDENHQ_RESERVED, value: {{ .Values.reserved | toJson | quote }} }
+            - { name: AIDENHQ_BOX_URL, value: "http://kernel.{{ .Release.Namespace }}.svc:8200" }
+            - { name: AIDENHQ_PAUSED, value: {{ ternary "1" "" .Values.paused | quote }} }
+            - { name: AIDENHQ_METRICS_LISTEN, value: "0.0.0.0:9464" }
+            - { name: AIDENHQ_SECRETS_DIR, value: /run/aidenhq/secrets }
+            - { name: AIDENHQ_STATIC_SECRET, value: {{ .Values.secrets.static | quote }} }
+            - { name: AIDENHQ_STATIC_KEYS, value: {{ .Values.secrets.staticKeys | toJson | quote }} }
+            - { name: AIDENHQ_RUNTIME_SECRET, value: {{ .Values.secrets.runtime | quote }} }
+            - { name: AIDENHQ_CLAIM, value: data }
+            - { name: AIDENHQ_VOLUME, value: /data }
+            - { name: HOME, value: /data/home }
+            - { name: AIDENHQ_STATE_DIR, value: /data/state }
+            - { name: AIDENHQ_INSTANCE_DIR, value: /data/instance }
+            - { name: AIDENHQ_INSTANCE_REMOTE, value: /data/instance.git }
+            - { name: AIDENHQ_INSTANCE_REPO, value: local/aidenhq-instance }
+            - { name: AIDENHQ_SOURCES_DIR, value: /data/cache/sources }
+            - { name: PAPERCLIP_URL, value: "http://paperclip:3100" }
+            - { name: AIDENHQ_KERNEL_BACKPLANE, value: "0.0.0.0:3130" }
+            - { name: AIDENHQ_GATEWAY_LISTEN, value: "0.0.0.0:8201" }
+            - { name: AIDENHQ_GATEWAY_CI_LISTEN, value: "" }
+            - { name: AIDENHQ_KERNEL_ADMIN, value: "0.0.0.0:3120" }
+            - { name: AIDENHQ_KERNEL_SIGNIN, value: "0.0.0.0:3129" }
+            - { name: AIDENHQ_BOX_LISTEN, value: "0.0.0.0:8200" }
+            - { name: AIDENHQ_ADMIN_HOSTS, value: "{{ .Values.domain }},kernel:3120,localhost:3120" }
+            - { name: AIDENHQ_ADMIN_URL, value: "https://{{ .Values.domain }}" }
+            - { name: AIDENHQ_BOOTSTRAP_SETTINGS, value: {{ merge (dict "owner_email" .Values.owner.email) .Values.bootstrap.settings | toJson | quote }} }
+          ports:
+            - { name: admin, containerPort: 3120 }
+            - { name: signin, containerPort: 3129 }
+            - { name: backplane, containerPort: 3130 }
+            - { name: box, containerPort: 8200 }
+            - { name: gateway, containerPort: 8201 }
+            - { name: metrics, containerPort: 9464 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: admin }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: {{ .Values.resources.kernel.cpu }}, memory: {{ .Values.resources.kernel.memory }} }
+            limits: { memory: {{ .Values.resources.kernel.memory }} }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: vault, mountPath: /run/aidenhq/secrets }
+            - { name: static, mountPath: /run/aidenhq/static, readOnly: true }
+            - { name: runtime, mountPath: /run/aidenhq/runtime, readOnly: true }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: data }
+        # The vault folder the kernel, compile and setup read and write (kernel/src/kube/secrets.ts): memory only.
+        - name: vault
+          emptyDir: { medium: Memory, sizeLimit: 64Mi }
+        - name: static
+          secret: { secretName: {{ .Values.secrets.static }}, optional: true }
+        - name: runtime
+          secret: { secretName: {{ .Values.secrets.runtime }}, optional: true }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kernel
+  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+spec:
+  selector: {{- include "aidenhq.selector" (list .Release.Name "kernel") | nindent 4 }}
+  ports:
+    - { name: admin, port: 3120, targetPort: admin }
+    - { name: signin, port: 3129, targetPort: signin }
+    - { name: backplane, port: 3130, targetPort: backplane }
+    - { name: box, port: 8200, targetPort: box }
+    - { name: gateway, port: 8201, targetPort: gateway }
+    - { name: metrics, port: 9464, targetPort: metrics }

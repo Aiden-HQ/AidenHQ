@@ -7,6 +7,9 @@ import { kubeClient } from "./client.ts";
 import { kubeComputers } from "./computers.ts";
 import { createFiles } from "./files.ts";
 import { clusterFromEnv } from "./job.ts";
+import { kubeRestart } from "./apply.ts";
+import { bootstrap } from "./bootstrap.ts";
+import { syncRuntime } from "./secrets.ts";
 
 export const hostedRuntime = (env: (k: string) => string | undefined) => env("AIDENHQ_RUNTIME") === "kubernetes";
 
@@ -20,6 +23,16 @@ export function createHosted({ env, sandbox, secret, whoami, privileged, log }: 
   const kube = kubeClient();
   const computers = kubeComputers({ cluster, kube, cfg: sandbox, secret, log });
   const files = createFiles({ secret: () => secret("gateway_job_secret"), runsDir: join(sandbox.boxDir, "runs"), tasksDir: join(sandbox.workDir, "tasks"), whoami, mayReadBundles: (m) => privileged(m).includes("git-credential"), log });
-  return { cluster, kube, computers, files };
+  const sync = () => syncRuntime({ kube, namespace: cluster.namespace, name: env("AIDENHQ_RUNTIME_SECRET") ?? "", dir: sandbox.secretsDir, staticKeys: JSON.parse(env("AIDENHQ_STATIC_KEYS") || "[]") as string[] });
+  return {
+    cluster, kube, computers, files, sync,
+    /** module-secrets.ts and fleet-ops `recreate`: the saved secret into the runtime Secret, then the Deployments rolled. */
+    restart: kubeRestart({ kube, namespace: cluster.namespace, sync }),
+    /** The first start's setup (bootstrap.ts), in the background; tried again a minute after a failure. */
+    bootstrap: (dataDir: string) => {
+      const go = (): void => void bootstrap({ secretsDir: sandbox.secretsDir, instanceDir: sandbox.instanceDir ?? "", instanceRemote: env("AIDENHQ_INSTANCE_REMOTE") ?? "", dataDir, sync, log }).catch((e: Error) => { log("hosted bootstrap failed; tried again in a minute", { err: e.message.slice(0, 300) }); setTimeout(go, 60_000).unref(); });
+      go();
+    },
+  };
 }
 export type Hosted = ReturnType<typeof createHosted>;

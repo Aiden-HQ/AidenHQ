@@ -121,6 +121,7 @@ import { createUpdates, runCheck, runMain, runVerify, updateTask } from "./updat
 import { BOX_EXEC_WRAP } from "../../services/computer/lib.ts";
 import { TYPED, jsonApi as asApi, limitIssueLists, markCode, shareReads } from "./cplimit.ts";
 import { createHosted, hostedRuntime } from "./kube/hosted.ts";
+import { dnsResolver, kubeApply, ready as hostedReady } from "./kube/apply.ts";
 import { boxListener } from "./kube/box.ts";
 
 const log = (msg: string, fields: Record<string, unknown> = {}) => console.log(new Date().toISOString(), msg, JSON.stringify(fields));
@@ -145,7 +146,7 @@ const whoami = createIdentity({
   job: (id) => admittedJob(records.db, id), // a kernel job's token: its row's frozen authority (admission.ts)
 });
 const asserter = createAsserter(loadKey(path.join(dataDir, "kernel", "caller-key.pem")));
-const resolver = createResolver({ project: env("COMPOSE_PROJECT_NAME", "aidenhq") });
+const resolver = hostedRuntime(env) ? dnsResolver : createResolver({ project: env("COMPOSE_PROJECT_NAME", "aidenhq") });
 // A record's task: still open, and the notices on it (written with the board key, as the board's approval notices are).
 const issueOf = async (task: string) => { const r = await cpApi(`/api/issues/${encodeURIComponent(task)}`); return r.ok ? ((await r.json()) as { id: string; identifier?: string; status?: string; assigneeAgentId?: string | null; createdByAgentId?: string | null; parentId?: string | null }) : undefined; };
 const cpJson = async (p: string) => { const r = await cpApi(p); if (!r.ok) throw Object.assign(new Error(`control plane GET ${p} → ${r.status}`), { status: r.status }); return r.json(); };
@@ -266,9 +267,12 @@ const providerModuleOf = (id: string): string | undefined => {
   if (!id) return undefined;
   try { return (JSON.parse(readFileSync(path.join(configDir, "providers.json"), "utf8")) as Record<string, { module?: string }>)[id]?.module; } catch { return undefined; }
 };
-const applyHost = hostApply({ repo, instanceDir, stateDir: env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), resolver, codehost: () => { const e = moduleKinds()["github.push"]?.executor; return e && { url: e.url, key: secret(e.auth_secret) }; },
+const hostApplyBase = hostApply({ repo, instanceDir, stateDir: env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), resolver, codehost: () => { const e = moduleKinds()["github.push"]?.executor; return e && { url: e.url, key: secret(e.auth_secret) }; },
   // codehost-local's instance repo: the bare repo setup made on this host (AIDENHQ_INSTANCE_REMOTE).
   local: () => (localHost() && repos().instance?.toLowerCase().startsWith(`${LOCAL_ORG}/`) ? { bare: localCode.bare(repos().instance!), repo: repos().instance!, ingest: (s) => ingest(tasksDir, localScratch, localCode.bare(s.repo), s.workspace, s) } : undefined) });
+// Hosted: an apply is scripts/hosted-apply.ts in this pod (kube/apply.ts); the code host and generations are the host's own.
+const hostedApply = hostedRuntime(env) ? kubeApply({ base: hostApplyBase, stateDir: env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), dataDir }) : undefined;
+const applyHost = hostedApply ?? hostApplyBase;
 const applies = createApply({ db: records.db, log, providerRefusal: (headText, baseText) => providerRemovalRefusal(headText, baseText, gw.provider().provider, providerModuleOf(gw.provider().provider)), ...applyHost });
 // Its planner (apply-tier.ts): the same code host read and the product checkout.
 const applyPlanner = hostPlanner({ repo, productRepo: baseRepos.product, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), sides: applySides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir) }),
@@ -677,14 +681,14 @@ const fleetOps = createFleetOps({
   launch: (unit, args) => applyHost.launch(unit, args),
   // An apply runs or waits: the host's apply lock is taken (a non-blocking flock fails), or an apply unit is queued
   // (ops/aidenhq-apply's transient units, before they reach the lock).
-  applying: async () => {
+  applying: hostedApply?.applying ?? (async () => {
     const locked = await new Promise<boolean>((ok) => execFile("flock", ["-n", path.join(env("AIDENHQ_DIR", repo), "data", "apply.lock"), "true"], (err) => ok(Boolean(err))));
     if (locked) return true;
     const any = (args: string[]) => new Promise<boolean>((ok) => execFile("systemctl", ["--user", ...args, "--no-legend", "aidenhq-apply-*"], (err, out) => ok(Boolean(err) || String(out).trim() !== "")));
     // A unit starting or running, or a start job still pending for one.
     return (await any(["list-units", "--type=service", "--state=activating,active"])) || (await any(["list-jobs"]));
-  },
-  recreate: (services) => composeRecreate({ dir: env("AIDENHQ_DIR", repo), composeFile: env("COMPOSE_FILE", "") })(services),
+  }),
+  recreate: (services) => (hosted ? hosted.restart(services) : composeRecreate({ dir: env("AIDENHQ_DIR", repo), composeFile: env("COMPOSE_FILE", "") })(services)),
 });
 const work = createWork({ db: records.db, records, timezone: () => zone(modulesFile().owner?.timezone), sessionAgents: () => Object.entries(grantsTable().agents ?? {}).filter(([, g]) => String((g as { profile?: unknown }).profile) === "session").map(([id]) => id), pauses: () => fleetOps.pauses(), generationsFile: path.join(env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), "generations.jsonl"), capacity: () => Number(computers().max) || 0 });
 // Flow: what the kernel kept before the fact log, once per install (kernel_once marks it done; every record and job since
@@ -768,7 +772,7 @@ const moduleSecrets = createModuleSecrets({
   fields: firstRun.fields, has: firstRun.has, save: firstRun.save, get: secret,
   services: (module) => { const s = modulesFile().services ?? {}; return Object.hasOwn(s, module) ? s[module] : undefined; },
   mounts: (secret) => { const m = modulesFile().mounts ?? {}; return Object.hasOwn(m, secret) ? m[secret]! : []; },
-  recreate: composeRecreate({ dir: env("AIDENHQ_DIR", repo), composeFile: env("COMPOSE_FILE", "") }),
+  recreate: hosted?.restart ?? composeRecreate({ dir: env("AIDENHQ_DIR", repo), composeFile: env("COMPOSE_FILE", "") }),
   log,
 });
 // A module's own check of a setting or a pasted secret before it is saved (module.yaml `validate:`, module-validate.ts).
@@ -990,7 +994,7 @@ const githubApp = Object.hasOwn(modulesFile().modules ?? {}, "github") ? {
   save: (app: MadeApp) => saveGithubApp(app, githubVault),
   remove: () => removeGithubApp(githubVault),
 } : undefined;
-const admin = accounts && createAdmin({ accounts, firstRun, model, githubApp, uiOrigins, updates, doorSource: () => doorSource(gateInfo()), boardUrl: () => boardOrigins[0], ownerMessage: (b) => channels.ownerMessageAs("web", b, () => chiefOfStaff(grantsTable().agents)), owner: ownerApi, hosts: () => adminHosts, origins: () => adminOrigins, frameOrigins: () => boardOrigins, log });
+const admin = accounts && createAdmin({ ...(hosted ? { ready: hostedReady(sandbox.secretsDir, () => applyHost.generations()) } : {}), accounts, firstRun, model, githubApp, uiOrigins, updates, doorSource: () => doorSource(gateInfo()), boardUrl: () => boardOrigins[0], ownerMessage: (b) => channels.ownerMessageAs("web", b, () => chiefOfStaff(grantsTable().agents)), owner: ownerApi, hosts: () => adminHosts, origins: () => adminOrigins, frameOrigins: () => boardOrigins, log });
 
 // Claimed records a restart left without an outcome: their executors say how they went (never replayed). Executors may
 // still be starting at boot, so once, a minute in.
@@ -1040,6 +1044,8 @@ meterGateway = { hold: gw.hold, settleHold: gw.settleHold, charge: gw.charge, cl
 // stops a job before this): a run that ended or finished a turn while no kernel followed it settles its hold and, on a vendor
 // error, pauses the provider (boxes.ts tend's sweep settles the holds of jobs that ended with none settled).
 jobs.adopt();
+// Hosted: the first start's setup (kube/bootstrap.ts), in the background while the kernel serves.
+hosted?.bootstrap(dataDir);
 providerSwitch.recover(); // a switch that died with its kernel left a pause nothing probes
 // The previous kernel's check runs are its own until it has exited (it hands their box runs on as it drains); then this one
 // follows those again to their end, and what never reached its box is lost. Asked only after the gateway exists: with no

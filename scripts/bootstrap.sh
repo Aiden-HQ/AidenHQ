@@ -8,14 +8,19 @@ cd "$repo"
 say() { printf '  %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+# Hosted (AIDENHQ_RUNTIME=kubernetes, kernel/src/kube/bootstrap.ts): the chart sets the environment, and there is no Docker.
+hosted=""; [ "${AIDENHQ_RUNTIME:-}" = kubernetes ] && hosted=1
 env_file="${AIDENHQ_ENV_FILE:-.env}"
-[ -f "$env_file" ] || { cp .env.example "$env_file"; die "$env_file created from .env.example; edit it, then re-run."; }
-set -a; . "$env_file"; set +a
+if [ -z "$hosted" ]; then
+  [ -f "$env_file" ] || { cp .env.example "$env_file"; die "$env_file created from .env.example; edit it, then re-run."; }
+  set -a; . "$env_file"; set +a
+fi
 config_dir="${AIDENHQ_CONFIG_DIR:-config}"
 
 : "${AIDENHQ_SECRETS_DIR:?set in .env}"
 case "$AIDENHQ_SECRETS_DIR" in "$repo"*) die "AIDENHQ_SECRETS_DIR must be outside the repository";; esac
 
+[ -n "$hosted" ] || {
 echo "Checking prerequisites"
 command -v docker >/dev/null || die "docker not found"
 docker compose version >/dev/null 2>&1 || die "docker compose plugin not found"
@@ -25,6 +30,7 @@ if docker info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; t
 else
   say "docker: rootful (rootless Docker is safer: see https://docs.docker.com/engine/security/rootless/)"
 fi
+}
 
 echo "Secrets: $AIDENHQ_SECRETS_DIR"
 # The secret vault (ops/vault): once it exists, its view must be mounted, or new secrets land on disk in plaintext.
@@ -71,6 +77,7 @@ find "$AIDENHQ_SECRETS_DIR" -maxdepth 1 -type f -exec chmod 0600 {} + # files on
 for m in slack primer glean grafana clickhouse jira; do mkdir -p "$AIDENHQ_SECRETS_DIR/modules/$m" && chmod 0700 "$AIDENHQ_SECRETS_DIR/modules/$m"; done
 mkdir -p "$AIDENHQ_SECRETS_DIR/apps" && chmod 0700 "$AIDENHQ_SECRETS_DIR/apps"   # <app>.env files for apps-mcp
 
+[ -z "$hosted" ] || { echo "Done (hosted)."; exit 0; }
 # apps-mcp runs as your uid with the docker group (the Docker socket); apps reach the warehouse over a shared network.
 if ! grep -q '^DOCKER_GID=' "$env_file"; then
   echo "DOCKER_GID=$(getent group docker | cut -d: -f3)" >> "$env_file"

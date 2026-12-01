@@ -1,0 +1,55 @@
+// A hosted instance's first start (docs/design/hosted.md), what ops/setup.sh does on a self-hosted host, run by the kernel
+// in the background until the vault holds `bootstrap_done`: the starting secrets (scripts/bootstrap.sh, the same list),
+// Paperclip's owner password, the instance repo seeded on the kernel's volume (codehost-local's `local/aidenhq-instance`) from
+// the chart's bootstrap settings, then the first apply (scripts/hosted-apply.ts), each write awaited into the runtime Secret.
+// /readyz answers 200 only once this is done and a generation is good.
+import { spawn, execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import YAML from "yaml";
+
+const repoRoot = resolve(import.meta.dirname, "../../..");
+/** Modules a hosted instance doesn't run: they need the host (its sessions box, metrics, CI runners, the server itself). */
+export const HOST_ONLY = ["sessions", "monitoring", "ci", "server-manager"];
+
+const run = (cmd: string, args: string[], env: NodeJS.ProcessEnv) => new Promise<void>((ok, no) => {
+  const c = spawn(cmd, args, { cwd: repoRoot, env, stdio: "inherit" });
+  c.on("error", no);
+  c.on("close", (code) => (code === 0 ? ok() : no(new Error(`${cmd} ${args.slice(0, 2).join(" ")} exited ${code}`))));
+});
+
+export async function bootstrap({ secretsDir, instanceDir, instanceRemote, dataDir, sync, log, env = process.env }: {
+  secretsDir: string; instanceDir: string; instanceRemote: string; dataDir: string;
+  /** The vault into the runtime Secret, awaited (secrets.ts syncRuntime). */
+  sync: () => Promise<unknown>;
+  log: (msg: string, f?: Record<string, unknown>) => void; env?: NodeJS.ProcessEnv;
+}) {
+  if (existsSync(join(secretsDir, "bootstrap_done"))) return;
+  log("hosted bootstrap: starting");
+  await run("bash", ["scripts/bootstrap.sh"], env);
+  const pw = join(secretsDir, "paperclip_owner_password");
+  if (!existsSync(pw) || !readFileSync(pw, "utf8").trim()) writeFileSync(pw, randomBytes(18).toString("base64url"), { mode: 0o600 });
+  await sync();
+  if (!existsSync(join(instanceRemote, "HEAD"))) {
+    // The chart's seed settings (owner, provider, quiet start, exposure…) and the default bundle without the host's modules.
+    const settings = JSON.parse(env.AIDENHQ_BOOTSTRAP_SETTINGS || "{}") as Record<string, unknown>;
+    const bundle = (JSON.parse(readFileSync(join(repoRoot, "modules/marketplace.json"), "utf8")).bundle as string[]).filter((m) => !HOST_ONLY.includes(m));
+    const git = (...a: string[]) => execFileSync("git", a, { stdio: ["ignore", "ignore", "inherit"] });
+    git("init", "--quiet", "--bare", "-b", "main", instanceRemote);
+    git("-C", instanceRemote, "config", "receive.denyNonFastForwards", "true");
+    git("clone", "--quiet", instanceRemote, instanceDir);
+    writeFileSync(join(instanceDir, "instance.yaml"), `# A hosted AidenHQ. Changed through the Engineer and your approval; see docs/USAGE.md.\n${YAML.stringify({ product: env.AIDENHQ_PRODUCT_SHA, modules: bundle, settings: { channels: ["web"], quiet_start: "on", autonomy: "full", ...settings } }, { lineWidth: 0 })}`);
+    writeFileSync(join(instanceDir, "apps.yaml"), "apps: []\n");
+    mkdirSync(join(instanceDir, "agents"), { recursive: true });
+    git("-C", instanceDir, "add", "-A");
+    git("-C", instanceDir, "-c", "user.name=setup", "-c", "user.email=setup@aidenhq.invalid", "commit", "--quiet", "-m", "instance");
+    git("-C", instanceDir, "push", "--quiet", "origin", "main");
+    log("hosted bootstrap: instance repo seeded");
+  }
+  mkdirSync(dataDir, { recursive: true });
+  await run("flock", [join(dataDir, "apply.lock"), process.execPath, "scripts/hosted-apply.ts", "--unit", "bootstrap"], { ...env, PAPERCLIP_EMAIL: String(JSON.parse(env.AIDENHQ_BOOTSTRAP_SETTINGS || "{}").owner_email ?? "") });
+  writeFileSync(join(secretsDir, "bootstrap_done"), `${new Date().toISOString()}\n`, { mode: 0o600 });
+  await sync();
+  log("hosted bootstrap: done");
+}

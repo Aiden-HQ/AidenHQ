@@ -1,0 +1,13 @@
+# The hosted kernel image's context is the repository root (kernel/Dockerfile).
+**/node_modules
+**/.git
+.git
+.env
+data
+config/*
+!config/*.example.yaml
+!config/grants
+compose.modules*.yaml
+config.next
+.claude
+.deepsec
