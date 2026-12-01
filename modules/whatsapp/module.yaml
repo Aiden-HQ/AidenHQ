@@ -58,12 +58,13 @@ connections:
       write: []
       destructive: [ whatsapp_send, whatsapp_reply, whatsapp_react, whatsapp_forward, whatsapp_edit_own, whatsapp_delete_own ]
     events: { resource: "chat JID", kinds: [ message ], filter: [ kind, author, label ], reads: [ whatsapp_read_chat ] }
-# Every agent send is a kernel record the AI reviewer reads first (floor 1). One kind per action, each routing one tool: the kernel authorises a kind by the tools a caller holds, so a send grant can never file a delete, and the executor's plan refuses a record whose args are another action's.
+# Every agent send is a kernel record the AI reviewer reads first (floor 1); a send, reply or edit (`signs: text`) ends with the agent's signature, appended by the kernel. One kind per action, each routing one tool: the kernel authorises a kind by the tools a caller holds, so a send grant can never file a delete, and the executor's plan refuses a record whose args are another action's.
 writes:
   send:
     args: schemas/send.json
     floor: 1
     tools: [ whatsapp_send ]
+    signs: text
     card:
       sentence: "WhatsApp, as you: {{what}} in {{chat}}."
       changes: "{{changes}}"
@@ -74,6 +75,7 @@ writes:
     args: schemas/reply.json
     floor: 1
     tools: [ whatsapp_reply ]
+    signs: text
     card:
       sentence: "WhatsApp, as you: {{what}} in {{chat}}."
       changes: "{{changes}}"
@@ -104,6 +106,7 @@ writes:
     args: schemas/edit.json
     floor: 1
     tools: [ whatsapp_edit_own ]
+    signs: text
     card:
       sentence: "WhatsApp, as you: {{what}} in {{chat}}."
       changes: "{{changes}}"

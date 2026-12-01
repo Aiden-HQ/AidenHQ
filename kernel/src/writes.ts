@@ -51,7 +51,7 @@ export type Bind = "repo" | "ref" | "commit";
  * `filer: owner`: only the owner's own verified save files it (fileKernel `owner`); no job, module or agent can.
  * `stale: fail`: a record whose plan changed after the decision fails ("preview again") instead of being filed again.
  */
-export type Kind = { module: string; floor: Tier; filed_by?: string[]; binds?: Bind[]; filer?: "owner"; stale?: "fail"; tools: string[]; card?: Partial<Card>; args?: Schema; executor?: { url: string; auth_secret: string; rev?: string } };
+export type Kind = { module: string; floor: Tier; /** The arg that is message text an agent sends to people: signed before the plan (signature.ts). */ signs?: string; filed_by?: string[]; binds?: Bind[]; filer?: "owner"; stale?: "fail"; tools: string[]; card?: Partial<Card>; args?: Schema; executor?: { url: string; auth_secret: string; rev?: string } };
 /** A plan (executor@1's, or the kernel's own planner's). */
 type Plan = { args: unknown; targets?: { [k: string]: unknown }; facts?: { [k: string]: unknown }; raise?: Raise; paths?: unknown; card?: { [k: string]: string }; satisfied?: { evidence: string }; review?: ReviewContext };
 /** A write.filed check as config/kernel/checks.json holds it (`<module>.<id>`): the kinds it runs on. */
@@ -126,7 +126,7 @@ function planPaths(p: unknown): string[] | null {
   return out.length ? out.slice(0, 500) : null;
 }
 
-export function createWrites({ records, registry, connections, secret, resolver, reviews, autonomy = () => "full", repos = () => ({}), reviewNow = () => {}, closed = () => false, checks = () => ({}), filedChecks = {}, securityPrs, onTask, taskIdentifier, replay, native = {}, planners = {}, executors = () => ({}), resume = [], log = () => {} }: {
+export function createWrites({ records, registry, connections, secret, resolver, reviews, autonomy = () => "full", repos = () => ({}), reviewNow = () => {}, closed = () => false, checks = () => ({}), filedChecks = {}, securityPrs, onTask, taskIdentifier, replay, native = {}, planners = {}, executors = () => ({}), resume = [], sign, log = () => {} }: {
   records: Records; registry: () => { [kind: string]: Kind }; connections: () => { [c: string]: Connection }; secret: (n: string) => string; resolver: Resolver;
   /** The bound reviewer module (reviews.ts): every record's review goes there. */
   reviews?: Reviews;
@@ -168,6 +168,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
   executors?: () => { [module: string]: Executor };
   /** Native kinds whose executor carries on from where it was: a claimed record of one is run again after a restart (kernel.apply). */
   resume?: string[];
+  /** An agent's message text with its signature appended (signature.ts signer). */
+  sign?: (agent: { key: string; name: string }, text: string) => string;
   log?: (msg: string, f?: { [k: string]: unknown }) => void;
 }) {
   openRefusals(records.db);
@@ -226,6 +228,15 @@ export function createWrites({ records, registry, connections, secret, resolver,
   }
 
   /** A kernel job holding the `session` role on its frozen authority (admission.ts gives it only to a session profile). */
+  /** `field` of an agent's args (identity kind run) signed as that agent: what is filed, reviewed and sent. `max`: the arg's limit, refused rather than cut. */
+  const signedArgs = (who: Identity, args: unknown, field: string | undefined, max?: number) => {
+    if (!field || !sign || who.kind !== "run" || !args || typeof args !== "object" || Array.isArray(args)) return args;
+    const text = (args as Record<string, unknown>)[field];
+    if (typeof text !== "string" || !text.trim()) return args;
+    const out = sign({ key: who.key ?? "", name: who.name ?? "" }, text);
+    if (max !== undefined && out.length > max) throw fail(400, "bad_args", `${field} with your signature is ${out.length} characters, over the ${max} limit: shorten it by ${out.length - max}`);
+    return { ...args, [field]: out };
+  };
   const sessionOf = (who: Identity) => who.kind === "run" && Boolean(who.job) && who.roles.includes("kernel.session");
   const requesterOf = (who: Identity, task: string): Requester => ({ agent: who.agent ?? "", key: who.key ?? "", name: who.name ?? "", roles: who.roles, kind: who.kind, ...(task ? { task } : {}), ...(who.run ? { run: who.run } : {}), ...(who.module ? { module: who.module } : {}), ...(who.model ? { model: who.model } : {}) });
   const conn = (connection: string) => (Object.hasOwn(connections(), connection) ? connections()[connection] : undefined);
@@ -637,6 +648,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
       if (!who.workspace) throw fail(409, "no_workspace", "this job has no workspace on record");
       if (args && typeof args === "object" && !Array.isArray(args)) args = { ...args, workspace: who.workspace };
     }
+    args = signedArgs(who, args, k.signs, k.signs ? k.args?.properties?.[k.signs]?.maxLength : undefined);
     return { kind, k, t, args };
   }
 
@@ -727,8 +739,9 @@ export function createWrites({ records, registry, connections, secret, resolver,
      * one the job may write on already (cp.ts scopeOf, task-scope.ts): its record, and so the chain its reviewer reads, is
      * that task's. A task it may not write on is refused, never quietly filed on the run task.
      */
-    async fileTool(who: Identity, connection: string, tool: string, args: unknown, task: string, named?: string): Promise<Rec> {
+    async fileTool(who: Identity, connection: string, tool: string, given: unknown, task: string, named?: string): Promise<Rec> {
       const c = conn(connection)!;
+      const args = signedArgs(who, given, c.tools.signed?.[tool]);
       let record = task, identifier = who.workspace || undefined;
       if (named && named !== task) {
         if (who.kind !== "run") throw fail(403, "forbidden", `only a kernel job names the task a ${connection}.${tool} call is for`);

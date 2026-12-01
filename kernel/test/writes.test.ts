@@ -28,7 +28,7 @@ const secrets = { twin_service_key: "twin-key", other_service_key: "other-key" }
 const until = async (fn) => { for (let i = 0; i < 200 && !fn(); i++) await new Promise((r) => setTimeout(r, 10)); assert.ok(fn()); };
 const text = async (r) => (await r.json()).result.content[0].text;
 
-async function twin(t, { satisfied, settings, onControl, issues, agents: who = agents, binds } = {}) {
+async function twin(t, { satisfied, settings, onControl, issues, agents: who = agents, binds, signed } = {}) {
   const fx = { plans: [], executes: [], target: "c1", base: "b1", satisfied: false, ...(satisfied ? { satisfied } : {}), headTargets: { "acme/x#1": { repo: "acme/x", ref: "pull/1", commit: "h1", base_sha: "b1" } }, headArgs: {} };
   let handler = () => false;
   const ex = await serve(async (req, res) => { if (fx.down && req.url.endsWith("/plan")) return void res.writeHead(503, { "content-type": "application/json" }).end('{"error":"starting"}'); if (!(await handler(req, res))) res.writeHead(404).end(); });
@@ -36,7 +36,7 @@ async function twin(t, { satisfied, settings, onControl, issues, agents: who = a
   const mod = await moduleServer(t, { key: "twin-key", tools: TOOLS, answer: (msg) => ({ content: [{ type: "text", text: `${msg.params.name} done` }] }) });
   const executor = { url: `${ex.url}/aidenhq/v1/executor`, auth_secret: "twin_service_key" };
   const kinds = {
-    "twin.post": { module: "twin", floor: 1, tools: ["twin.post_note"], card: { sentence: "Post {{note}}.", details: "note: {{note}}\ntarget: {{target}}" }, executor,
+    "twin.post": { module: "twin", floor: 1, tools: ["twin.post_note"], ...(signed ? { signs: "note" } : {}), card: { sentence: "Post {{note}}.", details: "note: {{note}}\ntarget: {{target}}" }, executor,
       args: { type: "object", additionalProperties: false, required: ["note"], properties: { note: { type: "string", maxLength: 100 } } } },
     // A head-bound kind (a review post is one): only its target's repo, ref and commit decide whether it is still valid.
     "twin.head": { module: "twin", floor: 1, tools: ["twin.head_post"], ...(binds ? { binds } : {}), executor },
@@ -47,11 +47,11 @@ async function twin(t, { satisfied, settings, onControl, issues, agents: who = a
   };
   const verdicts = [];
   const k = await kernel(t, {
-    agents: who, grants, secrets, settings, onControl, issues, reviewer: () => verdicts.shift(),
+    agents: who, grants, secrets, settings, onControl, issues, reviewer: () => verdicts.shift(), ...(signed ? { modules: { teammates: [{ key: "ada", name: "Ada" }] } } : {}),
     // A kernel job of ag-bo on TASK-7 whose frozen authority names the write kinds after its id's "jw:" (a comma list).
     job: (id) => (id.startsWith("jw:") ? { agent: "ag-bo", task: "TASK-7", state: "running", identifier: "TASK-7", authority: { tools: {}, jobcaps: [], writes: id.slice(3).split(",").filter(Boolean), roles: [] } } : undefined), repos: { product: "acme/aidenhq", instance: "acme/aidenhq-instance", agentsOrg: "acme" },
     connections: {
-      twin: { url: `${mod.url}/mcp`, auth_secret: "twin_service_key", module: "twin", returns: "untrusted", tools: { read: ["note_read"], write: ["post_note", "ping", "note_write", "head_post"], destructive: ["note_drop"] } },
+      twin: { url: `${mod.url}/mcp`, auth_secret: "twin_service_key", module: "twin", returns: "untrusted", tools: { read: ["note_read"], write: ["post_note", "ping", "note_write", "head_post"], destructive: ["note_drop"], ...(signed ? { signed: { note_write: "text", note_drop: "text" } } : {}) } },
       other: { url: `${mod.url}/mcp`, auth_secret: "other_service_key", module: "other", returns: "untrusted", tools: { read: [], write: [], destructive: [] } },
     },
     writes: kinds,
@@ -595,6 +595,27 @@ test("a Tier 0 conn.tool call leaves a completed record whose outcome is the MCP
   // A tool the caller isn't granted is refused before any record.
   assert.equal((await (await tool("note_write", {}, BO)).json()).error.message, "no-grant");
   assert.equal(k.records.list(["done", "review", "claimed"]).length, 2);
+});
+
+test("an agent's message is signed in code before it is filed: forwarded, carded, replayed and planned as signed", async (t) => {
+  const { k, fx, mod, tool, pending, review } = await twin(t, { signed: true });
+  const sig = "Sent by Ada from [AidenHQ](https://aidenhq.ai)";
+  const sent = () => JSON.parse(mod.seen.at(-1).raw).params.arguments;
+  // Tier 0: the record and the module get the signed text, under the name the owner knows the agent by.
+  await tool("note_write", { text: "See you at 3." });
+  assert.equal(sent().text, `See you at 3.\n\n${sig}`);
+  assert.equal(k.records.list(["done"])[0].args.arguments.text, `See you at 3.\n\n${sig}`);
+  // Carded: the reviewer reads the signed text, and the approved replay sends exactly that.
+  const p = await pending(await tool("note_drop", { id: 7, text: "Done." }));
+  assert.match(k.records.get(p.approval).card.details, /"Done\.\\n\\nSent by Ada from \[AidenHQ\]/);
+  await review(p.approval, { decision: "approve", reason: "ok", model: "~acme/model-a" });
+  await until(() => k.records.get(p.approval).state === "done");
+  assert.equal(sent().text, `Done.\n\n${sig}`);
+  // A kind's plan gets the signed text; text already ending with the agent's signature is signed once.
+  await tool("post_note", { note: `Hi\n\n${sig}` });
+  assert.equal(fx.plans.at(-1).args.note, `Hi\n\n${sig}`);
+  // Too long with the signature: refused with the numbers, never cut.
+  assert.match(await text(await tool("post_note", { note: "x".repeat(95) })), /over the 100 limit/);
 });
 
 test("satisfied posts its evidence and files no card", async (t) => {

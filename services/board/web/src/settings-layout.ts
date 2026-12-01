@@ -18,10 +18,10 @@ export const CATEGORIES = [
 export type Category = (typeof CATEGORIES)[number]["key"];
 export const isCategory = (s: string | null | undefined): s is Category => CATEGORIES.some((c) => c.key === s);
 
-/** The settings each general page edits, in row order. `summon` and `summon_signature` are kernel settings. */
+/** The settings each general page edits, in row order. `summon` and `agent_signature` are kernel settings. */
 export const PAGE_SETTINGS = {
   general: ["owner_name", "owner_email", "timezone", "time_format"],
-  notifications: ["notify_transports", "notify_fyi", "summon", "summon_signature"],
+  notifications: ["notify_transports", "notify_fyi", "summon", "agent_signature"],
   autonomy: ["autonomy"],
   spend: ["spend_day_usd", "spend_month_usd", "task_usd"],
   updates: ["auto_update"],

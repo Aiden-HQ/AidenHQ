@@ -55,12 +55,13 @@ connections:
       write: [ telegram_save_draft ]
       destructive: [ telegram_send, telegram_reply, telegram_react, telegram_forward, telegram_edit_own, telegram_delete_own ]
     events: { resource: "chat id", kinds: [ message ], filter: [ kind, author, label, bot ], reads: [ telegram_read_chat ] }
-# Every agent send is a kernel record the AI reviewer reads first (floor 1). One kind per action, each routing one tool: the kernel authorises a kind by the tools a caller holds, so a send grant can never file a delete, and the executor's plan refuses a record whose args are another action's.
+# Every agent send is a kernel record the AI reviewer reads first (floor 1); a send, reply or edit (`signs: text`) ends with the agent's signature, appended by the kernel. One kind per action, each routing one tool: the kernel authorises a kind by the tools a caller holds, so a send grant can never file a delete, and the executor's plan refuses a record whose args are another action's.
 writes:
   send:
     args: schemas/send.json
     floor: 1
     tools: [ telegram_send ]
+    signs: text
     card:
       sentence: "Telegram, as you: {{what}} in {{chat}}."
       changes: "{{changes}}"
@@ -71,6 +72,7 @@ writes:
     args: schemas/reply.json
     floor: 1
     tools: [ telegram_reply ]
+    signs: text
     card:
       sentence: "Telegram, as you: {{what}} in {{chat}}."
       changes: "{{changes}}"
@@ -101,6 +103,7 @@ writes:
     args: schemas/edit.json
     floor: 1
     tools: [ telegram_edit_own ]
+    signs: text
     card:
       sentence: "Telegram, as you: {{what}} in {{chat}}."
       changes: "{{changes}}"

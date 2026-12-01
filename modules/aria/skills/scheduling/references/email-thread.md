@@ -15,5 +15,6 @@ even when the others are internal colleagues. This is the default, and step 2 sa
    to the message that agreed the time, without the owner (its sender in `to`; when the owner sent it, the others on its To
    line, or its first Cc when none is left; everyone else in `cc`). Someone a later message merely copied is not one of them:
    ask him before adding anyone.
-4. The text: day, time and title in each reader's zone, times as the skill's `## What to say` says, and anything still open. The owner
-   gets the outcome on the task, not a draft.
+4. The text: day, time and title in each reader's zone, times as the skill's `## What to say` says, and anything still open,
+   ending with that last line: it goes from the owner's account and code signs it as you. The owner gets the outcome on the
+   task, not a draft.

@@ -3,7 +3,8 @@
 ## What it does
 
 Your own Telegram account, not a bot. Every chat you are in lands in the warehouse (`src_telegram`), Intake turns what you
-owe or are asked into tasks, and agents you allow read your chats, save drafts and send as you, each send reviewed first.
+owe or are asked into tasks, and agents you allow read your chats, save drafts and send from your account, each send signed as the agent
+(setting `agent_signature`) and reviewed first.
 It signs in the way the Telegram desktop app does and shows up in Telegram's Devices list, where you can end it.
 
 Reading never marks anything read: no chat is opened and no message viewed. No tool joins chats, adds contacts or sends in

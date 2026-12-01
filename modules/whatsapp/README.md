@@ -3,8 +3,8 @@
 ## What it does
 
 Your own WhatsApp account as a linked device, the way WhatsApp Web works. Every DM and group lands in the warehouse
-(`src_whatsapp`), Intake turns what you owe or are asked into tasks, and agents you allow read your chats and send as you,
-each send reviewed first. It also gives you a chat with Aiden: a WhatsApp group named **Aiden** that holds only you, where
+(`src_whatsapp`), Intake turns what you owe or are asked into tasks, and agents you allow read your chats and send from your account,
+each send signed as the agent (setting `agent_signature`) and reviewed first. It also gives you a chat with Aiden: a WhatsApp group named **Aiden** that holds only you, where
 you write to Aiden and approval requests arrive.
 
 AidenHQ shows in WhatsApp's Linked devices list, where you can end it. It never sets your presence to online and never sends
