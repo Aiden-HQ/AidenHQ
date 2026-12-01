@@ -257,6 +257,21 @@ describe("Docs, Sheets and Slides writes", () => {
     expect(await ws.docsWrite({ op: "replace_text", document: "D1", find: "old", replacement: "new" })).toMatchObject({ occurrences_changed: 3, tab_id: "t.0" });
     expect(g.calls.at(-1)!.body).toEqual({ requests: [{ replaceAllText: { containsText: { text: "old", matchCase: true }, replaceText: "new", tabsCriteria: { tabIds: ["t.0"] } } }] });
 
+    await ws.docsWrite({ op: "insert_section", document: "D1", index: 5, blocks: [{ text: "Hi", namedStyle: "HEADING_2" }, { text: "" , bullet: true }, { text: "b", bullet: true }, { text: "end" }] });
+    expect(g.calls.at(-1)!.body).toEqual({
+      requests: [
+        { insertText: { location: { index: 5, tabId: "t.0" }, text: "Hi\n\nb\nend\n" } },
+        { updateParagraphStyle: { range: { startIndex: 5, endIndex: 8, tabId: "t.0" }, paragraphStyle: { namedStyleType: "HEADING_2" }, fields: "namedStyleType" } },
+        { updateParagraphStyle: { range: { startIndex: 8, endIndex: 9, tabId: "t.0" }, paragraphStyle: { namedStyleType: "NORMAL" }, fields: "namedStyleType" } },
+        { updateParagraphStyle: { range: { startIndex: 9, endIndex: 11, tabId: "t.0" }, paragraphStyle: { namedStyleType: "NORMAL" }, fields: "namedStyleType" } },
+        { updateParagraphStyle: { range: { startIndex: 11, endIndex: 15, tabId: "t.0" }, paragraphStyle: { namedStyleType: "NORMAL" }, fields: "namedStyleType" } },
+        { deleteParagraphBullets: { range: { startIndex: 5, endIndex: 8, tabId: "t.0" } } },
+        { deleteParagraphBullets: { range: { startIndex: 11, endIndex: 15, tabId: "t.0" } } },
+        { createParagraphBullets: { range: { startIndex: 8, endIndex: 11, tabId: "t.0" }, bulletPreset: "BULLET_DISC_CIRCLE_SQUARE" } },
+      ],
+    });
+    await expect(ws.docsWrite({ op: "insert_section", document: "D1", index: 1, blocks: [{ text: "a\nb" }] })).rejects.toThrow(/one line/);
+
     await expect(ws.docsWrite({ op: "append", document: "D2", text: "x" })).rejects.toThrow(/2 tabs: pass tab_id/);
     await expect(ws.docsWrite({ op: "append", document: "D2", text: "x", tab_id: "nope" })).rejects.toThrow(/no tab "nope"/);
     await ws.docsWrite({ op: "append", document: "https://docs.google.com/document/d/D2/edit?tab=t.1", text: "x" });

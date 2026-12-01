@@ -5,7 +5,9 @@ import { docIdFrom, flattenTabs } from "./workspace.js";
 export type DocsOp =
   | { op: "create"; title: string; markdown: string }
   | { op: "append"; document: string; text: string; tab_id?: string }
-  | { op: "replace_text"; document: string; find: string; replacement: string; tab_id?: string };
+  | { op: "replace_text"; document: string; find: string; replacement: string; tab_id?: string }
+  | { op: "insert_section"; document: string; index: number; blocks: SectionBlock[]; tab_id?: string };
+export type SectionBlock = { text: string; namedStyle?: "HEADING_1" | "HEADING_2" | "NORMAL"; bullet?: boolean };
 export type Cell = string | number | boolean | null;
 export type SheetsOp =
   | { op: "create"; title: string; values?: Cell[][] }
@@ -42,12 +44,46 @@ export async function docsWrite(g: GoogleClient, o: DocsOp): Promise<Record<stri
   const byTitle = wanted ? tabs.filter((t) => t.title.toLowerCase() === wanted.toLowerCase()) : [];
   const tab = wanted ? (tabs.find((t) => t.id === wanted) ?? (byTitle.length === 1 ? byTitle[0] : undefined)) : tabs[0];
   if (!tab) throw new Error(`${byTitle.length > 1 ? `several tabs are titled "${wanted}": use tab_id` : `no tab "${wanted}" in this document`} (docs_read lists the tabs)`);
+  const url = `${DOCS}/${encodeURIComponent(id)}:batchUpdate`;
+  if (o.op === "insert_section") {
+    const { requests, end } = sectionRequests(o.index, o.blocks, tab.id);
+    await g.request("POST", url, {}, { requests });
+    return { id: doc.documentId, tab_id: tab.id, url: link("document", doc.documentId), inserted_range: { start_index: o.index, end_index: end } };
+  }
   const request =
     o.op === "append"
       ? { insertText: { endOfSegmentLocation: { segmentId: "", tabId: tab.id }, text: `\n${o.text}` } }
       : { replaceAllText: { containsText: { text: o.find, matchCase: true }, replaceText: o.replacement, tabsCriteria: { tabIds: [tab.id] } } };
-  const res = await g.request<{ replies?: { replaceAllText?: { occurrencesChanged?: number } }[] }>("POST", `${DOCS}/${encodeURIComponent(id)}:batchUpdate`, {}, { requests: [request] });
+  const res = await g.request<{ replies?: { replaceAllText?: { occurrencesChanged?: number } }[] }>("POST", url, {}, { requests: [request] });
   return { id: doc.documentId, tab_id: tab.id, url: link("document", doc.documentId), ...(o.op === "replace_text" ? { occurrences_changed: res.replies?.[0]?.replaceAllText?.occurrencesChanged ?? 0 } : {}) };
+}
+
+/**
+ * One paragraph per block, inserted as a single run at `index`. Every inserted paragraph gets its style set explicitly and, when it is not a bullet, its inherited bullet removed, so the
+ * paragraph the run lands in front of never leaks its list or heading into the new text. An empty bullet is its newline alone, which still takes a bullet. Bullets go last: they only
+ * strip leading tabs, and the blocks hold none, so the indexes computed here stay exact.
+ */
+export function sectionRequests(index: number, blocks: SectionBlock[], tabId: string): { requests: unknown[]; end: number } {
+  const range = (startIndex: number, endIndex: number) => ({ startIndex, endIndex, tabId });
+  const spans: { start: number; end: number; block: SectionBlock }[] = [];
+  let at = index;
+  for (const block of blocks) {
+    if (/[\n\t]/.test(block.text)) throw new Error("a block's text is one line with no tabs: use one block per paragraph");
+    spans.push({ start: at, end: at + block.text.length + 1, block });
+    at += block.text.length + 1;
+  }
+  const requests: unknown[] = [{ insertText: { location: { index, tabId }, text: blocks.map((b) => `${b.text}\n`).join("") } }];
+  for (const s of spans) requests.push({ updateParagraphStyle: { range: range(s.start, s.end), paragraphStyle: { namedStyleType: s.block.namedStyle ?? "NORMAL" }, fields: "namedStyleType" } });
+  for (const s of spans) if (!s.block.bullet) requests.push({ deleteParagraphBullets: { range: range(s.start, s.end) } });
+  // Consecutive bullets form one list.
+  for (let i = 0; i < spans.length; i++) {
+    if (!spans[i]!.block.bullet) continue;
+    let j = i;
+    while (spans[j + 1]?.block.bullet) j++;
+    requests.push({ createParagraphBullets: { range: range(spans[i]!.start, spans[j]!.end), bulletPreset: "BULLET_DISC_CIRCLE_SQUARE" } });
+    i = j;
+  }
+  return { requests, end: at };
 }
 
 export const sheetIdFrom = (input: string) => /\/spreadsheets\/d\/([A-Za-z0-9_-]+)/.exec(input)?.[1] ?? input.trim();
