@@ -917,3 +917,99 @@ test("the owner-task recheck keeps a due row when its resolution read fails tran
   assert.deepEqual(recheck.tasks.map((t) => t.task), ["WOR-21", "WOR-22"], "a 500 or a network error leaves both rows eligible");
   assert.equal(recheck.due, 2, "the transient failures are not counted out");
 });
+
+// A backlog longer than one pass's resolution window must not pin the same oldest rows forever: the pass that stamped its slice
+// moves the head on, so a retired row further down is read on a later pass instead of never being reached.
+test("the owner-task recheck reads a bounded slice of a long backlog and the next pass starts past it", async () => {
+  const rows = Array.from({ length: 120 }, (_, n) => ({ id: String(n + 1), identifier: `POL-${n + 1}`, title: `Task ${n + 1}`, status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", updatedAt: ago(100 + (120 - n) / 100), description: "Ask" }));
+  const reads: string[] = [];
+  const kernel = {
+    read: async (p) => {
+      if (p === "/api/companies") return [{ id: "c1" }];
+      if (p.startsWith("/api/companies/c1/issues")) return rows;
+      const ref = decodeURIComponent(p.replace("/api/issues/", ""));
+      reads.push(ref);
+      const hit = rows.find((i) => i.id === ref || i.identifier === ref);
+      if (hit) return hit;
+      throw Object.assign(new Error("not found"), { status: 404 });
+    },
+    call: async (_method, p) => (p.startsWith("/v1/tasks/state") ? { tasks: [] } : { repository: { pullRequest: { state: "OPEN", mergedAt: null } } }),
+  };
+  const kv = kvOf();
+  const first = await ownerRecheck({ kernel, kv, now: () => NOW });
+  assert.equal(first.tasks.length, 20, "the slice is still the batch of 20");
+  assert.equal(first.due, 120, "an unread row is not evidence it is gone, so it stays due");
+  const firstResolved = new Set(reads.filter((r) => r.startsWith("POL-")));
+  assert.ok(firstResolved.size <= 64, `one pass resolves a bounded window, not the whole backlog (${firstResolved.size})`);
+  assert.ok(!firstResolved.has("POL-120"), "the tail past the window is not read by the first pass");
+  reads.length = 0;
+  await ownerRecheck({ kernel, kv, now: () => NOW + 60_000 });
+  assert.ok(reads.some((r) => Number(r.slice(4)) > 64), "the next pass resolves rows past the first pass's window instead of re-reading the same head");
+});
+
+// A gone row that becomes readable again must come back: only rows a pass actually read are stamped, so an unread gone row keeps
+// its place in the order and is probed again, and a row that resolves then leaves the record and is offered again.
+test("the owner-task recheck brings a recovered row back instead of stamping it past the window", async () => {
+  const row = (id) => ({ id, identifier: `POL-${id}`, title: `Task ${id}`, status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", updatedAt: ago(100 + (30 - Number(id)) / 100), description: "Ask" });
+  const rows = Array.from({ length: 90 }, (_, n) => row(String(n + 1)));
+  let recovered = false;
+  const reads: string[] = [];
+  const kernel = {
+    read: async (p) => {
+      if (p === "/api/companies") return [{ id: "c1" }];
+      if (p.startsWith("/api/companies/c1/issues")) return rows;
+      const ref = decodeURIComponent(p.replace("/api/issues/", ""));
+      reads.push(ref);
+      const hit = rows.find((i) => i.id === ref || i.identifier === ref);
+      // Row 1 answers 404 by both references on the first pass, then opens: the record must not hide it forever.
+      if (hit && (hit.id !== "1" || recovered)) return hit;
+      throw Object.assign(new Error("not found"), { status: 404 });
+    },
+    call: async (_method, p) => (p.startsWith("/v1/tasks/state") ? { tasks: [] } : { repository: { pullRequest: { state: "OPEN", mergedAt: null } } }),
+  };
+  const kv = kvOf();
+  const first = await ownerRecheck({ kernel, kv, now: () => NOW });
+  assert.equal(first.due, 89, "a row that resolves by neither reference is not counted");
+  recovered = true;
+  reads.length = 0;
+  // The record orders it after the rows read this pass, so it returns within a pass or two: never never.
+  let back;
+  for (let pass = 1; pass <= 3 && !back; pass++) {
+    const next = await ownerRecheck({ kernel, kv, now: () => NOW + pass * 60_000 });
+    if (next.due === 90) back = next;
+  }
+  assert.ok(back, "a row that resolves again is counted again");
+  assert.ok(reads.includes("POL-1"), "and the recovered row was probed, not skipped as known gone");
+});
+
+// The pass answers inside the tool timeout even when resolution is slow: resolution may spend only its bounded share of one pass
+// budget, and a slice whose own reads would run past that budget goes out from the listing rather than overrunning. Nothing the
+// pass already stamped is lost.
+test("the owner-task recheck bounds the whole pass, so a slow code host cannot run it past the tool timeout", async () => {
+  const rows = Array.from({ length: 120 }, (_, n) => ({ id: String(n + 1), identifier: `POL-${n + 1}`, title: `Task ${n + 1}`, status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", updatedAt: ago(100 + (120 - n) / 100), description: "Ask" }));
+  const reads: string[] = [];
+  let clock = 0;
+  const kernel = {
+    read: async (p) => {
+      if (p === "/api/companies") return [{ id: "c1" }];
+      if (p.startsWith("/api/companies/c1/issues")) return rows;
+      const ref = decodeURIComponent(p.replace("/api/issues/", ""));
+      // Eight reads run at a time and each batch costs 20 s: a code host slow enough that 120 reads would take 5 minutes.
+      if (reads.length % 8 === 0) clock += 20_000;
+      reads.push(ref);
+      const hit = rows.find((i) => i.id === ref || i.identifier === ref);
+      if (hit) return hit;
+      throw Object.assign(new Error("not found"), { status: 404 });
+    },
+    call: async (_method, p) => (p.startsWith("/v1/tasks/state") ? { tasks: [] } : { repository: { pullRequest: { state: "OPEN", mergedAt: null } } }),
+  };
+  const realNow = Date.now;
+  Date.now = () => clock;
+  try {
+    const recheck = await ownerRecheck({ kernel, kv: kvOf(), now: () => NOW });
+    assert.equal(recheck.tasks.length, 20, "the stamped slice still comes back, from the listing when its own reads run past the pass");
+    assert.ok(reads.length < rows.length, `the pass stops reading instead of taking the whole backlog (${reads.length} reads)`);
+    assert.ok(clock < 300_000, `the pass stays inside the tool timeout (${clock / 1000}s)`);
+    assert.equal(recheck.due, 120, "rows the pass never read stay due: an unread row is no evidence it is gone");
+  } finally { Date.now = realNow; }
+});
