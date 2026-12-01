@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createEvents, EventsError, QUEUE_EVENTS, RUN_MATCHED_BYTES, type GrantsTable } from "../src/events.ts";
+import { createEvents, EventsError, JOB_GRACE_MS, QUEUE_EVENTS, RUN_MATCHED_BYTES, type GrantsTable } from "../src/events.ts";
 import { openEventsDb, type EventsDb } from "../src/events-db.ts";
 import { matches } from "../sdk/src/selector.ts";
 
@@ -30,6 +30,13 @@ async function rig(o: { pending?: () => { events: number; bytes: number }; repla
   let answer: (key: string) => Promise<{ status: number; issue?: string }> = async (key) => { issues.set(`task-${key}`, "todo"); return { status: 201, issue: `task-${key}` }; };
   let routineLookup: (id: string) => Promise<{ status: string; assignee: string } | undefined> = async (id) => ({ status: "active", assignee: id === R2 ? "a2" : "a1" });
   const kdb = new DatabaseSync(":memory:");
+  // kernel.db's jobs (jobs.ts): a task's run as the sweep reads it. A row's state is what admission/jobs.ts write.
+  kdb.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, task TEXT NOT NULL, identifier TEXT, state TEXT NOT NULL, at INTEGER NOT NULL DEFAULT 0, acked INTEGER)");
+  kdb.exec("CREATE TABLE wakes (key TEXT PRIMARY KEY, task TEXT NOT NULL, agent TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', job TEXT)");
+  // `acked`: the dispatcher has settled an ended job (posted its outcome or armed its retry). An admitted/running row is never acked.
+  const job = (task: string, state: string, identifier = task, acked: number | null = ["admitted", "running"].includes(state) ? null : 1) =>
+    void kdb.prepare("INSERT INTO jobs (id, task, identifier, state, acked) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET state = excluded.state, acked = excluded.acked").run(`j-${task}`, task, identifier, state, acked);
+  const wake = (task: string, state = "open", job: string | null = null) => void kdb.prepare("INSERT OR REPLACE INTO wakes (key, task, agent, state, job) VALUES (?, ?, 'a1', ?, ?)").run(`w-${task}`, task, state, job);
   const events = createEvents({
     store, db: kdb, grants: () => grants, subscriptions: () => subs,
     connections: () => ({ slack: { module: "slack", events: { reads: ["slack_read_channel"], reconcile: "http://slack-live:8090/reconcile" } } as never, github: { module: "github", events: { reads: ["github_read"] } } as never }),
@@ -43,7 +50,7 @@ async function rig(o: { pending?: () => { events: number; bytes: number }; repla
   await events.activate();
   const done = async () => { events.close(); await store.close(); rmSync(dir, { recursive: true, force: true }); };
   const post = (module: string, ...list: unknown[]) => events.ingest(module, { events: list });
-  return { events, store, kdb, grants, subs, issues, runs, post, done, tick: (ms: number) => void (t += ms), answer: (f: typeof answer) => void (answer = f), routine: (f: typeof routineLookup) => void (routineLookup = f) };
+  return { events, store, kdb, grants, subs, issues, runs, job, wake, post, done, tick: (ms: number) => void (t += ms), answer: (f: typeof answer) => void (answer = f), routine: (f: typeof routineLookup) => void (routineLookup = f) };
 }
 const status = async (f: () => unknown) => { try { await f(); } catch (e) { assert.ok(e instanceof EventsError, String(e)); return e.status; } return 200; };
 
@@ -243,6 +250,122 @@ test("a live burst is one run; arrivals meanwhile join the next range; Paperclip
     const t3 = `task-${r.runs[2]!.key}`;
     const p3 = await r.events.range({ ...job, task: t3 }) as { events: { id: string }[] };
     assert.equal(p3.events[0]!.id, "c0");
+  } finally { await r.done(); }
+});
+
+test("a fired range whose task is open but whose job ended is released; the next wake dispatches again", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ...Array.from({ length: 3 }, (_, i) => ev(`j${i}`)));
+    await r.events.wake();
+    const task = `task-${r.runs[0]!.key}`;
+    // The task stays open in Paperclip, as when a run's job ends but nothing closes it. Its job row was admitted, then ended.
+    r.job(task, "admitted");
+    await r.events.sweep();
+    assert.equal(r.runs.length, 1, "an admitted job holds the range: no second dispatch");
+    // An ended job the dispatcher hasn't settled may still be retried: the range is held until it is acknowledged.
+    r.job(task, "failed", task, null);
+    await r.events.sweep();
+    assert.equal(r.runs.length, 1, "an unsettled ended job holds the range: a retry could still claim it");
+    r.job(task, "failed");
+    await r.events.sweep();
+    assert.equal(r.runs.length, 2, "the range is released and the wake dispatches the open one");
+    assert.match(r.runs[1]!.key, /:1$/, "the reopen counted a try");
+    const live = await r.store.call<{ state: string; task: string | null }>("range.live", { reader: "routine:slack-triage" });
+    assert.deepEqual([live.state, live.task], ["fired", `task-${r.runs[1]!.key}`]);
+    assert.equal(r.issues.get(task), "todo", "Paperclip's task is still open");
+  } finally { await r.done(); }
+});
+
+test("an ended, settled job whose retry wake is still armed keeps its range", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("z1"));
+    await r.events.wake();
+    const task = `task-${r.runs[0]!.key}`;
+    // Dispatch armed `retry.<job>` and acknowledged the ended job: the retry is still due, so releasing now would count a try
+    // and could skip unacknowledged events once RANGE_TRIES repeats.
+    r.job(task, "failed");
+    r.wake(task);
+    await r.events.sweep();
+    assert.equal(r.runs.length, 1, "an armed retry holds the range: a new run would compete with it");
+    r.kdb.prepare("UPDATE wakes SET state = 'done'").run();
+    await r.events.sweep();
+    assert.equal(r.runs.length, 2, "with the retry settled and no job, the range is released");
+  } finally { await r.done(); }
+});
+
+test("a run whose job acknowledged events and then ended is done, not offered again", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("p1"), ev("p2"));
+    await r.events.wake();
+    const task = `task-${r.runs[0]!.key}`;
+    r.job(task, "admitted");
+    const p = await r.events.range({ task, agent: "a1", routine: "slack-triage" }) as { next: number };
+    await r.events.ack({ task, agent: "a1" }, p.next);
+    r.job(task, "done");
+    await r.events.sweep();
+    assert.equal(r.runs.length, 1, "nothing left to read: no new run");
+    const live = await r.store.call<{ state: string } | undefined>("range.live", { reader: "routine:slack-triage" });
+    assert.equal(live, undefined, "the range is done");
+  } finally { await r.done(); }
+});
+
+test("a task with no job row yet keeps its range (queued behind the pool) until the grace passes", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("q1"));
+    await r.events.wake();
+    const task = `task-${r.runs[0]!.key}`;
+    // No job row: the run's task is created but not yet admitted. Not released inside the grace.
+    r.tick(JOB_GRACE_MS - 1);
+    await r.events.sweep();
+    assert.equal(r.runs.length, 1, "no double-dispatch while the job may still be admitted");
+    r.tick(2);
+    await r.events.sweep();
+    assert.equal(r.runs.length, 2, "past the grace a task that never got a job row is released");
+    assert.equal(r.issues.get(task), "todo");
+  } finally { await r.done(); }
+});
+
+test("a task the dispatcher still holds a wake for keeps its range past the grace (no double-dispatch)", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("w1"));
+    await r.events.wake();
+    const task = `task-${r.runs[0]!.key}`;
+    // Queued behind the computer pool for longer than the grace: its wake is still open, so the run hasn't started yet.
+    r.wake(task);
+    r.tick(10 * JOB_GRACE_MS);
+    await r.events.sweep();
+    assert.equal(r.runs.length, 1, "the pending wake holds the range");
+    r.kdb.prepare("UPDATE wakes SET state = 'done'").run();
+    await r.events.sweep();
+    assert.equal(r.runs.length, 2, "with no wake and no job, the range is released");
+  } finally { await r.done(); }
+});
+
+test("a refused /run waits RUN_REFUSED_MS before trying again, so a released range doesn't churn", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("n1"));
+    // Paperclip takes the call but starts no run (its earlier run is still open): not_taken, no issue.
+    r.answer(async () => ({ status: 202 }));
+    await r.events.wake();
+    assert.equal(r.runs.length, 1);
+    r.answer(async (key) => { r.issues.set(`task-${key}`, "todo"); return { status: 201, issue: `task-${key}` }; });
+    await r.events.wake();
+    assert.equal(r.runs.length, 1, "inside the wait, the refused range is not retried");
+    r.tick(60_000);
+    await r.events.wake();
+    assert.equal(r.runs.length, 2, "after the wait a new key is tried");
   } finally { await r.done(); }
 });
 
