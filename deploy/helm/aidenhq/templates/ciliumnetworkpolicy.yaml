@@ -25,8 +25,14 @@ metadata:
   labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
 spec:
   endpointSelector: {}
+  # An ingress rule that matches no endpoint puts every endpoint here into default-deny for ingress and allows nothing:
+  # an empty rule (`- {}`) would allow all inbound traffic instead (Cilium: a rule's members are ANDed, and an absent
+  # member constrains nothing). No pod carries this label, so only the policies below admit anyone. kubelet's own probes
+  # from the node (reserved:host) stay allowed by the agent's allow-localhost, as on every default-deny pod.
   ingress:
-    - {}
+    - fromEndpoints:
+        - matchLabels:
+            aidenhq.ai/no-ingress: "true"
   egress:
     - toEndpoints:
         - matchLabels: { "k8s:io.kubernetes.pod.namespace": kube-system, "k8s:k8s-app": kube-dns }

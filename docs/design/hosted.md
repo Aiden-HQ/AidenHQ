@@ -92,6 +92,10 @@ apps-mcp keeps its app spec, health, rollback, roles, previews and warehouse log
 Cilium is the dataplane. With `networkPolicies.enabled` (the default) the chart denies every pod of the namespace all traffic
 in and out except DNS, then allows compose's edges back (`templates/ciliumnetworkpolicy.yaml`):
 
+- the namespace's own default-deny (`aidenhq-default`) selects every endpoint with an ingress rule that matches no endpoint,
+  so every pod starts denied in both directions (its egress rule admits only DNS) and only the policies below let anything in.
+  An empty rule (`- {}`) would allow all inbound traffic instead: a rule's members are ANDed, so an absent member constrains
+  nothing. kubelet's probes from the node (`reserved:host`) stay allowed by Cilium's allow-localhost, as on any default-deny pod;
 - every service (label `app.kubernetes.io/instance`) reaches the core (kernel, Paperclip, board, apps-mcp); the kernel and
   the gate reach every service; module services share their compose networks (kube-render) and apps theirs (apps-mcp), each
   with a policy of its own;
