@@ -49,15 +49,20 @@ moves only after every page was read and its events are in the service's durable
 
 - `message`: sender (`author`), subject and Gmail's snippet (`text`), the labels, `thread`, `from_owner`, and `data`: `automated` (`list`, `bulk`,
   `auto` or `no-reply`, absent for a person's mail), `category` (Gmail's Promotions, Social, Updates or Forums, absent for the main inbox),
-  `cc_only` and, for your own mail (its labels carry `SENT`; a From header never counts), `from_owner` and `subject`: its `text` is then
-  your new words only, quoted history cut. Naming a teammate there (`cc Aria`, `@Aria`, `Aria@AidenHQ`) summons it into the thread: it
-  answers reply-all from your account, signed (an agent's own address, below, is a separate way in). Drafts, spam, trash and an agent's own send are not events.
+  `cc_only`, `agent_address` (the agents whose own address the mail also reached, below) and, for your own mail (its labels carry `SENT`; a
+  From header never counts), `from_owner` and `subject`: its `text` is then your new words only, quoted history cut (a `>` line indented or
+  not, an HTML `blockquote` or `gmail_quote`, however its attribute is quoted). Naming a teammate there (`cc Aria`, `@Aria`, `Aria@AidenHQ`)
+  summons it into the thread: it answers reply-all from your account, signed (an agent's own address, below, is a separate way in). Drafts,
+  spam, trash and an agent's own send are not events.
 - `calendar_reply`: a message whose calendar part (inline or the `invite.ics` attachment) is an iTIP REPLY or COUNTER, read in code before
   any automated-mail check. `data`: `method`, `uid`, `recurrence_id`, `attendee`, `response`, `proposed_start`/`proposed_end` (UTC) and
   `sender_is_attendee` (the message's sender is that attendee). Pair it with `calendar_find_occurrence`.
 - `label_change`: a change to one of your own labels (never Gmail's), one event per message per History record; `data`: `added`, `removed`.
   On the first poll of a mailbox, every thread already labelled `Aiden` is one `label_change` (`<account>:<thread>:label:seed`), once.
-- Mail to an agent's address stays that agent's event only (below); both are read by the same poll.
+- Mail to an agent's address stays that agent's event only (below); both are read by the same poll. The one exception is your own sent mail:
+  it is also your mailbox's `message` (so `cc Aria` in it still summons even when an agent's address is a recipient too), and that message's
+  `data.agent_address` names the agents whose address already took the ask, so the kernel summons only the other teammates it names and the
+  copy never becomes a second Intake item.
 - Gmail may drop an old History id (a long outage): the feed then reads the current id, re-lists the mail since it last saved, posts what
   is new, records a gap (a failed `gmail_feed` run in `src_meta.ingest_run`) and adopts the current id. Label changes inside the gap are lost.
 - **Reconcile.** The kernel asks the service to replay a window (`POST /reconcile { since, run }`, with the connection's key; the answer is

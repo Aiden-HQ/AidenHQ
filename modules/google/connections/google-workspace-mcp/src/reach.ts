@@ -223,14 +223,20 @@ export function personOf(from: string | undefined): { address: string; name?: st
   return { address, ...(name ? { name } : {}) };
 }
 
-/** The new words of a message: the quoted history cut away (a `>` line, `On … wrote:`, an original-message rule). */
+/** A forward or original-message marker in the languages the owner's mail arrives in, so a forward's sender never reads as the owner. */
+const FORWARD_MARK = /^(?:begin forwarded message|weitergeleitete nachricht|message transf[ée]r[ée]|mensaje reenviado|messaggio inoltrato|mensagem encaminhada|doorgestuurd bericht|転送されたメッセージ|转发的邮件|原始邮件)/i;
+/** A quoted-header block's first line and one of the header names that follows it, in those languages. */
+const HEADER_START = /^\s*(?:from|von|de|da|van|fra|od|差出人|发件人|寄件人)\s*[:：]\s*\S/i;
+const HEADER_FIELD = /^\s*(?:sent|date|to|subject|cc|gesendet|datum|an|betreff|envoy[ée]|envoy[ée]e|à|objet|enviado|fecha|para|asunto|inviato|data|a|oggetto|verzonden|aan|onderwerp|送信日時|宛先|件名|日時|主题|收件人|发送时间)\s*[:：]/i;
+
+/** The new words of a message: the quoted history cut away (a `>` line, indented or not, `On … wrote:`, an original-message or forward rule). */
 export function newWords(text: string): string {
   const out: string[] = [];
   const lines = text.replace(/\r/g, "").split("\n");
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i]!;
-    if (/^_{8,}\s*$/.test(l) || /^begin forwarded message/i.test(l) || (/^\s*from:\s.+/i.test(l) && lines.slice(i + 1, i + 5).some((x) => /^\s*(sent|date|to|subject):/i.test(x))) || /^On .{5,300} wrote:\s*$/.test(l) || (/^On .{5,300}$/.test(l) && /^.*wrote:\s*$/.test(lines[i + 1] ?? "")) || /^-{2,}\s*(original message|forwarded message)/i.test(l)) break;
-    if (l.startsWith(">")) continue;
+    if (/^_{8,}\s*$/.test(l) || FORWARD_MARK.test(l.trim()) || (HEADER_START.test(l) && lines.slice(i + 1, i + 6).some((x) => HEADER_FIELD.test(x))) || /^On .{5,300} wrote:\s*$/.test(l) || (/^On .{5,300}$/.test(l) && /^.*wrote:\s*$/.test(lines[i + 1] ?? "")) || /^-{2,}\s*(original message|forwarded message|original-nachricht|message d'origine|mensaje original|messaggio originale|mensagem original|oorspronkelijk bericht)/i.test(l)) break;
+    if (/^\s*>/.test(l)) continue;
     out.push(l);
   }
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();

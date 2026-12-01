@@ -868,10 +868,20 @@ export const header = (m: GmailMessage, name: string) => m.payload?.headers?.fin
 
 export const b64url = (data: string) => Buffer.from(data.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
 
+/** The class or id a mail client marks its quoted history with (Gmail, Yahoo, Thunderbird, Apple Mail, Outlook, Proton). */
+const QUOTE_MARK = /\b(?:gmail_quote|yahoo_quoted|moz-cite-prefix|protonmail_quote|OutlookMessageHeader)\b/i;
+const QUOTE_ID = /\b(?:appendonsend|divRplyFwdMsg)\b/i;
+/** Where a message's HTML starts its quoted history: a `<blockquote>`, or the `<div>` a mail client marks its quote with, however its attribute is quoted. */
+const htmlQuote = new RegExp(`<blockquote\\b|<div\\b[^>]*\\b(?:class|id)\\s*=\\s*(?:"[^"]*(?:${QUOTE_MARK.source}|${QUOTE_ID.source})[^"]*"|'[^']*(?:${QUOTE_MARK.source}|${QUOTE_ID.source})[^']*'|[^\\s"'>]*(?:${QUOTE_MARK.source}|${QUOTE_ID.source}))`, "i");
+
+/** Whether a part is a file, not the message's own body: a text/plain attachment's words are never the sender's message. */
+const attached = (p: GmailPart) => Boolean(p.filename) || (p.headers ?? []).some((h) => h.name.toLowerCase() === "content-disposition" && /^\s*attachment\b/i.test(h.value));
+
 /** A message's text: its plain part, else its HTML flattened (`quotes: false` cuts the HTML at its first quoted block). */
 export function messageText(part: GmailPart | undefined, quotes = true): string {
   if (!part) return "";
   const walk = (p: GmailPart, type: string): string | undefined => {
+    if (attached(p)) return undefined;
     if (p.mimeType === type && p.body?.data) return b64url(p.body.data);
     for (const c of p.parts ?? []) {
       const t = walk(c, type);
@@ -882,7 +892,7 @@ export function messageText(part: GmailPart | undefined, quotes = true): string 
   const plain = walk(part, "text/plain");
   if (plain) return plain;
   const found = walk(part, "text/html");
-  const html = found && !quotes ? found.split(/<blockquote\b|<div[^>]*\bclass="[^"]*\bgmail_quote\b/i)[0] : found;
+  const html = found && !quotes ? found.split(htmlQuote)[0] : found;
   return html ? html.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, "").replace(/<br\s*\/?>|<\/p>|<\/div>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\n{3,}/g, "\n\n") : "";
 }
 
