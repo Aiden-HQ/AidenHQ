@@ -50,7 +50,10 @@ bootstrap:
 # platform's own. Empty: OpenRouter's (https://openrouter.ai/api/v1).
 openrouterBaseUrl: ""
 extraLabels: {}
-# The namespace the platform's ingress (an HTTPRoute's gateway) runs in: it alone reaches the gate (8080) and slack-live (8089).
+# The namespace the platform's ingress (an HTTPRoute's gateway) runs in: it alone reaches the gate (8080), slack-live (8089)
+# and the kernel's metrics (9464). Required with networkPolicies.enabled (the default): the render fails, naming this setting,
+# when it is empty, since the namespace's default-deny then leaves nothing outside reaching the gate. The platform sets it;
+# set networkPolicies.enabled=false instead when the platform owns isolation.
 ingress:
   namespaceSelector: {}
 # Agent-built apps' doors: one host per app, `{app}` in it. Empty: aidenapp-<handle>--{app}.<rest> when the domain is

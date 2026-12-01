@@ -101,10 +101,10 @@ in and out except DNS, then allows compose's edges back (`templates/ciliumnetwor
   with a policy of its own;
 - apps-mcp always reaches the gate (8080), for the deploy's door check (`ops/hosted/check.sh apps`): no pod else in this
   namespace reaches it otherwise;
-- the platform's ingress namespace (`ingress.namespaceSelector`), when set, reaches only the gate (8080), slack-live
-  (8089) and the kernel's metrics port (9464, for the platform's Prometheus scrape with `metrics_token`). Empty (the
-  chart's default), nothing outside the namespace reaches them: the platform's route, Slack's event callback and the scrape
-  get nothing, so a hosted install the platform serves sets this;
+- the platform's ingress namespace (`ingress.namespaceSelector`) reaches only the gate (8080), slack-live (8089) and the
+  kernel's metrics port (9464, for the platform's Prometheus scrape with `metrics_token`). With `networkPolicies.enabled` it
+  is required: the render fails, naming the setting, when it is empty, because the default-deny leaves nothing outside the
+  namespace reaching the gate (a platform that owns isolation sets `networkPolicies.enabled: false` instead);
 - a job pod (labels `aidenhq.ai/role: job`, `aidenhq.ai/jobs-of: <instance>`) reaches only the kernel's box port (8200), DNS
   and the public Internet: no other pod here, no other namespace, no private, cluster or link-local address;
 - an app reaches its own pods and the pods sharing one of its networks, and with `internet` the public Internet;
@@ -190,7 +190,7 @@ live input into a running job (comments wait for the next turn), and a clone ref
 | `networkPolicies.enabled` | The chart's, the kernel's and apps-mcp's Cilium policies (default true); false: the platform owns isolation. |
 | `bootstrap.settings` | The first instance.yaml's settings (owner, provider, `quiet_start`, `exposure`…). |
 | `extraLabels` | Extra labels on every object; `{service}` is the component. |
-| `ingress.namespaceSelector` | The platform ingress's namespace: it alone reaches `gate:http` and `slack-live:http` from outside. Empty: only apps-mcp (the door check) reaches the gate; the platform's route and Slack's callback get nothing. |
+| `ingress.namespaceSelector` | The platform ingress's namespace: it alone reaches `gate:http`, `slack-live:http` and `kernel:metrics` from outside. Required with `networkPolicies.enabled` (the render fails when empty). |
 | `storage.{className,size}`, `resources`, `reserved` | The volume, the core's sizes, module services with reserved memory. |
 | Service `kernel` | `admin 3120` (`/healthz`, `/readyz`), `signin 3129`, `backplane 3130`, `box 8200`, `gateway 8201`, `metrics 9464` (`AIDENHQ_METRICS_LISTEN`). |
 | Services `paperclip:3100`, `board:3121/3122`, `gate:8080` (`http`), `apps-mcp:8090` | The control plane, the board, the one ingress target and the apps connection. The kernel's pod is labelled `app.kubernetes.io/component: kernel`. |
