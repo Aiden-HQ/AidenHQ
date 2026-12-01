@@ -4,12 +4,14 @@ import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { MultiWorkspace, toolFailure } from "../src/accounts.js";
 import { readNeed } from "../src/aidenhq-sdk/needs.js";
+import { DRIVE_CREATE_MAX_BYTES } from "../src/docs-writes.js";
 import { SCOPES } from "../src/google.js";
 import { registerWrites } from "../src/write-tools.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
+const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const OLD = ["https://www.googleapis.com/auth/calendar.events.readonly", "https://www.googleapis.com/auth/gmail.readonly"];
 
 /** Two accounts: the primary signed in with the write scopes, the other before Google writes (readonly scopes). */
@@ -19,7 +21,8 @@ function creds() {
   return p;
 }
 
-type Call = { method: string; url: URL; body?: Record<string, unknown>; ifMatch?: string };
+/** `bytes` holds a binary body (a multipart upload of file bytes) exactly as sent; `raw` its text (a UTF-8 multipart upload). */
+type Call = { method: string; url: URL; body?: Record<string, unknown>; bytes?: Buffer; ifMatch?: string };
 /** Google, answering `routes` by "METHOD path"; records every API call (the token refresh aside). */
 function google(routes: Record<string, unknown>) {
   const calls: Call[] = [];
@@ -28,10 +31,13 @@ function google(routes: Record<string, unknown>) {
     if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
     const method = init?.method ?? "GET";
     const ifMatch = (init?.headers as Record<string, string> | undefined)?.["if-match"];
-    const raw = typeof init?.body === "string" ? init.body : undefined;
-    // A multipart upload is kept as text under `raw`.
-    const body = raw?.startsWith("--") ? { raw } : raw ? JSON.parse(raw) : undefined;
-    calls.push({ method, url, ...(body ? { body } : {}), ...(ifMatch ? { ifMatch } : {}) });
+    const sent = init?.body;
+    const bytes = sent instanceof Uint8Array ? Buffer.from(sent) : typeof sent === "string" ? Buffer.from(sent, "utf8") : undefined;
+    // A multipart upload is kept whole (its exact bytes under `bytes`, its text under `raw`); JSON is parsed.
+    const multipart = bytes?.subarray(0, 2).toString("latin1") === "--";
+    const raw = multipart && bytes ? bytes.toString("utf8") : typeof sent === "string" ? sent : undefined;
+    const body = multipart ? { raw, bytes } : raw ? JSON.parse(raw) : undefined;
+    calls.push({ method, url, ...(body ? { body } : {}), ...(bytes ? { bytes } : {}), ...(ifMatch ? { ifMatch } : {}) });
     const key = `${method} ${url.pathname}`;
     if (!(key in routes)) return new Response(`no route ${key}`, { status: 404 });
     return routes[key] === null ? new Response(null, { status: 204 }) : Response.json(routes[key]);
@@ -49,7 +55,7 @@ describe("module.yaml: the write tools are reviewed records", () => {
   const yaml = readFileSync(join(import.meta.dirname, "../../../module.yaml"), "utf8");
   const list = (tag: string) => (new RegExp(`^\\s+${tag}: \\[([^\\]]*)\\]`, "m").exec(yaml)?.[1] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   it("tags every calendar, Gmail, Docs, Sheets and Slides write destructive, and only gmail_label unreviewed", () => {
-    expect(list("destructive").sort()).toEqual(["calendar_create_event", "calendar_delete_event", "calendar_respond", "calendar_update_event", "docs_write", "gmail_draft", "gmail_label", "gmail_send", "sheets_share", "sheets_write", "slides_write"]);
+    expect(list("destructive").sort()).toEqual(["calendar_create_event", "calendar_delete_event", "calendar_respond", "calendar_update_event", "docs_write", "drive_create_file", "gmail_draft", "gmail_label", "gmail_send", "sheets_share", "sheets_write", "slides_write"]);
     expect(list("unreviewed")).toEqual(["gmail_label"]);
     expect(list("write")).toEqual([]);
   });
@@ -535,7 +541,83 @@ describe("Docs, Sheets and Slides writes", () => {
     expect(String(err.message)).toContain("creating and sharing Google files");
     const err2 = await ws.sheetsWrite({ op: "create", title: "x" }, "me@side.io").catch((e) => e);
     expect(readNeed(toolFailure(err2))).toMatchObject({ cause: "scope", scope: "spreadsheets" });
+    const err3 = await ws.driveCreateFile({ name: "x", content: "QQ==", mime_type: DOCX }, "me@side.io").catch((e) => e);
+    expect(readNeed(toolFailure(err3))).toMatchObject({ cause: "scope", scope: "drive.file", account: "me@side.io" });
     expect(String(err2.message)).toContain("writing Google Sheets");
+    expect(g.calls).toEqual([]);
+  });
+
+  it("drive_create_file uploads the exact bytes, with no charset on the media part, and returns the Doc link", async () => {
+    const g = google({ "POST /upload/drive/v3/files": { id: "N1", name: "Notes", webViewLink: "https://docs.google.com/document/d/N1/edit" } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    // A Word document's bytes carry NUL, CR/LF and non-UTF-8 sequences; each has to arrive as sent.
+    const bytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x0d, 0x0a, 0xff, 0xfe, 0x80, 0x0d, 0x0a, 0x00]);
+
+    const out = await ws.driveCreateFile({ name: "Notes.docx", content: bytes.toString("base64"), mime_type: DOCX });
+
+    expect(out).toMatchObject({ id: "N1", name: "Notes", url: "https://docs.google.com/document/d/N1/edit", account: "me@work.com" });
+    const up = g.calls.at(-1)!;
+    expect(up.url.pathname).toBe("/upload/drive/v3/files");
+    expect(up.url.searchParams.get("uploadType")).toBe("multipart");
+    expect(up.url.searchParams.get("fields")).toBe("id,name,webViewLink");
+    expect(up.url.searchParams.get("supportsAllDrives")).toBe("true");
+    const text = up.bytes!.toString("latin1");
+    // The media part is the bytes verbatim, after the media headers' CRLFCRLF and before the closing boundary's CRLF.
+    const at = text.indexOf(`Content-Type: ${DOCX}\r\n\r\n`) + `Content-Type: ${DOCX}\r\n\r\n`.length;
+    expect(at).toBeGreaterThan(0);
+    const media = up.bytes!.subarray(Buffer.byteLength(text.slice(0, at)), Buffer.byteLength(text.slice(0, at)) + bytes.length);
+    expect(media.equals(bytes)).toBe(true);
+    expect(text).toContain("Content-Type: application/json; charset=UTF-8");
+    // No charset on the media part (it would corrupt the non-UTF-8 bytes).
+    expect(text).not.toContain(`Content-Type: ${DOCX}; charset`);
+    // convert defaults true: metadata asks Google's importer for a native Doc, the media part stays the source type.
+    expect(text).toContain('"mimeType":"application/vnd.google-apps.document"');
+    expect(text).toContain('"name":"Notes.docx"');
+    // One boundary, used at the opening of each part and the exact CRLF that closes the body.
+    const boundary = /^--([^\r\n]+)\r\n/.exec(text)?.[1];
+    expect(boundary).toBeTruthy();
+    expect(up.bytes!.subarray(up.bytes!.length - Buffer.byteLength(`\r\n--${boundary}--`)).toString("latin1")).toBe(`\r\n--${boundary}--`);
+    expect(text.split(`--${boundary}`).length).toBe(4);
+  });
+
+  it("drive_create_file convert=false keeps the source MIME as metadata and media type, and answers the file's own link", async () => {
+    const g = google({ "POST /upload/drive/v3/files": { id: "N2", name: "notes.docx", webViewLink: "https://drive.google.com/file/d/N2/view?usp=drivesdk" } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    const bytes = Buffer.from("PK\u0003\u0004\u0000\u000d\u000a\u00ff", "latin1");
+
+    const out = await ws.driveCreateFile({ name: "notes.docx", content: bytes.toString("base64"), mime_type: DOCX, convert: false, parent_id: "F1" });
+
+    expect(out).toEqual({ id: "N2", name: "notes.docx", url: "https://drive.google.com/file/d/N2/view?usp=drivesdk", account: "me@work.com" });
+    const text = g.calls.at(-1)!.bytes!.toString("latin1");
+    expect(text).toContain(`"mimeType":"${DOCX}"`);
+    expect(text).toContain('"parents":["F1"]');
+    expect(text).toContain(`Content-Type: ${DOCX}\r\n\r\n`);
+    expect(text).not.toContain('"mimeType":"application/vnd.google-apps.document"');
+  });
+
+  it("drive_create_file answers a Drive file link when Google sends no webViewLink", async () => {
+    const g = google({ "POST /upload/drive/v3/files": { id: "N3", name: "notes.docx" } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    expect(await ws.driveCreateFile({ name: "notes.docx", content: "QQ==", mime_type: DOCX, convert: false })).toEqual({
+      id: "N3",
+      name: "notes.docx",
+      url: "https://drive.google.com/file/d/N3/view",
+      account: "me@work.com",
+    });
+  });
+
+  it("drive_create_file refuses empty, non-canonical base64, an unsafe MIME type and an oversized file before calling Google", async () => {
+    const g = google({ "POST /upload/drive/v3/files": { id: "N1", name: "x" } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    await expect(ws.driveCreateFile({ name: "x", content: "", mime_type: DOCX })).rejects.toThrow(/must not be empty/);
+    await expect(ws.driveCreateFile({ name: "  ", content: "QQ==", mime_type: DOCX })).rejects.toThrow(/name must not be empty/);
+    await expect(ws.driveCreateFile({ name: "x", content: "not base64!!", mime_type: DOCX })).rejects.toThrow(/canonical base64/);
+    // Buffer.from skips the newline; it must not be accepted as a shorter file.
+    await expect(ws.driveCreateFile({ name: "x", content: "QQ==\nQQ==", mime_type: DOCX })).rejects.toThrow(/canonical base64/);
+    await expect(ws.driveCreateFile({ name: "x", content: "QQ==", mime_type: "text/plain\r\nX-Evil: 1" })).rejects.toThrow(/mime_type must be a MIME type/);
+    await expect(ws.driveCreateFile({ name: "x", content: Buffer.alloc(DRIVE_CREATE_MAX_BYTES + 1).toString("base64"), mime_type: DOCX })).rejects.toThrow(/the limit is 68000/);
     expect(g.calls).toEqual([]);
   });
 
@@ -636,5 +718,37 @@ describe("the write tools over MCP", () => {
     const tools = (await client.listTools()).tools.filter((t) => t.name === "calendar_create_event" || t.name === "calendar_update_event");
     expect(tools.map((t) => t.name)).toEqual(["calendar_create_event", "calendar_update_event"]);
     for (const t of tools) expect((t.inputSchema.properties as Record<string, unknown>).recurrence).toBeDefined();
+  });
+
+  it("drive_create_file is listed as a write, takes base64 bytes, and its description promises no preserved revision marks", async () => {
+    const g = google({ "POST /upload/drive/v3/files": { id: "N9", name: "Brief.docx" } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    const server = new McpServer({ name: "t", version: "0" });
+    registerWrites(server, <A,>(_name: string, fn: (w: MultiWorkspace, a: A) => Promise<unknown>) => async (a: A) => ({ content: [{ type: "text" as const, text: JSON.stringify(await fn(ws, a)) }] }));
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    const client = new Client({ name: "agent", version: "0" });
+    await client.connect(ct);
+
+    const tool = (await client.listTools()).tools.find((t) => t.name === "drive_create_file")!;
+    expect(tool).toBeDefined();
+    expect(tool.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    expect(tool.description).toContain("survive only as far as it keeps them");
+    expect(tool.description).not.toMatch(/revision marks are (kept|preserved)/i);
+    expect(Object.keys(tool.inputSchema.properties as Record<string, unknown>).sort()).toEqual(["account", "content", "convert", "mime_type", "name", "parent_id"]);
+
+    const bytes = Buffer.from([0x00, 0x0d, 0x0a, 0xff]);
+    const out = JSON.parse(((await client.callTool({ name: "drive_create_file", arguments: { name: "Brief.docx", content: bytes.toString("base64"), mime_type: DOCX } })).content as { text: string }[])[0]!.text);
+    // convert defaults true, so the Doc link is answered even when Google sends no webViewLink.
+    expect(out).toMatchObject({ id: "N9", url: "https://docs.google.com/document/d/N9/edit" });
+    expect(g.calls.at(-1)!.bytes!.includes(bytes)).toBe(true);
+
+    // Canonical base64 only: the schema refuses an unpadded or foreign-alphabet value before Google is called.
+    const before = g.calls.length;
+    for (const content of ["QQ", "QQ==".replace("Q", "-"), ""]) {
+      const bad = await client.callTool({ name: "drive_create_file", arguments: { name: "x", content, mime_type: DOCX } });
+      expect(bad.isError).toBe(true);
+    }
+    expect(g.calls).toHaveLength(before);
   });
 });
