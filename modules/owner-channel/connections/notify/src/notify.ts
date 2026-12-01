@@ -61,9 +61,10 @@ export interface Deps {
   /**
    * Records that the calling job's own task waits on an answer to `question` (the kernel's POST /v1/wait, on this call's
    * assertion). The kernel says who settles it: the owner (this message goes to them), else the chief of staff (it got the
-   * question; nothing goes to the owner).
+   * question; nothing goes to the owner). `refused`: the kernel turned it away (a chief of staff's decision form on a task the
+   * owner isn't on), in its words: nothing is sent, posted or recorded.
    */
-  wait?: (task: string, assertion: string, question: string, detail?: string) => Promise<{ to?: string; open?: boolean; since?: string }>;
+  wait?: (task: string, assertion: string, question: string, detail?: string) => Promise<{ to?: string; open?: boolean; since?: string; /** The kernel refused the question, in its words: nothing is recorded or sent. */ refused?: string }>;
   /** Files a task for the chief of staff (the kernel's POST /v1/tasks, by role; the same `source` is one task). Throws on failure. */
   fileTask?: (b: { title: string; description: string; role: string; source: string }) => Promise<{ id: string; deduplicated: boolean }>;
   /** A wake notice on a task (the kernel's POST /v1/wakes): shown as a kernel notice, not the assignee's words, and wakes its agent; `closed` when the task is. */
@@ -264,13 +265,17 @@ export async function notify(d: Deps, a: NotifyArgs, caller?: Caller, now = Date
     // neither posted nor sent.
     let waitError: string | undefined;
     let stillOpen = false;
+    let waitRefused: string | undefined;
     const chief = kind === "decision" && found && caller?.roles?.includes(CHIEF) && d.wait;
     const fileWait = async () => {
       const w = await d.wait!(found!.issueId, caller!.assertion, [text, ...(a.questions ?? []).map((q) => q.question)].join("\n"), detail).catch((e: Error) => { waitError = String(e.message ?? e).slice(0, 200); return undefined; });
       if (w?.open) stillOpen = true;
+      if (w?.refused !== undefined) waitRefused = w.refused;
       return w?.since;
     };
     if (chief) since = await fileWait();
+    // The kernel's refusal reaches the agent as this call's note, before anything is posted or sent.
+    if (waitRefused !== undefined) return { sent: false, reason: "error", note: waitRefused };
     if (stillOpen) return { sent: false, reason: "duplicate", note: "Your earlier question on this task is still unanswered, so this one wasn't sent: the task waits for that answer." };
     // The reply on its chat, as the agent's own comment.
     const mirror = found && caller && d.postReply;

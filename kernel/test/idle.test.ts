@@ -303,16 +303,20 @@ test("the owner hears a question directly only on a task they are talking to its
   assert.match(w.asked.owner[1].text, /Keep v2\?/);
   w.tick(MIN);
   assert.equal(w.row("t1").reason, "owner_wait");
-  // The chief of staff's own question reaches the owner wherever it asks.
+  // The chief of staff's ask on a task the owner isn't on reaches them nowhere: it is refused, and nothing is sent.
   w.add("task.commented", "task:t1", "t1", { kind: "owner" }, "account:o1");
   w.tick(MIN);
   w.who.conversing = false;
   w.who.roles = ["kernel.fleet-admin"];
+  await assert.rejects(w.idle.wait({ agent: AGENT, key: "aiden", task: "t1" }, { reason: "x", for: "owner", question: "Raise the spend cap?" }), { status: 409, message: "A decision form on this task reaches the owner; use `task_wait` `for: delegator` or a comment on the task." });
+  assert.deepEqual([w.asked.owner.length, w.asked.steward.length], [2, 0]);
+  // A route the owner is on still reaches them: the chat they opened with the agent.
+  w.issues.t1 = { ...w.issues.t1, description: "A chat.\n\n<!-- aidenhq-chat-agent:aiden -->", createdByUserId: "owner" };
   assert.equal((await w.idle.wait({ agent: AGENT, key: "aiden", task: "t1" }, { reason: "x", for: "owner", question: "Raise the spend cap?" })).to, "owner");
   assert.deepEqual([w.asked.owner.length, w.asked.steward.length], [3, 0]);
 });
 
-test("a delegator question goes to the open delegator, else the Fleet Steward (the chief's own: the owner)", async (t) => {
+test("a delegator question goes to the open delegator, else the Fleet Steward, the chief of staff's own included", async (t) => {
   const w = world(t);
   const ask = { reason: "the brief's file list is stale", for: "delegator", question: "The modules were renamed: which files now?" };
   assert.equal((await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, ask)).to, "delegator");
@@ -330,8 +334,8 @@ test("a delegator question goes to the open delegator, else the Fleet Steward (t
   w.add("task.commented", "task:t1", "t1", { kind: "agent" }, "agent:aiden");
   w.tick(MIN);
   w.who.roles = ["kernel.fleet-admin"];
-  assert.equal((await w.idle.wait({ agent: AGENT, key: "aiden", task: "t1" }, ask)).to, "owner", "never back to itself");
-  assert.equal(w.asked.owner.length, 1);
+  assert.equal((await w.idle.wait({ agent: AGENT, key: "aiden", task: "t1" }, ask)).to, "steward", "the chief's handback goes on to the Fleet Steward, never to the owner");
+  assert.deepEqual([w.asked.steward.length, w.asked.owner.length], [2, 0]);
 });
 
 test("an asked owner wait: recorded and not sent while the owner talks to the agent there; otherwise the Steward gets it; a handoff waits on the owner", async (t) => {

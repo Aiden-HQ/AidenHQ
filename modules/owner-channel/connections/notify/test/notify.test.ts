@@ -127,6 +127,24 @@ describe("notify", () => {
     expect(sent).toHaveLength(2);
   });
 
+  it("a chief of staff's decision on a task the owner isn't on is refused with the kernel's words, and nothing is sent or posted", async () => {
+    const { d, sent, posted } = world();
+    d.resolveTask = async () => ({ issueId: "i9", agentId: "a1", agentName: "Architect", ownerVia: "telegram" });
+    const note = "A decision form on this task reaches the owner; use `task_wait` `for: delegator` or a comment on the task.";
+    const waits: string[] = [];
+    let refused: string | undefined = note;
+    d.wait = async (_t, _a, question) => (waits.push(question), refused ? { refused } : { to: "owner" });
+    const cos = { ...agent("a1"), roles: ["kernel.fleet-admin"] };
+    const ask = { kind: "decision" as const, text: "Context.", task: "WOR-9", questions: [{ question: "Route it?", options: ["Yes", "No"] }] };
+    expect(await notify(d, ask, cos)).toEqual({ sent: false, reason: "error", note });
+    expect(sent).toEqual([]);
+    expect([posted.length, d.store.waiting().length]).toEqual([0, 0]);
+    // The chat the owner is on is still theirs: the decision reaches them, and its wait is recorded.
+    refused = undefined;
+    expect(await notify(d, { ...ask, text: "Context 2." }, cos)).toEqual({ sent: true, onChat: true });
+    expect([sent.length, posted.length, waits.length]).toEqual([1, 1, 2]);
+  });
+
   it("a single single-choice question carries its wait's start for a one-tap answer; any other shape doesn't", async () => {
     const { d, sent } = world();
     d.resolveTask = async () => ({ issueId: "i9", agentId: "a1", agentName: "Architect", ownerVia: "telegram" });
