@@ -95,8 +95,9 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
   once: Once;
   /** How many comment steps a job has read (jobs.ts sawn): a comment it writes carries it in its tag, so a reader knows which messages it answers. */
   sawn?: (job: string) => number;
-  /** A run's own `task_finish` closed its task `done` (jobs.ts selfFinished): its dispatcher lets the turn end rather than stopping it. */
-  selfFinished?: (job: string) => void;
+  /** A run's own `task_finish` closed its task `done` (jobs.ts selfFinished): its dispatcher lets the turn end rather than stopping it.
+   * `false` clears the mark after a definitive refusal, so the owner's later close is theirs and stops the run. */
+  selfFinished?: (job: string, mark?: boolean) => void;
   /** An agent's own Paperclip key (secrets paperclip-agents/<id>), or "". */
   agentKey: (agent: string) => string;
   /** The grants table's agents: roles, delegation targets and the tasks it names for each agent. */
@@ -228,6 +229,11 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
         if (r.data.refused) { refused.r = r.data; throw new OutcomeError(409, "refused", r.data.refused); }
         return r.data;
       }, { pending }))).catch((e) => {
+        // A definitive failure (the plugin refused the write, or answered with an error status) means no close landed: the mark
+        // goes, so an owner's later `done` is theirs and stops the run as it should. Never on an unknown outcome (a 5xx, a
+        // timeout, a crash), whose retry may still have landed the close.
+        const type = (e as { type?: string }).type;   // viaPlugin turns the OutcomeError's code into the route error's type
+        if (ownFinish && (type === "refused" || type === "bad_upstream")) selfFinished(ownFinish, false);
         if (!refused.r) throw e;
         if (refused.r.details) return void answer(409, Buffer.from(JSON.stringify({ error: refused.r.refused, details: refused.r.details })));
         throw e;

@@ -829,9 +829,10 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       const r = db.prepare("SELECT saw FROM jobs WHERE id = ?").get(id) as { saw: string | null } | undefined;
       return r?.saw ? (JSON.parse(r.saw) as string[]).length : 0;
     },
-    /** A run's own `task_finish` closed its task `done` (cp.ts): its dispatcher keeps the run going to its own end. */
-    selfFinished(id: string) {
-      db.prepare("UPDATE jobs SET self_finished = 1 WHERE id = ?").run(id);
+    /** A run's own `task_finish` closed its task `done` (cp.ts): its dispatcher keeps the run going to its own end. `false` clears
+     * the mark when that write was definitively refused (no close landed), so an owner's later close still stops the run. */
+    selfFinished(id: string, mark = true) {
+      db.prepare("UPDATE jobs SET self_finished = ? WHERE id = ?").run(mark ? 1 : 0, id);
       bump(id);
     },
     /** Clears that mark: the finish write it was set for was refused (a definitive answer), so an owner's later `done` closes on

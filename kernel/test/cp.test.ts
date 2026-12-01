@@ -50,7 +50,7 @@ async function setup(t, { projects } = {}) {
   const tool = { todo: ["act"] };
   // `finished`: every job cp.ts marks through selfFinished, beside the real store's record (checked on JobView).
   const finished = [];
-  const jobsApi = { task: async (id) => h.issues[id], selfFinished: (id) => (finished.push(id), jobs?.selfFinished(id)) };
+  const jobsApi = { task: async (id) => h.issues[id], selfFinished: (id, mark) => (finished.push(id), jobs?.selfFinished(id, mark)) };
   k = await kernel(t, {
     jobs: jobsApi,
     projects,
@@ -286,6 +286,23 @@ test("a finish whose first answer was lost is still marked: the retry a later ca
   const r = await act("ada", "PATCH", "/api/issues/WOR-1", body);
   assert.equal(r.status, 200, "the retry reads the held write");
   assert.equal((await jobs.get("dispatch", "job-ada")).selfFinished, true, "the job is marked on the retry, not only on the first try");
+});
+
+test("a `done` the plugin refuses clears the mark: the task stays open, and an owner's later close is still theirs", async (t) => {
+  const { h, act, finished, jobs } = await setup(t);
+  const view = () => jobs.get("dispatch", "job-ada");
+  const update = h.ctx.issues.update;
+  // Paperclip refuses a close it cannot make (unresolved blockers): no close landed, so the mark set before the write must go.
+  h.ctx.issues.update = async () => { throw new Error("Issue is blocked by unresolved blockers"); };
+  const r = await act("ada", "PATCH", "/api/issues/WOR-1", { status: "done", comment: "Done." });
+  assert.equal(r.status, 409, "the refusal is the caller's");
+  assert.equal(h.issues[OWN].status, "in_progress", "the task never closed");
+  assert.equal((await view()).selfFinished, false, "a definitive refusal clears the mark");
+  h.ctx.issues.update = update;
+  // A later close of that task, by anyone, now stops the run as any other close does.
+  assert.equal((await act("ada", "PATCH", "/api/issues/WOR-1", { status: "done", comment: "Done." })).status, 200);
+  assert.deepEqual(finished, ["job-ada", "job-ada", "job-ada"], "marked, cleared, marked again on the close that landed");
+  assert.equal((await view()).selfFinished, true);
 });
 
 test("a source marker is appended by the task's filer, never by another agent", async (t) => {

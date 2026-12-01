@@ -469,6 +469,25 @@ test("a stale open() snapshot doesn't stop a run the fresh row says finished its
   assert.deepEqual(k.stopped, [], "the fresh row's mark keeps it from being stopped");
 });
 
+test("a fresh job read that fails is retried, not read as unmarked: the run is not stopped on a lost answer", async () => {
+  const task = { id: "t1", identifier: "WOR-16", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
+  const k = fake({ task });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  Object.assign(task, { status: "done" });
+  const live = [...k.jobs.values()];
+  k.kernel.open = async () => live.map((j) => ({ ...j, selfFinished: false }));
+  Object.assign(k.jobs.get("j1"), { selfFinished: true });
+  // The fresh read has a transient failure: swallowing it would stop the run on its own finish.
+  const read = k.kernel.job;
+  k.kernel.job = async () => { throw new KernelError(502, "upstream"); };
+  await k.dispatch.tick();
+  assert.deepEqual(k.stopped, [], "an unknown mark never stops the run");
+  k.kernel.job = read;
+  await k.dispatch.tick();
+  assert.deepEqual(k.stopped, [], "the retry sees the mark and leaves it to end");
+});
+
 test("a task closed `done` by anyone else still stops its running job", async () => {
   const task = { id: "t1", identifier: "WOR-13", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
   const k = fake({ task });

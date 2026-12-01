@@ -275,7 +275,9 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
             // because this tick's snapshot may have been taken before the mark): its turn is ending by itself, so it is left to end
             // `done` rather than stopped. A task closed by anyone else, a `cancelled` task or a deleted one still stops it, and a
             // session (no deadline that would end it) keeps the stop too.
-            const self = cur?.status === "done" && v.profile !== "session" && (v.selfFinished || (await kernel.job(v.id).catch(() => undefined))?.selfFinished);
+            // A failed fresh read is thrown, not read as unmarked: this tick's snapshot may predate the mark, so an unknown one
+            // must go to `follow()`'s retry rather than stop a run that finished itself.
+            const self = cur?.status === "done" && v.profile !== "session" && (v.selfFinished || (await kernel.job(v.id))?.selfFinished);
             if (self) { log("task finished by its own run: left to end", { job: v.id, task: v.task }); continue; }
             await kernel.stop(v.id); log(`task ${cur ? "closed" : "deleted"} while running: run stopped`, { job: v.id, task: v.task }); continue;
           }
