@@ -38,7 +38,7 @@ export function detectPublicIPv4() {
 export function caddyfile(ip: string | undefined, directory?: string, doorBase?: string, moduleDoor = false, callbacks: string[] = []) {
   const problem = publicIPv4Problem(ip);
   if (problem) fail(problem);
-  for (const c of callbacks) if (!/^\/[a-z0-9-]+(\/[a-z0-9-]+)*$/.test(c)) fail(`sign-in callback ${c} is not a plain path`);
+  for (const c of callbacks) if (!/^\/[a-z0-9_-]+(\/[a-z0-9_-]+)*$/.test(c)) fail(`sign-in callback ${c} is not a plain path`);
   // Referrer-Policy: the admin listener sends its own, same-origin (under no-referrer browsers post forms with Origin: null, which it refuses), so there it is only a default (?); every other site gets no-referrer set after upstream (>).
   const site = (port: number, upstream: string, edge: boolean) => `https://${ip}${port ? `:${port}` : ""} {
 	import ip_cert
