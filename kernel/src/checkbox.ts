@@ -146,7 +146,7 @@ export function snapshots(ask: Ask): (module: string) => Snapshot {
 type Ask = (module: string, op: string, body: Record<string, unknown>) => Promise<Answer>;
 
 /** The kernel's check jobs (checkjobs.ts) on these: the launcher's check boxes, the snapshot provider, `check` model tokens. */
-export function checkJobsFrom({ db, pool, secret, recipes, ask, call, workDir, gatewayUrl, spent, tokens, refused, log, spawnRun, pollMs }: {
+export function checkJobsFrom({ db, pool, secret, recipes, ask, call, workDir, gatewayUrl, spent, tokens, refused, cancelModel, modelSettled, log, spawnRun, pollMs }: {
   db: DatabaseSync; secret: (name: string) => string;
   /** The computer pool (pool.ts): a check takes one of the check computers before it asks the launcher for a box. */
   pool: Pool;
@@ -162,6 +162,9 @@ export function checkJobsFrom({ db, pool, secret, recipes, ask, call, workDir, g
   tokens?: (runKey: string) => { input: number; cached: number; output: number };
   /** The caps a model token was refused at (the same ledger). */
   refused?: (runKey: string) => string[];
+  /** Cuts off a model token's calls in flight upstream (a stopped check), and waits for them to settle (the same gateway). */
+  cancelModel?: (runKey: string) => boolean;
+  modelSettled?: (runKey: string) => Promise<boolean>;
   log: (msg: string, f?: Record<string, unknown>) => void;
   /** Tests: how a box's `docker exec` starts (detached), and how often its follower looks. */
   spawnRun?: Spawn; pollMs?: number;
@@ -174,5 +177,7 @@ export function checkJobsFrom({ db, pool, secret, recipes, ask, call, workDir, g
     ...(spent ? { spent } : {}),
     ...(tokens ? { tokens } : {}),
     ...(refused ? { refused } : {}),
+    ...(cancelModel ? { cancelModel } : {}),
+    ...(modelSettled ? { modelSettled } : {}),
   });
 }

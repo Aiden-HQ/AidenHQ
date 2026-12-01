@@ -913,3 +913,43 @@ test("gateway: a caller that hung up while waiting for a slot is never sent up",
   assert.equal(held.length, 1);
   assert.equal(rig.gw.db.prepare("SELECT COUNT(*) AS n FROM calls").get().n, 1);
 });
+
+test("gateway: a check's stopped call is cut off upstream and settles now, not read to its end and billed in full", async (t) => {
+  // The vendor keeps sending after the client hangs up (it bills a generation it already started). A stopped check's call is
+  // aborted instead: the stream is cancelled, the ledger row is written now (not left a hold), and cancelByKey/settled say so.
+  let vendorClosed = false, streamed = 0;
+  const upstream = await serve((req, res) => {
+    req.resume(); req.on("end", () => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(`data: {"id":"gen-stop","choices":[{"delta":{"content":"hello"}}]}\n\n`);
+      // Then a slow drip: a gateway that reads it to the end bills all of it, an aborted one stops at once.
+      const drip = setInterval(() => { if (vendorClosed) return clearInterval(drip); try { res.write(`data: {"choices":[{"delta":{"content":"x"}}]}\n\n`); streamed++; } catch { clearInterval(drip); } }, 20);
+      req.socket.on("close", () => { vendorClosed = true; clearInterval(drip); });
+    });
+  });
+  const dir = mkdtempSync(join(tmpdir(), "gw-"));
+  writeFileSync(join(dir, "grants.json"), "{}");
+  writeFileSync(join(dir, "gateway.json"), "{}");
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, streamIdleMs: 60_000 });
+  const front = await serve((req, res) => gw.handle(req, res));
+  t.after(() => { upstream.s.closeAllConnections?.(); upstream.s.close(); front.s.close(); gw.close(); });
+  const token = mintToken("job-secret", { kind: "check", component: "review:run1" });
+  const runKey = createHash("sha256").update(token).digest("hex");
+  const reserved = () => gw.db.prepare("SELECT COUNT(*) AS n FROM calls WHERE run_key = ? AND status = 'reserved'").get(runKey).n;
+  const call = () => fetch(`${front.url}/api/v1/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ model: "m", stream: true, messages: [] }) }).then((r) => r.text().catch(() => ""));
+  const first = call();
+  // Its call is up and its ledger row is a hold; the module stops the check.
+  for (let i = 0; i < 200 && !reserved(); i++) await new Promise((ok) => setTimeout(ok, 10));
+  assert.equal(reserved(), 1);
+  assert.equal(gw.cancelByKey(runKey), true, "the run key had a call in flight");
+  assert.equal(await gw.settled(runKey, 5_000), true, "it settled");
+  await first;
+  // Settled now, at a number, never a hold: the check's frozen cost is what the gateway billed, not a reservation.
+  const row = gw.db.prepare("SELECT status, cost_usd FROM calls WHERE run_key = ?").get(runKey);
+  assert.notEqual(row.status, "reserved");
+  assert.equal(typeof row.cost_usd, "number");
+  // The gateway stopped reading the drip early: it did not read the generation to its end and bill all of it.
+  assert.equal(streamed < 10, true, `the gateway stopped reading early (saw ${streamed} extra chunks)`);
+  // Nothing is in flight for a key that has none: a cancel is a no-op there.
+  assert.equal(gw.cancelByKey(runKey), false);
+});

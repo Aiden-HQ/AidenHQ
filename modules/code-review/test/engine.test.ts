@@ -313,6 +313,28 @@ test("a one-off only where a review can post; a refused read passes the comment 
   assert.deepEqual(w.started.map((s) => s.full), [true]);
 });
 
+test("a running one-off review of an unwatched PR is stopped when its live head moves, even though no feed refreshes its row", async () => {
+  const w = world();
+  await w.tick();
+  // A PR in an unwatched repo (never reconciled by the feed): its row is a snapshot from the ask.
+  const UNWATCHED = "acme/unwatched";
+  const p = { repo: UNWATCHED, number: 9, head: sha("9"), base: sha("b"), base_ref: "main", draft: false, fork: false, author: "bob", open: true, url: "" };
+  w.prs.set(9, p);
+  await w.engine.oneoff({ pr_url: `https://github.com/${UNWATCHED}/pull/9`, combos: [CODEX] });
+  await w.tick();
+  assert.equal(w.started.length, 1, "the run started at the asked head");
+  assert.equal(w.stops.length, 0, "no newer head yet");
+  // Its head moves on GitHub; the row still says the old head (no feed for an unwatched repo).
+  w.prs.set(9, { ...p, head: sha("a") });
+  await w.tick();
+  assert.equal(w.stops.length, 1, "the live read saw the new head and stopped the run");
+  // It ends as the superseded skip, charged what it spent, never posted.
+  w.results.set(`c-1`, { state: "failed", why: "stopped: its module asked for it to stop", billed_usd: 0.4 });
+  await w.tick();
+  const run = w.engine.runs({ repo: UNWATCHED })[0];
+  assert.deepEqual([run.status, run.why, run.cost_usd], ["skipped", "superseded: a newer head is being reviewed", 0.4]);
+});
+
 test("a one-off of a merged PR runs and posts on a task of its own, closed once settled; one closed unmerged is refused", async () => {
   const w = world();
   await w.tick();
