@@ -4,12 +4,14 @@ When the owner asks you to book or move a meeting arranged in an email thread, t
 so you send the confirmation yourself: a send the owner asked for under skill `gmail-writes`. It stays in the email thread
 even when the others are internal colleagues.
 
-1. Read the thread with `gmail_read_thread`.
-2. Book as skill `scheduling` says. When the owner said not to email anyone about it, pass `send_updates: none` and send no
-   confirmation; tell him it is booked and unsent.
+1. Read the thread with `gmail_read_thread`. Nobody in it may be copied from a draft, and the send ignores drafts too.
+2. Book as skill `scheduling` says. When the owner said not to email anyone, pass `send_updates: none` and send no
+   confirmation; tell him it is booked and unsent. When he limited who may hear of it, pass `send_updates: none` too, and
+   tell him the other guests on the event are not emailed but still see the new time in their calendars.
 3. Send one reply with `gmail_send`, passing `thread_id` and the same `account`, and no `subject`. The To and Cc lines are
-   context, not permission: send to the people the owner asked you to tell. When he named nobody, take the newest message's
-   To and Cc without the owner (its sender in `to`; when the owner sent it, the others on its To line, or its first Cc when
-   none is left; everyone else in `cc`). Leave out anyone he put outside the booking, and ask him when the audience is unclear.
+   context, not permission: send to the people he asked you to tell, and leave out anyone he put outside the booking. When he
+   named nobody, take the people the meeting is between: for a booking, those on the thread up to the message that agreed the
+   time, without the owner (its sender in `to`; when the owner sent it, the others on its To line, or its first Cc when none is
+   left; everyone else in `cc`). Someone a later message merely copied is not one of them: ask him before adding anyone.
 4. The text: day, time and title in each reader's zone, times as the skill's `## What to say` says, and anything still open. The owner
    gets the outcome on the task, not a draft.
