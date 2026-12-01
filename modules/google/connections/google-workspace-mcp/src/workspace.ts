@@ -483,7 +483,7 @@ export class Workspace {
   }
 
   /** A Google Doc with all its tabs (the Drive text export returns only the first). */
-  async readDoc(input: string, tabId?: string, maxChars = DOCS_REPLY_CHARS, paragraphCursor = 0): Promise<{ id: string; title: string; revision_id?: string; tabs: { id: string; title: string; depth: number }[]; tab: { id: string; title: string; content: string; truncated: boolean; revision_id?: string; paragraphs: { index: number; text: string }[]; next_paragraph_cursor?: number } }> {
+  async readDoc(input: string, tabId?: string, maxChars = DOCS_REPLY_CHARS, paragraphCursor = 0, expectVersion?: string): Promise<{ id: string; title: string; revision_id?: string; tabs: { id: string; title: string; depth: number }[]; tab: { id: string; title: string; content: string; truncated: boolean; revision_id?: string; paragraphs: { index: number; text: string }[]; next_paragraph_cursor?: number } }> {
     const { id, tab: urlTab } = docIdFrom(input);
     let doc: { documentId: string; title: string; revisionId?: string; tabs?: DocsTab[] };
     try {
@@ -493,12 +493,16 @@ export class Workspace {
       // other document: `paragraph_cursor` is then a character offset, continued by `next_paragraph_cursor` (no paragraphs to index).
       if (!/docs\.googleapis\.com|Docs API has not been used|SERVICE_DISABLED/.test(String(err))) throw err;
       const at = Math.max(0, paragraphCursor);
-      const { file, text, truncated, next_offset } = await this.readFile(id, maxChars, at);
+      // A continuation is bound to the export's revision: a document edited mid-read refuses the next page instead of
+      // applying the old offset to new text (the caller then restarts from its first page).
+      const { file, revision, text, truncated, next_offset } = await this.readFile(id, maxChars, at, expectVersion);
+      const version = revision;
       return {
         id,
         title: file.name,
+        ...(version !== undefined ? { revision_id: version } : {}),
         tabs: [{ id: "", title: "(tabs unavailable: enable the Google Docs API for full tab support)", depth: 0 }],
-        tab: { id: "", title: "first tab (Drive export)", content: text, truncated, paragraphs: [], ...(next_offset !== undefined ? { next_paragraph_cursor: next_offset } : {}) },
+        tab: { id: "", title: "first tab (Drive export)", content: text, truncated, ...(version !== undefined ? { revision_id: version } : {}), paragraphs: [], ...(next_offset !== undefined ? { next_paragraph_cursor: next_offset } : {}) },
       };
     }
     const tabs = flattenTabs(doc.tabs);
@@ -736,12 +740,19 @@ export class Workspace {
   /**
    * A file's text from `offset` (character offset, 0 for the start): at most `maxChars` characters, `truncated` and
    * `next_offset` while characters remain, so a caller's reply can page a large file without losing its middle.
+   * `expectVersion` binds a continuation to the file revision `offset` was counted in: a file edited since then
+   * refuses the page rather than apply an old offset to new text.
    */
-  async readFile(id: string, maxChars = 400_000, offset = 0): Promise<{ file: DriveFile; text: string; truncated: boolean; next_offset?: number }> {
+  async readFile(id: string, maxChars = 400_000, offset = 0, expectVersion?: string): Promise<{ file: DriveFile; revision: string; text: string; truncated: boolean; next_offset?: number }> {
     const file = await this.g.get<DriveFile>(`${DRIVE}/files/${encodeURIComponent(id)}`, {
       fields: "id,name,mimeType,modifiedTime,createdTime,version,webViewLink,size",
       supportsAllDrives: true,
     });
+    // What a continuation is bound to: the file's version, or its mtime where Drive gives none.
+    const revision = String(file.version ?? file.modifiedTime ?? "");
+    if (expectVersion !== undefined && revision !== expectVersion) {
+      throw new Error(`The document changed while it was being read (now version ${revision}; the page was counted in version ${expectVersion}): call drive_read_file again with offset 0 to read it whole`);
+    }
     const start = Math.max(0, Math.floor(offset));
     const cap = Math.max(1, Math.floor(maxChars));
     // Fetch at least this page (getText's own cap would otherwise stop a later page short): at most 4 bytes a character.
@@ -756,7 +767,7 @@ export class Workspace {
     }
     // A page for a tool reply (metadata, notice, the serving account) stays under the engine's cut: it shrinks until it
     // fits. A larger read (the summaries pass) is not a reply and keeps its own cap.
-    const size = (p: ReturnType<typeof pageText>) => DRIVE_REPLY_ENVELOPE + JSON.stringify({ file, ...p }, null, 2).length;
+    const size = (p: ReturnType<typeof pageText>) => DRIVE_REPLY_ENVELOPE + JSON.stringify({ file, revision, ...p }, null, 2).length;
     let page = pageText(result.text, start, cap);
     if (cap <= PAGE_CEILING && size(page) > DRIVE_REPLY_BUDGET) {
       page = pageText(result.text, start, 1);
@@ -767,7 +778,7 @@ export class Workspace {
         else hi = mid - 1;
       }
     }
-    return { file, ...page };
+    return { file, revision, ...page };
   }
 }
 

@@ -54,10 +54,12 @@ export class FixtureWorkspace {
     return { files, truncated: false };
   }
 
-  async readFile(id: string, maxChars = 400_000, offset = 0): Promise<{ file: DriveFile; text: string; truncated: boolean; next_offset?: number }> {
+  async readFile(id: string, maxChars = 400_000, offset = 0, expectVersion?: string): Promise<{ file: DriveFile; revision: string; text: string; truncated: boolean; next_offset?: number }> {
     const d = this.docs.find((x) => x.id === id);
     if (!d) throw new Error(`fixture document not found: ${id}`);
-    return { file: strip(d), ...pageText(d.text, Math.max(0, Math.floor(offset)), maxChars) };
+    const revision = String(d.version ?? d.modifiedTime ?? "");
+    if (expectVersion !== undefined && revision !== expectVersion) throw new Error("The document changed while it was being read: call drive_read_file again with offset 0");
+    return { file: strip(d), revision, ...pageText(d.text, Math.max(0, Math.floor(offset)), maxChars) };
   }
 }
 

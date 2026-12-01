@@ -366,3 +366,70 @@ describe("Drive documents survive attempt exhaustion", () => {
     expect(seen.size).toBe(30);
   });
 });
+
+describe("a document longer than one reply registers page by page", () => {
+  const TITLE = "Long call - 2026/10/04 14:00 GMT+02:00 - Notes by Gemini";
+  const LONG = Array.from({ length: 900 }, (_, i) => `Paragraph ${i}: ${"abcdefghij".repeat(6)}\n`).join("");
+
+  it("keeps the pages server-side, so the whole text is never re-sent, and registers it once the last page arrives", () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    const pages: string[] = [];
+    for (let offset = 0; offset < LONG.length; offset += 7_000) pages.push(LONG.slice(offset, offset + 7_000));
+    expect(pages.length).toBeGreaterThan(1);
+    let reg: Record<string, unknown> | undefined;
+    for (let i = 0; i < pages.length; i++) {
+      const offset = i * 7_000;
+      const last = i === pages.length - 1;
+      // Every page except the last is smaller than the whole text it belongs to: no single reply carries it.
+      if (!last) expect(pages[i]!.length).toBeLessThan(LONG.length);
+      reg = env.app.meetings.registerDriveDocument({
+        file_id: "drive_long",
+        title: TITLE,
+        modified_time: "2026-10-04T14:40:00+02:00",
+        version: "V1",
+        content: pages[i]!,
+        content_offset: offset,
+        complete: last,
+      });
+      if (!last) expect(reg).toMatchObject({ complete: false, next_offset: offset + pages[i]!.length });
+    }
+    expect(reg).toMatchObject({ created: true, label: expect.stringContaining("Long call"), drive_file_id: "drive_long" });
+    const stored = env.app.db.prepare("SELECT content FROM drive_registrations WHERE file_id = ? AND revision = ?").get("drive_long", "V1") as { content: string };
+    expect(stored.content).toBe(LONG);
+    expect(stored.content.length).toBe(LONG.length);
+  });
+
+  it("refuses a page that does not continue the registered text, rather than dropping or doubling characters", () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    env.app.meetings.registerDriveDocument({ file_id: "drive_gap", title: "Gap", modified_time: "2026-10-04T14:40:00+02:00", version: "V1", content: "abc", complete: false });
+    expect(() =>
+      env.app.meetings.registerDriveDocument({ file_id: "drive_gap", title: "Gap", modified_time: "2026-10-04T14:40:00+02:00", version: "V1", content: "def", content_offset: 5, complete: true }),
+    ).toThrow(/does not continue/);
+    // The right offset still completes it: the staged text kept the first page.
+    env.app.meetings.registerDriveDocument({ file_id: "drive_gap", title: "Gap", modified_time: "2026-10-04T14:40:00+02:00", version: "V1", content: "def", content_offset: 3, complete: true });
+    expect((env.app.db.prepare("SELECT content FROM drive_registrations WHERE file_id = ? AND revision = ?").get("drive_gap", "V1") as { content: string }).content).toBe("abcdef");
+  });
+
+  it("matches and publishes on the registered text even when the caller never re-sends it", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
+    const liquidity = event({ id: "evt_liquidity", title: "Liquidity", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alice", "Alex") });
+    const opener = "Liquidity review with Alice and Alex.\n";
+    env.app.meetings.registerDriveDocument({ file_id: "drive_paged", title: "Liquidity - 2026/10/04 14:00 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T14:40:00+02:00", version: "V1", content: opener, complete: false });
+    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_paged", title: "Liquidity - 2026/10/04 14:00 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T14:40:00+02:00", version: "V1", content: "Next: ship it.\n", content_offset: opener.length, complete: true }) as { source_id: string };
+    // No source_text: ops-mcp reads the text it kept, so a document longer than one reply still matches.
+    const m = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [liquidity], hints: { title_guesses: [], people: [] } })) as { status: string };
+    expect(m.status).toBe("matched");
+    // The extraction is the caller's; the text it extracts from is the one ops-mcp kept, never re-sent.
+    const r = (await env.app.meetings.publish(reg.source_id, EXTRACTION)) as { status: string };
+    expect(r.status).toBe("processed");
+  });
+
+  it("treats a document that arrives empty page by page as empty", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    env.app.meetings.registerDriveDocument({ file_id: "drive_blank", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", version: "V1", content: " \n", complete: false });
+    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_blank", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", version: "V1", content: "\t\n", content_offset: 2, complete: true }) as { source_id: string };
+    const md = JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(reg.source_id) as { metadata_json: string }).metadata_json) as { no_usable_text?: boolean };
+    expect(md.no_usable_text).toBe(true);
+  });
+});

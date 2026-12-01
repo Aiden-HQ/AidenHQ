@@ -386,3 +386,47 @@ describe("drive_read_file", () => {
     }
   });
 });
+
+describe("drive_read_file: a continuation is bound to one revision", () => {
+  /** A text file whose `version` the test moves: the pages of a document edited mid-read would otherwise mix revisions. */
+  function pagedFile(original: string) {
+    const state = { version: "V1" };
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if (!url.searchParams.has("alt")) return Response.json({ id: "F3", name: "Long.txt", mimeType: "text/plain", version: state.version, modifiedTime: "2026-11-24T10:00:00Z" });
+      return new Response(original);
+    }) as typeof fetch;
+    return { w: ws(impl), state };
+  }
+
+  it("pages a file whose revision did not move, and concatenates to the whole text", async () => {
+    const original = "line\n".repeat(4_000);
+    const { w } = pagedFile(original);
+    let offset = 0;
+    let text = "";
+    for (;;) {
+      const r = (await w.readFile("F3", 5_000, offset, offset === 0 ? undefined : "V1")) as { file: { version?: string }; revision: string; text: string; truncated: boolean; next_offset?: number };
+      expect(r.file.version).toBe("V1");
+      // Every page names the revision it was read from, so a continuation has something to bind to even without `version`.
+      expect(r.revision).toBe("V1");
+      text += r.text;
+      if (!r.truncated) break;
+      offset = r.next_offset!;
+    }
+    expect(text).toBe(original);
+  });
+
+  it("refuses a page once the file was edited, rather than applying an offset counted in the old text", async () => {
+    const original = "abcdefghij".repeat(2_000);
+    const { w, state } = pagedFile(original);
+    const first = (await w.readFile("F3", 5_000, 0)) as { file: { version?: string }; next_offset?: number };
+    expect(first.next_offset).toBe(5_000);
+    // Edited between pages: the pages would no longer join, so the next one is refused instead of silently losing text.
+    state.version = "V2";
+    expect(() => w.readFile("F3", 5_000, first.next_offset!, "V1")).toThrow(/changed while it was being read/);
+    // Restarting at offset 0 reads the new revision.
+    const restart = (await w.readFile("F3", 5_000, 0)) as { file: { version?: string } };
+    expect(restart.file.version).toBe("V2");
+  });
+});
