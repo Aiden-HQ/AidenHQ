@@ -481,6 +481,8 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
         if (r?.sent === "open" && r.to) throw fail(409, "conflict", `This task's earlier question is still open with ${r.to}: tell that recipient to answer it, or finish the work that asks, then ask again. Nothing was sent and this task's wait is unchanged.`);
         if (r?.sent === "open") throw fail(503, "unavailable", "This task's ask state can't be read now, so nothing was sent and this task's wait is unchanged. Try again.");
         if (r?.sent === "ambiguous") throw fail(409, "conflict", "This task's earlier question is still open, but its recipient can't be told apart from the record (it was asked before the kernel recorded the exact destination), so nothing was sent: have that question answered with a comment on the task, then ask again.");
+        // The chief of staff's own ask on a task the owner isn't on has no recipient left but the owner: a handback stays on the task.
+        if (r?.sent === "chief") throw fail(409, "chief_decision", "A decision form on this task reaches the owner; use `task_wait` `for: delegator` or a comment on the task.");
         // A retry of the question already open reuses that wait: nothing is sent, nothing recorded, and its own deadline stands. The
         // deadline reported is the one the gate read from the row that proved the ask open, never a fresh one no wait carries and
         // never a second read that could differ; when that row carries none, none is claimed (the held deadline is not this call's
