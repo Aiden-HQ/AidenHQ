@@ -194,7 +194,7 @@ test("the owner's Claude login goes to a job that may have it and comes back wit
     const auth = { authorization: `Bearer ${mintToken(SECRET, { kind: "files", component: `${box.container}-1` })}` };
     const index = await (await fetch(url, { headers: auth })).json();
     assert.deepEqual(index.roots.find((r: { name: string }) => r.name === "claude-login"), { name: "claude-login", at: "/claude-login", out: true });
-    const got = execFileSync("tar", ["-xzOf", "-", "./.credentials.json"], { input: Buffer.from(await (await fetch(`${url}/claude-login`, { headers: auth })).arrayBuffer()) });
+    const got = execFileSync("tar", ["-xzOf", "-", ".credentials.json"], { input: Buffer.from(await (await fetch(`${url}/claude-login`, { headers: auth })).arrayBuffer()) });
     assert.equal(got.toString(), "old-token", "the pod gets the login");
     // The pod's refreshed login comes back with the other roots at the commit.
     for (const [root, from] of [["workspace", join(dir, "work/tasks/PEN-1")], ["codex-home", join(dir, "codex")], ["claude-login", ""]] as const) {
