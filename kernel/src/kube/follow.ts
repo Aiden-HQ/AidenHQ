@@ -1,0 +1,123 @@
+#!/usr/bin/env node
+// `node follow.ts <spec.json>`: one hosted attempt (a Kubernetes Job), run by the kernel as a detached process (jobs.ts
+// spawnDetached), so its exit status file is the run's end, exactly as a self-hosted `docker exec` is. It creates the Job, or,
+// with a UID already in its spec (a kernel restart's reattach), attaches only to the Job with that UID: another object under
+// the name, or none, means the attempt is gone (`<log>.gone`, exit 137; jobs.ts ends the row lost). It copies the pod's log to
+// its own stdout (the job's log) and the engine's events (lines `\x1eEV <n> <json>`) to the kernel's events.jsonl, the n-th
+// once only. When the container ends it waits for the attempt's `.committed` marker (files.ts) and exits with the container's
+// code; with no marker the run never succeeds. SIGTERM (a stop, the deadline) deletes this attempt's Job by its UID.
+import { appendFileSync, existsSync, openSync, readFileSync, closeSync, fstatSync, readSync, renameSync, truncateSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { kubeClient, type Kube, type KubeObject } from "./client.ts";
+
+export type FollowSpec = {
+  name: string; namespace: string; nonce: string; manifest: KubeObject; uid?: string;
+  /** The job's log (its `.gone` marker goes beside it), the kernel's events file (a job's; none for a check), the commit marker. */
+  log: string; events?: string; committed: string;
+  /** The API server as the kernel reaches it (follow runs with no env of the kernel's). */
+  api?: string;
+};
+export const EV = "\u001eEV ";
+const COMMIT_WAIT_MS = 60_000;
+
+/** The events file made whole (a line cut off mid-write dropped) and how many lines it holds: the next event's number less one. */
+function eventsSoFar(file: string): number {
+  if (!existsSync(file)) return 0;
+  const fd = openSync(file, "r+");
+  try {
+    const size = fstatSync(fd).size, buf = Buffer.alloc(size);
+    readSync(fd, buf, 0, size, 0);
+    const end = buf.lastIndexOf(10) + 1;
+    if (end !== size) truncateSync(file, end);
+    let n = 0;
+    for (let i = 0; i < end; i++) if (buf[i] === 10) n++;
+    return n;
+  } finally { closeSync(fd); }
+}
+
+export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), out = (s: string) => void process.stdout.write(s), signal, commitWaitMs = COMMIT_WAIT_MS }: { sleep?: (ms: number) => Promise<void>; out?: (s: string) => void; signal?: AbortSignal; commitWaitMs?: number } = {}): Promise<number> {
+  const spec = JSON.parse(readFileSync(specFile, "utf8")) as FollowSpec;
+  const jobs = `/apis/batch/v1/namespaces/${spec.namespace}/jobs`, job = `${jobs}/${spec.name}`;
+  const note = (s: string) => out(`# ${new Date().toISOString()} ${s}\n`);
+  const gone = (why: string) => { note(`the attempt's Job is gone: ${why}`); writeFileSync(`${spec.log}.gone`, `${why}\n`); return 137; };
+  let uid = spec.uid;
+  if (!uid) {
+    const r = await kube.request<KubeObject>("POST", jobs, spec.manifest);
+    if (r.status === 201 || r.status === 200) uid = r.json.metadata.uid;
+    else if (r.status === 409) {
+      // A create whose answer was lost: ours only when it carries this attempt's nonce.
+      const g = await kube.request<KubeObject>("GET", job);
+      if (g.status !== 200 || g.json.metadata.annotations?.["aidenhq.ai/run"] !== spec.nonce) return gone("another Job holds its name");
+      uid = g.json.metadata.uid;
+    } else throw new Error(`creating Job ${spec.name}: ${r.status} ${String((r.json as { message?: string })?.message ?? "").slice(0, 300)}`);
+    if (!uid) throw new Error(`Job ${spec.name} came back without a UID`);
+    writeFileSync(`${specFile}.tmp`, JSON.stringify({ ...spec, uid }), { mode: 0o600 });
+    renameSync(`${specFile}.tmp`, specFile);
+    note(`Job ${spec.name} created (${uid})`);
+  } else {
+    const g = await kube.request<KubeObject>("GET", job);
+    if (g.status === 404) return gone("deleted while no kernel followed it");
+    if (g.status !== 200) throw new Error(`reading Job ${spec.name}: ${g.status}`);
+    if (g.json.metadata.uid !== uid) return gone("its name now holds another Job");
+    note(`Job ${spec.name} reattached (${uid})`);
+  }
+  const stopped = () => kube.remove(job, { uid }).catch(() => {});
+  if (signal?.aborted) void stopped();
+  else signal?.addEventListener("abort", () => void stopped());
+
+  let have = spec.events ? eventsSoFar(spec.events) : 0;
+  const event = (rest: string) => {
+    const sp = rest.indexOf(" "), n = Number(rest.slice(0, sp));
+    if (!spec.events || !Number.isInteger(n) || n <= have) return;
+    // Lines the log lost (a rotation) are filled with ones readEvents skips, so a line's number stays its event's.
+    let fill = "";
+    while (have < n - 1) { fill += '{"t":"gap"}\n'; have++; }
+    appendFileSync(spec.events, `${fill}${rest.slice(sp + 1)}\n`);
+    have = n;
+  };
+  let lastTs = "";
+  const pods = `/api/v1/namespaces/${spec.namespace}/pods`;
+  for (;;) {
+    if (signal?.aborted) return 143;
+    const g = await kube.request<KubeObject & { status?: { conditions?: { type: string; status: string; reason?: string; message?: string }[] } }>("GET", job);
+    if (g.status === 404 || (g.status === 200 && g.json.metadata.uid !== uid)) return gone("deleted while it ran");
+    const list = await kube.request<{ items?: { metadata: { name: string }; status?: { phase?: string; containerStatuses?: { name: string; state?: { terminated?: { exitCode: number; reason?: string } } }[] } }[] }>("GET", `${pods}?labelSelector=${encodeURIComponent(`batch.kubernetes.io/controller-uid=${uid}`)}`);
+    const pod = list.json?.items?.[0];
+    const ended = (p = pod) => p?.status?.containerStatuses?.find((c) => c.name === "main")?.state?.terminated;
+    const failed = g.json.status?.conditions?.find((c) => c.type === "Failed" && c.status === "True");
+    if (!pod || pod.status?.phase === "Pending") {
+      if (failed && !ended()) { note(`the Job failed before its container ran: ${failed.reason ?? ""} ${failed.message ?? ""}`.trim()); return 1; }
+      await sleep(2000);
+      continue;
+    }
+    const log = await kube.stream(`${pods}/${pod.metadata.name}/log?container=main&follow=true&timestamps=true`).catch(() => undefined);
+    if (log) {
+      for await (const line of createInterface({ input: log, crlfDelay: Infinity })) {
+        const sp = line.indexOf(" "), ts = line.slice(0, sp), text = line.slice(sp + 1);
+        if (text.startsWith(EV)) event(text.slice(EV.length));
+        else if (ts > lastTs) out(`${text}\n`);
+        if (ts > lastTs) lastTs = ts;
+      }
+    }
+    if (signal?.aborted) return 143;
+    const after = await kube.request<{ status?: { containerStatuses?: { name: string; state?: { terminated?: { exitCode: number } } }[] } }>("GET", `${pods}/${pod.metadata.name}`);
+    const t = after.json?.status?.containerStatuses?.find((c) => c.name === "main")?.state?.terminated;
+    if (!t) { if (after.status === 404) return gone("its pod was deleted"); await sleep(1000); continue; }
+    for (let waited = 0; !existsSync(spec.committed); waited += 500) {
+      if (waited >= commitWaitMs) { note("files were not returned"); return 1; }
+      await sleep(500);
+    }
+    return t.exitCode;
+  }
+}
+
+if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+  const file = process.argv[2]!;
+  const spec = JSON.parse(readFileSync(file, "utf8")) as FollowSpec;
+  const stop = new AbortController();
+  process.on("SIGTERM", () => stop.abort());
+  runFollow(file, kubeClient(spec.api ? { base: spec.api } : {}), { signal: stop.signal }).then(
+    async (code) => { if (stop.signal.aborted) { await new Promise((r) => setTimeout(r, 2000)); process.exit(143); } process.exit(code); },
+    (e) => { process.stdout.write(`# follow failed: ${(e as Error).message}\n`); process.exit(1); },
+  );
+}

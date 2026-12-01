@@ -344,6 +344,8 @@ export type McpServer = { name: string; url: string; token_env: "AIDENHQ_RUN_TOK
  * state folder. `servers`: the job's frozen connections (boxes.ts launch), kept on the row so a restarted run has the same spec.
  */
 export interface Box { container: string; envFile: string; outDir: string; lease?: string; boxOut?: string; workdir?: string; stateIn?: string; servers?: McpServer[];
+  /** A hosted box (AIDENHQ_RUNTIME=kubernetes, kube/computers.ts): `container` is its Job-name prefix, each run one Job. */
+  kube?: true;
   /** A code-mode engine's tool files (codemode.ts), as the box sees them: their folder and index. */
   tools?: { dir: string; index: string } }
 
@@ -376,6 +378,9 @@ export function buildJob({ cfg, engine, worktree, jobDir, sessionId, prompt = ""
   };
   writeFileSync(join(jobDir, "job.json"), JSON.stringify(spec), { mode: 0o600, flag: "wx" });
   // The box path of this run's folder (a job that runs a turn again after a stale session gets its own).
-  const argv = ["docker", "exec", "--env-file", box.envFile, "-w", box.workdir ?? "/workspace", box.container, "sh", "-c", boxWrap, "aidenhq-computer", join("/opt/aidenhq/engine", relative(entry.dir, entry.bin)), join(box.boxOut ?? "/aidenhq-out", basename(jobDir))];
-  return { argv, spec, entry };
+  const workdir = box.workdir ?? "/workspace";
+  const inBox = ["sh", "-c", boxWrap, "aidenhq-computer", join("/opt/aidenhq/engine", relative(entry.dir, entry.bin)), join(box.boxOut ?? "/aidenhq-out", basename(jobDir))];
+  // A hosted box (kube/computers.ts) runs `inBox` in its own Kubernetes Job; jobs.ts asks it for that argv instead.
+  const argv = ["docker", "exec", "--env-file", box.envFile, "-w", workdir, box.container, ...inBox];
+  return { argv, inBox, workdir, spec, entry };
 }

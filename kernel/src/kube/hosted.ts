@@ -1,0 +1,25 @@
+// The kernel's hosted runtime (AIDENHQ_RUNTIME=kubernetes, set by deploy/helm/aidenhq): main.ts reads the switch once and
+// takes these in place of the self-hosted launcher, box gateway and host apply. Self-hosted never constructs any of it.
+import { join } from "node:path";
+import type { Whoami } from "../identity.ts";
+import type { SandboxConfig } from "../sandbox.ts";
+import { kubeClient } from "./client.ts";
+import { kubeComputers } from "./computers.ts";
+import { createFiles } from "./files.ts";
+import { clusterFromEnv } from "./job.ts";
+
+export const hostedRuntime = (env: (k: string) => string | undefined) => env("AIDENHQ_RUNTIME") === "kubernetes";
+
+export function createHosted({ env, sandbox, secret, whoami, privileged, log }: {
+  env: (k: string) => string | undefined; sandbox: SandboxConfig; secret: (name: string) => string; whoami: Whoami;
+  /** A module's compiled `privileged` list (config/kernel/modules.json). */
+  privileged: (module: string) => string[];
+  log: (msg: string, f?: Record<string, unknown>) => void;
+}) {
+  const cluster = clusterFromEnv(env);
+  const kube = kubeClient();
+  const computers = kubeComputers({ cluster, kube, cfg: sandbox, secret, log });
+  const files = createFiles({ secret: () => secret("gateway_job_secret"), runsDir: join(sandbox.boxDir, "runs"), tasksDir: join(sandbox.workDir, "tasks"), whoami, mayReadBundles: (m) => privileged(m).includes("git-credential"), log });
+  return { cluster, kube, computers, files };
+}
+export type Hosted = ReturnType<typeof createHosted>;

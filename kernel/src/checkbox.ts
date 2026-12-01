@@ -31,7 +31,9 @@ const BUSY_WAIT_MS = 60 * 60_000;
 const BUSY_RETRY_MS = 30_000;
 const POLL_MS = 1_000;
 
-export function checkBoxes({ call, spawnRun = spawnDetached, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), pollMs = POLL_MS, pool }: { call: Call; spawnRun?: Spawn; sleep?: (ms: number) => Promise<void>; pollMs?: number; pool?: Pool }): CheckBox {
+/** Hosted (kube/computers.ts): a check's command runs in its own Kubernetes Job, followed by follow.ts, reattached after a restart. */
+export type KubeChecks = { checkArgv(container: string, run: { workspace: string; out: string; cwd: string; argv: string[]; envFile: string; log: string; timeoutMs: number }): string[]; reattach(log: string): number | undefined };
+export function checkBoxes({ call, spawnRun = spawnDetached, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), pollMs = POLL_MS, pool, kube }: { call: Call; spawnRun?: Spawn; sleep?: (ms: number) => Promise<void>; pollMs?: number; pool?: Pool; kube?: KubeChecks }): CheckBox {
   // The boxes this kernel's checks hold in the pool's check computers, from their slot until their release.
   const holding = new Set<string>();
   const release = (container: string) => { if (holding.delete(container)) pool?.freeCheck(); return call("/job/release", { container }).then(() => {}, () => {}); };
@@ -81,7 +83,7 @@ export function checkBoxes({ call, spawnRun = spawnDetached, sleep = (ms: number
       const envFile = `${out}.env`, log = `${out}.log`;
       try {
         writeFileSync(envFile, Object.entries(env).map(([k, v]) => `${k}=${String(v).replace(/[\r\n]/g, " ")}`).join("\n") + "\n", { mode: 0o600 });
-        const pid = spawnRun(["docker", "exec", "--env-file", envFile, "-w", posix.join(BOX_WORKSPACE, cwd), container, ...argv], log);
+        const pid = spawnRun(kube ? kube.checkArgv(container, { workspace, out, cwd: posix.join(BOX_WORKSPACE, cwd), argv, envFile, log, timeoutMs }) : ["docker", "exec", "--env-file", envFile, "-w", posix.join(BOX_WORKSPACE, cwd), container, ...argv], log);
         return { container, pid, log, deadline: Date.now() + timeoutMs, at };
       } catch (e) {
         await release(container);
@@ -91,6 +93,7 @@ export function checkBoxes({ call, spawnRun = spawnDetached, sleep = (ms: number
   }
   async function following({ container, pid, log, deadline }: BoxRun, signal: AbortSignal): Promise<BoxOut | "gone" | "detached"> {
     {
+      let reattached = false;
       // The run is still that run (a reused pid isn't), checked once; then only whether its pid lives (no `ps` each poll).
       let running = (p: number) => runAlive(p, log);
       for (;;) {
@@ -100,6 +103,9 @@ export function checkBoxes({ call, spawnRun = spawnDetached, sleep = (ms: number
         // Neither ended nor running (a host reboot, killed by hand): gone. A run that wrote its status just now is read next time.
         if (!running(pid)) {
           if (exitStatus(`${log}.exit`) !== "") continue;
+          // A hosted run's follower died with its kernel: followed again on its Job's UID (it answers gone if the Job went).
+          const again = kube && !reattached ? kube.reattach(log) : undefined;
+          if (again) { reattached = true; pid = again; running = (p: number) => runAlive(p, log); continue; }
           return (await release(container), "gone");
         }
         if (Date.now() > deadline) {
@@ -146,7 +152,8 @@ export function snapshots(ask: Ask): (module: string) => Snapshot {
 type Ask = (module: string, op: string, body: Record<string, unknown>) => Promise<Answer>;
 
 /** The kernel's check jobs (checkjobs.ts) on these: the launcher's check boxes, the snapshot provider, `check` model tokens. */
-export function checkJobsFrom({ db, pool, secret, recipes, ask, call, workDir, gatewayUrl, spent, tokens, refused, cancelModel, modelSettled, log, spawnRun, pollMs }: {
+export function checkJobsFrom({ db, pool, secret, recipes, ask, call, workDir, gatewayUrl, spent, tokens, refused, cancelModel, modelSettled, log, spawnRun, pollMs, kube }: {
+  kube?: KubeChecks;
   db: DatabaseSync; secret: (name: string) => string;
   /** The computer pool (pool.ts): a check takes one of the check computers before it asks the launcher for a box. */
   pool: Pool;
@@ -170,7 +177,7 @@ export function checkJobsFrom({ db, pool, secret, recipes, ask, call, workDir, g
   spawnRun?: Spawn; pollMs?: number;
 }) {
   return createChecks({
-    db, log, workDir, gatewayUrl, recipes, box: checkBoxes({ call, pool, ...(spawnRun ? { spawnRun } : {}), ...(pollMs ? { pollMs } : {}) }),
+    db, log, workDir, gatewayUrl, recipes, box: checkBoxes({ call, pool, ...(spawnRun ? { spawnRun } : {}), ...(pollMs ? { pollMs } : {}), ...(kube ? { kube } : {}) }),
     secret: () => secret("receipt_secret"),
     snapshot: snapshots(ask),
     modelToken: (component, { ttlMs }) => mintToken(secret("gateway_job_secret"), { kind: "check", component, ttlMs }),

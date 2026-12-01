@@ -1,0 +1,215 @@
+// A hosted job attempt's files (docs/design/hosted.md): the kernel keeps every job's workspace and engine home on its own
+// volume, where boxes.ts puts them; a job pod has only empty folders. Its bootstrap (aidenhq-pod) asks here, with the attempt's
+// files token (kind `files`, naming the attempt), for the index (its roots and its env file), then each root as a tar.gz; after
+// the run it sends back each root the kernel takes (`out`), each unpacked into a staging folder, and a commit swaps them all in
+// and writes the attempt's `.committed` marker, which follow.ts waits for before it reports the run's exit. A run that never
+// commits leaves the kernel's folders exactly as they were.
+//   GET  /v1/jobtools/files            { roots: [{ name, at, out }], env }
+//   GET  /v1/jobtools/files/<root>     the root as a tar.gz
+//   POST /v1/jobtools/files/<root>     a tar.gz of an `out` root, staged (a link leaving the root: 400; over FILES_MAX: 413)
+//   POST /v1/jobtools/files/commit     every staged root swapped in, then the marker
+//   PUT  /v1/jobtools/bundle/<sha>     an Engineer's `aidenhq publish` bundle into its workspace now (the job's own token), so the
+//                                      code host reads it while the job still runs
+// and on the backplane, for a code host (privileged: [git-credential]) that has no workspaces mount here:
+//   GET  /v1/bundles/<ident>/<sha>     that bundle, read the one no-follow way (sdk box-bundle.ts copyBoxBundle)
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { createGunzip } from "node:zlib";
+import { verifyToken } from "../gateway/token.ts";
+import type { Whoami } from "../identity.ts";
+import { insideNoLinks } from "../jobs.ts";
+import { copyBoxBundle } from "../../sdk/src/box-bundle.ts";
+import { createReadStream, mkdtempSync } from "node:fs";
+
+/** The most a root may unpack to (the owner's number, 2026-12-01). */
+export const FILES_MAX = 2 * 1024 ** 3;
+const BUNDLE_MAX = 1 << 30;
+const NAME = /^a[jc]-[a-z0-9-]{1,60}$/;
+const ROOT = /^[a-z][a-z0-9-]{0,30}$/;
+const SHA = /^[0-9a-f]{40}$/;
+
+/** One root of an attempt: the kernel's folder, where the pod mounts it, whether it comes back, and names never sent. */
+export type Root = { name: string; dir: string; at: string; out: boolean; exclude?: string[] };
+export type Registry = { roots: Root[]; envFile?: string; committed: string };
+
+const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
+export const registryFile = (runsDir: string, name: string) => join(runsDir, `${name}.json`);
+export function writeRegistry(runsDir: string, name: string, r: Registry) {
+  mkdirSync(runsDir, { recursive: true, mode: 0o700 });
+  writeFileSync(registryFile(runsDir, name), JSON.stringify(r), { mode: 0o600 });
+}
+const staging = (dir: string, run: string) => join(dirname(dir), `.${basename(dir)}.in-${run}`);
+const basename = (p: string) => p.split(sep).filter(Boolean).at(-1) ?? "root";
+
+/** Moves `p` aside and removes it: a swap never waits on a big delete. */
+function trash(p: string) {
+  if (!existsSync(p)) return;
+  const away = `${p}.gone-${randomBytes(4).toString("hex")}`;
+  renameSync(p, away);
+  setImmediate(() => rmSync(away, { recursive: true, force: true }));
+}
+
+/** Every symlink under `root` must name a path inside it; anything else (an absolute target, a `..` that leaves) refuses all. */
+export function linksStayInside(root: string) {
+  const walk = (dir: string) => {
+    for (const n of readdirSync(dir)) {
+      const p = join(dir, n), st = lstatSync(p);
+      if (st.isSymbolicLink()) {
+        const t = readlinkSync(p);
+        const rel = relative(root, resolve(dirname(p), t));
+        if (isAbsolute(t) || rel.startsWith("..") || isAbsolute(rel)) throw fail(400, `${relative(root, p)} links outside the folder (${t.slice(0, 100)})`);
+      } else if (st.isDirectory()) walk(p);
+      else if (!st.isFile()) throw fail(400, `${relative(root, p)} is not a file, folder or link`);
+    }
+  };
+  walk(root);
+}
+
+/** The body, gunzipped in this process (its unpacked bytes counted against `max`), into tar extracting into the empty `into`. */
+export function untarCapped(body: NodeJS.ReadableStream, into: string, max: number): Promise<void> {
+  return new Promise((ok, no) => {
+    let n = 0, done = false;
+    const end = (e?: Error) => { if (done) return; done = true; if (e) { t.kill("SIGKILL"); no(e); } else ok(); };
+    const t = spawn("tar", ["-xf", "-", "-C", into, "--no-same-owner", "--no-same-permissions"], { stdio: ["pipe", "ignore", "pipe"] });
+    let err = "";
+    t.stderr.on("data", (d) => (err += d));
+    t.on("error", (e) => end(e));
+    t.on("close", (code) => end(code === 0 ? undefined : fail(400, `the archive didn't unpack: ${err.trim().slice(0, 300) || `tar ${code}`}`)));
+    t.stdin.on("error", () => {});
+    const gz = createGunzip();
+    gz.on("error", (e) => end(fail(400, `not a gzip archive (${e.message})`)));
+    body.on("error", (e: Error) => end(e));
+    gz.on("data", (c: Buffer) => {
+      n += c.length;
+      if (n > max) { body.unpipe?.(gz); gz.destroy(); end(fail(413, `the archive unpacks past ${max} bytes`)); return; }
+      if (!t.stdin.write(c)) gz.pause(), t.stdin.once("drain", () => gz.resume());
+    });
+    gz.on("end", () => t.stdin.end());
+    body.pipe(gz);
+  });
+}
+
+export function createFiles({ secret, runsDir, tasksDir, whoami, mayReadBundles = () => false, max = FILES_MAX, log = () => {} }: {
+  /** Whether a module may read job bundles (its compiled `privileged` holds git-credential, as a workspaces mount needs). */
+  mayReadBundles?: (module: string) => boolean;
+  /** gateway_job_secret, read fresh. */
+  secret: () => string; runsDir: string;
+  /** The work dir's tasks/: where a job's workspace is (its identifier). */
+  tasksDir: string; whoami: Whoami; max?: number;
+  log?: (msg: string, f?: Record<string, unknown>) => void;
+}) {
+  const send = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+  const bearer = (req: IncomingMessage) => String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
+  /** The attempt the files token names, and its registry. */
+  function attempt(req: IncomingMessage): { name: string; reg: Registry } {
+    const p = verifyToken(secret(), bearer(req));
+    const name = String(p?.c ?? "");
+    if (p?.k !== "files" || !NAME.test(name)) throw fail(401, "an attempt's files token is required");
+    let reg: Registry;
+    try { reg = JSON.parse(readFileSync(registryFile(runsDir, name), "utf8")); } catch { throw fail(410, "this attempt is over"); }
+    return { name, reg };
+  }
+  function tarOut(res: ServerResponse, r: Root) {
+    const t = spawn("tar", ["-czf", "-", ...(r.exclude ?? []).flatMap((x) => ["--exclude", x]), "-C", r.dir, "."], { stdio: ["ignore", "pipe", "pipe"] });
+    res.writeHead(200, { "content-type": "application/gzip" });
+    t.stdout.pipe(res);
+    t.on("close", (code) => { if (code !== 0) res.destroy(new Error(`tar ${code}`)); });
+    res.on("close", () => t.kill());
+  }
+  async function stage(req: IncomingMessage, name: string, r: Root) {
+    const to = staging(r.dir, name);
+    rmSync(to, { recursive: true, force: true });
+    mkdirSync(to, { recursive: true, mode: 0o700 });
+    try {
+      await untarCapped(req, to, max);
+      linksStayInside(to);
+    } catch (e) {
+      rmSync(to, { recursive: true, force: true });
+      throw e;
+    }
+  }
+  function commit(name: string, reg: Registry) {
+    const outs = reg.roots.filter((r) => r.out);
+    const missing = outs.filter((r) => !existsSync(staging(r.dir, name)));
+    if (missing.length) throw fail(409, `not sent yet: ${missing.map((r) => r.name).join(", ")}`);
+    for (const r of outs) {
+      mkdirSync(dirname(r.dir), { recursive: true });
+      trash(r.dir);
+      renameSync(staging(r.dir, name), r.dir);
+    }
+    writeFileSync(reg.committed, `${new Date().toISOString()}\n`);
+    log("job files returned", { attempt: name, roots: outs.map((r) => r.name) });
+  }
+  /** `aidenhq publish`'s bundle, written into the job's own workspace by a fresh name and a rename. */
+  async function bundle(req: IncomingMessage, sha: string) {
+    const who = await whoami(bearer(req)).catch(() => undefined);
+    if (who?.kind !== "run" || !who.workspace || who.profile === "check") throw fail(401, "a live agent job's own token is required");
+    const ws = insideNoLinks(tasksDir, join(tasksDir, who.workspace), "workspace");
+    const dir = join(ws, ".aidenhq", "bundles");
+    mkdirSync(dir, { recursive: true });
+    if (!realpathSync(dir).startsWith(ws + sep)) throw fail(400, "the workspace's bundle folder leaves it");
+    const tmp = join(dir, `.${sha}.${randomBytes(6).toString("hex")}.tmp`);
+    const chunks: Buffer[] = [];
+    let n = 0;
+    for await (const c of req) { n += (c as Buffer).length; if (n > BUNDLE_MAX) throw fail(413, "the bundle is too large"); chunks.push(c as Buffer); }
+    writeFileSync(tmp, Buffer.concat(chunks), { mode: 0o600, flag: "wx" });
+    renameSync(tmp, join(dir, `${sha}.bundle`));
+  }
+  /** The box listener's files routes; false when the path is none of them. */
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    const path = String(req.url ?? "").split("?")[0]!;
+    const b = /^\/v1\/jobtools\/bundle\/([0-9a-f]{40})$/.exec(path);
+    const m = /^\/v1\/jobtools\/files(?:\/([a-z0-9-]+))?$/.exec(path);
+    if (!b && !m) return false;
+    try {
+      if (b) {
+        if (req.method !== "PUT" || !SHA.test(b[1]!)) throw fail(405, "PUT a bundle");
+        await bundle(req, b[1]!);
+        send(res, 200, { ok: true });
+        return true;
+      }
+      const { name, reg } = attempt(req);
+      const which = m![1];
+      if (!which && req.method === "GET") {
+        send(res, 200, { roots: reg.roots.map(({ name: n, at, out }) => ({ name: n, at, out })), env: reg.envFile ? readFileSync(reg.envFile, "utf8") : "" });
+      } else if (which === "commit" && req.method === "POST") {
+        commit(name, reg);
+        send(res, 200, { committed: true });
+      } else {
+        const r = reg.roots.find((x) => x.name === which);
+        if (!r || !ROOT.test(which!)) throw fail(404, `no root ${which}`);
+        if (req.method === "GET") tarOut(res, r);
+        else if (req.method === "POST" && r.out) { await stage(req, name, r); send(res, 200, { staged: r.name }); }
+        else throw fail(405, `${r.name} is not taken back`);
+      }
+    } catch (e) {
+      const status = (e as { status?: number }).status ?? 500;
+      if (status >= 500) log("job files route failed", { path, err: (e as Error).message.slice(0, 300) });
+      if (!res.headersSent) send(res, status, { error: (e as Error).message.slice(0, 300) });
+      else res.destroy();
+    }
+    return true;
+  }
+  /** The backplane's bundle route for a code host; false when the path is not it. */
+  async function serveBundle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    const m = /^\/v1\/bundles\/([A-Za-z][A-Za-z0-9]*-\d+)\/([0-9a-f]{40})$/.exec(String(req.url ?? "").split("?")[0]!);
+    if (!m || req.method !== "GET") return false;
+    const who = await whoami(bearer(req)).catch(() => undefined);
+    if (who?.kind !== "module" || (who as { own?: boolean }).own !== true || !mayReadBundles(String(who.module))) { send(res, 403, { error: "only a code host reads job bundles" }); return true; }
+    const scratch = mkdtempSync(join(runsDir, ".bundle-"));
+    try {
+      const copy = copyBoxBundle(tasksDir, scratch, m[1]!, m[2]!, `${m[1]} at ${m[2]!.slice(0, 12)}`);
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      await new Promise<void>((ok, no) => createReadStream(copy).on("error", no).on("end", () => ok()).pipe(res));
+    } catch (e) {
+      if (!res.headersSent) send(res, (e as { status?: number }).status ?? 500, { error: (e as Error).message.slice(0, 300) });
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+    return true;
+  }
+  return { handle, serveBundle };
+}
