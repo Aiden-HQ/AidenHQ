@@ -1,6 +1,6 @@
 // The standing session box: one container holding many sessions' leases (a job box is one container per job). A session ends by stopping its own process group (images/session/session-stop), never by restarting the shared box. Free of launcher globals so it is testable with a fake Docker.
 import { randomBytes } from "node:crypto";
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import { compatKey, tokenHash } from "./lib.ts";
@@ -10,6 +10,8 @@ export type Docker = (args: string[], opts?: { timeoutMs?: number }) => Promise<
 
 export const SESSION_STOP = "/opt/aidenhq/bin/session-stop";
 export const STANDING_AGENT = "sessions";
+/** How long a session must have written nothing before its box may move to a newer image. */
+export const STALE_QUIET_MS = 30 * 60_000;
 const fail = (status: number, msg: string) => Object.assign(new Error(msg), { status });
 
 export const standingOut = (envDir: string) => path.join(envDir, "standing");
@@ -148,6 +150,36 @@ export class Standing {
     await rm(path.join(standingOut(d.envDir), lease), { recursive: true, force: true }).catch(() => {});
     d.log("session lease ended", lease);
     return true;
+  }
+
+  /**
+   * A box on a superseded image moves to the current one once every session in it has been quiet (no turn running, nothing
+   * written to its event log) for `quietMs`: each lease is stopped and dispatch's retry resumes the session on the next
+   * lease, which starts a box on the current image. One busy session keeps the whole box, so no turn is ever cut off.
+   */
+  async refresh(currentImage: string, quietMs: number, now = Date.now()) {
+    const d = this.#d, box = d.jobs.standingBox();
+    if (!box || box.retired || d.draining()) return;
+    const leases = d.jobs.leases(box.container);
+    if (!leases.length || !leases.every((l) => this.#quiet(l.lease, quietMs, now))) return;
+    const r = await d.docker(["inspect", "-f", "{{.Image}}", box.container], { timeoutMs: 15_000 });
+    if (r.exitCode !== 0 || !currentImage || r.stdout.trim() === currentImage) return;
+    d.log("standing box image is stale; ending its quiet sessions", box.container);
+    for (const l of leases) await this.stop(box.container, l.lease);
+  }
+
+  /** The session's engine log (images/session, engine-opencode events): its last turn event says idle and nothing was written for `quietMs`. */
+  #quiet(lease: string, quietMs: number, now: number) {
+    const f = path.join(standingOut(this.#d.envDir), lease, "job/events.jsonl");
+    try {
+      if (now - statSync(f).mtimeMs < quietMs) return false;
+      const lines = readFileSync(f, "utf8").split("\n");
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (!lines[i].includes('"t":"turn"')) continue;
+        return JSON.parse(lines[i]).busy === false;
+      }
+      return true;
+    } catch { return false; }
   }
 
   reap(lapsed: { container: string; lease?: string }[]) {

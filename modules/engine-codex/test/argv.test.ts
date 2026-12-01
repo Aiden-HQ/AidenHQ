@@ -33,3 +33,11 @@ test("codex events: its thread, token use, words, plan and tool calls", () => {
   assert.deepEqual(last.steps.map((s) => s.text), ["glean · search: roadmap"]);
   assert.deepEqual(out.at(-1), { t: "usage", input: 200, cached: 800, output: 50, model: "m" });
 });
+
+test("codex events: a failed run's cause is its own words, not a retry notice", () => {
+  const ev = codexEvents(spec({ model: { id: "m" } }), () => {});
+  ev.take({ type: "error", message: "Reconnecting... 1/5 (unexpected status 402 Payment Required)" });
+  assert.equal(ev.failure(), "");
+  ev.take({ type: "turn.failed", error: { message: "unexpected status 402 Payment Required: Insufficient credits" } });
+  assert.match(ev.failure(), /Insufficient credits/);
+});

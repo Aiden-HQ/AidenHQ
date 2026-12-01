@@ -11,8 +11,7 @@
 //   [{"goto": "/items"}, {"click": "role=button[name=\"New item\"]"}, {"fill": "#name", "value": "Lamp"},
 //    {"press": "Enter"}, {"wait": "text=Saved"}, {"shot": "after-save"}]
 // Selectors: CSS, text=<text> or role=<role>[name="<name>"]. Exits 1 on a failed step or any page error.
-// The browser is AidenHQ's one browser: agent-browser and its pinned Chrome (the browser image's, or on the host the same
-// build ops/vm/setup.sh installs, read-only in the job). Every screenshot is stamped with the commit and tree it shows (a
+// The browser is AidenHQ's one browser: agent-browser and its pinned Chrome, the browser image's. Every screenshot is stamped with the commit and tree it shows (a
 // PNG text chunk), so a grader can tell a picture of this head from an older one.
 // Page content is untrusted data: this prints it, never follows it. The browser stays on the app's own origin (other
 // origins' loads are failed) and starts with none of the job's tokens in its environment.
@@ -22,7 +21,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { crc32 } from "node:zlib";
 
-const DIR = process.env.AIDENHQ_BROWSER_DIR || "/opt/aidenhq/browser";
 const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i < 0 ? dflt : args[i + 1]; };
 const base = args.find((a) => /^https?:\/\//.test(a));
@@ -46,15 +44,12 @@ for (const p of [...paths, ...steps.filter((s) => s.goto).map((s) => s.goto)]) {
   }
 }
 
-// The host's install (ops/vm/setup.sh) when there is one, else the browser image's own (an Engineer's box).
-const hostAb = join(DIR, "bin/agent-browser");
-const AB = existsSync(hostAb) ? hostAb : "agent-browser";
-const CHROME = existsSync(join(DIR, "chrome/chrome")) ? join(DIR, "chrome/chrome") : process.env.AGENT_BROWSER_EXECUTABLE_PATH;
+const CHROME = process.env.AGENT_BROWSER_EXECUTABLE_PATH;
 try {
-  execFileSync(AB, ["--version"], { stdio: "ignore" });
+  execFileSync("agent-browser", ["--version"], { stdio: "ignore" });
   if (!CHROME || !existsSync(CHROME)) throw new Error("no Chrome");
 } catch (e) {
-  console.error(`aidenhq-browse: no browser here (${DIR}: ${e.code ?? e.message}); the host's ops/vm/setup.sh installs it`);
+  console.error(`aidenhq-browse: no browser here (${e.code ?? e.message}); it runs in an Engineer's box`);
   process.exit(3);
 }
 mkdirSync(out, { recursive: true });
@@ -110,17 +105,15 @@ if (opt("start")) {
 // agent-browser and its Chrome get only what they need: never the job's tokens, keys or AidenHQ variables. Their profile,
 // caches, daemon socket and shared memory stay in a temp dir (the job's home and /dev/shm may be read-only). No version check
 // (no call home). Chrome's own sandbox: kept in a job box, where the box's gVisor jail gives each renderer its pid and user
-// namespace and a seccomp filter (the agent-base wrappers and ui-review launch it the same way); off only for the host's own
-// install, where a laptop's user namespace may refuse it and an unsandboxed Chrome is the host user's own choice.
-const inBox = !existsSync(join(DIR, "bin/agent-browser"));
+// namespace and a seccomp filter (the agent-base wrappers and ui-review launch it the same way).
 const home = mkdtempSync(join(tmpdir(), "aidenhq-browse-"));
 const env = {
   PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, XDG_RUNTIME_DIR: home, TMPDIR: home,
   ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k === "LANG" || k === "TZ" || k.startsWith("LC_"))),
-  AGENT_BROWSER_EXECUTABLE_PATH: CHROME, AGENT_BROWSER_ARGS: `${inBox ? "" : "--no-sandbox,"}--disable-dev-shm-usage,--disable-gpu`,
+  AGENT_BROWSER_EXECUTABLE_PATH: CHROME, AGENT_BROWSER_ARGS: `--disable-dev-shm-usage,--disable-gpu`,
   AGENT_BROWSER_NO_VERSION_CHECK: "1", AGENT_BROWSER_DEFAULT_TIMEOUT: "30000",
 };
-const ab = (...a) => new Promise((ok, no) => execFile(AB, [...a, "--json"], { env, encoding: "utf8", maxBuffer: 64 << 20 }, (e, so) => {
+const ab = (...a) => new Promise((ok, no) => execFile("agent-browser", [...a, "--json"], { env, encoding: "utf8", maxBuffer: 64 << 20 }, (e, so) => {
   let r;
   try { r = JSON.parse(so); } catch { return no(new Error(String(e?.message ?? "agent-browser gave no answer").split("\n")[0])); }
   return r.success ? ok(r.data ?? {}) : no(new Error(r.error || `${a[0]} failed`));

@@ -114,12 +114,9 @@ mapfile -t apt_pins < <(jq -r --arg c "$codename" --arg ts "$NO_TS" "$pinned"' |
 apt-get -y install --allow-downgrades --allow-change-held-packages "${apt_pins[@]}"
 # GitHub CLI: its apt repo keeps only the newest build, so the release .deb for this architecture (v2.105.0, released
 # 2026-11-18; sha256s from the release's gh_2.105.0_checksums.txt), checksummed.
-# The browser's Chrome for Testing build and agent-browser binary for this architecture are chosen here too (below).
 case "$arch" in
-  amd64) gh_sum=1dac939af3e84fb3861927c984b357531341be9403b889e4aa86e8822145a09d cft=linux64 ab=x64
-    cft_sum=59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e ;;
-  arm64) gh_sum=d17e9b089ce0356679c9fa1898f3a7d38dccf943d529acaa94c24e8a4584e0ae cft=linux-arm64 ab=arm64
-    cft_sum=91669b5de79af808d498037dd974e4b09461776a1b5240b3bb656abd17e5d3ab ;;
+  amd64) gh_sum=1dac939af3e84fb3861927c984b357531341be9403b889e4aa86e8822145a09d ;;
+  arm64) gh_sum=d17e9b089ce0356679c9fa1898f3a7d38dccf943d529acaa94c24e8a4584e0ae ;;
   *) die "'$arch' is not supported; AidenHQ's host setup supports amd64 and arm64" ;;
 esac
 if [ "$(dpkg-query -W -f='${Version}' gh 2>/dev/null)" != 2.105.0 ]; then
@@ -156,26 +153,6 @@ CONF
 cat >/etc/apt/apt.conf.d/52aidenhq-unattended <<'CONF'
 Unattended-Upgrade::Automatic-Reboot "false";
 CONF
-
-# The browser for Engineer jobs (aidenhq-browse: screenshots and click-throughs of the app they build):
-# AidenHQ's one browser, as in the browser image (services/computer/images/browser): agent-browser 0.41.2 and Chrome for
-# Testing 158.0.8127.88 (2026-11-23, fixes critical CVE-2026-134401), checksummed, root-owned under /opt; the runner binds
-# it read-only into every job. Move
-# both pins with the image's. Reinstalled only when a pin moves. Chrome for Testing publishes linux64 and linux-arm64
-# builds of the same version and agent-browser ships both binaries. Google publishes no checksums: the zip sha256s are
-# of the archives as served from the official bucket over https (the arm64 one matches the bucket's own md5).
-browser=/opt/aidenhq/browser
-if [ "$(jq -r .version "$browser/lib/node_modules/agent-browser/package.json" 2>/dev/null)" != 0.41.2 ] \
-  || [ "$(cat "$browser/chrome/VERSION" 2>/dev/null)" != 158.0.8127.88 ]; then
-  rm -rf "$browser"
-  npm i -g --prefix="$browser" --ignore-scripts --no-audit --no-fund agent-browser@0.41.2
-  chmod a+x "$browser/lib/node_modules/agent-browser/bin/agent-browser-linux-$ab" # what its install script would do
-  curl -fsSLo /tmp/chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/$cft/chrome-$cft.zip"
-  echo "$cft_sum  /tmp/chrome.zip" | sha256sum -c -
-  unzip -q /tmp/chrome.zip -d "$browser" && mv "$browser/chrome-$cft" "$browser/chrome" && rm /tmp/chrome.zip
-  echo 158.0.8127.88 >"$browser/chrome/VERSION"
-  chmod -R a+rX "$browser"
-fi
 
 # systemd-journal: the owner reads the runner's and the kernel's logs (user units) without sudo wherever journald keeps
 # them. After a full disk journald falls back to /run, which has no per-user file, and stays there until a flush; the
