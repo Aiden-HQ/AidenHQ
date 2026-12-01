@@ -3,7 +3,8 @@
 ## What it does
 
 Codex as the engine for runner jobs, on OpenRouter models through the model gateway, in an agent computer
-(`codex-openrouter`). It is how the Engineer writes code.
+(`codex-openrouter`). It is how the Engineer writes code. It runs `codex app-server`, so a comment on the task while a job
+runs steers that job's running turn.
 
 ## Connect
 

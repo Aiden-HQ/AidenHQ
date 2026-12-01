@@ -9,6 +9,8 @@ providers:
     - kind: codex-openrouter
       bin: bin/engine
       label: Codex on OpenRouter
+      # `codex app-server`: a comment on the task while the job runs steers its running turn (src/engine.ts).
+      live_input: true
       effort_key: modelReasoningEffort
       model_prefix: openrouter/
       gateway: true

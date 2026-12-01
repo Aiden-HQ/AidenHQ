@@ -1489,7 +1489,7 @@ const TOOLS: Record<string, Tool> = {
     },
   },
   task_update: {
-    description: "Update a Paperclip task's title, description, priority or project (e.g. refresh today's brief). The source markers are preserved.",
+    description: "Update a Paperclip task's title, description, priority, project or labels (e.g. refresh today's brief). The source markers are preserved.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1498,17 +1498,20 @@ const TOOLS: Record<string, Tool> = {
         description: { type: "string" },
         priority: { type: "string", enum: PRIORITIES },
         project: PROJECT_INPUT,
+        labels: { type: "array", items: { type: "string" }, description: "replace the task's labels with these label names" },
       },
       required: ["issue"],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    run: async ({ issue, title, description, priority, project }: Args) => {
+    run: async ({ issue, title, description, priority, project, labels }: Args) => {
       const body: Args = {};
       let current;
       if (title) body.title = String(title).slice(0, 200);
       if (typeof project === "string" && project.trim()) body.project = project.trim();
       if (priority && PRIORITIES.includes(priority)) body.priority = priority;
+      // A replace, not a merge: an empty array clears every label, and an omitted `labels` leaves them alone.
+      if (labels !== undefined) body.labelIds = await labelIds([...new Set((labels as Json[]).map(String))]);
       if (description !== undefined) {
         current = await api("GET", `/api/issues/${issueRef(issue)}`);
         const markers = String(current.description ?? "").match(/<!-- (?:merged-)?source:[^>]*-->/g) ?? [];

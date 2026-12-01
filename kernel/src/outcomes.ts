@@ -23,6 +23,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The kinds a dispatcher posts (POST /v1/jobs/:job/post); the kernel's own (`coalesced` and `stale` routine runs, wakes.ts; `lane`, lane.ts) go through `post` too. */
 export const JOB_KINDS = ["reply", "status", "notice"];
 export const tag = (job: string, kind: string) => `<!-- aidenhq:job=${job} kind=${kind} -->`;
+/** A turn's 16-hex hash: the board's `answersOf` reads it after the job id (`..._<n>_<hash>`, app.ts), so a run's turns fold as parts of it. */
+export const turnHash = (turn: string) => createHash("sha1").update(turn).digest("hex").slice(0, 16);
 const CLOSED = new Set(["done", "cancelled"]);
 
 export class OutcomeError extends Error {
@@ -31,7 +33,7 @@ export class OutcomeError extends Error {
   constructor(status: number, code: string, message: string) { super(message); this.status = status; this.code = code; }
 }
 export interface Outcome { comment: string | null; status: string | null; again?: boolean }
-export interface PostRequest { kind: string; body: string; status?: string; blockedBy?: string[]; /** A session's finished turn (its text's id): one reply per turn, where a job otherwise has one per kind. */ turn?: string; child?: { title: string; description?: string; assigneeAgentId?: string }; scope?: "listed" }
+export interface PostRequest { kind: string; body: string; status?: string; blockedBy?: string[]; /** A run's finished turn (its text's id): one reply per turn, where a job otherwise has one per kind. */ turn?: string; /** When that turn began (epoch ms), and the owner's comments it read: the relay routes its reply where those words came from. */ turnStart?: number; turnReads?: string[]; child?: { title: string; description?: string; assigneeAgentId?: string }; scope?: "listed" }
 
 /**
  * One signed call to the plugin's `post` action as `agent`, with the agent's own Paperclip key (secrets paperclip-agents/<id>,
@@ -83,7 +85,7 @@ export function createPluginPost({ controlUrl, agentKey, postKey, timeoutMs = 30
 }
 export type PluginPost = ReturnType<typeof createPluginPost>;
 
-export function createOutcomes({ db, latency, plugin, once: shared, delegates, finish, snapshot, relay, facts, agentKey = (id) => id, chatTask, task, log = () => {} }: {
+export function createOutcomes({ db, latency, plugin, once: shared, delegates, sawn, finish, snapshot, relay, facts, agentKey = (id) => id, chatTask, task, log = () => {} }: {
   db: DatabaseSync; plugin: PluginPost;
   /** First-reply timing (latency.ts): a job's reply on its task. */
   latency?: Latency;
@@ -99,8 +101,11 @@ export function createOutcomes({ db, latency, plugin, once: shared, delegates, f
   finish: (task: string, before?: string[]) => Promise<void>;
   /** The task's open and running write ids now, taken before this post reads the task. */
   snapshot?: (task: string) => string[];
-  /** A reply, once posted, also goes to the channel the owner wrote from (relay.ts). */
-  relay?: (job: { agent: string; task: string }, body: string) => Promise<void>;
+  /** How many comment steps a run has read (jobs.ts sawn): a turn's tag carries it, as a mid-run comment's does, so the board's
+   * answersOf reads the turn's reply as the run's own. */
+  sawn?: (job: string) => number;
+  /** A reply, once posted, also goes to the channel the owner wrote from (relay.ts); `turn` names the comments its turn read and when it began. */
+  relay?: (job: { agent: string; task: string }, body: string, turn?: { start?: number; reads?: string[] }) => Promise<void>;
   /** The grants table's `chat_task` for an agent: the only task a `listed` post may name (the lane's reply). */
   chatTask?: (agent: string) => string | undefined;
   log?: (msg: string, f?: Record<string, unknown>) => void;
@@ -148,8 +153,10 @@ export function createOutcomes({ db, latency, plugin, once: shared, delegates, f
       }
     }
     await plugin.company(job.agent);
-    // The tag's job field is at most 64 of [A-Za-z0-9_-] (the plugin's post.js): a turn is a short hash of its id after the job's.
-    const key = tag(req.turn ? `${job.id}-${createHash("sha1").update(req.turn).digest("hex").slice(0, 16)}` : job.id, req.kind);
+    // The tag's job field is at most 64 of [A-Za-z0-9_-] (the plugin's post.js). A turn's tag keeps the run's own form (`_<n>_<hash>`,
+    // as a mid-run comment has it) so the board's answersOf still reads it as the run's reply, and the hash keeps one post per turn.
+    const steps = req.turn ? sawn?.(job.id) : 0;
+    const key = tag(req.turn ? `${job.id}_${steps ?? 0}_${turnHash(req.turn)}` : job.id, req.kind);
     const { value, again } = await once(key, async (retry): Promise<Outcome> => {
       const status = req.status;
       if (status === "done") await finish(job.task, before);
@@ -176,7 +183,7 @@ export function createOutcomes({ db, latency, plugin, once: shared, delegates, f
     if (req.kind === "reply" && relay && !wordless && !silent) {
       await once(`${key}:relay`, async () => {
         try {
-          await relay(job, body);
+          await relay(job, body, { start: req.turnStart, reads: req.turnReads });
         } catch (e) {
           const status = (e as { status?: number }).status ?? 502;
           if (status >= 400 && status < 500 && status !== 429) return void log("reply relay given up", { job: job.id, task: job.task, err: (e as Error).message });

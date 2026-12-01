@@ -191,6 +191,16 @@ test("a task a module filed starts from its fixed text, as a module's request, n
   assert.deepEqual(k.notes, []);
 });
 
+test("an ended run's reply carries the last turn's routing, so its channel message answers the words it read", async () => {
+  const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Fix", description: "Do it", status: "todo", assigneeAgentId: "eng", createdByUserId: "u1" } });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  Object.assign(k.jobs.get("j1"), { state: "done", exit: 0, final: "Fixed.", ended: Date.now(), progress: { finalTurn: { start: 1.7e12, reads: ["c-1"] } } });
+  await k.dispatch.tick();
+  await k.dispatch.tick();
+  assert.deepEqual(k.posts, [{ job: "j1", kind: "reply", body: "Fixed.", turn_start: 1.7e12, turn_reads: ["c-1"] }]);
+});
+
 test("a blocked task that ends two runs on the same open blocker files one decision card", async () => {
   const blocker = { id: "b1", identifier: "WOR-9", status: "todo" };
   const task = { id: "t1", identifier: "WOR-3", title: "Create hello", description: "Create local/hello.", status: "blocked", assigneeAgentId: "eng", createdByAgentId: "asker", parentId: null, blockedBy: [blocker] };
