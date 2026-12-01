@@ -94,6 +94,10 @@ export function createConnectionState(o: {
    * org's need) is what left the removed org's owner line in the digest for good.
    */
   orgs?: () => string[] | undefined;
+  /** Routines that run once, the first time their connection connects (module.yaml `after_connect:`): Paperclip routine id -> connection. */
+  afterConnect?: () => Record<string, string>;
+  /** Paperclip's /run as the owner (events.ts routineRun): `issue` only once the run created its task, `runStatus` when the answer carries the run's own state. */
+  run?: (routineId: string, key: string) => Promise<{ status: number; issue?: string; runStatus?: string }>;
   now?: () => number;
   log?: Log;
 }) {
@@ -130,6 +134,43 @@ export function createConnectionState(o: {
     }
   }
   const q = (sql: string) => db.prepare(sql);
+  // A first run is due once its connection connects and done once Paperclip made its task. Its key is fixed, so a run that was
+  // started but never recorded as done is the same run when asked again.
+  db.exec("CREATE TABLE IF NOT EXISTS kernel_once (name TEXT PRIMARY KEY, at TEXT NOT NULL)");
+  const marked = (name: string) => Boolean(q("SELECT 1 FROM kernel_once WHERE name = ?").get(name));
+  const mark = (name: string) => void q("INSERT OR IGNORE INTO kernel_once (name, at) VALUES (?, ?)").run(name, iso(now()));
+  const starting = new Set<string>();
+  /** The failed attempts of a first run so far (each asked under its own key), 0 before the first. */
+  const attempts = (id: string) => Number((q("SELECT at FROM kernel_once WHERE name = ?").get(`after_connect_attempts:${id}`) as { at?: string } | undefined)?.at ?? 0);
+  /** Runs every due first run once (`only`: just those routines). A failure stays due for the next `ok` or tick. */
+  async function runDue(only?: string[]): Promise<void> {
+    for (const id of Object.keys(o.afterConnect?.() ?? {})) {
+      if ((only && !only.includes(id)) || !marked(`after_connect_due:${id}`) || marked(`after_connect:${id}`) || starting.has(id)) continue;
+      starting.add(id);
+      try {
+        // A run confirmed failed made nothing and is over: the same key would answer it again, so a retry asks under the next attempt's key.
+        const n = attempts(id);
+        const r = await o.run!(id, `after_connect:${id}${n > 0 ? `#${n + 1}` : ""}`);
+        // Paperclip answered: a run that made no task (the routine paused, one already active, the same key again) is its answer, not a failure to retry; a run it reports failed is retried under a new key.
+        if (r.status >= 200 && r.status < 300 && r.runStatus === "failed") {
+          q("INSERT INTO kernel_once (name, at) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET at = excluded.at").run(`after_connect_attempts:${id}`, String(n + 1));
+          log("after-connect run failed; trying again later", { routine: id, attempt: n + 1 });
+        } else if (r.status >= 200 && r.status < 300) mark(`after_connect:${id}`);
+        else log("after-connect run was refused; trying again later", { routine: id, status: r.status });
+      } catch (e) {
+        log("after-connect run failed; trying again later", { routine: id, err: (e as Error).message });
+      } finally {
+        starting.delete(id);
+      }
+    }
+  }
+  /** `connection` connected: its first runs are due now. */
+  function connected(connection: string): void {
+    const ids = Object.entries(o.afterConnect?.() ?? {}).filter(([, c]) => c === connection).map(([id]) => id);
+    if (!ids.length || !o.run) return;
+    for (const id of ids) mark(`after_connect_due:${id}`);
+    void runDue(ids).catch(() => {});
+  }
   /** The module a connection belongs to (its display name and board link are the module's). */
   const moduleOf = (connection: string) => o.connections()[connection]?.module ?? connection;
 
@@ -282,6 +323,8 @@ export function createConnectionState(o: {
       // An org's rows are keyed `<connection>:<cause>:<org>` (`module` holds the connection). The connection's name is matched
       // exactly, so another module's `GitHub` connection is not this one; GitHub logins are case-insensitive, so the org is folded.
       if (org !== undefined) return clearOrg(connection, org);
+      // Only a connect (the board's Connect), never a successful call's self-heal: an install's token blip must not run a first brief.
+      if (!fullOnly) connected(connection);
       const t = now();
       const byAccount = account ? " AND (account = ? OR account = '')" : "";
       const rowWhere = `module = ?${byAccount}${fullOnly ? " AND cause IN ('not_connected', 'expired')" : ""}`;
@@ -348,6 +391,7 @@ export function createConnectionState(o: {
       try {
         const t = now();
         q("DELETE FROM connection_waits WHERE at < ?").run(t - 7 * DAY);
+        void runDue().catch(() => {});
         const live = Object.keys(o.connections());
         const gone = `module NOT IN (${live.map(() => "?").join(", ")})`;
         // An empty registry may be an unreadable config, not a real one: prune only against a registry that has connections.

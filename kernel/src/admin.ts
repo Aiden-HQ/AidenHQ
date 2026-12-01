@@ -32,6 +32,7 @@ import { ORG, manifest, type MadeApp } from "./github-app.ts";
 import type { Api } from "./channels.ts";
 import { NIGHT, hourWords } from "./clock.ts";
 import type { State as UpdateState } from "./updates.ts";
+import { OidcRefusal, type Oidc } from "./oidc.ts";
 
 type Deps = {
   accounts: {
@@ -42,6 +43,8 @@ type Deps = {
     linkEmail: (token: string) => Promise<string | undefined>;
     oauth: (req: IncomingMessage, res: ServerResponse, sub: string, search?: string) => Promise<void>; mcpClientName: (clientId: string) => string;
   };
+  /** `login: oidc` (oidc.ts): the provider signs the owner in; the password, authenticator and first-run routes answer 404. */
+  oidc?: () => Oidc | undefined;
   /** First-run setup's vault side: the owner email settings fix and secret writes. */
   firstRun?: { ownerEmail: () => string | undefined; fields: () => SetupField[]; has: (secret: string) => boolean; save: (secret: string, value: string) => void };
   ownerMessage: (b: { text?: unknown; task?: unknown }) => Promise<{ task: { identifier: string } }>;
@@ -80,6 +83,8 @@ export const ROUTES = [
   { method: "POST", path: "/setup", auth: "origin+setup-token" },
   { method: "GET", path: "/auth/sign-in", auth: "none" },
   { method: "POST", path: "/auth/sign-in", auth: "origin" },
+  { method: "GET", path: "/auth/oidc/start", auth: "none" },
+  { method: "GET", path: "/auth/oidc/callback", auth: "oidc-state" },
   { method: "GET", path: "/auth/totp", auth: "none" },
   { method: "POST", path: "/auth/totp", auth: "origin" },
   { method: "GET", path: "/auth/set-password", auth: "none" },
@@ -113,6 +118,8 @@ export const ROUTES = [
   { method: "GET", path: "/oauth/consent", auth: "admin" },
   { method: "POST", path: "/oauth/consent", auth: "admin+csrf" },
 ] as const;
+/** What `login: oidc` turns off: every way in that needs a password, an authenticator or the first-run token. */
+const PASSWORD_ROUTES = new Set(["/setup", "/auth/totp", "/auth/set-password", "/auth/enrol", "/auth/password"]);
 /** OAuth's client endpoints: called by MCP clients, not posted from a page here. */
 const OAUTH_CLIENT = new Set(["/oauth2/token", "/oauth2/register", "/oauth2/revoke"]);
 const compiled = ROUTES.map((r) => ({ ...r, re: new RegExp(`^${r.path.replace(":id", "(k-[0-9a-f]{16})").replace(":state", "([\\w-]{22})")}$`) }));
@@ -366,6 +373,7 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
       const hit = compiled.find((r) => r.method === req.method && r.re.test(url.pathname));
       if (!hit) throw new Refusal(404, "not found");
       const id = hit.re.exec(url.pathname)![1] ?? "";
+      if (d.oidc?.() ? PASSWORD_ROUTES.has(hit.path) || (hit.path === "/auth/sign-in" && hit.method === "POST") : hit.path.startsWith("/auth/oidc/")) throw new Refusal(404, "not found");
       if (OAUTH_CLIENT.has(hit.path) || hit.path === "/.well-known/oauth-authorization-server") return await d.accounts.oauth(req, res, hit.path, url.search);
       if (req.method === "POST" && !d.origins().includes(String(req.headers.origin ?? ""))) {
         const accepted = d.origins();
@@ -411,7 +419,18 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
           log("first-run account made", { account: account.id });
           return await enter(req, res, email, password, "", () => redirect(res, "/auth/sign-in"));
         }
-        case "GET /auth/sign-in": return send(res, 200, pages.signIn("", next));
+        case "GET /auth/sign-in": return d.oidc?.() ? redirect(res, `/auth/oidc/start?next=${encodeURIComponent(next)}`) : send(res, 200, pages.signIn("", next));
+        case "GET /auth/oidc/start": {
+          const { url: to, cookie } = await d.oidc!()!.start(safeNext(next)).catch((e: unknown) => { throw e instanceof OidcRefusal ? new Refusal(e.status, e.message) : new Refusal(502, "the identity provider didn't answer"); });
+          return redirect(res, to, [cookie]);
+        }
+        case "GET /auth/oidc/callback": {
+          // The provider's return is a cross-site navigation: the SameSite=Strict session cookie is set here but only a same-site hop sends it, so the page moves on by itself.
+          const r = await d.oidc!()!.finish(new URL(`${d.oidc!()!.redirectUri}${url.search}`), req).catch((e: unknown) => { throw e instanceof OidcRefusal ? new Refusal(e.status, e.message) : e; });
+          const to = safeNext(r.next);
+          log("signed in with oidc", {});
+          return send(res, 200, doc("Signing in", `<p>Signed in. <a href="${esc(to)}">Continue</a></p>`, null, { head: `<meta http-equiv="refresh" content="0;url=${esc(to)}">` }), undefined, { "set-cookie": [...r.cookies, d.oidc!()!.clear()] });
+        }
         case "POST /auth/sign-in": {
           const f = await body(req);
           return await enter(req, res, f.get("email") ?? "", f.get("password") ?? "", next, (r) => send(res, r.status === 429 ? 429 : 401, pages.signIn(err(r.error), next), undefined, r.retryAfter ? { "retry-after": r.retryAfter } : {}));

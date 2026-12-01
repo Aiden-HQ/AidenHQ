@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
+import { basename } from "node:path";
+import { canSaveState, saveState, type StateOptions } from "@aidenhq/sdk/state-secrets";
 import { type CredentialsFile, readCredentials } from "./accounts.js";
 import { SCOPES } from "./google.js";
 import { enableRedo, explainApi, explainGoogle, apiNotEnabled, redoFor, type Redo } from "./google-errors.js";
@@ -12,6 +14,7 @@ export class Reconnect {
     private readonly credsPath: string,
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly ttlMs = 10 * 60_000,
+    private readonly state?: StateOptions,
   ) {}
 
   private creds(): CredentialsFile {
@@ -83,12 +86,25 @@ export class Reconnect {
     // The chooser can sign in as someone else; that must not replace (or add) a different account.
     if (p.account && email.toLowerCase() !== p.account.toLowerCase()) throw new ReconnectError(`you signed in as ${email}, not ${p.account}; nothing changed`);
     const name = p.account ?? email;
-    const latest = readCredentials(this.credsPath, true); // the file may have changed while the user was at Google
-    latest.accounts = { ...(latest.accounts ?? {}), [name]: { ...(latest.accounts?.[name] ?? {}), client_id: creds.client_id!, client_secret: creds.client_secret, refresh_token: tokens.refresh_token, scopes: granted } };
-    if (!latest.primary || !latest.accounts[latest.primary]) latest.primary = name;
-    // Written in place: the file is a single-file bind mount, which a rename would not replace.
-    writeFileSync(this.credsPath, JSON.stringify(latest, null, 2), { mode: 0o600 });
+    await this.merge(name, creds.client_id!, creds.client_secret, tokens.refresh_token!, granted);
     return { email: name };
+  }
+
+  private saving: Promise<unknown> = Promise.resolve();
+
+  /** One merge at a time, each read after the last was saved: two sign-ins landing together never drop each other's account. */
+  private merge(name: string, clientId: string, clientSecret: string | undefined, refreshToken: string, scopes: string[]): Promise<void> {
+    const run = this.saving.then(async () => {
+      const latest = readCredentials(this.credsPath, true); // the file may have changed while the user was at Google
+      latest.accounts = { ...(latest.accounts ?? {}), [name]: { ...(latest.accounts?.[name] ?? {}), client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, scopes } };
+      if (!latest.primary || !latest.accounts[latest.primary]) latest.primary = name;
+      // Saved through the kernel into the module's own secret store, which answers once it is persisted; a process with no key (dev, test) writes the file.
+      const text = JSON.stringify(latest, null, 2);
+      if (canSaveState(this.state)) await saveState(basename(this.credsPath), text, this.state);
+      else writeFileSync(this.credsPath, text, { mode: 0o600 });
+    });
+    this.saving = run.catch(() => undefined);
+    return run;
   }
 
   private async emailFor(accessToken: string, clientId?: string): Promise<string> {

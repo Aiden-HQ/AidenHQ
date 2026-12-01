@@ -4,12 +4,16 @@
 // anywhere starts again from the same place and an event is never lost (an id seen before is skipped, never posted twice).
 //
 // One consumer per message, decided here in code:
-//   - mail to or cc an agent's own address: that agent's reach event (reach.ts toEvent), only;
+//   - mail to or cc an agent's own address: that agent's reach event (reach.ts toEvent), only; the owner's own sent mail is the
+//     exception: it is also the mailbox's `message` (whose `data.agent_address` names that agent, so the kernel files one task), so a
+//     `cc <teammate>` in it still summons;
 //   - an iTIP REPLY or COUNTER (parsed from the message's calendar part, before any automated-mail check): `calendar_reply`;
 //   - anything else: `message`, with Gmail's labels and category, the automated-mail flags and cc_only as data.
 // A change to one of the mailbox's own labels is a `label_change` (a message's changes within one History record are one event).
-// The owner's own mail is a `message` too (its labels carry SENT and `data.from_owner` is true: never the kernel's `from_owner`, which
-// would let the summon path read a plain mail's text for `cc <teammate>`); an agent's own send is never an event.
+// Every plain `message` carries the kernel's `from_owner` (and `data.from_owner` for readers): true only for the mailbox's own sent mail
+// (SENT label, never a From header), whose text is then the owner's new words alone, so `cc <teammate>` in them summons (kernel
+// summon.ts) and quoted history or someone else's subject never does; false for the rest, so a summoned thread's replies reach its
+// task. An agent's own send is never an event.
 //
 // Gmail may no longer hold the saved History id (404, a long outage): the feed reads the mailbox's current History id first, re-lists
 // the mail since it last saved, posts what the listing finds, records the gap, and only then adopts the new id.
@@ -17,7 +21,7 @@ import { createHash } from "node:crypto";
 import { GoogleAuthError } from "./google.js";
 import { agentQuery, automated, category, ccOnly } from "./inbox.js";
 import { parseItip } from "./itip.js";
-import { type Address, agentSend, fromOwner, type Identities, mailboxesIn, type Mailboxes, personOf, type ReachState, toEvent } from "./reach.js";
+import { type Address, agentSend, fromOwner, type Identities, mailboxesIn, type Mailboxes, ownWords, personOf, type ReachState, toEvent } from "./reach.js";
 import { b64url, header, type GmailMessage, type GmailPart, type GmailRef, type Workspace } from "./workspace.js";
 
 /** What the kernel's event log takes from this connection (kernel/src/events.ts SourceEvent). */
@@ -331,12 +335,20 @@ export class MailFeed {
     const token = header(m, "X-AidenHQ-Token");
     if (agentSend(m) || (token && this.o.state.ours(token))) return [];
     const at = Number(m.internalDate ?? this.now());
+    const owner = fromOwner(m), toAgent: FeedEvent[] = [], addressed: string[] = [];
     if (o.agents) {
       for (const a of this.o.addresses) if (o.unknown.has(a.address) && addressedTo(m, a.address)) throw new Error(`mail to ${a.address} while its mailbox is unknown`);
       const claimed = o.mine.filter((a) => addressedTo(m, a.address) && at >= (this.o.state.start(a.address) ?? Number.POSITIVE_INFINITY));
-      if (claimed.length) return claimed.flatMap((a) => { const e = toEvent(m, account, a, this.o.link, (t) => this.o.state.ours(t)); return typeof e === "object" ? [e as FeedEvent] : []; });
+      for (const a of claimed) {
+        const e = toEvent(m, account, a, this.o.link, (t) => this.o.state.ours(t));
+        if (typeof e === "object") { toAgent.push(e as FeedEvent); addressed.push(a.agent); }
+      }
+      // An agent's address is the one consumer of mail to it: anyone else's mail is that agent's event, and nothing else. The owner's
+      // own sent mail is also their mailbox's `message` (so `cc <teammate>` in it still summons); `data.agent_address` names the
+      // agents the address already gave the ask to, so the kernel files each one task.
+      if (claimed.length && !owner) return toAgent;
     }
-    const who = personOf(header(m, "From")), owner = fromOwner(m);
+    const who = personOf(header(m, "From"));
     const subject = (header(m, "Subject") ?? "(no subject)").replace(/\s+/g, " ").slice(0, 190);
     const base = { connection: "google_workspace" as const, resource: account, id: `${account}:${m.id}`, author: who.address.slice(0, 200), ...(who.name ? { author_name: who.name.slice(0, 200) } : {}), bot: false as const, url: this.o.link(m.threadId, account), thread: m.threadId, ...(o.replay ? { replay: o.replay } : {}) };
     if (!owner) {
@@ -344,9 +356,11 @@ export class MailFeed {
       if (reply) return [{ ...base, kind: "calendar_reply", text: subject, data: reply }];
     }
     const why = automated((n) => header(m, n)), cat = category(labels);
-    const text = `Subject: ${subject}\n\n${m.snippet ?? ""}`;
-    return [{ ...base, kind: "message", text: text.slice(0, TEXT_MAX), ...(text.length > TEXT_MAX ? { truncated: true as const } : {}), labels: await this.namesOf(account, ws, labels),
-      data: { cc_only: ccOnly(account, header(m, "To"), header(m, "Cc")), ...(why ? { automated: why } : {}), ...(cat ? { category: cat } : {}), ...(owner ? { from_owner: true } : {}) } }];
+    // The owner's event is their new words alone; anyone else's leads with its subject, then its own words (quoted history cut), so a
+    // reply in a summoned thread reaches the task as what was written, not Gmail's truncated snippet.
+    const words = ownWords(m.payload), text = owner ? words : `Subject: ${subject}\n\n${words}`;
+    return [...toAgent, { ...base, kind: "message", text: text.slice(0, TEXT_MAX), ...(text.length > TEXT_MAX ? { truncated: true as const } : {}), labels: await this.namesOf(account, ws, labels), from_owner: owner,
+      data: { cc_only: ccOnly(account, header(m, "To"), header(m, "Cc")), ...(addressed.length ? { agent_address: addressed.slice(0, 20) } : {}), ...(why ? { automated: why } : {}), ...(cat ? { category: cat } : {}), ...(owner ? { from_owner: true, subject } : {}) } }];
   }
 
   /** The `data` of a calendar_reply when the message carries an iTIP REPLY or COUNTER, else undefined. */

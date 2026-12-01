@@ -37,9 +37,9 @@ export interface RelayDeps {
   key: string | undefined;
   account: (team: string | undefined) => RelayAccount | undefined;
   workspaces: () => unknown;
-  purged: (team: string) => boolean;
+  purged: (team: string) => Promise<boolean>;
   /** POST /internal/primary: the bot's workspace; whether it is the primary now (false: its sign-in isn't here yet). Empty: clear it. */
-  primary: (team: string) => boolean;
+  primary: (team: string) => Promise<boolean>;
   /** Whether any workspace's posted-message store has this message (it needs no Slack sign-in); `unknown` with no workspace known yet. */
   provenance: (channel: string, ts: string, text?: string) => boolean | "unknown";
   fetchImpl?: typeof fetch;
@@ -64,8 +64,8 @@ export function relay(o: RelayDeps) {
     if (url.pathname === "/internal/workspaces/purged" || url.pathname === "/internal/primary") {
       if (req.method !== "POST") return (send(405, { error: "method not allowed" }), true);
       if (!team && url.pathname === "/internal/workspaces/purged") return (send(400, { error: "team is required" }), true);
-      if (url.pathname === "/internal/primary") return (send(200, { ok: true, bound: o.primary(team ?? "") }), true);
-      o.purged(team!);
+      if (url.pathname === "/internal/primary") return (send(200, { ok: true, bound: await o.primary(team ?? "") }), true);
+      await o.purged(team!);
       return (send(200, { ok: true }), true);
     }
     const write = url.pathname === "/internal/post-message" || url.pathname === "/internal/add-reaction";

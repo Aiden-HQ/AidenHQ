@@ -232,6 +232,28 @@ describe("Gmail writes", () => {
     expect(g.calls.length).toBe(before);
   });
 
+  it("anchors a reply on the last message that went out, never on a draft left in the thread", async () => {
+    const withDraft = { messages: [
+      { id: "m1", threadId: "t1", payload: { headers: [{ name: "Subject", value: "Agenda" }, { name: "Message-ID", value: "<a@x>" }] } },
+      { id: "m2", threadId: "t1", labelIds: ["SENT"], payload: { headers: [{ name: "Subject", value: "Re: Agenda" }, { name: "Message-ID", value: "<b@x>" }, { name: "References", value: "<a@x>" }] } },
+      { id: "m3", threadId: "t1", labelIds: ["DRAFT"], payload: { headers: [{ name: "Subject", value: "Re: Agenda" }, { name: "Message-ID", value: "<never@x>" }, { name: "References", value: "<a@x> <b@x>" }] } },
+    ] };
+    const g = google({ [`GET ${GM}/threads/t1`]: withDraft, [`POST ${GM}/messages/send`]: { id: "s1", threadId: "t1" } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    await ws.gmailSend({ to: ["dana@example.com"], body: "Yes", thread_id: "t1" });
+    const text = mime(String(g.calls.find((c) => c.url.pathname.endsWith("/messages/send"))!.body!.raw));
+    expect(text).toContain("In-Reply-To: <b@x>\r\n");
+    expect(text).not.toContain("never@x");
+  });
+
+  it("refuses a reply to a thread that holds only an unsent draft", async () => {
+    const draftsOnly = { messages: [{ id: "m1", threadId: "t1", labelIds: ["DRAFT"], payload: { headers: [{ name: "Subject", value: "Agenda" }, { name: "Message-ID", value: "<d@x>" }] } }] };
+    const g = google({ [`GET ${GM}/threads/t1`]: draftsOnly });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    await expect(ws.gmailSend({ to: ["dana@example.com"], body: "Yes", thread_id: "t1" })).rejects.toThrow(/no message anyone received/);
+    expect(g.calls.some((c) => c.url.pathname.endsWith("/messages/send"))).toBe(false);
+  });
+
   it("changes only the mailbox's own labels, by name; never a system label", async () => {
     const g = google({ [`GET ${GM}/labels`]: { labels: [{ id: "INBOX", name: "INBOX", type: "system" }, { id: "Label_7", name: "Aiden", type: "user" }] }, [`POST ${GM}/threads/t1/modify`]: {} });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);

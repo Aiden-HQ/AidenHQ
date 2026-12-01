@@ -391,6 +391,23 @@ test("a job's plan-time refusal keeps its rule's stable code beside its words, a
   assert.equal(k.records.db.prepare("SELECT 1 FROM job_refusals WHERE job = ?").get("jw:twin.post"), undefined);
 });
 
+test("the reviewer's escalate for a private disclosure puts the record with the owner: no retry, no fail-open, no reject note", async (t) => {
+  const { k, tool, pending, review } = await twin(t);
+  const p = await pending(await tool("post_note", { note: "a colleague's reply" }));
+  const out = await review(p.approval, { decision: "escalate", code: "private_disclosure", reason: "lists the owner's meetings", model: "~acme/model-a" });
+  assert.equal(out.status, 200);
+  assert.equal(out.json.record.state, "owner");
+  assert.equal(k.records.get(p.approval).review_code, "private_disclosure");
+});
+
+test("the colleague-reply hold reads the card the kernel writes", async () => {
+  const { colleagueReply } = await import("../src/colleague-reply.ts");
+  const card = (details: string) => ({ sentence: "Reply in the Slack conversation Bo opened with Aiden.", details });
+  // summon.ts's colleague card starts "Opened by <who>, not the owner"; the owner's own conversation has no such line, and no other kind is a reply.
+  assert.equal(colleagueReply({ kind: "conversation.reply", card: card("Opened by Bo (U-BO), not the owner, through Slack (bot).\n\nThe reply…") } as never), true);
+  assert.equal(colleagueReply({ kind: "conversation.reply", card: card("The conversation, each line under its author…") } as never), false);
+  assert.equal(colleagueReply({ kind: "slack.post", card: card("Opened by Bo, not the owner") } as never), false);
+});
 test("a changed target on revalidate gives stale and a refile; the owner's decision is a channel's token, stamped as one", async (t) => {
   const { k, fx, tool, pending, review } = await twin(t);
   const p = await pending(await tool("post_note", { note: "a" }));

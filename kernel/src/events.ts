@@ -97,13 +97,14 @@ function envelope(e: unknown): SourceEvent | string {
 /**
  * Paperclip's `/run` of a routine as the owner (`post`: the control plane with the owner key). The dispatch key is the body's
  * idempotencyKey (Paperclip ignores the header). A run counts only once it created its task: status issue_created with its
- * linkedIssueId.
+ * linkedIssueId. `runStatus` is the run's own word when the answer carries one (`failed`: it ran and made nothing, so a new key is
+ * a new attempt; `issue_created` is counted by `issue`), never for a 4xx/5xx (the run wasn't taken) or an absent one (unknown).
  */
 export const routineRun = (post: (path: string, body: unknown) => Promise<{ status: number; json: unknown }>) =>
-  async (id: string, key: string): Promise<{ status: number; issue?: string }> => {
+  async (id: string, key: string): Promise<{ status: number; issue?: string; runStatus?: string }> => {
     const r = await post(`/api/routines/${encodeURIComponent(id)}/run`, { idempotencyKey: key });
     const run = (r.json ?? {}) as { status?: string; linkedIssueId?: string };
-    return { status: r.status, ...(run.status === "issue_created" && run.linkedIssueId ? { issue: run.linkedIssueId } : {}) };
+    return { status: r.status, ...(run.status === "issue_created" && run.linkedIssueId ? { issue: run.linkedIssueId } : {}), ...(typeof run.status === "string" ? { runStatus: run.status } : {}) };
   };
 
 type Reader = { id: string; sel: Selector; code: boolean; grants: Grant[]; hash: string; module?: string; routine?: { id: string; key: string; agent: string; live: boolean } };

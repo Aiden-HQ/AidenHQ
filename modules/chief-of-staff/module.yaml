@@ -104,6 +104,8 @@ routines:
       today's calendar, create or update today's "Daily Brief" task, close yesterday's,
       then close this task with a one-line summary.
     concurrency: skip_if_active
+    # Also once, the first time Google connects, so a new owner's first brief doesn't wait for the next weekday morning.
+    after_connect: google_workspace
     schedules:
       - { schedule: "30 8 * * 1-5", timezone: "${settings.timezone}", label: "weekday morning" }
   task-replies:

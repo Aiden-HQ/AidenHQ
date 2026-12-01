@@ -444,6 +444,9 @@ function writeGrants(agents: Record<string, Obj>, reviewLogs: Record<string, str
   // Event routine subscriptions are published only once Paperclip has the routine as compiled; until then the last ones stand.
   const events = !routinesReady ? Object.entries<Obj>(lastGrants.routine_events ?? {}) : Object.entries<string>(routineKeys).flatMap(([id, key]) => { const r = cfg.routines?.[key]; return r?.event && agents[r.agent] ? [[id, { key, agent: agents[r.agent]!.id, selector: r.event, live: r.live === true }]] : []; });
   if (events.length) table.routine_events = Object.fromEntries(events);
+  // Routines that run once when their connection first connects (modules.ts after_connect): by Paperclip id, like the event routines.
+  const after = Object.entries<string>(routineKeys).flatMap(([id, key]) => (cfg.routines?.[key]?.after_connect ? [[id, cfg.routines[key].after_connect]] : []));
+  if (after.length) table.routine_after_connect = Object.fromEntries(after);
   for (const [key, a] of Object.entries(agents)) if (reviewLogs[key]) table.agents[a.id].review_log = reviewLogs[key];
   for (const [key, a] of Object.entries(agents)) if (chatTasks[key]) Object.assign(table.agents[a.id], { chat_task: chatTasks[key], chat_tools: cfg.agents[key].chat?.tools ?? [] });
   for (const [key, a] of Object.entries(agents)) if (agentSkills(cfg, key).length) table.agents[a.id].skills = agentSkills(cfg, key);

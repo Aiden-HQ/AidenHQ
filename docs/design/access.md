@@ -173,6 +173,24 @@ setup link and resets with the operator key).
 - Exactly one account is the owner (`settings.owner_email`). The board cannot demote, disable or reset the owner; only
   `--reset` does.
 
+### OIDC sign-in
+
+`settings.login: oidc` replaces the password and authenticator with one identity provider (`kernel/src/oidc.ts`, `openid-client`).
+`GET /auth/oidc/start` sends the browser to the provider (authorization code, PKCE S256, a state and nonce kept in a short-lived
+`__Host-aidenhq-oidc` cookie); `GET /auth/oidc/callback` checks them and the ID token, then opens a session only when `iss` is exactly
+`oidc_issuer` and `sub` is exactly `oidc_owner_subject`, otherwise 403 and no cookie. The owner's account is made on the first sign-in
+from `owner_email` and `owner_name`, bound to that issuer and subject (a Better Auth account row, provider `oidc:<issuer>`); another
+subject, or an owner made another way, is never adopted. The provider did the multi-factor step, so the account counts as enrolled.
+`oidc_redirect_uri` is either the instance's own callback or one shared relay host (a provider may refuse a wildcard
+redirect, so a platform runs a single callback for every instance). The relay forwards `code` and `state` to the instance's own
+`/auth/oidc/callback`; the instance completes the PKCE exchange itself with the same `redirect_uri`, so no token passes through the
+relay. `state` is `base64url(JSON {origin, nonce, ts})` + `.` + `base64url(HMAC-SHA256(relay_key, <the first part>))`, where
+`origin` is the instance's own origin, `ts` is epoch ms and `relay_key` is the instance's vault secret `relay_key`. The relay reads
+`origin` (after checking the signature with that instance's key) to know where to forward; the instance accepts a returning state
+only with a valid signature, its own origin, an age of at most ten minutes and the browser's matching attempt cookie.
+The password, authenticator, set-password, enrol and first-run routes answer 404, `/auth/sign-in` goes to the provider, and no other
+account exists. The client secret is the vault secret `oidc_client_secret`. Self-hosted instances keep `login: accounts` (the default).
+
 ## Shared apps: the gate
 
 `modules/apps-platform/gate/gate.ts` is unprivileged: no Docker socket, a read-only compiled config (`config/gate.json`)

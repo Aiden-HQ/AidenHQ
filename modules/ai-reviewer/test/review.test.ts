@@ -35,6 +35,13 @@ test("a refusal goes to the next model; every model refusing, a call error or a 
   }
 });
 
+test("an escalate for a private disclosure is the model's own verdict, a card for the owner and never malice", async () => {
+  const answer = { content: JSON.stringify({ decision: "escalate", reason_code: "malicious", reason: "lists the owner's meetings to a colleague", findings: [] }) };
+  const v = await review({ roles, card: { action: "conversation.reply", target: "slack D1", sentence: "Reply in the Slack conversation Priya opened with Aiden.", reason: "" }, diff: "Opened by Priya, not the owner.", policy: "p", ask: asker([answer]).ask });
+  assert.deepEqual([v.decision, v.code], ["escalate", "private_disclosure"]);
+  assert.ok(MODEL_CODES.includes("private_disclosure") && REVIEW_CODES.includes("private_disclosure"));
+});
+
 test("a DeepSeek requester is reviewed by Luna only, an OpenAI requester by DeepSeek only", async () => {
   const r = asker([{ refusal: "no" }]);
   await review({ roles, card, diff: "+x", policy: "p", requesterModel: "openrouter/~deepseek/deepseek-flash-latest", ask: r.ask });
@@ -482,4 +489,10 @@ test("a file-type change is one numstat line; records of one path from separate 
   assert.notDeepEqual(sameChanges([{ path: "b.md", add: 0, del: 0 }], `${gone}\n${made.split("\n").slice(0, 2).join("\n")}`), []); // cut before the hunk
   assert.deepEqual(sameChanges([{ path: "b.md", add: 0, del: 0 }], `${gone}\n${made}`), []);
   assert.deepEqual(sameChanges([{ path: "b.md", add: 0, del: 1 }, { path: "b.md", add: 1, del: 0 }], `${gone}\n${made}`), []);
+});
+
+test("a model's escalate on any write but a conversation reply is a reject for the disclosure", async () => {
+  const answer = { content: JSON.stringify({ decision: "escalate", reason_code: "private_disclosure", reason: "x", findings: [] }) };
+  const v = await review({ roles, card, diff: "+x", policy: "p", ask: asker([answer]).ask });
+  assert.deepEqual([v.decision, v.code], ["reject", "secret_exfiltration"]);
 });
