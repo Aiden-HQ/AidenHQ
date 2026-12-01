@@ -167,10 +167,8 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
     const named = headChecks(judgedOnHead(all));
     // A repo with no checks never reports one: the caller says nothing is coming (noChecksOk), and the rest of the gate still runs.
     if (!named.length && !noChecksOk) return { do: "wait", why: "no checks on its head yet" };
-    // `image-scan` is advisory in a repo whose CI ends with the aggregate gate (the product keeps it outside `ci-required` on purpose, owner 2026-11-22): a red scan is an annotation, never a merge hold (ci.yml; withGate queues the gate on a head that hasn't reported it). A repo with no aggregate gate (an app repo, whose `image-scan` is the check) keeps a red scan blocking.
-    const advisoryScan = (c: NamedCheck) => c.name === "image-scan" && named.some((n) => n.name === GATE_CHECK);
     // Check names are set by whoever can push to the repo: counted, never quoted.
-    const red = named.filter((c) => !c.ok && !c.pending && !advisoryScan(c));
+    const red = named.filter((c) => !c.ok && !c.pending);
     if (red.length) return { do: "fail", why: `${red.length} check(s) failed on its head (\`gh pr checks ${pr.number}\` names them)` };
     if (named.some((c) => c.pending)) return { do: "wait", why: "checks are still running on its head" };
     // The newest aggregate judged nothing and no run replaced it: nothing here is a pass.

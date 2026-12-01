@@ -166,7 +166,7 @@ test("ci-required's gate still fails a genuinely failed suite and still passes s
   const run = workflow().jobs["ci-required"]!.steps!.find((step) => step.run?.includes(".checks.result"))!.run!;
   const results = (over: Record<string, { result: string }>) => ({
     checks: { result: "success" }, policy: { result: "success" }, promtool: { result: "skipped" }, packages: { result: "skipped" },
-    modules: { result: "skipped" }, board: { result: "skipped" }, "reviewer-eval": { result: "skipped" }, ...over,
+    modules: { result: "skipped" }, board: { result: "skipped" }, "reviewer-eval": { result: "skipped" }, "image-scan": { result: "skipped" }, ...over,
   });
   const gate = (needs: unknown) => {
     try { execFileSync("bash", ["-c", run], { env: { ...process.env, RESULTS: JSON.stringify(needs) }, stdio: "pipe" }); return 0; }
@@ -177,6 +177,7 @@ test("ci-required's gate still fails a genuinely failed suite and still passes s
   assert.equal(gate(results({ "reviewer-eval": { result: "failure" } })), 1);
   assert.equal(gate(results({ policy: { result: "failure" } })), 1, "an invalid edited title still posts red");
   assert.equal(gate(results({ promtool: { result: "failure" } })), 1, "a failed rules check fails the gate");
+  assert.equal(gate(results({ "image-scan": { result: "failure" } })), 1, "a scan that couldn't run fails the gate");
 });
 
 test("an edit's ci-required restates the head's real verdict: a fixed title clears it, a real failure stays red", async () => {
@@ -251,13 +252,10 @@ test("an edit's ci-required restates the head's real verdict: a fixed title clea
   // The reverse still passes: a base without the rules change plans no `promtool`, and its skip is the pass.
   assert.equal(await gate([at("promtool", "skipped", 1), at("ci-required", "success", 2), at("policy", "success", 3), at("ci-required", "skipped", 4)]), 0,
     "a skip planned for a base without the rules change still counts as the pass it is");
-  // `image-scan` is advisory here (not in `ci-required`): a red scan beside a green aggregate is not promoted by a body edit.
-  assert.equal(await gate([at("image-scan", "failure", 1), at("ci-required", "success", 2), at("policy", "success", 3), at("ci-required", "skipped", 4)]), 0,
-    "an advisory scan's red does not fail the edited verdict while ci-required is green");
-  // A repo with no aggregate gate (an app repo) keeps a red scan blocking through an edit: there its scan is the check.
-  assert.equal(await gate([at("image-scan", "failure", 1), at("policy", "success", 2)]), 1,
-    "without a green ci-required on the head, a red scan still fails the edit");
-  // Every other red is still promoted, scan or no scan.
+  // A red `image-scan` (its job fails only when the scanner couldn't run) is promoted by a body edit like any red.
+  assert.equal(await gate([at("image-scan", "failure", 1), at("ci-required", "success", 2), at("policy", "success", 3), at("ci-required", "skipped", 4)]), 1,
+    "a scan that didn't run fails the edited verdict");
+  // Every other red is still promoted beside it.
   assert.equal(await gate([at("image-scan", "failure", 1), at("packages (2)", "failure", 2), at("ci-required", "success", 3), at("policy", "success", 4)]), 1,
-    "a red suite beside the advisory scan still fails the edit");
+    "a red suite beside the scan still fails the edit");
 });

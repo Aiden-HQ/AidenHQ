@@ -410,6 +410,9 @@ jobs:
               for (const image of Object.keys(COMPUTER_IMAGES))
                 if (chain(image).includes(owner)) for (const [name, dir] of Object.entries(dirs)) console.log(`${df(image)} ${df(owner)} ${name} ${dir}`);
           ') || exit 1
+          # The mapping itself: a change to scripts/computers.ts can repoint a context (or a FROM chain) with no file under any
+          # root changing, so it selects every computer image.
+          remap=""; grep -qx 'scripts/computers.ts' <<< "$changed" && remap=1
           while IFS= read -r -d '' df; do
             # A path with whitespace would split in DOCKERFILES, one starting with - could pass for an option: refuse both.
             case "$df" in *[[:space:]]*|-*) echo "::error::Dockerfile path $(printf '%q' "$df") has whitespace or starts with -"; exit 1 ;; esac
@@ -426,7 +429,8 @@ jobs:
               [ "$cowner" = "$df" ] && roots+=("$cdir/")
             done <<< "$ctx"
             selected=""
-            while IFS= read -r f; do
+            case "$df" in services/computer/images/*) [ -n "$remap" ] && found="$found $df" && selected=1 ;; esac
+            [ -z "$selected" ] && while IFS= read -r f; do
               hit=""
               for r in "${roots[@]}"; do case "$f" in "$r"*) hit=1 ;; esac; done
               if [ -z "$hit" ]; then continue; fi
@@ -621,11 +625,11 @@ jobs:
   # runner): scripts/supply-chain/image-scan.ts reads each Dockerfile as text and passes grype only digest-pinned
   # references. Not covered: packages RUN steps install, so only base-image and lock-file changes are proven here. It is
   # the evidence for image and CVE work (Engineers have no Docker); skipped when no image could change. grype is
-  # installed below, at the version the security module pins. Advisory (owner, 2026-11-22): the scan runs with --advisory,
-  # so a completed scan's findings are error annotations on the check and the step exits 0; a scan that did not run (grype
-  # missing, a bad database, a pull failure, a malformed accepted/exceptions file) exits non-zero and fails the job. A
-  # failure is visible without holding a merge: image-scan is not in ci-required. Secrets (secrets.yml, gitleaks) and the
-  # 7-day rule (policy) stay blocking.
+  # installed below, at the version the security module pins. Findings are advisory (owner, 2026-11-22): the scan runs with
+  # --advisory, so a completed scan's findings are error annotations on the check and the step exits 0. A scan that did not
+  # run (grype missing, a bad database, a pull failure, a Dockerfile the scanner can't read, a malformed accepted/exceptions
+  # file) exits non-zero and fails the job, and that holds the merge through ci-required (owner, 2026-12-01: a broken scanner
+  # let image changes merge unscanned for 9 hours).
   image-scan:
     needs: checks
     if: needs.checks.outputs.dockerfiles != '' || needs.checks.outputs.services != ''
@@ -772,7 +776,7 @@ jobs:
           key: reviewer-eval-${{ needs.checks.outputs.eval_key }}
 
   # The one result a merge waits for: every job above passed (promtool, packages, modules, board and reviewer-eval may be skipped:
-  # the change doesn't touch them). image-scan is advisory, so it is not here. Jobs that
+  # the change doesn't touch them). image-scan fails only when it couldn't scan (its findings exit 0). Jobs that
   # need another appear only once it finishes, so without this a PR can look all green for a moment before its tests
   # exist; the code host treats this check as required once the base branch has it (modules/github/service/src/merge-gate.ts withGate).
   ci-required:
@@ -782,7 +786,7 @@ jobs:
     # `skipped` aggregate is a pass to GitHub. It posts the head's newest real results instead (below), which clears a
     # title-only red once the title is fixed and keeps a real failure red (merge-gate.ts judgedOnHead, editedTitleCheck).
     if: ${{ !cancelled() }}
-    needs: [checks, policy, promtool, packages, modules, board, reviewer-eval]
+    needs: [checks, policy, promtool, packages, modules, board, reviewer-eval, image-scan]
     runs-on: ubuntu-latest
     # The edit step waits for the head's in-flight checks (up to 9 minutes); a shorter timeout would kill it and post a red
     # that no suite caused.
@@ -895,11 +899,7 @@ jobs:
               judged.splice(0, judged.length, ...again.values());
             }
             const failed = (r) => ["failure", "timed_out", "action_required"].includes(String(r.conclusion ?? "").toLowerCase());
-            // `image-scan` is advisory in this repo (owner, 2026-11-22): it is not in `ci-required` and a red scan is an
-            // annotation, so a restated verdict from a body edit must not promote it into the required result. Its red is excluded
-            // only where a real `ci-required` run also stands on the head, so the repo is one with an aggregate gate (an app repo has
-            // none and keeps its scan blocking). Every other red still fails the edit, and a red aggregate still fails it below.
-            const red = judged.filter((r) => failed(r) && !(cut > 0 && r.name === "image-scan"));
+            const red = judged.filter(failed);
             // A failure the components do not show is still the head own: the newest real aggregate can fail for a reason of its
             // own (the reviewer-eval guard on a fork PR), and the edit did not re-run the jobs that would show it. The one
             // exception is `policy` on a same-repo PR: the edit runs the whole job on the same head (title and supply-chain
@@ -923,7 +923,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.promtool, .packages, .modules, .board, .["reviewer-eval"]] | all(.result | IN("success", "skipped")))' >/dev/null
+          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.promtool, .packages, .modules, .board, .["reviewer-eval"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
       # A fork's PR gets no eval key, so its reviewer-eval is skipped: one that changes the reviewer's code fails here until
       # the maintainer pushes its branch to this repo, where the eval runs.
       - if: needs.checks.outputs.eval == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
