@@ -73,21 +73,22 @@ export function chipOf(card: Card, projects: Board["projects"]): string | undefi
   return project ?? (label && (SOURCE_NAMES[label] ?? label)) ?? undefined;
 }
 
-export type DelegatedGroup = "working" | "waiting" | "queued" | "done";
+export type DelegatedGroup = "working" | "waiting" | "blocked" | "queued" | "done";
 export const DELEGATED: readonly { id: DelegatedGroup; name: string }[] = [
   { id: "working", name: "Working" },
   { id: "waiting", name: "Waiting on you" },
+  { id: "blocked", name: "Blocked" },
   { id: "queued", name: "Queued" },
   { id: "done", name: "Done today" },
 ];
 
 /**
- * The tasks assigned to agents by the kernel's lane: working; Waiting on you holds what needs the owner and what is blocked
- * (both are his to act on); the rest are queued; finished ones show for the day (a search shows every close it found). One function: the tab's count is the first
- * three groups.
+ * The tasks assigned to agents by the kernel's lane: working; Waiting on you holds only what needs the owner (its `needs_you`
+ * lane); Blocked holds what waits on another task or agent, and its rows say what blocks it; the rest are queued; finished ones
+ * show for the day (a search shows every close it found). One function: the tab's count is every open group.
  */
 export function delegatedOf(work: WorkCard[], anyDay = false, agentsOnly = true): Record<DelegatedGroup, WorkCard[]> {
-  const out: Record<DelegatedGroup, WorkCard[]> = { working: [], waiting: [], queued: [], done: [] };
+  const out: Record<DelegatedGroup, WorkCard[]> = { working: [], waiting: [], blocked: [], queued: [], done: [] };
   const today = new Date().toDateString();
   for (const c of work) {
     // A saved board that picked Unassigned or You keeps those tasks.
@@ -96,11 +97,11 @@ export function delegatedOf(work: WorkCard[], anyDay = false, agentsOnly = true)
     if (c.closedAt || lane === "done") {
       // The viewer's day, as the times on the rows are; a search lists every close it found.
       if (anyDay || (c.closedAt && new Date(c.closedAt).toDateString() === today)) out.done.push(c);
-    } else out[lane === "working" ? "working" : lane === "needs_you" || lane === "blocked" ? "waiting" : "queued"].push(c);
+    } else out[lane === "working" ? "working" : lane === "needs_you" ? "waiting" : lane === "blocked" ? "blocked" : "queued"].push(c);
   }
   return out;
 }
-export const delegatedCount = (g: Record<DelegatedGroup, WorkCard[]>) => g.working.length + g.waiting.length + g.queued.length;
+export const delegatedCount = (g: Record<DelegatedGroup, WorkCard[]>) => g.working.length + g.waiting.length + g.blocked.length + g.queued.length;
 
 const cap = (s: string) => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
 /** What a delegated task says it is doing: the kernel's own words for its state (the question it asked, the card that waits, the stage). */
@@ -111,6 +112,12 @@ export function progressOf(c: WorkCard): string {
     const a = s.attention.find((x) => x.who === "owner");
     if (a?.why === "card") return "Approval card ready";
     if (s.question) return `Asked you: ${s.question}`;
+  }
+  // A blocker puts a task in Blocked whatever else it carries (a queued job outranks it as the primary reason): the row says
+  // what blocks it, as the board's card does, not the queued run.
+  if (laneOf(c) === "blocked" && s.blocker) {
+    const named = s.refs?.[s.blocker];
+    return named ? `Blocked by ${named}` : "Blocked";
   }
   const w = stateWords(s);
   return cap(w.detail) || w.word;

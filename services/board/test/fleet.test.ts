@@ -122,7 +122,7 @@ describe("fleet_status: a cut list pages on with its continuation, whole rows an
   // A busy day: enough shipped tasks and failed outcomes to push a 4k brief past its limit several times over.
   const shipped = Array.from({ length: 60 }, (_, n) => ({ identifier: `WOR-${n}`, title: `Task ${n}`, agent: "Kai", link: `#/t/WOR-${n}` }));
   const failed = Array.from({ length: 30 }, (_, n) => ({ id: `c${n}`, action: "apply", target: "acme/x main", task: `WOR-${n}`, text: "the card was rejected: the lockfile moved without package.json" }));
-  const reply = { runs: [], approvals: [], agents: [], routines: [], stuck: [], summary: { window: "24h", shipped: { tasks: shipped, landed: [] }, failed: { outcomes: failed, runs: 0 }, waiting: { cards: [], blocked: [] }, spend: { yesterdayUsd: 0, avg7dUsd: 0, top: [] }, quality: { line: "", reverted: [] } } };
+  const reply = { runs: [], approvals: [], agents: [], routines: [], stuck: [], summary: { window: "24h", shipped: { tasks: shipped, landed: [] }, failed: { outcomes: failed, runs: 0 }, waiting: { cards: [] }, blocked: [], spend: { yesterdayUsd: 0, avg7dUsd: 0, top: [] }, quality: { line: "", reverted: [] } } };
   it("names a cursor for each cut list and no cursor for one that is whole", () => {
     const cut = boundedFleetStatus(reply, 4_000);
     expect(cut.truncated?.some((t) => t.startsWith("summary.shipped.tasks: "))).toBe(true);

@@ -234,7 +234,7 @@ const STATUS_MAX = 24_000;
 /** What fleet_status answers by default: a reply an agent can keep in its prompt (`full: true` asks for STATUS_MAX). */
 export const STATUS_BRIEF = 4_000;
 /** The lists that make a reply long, biggest first; each loses its tail while the reply is over the limit. */
-const STATUS_LISTS = [["routines"], ["stuck"], ["summary", "shipped", "tasks"], ["summary", "shipped", "landed"], ["summary", "failed", "outcomes"], ["summary", "waiting", "blocked"], ["agents"]];
+const STATUS_LISTS = [["routines"], ["stuck"], ["summary", "shipped", "tasks"], ["summary", "shipped", "landed"], ["summary", "failed", "outcomes"], ["summary", "blocked"], ["agents"]];
 /** The reply's field order: the cut notice first, whatever a client does with a long answer. */
 const STATUS_FIELDS = ["truncated", "runs", "approvals", "agents", "routines", "stuck", "summary"];
 
