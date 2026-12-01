@@ -232,7 +232,8 @@ test("the Fleet Steward's grants: reads, its predecessors' writes and settling s
   assert.ok(!a.enabled_tools.apps.includes("web_view"));
   // product-issues: the digest's live-fix check reads the product-bug issues' status (github_product_issue_status); filing is the Maintainer's.
   assert.deepEqual(a.roles, ["kernel.fleet-read", "kernel.fleet-settle", "kernel.fleet-audit", "kernel.librarian", "kernel.routing-tuner", "product-issues"]);
-  assert.deepEqual(a.delegate_to, ["engineer", "app-maintainer", "app-owners", "architect", "maintainer", "chief-of-staff"]);
+  // security-watch: the Maintainer's security report comes back through here (#2377); the default bundle has the module on.
+  assert.deepEqual(a.delegate_to, ["engineer", "app-maintainer", "app-owners", "architect", "maintainer", "chief-of-staff", "security-watch"]);
   assert.ok(r.paperclip.agents.maintainer.enabled_tools.github.includes("github_product_issue"), "the Maintainer files product bugs");
 });
 
@@ -246,11 +247,19 @@ test("the security module's agents may hand a fix task to the Fleet Steward, and
   writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: [...BUNDLE, "warehouse", "security"], settings: owner }));
   const r = compile(product, dir);
   for (const key of ["security-watch", "red-teamer"]) assert.deepEqual(r.paperclip.agents[key].delegate_to, ["fleet-steward"], key);
+  // And the Steward may hand a Maintainer's security report back to Security Watch (#2377). `security-watch?` resolves only
+  // with the module on, so this holds only in the compile above.
+  assert.ok(r.paperclip.agents["fleet-steward"].delegate_to.includes("security-watch"), "the Steward's delegate_to includes security-watch");
   const without = mkdtempSync(join(tmpdir(), "inst-"));
   mkdirSync(join(without, "agents"));
   writeFileSync(join(without, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: BUNDLE.filter((n) => n !== "fleet-steward"), settings: owner }));
   const s = compile(product, without);
   for (const key of ["security-watch", "red-teamer"]) assert.deepEqual(s.paperclip.agents[key].delegate_to, [], `${key} without the Fleet Steward`);
+  const noSecurity = mkdtempSync(join(tmpdir(), "inst-"));
+  mkdirSync(join(noSecurity, "agents"));
+  writeFileSync(join(noSecurity, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: BUNDLE.filter((n) => n !== "security"), settings: owner }));
+  const n = compile(product, noSecurity);
+  assert.ok(!n.paperclip.agents["fleet-steward"].delegate_to.includes("security-watch"), "no security-watch without the security module");
 });
 test("the in-box `aidenhq task|tasks` reads are the tasks module's default grant: crew and Engineer yes; check no", () => {
   const reads = (yaml) => (compile(product, withAgents({ x: { yaml } }, ["slack"])).paperclip.agents.x.enabled_tools.paperclip_tasks ?? []).filter((t) => ["task_get", "task_search"].includes(t)).sort();

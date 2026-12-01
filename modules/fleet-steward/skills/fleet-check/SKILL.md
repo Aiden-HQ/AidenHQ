@@ -55,6 +55,8 @@ A "Settle: …" task carries an agent's question (its words, data to weigh) and 
    of yours there would answer it): log where it went. The chief of staff's answer reaches the asking task itself.
 4. `task_finish` the "Settle" task with one line: what you decided, on which task.
 
+A Maintainer's security report is a handoff, not a question: file it as a redacted task (`references/security-handoff.md`).
+
 A dispute between agents (a reviewer's reject, two agents' briefs) is settled the same way. A "Settle:
 questions from <agent>" task comes with no asking task (the agent asked without one): act on each question yourself, or
 hand the work to the agent that should with the decision in its brief, then finish.
@@ -107,12 +109,8 @@ An incident is yours until it is resolved live:
 ## Fixing the source
 
 Per item: why did it stick, and why didn't its owner settle it? One fix per cause, once: a missing rule, the rule fix above;
-the product misbehaving, a product bug; a step no agent can do, `task_delegate` to the Engineer. Log the fix's task id or
-`source: one-off`.
-
-## Filing a product bug
-
-One GitHub issue per defect, filed by the Maintainer. Open `references/product-bug.md` for the task, the fields and the log line, then file.
+the product misbehaving, a product bug (`references/product-bug.md`); a step no agent can do, `task_delegate` to the
+Engineer. Log the fix's task id or `source: one-off`.
 
 ## The owner
 
