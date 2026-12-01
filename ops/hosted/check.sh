@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Manual checks of a hosted instance on a real cluster (docs/design/hosted.md, Milestone 1). Needs kubectl on the instance's
+# context. NS: the instance namespace; JOBS: its jobs namespace; REPO: a GitHub repo the instance's GitHub sign-in reaches.
+#   check.sh engineer           a TEST task for the Engineer (a one-line README change in $REPO): waits for its PR write done,
+#                               then shows the attempt's pod: runtime class, no linkerd-proxy, no service-account token
+#   check.sh restart            a TEST task; once its Job runs, the kernel restarts; the job is reattached by UID and finishes
+#                               with no duplicate event line
+#   check.sh burst [n]          n TEST tasks at once (default 10): p50 and p95 of first_output_ms once they finish
+set -euo pipefail
+NS="${NS:?set NS to the instance namespace}"; JOBS="${JOBS:?set JOBS to its jobs namespace}"
+k() { kubectl -n "$NS" "$@"; }
+# A node program in the kernel's pod, with the kernel's own files (config, kernel.db) and keys.
+kernel() { k exec -i deploy/kernel -- node --input-type=module -e "$1" "${@:2}"; }
+
+# A TEST task assigned to the Engineer (by its key in the grants table), filed with the board key: prints its id.
+file_task() {
+  kernel '
+    import { readFileSync } from "node:fs";
+    const key = readFileSync("/run/aidenhq/vault/secrets/paperclip_board_key", "utf8").trim();
+    const api = (p, b) => fetch(`http://paperclip:3100${p}`, { method: b ? "POST" : "GET", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, ...(b ? { body: JSON.stringify(b) } : {}) }).then((r) => r.json());
+    const grants = JSON.parse(readFileSync("/app/config/grants/grants.json", "utf8")).agents;
+    const agent = Object.entries(grants).find(([, g]) => g.key === "engineer")?.[0];
+    if (!agent) throw new Error("no engineer in the grants table");
+    const [company] = await api("/api/companies");
+    const t = await api(`/api/companies/${company.id}/issues`, { title: `TEST hosted check ${process.argv[1]}`, description: `TEST: in ${process.argv[2]}, add one line to README.md saying "hosted check ${process.argv[1]}", and publish it as a pull request.`, assigneeAgentId: agent, status: "todo" });
+    console.log(t.id);' "$(date +%s)-$RANDOM" "${REPO:?set REPO to a GitHub repo the instance reaches}"
+}
+# The newest job row of a task, as JSON.
+job_of() { kernel 'import { DatabaseSync } from "node:sqlite"; const db = new DatabaseSync("/app/data/kernel/kernel.db", { readOnly: true }); console.log(JSON.stringify(db.prepare("SELECT id, state, box, log, dir, progress FROM jobs WHERE task = ? ORDER BY at DESC LIMIT 1").get(process.argv[1]) ?? null));' "$1"; }
+pr_done() { kernel 'import { DatabaseSync } from "node:sqlite"; const db = new DatabaseSync("/app/data/kernel/kernel.db", { readOnly: true }); const r = db.prepare("SELECT state FROM records WHERE task = ? AND kind LIKE ? ORDER BY created_at DESC LIMIT 1").get(process.argv[1], "%.pr"); console.log(r?.state ?? "");' "$1"; }
+wait_for() { local what="$1" n=0; shift; until "$@"; do n=$((n + 1)); [ "$n" -lt 360 ] || { echo "timed out: $what" >&2; return 1; }; sleep 10; done; }
+
+case "${1:-}" in
+  engineer)
+    task="$(file_task)"; echo "task $task"
+    wait_for "the PR write" sh -c "[ \"\$($0 _pr $task)\" = done ]"
+    job="$(job_of "$task")"; echo "job $job"
+    name="$(echo "$job" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(`${JSON.parse(j.box).container}-1`)})')"
+    kubectl -n "$JOBS" get job "$name" -o jsonpath='{.status.conditions[*].type}{"\n"}'
+    kubectl -n "$JOBS" get pod -l "job-name=$name" -o jsonpath='runtimeClassName={.items[0].spec.runtimeClassName} containers={.items[0].spec.containers[*].name} automount={.items[0].spec.automountServiceAccountToken}{"\n"}'
+    ;;
+  _pr) pr_done "$2" ;;
+  restart)
+    task="$(file_task)"; echo "task $task"
+    wait_for "a running job" sh -c "$0 _job $task | grep -q '\"state\":\"running\"'"
+    k rollout restart deploy/kernel && k rollout status deploy/kernel --timeout=10m
+    wait_for "the job's end" sh -c "! $0 _job $task | grep -q '\"state\":\"running\"'"
+    job_of "$task"
+    kernel 'import { readFileSync } from "node:fs"; const lines = readFileSync(process.argv[1] + "/events.jsonl", "utf8").split("\n").filter(Boolean); console.log(`events ${lines.length}, duplicates ${lines.length - new Set(lines).size}`);' "$(job_of "$task" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).dir))')"
+    ;;
+  _job) job_of "$2" ;;
+  burst)
+    n="${2:-10}"; tasks=()
+    for _ in $(seq "$n"); do tasks+=("$(file_task)"); done
+    for t in "${tasks[@]}"; do wait_for "task $t" sh -c "! $0 _job $t | grep -Eq 'null|\"state\":\"(admitted|running)\"'"; done
+    for t in "${tasks[@]}"; do job_of "$t"; done | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=s.trim().split("\n").map((l)=>JSON.parse(JSON.parse(l).progress||"{}").first_output_ms).filter((x)=>x!==undefined).sort((a,b)=>a-b);const q=(p)=>v[Math.min(v.length-1,Math.floor(p*v.length))];console.log(`first_output_ms over ${v.length}: p50 ${q(0.5)} p95 ${q(0.95)}`)})'
+    ;;
+  *) sed -n '2,10p' "$0"; exit 2 ;;
+esac

@@ -33,7 +33,9 @@ type Progress = { replies?: { id: string; text: string }[]; said?: string; saidA
   /** Turns asked for (the run's prompt, comments since) that no result has answered yet, kept across a restart (meter.ts holds for them). */
   owed?: number;
   /** A queued turn's hold a transient spend refusal delayed: kept across a restart, so an adopted session retries it (meter.ts due). */
-  holdDue?: boolean };
+  holdDue?: boolean;
+  /** How long after the run started its first engine event arrived (ms): a hosted pod's start, files in and clones included. */
+  first_output_ms?: number };
 export interface JobView {
   id: string; module: string; agent: string; task: string; state: string; pid: number; log: string; dir: string; at: number;
   jobcaps: string[]; observing: boolean; live_input: boolean; exit: number | null; final: string; session: string | null; /** Its profile, frozen at admission (null: a row from before admission kept one). */ profile: string | null;
@@ -448,6 +450,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         return; // not a regular file: the job's own doing, nothing of it is read
       }
       if (got.offset === offset) return;
+      if (offset === 0 && progress.first_output_ms === undefined) progress.first_output_ms = Date.now() - r.at;
       offset = got.offset;
       for (const e of got.events) {
         if (e.t === "session" && typeof e.id === "string" && SESSION.test(e.id)) session = e.id;

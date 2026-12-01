@@ -8,6 +8,7 @@
 // generation's objects applied again; the same pair stays held until the instance's main moves (or --force).
 //   --unit <u>   write <state>/units/<u>.{json,log} (the kernel follows it); --force   apply a held pair again
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import YAML from "yaml";
@@ -19,7 +20,8 @@ const repo = resolve(import.meta.dirname, "..");
 const env = (k: string, d = "") => process.env[k] ?? d;
 const stateDir = env("AIDENHQ_STATE_DIR"), instanceDir = env("AIDENHQ_INSTANCE_DIR"), ns = env("AIDENHQ_NAMESPACE");
 const genFile = join(stateDir, "generations.jsonl");
-type Gen = { n: number; at: string; product: string; instance: string; health: string; reason?: string; log?: string; revert_of?: number; lkg?: number };
+/** `images`: a hash of the release's image map (the chart's), so new images apply even on the same product and instance. */
+type Gen = { n: number; at: string; product: string; instance: string; images?: string; health: string; reason?: string; log?: string; revert_of?: number; lkg?: number };
 const gens = (): Gen[] => (existsSync(genFile) ? readFileSync(genFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Gen) : []);
 function mark(n: number, fields: Partial<Gen>) {
   const rows = gens().map((g) => (g.n === n ? { ...g, ...fields } : g));
@@ -68,11 +70,12 @@ async function main() {
   execFileSync("git", ["-C", instanceDir, "checkout", "--quiet", "--detach", "FETCH_HEAD"]);
   const instance = execFileSync("git", ["-C", instanceDir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const product = env("AIDENHQ_PRODUCT_SHA");
-  const last = gens().filter((g) => !g.revert_of && g.product === product && g.instance === instance && g.health !== "pending").at(-1);
+  const images = createHash("sha256").update(env("AIDENHQ_IMAGES", "{}")).digest("hex").slice(0, 16);
+  const last = gens().filter((g) => !g.revert_of && g.product === product && g.instance === instance && g.images === images && g.health !== "pending").at(-1);
   if (last?.health === "good" && !force) { console.log(`generation ${last.n} already runs instance ${instance.slice(0, 9)}`); say("done"); return; }
-  if (last?.health === "failed" && !force) { console.log(`held: generation ${last.n} failed on this pair; it applies again once the instance's main moves (or --force)`); say("failed", { held: last.n }); process.exitCode = 1; return; }
+  if (last?.health === "failed" && !force) { console.log(`held: generation ${last.n} failed on this pair; it applies again once the instance's main moves (or --force)`); say("failed", { held: last.n }); return; }
   const n = gens().reduce((m, g) => Math.max(m, g.n), 0) + 1;
-  appendFileSync(genFile, JSON.stringify({ n, at: new Date().toISOString(), product, instance, health: "pending", ...(unit ? { log: join(stateDir, "units", `${unit}.log`) } : {}) } satisfies Gen) + "\n");
+  appendFileSync(genFile, JSON.stringify({ n, at: new Date().toISOString(), product, instance, images, health: "pending", ...(unit ? { log: join(stateDir, "units", `${unit}.log`) } : {}) } satisfies Gen) + "\n");
   console.log(`generation ${n}: instance ${instance.slice(0, 9)}, product ${product.slice(0, 9)}`);
   let objects: KubeObject[] = [];
   try {

@@ -54,8 +54,10 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
     const claimAt = (subPath: string, mountPath: string, readOnly: boolean) => { usesClaim = true; mounts.push({ name: "data", mountPath, subPath, ...(readOnly ? { readOnly: true } : {}) }); };
     const environment: Record<string, string> = Object.fromEntries(Object.entries((s.environment ?? {}) as Record<string, unknown>).map(([k, v]) => [k, interp(String(v ?? ""), env).replaceAll("10.231.0.1", "kernel")]));
     for (const v of (s.volumes ?? []) as string[]) {
-      const [src = "", dst = "", mode] = v.split(":");
-      const ro = mode === "ro" || (mode ?? "").split(",").includes("ro");
+      // `<source>:<container path>[:<mode>]`; a source may hold compose's `${X:-default}`.
+      const parts = /^(.+?):(\/[^:]+)(?::([a-z,]+))?$/.exec(v) ?? fail(`${at}: can't read the mount ${v}`);
+      const [, src = "", dst = "", mode = ""] = parts;
+      const ro = mode.split(",").includes("ro");
       let m: RegExpExecArray | null;
       if ((m = /^\$\{AIDENHQ_DATA_DIR:-\.\/data\}\/(.+)$/.exec(src))) claimAt(`data/${m[1]}`, dst, ro);
       else if ((m = /^\$\{AIDENHQ_SECRETS_DIR\}\/(modules\/[a-z0-9-]+)$/.exec(src))) claimAt(`state/${m[1]}`, dst, ro); // a module's state: writable, on the volume

@@ -30,7 +30,7 @@ export function createHosted({ env, sandbox, secret, whoami, privileged, log }: 
     restart: kubeRestart({ kube, namespace: cluster.namespace, sync }),
     /** The first start's setup (bootstrap.ts), in the background; tried again a minute after a failure. */
     bootstrap: (dataDir: string) => {
-      const go = (): void => void bootstrap({ secretsDir: sandbox.secretsDir, instanceDir: sandbox.instanceDir ?? "", instanceRemote: env("AIDENHQ_INSTANCE_REMOTE") ?? "", dataDir, sync, log }).catch((e: Error) => { log("hosted bootstrap failed; tried again in a minute", { err: e.message.slice(0, 300) }); setTimeout(go, 60_000).unref(); });
+      const go = (): void => void bootstrap({ secretsDir: sandbox.secretsDir, instanceDir: sandbox.instanceDir ?? "", instanceRemote: env("AIDENHQ_INSTANCE_REMOTE") ?? "", dataDir, sync, log }).catch((e: Error) => { log("hosted start apply failed; tried again in a minute", { err: e.message.slice(0, 300) }); setTimeout(go, 60_000).unref(); });
       go();
     },
   };

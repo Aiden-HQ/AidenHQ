@@ -3,9 +3,9 @@
 // Paperclip's owner password, the instance repo seeded on the kernel's volume (codehost-local's `local/aidenhq-instance`) from
 // the chart's bootstrap settings, then the first apply (scripts/hosted-apply.ts), each write awaited into the runtime Secret.
 // /readyz answers 200 only once this is done and a generation is good.
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import YAML from "yaml";
 
@@ -25,19 +25,23 @@ export async function bootstrap({ secretsDir, instanceDir, instanceRemote, dataD
   sync: () => Promise<unknown>;
   log: (msg: string, f?: Record<string, unknown>) => void; env?: NodeJS.ProcessEnv;
 }) {
-  if (existsSync(join(secretsDir, "bootstrap_done"))) return;
+  const apply = (args: string[]) => run("flock", [join(dataDir, "apply.lock"), process.execPath, "scripts/hosted-apply.ts", ...args], { ...env, PAPERCLIP_EMAIL: String(JSON.parse(env.AIDENHQ_BOOTSTRAP_SETTINGS || "{}").owner_email ?? "") });
+  // A later start (a new product image or release images, a moved chart): one apply, a no-op when its generation already runs.
+  if (existsSync(join(secretsDir, "bootstrap_done"))) return void (await apply(["--unit", `start-${Date.now()}`]));
   log("hosted bootstrap: starting");
   await run("bash", ["scripts/bootstrap.sh"], env);
   const pw = join(secretsDir, "paperclip_owner_password");
   if (!existsSync(pw) || !readFileSync(pw, "utf8").trim()) writeFileSync(pw, randomBytes(18).toString("base64url"), { mode: 0o600 });
   await sync();
-  if (!existsSync(join(instanceRemote, "HEAD"))) {
+  // Seeded until its main exists (a start cut off mid-seed starts it again).
+  if (spawnSync("git", ["--git-dir", instanceRemote, "rev-parse", "--verify", "--quiet", "main"]).status !== 0) {
     // The chart's seed settings (owner, provider, quiet start, exposure…) and the default bundle without the host's modules.
     const settings = JSON.parse(env.AIDENHQ_BOOTSTRAP_SETTINGS || "{}") as Record<string, unknown>;
     const bundle = (JSON.parse(readFileSync(join(repoRoot, "modules/marketplace.json"), "utf8")).bundle as string[]).filter((m) => !HOST_ONLY.includes(m));
     const git = (...a: string[]) => execFileSync("git", a, { stdio: ["ignore", "ignore", "inherit"] });
-    git("init", "--quiet", "--bare", "-b", "main", instanceRemote);
+    if (!existsSync(join(instanceRemote, "HEAD"))) git("init", "--quiet", "--bare", "-b", "main", instanceRemote);
     git("-C", instanceRemote, "config", "receive.denyNonFastForwards", "true");
+    rmSync(instanceDir, { recursive: true, force: true });
     git("clone", "--quiet", instanceRemote, instanceDir);
     writeFileSync(join(instanceDir, "instance.yaml"), `# A hosted AidenHQ. Changed through the Engineer and your approval; see docs/USAGE.md.\n${YAML.stringify({ product: env.AIDENHQ_PRODUCT_SHA, modules: bundle, settings: { channels: ["web"], quiet_start: "on", autonomy: "full", ...settings } }, { lineWidth: 0 })}`);
     writeFileSync(join(instanceDir, "apps.yaml"), "apps: []\n");
@@ -48,7 +52,8 @@ export async function bootstrap({ secretsDir, instanceDir, instanceRemote, dataD
     log("hosted bootstrap: instance repo seeded");
   }
   mkdirSync(dataDir, { recursive: true });
-  await run("flock", [join(dataDir, "apply.lock"), process.execPath, "scripts/hosted-apply.ts", "--unit", "bootstrap"], { ...env, PAPERCLIP_EMAIL: String(JSON.parse(env.AIDENHQ_BOOTSTRAP_SETTINGS || "{}").owner_email ?? "") });
+  // Each try is a fresh attempt (--force): a failed one is never held while the first start is retried.
+  await apply(["--unit", "bootstrap", "--force"]);
   writeFileSync(join(secretsDir, "bootstrap_done"), `${new Date().toISOString()}\n`, { mode: 0o600 });
   await sync();
   log("hosted bootstrap: done");
