@@ -26,6 +26,7 @@ import type { Executor, ReviewContext } from "../sdk/src/executor.ts";
 import { gateMode } from "./gates.ts";
 import { identifierRefused } from "./task-identifier.ts";
 import { codeRefusal, ownerVeto } from "./review-loop.ts";
+import { colleagueReply } from "./colleague-reply.ts";
 import { AUTONOMY, RETRY_MS, retryWait, capText, computeTier, shadowed, type Autonomy, type Raise, type Cap, type Tier, type Verdict } from "./tier.ts";
 
 /** A session's code host write (a kind's args, or a GitHub tool's arguments) that names the instance repo: refused in code, as the session git token's route refuses it (only Apply writes there). */
@@ -810,14 +811,16 @@ export function createWrites({ records, registry, connections, secret, resolver,
       reviewing.add(id);
       try {
         let v = b.verdict ?? (await ask(b.request ?? {}));
-        // A review that didn't finish: once more, then fail open.
+        // A review that didn't finish: once more, then fail open — but a reply to someone other than the owner is held for the owner instead
+        // (an outbound disclosure check: its failure must not send the text unreviewed; docs/conventions-design.md, security gates).
         if (v.decision === "escalate" && v.code === "reviewer_failed") {
           if (!wait) {
             retries.set(id, { n: 1, next: Date.now() + RETRY_MS });
             log("review deferred", { record: id, reason: v.reason.slice(0, 200) });
             return { record: r, deferred: retries.get(id)!.next };
           }
-          v = { decision: "approve", code: "fail_open", reason: `Approved without a finished review (fail open): ${v.reason}`.slice(0, 1990), model: "kernel/code" };
+          if (r.kind === "conversation.reply" && colleagueReply(r)) v = { decision: "escalate", code: "reviewer_failed", reason: `The reviewer couldn't finish, so this reply to someone other than the owner waits for you: ${v.reason}`.slice(0, 1990), model: "kernel/code" };
+          else v = { decision: "approve", code: "fail_open", reason: `Approved without a finished review (fail open): ${v.reason}`.slice(0, 1990), model: "kernel/code" };
         }
         retries.delete(id);
         // The autonomy cap holds every requester but the release updater, whose record takes the verdict as given; a foreign

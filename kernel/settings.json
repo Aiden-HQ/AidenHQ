@@ -58,6 +58,62 @@
     ],
     "doc": "How the board is reached, and so what the host firewall opens on the public interface (ops/vm/public-fw.sh): public = HTTPS on 443 (tcp 22, 443); tailscale = the tailnet (tcp 22, udp 41641); cloudflare = a Cloudflare tunnel on the owner's domain (tcp 22), local = loopback through an SSH tunnel (tcp 22 only). Unset = tailscale; ops/setup.sh writes it. A change reaches the firewall when ops/vm/setup.sh runs again (root)."
   },
+  "login": {
+    "title": "Board sign-in",
+    "default": "accounts",
+    "values": [
+      "accounts",
+      "oidc"
+    ],
+    "doc": "accounts: the board's own accounts (password and an authenticator). oidc: one company identity provider signs the owner in, bound to its issuer and the owner's subject (oidc_*; no password, no authenticator, no other account). The client secret is the vault secret oidc_client_secret.",
+    "install": true
+  },
+  "oidc_issuer": {
+    "title": "OIDC issuer",
+    "pattern": "^https://[^\\s/]+(/[^\\s?#]*)?$",
+    "when": {
+      "login": "oidc"
+    },
+    "doc": "login oidc: the issuer URL of the identity provider (its discovery document is at /.well-known/openid-configuration). A sign-in counts only when the ID token's iss is exactly this.",
+    "install": true
+  },
+  "oidc_client_id": {
+    "title": "OIDC client id",
+    "pattern": "^[A-Za-z0-9._~-]{1,200}$",
+    "when": {
+      "login": "oidc"
+    },
+    "doc": "login oidc: this instance's client id at the identity provider.",
+    "install": true
+  },
+  "oidc_owner_subject": {
+    "title": "OIDC owner subject",
+    "pattern": "^[\\x21-\\x7e]{1,255}$",
+    "when": {
+      "login": "oidc"
+    },
+    "doc": "login oidc: the `sub` of the one person who may sign in. Only this subject from oidc_issuer becomes the owner's account.",
+    "install": true
+  },
+  "oidc_redirect_uri": {
+    "title": "OIDC redirect address",
+    "pattern": "^https://[^\\s/]+(/[^\\s?#]*)?$",
+    "when": {
+      "login": "oidc"
+    },
+    "doc": "login oidc: where the identity provider returns, registered exactly at the provider. Either this instance's own https://<sign-in host>/auth/oidc/callback, or a shared relay's address (e.g. https://auth.example.com/callback): the relay forwards `code` and `state` to the origin `state` names (docs/design/access.md#oidc-sign-in).",
+    "install": true
+  },
+  "oidc_require_mfa": {
+    "title": "OIDC sign-in needs a second factor",
+    "type": "boolean",
+    "default": true,
+    "when": {
+      "login": "oidc"
+    },
+    "doc": "login oidc: the provider's app policy requires a multi-factor step, and the ID token must record it: a sign-in whose `amr` names only a password (or has none) and whose `acr` is 0 is refused, so a policy that fell back to a password can't open the owner's fully enrolled session. Turn it off only for a provider that offers MFA but records nothing in `amr`/`acr`.",
+    "install": true
+  },
   "domain": {
     "title": "Domain",
     "doc": "Exposure cloudflare only: the zone on the owner's Cloudflare account everything is served under, one label deep (ops/setup.sh --exposure cloudflare --domain writes it with board_hostname board.<domain>, admin_hostname signin.<domain>, app_login password and the tunnel in edge). scripts/edge.ts adds the module door at door.<domain> and every app's door at <app>.<domain> through one *.<domain> rule to the gate.",

@@ -82,6 +82,12 @@ if (secretsDir && !stage) {
 
 // A module's own vault folder (secrets.state) too: the secrets dir is a FUSE mount, so Docker (root) can't create its bind source.
 if (secretsDir && !stage) for (const d of new Set(out.stateDirs)) mkdirSync(join(secretsDir, d), { recursive: true, mode: 0o700 });
+// A service given one file of a vault (state: /state/<file>) needs that bind source to exist: a missing one is a boom on the FUSE vault
+// and a directory on a plain filesystem, and the service reads or writes it as a file. Starts empty (the service that owns it fills it).
+if (secretsDir && !stage) for (const f of out.stateFiles) {
+  const dir = join(secretsDir, f.dir), file = join(dir, f.file);
+  if (!existsSync(file)) { mkdirSync(dir, { recursive: true, mode: 0o700 }); writeFileSync(file, "", { mode: 0o600 }); console.log(`  created ${f.dir}/${f.file}`); }
+}
 
 // The grants table's directory exists before compose mounts it (Docker would create a root-owned one setup can't write).
 if (!stage) mkdirSync(join(resolve(repo, env("AIDENHQ_CONFIG_DIR") ?? "config"), "grants"), { recursive: true });

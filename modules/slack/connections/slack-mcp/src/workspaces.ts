@@ -164,6 +164,8 @@ export interface WorkspacesOptions {
   mcpUrl: string;
   log: Logger;
   clientId: () => string;
+  /** Hosted: the app's client secret, the v2 authorize address and where the bot token of a grant goes (hosted.ts). Absent: the owner-only PKCE sign-in. */
+  hosted?: { clientSecret: () => string; authorize: (url: string) => string; saveBot: (token: string) => Promise<void> };
   oauth: Pick<OAuthOptions, "endpoints" | "scopes" | "resource" | "tokenAnswer" | "boardUrl">;
   readScopes: string[];
   reads: string[];
@@ -203,7 +205,7 @@ export function workspaces(o: WorkspacesOptions) {
   }
   const primaryAuth = () => { const p = ws.primary(); return p ? team(p).auth : undefined; };
 
-  const flows = new Map<string, { flow: SignInFlow; landed: () => string | undefined; client: string; expires: number }>();
+  const flows = new Map<string, { flow: SignInFlow; landed: () => string | undefined; bot: () => string | undefined; client: string; expires: number }>();
   const signIn: SignInFlow = {
     async scopes(target) {
       const offer = await base(() => undefined, { read: () => undefined, write: () => {} }).signIn!.scopes();
@@ -212,16 +214,19 @@ export function workspaces(o: WorkspacesOptions) {
       return other ? { supported: offer.supported, recommended: o.readScopes.filter((s) => offer.supported.includes(s)) } : offer;
     },
     async start(redirectUri, scopes, target) {
+      if (o.hosted && target?.client_id) throw new SignInError("this hosted instance has one Slack app: other workspaces join through it, not another app");
       const primary = ws.primary();
       // Reconnect a workspace (with its own app), add one (with the app made in it), or Connect alone: the setup flow's app, which is the primary's, still bound to the primary's workspace.
       const account = target?.account ?? (target?.client_id ? undefined : primary);
       if (account && !ws.get(account)) throw new SignInError(`${account} isn't a connected Slack workspace`);
       const client = target?.client_id ?? (target?.account ? ws.get(account!)!.client_id : o.clientId() || (account ? ws.get(account)!.client_id : ""));
       if (!client) throw new SignInError("Slack's app isn't set up: make it on the setup page (#/setup/slack) first");
-      let landed: string | undefined;
-      const flow = base(() => ({ id: client }), {
+      let landed: string | undefined, bot: string | undefined;
+      const secret = o.hosted?.clientSecret();
+      const flow = base(() => ({ id: client, ...(secret ? { secret } : {}) }), {
         read: () => (landed ? ws.get(landed) : undefined),
-        write: async (t) => {
+        write: async ({ bot_token, ...t }) => {
+          if (typeof bot_token === "string") bot = bot_token;
           const id = typeof t.team_id === "string" ? t.team_id : undefined;
           if (!id) throw new SignInError("Slack didn't say which workspace this sign-in is for; nothing changed");
           // The workspace a reconnect is for, and no other: a sign-in to another one replaces nothing.
@@ -231,11 +236,12 @@ export function workspaces(o: WorkspacesOptions) {
           landed = id;
         },
       }).signIn!;
-      const { url } = await flow.start(redirectUri, scopes);
+      const started = await flow.start(redirectUri, scopes);
+      const url = o.hosted ? o.hosted.authorize(started.url) : started.url;
       const state = new URL(url).searchParams.get("state")!;
       const now = Date.now();
       for (const [k, f] of flows) if (f.expires < now) flows.delete(k);
-      flows.set(state, { flow, landed: () => landed, client, expires: now + 10 * 60_000 });
+      flows.set(state, { flow, landed: () => landed, bot: () => bot, client, expires: now + 10 * 60_000 });
       if (target?.client_id) await ws.stage(client);
       return { url };
     },
@@ -245,6 +251,8 @@ export function workspaces(o: WorkspacesOptions) {
       if (!f) throw new SignInError("this sign-in link expired or was already used; start again from the board");
       // The new grant is saved: its session is retired before anything else is read with it, so a slow auth.test never leaves the old session answering under the previous token.
       await f.flow.finish(state, code);
+      // The hosted grant's bot token is saved (awaited) before this sign-in answers, so Connect never reports done without it.
+      if (f.bot()) await o.hosted!.saveBot(f.bot()!);
       const id = f.landed()!;
       if (ws.data().staged?.client_id === f.client) await ws.stage(undefined);
       const fresh = team(id);
@@ -277,7 +285,23 @@ export function workspaces(o: WorkspacesOptions) {
     signedIn: () => ws.teams().length > 0,
     signIn,
     async disconnect(account) {
-      if (!account || !ws.get(account)) throw new SignInError("say which connected Slack workspace to disconnect");
+      // No account: the kernel's revoke-all (an offboarding or the platform's reset). Every workspace's token is revoked, the bot's
+      // saved token with them, and the store ends empty, so nothing of the owner's sign-in outlives the instance.
+      if (!account) {
+        const teams = ws.teams();
+        for (const id of teams) {
+          const token = ws.get(id)?.access_token;
+          await ws.remove(id);
+          void live.get(id)?.proxy.signedIn();
+          live.delete(id);
+          if (token) await fetchImpl("https://slack.com/api/auth.revoke", { method: "POST", headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
+        }
+        await (o.hosted?.saveBot("") ?? Promise.resolve()).catch(() => undefined);
+        o.sessionChanged?.();
+        o.log.info({ teams: teams.length }, "every Slack workspace disconnected");
+        return;
+      }
+      if (!ws.get(account)) throw new SignInError("say which connected Slack workspace to disconnect");
       const primary = ws.primary();
       if (account === primary && ws.data().bot === account) throw new SignInError(`${label(account)} is where Aiden's bot lives; it stays connected while the bot does`);
       if (account === primary && ws.teams().length > 1) throw new SignInError(`${label(account)} is the primary workspace; disconnect the others first`);

@@ -23,7 +23,7 @@ export function healthBody(h: HealthInputs): string {
   const idle = !bot && !signedIn;
   const missing = idle ? [] : [
     ...(bot ? [] : ["Bot not set up: Slack triage and 📌 tasks need it. Add it on the Slack setup page (Slack with Aiden's bot)."]),
-    ...(socket === "connected" ? [] : [listenError ? `Socket not running: ${listenError}.` : socket === "off" ? "Socket not running: no app-level token (SLACK_APP_TOKEN)." : "Socket not connected: reconnecting to Slack."]),
+    ...(socket === "connected" || socket === "http" ? [] : [listenError ? `Socket not running: ${listenError}.` : socket === "off" ? "Socket not running: no app-level token (SLACK_APP_TOKEN)." : "Socket not connected: reconnecting to Slack."]),
     ...(updateNote ? [`${updateNote[0]!.toUpperCase()}${updateNote.slice(1)}.`] : []),
     ...(paired ? [] : ["Not paired: DM the bot the code on the Slack setup page."]),
   ];

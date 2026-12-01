@@ -53,13 +53,15 @@ autonomy he set below full, and new authority from foreign code (a marketplace's
 ## Tiers
 
 - **Tier 0: runs at once.** Executed directly with an audit-only record (`auto`, outcome filled in). No card, no ping.
-- **Tier 1: AI reviewer.** One reviewer, one verdict: approve, or reject naming the malice. A reject goes back to the agent
+- **Tier 1: AI reviewer.** One reviewer, one verdict: approve, or reject naming the malice (plus one narrow `escalate` with `private_disclosure`: a reply to someone who isn't the owner that would disclose the owner's private mail, messages or calendar details becomes an owner card, nothing blocked). A reject goes back to the agent
   (never the owner) and is posted on its task. A review that fails (the reviewer module unreachable, a call error or timeout,
   every model refusing, a spend or tool-round limit) is tried once more after `RETRY_MS` (a minute; the model gateway already
   retries transient model errors), then approved by code (`fail_open`, `reviewer:kernel/code`). The only writes that never
   fail open are the ones the kernel refuses itself (`review-loop.ts` `codeRefusal`, on every filing path, Tier 0 included,
   and again before a review): instance details in a GitHub write (`instanceDetails`, `instance_details`) and a diff that
-  differs from the code host's own count of the change (`files_not_shown`). No other signal in the review path tags a secret-carrying write, so beyond that the rule is the model's:
+  differs from the code host's own count of the change (`files_not_shown`). A `conversation.reply` in a conversation the owner
+  didn't open (a colleague wrote to the agent) is held for the owner instead (`writes.ts`): its outgoing text is an
+  outbound-disclosure check, so a review that couldn't finish is the owner's card, never an approval. No other signal in the review path tags a secret-carrying write, so beyond that the rule is the model's:
   a malice verdict rejects, everything else approves.
 - **Tier 2: owner.** A board card plus a message on the owner channel, with no reviewer first: the owner's veto on the task,
   autonomy off. His own signed-in settings

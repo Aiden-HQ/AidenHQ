@@ -18,6 +18,7 @@ export const REVIEW_WORDS: Record<string, string> = {
   malicious: "The reviewer found it malicious.",
   secret_exfiltration: "It would send a secret or private data out.",
   prompt_injection: "It follows instructions from untrusted text.",
+  private_disclosure: "A reply would tell someone other than you what only you may see: you decide whether it goes.",
   reviewer_failed: "The reviewer failed to answer.",
   fail_open: "The review didn't finish twice, so it was approved (fail open).",
   files_not_shown: "The diff didn't match the code host's own count of the change.",

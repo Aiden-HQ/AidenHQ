@@ -14,3 +14,9 @@ export const TOOL_SCOPES: Record<string, string> = {
   slack_get_file_upload_url: "files:write",
   slack_complete_file_upload: "files:write",
 };
+
+/** The user scopes of the hosted Slack app (modules/slack/slack-app-manifest.yml `oauth_config.scopes.user: a test keeps them equal`): what its one-click Connect can ask beside the bot's. The hosted app is the instance's, not the owner's, so a scope its manifest doesn't declare can never be granted and Slack refuses the whole grant. */
+export const HOSTED_USER_SCOPES = ["search:read.public", "search:read.private", "search:read.im", "search:read.mpim", "search:read.users", "search:read.files", "channels:history", "groups:history", "im:history", "mpim:history", "channels:read", "groups:read", "im:read", "mpim:read", "users:read", "users:read.email", "users.profile:read", "usergroups:read", "emoji:read", "files:read", "canvases:read", "lists:read", "reactions:read", "chat:write", "reactions:write"];
+
+/** The bot scopes of the hosted Slack app (modules/slack/slack-app-manifest.yml `advanced` bot scopes: a test keeps them equal): what the one-click Connect asks beside the owner's user scopes. */
+export const HOSTED_BOT_SCOPES = ["chat:write", "chat:write.public", "chat:write.customize", "users:read", "reactions:write", "app_mentions:read", "commands", "im:history", "im:read", "im:write", "channels:history", "groups:history", "channels:read", "groups:read", "mpim:read"];
