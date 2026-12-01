@@ -536,8 +536,8 @@ export class MultiWorkspace {
     return this.firstThat(account, (w) => w.readSheet(input, range, maxChars));
   }
 
-  readDoc(input: string, tabId?: string, maxChars?: number, account?: string) {
-    return this.firstThat(account, (w) => w.readDoc(input, tabId, maxChars));
+  readDoc(input: string, tabId?: string, maxChars?: number, paragraphCursor?: number, account?: string) {
+    return this.firstThat(account, (w) => w.readDoc(input, tabId, maxChars, paragraphCursor));
   }
 
   async gmailSearch(query: string, max = 20, account?: string) {

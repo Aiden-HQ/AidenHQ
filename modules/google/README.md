@@ -26,7 +26,7 @@ Write, as you on one account (`account`, default the primary), granted only by n
 AI reviewer decides first; and `gmail_label` (your own existing labels only, never system ones), which runs at once.
 Docs, Sheets and Slides writes, each a record the AI reviewer decides first, each with a strict `op`:
 `docs_write` (`create` a Doc from Markdown in My Drive; `append` text to the end of a tab; `replace_text` a literal phrase in a
-tab, answering how many were changed), `sheets_write` (`create` with optional rows; `update` an exact cell rectangle;
+tab, answering how many were changed; `insert_section` adds headings, paragraphs and bullet items, empty bullets included, at a paragraph start `docs_read` lists, bound to the revision it answered), `sheets_write` (`create` with optional rows; `update` an exact cell rectangle;
 `append` rows after a table; values are typed literals stored as given, never run as formulas) and `slides_write` (`create` a deck or
 `append` slides, one Title and body slide per entry). New files land in My Drive and are not shared (there is no sharing tool);
 edits reach any file the connected account can edit. They have no folder, whole-document replace, rich-formatting or comment options.

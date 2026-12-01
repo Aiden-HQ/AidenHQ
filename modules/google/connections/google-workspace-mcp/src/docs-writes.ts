@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { GoogleAuthError, type GoogleClient } from "./google.js";
-import { docIdFrom, flattenTabs } from "./workspace.js";
+import { docIdFrom, flattenTabs, paragraphStarts } from "./workspace.js";
 
 export type DocsOp =
   | { op: "create"; title: string; markdown: string }
   | { op: "append"; document: string; text: string; tab_id?: string }
-  | { op: "replace_text"; document: string; find: string; replacement: string; tab_id?: string };
+  | { op: "replace_text"; document: string; find: string; replacement: string; tab_id?: string }
+  | { op: "insert_section"; document: string; index: number; blocks: SectionBlock[]; revision_id: string; tab_id?: string };
+export type SectionBlock = { text: string; namedStyle?: "HEADING_1" | "HEADING_2" | "NORMAL"; bullet?: boolean };
 export type Cell = string | number | boolean | null;
 export type SheetsOp =
   | { op: "create"; title: string; values?: Cell[][] }
@@ -34,7 +36,9 @@ export async function docsWrite(g: GoogleClient, o: DocsOp): Promise<Record<stri
     return { id: f.id, title: f.name, url: link("document", f.id) };
   }
   const { id, tab: urlTab } = docIdFrom(o.document);
-  const doc = await g.get<{ documentId: string; tabs?: Parameters<typeof flattenTabs>[0] }>(`${DOCS}/${encodeURIComponent(id)}`, { includeTabsContent: true, fields: "documentId,tabs(tabProperties(tabId,title),childTabs)" });
+  // An insert_section also reads each tab's paragraphs, to check its offset and to bind the write to the revision it was checked against.
+  const fields = o.op === "insert_section" ? "documentId,revisionId,tabs" : "documentId,tabs(tabProperties(tabId,title),childTabs)";
+  const doc = await g.get<{ documentId: string; revisionId?: string; tabs?: Parameters<typeof flattenTabs>[0] }>(`${DOCS}/${encodeURIComponent(id)}`, { includeTabsContent: true, fields });
   const tabs = flattenTabs(doc.tabs);
   const wanted = o.tab_id ?? urlTab;
   // A document with several tabs needs the one to change named; an unknown tab is refused, never replaced by the first.
@@ -42,12 +46,61 @@ export async function docsWrite(g: GoogleClient, o: DocsOp): Promise<Record<stri
   const byTitle = wanted ? tabs.filter((t) => t.title.toLowerCase() === wanted.toLowerCase()) : [];
   const tab = wanted ? (tabs.find((t) => t.id === wanted) ?? (byTitle.length === 1 ? byTitle[0] : undefined)) : tabs[0];
   if (!tab) throw new Error(`${byTitle.length > 1 ? `several tabs are titled "${wanted}": use tab_id` : `no tab "${wanted}" in this document`} (docs_read lists the tabs)`);
+  const url = `${DOCS}/${encodeURIComponent(id)}:batchUpdate`;
+  if (o.op === "insert_section") {
+    const starts = paragraphStarts(tab.tab.documentTab?.body?.content);
+    // The index was chosen from a read of one revision: a document changed since can hold a different paragraph there.
+    if (doc.revisionId !== o.revision_id) throw new Error(`the document changed since revision ${o.revision_id} (now ${doc.revisionId ?? "unknown"}): read it again with docs_read and pass the offset and revision_id it answers`);
+    // Offsets only: paragraph text is untrusted document content and this error is not fenced as such.
+    if (!starts.includes(o.index)) throw new Error(`index ${o.index} is not the start of a paragraph in this tab; the paragraph starts, in order: ${starts.slice(0, 200).join(", ")}${starts.length > 200 ? ` … (${starts.length} in all: docs_read lists every one)` : ""}`);
+    const { requests, end } = sectionRequests(o.index, o.blocks, tab.id);
+    await g.request("POST", url, {}, { requests, ...(doc.revisionId ? { writeControl: { requiredRevisionId: doc.revisionId } } : {}) });
+    return { id: doc.documentId, tab_id: tab.id, url: link("document", doc.documentId), inserted_range: { start_index: o.index, end_index: end } };
+  }
   const request =
     o.op === "append"
       ? { insertText: { endOfSegmentLocation: { segmentId: "", tabId: tab.id }, text: `\n${o.text}` } }
       : { replaceAllText: { containsText: { text: o.find, matchCase: true }, replaceText: o.replacement, tabsCriteria: { tabIds: [tab.id] } } };
-  const res = await g.request<{ replies?: { replaceAllText?: { occurrencesChanged?: number } }[] }>("POST", `${DOCS}/${encodeURIComponent(id)}:batchUpdate`, {}, { requests: [request] });
+  const res = await g.request<{ replies?: { replaceAllText?: { occurrencesChanged?: number } }[] }>("POST", url, {}, { requests: [request] });
   return { id: doc.documentId, tab_id: tab.id, url: link("document", doc.documentId), ...(o.op === "replace_text" ? { occurrences_changed: res.replies?.[0]?.replaceAllText?.occurrencesChanged ?? 0 } : {}) };
+}
+
+/** Google's enum calls an ordinary paragraph NORMAL_TEXT; the tool's `NORMAL` (and no style at all) is that. */
+function googleStyle(style: SectionBlock["namedStyle"]): string {
+  return !style || style === "NORMAL" ? "NORMAL_TEXT" : style;
+}
+
+/**
+ * One paragraph per block, inserted as a single run at `index`. Every inserted paragraph gets its style set explicitly and, when it is not a bullet, its inherited bullet removed, so the
+ * paragraph the run lands in front of never leaks its list or heading into the new text. An empty bullet is its newline alone, which still takes a bullet. Bullets go last: they only
+ * strip leading tabs, and the blocks hold none, so the indexes computed here stay exact.
+ */
+export function sectionRequests(index: number, blocks: SectionBlock[], tabId: string): { requests: unknown[]; end: number } {
+  const range = (startIndex: number, endIndex: number) => ({ startIndex, endIndex, tabId });
+  const spans: { start: number; end: number; block: SectionBlock }[] = [];
+  let at = index;
+  for (const block of blocks) {
+    // Docs strips control and private-use characters on insert, which would shift every later range.
+    if (/[\u0000-\u001F\uE000-\uF8FF]/.test(block.text)) throw new Error("a block's text is one line with no tabs or control characters: use one block per paragraph");
+    spans.push({ start: at, end: at + block.text.length + 1, block });
+    at += block.text.length + 1;
+  }
+  const requests: unknown[] = [{ insertText: { location: { index, tabId }, text: blocks.map((b) => `${b.text}\n`).join("") } }];
+  // A deleted bullet leaves its nesting as indentation, so the plain paragraphs' indent is reset after it.
+  for (const s of spans) if (!s.block.bullet) requests.push({ deleteParagraphBullets: { range: range(s.start, s.end) } });
+  for (const s of spans) {
+    const flat = s.block.bullet ? {} : { indentStart: { unit: "PT" }, indentFirstLine: { unit: "PT" } };
+    requests.push({ updateParagraphStyle: { range: range(s.start, s.end), paragraphStyle: { namedStyleType: googleStyle(s.block.namedStyle), ...flat }, fields: s.block.bullet ? "namedStyleType" : "namedStyleType,indentStart,indentFirstLine" } });
+  }
+  // Consecutive bullets form one list.
+  for (let i = 0; i < spans.length; i++) {
+    if (!spans[i]!.block.bullet) continue;
+    let j = i;
+    while (spans[j + 1]?.block.bullet) j++;
+    requests.push({ createParagraphBullets: { range: range(spans[i]!.start, spans[j]!.end), bulletPreset: "BULLET_DISC_CIRCLE_SQUARE" } });
+    i = j;
+  }
+  return { requests, end: at };
 }
 
 export const sheetIdFrom = (input: string) => /\/spreadsheets\/d\/([A-Za-z0-9_-]+)/.exec(input)?.[1] ?? input.trim();

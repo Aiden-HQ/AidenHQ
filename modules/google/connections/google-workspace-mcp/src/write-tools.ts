@@ -108,12 +108,13 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
     "docs_write",
     {
       description:
-        "Write Google Docs as you. create: a new Doc in My Drive from `markdown` (headings, lists and bold become formatting). append: add `text` at the end of a tab of an existing Doc. replace_text: replace every literal, case-sensitive `find` with `replacement` in one tab of an existing Doc (answers occurrences_changed). Answers the id and link. Reviewed before it runs.",
+        "Write Google Docs as you. create: a new Doc in My Drive from `markdown` (headings, lists and bold become formatting). append: add `text` at the end of a tab of an existing Doc. replace_text: replace every literal, case-sensitive `find` with `replacement` in one tab of an existing Doc (answers occurrences_changed). insert_section: insert `blocks` (one paragraph each: `text` on one line, `namedStyle` HEADING_1, HEADING_2 or NORMAL, `bullet: true` for a list item; an empty bullet is allowed) at `index` of a tab, a paragraph start from docs_read's `paragraphs`, with the `revision_id` that read answered (the write is refused if the document changed since); answers inserted_range. Answers the id and link. Reviewed before it runs.",
       inputSchema: {
         change: z.discriminatedUnion("op", [
           z.object({ op: z.literal("create"), title: z.string().min(1).max(500), markdown: z.string().min(1).max(90_000) }).strict(),
           z.object({ op: z.literal("append"), document: doc, text: z.string().min(1).max(90_000), tab_id: tab }).strict(),
           z.object({ op: z.literal("replace_text"), document: doc, find: z.string().min(1).max(10_000), replacement: z.string().max(90_000), tab_id: tab }).strict(),
+          z.object({ op: z.literal("insert_section"), document: doc, index: z.number().int().min(1), revision_id: z.string().min(1).max(200).describe("The revision_id docs_read answered with the offset: the write is refused if the document changed since"), blocks: z.array(z.object({ text: z.string().max(10_000), namedStyle: z.enum(["HEADING_1", "HEADING_2", "NORMAL"]).optional(), bullet: z.boolean().optional() }).strict()).min(1).max(200).refine((b) => JSON.stringify(b).length <= 90_000, "over 90,000 characters in all: split it into several writes"), tab_id: tab }).strict(),
         ]),
         account: writeAccount,
       },
