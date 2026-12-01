@@ -9,7 +9,7 @@
 // app's own pods, the gate, apps-mcp and the pods sharing one of its networks, and lets it reach those and, with `internet`,
 // the public Internet (never a private address or another namespace).
 import { execFile } from "node:child_process";
-import { mkdirSync, chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { IDENTITY_SCRIPT } from "./checks.js";
@@ -27,6 +27,8 @@ export interface KubeRuntimeOptions {
   /** The instance volume's claim and where apps-mcp mounts it: a host path under `root` is the claim's subPath below it. */
   claim: string; root: string;
   appsData: string;
+  /** Render each app's CiliumNetworkPolicy (the chart's networkPolicies.enabled); off, the platform owns isolation. */
+  cilium?: boolean;
   /** The runtime class an `untrusted` app runs under (gVisor). */
   untrustedClass?: string;
   sleep?: (ms: number) => Promise<void>;
@@ -136,7 +138,7 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
     out.push({ apiVersion: "batch/v1", kind: "Job", metadata: { name: dns(`app-${app.name}-${n}-${sha.slice(0, 8)}`), namespace: ns, labels: { ...labels, [LABEL.oneShot]: "1" } }, spec: { backoffLimit: 0, ttlSecondsAfterFinished: 86400, template: { metadata: { ...t.metadata, labels: { ...t.metadata.labels, [LABEL.oneShot]: "1" } }, spec: { ...t.spec, restartPolicy: "Never" } } } });
   }
   const peers = [{ matchLabels: { [LABEL.app]: app.name } }, ...["gate", "apps-mcp"].map((c) => ({ matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": c } })), ...nets.map((l) => ({ matchLabels: { [l]: "1" } }))];
-  out.push({
+  if (o.cilium) out.push({
     apiVersion: "cilium.io/v2", kind: "CiliumNetworkPolicy", metadata: { name: deploymentOf(app), namespace: ns, labels },
     spec: {
       endpointSelector: { matchLabels: { [LABEL.app]: app.name } }, ingress: [{ fromEndpoints: peers }],
@@ -175,12 +177,12 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
     return r.out;
   };
   async function removeAll(app: { name: string }, keep: Set<string> = new Set()) {
-    for (const kind of ["Job", "Service", "CiliumNetworkPolicy", "Deployment"] as const) {
+    for (const kind of ["Job", "Service", ...(o.cilium ? ["CiliumNetworkPolicy" as const] : []), "Deployment"] as const) {
       const { api, items } = await list(kind, { [LABEL.app]: app.name, [LABEL.managed]: "apps" });
       for (const x of items) if (!keep.has(`${kind}/${x.metadata.name}`)) await kube.remove(objectPath({ apiVersion: api, kind, metadata: { name: x.metadata.name, namespace: ns } }));
     }
   }
-  const opts = { instance: o.instance, claim: o.claim, root: o.root, appsData: o.appsData, untrustedClass: o.untrustedClass, namespace: ns };
+  const opts = { cilium: o.cilium, instance: o.instance, claim: o.claim, root: o.root, appsData: o.appsData, untrustedClass: o.untrustedClass, namespace: ns };
   return {
     kind: "kubernetes",
     async up(app, compose, sha) {
@@ -206,7 +208,7 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
         if (i >= 60) throw new Error(`${app.name}: its pods didn't stop within 2 minutes`);
         await sleep(2000);
       }
-      if (purge) for (const f of readdirSync(posix.join(o.appsData, ".volumes"), { withFileTypes: true }).filter((e) => e.name.startsWith(`app-${app.name}_`))) rmSync(posix.join(o.appsData, ".volumes", f.name), { recursive: true, force: true });
+      if (purge && existsSync(posix.join(o.appsData, ".volumes"))) for (const f of readdirSync(posix.join(o.appsData, ".volumes"), { withFileTypes: true }).filter((e) => e.name.startsWith(`app-${app.name}_`))) rmSync(posix.join(o.appsData, ".volumes", f.name), { recursive: true, force: true });
     },
     async restart(app) {
       const r = await kube.request("PATCH", `/apis/apps/v1/namespaces/${ns}/deployments/${deploymentOf(app)}`, { spec: { template: { metadata: { annotations: { "aidenhq.ai/restarted-at": new Date().toISOString() } } } } }, "application/strategic-merge-patch+json");

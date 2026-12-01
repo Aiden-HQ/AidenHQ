@@ -27,6 +27,8 @@ export type RenderOptions = {
   claim: string;
   /** Host env for compose interpolations compile leaves (`${AIDENHQ_PRODUCT_REPO:-}`). */
   env?: Record<string, string | undefined>;
+  /** Render compose's networks as CiliumNetworkPolicies (the chart's networkPolicies.enabled). */
+  cilium?: boolean;
   /** A hash of what a volume subPath holds now: config a service reads only at start rolls its pods when it changes. */
   stamp?: (subPath: string) => string;
 };
@@ -127,7 +129,7 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
   }
   // compose's networks (Cilium, the chart's dataplane: deploy/helm/aidenhq/templates/ciliumnetworkpolicy.yaml): members reach
   // each other; the chart already lets the kernel and the gate reach every service.
-  for (const n of nets) {
+  for (const n of o.cilium ? nets : []) {
     const member = { [`aidenhq.ai/net-${volName(n)}`]: "1" };
     out.push({ apiVersion: "cilium.io/v2", kind: "CiliumNetworkPolicy", metadata: { name: volName(`net-${n}`), namespace: o.ns, labels: { "app.kubernetes.io/name": "aidenhq", "app.kubernetes.io/instance": o.instance, ...MANAGED } }, spec: { endpointSelector: { matchLabels: member }, ingress: [{ fromEndpoints: [{ matchLabels: member }] }] } });
   }

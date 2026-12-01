@@ -31,6 +31,7 @@ spec:
             - { name: AIDENHQ_NAMESPACE, value: {{ .Release.Namespace | quote }} }
             - { name: AIDENHQ_INSTANCE, value: {{ .Release.Name | quote }} }
             - { name: AIDENHQ_CLAIM, value: data }
+            - { name: AIDENHQ_CILIUM_POLICIES, value: {{ ternary "true" "" .Values.networkPolicies.enabled | quote }} }
             - { name: AIDENHQ_UNTRUSTED_RUNTIME_CLASS, value: {{ .Values.jobs.runtimeClassName | quote }} }
             - { name: NODE_EXTRA_CA_CERTS, value: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt }
             - { name: HOME, value: /tmp }
@@ -42,13 +43,15 @@ spec:
             - { name: APPS_DB, value: /data/apps-mcp.sqlite }
             - { name: APPS_SECRETS_DIR, value: /aidenhq/state/apps }
             - { name: APPS_HOST_SECRETS_DIR, value: /aidenhq/state/apps }
-            - { name: IDENTITY_KEY_FILE, value: /run/secrets/identity_key }
+            - { name: IDENTITY_KEY_FILE, value: /run/aidenhq/secrets/identity_key }
             - { name: IDENTITY_KEYS_HOST_FILE, value: "secret://{{ .Values.secrets.runtime }}/identity__keys.json" }
             - { name: APPS_PREVIEWS_FILE, value: /aidenhq/data/previews/previews.json }
             - { name: APPS_DOORS_FILE, value: /aidenhq/data/previews/doors.json }
             - { name: APPS_EDGE_DIR, value: /tmp/edge }
-            - { name: APPS_INTERNAL_TOKEN_FILE, value: /run/secrets/apps_internal_token }
-            - { name: APPS_SERVICE_KEY_FILE, value: /run/secrets/apps_service_key }
+            - { name: APPS_INTERNAL_TOKEN_FILE, value: /run/aidenhq/secrets/apps_internal_token }
+            # Not /run/secrets: the ServiceAccount token mounts under it (/var/run is /run).
+            - { name: APPS_WEBHOOK_DIR, value: /run/aidenhq/secrets }
+            - { name: APPS_SERVICE_KEY_FILE, value: /run/aidenhq/secrets/apps_service_key }
             - { name: WAREHOUSE_POINTS_FILE, value: /aidenhq/config/points/warehouse.json }
             - { name: PAPERCLIP_URL, value: "http://paperclip:3100" }
             - { name: AIDENHQ_KERNEL_URL, value: "http://kernel:3130" }
@@ -67,7 +70,7 @@ spec:
           volumeMounts:
             - { name: data, mountPath: /aidenhq }
             - { name: data, mountPath: /data, subPath: data/apps-mcp }
-            - { name: secrets, mountPath: /run/secrets, readOnly: true }
+            - { name: secrets, mountPath: /run/aidenhq/secrets, readOnly: true }
             - { name: tmp, mountPath: /tmp }
       volumes:
         - name: data

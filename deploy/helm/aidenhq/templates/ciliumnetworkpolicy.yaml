@@ -8,6 +8,7 @@
 #     pod here, no other namespace, no private address;
 #   - services reach the public Internet and pods in this namespace (each target's own policy decides); the kernel and apps-mcp
 #     also the Kubernetes API, the kernel the GKE metadata server (Workload Identity, for its builds).
+{{- with .Values.jobs.namespace }}{{ if ne . $.Release.Namespace }}{{ fail "jobs.namespace is the instance's own namespace (the release's)" }}{{ end }}{{ end }}
 {{- define "aidenhq.internet" -}}
 - toCIDRSet:
     - cidr: 0.0.0.0/0
@@ -16,6 +17,7 @@
 {{- $self := dict "app.kubernetes.io/instance" .Release.Name }}
 {{- $jobs := dict "aidenhq.ai/jobs-of" .Release.Name }}
 {{- $ingress := dict }}{{ range $k, $v := .Values.ingress.namespaceSelector }}{{ $_ := set $ingress (printf "k8s:io.cilium.k8s.namespace.labels.%s" $k) $v }}{{ end }}
+{{- if .Values.networkPolicies.enabled }}
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -120,4 +122,6 @@ spec:
   ingress:
     - fromEndpoints: [{ matchLabels: {{ . | toJson }} }]
       toPorts: [{ ports: [{ port: "8080", protocol: TCP }, { port: "8089", protocol: TCP }] }]
+{{- end }}
+
 {{- end }}

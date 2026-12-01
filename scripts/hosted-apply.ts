@@ -79,7 +79,7 @@ const MANAGED_KINDS = [["apps/v1", "Deployment"], ["v1", "Service"], ["cilium.io
 async function applyAll(kube: Kube, objects: KubeObject[]) {
   for (const o of objects) await kube.apply(o);
   const keep = new Set(objects.map((o) => `${o.kind}/${o.metadata.name}`));
-  for (const [apiVersion, kind] of MANAGED_KINDS) {
+  for (const [apiVersion, kind] of MANAGED_KINDS.filter(([, k]) => k !== "CiliumNetworkPolicy" || env("AIDENHQ_CILIUM_POLICIES"))) {
     const list = await kube.request<{ items?: KubeObject[] }>("GET", `${objectPath({ apiVersion, kind, metadata: { namespace: ns } }, false)}?labelSelector=${encodeURIComponent("aidenhq.ai/managed=modules")}`);
     for (const o of list.json.items ?? []) if (!keep.has(`${kind}/${o.metadata.name}`)) await kube.remove(objectPath({ apiVersion, kind, metadata: { name: o.metadata.name, namespace: ns } }), { uid: o.metadata.uid! });
   }
@@ -139,6 +139,7 @@ async function main() {
     await sync();
     const built = await buildImages(instance);
     objects = render(YAML.parse(readFileSync(join(repo, "compose.modules.yaml"), "utf8")), {
+      cilium: Boolean(env("AIDENHQ_CILIUM_POLICIES")),
       stamp: (subPath) => stampOf(join(env("AIDENHQ_VOLUME", "/data"), subPath)),
       ns, instance: env("AIDENHQ_INSTANCE", ns), images: JSON.parse(env("AIDENHQ_IMAGES", "{}")), built, labels: JSON.parse(env("AIDENHQ_KUBE_LABELS", "{}")), reserved: JSON.parse(env("AIDENHQ_RESERVED", "[]")),
       secrets: { static: env("AIDENHQ_STATIC_SECRET"), staticKeys, runtime: env("AIDENHQ_RUNTIME_SECRET") }, claim: env("AIDENHQ_CLAIM", "data"),

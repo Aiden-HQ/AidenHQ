@@ -35,7 +35,7 @@ it("deploys, runs on the live revision, and rolls a bad deploy back", async () =
   const root = mkdtempSync(`${tmpdir()}/vol-`), src = mkdtempSync(`${tmpdir()}/src-`);
   writeFileSync(`${src}/compose.yaml`, "services: {}\n");
   const { kube, objects, execs } = fakeKube();
-  const rt = kubeRuntime({ kube, instance: "acme", claim: "data", root, appsData: `${root}/data/apps`, sleep: async () => {} });
+  const rt = kubeRuntime({ kube, cilium: true, instance: "acme", claim: "data", root, appsData: `${root}/data/apps`, sleep: async () => {} });
   const sha = () => objects.get("Deployment/app-demo")?.spec.template.metadata.labels["aidenhq.ai/app-sha"];
   const store = openStore(":memory:");
   let out = "", now = 0;

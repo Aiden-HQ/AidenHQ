@@ -35,7 +35,7 @@ export function jobName(kind: "job" | "check", id: string, attempt: string | num
 
 /** A Job's labels: the chart's extra labels (`{service}` filled in) and a job's own identity, never the instance's services'. */
 export function labelsFor(c: Pick<Cluster, "labels" | "instance">, component: string, extra: Record<string, string> = {}) {
-  return { ...Object.fromEntries(Object.entries(c.labels).map(([k, v]) => [k, v.replaceAll("{service}", component)])), "app.kubernetes.io/name": "aidenhq", "aidenhq.ai/job": component, "aidenhq.ai/jobs-of": c.instance, "aidenhq.ai/module": "kernel", "aidenhq.ai/service": component, ...extra };
+  return { ...Object.fromEntries(Object.entries(c.labels).map(([k, v]) => [k, v.replaceAll("{service}", component)])), "app.kubernetes.io/name": "aidenhq", "aidenhq.ai/role": "job", "aidenhq.ai/job": component, "aidenhq.ai/jobs-of": c.instance, "aidenhq.ai/module": "kernel", "aidenhq.ai/service": component, ...extra };
 }
 
 export type RunSpec = {

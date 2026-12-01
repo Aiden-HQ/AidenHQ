@@ -32,6 +32,7 @@ spec:
             - { name: AIDENHQ_KUBE_LABELS, value: {{ .Values.extraLabels | toJson | quote }} }
             - { name: AIDENHQ_IMAGES, value: {{ .Values.images | toJson | quote }} }
             - { name: AIDENHQ_BUILDS, value: {{ .Values.builds | toJson | quote }} }
+            - { name: AIDENHQ_CILIUM_POLICIES, value: {{ ternary "true" "" .Values.networkPolicies.enabled | quote }} }
             - { name: AIDENHQ_RESERVED, value: {{ .Values.reserved | toJson | quote }} }
             - { name: AIDENHQ_BOX_URL, value: "http://kernel.{{ .Release.Namespace }}.svc:8200" }
             - { name: AIDENHQ_PAUSED, value: {{ ternary "true" "" .Values.paused | quote }} }

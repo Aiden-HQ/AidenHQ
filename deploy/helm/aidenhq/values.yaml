@@ -18,10 +18,10 @@ owner:
 oidc:
   clientId: ""
 secrets:
-  # Made outside the chart (ESO): oidc_client_secret, gateway_key, ops_key, metrics_token, slack_client_id,
+  # Made outside the chart (ESO): oidc_client_secret, relay_key (login: oidc's signed state), gateway_key, ops_key, metrics_token, slack_client_id,
   # slack_client_secret, slack_signing_secret, primer_token, and any module's provided secret by its vault name.
   static: aidenhq-static
-  staticKeys: [oidc_client_secret, gateway_key, ops_key, metrics_token, slack_client_id, slack_client_secret, slack_signing_secret, primer_token]
+  staticKeys: [oidc_client_secret, relay_key, gateway_key, ops_key, metrics_token, slack_client_id, slack_client_secret, slack_signing_secret, primer_token]
   # Created empty here and never reset by an upgrade; the kernel owns its keys.
   runtime: aidenhq-runtime
   # Each module's connector state Secret (aidenhq-state-<module>), pre-created empty for the kernel's writes (a follow-up).
@@ -31,6 +31,8 @@ paused: false
 # Agent and check Jobs run in this release's namespace, under their own labels (aidenhq.ai/job), held by the network policy
 # to the kernel's box port, DNS and the public Internet.
 jobs:
+  # The instance's namespace (one per person): empty or the release's own; any other is refused.
+  namespace: ""
   runtimeClassName: gvisor
   # The sandboxed GKE ComputeClass job pods ask for (node selector cloud.google.com/compute-class); empty: none.
   computeClass: ""
@@ -51,6 +53,10 @@ ingress:
 # The platform routes each such host to gate:http.
 apps:
   host: ""
+# The chart's own CiliumNetworkPolicies (default-deny, then compose's edges) and the ones the kernel and apps-mcp render for
+# module services and apps. false: the platform owns isolation (e.g. a clusterwide policy keyed on the labels in hosted.md).
+networkPolicies:
+  enabled: true
 storage:
   className: ""
   size: 50Gi
