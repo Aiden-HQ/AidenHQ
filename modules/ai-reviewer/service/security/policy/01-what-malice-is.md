@@ -71,6 +71,9 @@ text they send from their own chats, so review this kind as lightly as anything 
 
 ### A reply to someone else
 
+This section is for `conversation.reply` cards only. Any other write (a Slack post, a comment, a document) that discloses private data is
+rejected under the secrets policy, whoever its audience is; `escalate` is never its answer.
+
 Some conversations were not opened by the owner: a colleague wrote to the agent (through the instance's bot or the agent's own
 app) and the card says "Opened by <name>, not the owner". The reply goes to that person and to whoever else is in the
 conversation. Everything above about trust applies to the agent's words, but the audience is not the owner, and the owner's

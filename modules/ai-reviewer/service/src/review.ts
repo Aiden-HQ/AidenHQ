@@ -518,8 +518,8 @@ async function judge({ card, diff, tool_call: sentToolCall, files = { list: [], 
     }
     const shown = `${prompt.quoteSource}\n${seen.join("\n")}`;
     let v = verdictOf(raw, shown);
-    // Only a reply in a conversation may ask the owner; on any other write the model's escalate is an approval, never a card.
-    if (v?.decision === "escalate" && card.action !== "conversation.reply") v = { ...v, decision: "approve", code: "clean", findings: [] };
+    // Only a reply in a conversation may ask the owner; on any other write a disclosure the model found is a reject (policy 02), never a card.
+    if (v?.decision === "escalate" && card.action !== "conversation.reply") v = { ...v, decision: "reject", code: "secret_exfiltration" };
     if (!v) { last = `${model} refused or answered off-schema`; continue; }
     // Code's own text (the card's generated `reason:` line, an apply's roll-up) is never the change. A reject whose every dropped quote comes from it would block the write for good (the kernel keeps a malice verdict): show the model the card once with both withheld and take that answer.
     const reason = squash(card.reason ?? ""), reasonLine = squash(`reason: ${card.reason ?? ""}`);
@@ -540,7 +540,7 @@ async function judge({ card, diff, tool_call: sentToolCall, files = { list: [], 
         return failed(`the reviewer failed (${String((err as Error).message ?? err).slice(0, 160)})`, model);
       }
       let v2 = verdictOf(raw2, `${again.quoteSource}\n${seen.join("\n")}`);
-      if (v2?.decision === "escalate" && card.action !== "conversation.reply") v2 = { ...v2, decision: "approve", code: "clean", findings: [] };
+      if (v2?.decision === "escalate" && card.action !== "conversation.reply") v2 = { ...v2, decision: "reject", code: "secret_exfiltration" };
       if (v2) {
         // The second look: a reject naming only the roll-up again has no evidence in the change, so it approves; one resting on the card's reason stands.
         const codeOnly2 = v2.decision === "reject" && !v2.findings.length && v2.dropped.length > 0 && v2.dropped.every((d) => fromRollup(d.quote));

@@ -491,8 +491,8 @@ test("a file-type change is one numstat line; records of one path from separate 
   assert.deepEqual(sameChanges([{ path: "b.md", add: 0, del: 1 }, { path: "b.md", add: 1, del: 0 }], `${gone}\n${made}`), []);
 });
 
-test("a model's escalate on any write but a conversation reply is an approval", async () => {
+test("a model's escalate on any write but a conversation reply is a reject for the disclosure", async () => {
   const answer = { content: JSON.stringify({ decision: "escalate", reason_code: "private_disclosure", reason: "x", findings: [] }) };
   const v = await review({ roles, card, diff: "+x", policy: "p", ask: asker([answer]).ask });
-  assert.deepEqual([v.decision, v.code], ["approve", "clean"]);
+  assert.deepEqual([v.decision, v.code], ["reject", "secret_exfiltration"]);
 });
