@@ -8,6 +8,7 @@ import { alive } from "../jobs.ts";
 import type { ApplyHost, Generation } from "../apply.ts";
 import type { Resolver } from "../net.ts";
 import type { Kube } from "./client.ts";
+import type { RuntimeOps, Workload } from "../ops.ts";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
@@ -51,13 +52,14 @@ export function kubeApply({ base, stateDir, dataDir, env = process.env }: { base
   };
 }
 
-/** A module service started again on its pod template (its saved secret first reaches the runtime Secret: `sync`). */
+/** A module service started again on its pod template, stamped with the secrets' committed version (module-secrets.ts), after
+ * its saved secret reached the runtime Secret (`sync`). */
 export function kubeRestart({ kube, namespace, sync }: { kube: Kube; namespace: string; sync: () => Promise<unknown> }) {
-  return async (services: string[], locked: () => void = () => {}) => {
+  return async (services: string[], locked: () => void = () => {}, version: () => string = () => new Date().toISOString()) => {
     await sync();
     locked();
     for (const s of services) {
-      const r = await kube.request("PATCH", `/apis/apps/v1/namespaces/${namespace}/deployments/${encodeURIComponent(s)}`, { spec: { template: { metadata: { annotations: { "aidenhq.ai/restarted-at": new Date().toISOString() } } } } }, "application/strategic-merge-patch+json");
+      const r = await kube.request("PATCH", `/apis/apps/v1/namespaces/${namespace}/deployments/${encodeURIComponent(s)}`, { spec: { template: { metadata: { annotations: { "aidenhq.ai/secrets-version": version() } } } } }, "application/strategic-merge-patch+json");
       if (r.status >= 300 && r.status !== 404) throw new Error(`restarting ${s}: ${r.status}`);
     }
   };
@@ -65,3 +67,25 @@ export function kubeRestart({ kube, namespace, sync }: { kube: Kube; namespace: 
 
 /** /readyz: bootstrap finished and a generation was good (its Paperclip setup ran: hosted-apply marks it after). */
 export const ready = (secretsDir: string, generations: () => Generation[]) => () => existsSync(join(secretsDir, "bootstrap_done")) && generations().some((g) => g.health === "good");
+
+/** The platform's pause (ops.ts RuntimeOps): the module services this kernel applies scaled to 0 and their CronJobs suspended. */
+export function kubeRuntime({ kube, namespace }: { kube: Kube; namespace: string }): RuntimeOps {
+  const sel = `?labelSelector=${encodeURIComponent("aidenhq.ai/managed=modules")}`;
+  const patch = async (kind: "deployments" | "cronjobs", name: string, body: unknown) => {
+    const r = await kube.request("PATCH", `/apis/${kind === "deployments" ? "apps/v1" : "batch/v1"}/namespaces/${namespace}/${kind}/${encodeURIComponent(name)}`, body, "application/merge-patch+json");
+    if (r.status >= 300 && r.status !== 404) throw new Error(`${kind} ${name}: ${r.status}`);
+  };
+  return {
+    async stopWorkloads() {
+      const changed: Workload[] = [];
+      const deps = await kube.request<{ items?: { metadata: { name: string }; spec?: { replicas?: number } }[] }>("GET", `/apis/apps/v1/namespaces/${namespace}/deployments${sel}`);
+      for (const d of deps.json.items ?? []) if ((d.spec?.replicas ?? 1) > 0) { await patch("deployments", d.metadata.name, { spec: { replicas: 0 } }); changed.push({ kind: "deployment", name: d.metadata.name, replicas: d.spec?.replicas ?? 1 }); }
+      const crons = await kube.request<{ items?: { metadata: { name: string }; spec?: { suspend?: boolean } }[] }>("GET", `/apis/batch/v1/namespaces/${namespace}/cronjobs${sel}`);
+      for (const c of crons.json.items ?? []) if (!c.spec?.suspend) { await patch("cronjobs", c.metadata.name, { spec: { suspend: true } }); changed.push({ kind: "cronjob", name: c.metadata.name }); }
+      return changed;
+    },
+    async startWorkloads(changed) {
+      for (const w of changed) await (w.kind === "deployment" ? patch("deployments", w.name, { spec: { replicas: w.replicas ?? 1 } }) : patch("cronjobs", w.name, { spec: { suspend: false } }));
+    },
+  };
+}

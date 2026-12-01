@@ -11,6 +11,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import YAML from "yaml";
 import { kubeClient, objectPath, type Kube, type KubeObject } from "../kernel/src/kube/client.ts";
 import { syncRuntime } from "../kernel/src/kube/secrets.ts";
@@ -33,6 +34,9 @@ const run = (cmd: string, args: string[], extra: Record<string, string> = {}) =>
   if (r.status !== 0) throw new Error(`${cmd} ${args.slice(0, 2).join(" ")} exited ${r.status ?? r.signal}`);
 };
 
+const paused = () => {
+  try { return (new DatabaseSync(join(repo, "data", "kernel", "kernel.db"), { readOnly: true }).prepare("SELECT v FROM ops_state WHERE k = 'paused'").get() as { v?: string } | undefined)?.v === "1"; } catch { return false; }
+};
 const MANAGED_KINDS = [["apps/v1", "Deployment"], ["v1", "Service"], ["networking.k8s.io/v1", "NetworkPolicy"]] as const;
 async function applyAll(kube: Kube, objects: KubeObject[]) {
   for (const o of objects) await kube.apply(o);
@@ -95,6 +99,8 @@ async function main() {
     });
     // Each folder a service mounts from the volume, made as this user first (the kubelet would make a missing one as root).
     for (const o of objects) for (const c of (o as any).spec?.template?.spec?.containers ?? []) for (const m of c.volumeMounts ?? []) if (m.name === "data" && m.subPath && !/\.json$/.test(m.subPath)) mkdirSync(join(env("AIDENHQ_VOLUME", "/data"), m.subPath), { recursive: true });
+    // A paused instance (kernel ops.ts) gets its services at 0: an apply never undoes the platform's pause.
+    if (paused()) for (const o of objects) if (o.kind === "Deployment") (o as unknown as { spec: { replicas: number } }).spec.replicas = 0;
     mkdirSync(join(stateDir, "gens", String(n)), { recursive: true });
     writeFileSync(join(stateDir, "gens", String(n), "kube.json"), JSON.stringify(objects));
     await applyAll(kube, objects);

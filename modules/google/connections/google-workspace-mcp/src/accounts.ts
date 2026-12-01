@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { needsOwner } from "./aidenhq-sdk/needs.js";
 import { type AuthStatus, FREEBUSY, GoogleAuthError, GoogleClient, type StoredCredentials, WRITE_SCOPE } from "./google.js";
 import { blocksOf, checkTimes, DEFAULT_HOURS, DEFAULT_STRETCH, DEFAULT_STRETCH_HOURS, HISTORY_DAYS, hhmm, inferHours, locationsOf, minutes, type AttendeeFreebusy, type AttendeeStatus, findTimes, type FindTimesArgs, type FoundTimes, LOOKBACK_MS, type LocationDay, type PersonInput, type PersonView, windowOf } from "./find-times.js";
-import type { DocsOp, SheetsOp, SlidesOp } from "./docs-writes.js";
+import type { DocsOp, DriveCreateOp, SheetsOp, SlidesOp } from "./docs-writes.js";
 import { type ShareInput, type ShareOp, shareOpOf } from "./share-writes.js";
 import { type DriveSearch, type EventInput, type MailInput, type NormalizedEvent, type OccurrenceFound, type SendUpdates, Workspace, type Attendee } from "./workspace.js";
 import { apiNotEnabled, enableRedo, type Redo } from "./google-errors.js";
@@ -572,6 +572,10 @@ export class MultiWorkspace {
 
   docsWrite(op: DocsOp, account?: string) {
     return this.write(account, op.op === "create" ? WRITE_SCOPE.files : WRITE_SCOPE.docs, (w) => w.docsWrite(op));
+  }
+
+  driveCreateFile(op: DriveCreateOp, account?: string) {
+    return this.write(account, WRITE_SCOPE.files, (w) => w.driveCreateFile(op));
   }
 
   sheetsWrite(op: SheetsOp, account?: string) {

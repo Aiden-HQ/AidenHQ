@@ -478,6 +478,11 @@ test("checks: a task.rubric check carries post and auth only; task.finish and it
   assert.deepEqual(checkEntries("platform", { checks: [{ id: "product-gate", at: "write.filed", kinds: ["github.push"] }] }), { "platform.product-gate": { module: "platform", at: "write.filed", kinds: ["github.push"] } });
   assert.throws(() => checkEntries("platform", { checks: [{ id: "product-gate", at: "write.filed" }] }), /names the write kinds/);
 });
+test("only a module declaring secrets.state may save runtime state through the kernel", () => {
+  const table = kernelModuleTable({ acme: { secrets: { state: true }, generated_secrets: [] }, plain: { generated_secrets: [], roles: { requests: [] } } });
+  assert.equal(table.acme.state, true);
+  assert.equal(table.plain?.state, undefined);
+});
 test("a module's job tools compile with the ops it lists; anything else is refused", () => {
   const jt = (jobtools, more = {}) => ({ design: { providers: { jobtools }, services: { run: { design: {} } }, generated_secrets: ["design_service_key"], ...more } });
   assert.deepEqual(kernelModuleTable(jt({ url: "http://design:8099/jobtools", auth: "design_service_key", ops: ["login", "app-session"] })).design.jobtools, { url: "http://design:8099/jobtools", auth_secret: "design_service_key", ops: ["login", "app-session"] });

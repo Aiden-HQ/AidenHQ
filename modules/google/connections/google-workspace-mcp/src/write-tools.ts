@@ -2,11 +2,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { MultiWorkspace } from "./accounts.js";
-import type { DocsOp, SheetsOp, SlidesOp } from "./docs-writes.js";
+import { CANONICAL_BASE64, type DocsOp, DRIVE_CREATE_MAX_BYTES, type SheetsOp, type SlidesOp } from "./docs-writes.js";
 import type { ShareInput } from "./share-writes.js";
 import { RECURRENCE_LINE_CHARS, RECURRENCE_LINES, type Attendee } from "./workspace.js";
 
-export type Writer = Partial<Pick<MultiWorkspace, "createEvent" | "updateEvent" | "deleteEvent" | "respondToEvent" | "gmailDraft" | "gmailSend" | "gmailLabel" | "docsWrite" | "sheetsWrite" | "slidesWrite" | "sheetsShare">>;
+export type Writer = Partial<Pick<MultiWorkspace, "createEvent" | "updateEvent" | "deleteEvent" | "respondToEvent" | "gmailDraft" | "gmailSend" | "gmailLabel" | "docsWrite" | "driveCreateFile" | "sheetsWrite" | "slidesWrite" | "sheetsShare">>;
 type Run<W> = <A extends { account?: string }>(name: string, fn: (ws: W, a: A) => Promise<unknown>) => (a: A) => Promise<CallToolResult>;
 
 function method<W extends Writer, K extends keyof Writer>(ws: W, k: K, tool: string): NonNullable<Writer[K]> {
@@ -122,6 +122,26 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
       annotations: rw,
     },
     run("docs_write", (ws, a: { change: DocsOp; account?: string }) => method(ws, "docsWrite", "docs_write")(a.change, a.account)),
+  );
+  // The file's bytes travel as canonical base64; the tool answers its link. Google's importer makes the Doc; it is not promised to keep Word revision marks.
+  const base64 = z.string().min(1).max(Math.ceil(DRIVE_CREATE_MAX_BYTES / 3) * 4).refine((v) => v.length % 4 === 0 && CANONICAL_BASE64.test(v), "content must be canonical base64 (standard alphabet, padded)");
+  server.registerTool(
+    "drive_create_file",
+    {
+      description:
+        "Upload a file's bytes to My Drive (or `parent_id`) as you: `name`, `content` (base64 of the bytes), `mime_type` (the source type). convert (default true) has Google's importer make a native Doc, so revision marks survive only as far as it keeps them; false keeps the source type. Answers id, name, url. Reviewed first.",
+      inputSchema: {
+        name: z.string().min(1).max(500),
+        content: base64.describe(`Base64 of the file's bytes (standard alphabet, padded; at most ${DRIVE_CREATE_MAX_BYTES} bytes decoded)`),
+        mime_type: z.string().min(3).max(255).describe("The source MIME type, e.g. application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        convert: z.boolean().default(true).describe("true: Google's importer converts it to a native Google Doc (default); false: keep the source type as a Drive file"),
+        parent_id: z.string().min(1).max(200).optional().describe("A Drive folder id to create the file in; default My Drive"),
+        account: writeAccount,
+      },
+      annotations: rw,
+    },
+    run("drive_create_file", (ws, a: { name: string; content: string; mime_type: string; convert: boolean; parent_id?: string; account?: string }) =>
+      method(ws, "driveCreateFile", "drive_create_file")({ name: a.name, content: a.content, mime_type: a.mime_type, convert: a.convert, parent_id: a.parent_id }, a.account)),
   );
   server.registerTool(
     "sheets_write",

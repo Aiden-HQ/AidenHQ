@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createModuleSecrets, vaultWriter } from "../src/module-secrets.ts";
+import { createModuleSecrets, vaultStore } from "../src/module-secrets.ts";
 import type { SetupField } from "../src/admin.ts";
 import { createModuleValidate } from "../src/module-validate.ts";
 import { openFacts } from "../src/facts.ts";
@@ -40,7 +40,7 @@ function vault(recreate = async () => {}, fields = FIELDS as SetupField[]) {
     fields: () => fields,
     services: (m) => SERVICES[m],
     mounts: (s) => MOUNTS[s] ?? [],
-    save: vaultWriter(dir),
+    save: vaultStore(dir).saveSecret,
     get: (name) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : ""),
     has: (name) => existsSync(join(dir, name)),
     recreate: async (s, locked) => { calls.push(s); await recreate(s, locked); },

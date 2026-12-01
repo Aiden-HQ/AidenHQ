@@ -30,7 +30,9 @@ import { createModuleValidate } from "./module-validate.ts";
 import { createModelStep } from "./model-step.ts";
 import { createProviderSwitch, swapsFor } from "./provider-switch.ts";
 import { wakeParked } from "./parked.ts";
-import { composeRecreate, createModuleSecrets, secretFits, vaultWriter } from "./module-secrets.ts";
+import { createOps, composeRuntime } from "./ops.ts";
+import { metricsHandler, opsEvent, opsFromFact, type MetricsSource } from "./ops-events.ts";
+import { composeRecreate, createModuleSecrets, secretFits, vaultStore, vaultWriter } from "./module-secrets.ts";
 import { doorSource, readGate } from "./accounts.ts";
 import { routineWake, webhookWake, type Manifest } from "../../modules/apps-platform/src/app-access.ts";
 import { createSignin } from "./signin.ts";
@@ -47,7 +49,7 @@ import { createReplyRelay } from "./relay.ts";
 import { KERNEL_STAGES, type Stage } from "./flow-stages.ts";
 import { journeysOf } from "./journeys.ts";
 import { createChannels, type ModulesFile } from "./channels.ts";
-import { zone } from "../sdk/src/owner-day.ts";
+import { dayStart, ownerDay, zone } from "../sdk/src/owner-day.ts";
 import { createLane } from "./lane.ts";
 import { createLatency } from "./latency.ts";
 import { checksFile, createChecks } from "./checks.ts";
@@ -187,6 +189,8 @@ const eventsOn = (async function start(): Promise<boolean> {
 eventsStore.onAppend(() => { if (previousGone()) events.appended(); });
 // Flow's fact log (facts.ts) on the same file, so a kernel change and its fact commit together.
 const facts = openFacts(records.db);
+// A job's start and end are also ops events (ops-events.ts: allowlisted fields only).
+{ const record = facts.record.bind(facts); facts.record = (f) => { const fresh = record(f); if (fresh) opsFromFact(f); return fresh; }; }
 // Flow's stages: the kernel's plus every module's declared ones (module.yaml `stages:`), read from the watched modules file.
 const stages = (): Stage[] => [...KERNEL_STAGES, ...Object.entries(modulesFile().modules ?? {}).flatMap(([module, m]) => (m.stages ?? []).map((s) => ({ ...s, module })))];
 const journeys = () => journeysOf(modulesFile().modules ?? {});
@@ -633,6 +637,10 @@ connectionState = createConnectionState({
   // The board's origin (declared below; read only when a need is routed, after the listeners are up).
   boardUrl: () => boardOrigins[0] ?? "http://localhost:3121",
 });
+// A connection's state changes are ops events too (connection and state name only, never the need's detail).
+{ const cs = connectionState!, hit = cs.hit.bind(cs), ok = cs.ok.bind(cs);
+  cs.hit = async (who, connection, need) => { const key = await hit(who, connection, need); opsEvent("connection.state", { connection, state: need.cause }); return key; };
+  cs.ok = (connection, clear) => { const n = ok(connection, clear); if (n > 0) opsEvent("connection.state", { connection, state: "ok" }); return n; }; }
 every(() => connectionState?.tick(), 10 * 60_000);
 let sweeping = false;
 every(() => {
@@ -716,6 +724,8 @@ setTimeout(() => void checks.releaseHolds(), 60_000).unref();
 every(() => void checks.releaseHolds(), 60 * 60_000);
 // First-run setup (/setup): the keys the modules ask for go into the vault view (AIDENHQ_SECRETS_DIR) as new 0600 files renamed into place.
 const secretsDir = env("AIDENHQ_SECRETS_DIR", "");
+// Where secrets are persisted (module-secrets.ts SecretStore): the vault view here; a hosted runtime supplies its own.
+const secretStore = hosted ? hosted.store(vaultStore(secretsDir)) : vaultStore(secretsDir);
 const firstRun = {
   ownerEmail: () => modulesFile().owner?.email || undefined,
   fields: () => modulesFile().setup ?? [], // the modules' provided secrets with `setup:` (compile)
@@ -769,7 +779,7 @@ const model = createModelStep({
 // A module's declared setup secrets from the board (save_secret, setup_status): the same vault writes, then that module's
 // services and every other one mounting the secret recreated in the checkout under the apply lock.
 const moduleSecrets = createModuleSecrets({
-  fields: firstRun.fields, has: firstRun.has, save: firstRun.save, get: secret,
+  fields: firstRun.fields, has: firstRun.has, save: (n, v) => secretStore.saveSecret(n, v), get: secret,
   services: (module) => { const s = modulesFile().services ?? {}; return Object.hasOwn(s, module) ? s[module] : undefined; },
   mounts: (secret) => { const m = modulesFile().mounts ?? {}; return Object.hasOwn(m, secret) ? m[secret]! : []; },
   recreate: hosted?.restart ?? composeRecreate({ dir: env("AIDENHQ_DIR", repo), composeFile: env("COMPOSE_FILE", "") }),
@@ -826,7 +836,7 @@ boxes = createBoxes({
 const pool = createPool({ capacity: () => Number(computers().max) || 0, checkCapacity: () => Number(computers().checks) || 0, agentLive: () => agentJobsLive(records.db) });
 const admission = createAdmission({
   pool, db: records.db, facts, grants: () => (grantsTable().agents ?? {}) as never, kinds: registry, capacity: () => Number(computers().max) || 0,
-  spend: (agent, task) => gw.exhausted(agent, task), paused: () => gw.paused() ?? (providerSwitch.switching() ? { kind: "switch" as const, at: new Date().toISOString() } : undefined), mayDispatch,
+  spend: (agent, task) => gw.exhausted(agent, task), paused: (agent) => (ops.paused() ? { kind: "instance" as const } : ops.agentHeld(agent) ? { kind: "agent" as const } : undefined) ?? gw.paused() ?? (providerSwitch.switching() ? { kind: "switch" as const, at: new Date().toISOString() } : undefined), mayDispatch,
   provider: async () => { const a = gw.adapter(); return { state: gw.provider(), billing: a.billing, engine: a.engine, routes: a.routes, catalog: a.billing === "plan" ? (await a.catalog()).map((m) => m.id) : [] }; }, wakes: wakeInbox(records.db), nextTurn: jobTools,
   routineKey: (id) => (grantsTable().routine_keys as Record<string, string> | undefined)?.[id], routineKnown: (key) => Object.values((grantsTable().routine_keys as Record<string, string> | undefined) ?? {}).includes(key), launch: (job) => boxes!.launch(job), release: (id) => boxes!.release(id), log,
   // A task gone is none (a refusal dispatch drops); a read that fails otherwise is a 503, so the wake comes back.
@@ -859,6 +869,19 @@ const lane = createLane({ latency, once: outcomes.once, owner: ownerApi, grantsF
 const moduleBoardApi = createBoardApi({ decl: (m) => (modulesFile().modules?.[m] as { board?: { url: string; auth_secret: string } } | undefined)?.board, secret, resolver });
 // The board's Connect and setup pairing for every module (its board.signins, upstream connection or pairing flow), through the kernel.
 const signinApi = createSigninApi({ decl: (m) => (modulesFile().modules?.[m] as { signin?: SigninDecl } | undefined)?.signin, secret, resolver });
+// The platform's kill switch and offboarding (ops.ts), behind `ops_key` on the admin listener; the runtime seam is compose's here.
+const ops = createOps({
+  db: records.db, key: () => secret("ops_key"), owner: ownerApi, runtime: hosted?.runtime ?? composeRuntime,
+  live: (agent) => (records.db.prepare(`SELECT id FROM jobs WHERE state IN ('admitted', 'running')${agent ? " AND agent = ?" : ""}`).all(...(agent ? [agent] : [])) as { id: string }[]).map((r) => r.id),
+  // By the machinery (an empty `by`, as a provider switch stops a job): dispatch retries the interrupted work after the resume.
+  stop: (job) => jobs.stopRunning({ job }, ""),
+  accounts: { revokeEverything: () => { if (!accounts) throw new Error("accounts are off"); return accounts.revokeEverything(); } },
+  signins: () => Object.entries(modulesFile().modules ?? {}).filter(([, m]) => (m as { signin?: unknown }).signin).map(([n]) => n),
+  disconnect: async (m) => { const r = await signinApi(m, "POST", "/auth/disconnect", "", "{}"); return { status: r.status }; },
+  agents: () => Object.entries(grantsTable().agents ?? {}).filter(([, g]) => !(g as { team?: unknown }).team).map(([id, g]) => ({ id, name: String((g as { key?: string }).key ?? id) })),
+  today: () => { const tz = modulesFile().owner?.timezone, day = ownerDay(Date.now(), tz); return { day, month: day.slice(0, 7), start: dayStart(day, tz) }; },
+  log,
+});
 // A job's precheck (`aidenhq review`): the write it would file, planned and tiered but never filed, read as the review loop reads
 // a record and decided as writes.review decides; `slot` counts the reviewer call against the job's PRECHECKS (jobtools.ts).
 async function precheck(who: Parameters<typeof writes.preview>[0], b: { kind: string; args: unknown }, slot: () => (failure: unknown) => void) {
@@ -918,7 +941,7 @@ const compileCheck = createCompileCheck({
   cache: path.join(process.env.HOME ?? "/root", ".bun/install/cache"), log,
 });
 const answers = createAnswers({ db: records.db, states: taskStates });
-const backplane = createBackplane({ delegates: (id) => delegateIds(grantsTable().agents, id, appOwners), switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, appBuild, idle, memory, sharing, boardApi: moduleBoardApi, signinApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth: createConnectionHealth({ connections, resolver }), connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), repoSnapshot: (module: string, repo: string, ref: string) => codehost.ask(module, "snapshot", { repo, ref }), appToken: codehost.appToken, securityPrs, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), modelReady: () => ({ ...model.status(), provider: model.signin(model.current())?.label ?? model.current() }), modelProvider, modelPicks: (want) => model.setPicks(want), operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ sawn: (id) => jobs.sawn(id), selfFinished: (id, mark) => jobs.selfFinished(id, mark), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, reopened: (id) => idle.reopened(id), facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
+const backplane = createBackplane({ stateSecrets: (m, n, t) => secretStore.saveState(m, n, t), delegates: (id) => delegateIds(grantsTable().agents, id, appOwners), switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, appBuild, idle, memory, sharing, boardApi: moduleBoardApi, signinApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth: createConnectionHealth({ connections, resolver }), connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), repoSnapshot: (module: string, repo: string, ref: string) => codehost.ask(module, "snapshot", { repo, ref }), appToken: codehost.appToken, securityPrs, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), modelReady: () => ({ ...model.status(), provider: model.signin(model.current())?.label ?? model.current() }), modelProvider, modelPicks: (want) => model.setPicks(want), operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ sawn: (id) => jobs.sawn(id), selfFinished: (id, mark) => jobs.selfFinished(id, mark), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, reopened: (id) => idle.reopened(id), facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
 // The admin listener's accounts (data/kernel/auth/auth.db) and pages. Accounts not moved yet, or a malformed URL setting: the
 // listener refuses while every other part of the kernel serves.
 const urlOf = (v: string) => { try { return v ? new URL(v) : undefined; } catch { log("ignoring a malformed URL setting", { value: v.slice(0, 100) }); return undefined; } };
@@ -1059,7 +1082,7 @@ afterPrevious(() => { once(() => void retention.run(), 10 * 60_000); every(() =>
 // (backoff up to a minute) while the others keep serving (a draining kernel's ports included). One process owns a port at a
 // time: never SO_REUSEPORT, which would let any process of this user take a share of the model calls and their credentials.
 const servers: http.Server[] = [];
-function listen(addr: string, ci = false, handler: http.RequestListener = (req, res) => gw.handle(req, res, { ci })) {
+function listen(addr: string, ci = false, handler: http.RequestListener = (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : gw.handle(req, res, { ci }))) {
   const i = addr.lastIndexOf(":");
   const server = http.createServer(handler);
   servers.push(server);
@@ -1072,6 +1095,7 @@ function listen(addr: string, ci = false, handler: http.RequestListener = (req, 
   server.on("listening", () => { wait = 1000; log("listening", { addr }); });
   server.on("error", (e) => {
     log("listen failed; retrying", { addr, err: e.message, inMs: wait });
+    opsEvent("error", { component: "listen", code: (e as NodeJS.ErrnoException).code ?? "listen" });
     setTimeout(bind, wait);
     wait = Math.min(wait * 2, 60_000);
   });
@@ -1079,16 +1103,53 @@ function listen(addr: string, ci = false, handler: http.RequestListener = (req, 
 }
 for (const addr of env("AIDENHQ_GATEWAY_LISTEN", "127.0.0.1:8201,10.231.0.1:8201").split(",").map((s) => s.trim()).filter(Boolean)) listen(addr);
 // The backplane listener: containers on the backplane reach it (Codex in the control plane, modules); jobs never do.
-listen(backplaneAddr, false, hosted ? (req, res) => void hosted.files.serveBundle(req, res).then((hit) => { if (!hit) void backplane(req, res); }) : backplane);
+// An offboarded instance answers modules and channels nothing (a paired channel could otherwise still speak as the owner).
+// Hosted: the code host reads job bundles here (kube/files.ts serveBundle).
+const backplaneHandler: http.RequestListener = (req, res) => void backplane(req, res);
+listen(backplaneAddr, false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : hosted ? void hosted.files.serveBundle(req, res).then((hit) => { if (!hit) backplaneHandler(req, res); }) : backplaneHandler(req, res)));
 // Hosted: what a job pod reaches (kube/box.ts), on the port the NetworkPolicy opens to the jobs namespace.
-if (hosted) listen(env("AIDENHQ_BOX_LISTEN", "0.0.0.0:8200"), false, boxListener({ gateway: (req, res) => gw.handle(req, res, { ci: false }), backplane, files: hosted.files }));
+if (hosted) listen(env("AIDENHQ_BOX_LISTEN", "0.0.0.0:8200"), false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : boxListener({ gateway: (q, r) => gw.handle(q, r, { ci: false }), backplane: backplaneHandler, files: hosted.files })(req, res)));
 
 // The admin listener: loopback only; the front door reaches it there.
-listen(env("AIDENHQ_KERNEL_ADMIN", "127.0.0.1:3120"), false, admin ?? ((_req, res) => void res.writeHead(503, { "content-type": "text/plain" }).end("accounts are off: see the kernel's log")));
+// The ops routes come first (they answer with accounts off, and while offboarded); nothing else answers an offboarded instance.
+const adminHandler: http.RequestListener = admin ?? ((_req, res) => void res.writeHead(503, { "content-type": "text/plain" }).end("accounts are off: see the kernel's log"));
+listen(env("AIDENHQ_KERNEL_ADMIN", "127.0.0.1:3120"), false, (req, res) => void ops.handle(req, res).then((done) => {
+  if (done) return;
+  if (ops.offboarded()) return void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded");
+  adminHandler(req, res);
+}).catch((e: Error) => { log("ops route failed", { err: String(e.message).slice(0, 300) }); if (!res.headersSent) res.writeHead(500).end(); }));
 
 // The sign-in listener: loopback only; the gate (host network) reaches it there with its secret.
-listen(env("AIDENHQ_KERNEL_SIGNIN", "127.0.0.1:3129"), false, accounts ? createSignin({ accounts, hosts: signinHosts, gate: gateInfo, log: accountLog }) : ((_req, res) => void res.writeHead(503, { "content-type": "text/plain" }).end("accounts are off: see the kernel's log")));
+const signinHandler: http.RequestListener = accounts ? createSignin({ accounts, hosts: signinHosts, gate: gateInfo, log: accountLog }) : ((_req, res) => void res.writeHead(503, { "content-type": "text/plain" }).end("accounts are off: see the kernel's log"));
+listen(env("AIDENHQ_KERNEL_SIGNIN", "127.0.0.1:3129"), false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : signinHandler(req, res)));
 
+// The metrics scrape (ops-events.ts), only where the platform asks for one (hosted: kernel:metrics); an empty `metrics_token` serves nothing.
+const metricsAddr = env("AIDENHQ_METRICS_LISTEN", "");
+const lastGeneration = () => { const g = work.generations(); return "error" in g ? undefined : g.generations[0]; };
+if (metricsAddr) {
+  const rows = (sql: string, ...a: (string | number)[]) => records.db.prepare(sql).all(...a) as Record<string, string | number>[];
+  const spend = (period: "day" | "month") => { const { day, month } = (() => { const d = ownerDay(Date.now(), zone(modulesFile().owner?.timezone)); return { day: d, month: d.slice(0, 7) }; })(); try { return rows(`SELECT agent_id AS agent, COALESCE(SUM(cost_usd), 0) AS usd FROM calls WHERE agent_id IS NOT NULL AND status NOT IN ('cap_reached', 'reserved') AND ${period === "day" ? "day = ?" : "day >= ?"} GROUP BY agent_id`, period === "day" ? day : `${month}-01`).map((r) => ({ agent: String(r.agent), period, usd: Math.round(Number(r.usd) * 1e4) / 1e4 })); } catch { return []; } };
+  const source: MetricsSource = {
+    running: () => rows("SELECT agent, COUNT(*) AS n FROM jobs WHERE state IN ('admitted', 'running') GROUP BY agent").map((r) => ({ agent: String(r.agent), n: Number(r.n) })),
+    // Finished jobs only: a counter never falls, and a job moving from running to done would make one fall.
+    jobs: () => rows("SELECT agent, state, COUNT(*) AS n FROM jobs WHERE state NOT IN ('admitted', 'running') GROUP BY agent, state").map((r) => ({ agent: String(r.agent), state: String(r.state), n: Number(r.n) })),
+    spend: () => [...spend("day"), ...spend("month")],
+    paused: () => ops.paused(),
+    applyHealth: () => { const g = lastGeneration(); return g?.health ? (g.health === "good" ? 1 : 0) : undefined; },
+  };
+  listen(metricsAddr, false, metricsHandler(source, () => secret("metrics_token")));
+}
+// The newest apply generation, as an ops event when it changes (the apply script records it; nothing here applies).
+{ let seen: number | null | undefined; every(() => { const g = lastGeneration(); if (g && g.n !== seen) { if (seen !== undefined) opsEvent("apply.generation", { n: g.n ?? undefined, health: g.health ?? undefined }); seen = g.n; } }, 60_000); }
+// Started paused (the chart's `paused`, AIDENHQ_PAUSED=true): admission refuses from the first request, and once the previous kernel is
+// gone and the control plane answers, the routines and workloads are paused too (retried until it works; a resume ends it for good).
+if (ops.startPaused(env("AIDENHQ_PAUSED", "") === "true")) afterPrevious(() => {
+  // The next attempt is 30 s after the last one ended, so a slow one never queues behind itself.
+  const enforce = () => { if (!draining) ops.enforce().catch((e: Error) => { log("pause not yet enforced; retrying", { err: String(e.message).slice(0, 300) }); const t = setTimeout(enforce, 30_000); t.unref(); timers.push(t); }); };
+  enforce();
+});
+// An apply may add active routines while paused: every five minutes a paused instance holds them again (recorded, so resume restores them).
+every(() => { if (ops.paused() && !ops.offboarded()) ops.enforce().catch((e: Error) => log("pause not enforced", { err: String(e.message).slice(0, 300) })); }, 5 * 60_000);
 // The CI listener, on the CI runners' bridge address (modules/ci; ops/units/aidenhq-ci-net.service lets that bridge reach this
 // port only): CI routes and CI tokens only (lib.ts). Bound once config/gateway.json turns CI on (checked every minute, so
 // an apply that enables the ci module needs no restart); a host without the CI network never tries.
