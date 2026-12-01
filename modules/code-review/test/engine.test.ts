@@ -1228,3 +1228,22 @@ test("`aiden review` at a stale stored head reads the live head and reviews that
   w.finish(1, NONE); await w.tick({ github: false });
   assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass");
 });
+
+test("a non-review command at a stale head reads it only for the push review; a PR closed unseen is closed on the idle pass's read", async () => {
+  const w = gatedWorld();
+  await opened(w, 2, sha("2"));
+  w.finish(0, NONE); await w.tick();
+  w.pr(2, sha("3"));
+  w.later(1000);
+  w.events.push({ resource: REPO, id: `issue_comment.created:2:${w.now()}`, kind: "issue_comment.created", author: "alice", text: "aiden review status", data: { number: 2, pr: true } });
+  await w.tick({ github: false });
+  w.later(60_000); await w.tick({ github: false });
+  w.later(DEBOUNCE + 1); await w.tick({ github: false });
+  assert.deepEqual(w.started.slice(1).map((s) => [s.head, label(s)]), [[sha("3"), "codex/low"]], "a status ask doesn't swallow the head's push review");
+  // Closed with its push still unposted, seen no earlier than the idle pass: its findings settle and its review task closes.
+  w.prs.set(2, { ...w.prs.get(2), open: false, merged: false });
+  w.later(60_000); await w.tick({ github: false });
+  assert.deepEqual(w.closed.map((c) => c.slice(0, 2)), [[REPO, 2]]);
+  w.finish(1, NONE); await w.tick({ github: false });
+  assert.equal(w.posted.filter((p) => p.review.head === sha("3")).length, 0, "a review of a closed PR posts nothing");
+});

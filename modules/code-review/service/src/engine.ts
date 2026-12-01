@@ -1426,18 +1426,21 @@ export function createEngine(d: EngineDeps) {
     const perm = await d.source.permission(cfg.repo, c.author);
     if (!WRITERS.has(perm)) return log("a review command from someone without write access: ignored", { repo: cfg.repo, pr: c.number, author: c.author.slice(0, 40), permission: perm });
     let row = prRow(cfg.repo, c.number);
-    // The row can lag a push the feed never delivered: an ask reviews the live head, never the stale one. The ask is this head's
-    // review, so `handled` moves with it and no push batch is queued beside it.
-    const live = row?.open ? await d.source.get(cfg.repo, c.number) : undefined;
-    if (live?.open && (live.head !== row!.head || live.base !== row!.base)) {
+    // `aiden review` reviews the live head: the row can lag a push the feed never delivered. Only that ask reads the PR, and
+    // only it moves `handled` (its own review is this head's), so a status or focus ask never swallows the head's push review.
+    const live = cmd.cmd === "review" && row?.open ? await d.source.get(cfg.repo, c.number) : undefined;
+    if (live && !live.open) return;
+    if (live && (!row!.tier || live.head !== row!.head || live.base !== row!.base)) {
       upsertPr(live);
+      row = prRow(cfg.repo, c.number)!;
+      // A head whose snapshot couldn't be read stays unclassified: the comment is retried and classifies it then.
       await classifyPr(cfg, live);
-      run("UPDATE prs SET handled = ? WHERE repo = ? AND number = ?", live.head, live.repo, live.number);
-      row = prRow(cfg.repo, c.number);
+      row = prRow(cfg.repo, c.number)!;
+      if (row.tier) run("UPDATE prs SET handled = ? WHERE repo = ? AND number = ?", live.head, live.repo, live.number);
     }
     if (!row || !row.open) {
-      const p = live ?? await d.source.get(cfg.repo, c.number);
-      if (!p?.open) return;
+      const p = await d.source.get(cfg.repo, c.number);
+      if (!p.open) return;
       upsertPr(p);
       row = prRow(cfg.repo, c.number)!;
     }
@@ -1700,19 +1703,21 @@ export function createEngine(d: EngineDeps) {
     }
     if (now() - idleAt >= IDLE_MS) {
       idleAt = now();
-      for (const r of all<PrRow>("SELECT * FROM prs WHERE open = 1")) {
-        const cfg = repos.get(r.repo);
-        if (!cfg) continue;
-        // Read the live PR once: a push the feed never delivered (a ship push through GitHub's API) otherwise leaves the row's head stale forever.
-        let p = rowPr(r);
-        try {
-          const live = await d.source.get(r.repo, r.number);
-          if (live && (live.head !== r.head || live.base !== r.base)) { await observe(cfg, live); p = live; }
-        } catch (e) {
-          // A failed read leaves the row as it is: the next idle pass asks again.
-          log("a pull request's live head not read; the idle pass asks again", { repo: r.repo, pr: r.number, err: String((e as Error).message).slice(0, 200) });
-        }
-        decide(cfg, p, prRow(r.repo, r.number) ?? r);
+      const rows = all<PrRow>("SELECT * FROM prs WHERE open = 1").flatMap((r) => { const cfg = repos.get(r.repo); return cfg ? [{ r, cfg }] : []; });
+      // One live read per open PR, together: a push the feed never delivered (a ship push through GitHub's API) otherwise leaves
+      // the row's head stale forever, and a slow GitHub read must not stack the pass.
+      const lives = rows.map(({ r }) => d.source.get(r.repo, r.number).catch((e) => {
+        // A failed read leaves the row as it is: the next idle pass asks again.
+        log("a pull request's live head not read; the idle pass asks again", { repo: r.repo, pr: r.number, err: String((e as Error).message).slice(0, 200) });
+        return undefined;
+      }));
+      await Promise.all(lives);
+      for (const [i, { r, cfg }] of rows.entries()) {
+        const live = await lives[i];
+        if (live && !live.open) { closePr(r.repo, r.number, !!live.merged); continue; }
+        if (live && (live.head !== r.head || live.base !== r.base)) await observe(cfg, live);
+        const row = prRow(r.repo, r.number) ?? r, p = rowPr(row);
+        decide(cfg, p, row);
         void noteTier(p);
       }
     }
