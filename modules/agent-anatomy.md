@@ -11,7 +11,7 @@ routine or memory.
   fails for an agent that lists the skill without a grant reaching each.
 - **Teammates.** See "Teammates" below.
 - **Moving work between agents** changes both agents' `skills:` lists and grants. The skill text stays where it is.
-- **Routines** run on a schedule or on events: `event: <selector>` (`connection`, `resource`, `kind`, `author`, `label`,
+- **Routines** run on a schedule or on events (and, with `after_connect: <connection>`, once when that connection first connects): `event: <selector>` (`connection`, `resource`, `kind`, `author`, `label`,
   `contains`, `bot`, `data`; the same selector a module's `subscribes:` uses). A routine with `event` and no schedule is live
   (a run starts as events arrive); `event` with `schedules` reads on its schedule, or also live with `wake: live`. The run reads
   its events with `routine_events`, page by page, and acknowledges each page it finished with `ack` (the kernel's `events.ts` cuts

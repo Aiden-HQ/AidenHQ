@@ -1,6 +1,7 @@
 // @slack/socket-mode is CommonJS: default import, then destructure.
 import socketMode from "@slack/socket-mode";
 import type { Logger } from "pino";
+import { ownCommand } from "./bind.js";
 import { toSourceEvent, type Route, type SourceEvent } from "./map.js";
 import { once } from "./once.js";
 import { carriesCode } from "./pair.js";
@@ -76,17 +77,22 @@ export function listen({ appToken, onEvent, onState, log }: { appToken: string; 
   };
 }
 
+// The per-envelope body, shared by Socket Mode and the HTTP receiver (events-http.ts).
 // Persist BEFORE ack: if the insert throws we don't ack, so Slack redelivers; a duplicate event_id is a no-op. Events during a disconnect are lost (the scout scan covers it).
-export function startSocket({ appToken, store, chat, pair, bind, route, learnDm, tee, forward, onState, onIngress, log }: Deps): Listener {
+export function handleEnvelope({ store, chat, pair, bind, route, learnDm, tee, forward, onIngress, log }: Omit<Deps, "appToken" | "onState">): (msg: { type: string; body: unknown; ack: () => Promise<void> }) => Promise<void> {
   const ownerDm = once(store);
-  return listen({ appToken, onState, log, onEvent: async (msg) => {
+  return async (msg) => {
     const ingress = ingressLine(msg.type, msg.body);
     if (ingress) (log.info(ingress, "slack event in"), onIngress?.(ingress));
     if (msg.type === "slash_commands" && bind) {
       // Acked at once (Slack allows 3 s); the answer is private to the sender, through the command's response_url.
       await msg.ack().catch(() => undefined);
       const b = msg.body as { command?: string; response_url?: string };
-      if (b.command !== "/aiden" || !b.response_url) return;
+      if (!ownCommand(b.command) || !b.response_url) {
+        // The other instance's command in a shared workspace Slack routed here by mistake: say so where the owner who sent it reads it.
+        if (b.command && b.response_url) await fetch(b.response_url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ response_type: "ephemeral", text: `${b.command} isn't this instance's command.` }) }).catch(() => undefined);
+        return;
+      }
       const text = await bind.command(b).catch((err: unknown) => `Not done: ${String(err)}`);
       await fetch(b.response_url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ response_type: "ephemeral", text }) }).catch((err: unknown) => log.warn({ err: String(err) }, "slash response failed"));
       return;
@@ -118,5 +124,9 @@ export function startSocket({ appToken, store, chat, pair, bind, route, learnDm,
       return;
     }
     await msg.ack().catch((err: unknown) => log.warn({ err: String(err) }, "socket ack failed"));
-  } });
+  };
+}
+
+export function startSocket(deps: Deps): Listener {
+  return listen({ appToken: deps.appToken, onState: deps.onState, log: deps.log, onEvent: handleEnvelope(deps) });
 }

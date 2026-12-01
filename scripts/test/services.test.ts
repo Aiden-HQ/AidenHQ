@@ -38,6 +38,10 @@ test("H4: a bind mount, a capability, host namespaces, devices, extra hosts, DNS
 test("H5: a module mounts only its own secrets, data dir and vault dir", () => {
   const def = { secrets: { state: true, provided: ["a_key"] }, services: { data: true, run: { srv: { image: IMG, data: ["db:/data"], state: "/state", env: { KEY: "${secrets.a_key}" } } } } };
   assert.deepEqual(gen("a", def).stateDirs, ["modules/a"]); // compile makes it before compose (a FUSE vault: Docker can't)
+  // One file of the vault: compile makes the file itself (a missing bind source is a directory on a plain filesystem).
+  const one = { secrets: { state: true, provided: ["a_key", "b_key"] }, services: { run: { srv: { image: IMG, state: "/state/a_key:ro" } } } };
+  assert.deepEqual(gen("a", one).stateFiles, [{ dir: "modules/a", file: "a_key" }]);
+  assert.throws(() => gen("a", { ...one, services: { run: { srv: { image: IMG, state: "/state/c_key" } } } }), /is not one of a's own secrets/);
   const out = JSON.stringify(gen("a", def));
   assert.ok(out.includes("modules/a/db") && out.includes("modules/a:/state") && out.includes("/a_key"));
   assert.ok(!/modules\/b|b_key|model_provider/.test(out));

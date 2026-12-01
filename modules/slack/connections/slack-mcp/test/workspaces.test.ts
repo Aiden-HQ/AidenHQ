@@ -124,6 +124,34 @@ it("folds an upgraded sign-in in, adds a workspace beside the bot's, and never l
   expect(w.file.data().removed).toEqual(["TEXAMPLE"]);
 });
 
+it("disconnects every workspace and the saved bot token when no account is named (revoke-all)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "slack-ws-"));
+  const w = make(dir);
+  w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme" });
+  w.file.put("TEXAMPLE", { team_id: "TEXAMPLE", client_id: "222.222", access_token: "xoxp-example", name: "Example" });
+  w.file.bind("TACME");
+  const saved: string[] = [];
+  const revoked: string[] = [];
+  const seen: string[] = [];
+  const withHosted = workspaces({
+    ...options(dir),
+    hosted: { clientSecret: () => "", authorize: (u) => u, saveBot: async (t) => void saved.push(t) },
+    fetchImpl: (async (url: string | URL, init?: RequestInit) => {
+      if (new URL(String(url)).pathname.endsWith("/auth.revoke")) { revoked.push(bearer(init?.headers)); return Response.json({ ok: true, revoked: true }); }
+      seen.push(String(url));
+      return slackWeb(url, init);
+    }) as unknown as typeof fetch,
+  });
+  await withHosted.auth.disconnect!(undefined);
+  // Every workspace's token is revoked, the saved bot token is cleared, and nothing of the owner's sign-in stays.
+  expect(revoked.sort()).toEqual(["xoxp-acme", "xoxp-example"]);
+  expect(saved).toEqual([""]);
+  expect(withHosted.file.teams()).toEqual([]);
+  expect(withHosted.file.primary()).toBeUndefined();
+  expect(withHosted.auth.signedIn()).toBe(false);
+  expect(seen.filter((u) => u.endsWith("/auth.disconnect"))).toEqual([]);
+});
+
 it("searches every workspace, keeps the one that failed in the answer, and reads in the workspace a result names", async () => {
   const dir = mkdtempSync(join(tmpdir(), "slack-ws-"));
   const w = make(dir);

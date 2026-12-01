@@ -638,7 +638,15 @@ export function setupFlows(defs: Obj, compiled: Obj, settings: Obj = {}) {
       return [{ secret: s, label: p.setup.label, pattern: p.setup.pattern, ...(help ? { help } : {}) }];
     });
   };
-  for (const x of compiled.board?.signins ?? []) if (x.secrets) x.fields = fieldsOf(x.module, x.secrets, `module ${x.module}: signins ${x.id}`);
+  // A sign-in's redirect can depend on the mode (`redirect_when: { <setting>: <value>, redirect: <how> }`, e.g. Slack's hosted app lists
+  // only an https callback): applied before the board reads it, and only while those settings hold.
+  for (const x of compiled.board?.signins ?? []) {
+    if (x.redirect_when && Object.entries(x.redirect_when).filter(([k]) => k !== "redirect").every(([k, v]) => String(settings[k]) === String(v))) x.redirect = x.redirect_when.redirect;
+    delete x.redirect_when;
+    if (x.secrets) x.fields = fieldsOf(x.module, x.secrets, `module ${x.module}: signins ${x.id}`);
+  }
+  // A flow with `when: { <setting>: <value> }` exists only in that mode; the others are dropped before any check.
+  if (compiled.board?.setup_flows) compiled.board.setup_flows = compiled.board.setup_flows.flatMap(({ when, ...f }: Obj) => (Object.entries(when ?? {}).every(([k, v]) => String(settings[k]) === String(v)) ? [f] : []));
   const flows = compiled.board?.setup_flows ?? [];
   // `mode: advanced` is an optional second flow ("your own app"), shown under the module's basic one.
   for (const f of flows) {
@@ -886,6 +894,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // settings.exposure: one mode, never a list; unset is tailscale (every install before the setting).
   if (Array.isArray(settings.exposure)) fail("settings.exposure: one of public, tailscale, cloudflare or local, not a list");
   settings.exposure ??= "tailscale";
+  // settings.login oidc: the one identity that signs in is named in full, or compile refuses (a half-set login would lock the owner out).
+  if (settings.login === "oidc") for (const k of ["oidc_issuer", "oidc_client_id", "oidc_owner_subject", "oidc_redirect_uri"]) if (!settings[k]) fail(`settings.${k} is required with login: oidc`);
   // instance_name: a DNS label (agents commit as <key>@<instance_name>.aidenhq.ai).
   if (settings.instance_name != null && !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(String(settings.instance_name))) fail("settings.instance_name: lowercase letters, digits and - (a DNS label)");
 
@@ -934,7 +944,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const secretOwner: Obj = {};
   const webhookOf: Obj = {};
   const networkModule: Obj = {};
-  const dataDirs: string[] = [], stateDirs: string[] = [], localBuilds: LocalBuild[] = [];
+  const dataDirs: string[] = [], stateDirs: string[] = [], stateFiles: { dir: string; file: string }[] = [], localBuilds: LocalBuild[] = [];
   const dataModules: Obj = {};
   const labelNames = new Set<string>();
   const routineTitles = new Set<string>();
@@ -1112,6 +1122,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     dataDirs.push(...gen.dataDirs);
     localBuilds.push(...gen.localBuilds);
     stateDirs.push(...gen.stateDirs);
+    stateFiles.push(...gen.stateFiles);
     // data_version (§6.4.1): the apply snapshots the module's data when it changes (ops/lib/generations.sh).
     if (def.data_version != null && !(Number.isInteger(def.data_version) && def.data_version >= 0)) fail(`module ${name}: data_version is a whole number, 0 or more`);
     if (raw.services?.data === true) dataModules[name] = { data_version: def.data_version ?? 0 };
@@ -1343,6 +1354,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) {
     // `trial: true`: run once when the owner sets up its teammate, never on a schedule or event (checked after overrides, which may set schedules).
     if (r.trial !== undefined && (r.trial !== true || r.schedules?.length || r.event != null)) fail(`routine ${key}: trial is true, on a routine with no schedules and no event (it runs once when its teammate is set up)`);
+    // `after_connect: <connection>`: one run, the first time that connection connects (kernel/src/connection-state.ts), besides any schedule.
+    if (r.after_connect !== undefined && (typeof r.after_connect !== "string" || !/^[a-z][a-z0-9_]{0,40}$/.test(r.after_connect) || r.trial !== undefined)) fail(`routine ${key}: after_connect is a connection's name, on a routine that is not a trial`);
     if (r.schedules !== undefined) r.schedules = expandSchedules(key, r.schedules, r.tier !== "official" || scheduleOverrides.has(key), settings.timezone, warnings);
     if (r.event != null) eventRoutine(key, r, paperclip, settings); // else Paperclip runs it in UTC
     // Status at creation (docs/design/quiet-start.md); Paperclip then owns pause/resume. Local routines start active; third-party ones start paused until the Library install resumes them; official ones start paused if they declare `status: paused` or, under quiet start, are scheduled/event routines with no status; tier-less routines (heartbeats, app feedback) are active.
@@ -1522,7 +1535,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const signature = String(settings.summon_signature ?? "").trim();
   if (!signature || signature.length > 300) fail("settings.summon_signature: the signature replies carry, 1 to 300 characters ({agent} is the teammate's name)");
   const teammates = Object.entries<Obj>(paperclip.agents).filter(([, a]) => a.teammate).map(([key, a]) => ({ key, name: String(a.name ?? key) })).sort((x, y) => x.key.localeCompare(y.key));
-  const kernelModules = { owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, security_prs: securityPrs }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, paperclip), teammates, summon: { on: settings.summon !== "off", signature }, services, ...(reviewer ? { reviewer } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
+  const kernelModules = { ...(settings.login === "oidc" ? { login: { issuer: String(settings.oidc_issuer), client_id: String(settings.oidc_client_id), owner_subject: String(settings.oidc_owner_subject), redirect_uri: String(settings.oidc_redirect_uri), require_mfa: settings.oidc_require_mfa !== false } } : {}), owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, security_prs: securityPrs }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, paperclip), teammates, summon: { on: settings.summon !== "off", signature }, services, ...(reviewer ? { reviewer } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
   // Every agent is dispatched by the one enabled module with kernel.jobs; the kernel starts a job only for an agent its requester dispatches (kernel/src/jobs.ts).
   const dispatchers = Object.entries<Obj>(kernelModules.modules).filter(([, m]) => (m.roles ?? []).includes("kernel.jobs")).map(([n]) => n);
   if (dispatchers.length > 1) fail(`modules ${dispatchers.join(", ")} all request kernel.jobs: one job dispatcher at a time`);
@@ -1532,7 +1545,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   if (graders.length > 1) fail(`modules ${graders.join(", ")} all request kernel.grader: one grading module at a time`);
   for (const n of graders) if (!(enabledDefs[n]?.checks ?? []).some((c: Obj) => c.at === "task.rubric")) fail(`module ${n}: kernel.grader needs a rubric check (checks: at: task.rubric)`);
   const secretPatterns = Object.fromEntries([...all.values()].flatMap((m) => [m.def.secrets?.provided ?? []].flat().filter((p: Obj) => p?.setup?.pattern).map((p: Obj) => [p.name, p.setup.pattern])));
-  return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, localBuilds: { builder: BUILDER_IMAGE, builds: localBuilds }, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
+  return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, stateFiles, localBuilds: { builder: BUILDER_IMAGE, builds: localBuilds }, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
 }
 
 /** settings.code_review through code review's own parser (config.ts readConfig): the repos it gates (a tier with a mandatory combo),

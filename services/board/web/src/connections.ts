@@ -49,6 +49,8 @@ export interface SignIn {
   staged?: { client_id: string };
   /** Not set up yet: the per-install values Connect asks for first. */
   fields?: { secret: string; label: string; pattern: string; help?: string }[];
+  /** One app for the whole instance (Slack, slack_events: http): the Add-a-workspace path is not offered. */
+  hosted?: boolean;
 }
 export interface GoogleState {
   accounts: { email: string; primary: boolean; state: string; since: string; detail?: string; missing?: string[] }[];

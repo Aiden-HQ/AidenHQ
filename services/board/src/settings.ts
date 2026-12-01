@@ -328,6 +328,8 @@ export interface SignIn {
   offer?: boolean;
   /** Not configured yet: the per-install values Connect asks for first (board.signins `secrets`). */
   fields?: { secret: string; label: string; pattern: string; help?: string }[];
+  /** A module with one app for the whole instance (Slack, slack_events: http): no second workspace's own app is offered. */
+  hosted?: boolean;
 }
 
 /** Every connection the compiled config has, every runner service with setup steps, and each warehouse source. */
@@ -345,9 +347,11 @@ export function connectionsView(input: {
   // module with no connection of that name (telegram: telegram_account) gives it to each of its connections, so another
   // module's connection that happens to share the id (channel-telegram's `telegram`) never does.
   const signInOf = (name: string, mod: string) => {
-    if (!mod || mod === name) return input.signIns[name] ?? null;
-    return moduleOf.get(mod) === mod ? null : (input.signIns[mod] ?? null);
+    if (!mod || mod === name) return withHostedMod(input.signIns[name]);
+    return moduleOf.get(mod) === mod ? null : withHostedMod(input.signIns[mod]);
   };
+  /** A module with one hosted app (Slack, slack_events: http) has no "add another workspace" path (a Slack app is one per instance). */
+  const withHostedMod = (s: SignIn | null | undefined): SignIn | null => (s && s.id === "slack" && (c.settings?.slack_events?.value as string | undefined) === "http" ? { ...s, hosted: true } : (s ?? null));
   const rows: ConnectionRow[] = Object.entries(c.mcp_servers ?? {}).map(([name, m]) => {
     const write = new Set([...(m.tools?.write ?? []), ...(m.tools?.destructive ?? [])]);
     const grants = Object.entries(c.agents ?? {})

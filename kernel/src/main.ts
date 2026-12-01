@@ -25,6 +25,7 @@ import { createGateway, watched } from "./gateway/lib.ts";
 import { loadAdapters, loadSignins } from "./gateway/providers.ts";
 import { convert as convertGithubApp, removeApp as removeGithubApp, saveApp as saveGithubApp, type MadeApp } from "./github-app.ts";
 import { createAdmin, type SetupField } from "./admin.ts";
+import { createOidc } from "./oidc.ts";
 import { createAuthApi, OPERATOR_KEY } from "./auth-api.ts";
 import { createModuleValidate } from "./module-validate.ts";
 import { createModelStep } from "./model-step.ts";
@@ -162,12 +163,13 @@ const issueStatus = async (task: string) => {
   if (!r.ok) throw new Error(`control plane GET issue → ${r.status}`);
   return { status: String(((await r.json()) as { status?: string }).status ?? "") };
 };
+const runRoutine = routineRun(async (p, body) => { const r = await cpApi(p, { method: "POST", body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => ({})) }; });
 const events = createEvents({
   store: eventsStore, db: records.db, grants: grantsTable as never, connections: connections as never, log, issue: issueStatus,
   subscriptions: () => Object.fromEntries(Object.entries(modulesFile().modules ?? {}).flatMap(([m, d]) => (d.subscribes ? [[m, d.subscribes]] : []))),
   // A source's replay of a gap (a look-back): its own reconcile URL with its connection's key, given minutes for a long listing.
   replay: async (c, url, body) => { const a = await forward(resolver, secret, c.module, c, url, "POST", "", "", JSON.stringify(body), 15 * 60_000); return { status: a.status, json: (() => { try { return JSON.parse(a.body); } catch { return undefined; } })() }; },
-  run: routineRun(async (p, body) => { const r = await cpApi(p, { method: "POST", body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => ({})) }; }),
+  run: runRoutine,
   // The summon path (summon.ts, below): claims an owner's summons and its conversation's follow-ups before any routine sees them.
   summon: { attests: (m, c) => summon.attests(m, c), claim: (ev, t) => summon.claim(ev, t), claimed: () => setImmediate(pumpSummons) },
   routine: async (id) => {
@@ -621,6 +623,8 @@ connectionState = createConnectionState({
   // The module's display name from its module.yaml (compile: its sign-in label, else its setup flow title), else its name.
   label: (m) => modulesFile().modules?.[m]?.label ?? m,
   connections, grants: () => grantsTable().agents ?? {},
+  // Routines that run once when their connection first connects (module.yaml after_connect; setup writes them to the grants table).
+  afterConnect: () => (grantsTable().routine_after_connect as Record<string, string> | undefined) ?? {}, run: runRoutine,
   // Every code-host org the instance reaches (codehostRepos: github_orgs, the agents orgs, and the owners of the product,
   // instance and listed repos): an sso/restricted need on any other org is stale, and tick clears it (connection-state.ts).
   // A tool call to a listed repo's org is a live need, not a retired sync scope, so its org must stay allowed.
@@ -972,6 +976,8 @@ const accounts = await import("./accounts.ts").then((a) => a.openAccounts({
   gateAccountsFile: path.join(dataDir, "gate", "accounts.json"),
   ...(ttl > 0 ? { linkTtlHours: ttl } : {}), // settings.owner_email (compile writes it to config/kernel/modules.json): the only email setup makes the owner's account.
   ownerEmail: () => modulesFile().owner?.email,
+  ownerName: () => modulesFile().owner?.name,
+  loginMode: () => (modulesFile().login ? "oidc" : "accounts"),
   notify: toOwner("done"), manifest,
   wake: webhookWake(path.join(env("AIDENHQ_SECRETS_DIR", ""), "apps_platform_app_request_webhook_url"), path.join(env("AIDENHQ_SECRETS_DIR", ""), "apps_platform_app_request_webhook_secret"), accountLog, controlUrl),
   feedbackWake: routineWake(ownerApi, accountLog),
@@ -1008,7 +1014,18 @@ const githubApp = Object.hasOwn(modulesFile().modules ?? {}, "github") ? {
   save: (app: MadeApp) => saveGithubApp(app, githubVault),
   remove: () => removeGithubApp(githubVault),
 } : undefined;
-const admin = accounts && createAdmin({ accounts, firstRun, model, githubApp, uiOrigins, updates, doorSource: () => doorSource(gateInfo()), boardUrl: () => boardOrigins[0], ownerMessage: (b) => channels.ownerMessageAs("web", b, () => chiefOfStaff(grantsTable().agents)), owner: ownerApi, hosts: () => adminHosts, origins: () => adminOrigins, frameOrigins: () => boardOrigins, log });
+// settings.login oidc (compile writes it to config/kernel/modules.json): the identity provider signs the owner in.
+// Read at each use, so a login set by the first compile (hosted bootstrap) works without a restart; one Oidc per setting.
+// The platform's offboarded state (ops routes) joins here as `offboarded:` once it exists.
+let oidcMade: { key: string; oidc: ReturnType<typeof createOidc> } | undefined;
+const oidc = accounts ? () => {
+  const login = modulesFile().login;
+  if (!login) return undefined;
+  const key = JSON.stringify(login);
+  if (oidcMade?.key !== key) oidcMade = { key, oidc: createOidc({ issuer: login.issuer, clientId: login.client_id, ownerSubject: login.owner_subject, redirectUri: login.redirect_uri, origin: adminUrl?.origin ?? "", relayKey: () => secret("relay_key"), secret: () => secret("oidc_client_secret"), requireMfa: () => login.require_mfa !== false, signIn: (who, req) => accounts.signInOidc(req, who) }) };
+  return oidcMade.oidc;
+} : undefined;
+const admin = accounts && createAdmin({ accounts, ...(oidc ? { oidc } : {}), firstRun, model, githubApp, uiOrigins, updates, doorSource: () => doorSource(gateInfo()), boardUrl: () => boardOrigins[0], ownerMessage: (b) => channels.ownerMessageAs("web", b, () => chiefOfStaff(grantsTable().agents)), owner: ownerApi, hosts: () => adminHosts, origins: () => adminOrigins, frameOrigins: () => boardOrigins, log });
 
 // Claimed records a restart left without an outcome: their executors say how they went (never replayed). Executors may
 // still be starting at boot, so once, a minute in.
