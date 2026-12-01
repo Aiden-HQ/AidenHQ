@@ -314,6 +314,12 @@ test("the owner hears a question directly only on a task they are talking to its
   w.issues.t1 = { ...w.issues.t1, description: "A chat.\n\n<!-- aidenhq-chat-agent:aiden -->", createdByUserId: "owner" };
   assert.equal((await w.idle.wait({ agent: AGENT, key: "aiden", task: "t1" }, { reason: "x", for: "owner", question: "Raise the spend cap?" })).to, "owner");
   assert.deepEqual([w.asked.owner.length, w.asked.steward.length], [3, 0]);
+  // The chief's own call on a task nobody delegated to it (a "Decide for the owner" task) still reaches the owner.
+  w.issues.t3 = { id: "t3", identifier: "T3", status: "todo", assigneeAgentId: AGENT };
+  w.add("task.created", "task:t3", "t3", { parent: null, identifier: "T3" });
+  w.add("task.status_changed", "task:t3", "t3", { from: null, to: "todo" });
+  assert.equal((await w.idle.wait({ agent: AGENT, key: "aiden", task: "t3" }, { reason: "x", for: "owner", question: "Raise the spend cap?" })).to, "owner");
+  assert.deepEqual([w.asked.owner.length, w.asked.steward.length], [4, 0]);
 });
 
 test("a delegator question goes to the open delegator, else the Fleet Steward, the chief of staff's own included", async (t) => {

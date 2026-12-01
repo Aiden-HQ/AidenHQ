@@ -225,9 +225,10 @@ export function createEscalate({ db, issue, state, asker, notice, owner, chief, 
     /**
      * The agent waiting on `task` asks `who` its question. The owner hears it directly only from the chief of staff, on a
      * task the owner is talking to its agent on, or on its part of the owner's own task; every other owner question goes to the Steward (the Steward's own to the
-     * chief of staff). The chief of staff's own has nobody past it but the owner, so on a task the owner isn't on the caller is
-     * refused (`chief`: a handback stays on the task) rather than the question reaching them. A delegator question goes to the
-     * open delegator, else the Steward (never the owner). `asked`: the question reached
+     * chief of staff). A handback — the chief of staff's question on a task another agent handed it — has nobody past it but the
+     * owner, so on a task the owner isn't on the caller is refused (`chief`: it stays on the task) rather than reaching them;
+     * the chief's own question on a task nobody delegated to it still reaches the owner. A delegator question goes to the open
+     * delegator, else the Steward (never the owner). `asked`: the question reached
      * the owner already (the agent's reply, notify): recorded, not sent, when it may go to them directly; otherwise it goes to
      * the settler. One open ask per task: while a recorded question is unanswered, only a retry of
      * that same question goes through (`same`, nothing sent, the wait untouched); an `asked` replay of another question is
@@ -242,10 +243,11 @@ export function createEscalate({ db, issue, state, asker, notice, owner, chief, 
       // The delegator is resolved once, for both the route and the delivery: resolving it again in send() could land the question
       // on another recipient than the marker records, and the next call would read that ask as abandoned.
       const d = who === "delegator" ? await delegatorOf(t) : undefined;
-      // The chief of staff is the settler's last addressee: a question of its own on a task the owner isn't on has nobody but the
-      // owner left to reach, and that is a handback to the owner the task never asked for. The caller refuses it (idle.ts).
+      // A handback is the chief of staff's question on a task another agent handed it: the delegator (or the Steward) settles it,
+      // and reaching the owner instead would leave the asking task waiting on an answer that can't move its delegator's work.
+      // Nobody else but the owner answers the chief's own question on a task nobody delegated to it (its call to make for them).
       const withOwner = ownerChat(t) || (await ownersPart(t)) || (await conversing(t.id));
-      if (who === "owner" && settler === "owner" && !withOwner) return { sent: "chief" };
+      if (who === "owner" && settler === "owner" && !withOwner && requestedParentOf(t)) return { sent: "chief" };
       // A delegator question with no open delegator is the Steward's to settle, even from the chief of staff: the owner is the
       // settler of the chief's own asks, never of a handback.
       const to: AskTo = who === "owner" ? (settler === "owner" || withOwner ? "owner" : settler) : d ? "delegator" : settler === "owner" ? "steward" : settler;
