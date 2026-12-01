@@ -86,6 +86,56 @@ test("image-changes selects a module.yaml-only service image re-pin, and never a
   assert.equal(select(), "dockerfiles=services/computer/images/agent-base/Dockerfile\nservices=\ncontexts=services/computer/images/agent-base/Dockerfile:design-system=modules/apps-platform/design-system services/computer/images/agent-base/Dockerfile:app-starter=modules/apps-platform/starter services/computer/images/agent-base/Dockerfile:design-eval=modules/design/eval");
 });
 
+test("a changed engineer or session computer Dockerfile emits its base chain's named contexts", (t) => {
+  const { dir, git, put, env } = scratch(t);
+  for (const f of ["pins.ts", "best-version.ts"]) put(`scripts/supply-chain/${f}`, readFileSync(join(root, `scripts/supply-chain/${f}`), "utf8"));
+  for (const f of ["computers.ts", "dir-hash.ts"]) put(`scripts/${f}`, readFileSync(join(root, `scripts/${f}`), "utf8"));
+  // The chain as it is built: session FROM engineer, engineer FROM agent-base; agent-base carries the starter from a named context.
+  const img = (name: string) => `services/computer/images/${name}/Dockerfile`;
+  put(img("browser"), `FROM debian:trixie@sha256:${"a".repeat(64)}\n`);
+  put(img("agent-base"), "FROM aidenhq/computer-browser\nCOPY --from=app-starter /app /app\n");
+  put(img("engineer"), "FROM aidenhq/computer-agent-base\n");
+  put(img("session"), "FROM aidenhq/computer-engineer\n");
+  for (const [name, d] of Object.entries({ "design-system": "modules/apps-platform/design-system", "app-starter": "modules/apps-platform/starter", "design-eval": "modules/design/eval" })) {
+    put(`${d}/package.json`, `{"name":"${name}"}\n`);
+    put(`${d}/.dockerignore`, "node_modules\n");
+  }
+  put("README.md", "x\n");
+  git("add", "-A");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  const select = () => {
+    const head = git("rev-parse", "HEAD"), out = join(dir, "out");
+    writeFileSync(out, "");
+    execFileSync("bash", ["-c", findStep()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request" }, stdio: "pipe" });
+    const lines = readFileSync(out, "utf8").trim().split("\n");
+    const contexts = (lines.find((l) => l.startsWith("contexts=")) ?? "").slice("contexts=".length).split(" ").filter(Boolean).sort();
+    return { dockerfiles: (lines.find((l) => l.startsWith("dockerfiles=")) ?? "").slice("dockerfiles=".length), contexts };
+  };
+  // agent-base names the contexts itself; each other image names none and inherits them through its FROM chain, keyed by agent-base.
+  const agentBase = [img("agent-base") + ":app-starter=modules/apps-platform/starter", img("agent-base") + ":design-eval=modules/design/eval", img("agent-base") + ":design-system=modules/apps-platform/design-system"].sort();
+  for (const name of ["agent-base", "engineer", "session"]) {
+    put(img(name), readFileSync(join(dir, img(name)), "utf8") + `# change ${name}\n`);
+    git("commit", "-qam", `change ${name}`);
+    assert.deepEqual(select(), { dockerfiles: img(name), contexts: [...agentBase] }, `a changed ${name} Dockerfile carries its chain's contexts`);
+  }
+  // A Dockerfile outside the computer images' chain emits none.
+  put("services/other/Dockerfile", `FROM debian:trixie@sha256:${"a".repeat(64)}\n`);
+  git("add", "-A");
+  git("commit", "-qm", "other");
+  assert.deepEqual(select(), { dockerfiles: "services/other/Dockerfile", contexts: [] });
+  // And the scan resolves the chain with exactly those contexts, as CI passes them: the base's COPY --from=app-starter finds it.
+  const contexts = new Map([["services/computer/images/agent-base/Dockerfile", new Map(Object.entries({ "design-system": "modules/apps-platform/design-system", "app-starter": "modules/apps-platform/starter", "design-eval": "modules/design/eval" }))]]);
+  const local = new Map(Object.entries({ "aidenhq/computer-browser": img("browser"), "aidenhq/computer-agent-base": img("agent-base"), "aidenhq/computer-engineer": img("engineer"), "aidenhq/computer-session": img("session") }));
+  for (const name of ["engineer", "session"]) {
+    const { dirs, notes } = plan([img(name)], { root: dir, local, contexts });
+    // The chain resolves to every Dockerfile it visits and to each agent-base context; the starter is where the base copies from.
+    const chain = name === "session" ? ["session", "engineer", "agent-base"] : ["engineer", "agent-base"];
+    assert.deepEqual([...dirs].sort(), ["modules/apps-platform/design-system", "modules/apps-platform/starter", "modules/design/eval", dirname(img("browser")), ...chain.map((i) => dirname(img(i)))].sort());
+    assert.ok(notes.some((n) => n.includes(img("agent-base"))), "the chain reaches agent-base");
+  }
+});
+
 test("neither selection step passes a Dockerfile-specific ignore file to the scanner as a Dockerfile", (t) => {
   const { dir, git, put, env } = scratch(t);
   // The starter ships `Dockerfile.dockerignore` beside its `Dockerfile`: a Dockerfile-specific ignore file. The discovery glob
