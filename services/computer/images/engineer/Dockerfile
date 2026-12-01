@@ -58,7 +58,11 @@ RUN cd /opt/gitleaks \
 # Global npm installs land in /usr/local (the node image's prefix), readable by all.
 # pnpm 10.34.9 (2026-10-25): its vendored tree carries tar 7.5.22 (GHSA-23hp-3jrh-7fpw fixed in 7.5.19), glob 10.5.0,
 # picomatch 4.0.7, brace-expansion 2.1.7, minimatch 9.0.9 and ip-address 10.7.4 (the 14 highs 10.20.0 had).
-RUN npm i -g pnpm@10.34.9 typescript@7.0.2 && npm cache clean --force
+# typescript 7.1.0-beta (2026-10-20): its platform package's tsc embeds go1.27.2 and golang.org/x/text v0.42.0, clearing the
+# Go stdlib and x/text highs 7.0.2 carried (go1.26.4, x/text v0.38.0); the assertion fails the build if npm resolves anything else.
+RUN npm i -g pnpm@10.34.9 typescript@7.1.0-beta \
+    && tsc --version | grep -qx 'Version 7.1.0-beta' \
+    && npm cache clean --force
 # ---- Code review tools (modules/code-review/service/src/catalog.json: every `tool` option's binary; recipe/tools.ts runs them) ----
 # Each is pinned (versions published on or before 2026-11-14, so 7+ days old) and checksummed (release downloads: sha256 per
 # architecture from the GitHub release's own digests), or resolved as of that date (npm --before, uv --exclude-newer, the Go
