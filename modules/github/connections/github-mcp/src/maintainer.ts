@@ -884,7 +884,7 @@ export class Maintainer {
   /**
    * A comment on a needs-decision issue, and whether it is a trusted collaborator's decision: written by a person (no App, bot or AidenHQ
    * footer) whose role is in the repo's `trusted`, on the open issue whose latest needs-decision label is trusted and older than the
-   * comment, with neither the issue edited after it nor the comment edited by anyone outside `trusted`. Checks run cheapest first and stop
+   * comment, with neither the issue edited after it nor the comment ever edited by anyone outside `trusted`. Checks run cheapest first and stop
    * at the first no. Only a trusted comment's text comes back: it is the scope the collaborator approved, as it reads now.
    */
   async decisionComment(repo: string | undefined, number: number, comment: number) {
@@ -917,17 +917,21 @@ export class Maintainer {
     if (!label?.trusted) return no(`#${number}'s ${DECISION_LABEL} label was not added by a trusted collaborator`);
     const at = Date.parse(String(k.created_at ?? ""));
     if (!(at > Date.parse(label.created_at))) return no(`the comment is older than #${number}'s ${DECISION_LABEL} label`);
-    const res = await this.gh.rest("POST", "/graphql", { query: "query($o:String!,$n:String!,$i:Int!,$c:ID!){repository(owner:$o,name:$n){issue(number:$i){lastEditedAt}} node(id:$c){... on IssueComment{lastEditedAt editor{login}}}}", variables: { o: r.owner, n: r.name, i: number, c: String(k.node_id ?? "") } });
+    const res = await this.gh.rest("POST", "/graphql", { query: "query($o:String!,$n:String!,$i:Int!,$c:ID!){repository(owner:$o,name:$n){issue(number:$i){lastEditedAt}} node(id:$c){... on IssueComment{userContentEdits(first:20){totalCount nodes{editor{login}}}}}}", variables: { o: r.owner, n: r.name, i: number, c: String(k.node_id ?? "") } });
     const data = res.body?.data;
     if (res.status !== 200 || res.body?.errors || data?.repository?.issue === undefined || !data?.node) throw new Error(`couldn't read when ${r.repo}#${number} and its comment were last edited (GitHub said ${res.status})`);
     const issueEdited = data.repository.issue?.lastEditedAt;
     if (issueEdited && Date.parse(issueEdited) > at) return no(`#${number} was edited after the comment; a trusted collaborator comments again to approve the new text`);
-    if (data.node.lastEditedAt) {
-      const editor = String(data.node.editor?.login ?? "");
+    // Every edit counts, not only the last: an untrusted edit a trusted one later touched up still wrote part of the text.
+    const edits = data.node.userContentEdits;
+    if (!edits || edits.totalCount > edits.nodes.length) return no("the comment's edit history can't be read in full; a trusted collaborator comments again");
+    for (const e of edits.nodes) {
+      const editor = String(e?.editor?.login ?? "");
       const editorRole = editor ? await this.role(r.owner, r.name, editor) : null;
-      if (editorRole === null || !r.trusted.includes(editorRole)) return no(`the comment was last edited by ${editor || "an unknown account"}, not a trusted collaborator`);
+      if (editorRole === null || !r.trusted.includes(editorRole)) return no(`the comment was edited by ${editor || "an unknown account"}, not a trusted collaborator`);
     }
-    return { repo: r.repo, number, comment, trusted: true, author, created_at: String(k.created_at), url: String(k.html_url ?? ""), body: text.slice(0, 6000), ...(text.length > 6000 ? { truncated: true } : {}) };
+    if (text.length > 6000) return no("the comment is longer than 6000 characters; a trusted collaborator posts a shorter decision");
+    return { repo: r.repo, number, comment, trusted: true, author, created_at: String(k.created_at), url: String(k.html_url ?? ""), body: text };
   }
 
   /** A repo's open issues carrying `label` (default the repo's) with trust verdicts, plus untrusted and unreadable ones in `skipped` (`unread`: label events couldn't be read). Past the page cap the read refuses rather than guess. */

@@ -168,7 +168,7 @@ It is idempotent. The Engineer runs it for you after you approve a change.
   timer. The github module's change feed posts each issue event to the kernel, and every few seconds the watcher reads the kernel's
   log of the `issues.*`, `issue_comment.created` and `github.resync` events on the repos in the github setting
   `maintainer_repos` (the module's `subscribes:` selector; `GET /v1/events/log` with its own committed cursor, `more` says it has not caught up) and files one task for the Maintainer
-  per trusted issue (`POST /v1/tasks`, source `maintainer-issue:<repo>#<number>`: the same issue is never two tasks; the text names the
+  per trusted issue (`POST /v1/tasks`, source `maintainer-issue:<repo>#<number>` for a fix, `maintainer-build:<repo>#<number>` for an `agent-build`: the same issue is never two fix tasks; the text names the
   repo and number only, never the issue's title). An event naming the repo's fix label (or `agent-build`) costs one trust read of that
   issue through github-mcp (`/internal/maintainer/issue`), whose verdict, never the event's actor, decides; a label from anyone else is
   logged once and starts nothing. An `issue_comment.created` by a member on an issue whose trusted `needs-decision` label the watcher

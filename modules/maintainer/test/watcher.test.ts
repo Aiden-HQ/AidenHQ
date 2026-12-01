@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { maintainerPump, maintainerTriageWake, maintainerWake } from "../service/src/watcher.ts";
+import { maintainerDecisionWake, maintainerPump, maintainerTriageWake, maintainerWake } from "../service/src/watcher.ts";
 import { parseFiling } from "../../grading/service/src/store.ts";
 import { parseRepos } from "@aidenhq/sdk/maintained-repos";
 
@@ -262,11 +262,29 @@ test("a trusted collaborator's comment on a needs-decision issue files one decis
   assert.equal(await w.look(), 1);
   assert.deepEqual(w.decided, [[6, 101]], "only the trusted comment on the labelled issue decides");
   assert.deepEqual(w.reads.filter((x) => String(x[2]).startsWith("comment:")).map((x) => x[2]), ["comment:101", "comment:104"], "one trust read per member comment on a needs-decision issue, none for the rest");
+  w.ones["6:agent-fix"] = issue(6);
+  w.ones["6:agent-build"] = issue(6);
+  w.log.push(ev(9, "issues.labeled", { number: 6, label: "agent-fix" }), ev(10, "issues.labeled", { number: 6, label: "agent-build" }));
+  await w.look();
+  assert.deepEqual(w.fired, [[6, "fix"], [6, "build"]], "a build approved after the issue's fix run still files");
   const off = world({ ones: { "6:needs-decision": issue(6) }, comments: { 101: { trusted: true } } });
   await off.look();
   off.log.push(ev(1, "issues.labeled", { number: 6, label: "needs-decision" }), said(2, 6, 101, "owner"));
   assert.equal(await off.look(), 0, "features off: no decisions are read");
   assert.equal(off.decided, undefined);
+});
+
+test("a decision comment whose trust read keeps failing is kept and filed once github-mcp answers again", async () => {
+  const w = world({ repos: [repo({ features: true })], ones: { "6:needs-decision": issue(6) } });
+  await w.look();
+  w.log.push(ev(1, "issues.labeled", { number: 6, label: "needs-decision" }), { seq: 2, resource: R, id: "comment:201", kind: "issue_comment.created", author: "boss", data: { number: 6, pr: false, author_kind: "owner" } });
+  const down = { comment: async () => { throw new Error("github-mcp: 502"); } };
+  for (let i = 0; i < 3; i++) await w.look(down);
+  assert.deepEqual(w.state().repos[R.toLowerCase()].answers.map((a) => a.comment), [201]);
+  w.comments = { 201: { trusted: true } };
+  assert.equal(await w.look(), 1);
+  assert.deepEqual(w.decided, [[6, 201]]);
+  assert.deepEqual(w.state().repos[R.toLowerCase()].answers, []);
 });
 
 test("agent-build and needs-decision need features on; a trusted needs-decision joins the valid reports", async () => {
@@ -302,6 +320,10 @@ test("a labelled issue files one task for the maintainer role, keyed by its sour
     parseFiling(body);
     await maintainerWake(env)(R, issue(13), "build");
     parseFiling(JSON.parse(sent[1].init.body));
+    assert.equal(JSON.parse(sent[1].init.body).source, `maintainer-build:${R}#13`, "a build is its own task: an issue whose fix run finished as a decision can still be approved");
+    sent.pop();
+    await maintainerDecisionWake(env)(R, 13, 555);
+    assert.equal(JSON.parse(sent[1].init.body).source, `maintainer-decision:${R}#13:555`, "each decision comment is its own task");
     sent.pop();
     assert.deepEqual(await maintainerTriageWake(env)(R, 9), { id: "task-12" });
     assert.equal(JSON.parse(sent[1].init.body).source, `maintainer-triage:${R}#9`);

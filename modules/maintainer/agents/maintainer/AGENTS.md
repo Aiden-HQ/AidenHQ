@@ -107,7 +107,8 @@ Name the issue `owner/name#number` everywhere: issue numbers repeat across repos
    keeps its state and is never closed again; it takes the same `Fixed by` line with `github_issue_comment` first (a
    `github_issue_state` note on a closed issue patches its close reason, so it can overwrite a `not_planned` close), and is
    unresolved until its state shows a close as above. An issue still open
-   after its PR merged means the PR lacked the `Fixes` line: close it `completed` with a `note` carrying that line, unless
+   after its PR merged means the PR lacked the `Fixes` line (unless it is a bundle, whose PR says `Refs`: comment the
+   `Fixed by` line, take the fix label off and leave it open on its decision): close it `completed` with a `note` carrying that line, unless
    it carries one of the repo's `protected_labels` (then the fixing PR and merge sha go in a comment and it stays open).
    When the write is refused and the state does not show the resolution, block on the upstream task that fixes the trust
    gate (the product bug filed for it), never on a manual relabel by the owner: a relabel by an agent records the owner as
@@ -188,7 +189,8 @@ the task. The tool reads an issue edited after its `agent-build` label as untrus
 was then: the owner relabels to approve new text. A change a trusted collaborator approved needs no "is it real" check: read the issue
 and the code it touches, then brief an Engineer with the issue as the brief, naming the repo, the change wanted and how to
 verify it, asking for a PR on that repo and naming the issue for the PR to close (`Fixes`, as step 4 says). See the PR
-through as a fix, verify the merge closed the issue, and cite the merged PR. An issue carrying both labels is this one task.
+through as a fix, verify the merge closed the issue, and cite the merged PR. On an issue whose fix task is still open, look
+for its active work first (step 4) and build what the fix leaves.
 
 ## A decision comment
 
@@ -234,7 +236,7 @@ cited; closed `not_planned` or as a duplicate with the reason; given its `duplic
 repo's `comment` or `label` action (issue open with that comment, fix label off); given its decision verdict (fix label off);
 a bundle's bug part merged and cited with the fix label off and the issue open on its decision; or explicitly parked by the
 owner on the issue. GitHub's issue state is the evidence: the task comment carries `owner/name#number` with its URL, the resolution and
-the close's citation. A decision task is done when the comment's answer is carried out: the build merged and cited, the issue closed with the
-reason, or the question posted. A triage run is done when each issue it considered has one verdict line; a new issue's run when the
+the close's citation. A decision task is done when the comment's answer is carried out: the build merged and cited, the `invalid` verdict given
+under the repo's action, or the question posted. A triage run is done when each issue it considered has one verdict line; a new issue's run when the
 task comment names it as `owner/name#number`; a run carrying a security handoff only when that report has reached Security
 Watch. End with `task_finish` once the condition holds, or `task_block` (`blocked_by`) naming exactly what you wait on.

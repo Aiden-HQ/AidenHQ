@@ -7,7 +7,7 @@
  * What an event does, only for a duty that repo has on:
  * - `issues.labeled` with the repo's fix label (duty `fixes`), or `agent-build` (duty `features`): one trust read of that issue through
  *   github-mcp (a label counts only from a collaborator with one of the repo's trusted roles; the owner's login is an admin; the event's
- *   own actor never decides), then one task keyed by its source `maintainer-issue:<repo>#<n>`. An untrusted one is logged once and costs
+ *   own actor never decides), then one task keyed by its source (`maintainer-issue:<repo>#<n>` for a fix, `maintainer-build:<repo>#<n>` for a build). An untrusted one is logged once and costs
  *   no run. A read that fails is retried on the next look, up to a bounded number of looks; then the event is skipped and its repo is
  *   bootstrapped again, so one failing event cannot hold the feed.
  * - `issues.labeled` with `needs-decision` (duty `features`): the same trust read, and a trusted one joins the repo's `decisions` set:
@@ -89,7 +89,11 @@ type Decide = (repo: string, number: number, comment: number) => Promise<boolean
 type Log = { info(o: object, m: string): void; warn(o: object, m: string): void };
 
 interface RepoState {
+  /** Issues whose fix task, or build task, is filed. */
   fired?: number[];
+  built?: number[];
+  /** Decision comments whose trust read or filing failed on every allowed look: retried each look for a day. */
+  answers?: { number: number; comment: number; at: number }[];
   noted?: number[];
   /** The trusted needs-decision issues: valid reports uncounted by the per-author triage cap, and the issues whose comments are read. */
   decisions?: number[];
@@ -194,6 +198,7 @@ function hold(st: RepoState, h: Held, log?: Log) {
 }
 
 const keep = (xs: Iterable<number>) => [...new Set(xs)].slice(-KEEP);
+const commentId = (ev: FeedEvent) => Number(/^comment:(\d+)$/.exec(ev.id)?.[1] ?? 0);
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const errorText = (err: unknown) => String(err instanceof Error ? err.message : err).slice(0, 300);
 const keepAttempts = (attempts: Record<string, EventAttempt>) => Object.fromEntries(Object.entries(attempts).sort(([a], [b]) => Number(a) - Number(b)).slice(-EVENT_KEEP));
@@ -296,6 +301,8 @@ export async function maintainerPump(d: PumpDeps): Promise<number> {
           delete committed[r.repo.toLowerCase()];
           // A bootstrap only reads labelled issues, so an unlabelled opening needs its own retry queue: hold it like a capped issue,
           // and releaseHeld files its triage task once the kernel accepts it. The bootstrap still clears the skip record.
+          const comment = ev.kind === "issue_comment.created" ? commentId(ev) : 0;
+          if (comment) { const st = of(r.repo); st.answers = [...(st.answers ?? []).filter((a) => a.comment !== comment), { number, comment, at: Date.now() }]; }
           if (ev.kind === "issues.opened" && r.triage !== "off") {
             const st = of(r.repo);
             if (!(st.triaged ?? []).includes(number) && !(st.held ?? []).some((h) => h.number === number)) {
@@ -310,7 +317,7 @@ export async function maintainerPump(d: PumpDeps): Promise<number> {
         }
       }
     }
-    for (const r of cfg.values()) count += await releaseHeld(d, r, of(r.repo));
+    for (const r of cfg.values()) count += (await releaseHeld(d, r, of(r.repo))) + (await retryAnswers(d, r, of(r.repo)));
     for (const k of Object.keys(repos)) if (!cfg.has(k)) delete repos[k];
     for (const k of Object.keys(committed)) if (!cfg.has(k)) delete committed[k];
     if (!retry) after = page.next;
@@ -347,7 +354,7 @@ async function bootRepo(d: PumpDeps, r: MaintainedRepo, row: BootstrapRow, st: R
 
 /** One issue whose fix or build label is read: an untrusted one is named once, a trusted one files its task once. A refusal throws. */
 async function file(d: PumpDeps, r: MaintainedRepo, issue: MaintainerIssue, kind: "fix" | "build", st: RepoState): Promise<number> {
-  const fired = new Set(st.fired ?? []);
+  const fired = new Set((kind === "build" ? st.built : st.fired) ?? []);
   const noted = new Set(st.noted ?? []);
   if (!issue.trusted) {
     if (!noted.has(issue.number)) {
@@ -362,8 +369,32 @@ async function file(d: PumpDeps, r: MaintainedRepo, issue: MaintainerIssue, kind
   // Flow: the issue is triaged when its fix label lands (the time github-mcp read from its label events); the filed task is its item's root.
   if (kind === "fix") d.emit?.({ type: "issue.triaged", subject: `issue:${r.repo}#${issue.number}`, version: "1", at: issue.labeled_at ?? new Date().toISOString(), task: typeof ok === "object" ? ok.id : undefined,
     data: { issue_url: `https://github.com/${r.repo}/issues/${issue.number}`, issue_created_at: issue.created_at, labels: issue.labels ?? [], trusted: issue.trusted } });
-  st.fired = keep(fired.add(issue.number));
+  if (kind === "build") st.built = keep(fired.add(issue.number));
+  else st.fired = keep(fired.add(issue.number));
   return 1;
+}
+
+/** A member's comment on a needs-decision issue: one trust read, and a trusted one files its decision task. A refused filing throws. */
+async function answer(d: PumpDeps, r: MaintainedRepo, number: number, comment: number): Promise<number> {
+  const read = await d.comment(r.repo, number, comment);
+  if (!read.trusted) {
+    d.log.info({ repo: r.repo, issue: number, comment, reason: read.reason ?? "" }, "comment on a needs-decision issue is not a trusted decision: no run");
+    return 0;
+  }
+  if (!(await d.decide(r.repo, number, comment).catch(() => false))) throw new Error(`the decision task for ${r.repo}#${number} was not filed`);
+  return 1;
+}
+
+/** Decision comments whose event was skipped (a bootstrap reads labels, never comments): each look retries them, for a day. */
+async function retryAnswers(d: PumpDeps, r: MaintainedRepo, st: RepoState): Promise<number> {
+  if (!st.answers?.length) return 0;
+  let count = 0;
+  const left: NonNullable<RepoState["answers"]> = [];
+  for (const a of st.answers.filter((x) => r.features && Date.now() - x.at < DAY)) {
+    try { count += await answer(d, r, a.number, a.comment); } catch { left.push(a); }
+  }
+  st.answers = left;
+  return count;
 }
 
 async function handle(d: PumpDeps, r: MaintainedRepo, ev: FeedEvent, st: RepoState, boot: () => Promise<number>, closedLater: boolean): Promise<number> {
@@ -420,15 +451,9 @@ async function handle(d: PumpDeps, r: MaintainedRepo, ev: FeedEvent, st: RepoSta
       return 0;
     }
     case "issue_comment.created": {
-      const comment = Number(/^comment:(\d+)$/.exec(ev.id)?.[1]);
+      const comment = commentId(ev);
       if (!r.features || ev.data?.pr === true || ev.data?.author_kind !== "owner" || !comment || !(st.decisions ?? []).includes(number)) return 0;
-      const read = await d.comment(r.repo, number, comment);
-      if (!read.trusted) {
-        d.log.info({ repo: r.repo, issue: number, comment, reason: read.reason ?? "" }, "comment on a needs-decision issue is not a trusted decision: no run");
-        return 0;
-      }
-      if (!(await d.decide(r.repo, number, comment).catch(() => false))) throw new Error(`the decision task for ${r.repo}#${number} was not filed`);
-      return 1;
+      return answer(d, r, number, comment);
     }
     case "issues.opened": return closedLater ? 0 : opened(d, r, ev, st);
     default: return 0;
@@ -471,7 +496,7 @@ async function opened(d: PumpDeps, r: MaintainedRepo, ev: FeedEvent, st: RepoSta
 async function releaseHeld(d: PumpDeps, r: MaintainedRepo, st: RepoState): Promise<number> {
   if (!st.held?.length || r.triage === "off") return 0;
   const recent = (st.recent = (st.recent ?? []).filter((x) => Date.now() - x.at < DAY));
-  const valid = new Set([...(st.fired ?? []), ...(st.decisions ?? [])]);
+  const valid = new Set([...(st.fired ?? []), ...(st.built ?? []), ...(st.decisions ?? [])]);
   const held: NonNullable<RepoState["held"]> = [];
   let count = 0;
   // With the backlog on, a held issue is the daily run's after a day; with `new` alone nothing else takes it, so it waits for a slot (or its close).
@@ -545,11 +570,11 @@ const ISSUE_DONE = [
 
 /** A labelled issue's task: the labelled-issue run of the Maintainer's instructions. */
 export function maintainerWake(env: NodeJS.ProcessEnv = process.env): Fire | undefined {
-  // A build is the same task as a fix (the same source, so an issue carrying both labels is one): its run skips the "is it real"
+  // A build is its own task (an issue judged a decision after its fix run finished is approved later): its run skips the "is it real"
   // validation, as "A build task" in the handbook says.
   return token(env) ? (repo, issue, kind = "fix") => kind === "build" ? fileTask(env, `Maintainer: build ${repo}#${issue.number} (agent-build)`, `${repo}#${issue.number}
 
-This issue was labelled agent-build by a trusted actor. Build it, as "A build task" in your instructions says: re-read its agent-build label event first, then brief an Engineer with the issue and see the pull request through to a merge. This run is asked to write on that issue with the GitHub tools, each write its own tool call (a close and its note are one call), and stays open, blocked on the Engineer's task, until the issue is closed as completed with the merged PR cited, as "Done conditions" in your instructions says.`, `maintainer-issue:${repo}#${issue.number}`, { deliverable: { kind: "issue", ref: `${repo}#${issue.number}` }, rubric: ISSUE_DONE })
+This issue was labelled agent-build by a trusted actor. Build it, as "A build task" in your instructions says: re-read its agent-build label event first, then brief an Engineer with the issue and see the pull request through to a merge. This run is asked to write on that issue with the GitHub tools, each write its own tool call (a close and its note are one call), and stays open, blocked on the Engineer's task, until the issue is closed as completed with the merged PR cited, as "Done conditions" in your instructions says.`, `maintainer-build:${repo}#${issue.number}`, { deliverable: { kind: "issue", ref: `${repo}#${issue.number}` }, rubric: ISSUE_DONE })
     : fileTask(env, `Maintainer: ${repo}#${issue.number} is labelled for a fix`, `${repo}#${issue.number}
 
 This issue was labelled for a fix by a trusted actor. Validate it and see it through, as "Each run — a labelled issue" in your instructions says. This run is asked to write on that issue with the GitHub tools, each write its own tool call (a close and its note are one call): comment the verdict with its evidence, change its label, close it (completed once its fix is merged, with a note citing the PR and the merge commit, unless the PR's Fixes line closed it). A not-real, duplicate or already-fixed verdict takes the repo's action for it (its settings' actions: comment, label or close, as the skill "triage" says). It also briefs the engineer on a real fix and waits for its merge, and stays open, blocked on that task, until the issue is resolved as "Done conditions" in your instructions says: a delegated fix is progress; the issue closed with its citation, or given its verdict under the repo's comment or label action, is done.`, `maintainer-issue:${repo}#${issue.number}`, { deliverable: { kind: "issue", ref: `${repo}#${issue.number}` }, rubric: ISSUE_DONE }) : undefined;
