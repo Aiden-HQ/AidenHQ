@@ -1543,12 +1543,15 @@ const TOOLS: Record<string, Tool> = {
       const list = comment ? all.filter((c: Json) => c.id === comment) : all;
       if (comment && !list.length) throw new Error("comment not found among the task's latest 100");
       const live = list.filter((c: Json) => !c.deletedAt && (after === undefined || Date.parse(c.createdAt) > after)).reverse();
-      await commentsRead(live.map((c: Json) => String(c.id)));
+      // Only what fits the reply's first ~8k characters counts as read: a client can cut a long reply, and a comment it dropped must still wake.
+      let room = 8000;
+      await commentsRead(live.filter((c: Json) => (room -= Math.min(String(c.body ?? "").length, comment ? 8000 : READ_COMMENT_MAX) + 200) >= 0).map((c: Json) => String(c.id)));
       const names = await Promise.all(live.map((c: Json) => (c.authorType === "agent" ? nameOf(c.authorAgentId) : undefined)));
       return once(`task_comments:${issueRef(issue)}:${limit ?? ""}:${comment ?? ""}:${since ?? ""}`, {
         comments: live.map((c: Json, n: Json) => {
           // Posted with the owner's key for someone else (a colleague's Slack mention): never the owner's instruction.
-          const relayed = forOthers(c.body);
+          // A module's wake notice or a system note is posted with the owner's key too: never the owner's instruction.
+          const relayed = forOthers(c.body) || /<!-- aidenhq-(wake|notice) -->/.test(String(c.body ?? ""));
           const from = /<!-- aidenhq-from:([A-Z][A-Z0-9]*-\d+)/.exec(c.body ?? "")?.[1];
           return {
             id: c.id,
