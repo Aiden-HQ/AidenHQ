@@ -144,6 +144,7 @@
     "route POST /v1/channel/stop": {"state":"experimental","fp":"auth=module"},
     "route POST /v1/checkout": {"state":"experimental","fp":"auth=job"},
     "route POST /v1/checks": {"state":"experimental","fp":"auth=module"},
+    "route POST /v1/checks/:check/stop": {"state":"experimental","fp":"auth=module"},
     "route POST /v1/checks/inputs": {"state":"experimental","fp":"auth=module"},
     "route POST /v1/codehost/:op": {"state":"experimental","fp":"auth=module"},
     "route POST /v1/compile/check": {"state":"experimental","fp":"auth=module"},

@@ -636,6 +636,10 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
   const trueUps = setInterval(() => { truing ??= trueUp().catch((e: Error) => log("true-up failed", { err: String(e?.message ?? e).slice(0, 200) })).finally(() => (truing = undefined)); }, 60_000);
   trueUps.unref();
   let live = 0; // this process's model calls in flight, those waiting out a cooldown included (main.ts drains on them)
+  /** This process's model calls in flight by the run key that pays for them: a check a module stops cuts its call off upstream
+   *  (cancelByKey) instead of reading a generation nobody wants to the end and paying for it. `stop` aborts the attempt and
+   *  marks the call stopped, so it settles there rather than retrying it as a transient failure. */
+  const running = new Map<string, Set<{ stop: () => void }>>();
   // A drain: calls still waiting out a cooldown are answered (retryable) so the next kernel takes them.
   const stopping = new AbortController();
 
@@ -1179,14 +1183,39 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       try { q.settle.run(u?.key ?? id, ...row); } catch { q.settle.run(id, ...row); } // a generation id already used keeps the reservation's key
     };
     let up: Response;
+    // Whether the attempt just made may have been billed (a 2xx answer, or a transport error that is not a plain unreachable): a
+    // stop then settles at the input it sent, not free (a generation the vendor began bills its prompt) and not the whole
+    // reservation (the output it would have streamed was cut, not read).
+    let mayBill = false;
     let classified: ProviderError | undefined;
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     let peeked: Peeked | undefined;
     let gen = "";
     let attempt = new AbortController();
+    // The run key's in-flight attempts: a check its module stopped has its call cut off upstream here (cancelByKey) instead of
+    // read to its end and billed in full. Registered before the first request leaves and let go at every exit below.
+    const mine = running.get(who.runKey) ?? new Set<{ stop: () => void }>();
+    running.set(who.runKey, mine);
+    let stopped = false;
+    // A stop ends any wait too (a retry delay, a cooldown): the same signal the attempt's request takes.
+    const halt = new AbortController();
+    const hungUp = new Error("the caller hung up");
+    // The one reason a stop aborts with, so the catch below can tell a stopped attempt from a real transport error.
+    const halted = new Error("the check was stopped");
+    // One handle per attempt: the abort controller it is sent with, and the stop a cancelByKey asks for.
+    let held: { stop: () => void } | undefined;
+    const track = () => {
+      if (held) mine.delete(held);
+      const ctrl = attempt;
+      held = { stop: () => { stopped = true; halt.abort(halted); ctrl.abort(halted); } };
+      mine.add(held);
+      return held;
+    };
+    track();
+    const unreg = () => { if (held) mine.delete(held); if (!mine.size && running.get(who.runKey) === mine) running.delete(who.runKey); };
     const betas = String(req.headers["anthropic-beta"] ?? "").split(",").map((b) => b.trim()).filter((b) => ANTHROPIC_BETAS.has(b));
     const anthropic = path !== "messages" ? {} : { ...(typeof req.headers["anthropic-version"] === "string" ? { "anthropic-version": req.headers["anthropic-version"] } : {}), ...(betas.length ? { "anthropic-beta": betas.join(",") } : {}) };
-    const post = () => (attempt = new AbortController(), a.invoke(path, body, { signal: attempt.signal, headers: { accept: req.headers.accept ?? "*/*", ...anthropic } }));
+    const post = () => (attempt = new AbortController(), track(), a.invoke(path, body, { signal: attempt.signal, headers: { accept: req.headers.accept ?? "*/*", ...anthropic } }));
     const isSse = (u: Response) => String(u.headers.get("content-type") ?? "").includes("event-stream");
     // OpenRouter's generation id: its header, else the first event's id (a chat chunk's id, a response's response.id).
     const genOf = (u: Response, text: string) => { const h = u.headers.get("x-generation-id") ?? ""; return /^gen-[\w-]{1,190}$/.test(h) ? h : (/"id"\s*:\s*"(gen-[\w-]{1,190})"/.exec(text)?.[1] ?? ""); };
@@ -1232,7 +1261,6 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         }
       } finally { clearTimeout(timer); }
     };
-    const hungUp = new Error("the caller hung up");
     // The login generation this attempt runs under, read before it goes up: a failure that lands after a reconnect is stamped with
     // the old login, so it never pauses the new one (or, in-band, the one that answered).
     // `null`: the login that sent this attempt has no generation (a set saved before generations existed).
@@ -1246,12 +1274,16 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       for (let n = 0; ; n++) {
         let err: unknown;
         attemptCred = a.credential?.() ?? null;
+        // A stop that landed before this attempt left sends nothing up: the call is over, free.
+        if (stopped) throw halted;
         up = undefined as unknown as Response;
+        mayBill = false;
         reader = undefined;
         peeked = undefined;
         classified = undefined;
         try {
           up = await post();
+          mayBill = up.ok;
           if (!up.ok) {
             const text = await errorText(up, attempt);
             classified = a.classify(up.status, text);
@@ -1262,14 +1294,22 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
             peeked = await peek(reader);
             if (peeked.failed?.data) classified = a.classify(up.status, peeked.failed.data);
           }
-        } catch (e) { err = e; }
+        } catch (e) {
+          err = e;
+          // A transport error may have reached the vendor (and been billed); a plain unreachable one did not.
+          mayBill = !["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"].includes(String(((e as Error).cause as { code?: string } | undefined)?.code));
+        }
         clearTimeout(idle);
+        // A stop that landed while this attempt was up ends the call here, whatever the attempt answered: the stop's own 503, its
+        // spend settled in the catch (a cut stream is not read to an end nobody wants). An answer already complete in hand (a
+        // plain JSON one, not a stream) keeps its usage: it is billed as any answer is.
+        if (stopped && !(up?.ok && !isSse(up))) throw halted;
         if (classified && classified.kind !== "unavailable") break;
         const failed = peeked?.failed;
         if (up?.status === 429 || (failed && RATE_LIMITED.test(failed.reason))) cool(body.model, up?.headers.get("retry-after") ?? null);
         const transient = err ? !["ECONNREFUSED", "ENOTFOUND"].includes(String(((err as Error).cause as { code?: string } | undefined)?.code)) : failed ? (failed.transient || classified?.kind === "unavailable") && !rerun : RETRY_STATUS.has(up.status) || classified?.kind === "unavailable";
-        // A caller that hung up gets no new attempt (a vendor call nobody reads): this answer is the call's.
-        if (!transient || n >= retryDelaysMs.length || res.destroyed) { if (err) throw err; break; }
+        // A caller that hung up, or a check its module stopped, gets no new attempt (a vendor call nobody reads): this answer is the call's.
+        if (stopped || !transient || n >= retryDelaysMs.length || res.destroyed) { if (err) throw err; break; }
         if (failed) {
           // The re-run is cap-checked and sized like a new call, in the call's own periods, with the discarded attempt's cost
           // counted (refused: this attempt goes to the caller and settles on the call's own row). The discarded attempt keeps
@@ -1299,12 +1339,19 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         const wait = Math.min(Math.max(Math.min(after ?? retryDelaysMs[n]! * (0.75 + Math.random() / 2), 20_000), until - now()), COOLDOWN_MAX_MS);
         log("upstream retry", { model: body.model, attempt: n + 1, ...(failed ? { stream_error: failed.reason } : { status: up?.status ?? String((err as Error).message).slice(0, 100) }), wait_ms: Math.round(wait) });
         await reader?.cancel().catch(() => {});
-        await new Promise((r) => setTimeout(r, wait));
+        // The wait ends on a stop too (a check its module stopped does not sit out a retry delay): the reservation is then
+        // settled at once, so the caller's cost is final and not frozen as a hold.
+        // A stop before the retry goes up: a real transport error settles as any failure does; otherwise this attempt is free.
+        const stopNow = () => { if (err) throw err; throw halted; };
+        if (stopped) stopNow();
+        await sleep(wait, undefined, { signal: halt.signal }).catch(() => { if (stopped) stopNow(); });
+        if (stopped) stopNow();
         // A deadline another call or kernel extended meanwhile is waited out too (by how far it moved, at most COOLDOWN_MAX_MS in all).
         for (let more = 0, next = deadline(); next > until && wait + more < COOLDOWN_MAX_MS; until = next, next = deadline()) {
           const ms = Math.min(next - until, COOLDOWN_MAX_MS - wait - more);
           more += ms;
-          await new Promise((r) => setTimeout(r, ms));
+          await sleep(ms, undefined, { signal: halt.signal }).catch(() => { if (stopped) stopNow(); });
+          if (stopped) stopNow();
         }
         // Nor one who hung up during the wait: the failed attempt is settled (its own row, when it ran) and nothing more is sent.
         // An attempt that may have been billed (a transport error) settles as any failure does, its error rethrown; an answered
@@ -1312,6 +1359,16 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         if (res.destroyed) { if (err) throw err; throw hungUp; }
       }
     } catch (e) {
+      unreg();
+      // A stop reaches here as its own `halted` (the abort reason the attempt's fetch rejects with, or the pre-send throw), or as
+      // the adapter's AbortError when it re-aborts without the reason: all three are the same answer.
+      if (e === halted || (stopped && (e as Error)?.name === "AbortError")) {
+        // One the vendor never accepted (nothing left, or a refusal) is free. One it accepted is a cut-off call as any other:
+        // settled at the reservation (a hold, excluded from settled spend) while a true-up can still reconcile it from the
+        // vendor's record, else `estimated` there. Never free (a stop must not hide a charge) and never a figure it invents.
+        settle("upstream_error", undefined, !mayBill);
+        throw fail(503, "unavailable", "the check was stopped");
+      }
       if (e === hungUp) { settle("upstream_error", undefined, true); throw fail(503, "unavailable", "the caller hung up"); }
       // Refused before the request left (nothing reached OpenRouter): free. Any other failure may have been billed.
       settle("upstream_error", undefined, ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"].includes(String(((e as Error).cause as { code?: string } | undefined)?.code)));
@@ -1324,6 +1381,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       // at that, so the ledger sees the spend; one with nothing billed stays free.
       settle(up.ok ? "stream_error" : `upstream_${up.status}`, classified.usage && { model: classified.usage.model, input: classified.usage.input, cached: classified.usage.cached, output: classified.usage.output, costUsd: classified.usage.costUsd ?? null }, !classified.usage);
       if (classified.kind === "quota" || classified.kind === "auth") pause(classified.kind, classified.resetAt, attemptCred);
+      unreg();
       throw fail(classified.status, classified.kind, classified.message, { ...(classified.resetAt ? { reset_at: classified.resetAt } : {}), ...(classified.param ? { param: classified.param } : {}) });
     }
     // The generation id is a cut-off call's handle (an Anthropic-format answer's own id is a `msg_` one: the header names it).
@@ -1359,6 +1417,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       }
       status = up.ok ? "ok" : `upstream_${up.status}`;
     } finally {
+      unreg();
       clearTimeout(idle);
       const u = tap.done();
       // A stream without final usage: free when it failed in-band (an error event), else at the reservation (its partial
@@ -1516,6 +1575,27 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     stopping.abort();
     return truing ?? Promise.resolve();
   }
+  /** Cuts off a run key's model calls in flight upstream (a check its module stopped): each is aborted, so the gateway settles
+   *  its ledger row now instead of reading a generation nobody wants to its end. → whether any was in flight. A call that is
+   *  still settling (the abort lands, its row written) is waited out by `settled` before its spend is read. */
+  function cancelByKey(runKey: string): boolean {
+    const set = running.get(runKey);
+    if (!set?.size) return false;
+    for (const h of set) h.stop();
+    return true;
+  }
+  /** Waits (at most `ms`) until `runKey` has no model call in flight and no ledger row still held (a reservation this process or a
+   *  draining peer has not settled yet), so its spend is final: a stopped check reads its cost only after this. */
+  async function settled(runKey: string, ms = 5_000): Promise<boolean> {
+    const until = Date.now() + ms;
+    const held = db.prepare("SELECT COUNT(*) AS n FROM calls WHERE run_key = ? AND status = 'reserved'");
+    const done = () => !running.get(runKey)?.size && !(held.get(runKey) as { n: number }).n;
+    while (!done()) {
+      if (Date.now() >= until) return false;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return true;
+  }
   /** What a run key (a credential's sha256) has spent; spentBy: the same, by the credential. */
   const spentByKey = (runKey: string) => (q.spentRun.get(runKey) as Sum).s;
   const spentBy = (cred: string) => spentByKey(sha256(cred));
@@ -1576,5 +1656,5 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
   }
 
   // `paused` is the pause in force for the active provider: one stamped for a superseded login is not (a reconnect left it behind).
-  return { handle, hold, settleHold, charge, pause, unpause, paused: () => { const s = state(), a = adapters.find((x) => x.id === s.provider); return a && pauseActive(a, s.paused) ? s.paused : undefined; }, provider: () => state(), setProvider: (s: ProviderState) => states.write(s), adapter: () => active(), catalog: () => active().catalog(), providerView, db, metricsText, exhausted, dayLimit: () => limitsSet().day, trueUp, spentBy, spentByKey, tokensByKey, refusedByKey, inflight: () => live, ciEnabled: () => Boolean(ciConf()), stop, close: () => { void stop(); db.close(); } };
+  return { handle, hold, settleHold, charge, pause, unpause, paused: () => { const s = state(), a = adapters.find((x) => x.id === s.provider); return a && pauseActive(a, s.paused) ? s.paused : undefined; }, provider: () => state(), setProvider: (s: ProviderState) => states.write(s), adapter: () => active(), catalog: () => active().catalog(), providerView, db, metricsText, exhausted, dayLimit: () => limitsSet().day, trueUp, spentBy, spentByKey, tokensByKey, refusedByKey, cancelByKey, settled, inflight: () => live, ciEnabled: () => Boolean(ciConf()), stop, close: () => { void stop(); db.close(); } };
 }

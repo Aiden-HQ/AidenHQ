@@ -106,6 +106,7 @@ export function kernelRunner(kernel: KernelClient): ReviewRunner {
       // A check that failed before it got a box (its snapshot couldn't be read, a restart) ran nothing, so spent nothing.
       return { state: "failed", why: (v.error ?? (v.expired ? "the check's result expired (the kernel keeps results 14 days)" : v.receipt?.summary) ?? `the check ended ${v.state}`).slice(0, 300), ...billed, ...(!v.box_at && billed.billed_usd === undefined ? { billed_usd: 0 } : {}) };
     },
+    async stop(check) { await kernel.call("POST", `/v1/checks/${check}/stop`, {}); },
     async input(data) { return String((await kernel.upload("/v1/checks/inputs", data)).sha256); },
     async kept(check) {
       try { return await kernel.bytes(`/v1/checks/${check}/kept`); } catch (e) { if ((e as { status?: number }).status === 404) return undefined; throw e; }

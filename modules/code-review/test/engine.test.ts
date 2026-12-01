@@ -15,7 +15,7 @@ function world(settings = {}) {
   const prs = new Map();
   const comments = [];
   const perms = { alice: "write", mallory: "read" };
-  const started = [], replied = [], posted = [], acks = [], classifieds = [], facts = [], statuses = [];
+  const started = [], stops = [], replied = [], posted = [], acks = [], classifieds = [], facts = [], statuses = [];
   const results = new Map();
   const outcomes = new Map();
   const rewritten = new Set(), closed = [], fails = [], notes = [];
@@ -59,7 +59,7 @@ function world(settings = {}) {
     },
     runner: {
       start: async (s) => { started.push(s); return { check: `c-${started.length}` }; },
-      result: async (c) => results.get(c) ?? { state: "running" },
+      stop: async (c) => void stops.push(c), result: async (c) => results.get(c) ?? { state: "running" },
     },
     // A post lands at once unless the test makes it wait (`posts.pending`): only a posted finding gates.
     poster: { post: async (p) => (posted.push(p), refusals.get(p.run) ?? { state: posts.pending ? "pending" : "posted", write: `k-${posted.length}`, ...(posts.noComments ? {} : { comments: [41], run: p.run }) }), ack: async (a) => { if (a.state === "classified") return void classifieds.push(a); if (w.ackErr) throw Object.assign(new Error(w.ackErr), w.ackStatus ? { status: w.ackStatus } : {}); if (w.acksDown) { w.acksDown--; throw new Error("kernel 502"); } acks.push(a); return w.ackPending ? { state: "pending" as const, write: w.ackPending } : w.ackId ? { state: "posted" as const, ack: w.ackId } : undefined; }, reply: async (r) => (replied.push(r), { state: "posted", write: `r-${replied.length}` }), outcome: async (id) => outcomes.get(id) ?? (id.startsWith("s-") ? { state: "posted" } : { state: "pending" }), close: async (...a) => { if (perms.closeDown) { perms.closeDown = false; throw new Error("kernel 502"); } closed.push(a); }, status: async (st) => (statuses.push(st), { state: "pending", write: `s-${statuses.length}` }),
@@ -83,7 +83,7 @@ function world(settings = {}) {
   const finish = (i, o, billed) => results.set(`c-${i + 1}`, { state: "done", review: review(started[i], o), ...(billed !== undefined ? { billed_usd: billed } : {}) });
   const pr = (n, head, o = {}) => prs.set(n, { repo: REPO, number: n, head, base: sha("b"), base_ref: "main", draft: false, fork: false, author: "bob", open: true, url: `https://github.com/${REPO}/pull/${n}`, ...o });
   const say = (n, author, body) => comments.push({ id: String(comments.length + 1), number: n, author, body, created_at: new Date(t).toISOString() });
-  const w = { db, engine, posts, snaps, statuses, threads, commits, patches, bases, fails, rewritten, closed, outcomes, refusals, perms, prs, pr, say, started, posted, replied, acks, classifieds, facts, notes, finish, results, readsDown, acksDown: 0, ackErr: "", ackStatus: 0, ackPending: "", ackId: 0, later: (ms) => (t += ms), now: () => t, events: feedQueue,
+  const w = { db, engine, stops, posts, snaps, statuses, threads, commits, patches, bases, fails, rewritten, closed, outcomes, refusals, perms, prs, pr, say, started, posted, replied, acks, classifieds, facts, notes, finish, results, readsDown, acksDown: 0, ackErr: "", ackStatus: 0, ackPending: "", ackId: 0, later: (ms) => (t += ms), now: () => t, events: feedQueue,
     // A tick reads every watched repo whole (the feed's resync), as GitHub changes in a test aren't announced; `{ github: false }`: only what the feed holds.
     tick: (o) => { if (o?.github !== false) for (const r of cfg.repos) feedQueue.push({ resource: r.repo, id: `resync:${seq}`, kind: "github.resync" }); return w.engine.tick(); }, restart: () => { w.engine = createEngine({ ...deps, now: () => t }); } };
   // `w` is returned after createEngine's deps, so the fake's ack can read acksDown from it.
@@ -311,6 +311,48 @@ test("a one-off only where a review can post; a refused read passes the comment 
   await w.tick(); // a 502: asked again next tick
   w.later(1000); await w.tick();
   assert.deepEqual(w.started.map((s) => s.full), [true]);
+});
+
+test("a watched PR whose feed snapshot lags does not get its current-head review stopped: the head is confirmed live first", async () => {
+  const w = gatedWorld();
+  // The PR opens at head 2 and its review runs; a push to head 3 starts that head's review.
+  await opened(w, 2, sha("2"));
+  w.later(1000); w.pr(2, sha("3")); await w.tick();
+  const run3 = w.engine.runs({ repo: REPO }).find((r) => r.head === sha("3"));
+  assert.ok(run3 && run3.status === "running", "head 3's review is running");
+
+  // The feed's snapshot row now lags at head 2 (the live PR is still at 3): a live read must confirm before stopping head 3's review.
+  w.db.prepare("UPDATE prs SET head = ? WHERE repo = ? AND number = ?").run(sha("2"), REPO, 2);
+  w.prs.set(2, { ...w.prs.get(2), head: sha("3") });
+  const before = w.stops.length;
+  await w.tick({ github: false });
+  assert.equal(w.stops.length, before, "the live read says the review's head is current: nothing is stopped");
+  // The live head really moves on: then head 3's review is stopped.
+  w.prs.set(2, { ...w.prs.get(2), head: sha("4") });
+  await w.tick();
+  assert.equal(w.stops.length > before, true, "the live read saw head 4 and stopped head 3's review");
+});
+
+test("a running one-off review of an unwatched PR is stopped when its live head moves, even though no feed refreshes its row", async () => {
+  const w = world();
+  await w.tick();
+  // A PR in an unwatched repo (never reconciled by the feed): its row is a snapshot from the ask.
+  const UNWATCHED = "acme/unwatched";
+  const p = { repo: UNWATCHED, number: 9, head: sha("9"), base: sha("b"), base_ref: "main", draft: false, fork: false, author: "bob", open: true, url: "" };
+  w.prs.set(9, p);
+  await w.engine.oneoff({ pr_url: `https://github.com/${UNWATCHED}/pull/9`, combos: [CODEX] });
+  await w.tick();
+  assert.equal(w.started.length, 1, "the run started at the asked head");
+  assert.equal(w.stops.length, 0, "no newer head yet");
+  // Its head moves on GitHub; the row still says the old head (no feed for an unwatched repo).
+  w.prs.set(9, { ...p, head: sha("a") });
+  await w.tick();
+  assert.equal(w.stops.length, 1, "the live read saw the new head and stopped the run");
+  // It ends as the superseded skip, charged what it spent, never posted.
+  w.results.set(`c-1`, { state: "failed", why: "stopped: its module asked for it to stop", billed_usd: 0.4 });
+  await w.tick();
+  const run = w.engine.runs({ repo: UNWATCHED })[0];
+  assert.deepEqual([run.status, run.why, run.cost_usd], ["skipped", "superseded: a newer head is being reviewed", 0.4]);
 });
 
 test("a one-off of a merged PR runs and posts on a task of its own, closed once settled; one closed unmerged is refused", async () => {
@@ -1085,6 +1127,16 @@ test("a gated repo with no mandatory on_push: a push needs no review of its own,
   assert.equal(w.started.length, 1, "a later push runs nothing");
   assert.equal(w.engine.verdict(REPO, 2, sha("4")).verdict, "pass");
   assert.deepEqual([w.statuses.at(-1).head, w.statuses.at(-1).reason], [sha("4"), "pass"]);
+});
+
+test("a running review whose PR moved to a newer head is stopped, and ends as the superseded skip charged what it spent", async () => {
+  const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST] }] });
+  await opened(w, 2, sha("2"));
+  w.pr(2, sha("3")); await w.tick();
+  assert.ok(w.stops.includes("c-1"), "the run of the old head is told to stop");
+  w.results.set("c-1", { state: "failed", why: "stopped: its module asked for it to stop", billed_usd: 0.7 }); await w.tick();
+  const old = w.db.prepare("SELECT status, why, cost_usd, attempts FROM runs WHERE head = ?").get(sha("2"));
+  assert.deepEqual({ ...old }, { status: "skipped", why: "superseded: a newer head is being reviewed", cost_usd: 0.7, attempts: 1 });
 });
 
 test("no mandatory on_push: a mandatory opening run a push superseded is run again at the newest head; `always` adds no gate", async () => {
