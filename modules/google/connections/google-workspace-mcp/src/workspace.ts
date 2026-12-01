@@ -519,8 +519,13 @@ export class Workspace {
     let at = Math.min(Math.max(0, paragraphCursor), blocks.length);
     let end = at;
     while (end < blocks.length && size(tab(markdown(at, end + 1), true, paragraphsOf(at, end + 1), end + 1)) <= maxChars) end++;
-    if (end === at && at < blocks.length) end = at + 1;
-    return tab(markdown(at, end), end < blocks.length, paragraphsOf(at, end), end);
+    if (end > at) return tab(markdown(at, end), end < blocks.length, paragraphsOf(at, end), end);
+    if (at >= blocks.length) return tab("", false, [], at);
+    // One unit too big for the budget: its text is cut to fit, and the next page starts after it, so the reply never exceeds the budget and paging still moves on.
+    const unit = blocks[at]!;
+    const paras = unit.paragraphs.map((p) => ({ ...p, text: p.text.slice(0, PARAGRAPH_TEXT_CHARS) }));
+    const content = cutText(unit.markdown, maxChars - size(tab("", true, paras, at + 1)));
+    return tab(content, true, paras, at + 1);
   }
 
   /** A spreadsheet's tabs, or a tab-qualified A1 range's formatted values cut after `maxChars` of reply (whole rows), then `truncated` and `next_range`. */
@@ -851,9 +856,23 @@ export function docParagraphs(content: DocsStructural[] = []): { index: number; 
 
 export const paragraphStarts = (content: DocsStructural[] = []): number[] => docParagraphs(content).map((p) => p.index);
 
-/** A tab split into top-level blocks, each with its Markdown and the paragraphs (offsets and text) inside it, so a read pages text and offsets together. */
+/** A tab split into units a read pages on: a paragraph, or one row of a table, each with its Markdown and the paragraphs (offsets and text) inside it, so text and offsets travel together and one huge table does not come back whole. */
 export function docBlocks(content: DocsStructural[] = []): { markdown: string; paragraphs: { index: number; text: string }[] }[] {
-  return content.map((e) => ({ markdown: docsBodyToMarkdown([e]), paragraphs: docParagraphs([e]) }));
+  return content.flatMap((e) =>
+    e.table
+      ? (e.table.tableRows ?? []).map((row) => {
+          const one = { table: { tableRows: [row] } } as DocsStructural;
+          return { markdown: docsBodyToMarkdown([one]), paragraphs: docParagraphs([one]) };
+        })
+      : [{ markdown: docsBodyToMarkdown([e]), paragraphs: docParagraphs([e]) }],
+  );
+}
+
+/** `text` cut to fit `room` characters (never below a stub), with a marker naming how much was left. */
+function cutText(text: string, room: number): string {
+  if (text.length <= room) return text;
+  const cap = Math.max(200, room);
+  return `${text.slice(0, cap)}\n[cut: ${text.length - cap} more chars; this block is too large for one reply]`;
 }
 
 /** Markdown for whole blocks, collapsed the way docsBodyToMarkdown collapses the whole tab. */

@@ -260,4 +260,40 @@ describe("docs_read", () => {
     expect(last.tab.content).toBe("x".repeat(50));
     expect(last.tab.next_paragraph_cursor).toBeUndefined();
   });
+
+  it("cuts a single paragraph too large for one reply and still pages past it, and pages a huge table row by row", async () => {
+    const huge = { startIndex: 1, paragraph: { elements: [{ textRun: { content: `${"y".repeat(20_000)}\n` } }] } };
+    const after = { startIndex: 20_002, paragraph: { elements: [{ textRun: { content: "After\n" } }] } };
+    const table = { startIndex: 20_008, table: { tableRows: Array.from({ length: 3 }, (_, i) => ({ tableCells: [{ content: [{ startIndex: 20_008 + i * 5, paragraph: { elements: [{ textRun: { content: `r${i}\n` } }] } }] }] })) } };
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      return Response.json({ documentId: "D1", title: "Big", revisionId: "R1", tabs: [{ tabProperties: { tabId: "t.0", title: "Tab 1" }, documentTab: { body: { content: [huge, after, table] } } }] });
+    }) as typeof fetch;
+    const w = ws(impl);
+
+    const first = (await w.readDoc("D1")) as unknown as { tab: { content: string; truncated: boolean; paragraphs: { index: number }[]; next_paragraph_cursor?: number } };
+    expect(JSON.stringify(first).length).toBeLessThan(8_000);
+    expect(first.tab.content).toContain("[cut:");
+    expect(first.tab.next_paragraph_cursor).toBe(1);
+    // The offsets after the huge paragraph are reachable: the next page starts at the paragraph after it.
+    const rest = (await w.readDoc("D1", undefined, undefined, first.tab.next_paragraph_cursor!)) as unknown as { tab: { paragraphs: { index: number; text: string }[]; next_paragraph_cursor?: number } };
+    expect(rest.tab.paragraphs.map((p) => p.index)).toEqual([20_002, 20_008, 20_013, 20_018]);
+  });
+
+  it("pages a table row by row, so a table taller than one reply is never cut", async () => {
+    const rows = Array.from({ length: 600 }, (_, i) => ({ tableCells: [{ content: [{ startIndex: 1 + i * 20, paragraph: { elements: [{ textRun: { content: `${"z".repeat(12)}\n` } }] } }] }] }));
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      return Response.json({ documentId: "D1", title: "Table", revisionId: "R1", tabs: [{ tabProperties: { tabId: "t.0", title: "Tab 1" }, documentTab: { body: { content: [{ startIndex: 1, table: { tableRows: rows } }] } } }] });
+    }) as typeof fetch;
+    const w = ws(impl);
+
+    const first = (await w.readDoc("D1")) as unknown as { tab: { content: string; paragraphs: { index: number }[]; next_paragraph_cursor?: number } };
+    expect(JSON.stringify(first).length).toBeLessThan(8_000);
+    expect(first.tab.paragraphs.length).toBeGreaterThan(0);
+    expect(first.tab.paragraphs.length).toBeLessThan(600);
+    expect(first.tab.next_paragraph_cursor).toBe(first.tab.paragraphs.length);
+  });
 });
