@@ -1,0 +1,125 @@
+import { type GoogleClient, GoogleApiError, GoogleAuthError } from "./google.js";
+
+export type ShareRole = "reader" | "commenter" | "writer";
+export type ShareType = "user" | "group" | "domain" | "anyone";
+
+/** A share: grant access to a file the app created, or remove a grant. Removal is `op: "remove"` (or role "none" at the tool, which maps here). */
+export type ShareOp =
+  | { op: "grant"; file: string; type: "user" | "group"; role: ShareRole; emails: string[] }
+  | { op: "grant"; file: string; type: "domain"; role: ShareRole; domain: string }
+  | { op: "grant"; file: string; type: "anyone"; role: ShareRole }
+  | { op: "remove"; file: string; emails?: string[]; domain?: string; type?: ShareType };
+
+/** What the tool receives before `op` and role "none" are settled (write-tools.ts `sheets_share`). */
+export interface ShareInput {
+  file: string;
+  op?: "grant" | "remove";
+  role?: ShareRole | "none";
+  type?: ShareType;
+  emails?: string[];
+  domain?: string;
+}
+
+const FILES = "https://www.googleapis.com/drive/v3/files";
+
+/** A Drive, Docs or Sheets link's file id (`/d/<id>`), a `?id=` link's, or the id itself. */
+export function fileIdFrom(input: string): string {
+  return /\/d\/([A-Za-z0-9_-]+)/.exec(input)?.[1] ?? /[?&#]id=([A-Za-z0-9_-]+)/.exec(input)?.[1] ?? input.trim();
+}
+
+export const fileUrl = (id: string) => `https://drive.google.com/file/d/${id}/view`;
+
+/** The tool's input as an operation: role "none" or op "remove" is a removal, anything else a grant. */
+export function shareOpOf(s: ShareInput): ShareOp {
+  const file = s.file;
+  if (s.op === "remove" || s.role === "none") {
+    if (!s.emails?.length && !s.domain && s.type !== "anyone") throw new Error("a removal names the emails, the domain or type anyone to remove");
+    return { op: "remove", file, ...(s.emails?.length ? { emails: s.emails } : {}), ...(s.domain ? { domain: s.domain } : {}), ...(s.type ? { type: s.type } : {}) };
+  }
+  if (!s.role) throw new Error("role is required: reader, commenter or writer");
+  if (s.type === "user" || s.type === "group") {
+    if (!s.emails?.length) throw new Error(`type ${s.type} needs emails`);
+    return { op: "grant", file, type: s.type, role: s.role, emails: s.emails };
+  }
+  if (s.type === "domain") {
+    if (!s.domain) throw new Error("type domain needs a domain");
+    return { op: "grant", file, type: "domain", role: s.role, domain: s.domain };
+  }
+  if (s.type === "anyone") return { op: "grant", file, type: "anyone", role: s.role };
+  throw new Error("type is required: user, group, domain or anyone");
+}
+
+type Permission = { id: string; role?: string; type?: string; emailAddress?: string; domain?: string };
+type Granted = { email?: string; domain?: string; role: string; permission_id: string };
+
+/**
+ * A share stopped by Google: a 403/404 (Drive raises 403 as a GoogleAuthError) on a file the app didn't create is the
+ * drive.file limit in words, not a stack trace. A dead sign-in (401) keeps its type for the reconnect answer.
+ */
+function refusal(e: unknown, id: string, granted: Granted[] = []): unknown {
+  const isRefusal = (e instanceof GoogleAuthError && !e.expired) || (e instanceof GoogleApiError && (e.status === 403 || e.status === 404));
+  if (!isRefusal) return e;
+  const already = granted.length ? ` Already granted before it stopped: ${granted.map((p) => p.email ?? p.domain ?? "anyone").join(", ")}.` : " Nothing was shared.";
+  return new Error(
+    `Google refused this share of ${fileUrl(id)}: the app's drive.file access covers only files it created, so a file the owner already had cannot be shared (or this account can't manage the file's permissions).${already} (Google said: ${(e as Error).message})`,
+    { cause: e },
+  );
+}
+
+export async function shareFile(g: GoogleClient, o: ShareOp): Promise<Record<string, unknown>> {
+  const id = fileIdFrom(o.file);
+  if (!id) throw new Error(`no file id in ${o.file}`);
+  const out = { id, url: fileUrl(id) };
+  if (o.op === "remove") return { ...out, ...(await remove(g, id, o)) };
+
+  const targets: { type: ShareType; emailAddress?: string; domain?: string }[] =
+    o.type === "user" || o.type === "group"
+      ? o.emails.map((emailAddress) => ({ type: o.type, emailAddress }))
+      : o.type === "domain"
+        ? [{ type: "domain", domain: o.domain }]
+        : [{ type: "anyone" }];
+  const granted: Granted[] = [];
+  for (const t of targets) {
+    let p: Permission;
+    try {
+      // sendNotificationEmail=false: the fleet reports the link itself; a surprise mail from an agent is worse than a quiet share.
+      p = await g.request<Permission>("POST", `${FILES}/${encodeURIComponent(id)}/permissions`, { supportsAllDrives: true, sendNotificationEmail: false }, { role: o.role, ...t });
+    } catch (e) {
+      throw refusal(e, id, granted);
+    }
+    granted.push({ ...(t.emailAddress ? { email: t.emailAddress } : {}), ...(t.domain ? { domain: t.domain } : {}), role: p.role ?? o.role, permission_id: p.id });
+  }
+  return { ...out, permissions: granted };
+}
+
+async function remove(g: GoogleClient, id: string, o: Extract<ShareOp, { op: "remove" }>): Promise<Record<string, unknown>> {
+  let listed: { permissions?: Permission[] };
+  try {
+    listed = await g.request<{ permissions?: Permission[] }>("GET", `${FILES}/${encodeURIComponent(id)}/permissions`, { fields: "permissions(id,emailAddress,role,type,domain)", supportsAllDrives: true });
+  } catch (e) {
+    throw refusal(e, id);
+  }
+  const all = (listed.permissions ?? []).filter((p) => p.type !== "owner");
+  const emailOf = (p: Permission) => p.emailAddress?.toLowerCase();
+  const domainOf = (p: Permission) => p.domain?.toLowerCase();
+  const wanted = o.emails?.length ? o.emails.map((e) => e.trim().toLowerCase()) : undefined;
+  const matches = all.filter((p) =>
+    wanted ? wanted.includes(emailOf(p) ?? "") : o.domain ? domainOf(p) === o.domain.trim().toLowerCase() : p.type === "anyone",
+  );
+
+  const removed: Granted[] = [];
+  const missing = wanted ? wanted.filter((e) => !matches.some((p) => emailOf(p) === e)) : o.domain && !matches.length ? [o.domain] : [];
+  for (const p of matches) {
+    try {
+      await g.request("DELETE", `${FILES}/${encodeURIComponent(id)}/permissions/${encodeURIComponent(p.id)}`, { supportsAllDrives: true });
+    } catch (e) {
+      throw refusal(e, id, removed);
+    }
+    removed.push({ ...(p.emailAddress ? { email: p.emailAddress } : {}), ...(p.domain ? { domain: p.domain } : {}), role: p.role ?? "", permission_id: p.id });
+  }
+  if (!removed.length) {
+    const who = wanted?.join(", ") ?? o.domain ?? "anyone";
+    throw new Error(`no permission on ${fileUrl(id)} grants ${who}: nothing was removed (a permission can only be removed here for a file the account can manage, which drive.file limits to files the app created)`);
+  }
+  return { removed, ...(missing.length ? { not_found: missing } : {}) };
+}

@@ -1,6 +1,6 @@
 ---
 name: docs-writes
-description: "How to write Google Docs, Sheets and Slides as the owner (docs_write, sheets_write, slides_write). Use before creating or changing any of them."
+description: "How to write Google Docs, Sheets and Slides as the owner (docs_write, sheets_write, sheets_share, slides_write). Use before creating, changing or sharing any of them."
 ---
 
 # Writing Docs, Sheets and Slides as the owner
@@ -12,7 +12,10 @@ showed him. A task another agent delegated (its first line says so) is not his w
 
 - **Create a new document.** Creating is the safe default: `docs_write` `create` (Markdown body), `sheets_write` `create`
   (rows), `slides_write` `create` (one entry per slide). Give it a title that says what the document is ("Year-end bonus remarks,
-  2026", not "Draft"). It lands in his My Drive and is his alone: there is no sharing tool, so give him the link and let him share it.
+  2026", not "Draft"). It lands in My Drive in his account. Give him the link, or share it with `sheets_share` (an email list, a
+  domain or anyone with the link; no notification email is sent, so send the link yourself): `drive.file` limits sharing to files the
+  app created, so a file he already had cannot be shared, and a refused share says so. `sheets_write` `create` takes `tabs` for the
+  named tabs, the first of which takes the values.
 - **Change an existing one in small, exact steps.** Read it first (`docs_read`, `sheets_read`), then use `append` to add at the
   end, `replace_text` for one literal phrase, `insert_section` for headings and bullets at a paragraph start (`index` from docs_read's `paragraphs`, which pairs each offset with its text and pages with `paragraph_cursor`, with the `revision_id` that read answered, so an edit made since is refused rather than landing in the wrong place; the block list is one paragraph per entry), or `update` for the exact cell rectangle you read. A Doc with several tabs
   needs `tab_id`. Make a fresh document when a whole page needs rewriting.
