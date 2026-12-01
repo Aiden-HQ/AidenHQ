@@ -881,7 +881,7 @@ export async function staleFollowups(d: { kernel: KernelClient; kv: Pick<Kv, "ge
 }
 
 /** The owner-triage recheck's bounds (skill owner-triage, "The recheck pass"): each run takes this many open owner tasks, each untouched this long. */
-export const RECHECK = { batch: 20, untouchedMs: 2 * DAY_MS, pages: 20, prReadsMs: 90_000 } as const;
+export const RECHECK = { batch: 20, untouchedMs: 2 * DAY_MS, pages: 20, prReadsMs: 90_000, resolves: 8, resolvesMs: 120_000 } as const;
 const RECHECKED = "owner_rechecked";
 const NOT_ASKS = new Set(["report", "daily-brief", "chat", "settings-change", "recurring"]);
 const PR_LINK = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/g;
@@ -940,6 +940,29 @@ async function prState(kernel: KernelClient, repo: string, number: number) {
   };
 }
 
+/** What the recheck pass can open a row by: the identifier it emits, else the internal id. A retired workspace prefix (the board
+ * moved `WOR` to `POL`; the row kept the old one) makes the identifier's read answer 404, so the internal id is tried, and a row
+ * that resolves by neither is dropped instead of being returned and counted every cycle. A read that fails for any other reason
+ * (timeout, 5xx, network) is no evidence the row is gone: it stays. Past the shared deadline an unread row stays too, so a slow
+ * code host costs the slice's order, never the pass. */
+type Resolution = "ok" | "not-found" | "unread";
+async function resolvable(kernel: KernelClient, i: IssueRow, deadline: number): Promise<string | undefined> {
+  const readRef = async (ref: string): Promise<Resolution> => {
+    if (Date.now() > deadline) return "unread";
+    try {
+      const row = await kernel.read(`/api/issues/${encodeURIComponent(ref)}`);
+      return row ? "ok" : "not-found";
+    } catch (e) {
+      // The kernel's own refusal carries `status`; a definitive 404 is the one answer that says the reference is gone.
+      return (e as { status?: number } | null)?.status === 404 ? "not-found" : "unread";
+    }
+  };
+  if (!i.identifier) return i.id;
+  const byIdentifier = await readRef(i.identifier);
+  if (byIdentifier !== "not-found") return i.identifier;
+  return (await readRef(i.id)) === "not-found" ? undefined : i.id;
+}
+
 /**
  * The recheck batch (`owner_tasks_recheck`): up to 20 open owner tasks untouched for 48 hours, least recently checked first,
  * stamped as checked now. Each carries the PRs it links with their state; `close` is set when the PR on the `PR:` line an
@@ -963,16 +986,28 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
   }
   let checked: Record<string, string> = {};
   try { checked = JSON.parse(d.kv.get(RECHECKED) ?? "{}"); } catch { /* a fresh record */ }
-  const picked = pickRecheck([...new Map(open.map((i) => [i.id, i])).values()], checked, t);
+  const unique = [...new Map(open.map((i) => [i.id, i])).values()];
+  // Every open owner task due for a recheck, whether or not it still opens: the `checked` pruning keeps all open rows' history.
+  const candidates = pickRecheck(unique, {}, t, Infinity);
+  const refOf = new Map<string, string>();
+  // Resolved a few at a time under one deadline: a slow task cannot hold up the rest, and the pass returns its slice in time.
+  const resolvesBy = Date.now() + RECHECK.resolvesMs;
+  for (let at = 0; at < candidates.length; at += RECHECK.resolves) {
+    const slice = candidates.slice(at, at + RECHECK.resolves);
+    const refs = await Promise.all(slice.map((i) => resolvable(d.kernel, i, resolvesBy)));
+    slice.forEach((i, n) => { if (refs[n]) refOf.set(i.id, refs[n]!); });
+  }
+  // `picked` and `due` cover the rows that resolve only: a retired row is not offered, and it keeps no slot from the next due one.
+  const picked = pickRecheck(unique.filter((i) => refOf.has(i.id)), checked, t).map((row) => ({ row, ref: refOf.get(row.id)! }));
   const ids = new Set(open.map((i) => i.id));
   // Closed tasks leave the record; the picked ones are stamped now, so the next run takes the next slice.
-  checked = Object.fromEntries([...Object.entries(checked).filter(([id]) => ids.has(id)), ...picked.map((i) => [i.id, new Date(t).toISOString()])]);
+  checked = Object.fromEntries([...Object.entries(checked).filter(([id]) => ids.has(id)), ...picked.map((i) => [i.row.id, new Date(t).toISOString()])]);
   d.kv.set(RECHECKED, JSON.stringify(checked));
   // Each task's last reopen (task_get's `reopened_at`): without it no merge is decisive, as it may predate the owner's reopen.
-  const states = picked.length ? ((await d.kernel.call("GET", `/v1/tasks/state?ids=${picked.map((i) => i.id).join(",")}`).catch(() => undefined))?.tasks as { task: string; reopened_at?: string }[] | undefined) : [];
+  const states = picked.length ? ((await d.kernel.call("GET", `/v1/tasks/state?ids=${picked.map((p) => p.row.id).join(",")}`).catch(() => undefined))?.tasks as { task: string; reopened_at?: string }[] | undefined) : [];
   const tasks = [];
   const deadline = Date.now() + RECHECK.prReadsMs;
-  for (const i of picked) {
+  for (const { row: i, ref } of picked) {
     const full = (await d.kernel.read(`/api/issues/${encodeURIComponent(i.id)}`).catch(() => i)) as IssueRow & { description?: string | null };
     // The `PR:` line's PR first, then the other links: three PR reads a task at most. Only the task's own description (before
     // the first merged section) can be decisive: a merged task's `PR:` line is context, never this task's ask.
@@ -1005,12 +1040,12 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
     // A close the owner reopened the task after is stale evidence: only one at or after the ask withdraws it.
     const withdrawn = state && own && !merged && !reviewed && own.state === "closed" && own.closed_at && (!asked || Date.parse(own.closed_at) >= Date.parse(asked)) ? own : undefined;
     tasks.push({
-      task: i.identifier ?? i.id, title: String(i.title ?? "").slice(0, 120), status: i.status,
+      task: ref, title: String(i.title ?? "").slice(0, 120), status: i.status,
       idle_days: Math.floor(age(i.updatedAt, t) / DAY_MS), filed_by: i.createdByAgentId ? "agent" : "user",
       ...(reopened ? { reopened_at: reopened } : {}), ...(prs.length ? { prs } : {}),
       ...(reviewed ? { close: `${own!.pr} reviewed by the owner at ${reviewed.at} (${reviewed.state})` } : merged ? { close: `${merged.pr} merged ${merged.merged_at}` } : {}),
       ...(withdrawn ? { cancel: `${withdrawn.pr} was closed without merging at ${withdrawn.closed_at}` } : {}),
     });
   }
-  return { tasks, due: pickRecheck(open, {}, t, Infinity).length };
+  return { tasks, due: refOf.size };
 }

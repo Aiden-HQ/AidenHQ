@@ -683,7 +683,7 @@ test("the owner-task recheck rotates through the backlog and never offers a merg
     { ...owned("6", 60), labels: [{ name: "report" }] },
   ];
   const kernel = {
-    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? issues : issues.find((i) => p === `/api/issues/${i.id}`)),
+    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? issues : issues.find((i) => p === `/api/issues/${i.id}` || p === `/api/issues/${encodeURIComponent(i.identifier ?? "")}`)),
     call: async (method, p, body) => {
       if (p.startsWith("/v1/tasks/state")) return { tasks: [{ task: "1", reopened_at: ago(50) }, { task: "2", reopened_at: ago(20) }] };
       if (p === "/v1/codehost/read") return { repository: { pullRequest: { state: "MERGED", mergedAt: ago(body.number === 1 ? 30 : 40) } } };
@@ -712,7 +712,7 @@ test("the owner-task recheck never closes on a PR line a merged task left in the
     { id: "9", identifier: "WOR-9", title: "Review the PR", status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", updatedAt: ago(100), description: `Ask\n\n${seg(9)}\n\n## Merged from WOR-90: other\n\n${seg(90)}` },
   ];
   const kernel = {
-    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? issues : issues.find((i) => p === `/api/issues/${i.id}`)),
+    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? issues : issues.find((i) => p === `/api/issues/${i.id}` || p === `/api/issues/${encodeURIComponent(i.identifier ?? "")}`)),
     call: async (_method, p, body) => {
       if (p.startsWith("/v1/tasks/state")) return { tasks: issues.map((i) => ({ task: i.id })) };
       if (p === "/v1/codehost/read") return { repository: { pullRequest: { state: "MERGED", mergedAt: ago(30) } } };
@@ -743,7 +743,7 @@ test("the owner-task recheck closes a review-request task on the owner's review,
     4: { state: "CLOSED", closedAt: ago(2), reviews: { nodes: [] } }, // closed without merging, after the ask
   };
   const kernel = {
-    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? issues : issues.find((i) => p === `/api/issues/${i.id}`)),
+    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? issues : issues.find((i) => p === `/api/issues/${i.id}` || p === `/api/issues/${encodeURIComponent(i.identifier ?? "")}`)),
     call: async (_method, p, body) => {
       if (p.startsWith("/v1/tasks/state")) return { tasks: [{ task: "1", reopened_at: ago(48) }, { task: "2", reopened_at: ago(48) }, { task: "3" }, { task: "4" }] };
       if (p === "/v1/codehost/read") {
@@ -795,7 +795,7 @@ test("the owner-task recheck closes an approve ask only on the owner's approval,
     15: [{ author: { login: "owner1" }, state: "COMMENTED", submittedAt: ago(5) }],
   };
   const kernel = {
-    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? issues : issues.find((i) => p === `/api/issues/${i.id}`)),
+    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? issues : issues.find((i) => p === `/api/issues/${i.id}` || p === `/api/issues/${encodeURIComponent(i.identifier ?? "")}`)),
     call: async (_method, p, body) => {
       if (p.startsWith("/v1/tasks/state")) return { tasks: issues.map((i) => ({ task: i.id })) };
       if (p === "/v1/codehost/read") return { repository: { self: "owner1", pullRequest: { state: "OPEN", mergedAt: null, reviews: { nodes: nodes[body.number] } } } };
@@ -867,4 +867,53 @@ test("the owner-task recheck does not cancel a reopened review task on a PR that
   const row = recheck.tasks.find((t) => t.task === "WOR-6")!;
   assert.equal(row.cancel, undefined, "the close predates the owner's reopen");
   assert.equal(row.close, undefined);
+});
+
+// A task whose identifier still carries a retired workspace prefix (the board moved `WOR` to `POL`) answers 404 by that name: the
+// recheck reads it by its internal id instead, so it is returned (by that id, which task_get can then open) and still counted; one
+// that resolves by neither is dropped from both `tasks` and `due` rather than inflating the count every cycle.
+test("the owner-task recheck drops a due row that resolves by neither identifier nor id, and reads a retired prefix by its id", async () => {
+  const row = (id, identifier) => ({ id, identifier, title: `Task ${id}`, status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", updatedAt: ago(100), description: "Ask" });
+  const retired = row("17", "WOR-17"); // its identifier 404s, its id opens
+  const gone = row("18", "WOR-18"); // neither opens
+  const current = row("19", "POL-19");
+  const issues = [retired, gone, current];
+  const readable = new Map([["19", current], ["17", retired], ["POL-19", current]]);
+  const kernel = {
+    read: async (p) => {
+      if (p === "/api/companies") return [{ id: "c1" }];
+      if (p.startsWith("/api/companies/c1/issues")) return issues;
+      const ref = decodeURIComponent(p.replace("/api/issues/", ""));
+      const hit = readable.get(ref);
+      if (hit) return hit;
+      throw Object.assign(new Error(`not found: ${ref}`), { status: 404 });
+    },
+    call: async (_method, p) => (p.startsWith("/v1/tasks/state") ? { tasks: [] } : { repository: { pullRequest: { state: "OPEN", mergedAt: null } } }),
+  };
+  const recheck = await ownerRecheck({ kernel, kv: kvOf(), now: () => NOW });
+  assert.deepEqual(recheck.tasks.map((t) => t.task), ["17", "POL-19"], "the retired-prefix row comes back by its internal id, the row that resolves by neither is omitted");
+  assert.equal(recheck.tasks.find((t) => t.task === "WOR-17" || t.task === "18"), undefined);
+  assert.equal(recheck.due, 2, "only rows that resolve are counted");
+});
+
+// A resolution read that fails for anything but a definitive not-found is no evidence the row is gone: it stays, by the reference
+// the pass emits today.
+test("the owner-task recheck keeps a due row when its resolution read fails transiently", async () => {
+  const issues = [
+    { id: "21", identifier: "WOR-21", title: "Task 21", status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", updatedAt: ago(100), description: "Ask" },
+    { id: "22", identifier: "WOR-22", title: "Task 22", status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", updatedAt: ago(100), description: "Ask" },
+  ];
+  const kernel = {
+    read: async (p) => {
+      if (p === "/api/companies") return [{ id: "c1" }];
+      if (p.startsWith("/api/companies/c1/issues")) return issues;
+      if (p.includes("WOR-21")) throw Object.assign(new Error("timeout"), { status: 504 });
+      if (p.includes("22")) throw new Error("network error");
+      throw Object.assign(new Error("not found"), { status: 404 });
+    },
+    call: async (_method, p) => (p.startsWith("/v1/tasks/state") ? { tasks: [] } : { repository: { pullRequest: { state: "OPEN", mergedAt: null } } }),
+  };
+  const recheck = await ownerRecheck({ kernel, kv: kvOf(), now: () => NOW });
+  assert.deepEqual(recheck.tasks.map((t) => t.task), ["WOR-21", "WOR-22"], "a 500 or a network error leaves both rows eligible");
+  assert.equal(recheck.due, 2, "the transient failures are not counted out");
 });
