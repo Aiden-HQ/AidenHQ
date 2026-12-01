@@ -1,5 +1,5 @@
 name: google
-description: "Google Workspace: Gmail, Calendar, Drive, Docs and Sheets (reads), plus calendar changes, Gmail drafts, sends and labels, and Docs, Sheets and Slides edits as you, each reviewed first."
+description: "Google Workspace: Gmail, Calendar, Drive, Docs and Sheets (reads), plus calendar changes, Gmail drafts, sends and labels, Drive file uploads, and Docs, Sheets and Slides edits as you, each reviewed first."
 requires:
   - warehouse # its source schema lives in the shared warehouse
   - board # its guided setup
@@ -13,7 +13,7 @@ contributes:
   board.setup_flows:
     - order: 40
       title: Google
-      why: "Aiden reads your calendar, Drive and Gmail to brief you; agents can change your calendar, send email and edit Docs, Sheets and Slides as you, reviewed first."
+      why: "Aiden reads your calendar, Drive and Gmail to brief you; agents can change your calendar, send email, upload files to your Drive and edit Docs, Sheets and Slides as you, reviewed first."
       effort: "about 5 minutes, in the Google Cloud console"
       secrets: [google_client_id, google_client_secret]
       connect_url: /google/connect
@@ -88,7 +88,7 @@ contributes:
 connections:
   google_workspace:
     setup: "Follow the steps at #/setup/google on the board (one Desktop-app client per Workspace), then press Connect Google (from the board's loopback address, http://127.0.0.1:3121, or paste the redirected address back). By hand: `scripts/google-auth.sh <client.json>` once per account (`--email`, `--primary`)."
-    guide: "Google Drive, Docs, Sheets, Calendar and Gmail directly: a document's full current text, a spreadsheet's tabs and cell ranges, events, threads; and, when granted, calendar changes, Gmail drafts, sends and labels, Docs, Sheets and Slides edits as the owner, and shares of files the app created. Glean finds Drive documents faster; read them here when you need the exact current text."
+    guide: "Google Drive, Docs, Sheets, Calendar and Gmail directly: a document's full current text, a spreadsheet's tabs and cell ranges, events, threads; and, when granted, calendar changes, Gmail drafts, sends and labels, uploads of a file's bytes to Drive (converted by Google to a Doc or kept as they are), Docs, Sheets and Slides edits as the owner, and shares of files the app created. Glean finds Drive documents faster; read them here when you need the exact current text."
     url: http://google-workspace-mcp:8081/mcp
     auth: google_service_key
     tools:
@@ -96,7 +96,7 @@ connections:
       write: []
       # Writes act as the owner on one account (`account`, default the primary): destructive, so only a grant naming one reaches it and every call is a record the AI reviewer decides first (floor 1),
       # except gmail_label: upkeep of the owner's own existing labels (checked in code), which runs at once (Tier 0). Rules for agents: skills calendar-changes, gmail-writes, docs-writes.
-      destructive: [ calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond, gmail_draft, gmail_send, gmail_label, docs_write, sheets_write, slides_write, sheets_share ]
+      destructive: [ calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond, gmail_draft, gmail_send, gmail_label, docs_write, drive_create_file, sheets_write, slides_write, sheets_share ]
       unreviewed: [ gmail_label ]
       # gmail_send is the AI reviewer's by default; the owner's setting google_send_needs_owner makes every send wait for the owner's approval card instead.
       owner: { gmail_send: "${settings.google_send_needs_owner}" }

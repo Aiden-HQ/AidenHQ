@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { type GoogleClient, GoogleApiError, GoogleAuthError } from "./google.js";
 import { blocksOf, conflictWith } from "./find-times.js";
-import { type DocsOp, docsWrite, type SheetsOp, SHEETS, sheetIdFrom, sheetsWrite, type SlidesOp, slidesWrite } from "./docs-writes.js";
+import { type DocsOp, docsWrite, type DriveCreateOp, driveCreateFile, type SheetsOp, SHEETS, sheetIdFrom, sheetsWrite, type SlidesOp, slidesWrite } from "./docs-writes.js";
 import { type ShareOp, shareFile } from "./share-writes.js";
 import { dateIn, instantIn, renderInZone, wallInstant, zoneOrUtc } from "./zones.js";
 
@@ -615,6 +615,10 @@ export class Workspace {
 
   docsWrite(op: DocsOp) {
     return docsWrite(this.g, op);
+  }
+
+  driveCreateFile(op: DriveCreateOp) {
+    return driveCreateFile(this.g, op);
   }
 
   sheetsWrite(op: SheetsOp) {

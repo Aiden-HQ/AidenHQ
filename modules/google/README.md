@@ -24,19 +24,21 @@ The `google_workspace` connection. Read: `calendar_list_events`, `calendar_searc
 Write, as you on one account (`account`, default the primary), granted only by name: `calendar_create_event`,
 `calendar_update_event`, `calendar_delete_event`, `calendar_respond`, `gmail_draft` and `gmail_send`, each a record the
 AI reviewer decides first; and `gmail_label` (your own existing labels only, never system ones), which runs at once.
-Docs, Sheets and Slides writes, each a record the AI reviewer decides first, each with a strict `op`:
+Docs, Sheets and Slides writes, each a record the AI reviewer decides first, `docs_write`, `sheets_write` and `slides_write` each with a strict `op`:
 `docs_write` (`create` a Doc from Markdown in My Drive; `append` text to the end of a tab; `replace_text` a literal phrase in a
 tab, answering how many were changed; `insert_section` adds headings, paragraphs and bullet items, empty bullets included, at a paragraph start `docs_read` lists, bound to the revision it answered), `sheets_write` (`create` with optional rows; `update` an exact cell rectangle;
 `append` rows after a table; values are typed literals stored as given, never run as formulas; `create` also takes `tabs`, the named tabs made in the
 same call, and the first one takes the values) and `slides_write` (`create` a deck or
-`append` slides, one Title and body slide per entry). New files land in My Drive; `sheets_share` grants access to one (an email list,
+`append` slides, one Title and body slide per entry). `drive_create_file` uploads a file's bytes as they are
+(`name`, `content` base64, the source `mime_type`; `convert` true, the default, has Google's importer make it a native Doc, false keeps the source type) — Word
+revision marks survive only as far as that importer keeps them. New files land in My Drive; `sheets_share` grants access to one (an email list,
 a domain or anyone with the link, one Drive permission each, with no notification email) and removes it again, within the `drive.file` limit:
-only a file the app created can be shared, not a file the owner already had. Edits reach any file the connected account can edit. They have no folder, whole-document replace, rich-formatting or comment options.
+only a file the app created can be shared, not a file the owner already had. Edits reach any file the connected account can edit. They have no whole-document replace, rich-formatting or comment options.
 `calendar_free_busy` returns people's busy blocks, hours and working locations, and `calendar_check_times` verifies candidate times you composed (the owner's conflicts, each person's status and hours-tier). `calendar_find_times` proposes ranked meeting slots (`required` people must be free, `optional` ones only raise `optional_free`; `owner_hours` strict/stretch/any, `movable_event_ids`, `weeks`, `days`, `preferred`) from your working hours, buffers, notice and call windows, in the zone
 you are in each day (flights, stays and working locations you organised or accepted move it, when they carry their own time zone). Creates refuse a time another
 event holds and make one event per `request_key` on a retry; moves are refused when the event changed since it was read.
 Agents that hold them list the skills `google.calendar-changes`, `google.gmail-writes` and `google.docs-writes`. Scopes: `calendar.events`,
-`drive.readonly` (also what `sheets_read` uses), `gmail.modify`, `documents`, `spreadsheets` and `presentations` (the Docs, Sheets and Slides writes), `drive.file` (creating a Doc through Drive), and `calendar.events.freebusy`, which lets `calendar_find_times` read colleagues'
+`drive.readonly` (also what `sheets_read` uses), `gmail.modify`, `documents`, `spreadsheets` and `presentations` (the Docs, Sheets and Slides writes), `drive.file` (creating a Doc or uploading a file through Drive), and `calendar.events.freebusy`, which lets `calendar_find_times` read colleagues'
 free/busy (Workspace shows it by default). An account connected before it keeps working: the tool answers from your own
 calendar (`not_granted`) and Settings, Connections offers "Reconnect to see colleagues' calendars". Anyone whose calendar
 the tool cannot see (an external person) is skipped, never an error; `attendees_local` (zone and hours, as the caller knows them) ranks slots into core hours, then stretch hours; you may be offered `stretch_hours` beyond your working hours, never further. A colleague with a zone and no hours given gets theirs inferred from their last 28 days of free/busy (at least 8 busy days and a span of 4 to 14 hours, else the defaults), kept 7 days per account; `attendees[].hours.source` says `given`, `inferred` or `default`. An account connected before these writes existed keeps reading; Settings, Connections asks you

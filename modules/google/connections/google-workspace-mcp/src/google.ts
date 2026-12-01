@@ -109,18 +109,27 @@ export class GoogleClient {
   }
 
   upload<T>(url: string, params: Record<string, string | number | boolean | undefined>, metadata: unknown, media: string, mediaType: string): Promise<T> {
+    return this.uploadBytes<T>(url, params, metadata, Buffer.from(media, "utf8"), mediaType, "utf8");
+  }
+
+  /** A multipart/related upload of raw bytes: no charset on the media part (it would corrupt binary), parts joined by exact CRLFs. */
+  uploadBytes<T>(url: string, params: Record<string, string | number | boolean | undefined>, metadata: unknown, media: Uint8Array, mediaType: string, charset?: string): Promise<T> {
     const boundary = `aidenhq-${randomUUID()}`;
-    const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\nContent-Type: ${mediaType}; charset=UTF-8\r\n\r\n${media}\r\n--${boundary}--`;
+    const body = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\nContent-Type: ${mediaType}${charset ? `; charset=${charset}` : ""}\r\n\r\n`, "utf8"),
+      Buffer.from(media),
+      Buffer.from(`\r\n--${boundary}--`, "utf8"),
+    ]);
     return this.send<T>("POST", url, params, { "content-type": `multipart/related; boundary=${boundary}` }, body);
   }
 
-  private async send<T>(method: string, url: string, params: Record<string, string | number | boolean | undefined>, headers: Record<string, string>, body?: string, ifMatch?: string): Promise<T> {
+  private async send<T>(method: string, url: string, params: Record<string, string | number | boolean | undefined>, headers: Record<string, string>, body?: string | Uint8Array, ifMatch?: string): Promise<T> {
     const u = new URL(url);
     for (const [k, v] of Object.entries(params)) if (v !== undefined) u.searchParams.set(k, String(v));
     const res = await this.fetchImpl(u, {
       method,
       headers: { authorization: `Bearer ${await this.token()}`, ...headers, ...(ifMatch ? { "if-match": ifMatch } : {}) },
-      ...(body !== undefined ? { body } : {}),
+      ...(body !== undefined ? { body: typeof body === "string" ? body : new Uint8Array(body) } : {}),
       signal: AbortSignal.timeout(30_000),
     });
     if (res.status === 401 || res.status === 403) {
