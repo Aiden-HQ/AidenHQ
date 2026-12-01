@@ -13,7 +13,7 @@ contributes:
   board.setup_flows:
     - order: 40
       title: Google
-      why: "Aiden reads your calendar, Drive and Gmail to brief you; agents can change your calendar, send email, upload files to your Drive and edit Docs, Sheets and Slides as you, reviewed first."
+      why: "Aiden reads your calendar, Drive and Gmail; agents can change your calendar, send email, upload Drive files and edit Docs, Sheets and Slides, reviewed first."
       effort: "about 5 minutes, in the Google Cloud console"
       secrets: [google_client_id, google_client_secret]
       connect_url: /google/connect
