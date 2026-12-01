@@ -117,7 +117,8 @@ const ERRORISH = /error|fail|fatal|exception|panic|cannot|can't|unable|denied|re
 export function firstError(logPath: string): string {
   let head = "";
   try { head = readFrom(logPath, 0, 256 * 1024).toString("utf8"); } catch { return ""; }
-  const line = diagnostics(head).find((l) => !WARNING.test(l) && ERRORISH.test(l));
+  // The head first (an engine that fails to start says so there); a long run's own final diagnostic is at the end.
+  const line = [head, logTail(logPath)].flatMap((t) => diagnostics(t)).find((l) => !WARNING.test(l) && ERRORISH.test(l));
   return line ? clip(redact(line), 300) : "";
 }
 /**

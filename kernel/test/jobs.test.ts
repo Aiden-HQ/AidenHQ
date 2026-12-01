@@ -417,6 +417,12 @@ test("a warning line is never the failure reason", () => {
   assert.equal(firstError(log), "Error: model not found");
 });
 
+test("a long run's failure line at the end of its log is the reason", () => {
+  const log = join(mkdtempSync(join(tmpdir(), "first-error-")), "job.log");
+  writeFileSync(log, `${'{"type":"item.completed"}\n'.repeat(20_000)}codex failed: unexpected status 402 Payment Required\n`);
+  assert.equal(firstError(log), "codex failed: unexpected status 402 Payment Required");
+});
+
 // A session turn's reply is queued unless the job commented on its own task during that turn (the control plane's
 // task.commented fact, by job id): adjacent turns are told apart, a comment on another task doesn't count, nor does one never
 // written (a pending comment records no fact).
