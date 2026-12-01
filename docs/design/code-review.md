@@ -187,7 +187,7 @@ retries by itself a minute later (a mandatory one up to three times, any other o
 failed before it got a computer spent nothing. A run's model calls count against the install's spend limit like any call (the
 gateway's 402 past it: the run waits 30 minutes, its attempt not counted, and a mandatory run waiting on it shows "install spend
 limit reached" in the verdict); a run whose PR moved on or closed while it ran is
-superseded and never posts (one that merged while it ran still posts; one closed unmerged does not). A skip is a run too, acknowledged once per PR and reason, never
+superseded and never posts (one that merged while it ran still posts; one closed unmerged does not). A running review whose open PR has a newer head is stopped on the next tick (`POST /v1/checks/:check/stop` kills its box) rather than paid for to its end; it ends as the superseded skip, charged what it spent. A skip is a run too, acknowledged once per PR and reason, never
 silent: draft, fork, closed, stopped, superseded.
 
 Commands in a PR comment (`service/src/commands.ts`): a comment whose first word is `aiden` (an `@` before it is accepted, never

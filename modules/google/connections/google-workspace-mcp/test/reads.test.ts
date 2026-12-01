@@ -281,6 +281,33 @@ describe("docs_read", () => {
     expect(rest.tab.paragraphs.map((p) => p.index)).toEqual([20_002, 20_008, 20_013, 20_018]);
   });
 
+  it("falls back to the Drive export when the Docs API is disabled, and pages it on paragraph_cursor so the whole text is reachable", async () => {
+    const original = Array.from({ length: 400 }, (_, i) => `Line ${i}: ${"z".repeat(40)}\n`).join("");
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if (url.hostname === "docs.googleapis.com") return new Response("Docs API has not been used in project 1 before or it is disabled.", { status: 403 });
+      if (url.pathname === "/drive/v3/files/D1") return Response.json({ id: "D1", name: "Plan", mimeType: "application/vnd.google-apps.document" });
+      return new Response(original);
+    }) as typeof fetch;
+    const w = ws(impl);
+
+    let cursor: number | undefined = 0;
+    let text = "";
+    for (;;) {
+      const r = (await w.readDoc("D1", undefined, 3_000, cursor)) as { tab: { content: string; truncated: boolean; next_paragraph_cursor?: number } };
+      expect(JSON.stringify(r).length).toBeLessThan(8_000);
+      text += r.tab.content;
+      if (!r.tab.truncated) {
+        expect(r.tab.next_paragraph_cursor).toBeUndefined();
+        break;
+      }
+      expect(r.tab.next_paragraph_cursor).toBeGreaterThan(cursor!);
+      cursor = r.tab.next_paragraph_cursor;
+    }
+    expect(text).toBe(original);
+  });
+
   it("pages a table row by row, so a table taller than one reply is never cut", async () => {
     const rows = Array.from({ length: 600 }, (_, i) => ({ tableCells: [{ content: [{ startIndex: 1 + i * 20, paragraph: { elements: [{ textRun: { content: `${"z".repeat(12)}\n` } }] } }] }] }));
     const impl = (async (input: string | URL) => {
@@ -295,5 +322,142 @@ describe("docs_read", () => {
     expect(first.tab.paragraphs.length).toBeGreaterThan(0);
     expect(first.tab.paragraphs.length).toBeLessThan(600);
     expect(first.tab.next_paragraph_cursor).toBe(first.tab.paragraphs.length);
+  });
+});
+
+describe("drive_read_file", () => {
+  it("pages a text file larger than one page: every page under 8,000 characters, and the pages concatenated are the whole text", async () => {
+    // A long document whose characters are cheap to check: each row is numbered, so a lost or doubled middle is visible.
+    const original = Array.from({ length: 1_200 }, (_, i) => `Paragraph ${i}: ${"abcdefghij".repeat(6)}\n`).join("");
+    expect(original.length).toBeGreaterThan(60_000);
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if (!url.searchParams.has("alt")) return Response.json({ id: "F1", name: "Long.txt", mimeType: "text/plain" });
+      return new Response(original, { headers: { "content-type": "text/plain" } });
+    }) as typeof fetch;
+    const w = ws(impl);
+
+    let offset = 0;
+    let pages = 0;
+    let text = "";
+    for (;;) {
+      const r = (await w.readFile("F1", 7_000, offset)) as { file: { name: string }; text: string; truncated: boolean; next_offset?: number };
+      pages++;
+      // The engine drops a long reply's middle, so no page may reach it.
+      expect(JSON.stringify(r).length).toBeLessThan(8_000);
+      expect(r.file.name).toBe("Long.txt");
+      text += r.text;
+      if (!r.truncated) {
+        expect(r.next_offset).toBeUndefined();
+        break;
+      }
+      // A cut page names where the next one starts, ahead of this one; concatenating the pages reaches the end.
+      expect(typeof r.next_offset).toBe("number");
+      expect(r.next_offset!).toBeGreaterThan(offset);
+      offset = r.next_offset!;
+    }
+    expect(pages).toBeGreaterThan(1);
+    expect(text).toBe(original);
+  });
+
+  it("never splits a character or a surrogate pair across pages, so the pages still rebuild the text exactly", async () => {
+    const original = "a😀b".repeat(3_000);
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if (!url.searchParams.has("alt")) return Response.json({ id: "F2", name: "Emoji.txt", mimeType: "text/plain" });
+      return new Response(original);
+    }) as typeof fetch;
+    const w = ws(impl);
+    for (const size of [7, 1]) {
+      let offset = 0;
+      let text = "";
+      for (let pages = 0; ; pages++) {
+        // A page too small for one character still moves on: one pair is two units, so a page never repeats.
+        expect(pages).toBeLessThan(20_000);
+        const r = (await w.readFile("F2", size, offset)) as { text: string; truncated: boolean; next_offset?: number };
+        text += r.text;
+        if (!r.truncated) break;
+        expect(r.next_offset!).toBeGreaterThan(offset);
+        offset = r.next_offset!;
+      }
+      expect(text).toBe(original);
+    }
+  });
+});
+
+describe("drive_read_file: a continuation is bound to one revision", () => {
+  /** A text file whose `version` the test moves: the pages of a document edited mid-read would otherwise mix revisions. */
+  function pagedFile(original: string) {
+    const state = { version: "V1" };
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if (!url.searchParams.has("alt")) return Response.json({ id: "F3", name: "Long.txt", mimeType: "text/plain", version: state.version, modifiedTime: "2026-11-24T10:00:00Z" });
+      return new Response(original);
+    }) as typeof fetch;
+    return { w: ws(impl), state };
+  }
+
+  it("pages a file whose revision did not move, and concatenates to the whole text", async () => {
+    const original = "line\n".repeat(4_000);
+    const { w } = pagedFile(original);
+    let offset = 0;
+    let text = "";
+    for (;;) {
+      const r = (await w.readFile("F3", 5_000, offset, offset === 0 ? undefined : "V1")) as { file: { version?: string }; revision: string; text: string; truncated: boolean; next_offset?: number };
+      expect(r.file.version).toBe("V1");
+      // Every page names the revision it was read from, so a continuation has something to bind to even without `version`.
+      expect(r.revision).toBe("V1");
+      text += r.text;
+      if (!r.truncated) break;
+      offset = r.next_offset!;
+    }
+    expect(text).toBe(original);
+  });
+
+  it("refuses a page once the file was edited, rather than applying an offset counted in the old text", async () => {
+    const original = "abcdefghij".repeat(2_000);
+    const { w, state } = pagedFile(original);
+    const first = (await w.readFile("F3", 5_000, 0)) as { file: { version?: string }; next_offset?: number };
+    expect(first.next_offset).toBe(5_000);
+    // Edited between pages: the pages would no longer join, so the next one is refused instead of silently losing text.
+    state.version = "V2";
+    expect(() => w.readFile("F3", 5_000, first.next_offset!, "V1")).toThrow(/changed while it was being read/);
+    // Restarting at offset 0 reads the new revision.
+    const restart = (await w.readFile("F3", 5_000, 0)) as { file: { version?: string } };
+    expect(restart.file.version).toBe("V2");
+  });
+});
+
+describe("drive_read_file: a download cut short is not the text's end", () => {
+  it("keeps reporting truncated past the fetched prefix, and the next page fetches further and reaches the whole text", async () => {
+    // 1.2 MB of text: larger than the reader's first download, so a page near the end needs a second, bigger fetch.
+    const original = "abcdefghij".repeat(120_000);
+    const fetches: number[] = [];
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if (!url.searchParams.has("alt")) return Response.json({ id: "F4", name: "Big.txt", mimeType: "text/plain", version: "V1" });
+      fetches.push(1);
+      return new Response(original);
+    }) as typeof fetch;
+    const w = ws(impl);
+
+    // Start beyond what the first download held: the cache cannot answer this page, and truncation must still be reported.
+    let offset = 0;
+    let text = "";
+    for (let pages = 0; ; pages++) {
+      expect(pages).toBeLessThan(400);
+      const r = (await w.readFile("F4", 7_000, offset, offset === 0 ? undefined : "V1")) as { text: string; truncated: boolean; next_offset?: number };
+      text += r.text;
+      if (!r.truncated) break;
+      expect(r.next_offset!).toBeGreaterThan(offset);
+      offset = r.next_offset!;
+    }
+    expect(text).toBe(original);
+    // Consecutive pages of one revision share a download rather than fetching the whole file each time.
+    expect(fetches.length).toBeLessThan(20);
   });
 });

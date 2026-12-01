@@ -65,6 +65,8 @@ export interface AppStatus {
   app_id: string | null;
   part: "basic" | "advanced" | null;
   current: boolean;
+  /** Current but for its sign-in redirect URLs (a board that gained an https address, or the sign-in name): the app is updated here, and its bot needs no reinstall for it. */
+  redirectStale?: boolean;
   url: string | null;
 }
 
@@ -290,7 +292,13 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
   const appStatusOf = async (f: SetupFlowPoint & { token?: string }): Promise<AppStatus | undefined> => {
     if (!f.app || !f.token || !f.via) return undefined;
     const r = await appCall(f).catch(() => undefined);
-    return r && { app_id: typeof r.app_id === "string" ? r.app_id : null, part: r.part === "basic" || r.part === "advanced" ? r.part : null, current: r.current === true, url: typeof r.url === "string" && r.url.startsWith("https://") ? r.url : null };
+    return r && {
+      app_id: typeof r.app_id === "string" ? r.app_id : null,
+      part: r.part === "basic" || r.part === "advanced" ? r.part : null,
+      current: r.current === true,
+      ...(r.redirectStale === true ? { redirectStale: true } : {}),
+      url: typeof r.url === "string" && r.url.startsWith("https://") ? r.url : null,
+    };
   };
   const chosenOf = (module: string): string | null => d.store.meta(`setup_choice:${module}`) ?? null;
   const holds = (when: Record<string, string | string[]> | undefined, settings: SettingsView) =>

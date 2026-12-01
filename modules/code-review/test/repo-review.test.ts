@@ -45,7 +45,7 @@ function world({ db = new DatabaseSync(":memory:"), primer = true, areas = undef
     feed: async () => ({ events: [], next: 0, gap: false }),
     db, config: () => readConfig(JSON.stringify({ repos: [] })), now: () => t,
     source: { open: async () => [], repos: async () => [] },
-    runner: { start: async (s) => (s.profile === "code-review-plan" ? (plans.push(s), planned(`p-${plans.length}`, planResult(s, areas)), { check: `p-${plans.length}` }) : (started.push(s), { check: `c-${started.length}` })), result: async (c) => results.get(c) ?? { state: "running" },
+    runner: { start: async (s) => (s.profile === "code-review-plan" ? (plans.push(s), planned(`p-${plans.length}`, planResult(s, areas)), { check: `p-${plans.length}` }) : (started.push(s), { check: `c-${started.length}` })), stop: async () => {}, result: async (c) => results.get(c) ?? { state: "running" },
       input: async (data) => (inputs.push(data), `${inputs.length}`.padStart(64, "0")), kept: async (c) => kept.get(c) },
     deepsec: { read: (repo) => held.get(repo), write: (repo, data) => held.set(repo, data) },
     poster: {},

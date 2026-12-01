@@ -1539,8 +1539,8 @@ const TOOLS: Record<string, Tool> = {
       const names = await Promise.all(live.map((c: Json) => (c.authorType === "agent" ? nameOf(c.authorAgentId) : undefined)));
       return once(`task_comments:${issueRef(issue)}:${limit ?? ""}:${comment ?? ""}:${since ?? ""}`, {
         comments: live.map((c: Json, n: Json) => {
-          // Posted with the owner's key for someone else (a colleague's Slack mention): never the owner's instruction.
-          const relayed = forOthers(c.body);
+          // Posted with the owner's key but not the owner's words: a colleague's Slack mention, a module's wake notice or a system note. Never the owner's instruction.
+          const relayed = forOthers(c.body) || /<!-- aidenhq-(wake|notice) -->/.test(String(c.body ?? ""));
           const from = /<!-- aidenhq-from:([A-Z][A-Z0-9]*-\d+)/.exec(c.body ?? "")?.[1];
           return {
             id: c.id,

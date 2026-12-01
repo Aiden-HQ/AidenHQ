@@ -22,9 +22,12 @@ export interface McpAuthStatus {
    * Several accounts behind one sign-in (Slack workspaces): each with its state, the primary marked, and whether it can be
    * disconnected on its own. Reconnect and Disconnect name one by its `id`.
    */
-  accounts?: { id: string; label: string; detail?: string; scope?: string; state: "ok" | "expired" | "unknown"; primary?: boolean; note?: string; disconnect?: boolean }[];
+  accounts?: { id: string; label: string; detail?: string; scope?: string; state: "ok" | "expired" | "unknown"; primary?: boolean; note?: string; disconnect?: boolean; client_id?: string }[];
   /** An app made for an account not connected yet (waiting on an admin): Connect again signs in with it. */
   staged?: { client_id: string };
+  /** The app the proxy signs an untargeted Connect in with now (Slack's configured client): after a settings change it is a new app
+   * before any workspace has signed in with it, so the board keys such a Connect's redirect on it, not on the old grant. */
+  client_id?: string;
   /** The sentence to show when the vendor sends a sign-in back refused. */
   blocked?: string;
 }

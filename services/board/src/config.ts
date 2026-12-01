@@ -106,16 +106,16 @@ export interface SetupField { secret: string; label: string; pattern: string; he
  * A board.signins contribution (modules/board/schemas/signins.json), with its base URL (the kernel's /v1/signin/<id>) and the
  * board's key there. `fields`: the per-install values its Connect asks for first.
  */
-export interface SignInPoint { id: string; label: string; connect: string; callback: string; mode: "redirect" | "device" | "qr"; disconnect: boolean; phone: boolean; redirect: Redirect; namedHost: boolean; missing: string; stopped: string; fields: SetupField[]; url: string; token: string }
+export interface SignInPoint { id: string; label: string; connect: string; callback: string; mode: "redirect" | "device" | "qr"; disconnect: boolean; phone: boolean; redirect: Redirect; namedHost: boolean; alsoLoopback: boolean; missing: string; stopped: string; fields: SetupField[]; url: string; token: string }
 
 /** The compiled board.signins, each signed in through the kernel's /v1/signin/<id> (which holds the module's key); none without the kernel. */
 export function signInPoints(file: string, kernel: { url: string; token: string } | undefined): SignInPoint[] {
-  const list: { id: string; module: string; label: string; connect_url: string; callback: string; mode?: "redirect" | "device" | "qr"; disconnect?: boolean; phone?: boolean; redirect?: Redirect; named_host?: boolean; missing: string; stopped: string; fields?: SetupField[] }[] = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")).signins ?? []) : [];
+  const list: { id: string; module: string; label: string; connect_url: string; callback: string; mode?: "redirect" | "device" | "qr"; disconnect?: boolean; phone?: boolean; redirect?: Redirect; named_host?: boolean; also_loopback?: boolean; missing: string; stopped: string; fields?: SetupField[] }[] = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")).signins ?? []) : [];
   return list.flatMap((s) => {
     // Only its own sign-in (the kernel's /v1/signin/<id>) and paths: /<id>/connect, /<id>/callback or one bare /callback.
     if (s.id !== s.module) throw new Error(`board.signins ${s.id}: contributed by ${s.module}; a module's sign-in id is its own name`);
     if (s.id === "google" || s.connect_url !== `/${s.id}/connect` || ![`/${s.id}/callback`, "/callback"].includes(s.callback) || list.filter((x) => x.callback === s.callback).length > 1) throw new Error(`board.signins ${s.id}: its paths must be /${s.id}/connect and /${s.id}/callback (or one module's /callback)`);
-    return kernel ? [{ id: s.id, label: s.label, connect: s.connect_url, callback: s.callback, mode: s.mode ?? "redirect", disconnect: Boolean(s.disconnect), phone: s.mode === "qr" && Boolean(s.phone), redirect: s.redirect ?? "loopback", namedHost: Boolean(s.named_host), missing: s.missing, stopped: s.stopped, fields: s.fields ?? [], url: `${kernel.url}/v1/signin/${s.id}`, token: kernel.token }] : [];
+    return kernel ? [{ id: s.id, label: s.label, connect: s.connect_url, callback: s.callback, mode: s.mode ?? "redirect", disconnect: Boolean(s.disconnect), phone: s.mode === "qr" && Boolean(s.phone), redirect: s.redirect ?? "loopback", namedHost: Boolean(s.named_host), alsoLoopback: Boolean(s.also_loopback), missing: s.missing, stopped: s.stopped, fields: s.fields ?? [], url: `${kernel.url}/v1/signin/${s.id}`, token: kernel.token }] : [];
   });
 }
 

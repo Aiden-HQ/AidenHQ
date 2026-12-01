@@ -8,6 +8,8 @@ export type Install = {
   workspace?: true;
   part?: string;
   hash?: string;
+  /** The manifest without its sign-in redirect URLs, hashed: a redirect-only change updates the app without a bot reinstall. */
+  bot?: string;
   team_id?: string;
   bot_user?: string;
   fp?: string;

@@ -121,6 +121,8 @@ export type RunResult =
 export interface ReviewRunner {
   start(spec: ReviewSpec): Promise<{ check: string }>;
   result(check: string): Promise<RunResult>;
+  /** Ends a running check now; asked again until its result no longer reads running. */
+  stop(check: string): Promise<void>;
   input(data: Buffer): Promise<string>;
   kept(check: string): Promise<Buffer | undefined>;
 }

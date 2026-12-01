@@ -270,14 +270,55 @@ export class MeetingService {
     };
   }
 
-  registerDriveDocument(input: { file_id: string; title: string; modified_time: string; version?: string; mime_type?: string; web_link?: string; account?: string; content: string }): Record<string, unknown> {
+  /**
+   * Registers a Drive document's text. A document longer than one model reply is registered page by page: each page's
+   * `content` at its `content_offset` in the same `version`, `complete: false` until the last. Pages are kept here, so the
+   * caller never has to send or re-send the whole text, and a retried page replaces rather than doubles its characters.
+   */
+  registerDriveDocument(input: {
+    file_id: string;
+    title: string;
+    modified_time: string;
+    version?: string;
+    mime_type?: string;
+    web_link?: string;
+    account?: string;
+    content: string;
+    content_offset?: number;
+    complete?: boolean;
+  }): Record<string, unknown> {
+    const revision = input.version ?? input.modified_time;
+    const offset = Math.max(0, Math.floor(input.content_offset ?? 0));
+    const staged = this.db.prepare("SELECT content, complete FROM drive_registrations WHERE file_id = ? AND revision = ?").get(input.file_id, revision) as { content: string; complete: number } | undefined;
+    const complete = input.complete ?? true;
+    // A page retried after its reply was lost is already stored: answering the same result keeps the retry a no-op
+    // instead of rejecting text the bookkeeping has moved past. A completed revision keeps its text (an older source of
+    // the same file may still be read from it); only a page that does not line up is refused.
+    const alreadyStored = staged !== undefined && offset + input.content.length <= staged.content.length && staged.content.slice(offset, offset + input.content.length) === input.content;
+    if (alreadyStored && staged!.complete !== 1) return { file_id: input.file_id, revision, content_chars: staged!.content.length, complete: false, next_offset: staged!.content.length, retried: true };
+    // A page after the first continues exactly where the registered text ends: an offset anywhere else would drop or
+    // duplicate characters. The retried page above is already in the stored text, so it settles the same way.
+    if (offset === 0) {
+      // A restarted read of a new revision replaces only the unfinished pages of an earlier attempt.
+      this.db.prepare("DELETE FROM drive_registrations WHERE file_id = ? AND revision != ? AND complete = 0").run(input.file_id, revision);
+    } else if (!alreadyStored && (!staged || staged.content.length !== offset)) {
+      const have = staged ? `${staged.content.length} characters` : "no characters";
+      throw new UserFacingError(`content_offset ${offset} does not continue version ${revision} of ${input.file_id}: ${have} are registered; pass content_offset ${staged?.content.length ?? 0}`, "bad_request");
+    }
+    const content = alreadyStored ? staged!.content : offset === 0 ? input.content : `${staged!.content}${input.content}`;
+    // Replaying a completed registration's pages (a second read of the same revision) must not mark it unfinished again.
+    const done = complete || staged?.complete === 1;
+    this.db
+      .prepare("INSERT INTO drive_registrations (file_id, revision, content, complete, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (file_id, revision) DO UPDATE SET content = excluded.content, complete = excluded.complete, updated_at = excluded.updated_at")
+      .run(input.file_id, revision, content, done ? 1 : 0, nowIso());
+    if (!done) return { file_id: input.file_id, revision, content_chars: content.length, complete: false, next_offset: content.length, note: "register the next page at next_offset, then the last page with complete: true" };
     const hints = parseMeetDocTitle(input.title, this.cfg.timezone);
-    const noUsableText = !hasUsableText(input.content) || undefined;
+    const noUsableText = !hasUsableText(content) || undefined;
     const { source: upserted, created } = this.sources.upsert({
       source_type: "google_drive",
       external_id: input.file_id,
-      content_hash: sha256(input.content),
-      size: input.content.length,
+      content_hash: sha256(content),
+      size: content.length,
       modified_at: input.modified_time,
       metadata: {
         title_hint: hints.title ?? input.title,
@@ -318,7 +359,8 @@ export class MeetingService {
         source = this.sources.get(source.id)!;
       }
     }
-    return { created, ...this.describe(source) };
+    // A completed page sent again (its reply lost) is the same registration, so it answers the same source.
+    return { created, ...this.describe(source), ...(alreadyStored ? { retried: true } : {}) };
   }
 
 
@@ -409,7 +451,7 @@ export class MeetingService {
     };
   }
 
-  /** The source's own text, or (Drive documents) the text the agent supplied as evidence. `undefined` means unknown (a transcript read failed, or no text supplied): never "empty". */
+  /** The source's own text, or (Drive documents) the text the agent supplied as evidence or that its registration stored. `undefined` means unknown (a transcript read failed, or nothing registered): never "empty". */
   private sourceText(s: SourceRow, suppliedText?: string): string | undefined {
     if (s.source_type === "local_transcript") {
       try {
@@ -418,7 +460,18 @@ export class MeetingService {
         return undefined;
       }
     }
-    return suppliedText;
+    return suppliedText ?? this.registeredDriveText(s);
+  }
+
+  /** The document text ops-mcp kept at registration, for the revision the source names (the file's newest complete one when it names none). */
+  private registeredDriveText(s: SourceRow): string | undefined {
+    const drive = this.sources.metadata(s).drive;
+    if (!drive?.file_id) return undefined;
+    const row =
+      drive.version !== undefined
+        ? this.db.prepare("SELECT content FROM drive_registrations WHERE file_id = ? AND revision = ? AND complete = 1").get(drive.file_id, drive.version)
+        : this.db.prepare("SELECT content FROM drive_registrations WHERE file_id = ? AND complete = 1 ORDER BY updated_at DESC LIMIT 1").get(drive.file_id);
+    return (row as { content: string } | undefined)?.content;
   }
 
   private evidence(s: SourceRow, md: SourceMetadata, hints: MatchHints, suppliedText?: string): SourceEvidence {
@@ -927,6 +980,8 @@ export class MeetingService {
       return text === undefined ? "unknown" : hasUsableText(text) ? "text" : "empty";
     }
     if (suppliedText !== undefined) return hasUsableText(suppliedText) ? "text" : "empty";
+    const stored = this.registeredDriveText(s);
+    if (stored !== undefined) return hasUsableText(stored) ? "text" : "empty";
     return this.sources.metadata(s).no_usable_text === true ? "empty" : "text";
   }
 

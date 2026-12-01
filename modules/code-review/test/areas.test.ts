@@ -92,7 +92,7 @@ test("a plan of several areas files each per-area option per area, a stack optio
   const engine = createEngine({
     feed: async () => ({ events: [], next: 0, gap: false }),
     db: new DatabaseSync(":memory:"), config: () => readConfig(JSON.stringify({ repos: [] })), now: () => t, source: { open: async () => [] }, poster: {}, catalog: () => CATALOG,
-    runner: { start: async (s) => (started.push(s), { check: `c-${started.length}` }), result: async (c) => results.get(c) ?? { state: "running" }, input: async () => "", kept: async (c) => kept.get(c) },
+    runner: { start: async (s) => (started.push(s), { check: `c-${started.length}` }), stop: async () => {}, result: async (c) => results.get(c) ?? { state: "running" }, input: async () => "", kept: async (c) => kept.get(c) },
     codehost: { tree: async () => ({ sha: sha("1"), paths: ["svc/a.ts", "svc/b.ts", "web/c.tsx"] }) },
     publisher: { file: async () => ({ state: "refused", write: "p", why: "off" }), outcome: async () => ({ state: "refused" }) }, deepsec: { read: () => undefined, write: () => {} },
   });
@@ -148,7 +148,7 @@ test("a failed plan fails every option that waited for it; the whole-repo ones k
   const engine = createEngine({
     feed: async () => ({ events: [], next: 0, gap: false }),
     db: new DatabaseSync(":memory:"), config: () => readConfig(JSON.stringify({ repos: [] })), now: () => t, source: { open: async () => [] }, poster: {}, catalog: () => CATALOG,
-    runner: { start: async (s) => (started.push(s), { check: `c-${started.length}` }), result: async (c) => results.get(c) ?? { state: "running" }, input: async () => "", kept: async (c) => kept.get(c) },
+    runner: { start: async (s) => (started.push(s), { check: `c-${started.length}` }), stop: async () => {}, result: async (c) => results.get(c) ?? { state: "running" }, input: async () => "", kept: async (c) => kept.get(c) },
     codehost: { tree: async () => ({ sha: sha("1"), paths: ["svc/a.ts", "web/c.tsx"] }) },
     publisher: { file: async () => ({ state: "refused", write: "p", why: "off" }), outcome: async () => ({ state: "refused" }) }, deepsec: { read: () => undefined, write: () => {} },
   });
@@ -170,7 +170,7 @@ test("a rerun reviews only the areas with a changed file and shows the rest as u
   const engine = createEngine({
     feed: async () => ({ events: [], next: 0, gap: false }),
     db: new DatabaseSync(":memory:"), config: () => readConfig(JSON.stringify({ repos: [] })), now: () => t, source: { open: async () => [] }, poster: {}, catalog: () => CATALOG,
-    runner: { start: async (s) => (started.push(s), { check: `c-${started.length}` }), result: async (c) => results.get(c) ?? { state: "running" }, input: async () => "", kept: async (c) => kept.get(c) },
+    runner: { start: async (s) => (started.push(s), { check: `c-${started.length}` }), stop: async () => {}, result: async (c) => results.get(c) ?? { state: "running" }, input: async () => "", kept: async (c) => kept.get(c) },
     codehost: { tree: async () => ({ sha: head, paths: Object.keys(blob) }) },
     publisher: { file: async () => ({ state: "refused", write: "p", why: "off" }), outcome: async () => ({ state: "refused" }) }, deepsec: { read: () => undefined, write: () => {} },
   });

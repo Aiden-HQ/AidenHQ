@@ -80,16 +80,18 @@ export function buildServer(deps: ToolDeps): McpServer {
     {
       title: "Register a Drive meeting document",
       description:
-        "Register a Google Drive meeting document (e.g. a Meet transcript or Gemini notes) read with the Drive tool, so it gets a source ID and can be matched and published. Identified by Drive file ID; re-registering unchanged content is a no-op.",
+        "Register a Google Drive meeting document (e.g. a Meet transcript or Gemini notes) read with the Drive tool, so it gets a source ID and can be matched and published. Identified by Drive file ID; re-registering unchanged content is a no-op. A document longer than one reply is registered page by page: send each drive_read_file page's text as `content` with its `content_offset` and `version`, `complete: false` until the last page (`complete: true`); ops-mcp keeps the pages, so the whole text is never re-sent.",
       inputSchema: {
         file_id: z.string().min(1).max(500),
         title: z.string().max(1000),
         modified_time: z.string(),
-        version: z.string().max(100).optional(),
+        version: z.string().max(200).optional().describe("The Drive file version the text was read at (drive_read_file's `version`): pages are joined only within one version"),
         mime_type: z.string().max(200).optional(),
         web_link: z.string().max(2000).optional(),
         account: z.string().max(320).optional().describe("The Google account the document was read from: used to read its calendar, so a secondary-account meeting matches its own event"),
-        content: z.string().max(2_000_000).describe("Document text as read from Drive (used for fingerprinting and evidence only)"),
+        content: z.string().max(2_000_000).describe("Document text as read from Drive: one page of it, at `content_offset` (used for fingerprinting and evidence)"),
+        content_offset: z.number().int().min(0).default(0).describe("This page's character offset in the document: the previous reply's next_offset (0 for the first page)"),
+        complete: z.boolean().default(true).describe("false while more pages remain; true on the last page, which registers the source"),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
