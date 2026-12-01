@@ -1,5 +1,5 @@
 // The Slack app, made or updated by Slack's API from the owner's pasted App Configuration Token (the board's Slack setup page via /setup/app with the module's pair token). The token is used for the one call and dropped: never stored, logged or answered. The app's id and which manifest it got are kept (not secret). Install stays on the app's own page in Slack (an OAuth bot install can't return to every board: see slack-app-manifest.yml); no Slack API makes the app-level token (xapp-).
-import { isIP } from "node:net";
+import { signinOrigin } from "./signin-host.js";
 import { createHash } from "node:crypto";
 import { installs } from "./installs.js";
 import manifests from "./manifests.json" with { type: "json" };
@@ -59,14 +59,12 @@ export function named(manifest: unknown, slug: string): unknown {
   };
 }
 
-/** The sign-in app's redirect URLs besides loopback: the board's https callback (BOARD_LAN_URL + /slack/callback), so Connect from the board finishes with no paste. Loopback stays for a board without an https address; `onto` adds ours to an existing app's list. */
+/** The sign-in app's redirect URLs besides loopback: the board's https callback (signinOrigin of BOARD_LAN_URL, + /slack/callback), so Connect from the board finishes with no paste. Loopback stays for a board without an https address; `onto` adds ours to an existing app's list. */
 export function withBoardCallback(manifest: unknown, boardUrl?: string): unknown {
   if (!isMap(manifest) || !boardUrl?.startsWith("https://") || !URL.canParse(boardUrl)) return manifest;
-  // A bare IP address is the public front door: the board keeps Slack on loopback there (named_host), so the app doesn't list it.
-  if (isIP(new URL(boardUrl).hostname.replace(/^\[|\]$/g, ""))) return manifest;
   const oauth = isMap(manifest.oauth_config) ? manifest.oauth_config : {};
   const urls = Array.isArray(oauth.redirect_urls) ? (oauth.redirect_urls as string[]) : [];
-  return { ...manifest, oauth_config: { ...oauth, redirect_urls: [...urls, `${new URL(boardUrl).origin}/slack/callback`] } };
+  return { ...manifest, oauth_config: { ...oauth, redirect_urls: [...urls, `${signinOrigin(boardUrl)}/slack/callback`] } };
 }
 
 /** The manifest of an agent's dedicated app: the advanced one without what only the instance's app uses (owner user token and events, the `/aiden` command, PKCE sign-in). */

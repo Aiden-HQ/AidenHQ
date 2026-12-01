@@ -50,7 +50,7 @@ import { descendants, FEATURE_DEPTH, featureCost, recentFeatures, runsOf } from 
 import { MergeSchema, mergedDescription } from "./merge.js";
 import { deviceRoutes } from "./device-signin.js";
 import { McpAuthFailed, SIGNIN_LOOPBACK, asksValues, pastedCallback, refusalWords, type McpAuth, type McpAuthStatus } from "./mcpauth.js";
-import { resolveRoute, type Redirect } from "./signin-route.js";
+import { callbackOrigin, resolveRoute, type Redirect } from "./signin-route.js";
 import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organisations.js";
 import { setupFlowRoutes, type SetupFlowPoint } from "./setup-flows.js";
 import type { SetupField } from "./config.js";
@@ -1688,7 +1688,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * keeps the redirect list it was made with), and when it landed (a Connect dialog waiting on it closes when that changes).
    */
   const signInLanded = (s: SignIn, host: string) => {
-    store.setMeta(`signin_redirect:${s.id}`, httpsBoard && host.toLowerCase().replace(/:\d+$/, "") === httpsBoard.hostname ? httpsBoard.origin : SIGNIN_LOOPBACK);
+    // A named_host callback reaches the board at its IP through Caddy's redirect, but its client lists the sign-in name it returned to.
+    store.setMeta(`signin_redirect:${s.id}`, httpsBoard && host.toLowerCase().replace(/:\d+$/, "") === httpsBoard.hostname ? callbackOrigin(httpsBoard, s.namedHost) : SIGNIN_LOOPBACK);
     store.setMeta(`signin_landed:${s.id}`, new Date().toISOString());
   };
 

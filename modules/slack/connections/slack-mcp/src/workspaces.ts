@@ -147,7 +147,7 @@ export interface WorkspacesOptions {
   mcpUrl: string;
   log: Logger;
   clientId: () => string;
-  oauth: Pick<OAuthOptions, "endpoints" | "scopes" | "resource" | "tokenAnswer">;
+  oauth: Pick<OAuthOptions, "endpoints" | "scopes" | "resource" | "tokenAnswer" | "boardUrl">;
   readScopes: string[];
   reads: string[];
   hooks: (team: string) => Pick<Hooks, "args" | "result">;

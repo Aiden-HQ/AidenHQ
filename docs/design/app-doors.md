@@ -134,6 +134,24 @@ ports, so:
 - An agent app is never an app door under the module door's service name (the gate refuses that door name), so no agent
   app gets a token whose audience is that service.
 
+## The sign-in name
+
+Slack and HubSpot refuse an IP address as an OAuth redirect host, so on a public install their sign-ins (`named_host: true`)
+can't return to `https://<ip>/<callback>`. They return to one more sslip.io name instead, `0-signin.<ip-with-dashes>.sslip.io`
+(`signinOrigin`, `services/board/src/signin-host.ts`; the label starts with a digit, so no app name can take it). It is the
+one exception to "the board stays on the bare IP", and it is narrow:
+
+- **Caddy only, no upstream.** Its site answers each named_host sign-in's exact callback path (from compile's `board.signins`)
+  with a 302 to the same path and query on `https://<ip>`, and 404 to everything else. Nothing behind it can set or read a
+  cookie, open a session or serve a page. Its certificate is ordered once like the IP's (TLS-ALPN-01), not on demand.
+- **The board checks it, on its own origin.** The browser follows the redirect to the board's usual callback, which hands
+  the code and state to the module's proxy as before. The state is minted by the proxy when an admin's board session presses
+  Connect, single use, ten minutes, held with its PKCE verifier and the exact redirect: a stranger's page can't send a code
+  for a state it never got, and a code without its verifier (and HubSpot's client secret) exchanges for nothing.
+- **Who knows it.** The board's resolver (`signin-route.ts`), the Slack app's redirect list (slack-live) and both proxies'
+  allowed redirect (`boardUrl`) all derive it from `BOARD_LAN_URL` through that one function; tailscale and cloudflare boards
+  get their own origin back unchanged, and local installs stay on loopback.
+
 ## Security
 
 - **Every app request carries a gate-signed identity.** Doors only add hosts to the gate; it mints the token as for a
@@ -158,12 +176,14 @@ ports, so:
 - **Public: same-site strangers.** sslip.io is not on the Public Suffix List, so every `*.sslip.io` page in the world is
   same-site with ours. Cookies are `__Host-` (a stranger can't set them with `Domain=sslip.io`) and host-only; app
   `Set-Cookie` loses any `Domain`; writes and upgrades need the exact Origin (scheme, host and port), which a sibling
-  can't send; reads are guarded by CORS. The board and admin listener stay on the bare IP, never on sslip.io.
+  can't send; reads are guarded by CORS. The board and admin listener stay on the bare IP, never on sslip.io (the sign-in name only redirects to it).
 - **Public: trusting sslip.io's DNS.** Whoever answers for `sslip.io` can point an app host elsewhere and get a
   certificate for it. No password or TOTP code is ever typed on an sslip.io host: sign-in happens only on the admin
   listener at the bare IP, and an app host gets identity only through the one-time handoff. A hijacked app host can show
   no credible sign-in form of ours and gets at most one app host's session, never the board, the admin listener or
   another app.
+  The sign-in name carries a vendor's code and state through it: a hijacked name could keep them and break that one sign-in,
+  but the code is useless without the proxy's PKCE verifier (and HubSpot's client secret), and it gets no cookie or session.
 - **Certificates.** On demand, only for names the gate approves; TLS-ALPN-01 only; the board's IP site is unchanged.
 - `scripts/verify-security.sh` checks that every door host refuses a request without a session and a door app's port
   refuses a token-less request.

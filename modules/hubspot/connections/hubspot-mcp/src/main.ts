@@ -10,6 +10,7 @@ import { SourceStore } from "@aidenhq/sdk/source-store";
 import { oauth } from "@aidenhq/sdk/vendor/oauth";
 import { createVendorProxy } from "@aidenhq/sdk/vendor/proxy";
 import { crmWriter } from "./writes.js";
+import { signinOrigin } from "./signin-host.js";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "hubspot-mcp" }, redact: ["authorization", "*.authorization", "token", "*.token", "code"] });
 const readToken = (file: string | undefined) => (file && existsSync(file) ? readFileSync(file, "utf8").trim() || undefined : undefined);
@@ -37,7 +38,8 @@ const executor = serviceKey
 const http = createVendorProxy({
   name: "HubSpot",
   upstream: new URL(mcpUrl),
-  auth: oauth({ name: "HubSpot", mcpUrl, stateDir, client, scopes: { supported: [] }, resource: false }),
+  // HubSpot refuses an IP as the redirect host (named_host): on a board at an IP it returns to the sign-in name instead.
+  auth: oauth({ name: "HubSpot", mcpUrl, stateDir, client, scopes: { supported: [] }, resource: false, ...(process.env.BOARD_URL ? { boardUrl: signinOrigin(process.env.BOARD_URL) } : {}) }),
   log,
   serviceKey,
   authKey: readToken(process.env.HUBSPOT_AUTH_TOKEN_FILE),

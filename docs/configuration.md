@@ -44,8 +44,8 @@ setup flow's `{redirect_url}` and the start all use that answer. `redirect: regi
 as it starts: dynamic client registration) returns to the board's own https callback, `BOARD_LAN_URL` plus the entry's
 `callback`: one click, the tab says Connected and the Connect dialog turns Connected by itself. `redirect: preregistered` (a
 client the owner made by hand, e.g. HubSpot) does the same for a new sign-in (the setup steps show that callback), and a
-connected one keeps the redirect its client was made with; `named_host: true` keeps it on loopback while the board is reached
-at an IP address. `redirect: https` takes the callback only. `redirect: loopback` (the default: a Desktop client, a vendor that
+connected one keeps the redirect its client was made with; `named_host: true` (the vendor refuses an IP host) returns to the
+sign-in name `0-signin.<ip-with-dashes>.sslip.io` while the board is reached at an IP address (docs/design/app-doors.md). `redirect: https` takes the callback only. `redirect: loopback` (the default: a Desktop client, a vendor that
 documents loopback) returns to `http://localhost:3121` plus `callback` (fixed, so a hand-made client registers it once): that
 page doesn't load, and the owner pastes its address into the same Connect, which finishes it; no company domain allowlist
 applies. Without an https address (local exposure) or from the SSH tunnel (`http://localhost:3121`), every sign-in is loopback.

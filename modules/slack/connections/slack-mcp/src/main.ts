@@ -12,6 +12,7 @@ import { postAt, postedMessage, postedStore, POSTING_TOOLS, type Posted } from "
 import { relay } from "./relay.js";
 import { createVendorProxy } from "@aidenhq/sdk/vendor/proxy";
 import { adoptTokenFile, workspaces } from "./workspaces.js";
+import { signinOrigin } from "./signin-host.js";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "slack-mcp" }, redact: ["authorization", "*.authorization", "token", "*.token", "code"] });
 const readToken = (file: string | undefined) => (file && existsSync(file) ? readFileSync(file, "utf8").trim() || undefined : undefined);
@@ -44,6 +45,8 @@ const slackWorkspaces = workspaces({
   log,
   clientId,
   oauth: {
+    // Slack refuses an IP as the redirect host (named_host): on a board at an IP it returns to the sign-in name instead.
+    ...(process.env.BOARD_URL ? { boardUrl: signinOrigin(process.env.BOARD_URL) } : {}),
     endpoints: { authorize: "https://slack.com/oauth/v2_user/authorize", token: "https://slack.com/api/oauth.v2.user.access" },
     scopes: { supported: [...READ_SCOPES, ...WRITE_SCOPES], get recommended() { return connectScopes(advanced); }, separator: "," },
     resource: false,

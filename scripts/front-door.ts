@@ -1,4 +1,4 @@
-// The public HTTPS front door (settings.exposure: public; docs/design/access.md): Caddy on host network with a Let's Encrypt `shortlived` certificate for the public IPv4 (TLS-ALPN-01 only; port 80 stays closed). Sites: <ip> → board (127.0.0.1:3121); <ip>:8446 → admin listener (3120), its own origin, Caddy naming the client (X-AidenHQ-Client-IP); <ip>:8447 → gate (3130) module door, only while one exists (hasFrontDoor); <app>.<ip-with-dashes>.sslip.io → gate app doors, one on-demand certificate per name the door-ask approves.
+// The public HTTPS front door (settings.exposure: public; docs/design/access.md): Caddy on host network with a Let's Encrypt `shortlived` certificate for the public IPv4 (TLS-ALPN-01 only; port 80 stays closed). Sites: <ip> → board (127.0.0.1:3121); <ip>:8446 → admin listener (3120), its own origin, Caddy naming the client (X-AidenHQ-Client-IP); <ip>:8447 → gate (3130) module door, only while one exists (hasFrontDoor); <app>.<ip-with-dashes>.sslip.io → gate app doors, one on-demand certificate per name the door-ask approves; 0-signin.<ip-with-dashes>.sslip.io → only the named_host sign-ins' callback paths, redirected to the board at the IP (no upstream).
 // The IP comes from the host's .env (AIDENHQ_PUBLIC_IP), never instance.yaml (agents can edit that through apply).
 //   node scripts/front-door.ts detect | wait <ip> [seconds] | caddyfile <ip> [<acme directory>]
 import { execFileSync } from "node:child_process";
@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { DOOR_PORT } from "./edge.ts";
 import { LOG_ROTATION } from "./compiler/services.ts";
+import { signinOrigin } from "../services/board/src/signin-host.ts";
 
 export const ADMIN_PORT = 8446;
 const GATE_PORT = 3130; // scripts/edge.ts GATE_PORT: the gate on the host's loopback // the admin listener's public port (tailscale serve uses the same one)
@@ -33,10 +34,11 @@ export function detectPublicIPv4() {
   return ip;
 }
 
-/** The Caddyfile for `ip` (plus the gate's app doors with `doorBase`, the module door's site with `moduleDoor`). Headers Caddy sets use `set` only: a header_up delete of a name it also sets runs after the set and removes it; deletes are for forwarding headers Caddy doesn't set. `directory`: another ACME directory (staging, for the exit check). */
-export function caddyfile(ip: string | undefined, directory?: string, doorBase?: string, moduleDoor = false) {
+/** The Caddyfile for `ip` (plus the gate's app doors with `doorBase`, the module door's site with `moduleDoor`, the sign-in name for the named_host sign-ins' `callbacks`). Headers Caddy sets use `set` only: a header_up delete of a name it also sets runs after the set and removes it; deletes are for forwarding headers Caddy doesn't set. `directory`: another ACME directory (staging, for the exit check). */
+export function caddyfile(ip: string | undefined, directory?: string, doorBase?: string, moduleDoor = false, callbacks: string[] = []) {
   const problem = publicIPv4Problem(ip);
   if (problem) fail(problem);
+  for (const c of callbacks) if (!/^\/[a-z0-9-]+(\/[a-z0-9-]+)*$/.test(c)) fail(`sign-in callback ${c} is not a plain path`);
   // Referrer-Policy: the admin listener sends its own, same-origin (under no-referrer browsers post forms with Origin: null, which it refuses), so there it is only a default (?); every other site gets no-referrer set after upstream (>).
   const site = (port: number, upstream: string, edge: boolean) => `https://${ip}${port ? `:${port}` : ""} {
 	import ip_cert
@@ -115,6 +117,21 @@ ${directory ? `			dir ${directory}\n` : ""}			disable_http_challenge
 		header_up -X-AidenHQ-Edge
 	}
 	import response
+	header >Referrer-Policy no-referrer
+}
+` : ""}${callbacks.length ? `# The sign-in name: vendors that refuse an IP as the redirect host return here. No upstream, so no cookie, session or page: each
+# callback path is redirected with its query to the same path on the board at the IP, where the sign-in's single-use state is checked.
+${signinOrigin(`https://${ip}`)} {
+	tls {
+		issuer acme {
+${directory ? `			dir ${directory}\n` : ""}			disable_http_challenge
+		}
+	}
+	@callback path ${callbacks.join(" ")}
+	redir @callback https://${ip}{uri} 302
+	respond 404
+	import response
+	header Cache-Control no-store
 	header >Referrer-Policy no-referrer
 }
 ` : ""}`;

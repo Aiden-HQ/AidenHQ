@@ -38,16 +38,24 @@ it("sends a hand-made client that lists only the board's callback back to the bo
 });
 
 it("treats a vendor that refuses an IP address per vendor, by exposure", () => {
-  expect(via("preregistered", "public", { namedHost: true })).toBe("loopback");
+  // Public: the sign-in name Caddy redirects to the board; every other exposure keeps the board's own origin.
+  const origin = (exposure: keyof typeof boards, more = {}) => resolveRoute({ redirect: "preregistered", namedHost: true, board: new URL(boards[exposure]), host: new URL(boards[exposure]).host, signedBefore: false, ...more }).origin;
+  expect(origin("public")).toBe("https://0-signin.203-0-113-5.sslip.io");
+  expect(origin("tailscale")).toBe(boards.tailscale);
+  expect(origin("cloudflare")).toBe(boards.cloudflare);
+  // Landed there before: kept; a client made for loopback stays on it, and a paste can't use a client listing only the name.
+  expect(origin("public", { signedBefore: true, remembered: "https://0-signin.203-0-113-5.sslip.io" })).toBe("https://0-signin.203-0-113-5.sslip.io");
+  expect(via("preregistered", "public", { namedHost: true, remembered: "http://localhost:3121" })).toBe("loopback");
+  expect(via("preregistered", "public", { namedHost: true, remembered: "https://0-signin.203-0-113-5.sslip.io", paste: true })).toBe("none");
   expect(via("preregistered", "cloudflare", { namedHost: true })).toBe("callback");
   expect(via("register", "public")).toBe("callback"); // a registering vendor takes the exact URI it was given
 });
 
-it("signs Slack in on the callback once its app lists it: new sign-ins on a named board, loopback for IPs and for apps made before", () => {
+it("signs Slack in on the callback once its app lists it: new sign-ins, loopback for apps made before", () => {
   // Slack: preregistered + named_host; its app manifest lists the board callback beside loopback.
   expect(via("preregistered", "tailscale", { namedHost: true })).toBe("callback");
   expect(via("preregistered", "cloudflare", { namedHost: true })).toBe("callback");
-  expect(via("preregistered", "public", { namedHost: true })).toBe("loopback");
+  expect(via("preregistered", "public", { namedHost: true })).toBe("callback");
   expect(via("preregistered", "tailscale", { namedHost: true, signedBefore: true })).toBe("loopback"); // an app made before lists loopback only
   expect(via("preregistered", "local", { namedHost: true })).toBe("loopback");
 });

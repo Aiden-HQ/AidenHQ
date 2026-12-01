@@ -62,7 +62,8 @@ lets in. Everything else on that interface is dropped, and 80 is closed in every
 
 - **Sites on one name:** `https://<ip>` to the board (3121), `https://<ip>:8446` to the kernel's admin listener
   (3120), which needs its own origin for its forms, `https://<ip>:8447` to the gate as the module door (only while one exists), and an
-  app door's `<app>.<ip-with-dashes>.sslip.io` hosts ([app-doors.md](app-doors.md)). `.env` holds both URLs (`BOARD_LAN_URL`, `AIDENHQ_ADMIN_URL`), which
+  app door's `<app>.<ip-with-dashes>.sslip.io` hosts ([app-doors.md](app-doors.md)), and the sign-in name
+  `0-signin.<ip-with-dashes>.sslip.io` (callback paths only, redirected to the board: app-doors.md, The sign-in name). `.env` holds both URLs (`BOARD_LAN_URL`, `AIDENHQ_ADMIN_URL`), which
   the kernel reads for its hosts, origins and the board's handoff origin; compile refuses a `.env` that disagrees with the IP.
 - **Certificate.** Let's Encrypt, the `shortlived` profile (160 hours), over TLS-ALPN-01 on 443: no listener on 80, no
   HTTP/3, no admin API. Each site names its ACME issuer, so Caddy's local CA is never served; `default_sni` names the IP
