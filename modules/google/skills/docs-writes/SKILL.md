@@ -1,6 +1,7 @@
 ---
 name: docs-writes
 description: "How to write Google Docs, Sheets and Slides as the owner (docs_write, sheets_write, sheets_share, slides_write). Use before creating, changing or sharing any of them."
+tools: [ google_workspace.docs_read, google_workspace.docs_write, google_workspace.sheets_read, google_workspace.sheets_write, google_workspace.sheets_share, google_workspace.slides_write ]
 ---
 
 # Writing Docs, Sheets and Slides as the owner
