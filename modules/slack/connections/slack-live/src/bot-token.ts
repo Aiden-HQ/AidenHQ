@@ -1,8 +1,9 @@
-// The bot token a hosted Connect saved. slack-mcp (which runs the one sign-in) writes it into the module's state folder; this
-// service mounts only that one file read-only (`state: /state/slack_live_bot_token:ro`), never the folder, so its workspace
-// store and the owner's tokens stay behind slack-mcp. slack-live reads its settings once at start, so a token that appears or
-// changes restarts the process (`restart: unless-stopped`
-// or the Deployment brings it back holding the new one).
+// The bot token a hosted Connect saved. slack-mcp (which runs the one sign-in) saves it through the kernel's state route into the
+// module's state folder; this service mounts that folder read-only (`state: /state:ro`: a directory, because the route replaces the
+// file or, hosted, links it to the module's Secret, which a single-file mount would keep as the old one). It reads only this file;
+// the folder also holds slack-mcp's workspace store, which this service's code never opens. slack-live reads its settings once at
+// start, so a token that appears or changes restarts the process (`restart: unless-stopped` or the Deployment brings it back
+// holding the new one).
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 

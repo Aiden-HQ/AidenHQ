@@ -23,7 +23,8 @@ The `google_workspace` connection. Read: `calendar_list_events`, `calendar_searc
 
 Write, as you on one account (`account`, default the primary), granted only by name: `calendar_create_event`,
 `calendar_update_event`, `calendar_delete_event`, `calendar_respond`, `gmail_draft` and `gmail_send`, each a record the
-AI reviewer decides first; and `gmail_label` (your own existing labels only, never system ones), which runs at once.
+AI reviewer decides first (an agent's `gmail_send` body ends with its signature, setting `agent_signature`, appended by the
+kernel before review; a draft is yours to finish and carries none); and `gmail_label` (your own existing labels only, never system ones), which runs at once.
 Docs, Sheets and Slides writes, each a record the AI reviewer decides first, `docs_write`, `sheets_write` and `slides_write` each with a strict `op`:
 `docs_write` (`create` a Doc from Markdown in My Drive; `append` text to the end of a tab; `replace_text` a literal phrase in a
 tab, answering how many were changed; `insert_section` adds headings, paragraphs and bullet items, empty bullets included, at a paragraph start `docs_read` lists, bound to the revision it answered), `sheets_write` (`create` with optional rows; `update` an exact cell rectangle;
@@ -56,7 +57,7 @@ moves only after every page was read and its events are in the service's durable
   `cc_only`, `agent_address` (the agents whose own address the mail also reached, below) and, for your own mail (its labels carry `SENT`; a
   From header never counts), `from_owner` and `subject`: its `text` is then your new words only, quoted history cut (a `>` line indented or
   not, an HTML `blockquote` or `gmail_quote`, however its attribute is quoted). Naming a teammate there (`cc Aria`, `@Aria`, `Aria@AidenHQ`)
-  summons it into the thread: it answers reply-all from your account, signed (an agent's own address, below, is a separate way in). Drafts,
+  summons it into the thread: it answers reply-all from your account, signed as itself (an agent's own address, below, is a separate way in). Drafts,
   spam, trash and an agent's own send are not events.
 - `calendar_reply`: a message whose calendar part (inline or the `invite.ics` attachment) is an iTIP REPLY or COUNTER, read in code before
   any automated-mail check. `data`: `method`, `uid`, `recurrence_id`, `attendee`, `response`, `proposed_start`/`proposed_end` (UTC) and

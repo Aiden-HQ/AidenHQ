@@ -331,6 +331,8 @@ test("only the chief of staff resolves a product issue", () => {
 test("an instance that still sets a removed setting fails compile, naming it", () => {
   assert.throws(() => compile(product, pinst([], { ...owner, notify_daily_cap: 10 })), /settings\.notify_daily_cap was removed.*Delete it from instance\.yaml/);
   assert.throws(() => compile(product, pinst([], { ...owner, upstream: "off" })), /settings\.upstream was removed/);
+  // The agent-signing rename: an instance still setting the old key is told, rather than silently reverting to the default footer.
+  assert.throws(() => compile(product, pinst([], { ...owner, summon_signature: "Sent by {agent}" })), /settings\.summon_signature was removed.*renamed to `agent_signature`/);
 });
 test("a retired key an enabled module still declares is that module's: compile keeps it", () => {
   // A marketplace module may still declare and use a name this release retired from an official module (history_days, say):

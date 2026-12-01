@@ -31,6 +31,8 @@ const UNKNOWN_TIMEOUT = "Outcome unknown: Telegram didn't confirm the message in
 const bodyOf = (m: any): string => m?.content?.text?.text || m?.content?.caption?.text || `[${String(m?.content?._ ?? "message").replace(/^message/, "").toLowerCase()}]`;
 
 export const KIND_ACTION: Record<string, SendArgs["action"]> = { "telegram.send": "send", "telegram.reply": "reply", "telegram.react": "react", "telegram.forward": "forward", "telegram.edit": "edit", "telegram.delete": "delete" };
+/** An agent's forward is refused: Telegram's native forward carries the source's message, with no room for a signature. */
+export const FORWARD_UNSIGNED = "An agent can't forward on Telegram: a native forward carries the source's message, not the agent's signature, and an agent's send from your account must be signed. Send it as a new message with a note instead.";
 
 const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
 
@@ -103,6 +105,10 @@ export function sender(d: {
       const td = d.td();
       if (!td) throw new Error("Telegram isn't connected: set it up on the board (#/setup/telegram)");
       const a = normalise(req.args, String(req.requester?.name ?? ""), req.kind);
+      // An agent's forward can't carry its signature (a native forward sends the source's message): refused here, before a card,
+      // so the agent learns why. Approval re-plans the record, so a forward queued before this rule never runs either. A module
+      // filing for itself is no agent and keeps its forward.
+      if (req.requester?.kind === "run" && a.action === "forward") throw new Error(FORWARD_UNSIGNED);
       const chat = await td.invoke<any>({ _: "getChat", chat_id: Number(a.chat_id) });
       if (chat.type?._ === "chatTypeSecret") throw new Error("secret chats aren't supported");
       if (d.excluded?.has(Number(a.chat_id)) || (a.action === "forward" && d.excluded?.has(Number(a.from_chat_id)))) throw new Error("this chat is excluded (telegram_exclude_chats)");

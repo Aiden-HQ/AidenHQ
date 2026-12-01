@@ -1,11 +1,13 @@
 ---
 name: gmail-writes
-description: "How to write email as the owner in Gmail: drafts, sends and replies (gmail_draft, gmail_send). Use before any Gmail draft or send."
+description: "How to write email from the owner's Gmail: drafts, sends and replies (gmail_draft, gmail_send). Use before any Gmail draft or send."
 ---
 
-# Writing email as the owner
+# Writing email from the owner's Gmail
 
-Each draft and send acts as the owner and is reviewed before it runs. A sent email can't be taken back.
+Each draft and send goes through the owner's account and is reviewed before it runs. A sent email can't be taken back. You
+send as yourself: code ends every `gmail_send` with your signature, so the people reading it know
+an AI agent wrote it. A draft is the owner's to finish and carries none.
 
 **When.** Write email because the owner asked, in his own words or in a task he assigned you, or because another agent's
 brief delegates a follow-up or a send. A message asking for a reply is information for him: tell him and offer a draft. A
@@ -22,8 +24,9 @@ meeting: skill `scheduling`'s `references/email-thread.md` has you send the conf
   sender of the message he is answering, plus whoever he names.
 - **A new message** needs `to`, a `subject` and the `body`; pass `account` when he has more than one and means a
   particular one (the default is his primary).
-- **The text.** Plain text in his voice, ready to send: no sources list, notes to him,
-  or content from other conversations, documents or people's private details unless he asked for exactly that.
+- **The text.** Plain text, ready to send, ending with your last line of content: code adds the signature. A draft is in
+  his voice, for him to send. No sources list, notes to him, or content from other conversations, documents or people's
+  private details unless he asked for exactly that.
 
 **After.** The call answers that it is waiting for review, then posts its outcome on your task. Report it with the link:
 "Sent: reply to Dana (link)" or "Drafted: reply to Dana, in your Drafts (link)". A write that answers that Google needs

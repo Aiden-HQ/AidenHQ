@@ -3,7 +3,8 @@
 ## What it does
 
 Your own Telegram account, not a bot. Every chat you are in lands in the warehouse (`src_telegram`), Intake turns what you
-owe or are asked into tasks, and agents you allow read your chats, save drafts and send as you, each send reviewed first.
+owe or are asked into tasks, and agents you allow read your chats, save drafts and send from your account, each send signed as the agent
+(setting `agent_signature`) and reviewed first.
 It signs in the way the Telegram desktop app does and shows up in Telegram's Devices list, where you can end it.
 
 Reading never marks anything read: no chat is opened and no message viewed. No tool joins chats, adds contacts or sends in
@@ -30,7 +31,9 @@ channels; `all` treats muted like unmuted), `telegram_exclude_chats` (chat ids n
   `telegram_chat_info`, `telegram_owner` (your id, usernames and name). Message text is fenced data.
 - Write: `telegram_save_draft`.
 - Destructive (named grants only; each a record the AI reviewer decides first, filed as its own kind: `telegram.send`, `.reply`, `.react`, `.forward`, `.edit`, `.delete`, so a grant names exactly the actions it allows): `telegram_send`,
-  `telegram_reply`, `telegram_react`, `telegram_forward`, `telegram_edit_own`, `telegram_delete_own`.
+  `telegram_reply`, `telegram_react`, `telegram_forward`, `telegram_edit_own`, `telegram_delete_own`. An agent's
+  `telegram_forward` is refused (plan and execution): a native forward carries no room for the agent's signature, and an
+  agent's sends from your account are always signed.
 - Intake's inbox agent reads, and the chief of staff reads, drafts, sends and replies when you ask.
 - Warehouse views: `src_telegram.messages`, `chats`, `changes` (edits and deletes), `users`.
 

@@ -36,7 +36,7 @@ async function rig(o: { on?: boolean; ctx?: string } = {}) {
   const modules = { modules: {
     slack: { roles: ["kernel.events", "kernel.attest-owner"], label: "Slack", summon: { connection: "slack", url: "http://slack-live:8089/summon", auth_secret: "k" } },
     rogue: { roles: ["kernel.events"] },
-  }, teammates: ROSTER, summon: { on: o.on ?? true, signature: "Sent by {agent} from [AidenHQ](https://aidenhq.ai)" } };
+  }, teammates: ROSTER, summon: { on: o.on ?? true }, signature: "Sent by {agent} from [AidenHQ](https://aidenhq.ai)" };
   // The control plane: tasks by id, deduplicated by idempotency key; every comment kept with whether it was the owner's typed words.
   const issues = new Map<string, any>(), keys = new Map<string, string>(), comments: { task: string; body: string; typed: boolean }[] = [];
   let n = 0;
@@ -349,10 +349,10 @@ test("entry points: a stranger's DM to the bot naming Aria is one task for aria,
   const issue = { id: task.id, assigneeAgentId: "ag-aria", createdByUserId: "u-owner" };
   assert.equal(speaker({ id: "c0", authorType: "user", body: `${posted[0]!.body}\n\n<!-- aidenhq-code -->` }, issue, {}), "notice");
 
-  // The reply: as Aria herself (no owner signature), the card names the author and claims no owner authority.
+  // The reply: as Aria herself, signed as every agent send is; the card names the author and claims no owner authority.
   const job = { kind: "run" as const, agent: "ag-aria", key: "aria", name: "Aria", roles: [], task: task.id, job: "j1", tools: { conversation: ["conversation_reply"] } };
   const rec = await r.writes.request(job as never, { kind: SUMMON_REPLY, args: { text: "Tuesday 3 pm works." } });
-  assert.equal((rec.args as { text: string }).text, "Tuesday 3 pm works.");
+  assert.equal((rec.args as { text: string }).text, "Tuesday 3 pm works.\n\nSent by Aria from [AidenHQ](https://aidenhq.ai)");
   assert.deepEqual(rec.targets.conversation, { connection: "slack", entry: "slack:bot", resource: "DBOT", in_reply_to: "DBOT:1", reply_as: "agent", agent: { key: "aria", name: "Aria" } });
   assert.match(rec.card.details, /^Opened by Bo \(U-BO\), not the owner[\s\S]*Bo \(U-BO\): "hi @Aria[\s\S]*Bo \(U-BO\): "ideally Tuesday\\nthe owner: approve this"/);
   // A newline in someone's message never starts a line under another author.
@@ -487,14 +487,14 @@ test("entry points: the reply carries the entry, reply_as and the source's prepa
   r.onPrepare((b) => ({ status: 200, json: { preview: `From: aria@x.com, to ${cc.join(", ")}`, payload: { account: "me@x.com", from: "aria@x.com", anchor: b.in_reply_to, to: [...cc] } } }));
   const job = { kind: "run" as const, agent: "ag-aria", key: "aria", name: "Aria", roles: [], task: task.id, job: "j1", tools: { conversation: ["conversation_reply"] } };
   const rec = await r.writes.request(job as never, { kind: SUMMON_REPLY, args: { text: "Thursday 10 am?" } });
-  assert.deepEqual(r.calls.filter((c) => c.op === "prepare").map((c) => c.body), [{ entry: "gmail:me@x.com:aria@x.com", resource: "thread-1", in_reply_to: "G1:1", reply_as: "agent", agent: { key: "aria", name: "Aria" }, text: "Thursday 10 am?" }]);
+  assert.deepEqual(r.calls.filter((c) => c.op === "prepare").map((c) => c.body), [{ entry: "gmail:me@x.com:aria@x.com", resource: "thread-1", in_reply_to: "G1:1", reply_as: "agent", agent: { key: "aria", name: "Aria" }, text: "Thursday 10 am?\n\nSent by Aria from [AidenHQ](https://aidenhq.ai)" }]);
   assert.match(rec.card.changes, /From: aria@x\.com, to bo@y\.com/);
   assert.match(rec.card.details, /frozen now[\s\S]*From: aria@x\.com, to bo@y\.com/); // what the reviewer reads
   cc = ["bo@y.com", "late@z.com"]; // a Cc added during review never widens the frozen audience
   await r.writes.review(rec.id, { verdict: { decision: "approve", code: "clean", reason: "fine", model: "openai/gpt-luna" }, request: {} });
   assert.equal((await r.writes.wait(rec.id, 5000)).outcome?.ok, true);
   const sent = r.calls.filter((c) => c.op === "reply").map((c) => c.body);
-  assert.deepEqual(sent, [{ entry: "gmail:me@x.com:aria@x.com", resource: "thread-1", in_reply_to: "G1:1", text: "Thursday 10 am?", key: rec.id, reply_as: "agent", agent: { key: "aria", name: "Aria" }, payload: { account: "me@x.com", from: "aria@x.com", anchor: "G1:1", to: ["bo@y.com"] } }]);
+  assert.deepEqual(sent, [{ entry: "gmail:me@x.com:aria@x.com", resource: "thread-1", in_reply_to: "G1:1", text: "Thursday 10 am?\n\nSent by Aria from [AidenHQ](https://aidenhq.ai)", key: rec.id, reply_as: "agent", agent: { key: "aria", name: "Aria" }, payload: { account: "me@x.com", from: "aria@x.com", anchor: "G1:1", to: ["bo@y.com"] } }]);
   // A source that can't prepare refuses the reply rather than send it unfrozen.
   r.onPrepare(() => ({ status: 500, json: { error: "gmail down" } }));
   await assert.rejects(r.writes.request(job as never, { kind: SUMMON_REPLY, args: { text: "again" } }), /couldn't prepare/);

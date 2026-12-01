@@ -153,12 +153,12 @@
       "on",
       "off"
     ],
-    "doc": "Summon a teammate from your own chats: \"cc Aria\", \"@Aria\" or \"Aria@AidenHQ\" in a message you write on a connected account (Slack, Telegram, or an email you send from your connected Gmail, in your own words above any quoted history) gives that teammate the message and the conversation as a task, and it answers there from your account, signed (in email, a reply-all in the thread). Off: those messages go to triage like any other. docs/superpowers/specs/2026-11-28-summon-agents-design.md."
+    "doc": "Summon a teammate from your own chats: \"cc Aria\", \"@Aria\" or \"Aria@AidenHQ\" in a message you write on a connected account (Slack, Telegram, or an email you send from your connected Gmail, in your own words above any quoted history) gives that teammate the message and the conversation as a task, and it answers there from your account, signed as itself (agent_signature; in email, a reply-all in the thread). Off: those messages go to triage like any other. docs/superpowers/specs/2026-11-28-summon-agents-design.md."
   },
-  "summon_signature": {
-    "title": "Summon signature",
+  "agent_signature": {
+    "title": "Agent signature",
     "default": "Sent by {agent} from [AidenHQ](https://aidenhq.ai)",
-    "doc": "The line every summoned teammate's reply ends with ({agent} is its name; markdown links render in each chat's own markup). Never empty: it tells the other person an AI wrote it, and it keeps a teammate from reading its own reply as a new summons."
+    "doc": "The line every message an agent sends to people ends with: an email, a Slack or Telegram message from your account, a summoned teammate's reply ({agent} is its name; markdown links render in each chat's own markup). Code appends it; drafts and what you send yourself carry none. Never empty: it tells the other person an AI wrote it, and it keeps a teammate from reading its own reply as a new summons."
   },
   "auto_update": {
     "title": "Install updates automatically",

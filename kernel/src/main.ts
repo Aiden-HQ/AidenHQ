@@ -31,7 +31,7 @@ import { createModuleValidate } from "./module-validate.ts";
 import { createModelStep } from "./model-step.ts";
 import { createProviderSwitch, swapsFor } from "./provider-switch.ts";
 import { wakeParked } from "./parked.ts";
-import { createOps, composeRuntime } from "./ops.ts";
+import { createOps, composeRuntime, offboardedAllows } from "./ops.ts";
 import { metricsHandler, opsEvent, opsFromFact, type MetricsSource } from "./ops-events.ts";
 import { composeRecreate, createModuleSecrets, secretFits, vaultStore, vaultWriter } from "./module-secrets.ts";
 import { doorSource, readGate } from "./accounts.ts";
@@ -91,6 +91,7 @@ import { createMemory, fillMemory } from "./memory.ts";
 import { createEvents, routineRun, SWEEP_MS } from "./events.ts";
 import { openEventsDb } from "./events-db.ts";
 import { createSummon, httpCall } from "./summon.ts";
+import { signer } from "./signature.ts";
 import { createRouting } from "./routing-tune.ts";
 import { createBoardApi, createSigninApi, forward, type SigninDecl } from "./board-api.ts";
 import { createViews } from "./views.ts";
@@ -294,6 +295,7 @@ const securityPrs = createSecurityPrs({
 }).refusal;
 const writes = createWrites({
   records, registry, connections, secret, resolver, reviews, onTask, log, replay: (r) => replay(r as never), repos, securityPrs,
+  sign: signer(modulesFile),
   // A write a module or the kernel files on a named task records that task's identifier (there is no job row to take it
   // from): the control plane's own read of the task (task-identifier.ts). None when the task answers without one; a failed
   // read refuses the filing (503, retryable) rather than store an identifier-less record the merge queue could never land.
@@ -415,7 +417,9 @@ const afterPrevious = (fn: () => void) => {
   const t = setInterval(() => { if (previousGone()) { clearInterval(t); fn(); } }, 5_000).unref();
   timers.push(t);
 };
-every(() => void advisories.tick(), 10 * 60_000);
+// Hosted: the product is the image, so there is no checkout in /app to `git fetch`: neither the advisories nor the release updater runs.
+const selfHosted = !hostedRuntime(env);
+if (selfHosted) every(() => void advisories.tick(), 10 * 60_000);
 // The event log's sweep once the previous kernel has exited (and the log is on): at once and every minute.
 afterPrevious(() => {
   const sweep = () => void events.sweep().catch((e: Error) => log("events sweep failed", { err: String(e.message).slice(0, 300) }));
@@ -423,7 +427,7 @@ afterPrevious(() => {
 });
 // The instance's products map (instance.yaml `projects:`): a repo moved into a product moves its project, at start and after an apply.
 every(() => void projects.sync().catch((e: Error) => log("project sync failed", { err: e.message })), 60_000);
-once(() => void advisories.tick(), 30_000);
+if (selfHosted) once(() => void advisories.tick(), 30_000);
 // The public front door's certificate (exposure public, compiled into config/exposure; the IP is the host's .env): hourly.
 const certWatch = createCertWatch({
   ip: () => { try { return readFileSync(path.join(configDir, "exposure"), "utf8").trim() === "public" ? env("AIDENHQ_PUBLIC_IP") || undefined : undefined; } catch { return undefined; } },
@@ -461,8 +465,10 @@ const updates = createUpdates({
   close: (task, body, status) => moduleTasks.close("kernel", task, { status, body }),
 });
 const updatesTick = () => void updates.tick().catch((e: Error) => log("update pass failed", { err: e.message.slice(0, 300) }));
-every(updatesTick, 5 * 60_000);
-once(updatesTick, 60_000);
+if (selfHosted) {
+  every(updatesTick, 5 * 60_000);
+  once(updatesTick, 60_000);
+}
 // The kernel's review of every record waiting for the AI reviewer (review-loop.ts): each is reviewed the moment it is filed
 // (writes.ts reviewNow); this timer is the recovery for what a restart or a failed review's retry left.
 let ownerUser: string | undefined;
@@ -1122,10 +1128,10 @@ function listen(addr: string, ci = false, handler: http.RequestListener = (req, 
 }
 for (const addr of env("AIDENHQ_GATEWAY_LISTEN", "127.0.0.1:8201,10.231.0.1:8201").split(",").map((s) => s.trim()).filter(Boolean)) listen(addr);
 // The backplane listener: containers on the backplane reach it (Codex in the control plane, modules); jobs never do.
-// An offboarded instance answers modules and channels nothing (a paired channel could otherwise still speak as the owner).
+// An offboarded instance answers modules and channels nothing (a paired channel could otherwise still speak as the owner), except a module's state save (ops.ts offboardedAllows): a disconnect saves before it revokes.
 // Hosted: the code host reads job bundles here (kube/files.ts serveBundle).
 const backplaneHandler: http.RequestListener = (req, res) => void backplane(req, res);
-listen(backplaneAddr, false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : hosted ? void hosted.files.serveBundle(req, res).then((hit) => { if (!hit) backplaneHandler(req, res); }) : backplaneHandler(req, res)));
+listen(backplaneAddr, false, (req, res) => (ops.offboarded() && !offboardedAllows(req.method, req.url) ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : hosted ? void hosted.files.serveBundle(req, res).then((hit) => { if (!hit) backplaneHandler(req, res); }) : backplaneHandler(req, res)));
 // Hosted: what a job pod reaches (kube/box.ts), on the port the NetworkPolicy opens to the jobs namespace.
 if (hosted) listen(env("AIDENHQ_BOX_LISTEN", "0.0.0.0:8200"), false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : boxListener({ gateway: (q, r) => gw.handle(q, r, { ci: false }), backplane: backplaneHandler, files: hosted.files })(req, res)));
 

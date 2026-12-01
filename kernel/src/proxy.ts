@@ -314,7 +314,9 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
             return reply(own(err.message), true);
           }
         }
-        fwd = { name: tool, ...(params?.arguments !== undefined ? { arguments: params.arguments } : {}), ...(params?._meta !== undefined ? { _meta: params._meta } : {}) };
+        // A record's own arguments (an agent's message signed by code), else the call's.
+        const args = rec ? (rec.args as { arguments?: unknown }).arguments : params?.arguments;
+        fwd = { name: tool, ...(args !== undefined ? { arguments: args } : {}), ...(params?._meta !== undefined ? { _meta: params._meta } : {}) };
       } else if (method === "tools/list") { cursor = typeof params?.cursor === "string" ? params.cursor : ""; fwd = cursor ? { cursor } : undefined; }
       else if (method === "initialize") proto = typeof params?.protocolVersion === "string" ? params.protocolVersion : "";
       body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", ...("id" in msg ? { id } : {}), method, ...(fwd ? { params: fwd } : {}) }));

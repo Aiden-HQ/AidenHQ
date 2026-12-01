@@ -124,12 +124,17 @@ async function persist(path: string, text: string): Promise<void> {
   renameSync(tmp, path);
 }
 
-/** token.json (0600), written atomically; a file removed from outside reads as signed out. */
+/** token.json (0600), written atomically; a file removed from outside reads as signed out. A token this process saved stays read until the file shows (a hosted mount projects a save a moment after the kernel answers) and is dropped only once the file has been there and is gone. */
 export function fileStore(path: string): TokenStore {
   let token: StoredToken | undefined;
+  let seen = false;
   return {
     read() {
-      if (!existsSync(path)) return (token = undefined);
+      if (!existsSync(path)) {
+        if (seen) (token = undefined), (seen = false);
+        return token;
+      }
+      seen = true;
       return (token ??= JSON.parse(readFileSync(path, "utf8")) as StoredToken);
     },
     async write(t) {

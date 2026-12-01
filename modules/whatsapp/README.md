@@ -3,8 +3,8 @@
 ## What it does
 
 Your own WhatsApp account as a linked device, the way WhatsApp Web works. Every DM and group lands in the warehouse
-(`src_whatsapp`), Intake turns what you owe or are asked into tasks, and agents you allow read your chats and send as you,
-each send reviewed first. It also gives you a chat with Aiden: a WhatsApp group named **Aiden** that holds only you, where
+(`src_whatsapp`), Intake turns what you owe or are asked into tasks, and agents you allow read your chats and send from your account,
+each send signed as the agent (setting `agent_signature`) and reviewed first. It also gives you a chat with Aiden: a WhatsApp group named **Aiden** that holds only you, where
 you write to Aiden and approval requests arrive.
 
 AidenHQ shows in WhatsApp's Linked devices list, where you can end it. It never sets your presence to online and never sends
@@ -61,6 +61,8 @@ group may decide). Muted groups follow a fixed rule: they are stored, and only m
 - Destructive (named grants only; each a record the AI reviewer decides first, filed as its own kind: `whatsapp.send`,
   `.reply`, `.react`, `.forward`, `.edit`, `.delete`): `whatsapp_send`, `whatsapp_reply`, `whatsapp_react`,
   `whatsapp_forward`, `whatsapp_edit_own`, `whatsapp_delete_own`. There is no draft tool: WhatsApp has no server-side drafts.
+  An agent's `whatsapp_forward` is refused (plan and execution): a forward resends the source's words with no room for the agent's
+  signature, and an agent's sends from your account are always signed.
 - Intake's inbox agent reads (`whatsapp_account?: read`).
 - Warehouse views: `src_whatsapp.messages`, `chats`, `changes` (edits, revokes, reactions), `users`.
 

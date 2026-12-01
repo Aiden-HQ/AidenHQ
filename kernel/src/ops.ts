@@ -7,10 +7,12 @@
 //                                  Volumes are kept. The core (kernel, Paperclip, board, gate) stays up so these routes answer.
 //   POST /v1/ops/resume {agent?}   undoes exactly what that pause recorded: a hold or routine someone else made stays theirs.
 //   POST /v1/ops/revoke-all        offboarding: persisted `offboarded` (implies the pause; nothing signs in or calls the gateway
-//                                  again), every board session and MCP grant ends, every connection's own disconnect is called;
+//                                  again), every board session and MCP grant ends, every connection's own disconnect is called
+//                                  (the services a pause scaled to 0 that those disconnects need are started for it, then stopped again);
 //                                  answers each step, and lists the modules with no disconnect (their vendor-side revoke is the
 //                                  platform's runbook). Re-runnable.
 //   GET  /v1/ops/agents            per agent: status, running jobs, today's jobs and errors, spend: counts and dollars, no task text.
+// Any other method on a route answers 405; the key is the `Bearer ` credential, nothing else.
 // The runtime (compose here, Kubernetes hosted) is the one seam: `RuntimeOps` stops and restores workloads.
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -20,13 +22,13 @@ import type { Api } from "./channels.ts";
 import { opsEvent } from "./ops-events.ts";
 
 /** A workload pause changed, so a resume restores exactly it. */
-export type Workload = { kind: "deployment" | "cronjob"; name: string; replicas?: number };
+export type Workload = { kind: "deployment" | "cronjob"; name: string; replicas?: number; /** The module it belongs to (its label), so an offboarding starts only the services of a connection still to disconnect. */ module?: string };
 /** Where the platform's pause reaches the runtime. Self-hosted compose has no module workloads to scale (its pause is jobs, routines and admission); the Kubernetes runtime scales Deployments and suspends CronJobs. */
 export interface RuntimeOps {
   /** Scales every kernel-owned module and app Deployment to 0 and suspends their CronJobs; returns what it changed (nothing already at 0). Idempotent. */
   stopWorkloads(): Promise<Workload[]>;
-  /** Restores exactly `changed`. */
-  startWorkloads(changed: Workload[]): Promise<void>;
+  /** Restores exactly `changed`. `ready`: also waits (bounded) until the services answer, for a caller that is about to call one. */
+  startWorkloads(changed: Workload[], opts?: { ready?: boolean }): Promise<void>;
 }
 export const composeRuntime: RuntimeOps = { stopWorkloads: async () => [], startWorkloads: async () => {} };
 
@@ -39,6 +41,8 @@ export const OPS_ROUTES = [
 ] as const;
 
 type Record_ = { at: string; routines: Record<string, string[]>; workloads: Workload[] };
+const METHOD = { pause: "POST", resume: "POST", "revoke-all": "POST", agents: "GET" } as const;
+const WARM_TRIES = 6;
 const refuse = (status: number, message: string) => Object.assign(new Error(message), { status });
 const AGENT = /^[\w-]{1,100}$/;
 
@@ -57,6 +61,8 @@ export function createOps(d: {
   /** The modules that sign in to something (compiled `signin`), and a call to one's /auth/disconnect (200 when it ended the sign-in). */
   signins: () => string[];
   disconnect: (module: string) => Promise<{ status: number }>;
+  /** The wait between tries of a disconnect to a service just started (default 5 s). */
+  warmupMs?: number;
   /** The granted agents (grants table keys) and each one's name. */
   agents: () => { id: string; name: string }[];
   /** The owner's day (YYYY-MM-DD) and month (YYYY-MM) now, as the gateway's ledger keys them, and when that day began (ms). */
@@ -181,18 +187,36 @@ export function createOps(d: {
     for (const j of d.live()) d.stop(j);
     await step("sessions_and_grants", () => { if (d.accounts) d.accounts.revokeEverything(); });
     const without: string[] = [];
-    for (const m of d.signins()) await step(`disconnect:${m}`, () => disconnect(m, without));
+    const warm = neededNow().length > 0;
+    if (warm) await step("connectors_started", reachConnectors);
+    for (const m of d.signins()) await step(`disconnect:${m}`, () => disconnect(m, without, warm));
     const pending = Object.entries(steps).some(([k, v]) => k.startsWith("disconnect:") && v !== "ok");
     await step("pause", () => pauseInstance(!pending));
     if (pending) steps.workloads = "kept up until the pending disconnects are done: run revoke-all again";
     return { steps, no_disconnect: without };
   }
 
-  /** One connection's disconnect, remembered once done (or once it has none), so a restart finishes only the rest. */
-  async function disconnect(m: string, without: string[]) {
+  /** A pause scaled the services to 0, and a stopped connection service cannot revoke its vendor sign-in: while any disconnect is still to do, the paused services of those modules are started (and awaited), then `pauseInstance` stops them again. Never another module's or a CronJob; a record with no module (from before it was kept) is started with them, and only while a disconnect is pending. */
+  const neededNow = () => {
+    const pending = d.signins().filter((m) => !disconnected()[m]);
+    if (!pending.length) return [];
+    return (record()?.workloads ?? []).filter((w) => w.kind === "deployment" && (w.module === undefined || pending.includes(w.module)));
+  };
+  async function reachConnectors() {
+    const need = neededNow();
+    if (need.length) await d.runtime.startWorkloads(need, { ready: true });
+  }
+
+  /** One connection's disconnect, remembered once done (or once it has none), so a restart finishes only the rest. `warm`: its service was just started, so a refused connection or a 5xx is tried again for a while (ready is the pod's, not yet the endpoint's). */
+  async function disconnect(m: string, without: string[], warm = false) {
     const done = disconnected();
     if (done[m]) { if (done[m] === "none") without.push(m); return; }
-    const r = await d.disconnect(m);
+    let r = { status: 0 };
+    for (let i = 0; i < (warm ? WARM_TRIES : 1); i++) {
+      if (i) await new Promise((ok) => setTimeout(ok, d.warmupMs ?? 5_000));
+      try { r = await d.disconnect(m); } catch (e) { if (!warm || i === WARM_TRIES - 1) throw e; continue; }
+      if (r.status < 500) break;
+    }
     if (r.status === 404) without.push(m);
     else if (r.status >= 300) throw new Error(`answered ${r.status}`);
     set("disconnected", JSON.stringify({ ...disconnected(), [m]: r.status === 404 ? "none" : "ok" }));
@@ -205,7 +229,9 @@ export function createOps(d: {
     // Each part on its own, so one failing never keeps the others from running; the first failure is thrown after all were tried.
     const failed: Error[] = [];
     const attempt = async (f: () => unknown) => { try { await f(); } catch (e) { failed.push(e as Error); } };
-    for (const m of d.signins().filter((x) => !disconnected()[x])) await attempt(() => disconnect(m, []));
+    const warm = neededNow().length > 0;
+    await attempt(reachConnectors);
+    for (const m of d.signins().filter((x) => !disconnected()[x])) await attempt(() => disconnect(m, [], warm));
     const pending = failed.length > 0;
     await attempt(() => d.accounts?.revokeEverything());
     await attempt(() => pauseInstance(!pending));
@@ -238,7 +264,7 @@ export function createOps(d: {
 
   const json = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
   const authorized = (req: IncomingMessage) => {
-    const want = Buffer.from(d.key()), got = Buffer.from(String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim());
+    const want = Buffer.from(d.key()), got = Buffer.from(/^Bearer (\S+)$/i.exec(String(req.headers.authorization ?? ""))?.[1] ?? "");
     return want.length > 0 && got.length === want.length && timingSafeEqual(got, want);
   };
 
@@ -257,7 +283,7 @@ export function createOps(d: {
       const route = /^\/v1\/ops\/(pause|resume|revoke-all|agents)$/.exec(path)?.[1];
       if (!route) return false;
       if (!authorized(req)) { json(res, 401, { error: "the ops key is required" }); return true; }
-      if ((route === "agents") !== (req.method === "GET")) { json(res, 405, { error: "method not allowed" }); return true; }
+      if (req.method !== METHOD[route as keyof typeof METHOD]) { json(res, 405, { error: "method not allowed" }); return true; }
       try {
         if (route === "agents") { const out = await agents(); audit(route, undefined, "ok"); return json(res, 200, out), true; }
         const chunks: Buffer[] = [];
@@ -279,4 +305,6 @@ export function createOps(d: {
     },
   };
 }
+/** What an offboarded instance's backplane still answers: a module saving its own state, which its disconnect does before revoking at the vendor. Authenticated as the module like any state save, and nothing else. */
+export const offboardedAllows = (method: string | undefined, url: string | undefined) => method === "POST" && /^\/v1\/state\/[\w.-]{1,100}$/.test(String(url ?? "").split("?")[0]!);
 export type Ops = ReturnType<typeof createOps>;

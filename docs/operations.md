@@ -483,9 +483,10 @@ vault; an instance without it serves none of this. The routes are on the kernel'
   board and gate stay up). Persisted: a restart is still paused. Resume restores exactly what the pause recorded. Setting
   `AIDENHQ_PAUSED=true` starts the kernel paused unless a platform decision was already made.
 - `POST /v1/ops/revoke-all` offboards: persisted, implies the pause, ends every board session and MCP grant, disables every account,
-  makes the gateway and sign-in refuse, and calls each connection's own `/auth/disconnect`. It answers each step and lists the
+  makes the gateway and sign-in refuse, and calls each connection's own `/auth/disconnect` (workloads an earlier pause scaled to 0 are started and waited for first, then stopped again). It answers each step and lists the
   modules that have none (`no_disconnect`): their vendor-side revoke is the platform's runbook. It can be run again; an offboarded
   instance does not resume.
+Each route answers only its method (`POST` for pause, resume and revoke-all, `GET` for agents; any other is 405), and the key is the `Bearer <ops_key>` credential.
 - `GET /v1/ops/agents` answers, per agent: status, running jobs, jobs and errors today, spend today and this month. No task text.
 
 `AIDENHQ_METRICS_LISTEN` (an address) serves `GET /metrics` for Prometheus with `Authorization: Bearer <metrics_token>`:
