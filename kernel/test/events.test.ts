@@ -569,7 +569,9 @@ test("legacy router tables are moved aside on activation, their rows intact, and
     assert.deepEqual(tables(), ["event_batches_legacy_router", "event_queue_legacy_router"]);
     assert.equal((kdb.prepare("SELECT count(*) AS n FROM event_queue_legacy_router").get() as { n: number }).n, 3);
     assert.equal((kdb.prepare("SELECT count(*) AS n FROM event_batches_legacy_router").get() as { n: number }).n, 1);
-    assert.equal((await store.call<{ tail: number }>("tail")).tail, 0);
+    // No row is imported: only the sequence counter moves, past the legacy rows, so a legacy cursor reads what comes next.
+    assert.equal((await store.call<{ tail: number }>("tail")).tail, 3);
+    assert.deepEqual((await events.log("watcher", "slack", 0)).events, []);
     // The move is logged with its row counts, so the manual import knows what waits.
     const moved = said.find((x) => /moved the legacy router's tables aside/.test(x.msg));
     assert.deepEqual(moved?.f?.rows, { event_queue: 3, event_batches: 1 });
@@ -580,6 +582,32 @@ test("legacy router tables are moved aside on activation, their rows intact, and
     said.length = 0;
     assert.equal(await events.activate(), true);
     assert.equal(said.length, 0);
+  } finally { events.close(); await store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("activation continues past the legacy sequence space, so a module's legacy cursor still reads the new events", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "events-legacy-"));
+  const store = openEventsDb({ file: join(dir, "events.db"), pruneEveryMs: 3_600_000 });
+  const kdb = new DatabaseSync(":memory:");
+  // The legacy router's log reached 1000 before this install upgraded; Sessions' own store still holds that cursor.
+  kdb.exec("CREATE TABLE event_log (seq INTEGER PRIMARY KEY, connection TEXT, resource TEXT, id TEXT, kind TEXT, body TEXT, at INTEGER)");
+  kdb.prepare("INSERT INTO event_log (seq, connection, resource, id, kind, body, at) VALUES (1000, 'github', 'r', 'old', 'push', '{}', 0)").run();
+  const events = createEvents({
+    store, db: kdb, grants: () => ({}), run: async () => ({ status: 500 }), routine: async () => undefined, issue: async () => undefined,
+    connections: () => ({ slack: { module: "slack", events: {} } as never }), subscriptions: () => ({ watcher: { slack: { connection: "slack", resource: "*" } } }),
+  });
+  try {
+    assert.equal(await events.activate(), true);
+    // The new log's counter starts above the legacy rows: the next event's seq is past the legacy cursor.
+    assert.ok((await store.call<{ tail: number }>("tail")).tail >= 1000, "the log continues the legacy sequence space");
+    await events.ingest("slack", { events: [ev("new")] });
+    const page = await events.log("watcher", "slack", 1000);
+    assert.deepEqual([page.events.map((e) => e.id), page.gap], [["new"], false], "the legacy cursor reads the new event, not an empty page");
+    // A cursor still past the tail (a replaced events.db) is reset to the tail with a gap, never a silent skip.
+    const past = await events.log("watcher", "slack", 9999);
+    assert.deepEqual([past.events, past.gap, past.next], [[], true, (await store.call<{ tail: number }>("tail")).tail]);
+    await events.ingest("slack", { events: [ev("later")] });
+    assert.deepEqual((await events.log("watcher", "slack", past.next)).events.map((e) => e.id), ["later"], "the reset cursor reads on");
   } finally { events.close(); await store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
