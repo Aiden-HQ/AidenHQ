@@ -9,7 +9,7 @@ import { requesterOfListed } from "@aidenhq/sdk/requested-parent";
 export interface Wake { key: string; task: string; agent: string; cause: string; at: number; live_job?: string }
 /** A job as the kernel shows it (jobs.ts JobView, the fields dispatch reads). */
 /** `refused`, and a coded refusal's rule code with the kind asked for and that kind's module (kernel/src/jobs.ts JobView. `refusedKind` is the kind, not the module: another of the module's kinds could return the same code). */
-export interface JobView { id: string; task: string; agent: string; state: string; exit: number | null; final: string; session: string | null; /** Its profile, frozen at admission (a `session` lives on). */ profile?: string | null; timedOut: boolean; cancelled: boolean; /** The account that stopped it (the owner's Stop); null when the machinery stopped it (or it wasn't stopped). */ stoppedBy: string | null; at: number; ended: number | null; acked: boolean; refused?: string; refusedCode?: string; refusedKind?: string; refusedSource?: string; progress?: { steps?: Step[]; replies?: { id: string; text: string }[] } }
+export interface JobView { id: string; task: string; agent: string; state: string; exit: number | null; final: string; session: string | null; /** Its profile, frozen at admission (a `session` lives on). */ profile?: string | null; timedOut: boolean; cancelled: boolean; /** The account that stopped it (the owner's Stop); null when the machinery stopped it (or it wasn't stopped). */ stoppedBy: string | null; /** Its own `task_finish` closed its task `done` (jobs.ts): the run is left to end, not stopped. */ selfFinished?: boolean; at: number; ended: number | null; acked: boolean; refused?: string; refusedCode?: string; refusedKind?: string; refusedSource?: string; progress?: { steps?: Step[]; replies?: { id: string; text: string }[] } }
 
 /** A connection the owner has to fix (kernel connection-state.ts): `connection` is the agent-facing key, `module` the one the owner connects. */
 export interface Down { connection: string; module: string; cause: string; account?: string; since: string }
@@ -29,6 +29,8 @@ export interface Kernel {
   open(): Promise<JobView[]>;
   /** This module's jobs on a task, newest first. */
   jobsOf(task: string): Promise<JobView[]>;
+  /** One of this module's jobs, read fresh (the kernel keeps no stale snapshot here). */
+  job(id: string): Promise<JobView>;
   /** An ended job is dealt with (its outcome posted, whoever asked told): it leaves the open list. */
   ack(job: string): Promise<void>;
   /** A comment into a running job; the wake is delivered only when `sent`. */
@@ -83,6 +85,7 @@ export function createKernel(url: string, token: string, fetcher: typeof fetch =
     start: (req) => call("POST", "/v1/jobs", req).then((job) => ({ job }), (err: KernelError) => (err.status === 429 ? { busy: true as const } : Promise.reject(err))),
     open: async () => (await call("GET", "/v1/jobs?open=1")).jobs ?? [],
     jobsOf: async (task) => (await call("GET", `/v1/jobs?task=${e(task)}`)).jobs ?? [],
+    job: (id) => call("GET", `/v1/jobs/${e(id)}`),
     ack: async (job) => void (await call("POST", `/v1/jobs/${e(job)}/ack`, {})),
     input: (job, b) => call("POST", `/v1/jobs/${e(job)}/input`, b),
     post: async (job, b) => void (await call("POST", `/v1/jobs/${e(job)}/post`, b)),

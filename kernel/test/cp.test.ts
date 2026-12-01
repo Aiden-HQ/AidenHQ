@@ -38,7 +38,7 @@ async function setup(t, { projects } = {}) {
     [CHASE]: { id: CHASE, identifier: "WOR-11", status: "todo", assigneeAgentId: null, assigneeUserId: "u-owner", createdByAgentId: TESS, companyId: "co", parentId: LOOP },
   });
   const plugin = [];
-  let k;
+  let k, jobs, failPost = 0;
   // The module's tool makes the control-plane call its arguments name, for the caller it serves.
   const todo = await moduleServer(t, { key: "todo-key", tools: ["act"], answer: async (msg, req) => {
     const { method = "POST", path, body, twice } = msg.params.arguments;
@@ -48,7 +48,11 @@ async function setup(t, { projects } = {}) {
     return { content: [{ type: "text", text: JSON.stringify({ status: r.status, json: await r.json() }) }] };
   } });
   const tool = { todo: ["act"] };
+  // `finished`: every job cp.ts marks through selfFinished, beside the real store's record (checked on JobView).
+  const finished = [];
+  const jobsApi = { task: async (id) => h.issues[id], selfFinished: (id, mark) => (finished.push(id), jobs?.selfFinished(id, mark)) };
   k = await kernel(t, {
+    jobs: jobsApi,
     projects,
     settings: { fleet_issues: "WOR-4" },
     agents: { ada: { id: ADA, task: OWN }, cos: { id: COS, task: OWN }, steward: { id: STW, task: OWN }, settler: { id: SET, task: OWN }, lead: { id: LEAD, task: OWN }, eve: { id: EVE, task: OWN }, tess: { id: TESS, task: OWN } },
@@ -64,6 +68,8 @@ async function setup(t, { projects } = {}) {
       const ref = /^\/api\/issues\/([^/?]+)$/.exec(req.url)?.[1];
       if (ref && req.method === "GET") { const i = Object.values(h.issues).find((x) => x.id === decodeURIComponent(ref) || x.identifier === decodeURIComponent(ref)); return i ? { body: i } : { status: 404, body: {} }; }
       if (req.url === "/api/plugins/aidenhq.events/actions/post") {
+        // `failPost`: the first post's answer is lost (a 5xx the kernel treats as unknown), so the same write is retried.
+        if (failPost) return (failPost--, { status: 503, body: {} });
         const b = JSON.parse(body);
         plugin.push(b.params);
         return { body: { data: await post(h.ctx, { ...b.params, companyId: b.companyId, renderEnvironment: null }, { actor: { type: "agent", agentId: me, runId: null }, companyId: b.companyId }, "post-key") } };
@@ -71,10 +77,13 @@ async function setup(t, { projects } = {}) {
       if (req.method !== "GET") return { status: 500, body: { error: "a write past the plugin" } };
     },
   });
-  createJobs({ db: k.records.db, cfg: {}, cp: {}, mayDispatch: () => false, log: () => {}, boxWrap: "" });
-  k.records.db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, routine) VALUES ('job-1', 'dispatch', ?, ?, 'codex', 1, '', '', 0, '[]', 0, 0, 'running', 'digest')").run(ADA, OWN);
+  jobs = createJobs({ db: k.records.db, cfg: {}, cp: {}, mayDispatch: () => false, log: () => {}, boxWrap: "" });
+  const insert = k.records.db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, routine) VALUES (?, 'dispatch', ?, ?, 'codex', 1, '', '', 0, '[]', 0, 0, 'running', 'digest')");
+  insert.run("job-1", ADA, OWN);
+  // The live job the caller's token is minted for (helpers.ts mints `job-${alias}`): its finish is what cp.ts marks.
+  insert.run("job-ada", ADA, OWN);
   const act = async (who, method, path, body, twice = false) => JSON.parse((await (await k.call("todo", who, { method: "tools/call", params: { name: "act", arguments: { method, path, body, twice } } })).json()).result.content[0].text);
-  return { k, h, act, plugin };
+  return { k, h, act, plugin, finished, jobs, failFirstPost: () => (failPost = 1) };
 }
 
 test("a job writes on its own task and the tasks it created, as its agent through the plugin; another agent's task is refused", async (t) => {
@@ -244,6 +253,56 @@ test("the evidence close: an owner task an agent filed is closed by any agent, c
   h.issues[MINE] = { ...h.issues[MINE], assigneeAgentId: null, assigneeUserId: "u-owner" };
   r = await act("ada", "PATCH", "/api/issues/WOR-6", { status: "done", comment: "Done: https://example.com" });
   assert.deepEqual([r.status, h.issues[MINE].status], [200, "done"]);
+});
+
+test("a job's own `task_finish` marks the job; another task's close, or a cancelled one, does not", async (t) => {
+  const { h, act, finished, jobs } = await setup(t);
+  const view = () => jobs.get("dispatch", "job-ada");
+  // Its own task, closed `done` by the job: the job is marked (cp.ts selfFinished), and JobView reports it.
+  let r = await act("ada", "PATCH", "/api/issues/WOR-1", { status: "done", comment: "Done." });
+  assert.equal(r.status, 200);
+  assert.deepEqual(finished, ["job-ada"], "the job's own finish is recorded");
+  assert.equal((await view()).selfFinished, true, "JobView exposes the job's own finish");
+  // A different task the job's agent holds (an orphaned routine run): closed, but not this job's own, so no mark.
+  Object.assign(h.issues[ROUTINE], { status: "in_progress", assigneeAgentId: ADA });
+  r = await act("ada", "PATCH", `/api/issues/${ROUTINE}`, { status: "done", comment: "Done." });
+  assert.equal(r.status, 200);
+  assert.deepEqual(finished, ["job-ada"], "another task's close is not this job's finish");
+  assert.equal((await view()).selfFinished, true, "still just its own finish");
+  // A `cancelled` close is not a finish either.
+  Object.assign(h.issues[OTHER], { status: "in_progress", assigneeAgentId: ADA });
+  r = await act("ada", "PATCH", `/api/issues/${OTHER}`, { status: "cancelled" });
+  assert.equal(r.status, 200);
+  assert.deepEqual(finished, ["job-ada"], "a cancelled task is not a finish");
+});
+
+test("a finish whose first answer was lost is still marked: the retry a later call makes reads its pending note", async (t) => {
+  const { h, act, finished, jobs, failFirstPost } = await setup(t);
+  failFirstPost();   // the first write's outcome is unknown (a 5xx): cp.ts holds its key and tells the caller to retry
+  const body = { status: "done", comment: "Done." };
+  assert.equal((await act("ada", "PATCH", "/api/issues/WOR-1", body)).status, 502);
+  assert.equal(h.issues[OWN].status, "in_progress", "the first write never landed");
+  // A later call of the same write: the held key's pending note marks the job even though the plugin doesn't run again.
+  const r = await act("ada", "PATCH", "/api/issues/WOR-1", body);
+  assert.equal(r.status, 200, "the retry reads the held write");
+  assert.equal((await jobs.get("dispatch", "job-ada")).selfFinished, true, "the job is marked on the retry, not only on the first try");
+});
+
+test("a `done` the plugin refuses clears the mark: the task stays open, and an owner's later close is still theirs", async (t) => {
+  const { h, act, finished, jobs } = await setup(t);
+  const view = () => jobs.get("dispatch", "job-ada");
+  const update = h.ctx.issues.update;
+  // Paperclip refuses a close it cannot make (unresolved blockers): no close landed, so the mark set before the write must go.
+  h.ctx.issues.update = async () => { throw new Error("Issue is blocked by unresolved blockers"); };
+  const r = await act("ada", "PATCH", "/api/issues/WOR-1", { status: "done", comment: "Done." });
+  assert.equal(r.status, 409, "the refusal is the caller's");
+  assert.equal(h.issues[OWN].status, "in_progress", "the task never closed");
+  assert.equal((await view()).selfFinished, false, "a definitive refusal clears the mark");
+  h.ctx.issues.update = update;
+  // A later close of that task, by anyone, now stops the run as any other close does.
+  assert.equal((await act("ada", "PATCH", "/api/issues/WOR-1", { status: "done", comment: "Done." })).status, 200);
+  assert.deepEqual(finished, ["job-ada", "job-ada", "job-ada"], "marked, cleared, marked again on the close that landed");
+  assert.equal((await view()).selfFinished, true);
 });
 
 test("a source marker is appended by the task's filer, never by another agent", async (t) => {

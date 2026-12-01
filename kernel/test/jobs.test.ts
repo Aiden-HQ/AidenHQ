@@ -120,6 +120,18 @@ test("a job runs for its task, in its workspace, and reports its end: final word
   assert.equal((await jobs.get("other-module", j.id).catch((e) => e)).status, 404, "another module never sees it");
 });
 
+test("a job's own finish is recorded on its row and read back on JobView", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg);
+  const j = jobs.run(sb, "slow");
+  assert.equal((await jobs.get("acme-dispatch", j.id)).selfFinished, false, "not marked until its own finish closes its task");
+  jobs.selfFinished(j.id);
+  assert.equal((await jobs.get("acme-dispatch", j.id)).selfFinished, true, "JobView reports the job's own finish");
+  assert.equal(jobs.db.prepare("SELECT self_finished FROM jobs WHERE id = ?").get(j.id).self_finished, 1, "kept on the row");
+  writeFileSync(join(sb.cfg.workDir, "..", "state", "logs", "release"), "");
+  await finished(jobs, j.id);
+});
+
 // A model can return a tokenizer's control tokens as literal text: they are stripped from the recorded final message, and a final
 // that was nothing but sentinels leaves no message, so its dispatcher sees a run that ended without a reply.
 test("a job's final has model-format sentinels stripped, and a final of only sentinels records no reply", async () => {

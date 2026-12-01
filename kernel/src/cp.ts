@@ -83,7 +83,7 @@ export function leavesNoHolder(cur: { status?: string | null; assigneeAgentId?: 
 const EVIDENCE = /https?:\/\/\S+|\b[A-Z][A-Z0-9]*-\d+\b/;
 export const NO_HOLDER = "every open task has a holder: an agent (assigneeAgentId, yourself included) or the owner (assigneeUserId)";
 
-export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, agentKey, grants, fleetIssues = () => "", controlUrl, checks, appOwners, facts, observe, projects, log = () => {} }: {
+export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfFinished = () => {}, agentKey, grants, fleetIssues = () => "", controlUrl, checks, appOwners, facts, observe, projects, log = () => {} }: {
   /** Projects (projects.ts): an agent's `project` tag by name. */
   projects?: Pick<Projects, "serial" | "named">;
   /** The wake inbox's observe (wakes.ts): a task this route just changed has its facts recorded at once, from the issue the write returned. */
@@ -95,6 +95,9 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, agent
   once: Once;
   /** How many comment steps a job has read (jobs.ts sawn): a comment it writes carries it in its tag, so a reader knows which messages it answers. */
   sawn?: (job: string) => number;
+  /** A run's own `task_finish` closed its task `done` (jobs.ts selfFinished): its dispatcher lets the turn end rather than stopping it.
+   * `false` clears the mark after a definitive refusal, so the owner's later close is theirs and stops the run. */
+  selfFinished?: (job: string, mark?: boolean) => void;
   /** An agent's own Paperclip key (secrets paperclip-agents/<id>), or "". */
   agentKey: (agent: string) => string;
   /** The grants table's agents: roles, delegation targets and the tasks it names for each agent. */
@@ -211,16 +214,26 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, agent
       const owner = r.status === 200 ? JSON.parse(r.out.toString("utf8")).defaultResponsibleUserId : undefined;
       if (!owner || user !== owner) throw fail(403, "forbidden", "a task goes to an agent or to the owner, no other user");
     };
-    const send = async (params: Record<string, unknown>) => {
+    // `ownFinish`: the job's own id when this write is its task_finish, so the once-key's pending note can be read back on a retry
+    // (a crash between the close landing and its mark record).
+    const send = async (params: Record<string, unknown>, ownFinish?: string) => {
       type Data = { comment: string | null; child: string | null; found: boolean; status: string | null };
+      const pending = ownFinish ? { job: ownFinish } : undefined;
       const refused = { r: undefined as { refused: string; details?: unknown } | undefined };
-      const d = await viaPlugin(async () => ((r) => ({ ...r.value, found: r.value.found || r.again }))(await once(`cp:${op}`, async (retry): Promise<Data> => {
+      const d = await viaPlugin(async () => ((r) => ({ ...r.value, found: r.value.found || r.again }))(await once(`cp:${op}`, async (retry, _since, had): Promise<Data> => {
+        // The first try may have landed a self-finish before its mark was recorded: mark it now (the write may not run again).
+        if (retry && (had as { job?: string } | undefined)?.job) selfFinished((had as { job: string }).job);
         const r = await plugin.post(agent, { ...params, ...(retry ? { again: true } : {}) });
         if (r.status >= 500 || !r.data) throw new OutcomeError(502, "unknown", `the post action answered ${r.status}; retry the same write`);
         if (r.status >= 300) throw new OutcomeError(502, "bad_upstream", `the post action answered ${r.status}`);
         if (r.data.refused) { refused.r = r.data; throw new OutcomeError(409, "refused", r.data.refused); }
         return r.data;
-      }))).catch((e) => {
+      }, { pending }))).catch((e) => {
+        // A definitive failure (the plugin refused the write, or answered with an error status) means no close landed: the mark
+        // goes, so an owner's later `done` is theirs and stops the run as it should. Never on an unknown outcome (a 5xx, a
+        // timeout, a crash), whose retry may still have landed the close.
+        const type = (e as { type?: string }).type;   // viaPlugin turns the OutcomeError's code into the route error's type
+        if (ownFinish && (type === "refused" || type === "bad_upstream")) selfFinished(ownFinish, false);
         if (!refused.r) throw e;
         if (refused.r.details) return void answer(409, Buffer.from(JSON.stringify({ error: refused.r.refused, details: refused.r.details })));
         throw e;
@@ -357,6 +370,11 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, agent
       if (checks) await checks.finish(t.id, before);
       gated = true;
     }
+    // This job's own `task_finish` (not an evidence close, a settler's, nor a close by another actor): its dispatcher must let the
+    // run's turn end, not stop it as a task closed under it. Marked before the close lands, so a dispatcher that sees the task done
+    // finds the job marked.
+    const ownFinish = status === "done" && t.id === task ? live.flight.job : undefined;
+    if (ownFinish) selfFinished(ownFinish);
     const blocked = status === "blocked";
     const { blockedByIssueIds, project, ...rest } = patch;
     const d = await tagged(project !== undefined, async () => {
@@ -368,7 +386,7 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, agent
       ...(blocked ? { blockedBy: blockedByIssueIds ?? [] } : {}),
       ...(handTo ? { delegateTo: [handTo] } : {}),
       ...(Object.keys(rest).length || (!blocked && blockedByIssueIds !== undefined) ? { patch: { ...rest, ...(!blocked && blockedByIssueIds !== undefined ? { blockedByIssueIds } : {}) } } : {}),
-    });
+    }, ownFinish);
     });
     if (!d) return;
     if (d.comment) fact({ type: "task.commented", subject: `task:${t.id}`, version: String(d.comment), at: iso(Date.now()), actor: `agent:${c.key}`, task: t.id, data: { kind: "cp", job: live.flight.job ?? c.run } });
