@@ -517,11 +517,12 @@ finish_apply() {
 # The user units a first install needs enabled so the stack comes back after a reboot: the kernel, the computer launcher
 # and run pruning are on, pruning's unit is enabled for its timer, and the boot recovery finishes an apply that died. The
 # normal path runs this in step 8; a failed cloudflare switch's restore runs it too, because it ends the run early and a
-# host reported usable must not come back empty after a reboot. Idempotent; each step `|| return 1` for the reason above.
+# host reported usable must not come back empty after a reboot. Idempotent; each step `|| return 1` for the reason above,
+# except the last, whose own status is the function's.
 enable_units() {
   as_user systemctl --user enable --now aidenhq-kernel aidenhq-computers prune-docker.timer || return 1
-  as_user systemctl --user enable prune-docker.service || return 1
   as_user systemctl --user enable aidenhq-apply-recover || return 1
+  as_user systemctl --user enable prune-docker.service
 }
 # A cloudflare switch whose apply fails after the new mode was written (settings.exposure, .env, the firewall) goes back to
 # the one that was working, never staying on the half-switched mode. The mode this checkout last compiled (FW_PREV) is that
