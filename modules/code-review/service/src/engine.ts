@@ -1762,11 +1762,11 @@ export function createEngine(d: EngineDeps) {
         await (async () => { if (r.engine === "deepsec") await absorbDeepsec(r); await finish(r, res); })()
           .catch((e) => void log("a finished run couldn't be applied; the next tick asks again", { run: r.id, err: String((e as Error).message).slice(0, 200) }));
       } else {
-        // A review whose PR has a newer head can only be thrown away: stop it now rather than pay for the rest of it. Asked again each tick until it reads ended. A watched repo's row is current (the feed reconciles it); an unwatched repo's row is only a snapshot, so its live head is read first.
+        // A review whose PR has a newer head can only be thrown away: stop it now rather than pay for the rest of it. Asked again each tick until it reads ended. The row is the feed's snapshot, which may lag (a watched repo) or never move (an unwatched one): a mismatching head is confirmed with a live read before a review of the head the PR is actually on is killed. Unreadable: nothing is stopped this tick.
         if (r.target === "pr") {
           const row = prRow(r.repo, r.number);
-          const p = row?.open ? (repoCfg(r.repo) ? row : await d.source.get(r.repo, r.number).catch(() => undefined)) : undefined;
-          if (p?.open && p.head !== r.head) await d.runner.stop(r.check_job!).catch(() => {});
+          const now = row?.open && (row.head !== r.head || !repoCfg(r.repo)) ? await d.source.get(r.repo, r.number).catch(() => undefined) : row;
+          if (now?.open && now.head !== r.head) await d.runner.stop(r.check_job!).catch(() => {});
         }
         if (res.waiting && !("err" in res)) waiting.add(r.id);
         if (res.billed_usd !== undefined && !("err" in res)) live.set(r.id, res.billed_usd);

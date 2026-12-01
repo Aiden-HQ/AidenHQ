@@ -953,3 +953,70 @@ test("gateway: a check's stopped call is cut off upstream and settles now, not r
   // Nothing is in flight for a key that has none: a cancel is a no-op there.
   assert.equal(gw.cancelByKey(runKey), false);
 });
+
+test("gateway: a stop during a retry wait ends the call at once and settles it, not after the wait and not as a hold", async (t) => {
+  // The upstream rate-limits once with a long Retry-After. A check stopped while waiting must not sit out the delay (which would
+  // leave its ledger row a hold for the check's cost to freeze): the stop ends the wait and the row settles now.
+  let hits = 0;
+  const upstream = await serve(async (req, res) => {
+    await read(req); hits++;
+    res.writeHead(429, { "content-type": "application/json", "retry-after": "30" }); res.end(JSON.stringify({ error: { code: "rate_limit_exceeded", message: "slow down" } }));
+  });
+  const dir = mkdtempSync(join(tmpdir(), "gw-"));
+  writeFileSync(join(dir, "grants.json"), "{}");
+  writeFileSync(join(dir, "gateway.json"), "{}");
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, retryDelaysMs: [0, 0, 0] });
+  const front = await serve((req, res) => gw.handle(req, res));
+  t.after(() => { upstream.s.closeAllConnections?.(); upstream.s.close(); front.s.close(); gw.close(); });
+  const token = mintToken("job-secret", { kind: "check", component: "review:run2" });
+  const runKey = createHash("sha256").update(token).digest("hex");
+  const reserved = () => gw.db.prepare("SELECT COUNT(*) AS n FROM calls WHERE run_key = ? AND status = 'reserved'").get(runKey).n;
+  const call = () => fetch(`${front.url}/api/v1/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ model: "m", stream: true, messages: [] }) }).then((r) => r.text().catch(() => ""));
+  const first = call();
+  for (let i = 0; i < 200 && !(hits && reserved()); i++) await new Promise((ok) => setTimeout(ok, 10));
+  assert.equal(reserved(), 1, "the call is waiting out its retry, its hold on the ledger");
+  const t0 = Date.now();
+  assert.equal(gw.cancelByKey(runKey), true);
+  assert.equal(await gw.settled(runKey, 2_000), true, "the wait ended and the row settled, not left a hold");
+  await first;
+  assert.equal(Date.now() - t0 < 2_000, true, `settled well before the 30s retry-after (${Date.now() - t0}ms)`);
+  assert.notEqual(gw.db.prepare("SELECT status FROM calls WHERE run_key = ?").get(runKey).status, "reserved");
+  assert.equal(hits, 1, "no retry was sent after the stop");
+});
+
+test("gateway: a stop that lands while the request is in flight answers 503 and releases the reservation, not a charged 502", async (t) => {
+  // The vendor holds the answer open (no first byte). A check stopped now must not be read to an end nobody wants: its call is
+  // aborted, the abort's own reason is recognised as the stop (not a transport error), and the hold is released, so the check
+  // reads a free cost rather than a charge. The caller gets the stop's 503, not an upstream_error 502.
+  let hit = false;
+  const upstream = await serve(async (req, res) => {
+    await read(req); hit = true;
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    // Open, with nothing after the headers: the gateway is waiting on the first event when the stop lands.
+  });
+  const dir = mkdtempSync(join(tmpdir(), "gw-"));
+  writeFileSync(join(dir, "grants.json"), "{}");
+  writeFileSync(join(dir, "gateway.json"), "{}");
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, streamIdleMs: 60_000 });
+  const front = await serve((req, res) => gw.handle(req, res));
+  t.after(() => { upstream.s.closeAllConnections?.(); upstream.s.close(); front.s.close(); gw.close(); });
+  const token = mintToken("job-secret", { kind: "check", component: "review:run3" });
+  const runKey = createHash("sha256").update(token).digest("hex");
+  const raw = JSON.stringify({ model: "m", stream: true, messages: [] });
+  const reserved = () => gw.db.prepare("SELECT COUNT(*) AS n FROM calls WHERE run_key = ? AND status = 'reserved'").get(runKey).n;
+  const call = fetch(`${front.url}/api/v1/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: raw });
+  for (let i = 0; i < 200 && !(hit && reserved()); i++) await new Promise((ok) => setTimeout(ok, 10));
+  assert.equal(reserved(), 1, "the request is up, its hold on the ledger");
+  assert.equal(gw.cancelByKey(runKey), true);
+  const res = await call;
+  assert.equal(res.status, 503, "the stop's own answer, not an upstream_error 502");
+  const body = await res.json();
+  assert.equal(body.error?.type ?? body.error?.code, "unavailable");
+  assert.equal(await gw.settled(runKey, 2_000), true, "the row settled");
+  const row = gw.db.prepare("SELECT status, cost_usd FROM calls WHERE run_key = ?").get(runKey);
+  // The vendor accepted the request, so the call is a cut-off one: settled at the reservation (a hold, not free: a stop must not
+  // hide a charge), never zero, and with a true-up still able to reconcile it from the vendor's record.
+  assert.equal(row.status, "upstream_error");
+  assert.ok(row.cost_usd > 0, `not free (${JSON.stringify(row)})`);
+  assert.equal(gw.db.prepare("SELECT COUNT(*) AS n FROM calls WHERE run_key = ? AND status = 'reserved'").get(runKey).n, 0, "no hold left for settled() to wait on");
+});

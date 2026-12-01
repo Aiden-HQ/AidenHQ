@@ -313,6 +313,26 @@ test("a one-off only where a review can post; a refused read passes the comment 
   assert.deepEqual(w.started.map((s) => s.full), [true]);
 });
 
+test("a watched PR whose feed snapshot lags does not get its current-head review stopped: the head is confirmed live first", async () => {
+  const w = gatedWorld();
+  // The PR opens at head 2 and its review runs; a push to head 3 starts that head's review.
+  await opened(w, 2, sha("2"));
+  w.later(1000); w.pr(2, sha("3")); await w.tick();
+  const run3 = w.engine.runs({ repo: REPO }).find((r) => r.head === sha("3"));
+  assert.ok(run3 && run3.status === "running", "head 3's review is running");
+
+  // The feed's snapshot row now lags at head 2 (the live PR is still at 3): a live read must confirm before stopping head 3's review.
+  w.db.prepare("UPDATE prs SET head = ? WHERE repo = ? AND number = ?").run(sha("2"), REPO, 2);
+  w.prs.set(2, { ...w.prs.get(2), head: sha("3") });
+  const before = w.stops.length;
+  await w.tick({ github: false });
+  assert.equal(w.stops.length, before, "the live read says the review's head is current: nothing is stopped");
+  // The live head really moves on: then head 3's review is stopped.
+  w.prs.set(2, { ...w.prs.get(2), head: sha("4") });
+  await w.tick();
+  assert.equal(w.stops.length > before, true, "the live read saw head 4 and stopped head 3's review");
+});
+
 test("a running one-off review of an unwatched PR is stopped when its live head moves, even though no feed refreshes its row", async () => {
   const w = world();
   await w.tick();
