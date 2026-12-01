@@ -473,7 +473,13 @@ export function createEvents(o: {
       if ((reset || (typeof fence === "number" && start < fence)) && cur.acked >= pruned) {
         // The reader's own cursor is never moved back: a row recreated after a tidy starts at the tail, and an old fence left
         // behind by the dropped row must not rewind it into events from while its subscription was absent.
-        const next = Math.max(cur.acked, typeof fence === "number" ? fence : 0);
+        // The answer and the stored cursor are never past the tail, so a past-tail cursor always leaves this state. A fence above the
+        // tail sits past every event the log can hold: it can never be acknowledged, so it is dropped, and the cursor resumes at the
+        // oldest retained row (a live fence, at or below the tail, still wins). Without a fence, a past-tail cursor resumes there too.
+        const stale = typeof fence === "number" && fence > tail;
+        if (stale) await store.call("meta.set", { k: resetKey(r.id), v: null });
+        const bound = typeof fence === "number" && !stale ? Math.min(fence, tail) : undefined;
+        const next = past ? (bound === undefined ? pruned : Math.max(bound, pruned)) : Math.max(Math.min(cur.acked, tail), bound ?? 0);
         if (past) await store.call("reader.put", { reader: r.id, set: { acked: next, gap_at: now(), gap_why: "the cursor was past the log's tail (a legacy cursor); it was reset to the reset boundary", at: now() } });
         return { events: [], next, gap: true, more: false, tail };
       }
