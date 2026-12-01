@@ -9,7 +9,7 @@ contributes:
   board.reach:
     - { id: slack_app, label: Own Slack app, kind: app, setting: slack_agent_apps, secret_map: slack_agent_apps }
   board.signins:
-    - { id: slack, label: Slack, status_url: "http://slack-mcp:8082/auth/status", connect_url: /slack/connect, callback: /slack/callback, redirect: preregistered, named_host: true,
+    - { id: slack, label: Slack, status_url: "http://slack-mcp:8082/auth/status", connect_url: /slack/connect, callback: /slack/callback, redirect: preregistered, named_host: true, also_loopback: true,
         missing: "The agents can't read Slack until it is.", stopped: "The agents can't read Slack." }
   board.setup_flows:
     - order: 30

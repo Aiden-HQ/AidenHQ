@@ -55,6 +55,24 @@ it("makes the app from a pasted config token, named after the instance, then upd
   expect(calls).toHaveLength(3);
 });
 
+it("reads a redirect-only manifest change as an update, not a reinstall: the bot's own manifest is what it compares", async () => {
+  const slack = (async () => new Response(JSON.stringify({ ok: true, app_id: "A0REDIRECT", credentials: { client_id: "111.222", client_secret: "shh" } }))) as unknown as typeof fetch;
+  const store = openStore(":memory:");
+  // The app AidenHQ made while the board had no https address: loopback only.
+  delete process.env.BOARD_LAN_URL;
+  await apps(store, slack).apply({ token: TOKEN, part: "basic" });
+  expect(apps(store, slack).status()).toEqual({ app_id: "A0REDIRECT", part: "basic", current: true, url: "https://api.slack.com/apps/A0REDIRECT" });
+  // The board gains one: the app's redirect list must change, but no bot event or scope does, so it is not a reinstall.
+  process.env.BOARD_LAN_URL = "https://board.example.ts.net";
+  const gained = apps(store, slack).status();
+  delete process.env.BOARD_LAN_URL;
+  expect(gained).toMatchObject({ current: false, redirectStale: true });
+  // An app whose bot settings changed (an event scope added) is the old reinstall case: neither compare matches, so the update
+  // asks for the reinstall.
+  store.setKv("inst:A0REDIRECT", JSON.stringify({ ...JSON.parse(store.getKv("inst:A0REDIRECT")!), hash: "stale", bot: "stale" }));
+  expect(apps(store, slack).status()).toEqual({ app_id: "A0REDIRECT", part: "basic", current: false, url: "https://api.slack.com/apps/A0REDIRECT" });
+});
+
 it("names two instances' apps differently, so their @handles don't collide", () => {
   const acme = named(MANIFESTS.advanced, slugOf("Acme Inc."));
   const other = named(MANIFESTS.advanced, slugOf("Globex"));

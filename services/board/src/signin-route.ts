@@ -43,6 +43,12 @@ export interface RouteInput {
   remembered?: string;
   /** Signed in before: an old sign-in keeps the redirect its client was made with. */
   signedBefore: boolean;
+  /**
+   * The app the sign-in uses lists the loopback address beside its https callback (an app AidenHQ made, e.g. Slack's): a
+   * landing on the callback doesn't prove its list stops there, so a loopback attempt (the paste way) is still allowed. A
+   * hand-made client is the opposite: setup shows it one redirect, and it keeps whichever it was made with.
+   */
+  alsoLoopback?: boolean;
   /** The owner chose the paste way (the callback didn't work). */
   paste?: boolean;
 }
@@ -63,8 +69,9 @@ export function resolveRoute(i: RouteInput): Route {
     if (!onBoard) return { via: "none", why: `the vendor sends you back only to ${i.board.origin}` };
     return callback("the vendor takes https redirects only");
   }
-  // A hand-made client that lists only the board's callback can't take a loopback attempt (tunnel or paste): send the owner to the board.
-  if (i.redirect === "preregistered" && i.board && i.remembered === origin && (i.paste || !onBoard)) return { via: "none", why: `its client lists only ${origin}` };
+  // A hand-made client that lists only the board's callback can't take a loopback attempt (tunnel or paste): send the owner to the
+  // board. An app known to list loopback too is not that client: it may still be started the loopback way.
+  if (i.redirect === "preregistered" && !i.alsoLoopback && i.board && i.remembered === origin && (i.paste || !onBoard)) return { via: "none", why: `its client lists only ${origin}` };
   if (i.paste) return loopback("you chose the paste way");
   // From the tunnel (or a LAN address): the board's https name may not be reachable from this browser.
   if (!onBoard) return loopbackHost(host) ? loopback("opened on the loopback address: the sign-in lands on the board itself") : loopback("the board has no https address here");

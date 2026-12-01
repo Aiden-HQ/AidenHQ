@@ -112,8 +112,10 @@ export function SetupPaths({ flow, board, org, reload, fail, restartFor, onSaved
 
   // The bot's app: made here, or one made before that predates today's manifest (its update), or the sign-in app made here
   // (the bot is added to it), or a new one beside the organisation's sign-in.
-  const upToDate = status?.part === "advanced" && status.current;
-  const update = botSaved && !upToDate;
+  // current, or current but for its redirect URLs (`redirectStale`): that update is made here, but it changes no event or scope,
+  // so the bot needn't be reinstalled and the install step stays done.
+  const upToDate = status?.part === "advanced" && (status.current || Boolean(status.redirectStale));
+  const update = botSaved && status?.part === "advanced" && !status.current && !status.redirectStale;
   const addTo = !orgSigns && status?.part === "basic" && status.app_id ? status.app_id : undefined;
   // A sign-in app made elsewhere (its client saved, its id unknown here): the bot is added to it by its App ID, so the sign-in stays.
   const ownUnknown = !orgSigns && !addTo && clientReady;

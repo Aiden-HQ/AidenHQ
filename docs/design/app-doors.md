@@ -151,6 +151,15 @@ one exception to "the board stays on the bare IP", and it is narrow:
 - **Who knows it.** The board's resolver (`signin-route.ts`), the Slack app's redirect list (slack-live) and both proxies'
   allowed redirect (`boardUrl`) all derive it from `BOARD_LAN_URL` through that one function; tailscale and cloudflare boards
   get their own origin back unchanged, and local installs stay on loopback.
+- **Per client, not per sign-in.** A hand-made client keeps the redirect it last landed with, so the board remembers it for the
+  app that proved it: a `client_id` Connect, the app of the workspace it reconnects (the proxy reports each workspace's
+  `client_id`), or — for an untargeted Connect — the primary workspace's app, so an ordinary Connect and "Change access" on
+  the primary are one memory. A second Slack workspace with its own app is a new client whenever it hasn't landed, so it
+  starts on the callback and its paste way still works, instead of inheriting another workspace's sign-in name (which that
+  app's redirect list need not hold). An app that lists loopback beside the callback (`also_loopback: true`, Slack's) keeps
+  the paste way after it has landed on the name: the landing is not proof its list stops there, which is how a tunnel or a
+  paste still connects it. An untargeted Connect keys on the app the proxy would sign it in with (`signin_status.client_id`,
+  Slack's configured client), so after a settings change it reads the new app's memory, not the old grant's.
 
 ## Security
 

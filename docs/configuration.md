@@ -44,7 +44,11 @@ setup flow's `{redirect_url}` and the start all use that answer. `redirect: regi
 as it starts: dynamic client registration) returns to the board's own https callback, `BOARD_LAN_URL` plus the entry's
 `callback`: one click, the tab says Connected and the Connect dialog turns Connected by itself. `redirect: preregistered` (a
 client the owner made by hand, e.g. HubSpot) does the same for a new sign-in (the setup steps show that callback), and a
-connected one keeps the redirect its client was made with; `named_host: true` (the vendor refuses an IP host) returns to the
+connected one keeps the redirect its client was made with, remembered per client (a Slack workspace's own app, or a
+`client_id` a Connect names, or the client the proxy would sign an untargeted Connect in with), so one app's landing never
+decides another's; `also_loopback: true` for an app that lists the
+loopback address beside the callback (an app AidenHQ made, such as Slack's), so "Use the paste way" still works once it has
+landed on the callback; `named_host: true` (the vendor refuses an IP host) returns to the
 sign-in name `0-signin.<ip-with-dashes>.sslip.io` while the board is reached at an IP address (docs/design/app-doors.md). `redirect: https` takes the callback only. `redirect: loopback` (the default: a Desktop client, a vendor that
 documents loopback) returns to `http://localhost:3121` plus `callback` (fixed, so a hand-made client registers it once): that
 page doesn't load, and the owner pastes its address into the same Connect, which finishes it; no company domain allowlist

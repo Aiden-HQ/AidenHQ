@@ -161,7 +161,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
     setProblem("");
     setBusy("Finishing…");
     try {
-      await api.signInFinish(c.id, pasted.trim());
+      await api.signInFinish(c.id, pasted.trim(), c.params);
       onClose();
     } catch (e) {
       setProblem(e instanceof SignInRequired ? "Your session ended. Sign in again, then press Connect." : (e as Error).message.replace(/^Couldn't connect [^:]+: (.)/, (_m, c: string) => c.toUpperCase()));

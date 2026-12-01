@@ -125,7 +125,16 @@ export interface AppStatus {
   app_id: string | null;
   part: Part | null;
   current: boolean;
+  /** current but for the redirect URLs alone (a board that gained an https address, or the sign-in name): no bot event changed, so the app is updated without a reinstall. */
+  redirectStale?: boolean;
   url: string | null;
+}
+
+/** A manifest without its sign-in redirect URLs: the hash a bot's events and scopes are compared by, so adding the board's callback never reads as an event change. */
+function botFingerprint(manifest: unknown): unknown {
+  if (!isMap(manifest) || !isMap(manifest.oauth_config)) return manifest;
+  const { redirect_urls: _r, ...oauth } = manifest.oauth_config;
+  return { ...manifest, oauth_config: oauth };
 }
 
 export function apps(store: Store, fetchImpl: typeof fetch = fetch) {
@@ -150,7 +159,11 @@ export function apps(store: Store, fetchImpl: typeof fetch = fetch) {
   const status = (agent?: string): AppStatus => {
     const r = agent ? records.ofAgent(agent) : records.instance();
     const part = (r?.part as Part | undefined) ?? null;
-    return { app_id: r?.app_id ?? null, part, current: Boolean(r && part && r.hash === hash(base(part, Boolean(agent)))), url: r ? `https://api.slack.com/apps/${r.app_id}` : null };
+    // Compared on the bot's own fingerprint: a redirect-only difference means "update it", never "reinstall it".
+    const whole = Boolean(r && part && r.hash === hash(base(part, Boolean(agent))));
+    // `bot`: the recorded fingerprint from before this was stored is absent, so such an app reads as needing the update (as it did).
+    const bot = Boolean(r && part && whole) || Boolean(r && part && r.bot === hash(botFingerprint(base(part, Boolean(agent)))));
+    return { app_id: r?.app_id ?? null, part, current: whole, ...(bot && !whole ? { redirectStale: true } : {}), url: r ? `https://api.slack.com/apps/${r.app_id}` : null };
   };
   return {
     status,
@@ -183,7 +196,7 @@ export function apps(store: Store, fetchImpl: typeof fetch = fetch) {
         clientId = typeof r.credentials?.client_id === "string" ? r.credentials.client_id : undefined;
         if (!APP_ID.test(id) || (!clientId && !agent)) throw new AppError(502, "Slack made the app but its answer was incomplete. Open api.slack.com/apps, find the new AidenHQ app and copy its Client ID.");
       }
-      records.put(id, { part: input.part, hash: hash(manifest), ...(agent ? { agent: agent.key } : {}) });
+      records.put(id, { part: input.part, hash: hash(manifest), bot: hash(botFingerprint(manifest)), ...(agent ? { agent: agent.key } : {}) });
       return { ...status(agent?.key), ...(clientId && !agent ? { secrets: { slack_client_id: clientId } } : {}) };
     },
     /** A new sign-in app for another Slack workspace, from the basic manifest named like the instance's; its client id is the answer (slack-mcp's Connect signs that workspace in with it). Recorded as a workspace's app so the instance's own app and bot identity never change. */
@@ -194,7 +207,7 @@ export function apps(store: Store, fetchImpl: typeof fetch = fetch) {
       const id = String(r.app_id ?? "");
       const clientId = typeof r.credentials?.client_id === "string" ? r.credentials.client_id : "";
       if (!APP_ID.test(id) || !clientId) throw new AppError(502, "Slack made the app but its answer was incomplete. Open api.slack.com/apps, find the new AidenHQ app and copy its Client ID.");
-      records.put(id, { part: "basic", hash: hash(manifest), workspace: true });
+      records.put(id, { part: "basic", hash: hash(manifest), bot: hash(botFingerprint(manifest)), workspace: true });
       return { app_id: id, client_id: clientId, url: `https://api.slack.com/apps/${id}` };
     },
   };

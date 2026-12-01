@@ -287,12 +287,17 @@ export function workspaces(o: WorkspacesOptions) {
         state: s === "ok" || s === "expired" ? s : "unknown",
         primary: id === primary,
         ...(typeof w.scope === "string" ? { scope: w.scope } : {}),
+        // The app this workspace signs in with: its redirect list is the one that decides how Connect returns for it,
+        // so the board keeps the redirect it landed with per app, not per sign-in.
+        ...(w.client_id ? { client_id: w.client_id } : {}),
         ...(id === primary && ws.data().bot === id ? { note: "Aiden's bot lives here" } : {}),
         disconnect: !pinned,
       };
     });
     const into = primary ? ` Or ask them to share the channels you need into ${label(primary)} with Slack Connect: Aiden already reads those.` : "";
-    return { accounts, ...(ws.data().staged ? { staged: { client_id: ws.data().staged!.client_id } } : {}), blocked: `This workspace's admins approve apps. Ask them to approve it, then press Connect again.${into}` };
+    // The app an untargeted Connect uses: the configured one, or the primary's grant where none is configured (adopted sign-in).
+    const connecting = o.clientId() || (primary ? ws.get(primary)!.client_id : "");
+    return { accounts, ...(ws.data().staged ? { staged: { client_id: ws.data().staged!.client_id } } : {}), ...(connecting ? { client_id: connecting } : {}), blocked: `This workspace's admins approve apps. Ask them to approve it, then press Connect again.${into}` };
   }
 
   function failure(id: string, err: unknown): CallToolResult {

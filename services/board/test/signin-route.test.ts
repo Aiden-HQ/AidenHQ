@@ -3,7 +3,7 @@ import { exposureOf, resolveRoute, type Redirect } from "../src/signin-route.js"
 
 // The one resolver Connect, the setup steps' {redirect_url} and the start share: exposure x the vendor's declared redirect.
 const boards = { public: "https://203.0.113.5", tailscale: "https://aiden.tail1234.ts.net", cloudflare: "https://board.example.com" };
-const via = (redirect: Redirect, exposure: keyof typeof boards | "local", more: { namedHost?: boolean; remembered?: string; signedBefore?: boolean; paste?: boolean; host?: string } = {}) => {
+const via = (redirect: Redirect, exposure: keyof typeof boards | "local", more: { namedHost?: boolean; remembered?: string; signedBefore?: boolean; paste?: boolean; host?: string; alsoLoopback?: boolean } = {}) => {
   const board = exposure === "local" ? undefined : new URL(boards[exposure]);
   return resolveRoute({ redirect, board, host: more.host ?? (board ? board.host : "localhost:3121"), signedBefore: false, ...more }).via;
 };
@@ -32,6 +32,15 @@ it("uses a hand-made client's callback only for a new sign-in or once its list i
   expect(via("preregistered", "tailscale", { remembered: "https://old.example.com" })).toBe("loopback"); // the board moved
 });
 
+it("lets an app that also lists loopback start the paste way once it has landed on the callback", () => {
+  // Slack's app lists the loopback callback beside the board's: landing on the callback is not proof its list stops there.
+  expect(via("preregistered", "tailscale", { alsoLoopback: true, remembered: boards.tailscale, paste: true })).toBe("loopback");
+  // From the tunnel it is the board's callback the browser reaches: an app that also lists loopback is offered it there too.
+  expect(via("preregistered", "tailscale", { alsoLoopback: true, remembered: boards.tailscale, host: "localhost:3121" })).toBe("loopback");
+  // A hand-made client keeps the refusal.
+  expect(via("preregistered", "tailscale", { remembered: boards.tailscale, paste: true })).toBe("none");
+});
+
 it("sends a hand-made client that lists only the board's callback back to the board, never to loopback", () => {
   expect(via("preregistered", "tailscale", { signedBefore: true, remembered: boards.tailscale, host: "localhost:3121" })).toBe("none");
   expect(via("preregistered", "tailscale", { signedBefore: true, remembered: boards.tailscale, paste: true })).toBe("none");
@@ -58,6 +67,17 @@ it("signs Slack in on the callback once its app lists it: new sign-ins, loopback
   expect(via("preregistered", "public", { namedHost: true })).toBe("callback");
   expect(via("preregistered", "tailscale", { namedHost: true, signedBefore: true })).toBe("loopback"); // an app made before lists loopback only
   expect(via("preregistered", "local", { namedHost: true })).toBe("loopback");
+});
+
+it("resolves a Slack redirect per workspace app: one workspace's landing never makes a new app skip the callback", () => {
+  // `remembered` and `signedBefore` are the target app's: the board keys them by the app's client (app.ts targetOf), so a
+  // second app that landed on nothing starts as a new client (the callback, and a paste way that still works), while an app
+  // whose list is loopback keeps it.
+  expect(via("preregistered", "public", { namedHost: true })).toBe("callback"); // a new app: its setup steps show the name
+  expect(via("preregistered", "public", { namedHost: true, paste: true })).toBe("loopback"); // and the paste way starts
+  // Only the app that landed on the name is sent to it, and a different app's memory is not consulted.
+  expect(via("preregistered", "public", { namedHost: true, remembered: "https://0-signin.203-0-113-5.sslip.io" })).toBe("callback");
+  expect(via("preregistered", "public", { namedHost: true, remembered: "https://0-signin.203-0-113-5.sslip.io", paste: true })).toBe("none");
 });
 
 it("lands a sign-in from the tunnel on the board itself, never on a name this browser may not reach", () => {
