@@ -144,7 +144,16 @@ test("revoke-all persists offboarded, lists the modules with no disconnect, and 
   const bad = (await (await serveOps(t, c.ops))("POST", "/v1/ops/revoke-all")).json;
   assert.equal(bad.steps.sessions_and_grants, "auth db locked");
   assert.equal(bad.steps["disconnect:google"], "ok");
+  // A restart with the sessions step failing still pauses (each part on its own), and fails so it is retried.
   await assert.rejects(c.ops.enforce(), /auth db locked/);
+  assert.deepEqual(c.scaled.filter((x) => x === "stop").length >= 2, true, "the pause ran although the account step failed");
+  // A disconnect the first run never finished is finished after a restart, and the ones done are not repeated.
+  const asked: string[] = [];
+  const e = rig({ disconnect: async (m) => { asked.push(m); if (m === "github" && asked.length === 2) return { status: 503 }; return { status: 200 }; } });
+  await serveOps(t, e.ops).then((cl) => cl("POST", "/v1/ops/revoke-all"));
+  assert.deepEqual(asked, ["google", "github"]);
+  await e.ops.enforce();
+  assert.deepEqual(asked, ["google", "github", "github"], "only the pending disconnect is asked again");
 });
 
 test("revokeEverything ends every session and grant and disables every account", async () => {

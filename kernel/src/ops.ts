@@ -144,8 +144,10 @@ export function createOps(d: {
       await d.runtime.startWorkloads(rec.workloads);
       for (const ids of Object.values(rec.routines)) for (const id of ids) {
         const t = await d.owner("GET", `/api/routines/${encodeURIComponent(id)}`);
+        if (t.status === 404) continue;
+        if (t.status !== 200) throw refuse(502, `the control plane answered ${t.status} reading a routine`);
         // A routine an apply archived or someone else changed while paused is left as it is now.
-        if (t.status === 404 || (t.json as { status?: string }).status !== "paused") continue;
+        if ((t.json as { status?: string }).status !== "paused") continue;
         // Re-saved first, so each schedule's next run is the next tick from now, not a catch-up of every missed one.
         for (const tr of ((t.json as { triggers?: { id?: string; kind?: string; enabled?: boolean; cronExpression?: string; timezone?: string }[] }).triggers ?? []).filter((x) => x.kind === "schedule" && x.enabled && x.id && x.cronExpression)) {
           const s = await d.owner("PATCH", `/api/routine-triggers/${tr.id}`, { cronExpression: tr.cronExpression, ...(tr.timezone ? { timezone: tr.timezone } : {}), enabled: true });
@@ -169,18 +171,31 @@ export function createOps(d: {
     const step = async (name: string, f: () => unknown) => { try { await f(); steps[name] = "ok"; } catch (e) { steps[name] = String((e as Error).message ?? e).slice(0, 200); } };
     await step("sessions_and_grants", () => { if (d.accounts) d.accounts.revokeEverything(); });
     const without: string[] = [];
-    for (const m of d.signins()) await step(`disconnect:${m}`, async () => { const r = await d.disconnect(m); if (r.status === 404) { without.push(m); return; } if (r.status >= 300) throw new Error(`answered ${r.status}`); });
+    for (const m of d.signins()) await step(`disconnect:${m}`, () => disconnect(m, without));
     await step("pause", pauseInstance);
     return { steps, no_disconnect: without };
   }
 
-  /** What a restart enforces again of a persisted pause or offboarding (not the vendor disconnects: the workloads are stopped by then). Throws while any part is incomplete, so the caller retries. */
+  /** One connection's disconnect, remembered once done (or once it has none), so a restart finishes only the rest. */
+  async function disconnect(m: string, without: string[]) {
+    const r = await d.disconnect(m);
+    if (r.status === 404) without.push(m);
+    else if (r.status >= 300) throw new Error(`answered ${r.status}`);
+    const done = new Set<string>(JSON.parse(get("disconnected") ?? "[]"));
+    set("disconnected", JSON.stringify([...done.add(m)]));
+  }
+
+  /** What a restart enforces again of a persisted pause or offboarding: the disconnects not yet done, the sessions, the pause. Throws while any part is incomplete, so the caller retries. */
   async function enforcePersisted() {
-    if (offboarded()) {
-      if (d.accounts) d.accounts.revokeEverything();
-      return void (await pauseInstance());
-    }
-    if (paused()) await pauseInstance();
+    if (!offboarded()) return void (paused() && (await pauseInstance()));
+    // Each part on its own, so one failing never keeps the others from running; the first failure is thrown after all were tried.
+    const failed: Error[] = [];
+    const attempt = async (f: () => unknown) => { try { await f(); } catch (e) { failed.push(e as Error); } };
+    const done = new Set<string>(JSON.parse(get("disconnected") ?? "[]"));
+    for (const m of d.signins().filter((x) => !done.has(x))) await attempt(() => disconnect(m, []));
+    await attempt(() => d.accounts?.revokeEverything());
+    await attempt(pauseInstance);
+    if (failed.length) throw failed[0];
   }
 
   async function agents() {
