@@ -37,6 +37,22 @@ const run = (cmd: string, args: string[], extra: Record<string, string> = {}) =>
 const paused = () => {
   try { return (new DatabaseSync(join(repo, "data", "kernel", "kernel.db"), { readOnly: true }).prepare("SELECT v FROM ops_state WHERE k = 'paused'").get() as { v?: string } | undefined)?.v === "1"; } catch { return false; }
 };
+/** Deployments this apply holds at 0 for a pause, added to the pause's record (kernel ops.ts) so its resume starts them. */
+function holdForPause(objects: KubeObject[]) {
+  const db = new DatabaseSync(join(repo, "data", "kernel", "kernel.db"));
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    const rec = JSON.parse((db.prepare("SELECT v FROM ops_state WHERE k = 'pause'").get() as { v?: string } | undefined)?.v ?? '{"routines":{},"workloads":[]}') as { at?: string; routines: Record<string, string[]>; workloads: { kind: string; name: string; replicas?: number }[] };
+    for (const o of objects) {
+      const spec = (o as unknown as { spec: { replicas: number } }).spec;
+      if (o.kind !== "Deployment" || spec.replicas === 0) continue; // an on-demand service stays at 0 on resume too
+      if (!rec.workloads.some((w) => w.kind === "deployment" && w.name === o.metadata.name)) rec.workloads.push({ kind: "deployment", name: o.metadata.name, replicas: spec.replicas });
+      spec.replicas = 0;
+    }
+    db.prepare("INSERT OR REPLACE INTO ops_state (k, v) VALUES ('pause', ?)").run(JSON.stringify({ at: rec.at ?? new Date().toISOString(), ...rec }));
+    db.exec("COMMIT");
+  } catch (e) { try { db.exec("ROLLBACK"); } catch {} throw e; } finally { db.close(); }
+}
 const MANAGED_KINDS = [["apps/v1", "Deployment"], ["v1", "Service"], ["networking.k8s.io/v1", "NetworkPolicy"]] as const;
 async function applyAll(kube: Kube, objects: KubeObject[]) {
   for (const o of objects) await kube.apply(o);
@@ -100,7 +116,7 @@ async function main() {
     // Each folder a service mounts from the volume, made as this user first (the kubelet would make a missing one as root).
     for (const o of objects) for (const c of (o as any).spec?.template?.spec?.containers ?? []) for (const m of c.volumeMounts ?? []) if (m.name === "data" && m.subPath && !/\.json$/.test(m.subPath)) mkdirSync(join(env("AIDENHQ_VOLUME", "/data"), m.subPath), { recursive: true });
     // A paused instance (kernel ops.ts) gets its services at 0: an apply never undoes the platform's pause.
-    if (paused()) for (const o of objects) if (o.kind === "Deployment") (o as unknown as { spec: { replicas: number } }).spec.replicas = 0;
+    if (paused()) holdForPause(objects);
     mkdirSync(join(stateDir, "gens", String(n)), { recursive: true });
     writeFileSync(join(stateDir, "gens", String(n), "kube.json"), JSON.stringify(objects));
     await applyAll(kube, objects);

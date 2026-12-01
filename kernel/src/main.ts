@@ -1115,7 +1115,8 @@ if (hosted) listen(env("AIDENHQ_BOX_LISTEN", "0.0.0.0:8200"), false, (req, res) 
 const adminHandler: http.RequestListener = admin ?? ((_req, res) => void res.writeHead(503, { "content-type": "text/plain" }).end("accounts are off: see the kernel's log"));
 listen(env("AIDENHQ_KERNEL_ADMIN", "127.0.0.1:3120"), false, (req, res) => void ops.handle(req, res).then((done) => {
   if (done) return;
-  if (ops.offboarded()) return void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded");
+  // The probes stay answerable (an offboarded pod that reads unready leaves the Service, and its ops routes with it).
+  if (ops.offboarded() && !/^\/(healthz|readyz)(\?|$)/.test(String(req.url ?? ""))) return void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded");
   adminHandler(req, res);
 }).catch((e: Error) => { log("ops route failed", { err: String(e.message).slice(0, 300) }); if (!res.headersSent) res.writeHead(500).end(); }));
 

@@ -68,6 +68,8 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
       else fail(`${at}: no hosted form for the mount ${v}`);
     }
     if (environment.TASKS_DIR === "/tasks") delete environment.TASKS_DIR;
+    // The SDK's default kernel address is the self-hosted bridge's; a service reaches the kernel's Service here.
+    environment.AIDENHQ_KERNEL_URL ??= "http://kernel:3130";
     for (const x of (s.secrets ?? []) as (string | { source: string; target?: string })[]) {
       const source = typeof x === "string" ? x : x.source, target = typeof x === "string" ? x : (x.target ?? x.source);
       const file = /^\$\{AIDENHQ_SECRETS_DIR\}\/(.+)$/.exec(String(secretFiles[source]?.file ?? ""))?.[1] ?? fail(`${at}: secret ${source} isn't a vault file`);

@@ -79,8 +79,10 @@ export function kubeRuntime({ kube, namespace }: { kube: Kube; namespace: string
     async stopWorkloads() {
       const changed: Workload[] = [];
       const deps = await kube.request<{ items?: { metadata: { name: string }; spec?: { replicas?: number } }[] }>("GET", `/apis/apps/v1/namespaces/${namespace}/deployments${sel}`);
+      if (deps.status !== 200) throw new Error(`listing the module services: ${deps.status}`);
       for (const d of deps.json.items ?? []) if ((d.spec?.replicas ?? 1) > 0) { await patch("deployments", d.metadata.name, { spec: { replicas: 0 } }); changed.push({ kind: "deployment", name: d.metadata.name, replicas: d.spec?.replicas ?? 1 }); }
       const crons = await kube.request<{ items?: { metadata: { name: string }; spec?: { suspend?: boolean } }[] }>("GET", `/apis/batch/v1/namespaces/${namespace}/cronjobs${sel}`);
+      if (crons.status !== 200) throw new Error(`listing the module CronJobs: ${crons.status}`);
       for (const c of crons.json.items ?? []) if (!c.spec?.suspend) { await patch("cronjobs", c.metadata.name, { spec: { suspend: true } }); changed.push({ kind: "cronjob", name: c.metadata.name }); }
       return changed;
     },
