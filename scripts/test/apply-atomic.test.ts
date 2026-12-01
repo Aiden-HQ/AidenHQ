@@ -1014,20 +1014,27 @@ case "$2" in svc) echo "svc:x:1001:1001::/home/svc:/bin/bash" ;; admin) echo "ad
   writeFileSync(join(w.d("bin"), "stat"), `#!/bin/sh
 case "$*" in *"$INST_DIR"*) echo svc ;; *) echo admin ;; esac
 `);
-  writeFileSync(join(w.d("bin"), "runuser"), '#!/bin/sh\nprintf "%s\\n" "$*" > "$CTRL/handoff"\nexit 0\n');
+  // The hand-over is recorded; the dirty-checkout guard runs `runuser -u <user> -- git …` first and needs a real answer, so
+  // a git call is delegated to the real git (as the owner would see it) and anything else is the hand-over.
+  writeFileSync(join(w.d("bin"), "runuser"), `#!/bin/sh
+[ "$4" = git ] || { printf "%s\\n" "$*" > "$CTRL/handoff"; exit 0; }
+shift 4
+exec /usr/bin/git "$@"
+`);
   for (const f of ["id", "getent", "stat", "runuser"]) chmodSync(join(w.d("bin"), f), 0o755);
   const env = () => ({ ...w.env(), INST_DIR: w.d("inst"), PATH: `${w.d("bin")}:${NODE_DIR}:/usr/bin:/bin` });
   const handoff = () => readFileSync(join(w.d("ctrl"), "handoff"), "utf8").trim();
   const as = (who: string) => "-u " + who + " -- env HOME=/home/" + who + " XDG_RUNTIME_DIR=/run/user/1000 bash " + script + " 7 --plan";
+  // A checkout is a git repo (the guard reads its state as its owner), committed clean.
+  execFileSync("git", ["init", "-q"], { cwd: co });
+  execFileSync("git", ["add", "-A"], { cwd: co });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "checkout"], { cwd: co });
   // Setup was given AIDENHQ_USER=svc, so the instance checkout is svc's; an admin's own `sudo` must still land on svc.
   writeFileSync(join(co, ".env"), `AIDENHQ_INSTANCE_DIR=${w.d("inst")}\n`);
   execFileSync("bash", [script, "7", "--plan"], { cwd: co, env: { ...env(), SUDO_USER: "admin" } });
   assert.equal(handoff(), as("svc"), "the instance's user, not the admin who ran sudo");
   // Root never runs a modified checkout: the script was read from it already, so a tracked change refuses before the
   // hand-over (a clean tree is what an admin's checkout is; untracked files are allowed).
-  execFileSync("git", ["init", "-q"], { cwd: co });
-  execFileSync("git", ["add", "-A"], { cwd: co });
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "checkout"], { cwd: co });
   execFileSync("bash", [script, "7", "--plan"], { cwd: co, env: { ...env(), SUDO_USER: "admin" } });
   assert.equal(handoff(), as("svc"), "a clean checkout hands over as usual");
   writeFileSync(join(co, "ops", "rollback.sh"), readFileSync(script, "utf8") + "\n# local edit\n");
