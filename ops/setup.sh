@@ -976,8 +976,9 @@ if ! as_user AIDENHQ_PROGRESS_BASE="$(progress_slice SETUP_PHASES apply)" PAPERC
     || echo "!!! the instance still pins $AIDENHQ_RELEASE: revert its last commit ($PIN_COMMIT) in $INST"
   # A cloudflare switch leaves the host on the new mode the moment its settings, .env and firewall are written: an apply that
   # fails now must not strand it there. Go back to the mode that was working and re-apply; a switch away from cloudflare (or
-  # the apply of any other mode) still stops here with the error.
-  if [ "$EXPOSURE" = cloudflare ] && [ "$DRY" = 0 ]; then
+  # the apply of any other mode) still stops here with the error. A host already on cloudflare is not switching: its
+  # settings and .env agree, so a failed rerun stops with the error and leaves the working tunnel routes alone.
+  if [ "$EXPOSURE" = cloudflare ] && [ "$DRY" = 0 ] && [ "${FW_PREV:-}" != cloudflare ]; then
     restore_after_failed_switch "the apply failed (above)${PIN_COMMIT:+; the pin of the instance is back on the release before $AIDENHQ_RELEASE}"
   else
     die "the apply failed (above)${PIN_COMMIT:+; the pin of the instance is back on the release before $AIDENHQ_RELEASE}"

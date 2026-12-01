@@ -291,7 +291,8 @@ test("a cloudflare switch whose apply fails goes back to the previous mode, not 
   const src = readFileSync(setup, "utf8");
   // The apply's failure branch calls it; every other apply failure still stops setup with the error.
   const apply = src.slice(src.indexOf('bash "$REPO/ops/apply-config.sh" --force; then'));
-  assert.match(apply.slice(0, 1400), /if \[ "\$EXPOSURE" = cloudflare \] && \[ "\$DRY" = 0 \]; then\s+restore_after_failed_switch /);
+  assert.match(apply.slice(0, 1400), /if \[ "\$EXPOSURE" = cloudflare \] && \[ "\$DRY" = 0 \] && \[ "\$\{FW_PREV:-\}" != cloudflare \]; then\s+restore_after_failed_switch /,
+    "a rerun on a host already on cloudflare is not a switch: it must not tear its working tunnel down to local");
   assert.match(apply.slice(0, 1600), /else\s+die "the apply failed/);
   // The function exists once, with both modes routed through the existing fallback paths.
   const start = src.indexOf("restore_after_failed_switch() {");
