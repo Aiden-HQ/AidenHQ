@@ -45,10 +45,14 @@ function rig(extra: Record<string, unknown> = {}) {
   let kernelUp = true;
   // A chosen whole-batch answer (404, 413, 422, 429…): `undefined` answers as the kernel does.
   let answer: { status: number; json?: unknown; retryAfterS?: number } | undefined;
+  // A refusal that depends on the batch's shape (a limit on events per request), answered before `answer`.
+  let shape: ((n: number) => { status: number; json?: unknown } | undefined) | undefined;
   const kernel = { call: async () => ({ resources: [] }) };
   const scopes: string[][] = [];
   const events = {
     post: async ({ events: batch }: { events: any[] }) => {
+      const shaped = shape?.(batch.length);
+      if (shaped) return shaped;
       if (answer) return answer;
       if (!kernelUp) return { status: 503, retryAfterS: 5 };
       return { status: 200, json: { results: batch.map((e) => logged.has(e.id) ? { id: e.id, duplicate: true } : (logged.add(e.id), sent.push(e), { id: e.id, seq: sent.length })) } };
@@ -59,7 +63,7 @@ function rig(extra: Record<string, unknown> = {}) {
   const seen: any[] = [];
   let connected = true;
   const feed = createFeed({ gh: gh as any, cacheDir: dir, kernel, events, managed: async () => { if (!connected) throw new Error("GitHub isn't connected"); return [R]; }, kindOf: async () => "owner", member: async (_w: string, a: string) => a === "OWNER" || a === "MEMBER", hooks: [(e) => void seen.push(e)], now: () => t, ...extra });
-  return { feed, world, calls, sent, scopes, seen, dir, connect: (c: boolean) => void (connected = c), tick: (ms: number) => void (t += ms), kernel: (up: boolean) => void (kernelUp = up), answer: (a: typeof answer) => void (answer = a), at: () => new Date(t).toISOString() };
+  return { feed, world, calls, sent, scopes, seen, dir, connect: (c: boolean) => void (connected = c), tick: (ms: number) => void (t += ms), kernel: (up: boolean) => void (kernelUp = up), answer: (a: typeof answer) => void (answer = a), shape: (f: typeof shape) => void (shape = f), at: () => new Date(t).toISOString() };
 }
 
 test("baseline, changes as typed events, 304s when quiet, and an outbox that waits for the kernel", async () => {
@@ -210,12 +214,34 @@ test("a stalled outbox names the kernel's answer: retryable stays queued, 422 dr
   await r.feed.health();
   assert.match(lastRow().text, /kernel answered 429 \{"error":"the event log is behind; try again shortly"\}/, lastRow().text);
 
-  // A 422 can never be fixed by retrying the same bytes: the batch leaves the outbox and each event is a loss.
+  // A 422 on an event's own shape can never be fixed by retrying the same bytes: it leaves the outbox as a loss.
   r.answer({ status: 422, json: { error: "a batch holds at most 500 events and 1000000 bytes" } });
   await r.feed.send();
   assert.deepEqual(outbox(), [], "a 422 drops the batch");
   await r.feed.health();
   assert.match(lastRow().text, /the kernel refused pull_request\.synchronize .*: 422 \{"error":"a batch holds at most 500 events and 1000000 bytes"\}/, lastRow().text);
+
+  // A 422 refused on a batch's shape is split, not dropped: the events a smaller batch carries still go. Only an event the
+  // kernel refuses on its own is a loss.
+  r.answer(undefined);
+  // The kernel is down while the three moves queue (a 503 holds the send), so they go as one batch.
+  r.kernel(false);
+  r.feed.moved(R, "b1", A);
+  r.feed.moved(R, "b1", C);
+  r.feed.moved(R, "b1", T);
+  await r.feed.send();
+  assert.equal(outbox().length, 3, "three events queued for the split");
+  r.kernel(true);
+  r.tick(5_000);
+  // The kernel takes one event per request and refuses a larger batch as a request.
+  let refused = 0;
+  r.shape((n) => (n > 1 ? (refused++, { status: 422, json: { error: "a batch holds at most 1 event" } }) : undefined));
+  await r.feed.send();
+  assert.ok(refused > 0, "the over-limit batch was refused");
+  assert.deepEqual(outbox(), [], "a split batch's events are sent, not dropped");
+  assert.deepEqual(r.sent.map((e) => e.data.head).sort(), [A, C, T].sort(), "every event went in a batch it fits");
+  r.shape(undefined);
+  r.sent.length = 0;
 
   // The kernel answers again: the 200 clears what was recorded and the outbox drains.
   r.answer(undefined);

@@ -441,7 +441,7 @@ export function createFeed(o: FeedOptions) {
    * never only "not accepting". Cleared by a 200 (and by a batch the kernel answered for event by event).
    */
   let lastRefusal: { status: number; json?: unknown; ids: string[]; at: number } | undefined;
-  /** What the kernel answered a whole batch it didn't take, dropped because retrying the same bytes can never fix it: 413/422. */
+  /** A request the kernel refuses on its shape (413/422): the same bytes never fit, but a smaller batch may. */
   const UNFIXABLE = new Set([413, 422]);
   /** A batch's refusal as the health row says it: the status, the kernel's own body (clipped), and the batch's size and age. */
   const refusalText = (x: { status: number; json?: unknown; ids: string[]; at: number }) => {
@@ -452,33 +452,41 @@ export function createFeed(o: FeedOptions) {
   let retryUntil = 0;
   /**
    * The send the shared sender takes: the module's own post, with the last whole-batch answer recorded (`lastRefusal`) for
-   * `health()`, and a batch the kernel refused as a request (413/422: the same bytes retried the same way) dropped as a loss.
+   * `health()`. A 413/422 is a refusal of the request's shape, not of its events: the batch is split in half and posted again
+   * (recursively) so the events a smaller batch can carry still go; only an event the kernel refuses on its own is a loss.
    */
   const posted: EventPost = async (body) => {
     const r = await o.events.post(body).catch(() => ({ status: 0, json: undefined, retryAfterS: undefined }));
     const ids = body.events.map((e) => e.id);
-    const oldest = state.outbox.find((e) => e.id === ids[0])?.at ?? now();
     if (r.status === 200) { lastRefusal = undefined; return r; }
+    // A batch refused on its shape: split it, keeping each half's answers at the original batch's indexes.
+    if (UNFIXABLE.has(r.status) && body.events.length > 1) {
+      const mid = Math.ceil(body.events.length / 2), halves = [body.events.slice(0, mid), body.events.slice(mid)];
+      log("feed: the kernel refused the batch as a request; splitting it", { status: r.status, json: short(JSON.stringify(r.json ?? null)), events: ids.length });
+      const results: Json[] = [];
+      for (const [k, half] of halves.entries()) {
+        const sub = await posted({ events: half });
+        const subResults = (sub.json as { results?: Json[] } | undefined)?.results;
+        // Anything but a complete answer for the half leaves the whole batch unanswered, so the caller keeps every event.
+        // A half the kernel pushed back or failed: its own answer (and Retry-After) stands, so the caller holds and backs off.
+        if (sub.status !== 200 || !Array.isArray(subResults) || subResults.length !== half.length) return { status: sub.status, json: sub.json, retryAfterS: sub.retryAfterS };
+        const offset = k === 0 ? 0 : mid;
+        for (const x of subResults) results.push(x && typeof x.index === "number" ? { ...x, index: x.index + offset } : x);
+      }
+      lastRefusal = undefined;
+      return { status: 200, json: { results } };
+    }
+    // One event refused on its own shape: permanent, so it is answered as a per-event refusal (the caller records the loss and
+    // drops it), never queued for a retry that would meet the same answer.
+    if (UNFIXABLE.has(r.status)) {
+      log("feed: the kernel refused an event as a request", { status: r.status, json: short(JSON.stringify(r.json ?? null)), id: ids[0] });
+      return { status: 200, json: { results: [{ index: 0, refused: `${r.status} ${short(JSON.stringify(r.json ?? null))}` }] } };
+    }
+    const oldest = state.outbox.find((e) => e.id === ids[0])?.at ?? now();
     lastRefusal = { status: r.status, json: r.json, ids, at: oldest };
     log("feed: the kernel refused the outbox batch", { status: r.status, json: short(JSON.stringify(r.json ?? null)), events: ids.length });
     return r;
   };
-  /** A whole-batch refusal any later send would meet again (413/422): each event is a loss and leaves the outbox, as a per-event refusal is. */
-  function dropUnfixable() {
-    const x = lastRefusal;
-    if (!x || !UNFIXABLE.has(x.status)) return;
-    const byId = new Map(state.outbox.map((e) => [e.id, e]));
-    for (const id of x.ids) {
-      const ev = byId.get(id);
-      if (!ev) continue;
-      loss(ev.resource, `the kernel refused ${ev.kind} ${ev.id}: ${x.status} ${short(JSON.stringify(x.json ?? null))}`);
-    }
-    const gone = new Set(x.ids);
-    state.outbox = state.outbox.filter((e) => !gone.has(e.id));
-    save();
-    log("feed: a batch the kernel can never take, dropped", { status: x.status, events: gone.size });
-    lastRefusal = undefined;
-  }
   async function sendOnce() {
     // The kernel's Retry-After holds every send, whichever repo's pass calls it.
     if (!state.outbox.length || now() < retryUntil) return;
@@ -494,7 +502,6 @@ export function createFeed(o: FeedOptions) {
     if (r.retryAfterMs !== undefined) { retryUntil = now() + r.retryAfterMs; timers.send = now() + Math.max(QUICK_MS, r.retryAfterMs); }
     const gone = new Set([...r.sent, ...r.refused.map((x) => x.id)]);
     if (gone.size) { state.outbox = state.outbox.filter((e) => !gone.has(e.id)); save(); }
-    dropUnfixable();
   }
 
   /** The watched set: the managed repos and every subscribed resource ("*": the managed ones), lower case. */
