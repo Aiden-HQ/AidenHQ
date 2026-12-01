@@ -64,7 +64,8 @@ type Slash = { user_id?: string; channel_id?: string; text?: string; command?: s
 /** A hosted app's own command (`/aiden-<slug>`, scripts/slack-manifest.ts hostedCommand) is the instance's; the self-hosted app's is `/aiden`. */
 export const ownCommand = (command: string | undefined) => {
   if (command === "/aiden") return true;
-  const slug = String(process.env.INSTANCE_NAME || process.env.OWNER_NAME || "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 26);
+  // The same 25-character cut scripts/slack-manifest.ts hostedCommand makes, so the command the app was made with is the one checked.
+  const slug = String(process.env.INSTANCE_NAME || process.env.OWNER_NAME || "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 25);
   return slug.length > 0 && command === `/aiden-${slug}`;
 };
 

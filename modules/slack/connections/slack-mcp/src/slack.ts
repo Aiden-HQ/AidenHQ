@@ -67,4 +67,4 @@ export function upstreamArgs(name: string, args: Record<string, unknown>): Recor
   return same ? args : next;
 }
 
-export { HOSTED_BOT_SCOPES, TOOL_SCOPES } from "./scopes.js";
+export { HOSTED_BOT_SCOPES, HOSTED_USER_SCOPES, TOOL_SCOPES } from "./scopes.js";

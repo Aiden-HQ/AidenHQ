@@ -79,3 +79,22 @@ test("Slack's two event modes each show their own setup, from a fresh install to
   assert.equal(http.env.SLACK_EVENTS, "http");
   assert.ok(!JSON.stringify(only).includes("xapp"));
 });
+
+test("Slack's sign-in redirect follows slack_events: its hosted app lists only an https callback", () => {
+  // The hosted app (slack-app-manifest.hosted.json) registers only https://{{domain}}/slack/callback, so the paste way's loopback
+  // would be refused; Socket Mode's app lists the loopback too, so the paste way stays open there.
+  const slack = (events) => {
+    const dir = mkdtempSync(join(tmpdir(), "slack-mode-"));
+    mkdirSync(join(dir, "agents"), { recursive: true });
+    const settings = { timezone: "Europe/London", owner_name: "Sam", owner_email: "me@example.com", product_repo: "acme/aidenhq", slack_events: events };
+    writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: [...market.bundle, "slack"], settings }));
+    const r = compile(product, dir);
+    rmSync(dir, { recursive: true, force: true });
+    return r.points.board.signins.find((x: { id: string }) => x.id === "slack");
+  };
+  assert.equal(slack("http").redirect, "https");
+  assert.equal(slack("http").also_loopback, true);
+  assert.equal(slack("http").redirect_when, undefined, "compile drops the mode key the board doesn't read");
+  assert.equal(slack("socket").redirect, "preregistered");
+  assert.equal(slack("socket").also_loopback, true);
+});

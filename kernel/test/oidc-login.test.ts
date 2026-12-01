@@ -51,7 +51,7 @@ before(async () => {
     res.writeHead(404).end();
   });
   issuer = idp.url;
-  accounts = await openAccounts({ dataDir: ":memory:", hosts: [HOST], adminUrl: `https://${HOST}`, edgeSecret: () => "", notify: () => {}, log: silent, ownerEmail: () => "owner@example.com", ownerName: () => "Owner" });
+  accounts = await openAccounts({ dataDir: ":memory:", hosts: [HOST], adminUrl: `https://${HOST}`, edgeSecret: () => "", notify: () => {}, log: silent, ownerEmail: () => "owner@example.com", ownerName: () => "Owner", loginMode: () => "oidc" });
   const oidc = createOidc({ issuer, clientId: CLIENT, ownerSubject: OWNER_SUB, redirectUri: REDIRECT, origin: `https://${HOST}`, relayKey: () => "relay-key", secret: () => "shh", requireMfa: () => requireMfa, signIn: (who, req) => accounts.signInOidc(req, who), offboarded: () => offboarded, execute: [client.allowInsecureRequests] });
   adminSrv = await serve(createAdmin({ accounts, oidc: () => oidc, ownerMessage: async () => ({ task: { identifier: "WOR-1" } }), owner: async () => ({ status: 200, json: {} }), hosts: () => [HOST], origins: () => [`https://${HOST}`], frameOrigins: () => [], boardUrl: () => "https://board.example.com" }));
 });
@@ -132,8 +132,30 @@ test("a sign-in the provider recorded as password-only is refused: the owner's s
   assert.ok(!passwordOnly.back.cookies.some((c) => c.includes("better-auth.session_token")));
   // No amr at all and acr 0: the same refusal.
   assert.equal((await signIn({ sub: OWNER_SUB, amr: null, acr: "0" })).back.status, 403);
-  // An acr above 0 without amr still counts (OIDC `acr`).
+  // An acr that establishes a second factor without amr still counts (OIDC `acr`).
   assert.equal((await signIn({ sub: OWNER_SUB, amr: null, acr: "urn:mace:incommon:iap:silver" })).back.status, 200);
+  assert.equal((await signIn({ sub: OWNER_SUB, amr: null, acr: "urn:okta:loa:2fa:any" })).back.status, 200);
+  // Okta's single-factor values are one factor, whatever amr says: `1fa:any`, `1fa:pwd`, a bare numeric 1.
+  for (const acr of ["urn:okta:loa:1fa:any", "urn:okta:loa:1fa:pwd", "1"]) assert.equal((await signIn({ sub: OWNER_SUB, amr: null, acr })).back.status, 403, acr);
+  // A lone second method is one factor, not two: a password plus another method, or a bare `mfa`, is what a provider records for MFA.
+  assert.equal((await signIn({ sub: OWNER_SUB, amr: ["otp"] })).back.status, 403);
+  assert.equal((await signIn({ sub: OWNER_SUB, amr: ["hwk"] })).back.status, 403);
+  assert.equal((await signIn({ sub: OWNER_SUB, amr: ["pwd", "hwk"] })).back.status, 200);
+  assert.equal((await signIn({ sub: OWNER_SUB, amr: ["mfa"] })).back.status, 200);
+});
+
+test("a reset keeps the OIDC owner enrolled: it revokes the sessions and issues no dead password link", async () => {
+  const first = await signIn();
+  assert.equal(first.back.status, 200);
+  const who = await session(first.back.cookies);
+  assert.equal(who?.ready, true);
+  // The operator's reset (ops/setup.sh --reset): no link (the set-password page is off), and the owner's next provider sign-in is still ready.
+  assert.deepEqual(await accounts.reset("owner@example.com"), { url: null });
+  assert.equal(await session(first.back.cookies), null, "the reset ended the old session");
+  const again = await signIn();
+  assert.equal(again.back.status, 200);
+  assert.equal((await session(again.back.cookies))?.ready, true);
+  assert.equal((await accounts.list()).length, 1);
 });
 
 test("an offboarded instance signs nobody in", async () => {

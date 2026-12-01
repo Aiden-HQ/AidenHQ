@@ -26,9 +26,9 @@ export interface OidcOptions {
   /** The vault secret relay_key: signs `state`, so a relay (or anyone) can't forge one for this instance. */
   relayKey: () => string;
   now?: () => number;
-  /** The vault secret oidc_client_secret, read when the provider is first asked. */
+  /** The vault secret oidc_client_secret: read on every sign-in start and callback, and a changed value discovers again (the provider refuses the old one). */
   secret: () => string;
-  /** True when the provider's app policy requires a multi-factor step for this client (settings.oidc_require_mfa): then only an ID token that records a second factor (amr non-password, or acr > 0) signs anyone in. The provider enforces the step; without its claim nothing is assumed. */
+  /** True when the provider's app policy requires a multi-factor step for this client (settings.oidc_require_mfa): then only an ID token that records a second factor (a password plus a method, or a known multi-factor acr) signs anyone in. The provider enforces the step; without its claim nothing is assumed. */
   requireMfa?: () => boolean;
   /** Opens the owner's session once the provider vouched for the pair. */
   signIn: (who: { issuer: string; subject: string }, req: Request) => Promise<{ cookies: string[] }>;
@@ -41,13 +41,21 @@ export interface OidcOptions {
 export type Oidc = ReturnType<typeof createOidc>;
 
 export function createOidc(o: OidcOptions) {
-  let found: Promise<client.Configuration> | undefined;
+  let found: { secret: string; config: Promise<client.Configuration> } | undefined;
   // openid-client defaults to client_secret_post and never picks from the issuer's token_endpoint_auth_methods_supported. Okta's web
   // app defaults to client_secret_basic (HTTP Basic), so when the discovery document advertises it (or advertises nothing) the
   // secret goes that way; only an issuer that names client_secret_post alone (or client_secret_jwt/private_key_jwt without basic) gets POST.
-  const config = () => (found ??= client.discovery(new URL(o.issuer), o.clientId, o.secret(), undefined, o.execute ? { execute: o.execute } : undefined)
-    .then((c) => (clientAuth(c.serverMetadata().token_endpoint_auth_methods_supported) === "client_secret_basic" ? client.discovery(new URL(o.issuer), o.clientId, o.secret(), client.ClientSecretBasic(o.secret()), o.execute ? { execute: o.execute } : undefined) : c))
-    .catch((e: unknown) => { found = undefined; throw e; }));
+  // The secret is the cache's key: a rotated oidc_client_secret discovers again (the token endpoint would refuse the old one), and a
+  // failure in discovery clears it too.
+  const config = () => {
+    const secret = o.secret();
+    if (found?.secret === secret) return found.config;
+    const discovered: Promise<client.Configuration> = client.discovery(new URL(o.issuer), o.clientId, secret, undefined, o.execute ? { execute: o.execute } : undefined)
+      .then((c) => (clientAuth(c.serverMetadata().token_endpoint_auth_methods_supported) === "client_secret_basic" ? client.discovery(new URL(o.issuer), o.clientId, secret, client.ClientSecretBasic(secret), o.execute ? { execute: o.execute } : undefined) : c))
+      .catch((e: unknown) => { if (found?.secret === secret) found = undefined; throw e; });
+    found = { secret, config: discovered };
+    return discovered;
+  };
   const now = o.now ?? Date.now;
   const sign = (body: string) => createHmac("sha256", o.relayKey() || (() => { throw new OidcRefusal(503, "the relay_key secret isn't set: oidc sign-in is off until it is"); })()).update(body).digest("base64url");
   // state = base64url(JSON {origin, nonce, ts}) "." HMAC-SHA256(relay_key, that part): the relay reads the origin to know where to forward.
@@ -99,11 +107,31 @@ export function createOidc(o: OidcOptions) {
   };
 }
 
-/** A second factor from the ID token's `amr` (methods used: any but password-only) or `acr` (a level above 0): RFC 8176 / OIDC `acr`. */
+/** The `amr` values meaning "a password was one of the methods" (RFC 8176 `pwd`); anything else in a list beside it is a further method. */
+const PASSWORD_AMR = new Set(["pwd", "password"]);
+/** Assurance levels that establish MFA, by provider: RFC 8176/OIDC, NIST AAL, and Okta's LoA (2fa:*, or mfa). An unknown value is no proof:
+ *  Okta's `urn:okta:loa:1fa:any` and `urn:okta:loa:1fa:pwd` are one factor, and so is a lone `urn:okta:loa:2` style that no provider named. */
+const MFA_ACR: RegExp[] = [
+  /^urn:okta:loa:(?:2fa|mfa)(?::|$)/i,
+  /^urn:okta:loa:[2-9](?::|$)/i,
+  /^urn:mace:incommon:iap:(?:silver|bronze)$/i,
+  /^urn:oid:2\.16\.840\.1\.113730\.1\.22\.(?:2|3)$/,
+  /^https?:\/\/schemas\.openid\.net\/acr\/mfa$/i,
+  /^aal[23]$/i,
+];
+/**
+ * Whether the ID token records a second factor (an enrolled owner session): a password plus another method, an explicit `mfa`, an
+ * `amr` method set that names a second factor beside no password (`hwk`, `swk`, `sms`, `tel`, `otp`, `totp`), or a known multi-factor
+ * `acr`. Only a positive claim counts: a provider's policy can fall back to a password, and a lone passwordless method (an `otp`-only
+ * login, or a bare fingerprint) is not a second factor. An unknown value is no proof.
+ */
 export function secondFactor(amr: unknown, acr: unknown): boolean {
-  const methods = Array.isArray(amr) ? amr.filter((m): m is string => typeof m === "string") : typeof amr === "string" ? [amr] : [];
-  if (methods.some((m) => m !== "pwd" && m !== "password" && m !== "user")) return true;
-  return typeof acr === "string" ? !/^(?:0+|urn:.*:0)$/.test(acr) && !/^(?:none|loa0|ial1)$/i.test(acr) : typeof acr === "number" ? acr > 0 : false;
+  const methods = (Array.isArray(amr) ? amr : typeof amr === "string" ? [amr] : []).filter((m): m is string => typeof m === "string").map((m) => m.toLowerCase());
+  if (methods.includes("mfa")) return true;
+  // A password and any other method: the provider recorded both (pwd + otp, pwd + hwk, ...). A lone otp/totp/hwk is one method, not two.
+  if (methods.some((m) => PASSWORD_AMR.has(m)) && methods.some((m) => !PASSWORD_AMR.has(m))) return true;
+  const levels = Array.isArray(acr) ? acr : acr === undefined || acr === null ? [] : [acr];
+  return levels.some((a) => (typeof a === "string" && MFA_ACR.some((re) => re.test(a))) || (typeof a === "number" && a >= 2));
 }
 
 /** How a discovery document says the client's secret is sent: Basic unless it names POST and not Basic, or names no secret method at all (an absent list is Basic, every major issuer's default). */

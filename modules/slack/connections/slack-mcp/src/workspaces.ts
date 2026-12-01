@@ -268,7 +268,23 @@ export function workspaces(o: WorkspacesOptions) {
     signedIn: () => ws.teams().length > 0,
     signIn,
     async disconnect(account) {
-      if (!account || !ws.get(account)) throw new SignInError("say which connected Slack workspace to disconnect");
+      // No account: the kernel's revoke-all (an offboarding or the platform's reset). Every workspace's token is revoked, the bot's
+      // saved token with them, and the store ends empty, so nothing of the owner's sign-in outlives the instance.
+      if (!account) {
+        const teams = ws.teams();
+        for (const id of teams) {
+          const token = ws.get(id)?.access_token;
+          ws.remove(id);
+          void live.get(id)?.proxy.signedIn();
+          live.delete(id);
+          if (token) await fetchImpl("https://slack.com/api/auth.revoke", { method: "POST", headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
+        }
+        await (o.hosted?.saveBot("") ?? Promise.resolve()).catch(() => undefined);
+        o.sessionChanged?.();
+        o.log.info({ teams: teams.length }, "every Slack workspace disconnected");
+        return;
+      }
+      if (!ws.get(account)) throw new SignInError("say which connected Slack workspace to disconnect");
       const primary = ws.primary();
       if (account === primary && ws.data().bot === account) throw new SignInError(`${label(account)} is where Aiden's bot lives; it stays connected while the bot does`);
       if (account === primary && ws.teams().length > 1) throw new SignInError(`${label(account)} is the primary workspace; disconnect the others first`);

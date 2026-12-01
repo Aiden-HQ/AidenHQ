@@ -9,7 +9,9 @@ contributes:
   board.reach:
     - { id: slack_app, label: Own Slack app, kind: app, setting: slack_agent_apps, secret_map: slack_agent_apps }
   board.signins:
-    - { id: slack, label: Slack, status_url: "http://slack-mcp:8082/auth/status", connect_url: /slack/connect, callback: /slack/callback, redirect: preregistered, named_host: true, also_loopback: true,
+    # Hosted (slack_events: http): its app lists only the https callback (the paste way's loopback is not one Slack will return to), so
+    # the sign-in is `https` there; Socket Mode's app also lists the loopback, so the paste way stays open.
+    - { id: slack, label: Slack, status_url: "http://slack-mcp:8082/auth/status", connect_url: /slack/connect, callback: /slack/callback, redirect: preregistered, named_host: true, also_loopback: true, redirect_when: { slack_events: http, redirect: https },
         missing: "The agents can't read Slack until it is.", stopped: "The agents can't read Slack." }
   board.setup_flows:
     # slack_events: http (hosted): the app is made for the instance from slack-app-manifest.hosted.json, so the owner presses Connect (the sign-in saves their reads and the bot together) and pairs; nothing of Socket Mode is shown.

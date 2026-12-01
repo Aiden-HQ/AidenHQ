@@ -6,8 +6,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { compile, moduleReads, modulePages, organisations } from "../modules.ts";
-import { HOSTED_JSON, MANIFESTS_JSON, hosted, hostedJson, manifestsJson, manifests } from "../slack-manifest.ts";
-import { HOSTED_BOT_SCOPES, TOOL_SCOPES } from "../../modules/slack/connections/slack-mcp/src/scopes.ts";
+import { HOSTED_JSON, MANIFESTS_JSON, hosted, hostedCommand, hostedJson, manifestsJson, manifests } from "../slack-manifest.ts";
+import { HOSTED_BOT_SCOPES, HOSTED_USER_SCOPES, TOOL_SCOPES } from "../../modules/slack/connections/slack-mcp/src/scopes.ts";
 
 const mods = join(dirname(fileURLToPath(import.meta.url)), "fixtures/mods");
 const inst = (modules) => {
@@ -70,6 +70,20 @@ test("the hosted manifest is the advanced one over HTTP (node scripts/slack-mani
   assert.deepEqual(h.oauth_config.redirect_urls, ["https://{{domain}}/slack/callback"]);
   // The one-click Connect asks exactly the manifest's bot scopes (slack-mcp src/scopes.ts).
   assert.deepEqual([...HOSTED_BOT_SCOPES].sort(), [...h.oauth_config.scopes.bot].sort());
+  // ...and offers only the user scopes it declares (a scope the instance's app doesn't list would make Slack refuse the grant).
+  assert.deepEqual([...HOSTED_USER_SCOPES].sort(), [...h.oauth_config.scopes.user].sort());
+});
+
+test("the hosted slash command is the same for the placeholder and for the slug it is filled with, cut to Slack's budget", () => {
+  const slug = "north-america-customer-support"; // 29 characters: too long for /aiden- inside Slack's 32
+  const rendered = hostedCommand();
+  assert.match(rendered, /^\/aiden-\{\{slug\}\}$/);
+  // A literal longer than the budget is cut exactly as the filled placeholder would be (25 characters), so slack-live's ownCommand,
+  // which cuts its INSTANCE_NAME the same way, names the command the app was made with.
+  assert.equal(hostedCommand(slug), `/aiden-${slug.slice(0, 25)}`);
+  assert.ok(hostedCommand(slug).length <= 32);
+  assert.equal(hostedCommand("Acme HQ").length > 0, true);
+  assert.equal(hostedCommand(""), "/aiden");
 });
 
 test("the basic Slack app declares the user scope of every write tool it grants, and advanced stays a superset", () => {

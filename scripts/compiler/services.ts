@@ -11,7 +11,7 @@ type Dict = Record<string, unknown>;
 export const LOG_ROTATION = { driver: "json-file", options: { "max-size": "20m", "max-file": "3" } };
 
 export type Share = { name: string; service: string; port: number; share: { host: string; aud?: string; default_role?: string } };
-export type Generated = { services: Record<string, Dict>; networks: Record<string, Dict>; secrets: Record<string, Dict>; roots: Record<string, Dict>; dataDirs: string[]; stateDirs: string[]; shares: Share[]; localBuilds: LocalBuild[] };
+export type Generated = { services: Record<string, Dict>; networks: Record<string, Dict>; secrets: Record<string, Dict>; roots: Record<string, Dict>; dataDirs: string[]; stateDirs: string[]; stateFiles: { dir: string; file: string }[]; shares: Share[]; localBuilds: LocalBuild[] };
 
 /** A service image built in a build box (config/local-builds.json; kernel/src/local-images.ts builds it from an exact commit): an instance-repo module's from the instance commit the apply lands, or (`from`) a marketplace module's from its pinned commit. `context` is relative to that repository, `hash` its contextHash, `input` the cache key and `tag` the image compose runs. A marketplace module's `hash` is the one its owner saved (instance.yaml `modules: - { inputs }`): any build of exactly that source runs. */
 export type LocalBuild = { service: string; module: string; context: string; hash: string; input: string; tag: string; from?: { url: string; sha: string } };
@@ -153,7 +153,7 @@ export function ownSecrets(def: Dict): string[] {
  * Builds: an official module's on the host; an instance module's (ctx.instance) and a marketplace module's (ctx.remote) in a build box, never on the host. ctx.rootServices/rootNetworks/rootSecrets are the root compose's, reached only through ctx.legacy. ctx.writes: source writers (compiler/warehouse.ts), service to schema: each gets its login as WAREHOUSE_PASSWORD_FILE and the warehouse's `sources` network.
  */
 export function generateCompose(name: string, def: Dict, ctx: { root: string; instance?: { dir: string; builder: string }; remote?: { url: string; path: string; sha: string; builder: string; inputs: Record<string, string> }; remoteMcp?: string; rootServices?: string[]; rootNetworks?: string[]; rootSecrets?: string[]; legacy?: Legacy; writes?: Record<string, string>; workDir?: string; settings?: Dict }): Generated {
-  const out: Generated = { services: {}, networks: {}, secrets: {}, roots: {}, dataDirs: [], stateDirs: [], shares: [], localBuilds: [] };
+  const out: Generated = { services: {}, networks: {}, secrets: {}, roots: {}, dataDirs: [], stateDirs: [], stateFiles: [], shares: [], localBuilds: [] };
   const svcs = def.services;
   const where = (f: string) => `${name}: ${f}`;
   const privileged = def.privileged == null ? [] : strings(def.privileged, where("privileged"));
@@ -284,6 +284,9 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; in
         // One file of the vault (a service that needs one secret never sees the others): the module's own secret of that name, which
         // must exist at the host path first (a missing bind source is made as a root-owned dir, and the vault is where the owner writes).
         if (!own.has(one[1]!)) fail(`${at("state")}: ${one[1]} is not one of ${name}'s own secrets`);
+        // The exact bind source is made before Compose starts (an empty file: a bind of a missing source fails on the FUSE vault, and on a plain
+        // filesystem Docker makes a directory, which the reader then fails on as a file). Written by the service that owns it, e.g. slack-mcp.
+        out.stateFiles.push({ dir: `modules/${name}`, file: one[1]! });
         volumes.push(`\${AIDENHQ_SECRETS_DIR}/modules/${name}/${one[1]}:${p!.path}${p!.ro}`);
       } else {
         volumes.push(`\${AIDENHQ_SECRETS_DIR}/modules/${name}:${p!.path}${p!.ro}`);

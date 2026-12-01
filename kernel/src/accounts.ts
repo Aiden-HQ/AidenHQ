@@ -144,6 +144,8 @@ export interface AccountsOptions {
   adminUrl?: string;
   /** The board's address (its front door, else its loopback one): MCP clients' tokens are for its /mcp. */
   boardUrl?: string;
+  /** settings.login: `oidc` (the provider enforces MFA, so a reset keeps the owner enrolled) or `accounts` (a reset clears the local TOTP). */
+  loginMode?: () => string;
   /** The front door's proof on the admin listener (edge_board_secret). */
   edgeSecret: () => string;
   /** Exposure cloudflare: the admin listener believes CF-Connecting-IP from cloudflared on the host's loopback. */
@@ -879,15 +881,17 @@ export async function openAccounts(o: AccountsOptions) {
       // Never the test user: it has no credential to recover, and a link would be a way into it that no setting names.
       if (testSessions.isTestAccount(found.user.email)) throw new AccountError(403, "the test user isn't an account to manage");
       const a = toAccount(found.user as unknown as Record<string, unknown>);
-      await ctx.internalAdapter.updateUser(a.id, { banned: false, banReason: null, banExpires: null, ...(a.role === "admin" ? { twoFactorEnabled: false } : {}) });
+      // With `login: oidc` there is no local TOTP to reset: the provider enforces MFA, and clearing the flag would leave the owner signed in but never `ready` (the enrol route is off in that mode).
+      await ctx.internalAdapter.updateUser(a.id, { banned: false, banReason: null, banExpires: null, ...(a.role === "admin" && o.loginMode?.() !== "oidc" ? { twoFactorEnabled: false } : {}) });
       if (a.role === "admin") await ctx.adapter.deleteMany({ model: "twoFactor", where: [{ field: "userId", value: a.id }] });
       await ctx.internalAdapter.deleteUserSessions(a.id);
       endMcp(a.id);
       rules.forget(a.email);
       await exported();
-      // A user in `access` mode signs in through Cloudflare Access: there's no password to set.
-      const url = linkFor(a, await mintLink(a.id));
-      log.warn({ account: a.id }, url ? "account reset: one-time link issued" : "account reset (access mode: no link needed)");
+      // A user in `access` mode signs in through Cloudflare Access, and an OIDC owner signs in at the provider (its password routes
+      // are off in that mode): there is no password to set and no one-time link to issue.
+      const url = a.role === "admin" && o.loginMode?.() === "oidc" ? null : linkFor(a, await mintLink(a.id));
+      log.warn({ account: a.id }, url ? "account reset: one-time link issued" : a.role === "admin" && o.loginMode?.() === "oidc" ? "account reset (oidc mode: sign-in is at the provider, no link needed)" : "account reset (access mode: no link needed)");
       return { url };
     },
 

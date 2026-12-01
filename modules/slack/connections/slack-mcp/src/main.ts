@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import pino from "pino";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { interceptReactionSearch } from "./reactions.js";
-import { connectScopes, READ_SCOPES, slackAnswer, upstreamArgs, WRITE_SCOPES } from "./slack.js";
+import { connectScopes, HOSTED_USER_SCOPES, READ_SCOPES, slackAnswer, upstreamArgs, WRITE_SCOPES } from "./slack.js";
 import { postAt, postedMessage, postedStore, POSTING_TOOLS, type Posted } from "./posted.js";
 import { relay } from "./relay.js";
 import { createVendorProxy } from "@aidenhq/sdk/vendor/proxy";
@@ -52,7 +52,9 @@ const slackWorkspaces = workspaces({
     // Slack refuses an IP as the redirect host (named_host): on a board at an IP it returns to the sign-in name instead.
     ...(process.env.BOARD_URL ? { boardUrl: signinOrigin(process.env.BOARD_URL) } : {}),
     endpoints: hosted ? HOSTED_ENDPOINTS : { authorize: "https://slack.com/oauth/v2_user/authorize", token: "https://slack.com/api/oauth.v2.user.access" },
-    scopes: { supported: [...READ_SCOPES, ...WRITE_SCOPES], get recommended() { return connectScopes(advanced); }, separator: "," },
+    // Hosted: only the scopes the instance's app declares (its manifest, which the owner can't edit), so the picker never offers a
+    // scope Slack would refuse the whole grant for; the owner's own app (Socket Mode) offers every write too.
+    scopes: { supported: hosted ? HOSTED_USER_SCOPES : [...READ_SCOPES, ...WRITE_SCOPES], get recommended() { return connectScopes(advanced); }, separator: "," },
     resource: false,
     tokenAnswer: hosted ? (json) => withBot(slackAnswer(json), json) : slackAnswer,
   },

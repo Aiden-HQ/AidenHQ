@@ -977,6 +977,7 @@ const accounts = await import("./accounts.ts").then((a) => a.openAccounts({
   ...(ttl > 0 ? { linkTtlHours: ttl } : {}), // settings.owner_email (compile writes it to config/kernel/modules.json): the only email setup makes the owner's account.
   ownerEmail: () => modulesFile().owner?.email,
   ownerName: () => modulesFile().owner?.name,
+  loginMode: () => (modulesFile().login ? "oidc" : "accounts"),
   notify: toOwner("done"), manifest,
   wake: webhookWake(path.join(env("AIDENHQ_SECRETS_DIR", ""), "apps_platform_app_request_webhook_url"), path.join(env("AIDENHQ_SECRETS_DIR", ""), "apps_platform_app_request_webhook_secret"), accountLog, controlUrl),
   feedbackWake: routineWake(ownerApi, accountLog),

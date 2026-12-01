@@ -638,7 +638,13 @@ export function setupFlows(defs: Obj, compiled: Obj, settings: Obj = {}) {
       return [{ secret: s, label: p.setup.label, pattern: p.setup.pattern, ...(help ? { help } : {}) }];
     });
   };
-  for (const x of compiled.board?.signins ?? []) if (x.secrets) x.fields = fieldsOf(x.module, x.secrets, `module ${x.module}: signins ${x.id}`);
+  // A sign-in's redirect can depend on the mode (`redirect_when: { <setting>: <value>, redirect: <how> }`, e.g. Slack's hosted app lists
+  // only an https callback): applied before the board reads it, and only while those settings hold.
+  for (const x of compiled.board?.signins ?? []) {
+    if (x.redirect_when && Object.entries(x.redirect_when).filter(([k]) => k !== "redirect").every(([k, v]) => String(settings[k]) === String(v))) x.redirect = x.redirect_when.redirect;
+    delete x.redirect_when;
+    if (x.secrets) x.fields = fieldsOf(x.module, x.secrets, `module ${x.module}: signins ${x.id}`);
+  }
   // A flow with `when: { <setting>: <value> }` exists only in that mode; the others are dropped before any check.
   if (compiled.board?.setup_flows) compiled.board.setup_flows = compiled.board.setup_flows.flatMap(({ when, ...f }: Obj) => (Object.entries(when ?? {}).every(([k, v]) => String(settings[k]) === String(v)) ? [f] : []));
   const flows = compiled.board?.setup_flows ?? [];
@@ -938,7 +944,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const secretOwner: Obj = {};
   const webhookOf: Obj = {};
   const networkModule: Obj = {};
-  const dataDirs: string[] = [], stateDirs: string[] = [], localBuilds: LocalBuild[] = [];
+  const dataDirs: string[] = [], stateDirs: string[] = [], stateFiles: { dir: string; file: string }[] = [], localBuilds: LocalBuild[] = [];
   const dataModules: Obj = {};
   const labelNames = new Set<string>();
   const routineTitles = new Set<string>();
@@ -1116,6 +1122,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     dataDirs.push(...gen.dataDirs);
     localBuilds.push(...gen.localBuilds);
     stateDirs.push(...gen.stateDirs);
+    stateFiles.push(...gen.stateFiles);
     // data_version (§6.4.1): the apply snapshots the module's data when it changes (ops/lib/generations.sh).
     if (def.data_version != null && !(Number.isInteger(def.data_version) && def.data_version >= 0)) fail(`module ${name}: data_version is a whole number, 0 or more`);
     if (raw.services?.data === true) dataModules[name] = { data_version: def.data_version ?? 0 };
@@ -1538,7 +1545,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   if (graders.length > 1) fail(`modules ${graders.join(", ")} all request kernel.grader: one grading module at a time`);
   for (const n of graders) if (!(enabledDefs[n]?.checks ?? []).some((c: Obj) => c.at === "task.rubric")) fail(`module ${n}: kernel.grader needs a rubric check (checks: at: task.rubric)`);
   const secretPatterns = Object.fromEntries([...all.values()].flatMap((m) => [m.def.secrets?.provided ?? []].flat().filter((p: Obj) => p?.setup?.pattern).map((p: Obj) => [p.name, p.setup.pattern])));
-  return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, localBuilds: { builder: BUILDER_IMAGE, builds: localBuilds }, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
+  return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, stateFiles, localBuilds: { builder: BUILDER_IMAGE, builds: localBuilds }, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
 }
 
 /** settings.code_review through code review's own parser (config.ts readConfig): the repos it gates (a tier with a mandatory combo),

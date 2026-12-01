@@ -10,15 +10,17 @@ const here = join(dirname(fileURLToPath(import.meta.url)), "..", "modules", "sla
 export const MANIFESTS_JSON = join(here, "connections", "slack-live", "src", "manifests.json");
 const isMap = (v: unknown): v is Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v)) as boolean;
 /**
- * The hosted app's own slash command: `/aiden-<slug>` (at most 32 characters: Slack's limit is 1 + 32). Another instance's hosted
- * app in the same workspace keeps `/aiden`, and Slack routes a duplicate command to the most recent install, so each hosted app must
- * have its own; `{{slash}}` is its name (the provisioner fills the same slug it gives `{{slug}}`).
+ * The hosted app's own slash command: `/aiden-<slug>` (at most 32 characters overall: Slack's limit is 1 + 32). Another instance's
+ * hosted app in the same workspace keeps `/aiden`, and Slack routes a duplicate command to the most recent install, so each hosted
+ * app must have its own; `{{slash}}` is its name (the provisioner fills the same slug it gives `{{slug}}`), and the instance's
+ * provisioner keeps that slug within Slack's budget (a 25-character slug is the most `/aiden-` leaves, so the catalog's instances use shorter).
  */
 export function hostedCommand(slug = "{{slug}}"): string {
-  // The provisioner's placeholder passes through as written (it fills the same slug into {{slug}} and {{handle}}); a literal slug is
-  // cleaned to Slack's command charset and 26 characters, the most that leaves `/aiden-` inside Slack's 32.
-  if (slug.includes("{{")) return `/aiden-${slug}`;
-  const s = String(slug).toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 26);
+  // The provisioner's placeholder is the whole value Slack sees (it fills the same slug into {{slug}} and {{handle}}); a literal slug is
+  // cleaned to Slack's command charset. Both are cut to the same 25 characters, so a rendered command and the one slack-live checks
+  // (its INSTANCE_NAME slug) are the same string whether the caller passes `{{slug}}` or the value it was filled with.
+  const literal = (v: string) => String(v).toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 25);
+  const s = slug.includes("{{") ? String(slug).toLowerCase() : literal(slug);
   return s ? `/aiden-${s}` : "/aiden";
 }
 
