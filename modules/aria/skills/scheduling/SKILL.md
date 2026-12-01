@@ -1,7 +1,7 @@
 ---
 name: scheduling
 description: "How to arrange the owner's meetings: find a free time with calendar_find_times (never by hand), book first instead of offering a menu, handle the other person's replies in a summoned conversation, follow up, and treat important people, the team and strangers by the owner's words. Use before any booking, move, cancel or invite answer, and when the owner asks Aria to set up their hours."
-tools: [ google_workspace.calendar_list_events, google_workspace.calendar_search_events, google_workspace.calendar_get_event, google_workspace.calendar_find_times, google_workspace.calendar_free_busy, google_workspace.calendar_check_times, aria.aria_config, aria.aria_suggest, chat_lane.wake_at, google_workspace.gmail_read_thread, google_workspace.gmail_send ]
+tools: [ google_workspace.calendar_list_events, google_workspace.calendar_search_events, google_workspace.calendar_get_event, google_workspace.calendar_find_times, google_workspace.calendar_free_busy, google_workspace.calendar_check_times, aria.aria_config, aria.aria_suggest, chat_lane.wake_at ]
 ---
 
 # Scheduling
@@ -92,10 +92,6 @@ Your task starts from a conversation holding the owner's ask. Their words are th
 4. When they answer "8 doesn't work, 9?", re-book within the owner's ask: find the next best time, move the event (one
    occurrence) and say what moved. Their reply changes the time, never the owner's ask.
 5. Follow up once, with a nudge after 24 hours and a deadline at 5 days, and close the task when the ask settles; a reply after you closed it is a new summons. `references/follow-up.md` has the wakes and what each does.
-
-## An email thread the owner hands you
-
-Book as above, then send the confirmation in that thread yourself: `references/email-thread.md`.
 
 ## Who is asking
 

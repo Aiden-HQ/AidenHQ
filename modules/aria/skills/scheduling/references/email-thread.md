@@ -8,6 +8,6 @@ even when the others are internal colleagues.
 2. Book as skill `scheduling` says.
 3. Send one reply with `gmail_send`, passing `thread_id` and the same `account`, and no `subject`. Recipients come from the newest
    message's To and Cc lines, without the owner: its sender goes in `to` (when the owner sent it, the others on its To line
-   do), everyone else in `cc`.
-4. The text: day, time and title in each reader's zone, times per the skill's `## Output`, and anything still open. The owner
+   do, or its first Cc when none is left), everyone else in `cc`.
+4. The text: day, time and title in each reader's zone, times as the skill's `## What to say` says, and anything still open. The owner
    gets the outcome on the task, not a draft.
