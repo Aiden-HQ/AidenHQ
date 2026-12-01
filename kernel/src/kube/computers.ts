@@ -121,7 +121,7 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
           { name: "engine", dir: rec.engineDir, at: "/opt/aidenhq/engine", out: false, ro: true, exclude: ["node_modules", "dist"] },
           { name: "hooks", dir: join(dirname(box.outDir), "hooks"), at: "/opt/aidenhq/hooks", out: false, ro: true },
         ],
-        events: join(run.jobDir, "events.jsonl"), eventsIn: `${at}/events.jsonl`, clones: n === 1 ? rec.clones : [], log: run.log,
+        events: join(run.jobDir, "events.jsonl"), eventsIn: `${at}/events.jsonl`, clones: rec.clones, log: run.log, // every attempt: `aidenhq clone --keep` keeps a clone a committed workspace already has
         resources: { cpu: "250m", memory: "1Gi", memoryLimit: "6Gi" },
       });
     },

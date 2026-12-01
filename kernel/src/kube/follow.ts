@@ -88,7 +88,10 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
     appendFileSync(spec.events, `${fill}${rest.slice(sp + 1)}\n`);
     have = n;
   };
-  let lastTs = "";
+  // The newest log line already copied, kept beside the log: a reattached follower (a new process) copies only what is after it.
+  const tsFile = `${spec.log}.kube-ts`;
+  let lastTs = existsSync(tsFile) ? readFileSync(tsFile, "utf8").trim() : "", savedAt = 0;
+  const saveTs = (now = false) => { if (now || Date.now() - savedAt > 500) { writeFileSync(tsFile, lastTs); savedAt = Date.now(); } };
   /** RFC3339Nano as the kubelet writes it trims trailing zeros: padded to nine digits, a string compare is chronological. */
   const stamp = (ts: string) => (/\.\d+Z$/.test(ts) ? ts.replace(/\.(\d+)Z$/, (_m, f: string) => `.${f.padEnd(9, "0")}Z`) : ts.replace(/Z$/, ".000000000Z"));
   const pods = `/api/v1/namespaces/${spec.namespace}/pods`;
@@ -114,10 +117,11 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
           const sp = line.indexOf(" "), ts = stamp(line.slice(0, sp)), text = line.slice(sp + 1);
           if (text.startsWith(EV)) event(text.slice(EV.length));
           else if (ts > lastTs) out(`${text}\n`);
-          if (ts > lastTs) lastTs = ts;
+          if (ts > lastTs) { lastTs = ts; saveTs(); }
         }
+        saveTs(true);
         return true;
-      } catch { return false; }
+      } catch { saveTs(true); return false; }
     };
     const streamed = await read(true);
     if (signal?.aborted) return 143;

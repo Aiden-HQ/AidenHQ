@@ -75,9 +75,19 @@ export function kubeRuntime({ kube, namespace }: { kube: Kube; namespace: string
     const r = await kube.request("PATCH", `/apis/${kind === "deployments" ? "apps/v1" : "batch/v1"}/namespaces/${namespace}/${kind}/${encodeURIComponent(name)}`, body, "application/merge-patch+json");
     if (r.status >= 300 && r.status !== 404) throw new Error(`${kind} ${name}: ${r.status}`);
   };
+  const start = async (changed: Workload[]) => {
+    for (const w of changed) await (w.kind === "deployment" ? patch("deployments", w.name, { spec: { replicas: w.replicas ?? 1 } }) : patch("cronjobs", w.name, { spec: { suspend: false } }));
+  };
   return {
     async stopWorkloads() {
       const changed: Workload[] = [];
+      // All or nothing: a patch that fails part way puts back what this pass already stopped, so no stopped workload goes unrecorded.
+      try { return await stopAll(changed); } catch (e) { await start(changed).catch(() => {}); throw e; }
+    },
+    startWorkloads: start,
+  };
+  async function stopAll(changed: Workload[]): Promise<Workload[]> {
+    {
       const deps = await kube.request<{ items?: { metadata: { name: string }; spec?: { replicas?: number } }[] }>("GET", `/apis/apps/v1/namespaces/${namespace}/deployments${sel}`);
       if (deps.status !== 200) throw new Error(`listing the module services: ${deps.status}`);
       for (const d of deps.json.items ?? []) if ((d.spec?.replicas ?? 1) > 0) { await patch("deployments", d.metadata.name, { spec: { replicas: 0 } }); changed.push({ kind: "deployment", name: d.metadata.name, replicas: d.spec?.replicas ?? 1 }); }
@@ -85,9 +95,6 @@ export function kubeRuntime({ kube, namespace }: { kube: Kube; namespace: string
       if (crons.status !== 200) throw new Error(`listing the module CronJobs: ${crons.status}`);
       for (const c of crons.json.items ?? []) if (!c.spec?.suspend) { await patch("cronjobs", c.metadata.name, { spec: { suspend: true } }); changed.push({ kind: "cronjob", name: c.metadata.name }); }
       return changed;
-    },
-    async startWorkloads(changed) {
-      for (const w of changed) await (w.kind === "deployment" ? patch("deployments", w.name, { spec: { replicas: w.replicas ?? 1 } }) : patch("cronjobs", w.name, { spec: { suspend: false } }));
-    },
-  };
+    }
+  }
 }
