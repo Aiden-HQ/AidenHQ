@@ -114,8 +114,11 @@ export function createFiles({ secret, runsDir, tasksDir, whoami, mayReadBundles 
     try { reg = JSON.parse(readFileSync(registryFile(runsDir, name), "utf8")); } catch { throw fail(410, "this attempt is over"); }
     return { name, reg };
   }
+  /** The root's entries, never its own `.`: the pod unpacks into a mount point whose owner and mode are the kubelet's. */
   function tarOut(res: ServerResponse, r: Root) {
-    const t = spawn("tar", ["-czf", "-", ...(r.exclude ?? []).flatMap((x) => ["--exclude", x]), "-C", r.dir, "."], { stdio: ["ignore", "pipe", "pipe"] });
+    const names = existsSync(r.dir) ? readdirSync(r.dir).filter((n) => !(r.exclude ?? []).includes(n)) : [];
+    const t = spawn("tar", ["-czf", "-", ...(r.exclude ?? []).flatMap((x) => ["--exclude", x]), "-C", existsSync(r.dir) ? r.dir : "/", "--null", "-T", "-"], { stdio: ["pipe", "pipe", "pipe"] });
+    t.stdin.end(names.map((n) => `${n}\0`).join(""));
     res.writeHead(200, { "content-type": "application/gzip" });
     t.stdout.pipe(res);
     t.on("close", (code) => { if (code !== 0) res.destroy(new Error(`tar ${code}`)); });
