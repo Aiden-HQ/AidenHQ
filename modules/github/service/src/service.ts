@@ -25,7 +25,7 @@ import type { ReviewGate } from "./review-gate.ts";
 import { createFlow } from "./flow.ts";
 import { createReleaseTrain } from "./train.ts";
 import type { Feed } from "./feed.ts";
-import { LOCAL_ORG, holdAdmits, namespaced, plan as planRules, type Ship, type ShipHold } from "./plan.ts";
+import { LOCAL_ORG, holdAdmits, isLocal, namespaced, plan as planRules, type Ship, type ShipHold } from "./plan.ts";
 import { fileContext, numstat } from "./review-files.ts";
 type Changed = { path: string; add?: number; del?: number };
 import { SOURCE_EXCEPTIONS_FILE, readCardSourceExceptions } from "./sources.ts";
@@ -1681,7 +1681,8 @@ export function createService(o: Options) {
     return j;
   }
   async function managedRepos(): Promise<string[]> {
-    const out = new Set([o.productRepo, o.instanceRepo].filter(Boolean).map((r) => r!.toLowerCase()));
+    // The product and instance repos, unless one is on this server: codehost-local's org is not GitHub's to serve.
+    const out = new Set([o.productRepo, o.instanceRepo].filter(Boolean).filter((r) => !isLocal(r)).map((r) => r!.toLowerCase()));
     if (o.fleetOrg && access.connected()) {
       for (let page = 1; ; page++) {
         const r = await gh("GET", `/orgs/${o.fleetOrg}/repos?type=all&per_page=100&page=${page}`, undefined, { background: true });
