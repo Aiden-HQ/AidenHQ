@@ -27,6 +27,7 @@ enums and the name rule: [configuration.md](../docs/configuration.md) "teammate"
   (`<module>_config` reads, `<module>_configure` files one validated typed settings change; ship and code-review are the
   pattern) and the teammate grants them explicitly in `connections:`. A change that loosens anything stays the owner's own
   save.
+- **First run after Connect.** A routine with `after_connect: <connection>` also runs once the first time that connection connects (the chief of staff's `daily-brief` after Google), so a new owner sees a first result without waiting for its schedule; the kernel retries it under a fixed key until Paperclip made its task.
 - **Trial routines.** A product routine with `trial: true` (no `schedules`, no `event`) runs once when the owner sets up a
   teammate of its module, or of a module that requires it, so he sees a first result on his own data (Intake's
   `inbox-lookback`). Setting a teammate up also resumes its own paused routines and its hidden staff's in its module and

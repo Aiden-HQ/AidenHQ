@@ -1345,6 +1345,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) {
     // `trial: true`: run once when the owner sets up its teammate, never on a schedule or event (checked after overrides, which may set schedules).
     if (r.trial !== undefined && (r.trial !== true || r.schedules?.length || r.event != null)) fail(`routine ${key}: trial is true, on a routine with no schedules and no event (it runs once when its teammate is set up)`);
+    // `after_connect: <connection>`: one run, the first time that connection connects (kernel/src/connection-state.ts), besides any schedule.
+    if (r.after_connect !== undefined && (typeof r.after_connect !== "string" || !/^[a-z][a-z0-9_]{0,40}$/.test(r.after_connect) || r.trial !== undefined)) fail(`routine ${key}: after_connect is a connection's name, on a routine that is not a trial`);
     if (r.schedules !== undefined) r.schedules = expandSchedules(key, r.schedules, r.tier !== "official" || scheduleOverrides.has(key), settings.timezone, warnings);
     if (r.event != null) eventRoutine(key, r, paperclip, settings); // else Paperclip runs it in UTC
     // Status at creation (docs/design/quiet-start.md); Paperclip then owns pause/resume. Local routines start active; third-party ones start paused until the Library install resumes them; official ones start paused if they declare `status: paused` or, under quiet start, are scheduled/event routines with no status; tier-less routines (heartbeats, app feedback) are active.

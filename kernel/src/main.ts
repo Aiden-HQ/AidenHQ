@@ -161,12 +161,13 @@ const issueStatus = async (task: string) => {
   if (!r.ok) throw new Error(`control plane GET issue → ${r.status}`);
   return { status: String(((await r.json()) as { status?: string }).status ?? "") };
 };
+const runRoutine = routineRun(async (p, body) => { const r = await cpApi(p, { method: "POST", body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => ({})) }; });
 const events = createEvents({
   store: eventsStore, db: records.db, grants: grantsTable as never, connections: connections as never, log, issue: issueStatus,
   subscriptions: () => Object.fromEntries(Object.entries(modulesFile().modules ?? {}).flatMap(([m, d]) => (d.subscribes ? [[m, d.subscribes]] : []))),
   // A source's replay of a gap (a look-back): its own reconcile URL with its connection's key, given minutes for a long listing.
   replay: async (c, url, body) => { const a = await forward(resolver, secret, c.module, c, url, "POST", "", "", JSON.stringify(body), 15 * 60_000); return { status: a.status, json: (() => { try { return JSON.parse(a.body); } catch { return undefined; } })() }; },
-  run: routineRun(async (p, body) => { const r = await cpApi(p, { method: "POST", body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => ({})) }; }),
+  run: runRoutine,
   // The summon path (summon.ts, below): claims an owner's summons and its conversation's follow-ups before any routine sees them.
   summon: { attests: (m, c) => summon.attests(m, c), claim: (ev, t) => summon.claim(ev, t), claimed: () => setImmediate(pumpSummons) },
   routine: async (id) => {
@@ -618,6 +619,8 @@ connectionState = createConnectionState({
   // The module's display name from its module.yaml (compile: its sign-in label, else its setup flow title), else its name.
   label: (m) => modulesFile().modules?.[m]?.label ?? m,
   connections, grants: () => grantsTable().agents ?? {},
+  // Routines that run once when their connection first connects (module.yaml after_connect; setup writes them to the grants table).
+  afterConnect: () => (grantsTable().routine_after_connect as Record<string, string> | undefined) ?? {}, run: runRoutine,
   // Every code-host org the instance reaches (codehostRepos: github_orgs, the agents orgs, and the owners of the product,
   // instance and listed repos): an sso/restricted need on any other org is stale, and tick clears it (connection-state.ts).
   // A tool call to a listed repo's org is a live need, not a retired sync scope, so its org must stay allowed.

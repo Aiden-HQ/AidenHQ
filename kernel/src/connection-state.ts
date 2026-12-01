@@ -94,6 +94,10 @@ export function createConnectionState(o: {
    * org's need) is what left the removed org's owner line in the digest for good.
    */
   orgs?: () => string[] | undefined;
+  /** Routines that run once, the first time their connection connects (module.yaml `after_connect:`): Paperclip routine id -> connection. */
+  afterConnect?: () => Record<string, string>;
+  /** Paperclip's /run as the owner (events.ts routineRun): `issue` only once the run created its task. */
+  run?: (routineId: string, key: string) => Promise<{ status: number; issue?: string }>;
   now?: () => number;
   log?: Log;
 }) {
@@ -130,6 +134,35 @@ export function createConnectionState(o: {
     }
   }
   const q = (sql: string) => db.prepare(sql);
+  // A first run is due once its connection connects and done once Paperclip made its task. Its key is fixed, so a run that was
+  // started but never recorded as done is the same run when asked again.
+  db.exec("CREATE TABLE IF NOT EXISTS kernel_once (name TEXT PRIMARY KEY, at TEXT NOT NULL)");
+  const marked = (name: string) => Boolean(q("SELECT 1 FROM kernel_once WHERE name = ?").get(name));
+  const mark = (name: string) => void q("INSERT OR IGNORE INTO kernel_once (name, at) VALUES (?, ?)").run(name, iso(now()));
+  const starting = new Set<string>();
+  /** Runs every due first run once (`only`: just those routines). A failure stays due for the next `ok` or tick. */
+  async function runDue(only?: string[]): Promise<void> {
+    for (const id of Object.keys(o.afterConnect?.() ?? {})) {
+      if ((only && !only.includes(id)) || !marked(`after_connect_due:${id}`) || marked(`after_connect:${id}`) || starting.has(id)) continue;
+      starting.add(id);
+      try {
+        const r = await o.run!(id, `after_connect:${id}`);
+        if (r.issue) mark(`after_connect:${id}`);
+        else log("after-connect run didn't make its task; trying again later", { routine: id, status: r.status });
+      } catch (e) {
+        log("after-connect run failed; trying again later", { routine: id, err: (e as Error).message });
+      } finally {
+        starting.delete(id);
+      }
+    }
+  }
+  /** `connection` connected: its first runs are due now. */
+  function connected(connection: string): void {
+    const ids = Object.entries(o.afterConnect?.() ?? {}).filter(([, c]) => c === connection).map(([id]) => id);
+    if (!ids.length || !o.run) return;
+    for (const id of ids) mark(`after_connect_due:${id}`);
+    void runDue(ids).catch(() => {});
+  }
   /** The module a connection belongs to (its display name and board link are the module's). */
   const moduleOf = (connection: string) => o.connections()[connection]?.module ?? connection;
 
@@ -282,6 +315,7 @@ export function createConnectionState(o: {
       // An org's rows are keyed `<connection>:<cause>:<org>` (`module` holds the connection). The connection's name is matched
       // exactly, so another module's `GitHub` connection is not this one; GitHub logins are case-insensitive, so the org is folded.
       if (org !== undefined) return clearOrg(connection, org);
+      connected(connection);
       const t = now();
       const byAccount = account ? " AND (account = ? OR account = '')" : "";
       const rowWhere = `module = ?${byAccount}${fullOnly ? " AND cause IN ('not_connected', 'expired')" : ""}`;
@@ -348,6 +382,7 @@ export function createConnectionState(o: {
       try {
         const t = now();
         q("DELETE FROM connection_waits WHERE at < ?").run(t - 7 * DAY);
+        void runDue().catch(() => {});
         const live = Object.keys(o.connections());
         const gone = `module NOT IN (${live.map(() => "?").join(", ")})`;
         // An empty registry may be an unreadable config, not a real one: prune only against a registry that has connections.
