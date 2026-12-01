@@ -52,11 +52,11 @@ function holdForPause(objects: KubeObject[]): KubeObject[] {
   const db = new DatabaseSync(join(repo, "data", "kernel", "kernel.db"));
   try {
     db.exec("BEGIN IMMEDIATE");
-    const rec = JSON.parse((db.prepare("SELECT v FROM ops_state WHERE k = 'pause'").get() as { v?: string } | undefined)?.v ?? '{"routines":{},"workloads":[]}') as { at?: string; routines: Record<string, string[]>; workloads: { kind: string; name: string; replicas?: number }[] };
+    const rec = JSON.parse((db.prepare("SELECT v FROM ops_state WHERE k = 'pause'").get() as { v?: string } | undefined)?.v ?? '{"routines":{},"workloads":[]}') as { at?: string; routines: Record<string, string[]>; workloads: { kind: string; name: string; replicas?: number; module?: string }[] };
     for (const o of objects) {
       const spec = (o as unknown as { spec: { replicas: number } }).spec;
       if (o.kind !== "Deployment" || spec.replicas === 0) continue; // an on-demand service stays at 0 on resume too
-      if (!rec.workloads.some((w) => w.kind === "deployment" && w.name === o.metadata.name)) rec.workloads.push({ kind: "deployment", name: o.metadata.name, replicas: spec.replicas });
+      if (!rec.workloads.some((w) => w.kind === "deployment" && w.name === o.metadata.name)) rec.workloads.push({ kind: "deployment", name: o.metadata.name, replicas: spec.replicas, ...(o.metadata.labels?.["aidenhq.ai/module"] ? { module: o.metadata.labels["aidenhq.ai/module"] } : {}) });
       spec.replicas = 0;
     }
     db.prepare("INSERT OR REPLACE INTO ops_state (k, v) VALUES ('pause', ?)").run(JSON.stringify({ at: rec.at ?? new Date().toISOString(), ...rec }));

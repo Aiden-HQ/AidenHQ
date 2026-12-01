@@ -193,10 +193,10 @@ export function createOps(d: {
   }
 
   /** A pause scaled the services to 0, and a stopped connection service cannot revoke its vendor sign-in: while any disconnect is still to do, the paused workloads are started (and awaited), then `pauseInstance` stops them again. */
-  /** The paused services of the modules whose disconnect is still to do (never an unrelated module's, a CronJob or an app). */
+  /** The paused services of the modules whose disconnect is still to do (never another module's or a CronJob; a record with no module, from before it was kept, is started too). */
   const neededNow = () => {
     const pending = d.signins().filter((m) => !disconnected()[m]);
-    return (record()?.workloads ?? []).filter((w) => w.kind === "deployment" && w.module !== undefined && pending.includes(w.module));
+    return (record()?.workloads ?? []).filter((w) => w.kind === "deployment" && (w.module === undefined || pending.includes(w.module)));
   };
   async function reachConnectors() {
     const need = neededNow();
