@@ -50,16 +50,18 @@ Everything else waits for a decision by the repo's trusted collaborators:
 When two fixes both restore the intended behaviour, brief the one that changes the least behaviour. A fix that only works by
 changing a design choice is a decision.
 
-**A bundle** (a real bug plus a behaviour change in one issue): the bug part is fixed and the behaviour part waits. The issue
-carries both labels, the fix brief names the bug part only and asks the PR to reference the issue with `Refs <owner>/<repo>#<n>`
-(no `Fixes` line), and after its merge the fix label comes off with the `Fixed by` line in a comment, leaving the issue open on
-the decision alone. Where `features` is off, the fix PR closes the issue with `Fixes` and the comment names the behaviour part
-as a separate request for its maintainers.
+**A bundle** (a real bug plus a behaviour change in one issue): the bug part is fixed and the behaviour part waits. Where
+`fixes` is on, the issue carries both labels, the fix brief names the bug part only and asks the PR to reference the issue with
+`Refs <owner>/<repo>#<n>` (no `Fixes` line), and after its merge the fix label comes off with the `Fixed by` line in a comment,
+leaving the issue open on the decision alone. Where `fixes` is off, the fix label files nothing (as for a plain bug), so the bug
+part gets the one diagnosis comment with no label and stays open on it, and only the behaviour part takes the decision verdict:
+declining that part never closes the bug as `invalid`.
 
-**The decision verdict.** Where `features` is on: add `needs-decision` and one comment of a few lines: the decision needed,
-the options with their trade-off, your recommendation first, and how to answer (a trusted collaborator adds `agent-build` to
-build it as written, or comments what to do). Where `features` is off: the same comment, and the issue stays open and
-unlabelled for the repo's maintainers.
+**The decision verdict** (on any repo with `fixes` or `features` on): add `needs-decision` and one comment of a few lines:
+the decision needed, the options with their trade-off, your recommendation first, and how to answer (a trusted collaborator
+adds `agent-build` to build it as written, or comments what to do). A pure new-feature request takes it only where `features`
+is on; where `features` is off, it gets one comment saying where such requests belong. With both duties off, the verdict is
+that comment alone.
 
 ## Check, then decide
 

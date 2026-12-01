@@ -830,7 +830,7 @@ export class Maintainer {
     noteObj.retainUntil = Math.max(noteObj.retainUntil, until + Maintainer.NOTED_KEEP_MS);
   }
 
-  /** The Maintainer's bootstrap read (watcher start, feed gap or resync; `only` narrows the repos): per listed repo, open issues carrying its fix label (`issues` duty), and with `features` on those carrying agent-build (`builds`) and trusted needs-decision ones (`decisions`: uncounted by the per-author triage cap, and the issues whose trusted comments are read). A repo's failure, or an unread label event, is its `error`; the bootstrap is retried rather than commit over an unread issue. Read-only, no model call. */
+  /** The Maintainer's bootstrap read (watcher start, feed gap or resync; `only` narrows the repos): per listed repo, open issues carrying its fix label (`issues` duty), and with `fixes` or `features` on those carrying agent-build (`builds`) and trusted needs-decision ones (`decisions`: uncounted by the per-author triage cap, and the issues whose trusted comments are read). A repo's failure, or an unread label event, is its `error`; the bootstrap is retried rather than commit over an unread issue. Read-only, no model call. */
   async bootstrap(only?: string[]) {
     if (this.repos instanceof Error) throw new GitHubRefused(`maintainer_repos is invalid: ${this.repos.message}`);
     type Read = Awaited<ReturnType<Maintainer["repoSince"]>>;
@@ -850,7 +850,7 @@ export class Maintainer {
         try { await fn(); } catch (err) { row.incomplete = `${row.incomplete ? `${row.incomplete}; ` : ""}${(err as Error).message}`.slice(0, 300); }
       };
       if (r.fixes) await tolerate(async () => { row.issues = await part(undefined); });
-      if (r.features) {
+      if (r.fixes || r.features) {
         await tolerate(async () => { row.builds = await part(BUILD_LABEL); });
         await tolerate(async () => { row.decisions = (await part(DECISION_LABEL)).map((i) => i.number); });
       }

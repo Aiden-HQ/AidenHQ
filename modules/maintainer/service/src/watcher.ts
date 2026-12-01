@@ -5,12 +5,12 @@
  * Maintainer once per issue. No GitHub timer runs here.
  *
  * What an event does, only for a duty that repo has on:
- * - `issues.labeled` with the repo's fix label (duty `fixes`), or `agent-build` (duty `features`): one trust read of that issue through
+ * - `issues.labeled` with the repo's fix label (duty `fixes`), or `agent-build` (duty `fixes` or `features`): one trust read of that issue through
  *   github-mcp (a label counts only from a collaborator with one of the repo's trusted roles; the owner's login is an admin; the event's
  *   own actor never decides), then one task keyed by its source (`maintainer-issue:<repo>#<n>` for a fix, `maintainer-build:<repo>#<n>` for a build). An untrusted one is logged once and costs
  *   no run. A read that fails is retried on the next look, up to a bounded number of looks; then the event is skipped and its repo is
  *   bootstrapped again, so one failing event cannot hold the feed.
- * - `issues.labeled` with `needs-decision` (duty `features`): the same trust read, and a trusted one joins the repo's `decisions` set:
+ * - `issues.labeled` with `needs-decision` (duty `fixes` or `features`): the same trust read, and a trusted one joins the repo's `decisions` set:
  *   the valid reports a held issue is let go for, and the issues whose comments are read.
  * - `issue_comment.created` on an issue in `decisions` (or `unsure`: its label event was skipped unread) by a member (the feed's `author_kind` `owner`; the reporter's, a stranger's and the
  *   fleet's own comments cost nothing): one trust read of that comment through github-mcp (its author's role, the label older than it, no
@@ -70,7 +70,7 @@ export interface BootstrapRow {
   error?: string;
   /** The fix label's issues (duty `fixes`). */
   issues?: MaintainerIssue[];
-  /** The agent-build issues and the trusted needs-decision numbers (duty `features`). */
+  /** The agent-build issues and the trusted needs-decision numbers (duty `fixes` or `features`). */
   builds?: MaintainerIssue[];
   decisions?: number[];
   /** Some issues' label events couldn't be read (a failed call): what was read is here, and the repo is read again. */
@@ -199,6 +199,8 @@ function hold(st: RepoState, h: Held, log?: Log) {
   }
 }
 
+/** A repo that takes decisions: every repo with fixes on (a behaviour change waits there), or features on (new-feature requests). */
+const decides = (r: MaintainedRepo) => r.fixes || r.features;
 const keep = (xs: Iterable<number>) => [...new Set(xs)].slice(-KEEP);
 const ANSWERS_PER_LOOK = 3;
 const commentId = (ev: FeedEvent) => Number(/^comment:(\d+)$/.exec(ev.id)?.[1] ?? 0);
@@ -350,7 +352,7 @@ async function bootRepo(d: PumpDeps, r: MaintainedRepo, row: BootstrapRow, st: R
   for (const i of row.builds ?? []) {
     try { count += await file(d, r, i, "build", st); } catch (e) { failed.push(errorText(e)); }
   }
-  if (!r.features) st.decisions = [];
+  if (!decides(r)) st.decisions = [];
   else if (row.decisions && !row.incomplete) { st.decisions = keep(row.decisions); st.unsure = []; }
   if (row.incomplete) throw new Error(`${r.repo}: ${row.incomplete}`);
   if (failed.length) throw new Error(`${r.repo}: ${failed.join("; ")}`);
@@ -394,7 +396,7 @@ async function answer(d: PumpDeps, r: MaintainedRepo, number: number, comment: n
 async function retryAnswers(d: PumpDeps, r: MaintainedRepo, st: RepoState): Promise<number> {
   if (!st.answers?.length) return 0;
   let count = 0;
-  const due = st.answers.filter((x) => r.features && Date.now() - x.at < DAY);
+  const due = st.answers.filter((x) => decides(r) && Date.now() - x.at < DAY);
   // A few a look, so a slow github-mcp can't hold up the feed; a failed one goes to the back, so it never starves the rest.
   const failed: typeof due = [];
   for (const a of due.slice(0, ANSWERS_PER_LOOK)) {
@@ -422,12 +424,12 @@ async function handle(d: PumpDeps, r: MaintainedRepo, ev: FeedEvent, st: RepoSta
     case "issues.reopened": {
       reopen(st, number);
       let count = 0;
-      for (const [on, label, kind] of [[r.fixes, r.fix_label, "fix"], [r.features, BUILD_LABEL, "build"]] as const) {
+      for (const [on, label, kind] of [[r.fixes, r.fix_label, "fix"], [decides(r), BUILD_LABEL, "build"]] as const) {
         if (!on) continue;
         const issue = await d.one(r.repo, number, label);
         if (issue) count += await file(d, r, issue, kind, st);
       }
-      if (r.features && (await d.one(r.repo, number, DECISION_LABEL))?.trusted) st.decisions = keep([...(st.decisions ?? []), number]);
+      if (decides(r) && (await d.one(r.repo, number, DECISION_LABEL))?.trusted) st.decisions = keep([...(st.decisions ?? []), number]);
       return count;
     }
     case "issues.unlabeled": {
@@ -442,14 +444,14 @@ async function handle(d: PumpDeps, r: MaintainedRepo, ev: FeedEvent, st: RepoSta
       if (REJECT_LABELS.some((l) => same(l, label))) reject(st, number, label.toLowerCase());
       // The `fixed` verdict label (a maintainer's: only collaborators can label) proves the report valid, as a fix label does.
       if (same(label, "fixed")) settle(st, number);
-      const kind = r.fixes && same(label, r.fix_label) ? "fix" : r.features && label === BUILD_LABEL ? "build" : undefined;
+      const kind = r.fixes && same(label, r.fix_label) ? "fix" : decides(r) && label === BUILD_LABEL ? "build" : undefined;
       if (kind) {
         const issue = await d.one(r.repo, number, label);
         // Only a trusted label proves the report valid: it settles the run even if a rejection had been given before.
         if (issue?.trusted) settle(st, number);
         return issue ? file(d, r, issue, kind, st) : 0;
       }
-      if (r.features && label === DECISION_LABEL) {
+      if (decides(r) && label === DECISION_LABEL) {
         const issue = await d.one(r.repo, number, DECISION_LABEL);
         if (issue?.trusted) {
           settle(st, number);
@@ -460,7 +462,7 @@ async function handle(d: PumpDeps, r: MaintainedRepo, ev: FeedEvent, st: RepoSta
     }
     case "issue_comment.created": {
       const comment = commentId(ev);
-      if (!r.features || ev.data?.pr === true || ev.data?.author_kind !== "owner" || !comment || ![...(st.decisions ?? []), ...(st.unsure ?? [])].includes(number)) return 0;
+      if (!decides(r) || ev.data?.pr === true || ev.data?.author_kind !== "owner" || !comment || ![...(st.decisions ?? []), ...(st.unsure ?? [])].includes(number)) return 0;
       return answer(d, r, number, comment);
     }
     case "issues.opened": return closedLater ? 0 : opened(d, r, ev, st);

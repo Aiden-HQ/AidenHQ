@@ -713,12 +713,12 @@ it("the bootstrap covers every listed repo, and one repo's failure holds up no o
     timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")], 2: [labeled("owner1", "2026-01-02T00:00:00Z")] },
   });
   const m = maintainer(f, [], [{ repo: PRODUCT }, { repo: OTHER, fixes: false }]);
-  expect((await m.bootstrap()).repos).toEqual([{ repo: PRODUCT, issues: [expect.objectContaining({ number: 1 }), expect.objectContaining({ number: 2 })] }, { repo: OTHER }]);
+  expect((await m.bootstrap()).repos).toEqual([{ repo: PRODUCT, issues: [expect.objectContaining({ number: 1 }), expect.objectContaining({ number: 2 })], builds: expect.any(Array), decisions: expect.any(Array) }, { repo: OTHER }]);
   f.opts.failList = [PRODUCT];
   expect((await m.bootstrap()).repos[0]).toEqual({ repo: PRODUCT, incomplete: expect.stringMatching(/couldn't list acme\/product's issues/) });
   f.opts.failList = undefined;
   f.opts.failTimeline = [2];
-  expect((await m.bootstrap()).repos[0]).toEqual({ repo: PRODUCT, issues: [expect.objectContaining({ number: 1 })], incomplete: expect.stringMatching(/1 issue\(s\) whose label events couldn't be read/) });
+  expect((await m.bootstrap()).repos[0]).toMatchObject({ repo: PRODUCT, issues: [expect.objectContaining({ number: 1 })], incomplete: expect.stringMatching(/1 issue\(s\) whose label events couldn't be read/) });
 });
 it("a comment on a maintained repo keeps that repo's own org, while other owner terms are still redacted", async () => {
   const f = fake({ issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }], timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] } });
@@ -820,7 +820,7 @@ it("the label tool adds and removes needs-decision, refuses agent-build and the 
   expect(f.posted[0]).toMatchObject({ body: { labels: ["needs-decision"] } });
 });
 
-it("a features repo's bootstrap reads its trusted agent-build issues and its trusted needs-decision issues, a repo without features neither", async () => {
+it("a features repo's bootstrap reads its trusted agent-build issues and its trusted needs-decision issues, a repo with neither fixes nor features neither", async () => {
   const f = fake({
     issues: [
       { number: 1, updated_at: "2026-02-01T00:00:00Z", created_at: "2026-02-01T00:00:00Z", labels: ["needs-decision"] },
@@ -834,7 +834,7 @@ it("a features repo's bootstrap reads its trusted agent-build issues and its tru
   expect(row.builds.map((i: any) => [i.number, i.trusted])).toEqual([[2, true]]);
   expect(row.decisions).toEqual([1]);
   expect(row.issues).toBeUndefined();
-  const plain = (await maintainer(f).bootstrap()).repos[0]! as any;
+  const plain = (await maintainer(f, [], [{ repo: PRODUCT, fixes: false }]).bootstrap()).repos[0]! as any;
   expect([plain.builds, plain.decisions]).toEqual([undefined, undefined]);
 });
 
