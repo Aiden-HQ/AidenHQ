@@ -5,7 +5,7 @@
     "": {
       "name": "channel-push",
       "dependencies": {
-        "@aidenhq/sdk": "0.5.0",
+        "@aidenhq/sdk": "0.5.16",
         "better-sqlite3": "13.2.0",
         "pino": "10.4.0",
         "web-push": "3.6.7",
@@ -20,7 +20,7 @@
     },
   },
   "packages": {
-    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.0", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-OSaMKPwvWRL79xUjA30sEadq1cEsMKwaySekDxh0XQdfBwEQVdfQjrdbw1VEInVi+vhnr2Kq7DlBJpXBi9V1bg=="],
+    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.16", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-Dc1gRKRBVxqnYWOU+aJL1ERvGLNO9Vza6z6fzNadqlhU49nRR/fmf86AyOh70ZPBYMmxUQ50aCpWS1iDgqvX/g=="],
 
     "@pinojs/redact": ["@pinojs/redact@0.4.0", "", {}, "sha512-k2ENnmBugE/rzQfEcdWHcCY+/FM3VLzH9cYEsbdsoqrvzAKRhUZeRNhAZvB8OitQJ1TBed3yqWtdjzS6wJKBwg=="],
 

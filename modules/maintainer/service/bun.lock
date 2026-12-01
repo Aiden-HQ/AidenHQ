@@ -5,11 +5,11 @@
     "": {
       "name": "maintainer-service",
       "dependencies": {
-        "@aidenhq/sdk": "0.5.11",
+        "@aidenhq/sdk": "0.5.16",
       },
     },
   },
   "packages": {
-    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.11", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-ZK9qNzqbi1/NamAY0Mnb/izro9SHTy1a4ijoUMMsKZSVa61YvxX0y7C0TNGe5dDYkC7ATSFscGgnTYCXcd19Pw=="],
+    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.16", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-Dc1gRKRBVxqnYWOU+aJL1ERvGLNO9Vza6z6fzNadqlhU49nRR/fmf86AyOh70ZPBYMmxUQ50aCpWS1iDgqvX/g=="],
   }
 }
