@@ -85,8 +85,8 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
     const pod = list.json?.items?.[0];
     const ended = (p = pod) => p?.status?.containerStatuses?.find((c) => c.name === "main")?.state?.terminated;
     const failed = g.json.status?.conditions?.find((c) => c.type === "Failed" && c.status === "True");
-    if (!pod || pod.status?.phase === "Pending") {
-      if (failed && !ended()) { note(`the Job failed before its container ran: ${failed.reason ?? ""} ${failed.message ?? ""}`.trim()); return 1; }
+    if (!pod || pod.status?.phase === "Pending" || (pod.status?.phase === "Failed" && !ended())) {
+      if ((failed || pod?.status?.phase === "Failed") && !ended()) { note(`the Job failed before its command ran: ${failed?.reason ?? ""} ${failed?.message ?? ""}`.trim()); return 1; }
       await sleep(2000);
       continue;
     }
@@ -100,9 +100,15 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
       }
     }
     if (signal?.aborted) return 143;
-    const after = await kube.request<{ status?: { containerStatuses?: { name: string; state?: { terminated?: { exitCode: number } } }[] } }>("GET", `${pods}/${pod.metadata.name}`);
+    const after = await kube.request<{ status?: { phase?: string; containerStatuses?: { name: string; state?: { terminated?: { exitCode: number } } }[] } }>("GET", `${pods}/${pod.metadata.name}`);
     const t = after.json?.status?.containerStatuses?.find((c) => c.name === "main")?.state?.terminated;
-    if (!t) { if (after.status === 404) return gone("its pod was deleted"); await sleep(1000); continue; }
+    if (!t) {
+      if (after.status === 404) return gone("its pod was deleted");
+      // Its files never arrived (the files-in container failed) or it was stopped before the command started.
+      if (after.json?.status?.phase === "Failed" || failed) { note("the pod ended before its command ran"); return 1; }
+      await sleep(1000);
+      continue;
+    }
     for (let waited = 0; !existsSync(spec.committed); waited += 500) {
       if (waited >= commitWaitMs) { note("files were not returned"); return 1; }
       await sleep(500);

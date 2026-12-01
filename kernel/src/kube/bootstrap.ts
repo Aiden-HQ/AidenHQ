@@ -43,9 +43,14 @@ export async function bootstrap({ secretsDir, instanceDir, instanceRemote, dataD
     git("-C", instanceRemote, "config", "receive.denyNonFastForwards", "true");
     rmSync(instanceDir, { recursive: true, force: true });
     git("clone", "--quiet", instanceRemote, instanceDir);
-    writeFileSync(join(instanceDir, "instance.yaml"), `# A hosted AidenHQ. Changed through the Engineer and your approval; see docs/USAGE.md.\n${YAML.stringify({ product: env.AIDENHQ_PRODUCT_SHA, modules: bundle, settings: { channels: ["web"], quiet_start: "on", autonomy: "full", ...settings } }, { lineWidth: 0 })}`);
+    // ops/setup.sh's defaults where the chart gives none; anything else the bundle requires is the chart's to set.
+    const seeded = { channels: ["web"], quiet_start: "on", autonomy: "full", owner_name: "Owner", timezone: "UTC", product_repo: "Aiden-HQ/AidenHQ", ...settings };
+    writeFileSync(join(instanceDir, "instance.yaml"), `# A hosted AidenHQ. Changed through the Engineer and your approval; see docs/USAGE.md.\n${YAML.stringify({ product: env.AIDENHQ_PRODUCT_SHA, modules: bundle, settings: seeded }, { lineWidth: 0 })}`);
     writeFileSync(join(instanceDir, "apps.yaml"), "apps: []\n");
     mkdirSync(join(instanceDir, "agents"), { recursive: true });
+    // Compiled (staged: it writes nothing live) before it reaches main: a seed the bundle refuses is never the instance, and the
+    // next try seeds again from the chart's values as they are then.
+    await run(process.execPath, ["scripts/compile.ts", "--stage"], env);
     git("-C", instanceDir, "add", "-A");
     git("-C", instanceDir, "-c", "user.name=setup", "-c", "user.email=setup@aidenhq.invalid", "commit", "--quiet", "-m", "instance");
     git("-C", instanceDir, "push", "--quiet", "origin", "main");

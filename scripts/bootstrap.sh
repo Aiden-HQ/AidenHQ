@@ -77,13 +77,14 @@ find "$AIDENHQ_SECRETS_DIR" -maxdepth 1 -type f -exec chmod 0600 {} + # files on
 for m in slack primer glean grafana clickhouse jira; do mkdir -p "$AIDENHQ_SECRETS_DIR/modules/$m" && chmod 0700 "$AIDENHQ_SECRETS_DIR/modules/$m"; done
 mkdir -p "$AIDENHQ_SECRETS_DIR/apps" && chmod 0700 "$AIDENHQ_SECRETS_DIR/apps"   # <app>.env files for apps-mcp
 
-[ -z "$hosted" ] || { echo "Done (hosted)."; exit 0; }
 # apps-mcp runs as your uid with the docker group (the Docker socket); apps reach the warehouse over a shared network.
-if ! grep -q '^DOCKER_GID=' "$env_file"; then
-  echo "DOCKER_GID=$(getent group docker | cut -d: -f3)" >> "$env_file"
-  say "added DOCKER_GID to $env_file"
+if [ -z "$hosted" ]; then
+  if ! grep -q '^DOCKER_GID=' "$env_file"; then
+    echo "DOCKER_GID=$(getent group docker | cut -d: -f3)" >> "$env_file"
+    say "added DOCKER_GID to $env_file"
+  fi
+  docker network inspect apps_warehouse >/dev/null 2>&1 || { docker network create --internal apps_warehouse >/dev/null; say "created network apps_warehouse"; }
 fi
-docker network inspect apps_warehouse >/dev/null 2>&1 || { docker network create --internal apps_warehouse >/dev/null; say "created network apps_warehouse"; }
 
 echo "Config"
 mkdir -p "$config_dir"
@@ -97,6 +98,8 @@ data="${AIDENHQ_DATA_DIR:-./data}"
 mkdir -p "$data/paperclip/instances/default/companies" "$data/modules/meetings/ops-mcp" "$data/board" "$data/kernel/auth" "$data/apps" "$data/apps-mcp" "$data/apps-edge/state" "$data/apps-edge/serve"   # as you, so Docker never creates them as root
 # (the board mounts Paperclip's companies folder: made by Docker as root, Paperclip itself could no longer write its home)
 umask 022
+# Hosted: the image carries the dependencies, and there is no compose to validate.
+[ -z "$hosted" ] || { echo "Done (hosted)."; exit 0; }
 
 echo "Installing setup-script dependency"
 # Bun, the pinned package manager (ops/lib/bun.sh): downloaded once, sha256-checked, into your own data dir.

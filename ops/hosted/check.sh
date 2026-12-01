@@ -29,30 +29,33 @@ file_task() {
 job_of() { kernel 'import { DatabaseSync } from "node:sqlite"; const db = new DatabaseSync("/app/data/kernel/kernel.db", { readOnly: true }); console.log(JSON.stringify(db.prepare("SELECT id, state, box, log, dir, progress FROM jobs WHERE task = ? ORDER BY at DESC LIMIT 1").get(process.argv[1]) ?? null));' "$1"; }
 pr_done() { kernel 'import { DatabaseSync } from "node:sqlite"; const db = new DatabaseSync("/app/data/kernel/kernel.db", { readOnly: true }); const r = db.prepare("SELECT state FROM records WHERE task = ? AND kind LIKE ? ORDER BY created_at DESC LIMIT 1").get(process.argv[1], "%.pr"); console.log(r?.state ?? "");' "$1"; }
 wait_for() { local what="$1" n=0; shift; until "$@"; do n=$((n + 1)); [ "$n" -lt 360 ] || { echo "timed out: $what" >&2; return 1; }; sleep 10; done; }
+# Predicates on a successful read only: a read that fails is never taken as an answer.
+state_of() { local j; j="$(job_of "$1")" || return 1; [ "$j" != null ] || { echo none; return 0; }; echo "$j" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).state))'; }
+pr_landed() { [ "$(pr_done "$1")" = done ]; }
+job_running() { [ "$(state_of "$1")" = running ]; }
+job_finished() { local st; st="$(state_of "$1")" || return 1; case "$st" in none|admitted|running) return 1 ;; *) return 0 ;; esac; }
 
 case "${1:-}" in
   engineer)
     task="$(file_task)"; echo "task $task"
-    wait_for "the PR write" sh -c "[ \"\$($0 _pr $task)\" = done ]"
+    wait_for "the PR write" pr_landed "$task"
     job="$(job_of "$task")"; echo "job $job"
     name="$(echo "$job" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(`${JSON.parse(j.box).container}-1`)})')"
     kubectl -n "$JOBS" get job "$name" -o jsonpath='{.status.conditions[*].type}{"\n"}'
     kubectl -n "$JOBS" get pod -l "job-name=$name" -o jsonpath='runtimeClassName={.items[0].spec.runtimeClassName} containers={.items[0].spec.containers[*].name} automount={.items[0].spec.automountServiceAccountToken}{"\n"}'
     ;;
-  _pr) pr_done "$2" ;;
   restart)
     task="$(file_task)"; echo "task $task"
-    wait_for "a running job" sh -c "$0 _job $task | grep -q '\"state\":\"running\"'"
+    wait_for "a running job" job_running "$task"
     k rollout restart deploy/kernel && k rollout status deploy/kernel --timeout=10m
-    wait_for "the job's end" sh -c "! $0 _job $task | grep -q '\"state\":\"running\"'"
+    wait_for "the job's end" job_finished "$task"
     job_of "$task"
     kernel 'import { readFileSync } from "node:fs"; const lines = readFileSync(process.argv[1] + "/events.jsonl", "utf8").split("\n").filter(Boolean); console.log(`events ${lines.length}, duplicates ${lines.length - new Set(lines).size}`);' "$(job_of "$task" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).dir))')"
     ;;
-  _job) job_of "$2" ;;
   burst)
     n="${2:-10}"; tasks=()
     for _ in $(seq "$n"); do tasks+=("$(file_task)"); done
-    for t in "${tasks[@]}"; do wait_for "task $t" sh -c "! $0 _job $t | grep -Eq 'null|\"state\":\"(admitted|running)\"'"; done
+    for t in "${tasks[@]}"; do wait_for "task $t" job_finished "$t"; done
     for t in "${tasks[@]}"; do job_of "$t"; done | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=s.trim().split("\n").map((l)=>JSON.parse(JSON.parse(l).progress||"{}").first_output_ms).filter((x)=>x!==undefined).sort((a,b)=>a-b);const q=(p)=>v[Math.min(v.length-1,Math.floor(p*v.length))];console.log(`first_output_ms over ${v.length}: p50 ${q(0.5)} p95 ${q(0.95)}`)})'
     ;;
   *) sed -n '2,10p' "$0"; exit 2 ;;

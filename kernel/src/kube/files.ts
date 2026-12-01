@@ -22,7 +22,9 @@ import { verifyToken } from "../gateway/token.ts";
 import type { Whoami } from "../identity.ts";
 import { insideNoLinks } from "../jobs.ts";
 import { copyBoxBundle } from "../../sdk/src/box-bundle.ts";
-import { createReadStream, mkdtempSync } from "node:fs";
+import { createReadStream, createWriteStream, mkdtempSync } from "node:fs";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 /** The most a root may unpack to (the owner's number, 2026-12-01). */
 export const FILES_MAX = 2 * 1024 ** 3;
@@ -32,7 +34,7 @@ const ROOT = /^[a-z][a-z0-9-]{0,30}$/;
 const SHA = /^[0-9a-f]{40}$/;
 
 /** One root of an attempt: the kernel's folder, where the pod mounts it, whether it comes back, and names never sent. */
-export type Root = { name: string; dir: string; at: string; out: boolean; exclude?: string[] };
+export type Root = { name: string; dir: string; at: string; out: boolean; ro?: boolean; exclude?: string[] };
 export type Registry = { roots: Root[]; envFile?: string; committed: string };
 
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
@@ -119,17 +121,26 @@ export function createFiles({ secret, runsDir, tasksDir, whoami, mayReadBundles 
     t.on("close", (code) => { if (code !== 0) res.destroy(new Error(`tar ${code}`)); });
     res.on("close", () => t.kill());
   }
+  /** Unpacked into a private folder and checked; only then does it become the attempt's staged root, which a commit takes. */
   async function stage(req: IncomingMessage, name: string, r: Root) {
-    const to = staging(r.dir, name);
-    rmSync(to, { recursive: true, force: true });
-    mkdirSync(to, { recursive: true, mode: 0o700 });
+    const part = `${staging(r.dir, name)}.part-${randomBytes(6).toString("hex")}`;
+    mkdirSync(part, { recursive: true, mode: 0o700 });
     try {
-      await untarCapped(req, to, max);
-      linksStayInside(to);
+      await untarCapped(req, part, max);
+      linksStayInside(part);
     } catch (e) {
-      rmSync(to, { recursive: true, force: true });
+      rmSync(part, { recursive: true, force: true });
       throw e;
     }
+    await serial(name, () => { rmSync(staging(r.dir, name), { recursive: true, force: true }); renameSync(part, staging(r.dir, name)); });
+  }
+  /** One attempt's staging swaps and its commit, one at a time. */
+  const queues = new Map<string, Promise<unknown>>();
+  function serial<T>(name: string, fn: () => T): Promise<T> {
+    const p = (queues.get(name) ?? Promise.resolve()).then(fn, fn);
+    queues.set(name, p.catch(() => {}));
+    void p.finally(() => { if (queues.get(name) === p) queues.delete(name); }).catch(() => {});
+    return p;
   }
   function commit(name: string, reg: Registry) {
     const outs = reg.roots.filter((r) => r.out);
@@ -152,11 +163,11 @@ export function createFiles({ secret, runsDir, tasksDir, whoami, mayReadBundles 
     mkdirSync(dir, { recursive: true });
     if (!realpathSync(dir).startsWith(ws + sep)) throw fail(400, "the workspace's bundle folder leaves it");
     const tmp = join(dir, `.${sha}.${randomBytes(6).toString("hex")}.tmp`);
-    const chunks: Buffer[] = [];
     let n = 0;
-    for await (const c of req) { n += (c as Buffer).length; if (n > BUNDLE_MAX) throw fail(413, "the bundle is too large"); chunks.push(c as Buffer); }
-    writeFileSync(tmp, Buffer.concat(chunks), { mode: 0o600, flag: "wx" });
-    renameSync(tmp, join(dir, `${sha}.bundle`));
+    try {
+      await pipeline(req, new Transform({ transform(c: Buffer, _e, next) { n += c.length; next(n > BUNDLE_MAX ? fail(413, "the bundle is too large") : null, c); } }), createWriteStream(tmp, { mode: 0o600, flags: "wx" }));
+      renameSync(tmp, join(dir, `${sha}.bundle`));
+    } finally { rmSync(tmp, { force: true }); }
   }
   /** The box listener's files routes; false when the path is none of them. */
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
@@ -176,7 +187,7 @@ export function createFiles({ secret, runsDir, tasksDir, whoami, mayReadBundles 
       if (!which && req.method === "GET") {
         send(res, 200, { roots: reg.roots.map(({ name: n, at, out }) => ({ name: n, at, out })), env: reg.envFile ? readFileSync(reg.envFile, "utf8") : "" });
       } else if (which === "commit" && req.method === "POST") {
-        commit(name, reg);
+        await serial(name, () => commit(name, reg));
         send(res, 200, { committed: true });
       } else {
         const r = reg.roots.find((x) => x.name === which);

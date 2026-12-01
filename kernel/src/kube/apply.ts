@@ -2,7 +2,7 @@
 // restart (module-secrets.ts recreate) and readiness. The code host, the generations file and the instance checkout are the
 // self-hosted host's own (hostApply); only how an apply runs, is followed and restarts a service differs.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, openSync, closeSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { alive } from "../jobs.ts";
 import type { ApplyHost, Generation } from "../apply.ts";
@@ -17,13 +17,13 @@ export const dnsResolver: Resolver = {
   forget: () => {},
 };
 
-type UnitFile = { state: "running" | "done" | "failed"; host?: string; pid?: number };
+type UnitFile = { state: "queued" | "running" | "done" | "failed"; host?: string; pid?: number };
 /** The apply host: an apply is scripts/hosted-apply.ts under the apply lock, detached, its state and log under <state>/units. */
 export function kubeApply({ base, stateDir, dataDir, env = process.env }: { base: ApplyHost; stateDir: string; dataDir: string; env?: NodeJS.ProcessEnv }): ApplyHost & { applying(): Promise<boolean> } {
   const units = join(stateDir, "units");
   const read = (u: string): UnitFile | undefined => { try { return JSON.parse(readFileSync(join(units, `${u}.json`), "utf8")); } catch { return undefined; } };
   /** Still running only in this pod's process tree: a kernel restart ends every apply it started, which is then over. */
-  const live = (f?: UnitFile) => f?.state === "running" && f.host === env.HOSTNAME && typeof f.pid === "number" && alive(f.pid);
+  const live = (f?: UnitFile) => (f?.state === "queued" || f?.state === "running") && f.host === env.HOSTNAME && typeof f.pid === "number" && alive(f.pid);
   return {
     ...base,
     async launch(unit, args = []) {
@@ -33,6 +33,8 @@ export function kubeApply({ base, stateDir, dataDir, env = process.env }: { base
       const child = spawn("flock", [join(dataDir, "apply.lock"), process.execPath, join(repoRoot, "scripts/hosted-apply.ts"), "--unit", unit, ...args], { cwd: repoRoot, env, detached: true, stdio: ["ignore", out, out] });
       closeSync(out);
       child.unref();
+      // Queued from here (flock's own process waits for the lock, then runs the apply): the follower never reads it as over.
+      writeFileSync(join(units, `${unit}.json`), JSON.stringify({ state: "queued", host: env.HOSTNAME, pid: child.pid }));
     },
     async unit(u) {
       const f = read(u);

@@ -47,7 +47,7 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
     rmSync(committed, { force: true });
     writeRegistry(runsDir, name, { roots, envFile, committed });
     const nonce = randomBytes(8).toString("hex");
-    const manifest = jobManifest({ name, kind, box, nonce, image: img, argv, cwd, deadlineS, filesUrl: `${cluster.boxUrl}/v1/jobtools/files`, filesToken: filesToken(name, deadlineS), home, ...(clones?.length ? { clones } : {}), ...(eventsIn ? { events: eventsIn } : {}), mounts: [...roots.map((r) => r.at), "/opt/aidenhq/npm-cache"], resources }, cluster);
+    const manifest = jobManifest({ name, kind, box, nonce, image: img, argv, cwd, deadlineS, filesUrl: `${cluster.boxUrl}/v1/jobtools/files`, filesToken: filesToken(name, deadlineS), home, ...(clones?.length ? { clones } : {}), ...(eventsIn ? { events: eventsIn } : {}), mounts: [...roots.map((r) => ({ path: r.at, ...(r.ro ? { ro: true } : {}) })), { path: "/opt/aidenhq/npm-cache" }], resources }, cluster);
     const spec: FollowSpec = { name, namespace: cluster.jobsNamespace, nonce, manifest, log: logPath, committed, ...(events ? { events } : {}), ...(api ? { api } : {}) };
     writeFileSync(`${logPath}.kube.json`, JSON.stringify(spec), { mode: 0o600 });
     return [process.execPath, FOLLOW, `${logPath}.kube.json`];
@@ -118,21 +118,22 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
           { name: "workspace", dir: rec.workspace, at: "/workspace", out: true },
           { name: "codex-home", dir: rec.state, at: "/codex-home", out: true },
           { name: "aidenhq-out", dir: box.outDir, at: "/aidenhq-out", out: false },
-          { name: "engine", dir: rec.engineDir, at: "/opt/aidenhq/engine", out: false, exclude: ["node_modules", "dist"] },
-          { name: "hooks", dir: join(dirname(box.outDir), "hooks"), at: "/opt/aidenhq/hooks", out: false },
+          { name: "engine", dir: rec.engineDir, at: "/opt/aidenhq/engine", out: false, ro: true, exclude: ["node_modules", "dist"] },
+          { name: "hooks", dir: join(dirname(box.outDir), "hooks"), at: "/opt/aidenhq/hooks", out: false, ro: true },
         ],
         events: join(run.jobDir, "events.jsonl"), eventsIn: `${at}/events.jsonl`, clones: n === 1 ? rec.clones : [], log: run.log,
         resources: { cpu: "250m", memory: "1Gi", memoryLimit: "6Gi" },
       });
     },
     /** checkbox.ts: the argv that runs a check's command in its own Job. */
-    checkArgv(container: string, run: { workspace: string; out: string; cwd: string; argv: string[]; envFile: string; log: string; timeoutMs: number }) {
+    checkArgv(container: string, run: { workspace: string; out: string; cwd: string; argv: string[]; envFile: string; log: string; timeoutMs: number; readOnly?: boolean }) {
       return attempt({
         name: container, kind: "check", box: container, image: image("engineer"), argv: run.argv, cwd: run.cwd, deadlineS: Math.ceil(run.timeoutMs / 1000), envFile: run.envFile, home: "/aidenhq-out/home", log: run.log,
         roots: [
-          { name: "workspace", dir: run.workspace, at: "/workspace", out: false },
+          // A judged run's snapshot is read-only while it runs (the self-hosted check box's `:ro`).
+          { name: "workspace", dir: run.workspace, at: "/workspace", out: false, ...(run.readOnly ? { ro: true } : {}) },
           { name: "aidenhq-out", dir: run.out, at: "/aidenhq-out", out: true },
-          { name: "supply-chain", dir: join(product, "scripts/supply-chain"), at: "/opt/aidenhq/supply-chain", out: false, exclude: ["node_modules"] },
+          { name: "supply-chain", dir: join(product, "scripts/supply-chain"), at: "/opt/aidenhq/supply-chain", out: false, ro: true, exclude: ["node_modules"] },
         ],
         resources: { cpu: "250m", memory: "1Gi", memoryLimit: "6Gi" },
       });

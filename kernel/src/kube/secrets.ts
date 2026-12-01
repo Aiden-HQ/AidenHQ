@@ -3,8 +3,9 @@
 // pod mounts: the runtime one (the kernel's own writes, KMS-encrypted by the cluster), then the static one (ESO's, which wins).
 // After the steps that write secrets (bootstrap, each apply, a module's saved secret before its restart) `syncRuntime` copies
 // every file that isn't a static key into the runtime Secret and awaits it, so module pods, which mount that Secret, and the
-// next kernel see it. A file's path is its key with `/` written `__`.
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+// next kernel see it. A file's path is its key with `/` written `__`. The vault's modules/ (each module's own state folder) is
+// the volume's state/modules instead, where the module's pod mounts it: never in a Secret.
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import type { Kube } from "./client.ts";
 
@@ -18,7 +19,8 @@ export function hydrate(dir: string, from: string[]) {
   for (const src of from) {
     if (!existsSync(src)) continue;
     for (const k of readdirSync(src)) {
-      if (k.startsWith(".") || !KEY.test(k) || !statSync(join(src, k)).isFile()) continue; // the kubelet's ..data links
+      // The kubelet's ..data links; and modules' own state, which lives on the volume (start.ts links it in).
+      if (k.startsWith(".") || k.startsWith("modules__") || !KEY.test(k) || !statSync(join(src, k)).isFile()) continue;
       const to = join(dir, pathOf(k));
       mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
       copyFileSync(join(src, k), to);
@@ -28,7 +30,7 @@ export function hydrate(dir: string, from: string[]) {
 
 function files(dir: string): string[] {
   const out: string[] = [];
-  const walk = (d: string) => { for (const n of readdirSync(d)) { const p = join(d, n), st = statSync(p); if (st.isDirectory()) walk(p); else if (st.isFile()) out.push(relative(dir, p)); } };
+  const walk = (d: string) => { for (const n of readdirSync(d)) { const p = join(d, n), st = lstatSync(p); if (st.isDirectory()) walk(p); else if (st.isFile()) out.push(relative(dir, p)); } };
   if (existsSync(dir)) walk(dir);
   return out;
 }
@@ -41,7 +43,7 @@ export async function syncRuntime({ kube, namespace, name, dir, staticKeys }: { 
   const data: Record<string, string> = {};
   for (const f of files(dir)) {
     const k = keyOf(f);
-    if (staticKeys.includes(f) || !KEY.test(k) || k.length > 253) continue;
+    if (staticKeys.includes(f) || f.startsWith("modules/") || !KEY.test(k) || k.length > 253) continue;
     const v = readFileSync(join(dir, f)).toString("base64");
     if (cur.json.data?.[k] !== v) data[k] = v;
   }

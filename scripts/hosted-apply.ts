@@ -9,7 +9,7 @@
 //   --unit <u>   write <state>/units/<u>.{json,log} (the kernel follows it); --force   apply a held pair again
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import YAML from "yaml";
 import { kubeClient, objectPath, type Kube, type KubeObject } from "../kernel/src/kube/client.ts";
@@ -102,6 +102,8 @@ async function main() {
     const settings = (YAML.parse(readFileSync(join(instanceDir, "instance.yaml"), "utf8"))?.settings ?? {}) as Record<string, string>;
     run("node", ["scripts/paperclip-setup.ts"], { PAPERCLIP_URL: env("PAPERCLIP_URL", "http://paperclip:3100"), PAPERCLIP_NAME: String(settings.owner_name ?? "Owner"), AIDENHQ_SKIP_RESTART: "1" });
     await sync();
+    // This generation's config, kept beside its objects: a later failed apply restores both together.
+    cpSync(join(repo, "config"), join(stateDir, "gens", String(n), "config"), { recursive: true });
     mark(n, { health: "good" });
     console.log(`generation ${n} is good`);
     say("done");
@@ -111,6 +113,12 @@ async function main() {
     mark(n, { health: "failed", reason });
     const lkg = gens().filter((g) => g.health === "good").at(-1);
     if (lkg && existsSync(join(stateDir, "gens", String(lkg.n), "kube.json"))) {
+      // Its config first (the kernel and the restored pods read it), then its objects.
+      try {
+        const live = join(repo, "config");
+        for (const f of readdirSync(live)) rmSync(join(live, f), { recursive: true, force: true });
+        cpSync(join(stateDir, "gens", String(lkg.n), "config"), live, { recursive: true });
+      } catch (c) { console.error(`its config wasn't restored: ${(c as Error).message}`); }
       try { await applyAll(kube, JSON.parse(readFileSync(join(stateDir, "gens", String(lkg.n), "kube.json"), "utf8"))); console.error(`generation ${lkg.n}'s services applied again`); } catch (r) { console.error(`the revert failed too: ${(r as Error).message}`); }
     }
     say("failed");
