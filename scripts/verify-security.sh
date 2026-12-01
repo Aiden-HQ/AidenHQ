@@ -700,7 +700,7 @@ if web_probe="$(node --input-type=module -e '
   const spec = { contract: "engine@1", prompt: "", mcp: [], env: [], web: false, limits: { timeout_s: 1 }, model: { base_url: "http://127.0.0.1:1/api/v1", token_env: "AIDENHQ_RUN_TOKEN", id: "m", effort: "" }, sandbox: { kind: "box", writable: [], network: true } };
   const bad = [];
   const { codexCommand } = await import("./modules/engine-codex/src/codex.ts");
-  if (!codexCommand(spec, "/job", {}).argv.includes("web_search=\"disabled\"")) bad.push("codex");
+  if (!codexCommand(spec, {}).argv.includes("web_search=\"disabled\"")) bad.push("codex");
   process.stdout.write(bad.join(", "));
   process.exit(bad.length ? 1 : 0);
 ' 2>&1)"; then
