@@ -10,6 +10,9 @@ RUN ln -s bun /usr/local/bin/bunx && bunx --version | grep -qx 1.4.5
 # file, binutils (strings, readelf) and sqlite3: the commands Engineer jobs reached for most and didn't find (job logs,
 # 2026-11-16: file 42 times, strings 11, sqlite3 4). yq, psql (postgresql-client), fdfind, tree, zip and xz: the rest of the
 # common shell set, since a box installs no system package at run time (no root).
+# glibc >= 2.43-8 (CVE-2026-84243) is a floor, not an exact pin: if sid drops the exact version, upgrade instead;
+# the check still fails below it. The browser base carries it, but this tag shipped 2.43-7 after a rebuild, so
+# naming it here (as with krb5 below) is what upgrades the copy the image actually has.
 # krb5 1.22.3-1 fixes seven high GSS-API/RPC CVEs (CVE-2026-107778, -112314, -112320, -112321, -112322, -112323, -119079).
 # The browser base already carries 1.22.1-3, and naming an installed package is what upgrades it, so all four the image
 # carries are named: libkrb5-3 asks for libk5crypto3 >= 1.20, not 1.22.3, so it does not come up through the others. The
@@ -19,7 +22,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       yq postgresql-client fd-find tree zip xz-utils \
       python3-yaml python3-pil xxd shellcheck imagemagick \
       libkrb5-3 libgssapi-krb5-2 libkrb5support0 libk5crypto3 \
-      libc6=2.43-8 libc-bin=2.43-8 \
+    && { apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 \
+         || apt-get upgrade -y libc6 libc-bin; } \
     && for p in libkrb5-3 libgssapi-krb5-2 libkrb5support0 libk5crypto3; do \
          v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 1.22.3-1 \
            || { echo "krb5: $p is ${v:-not installed}, need >= 1.22.3-1" >&2; exit 1; }; \
