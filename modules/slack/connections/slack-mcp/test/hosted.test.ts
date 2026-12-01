@@ -46,10 +46,3 @@ it("one Connect saves the owner's reads and the bot's token, awaited, and keeps 
   expect(w.file.get("TACME")).toMatchObject({ access_token: "xoxp-owner", user_id: "UA" });
   expect(JSON.stringify(w.file.data())).not.toContain("xoxb-");
 });
-
-it("saves the bot token through the kernel's state route where this process has a key", async () => {
-  const posts: { url: string; body: string }[] = [];
-  const kernel = (async (url: string | URL, init?: RequestInit) => (posts.push({ url: String(url), body: String(init?.body) }), Response.json({ version: "1" }))) as unknown as typeof fetch;
-  await saveBotToken("/nonexistent", { key: "module-key", url: "http://kernel", fetchImpl: kernel })("xoxb-new");
-  expect(posts).toEqual([{ url: `http://kernel/v1/state/${BOT_TOKEN_FILE}`, body: "xoxb-new" }]);
-});

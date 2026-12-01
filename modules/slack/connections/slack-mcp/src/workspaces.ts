@@ -68,6 +68,12 @@ export function workspacesFile(path: string, state?: StateOptions) {
     teams: () => Object.keys(data.workspaces),
     primary: () => (data.primary && data.workspaces[data.primary] ? data.primary : undefined),
     put,
+    /** Name, address and user id read later: applied to the entry as it is when the save runs, and skipped if the workspace is gone. */
+    patch: (team: string, fn: (w: Workspace) => Partial<Workspace>) =>
+      commit((cur) => {
+        const w = cur.workspaces[team];
+        return { next: w ? { ...cur, workspaces: { ...cur.workspaces, [team]: { ...w, ...fn(w) } } } : cur, result: undefined };
+      }),
     remove: (team: string) =>
       change((d) => {
         delete d.workspaces[team];
@@ -257,7 +263,7 @@ export function workspaces(o: WorkspacesOptions) {
       if (ws.data().staged?.client_id === f.client) await ws.stage(undefined);
       const fresh = team(id);
       await whoIs(ws.get(id)!.access_token, fetchImpl).then(
-        (who) => ws.put(id, { ...ws.get(id)!, name: who.name ?? ws.get(id)!.name, domain: who.domain ?? ws.get(id)!.domain, user_id: ws.get(id)!.user_id ?? who.user_id }),
+        (who) => ws.patch(id, (w) => ({ name: who.name ?? w.name, domain: who.domain ?? w.domain, user_id: w.user_id ?? who.user_id })),
         (err: Error) => o.log.warn({ team: id, err: err.message }, "couldn't read the new Slack workspace's name"),
       );
       fresh.auth.mark("ok");
@@ -454,8 +460,7 @@ export function workspaces(o: WorkspacesOptions) {
       if (w.name && w.domain && w.user_id) continue;
       try {
         const who = await whoIs((await team(id).auth.headers()).authorization!.replace(/^Bearer /, ""), fetchImpl);
-        const now = ws.get(id);
-        if (now) await ws.put(id, { ...now, name: now.name ?? who.name, domain: now.domain ?? who.domain, user_id: now.user_id ?? who.user_id });
+        await ws.patch(id, (now) => ({ name: now.name ?? who.name, domain: now.domain ?? who.domain, user_id: now.user_id ?? who.user_id }));
       } catch (err) {
         o.log.warn({ team: id, err: (err as Error).message }, "couldn't read a Slack workspace's name and address");
       }
