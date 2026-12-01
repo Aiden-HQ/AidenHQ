@@ -13,6 +13,11 @@ cd "$(dirname "$self")/.."
 # checkout .env names, else this checkout's owner. A host without runuser (util-linux, which ops/setup.sh installs) stops
 # and says who to run it as rather than running the apply under root.
 if [ "$(id -u)" = 0 ]; then
+  # Root never runs a modified checkout: the script above was already read from it, so the checkout must be exactly its
+  # committed tree (setup's root steps use a verified root-owned export instead; rollback.sh does no root step beyond this
+  # hand-over, and a dirty tree could hold anything). Untracked files are allowed: this script reads none of them.
+  [ -z "$(git status --porcelain --untracked-files=no 2>/dev/null)" ] \
+    || { echo "rollback: refusing to run a checkout with local changes as root; commit or stash them, or run it as the instance user: sudo -u <that user> ops/rollback.sh $*" >&2; exit 1; }
   # The instance user owns the instance checkout (ops/setup.sh makes it as AIDENHQ_USER), and .env names where it is: it is
   # resolved from that, not from SUDO_USER, so an admin who installed with a separate service account and runs `sudo` from
   # their own account still lands on the service account. This checkout's owner is the next answer; the sudo caller

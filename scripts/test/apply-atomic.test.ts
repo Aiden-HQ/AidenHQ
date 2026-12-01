@@ -1023,8 +1023,20 @@ case "$*" in *"$INST_DIR"*) echo svc ;; *) echo admin ;; esac
   writeFileSync(join(co, ".env"), `AIDENHQ_INSTANCE_DIR=${w.d("inst")}\n`);
   execFileSync("bash", [script, "7", "--plan"], { cwd: co, env: { ...env(), SUDO_USER: "admin" } });
   assert.equal(handoff(), as("svc"), "the instance's user, not the admin who ran sudo");
+  // Root never runs a modified checkout: the script was read from it already, so a tracked change refuses before the
+  // hand-over (a clean tree is what an admin's checkout is; untracked files are allowed).
+  execFileSync("git", ["init", "-q"], { cwd: co });
+  execFileSync("git", ["add", "-A"], { cwd: co });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "checkout"], { cwd: co });
+  execFileSync("bash", [script, "7", "--plan"], { cwd: co, env: { ...env(), SUDO_USER: "admin" } });
+  assert.equal(handoff(), as("svc"), "a clean checkout hands over as usual");
+  writeFileSync(join(co, "ops", "rollback.sh"), readFileSync(script, "utf8") + "\n# local edit\n");
+  assert.throws(() => execFileSync("bash", [script, "7", "--plan"], { cwd: co, env: { ...env(), SUDO_USER: "admin" }, stdio: ["ignore", "pipe", "pipe"] }),
+    (e: { stderr?: Buffer }) => /refusing to run a checkout with local changes as root/.test(String(e.stderr)), "a dirty checkout is refused, never run as root");
+  execFileSync("git", ["checkout", "--", "ops/rollback.sh"], { cwd: co });
+  const clean = () => { execFileSync("git", ["add", "-A"], { cwd: co }); execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "env", "--allow-empty"], { cwd: co }); };
   // No .env (or it names no path): this checkout's owner answers, the sudo caller only after that.
-  writeFileSync(join(co, ".env"), "");
+  writeFileSync(join(co, ".env"), ""); clean();
   execFileSync("bash", [script, "7", "--plan"], { cwd: co, env: { ...env(), SUDO_USER: "admin" } });
   assert.equal(handoff(), as("admin"), "with no instance owner to read, the product checkout's owner is used");
   // Nothing names a non-root user: it stops and says who to run it as rather than apply under root.
@@ -1413,4 +1425,26 @@ test("a module service this apply starts is waited on: healthy on its second pro
   assert.match(r.out, /health: waiting on module service server-manager\/ssh  running starting/, r.out);
   assert.equal(w.gens().at(-1).health, "good", r.out);
   assert.equal(Number(readFileSync(w.d("ctrl/new-module-probes"), "utf8")), 2, "probed twice before passing");
+});
+
+// A manual (non-auto-revert) rollback that changes exposure cannot reconcile the host's root-owned public firewall: this
+// apply runs as the instance user, and only ops/vm/setup.sh (root) writes /etc/default/aidenhq-public-fw. Going
+// cloudflare->public would restore Caddy behind a firewall still open only for tcp 22; public->cloudflare would leave
+// 443/8446 open with nothing behind them. So it refuses before touching anything and names setup, rather than half-roll-back.
+// The rewrite, when the host's firewall does agree, must also reach the compile: main() sourced the old .env, and hostEnv
+// gives the process value precedence over the file.
+test("a manual rollback that changes exposure refuses until the firewall is reconciled, then re-sources .env", () => {
+  const src = readFileSync(join(repo, "ops/apply-config-work.sh"), "utf8");
+  const fn = src.slice(src.indexOf("applyGeneration() {"), src.indexOf("\n}\n", src.indexOf("applyGeneration() {")) + 2);
+  const fw = fn.indexOf("AIDENHQ_FW_RECONCILED");
+  const rewrite = fn.indexOf("revertEnvExposure");
+  const plan = fn.indexOf("genJs plan");
+  assert.ok(fw > 0, "the cross-exposure rollback checks the firewall");
+  assert.ok(fw < rewrite && fw < plan, "before it rewrites .env or restores data");
+  assert.match(fn.slice(fw, fw + 600), /only setup writes it/, "the refusal says the firewall is setup's to write");
+  assert.match(fn.slice(fw, fw + 600), /sudo ops\/setup\.sh --unattended --exposure \$env_want/, "and names the command that writes it");
+  // The new .env is re-sourced after the rewrite and before the switch (the plan/compile step), so the compile sees it.
+  const resrc = fn.indexOf("set -a; . ./.env; set +a");
+  assert.ok(resrc > rewrite, "the rewritten .env is re-sourced");
+  assert.ok(resrc < plan || resrc < fn.indexOf("switchOver"), "before the compile");
 });

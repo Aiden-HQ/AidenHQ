@@ -331,6 +331,7 @@ test("a cloudflare switch whose apply fails goes back to the previous mode, not 
     CF_DOMAIN=example.com CF_BOARD=board.example.com CF_ADMIN=signin.example.com
     FW_PREV=${JSON.stringify(fwPrev)}
     setup_link() { echo "AIDENHQ_SETUP_URL=http://localhost:3120/setup?token=t" >> ${JSON.stringify(join(dir, "calls"))}; }
+    owner_link() { echo "owner_link:$BOARD_URL" >> ${JSON.stringify(join(dir, "calls"))}; }
     phase() { :; }
     instance_on_main() { echo "instance_on_main" >> ${JSON.stringify(join(dir, "calls"))}; }
     fall_back_local() { echo "fall_back_local:$1" >> ${JSON.stringify(join(dir, "calls"))}; EXPOSURE=local; PUBLIC=0; BOARD_URL=http://localhost:3121; ADMIN_URL=http://localhost:3120; }
@@ -369,8 +370,11 @@ test("a cloudflare switch whose apply fails goes back to the previous mode, not 
   assert.match(calls, /as_user:--force/, "public re-applies through the apply");
   assert.match(calls, /run:env AIDENHQ_EXPOSURE=public AIDENHQ_NO_TAILSCALE=1/, "its firewall opens after the apply");
   assert.match(calls, /as_user:--force[\s\S]*finish_apply[\s\S]*enable_units/, "the first install, units included, is finished after the restoring apply");
-  assert.doesNotMatch(calls, /fall_back_local|back_to_local/);
-  assert.doesNotMatch(calls, /^AIDENHQ_SETUP_URL=/m, "public mode has its own address, no first-run link needed");
+  assert.doesNotMatch(calls, /fall_back_local|back_to_local/, "public is restored through its own path, not local's");
+  // The restore ends the run, so the normal ending's owner call is never reached: a first install that ended on public is
+  // in the same shape as one that ended on local (no account yet), so it gets the link too.
+  assert.match(calls, /enable_units\nAIDENHQ_SETUP_URL=/, "a fresh install is given its way in on the restored address");
+  assert.doesNotMatch(calls, /owner_link:/, "unattended prints the bare URL, as the installer's handover reads");
   // It ends the run: setup does not fall through into compose and the normal end-of-run setup link as if the switch had
   // worked. A local ending is different: a fresh install has no owner account, so the board behind its SSH tunnel has no way
   // in without a first-run link -- setup mints one for it (setup_link), and only for local.
@@ -420,6 +424,50 @@ test("a cloudflare switch whose apply fails goes back to the previous mode, not 
   assert.match(failedFinish.out, /could not be finished/);
   assert.doesNotMatch(failedFinish.out, /SETUP ENDED ON LOCAL MODE/, "a failed restore never reports a usable mode");
   assert.doesNotMatch(failedFinish.out, /reached-after-failed-step/, "the step after the failure never runs");
+});
+
+// A cloudflare switch writes app_login password (doors sign in on the admin listener). When its apply fails the fallback
+// runs set_instance_exposure for the previous mode in the same setup process, which restores what the instance had (unset,
+// the Access default, included) in the same commit as settings.exposure. A switch *to* cloudflare keeps password.
+test("a failed switch back from cloudflare restores the previous app_login, unset included", () => {
+  const src = readFileSync(setup, "utf8");
+  // Anchored at a line start: "set_instance_setting() {" also contains "inst_setting() {".
+  const pick = (name: string) => src.slice(src.indexOf("\n" + name + "() {") + 1, src.indexOf("\n}\n", src.indexOf("\n" + name + "() {")) + 2);
+  const dir = mkdtempSync(join(tmpdir(), "setup-applogin-"));
+  const g = (...a: string[]) => execFileSync("git", a, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
+  g("init", "-q", "--bare", "-b", "main", "i.git");
+  g("clone", "-q", "i.git", "w");
+  const w = join(dir, "w");
+  const wg = (...a: string[]) => execFileSync("git", a, { cwd: w, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
+  const fn = join(dir, "fn.sh");
+  writeFileSync(fn, `set -eo pipefail\n${pick("inst_setting")}\n${pick("set_instance_setting")}\n${pick("set_instance_exposure")}\n`);
+  // The same process, as setup runs it: a switch to cloudflare, then the failed apply's fallback to `back` (public or local).
+  const run = (from: string, back: string) => {
+    writeFileSync(join(w, "instance.yaml"), from);
+    wg("add", "-A"); wg("commit", "-qm", `from ${back}`); wg("push", "-q", "origin", "HEAD:main");
+    execFileSync("bash", ["-c", `INST=${JSON.stringify(w)}; DRY=0; CF_DOMAIN=example.com; CF_BOARD=board.example.com; CF_ADMIN=signin.example.com; CF_APPS=apps.example.com; CF_TUNNEL=11111111-1111-1111-1111-111111111111; DOMAIN_ARG=; EXPOSURE=; SETTING_CHANGED=0; export INST DRY CF_DOMAIN CF_BOARD CF_ADMIN CF_APPS CF_TUNNEL
+      as_user() { "$@"; }
+      . ${JSON.stringify(fn)}
+      set_instance_exposure cloudflare "switch"
+      set_instance_exposure ${back} "cloudflare mode isn't working"`], { cwd: w, stdio: ["ignore", "pipe", "pipe"] });
+    return readFileSync(join(w, "instance.yaml"), "utf8");
+  };
+  // Cloudflare Access (the default: no app_login line) -> back to public: no app_login is left behind.
+  const back = run("settings:\n  exposure: public\n", "public");
+  assert.match(back, /^  exposure: public$/m);
+  assert.doesNotMatch(back, /^  app_login:/m, "the Access default is restored by leaving the line out");
+  // A front door (header-jwt) -> back to public: exactly that value, not password.
+  assert.match(run("settings:\n  exposure: public\n  app_login: header-jwt\n", "public"), /^  app_login: header-jwt$/m);
+  // The local fallback restores it too.
+  assert.doesNotMatch(run("settings:\n  exposure: public\n", "local"), /^  app_login:/m);
+  // And the switch itself still writes password for cloudflare (no fallback after it).
+  writeFileSync(join(w, "instance.yaml"), "settings:\n  exposure: public\n");
+  wg("add", "-A"); wg("commit", "-qm", "cf"); wg("push", "-q", "origin", "HEAD:main");
+  execFileSync("bash", ["-c", `INST=${JSON.stringify(w)}; DRY=0; CF_DOMAIN=example.com; CF_BOARD=board.example.com; CF_ADMIN=signin.example.com; CF_APPS=apps.example.com; CF_TUNNEL=11111111-1111-1111-1111-111111111111; DOMAIN_ARG=; EXPOSURE=; SETTING_CHANGED=0; export INST DRY CF_DOMAIN CF_BOARD CF_ADMIN CF_APPS CF_TUNNEL
+    as_user() { "$@"; }
+    . ${JSON.stringify(fn)}
+    set_instance_exposure cloudflare "switch"`], { cwd: w, stdio: ["ignore", "pipe", "pipe"] });
+  assert.match(readFileSync(join(w, "instance.yaml"), "utf8"), /^  app_login: password$/m);
 });
 
 // The failed switch's apply can leave the instance checkout detached at its own local revert. instance_on_main must put it

@@ -568,6 +568,9 @@ restore_after_failed_switch() { # WHY
       die "the cloudflare switch failed and the board was put back on public but its units could not be started (above); fix the cause and run: sudo ops/setup.sh --unattended --exposure public"
     fi
     echo; echo "!!! SETUP ENDED ON PUBLIC MODE: the board is at $BOARD_URL (sign-in $ADMIN_URL), as it was before the switch."
+    # As for local: a fresh install ends here with no account yet, so the link is minted before the run ends.
+    phase link
+    if [ "$UNATTENDED" = 1 ]; then setup_link; else owner_link; fi
     echo "!!! Retry cloudflare once its apply failure is fixed: sudo ops/setup.sh --unattended --exposure cloudflare --domain $again_domain"; echo
     exit 1
   else
@@ -588,8 +591,10 @@ restore_after_failed_switch() { # WHY
     echo; echo "!!! SETUP ENDED ON LOCAL MODE: the board is on this host's loopback; open the SSH tunnel:"
     echo "!!!   $(ssh_tunnel)"
     # A fresh install has no owner account yet: without a first-run link, the board behind that tunnel cannot be finished.
-    # The link is minted here (the kernel is up on loopback by now); installs that already have an owner skip it.
-    if [ "$UNATTENDED" = 1 ]; then phase link; setup_link; fi
+    # The link is minted here (the kernel is up on loopback by now); installs that already have an owner skip it. A --config
+    # install reaches none of the normal ending's owner_link either, so it gets that form instead of the unattended URL.
+    phase link
+    if [ "$UNATTENDED" = 1 ]; then setup_link; else owner_link; fi
     echo "!!! Retry cloudflare once its apply failure is fixed: sudo ops/setup.sh --unattended --exposure cloudflare --domain $again_domain"; echo
     exit 1
   fi
@@ -609,6 +614,11 @@ set_instance_exposure() { # MODE WHY
   if [ "$DRY" = 1 ] && [ "$1" = cloudflare ]; then echo "  + instance.yaml: exposure cloudflare, domain $CF_DOMAIN, board_hostname $CF_BOARD, admin_hostname $CF_ADMIN, app_login password, edge { tunnel_id, my_apps: { host: $CF_APPS } }"; fi
   [ "$DRY" = 0 ] && [ -f "$INST/instance.yaml" ] || return 0
   SETTING_CHANGED=0
+  # A cloudflare switch writes app_login password below (doors sign in on the admin listener). Keep what the instance signed
+  # shared apps in with before the switch, so a switch that fails and goes back (fall_back_local, restore_after_failed_switch)
+  # puts it back in the same commit: leaving `password` behind would make visitors who signed in through Access need a board
+  # account, for a switch setup reports as undone. Unset is Access (scripts/edge.ts's default), so an empty value restores it.
+  if [ "$1" = cloudflare ]; then APP_LOGIN_PREV="$(inst_setting app_login)"; APP_LOGIN_PREV_SET=1; fi
   set_instance_setting exposure "$1"
   # The domain and the board's and sign-in's names go with cloudflare, and leave with any other mode (compile refuses them
   # there); the tunnel (edge) stays, so My apps and shared apps keep their own hosts.
@@ -617,7 +627,11 @@ set_instance_exposure() { # MODE WHY
     set_instance_setting app_login password
     # A new tunnel's settings (one line, only when there is no edge yet: an existing block is the owner's, never rewritten).
     grep -q '^  edge:' "$INST/instance.yaml" || set_instance_setting edge "{ tunnel_id: $CF_TUNNEL, my_apps: { host: $CF_APPS } }"
-  else set_instance_setting domain ""; set_instance_setting board_hostname ""; set_instance_setting admin_hostname ""; fi
+  else
+    set_instance_setting domain ""; set_instance_setting board_hostname ""; set_instance_setting admin_hostname ""
+    # Back to a mode the switch left: app_login with it (see the capture above), in this same commit.
+    if [ "${APP_LOGIN_PREV_SET:-0}" = 1 ]; then set_instance_setting app_login "$APP_LOGIN_PREV"; APP_LOGIN_PREV_SET=0; fi
+  fi
   [ "$SETTING_CHANGED" = 1 ] || return 0
   as_user git -C "$INST" -c user.name=setup -c user.email=setup@aidenhq.invalid commit --quiet -m "exposure: $1 ($2)" -- instance.yaml
   as_user git -C "$INST" push --quiet origin main

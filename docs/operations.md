@@ -137,7 +137,11 @@ It is idempotent. The Engineer runs it for you after you approve a change.
   code, not module data. `ops/rollback.sh <n> [--plan]` goes back to apply generation `n`
   (`~/.local/state/aidenhq/generations.jsonl`) with the data it needs (above); `--plan` prints the shas and each module
   whose data it would restore, with the time that data goes back to. Run as root (`sudo ops/rollback.sh <n>`, the command a
-  failed revert's alert names), it re-execs as the instance's user, since the apply it starts drives that user's units.
+  failed revert's alert names), it first refuses a checkout with uncommitted changes and then re-execs as the instance's
+  user, since the apply it starts drives that user's units; the command is safe to run as an ordinary `sudo` from a clean
+  checkout. A rollback that would change exposure (`public` <-> `cloudflare`) is refused: the public firewall is root-owned
+  and only setup writes it, so run `sudo ops/setup.sh --unattended --exposure <mode>` for the target mode first, then roll
+  back if wanted.
 - **After changing a connection service:** nothing; apply rebuilds its image and recreates it. A rotated compose secret
   is picked up the same way on the next apply. Force-recreate (`docker compose up -d --force-recreate <svc>`) only after
   changing a file a service reads once at start that is not a compose secret (a bind-mounted config, for example):

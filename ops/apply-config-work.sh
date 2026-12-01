@@ -715,8 +715,18 @@ applyGeneration() {
     env_mode="$(sed -n 's/^AIDENHQ_EXPOSURE=//p' .env 2>/dev/null | tail -1 | tr -d '[:space:]' || true)"
     env_want="$(setting_of "$tmp/instance.yaml" exposure)"; env_want="${env_want:-tailscale}"
     if [ -n "$env_mode" ] && [ "$env_mode" != "$env_want" ]; then
+      # The public firewall is root-owned and only ops/vm/setup.sh (root) writes /etc/default/aidenhq-public-fw; this apply
+      # runs as the instance user and cannot reconcile it. A rollback that changes exposure therefore refuses before touching
+      # anything: going cloudflare->public would leave Caddy restored behind a firewall still open only for tcp 22 (the board
+      # unreachable), and public->cloudflare would leave 443/8446 open with nothing behind them. The owner runs setup for the
+      # mode, which writes the firewall and .env together, then rolls back if they still want to.
+      [ "${AIDENHQ_FW_RECONCILED:-0}" = 1 ] \
+        || { rm -rf "$tmp"; echo "refusing: generation $gen is exposure $env_want and this host is set up for $env_mode; the firewall is root-owned and only setup writes it. Switch with sudo ops/setup.sh --unattended --exposure $env_want, then roll back again if wanted (nothing was rolled back)" >&2; exit 1; }
       revertEnvExposure "$env_want" "$tmp" \
         || { rm -rf "$tmp"; echo "refusing: this host is set up for exposure $env_mode but generation $gen is $env_want, and .env could not be moved to $env_want; nothing was rolled back" >&2; exit 1; }
+      # The new .env must also be what the switch below reads: main() sourced the old one (and hostEnv gives the process
+      # value precedence over the file), so without this the compile of the returning generation meets old AIDENHQ_EXPOSURE.
+      set -a; . ./.env; set +a
       echo "rollback: .env moved to exposure $env_want for generation $gen (was $env_mode)"
     fi
     rm -rf "$tmp"
