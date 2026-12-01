@@ -216,9 +216,10 @@ them, see "Kept" below).
   the rest under "Coming up") and **Later** (the backlog). The bucket ids (`triage`, `later`, `backlog`) are unchanged; only the names are.
   A section has a chevron to collapse, a status glyph, its count and a thin coloured left edge (New amber, Today blue, Upcoming
   violet, Later grey); there is no column-header row.
-- **Delegated** is the tasks assigned to agents (`delegatedOf`), by the kernel's lane: **Working**, **Waiting on you** (what needs the
-  owner, and what is blocked or failed: both are his to act on), **Queued** and **Done today** (green checks). The tab's count is
-  the first three groups. A row's progress text is the kernel's own words for its state (`progressOf`: the question it asked, "Approval
+- **Delegated** is the tasks assigned to agents (`delegatedOf`), by the kernel's lane: **Working**, **Waiting on you** (only what
+  needs the owner: the kernel's `needs_you` lane), **Blocked** (what waits on another task or agent; each row reads "Blocked by
+  <id>"), **Queued** and **Done today** (green checks). The tab's count is every open group (Working, Waiting on you, Blocked,
+  Queued). A row's progress text is the kernel's own words for its state (`progressOf`: the question it asked, "Approval
   card ready", else `stateWords`); a task with no state row says so.
 - **A row** is Home's `DigestRow` in columns (`cols`): the task id, the section glyph, the source icon, the title, then the source
   name or an amber waiting line ("Priya is waiting for you · 3d", from Intake's `needs-response` title), the project chip, the agent

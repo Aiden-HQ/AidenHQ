@@ -1,4 +1,4 @@
-// Tasks › Mine and Delegated: one list of sections (New, Today, Upcoming, Later; Working, Waiting on you, Queued, Done today),
+// Tasks › Mine and Delegated: one list of sections (New, Today, Upcoming, Later; Working, Waiting on you, Blocked, Queued, Done today),
 // each row the board's one compact row (ui/DigestList.tsx) in columns. A click or Enter opens the slide-over drawer (ui/RowDrawer.tsx);
 // Done, Assign… (hand it to an agent: AssignPicker.tsx), Later and Dismiss lie over a row on hover. J/K move, 1-3 plan, X dismisses,
 // A assigns, Enter opens. Each tab also has a Board layout: the sections as columns (DelegatedBoard.tsx). The drawer reads the task
@@ -49,11 +49,11 @@ export interface TasksProps {
 const DELEGATED_ROWS = 10;
 const BOARD_ROWS = DELEGATED_ROWS;
 
-type Glyph = "new" | "today" | "upcoming" | "later" | "working" | "waiting" | "queued" | "done";
+type Glyph = "new" | "today" | "upcoming" | "later" | "working" | "waiting" | "blocked" | "queued" | "done";
 type Item = { card: Card; glyph: Glyph; group: string; mine: boolean };
 type Block = { id: string; name: string; glyph: Glyph; edge: string; count: number; note?: React.ReactNode; groups: { label?: string; items: Item[] }[]; /** Rows shown before "Show all N". */ limit?: number; cap?: number };
 
-const EDGE: Record<Glyph, string> = { new: "var(--triage)", today: "var(--today)", upcoming: "var(--tomorrow)", later: "var(--later)", working: "var(--working)", waiting: "var(--warn)", queued: "var(--later)", done: "var(--working)" };
+const EDGE: Record<Glyph, string> = { new: "var(--triage)", today: "var(--today)", upcoming: "var(--tomorrow)", later: "var(--later)", working: "var(--working)", waiting: "var(--warn)", blocked: "var(--urgent)", queued: "var(--later)", done: "var(--working)" };
 
 /** The status glyph of a section: the same drawing in a header, on a row and in the drawer. */
 export function SectionGlyph({ glyph }: { glyph: Glyph }) {
@@ -66,6 +66,7 @@ export function SectionGlyph({ glyph }: { glyph: Glyph }) {
       {glyph === "later" && <circle cx="8" cy="8" r="6.2" stroke={c} strokeWidth="1.6" strokeDasharray="1 3" strokeLinecap="round" />}
       {glyph === "working" && <><circle cx="8" cy="8" r="6.2" stroke={c} strokeOpacity=".3" strokeWidth="1.6" /><path d="M8 1.8a6.2 6.2 0 0 1 6.2 6.2" stroke={c} strokeWidth="1.8" strokeLinecap="round" /></>}
       {glyph === "waiting" && <><circle cx="8" cy="8" r="6.2" stroke={c} strokeWidth="1.6" /><path d="M8 4.6v3.8M8 10.6v.4" stroke={c} strokeWidth="1.7" strokeLinecap="round" /></>}
+      {glyph === "blocked" && <><circle cx="8" cy="8" r="6.2" stroke={c} strokeWidth="1.6" /><path d="M3.8 12.2 12.2 3.8" stroke={c} strokeWidth="1.7" strokeLinecap="round" /></>}
       {glyph === "queued" && <circle cx="8" cy="8" r="6.2" stroke={c} strokeWidth="1.6" strokeDasharray="2.2 2.2" />}
       {glyph === "done" && <><circle cx="8" cy="8" r="6.8" fill={c} /><path d="m5 8.3 2.2 2.2L11 6.2" stroke="var(--accent-text)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></>}
     </svg>
