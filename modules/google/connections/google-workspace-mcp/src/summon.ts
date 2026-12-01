@@ -1,12 +1,15 @@
-// The summon contract for an agent's email address (kernel/src/summon.ts; module.yaml `summon:`): POST /summon/context, /prepare, /reply and /react, with the connection's key.
+// The summon contract (kernel/src/summon.ts; module.yaml `summon:`): POST /summon/context, /prepare, /reply and /react, with the connection's key.
+// Two kinds of conversation: an agent's address (resource `<account>:<address>`, entry `gmail:<account>:<address>`) and the owner's own
+// mailbox (resource `<account>`, entry ""), where the owner's sent mail named a teammate (`cc Aria`) and the reply goes from the account,
+// signed by the kernel (spec 2026-11-28-agent-reach-design: the owner's own chats answer as the owner).
 //   context  the thread, oldest first, as the mail feed saw it (ids are event ids);
 //   prepare  resolves and FREEZES the reply from the anchor alone: anchor message, account, send-as-verified From and exact reply-all recipients, stored by the kernel in the reviewed record;
 //   reply    sends exactly that payload (never recipients from the call), once per `key`; a reply without a payload is refused;
 //   react    no-op.
 // A Cc added while a reply is in review never widens its audience: only the send-as check is read again at send time.
 import { z } from "zod";
-import { type Address, eventId, fromOwner, type Identities, isEmail, mailboxesIn, newWords, parseEntry, parseEventId, parseResource, personOf, type SendLedger, type Mailboxes } from "./reach.js";
-import { fromHeader, type GmailMessage, header, messageText, type FrozenMail } from "./workspace.js";
+import { type Address, eventId, fromOwner, type Identities, isEmail, mailboxesIn, ownWords, parseEntry, parseEventId, parseResource, personOf, type SendLedger, type Mailboxes } from "./reach.js";
+import { fromHeader, type GmailMessage, header, type FrozenMail } from "./workspace.js";
 
 export class SummonError extends Error { constructor(public status: number, message: string) { super(message); } }
 type Json = Record<string, unknown>;
@@ -21,9 +24,23 @@ const Frozen = z.object({
 }).strict();
 export type Frozen = z.infer<typeof Frozen>;
 
+/** A message's event id in a conversation, as the mail feed posts it. */
+const idIn = (account: string, message: string, address?: string) => (address ? eventId(account, message, address) : `${account}:${message}`);
+const parseIdIn = (id: string, address?: string): { account: string; message: string } | undefined => {
+  if (address) { const p = parseEventId(id); return p && p.address === address ? p : undefined; }
+  const [account, message, ...rest] = id.split(":");
+  return account && message && !rest.length ? { account, message } : undefined;
+};
+
 export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => Address[]; identities: Identities; ledger: SendLedger; link: (thread: string, account: string) => string }) {
-  const bind = (b: Json, entryRequired: boolean): { account: string; address: string; ws: NonNullable<ReturnType<Mailboxes["workspace"]>> } => {
+  /** The conversation a call names: an agent's address (`address`), or the owner's own mailbox (no `address`). */
+  const bind = (b: Json, entryRequired: boolean): { account: string; address?: string; ws: NonNullable<ReturnType<Mailboxes["workspace"]>> } => {
     const resource = str(b.resource), entry = str(b.entry);
+    if (resource && !entry && !resource.includes(":") && isEmail(resource.toLowerCase())) {
+      const mail = o.mail(), ws = mail?.workspace(resource);
+      if (!mail || !ws) throw new SummonError(409, `Google account ${resource} is not connected`);
+      return { account: resource, ws };
+    }
     const r = resource ? parseResource(resource) : undefined, e = entry ? parseEntry(entry) : undefined;
     // The resource alone names the conversation's account and address (context and react may come without the entry); an entry, when given, must agree.
     if (!r || (entryRequired && !e) || (entry && (!e || r.account !== e.account || r.address !== e.address))) throw new SummonError(400, "resource and entry must name the same account and address");
@@ -40,7 +57,7 @@ export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => 
     const { account, address, ws } = bind(b, false);
     const thread = str(b.thread);
     if (!thread) throw new SummonError(400, "thread is required");
-    const before = str(b.before) ? parseEventId(str(b.before)!) : undefined;
+    const before = str(b.before) ? parseIdIn(str(b.before)!, address) : undefined;
     const n = Math.min(Math.max(Number(b.n) || 10, 1), 50);
     // An unsent draft is the owner's private text: never part of the context.
     const all = (await ws.gmailThreadRaw(thread).catch((err) => { throw new SummonError(502, String((err as Error).message).slice(0, 200)); })).filter((m) => !(m.labelIds ?? []).includes("DRAFT"));
@@ -49,7 +66,7 @@ export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => 
     return {
       messages: kept.map((m) => {
         const who = personOf(header(m, "From"));
-        return { id: eventId(account, m.id, address), author: who.name ? `${who.name} <${who.address}>` : who.address, is_owner: fromOwner(m), text: newWords(messageText(m.payload)).slice(0, 4000), ts: m.internalDate ? new Date(Number(m.internalDate)).toISOString() : "" };
+        return { id: idIn(account, m.id, address), author: who.name ? `${who.name} <${who.address}>` : who.address, is_owner: fromOwner(m), text: ownWords(m.payload).slice(0, 4000), ts: m.internalDate ? new Date(Number(m.internalDate)).toISOString() : "" };
       }),
     };
   }
@@ -69,10 +86,11 @@ export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => 
   }
 
   async function prepare(b: Json) {
-    const { account, address, ws } = bind(b, true);
-    const text = str(b.text, BODY_MAX), anchorId = str(b.in_reply_to) ? parseEventId(str(b.in_reply_to)!) : undefined;
-    const as = b.reply_as === "owner" ? "owner" : "agent";
-    if (!text || !anchorId || anchorId.account !== account || anchorId.address !== address) throw new SummonError(400, "text and an in_reply_to message of this conversation are required");
+    const { account, address: conv, ws } = bind(b, true);
+    const text = str(b.text, BODY_MAX), anchorId = str(b.in_reply_to) ? parseIdIn(str(b.in_reply_to)!, conv) : undefined;
+    if (!text || !anchorId || anchorId.account !== account) throw new SummonError(400, "text and an in_reply_to message of this conversation are required");
+    const address = conv ?? account;
+    const as = conv && b.reply_as !== "owner" ? "agent" : "owner";
     const from = as === "owner" ? account : address;
     const who = await o.identities.check(account, from).catch((err) => { throw new SummonError(502, `send-as check: ${String((err as Error).message).slice(0, 200)}`); });
     if (!who.ok) throw new SummonError(409, `${account} cannot send as ${from}: add it as a verified "Send mail as" address in Gmail settings`);
@@ -84,7 +102,8 @@ export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => 
     const subject = /^re:/i.test(subject0) ? subject0 : `Re: ${subject0 || "(no subject)"}`;
     const msgId = header(m, "Message-ID") ?? "";
     const { to, cc } = recipients(m, new Set([address, account.toLowerCase(), from.toLowerCase()]));
-    if (!to.length && as === "agent" && fromOwner(m)) to.push(account.toLowerCase());
+    // The owner writing only to themselves gets the answer back.
+    if (!to.length && fromOwner(m)) to.push(account.toLowerCase());
     if (!to.length) throw new SummonError(422, "nobody to reply to");
     if (to.length + cc.length > MAX_RECIPIENTS) throw new SummonError(422, `more than ${MAX_RECIPIENTS} recipients`);
     const name = (as === "agent" ? who.name ?? str((b.agent as Json | undefined)?.name, 200) : who.name) ?? undefined;
@@ -101,8 +120,8 @@ export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => 
     if (!key) throw new SummonError(400, "key is required");
     if (!parsed.success) throw new SummonError(400, "reply needs the payload prepare froze");
     const p = parsed.data;
-    const { ws } = bind(b, true);
-    if (p.account !== parseResource(str(b.resource) ?? "")?.account || p.address !== parseResource(str(b.resource) ?? "")?.address) throw new SummonError(400, "the payload is for another conversation");
+    const { account, address: conv, ws } = bind(b, true);
+    if (p.account !== account || p.address !== (conv ?? account) || (!conv && p.as !== "owner")) throw new SummonError(400, "the payload is for another conversation");
     for (const a of [...p.to, ...p.cc]) if (!isEmail(a)) throw new SummonError(400, "the payload has an invalid recipient");
     const fromAddress = p.as === "owner" ? p.account : p.address;
     // The identity is checked again at send time; nothing else is read again.
@@ -111,7 +130,7 @@ export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => 
     const frozen: FrozenMail = { from: fromHeader(p.from_name, fromAddress), to: p.to, cc: p.cc, subject: p.subject, body: p.body, thread_id: p.thread_id, in_reply_to: p.in_reply_to, references: p.references };
     try {
       const sent = await o.ledger.run(`reply:${key}`, p.account, { send: (token) => ws.sendFrozen(frozen, token), find: (token, since) => ws.findSent(token, since) }, true);
-      return { id: eventId(p.account, sent.message_id, p.address) };
+      return { id: idIn(p.account, sent.message_id, conv) };
     } catch (err) {
       throw new SummonError(502, String((err as Error).message).slice(0, 200));
     }

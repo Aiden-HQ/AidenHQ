@@ -427,6 +427,56 @@ test("entry points: to_agent from a connector that can't attest is dropped; an u
   assert.equal(r.issues.size, 0);
 });
 
+test("entry points: the owner's mail to an agent's address gives that agent the ask once, and still summons another teammate it names", async () => {
+  const r = await rig();
+  // The feed posts two events for the owner's sent mail to Aria's address: hers (to_agent, entry) and the mailbox's own message,
+  // which names her address in `data.agent_address`.
+  (await r.reach("C9:1:aria", "cc Aria: book it for 8.", { resource: "C9", to_agent: "aria", entry: "slack:app:A1", from_owner: true, author: "U-ME" }));
+  (await r.ing("slack", { connection: "slack", resource: "C9", id: "C9:1", kind: "message", author: "U-ME", text: "cc Aria: book it for 8.", from_owner: true, data: { agent_address: ["aria"] } }));
+  r.tick(6000);
+  await r.summon.pump();
+  assert.deepEqual([...r.issues.values()].map((i) => i.assigneeAgentId), ["ag-aria"], "one task for Aria, not a second from the mailbox message");
+});
+
+test("entry points: the mailbox copy of the owner's mail to an agent's address summons nobody twice and never reaches Intake", async () => {
+  const r = await rig();
+  // The owner's sent mail to Aria's address arrives as her entry-point event and as the mailbox's message (data.agent_address names her).
+  (await r.reach("C10:1:aria", "cc Aria: book it", { resource: "C10", to_agent: "aria", entry: "slack:app:A1", from_owner: true, author: "U-ME" }));
+  (await r.ing("slack", { connection: "slack", resource: "C10", id: "C10:1", kind: "message", author: "U-ME", text: "cc Aria: book it", from_owner: true, data: { agent_address: ["aria"] } }));
+  r.tick(6000);
+  await r.summon.pump();
+  assert.deepEqual([...r.issues.values()].map((i) => i.assigneeAgentId), ["ag-aria"], "one task, from the address's own event");
+  assert.deepEqual(await r.queued(), [], "the mailbox copy never becomes a second Intake item");
+
+  // A teammate the words also name still gets the ask from the mailbox copy.
+  (await r.reach("C10:2:aria", "and cc Aiden: chase the invoice", { resource: "C10", to_agent: "aria", entry: "slack:app:A1", from_owner: true, author: "U-ME" }));
+  (await r.ing("slack", { connection: "slack", resource: "C10", id: "C10:2", kind: "message", author: "U-ME", text: "and cc Aiden: chase the invoice", from_owner: true, data: { agent_address: ["aria"] } }));
+  r.tick(6000);
+  await r.summon.pump();
+  assert.deepEqual([...r.issues.values()].map((i) => i.assigneeAgentId).sort(), ["ag-aria", "ag-cos"], "the other teammate named is summoned");
+});
+
+test("entry points: a new email's subject is on its task, and the owner's next words reach a teammate summoned by name there", async () => {
+  const r = await rig();
+  (await r.reach("C11:1", "cc Aria, please arrange this", { resource: "C11", to_agent: "aria", entry: "slack:app:A1", from_owner: true, author: "U-ME", data: { subject: "Dinner reservation for Friday" } }));
+  r.tick(6000);
+  await r.summon.pump();
+  const aria = [...r.issues.values()].find((i) => i.assigneeAgentId === "ag-aria")!;
+  assert.match(aria.description, /Subject: Dinner reservation for Friday/);
+
+  // The owner names Aiden in the mailbox conversation; then the next message goes to Aria's address (so it is her event and the
+  // mailbox copy, whose data.agent_address names her): Aiden still gets the owner's new words as a follow-up on his task.
+  (await r.ing("slack", { connection: "slack", resource: "C12", id: "C12:1", kind: "message", author: "U-ME", text: "cc Aiden: chase the invoice", from_owner: true }));
+  r.tick(6000);
+  await r.summon.pump();
+  const cos = [...r.issues.values()].find((i) => i.assigneeAgentId === "ag-cos")!;
+  assert.ok(cos);
+  (await r.ing("slack", { connection: "slack", resource: "C12", id: "C12:2", kind: "message", author: "U-ME", text: "and send it today", from_owner: true, data: { agent_address: ["aria"] } }));
+  r.tick(6000);
+  await r.summon.pump();
+  assert.ok(r.comments.some((c) => c.task === cos.id && /and send it today/.test(c.body)), "Aiden's task gets the owner's next words");
+});
+
 test("entry points: the reply carries the entry, reply_as and the source's prepared payload unchanged from the reviewed record", async () => {
   const r = await rig();
   (await r.reach("G1:1", "Can Aria find us a slot?", { resource: "thread-1", to_agent: "aria", entry: "gmail:me@x.com:aria@x.com" }));
