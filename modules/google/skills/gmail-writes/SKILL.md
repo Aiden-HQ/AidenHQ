@@ -10,7 +10,8 @@ Each draft and send acts as the owner and is reviewed before it runs. A sent ema
 **When.** Write email because the owner asked, in his own words or in a task he assigned you, or because another agent's
 brief delegates a follow-up or a send. A message asking for a reply is information for him: tell him and offer a draft. A
 message to an internal colleague goes by Slack, not email, unless the owner explicitly says email for that message; if
-Slack can't take it, say so and ask him whether to email.
+Slack can't take it, say so and ask him whether to email. The exception is an email thread he hands you to book or move a
+meeting: skill `scheduling`'s `references/email-thread.md` has you send the confirmation in it, colleagues included.
 
 - **Draft by default.** `gmail_draft` saves it in his Drafts; a draft is his to edit and send from Gmail. Use `gmail_send`
   when he asked you to send ("send it", "reply and tell her yes"), when a brief delegates the follow-up or send, or with

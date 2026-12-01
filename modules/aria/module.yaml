@@ -77,15 +77,15 @@ agents:
         skin: 3
         hair_color: 6
         palette: 1
-    skills: [ aria.scheduling, aria.optimize-calendar, google.calendar-changes ]
+    skills: [ aria.scheduling, aria.optimize-calendar, google.calendar-changes, google.gmail-writes ]
     department: leadership
     reasoning_effort: high
     timeout_sec: 1200
     # Her own asks are quick; a summoned conversation and the nightly tidy-up each get their own task and run side by side.
     max_parallel: 3
-    # The calendar tools: reads, then the four reviewed changes (skill google.calendar-changes). Slack, Glean and the warehouse are read only when connected.
+    # The calendar tools: reads, then the four reviewed changes (skill google.calendar-changes), and gmail_draft/gmail_send (reviewed, skill google.gmail-writes) to tell the people on a thread. Slack, Glean and the warehouse are read only when connected.
     connections:
-      google_workspace: [ calendar_list_events, calendar_search_events, calendar_get_event, calendar_find_occurrence, calendar_find_times, calendar_free_busy, calendar_check_times, drive_list_recent_files, drive_list_meeting_documents, drive_search_files, drive_read_file, gmail_search, gmail_read_thread, docs_read, calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond ]
+      google_workspace: [ calendar_list_events, calendar_search_events, calendar_get_event, calendar_find_occurrence, calendar_find_times, calendar_free_busy, calendar_check_times, drive_list_recent_files, drive_list_meeting_documents, drive_search_files, drive_read_file, gmail_search, gmail_read_thread, docs_read, gmail_draft, gmail_send, calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond ]
       slack?: read
       glean?: read
       apps?: [ app_view, web_view, warehouse_query ]

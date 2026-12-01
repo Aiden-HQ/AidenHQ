@@ -638,8 +638,10 @@ export class Workspace {
     let reply: { inReplyTo?: string; references?: string; subject?: string } = {};
     if (m.thread_id) {
       const t = await this.g.get<{ messages?: GmailMessage[] }>(`${GMAIL}/threads/${encodeURIComponent(m.thread_id)}`, { format: "metadata" });
-      const last = t.messages?.at(-1);
-      if (!last) throw new Error(`thread ${m.thread_id} has no messages`);
+      // A draft is text nobody received: a reply anchors on the last message that actually went out.
+      const sent = (t.messages ?? []).filter((x) => !(x.labelIds ?? []).includes("DRAFT"));
+      const last = sent.at(-1);
+      if (!last) throw new Error(`thread ${m.thread_id} has no message anyone received, so a reply can't be kept in it: send a new message instead`);
       const id = header(last, "Message-ID");
       reply = { inReplyTo: id, references: [header(last, "References"), id].filter(Boolean).join(" ") || undefined, subject: header(last, "Subject") };
     }
