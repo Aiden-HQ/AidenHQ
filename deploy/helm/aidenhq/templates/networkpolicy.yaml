@@ -1,6 +1,8 @@
 # Between the instance's own services (the module services' policies are the kernel's, scripts/kube-render.ts): every pod
 # of this instance reaches the core; the jobs namespace reaches the kernel's box port and nothing else; the ingress
 # namespace reaches the kernel's admin port and the board. Namespace default-deny, DNS and Internet egress are the platform's.
+{{- /* Job pods carry the instance label: only the namespace boundary keeps them to the box port, so it is required. */ -}}
+{{- if eq (required "jobs.namespace" .Values.jobs.namespace) .Release.Namespace }}{{ fail "jobs.namespace must be its own namespace, not the release's" }}{{ end }}
 {{- $self := dict "app.kubernetes.io/instance" .Release.Name }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

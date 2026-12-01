@@ -37,16 +37,29 @@ function eventsSoFar(file: string): number {
 
 export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), out = (s: string) => void process.stdout.write(s), signal, commitWaitMs = COMMIT_WAIT_MS }: { sleep?: (ms: number) => Promise<void>; out?: (s: string) => void; signal?: AbortSignal; commitWaitMs?: number } = {}): Promise<number> {
   const spec = JSON.parse(readFileSync(specFile, "utf8")) as FollowSpec;
+  // The API's blips (no answer, a timeout, a 5xx or 429) are waited out for a few minutes, never a run's end: a create retried
+  // after a lost answer meets its own Job (409 and its nonce, below).
+  const ask = async <T,>(method: string, path: string, body?: unknown): Promise<{ status: number; json: T }> => {
+    for (let n = 0; ; n++) {
+      try {
+        const r = await kube.request<T>(method, path, body);
+        if (r.status < 500 && r.status !== 429) return r;
+        if (n >= 30) return r;
+      } catch (e) { if (n >= 30) throw e; }
+      if (signal?.aborted) throw new Error("stopped");
+      await sleep(Math.min(10_000, 1000 * (n + 1)));
+    }
+  };
   const jobs = `/apis/batch/v1/namespaces/${spec.namespace}/jobs`, job = `${jobs}/${spec.name}`;
   const note = (s: string) => out(`# ${new Date().toISOString()} ${s}\n`);
   const gone = (why: string) => { note(`the attempt's Job is gone: ${why}`); writeFileSync(`${spec.log}.gone`, `${why}\n`); return 137; };
   let uid = spec.uid;
   if (!uid) {
-    const r = await kube.request<KubeObject>("POST", jobs, spec.manifest);
+    const r = await ask<KubeObject>("POST", jobs, spec.manifest);
     if (r.status === 201 || r.status === 200) uid = r.json.metadata.uid;
     else if (r.status === 409) {
       // A create whose answer was lost: ours only when it carries this attempt's nonce.
-      const g = await kube.request<KubeObject>("GET", job);
+      const g = await ask<KubeObject>("GET", job);
       if (g.status !== 200 || g.json.metadata.annotations?.["aidenhq.ai/run"] !== spec.nonce) return gone("another Job holds its name");
       uid = g.json.metadata.uid;
     } else throw new Error(`creating Job ${spec.name}: ${r.status} ${String((r.json as { message?: string })?.message ?? "").slice(0, 300)}`);
@@ -55,7 +68,7 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
     renameSync(`${specFile}.tmp`, specFile);
     note(`Job ${spec.name} created (${uid})`);
   } else {
-    const g = await kube.request<KubeObject>("GET", job);
+    const g = await ask<KubeObject>("GET", job);
     if (g.status === 404) return gone("deleted while no kernel followed it");
     if (g.status !== 200) throw new Error(`reading Job ${spec.name}: ${g.status}`);
     if (g.json.metadata.uid !== uid) return gone("its name now holds another Job");
@@ -76,12 +89,14 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
     have = n;
   };
   let lastTs = "";
+  /** RFC3339Nano as the kubelet writes it trims trailing zeros: padded to nine digits, a string compare is chronological. */
+  const stamp = (ts: string) => (/\.\d+Z$/.test(ts) ? ts.replace(/\.(\d+)Z$/, (_m, f: string) => `.${f.padEnd(9, "0")}Z`) : ts.replace(/Z$/, ".000000000Z"));
   const pods = `/api/v1/namespaces/${spec.namespace}/pods`;
   for (;;) {
     if (signal?.aborted) return 143;
-    const g = await kube.request<KubeObject & { status?: { conditions?: { type: string; status: string; reason?: string; message?: string }[] } }>("GET", job);
+    const g = await ask<KubeObject & { status?: { conditions?: { type: string; status: string; reason?: string; message?: string }[] } }>("GET", job);
     if (g.status === 404 || (g.status === 200 && g.json.metadata.uid !== uid)) return gone("deleted while it ran");
-    const list = await kube.request<{ items?: { metadata: { name: string }; status?: { phase?: string; containerStatuses?: { name: string; state?: { terminated?: { exitCode: number; reason?: string } } }[] } }[] }>("GET", `${pods}?labelSelector=${encodeURIComponent(`batch.kubernetes.io/controller-uid=${uid}`)}`);
+    const list = await ask<{ items?: { metadata: { name: string }; status?: { phase?: string; containerStatuses?: { name: string; state?: { terminated?: { exitCode: number; reason?: string } } }[] } }[] }>("GET", `${pods}?labelSelector=${encodeURIComponent(`batch.kubernetes.io/controller-uid=${uid}`)}`);
     const pod = list.json?.items?.[0];
     const ended = (p = pod) => p?.status?.containerStatuses?.find((c) => c.name === "main")?.state?.terminated;
     const failed = g.json.status?.conditions?.find((c) => c.type === "Failed" && c.status === "True");
@@ -96,7 +111,7 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
       try {
         const log = await kube.stream(`${pods}/${pod.metadata.name}/log?container=main&timestamps=true${follow ? "&follow=true" : ""}`);
         for await (const line of createInterface({ input: log, crlfDelay: Infinity })) {
-          const sp = line.indexOf(" "), ts = line.slice(0, sp), text = line.slice(sp + 1);
+          const sp = line.indexOf(" "), ts = stamp(line.slice(0, sp)), text = line.slice(sp + 1);
           if (text.startsWith(EV)) event(text.slice(EV.length));
           else if (ts > lastTs) out(`${text}\n`);
           if (ts > lastTs) lastTs = ts;
@@ -106,7 +121,7 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
     };
     const streamed = await read(true);
     if (signal?.aborted) return 143;
-    const after = await kube.request<{ status?: { phase?: string; containerStatuses?: { name: string; state?: { terminated?: { exitCode: number } } }[] } }>("GET", `${pods}/${pod.metadata.name}`);
+    const after = await ask<{ status?: { phase?: string; containerStatuses?: { name: string; state?: { terminated?: { exitCode: number } } }[] } }>("GET", `${pods}/${pod.metadata.name}`);
     const t = after.json?.status?.containerStatuses?.find((c) => c.name === "main")?.state?.terminated;
     if (!t) {
       if (after.status === 404) return gone("its pod was deleted");
