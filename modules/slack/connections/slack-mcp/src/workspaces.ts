@@ -92,9 +92,12 @@ export function workspacesFile(path: string, state?: StateOptions) {
         read: () => data.workspaces[team],
         write: async (t) => {
           if (t.team_id !== undefined && t.team_id !== team) throw new SignInError("Slack answered for another workspace; nothing changed");
-          const prev = data.workspaces[team];
-          if (!prev) throw new AuthError("that Slack workspace was disconnected");
-          await put(team, { ...prev, ...t, team_id: team, client_id: prev.client_id });
+          // Checked and applied inside the one queued change: a disconnect that committed meanwhile is never undone by a refresh.
+          await commit((cur) => {
+            const prev = cur.workspaces[team];
+            if (!prev) throw new AuthError("that Slack workspace was disconnected");
+            return { next: { ...cur, workspaces: { ...cur.workspaces, [team]: { ...prev, ...t, team_id: team, client_id: prev.client_id } } }, result: undefined };
+          });
         },
       };
     },
