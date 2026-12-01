@@ -397,7 +397,7 @@ process.stdin.on("data", (c) => (s += c)).on("end", async () => {
       const addr = dec(hex), port = parseInt(ph, 16);
       if (addr === "127.0.0.11" || (r.loopback === false && (addr.startsWith("127.") || addr === "0:0:0:0:0:0:0:1"))) continue;
       if (addr === "0.0.0.0" || addr === "0:0:0:0:0:0:0:0") for (const h of [...wild, ...(addr.includes(":") && r.loopback !== false ? ["::1"] : [])]) add(port, h, true);
-      else add(port, addr, true);
+      else if (r.loopback !== false || r.ips.includes(addr)) add(port, addr, true); // hosted: only the pod's own address
     }
   }
   const listening = new Set([...sockets.values()].map((x) => x.port));

@@ -292,6 +292,7 @@ function doorConfig(exposure: unknown, { publicIp, adminUrl, boardUrl }: Door = 
     signin = adminUrl || `https://${publicIp}:8446`;
   } else if ((exposure ?? "tailscale") === "tailscale" && /^https:\/\//.test(boardUrl ?? "") && adminUrl) signin = adminUrl;
   else return null;
+  if (moduleDoors.length > 1) fail(`modules ${moduleDoors.map((a) => a.name).join(", ")} each share a service with no host: the module door serves one (give the others a host)`);
   const hosts: Obj = {}, urls: Obj = {};
   for (const a of moduleDoors) {
     // The board's host name (cookies ignore ports; the gate keeps its session apart).

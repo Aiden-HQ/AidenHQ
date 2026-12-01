@@ -38,8 +38,14 @@ export function pickService(services: string[], want?: string): string {
 /** `docker compose … exec` argv: no TTY, npm's cache in /tmp (app rootfs is read-only). `timeout` runs inside the container and
  * kills the script's whole process group at the deadline (killing the docker CLI alone leaves the script running). */
 export function runArgv(service: string, script: string, timeoutMs: number): string[] {
-  if (!SERVICE.test(service) || !SCRIPT.test(script)) throw new Error("bad service or script name");
-  return ["exec", "-T", "-e", "npm_config_cache=/tmp/.npm", "-e", "npm_config_update_notifier=false", service, "timeout", "-k", "10", String(Math.ceil(timeoutMs / 1000)), "npm", "run", script];
+  if (!SERVICE.test(service)) throw new Error("bad service or script name");
+  const c = runCommand(script, timeoutMs);
+  return ["exec", "-T", ...c.env.flatMap((e) => ["-e", e]), service, ...c.argv];
+}
+/** The command and its env (`K=V`) both runtimes run: `docker compose exec`'s, or an exec in the app's pod (kube-runtime.ts). */
+export function runCommand(script: string, timeoutMs: number): { env: string[]; argv: string[] } {
+  if (!SCRIPT.test(script)) throw new Error("bad service or script name");
+  return { env: ["npm_config_cache=/tmp/.npm", "npm_config_update_notifier=false"], argv: ["timeout", "-k", "10", String(Math.ceil(timeoutMs / 1000)), "npm", "run", script] };
 }
 
 /** Only the app's owner (its agent key in the registry) may ask; never a role, never the incident path. */

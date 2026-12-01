@@ -139,7 +139,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     try {
       if (app.health.url) {
         // Hosted: every compose service name of the app is its pod's address (kube-runtime.ts).
-        const run = cfg.kube ? (async () => { const u = new URL(app.health.url!); u.hostname = await cfg.kube!.address(app); return local(PROBE, [u.href]); })() : exec(["run", "--rm", "--pull", "never", "--network", `app-${app.name}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "64m", cfg.healthImage, "node", "-e", PROBE, app.health.url]);
+        const run = cfg.kube ? (async () => { const u = new URL(app.health.url!); u.hostname = await cfg.kube!.address(app); return local(PROBE, [u.href, "manual"]); })() : exec(["run", "--rm", "--pull", "never", "--network", `app-${app.name}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "64m", cfg.healthImage, "node", "-e", PROBE, app.health.url]);
         const out = await run.then(
           (o) => (failures.delete(app.name), o),
           (e: any) => {

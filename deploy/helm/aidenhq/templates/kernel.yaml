@@ -63,6 +63,8 @@ spec:
             - { name: AIDENHQ_GATEWAY_CI_LISTEN, value: "" }
             - { name: AIDENHQ_KERNEL_ADMIN, value: "0.0.0.0:3120" }
             - { name: AIDENHQ_KERNEL_SIGNIN, value: "0.0.0.0:3129" }
+            # The gate reaches the sign-in listener at its Service name.
+            - { name: AIDENHQ_SIGNIN_HOSTS, value: "kernel:3129,127.0.0.1:3129,localhost:3129" }
             - { name: AIDENHQ_BOX_LISTEN, value: "0.0.0.0:8200" }
             - { name: AIDENHQ_ADMIN_HOSTS, value: "{{ .Values.domain }},kernel:3120,localhost:3120" }
             - { name: AIDENHQ_ADMIN_URL, value: "https://{{ .Values.domain }}" }

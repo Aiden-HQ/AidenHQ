@@ -166,4 +166,10 @@ test("an app door's code goes only to a name the doors file serves, never to one
   assert.equal(doorHost(g, "https://crm.acme.com"), "crm.acme.com");
   assert.equal(doorHost(g, "https://notes.acme.com"), undefined); // not served now
   assert.equal(doorHost(g, "https://board.acme.com"), undefined); // the board's own host
+  // Hosted: one label per app (apps.host); the same rule, and nothing that only resembles the pattern.
+  const h = { password: true, appHosts: [], door: { base: "aidenapp-acme-{app}.example.com", scheme: "https" as const, apps: ["crm"], reserved: [] } };
+  assert.equal(doorHost(h, "https://aidenapp-acme-crm.example.com"), "aidenapp-acme-crm.example.com");
+  assert.equal(doorHost(h, "https://aidenapp-acme-notes.example.com"), undefined);
+  assert.equal(doorHost(h, "https://aidenapp-acme-.example.com"), undefined);
+  assert.equal(doorSource(h), "https://aidenapp-acme-crm.example.com");
 });

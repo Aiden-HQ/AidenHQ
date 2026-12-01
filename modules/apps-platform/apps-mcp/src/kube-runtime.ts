@@ -17,7 +17,7 @@ import type { Kube, KubeObject } from "./kube.js";
 import { objectPath } from "./kube.js";
 import type { ComposeJson } from "./policy.js";
 import type { App } from "./registry.js";
-import { runArgv } from "./run.js";
+import { runCommand, SERVICE } from "./run.js";
 import type { Container, Runtime } from "./runtime.js";
 
 export interface KubeRuntimeOptions {
@@ -38,6 +38,8 @@ export interface KubeRuntimeOptions {
 const PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8", "240.0.0.0/4"];
 const LABEL = { managed: "aidenhq.ai/managed", app: "aidenhq.ai/app", sha: "aidenhq.ai/app-sha", oneShot: "aidenhq.ai/app-job" };
 const SERVICES = "aidenhq.ai/app-services"; // pod annotation: container name → compose service
+/** `docker compose config` doubles each literal `$` for compose's second parse, which Kubernetes never does. */
+const lit = (v: unknown) => String(v).replaceAll("$$", "$");
 const dns = (s: string, max = 63) => s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "");
 const mem = (v: unknown) => (/^\d+$/.test(String(v)) ? String(v) : String(v).replace(/^(\d+(?:\.\d+)?)([kmg])b?$/i, (_m, n, u) => `${n}${u.toUpperCase()}i`));
 const dur = (s: unknown) => { const m = /^(\d+(?:\.\d+)?)(ms|s|m)?$/.exec(String(s ?? "")); return m ? Math.max(1, Math.round(Number(m[1]) * (m[2] === "m" ? 60 : m[2] === "ms" ? 0.001 : 1))) : undefined; };
@@ -47,7 +49,8 @@ export const longRunning = (s: { restart?: unknown }) => ["always", "unless-stop
 const deploymentOf = (app: { name: string }) => `app-${app.name}`;
 export const serviceName = (app: { name: string }, service: string) => dns(`app-${app.name}-${service}-1`);
 
-export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit<KubeRuntimeOptions, "kube" | "sleep"> & { namespace: string; appPodIp?: string }) {
+/** `run`: this deploy's own suffix for its one-shot Jobs (a Job's pod template can't change, and a redeploy runs them again). */
+export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit<KubeRuntimeOptions, "kube" | "sleep"> & { namespace: string; appPodIp?: string; run?: string }) {
   const ns = o.namespace;
   const services = Object.entries<any>(compose.services ?? {}).filter(([, s]) => !(Array.isArray(s.profiles) && s.profiles.length));
   const nets = Object.values<any>(compose.networks ?? {}).map((n) => netLabel(String(n.name)));
@@ -95,13 +98,13 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
     }
     const user = /^(\d+)(?::(\d+))?$/.exec(String(s.user ?? ""));
     const test = s.healthcheck?.test as string[] | undefined;
-    const probe = test && test[0] !== "NONE" && !s.healthcheck?.disable ? { exec: { command: test[0] === "CMD-SHELL" ? ["sh", "-c", test[1]!] : test.slice(test[0] === "CMD" ? 1 : 0) }, periodSeconds: dur(s.healthcheck.interval) ?? 30, timeoutSeconds: dur(s.healthcheck.timeout) ?? 30, failureThreshold: Number(s.healthcheck.retries) || 3 } : undefined;
+    const probe = test && test[0] !== "NONE" && !s.healthcheck?.disable ? { exec: { command: (test[0] === "CMD-SHELL" ? ["sh", "-c", test[1]!] : test.slice(test[0] === "CMD" ? 1 : 0)).map(lit) }, periodSeconds: dur(s.healthcheck.interval) ?? 30, timeoutSeconds: dur(s.healthcheck.timeout) ?? 30, failureThreshold: Number(s.healthcheck.retries) || 3 } : undefined;
     return {
       name: names.get(n)!, image: String(s.image),
-      ...(s.entrypoint ? { command: s.entrypoint } : {}), ...(s.command ? { args: s.command } : {}),
+      ...(s.entrypoint ? { command: s.entrypoint.map(lit) } : {}), ...(s.command ? { args: s.command.map(lit) } : {}),
       ...(s.working_dir ? { workingDir: s.working_dir } : {}),
-      env: Object.entries<unknown>(s.environment ?? {}).map(([name, value]) => ({ name, value: String(value ?? "") })),
-      resources: { requests: { cpu: "50m", memory: "64Mi" }, limits: { memory: mem(s.mem_limit ?? "1g") } },
+      env: Object.entries<unknown>(s.environment ?? {}).map(([name, value]) => ({ name, value: lit(value ?? "") })),
+      resources: { requests: { cpu: "50m", memory: "64Mi" }, limits: { memory: mem(s.mem_limit ?? "1g"), ...(Number(s.cpus) > 0 ? { cpu: String(s.cpus) } : {}) } },
       securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"], ...(s.cap_add?.length ? { add: s.cap_add } : {}) }, ...(s.read_only ? { readOnlyRootFilesystem: true } : {}), ...(user ? { runAsUser: Number(user[1]), ...(user[2] ? { runAsGroup: Number(user[2]) } : {}) } : {}) },
       ...(probe ? { readinessProbe: probe } : {}),
       volumeMounts: mounts,
@@ -135,7 +138,7 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
   // One-shot services start once the app's pod has an address, which their compose service names resolve to.
   if (o.appPodIp !== undefined || !long.length) for (const [n, s] of once) {
     const t = pod([[n, s]], o.appPodIp ? [{ ip: o.appPodIp, hostnames }] : []);
-    out.push({ apiVersion: "batch/v1", kind: "Job", metadata: { name: dns(`app-${app.name}-${n}-${sha.slice(0, 8)}`), namespace: ns, labels: { ...labels, [LABEL.oneShot]: "1" } }, spec: { backoffLimit: 0, ttlSecondsAfterFinished: 86400, template: { metadata: { ...t.metadata, labels: { ...t.metadata.labels, [LABEL.oneShot]: "1" } }, spec: { ...t.spec, restartPolicy: "Never" } } } });
+    out.push({ apiVersion: "batch/v1", kind: "Job", metadata: { name: dns(`app-${app.name}-${n}-${sha.slice(0, 8)}-${o.run ?? ""}`), namespace: ns, labels: { ...labels, [LABEL.oneShot]: "1" } }, spec: { backoffLimit: 0, ttlSecondsAfterFinished: 86400, template: { metadata: { ...t.metadata, labels: { ...t.metadata.labels, [LABEL.oneShot]: "1" } }, spec: { ...t.spec, restartPolicy: "Never" } } } });
   }
   const peers = [{ matchLabels: { [LABEL.app]: app.name } }, ...["gate", "apps-mcp"].map((c) => ({ matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": c } })), ...nets.map((l) => ({ matchLabels: { [l]: "1" } }))];
   if (o.cilium) out.push({
@@ -194,11 +197,17 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
         let ip: string | undefined;
         for (let i = 0; i < 60 && !ip; i++) { ip = await podOf(app, sha).then((p) => p.status?.podIP as string | undefined, () => undefined); if (!ip) await sleep(2000); }
         if (!ip) throw new Error(`${app.name}: its pod got no address, so its one-shot services can't start`);
-        const jobs = kubeObjects(app, compose, sha, { ...opts, appPodIp: ip }).objects.filter((x) => x.kind === "Job");
+        const jobs = kubeObjects(app, compose, sha, { ...opts, appPodIp: ip, run: Date.now().toString(36) }).objects.filter((x) => x.kind === "Job");
         for (const j of jobs) await kube.apply(j);
         all = [...all, ...jobs];
       }
       await removeAll(app, new Set(all.map((x) => `${x.kind}/${x.metadata.name}`)));
+      // Until only this revision's pod is left (Recreate): the health wait then never takes the old pod as its baseline.
+      for (let i = 0; i < 60 && first.objects.some((x) => x.kind === "Deployment"); i++) {
+        const pods = (await list("Pod", { [LABEL.app]: app.name })).items.filter((p) => !p.metadata.labels?.[LABEL.oneShot]);
+        if (pods.length && pods.every((p) => live(p) && p.metadata.labels?.[LABEL.sha] === sha)) break;
+        await sleep(2000);
+      }
     },
     async down(app, { purge = false } = {}) {
       await removeAll(app);
@@ -222,7 +231,8 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
     },
     async containers(app) {
       const out: Container[] = [];
-      for (const p of (await list("Pod", { [LABEL.app]: app.name })).items.filter(live)) {
+      // A one-shot service that finished cleanly is done, not down (compose's `up` leaves it the same way).
+      for (const p of (await list("Pod", { [LABEL.app]: app.name })).items.filter((x) => live(x) && !(x.metadata.labels?.[LABEL.oneShot] && x.status?.phase === "Succeeded"))) {
         const map = services(p);
         const probed = new Set((p.spec?.containers ?? []).filter((c: any) => c.readinessProbe).map((c: any) => c.name));
         for (const c of p.status?.containerStatuses ?? []) {
@@ -242,12 +252,10 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
     },
     stats: async () => undefined,
     async run(app, service, script, timeoutMs, sha) {
-      // The same command `docker compose exec` runs (run.ts runArgv): its -e pairs, then the argv after the service.
-      const a = runArgv(service, script, timeoutMs);
-      const at = a.lastIndexOf(service);
-      const env = a.slice(0, at).filter((_x, i, all) => all[i - 1] === "-e");
+      if (!SERVICE.test(service)) throw new Error("bad service or script name");
+      const c = runCommand(script, timeoutMs); // the command `docker compose exec` runs (run.ts)
       const p = await podOf(app, sha);
-      return execOrThrow(p, containerFor(p, service), ["env", ...env, ...a.slice(at + 1)], { timeoutMs: timeoutMs + 30_000 });
+      return execOrThrow(p, containerFor(p, service), ["env", ...c.env, ...c.argv], { timeoutMs: timeoutMs + 30_000 });
     },
     apps: async () => [...new Set((await list("Deployment", { [LABEL.managed]: "apps" })).items.map((d) => String(d.metadata.labels?.[LABEL.app] ?? "")).filter(Boolean))],
     async execIn(t, argv, opt = {}) {
