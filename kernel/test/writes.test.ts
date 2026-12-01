@@ -643,6 +643,24 @@ test("a send rule holds a record queued before the signing upgrade: it is never 
   await until(() => k.records.get(p.approval).state === "done");
 });
 
+test("a conn.tool send queued before the signing upgrade is held, not crashed: the agent asks again for a fresh signed review", async (t) => {
+  const { k, review, moduleCalls, tool, pending } = await twin(t, { signed: true });
+  const sig = "Sent by Ada from [AidenHQ](https://aidenhq.ai)";
+  // A conn.tool record as the version before this one filed it: an agent's note_drop, its stored text unsigned.
+  const card = { sentence: "s", changes: "c", reads: "r", cost: "c", details: "d" };
+  const old = k.records.file({ kind: "conn.tool", module: "twin", args: { connection: "twin", tool: "note_drop", arguments: { id: 7, text: "Done." } }, targets: {}, executor: { module: "twin" } as never, policy: "", tier: 1, card, requester: { agent: "ag-ada", key: "ada", name: "Ada", roles: [], kind: "run", task: "TASK-1" }, task: "TASK-1", state: "review" });
+  await review(old.id, { decision: "approve", reason: "ok", model: "~acme/model-a" }, { tier: 1 });
+  await until(() => k.records.get(old.id).state === "failed");
+  // Nothing reached the module: the untouched (unsigned) record did not run, and it never threw a second file with no kind.
+  assert.deepEqual(moduleCalls(), []);
+  assert.match(k.records.get(old.id).outcome.text, /queued before sends were signed/);
+  assert.match(k.records.get(old.id).outcome.text, /Ask again/);
+  // The agent asks again: the kernel signs the new call before filing it.
+  const p = await pending(await tool("note_drop", { id: 7, text: "Done." }));
+  const again = k.records.get(p.approval)!;
+  assert.equal((again.args as { arguments: { text: string } }).arguments.text, `Done.\n\n${sig}`);
+});
+
 test("satisfied posts its evidence and files no card", async (t) => {
   const { k, fx, tool } = await twin(t, { satisfied: "the note is already there" });
   assert.match(await text(await tool("post_note", { note: "hi" })), /Nothing to do: the note is already there/);

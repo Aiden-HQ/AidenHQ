@@ -18,7 +18,7 @@ import type { Connection, Identity } from "./identity.ts";
 import type { Resolver } from "./net.ts";
 import { UPDATER, canonical, isUpdater, digestOf, type Card, type Rec, type Records, type Requester } from "./records.ts";
 import type { Reviews } from "./reviews.ts";
-import { LOCAL_ORG, repoKey, type Repos } from "./kinds.ts";
+import { LOCAL_ORG, repoKey, SUMMON_REPLY, type Repos } from "./kinds.ts";
 import { openRefusals, markRefusal } from "./refusals.ts";
 import { CODEHOST, CODEHOSTS, routeKind } from "./codehost.ts";
 import { SECURITY_PRS_OFF } from "./security-prs.ts";
@@ -500,24 +500,36 @@ export function createWrites({ records, registry, connections, secret, resolver,
   }
 
   /**
-   * A record queued before the agent-signing upgrade whose message text was never signed: signing kinds and a connection's
-   * `tools.signed` sending tools, an agent's call only. Its stored args are exactly what an approval decided on, so it is never
-   * rewritten under that approval (or sent unsigned): the caller files the signed text again for a fresh review. Undefined when the
-   * text is already signed, nothing here signs, or the caller isn't an agent.
+   * A record queued before the agent-signing upgrade whose message text was never signed: a write kind's `signs` argument, a
+   * connection's `tools.signed` sending tool, or a summoned reply's `text` (summon.ts signs it in its plan). An agent's call only.
+   * Its stored args are exactly what an approval decided on, so it is never rewritten under that approval (or sent unsigned):
+   * the caller files the signed text again for a fresh review. Undefined when the text is already signed, nothing here signs, or
+   * the caller isn't an agent.
    */
-  function unsignedText(r: Rec, k: Kind | undefined): { field: string; args: unknown } | undefined {
+  function unsignedText(r: Rec, k: Kind | undefined): { field: string; args: unknown; kind?: Kind } | undefined {
     if (!sign || r.requester?.kind !== "run") return undefined;
     const a = r.args as Record<string, unknown> | undefined;
     if (!a || typeof a !== "object" || Array.isArray(a)) return undefined;
     const connTool = r.kind === CONN_TOOL;
     const tool = String(a.tool ?? "");
     const field = k?.signs ?? (connTool ? conn(String(a.connection ?? ""))?.tools.signed?.[tool] : undefined);
+    // A kind or native kind refiles through its own plan (registry() has its declaration); conn.tool has none and refiles only by a fresh call.
+    const kind = !connTool ? registry()[r.kind] : undefined;
+    // A summoned reply (conversation.reply) queued before this release can't be counted on to hold a signature (the old plan left
+    // one out when it posted as the agent). It is kept out of the sender the same way: summon.plan signs its stored text and the
+    // record is filed again for a fresh review (its conversation and frozen payload are re-read at that plan, which is where the
+    // signature depends on posting as the owner or as the agent).
+    if (r.kind === SUMMON_REPLY) {
+      const text = typeof a.text === "string" ? a.text : "";
+      if (!text.trim() || sign({ key: r.requester.key ?? "", name: r.requester.name ?? "" }, text) === text) return undefined;
+      return { field: "text", args: a };
+    }
     const box = connTool ? (a.arguments as Record<string, unknown> | undefined) : a;
     const text = box && typeof box[field ?? ""] === "string" ? box[field!] as string : undefined;
     if (!field || !text || !text.trim()) return undefined;
     const sig = sign({ key: r.requester.key ?? "", name: r.requester.name ?? "" }, text);
     if (sig === text) return undefined;
-    return { field, args: connTool ? { ...a, arguments: { ...(a.arguments as object), [field]: sig } } : { ...a, [field]: sig } };
+    return { field, kind, args: connTool ? { ...a, arguments: { ...(a.arguments as object), [field]: sig } } : { ...a, [field]: sig } };
   }
 
   /** A failure that a later try may not have: a 5xx, a timeout, an executor or control plane that didn't answer. */
@@ -597,10 +609,12 @@ export function createWrites({ records, registry, connections, secret, resolver,
       // so it is never rewritten under it, nor sent unsigned). It gets its own fresh review, signed, and this record stops here.
       const unsigned = unsignedText(r, k);
       if (unsigned) {
-        const next = await file(r.kind, k!, r.requester, unsigned.args, r.task, undefined, r.identifier ?? undefined).catch((e: Error) => e);
-        const said = next instanceof Error ? `It was not filed again (${next.message.slice(0, 200)}): ask again.` : `Filed again as approval ${next.id}, signed, for review.`;
+        const next = unsigned.kind ? await file(r.kind, unsigned.kind, r.requester, unsigned.args, r.task, undefined, r.identifier ?? undefined).catch((e: Error) => e) : undefined;
+        const said = next instanceof Error ? `It was not filed again (${next.message.slice(0, 200)}): ask again.`
+          : next ? `Filed again as approval ${next.id}, signed, for review.`
+          : "Ask again: your new call is signed and reviewed afresh.";
         records.finish(id, false, `Not run: its ${unsigned.field} was queued before sends were signed, so it is reviewed again signed. ${said}`);
-        if (!(next instanceof Error) && next.state === "claimed") await execute(next, k!);
+        if (next && !(next instanceof Error) && unsigned.kind && next.state === "claimed") await execute(next, unsigned.kind);
         return void onTask.notify(r.task, `**Not run: unsigned** (approval ${id}, ${r.kind}): it was queued before agent sends were signed, so it did not go out as it was. ${said}\n\n${MARKER}`);
       }
       // An owner-only kind is never filed again on its own: only the owner's save files one.

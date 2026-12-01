@@ -530,6 +530,7 @@ export const REMOVED_SETTINGS: Record<string, string> = {
   history_days: "a fixed 365 days",
   monitoring_retention: "a fixed 30 days (a Prometheus volume kept longer than 30 days loses the blocks past 30 days on its next start: raise the flag in modules/monitoring/module.yaml first if that history matters)",
   ci_review_models: "a fixed model list (the review model is `ci_review_model`)",
+  summon_signature: "renamed to `agent_signature`: rename the key in instance.yaml (the value carries over; nothing is read from the old key)",
 };
 /** Fails on a removed setting the instance still sets; a key an enabled module declares is that module's, not the retired one. */
 function removedSettings(instance: Obj, declared: [string, Obj][]) {
