@@ -100,7 +100,7 @@ export function kubeClient({ base = process.env.AIDENHQ_KUBE_API || `https://${p
   };
 }
 
-const PLURAL: Record<string, string> = { Deployment: "deployments", StatefulSet: "statefulsets", Service: "services", PersistentVolumeClaim: "persistentvolumeclaims", ConfigMap: "configmaps", Secret: "secrets", NetworkPolicy: "networkpolicies", Job: "jobs", CronJob: "cronjobs", ServiceAccount: "serviceaccounts" };
+const PLURAL: Record<string, string> = { Deployment: "deployments", StatefulSet: "statefulsets", Service: "services", PersistentVolumeClaim: "persistentvolumeclaims", ConfigMap: "configmaps", Secret: "secrets", NetworkPolicy: "networkpolicies", CiliumNetworkPolicy: "ciliumnetworkpolicies", Job: "jobs", CronJob: "cronjobs", ServiceAccount: "serviceaccounts" };
 /** The REST path of a namespaced object (or its collection, without a name). */
 export function objectPath(o: { apiVersion: string; kind: string; metadata: { name?: string; namespace?: string } }, named = true) {
   const plural = PLURAL[o.kind];

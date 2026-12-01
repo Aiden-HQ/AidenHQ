@@ -75,7 +75,7 @@ async function buildImages(instance: string): Promise<Record<string, string>> {
   await ensureLocalImages(plan, { instanceDir, commit: instance, workDir: join(env("AIDENHQ_VOLUME", "/data"), "work"), store, call: noBox, docker: noBox, remote: remoteBuilder(env), log: (...a) => console.log(...a) });
   return Object.fromEntries(plan.builds.map((b) => [b.tag, imageOf(store, b.tag)!]));
 }
-const MANAGED_KINDS = [["apps/v1", "Deployment"], ["v1", "Service"], ["networking.k8s.io/v1", "NetworkPolicy"]] as const;
+const MANAGED_KINDS = [["apps/v1", "Deployment"], ["v1", "Service"], ["cilium.io/v2", "CiliumNetworkPolicy"]] as const;
 async function applyAll(kube: Kube, objects: KubeObject[]) {
   for (const o of objects) await kube.apply(o);
   const keep = new Set(objects.map((o) => `${o.kind}/${o.metadata.name}`));

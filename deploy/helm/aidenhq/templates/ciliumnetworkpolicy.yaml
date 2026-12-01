@@ -1,0 +1,123 @@
+# The instance's one namespace holds its services, its agent-built apps and its agent and check Jobs; Cilium (the cluster's
+# dataplane) isolates them. Everything is denied in and out except DNS, then each edge compose has is allowed back:
+#   - every service of the instance (label app.kubernetes.io/instance) reaches the core (kernel, Paperclip, the board,
+#     apps-mcp); the kernel and the gate reach every service; module services share their compose networks
+#     (scripts/kube-render.ts) and apps theirs (apps-mcp kube-runtime.ts), each with a policy of its own;
+#   - the platform's ingress namespace reaches the gate (8080) and slack-live (8089) only;
+#   - a job pod (label aidenhq.ai/jobs-of) reaches the kernel's box port (8200) and the public Internet, nothing else: no other
+#     pod here, no other namespace, no private address;
+#   - services reach the public Internet and pods in this namespace (each target's own policy decides); the kernel and apps-mcp
+#     also the Kubernetes API, the kernel the GKE metadata server (Workload Identity, for its builds).
+{{- define "aidenhq.internet" -}}
+- toCIDRSet:
+    - cidr: 0.0.0.0/0
+      except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8, 240.0.0.0/4]
+{{- end }}
+{{- $self := dict "app.kubernetes.io/instance" .Release.Name }}
+{{- $jobs := dict "aidenhq.ai/jobs-of" .Release.Name }}
+{{- $ingress := dict }}{{ range $k, $v := .Values.ingress.namespaceSelector }}{{ $_ := set $ingress (printf "k8s:io.cilium.k8s.namespace.labels.%s" $k) $v }}{{ end }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aidenhq-default
+  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+spec:
+  endpointSelector: {}
+  ingress:
+    - {}
+  egress:
+    - toEndpoints:
+        - matchLabels: { "k8s:io.kubernetes.pod.namespace": kube-system, "k8s:k8s-app": kube-dns }
+      toPorts:
+        - ports: [{ port: "53", protocol: ANY }]
+          rules: { dns: [{ matchPattern: "*" }] }
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aidenhq-services
+  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+spec:
+  endpointSelector: { matchLabels: {{ $self | toJson }} }
+  ingress:
+    - fromEndpoints:
+        - matchLabels: {{ merge (dict "app.kubernetes.io/component" "kernel") $self | toJson }}
+        - matchLabels: {{ merge (dict "app.kubernetes.io/component" "gate") $self | toJson }}
+  egress:
+    - toEndpoints: [{}]
+    {{- include "aidenhq.internet" . | nindent 4 }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aidenhq-core
+  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels: {{ $self | toJson }}
+    matchExpressions: [{ key: app.kubernetes.io/component, operator: In, values: [kernel, paperclip, board, apps-mcp] }]
+  ingress:
+    - fromEndpoints: [{ matchLabels: {{ $self | toJson }} }]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aidenhq-jobs
+  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+spec:
+  endpointSelector: { matchLabels: {{ $jobs | toJson }} }
+  egress:
+    - toEndpoints: [{ matchLabels: {{ merge (dict "app.kubernetes.io/component" "kernel") $self | toJson }} }]
+      toPorts: [{ ports: [{ port: "8200", protocol: TCP }] }]
+    {{- include "aidenhq.internet" . | nindent 4 }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aidenhq-kernel-box
+  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+spec:
+  endpointSelector: { matchLabels: {{ merge (dict "app.kubernetes.io/component" "kernel") $self | toJson }} }
+  ingress:
+    - fromEndpoints: [{ matchLabels: {{ $jobs | toJson }} }]
+      toPorts: [{ ports: [{ port: "8200", protocol: TCP }] }]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aidenhq-api
+  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels: {{ $self | toJson }}
+    matchExpressions: [{ key: app.kubernetes.io/component, operator: In, values: [kernel, apps-mcp] }]
+  egress:
+    - toEntities: [kube-apiserver]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aidenhq-metadata
+  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+spec:
+  endpointSelector: { matchLabels: {{ merge (dict "app.kubernetes.io/component" "kernel") $self | toJson }} }
+  egress:
+    - toCIDR: [169.254.169.254/32]
+      toPorts: [{ ports: [{ port: "80", protocol: TCP }] }]
+    - toCIDR: [169.254.169.252/32]
+      toPorts: [{ ports: [{ port: "988", protocol: TCP }] }]
+{{- with $ingress }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aidenhq-ingress
+  labels: {{- include "aidenhq.labels" (list $ "gate") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels: {{ $self | toJson }}
+    matchExpressions: [{ key: app.kubernetes.io/component, operator: In, values: [gate, slack-live] }]
+  ingress:
+    - fromEndpoints: [{ matchLabels: {{ . | toJson }} }]
+      toPorts: [{ ports: [{ port: "8080", protocol: TCP }, { port: "8089", protocol: TCP }] }]
+{{- end }}

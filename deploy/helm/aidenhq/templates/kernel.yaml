@@ -25,9 +25,9 @@ spec:
             - { name: AIDENHQ_RUNTIME, value: kubernetes }
             - { name: AIDENHQ_NAMESPACE, value: {{ .Release.Namespace | quote }} }
             - { name: AIDENHQ_INSTANCE, value: {{ .Release.Name | quote }} }
-            - { name: AIDENHQ_JOBS_NAMESPACE, value: {{ .Values.jobs.namespace | quote }} }
             - { name: AIDENHQ_JOBS_RUNTIME_CLASS, value: {{ .Values.jobs.runtimeClassName | quote }} }
-            - { name: AIDENHQ_JOBS_NODE_SELECTOR, value: {{ .Values.jobs.nodeSelector | toJson | quote }} }
+            - { name: AIDENHQ_JOBS_NODE_SELECTOR, value: {{ merge (dict) .Values.jobs.nodeSelector (ternary (dict "cloud.google.com/compute-class" .Values.jobs.computeClass) (dict) (ne .Values.jobs.computeClass "")) | toJson | quote }} }
+            - { name: AIDENHQ_APPS_HOST, value: {{ .Values.apps.host | quote }} }
             - { name: AIDENHQ_JOBS_TOLERATIONS, value: {{ .Values.jobs.tolerations | toJson | quote }} }
             - { name: AIDENHQ_KUBE_LABELS, value: {{ .Values.extraLabels | toJson | quote }} }
             - { name: AIDENHQ_IMAGES, value: {{ .Values.images | toJson | quote }} }

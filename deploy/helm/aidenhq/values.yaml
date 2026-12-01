@@ -28,10 +28,12 @@ secrets:
   stateModules: []
 # true: the kernel starts paused (AIDENHQ_PAUSED); the core keeps running.
 paused: false
+# Agent and check Jobs run in this release's namespace, under their own labels (aidenhq.ai/job), held by the network policy
+# to the kernel's box port, DNS and the public Internet.
 jobs:
-  # Where agent and check Jobs run (made outside the chart, like this namespace).
-  namespace: ""
   runtimeClassName: gvisor
+  # The sandboxed GKE ComputeClass job pods ask for (node selector cloud.google.com/compute-class); empty: none.
+  computeClass: ""
   nodeSelector: {}
   tolerations: []
   # The crew image (computer-engineer's digest), for preloading on the job nodes.
@@ -40,11 +42,15 @@ jobs:
 bootstrap:
   settings:
     quiet_start: "on"
-    exposure: local
+    exposure: gateway
 extraLabels: {}
-# The namespace the ingress gateway runs in: it alone reaches the kernel's admin port.
+# The namespace the platform's ingress (an HTTPRoute's gateway) runs in: it alone reaches the gate (8080) and slack-live (8089).
 ingress:
   namespaceSelector: {}
+# Agent-built apps' doors: one host per app, `{app}` in it (e.g. aidenapp-<handle>-{app}.example.tools); empty: no app doors.
+# The platform routes each such host to gate:http.
+apps:
+  host: ""
 storage:
   className: ""
   size: 50Gi

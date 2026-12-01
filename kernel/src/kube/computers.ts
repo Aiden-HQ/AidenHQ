@@ -51,7 +51,7 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
     writeRegistry(runsDir, name, { roots, envFile, committed });
     const nonce = randomBytes(8).toString("hex");
     const manifest = jobManifest({ name, kind, box, nonce, image: img, argv, cwd, deadlineS, filesUrl: `${cluster.boxUrl}/v1/jobtools/files`, filesToken: filesToken(name, deadlineS), home, ...(clones?.length ? { clones } : {}), ...(eventsIn ? { events: eventsIn } : {}), mounts: [...roots.map((r) => ({ path: r.at, ...(r.ro ? { ro: true } : {}) })), { path: "/opt/aidenhq/npm-cache" }], resources }, cluster);
-    const spec: FollowSpec = { name, namespace: cluster.jobsNamespace, nonce, manifest, log: logPath, committed, ...(events ? { events } : {}), ...(api ? { api } : {}) };
+    const spec: FollowSpec = { name, namespace: cluster.namespace, nonce, manifest, log: logPath, committed, ...(events ? { events } : {}), ...(api ? { api } : {}) };
     writeFileSync(`${logPath}.kube.json`, JSON.stringify(spec), { mode: 0o600 });
     return [process.execPath, FOLLOW, `${logPath}.kube.json`];
   }
@@ -64,9 +64,9 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
   }
 
   async function release(container: string) {
-    const list = await kube.request<{ items?: { metadata: { name: string; uid: string } }[] }>("GET", `/apis/batch/v1/namespaces/${cluster.jobsNamespace}/jobs?labelSelector=${encodeURIComponent(`aidenhq.ai/box=${container}`)}`);
+    const list = await kube.request<{ items?: { metadata: { name: string; uid: string } }[] }>("GET", `/apis/batch/v1/namespaces/${cluster.namespace}/jobs?labelSelector=${encodeURIComponent(`aidenhq.ai/box=${container}`)}`);
     if (list.status !== 200) throw fail(list.status >= 500 ? 503 : list.status, `listing ${container}'s Jobs: ${list.status}`);
-    for (const j of list.json.items ?? []) await kube.remove(`/apis/batch/v1/namespaces/${cluster.jobsNamespace}/jobs/${j.metadata.name}`, { uid: j.metadata.uid });
+    for (const j of list.json.items ?? []) await kube.remove(`/apis/batch/v1/namespaces/${cluster.namespace}/jobs/${j.metadata.name}`, { uid: j.metadata.uid });
     // Every attempt's files access ends with the box, whether or not its Job is still there (a stop may have deleted it first).
     const mine = (n: string) => n === container || n.startsWith(`${container}-`);
     for (const f of existsSync(runsDir) ? readdirSync(runsDir) : []) if (/\.(json|committed)$/.test(f) && mine(f.replace(/\.(json|committed)$/, ""))) rmSync(join(runsDir, f), { force: true });

@@ -1148,7 +1148,7 @@ for (const addr of env("AIDENHQ_GATEWAY_LISTEN", "127.0.0.1:8201,10.231.0.1:8201
 // Hosted: the code host reads job bundles here (kube/files.ts serveBundle).
 const backplaneHandler: http.RequestListener = (req, res) => void backplane(req, res);
 listen(backplaneAddr, false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : hosted ? void hosted.files.serveBundle(req, res).then((hit) => { if (!hit) backplaneHandler(req, res); }) : backplaneHandler(req, res)));
-// Hosted: what a job pod reaches (kube/box.ts), on the port the NetworkPolicy opens to the jobs namespace.
+// Hosted: what a job pod reaches (kube/box.ts), on the one port the chart's network policy opens to job pods.
 // Hosted: the launcher the Claude adapter asks to start its box (AIDENHQ_LAUNCHER_URL, the chart points it here) is this process, on loopback.
 if (hosted) listen("127.0.0.1:8199", false, (req, res) => void (req.method === "POST" && req.url === "/claude/start" ? hosted.computers.call("/claude/start", {}).then((j) => [200, j] as const, (e: Error & { status?: number }) => [e.status ?? 500, { error: e.message }] as const) : Promise.resolve([404, { error: "not found" }] as const)).then(([code, j]) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(j))));
 if (hosted) listen(env("AIDENHQ_BOX_LISTEN", "0.0.0.0:8200"), false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : boxListener({ gateway: (q, r) => gw.handle(q, r, { ci: false }), backplane: backplaneHandler, files: hosted.files })(req, res)));

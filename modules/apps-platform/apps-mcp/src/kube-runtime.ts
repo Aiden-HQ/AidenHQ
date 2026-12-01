@@ -5,8 +5,9 @@
 // names pointed at the app pod. A Service named like the compose container (`app-<name>-<service>-1`) carries each service's
 // published and exposed ports: the gate's door and the warehouse's address. Named volumes, the read-only binds inside the
 // checkout and the app's secret files are subPaths of the instance's one volume (so the pod runs on the kernel's node); the
-// identity keys come from the kernel's runtime Secret. A NetworkPolicy admits the app's own pods, the gate, apps-mcp and the
-// pods that share one of its networks; an app without `internet` gets an egress policy to just those and DNS.
+// identity keys come from the kernel's runtime Secret. Its CiliumNetworkPolicy (the chart denies everything else) admits the
+// app's own pods, the gate, apps-mcp and the pods sharing one of its networks, and lets it reach those and, with `internet`,
+// the public Internet (never a private address or another namespace).
 import { execFile } from "node:child_process";
 import { mkdirSync, chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,12 +32,14 @@ export interface KubeRuntimeOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
+/** Never reached from an app: private, cluster and link-local ranges (the chart's policy keeps the same list). */
+const PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8", "240.0.0.0/4"];
 const LABEL = { managed: "aidenhq.ai/managed", app: "aidenhq.ai/app", sha: "aidenhq.ai/app-sha", oneShot: "aidenhq.ai/app-job" };
 const SERVICES = "aidenhq.ai/app-services"; // pod annotation: container name → compose service
 const dns = (s: string, max = 63) => s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "");
 const mem = (v: unknown) => (/^\d+$/.test(String(v)) ? String(v) : String(v).replace(/^(\d+(?:\.\d+)?)([kmg])b?$/i, (_m, n, u) => `${n}${u.toUpperCase()}i`));
 const dur = (s: unknown) => { const m = /^(\d+(?:\.\d+)?)(ms|s|m)?$/.exec(String(s ?? "")); return m ? Math.max(1, Math.round(Number(m[1]) * (m[2] === "m" ? 60 : m[2] === "ms" ? 0.001 : 1))) : undefined; };
-/** A compose network as a pod label: pods sharing a label reach each other (the app's NetworkPolicy, kube-render's for `sources`). */
+/** A compose network as a pod label: pods sharing a label reach each other (the app's Cilium policy, kube-render's for `sources`). */
 const netLabel = (network: string) => `aidenhq.ai/net-${dns(network.replace(/^aidenhq_/, ""), 40)}`;
 export const longRunning = (s: { restart?: unknown }) => ["always", "unless-stopped"].includes(String(s.restart ?? ""));
 const deploymentOf = (app: { name: string }) => `app-${app.name}`;
@@ -132,12 +135,12 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
     const t = pod([[n, s]], o.appPodIp ? [{ ip: o.appPodIp, hostnames }] : []);
     out.push({ apiVersion: "batch/v1", kind: "Job", metadata: { name: dns(`app-${app.name}-${n}-${sha.slice(0, 8)}`), namespace: ns, labels: { ...labels, [LABEL.oneShot]: "1" } }, spec: { backoffLimit: 0, ttlSecondsAfterFinished: 86400, template: { metadata: { ...t.metadata, labels: { ...t.metadata.labels, [LABEL.oneShot]: "1" } }, spec: { ...t.spec, restartPolicy: "Never" } } } });
   }
-  const peers = [{ podSelector: { matchLabels: { [LABEL.app]: app.name } } }, ...["gate", "apps-mcp"].map((c) => ({ podSelector: { matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": c } } })), ...nets.map((l) => ({ podSelector: { matchLabels: { [l]: "1" } } }))];
+  const peers = [{ matchLabels: { [LABEL.app]: app.name } }, ...["gate", "apps-mcp"].map((c) => ({ matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": c } })), ...nets.map((l) => ({ matchLabels: { [l]: "1" } }))];
   out.push({
-    apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: { name: deploymentOf(app), namespace: ns, labels },
+    apiVersion: "cilium.io/v2", kind: "CiliumNetworkPolicy", metadata: { name: deploymentOf(app), namespace: ns, labels },
     spec: {
-      podSelector: { matchLabels: { [LABEL.app]: app.name } }, policyTypes: app.internet ? ["Ingress"] : ["Ingress", "Egress"], ingress: [{ from: peers }],
-      ...(app.internet ? {} : { egress: [{ to: peers }, { ports: [{ port: 53, protocol: "UDP" }, { port: 53, protocol: "TCP" }] }] }),
+      endpointSelector: { matchLabels: { [LABEL.app]: app.name } }, ingress: [{ fromEndpoints: peers }],
+      egress: [{ toEndpoints: peers }, ...(app.internet ? [{ toCIDRSet: [{ cidr: "0.0.0.0/0", except: PRIVATE }] }] : [])],
     },
   });
   return { objects: out, oneShots: once.length, volumes: Object.keys(compose.volumes ?? {}).map(volumeDir) };
@@ -148,8 +151,8 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
   const ns = kube.namespace;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const sel = (l: Record<string, string>) => `labelSelector=${encodeURIComponent(Object.entries(l).map(([k, v]) => `${k}=${v}`).join(","))}`;
-  const list = async (kind: "Deployment" | "Service" | "Job" | "NetworkPolicy" | "Pod", l: Record<string, string>) => {
-    const api = kind === "Deployment" ? "apps/v1" : kind === "Job" ? "batch/v1" : kind === "NetworkPolicy" ? "networking.k8s.io/v1" : "v1";
+  const list = async (kind: "Deployment" | "Service" | "Job" | "CiliumNetworkPolicy" | "Pod", l: Record<string, string>) => {
+    const api = kind === "Deployment" ? "apps/v1" : kind === "Job" ? "batch/v1" : kind === "CiliumNetworkPolicy" ? "cilium.io/v2" : "v1";
     const r = await kube.request<{ items?: any[] }>("GET", `${objectPath({ apiVersion: api, kind, metadata: { namespace: ns } }, false)}?${sel(l)}`);
     if (r.status !== 200) throw new Error(`listing ${kind}s: ${r.status}`);
     return { api, items: r.json.items ?? [] };
@@ -172,7 +175,7 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
     return r.out;
   };
   async function removeAll(app: { name: string }, keep: Set<string> = new Set()) {
-    for (const kind of ["Job", "Service", "NetworkPolicy", "Deployment"] as const) {
+    for (const kind of ["Job", "Service", "CiliumNetworkPolicy", "Deployment"] as const) {
       const { api, items } = await list(kind, { [LABEL.app]: app.name, [LABEL.managed]: "apps" });
       for (const x of items) if (!keep.has(`${kind}/${x.metadata.name}`)) await kube.remove(objectPath({ apiVersion: api, kind, metadata: { name: x.metadata.name, namespace: ns } }));
     }

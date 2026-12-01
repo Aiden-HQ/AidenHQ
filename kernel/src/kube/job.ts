@@ -1,11 +1,13 @@
 // One attempt of an agent job or a check as a Kubernetes Job (hosted): its deterministic name and its manifest. The pod gets
 // no Secret, volume claim, host path or service-account token: only empty folders the in-pod bootstrap (aidenhq-pod) fills
-// through the kernel's files API with the attempt's files token, and the gVisor runtime class the chart names.
+// through the kernel's files API with the attempt's files token, and the gVisor runtime class the chart names. It runs in the
+// instance's own namespace under labels of its own (aidenhq.ai/job, never the instance's), so the chart's network policy can
+// hold it to the kernel's box port and the Internet.
 import type { KubeObject } from "./client.ts";
 
 /** The chart's settings for jobs, as the kernel's env carries them (deploy/helm/aidenhq templates/kernel.yaml). */
 export type Cluster = {
-  namespace: string; jobsNamespace: string; instance: string; runtimeClassName?: string;
+  namespace: string; instance: string; runtimeClassName?: string;
   nodeSelector?: Record<string, string>; tolerations?: unknown[]; labels: Record<string, string>;
   /** The release's image digests by name (`computer-engineer` …). */
   images: Record<string, string>;
@@ -14,10 +16,10 @@ export type Cluster = {
 };
 const json = <T>(s: string | undefined, d: T): T => { try { return s ? (JSON.parse(s) as T) : d; } catch { throw new Error(`not JSON: ${String(s).slice(0, 80)}`); } };
 export function clusterFromEnv(env: (k: string) => string | undefined = (k) => process.env[k]): Cluster {
-  const namespace = env("AIDENHQ_NAMESPACE"), jobsNamespace = env("AIDENHQ_JOBS_NAMESPACE"), boxUrl = env("AIDENHQ_BOX_URL");
-  if (!namespace || !jobsNamespace || !boxUrl) throw new Error("hosted: AIDENHQ_NAMESPACE, AIDENHQ_JOBS_NAMESPACE and AIDENHQ_BOX_URL are the chart's (deploy/helm/aidenhq)");
+  const namespace = env("AIDENHQ_NAMESPACE"), boxUrl = env("AIDENHQ_BOX_URL");
+  if (!namespace || !boxUrl) throw new Error("hosted: AIDENHQ_NAMESPACE and AIDENHQ_BOX_URL are the chart's (deploy/helm/aidenhq)");
   return {
-    namespace, jobsNamespace, boxUrl, instance: env("AIDENHQ_INSTANCE") || namespace,
+    namespace, boxUrl, instance: env("AIDENHQ_INSTANCE") || namespace,
     ...(env("AIDENHQ_JOBS_RUNTIME_CLASS") ? { runtimeClassName: env("AIDENHQ_JOBS_RUNTIME_CLASS") } : {}),
     nodeSelector: json(env("AIDENHQ_JOBS_NODE_SELECTOR"), {}), tolerations: json(env("AIDENHQ_JOBS_TOLERATIONS"), []),
     labels: json(env("AIDENHQ_KUBE_LABELS"), {}), images: json(env("AIDENHQ_IMAGES"), {}),
@@ -31,9 +33,9 @@ export function jobName(kind: "job" | "check", id: string, attempt: string | num
   return `${kind === "job" ? "aj" : "ac"}-${body}${tail}`;
 }
 
-/** A Job's labels: the chart's extra labels (`{service}` filled in) and the instance's own. */
+/** A Job's labels: the chart's extra labels (`{service}` filled in) and a job's own identity, never the instance's services'. */
 export function labelsFor(c: Pick<Cluster, "labels" | "instance">, component: string, extra: Record<string, string> = {}) {
-  return { ...Object.fromEntries(Object.entries(c.labels).map(([k, v]) => [k, v.replaceAll("{service}", component)])), "app.kubernetes.io/name": "aidenhq", "app.kubernetes.io/instance": c.instance, "app.kubernetes.io/component": component, "aidenhq.ai/module": "kernel", "aidenhq.ai/service": component, ...extra };
+  return { ...Object.fromEntries(Object.entries(c.labels).map(([k, v]) => [k, v.replaceAll("{service}", component)])), "app.kubernetes.io/name": "aidenhq", "aidenhq.ai/job": component, "aidenhq.ai/jobs-of": c.instance, "aidenhq.ai/module": "kernel", "aidenhq.ai/service": component, ...extra };
 }
 
 export type RunSpec = {
@@ -54,7 +56,7 @@ export function jobManifest(s: RunSpec, c: Cluster): KubeObject {
   const vol = (p: string) => p.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "root";
   return {
     apiVersion: "batch/v1", kind: "Job",
-    metadata: { name: s.name, namespace: c.jobsNamespace, labels, annotations: { "aidenhq.ai/run": s.nonce } },
+    metadata: { name: s.name, namespace: c.namespace, labels, annotations: { "aidenhq.ai/run": s.nonce } },
     spec: {
       backoffLimit: 0, activeDeadlineSeconds: s.deadlineS, ttlSecondsAfterFinished: 3600,
       template: {

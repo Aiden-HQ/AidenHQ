@@ -125,10 +125,11 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
     // Headless: the declared name resolves to the pod, on whatever port the module serves (compose never lists them).
     out.push({ apiVersion: "v1", kind: "Service", metadata: { name: svc, namespace: o.ns, labels }, spec: { clusterIP: "None", selector } });
   }
-  // compose's networks: members reach each other, the kernel reaches every one of them.
+  // compose's networks (Cilium, the chart's dataplane: deploy/helm/aidenhq/templates/ciliumnetworkpolicy.yaml): members reach
+  // each other; the chart already lets the kernel and the gate reach every service.
   for (const n of nets) {
     const member = { [`aidenhq.ai/net-${volName(n)}`]: "1" };
-    out.push({ apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: { name: volName(`net-${n}`), namespace: o.ns, labels: { "app.kubernetes.io/name": "aidenhq", "app.kubernetes.io/instance": o.instance, ...MANAGED } }, spec: { podSelector: { matchLabels: member }, policyTypes: ["Ingress"], ingress: [{ from: [{ podSelector: { matchLabels: member } }, { podSelector: { matchLabels: { "app.kubernetes.io/component": "kernel" } } }] }] } });
+    out.push({ apiVersion: "cilium.io/v2", kind: "CiliumNetworkPolicy", metadata: { name: volName(`net-${n}`), namespace: o.ns, labels: { "app.kubernetes.io/name": "aidenhq", "app.kubernetes.io/instance": o.instance, ...MANAGED } }, spec: { endpointSelector: { matchLabels: member }, ingress: [{ fromEndpoints: [{ matchLabels: member }] }] } });
   }
   return out;
 }

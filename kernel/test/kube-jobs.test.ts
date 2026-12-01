@@ -171,7 +171,7 @@ test("the owner's Claude login goes to a job that may have it and comes back wit
     gw: { box: true, tree: "product", dir: "modules/engine-gw", state: "task", gateway: true },
   }));
   const cfg = { workDir: join(dir, "work"), stateDir: join(dir, "state"), logsDir: join(dir, "logs"), secretsDir: dir, enginesFile: engines, gatewayUrl: "", boxGatewayUrl: "", boxDir: join(dir, "boxes"), timeout_minutes: 2 };
-  const cluster = { namespace: "ns", jobsNamespace: "jobs", instance: "i", labels: {}, images: { "computer-engineer": "reg/engineer@sha256:1" }, boxUrl: "http://kernel:8200" };
+  const cluster = { namespace: "ns", instance: "i", labels: {}, images: { "computer-engineer": "reg/engineer@sha256:1" }, boxUrl: "http://kernel:8200" };
   const c = kubeComputers({ cluster, kube: {} as never, cfg: cfg as never, secret: () => SECRET, product: dir, claudeLoginDir: login });
   const job = (engine: string) => ({ job: "j1", identifier: "PEN-1", token: "ahqj_t", mcp: "", workspace: join(dir, "work/tasks/PEN-1"), state: join(dir, "codex"), engine, image: "engineer", claudeLogin: true });
   mkdirSync(join(dir, "work/tasks/PEN-1"), { recursive: true });
