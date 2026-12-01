@@ -101,9 +101,11 @@ it("folds an upgraded sign-in in, adds a workspace beside the bot's, and never l
   // The bot's workspace stays the primary, and can't be disconnected; the new one can.
   const s = w.status();
   expect(s.staged).toBeUndefined();
+  // The app an untargeted Connect signs in with (the configured one) is reported, so the board keys that Connect on it.
+  expect(s.client_id).toBe("111.111");
   expect(s.accounts).toEqual([
-    { id: "TACME", label: "Acme", detail: "acme.slack.com", state: "ok", primary: true, scope: "search:read.public", note: "Aiden's bot lives here", disconnect: false },
-    { id: "TEXAMPLE", label: "Example", detail: "example.slack.com", state: "ok", primary: false, scope: "search:read.public,channels:history", disconnect: true },
+    { id: "TACME", label: "Acme", detail: "acme.slack.com", state: "ok", primary: true, scope: "search:read.public", client_id: "111.111", note: "Aiden's bot lives here", disconnect: false },
+    { id: "TEXAMPLE", label: "Example", detail: "example.slack.com", state: "ok", primary: false, scope: "search:read.public,channels:history", client_id: "222.222", disconnect: true },
   ]);
   // Another workspace's app is the basic one: only the reads are pre-selected for it; the bot's keeps the full offer.
   expect((await w.auth.signIn!.scopes({ account: "TEXAMPLE" })).recommended).toEqual(["search:read.public"]);

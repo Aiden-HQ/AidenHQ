@@ -183,7 +183,8 @@ const health = async () => {
   return healthBody({
     bot, signedIn: Boolean(ownerNow), socket: appToken ? socketState : "off", listenError, updateNote,
     paired: pairing.paired(), pairedAt: pairing.pairedAt(),
-    summonScopes: Boolean(app.part === "advanced" && app.current), agentApps: agentApps.status(),
+    // A redirect-only difference (`redirectStale`) doesn't touch the scopes the app lists: it still grants summon.
+    summonScopes: Boolean(app.part === "advanced" && (app.current || app.redirectStale)), agentApps: agentApps.status(),
   });
 };
 

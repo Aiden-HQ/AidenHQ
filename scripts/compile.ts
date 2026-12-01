@@ -102,7 +102,8 @@ if (hostMode && hostMode !== out.exposure) die(`settings.exposure is ${out.expos
 let caddy: string | undefined;
 if (out.exposure === "public") {
   const ip = env("AIDENHQ_PUBLIC_IP"), urls = publicUrls(ip);
-  try { caddy = caddyfile(ip, undefined, out.edge?.gate?.doors?.base, hasFrontDoor(out.edge?.gate)); } catch (e) { die(`exposure public: AIDENHQ_PUBLIC_IP in .env: ${(e as Error).message} (sudo ops/setup.sh sets it)`); }
+  const callbacks = ((out.points.board?.signins ?? []) as { named_host?: boolean; callback: string }[]).filter((x) => x.named_host).map((x) => x.callback);
+  try { caddy = caddyfile(ip, undefined, out.edge?.gate?.doors?.base, hasFrontDoor(out.edge?.gate), callbacks); } catch (e) { die(`exposure public: AIDENHQ_PUBLIC_IP in .env: ${(e as Error).message} (sudo ops/setup.sh sets it)`); }
   if (env("BOARD_LAN_URL") !== urls.board || env("AIDENHQ_ADMIN_URL") !== urls.admin) die(`exposure public: .env needs BOARD_LAN_URL=${urls.board} and AIDENHQ_ADMIN_URL=${urls.admin} (sudo ops/setup.sh sets them)`);
   out.compose.services.caddy = caddyService(caddy);
   if (!stage) mkdirSync(join(dataDir, "caddy"), { recursive: true, mode: 0o700 });

@@ -1,4 +1,5 @@
 import { expect, it } from "bun:test";
+import { createHash } from "node:crypto";
 import { apps, botName, MANIFESTS, named, slugOf, withBoardCallback } from "../src/apps.js";
 import { adoptLegacy, installs } from "../src/installs.js";
 import { openStore } from "../src/store.js";
@@ -6,6 +7,7 @@ import { openStore } from "../src/store.js";
 // Built at run time, so no secret scanner takes a test value for a real token.
 // The app as the owner left it: their own name, a write scope they added, another redirect.
 const OWNERS = { display_information: { name: "My Slack helper" }, oauth_config: { redirect_urls: ["https://example.com/cb"], scopes: { user: ["chat:write", "search:read.public"] } }, settings: { socket_mode_enabled: false } };
+const hashOf = (m: unknown) => createHash("sha256").update(JSON.stringify(m)).digest("hex").slice(0, 16);
 const TOKEN = ["xoxe", `xoxp-test-${"a".repeat(24)}`].join(".");
 
 it("makes the app from a pasted config token, named after the instance, then updates it to the bot manifest; the token is never kept", async () => {
@@ -53,6 +55,34 @@ it("makes the app from a pasted config token, named after the instance, then upd
   await expect(apps(store, refuse).apply({ token: TOKEN, part: "advanced" })).rejects.toThrow(/expired/);
   await expect(a.apply({ token: "xoxb-nope", part: "basic" })).rejects.toThrow(/Configuration Token/);
   expect(calls).toHaveLength(3);
+});
+
+it("reads a redirect-only manifest change as an update, not a reinstall: the bot's own manifest is what it compares", async () => {
+  const slack = (async () => new Response(JSON.stringify({ ok: true, app_id: "A0REDIRECT", credentials: { client_id: "111.222", client_secret: "shh" } }))) as unknown as typeof fetch;
+  const store = openStore(":memory:");
+  // The app AidenHQ made while the board had no https address: loopback only.
+  delete process.env.BOARD_LAN_URL;
+  await apps(store, slack).apply({ token: TOKEN, part: "basic" });
+  expect(apps(store, slack).status()).toEqual({ app_id: "A0REDIRECT", part: "basic", current: true, url: "https://api.slack.com/apps/A0REDIRECT" });
+  // The board gains one: the app's redirect list must change, but no bot event or scope does, so it is not a reinstall.
+  process.env.BOARD_LAN_URL = "https://board.example.ts.net";
+  const gained = apps(store, slack).status();
+  delete process.env.BOARD_LAN_URL;
+  expect(gained).toMatchObject({ current: false, redirectStale: true });
+  // An app recorded before the board's callback was listed (its redirect URLs are the basic manifest's own): adding the callback
+  // to that app is a redirect-only change, so it is updated with no bot reinstall even without a stored bot fingerprint.
+  const legacy = openStore(":memory:");
+  legacy.setKv("inst:A0LEGACY", JSON.stringify({ app_id: "A0LEGACY", at: Date.now(), part: "basic", hash: hashOf(MANIFESTS.basic) }));
+  delete process.env.BOARD_LAN_URL;
+  expect(apps(legacy, slack).status()).toEqual({ app_id: "A0LEGACY", part: "basic", current: true, url: "https://api.slack.com/apps/A0LEGACY" });
+  process.env.BOARD_LAN_URL = "https://board.example.ts.net";
+  expect(apps(legacy, slack).status()).toMatchObject({ current: false, redirectStale: true });
+  delete process.env.BOARD_LAN_URL;
+
+  // An app whose bot settings changed (an event scope added) is the old reinstall case: neither compare matches, so the update
+  // asks for the reinstall.
+  store.setKv("inst:A0REDIRECT", JSON.stringify({ ...JSON.parse(store.getKv("inst:A0REDIRECT")!), hash: "stale", bot: "stale" }));
+  expect(apps(store, slack).status()).toEqual({ app_id: "A0REDIRECT", part: "basic", current: false, url: "https://api.slack.com/apps/A0REDIRECT" });
 });
 
 it("names two instances' apps differently, so their @handles don't collide", () => {
@@ -193,5 +223,6 @@ it("lists the board's https callback beside loopback in the sign-in app's redire
   expect(urls(withBoardCallback(MANIFESTS.basic, "https://aiden.example.ts.net"))).toEqual(["http://localhost:3121/slack/callback", "https://aiden.example.ts.net/slack/callback"]);
   expect(withBoardCallback(MANIFESTS.basic, "http://aidenhq.local")).toBe(MANIFESTS.basic);
   expect(withBoardCallback(MANIFESTS.basic, undefined)).toBe(MANIFESTS.basic);
-  expect(withBoardCallback(MANIFESTS.basic, "https://203.0.113.5")).toBe(MANIFESTS.basic); // public front door: loopback
+  // Public front door: Slack refuses an IP as the redirect host, so the app lists the sign-in name Caddy redirects to the board.
+  expect(urls(withBoardCallback(MANIFESTS.basic, "https://203.0.113.5")).at(-1)).toBe("https://0-signin.203-0-113-5.sslip.io/slack/callback");
 });

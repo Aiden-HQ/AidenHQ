@@ -213,6 +213,8 @@ export interface SetupAppStatus {
   part: "basic" | "advanced" | null;
   /** The app has today's manifest for its part. */
   current: boolean;
+  /** current but for its sign-in redirect URLs: updated here, no bot reinstall needed. */
+  redirectStale?: boolean;
   url: string | null;
 }
 
@@ -341,7 +343,8 @@ export const api = {
   scorecard: (id: string) => call<Scorecard>("GET", `/api/agents/${encodeURIComponent(id)}/scorecard`),
   signIn: (id: string, params?: Record<string, string>) => call<SignInView>("GET", `/api/sign-ins/${encodeURIComponent(id)}${params && Object.keys(params).length ? `?${new URLSearchParams(params)}` : ""}`),
   signInDismiss: (id: string, key: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/dismiss`, { key }),
-  signInFinish: (id: string, url: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/finish`, { url }),
+  /** `params`: the account or app the pasted address is for (its own client proved it takes loopback). */
+  signInFinish: (id: string, url: string, params?: Record<string, string>) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/finish`, { url, ...params }),
   deviceStart: (id: string) => call<DeviceCode>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device`, {}),
   deviceProgress: (id: string) => call<DeviceProgress>("GET", `/api/sign-ins/${encodeURIComponent(id)}/device`),
   deviceSecret: (id: string, value: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/secret`, { value }),

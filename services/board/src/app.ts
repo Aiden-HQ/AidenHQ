@@ -50,7 +50,7 @@ import { descendants, FEATURE_DEPTH, featureCost, recentFeatures, runsOf } from 
 import { MergeSchema, mergedDescription } from "./merge.js";
 import { deviceRoutes } from "./device-signin.js";
 import { McpAuthFailed, SIGNIN_LOOPBACK, asksValues, pastedCallback, refusalWords, type McpAuth, type McpAuthStatus } from "./mcpauth.js";
-import { resolveRoute, type Redirect } from "./signin-route.js";
+import { callbackOrigin, resolveRoute, type Redirect } from "./signin-route.js";
 import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organisations.js";
 import { setupFlowRoutes, type SetupFlowPoint } from "./setup-flows.js";
 import type { SetupField } from "./config.js";
@@ -106,7 +106,7 @@ export function readOnlyScopes(supported: readonly string[]): string[] {
   });
 }
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-export interface SignIn { id: string; label: string; connect: string; callback: string; mode?: "redirect" | "device" | "qr"; disconnect?: boolean; phone?: boolean; redirect: Redirect; namedHost?: boolean; missing: string; stopped: string; fields: SetupField[]; auth: McpAuth }
+export interface SignIn { id: string; label: string; connect: string; callback: string; mode?: "redirect" | "device" | "qr"; disconnect?: boolean; phone?: boolean; redirect: Redirect; namedHost?: boolean; alsoLoopback?: boolean; missing: string; stopped: string; fields: SetupField[]; auth: McpAuth }
 
 export interface AppOptions {
   /** Paperclip through the kernel, as the owner: every read and every write (all admins write as the owner, 2026-11-12). */
@@ -1670,25 +1670,71 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     return httpsBoard && h.replace(/:\d+$/, "") === httpsBoard.hostname ? httpsBoard.origin : undefined;
   };
   /**
-   * Where a sign-in started at `host` returns: the one decision (signin-route.ts) Connect's view, the setup steps' {redirect_url}
-   * and the start all share. `paste`: the owner chose the loopback way after the callback didn't work.
+   * The target a Connect is for (`account`: reconnect it; `client_id`: sign a new one in with its app), and what the redirect
+   * memory keys on: a hand-made client lists its own redirects, so each app keeps the redirect it last landed with — a second
+   * Slack workspace's app starts as a new client (the callback, or the paste way) instead of inheriting another app's.
+   * `signedBefore` is that app's, never the sign-in's whole state: one working workspace doesn't make a new app an old one.
+   * No target: the sign-in's own (one client).
    */
-  const routeOf = async (s: SignIn, host: string, paste = false) =>
-    resolveRoute({
+  const targetOf = (status: McpAuthStatus | undefined, which: { account?: string; client_id?: string }) => {
+    const states = ["ok", "expired", "unknown"];
+    const account = which.account ? status?.accounts?.find((a) => a.id === which.account) : which.client_id ? status?.accounts?.find((a) => a.client_id === which.client_id) : undefined;
+    // No target: the app in place for the sign-in, which is the primary workspace's own app — so it keys on that app's client
+    // where the proxy names it (Slack). Keyed there by the account Connect alone used to be, an ordinary Connect and a
+    // "Change access" on that primary are the same app and share its memory. Undefined (one client): the sign-in's own key.
+    if (!which.account && !which.client_id) {
+      // `status.client_id`: the app the proxy would sign an untargeted Connect in with now (Slack reports its configured client),
+      // which after a settings change is a different app than the primary grant still records until it signs in again. The
+      // primary's grant stands in only where the proxy names no client (an adopted single sign-in).
+      const key = status?.client_id ?? status?.accounts?.find((a) => a.primary)?.client_id ?? "";
+      if (!key) return { key: "", signedBefore: states.includes(status?.state ?? ""), existing: true };
+      const grant = status?.accounts?.find((a) => a.client_id === key);
+      return { key, signedBefore: states.includes(grant?.state ?? ""), existing: Boolean(grant) };
+    }
+    // "existing": this account is one the proxy already reports. A brand-new app is not, so no earlier landing may stand in for it.
+    return { key: which.client_id ?? account?.client_id ?? `account:${which.account}`, signedBefore: states.includes(account?.state ?? ""), existing: Boolean(account) };
+  };
+  /**
+   * The redirect a client last landed with. Empty `key` is the sign-in's own (one app); a targeted client's is kept under its own
+   * key. An install from before this was per client recorded only the sign-in's: a targeted client with none of its own falls back
+   * to that memory when it is the only one in play — never when several apps are connected, where it may be another app's.
+   */
+  const redirectMemory = (s: SignIn, target: { key: string; existing: boolean }, status: McpAuthStatus | undefined) => {
+    const own = store.meta(`signin_redirect:${s.id}${target.key ? `:${target.key}` : ""}`) ?? undefined;
+    // -- every landing before this was keyed by app was written to the sign-in's own key, a primary's included.
+    if (own || !target.key || !target.existing || (status?.accounts?.length ?? 0) > 1) return own;
+    return store.meta(`signin_redirect:${s.id}`) ?? undefined;
+  };
+  /**
+   * Where a sign-in started at `host` returns: the one decision (signin-route.ts) Connect's view, the setup steps' {redirect_url}
+   * and the start all share. `paste`: the owner chose the loopback way after the callback didn't work. `which`: the account or
+   * app it is for, whose own memory and state it uses.
+   */
+  const routeOf = async (s: SignIn, host: string, paste = false, which: { account?: string; client_id?: string } = {}, status?: McpAuthStatus) => {
+    const now = status ?? (await s.auth.status());
+    const target = targetOf(now, which);
+    return resolveRoute({
       redirect: s.redirect,
       namedHost: s.namedHost,
+      alsoLoopback: s.alsoLoopback,
       board: httpsBoard,
       host,
-      remembered: store.meta(`signin_redirect:${s.id}`) ?? undefined,
-      signedBefore: ["ok", "expired", "unknown"].includes((await s.auth.status())?.state ?? ""),
+      remembered: redirectMemory(s, target, now),
+      signedBefore: target.signedBefore,
       paste,
     });
+  };
   /**
-   * A sign-in finished at `host` (the callback, or a pasted address: ""): what it returned to is kept (a hand-made client, HubSpot,
-   * keeps the redirect list it was made with), and when it landed (a Connect dialog waiting on it closes when that changes).
+   * A sign-in finished at `host` (the callback, or a pasted address: ""): what it returned to is kept for its client (a hand-made
+   * client, HubSpot, keeps the redirect list it was made with), and when it landed (a Connect dialog waiting on it closes when
+   * that changes).
    */
-  const signInLanded = (s: SignIn, host: string) => {
-    store.setMeta(`signin_redirect:${s.id}`, httpsBoard && host.toLowerCase().replace(/:\d+$/, "") === httpsBoard.hostname ? httpsBoard.origin : SIGNIN_LOOPBACK);
+  const signInLanded = (s: SignIn, host: string, key = "") => {
+    // A named_host callback reaches the board at its IP through Caddy's redirect, but its client lists the sign-in name it returned to.
+    // Keyed by the app that landed (`signInLanded`'s key), never written back over the sign-in's own key: that one is what an
+    // install from before the per-app key left behind, and another app's landing must not stand in for the primary's.
+    const output = httpsBoard && host.toLowerCase().replace(/:\d+$/, "") === httpsBoard.hostname ? callbackOrigin(httpsBoard, s.namedHost) : SIGNIN_LOOPBACK;
+    store.setMeta(`signin_redirect:${s.id}${key ? `:${key}` : ""}`, output);
     store.setMeta(`signin_landed:${s.id}`, new Date().toISOString());
   };
 
@@ -1880,7 +1926,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         };
         const which = { account: target("account"), client_id: target("client_id") };
         const [status, offered] = await Promise.all([s.auth.status(0), s.auth.scopes(which)]);
-        const route = await routeOf(s, String(req.headers.host ?? ""), u.searchParams.get("via") === "paste");
+        // The route of this account's or app's own client: a new Slack app is not made an old one by another workspace's landing.
+        const route = await routeOf(s, String(req.headers.host ?? ""), u.searchParams.get("via") === "paste", { account: which.account ?? undefined, client_id: which.client_id ?? undefined }, status);
         // The chosen organisation's app for this module grants reads only: its writes aren't offered (Slack would refuse them). That is
         // the app in place for the primary sign-in; a workspace or app signed in here with its own app is governed by that one.
         const module = opts.setupFlows?.flows.find((f) => f.signin === s.id)?.module;
@@ -1979,7 +2026,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       handle: async (m, body) => {
         const s = (opts.signIns ?? []).find((x) => x.id === m[1] && x.redirect !== "https");
         if (!s) throw new HttpError(404, "no such sign-in");
-        const { url: pasted } = parse(z.object({ url: z.string().max(8000) }).strict(), body);
+        // Which account or app this paste is for: its own client proved it takes loopback, so only that client's memory changes.
+        const { url: pasted, ...which } = parse(z.object({ url: z.string().max(8000), account: z.string().regex(/^[\w.-]{1,100}$/).optional(), client_id: z.string().regex(/^[\w.-]{1,100}$/).optional() }).strict(), body);
         try {
           const back = pastedCallback(pasted, `${SIGNIN_LOOPBACK}${s.callback}`);
           if (!back.code) throw new McpAuthFailed(`${s.label} didn't grant access: ${refusalWords(s.label, back.error ?? "", back.description, (await s.auth.status(0))?.blocked)}`);
@@ -1989,7 +2037,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           throw err instanceof McpAuthFailed ? new HttpError(400, `Couldn't connect ${s.label}: ${err.message}`) : new HttpError(502, `Couldn't connect ${s.label}: ${s.label.toLowerCase()}-mcp isn't answering`);
         }
         log.info(`${s.label} connected`);
-        signInLanded(s, "");
+        signInLanded(s, "", targetOf(await s.auth.status(), which).key);
         connected(s.id);
         return { ok: true };
       },
@@ -3126,7 +3174,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     boardUrl: (host) => httpsBoard?.origin ?? `http://${host}`,
     redirectUrl: async (signin, host) => {
       const s = (opts.signIns ?? []).find((x) => x.id === signin);
-      return s && `${(await routeOf(s, host)).origin ?? httpsBoard?.origin ?? SIGNIN_LOOPBACK}${s.callback}`;
+      if (!s) return undefined;
+      const status = await s.auth.status();
+      const route = await routeOf(s, host, false, {}, status);
+      // The setup steps must show a redirect the client's list holds even where no start is possible from this host (a
+      // sign-in finished at the board's sign-in name, opened over the tunnel): then it is the one it landed with.
+      const origin = route.origin ?? redirectMemory(s, targetOf(status, {}), status) ?? httpsBoard?.origin ?? SIGNIN_LOOPBACK;
+      return `${origin}${s.callback}`;
     },
   }) : undefined;
   const hiring = createTeammates({
@@ -3456,16 +3510,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     return (unchosen || (f.secrets ?? []).some((x) => !secrets[x])) && (await s.auth.status())?.state === "missing";
   }
 
-  /** The account or app a targeted sign-in started for, by its state, so a failed return opens the dialog on the same target (ten minutes, once). */
-  const targets = new Map<string, { kept: string; expires: number }>();
+  /** The account or app a targeted sign-in started for, by its state, so a failed return opens the dialog on the same target (ten minutes, once), and its landing is kept for that client's own redirect memory. */
+  const targets = new Map<string, { kept: string; key: string; expires: number }>();
 
   async function handleSignIn(req: IncomingMessage, res: ServerResponse, url: URL, s: SignIn) {
     const { label: name, connect, callback, auth } = s;
     // A callback lands only where a redirect can: the loopback board (a tunnel) or its https name.
     const host = String(req.headers.host ?? "");
-    const route = url.pathname === connect ? await routeOf(s, host, url.searchParams.get("via") === "paste") : undefined;
-    const origin = route ? route.origin : vendorOrigin(host);
-    if (!origin) return signInFailed(res, s.id, `Couldn't connect ${name}: ${route?.why ?? "sign in from the board's own address"}; ${httpsBoard ? `sign in from ${httpsBoard.origin}` : `sign in from ${TUNNEL}`}`);
     // Which of the sign-in's accounts this Connect is for (`account`: reconnect it) or which app to sign a new one in with
     // (`client_id`): passed on to the proxy, and kept when the dialog comes first.
     const pick = (key: string) => {
@@ -3478,6 +3529,15 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     try {
       const which = { account: pick("account"), client_id: pick("client_id") };
       const kept = Object.entries(which).flatMap(([k, v]) => (v ? [`&${k}=${encodeURIComponent(v)}`] : [])).join("");
+      // The redirect this target's own client returns to (signin-route.ts): one workspace's landing on the sign-in name never
+      // decides another app's, so a new app's paste way still works. The state is read once and the target with it: the key it
+      // lands under is the same one this start and its return use. A device or QR sign-in has no redirect to resolve.
+      const device = s.mode === "device" || s.mode === "qr";
+      const status = url.pathname === connect && !device ? await auth.status(0) : undefined;
+      const target = status ? targetOf(status, which) : undefined;
+      const route = url.pathname === connect && !device ? await routeOf(s, host, url.searchParams.get("via") === "paste", which, status) : undefined;
+      const origin = route ? route.origin : vendorOrigin(host);
+      if (!origin) return signInFailed(res, s.id, `Couldn't connect ${name}: ${route?.why ?? "sign in from the board's own address"}; ${httpsBoard ? `sign in from ${httpsBoard.origin}` : `sign in from ${TUNNEL}`}`, undefined, kept);
       // A device or QR sign-in has no redirect: its Connect dialog shows the code or the QR.
       if (url.pathname === connect && (s.mode === "device" || s.mode === "qr")) {
         res.writeHead(302, { ...SECURITY_HEADERS, location: dialogOf(s.id, undefined, kept), "cache-control": "no-store" }).end();
@@ -3492,8 +3552,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         // a Connect from elsewhere (an old link) gets that dialog first: values missing, or a choice of scopes not yet made.
         const picked = url.searchParams.has("picked");
         // The picker is "Change access" on a connection that has been connected; a first connect takes the recommended scopes.
-        const first = (await auth.status(0))?.state === "missing";
-        if ((s.fields.length && asksValues(await auth.status(0))) || (!picked && !first && (await auth.offers()))) {
+        const first = status?.state === "missing";
+        if ((s.fields.length && asksValues(status)) || (!picked && !first && (await auth.offers()))) {
           res.writeHead(302, { ...SECURITY_HEADERS, location: dialogOf(s.id, undefined, kept), "cache-control": "no-store" }).end();
           return;
         }
@@ -3507,10 +3567,12 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           if (offer && offer.supported.length > 1 && offer.recommended.length === offer.supported.length) scopes = readOnlyScopes(offer.supported);
         }
         const { url: signIn } = await auth.start(`${origin}${callback}`, scopes, which);
-        const state = kept && URL.canParse(signIn) ? new URL(signIn).searchParams.get("state") : null;
+        // Saved for every start, target or not: the callback files the landing under the key this Connect's app goes by (a later
+        // landing under the sign-in's key would be read by no one once several apps are connected).
+        const state = URL.canParse(signIn) ? new URL(signIn).searchParams.get("state") : null;
         if (state) {
           for (const [k, t] of targets) if (t.expires < Date.now()) targets.delete(k);
-          targets.set(state, { kept, expires: Date.now() + 600_000 });
+          targets.set(state, { kept, key: target?.key ?? "", expires: Date.now() + 600_000 });
         }
         log.info(`${name} sign-in started`);
         res.writeHead(302, { ...SECURITY_HEADERS, location: signIn, "cache-control": "no-store" }).end();
@@ -3525,7 +3587,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         if (!code) throw new McpAuthFailed(`${name} didn't grant access: ${refusalWords(name, url.searchParams.get("error") ?? "no_code", url.searchParams.get("error_description"), (await auth.status(0))?.blocked)}`);
         await auth.finish(state, code);
         log.info(`${name} connected`);
-        signInLanded(s, host);
+        // Kept for the client it returned to (the app this Connect named), never for the sign-in as a whole.
+        signInLanded(s, host, t && t.expires > Date.now() ? t.key : "");
         // The tab that pressed Connect turns Connected now (events.ts); this one, opened for the sign-in, closes itself or shows it.
         connected(s.id);
         res.writeHead(302, { ...SECURITY_HEADERS, location: `/#/settings/connections?connected=${s.id}`, "cache-control": "no-store" }).end();
