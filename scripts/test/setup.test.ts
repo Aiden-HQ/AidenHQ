@@ -297,6 +297,10 @@ test("a cloudflare switch whose apply fails goes back to the previous mode, not 
   const start = src.indexOf("restore_after_failed_switch() {");
   assert.ok(start > 0, "restore_after_failed_switch is defined");
   const body = src.slice(start, src.indexOf("\n}\n", start) + 3);
+  // A detached instance checkout (the failed apply's own local revert) is put back on main before the restore commits, or
+  // its settings.exposure commit would never reach the instance's main and the re-apply would compile the failed mode.
+  assert.match(body, /instance_on_main/);
+  assert.match(src, /instance_on_main\(\) \{[\s\S]{0,400}?symbolic-ref -q HEAD[\s\S]{0,200}?checkout --quiet main/);
   assert.match(body, /fall_back_local "\$1"/);
   assert.match(body, /\( set -e; back_to_local \)/, "local's re-apply is not swallowed by `||`");
   assert.match(body, /set_instance_exposure public/);
@@ -314,6 +318,7 @@ test("a cloudflare switch whose apply fails goes back to the previous mode, not 
     OWNER_EMAIL=alice@example.com OWNER_NAME=Alice PW= U=alice REPO=${JSON.stringify(dir)} SRC=${JSON.stringify(dir)} DRY=0 NO_FALLBACK=0
     CF_DOMAIN=example.com CF_BOARD=board.example.com CF_ADMIN=signin.example.com
     FW_PREV=${JSON.stringify(fwPrev)}
+    instance_on_main() { echo "instance_on_main" >> ${JSON.stringify(join(dir, "calls"))}; }
     fall_back_local() { echo "fall_back_local:$1" >> ${JSON.stringify(join(dir, "calls"))}; EXPOSURE=local; PUBLIC=0; BOARD_URL=http://localhost:3121; ADMIN_URL=http://localhost:3120; }
     back_to_local() { echo "back_to_local" >> ${JSON.stringify(join(dir, "calls"))}; }
     set_instance_exposure() { echo "setting:$1" >> ${JSON.stringify(join(dir, "calls"))}; }
@@ -328,7 +333,7 @@ test("a cloudflare switch whose apply fails goes back to the previous mode, not 
   const local = run("");
   assert.match(local, /SETUP ENDED ON LOCAL MODE/);
   assert.match(local, /--exposure cloudflare --domain example\.com/);
-  assert.match(readFileSync(join(dir, "calls"), "utf8"), /fall_back_local:.*\nback_to_local/);
+  assert.match(readFileSync(join(dir, "calls"), "utf8"), /instance_on_main\nfall_back_local:.*\nback_to_local/);
   writeFileSync(join(dir, "calls"), "");
   writeFileSync(join(dir, ".env"), "");
   const ts = run("tailscale");
@@ -347,4 +352,37 @@ test("a cloudflare switch whose apply fails goes back to the previous mode, not 
   assert.doesNotMatch(calls, /fall_back_local|back_to_local/);
   // It ends the run: setup does not fall through into compose and the setup link as if the switch had worked.
   for (const out of [local, ts, pub]) assert.doesNotMatch(out, /AIDENHQ_SETUP_URL/);
+});
+
+// The failed switch's apply can leave the instance checkout detached at its own local revert. instance_on_main must put it
+// back on main at origin's tip first: settings.exposure committed on a detached HEAD never reaches main, and the re-apply
+// then compiles the failed mode over a .env that says the previous one.
+test("a detached instance checkout is put back on main before a failed switch is restored", () => {
+  const src = readFileSync(setup, "utf8");
+  const start = src.indexOf("instance_on_main() {");
+  assert.ok(start > 0, "instance_on_main is defined");
+  const body = src.slice(start, src.indexOf("\n}\n", start) + 3);
+  const dir = mkdtempSync(join(tmpdir(), "setup-onmain-"));
+  const g = (...a: string[]) => execFileSync("git", a, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
+  g("init", "-q", "--bare", "-b", "main", join(dir, "i.git"));
+  g("clone", "-q", join(dir, "i.git"), join(dir, "w"));
+  const w = join(dir, "w");
+  const wg = (...a: string[]) => execFileSync("git", a, { cwd: w, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
+  writeFileSync(join(w, "instance.yaml"), "settings:\n  exposure: public\n");
+  wg("add", "-A"); wg("commit", "-q", "-m", "public"); wg("push", "-q", "origin", "HEAD:main");
+  // Main moves on (another commit) while this checkout is detached at its own revert of the switch.
+  const i1 = wg("rev-parse", "HEAD");
+  wg("checkout", "-q", "--detach", i1);
+  writeFileSync(join(w, "instance.yaml"), "settings:\n  exposure: cloudflare\n");
+  wg("commit", "-qam", "revert: cloudflare");
+  g("clone", "-q", join(dir, "i.git"), join(dir, "other"));
+  const o = join(dir, "other");
+  execFileSync("bash", ["-c", "printf 'settings:\\n  exposure: public\\n  company_name: acme\\n' > instance.yaml && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm main-moved && git push -q origin HEAD:main"], { cwd: o });
+  const mainTip = execFileSync("git", ["rev-parse", "origin/main"], { cwd: o, encoding: "utf8" }).trim();
+  const fn = join(dir, "fn.sh");
+  writeFileSync(fn, `set -eu\n${body}\n`);
+  execFileSync("bash", ["-c", `. ${JSON.stringify(fn)}; INST=${JSON.stringify(w)}; as_user() { "$@"; }; die() { echo "die: $*" >&2; exit 1; }; instance_on_main`], { cwd: w, stdio: ["ignore", "pipe", "pipe"] });
+  assert.equal(wg("rev-parse", "HEAD"), mainTip, "the checkout is on main at origin's tip");
+  assert.equal(wg("symbolic-ref", "--short", "HEAD"), "main", "on a branch, not detached");
+  assert.match(readFileSync(join(w, "instance.yaml"), "utf8"), /company_name: acme/, "origin's commit came in");
 });

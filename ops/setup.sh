@@ -479,6 +479,16 @@ back_to_local() {
   as_user PAPERCLIP_EMAIL="$OWNER_EMAIL" PAPERCLIP_PASSWORD="$PW" PAPERCLIP_NAME="$OWNER_NAME" bash "$REPO/ops/apply-config.sh" --force
   as_user systemctl --user restart aidenhq-kernel
 }
+# The failed switch's apply may have left the instance checkout detached at its own revert (apply-config-work.sh's
+# revertInstance commits locally, never on the instance's main; it never pushes). A settings change committed there would
+# never reach main, and the re-apply would compile the mode that failed. Back on main, at what its origin has, before the
+# restore writes settings.exposure: the restore's own commit and push then land as a new commit on top of it.
+instance_on_main() {
+  as_user git -C "$INST" symbolic-ref -q HEAD >/dev/null || as_user git -C "$INST" checkout --quiet main
+  as_user git -C "$INST" fetch --quiet origin main || true
+  as_user git -C "$INST" merge --quiet --ff-only origin/main \
+    || die "the instance checkout at $INST could not be put back on its main; the cloudflare switch failed and nothing was restored"
+}
 # A cloudflare switch whose apply fails after the new mode was written (settings.exposure, .env, the firewall) goes back to
 # the one that was working, never staying on the half-switched mode. The mode this checkout last compiled (FW_PREV) is that
 # one: public is put back as public (its Caddy front door and .env URLs, re-applied, then its firewall opened, as the normal
@@ -492,6 +502,7 @@ restore_after_failed_switch() { # WHY
     public) ip="${PUBLIC_IP:-$(sed -n 's/^AIDENHQ_PUBLIC_IP=//p' "$ENVF" 2>/dev/null | tail -1 || true)}"; [ -n "$ip" ] || mode=local ;;
     *) mode=local ;;
   esac
+  instance_on_main
   if [ "$mode" = public ]; then
     echo; echo "!!! CLOUDFLARE MODE IS NOT WORKING: $1"
     echo "!!! The board goes back to the public address it already had: https://$ip (sign-in https://$ip:8446); the cloudflare settings are undone."

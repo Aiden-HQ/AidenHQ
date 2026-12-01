@@ -560,9 +560,9 @@ fs.writeFileSync(process.argv[1], rest.flat().join("\n") + "\n");' "$i/instance.
   git -C "$i" update-ref "refs/aidenhq/revert-of-$n" HEAD
 }
 
-# One line under `settings:` in instance.yaml (its quoted or plain value), or nothing.
+# One line under `settings:` in instance.yaml (its quoted or plain value, either quote style), or nothing.
 setting_of() { # FILE KEY
-  sed -n "s/^  $2: *\"\{0,1\}\([^\" #]*\)\"\{0,1\} *\(#.*\)\{0,1\}\$/\1/p" "$1" 2>/dev/null | head -1 || true
+  sed -n "s/^  $2: *[\"']\{0,1\}\([^\"' #]*\)[\"']\{0,1\} *\(#.*\)\{0,1\}\$/\1/p" "$1" 2>/dev/null | head -1 || true
 }
 
 # Put the .env lines the given exposure needs beside AIDENHQ_EXPOSURE, as ops/setup.sh writes them. Public's compile checks

@@ -712,6 +712,23 @@ test("an auto-revert of an exposure move puts .env back with settings.exposure, 
   assert.equal((e.match(/^AIDENHQ_EXPOSURE=/gm) ?? []).length, 1, "one live AIDENHQ_EXPOSURE line");
 });
 
+// instance.yaml is YAML, not a shell file: `exposure: 'public'` is the same value as `exposure: public`. A parser that kept
+// the quotes would refuse the mode and the revert would fail with nothing wrong with it.
+test("a quoted settings.exposure in the returned generation reverts to the mode it names", async () => {
+  const w = world();
+  writeFileSync(w.d("prod/.env"), "AIDENHQ_EXPOSURE=public\nAIDENHQ_PUBLIC_IP=203.0.113.7\nBOARD_LAN_URL=https://203.0.113.7\nAIDENHQ_ADMIN_URL=https://203.0.113.7:8446\n");
+  w.commitInstance(w.p1, "settings:\n  exposure: 'public'\n");
+  assert.equal((await w.run()).status, 0);
+  writeFileSync(w.d("prod/.env"), "AIDENHQ_EXPOSURE=cloudflare\nBOARD_LAN_URL=https://board.acme.com\nAIDENHQ_ADMIN_URL=https://signin.acme.com\nBOARD_LAN_HOSTS=board.acme.com,127.0.0.1:3121,localhost:3121\nAIDENHQ_PUBLIC_IP=203.0.113.7\n");
+  writeFileSync(w.d("ctrl/fail-compose-once"), "");
+  w.commitInstance(w.p1, "settings:\n  exposure: cloudflare\n  board_hostname: board.acme.com\n  admin_hostname: signin.acme.com\n");
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  assert.equal(w.gens().at(-1).health, "good", "the revert landed");
+  assert.match(git(w.d("inst"), "show", "HEAD:instance.yaml"), /^  exposure: 'public'$/m);
+  assert.match(readFileSync(w.d("prod/.env"), "utf8"), /^AIDENHQ_EXPOSURE=public$/m);
+});
+
 // A revert of a change that is not an exposure move must leave .env exactly as it was (a comment, a line order and all):
 // the exposure rewrite is keyed on the revert actually changing settings.exposure.
 test("an auto-revert of a non-exposure instance change leaves .env untouched", async () => {
