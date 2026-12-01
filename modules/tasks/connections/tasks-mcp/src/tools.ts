@@ -1545,7 +1545,7 @@ const TOOLS: Record<string, Tool> = {
       const live = list.filter((c: Json) => !c.deletedAt && (after === undefined || Date.parse(c.createdAt) > after)).reverse();
       // The reply holds the comments that fit ~8k characters (at least one); a `since` read returns the rest next. Exactly these count as read: what a reply leaves out must still wake.
       let room = 8000;
-      const shown = live.filter((c: Json, n: number) => n === 0 || (room -= Math.min(String(c.body ?? "").length, comment ? 8000 : READ_COMMENT_MAX) + 200) >= 0);
+      const shown = live.filter((c: Json, n: number) => (room -= Math.min(String(c.body ?? "").length, comment ? 8000 : READ_COMMENT_MAX) + 200) >= 0 || n === 0);
       await commentsRead(shown.map((c: Json) => String(c.id)));
       const names = await Promise.all(shown.map((c: Json) => (c.authorType === "agent" ? nameOf(c.authorAgentId) : undefined)));
       return once(`task_comments:${issueRef(issue)}:${limit ?? ""}:${comment ?? ""}:${since ?? ""}`, {
