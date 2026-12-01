@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
-import { bridge, catalogFile, parse } from "./helpers.ts";
+import { bridge, catalogFile, commentReads, parse } from "./helpers.ts";
 
 test("two agents on one server: each its own run counts, its own task and its own company", async () => {
   const { call } = bridge({
@@ -171,6 +171,27 @@ test("task_comments with `since` reads every comment after the mark, past one pa
   const { call } = bridge({ handler: board, states: {} });
   const out = parse(await call("task_comments", { issue: "WOR-1", since: comments.find((c) => c.id === "c-40").createdAt }));
   assert.deepEqual(out.out.comments.map((c) => c.id), Array.from({ length: 19 }, (_, n) => `c-${41 + n}`));
+});
+
+test("a run's task_comments read reports what it read to the kernel, and a read after the newest comment returns nothing", async () => {
+  const comments = [
+    { id: "c-2", body: "please also add tests", authorType: "user", createdAt: "2026-01-01T00:02:00Z" },
+    { id: "c-1", body: "started", authorType: "agent", authorAgentId: "me", createdAt: "2026-01-01T00:01:00Z" },
+  ];
+  const board = async (req, res) => {
+    for await (const _ of req) void _;
+    const send = (x) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(x));
+    const url = new URL(req.url ?? "", "http://x");
+    if (url.pathname === "/api/agents/me") return send({ id: "me", companyId: "co" });
+    send(url.pathname.endsWith("/comments") ? comments : []);
+  };
+  const { call } = bridge({ handler: board, states: {}, run: "job-1" });
+  commentReads.length = 0;
+  const first = parse(await call("task_comments", { issue: "WOR-1", since: "2026-01-01T00:01:00Z" }));
+  assert.deepEqual(first.out.comments.map((c) => [c.id, c.author]), [["c-2", "user"]]);
+  assert.deepEqual(commentReads, [["c-2"]]);
+  const again = parse(await call("task_comments", { issue: "WOR-1", since: "2026-01-01T00:02:00Z" }));
+  assert.deepEqual(again.out.comments, []);
 });
 
 test("a task_list cursor that is not one from a `more` note is refused, never read as an offset", async () => {

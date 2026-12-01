@@ -109,6 +109,13 @@ const api = (method: string, path: string, body?: Json, o?: { timeoutMs?: number
 /** A task read where only "not found" means unknown: a timeout or a 5xx is the read's failure, not the task's absence. */
 const readIfExists = (ref: string) => api("GET", `/api/issues/${issueRef(ref)}`).catch((e) => { if ((e as { status?: number }).status === 404) return undefined; throw e; });
 
+/** A run that read its own task's comments has seen them: the kernel delivers their pending wakes, so none starts a second job to repeat them. Bookkeeping only: a failure leaves the read as it was. */
+async function commentsRead(ids: string[]) {
+  if (!ids.length || !cx().caller.run) return;
+  const res = await fetch(`${KERNEL}/v1/comments/read`, { method: "POST", headers: { ...authHeaders(), "content-type": "application/json" }, body: JSON.stringify({ ids: ids.slice(0, 100) }), signal: AbortSignal.timeout(10_000) }).catch((e) => e as Error);
+  if (res instanceof Error || !res.ok) console.error("task_comments: comment reads not recorded", res instanceof Error ? res.message : res.status);
+}
+
 async function kernelWait(body: Json) {
   const res = await fetch(`${KERNEL}/v1/wait`, { method: "POST", headers: { ...authHeaders(), "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
   const text = await res.text();
@@ -1536,6 +1543,7 @@ const TOOLS: Record<string, Tool> = {
       const list = comment ? all.filter((c: Json) => c.id === comment) : all;
       if (comment && !list.length) throw new Error("comment not found among the task's latest 100");
       const live = list.filter((c: Json) => !c.deletedAt && (after === undefined || Date.parse(c.createdAt) > after)).reverse();
+      await commentsRead(live.map((c: Json) => String(c.id)));
       const names = await Promise.all(live.map((c: Json) => (c.authorType === "agent" ? nameOf(c.authorAgentId) : undefined)));
       return once(`task_comments:${issueRef(issue)}:${limit ?? ""}:${comment ?? ""}:${since ?? ""}`, {
         comments: live.map((c: Json, n: Json) => {

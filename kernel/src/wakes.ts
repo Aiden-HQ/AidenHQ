@@ -1281,6 +1281,23 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
         return true;
       });
     },
+    /**
+     * A live job read these comments of its own task itself (task_comments, between steps): their open or claimed wakes are bound to it
+     * as delivered, so none starts a second job to say what the run already saw. Only the job's own task; an id with no wake is skipped.
+     */
+    read(task: string, ids: string[], job: string) {
+      return inTx(db, "wake_read", () => {
+        let n = 0;
+        for (const id of ids) {
+          const w = q("SELECT key, task FROM wakes WHERE key = ? AND task = ? AND state IN ('open', 'claimed')").get(`comment:${id}`, task) as { key: string; task: string } | undefined;
+          if (!w) continue;
+          q("UPDATE wakes SET state = 'delivered', until = NULL WHERE key = ?").run(w.key);
+          covered(w, job);
+          n++;
+        }
+        return n;
+      });
+    },
     /** The owner is waiting on this task (a summons, summon.ts): its wakes are claimed ahead of background work for a day. */
     first(task: string) {
       q("INSERT INTO wake_first (task, at) VALUES (?, ?) ON CONFLICT (task) DO UPDATE SET at = excluded.at").run(task, now());

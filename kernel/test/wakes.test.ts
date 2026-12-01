@@ -144,6 +144,24 @@ test("claims are exclusive; a claimed row with no job comes back after its lease
   assert.deepEqual(w.facts.forTask("t5").filter((f) => f.subject === "wake:comment:c5" && f.type === "wake.bound").map((f) => f.data.job), ["j-5"], "its end is a fact: bound to the live job");
 });
 
+test("a comment the live job read itself (task_comments) is delivered: no second job, and a second read finds nothing", async () => {
+  const w = world();
+  w.issue("t31", { status: "in_progress" });
+  await w.wakes.poll();
+  w.tick();
+  w.db.prepare("INSERT INTO jobs VALUES ('j-31', 't31', ?, 'running', ?, NULL)").run(AGENT, w.tick());
+  w.tick();
+  w.comment("t31", "c31");
+  await w.wakes.event({ issueId: "t31" });
+  assert.equal(w.wakes.read("t31", ["c31", "c-none"], "j-31"), 1);
+  assert.equal(w.wakes.read("t31", ["c31"], "j-31"), 0, "read once");
+  assert.equal(w.wakes.read("other-task", ["c31"], "j-31"), 0, "only the job's own task");
+  w.db.prepare("UPDATE jobs SET state = 'done' WHERE id = 'j-31'").run();
+  w.tick(61_000);
+  assert.deepEqual(w.wakes.claim("dispatch").filter((x) => x.task === "t31"), [], "the job's end starts no job for what it read");
+  assert.deepEqual(w.facts.forTask("t31").filter((f) => f.subject === "wake:comment:c31" && f.type === "wake.bound").map((f) => f.data.job), ["j-31"]);
+});
+
 test("a comment a later job consumed ends bound to that job, so task state never reads it as still waiting", async () => {
   const w = world();
   w.issue("t30", { status: "in_progress" });

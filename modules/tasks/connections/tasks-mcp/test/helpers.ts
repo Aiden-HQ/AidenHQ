@@ -23,6 +23,8 @@ let current = { handler: () => {}, board: undefined, directory: { agents: {} }, 
 export const cpSeen = [];
 /** Waits the tasks server asked the kernel to record (POST /v1/wait), for a bridge made with `acceptWaits`; else /v1/wait is a 404. */
 export const waits = [];
+/** Comment reads the tasks server told the kernel about (POST /v1/comments/read). */
+export const commentReads = [];
 /** Memory calls the tasks server forwarded to the kernel (POST /v1/memory/<op>), with the key and assertion they came with. */
 export const memorySeen = [];
 /** Range reads and acknowledgements the tasks server forwarded to the kernel (GET /v1/events/range, POST /v1/events/range/ack). */
@@ -55,6 +57,10 @@ const kernel = await listen(async (req, res) => {
   if (u === "/v1/wait" && req.method === "POST" && current.acceptWaits) {
     waits.push(JSON.parse(await read(req)));
     return send(200, { waiting: true });
+  }
+  if (u === "/v1/comments/read" && req.method === "POST") {
+    commentReads.push(JSON.parse(await read(req)).ids);
+    return send(200, { delivered: 1 });
   }
   if (u.startsWith("/v1/memory/") && req.method === "POST") {
     memorySeen.push({ op: u.slice("/v1/memory/".length), moduleKey, caller: req.headers["x-aidenhq-caller"], body: JSON.parse(await read(req)) });

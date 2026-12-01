@@ -40,6 +40,8 @@
 //   POST /v1/wait              (a module with role kernel.wake, serving a job's task_wait, task_handoff or notify call in flight)
 //                              {reason, until?, on?, task?}: the calling job's own task waits
 //                              (idle.ts): a work.waiting fact and a wake at `until`
+//   POST /v1/comments/read     (a module with role kernel.wake, serving a job's task_comments call in flight) {ids}: the job read those
+//                              comments of its own task, so their pending wakes are delivered (wakes.ts read)
 //   POST /v1/wakes             (a module with role kernel.wake) a scheduled wake {task, agent?, at?, cause?, id?}; with
 //                              {task, text}: a labelled wake notice on the task now, which wakes its agent (no scheduled row); with
 //                              to: "asker", on the task's open requester instead when it has one
@@ -230,6 +232,7 @@ export const ROUTES = [
   { method: "POST", path: "/v1/facts", auth: "module" },
   { method: "GET", path: "/v1/facts", auth: "module" },
   { method: "POST", path: "/v1/wait", auth: "module+assertion" },
+  { method: "POST", path: "/v1/comments/read", auth: "module+assertion" },
   { method: "POST", path: "/v1/wakes/events", auth: "events-key" },
   { method: "POST", path: "/v1/wakes", auth: "module" },
   { method: "GET", path: "/v1/wakes/pending", auth: "module" },
@@ -542,6 +545,19 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           if (!live || job?.kind !== "run" || !job.task || !job.agent || job.agent !== live.caller.agent) throw fail(401, "unauthorized", "only a kernel job's tool call in flight records a wait on its task");
           if (!WAIT_TOOLS.includes(String(live.caller.tool ?? "").split(".").pop()!)) throw fail(403, "forbidden", `a wait is recorded by ${WAIT_TOOLS.join(", ")} only`);
           return send(res, 200, await idle.wait({ agent: job.agent, key: job.key ?? "", task: job.task }, await json(req)));
+        }
+        case "POST /v1/comments/read": {
+          // Same authority as a wait: the job is read from its own token, and only its own task's wakes are touched.
+          const w = await moduleOf(req);
+          if (!w.roles.includes("kernel.wake")) throw fail(403, "forbidden", `${w.module} may not record comment reads (role kernel.wake)`);
+          if (!wakes) throw fail(503, "unavailable", "wakes are off");
+          const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);
+          const job = live?.flight.bearer ? await whoami(live.flight.bearer).catch(() => undefined) : undefined;
+          if (!live || job?.kind !== "run" || !job.task || !job.agent || job.agent !== live.caller.agent || !job.job) throw fail(401, "unauthorized", "only a kernel job's tool call in flight records its comment reads");
+          if (String(live.caller.tool ?? "").split(".").pop() !== "task_comments") throw fail(403, "forbidden", "comment reads are recorded by task_comments only");
+          const b = await json(req);
+          if (!Array.isArray(b.ids) || b.ids.length > 100 || !b.ids.every((x: unknown) => typeof x === "string" && x.length <= 100)) throw fail(400, "bad_request", "send {ids: [comment ids]}");
+          return send(res, 200, { delivered: wakes.read(job.task, b.ids, job.job) });
         }
         case "GET /v1/facts": {
           // The fact log in ingestion order, for an incremental reader: each fact's seq, type and task (no data), after `since`;
