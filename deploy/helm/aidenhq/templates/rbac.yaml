@@ -1,0 +1,64 @@
+# The kernel's account: the module services it applies in this namespace, its own runtime Secret and the modules' state
+# Secrets (get and patch only: they are made here, so no create by name is needed), and Jobs in the jobs namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aidenhq-kernel
+  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: [deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [services, configmaps]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: ["networking.k8s.io"]
+    resources: [networkpolicies]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: ["batch"]
+    resources: [cronjobs]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames:
+      - {{ .Values.secrets.runtime }}
+      {{- range .Values.secrets.stateModules }}
+      - aidenhq-state-{{ . }}
+      {{- end }}
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aidenhq-kernel
+  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: aidenhq-kernel }
+subjects:
+  - { kind: ServiceAccount, name: aidenhq-kernel, namespace: {{ .Release.Namespace }} }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aidenhq-kernel-{{ .Release.Name }}
+  namespace: {{ required "jobs.namespace" .Values.jobs.namespace }}
+  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: [jobs]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aidenhq-kernel-{{ .Release.Name }}
+  namespace: {{ .Values.jobs.namespace }}
+  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: aidenhq-kernel-{{ .Release.Name }} }
+subjects:
+  - { kind: ServiceAccount, name: aidenhq-kernel, namespace: {{ .Release.Namespace }} }

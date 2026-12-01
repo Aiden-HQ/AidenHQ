@@ -163,6 +163,15 @@ const bundle = (repo, branch, sha) => {
   } finally {
     rmSync(tmp, { force: true });
   }
+  // A hosted pod (aidenhq-pod sets this) shares no folder with the code host: the bundle goes to the kernel now, into the
+  // workspace's copy there, before the write that reads it is filed. The token goes on stdin, never on the command line.
+  if (process.env.AIDENHQ_BUNDLE_UPLOAD === "1") {
+    try {
+      execFileSync("curl", ["-sS", "--fail-with-body", "--max-time", "600", "--config", "-", "-X", "PUT", "--data-binary", `@${join(out, `${sha}.bundle`)}`, new URL(`/v1/jobtools/bundle/${sha}`, gateway).href], { input: `header = "authorization: Bearer ${token}"\n`, stdio: ["pipe", "ignore", "pipe"] });
+    } catch (e) {
+      fail(`the bundle of ${branch} couldn't reach the kernel: ${String(e.stderr ?? e.message).trim().slice(0, 300)}`, 75);
+    }
+  }
 };
 const commitOf = (repo, branch) => { const sha = shaOf(repo, branch); bundle(repo, branch, sha); return sha; };
 /**

@@ -28,7 +28,7 @@ export function sandboxConfig(env: (k: string) => string | undefined = (k) => pr
     sourcesDir: expand(env("AIDENHQ_SOURCES_DIR") ?? "~/.cache/aidenhq/sources"),
     enginesFile: join(configDir, "engines.json"),
     gatewayUrl: y.gateway?.url ?? "http://127.0.0.1:8201",
-    boxGatewayUrl: "http://10.231.2.1:8200",
+    boxGatewayUrl: env("AIDENHQ_BOX_URL") ?? "http://10.231.2.1:8200", // hosted: the kernel's box listener as job pods reach it
     boxDir: join(homedir(), ".local/state/aidenhq-computers/jobs"),
     timeout_minutes: y.timeout_minutes ?? 60,
   };

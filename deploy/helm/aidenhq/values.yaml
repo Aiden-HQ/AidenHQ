@@ -1,0 +1,53 @@
+# The contract other deployments consume (docs/design/hosted.md "The chart's contract"). Strings here are the keys they set.
+image:
+  # The kernel image (kernel/Dockerfile). Kargo moves `tag` (a digest is a tag here: `sha256:…`).
+  repository: ""
+  tag: ""
+# The release's digests for every other image: `<name>: <repository>@sha256:…` (scripts/release-images.ts names: board,
+# <module>-<service>, remote-mcp, computer-<image>), plus `paperclip`.
+images:
+  paperclip: ghcr.io/paperclipai/paperclip:2026.1117.0@sha256:bdf38d10544dc6c831e16dc027f23ad586353ef3be1a1b2c6979e63b956aceb1
+# The instance's public host, e.g. aiden-<handle>.example.tools.
+domain: ""
+owner:
+  oidc: { issuer: "", subject: "" }
+  email: ""
+oidc:
+  clientId: ""
+secrets:
+  # Made outside the chart (ESO): oidc_client_secret, gateway_key, ops_key, metrics_token, slack_client_id,
+  # slack_client_secret, slack_signing_secret, primer_token, and any module's provided secret by its vault name.
+  static: aidenhq-static
+  staticKeys: [oidc_client_secret, gateway_key, ops_key, metrics_token, slack_client_id, slack_client_secret, slack_signing_secret, primer_token]
+  # Created empty here and never reset by an upgrade; the kernel owns its keys.
+  runtime: aidenhq-runtime
+  # Each module's connector state Secret (aidenhq-state-<module>), pre-created empty for the kernel's writes (a follow-up).
+  stateModules: []
+# true: the kernel starts paused (AIDENHQ_PAUSED); the core keeps running.
+paused: false
+jobs:
+  # Where agent and check Jobs run (made outside the chart, like this namespace).
+  namespace: ""
+  runtimeClassName: gvisor
+  nodeSelector: {}
+  tolerations: []
+  # The crew image (computer-engineer's digest), for preloading on the job nodes.
+  image: ""
+# Seed settings for the instance's first instance.yaml (kernel/src/kube/bootstrap.ts).
+bootstrap:
+  settings:
+    quiet_start: "on"
+    exposure: local
+extraLabels: {}
+# The namespace the ingress gateway runs in: it alone reaches the kernel's admin port.
+ingress:
+  namespaceSelector: {}
+storage:
+  className: ""
+  size: 50Gi
+resources:
+  kernel: { cpu: 500m, memory: 2Gi }
+  paperclip: { cpu: 250m, memory: 2Gi }
+  board: { cpu: 50m, memory: 64Mi, memoryLimit: 512Mi }
+# Module services whose memory is reserved (request = limit), by compose key.
+reserved: []

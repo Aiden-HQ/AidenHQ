@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { serveExecutor, type Executor, type PlanRequest } from "@aidenhq/sdk/executor";
 import { CREDENTIAL_ARGS, disconnected, hasTrailer, identityEnv, inOrg, needOf, ownRepo, withFooter, withTrailer, type Gh } from "./git-auth.ts";
@@ -49,6 +50,8 @@ export const SAFE_GIT_ARGS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmo
 
 export type Options = {
   key: string; kernelUrl: string; cacheDir: string; tasksDir?: string;
+  /** Hosted: the kernel's bundle route instead of a workspaces mount (kernel/src/kube/files.ts). */
+  tasksUrl?: string;
   access: GitHubAccess; remoteUrl?: (slug: string) => string;
   reportNeed?: (need: { cause: "scope"; scope: string }, detail: string) => Promise<void>;
   ops?: (req: IncomingMessage, res: ServerResponse, ctx: OpsContext) => Promise<void>;
@@ -273,12 +276,12 @@ export function createService(o: Options) {
   async function fromWorkspace(ident: string, b: { repo: string; branch: string; sha: string }) {
     const s = slugOf(b.repo);
     if (!BRANCH.test(b.branch)) throw fail(400, `${b.branch} is not a branch name`);
-    if (!o.tasksDir) throw fail(503, "the job workspaces aren't mounted: codehost-github can't read a job's commits");
+    if (!o.tasksDir && !o.tasksUrl) throw fail(503, "the job workspaces aren't mounted: codehost-github can't read a job's commits");
     const dir = await cache(s, "ws");
     const ref = `refs/ws/${ident}/${b.branch}`;
     const scratch = mkdtempSync(join(o.cacheDir, "scratch-"));
     try {
-      const copy = copyBoxBundle(o.tasksDir, scratch, ident, b.sha, `${b.repo} \`${b.branch}\``);
+      const copy = o.tasksUrl ? await fetchBundle(o.tasksUrl, o.key, scratch, ident, b.sha, `${b.repo} \`${b.branch}\``) : copyBoxBundle(o.tasksDir!, scratch, ident, b.sha, `${b.repo} \`${b.branch}\``);
       await git(dir, ["bundle", "verify", "--quiet", copy]).catch(() => { throw fail(400, `the bundle of ${b.repo} \`${b.branch}\` isn't a valid git bundle for it`); });
       await git(dir, ["-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", copy, `+${publishRef(b.sha)}:${ref}`]);
     } finally {
@@ -2137,4 +2140,17 @@ export function createService(o: Options) {
     stepMerges: () => merges.step(),
     shipDecision: (repo: string, number: number, head: string, view?: { pr: any; main: { name: string; oid?: string; rollup?: any }; stackedOn?: number; comments?: CommentsAsk }) => merges.decision(repo, number, head, view),
   });
+}
+
+/**
+ * Hosted (TASKS_URL instead of a workspaces mount): a job's bundle read from the kernel (GET <tasksUrl>/<ident>/<sha>, this
+ * module's own token), which serves it with copyBoxBundle's checks; copied to `<scratch>/branch.bundle`, made exclusively.
+ */
+async function fetchBundle(tasksUrl: string, token: string, scratch: string, ident: string, sha: string, what: string): Promise<string> {
+  if (!/^[A-Za-z][A-Za-z0-9]*-\d+$/.test(ident) || !/^[0-9a-f]{40}$/.test(sha)) throw Object.assign(new Error(`not a task's bundle: ${ident} ${sha.slice(0, 12)}`), { status: 400 });
+  const res = await fetch(`${tasksUrl.replace(/\/+$/, "")}/${ident}/${sha}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10 * 60_000) });
+  if (!res.ok || !res.body) throw Object.assign(new Error(`the bundle of ${what} couldn't be read from the kernel (${res.status}): ${(await res.text().catch(() => "")).slice(0, 200)}`), { status: res.status === 404 ? 404 : res.status >= 500 ? 503 : 400 });
+  const copy = join(scratch, "branch.bundle");
+  await writeFile(copy, Readable.fromWeb(res.body as never), { mode: 0o600, flag: "wx" });
+  return copy;
 }

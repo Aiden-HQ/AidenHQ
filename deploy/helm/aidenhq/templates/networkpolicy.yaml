@@ -1,0 +1,41 @@
+# Between the instance's own services (the module services' policies are the kernel's, scripts/kube-render.ts): every pod
+# of this instance reaches the core; the jobs namespace reaches the kernel's box port and nothing else; the ingress
+# namespace reaches the kernel's admin port and the board. Namespace default-deny, DNS and Internet egress are the platform's.
+{{- /* Job pods carry the instance label: only the namespace boundary keeps them to the box port, so it is required. */ -}}
+{{- if eq (required "jobs.namespace" .Values.jobs.namespace) .Release.Namespace }}{{ fail "jobs.namespace must be its own namespace, not the release's" }}{{ end }}
+{{- $self := dict "app.kubernetes.io/instance" .Release.Name }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kernel
+  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "aidenhq.selector" (list .Release.Name "kernel") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: {{ $self | toJson }} } }]
+    - from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.jobs.namespace | quote }} } } }]
+      ports: [{ port: 8200 }]
+    {{- with .Values.ingress.namespaceSelector }}
+    - from: [{ namespaceSelector: { matchLabels: {{ . | toJson }} } }]
+      ports: [{ port: 3120 }, { port: 3129 }]
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: core
+  labels: {{- include "aidenhq.labels" (list . "paperclip") | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
+      - { key: app.kubernetes.io/component, operator: In, values: [paperclip, board] }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: {{ $self | toJson }} } }]
+    {{- with .Values.ingress.namespaceSelector }}
+    - from: [{ namespaceSelector: { matchLabels: {{ . | toJson }} } }]
+      ports: [{ port: 3121 }]
+    {{- end }}

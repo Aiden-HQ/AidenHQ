@@ -36,7 +36,9 @@ type Progress = { replies?: { id: string; text: string; start?: number; reads?: 
   /** Turns asked for (the run's prompt, comments since) that no result has answered yet, kept across a restart (meter.ts holds for them). */
   owed?: number;
   /** A queued turn's hold a transient spend refusal delayed: kept across a restart, so an adopted session retries it (meter.ts due). */
-  holdDue?: boolean };
+  holdDue?: boolean;
+  /** How long after the run started its first engine event arrived (ms): a hosted pod's start, files in and clones included. */
+  first_output_ms?: number };
 export interface JobView {
   id: string; module: string; agent: string; task: string; state: string; pid: number; log: string; dir: string; at: number;
   jobcaps: string[]; observing: boolean; live_input: boolean; exit: number | null; final: string; session: string | null; /** Its profile, frozen at admission (null: a row from before admission kept one). */ profile: string | null;
@@ -259,7 +261,9 @@ const DDL = `CREATE TABLE IF NOT EXISTS jobs (
   box TEXT, session TEXT, offset INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, exit INTEGER, final TEXT NOT NULL DEFAULT '',
   why TEXT NOT NULL DEFAULT '{}', usage TEXT, progress TEXT NOT NULL DEFAULT '{}', ended INTEGER, full_prompt TEXT, resumed INTEGER, self_finished INTEGER)`;
 
-export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, onDue = () => "taken" as const, beforeEnd = () => {} }: {
+export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, onDue = () => "taken" as const, beforeEnd = () => {}, kube }: {
+  /** Hosted (kube/computers.ts): a kube box's run is follow.ts on its own Job; after a restart it is followed again by its Job's UID. */
+  kube?: { jobArgv(box: Box, run: { jobDir: string; log: string; inBox: string[]; workdir: string }): string[]; reattach(log: string): number | undefined };
   /** A run is over, before its job.ended fact reads the ledger: a metered job's hold settles (meter.ts end). */
   beforeEnd?: (id: string) => void;
   /** A metered job's budget (meter.ts: its hold with headroom), passed on to its engine; undefined for any other job. */
@@ -450,6 +454,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         return; // not a regular file: the job's own doing, nothing of it is read
       }
       if (got.offset === offset) return;
+      if (offset === 0 && progress.first_output_ms === undefined) progress.first_output_ms = Date.now() - r.at;
       offset = got.offset;
       for (const e of got.events) {
         if (e.t === "session" && typeof e.id === "string" && SESSION.test(e.id)) session = e.id;
@@ -581,7 +586,8 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       if (lastMessage) writeLastMessage(logPath, lastMessage, log);
       // No status: the run died without its shell, by its own stop or timeout (killed), else by hand (a failure).
       const exit = code === null && !killed ? 1 : code;
-      const state = cancelled ? "cancelled" : timedOut ? "timeout" : exit ? "failed" : "done";
+      // A hosted run whose Job went while it ran, or while no kernel followed it (follow.ts `.gone`): lost, which dispatch retries.
+      const state = cancelled ? "cancelled" : timedOut ? "timeout" : existsSync(`${logPath}.gone`) ? "lost" : exit ? "failed" : "done";
       return { state, exit, lastMessage };
     };
     const tick = () => {
@@ -688,6 +694,14 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         watch(r.id, adoptRestart(r));
         continue;
       }
+      // A hosted run's follower died with its kernel (a pod restart): follow.ts again, on the Job with the UID it recorded.
+      const again = !stopped && r.box && (JSON.parse(r.box) as Box).kube ? kube?.reattach(r.log) : undefined;
+      if (again) {
+        db.prepare("UPDATE jobs SET pid = ? WHERE id = ?").run(again, r.id);
+        log("reattached a hosted job", { job: r.id, task: r.task, pid: again });
+        watch(r.id, adoptRestart(r));
+        continue;
+      }
       try {
         inTx(db, "job_lost", () => {
           db.prepare("UPDATE jobs SET state = ?, exit = NULL, ended = ? WHERE id = ?").run(stopped ? "cancelled" : "lost", Date.now(), r.id);
@@ -766,8 +780,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     for (let n = 2; existsSync(`${logPath}.exit`) || existsSync(logPath); n++) logPath = `${stem}-${n}.log`;
     const jobDir = newJobDir(box.outDir);
     const built = buildJob({ cfg, engine, worktree, jobDir, sessionId: session, prompt, job: { agentId: r.agent, issueId: r.task, at }, box, boxWrap, models: a.models ?? [], api: a.api, budgetUsd: budget(id) });
+    if (box.kube && !kube) throw new JobError(500, "no-hosted-runtime", `job ${id}'s box is a hosted one, and this kernel isn't hosted`);
     appendFileSync(logPath, `# ${new Date(at).toISOString()} ${engine.kind}${engine.model ? ` (${engine.model})` : ""} in box ${box.container} (${worktree})\n`);
-    const pid = spawnDetached(built.argv, logPath);
+    const pid = spawnDetached(box.kube ? kube!.jobArgv(box, { jobDir, log: logPath, inBox: built.inBox, workdir: built.workdir }) : built.argv, logPath);
     // Running and its fact in one transaction; if they can't be written the run is stopped and the start fails (admission's
     // couldn't-start path ends the job).
     try {
@@ -775,7 +790,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         if (r.state === "admitted") queued(r);
         // `resumed`: this run started by resuming a stored session (a run restarted after a kernel reboot needs to know).
         db.prepare("UPDATE jobs SET pid = ?, log = ?, dir = ?, at = ?, box = ?, session = ?, resumed = ?, offset = 0, final = '', progress = '{}', usage = NULL, observing = ?, live_input = ?, state = 'running' WHERE id = ?")
-          .run(pid, logPath, jobDir, at, JSON.stringify(box), resumed ? session! : null, resumed ? 1 : 0, observes(engine) ? 1 : 0, entry.live_input ? 1 : 0, id);
+          .run(pid, logPath, jobDir, at, JSON.stringify(box), resumed ? session! : null, resumed ? 1 : 0, observes(engine) ? 1 : 0, entry.live_input && !box.kube ? 1 : 0, id); // a hosted pod has no inbox route yet: comments wait for the next turn
         jobFact(r, "job.started");
       });
     } catch (e) {

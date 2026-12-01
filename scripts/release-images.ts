@@ -10,7 +10,7 @@ import { composeKey } from "./compiler/services.ts";
 const LOCAL = /^aidenhq\/([a-z0-9][a-z0-9._-]*):local$/;
 interface Service { build?: unknown; image?: string }
 interface Compose { services?: Record<string, Service>; [k: string]: unknown }
-interface Build { name: string; context: string; base?: string }
+interface Build { name: string; context: string; base?: string; /** A Dockerfile outside the context's root (relative to it). */ dockerfile?: string }
 
 const read = (f: string) => YAML.parse(readFileSync(f, "utf8")) ?? {};
 
@@ -29,6 +29,8 @@ export function buildable(kernelDir: string, modulesDir = join(kernelDir, "modul
       if (typeof s?.build === "string") chains.push(one(composeKey(mod, svc), resolve(modulesDir, mod, s.build as string)));
     }
   }
+  // The hosted kernel (deploy/helm/aidenhq): the whole checkout, its Dockerfile in kernel/.
+  chains.push([{ name: "kernel", context: kernelDir, dockerfile: "kernel/Dockerfile" }]);
   // The remote MCP image every module's `upstream` connection runs (scripts/compiler/upstream.ts): the product's, never built from a module.
   chains.push(one("remote-mcp", join(kernelDir, "services/remote-mcp")));
   const chain = (name: string): Build => ({ name: `computer-${name}`, context: join(kernelDir, "services/computer/images", name), ...(COMPUTER_CONTEXTS[name] ? { contexts: Object.fromEntries(Object.entries(COMPUTER_CONTEXTS[name]!).map(([n, d]) => [n, join(kernelDir, d)])) } : {}), ...(COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES] ? { base: `computer-${COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES]}` } : {}) });

@@ -59,7 +59,7 @@ line here. Docs say how the product works now: no history notes; history goes to
   `conversational-engineers.md`), agents and the fleet (`agent-coach.md`), setup
   (`guided-setup.md`, `connections-simple.md`, `release-updates.md`, `quiet-start.md`,
   `minimal-core-install.md`), data (`flow.md`, `flow-insights.md`, `monitoring.md`, `sources.md`, `task-search.md`), UI
-  (`board-ui.md`, `agent-work-board.md`, `agent-and-module-pages.md`, `design-system.md`).
+  (`board-ui.md`, `agent-work-board.md`, `agent-and-module-pages.md`, `design-system.md`), hosting on Kubernetes (`hosted.md`).
 - Designs in flight: `docs/superpowers/specs/`. Once built, the design goes into the live doc above and the spec moves to
   the instance repo's `docs/product-history/superpowers/`.
 - Runtime content (agents read it, tests assert it): handbooks (`modules/*/agents/`), skills, `*/prompts/`, grading

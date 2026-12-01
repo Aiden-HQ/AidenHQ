@@ -8,14 +8,19 @@ cd "$repo"
 say() { printf '  %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+# Hosted (AIDENHQ_RUNTIME=kubernetes, kernel/src/kube/bootstrap.ts): the chart sets the environment, and there is no Docker.
+hosted=""; [ "${AIDENHQ_RUNTIME:-}" = kubernetes ] && hosted=1
 env_file="${AIDENHQ_ENV_FILE:-.env}"
-[ -f "$env_file" ] || { cp .env.example "$env_file"; die "$env_file created from .env.example; edit it, then re-run."; }
-set -a; . "$env_file"; set +a
+if [ -z "$hosted" ]; then
+  [ -f "$env_file" ] || { cp .env.example "$env_file"; die "$env_file created from .env.example; edit it, then re-run."; }
+  set -a; . "$env_file"; set +a
+fi
 config_dir="${AIDENHQ_CONFIG_DIR:-config}"
 
 : "${AIDENHQ_SECRETS_DIR:?set in .env}"
 case "$AIDENHQ_SECRETS_DIR" in "$repo"*) die "AIDENHQ_SECRETS_DIR must be outside the repository";; esac
 
+[ -n "$hosted" ] || {
 echo "Checking prerequisites"
 command -v docker >/dev/null || die "docker not found"
 docker compose version >/dev/null 2>&1 || die "docker compose plugin not found"
@@ -25,6 +30,7 @@ if docker info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; t
 else
   say "docker: rootful (rootless Docker is safer: see https://docs.docker.com/engine/security/rootless/)"
 fi
+}
 
 echo "Secrets: $AIDENHQ_SECRETS_DIR"
 # The secret vault (ops/vault): once it exists, its view must be mounted, or new secrets land on disk in plaintext.
@@ -72,11 +78,13 @@ for m in slack primer glean grafana clickhouse jira; do mkdir -p "$AIDENHQ_SECRE
 mkdir -p "$AIDENHQ_SECRETS_DIR/apps" && chmod 0700 "$AIDENHQ_SECRETS_DIR/apps"   # <app>.env files for apps-mcp
 
 # apps-mcp runs as your uid with the docker group (the Docker socket); apps reach the warehouse over a shared network.
-if ! grep -q '^DOCKER_GID=' "$env_file"; then
-  echo "DOCKER_GID=$(getent group docker | cut -d: -f3)" >> "$env_file"
-  say "added DOCKER_GID to $env_file"
+if [ -z "$hosted" ]; then
+  if ! grep -q '^DOCKER_GID=' "$env_file"; then
+    echo "DOCKER_GID=$(getent group docker | cut -d: -f3)" >> "$env_file"
+    say "added DOCKER_GID to $env_file"
+  fi
+  docker network inspect apps_warehouse >/dev/null 2>&1 || { docker network create --internal apps_warehouse >/dev/null; say "created network apps_warehouse"; }
 fi
-docker network inspect apps_warehouse >/dev/null 2>&1 || { docker network create --internal apps_warehouse >/dev/null; say "created network apps_warehouse"; }
 
 echo "Config"
 mkdir -p "$config_dir"
@@ -90,6 +98,8 @@ data="${AIDENHQ_DATA_DIR:-./data}"
 mkdir -p "$data/paperclip/instances/default/companies" "$data/modules/meetings/ops-mcp" "$data/board" "$data/kernel/auth" "$data/apps" "$data/apps-mcp" "$data/apps-edge/state" "$data/apps-edge/serve"   # as you, so Docker never creates them as root
 # (the board mounts Paperclip's companies folder: made by Docker as root, Paperclip itself could no longer write its home)
 umask 022
+# Hosted: the image carries the dependencies, and there is no compose to validate.
+[ -z "$hosted" ] || { echo "Done (hosted)."; exit 0; }
 
 echo "Installing setup-script dependency"
 # Bun, the pinned package manager (ops/lib/bun.sh): downloaded once, sha256-checked, into your own data dir.

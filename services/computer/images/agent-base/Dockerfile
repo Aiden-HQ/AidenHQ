@@ -150,7 +150,7 @@ COPY --from=design-eval / /opt/aidenhq/design-eval
 # The wrappers, config and defaults (see the notes above): small and changing, so they come last.
 COPY --chmod=755 git-credential-aidenhq gh /opt/aidenhq/bin/
 COPY lib/tools.ts /opt/aidenhq/lib/tools.ts
-COPY --chmod=755 bin/aidenhq /opt/aidenhq/bin/aidenhq
+COPY --chmod=755 bin/aidenhq bin/aidenhq-pod /opt/aidenhq/bin/
 COPY gitconfig /etc/gitconfig
 COPY uv.toml /etc/uv/uv.toml
 COPY pip.conf /etc/pip.conf
