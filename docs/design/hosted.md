@@ -7,11 +7,13 @@ behaves exactly as before. Code: `kernel/src/kube/`, `scripts/kube-render.ts`, `
 
 ## Shape
 
-- **The chart** (`deploy/helm/aidenhq`) makes the core: the kernel, Paperclip and the board as Deployments, the kernel's
-  ServiceAccount and Roles, the runtime Secret, NetworkPolicies between them, and **one volume claim per instance** (`data`).
+- **One namespace per instance** holds its services, its agent-built apps and its agent and check Jobs.
+- **The chart** (`deploy/helm/aidenhq`) makes the core: the kernel, Paperclip, the board, the gate and apps-mcp as
+  Deployments, the kernel's and apps-mcp's ServiceAccounts and Roles, the runtime Secret, the network policies (below) and
+  **one volume claim per instance** (`data`).
 - **The kernel applies everything else.** Its apply (`scripts/hosted-apply.ts`, the hosted `ApplyHost` in
   `kernel/src/kube/apply.ts`) compiles the instance as self-hosted does, renders compile's module services
-  (`compose.modules.yaml`) into Deployments, headless Services and NetworkPolicies (`scripts/kube-render.ts`), applies them
+  (`compose.modules.yaml`) into Deployments, headless Services and the policies of their compose networks (`scripts/kube-render.ts`), applies them
   server-side, prunes what it no longer renders (label `aidenhq.ai/managed: modules`), waits for them and runs Paperclip
   setup. Generations are written to `generations.jsonl` like self-hosted's; an apply is a no-op only when the running (newest
   good) generation has the same product, instance and images. A failed one restores the last good one's config and objects
@@ -45,11 +47,89 @@ behaves exactly as before. Code: `kernel/src/kube/`, `scripts/kube-render.ts`, `
   generation already runs, so a new product or release image map reaches the module services.
 - **`GET /readyz`** on the kernel's admin port: 200 once bootstrap is done and a generation was good, 503 before.
 
+## The way in: the gate
+
+`settings.exposure: gateway` (the chart's seed) makes the gate (`modules/apps-platform/gate`, `gate:http` on 8080) the
+instance's one ingress target; the platform's route sends the instance's host there, and `/slack/events` to
+`slack-live:http`. Compile (`scripts/edge.ts` `gatewayConfig`) writes its config from `AIDENHQ_ADMIN_URL` and
+`AIDENHQ_APPS_HOST` (the chart's `domain` and `apps.host`):
+
+- **The instance's host** passes through unchanged: the kernel admin listener's paths (`KERNEL_PATHS`: sign-in and OIDC, the
+  owner pages, OAuth, `/healthz`, `/readyz`, `/v1/ops/*`, and `/auth/handoff` with `to`, the kernel's half of the board
+  handoff) go to `kernel:3120`, everything else to `board:3121`. Both keep their own sign-in, as behind any front door.
+- **Each app's host** (`apps.host` with `{app}`; empty, `aidenapp-<handle>--{app}.<rest>` for a domain `aiden-<handle>.<rest>`)
+  is its door: signed-in admins only, as a local install's doors (docs/design/app-doors.md), proxied to the app's Service. A
+  module service shared with no host gets one the same way. With `apps.gateway` set, apps-mcp creates each app's
+  `HTTPRoute` `app-<app>` (label `aidenhq.ai/app`) on that Gateway: its host, `PathPrefix /` to `gate:8080`, a one-hour
+  request timeout; removed with the app. `--` parts the handle from the app name, so neither may contain one (both refused).
+
+## Apps
+
+apps-mcp keeps its app spec, health, rollback, roles, previews and warehouse logic; only where containers run changes
+(`modules/apps-platform/apps-mcp/src/runtime.ts`: compose on a host, `kube-runtime.ts` here):
+
+- **One pod per app** (Deployment `app-<name>`, Recreate), one container per long-running service (`restart: always` or
+  `unless-stopped`). They share the pod's network, so every compose service name resolves to 127.0.0.1 there, as on the app's
+  own compose network, with no port list. A one-shot service (any other `restart`) runs as a Job beside it, its service names
+  pointed at the app pod. A Service named like the compose container (`app-<name>-<service>-1`) carries each service's
+  published and exposed ports: the gate's door, and the warehouse's address for its readers.
+- **Volumes** are subPaths of the instance volume (`data/apps/.volumes/app-<name>_<volume>`, made writable for any uid), the
+  read-only binds inside the checkout too; secret files are the app's own folder on the volume (`state/apps/<name>`), the
+  identity keys a projected item of the runtime Secret. So the pod runs on the kernel's node.
+- **Images**: every built service goes to the kernel as its context folder (`PUT /v1/builds/context`, Cloud Build, below);
+  a hosted build takes only a context and its Dockerfile. A compose `user` must be numeric, and a service can't
+  `depends_on` a one-shot with `service_completed_successfully` (one-shots start after the app pod): both refused by name.
+- **`app_run`** execs `npm run <script>` in the running container of the approved revision (`pods/exec`). Logs are the pod
+  log API, the health probe and `app_api` reach the pod's address from apps-mcp, and the warehouse's psql is an exec in its
+  pod. The identity gate reads the pod's TCP listeners from the platform's own container in it (an ephemeral container of
+  apps-mcp's image, `pods/ephemeralcontainers`), never the app's binaries, and probes each on the pod's address; a loopback-only listener is unreachable from outside the pod, so it
+  isn't probed. Resource stats aren't read.
+- **Not hosted yet:** the page renderer (`app_view`, `web_view`, the deploy's render checks, which become warnings, and the
+  test-user canary), and the apps' tailnet node.
+
+## Network isolation
+
+Cilium is the dataplane. With `networkPolicies.enabled` (the default) the chart denies every pod of the namespace all traffic
+in and out except DNS, then allows compose's edges back (`templates/ciliumnetworkpolicy.yaml`):
+
+- the namespace's own default-deny (`aidenhq-default`) selects every endpoint with an ingress rule that matches no endpoint,
+  so every pod starts denied in both directions (its egress rule admits only DNS) and only the policies below let anything in.
+  An empty rule (`- {}`) would allow all inbound traffic instead: a rule's members are ANDed, so an absent member constrains
+  nothing. kubelet's probes from the node (`reserved:host`) stay allowed by Cilium's allow-localhost, as on any default-deny pod;
+- every service (label `app.kubernetes.io/instance`) reaches the core (kernel, Paperclip, board, apps-mcp); the kernel and
+  the gate reach every service; module services share their compose networks (kube-render) and apps theirs (apps-mcp), each
+  with a policy of its own;
+- apps-mcp always reaches the gate (8080), for the deploy's door check (`ops/hosted/check.sh apps`): no pod else in this
+  namespace reaches it otherwise;
+- the platform's ingress namespace (`ingress.namespaceSelector`) reaches only the gate (8080), slack-live (8089) and the
+  kernel's metrics port (9464, for the platform's Prometheus scrape with `metrics_token`). With `networkPolicies.enabled` it
+  is required: the render fails, naming the setting, when it is empty, because the default-deny leaves nothing outside the
+  namespace reaching the gate (a platform that owns isolation sets `networkPolicies.enabled: false` instead);
+- a job pod (labels `aidenhq.ai/role: job`, `aidenhq.ai/jobs-of: <instance>`) reaches only the kernel's box port (8200), DNS
+  and the public Internet: no other pod here, no other namespace, no private, cluster or link-local address;
+- an app reaches its own pods and the pods sharing one of its networks, and with `internet` the public Internet;
+- services reach pods here and the public Internet; the kernel and apps-mcp also the Kubernetes API, the kernel the GKE
+  metadata server (Workload Identity, for its builds).
+
+`networkPolicies.enabled: false` leaves isolation to the platform (a clusterwide policy keyed on those labels and the kernel's
+named ports); neither the chart, the kernel nor apps-mcp then writes a Cilium policy.
+
+## Builds
+
+Every image the instance builds (its modules' `build:` services, the marketplace modules', each app's) is built by Cloud Build
+and deployed by digest; no docker daemon or build box exists here. `kernel/src/kube/cloudbuild.ts` is the `remote` builder of
+`kernel/src/local-images.ts`: the staged context (checked against its content hash as on a host) goes to the bucket, one step
+builds its Dockerfile as the build identity, and the pushed `<repo>/<instance>/<service>@<digest>` is kept in the artifact
+record (`data/kernel/local-images`) and rendered into the Deployment. The apply builds before it renders. Apps' contexts arrive
+as `PUT /v1/builds/context` (a gzip tar, unpacked with the box files' checks) and are cached the same way. A missing `builds.*`
+fails the apply, or the request, by name.
+
 ## Jobs and checks
 
-Each attempt of an agent job or a check is a Kubernetes **Job** in the jobs namespace (`kernel/src/kube/job.ts`): name
+Each attempt of an agent job or a check is a Kubernetes **Job** in the instance's namespace (`kernel/src/kube/job.ts`), under
+labels of its own (`aidenhq.ai/role: job`, never the instance's): name
 `aj-<job>-<n>` / `ac-<check>-<n>`, `backoffLimit: 0`, the deadline from `timeout_minutes`, `ttlSecondsAfterFinished: 3600`,
-the chart's runtime class (gVisor), `linkerd.io/inject: disabled`, no service-account token, no Secret, claim or host path,
+the chart's runtime class (gVisor) on its sandboxed ComputeClass (`jobs.computeClass`), `linkerd.io/inject: disabled`, no service-account token, no Secret, claim or host path,
 only empty folders.
 
 - **The launcher in the kernel** (`kernel/src/kube/computers.ts`) answers the same routes boxes.ts and checkbox.ts call on
@@ -73,11 +153,24 @@ only empty folders.
 - **Publishing.** `aidenhq publish` in a pod sends its bundle to the kernel (`PUT /v1/jobtools/bundle/<sha>`) before it files
   the write; the GitHub code host, which mounts no workspaces here, reads it from `GET /v1/bundles/<ident>/<sha>` on the
   backplane with its own token (`TASKS_URL`).
-- **The box listener** admits the jobs namespace (NetworkPolicy) and passes on only what the self-hosted launcher's gateway
+- **The box listener** admits job pods (the network policy) and passes on only what the self-hosted launcher's gateway
   did: the model gateway, the tool proxy, write records and job tools on the job's token, plus the files routes.
 
-Not hosted yet: a session's standing box, the owner's Claude login in a job, `repo-checkout` (`POST /repo` answers 501),
-live input into a running job (comments wait for the next turn), instance-built images, and a clone refusal as a prompt note
+- **Exec** (`kernel/src/kube/exec.ts`): `docker exec` for a hosted kernel, as a small tool over the pod exec API
+  (`Kube.exec`, a WebSocket; the Role's `pods` get/list and `pods/exec` create). `node exec.ts [-i] [-e K=V]… <component> <argv…>`
+  picks a Ready pod of this instance by its component label and exits with the command's code; `kubeRun` is `spawn("docker",
+  ["exec", …])` with it swapped in, so callers keep a real ChildProcess. Retention's Paperclip prune and the sign-in's box
+  commands use it (`AIDENHQ_PAPERCLIP_CONTAINER=paperclip`).
+- **The owner's Claude login** is opt-in. The chart's `claude-box` Deployment (image `images.computer-agent-base`) is at 0
+  replicas until the kernel's launcher answers `/claude/start` (the adapter asks it on loopback, `AIDENHQ_LAUNCHER_URL`) by
+  scaling it to 1 and waiting for Ready; it stays up after that (no stop yet), and a chart upgrade puts it back to 0, which the
+  adapter's next `claude` call starts again. Its login folder (`state/claude/login` on the volume, `CLAUDE_CONFIG_DIR`) goes to an
+  engine-claude job as one more root at `/claude-login` and comes back with the commit like the engine home; a check never
+  gets it. A run that doesn't commit leaves the login as it was, so a refresh it made (Claude rotates the refresh token) is
+  lost with it, and two jobs refreshing at once keep the last commit's.
+
+Not hosted yet: a session's standing box, `repo-checkout` (`POST /repo` answers 501),
+live input into a running job (comments wait for the next turn), and a clone refusal as a prompt note
 (the pod logs it instead).
 
 ## The chart's contract
@@ -85,25 +178,31 @@ live input into a running job (comments wait for the next turn), instance-built 
 | Key / route | Meaning |
 | --- | --- |
 | `image.repository`, `image.tag` | The kernel image (`kernel/Dockerfile`); a `sha256:` tag is used as a digest. |
-| `images` | `name → repository@sha256:…` for every other image (`board`, `<module>-<service>`, `remote-mcp`, `computer-*`, `paperclip`). |
-| `domain`, `owner.email`, `owner.oidc.{issuer,subject}`, `oidc.clientId` | The instance's host and its one owner (sign-in is a later step). |
-| `secrets.static`, `secrets.staticKeys` | The externally made Secret and the vault names it holds. |
+| `images` | `name → repository@sha256:…` for every other image (`board`, `gate`, `apps-mcp`, `<module>-<service>`, `remote-mcp`, `computer-*`, `paperclip`). |
+| `domain`, `owner.email`, `owner.oidc.{issuer,subject}`, `oidc.clientId` | The instance's host and its one owner. |
+| `apps.host`, `apps.gateway.{name,namespace}` | Each app's door host, with `{app}` in it (`AIDENHQ_APPS_HOST`; default `aidenapp-<handle>--{app}.<rest>` for a domain `aiden-<handle>.<rest>`), and the Gateway apps-mcp attaches each app's `HTTPRoute` to (empty name: the platform routes them). |
+| `secrets.static`, `secrets.staticKeys` | The externally made Secret and the vault names it holds (`oidc_client_secret`, `relay_key`, `gateway_key`, `ops_key`, `metrics_token`, the Slack app's, `primer_token`). |
 | `secrets.runtime`, `secrets.stateModules` | The kernel's Secret (made empty, kept across upgrades) and the per-module state Secrets (one per module that saves state through the kernel; the kernel may get and patch only these). |
 | `paused` | `AIDENHQ_PAUSED` for the kernel. |
 | `openrouterBaseUrl` | `AIDENHQ_GATEWAY_UPSTREAM` for the kernel: models-openrouter's base URL, so a gateway that speaks OpenRouter's API can stand in for it. Unset: OpenRouter's own. |
-| `jobs.{namespace,runtimeClassName,nodeSelector,tolerations,image}` | Where and how job pods run; `image` is the crew image to preload. |
+| `builds.{project,bucket,repo,serviceAccount}` | Cloud Build for instance-built images (`AIDENHQ_BUILDS`): the project, the context bucket, the Artifact Registry repository (`<region>-docker.pkg.dev/<project>/<repository>`) and the build identity that writes only to it. |
+| `jobs.{namespace,runtimeClassName,computeClass,nodeSelector,tolerations,image}` | How job pods run: in the release's namespace (`namespace` empty or that one), gVisor, the sandboxed ComputeClass (node selector `cloud.google.com/compute-class`); `image` is the crew image to preload. Job pods carry `aidenhq.ai/role: job` and `linkerd.io/inject: disabled`. |
+| `networkPolicies.enabled` | The chart's, the kernel's and apps-mcp's Cilium policies (default true); false: the platform owns isolation. |
 | `bootstrap.settings` | The first instance.yaml's settings (owner, provider, `quiet_start`, `exposure`…). |
 | `extraLabels` | Extra labels on every object; `{service}` is the component. |
-| `ingress.namespaceSelector` | The namespace that reaches the kernel's admin and sign-in ports and the board. |
+| `ingress.namespaceSelector` | The platform ingress's namespace: it alone reaches `gate:http`, `slack-live:http` and `kernel:metrics` from outside. Required with `networkPolicies.enabled` (the render fails when empty). |
 | `storage.{className,size}`, `resources`, `reserved` | The volume, the core's sizes, module services with reserved memory. |
 | Service `kernel` | `admin 3120` (`/healthz`, `/readyz`), `signin 3129`, `backplane 3130`, `box 8200`, `gateway 8201`, `metrics 9464` (`AIDENHQ_METRICS_LISTEN`). |
-| Services `paperclip:3100`, `board:3121/3122` | The control plane and the board. |
+| Services `paperclip:3100`, `board:3121/3122`, `gate:8080` (`http`), `apps-mcp:8090` | The control plane, the board, the one ingress target and the apps connection. The kernel's pod is labelled `app.kubernetes.io/component: kernel`. |
 
 ## Running it
 
-`ops/hosted/check.sh` (`engineer`, `restart`, `burst`) checks an instance on a real cluster. Self-hosted tests never need a
-cluster; `kernel/test/kube-jobs.test.ts` covers reattach by UID, commit before success, a stop and the files boundary
-against an in-memory API.
+`ops/hosted/check.sh` (`engineer`, `restart`, `burst`, `isolation`, `apps`) checks an instance on a real cluster;
+`isolation` (from a pod with a job's labels and runtime class: its own box port and the Internet answer, another instance, the
+platform's shared namespace and a private address don't) runs before anyone is onboarded. Self-hosted tests never need a
+cluster; `kernel/test/kube-jobs.test.ts` covers reattach by UID, commit before success, a stop and the files boundary, and
+`modules/apps-platform/apps-mcp/test/kube-runtime.test.ts` a deploy, a run on the live revision and a rollback, against
+in-memory APIs.
 
 ## New installs
 
@@ -111,4 +210,5 @@ A new hosted instance starts from the chart's values alone: bootstrap seeds its 
 host-only modules, with quiet start on, so nothing is scheduled until the owner turns it on. Optional modules (GitHub, the
 model providers) start unconnected, exactly as on a fresh self-hosted install, and are connected from the board. Another
 owner's own modules plug in through their instance repo as on any install; a module that needs the host (`host_mounts`, the
-Docker socket) or an image built on the instance is refused by name at render.
+Docker socket) is refused by name at render. Agent-built apps open at `apps.host` once the platform routes it; with it empty
+an app runs but has no door.

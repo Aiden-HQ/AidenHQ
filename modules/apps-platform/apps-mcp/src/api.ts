@@ -120,13 +120,14 @@ export async function targetContainer(app: App, service: string, resolve: Resolv
   return c.Id;
 }
 
-export async function callApi(app: App, callerKey: string, req: { method: Method; path: string; body?: unknown; role?: "admin" | "member" }, d: { sign: Sign; send: Send; resolve: Resolve; audit?: (o: object) => void }): Promise<{ status: number; headers: ResponseHeaders; body: unknown }> {
+/** `target`: where the request is sent from (platform.ts targetApi): the app's container, or hosted its pod's address. */
+export async function callApi(app: App, callerKey: string, req: { method: Method; path: string; body?: unknown; role?: "admin" | "member" }, d: { sign: Sign; send: Send; target: (app: App, service: string) => Promise<string>; audit?: (o: object) => void }): Promise<{ status: number; headers: ResponseHeaders; body: unknown }> {
   if (!METHODS.includes(req.method)) throw new Error(`method must be one of ${METHODS.join(", ")}`);
   const role = req.role ?? "admin";
   if (role !== "admin" && role !== "member") throw new Error(`role must be admin or member, not ${JSON.stringify(req.role)}`);
   authorize(app, callerKey, req.path, req.method, role);
   const t = apiTarget(app);
-  const container = await targetContainer(app, t.service, d.resolve);
+  const container = await d.target(app, t.service);
   const base = `${t.protocol}//127.0.0.1${t.port ? `:${t.port}` : ""}`;
   const url = new URL(base + req.path);
   if (url.origin !== base || url.pathname !== req.path.split("?")[0]) throw new Error(`bad path ${req.path}`);

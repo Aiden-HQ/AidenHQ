@@ -1,5 +1,6 @@
-# The kernel's account: the module services it applies in this namespace, its own runtime Secret and the modules' state
-# Secrets (get and patch only: they are made here, so no create by name is needed), and Jobs in the jobs namespace.
+# The kernel's account, in the instance's one namespace: the module services it applies (and their Cilium policies), its own
+# runtime Secret and the modules' state Secrets (get and patch only: they are made here, so no create by name is needed),
+# the agent and check Jobs and their pods, and `docker exec` (kube/exec.ts) into Paperclip (the run prune) and the claude box.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -12,12 +13,24 @@ rules:
   - apiGroups: [""]
     resources: [services, configmaps]
     verbs: [get, list, watch, create, update, patch, delete]
-  - apiGroups: ["networking.k8s.io"]
-    resources: [networkpolicies]
+  - apiGroups: ["cilium.io"]
+    resources: [ciliumnetworkpolicies]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: ["batch"]
     resources: [cronjobs]
     verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: ["batch"]
+    resources: [jobs]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [get, create] # a WebSocket exec is a GET
   - apiGroups: [""]
     resources: [secrets]
     resourceNames:
@@ -36,29 +49,50 @@ roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: aidenhq-kernel
 subjects:
   - { kind: ServiceAccount, name: aidenhq-kernel, namespace: {{ .Release.Namespace }} }
 ---
+# apps-mcp's account: the agent-built apps it runs here (modules/apps-platform/apps-mcp/src/kube-runtime.ts): their
+# Deployments, Services, one-shot Jobs and Cilium policies, their pods' logs, `app_run` / the warehouse's psql by exec, and the
+# identity gate's scan container (an ephemeral container of its own image).
+# No Secrets: an app's secret files are on the instance volume, its identity keys a projected item of the runtime Secret.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: aidenhq-kernel-{{ .Release.Name }}
-  namespace: {{ required "jobs.namespace" .Values.jobs.namespace }}
-  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+  name: aidenhq-apps
+  labels: {{- include "aidenhq.labels" (list . "apps-mcp") | nindent 4 }}
 rules:
+  - apiGroups: ["apps"]
+    resources: [deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: ["batch"]
     resources: [jobs]
-    verbs: [get, list, watch, create, delete]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: ["cilium.io"]
+    resources: [ciliumnetworkpolicies]
+    verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [pods/log]
     verbs: [get]
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [get, create] # a WebSocket exec is a GET
+  - apiGroups: [""]
+    resources: [pods/ephemeralcontainers]
+    verbs: [patch]
+  # Each app's HTTPRoute (apps.gateway): its door host to the gate. patch: server-side apply.
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: [httproutes]
+    verbs: [get, list, create, update, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: aidenhq-kernel-{{ .Release.Name }}
-  namespace: {{ .Values.jobs.namespace }}
-  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
-roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: aidenhq-kernel-{{ .Release.Name }} }
+  name: aidenhq-apps
+  labels: {{- include "aidenhq.labels" (list . "apps-mcp") | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: aidenhq-apps }
 subjects:
-  - { kind: ServiceAccount, name: aidenhq-kernel, namespace: {{ .Release.Namespace }} }
+  - { kind: ServiceAccount, name: aidenhq-apps, namespace: {{ .Release.Namespace }} }

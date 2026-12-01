@@ -1,5 +1,5 @@
 // apps-mcp: deploys and runs sandboxed apps from the git registry; MCP over streamable HTTP behind the kernel (service key bearer, caller assertion).
-import { kernelBuilder } from "./local-build.js";
+import { contextBuilder, kernelBuilder } from "./local-build.js";
 import { readdirSync, readFileSync, statfsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -13,6 +13,8 @@ import { appsExecutor } from "./executor.js";
 import { serveExecutor } from "@aidenhq/sdk/executor";
 import { drainLoop, fileStore, flushEvents, kernelEvents } from "@aidenhq/sdk/event-send";
 import { createPlatform } from "./platform.js";
+import { kubeRuntime } from "./kube-runtime.js";
+import { kubeClient } from "./kube.js";
 import { resolveOwnImage } from "./self-image.js";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
@@ -52,9 +54,13 @@ const ops = codeHostOps(kernelUrl, serviceKey);
 // This server's repos (codehost-local), read-only at /codehost when the instance enables it: `local/*` apps build from them.
 const codehost = localRoot(repoDir);
 
+// Hosted (the chart sets AIDENHQ_RUNTIME=kubernetes): apps run in the instance's namespace (kube-runtime.ts), their images
+// build through the kernel (local-build.ts contextBuilder), and there is no Docker daemon for helper containers.
+const hosted = process.env.AIDENHQ_RUNTIME === "kubernetes";
+const kube = hosted ? kubeRuntime({ kube: kubeClient({ namespace: need("AIDENHQ_NAMESPACE") }), instance: need("AIDENHQ_INSTANCE"), claim: process.env.AIDENHQ_CLAIM ?? "data", root: repoDir, appsData, cilium: Boolean(process.env.AIDENHQ_CILIUM_POLICIES), scanImage: process.env.AIDENHQ_SCAN_IMAGE || undefined, ...(process.env.AIDENHQ_APPS_GATEWAY && process.env.AIDENHQ_APPS_HOST ? { route: { host: process.env.AIDENHQ_APPS_HOST, gateway: process.env.AIDENHQ_APPS_GATEWAY } } : {}), untrustedClass: process.env.AIDENHQ_UNTRUSTED_RUNTIME_CLASS || undefined }) : undefined;
 // Helper containers (health, app_api, identity probes) run in apps-mcp's own image; refuse to start without it.
-const helperImage = await resolveOwnImage((args) => promisify(execFile)("docker", args).then((r) => r.stdout));
-log.info({ helperImage }, "helper containers run apps-mcp's own image");
+const helperImage = hosted ? "" : await resolveOwnImage((args) => promisify(execFile)("docker", args).then((r) => r.stdout));
+if (!hosted) log.info({ helperImage }, "helper containers run apps-mcp's own image");
 
 // The apps connection's events (role kernel.events: this module's service key speaks as apps-platform): stored in a durable file
 // beside the database first, posted to the kernel's log in batches by the drain, and removed once the kernel answered for each
@@ -77,9 +83,10 @@ const p = createPlatform(
     urlBase: process.env.APPS_URL_BASE ?? "",
     edgeDir: process.env.APPS_EDGE_DIR ?? "/edge",
     healthImage: helperImage,
-    git: { appsData, gitDir: "/data/git", productDir: repoDir, instanceDir, orgs, ...(agentsOrg ? { agentsOrg } : {}), ops, ...(codehost ? { localRoot: codehost } : {}), sshCommand: "ssh -i /secrets/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts" },
-    webhookDir: "/run/secrets",
+    git: { appsData, gitDir: "/data/git", productDir: repoDir, instanceDir, orgs, ...(agentsOrg ? { agentsOrg } : {}), ops, ...(codehost ? { localRoot: codehost } : {}), ...(hosted ? { productRemote: true } : {}), sshCommand: "ssh -i /secrets/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts" },
+    webhookDir: process.env.APPS_WEBHOOK_DIR ?? "/run/secrets",
     buildLocalImage: kernelBuilder(kernelUrl, serviceKey),
+    ...(kube ? { kube, buildContext: contextBuilder(kernelUrl, serviceKey) } : {}),
     gateFile: `${repoDir}/config/gate.json`,
     appsNodeFile: `${repoDir}/config/apps-node`,
     previewsFile: process.env.APPS_PREVIEWS_FILE ?? "/previews/previews.json",

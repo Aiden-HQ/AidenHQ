@@ -7,6 +7,9 @@ image:
 # <module>-<service>, remote-mcp, computer-<image>), plus `paperclip`.
 images:
   paperclip: ghcr.io/paperclipai/paperclip:2026.1117.0@sha256:bdf38d10544dc6c831e16dc027f23ad586353ef3be1a1b2c6979e63b956aceb1
+# Where instance-built images are built (Cloud Build) and pushed; Plan B's platform fills them. `repo` is
+# `<region>-docker.pkg.dev/<project>/<repository>`, `serviceAccount` the build identity (writes only that repository).
+builds: { project: "", bucket: "", repo: "", serviceAccount: "" }
 # The instance's public host, e.g. aiden-<handle>.example.tools.
 domain: ""
 owner:
@@ -15,10 +18,10 @@ owner:
 oidc:
   clientId: ""
 secrets:
-  # Made outside the chart (ESO): oidc_client_secret, gateway_key, ops_key, metrics_token, slack_client_id,
+  # Made outside the chart (ESO): oidc_client_secret, relay_key (login: oidc's signed state), gateway_key, ops_key, metrics_token, slack_client_id,
   # slack_client_secret, slack_signing_secret, primer_token, and any module's provided secret by its vault name.
   static: aidenhq-static
-  staticKeys: [oidc_client_secret, gateway_key, ops_key, metrics_token, slack_client_id, slack_client_secret, slack_signing_secret, primer_token]
+  staticKeys: [oidc_client_secret, relay_key, gateway_key, ops_key, metrics_token, slack_client_id, slack_client_secret, slack_signing_secret, primer_token]
   # Created empty here and never reset by an upgrade; the kernel owns its keys.
   runtime: aidenhq-runtime
   # Each module's connector state Secret (aidenhq-state-<module>), pre-created empty for the kernel's writes: every module that
@@ -26,10 +29,14 @@ secrets:
   stateModules: [clickhouse, github, google, grafana, hubspot, jira, primer, slack]
 # true: the kernel starts paused (AIDENHQ_PAUSED); the core keeps running.
 paused: false
+# Agent and check Jobs run in this release's namespace, under their own labels (aidenhq.ai/job), held by the network policy
+# to the kernel's box port, DNS and the public Internet.
 jobs:
-  # Where agent and check Jobs run (made outside the chart, like this namespace).
+  # The instance's namespace (one per person): empty or the release's own; any other is refused.
   namespace: ""
   runtimeClassName: gvisor
+  # The sandboxed GKE ComputeClass job pods ask for (node selector cloud.google.com/compute-class); empty: none.
+  computeClass: ""
   nodeSelector: {}
   tolerations: []
   # The crew image (computer-engineer's digest), for preloading on the job nodes.
@@ -38,14 +45,27 @@ jobs:
 bootstrap:
   settings:
     quiet_start: "on"
-    exposure: local
+    exposure: gateway
 # models-openrouter's base URL (its adapter's AIDENHQ_GATEWAY_UPSTREAM): a gateway that speaks OpenRouter's API, such as the
 # platform's own. Empty: OpenRouter's (https://openrouter.ai/api/v1).
 openrouterBaseUrl: ""
 extraLabels: {}
-# The namespace the ingress gateway runs in: it alone reaches the kernel's admin port.
+# The namespace the platform's ingress (an HTTPRoute's gateway) runs in: it alone reaches the gate (8080), slack-live (8089)
+# and the kernel's metrics (9464). Required with networkPolicies.enabled (the default): the render fails, naming this setting,
+# when it is empty, since the namespace's default-deny then leaves nothing outside reaching the gate. The platform sets it;
+# set networkPolicies.enabled=false instead when the platform owns isolation.
 ingress:
   namespaceSelector: {}
+# Agent-built apps' doors: one host per app, `{app}` in it. Empty: aidenapp-<handle>--{app}.<rest> when the domain is
+# aiden-<handle>.<rest>, else no app doors.
+apps:
+  host: ""
+  # The Gateway apps-mcp attaches each app's HTTPRoute to (its host → gate:http); empty name: no routes (the platform routes).
+  gateway: { name: "", namespace: "" }
+# The chart's own CiliumNetworkPolicies (default-deny, then compose's edges) and the ones the kernel and apps-mcp render for
+# module services and apps. false: the platform owns isolation (e.g. a clusterwide policy keyed on the labels in hosted.md).
+networkPolicies:
+  enabled: true
 storage:
   className: ""
   size: 50Gi

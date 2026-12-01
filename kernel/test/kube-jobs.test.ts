@@ -15,6 +15,7 @@ import { runFollow, EV } from "../src/kube/follow.ts";
 import { createFiles, writeRegistry } from "../src/kube/files.ts";
 import { mintToken } from "../src/gateway/token.ts";
 import { createJobs, spawnDetached } from "../src/jobs.ts";
+import { kubeComputers } from "../src/kube/computers.ts";
 
 const SECRET = "s".repeat(32);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -159,4 +160,51 @@ test("files-out refuses a link escape and an over-cap archive", async () => {
     assert.equal(readFileSync(join(f.ws, "sentinel"), "utf8"), "before");
     assert.equal((await fetch(f.url, { headers: { authorization: `Bearer ${mintToken(SECRET, { kind: "check", component: "aj-job-1-1" })}` } })).status, 401, "only a files token");
   } finally { f.close(); }
+});
+
+test("the owner's Claude login goes to a job that may have it and comes back with the commit; a check never gets it", async () => {
+  const dir = tmp();
+  const login = join(dir, "state/claude/login");
+  const engines = join(dir, "engines.json");
+  writeFileSync(engines, JSON.stringify({
+    claude: { box: true, tree: "product", dir: "modules/engine-claude", state: "task" },
+    gw: { box: true, tree: "product", dir: "modules/engine-gw", state: "task", gateway: true },
+  }));
+  const cfg = { workDir: join(dir, "work"), stateDir: join(dir, "state"), logsDir: join(dir, "logs"), secretsDir: dir, enginesFile: engines, gatewayUrl: "", boxGatewayUrl: "", boxDir: join(dir, "boxes"), timeout_minutes: 2 };
+  const cluster = { namespace: "ns", instance: "i", labels: {}, images: { "computer-engineer": "reg/engineer@sha256:1" }, boxUrl: "http://kernel:8200" };
+  const c = kubeComputers({ cluster, kube: {} as never, cfg: cfg as never, secret: () => SECRET, product: dir, claudeLoginDir: login });
+  const job = (engine: string) => ({ job: "j1", identifier: "PEN-1", token: "ahqj_t", mcp: "", workspace: join(dir, "work/tasks/PEN-1"), state: join(dir, "codex"), engine, image: "engineer", claudeLogin: true });
+  mkdirSync(join(dir, "work/tasks/PEN-1"), { recursive: true });
+  mkdirSync(join(dir, "codex"));
+
+  await assert.rejects(c.call("/job", job("claude")), /isn't signed in/, "no login yet");
+  mkdirSync(login, { recursive: true });
+  writeFileSync(join(login, ".credentials.json"), "old-token");
+  await assert.rejects(c.call("/job", job("gw")), /may not have the owner's Claude login/, "an engine that calls through the gateway");
+  await assert.rejects(c.call("/check", { check: "c-0123456789abcdef", image: "engineer", out: "/x/out", claudeLogin: true }), /never gets the Claude login/);
+
+  const box = (await c.call("/job", job("claude"))) as { container: string; envFile: string; outDir: string };
+  c.jobArgv(box as never, { jobDir: join(dir, "jobdir/job"), log: join(dir, "run.log"), inBox: ["true"], workdir: "/workspace" });
+  const runs = join(cfg.boxDir, "runs");
+  const files = createFiles({ secret: () => SECRET, runsDir: runs, tasksDir: join(dir, "work/tasks"), whoami: (async () => { throw new Error("no"); }) as never });
+  const server = http.createServer((req, res) => void files.handle(req, res).then((hit) => hit || res.writeHead(404).end()));
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1/jobtools/files`;
+    const auth = { authorization: `Bearer ${mintToken(SECRET, { kind: "files", component: `${box.container}-1` })}` };
+    const index = await (await fetch(url, { headers: auth })).json();
+    assert.deepEqual(index.roots.find((r: { name: string }) => r.name === "claude-login"), { name: "claude-login", at: "/claude-login", out: true });
+    const got = execFileSync("tar", ["-xzOf", "-", ".credentials.json"], { input: Buffer.from(await (await fetch(`${url}/claude-login`, { headers: auth })).arrayBuffer()) });
+    assert.equal(got.toString(), "old-token", "the pod gets the login");
+    // The pod's refreshed login comes back with the other roots at the commit.
+    for (const [root, from] of [["workspace", join(dir, "work/tasks/PEN-1")], ["codex-home", join(dir, "codex")], ["claude-login", ""]] as const) {
+      const sent = from || mkdtempSync(join(dir, "pod-"));
+      if (!from) writeFileSync(join(sent, ".credentials.json"), "new-token");
+      const r = await fetch(`${url}/${root}`, { method: "POST", headers: auth, body: execFileSync("tar", ["-czf", "-", "-C", sent, "."]) });
+      assert.equal(r.status, 200, root);
+    }
+    assert.equal(readFileSync(join(login, ".credentials.json"), "utf8"), "old-token", "nothing changes before the commit");
+    assert.equal((await fetch(`${url}/commit`, { method: "POST", headers: auth })).status, 200);
+    assert.equal(readFileSync(join(login, ".credentials.json"), "utf8"), "new-token");
+  } finally { server.close(); }
 });

@@ -25,12 +25,14 @@ spec:
             - { name: AIDENHQ_RUNTIME, value: kubernetes }
             - { name: AIDENHQ_NAMESPACE, value: {{ .Release.Namespace | quote }} }
             - { name: AIDENHQ_INSTANCE, value: {{ .Release.Name | quote }} }
-            - { name: AIDENHQ_JOBS_NAMESPACE, value: {{ .Values.jobs.namespace | quote }} }
             - { name: AIDENHQ_JOBS_RUNTIME_CLASS, value: {{ .Values.jobs.runtimeClassName | quote }} }
-            - { name: AIDENHQ_JOBS_NODE_SELECTOR, value: {{ .Values.jobs.nodeSelector | toJson | quote }} }
+            - { name: AIDENHQ_JOBS_NODE_SELECTOR, value: {{ merge (dict) .Values.jobs.nodeSelector (ternary (dict "cloud.google.com/compute-class" .Values.jobs.computeClass) (dict) (ne .Values.jobs.computeClass "")) | toJson | quote }} }
+            - { name: AIDENHQ_APPS_HOST, value: {{ include "aidenhq.appsHost" . | quote }} }
             - { name: AIDENHQ_JOBS_TOLERATIONS, value: {{ .Values.jobs.tolerations | toJson | quote }} }
             - { name: AIDENHQ_KUBE_LABELS, value: {{ .Values.extraLabels | toJson | quote }} }
             - { name: AIDENHQ_IMAGES, value: {{ .Values.images | toJson | quote }} }
+            - { name: AIDENHQ_BUILDS, value: {{ .Values.builds | toJson | quote }} }
+            - { name: AIDENHQ_CILIUM_POLICIES, value: {{ ternary "true" "" .Values.networkPolicies.enabled | quote }} }
             - { name: AIDENHQ_RESERVED, value: {{ .Values.reserved | toJson | quote }} }
             - { name: AIDENHQ_BOX_URL, value: "http://kernel.{{ .Release.Namespace }}.svc:8200" }
             - { name: AIDENHQ_PAUSED, value: {{ ternary "true" "" .Values.paused | quote }} }
@@ -49,6 +51,9 @@ spec:
             - { name: AIDENHQ_INSTANCE_REPO, value: local/aidenhq-instance }
             - { name: AIDENHQ_SOURCES_DIR, value: /data/cache/sources }
             - { name: PAPERCLIP_URL, value: "http://paperclip:3100" }
+            - { name: AIDENHQ_PAPERCLIP_CONTAINER, value: paperclip }
+            # The claude box's start is asked of the kernel itself (main.ts, loopback).
+            - { name: AIDENHQ_LAUNCHER_URL, value: "http://127.0.0.1:8199" }
             # The volume's repos are the instance's own, whatever owner the storage driver gives its folders.
             - { name: GIT_CONFIG_COUNT, value: "1" }
             - { name: GIT_CONFIG_KEY_0, value: safe.directory }
@@ -58,9 +63,13 @@ spec:
             - { name: AIDENHQ_GATEWAY_CI_LISTEN, value: "" }
             - { name: AIDENHQ_KERNEL_ADMIN, value: "0.0.0.0:3120" }
             - { name: AIDENHQ_KERNEL_SIGNIN, value: "0.0.0.0:3129" }
+            # The gate reaches the sign-in listener at its Service name.
+            - { name: AIDENHQ_SIGNIN_HOSTS, value: "kernel:3129,127.0.0.1:3129,localhost:3129" }
             - { name: AIDENHQ_BOX_LISTEN, value: "0.0.0.0:8200" }
             - { name: AIDENHQ_ADMIN_HOSTS, value: "{{ .Values.domain }},kernel:3120,localhost:3120" }
             - { name: AIDENHQ_ADMIN_URL, value: "https://{{ .Values.domain }}" }
+            # The board shares the host (the gate splits by path): its handoff origin and redirects.
+            - { name: BOARD_LAN_URL, value: "https://{{ .Values.domain }}" }
             {{- with .Values.openrouterBaseUrl }}
             - { name: AIDENHQ_GATEWAY_UPSTREAM, value: {{ trimSuffix "/" . | quote }} }
             {{- end }}

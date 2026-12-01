@@ -3,8 +3,8 @@
 // pod mounts the instance's one volume (claim `data`, the kernel's) at a subPath in the same layout as a self-hosted host
 // (data/modules/<module>/<folder>, state/modules/<module>, config/points/<module>.json), so all of them run on the kernel's
 // node (a required pod affinity) and roll by Recreate. A secret file is a projected item of the chart's static Secret or the
-// kernel's runtime one. A module that needs the host (host_mounts, the docker socket) or an image built on the instance
-// (Cloud Build, a later step) is refused by name. The core (kernel, Paperclip, board) is the chart's, never rendered here.
+// kernel's runtime one. A module that needs the host (host_mounts, the docker socket) is refused by name; an image built on the
+// instance runs as the digest Cloud Build pushed (`built`). The core (kernel, Paperclip, board) is the chart's, never rendered here.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import YAML from "yaml";
@@ -16,6 +16,8 @@ export type RenderOptions = {
   ns: string; instance: string;
   /** The release's image digests by name (`<module>-<service>`, `remote-mcp`). */
   images: Record<string, string>;
+  /** The instance's own builds: `aidenhq-local/<service>:<hash>` → the pushed `repo@sha256:…` (hosted-apply builds them). */
+  built?: Record<string, string>;
   /** Extra labels (`{service}` is the compose key). */
   labels?: Record<string, string>;
   /** Services whose memory is reserved (request = limit): the warehouse's Postgres. */
@@ -26,6 +28,8 @@ export type RenderOptions = {
   claim: string;
   /** Host env for compose interpolations compile leaves (`${AIDENHQ_PRODUCT_REPO:-}`). */
   env?: Record<string, string | undefined>;
+  /** Render compose's networks as CiliumNetworkPolicies (the chart's networkPolicies.enabled). */
+  cilium?: boolean;
   /** A hash of what a volume subPath holds now: config a service reads only at start rolls its pods when it changes. */
   stamp?: (subPath: string) => string;
 };
@@ -49,10 +53,9 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
     const svc = String(s.labels["aidenhq.service"] ?? key);
     const at = `${module}: service ${svc}`;
     const labels = { ...Object.fromEntries(Object.entries(o.labels ?? {}).map(([k, v]) => [k, v.replaceAll("{service}", key)])), "app.kubernetes.io/name": "aidenhq", "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": key, "aidenhq.ai/module": module, "aidenhq.ai/service": svc, ...MANAGED };
-    // Images: the release's digest for a built one, a pinned digest as it is; an instance build waits for Cloud Build.
+    // Images: the release's digest for a built one, an instance build's pushed digest (`built`), a pinned digest as it is.
     const local = /^aidenhq\/([a-z0-9][a-z0-9._-]*):local$/.exec(String(s.image ?? ""));
-    if (String(s.image ?? "").startsWith("aidenhq-local/")) fail(`${at} runs an image built on the instance, which hosted installs can't build yet`);
-    const image = local ? (o.images[local[1]!] ?? fail(`${at}: the release names no image ${local[1]}`)) : /@sha256:[0-9a-f]{64}$/.test(String(s.image ?? "")) ? String(s.image) : fail(`${at}: image ${s.image} is neither the release's nor pinned by digest`);
+    const image = String(s.image ?? "").startsWith("aidenhq-local/") ? (o.built?.[s.image] ?? fail(`${at}: no built image for ${s.image}`)) : local ? (o.images[local[1]!] ?? fail(`${at}: the release names no image ${local[1]}`)) : /@sha256:[0-9a-f]{64}$/.test(String(s.image ?? "")) ? String(s.image) : fail(`${at}: image ${s.image} is neither the release's nor pinned by digest`);
     const mounts: Dict[] = [], volumes: Dict[] = [], items: Dict[] = [];
     let usesClaim = false;
     const claimAt = (subPath: string, mountPath: string, readOnly: boolean) => { usesClaim = true; mounts.push({ name: "data", mountPath, subPath, ...(readOnly ? { readOnly: true } : {}) }); };
@@ -131,10 +134,11 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
     // Headless: the declared name resolves to the pod, on whatever port the module serves (compose never lists them).
     out.push({ apiVersion: "v1", kind: "Service", metadata: { name: svc, namespace: o.ns, labels }, spec: { clusterIP: "None", selector } });
   }
-  // compose's networks: members reach each other, the kernel reaches every one of them.
-  for (const n of nets) {
+  // compose's networks (Cilium, the chart's dataplane: deploy/helm/aidenhq/templates/ciliumnetworkpolicy.yaml): members reach
+  // each other; the chart already lets the kernel and the gate reach every service.
+  for (const n of o.cilium ? nets : []) {
     const member = { [`aidenhq.ai/net-${volName(n)}`]: "1" };
-    out.push({ apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: { name: volName(`net-${n}`), namespace: o.ns, labels: { "app.kubernetes.io/name": "aidenhq", "app.kubernetes.io/instance": o.instance, ...MANAGED } }, spec: { podSelector: { matchLabels: member }, policyTypes: ["Ingress"], ingress: [{ from: [{ podSelector: { matchLabels: member } }, { podSelector: { matchLabels: { "app.kubernetes.io/component": "kernel" } } }] }] } });
+    out.push({ apiVersion: "cilium.io/v2", kind: "CiliumNetworkPolicy", metadata: { name: volName(`net-${n}`), namespace: o.ns, labels: { "app.kubernetes.io/name": "aidenhq", "app.kubernetes.io/instance": o.instance, ...MANAGED } }, spec: { endpointSelector: { matchLabels: member }, ingress: [{ fromEndpoints: [{ matchLabels: member }] }] } });
   }
   return out;
 }

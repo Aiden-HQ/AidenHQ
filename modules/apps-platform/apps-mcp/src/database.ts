@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { PREVIEW_NAME, type App } from "./registry.js";
 
 // The warehouse module app's postgres container (compose project app-warehouse), on the apps_warehouse network.
-export const WAREHOUSE = { container: "app-warehouse-postgres-1", port: 5432, db: "warehouse" };
+export const WAREHOUSE = { app: "warehouse", service: "postgres", container: "app-warehouse-postgres-1", port: 5432, db: "warehouse" };
 
 /** Registry names are [a-z][a-z0-9-]: one plain postgres identifier. */
 export const dbName = (app: string): string => {

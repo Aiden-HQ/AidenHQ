@@ -149,6 +149,25 @@ claimed or changed.
 Dispatch uses it before folding a routine run into an earlier open run of the same routine (`routines.ts`): an earlier
 run whose job ended and left no wake is idle, not in flight, so a new run proceeds instead of being cancelled into it.
 
+## `PUT /v1/builds/context?app=<app>&service=<compose service>` — build an app's service image (hosted)
+
+Grant: `kernel.app-build`. Only on a hosted instance (Cloud Build); a self-hosted kernel answers 404, and the module asks
+`POST /v1/builds/app` for a commit's context instead.
+
+```http
+PUT /v1/builds/context?app=blog&service=web
+content-type: application/gzip
+
+<a gzip tar of the build context>
+```
+
+The context is unpacked (at most 512 MiB; a link that leaves the folder is refused with 400) and must have a `Dockerfile`
+whose images are all stages or pinned by digest. It is built by Cloud Build, named `app-<app>-<service>` as
+`POST /v1/builds/app` names it, and cached by its content: the same bytes answer from the record. Answers
+`{ "image": "<repo>/<instance>/<service>@sha256:…" }`. 400: not a usable archive or name; 413: unpacks past the limit;
+422: the context's own failure (an unpinned image, a failed build), the message says which; 502: Cloud Build or the bucket
+failed, so try again.
+
 ## `GET /api/v1/provider` — the model provider (the gateway)
 
 Any model credential (a module's system token, a job's token). Answers `{provider, billing, roles, embeddings, state}`:

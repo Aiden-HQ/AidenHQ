@@ -893,7 +893,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (b && settings[k] != null) { const problem = numberProblem(settings[k], b); if (problem) fail(`settings.${k}: ${problem}`); }
   }
   // settings.exposure: one mode, never a list; unset is tailscale (every install before the setting).
-  if (Array.isArray(settings.exposure)) fail("settings.exposure: one of public, tailscale, cloudflare or local, not a list");
+  if (Array.isArray(settings.exposure)) fail("settings.exposure: one of public, tailscale, cloudflare, local or gateway, not a list");
   settings.exposure ??= "tailscale";
   // settings.login oidc: the one identity that signs in is named in full, or compile refuses (a half-set login would lock the owner out).
   if (settings.login === "oidc") for (const k of ["oidc_issuer", "oidc_client_id", "oidc_owner_subject", "oidc_redirect_uri"]) if (!settings[k]) fail(`settings.${k} is required with login: oidc`);

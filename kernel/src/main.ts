@@ -14,10 +14,10 @@
 // - The admin listener (127.0.0.1:3120, admin.ts): admins' sign-in (accounts.ts, data/kernel/auth/); its old approval addresses redirect to the board.
 // - The sign-in listener (127.0.0.1:3129, signin.ts): the gate's half of shared apps' sign-in (Better Auth's steps, handoffs,
 //   app access). The kernel is the only process that opens the accounts file (lean 3g).
-import { execFile, spawn, execFileSync } from "node:child_process";
+import { execFile, spawn, execFileSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import http from "node:http";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
 import { configDir, dataDir, env, repo, secret } from "./env.ts";
@@ -84,7 +84,9 @@ import type { Executor } from "../sdk/src/executor.ts";
 import { createApply, hostApply } from "./apply.ts";
 import { applySides, checkoutMain, checkoutTree, createSettingsChanges } from "./settings-change.ts";
 import { createCompileCheck } from "./compile-check.ts";
-import { appBuildOf, dockerRun, ensureContextImage } from "./local-images.ts";
+import { appBuildOf, appService, dockerRun, ensureContextImage, ensureUploadedImage } from "./local-images.ts";
+import { noBox, remoteBuilder } from "./kube/cloudbuild.ts";
+import { linksStayInside, untarCapped } from "./kube/files.ts";
 import { BUILDER_IMAGE } from "../../services/computer/builder.ts";
 import { createSharing, vaultValues } from "./module-share.ts";
 import { createMemory, fillMemory } from "./memory.ts";
@@ -122,9 +124,10 @@ import { ensureStateDirs, readEngines } from "./sandbox.ts";
 import { sandboxConfig } from "./sandbox-config.ts";
 import { createCertWatch } from "./front-door.ts";
 import { createUpdates, runCheck, runMain, runVerify, updateTask } from "./updates.ts";
-import { BOX_EXEC_WRAP } from "../../services/computer/lib.ts";
+import { BOX_EXEC_WRAP, CLAUDE_BOX } from "../../services/computer/lib.ts";
 import { TYPED, jsonApi as asApi, limitIssueLists, markCode, shareReads } from "./cplimit.ts";
 import { createHosted, hostedRuntime } from "./kube/hosted.ts";
+import { kubeRun, kubeRunSync } from "./kube/exec.ts";
 import { dnsResolver, kubeApply, ready as hostedReady } from "./kube/apply.ts";
 import { boxListener } from "./kube/box.ts";
 
@@ -747,7 +750,8 @@ const firstRun = {
 // and the adapters are built below; the step reads them when a request comes.
 const providerDeps = {
   secret, saveSecret: firstRun.save, env, log, now: Date.now,
-  boxSpawn: (box: string, argv: string[], env: Record<string, string> = {}) => spawn("docker", ["exec", "-i", ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), box, ...argv], { stdio: "pipe" }),
+  // Hosted: the same `docker exec` as the pod exec tool, into the box's Deployment (the claude box's component is `claude-box`).
+  boxSpawn: (box: string, argv: string[], env: Record<string, string> = {}) => (hosted ? kubeRun : spawn)("docker", ["exec", "-i", ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), hosted && box === CLAUDE_BOX ? "claude-box" : box, ...argv], { stdio: "pipe" }) as ChildProcessWithoutNullStreams,
 };
 const signins = await loadSignins(path.join(configDir, "providers.json"), repo, (e) => ({
   ...providerDeps,
@@ -942,6 +946,24 @@ const appBuild = async (b: Record<string, unknown>) => {
     appBuilding = false;
   }
 };
+// Hosted: apps-mcp sends the context itself and Cloud Build builds it (backplane PUT /v1/builds/context). Builds run side by side.
+const appContext = hostedRuntime(env) ? async (o: { module: string; app: string; service: string; body: NodeJS.ReadableStream }) => {
+  mkdirSync(sandbox.workDir, { recursive: true });
+  const dir = mkdtempSync(path.join(sandbox.workDir, "ctx-"));
+  try {
+    const service = appService(o.app, o.service, (m) => { throw Object.assign(new Error(m), { status: 400 }); });
+    await untarCapped(o.body, dir, 512 * 1024 ** 2);
+    linksStayInside(dir);
+    const image = await ensureUploadedImage({ module: o.module, service, dir, builder: BUILDER_IMAGE }, {
+      instanceDir, commit: "", workDir: sandbox.workDir, store: path.join(dataDir, "kernel", "local-images"), call: noBox, docker: noBox, remote: remoteBuilder(env), log,
+    });
+    return { image };
+  } catch (e) {
+    throw (e as { build?: boolean }).build ? Object.assign(e as Error, { status: 422 }) : e;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} : undefined;
 const compileCheck = createCompileCheck({
   repo, main: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir),
   inputs: { configDir, dataDir, secretsDir: env("AIDENHQ_SECRETS_DIR", "") },
@@ -951,7 +973,7 @@ const compileCheck = createCompileCheck({
   cache: path.join(process.env.HOME ?? "/root", ".bun/install/cache"), log,
 });
 const answers = createAnswers({ db: records.db, states: taskStates });
-const backplane = createBackplane({ stateSecrets: (m, n, t) => secretStore.saveState(m, n, t), boardOrigin: () => boardOrigins[0] ?? "", delegates: (id) => delegateIds(grantsTable().agents, id, appOwners), switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, appBuild, idle, memory, sharing, boardApi: moduleBoardApi, signinApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth: createConnectionHealth({ connections, resolver }), connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), repoSnapshot: (module: string, repo: string, ref: string) => codehost.ask(module, "snapshot", { repo, ref }), appToken: codehost.appToken, securityPrs, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), modelReady: () => ({ ...model.status(), provider: model.signin(model.current())?.label ?? model.current() }), modelProvider, modelPicks: (want) => model.setPicks(want), operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ sawn: (id) => jobs.sawn(id), selfFinished: (id, mark) => jobs.selfFinished(id, mark), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, reopened: (id) => idle.reopened(id), facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
+const backplane = createBackplane({ stateSecrets: (m, n, t) => secretStore.saveState(m, n, t), boardOrigin: () => boardOrigins[0] ?? "", delegates: (id) => delegateIds(grantsTable().agents, id, appOwners), switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, appBuild, appContext, idle, memory, sharing, boardApi: moduleBoardApi, signinApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth: createConnectionHealth({ connections, resolver }), connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), repoSnapshot: (module: string, repo: string, ref: string) => codehost.ask(module, "snapshot", { repo, ref }), appToken: codehost.appToken, securityPrs, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), modelReady: () => ({ ...model.status(), provider: model.signin(model.current())?.label ?? model.current() }), modelProvider, modelPicks: (want) => model.setPicks(want), operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ sawn: (id) => jobs.sawn(id), selfFinished: (id, mark) => jobs.selfFinished(id, mark), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, reopened: (id) => idle.reopened(id), facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
 // The admin listener's accounts (data/kernel/auth/auth.db) and pages. Accounts not moved yet, or a malformed URL setting: the
 // listener refuses while every other part of the kernel serves.
 const urlOf = (v: string) => { try { return v ? new URL(v) : undefined; } catch { log("ignoring a malformed URL setting", { value: v.slice(0, 100) }); return undefined; } };
@@ -1100,7 +1122,7 @@ providerSwitch.recover(); // a switch that died with its kernel left a pause not
 // previous kernel alive afterPrevious runs at once, and a lost run's cost is read from the gateway (spent).
 afterPrevious(() => void checkJobs.recover().catch((e: Error) => log("WARNING: adopted checks failed outside their own handling", { err: String(e?.message ?? e).slice(0, 300) })));
 // Retention (retention.ts): finished rows lose their big text after 14 days, Paperclip prunes its runs; ten minutes after start, then daily.
-const retention = createRetention({ db: records.db, log, stopping: () => draining });
+const retention = createRetention({ db: records.db, log, stopping: () => draining, ...(hosted ? { exec: { run: kubeRun, runSync: kubeRunSync } } : {}) });
 afterPrevious(() => { once(() => void retention.run(), 10 * 60_000); every(() => void retention.run(), 864e5); });
 
 // host:port pairs. Each binds on its own: the backplane address exists only once compose is up, so a failed bind is retried
@@ -1132,7 +1154,9 @@ for (const addr of env("AIDENHQ_GATEWAY_LISTEN", "127.0.0.1:8201,10.231.0.1:8201
 // Hosted: the code host reads job bundles here (kube/files.ts serveBundle).
 const backplaneHandler: http.RequestListener = (req, res) => void backplane(req, res);
 listen(backplaneAddr, false, (req, res) => (ops.offboarded() && !offboardedAllows(req.method, req.url) ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : hosted ? void hosted.files.serveBundle(req, res).then((hit) => { if (!hit) backplaneHandler(req, res); }) : backplaneHandler(req, res)));
-// Hosted: what a job pod reaches (kube/box.ts), on the port the NetworkPolicy opens to the jobs namespace.
+// Hosted: the launcher the Claude adapter asks to start its box (AIDENHQ_LAUNCHER_URL, the chart points it here) is this process, on loopback.
+if (hosted) listen("127.0.0.1:8199", false, (req, res) => void (req.method === "POST" && req.url === "/claude/start" ? hosted.computers.call("/claude/start", {}).then((j) => [200, j] as const, (e: Error & { status?: number }) => [e.status ?? 500, { error: e.message }] as const) : Promise.resolve([404, { error: "not found" }] as const)).then(([code, j]) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(j))));
+// Hosted: what a job pod reaches (kube/box.ts), on the one port the chart's network policy opens to job pods.
 if (hosted) listen(env("AIDENHQ_BOX_LISTEN", "0.0.0.0:8200"), false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : boxListener({ gateway: (q, r) => gw.handle(q, r, { ci: false }), backplane: backplaneHandler, files: hosted.files })(req, res)));
 
 // The admin listener: loopback only; the front door reaches it there.

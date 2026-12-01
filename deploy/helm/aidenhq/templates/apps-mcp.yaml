@@ -1,0 +1,106 @@
+# apps-mcp (modules/apps-platform/apps-mcp): the apps connection and the agent-built apps it runs in this namespace
+# (AIDENHQ_RUNTIME=kubernetes: src/kube-runtime.ts) under its own account (rbac.yaml), building their images through the
+# kernel. The instance volume is mounted whole at /aidenhq in the self-hosted host's layout (config/, data/, instance/, state/),
+# as the host's checkout is mounted in compose; its own database folder is data/apps-mcp at /data.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: apps-mcp
+  labels: {{- include "aidenhq.labels" (list . "apps-mcp") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: {{- include "aidenhq.selector" (list .Release.Name "apps-mcp") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "aidenhq.labels" (list . "apps-mcp") | nindent 8 }}
+    spec:
+      serviceAccountName: aidenhq-apps
+      enableServiceLinks: false
+      # A deploy in flight finishes first (src/main.ts DRAIN_MS).
+      terminationGracePeriodSeconds: 660
+      shareProcessNamespace: true
+      securityContext: { runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      {{- include "aidenhq.withKernel" .Release.Name | nindent 6 }}
+      containers:
+        - name: apps-mcp
+          image: {{ required "images.apps-mcp" (index .Values.images "apps-mcp") | quote }}
+          env:
+            - { name: AIDENHQ_RUNTIME, value: kubernetes }
+            - { name: AIDENHQ_NAMESPACE, value: {{ .Release.Namespace | quote }} }
+            - { name: AIDENHQ_INSTANCE, value: {{ .Release.Name | quote }} }
+            - { name: AIDENHQ_CLAIM, value: data }
+            - { name: AIDENHQ_APPS_HOST, value: {{ include "aidenhq.appsHost" . | quote }} }
+            {{- with .Values.apps.gateway.name }}
+            - { name: AIDENHQ_APPS_GATEWAY, value: "{{ $.Values.apps.gateway.namespace | default $.Release.Namespace }}/{{ . }}" }
+            {{- end }}
+            # Its own image: the identity gate reads an app pod's sockets from an ephemeral container of it.
+            - { name: AIDENHQ_SCAN_IMAGE, value: {{ index .Values.images "apps-mcp" | quote }} }
+            - { name: AIDENHQ_CILIUM_POLICIES, value: {{ ternary "true" "" .Values.networkPolicies.enabled | quote }} }
+            - { name: AIDENHQ_UNTRUSTED_RUNTIME_CLASS, value: {{ .Values.jobs.runtimeClassName | quote }} }
+            - { name: NODE_EXTRA_CA_CERTS, value: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt }
+            - { name: HOME, value: /tmp }
+            - { name: REPO_DIR, value: /aidenhq }
+            - { name: INSTANCE_DIR, value: /aidenhq/instance }
+            - { name: REGISTRY_PUSH_URL, value: /aidenhq/instance.git }
+            - { name: CODEHOST_DIR, value: /aidenhq/data/codehost }
+            - { name: APPS_DATA, value: /aidenhq/data/apps }
+            - { name: APPS_DB, value: /data/apps-mcp.sqlite }
+            - { name: APPS_SECRETS_DIR, value: /aidenhq/state/apps }
+            - { name: APPS_HOST_SECRETS_DIR, value: /aidenhq/state/apps }
+            - { name: IDENTITY_KEY_FILE, value: /run/aidenhq/secrets/identity_key }
+            - { name: IDENTITY_KEYS_HOST_FILE, value: "secret://{{ .Values.secrets.runtime }}/identity__keys.json" }
+            - { name: APPS_PREVIEWS_FILE, value: /aidenhq/data/previews/previews.json }
+            - { name: APPS_DOORS_FILE, value: /aidenhq/data/previews/doors.json }
+            - { name: APPS_EDGE_DIR, value: /tmp/edge }
+            - { name: APPS_INTERNAL_TOKEN_FILE, value: /run/aidenhq/secrets/apps_internal_token }
+            # Not /run/secrets: the ServiceAccount token mounts under it (/var/run is /run).
+            - { name: APPS_WEBHOOK_DIR, value: /run/aidenhq/secrets }
+            - { name: APPS_SERVICE_KEY_FILE, value: /run/aidenhq/secrets/apps_service_key }
+            - { name: WAREHOUSE_POINTS_FILE, value: /aidenhq/config/points/warehouse.json }
+            - { name: PAPERCLIP_URL, value: "http://paperclip:3100" }
+            - { name: AIDENHQ_KERNEL_URL, value: "http://kernel:3130" }
+            - { name: AIDENHQ_MODULE, value: apps-platform }
+            - { name: GIT_CONFIG_COUNT, value: "1" }
+            - { name: GIT_CONFIG_KEY_0, value: safe.directory }
+            - { name: GIT_CONFIG_VALUE_0, value: "*" }
+          ports: [{ name: http, containerPort: 8090 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 15
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 1Gi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: data, mountPath: /aidenhq }
+            - { name: data, mountPath: /data, subPath: data/apps-mcp }
+            - { name: secrets, mountPath: /run/aidenhq/secrets, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: data }
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 64Mi }
+        - name: secrets
+          projected:
+            sources:
+              - secret:
+                  name: {{ .Values.secrets.runtime }}
+                  optional: true
+                  items:
+                    - { key: apps_internal_token, path: apps_internal_token }
+                    - { key: apps_service_key, path: apps_service_key }
+                    - { key: apps_platform_app_incident_webhook_url, path: apps_platform_app_incident_webhook_url }
+                    - { key: apps_platform_app_incident_webhook_secret, path: apps_platform_app_incident_webhook_secret }
+                    - { key: identity__apps.pem, path: identity_key }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: apps-mcp
+  labels: {{- include "aidenhq.labels" (list . "apps-mcp") | nindent 4 }}
+spec:
+  selector: {{- include "aidenhq.selector" (list .Release.Name "apps-mcp") | nindent 4 }}
+  ports: [{ name: http, port: 8090, targetPort: http }]

@@ -1,7 +1,7 @@
 // The kernel's box listener (hosted, AIDENHQ_BOX_LISTEN, port 8200): what a job pod may reach, and nothing else. The same
 // allowlist as the self-hosted launcher's gateway (services/computer/launcher.ts): the model gateway, the tool proxy, the
-// write records and job tools, each on the job's own token, plus the attempt's files (files.ts). The NetworkPolicy admits the
-// jobs namespace to this port only. A repo-checkout snapshot (POST /repo) has no hosted form yet.
+// write records and job tools, each on the job's own token, plus the attempt's files (files.ts). The chart's network policy admits
+// job pods to this port only. A repo-checkout snapshot (POST /repo) has no hosted form yet.
 import type { IncomingMessage, ServerResponse, RequestListener } from "node:http";
 
 const MODEL = /^\/api\/v1\/(responses|chat\/completions|messages)$/;

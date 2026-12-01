@@ -31,3 +31,12 @@ affinity:
     items:
       - { key: {{ index . 1 }}, path: {{ index . 1 }} }
 {{- end -}}
+{{- /* Each app's door host: apps.host, else aidenapp-<handle>--{app}.<rest> from a domain aiden-<handle>.<rest>. "--" separates the handle from the app, so a handle never has one. */ -}}
+{{- define "aidenhq.appsHost" -}}
+{{- if .Values.apps.host -}}{{ .Values.apps.host }}
+{{- else if regexMatch "^aiden-[a-z0-9-]+\\.[a-z0-9.-]+$" .Values.domain -}}
+{{- $handle := regexReplaceAll "^aiden-([a-z0-9-]+)\\..*$" .Values.domain "${1}" -}}
+{{- if contains "--" $handle }}{{ fail "the domain's handle may not contain --" }}{{ end -}}
+aidenapp-{{ $handle }}--{app}.{{ regexReplaceAll "^aiden-[a-z0-9-]+\\." .Values.domain "" }}
+{{- end -}}
+{{- end -}}

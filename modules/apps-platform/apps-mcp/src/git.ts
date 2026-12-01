@@ -10,6 +10,8 @@ export interface GitEnv {
   appsData: string;
   gitDir: string; // bare repos, outside appsData: an app can write anywhere it may mount, so it must never reach a .git
   sshCommand?: string;
+  /** Hosted: a module app's source is its product repository on GitHub (public), fetched at its pin. */
+  productRemote?: boolean;
   orgs?: string[]; // GitHub orgs/users apps may be built from (setting github_orgs), besides the fleet org
   agentsOrg?: string; // the fleet org (setting github_fleet_org, else the compiled catalog's repos.fleet_org): always allowed; its repos are fetched through the code host's fetch op
   ops?: CodeHostOps;
@@ -55,6 +57,8 @@ export function checkOrg(env: GitEnv, app: App): void {
  * host doesn't have: a module app is part of what the instance applied, not a repo an agent registered.
  */
 const productSource = (env: GitEnv, app: App): string => {
+  // Hosted: no product checkout (the kernel image has the files, not the history): the public product repository at the pin.
+  if (app.source !== "instance" && env.productRemote) return `https://github.com/${app.repo}.git`;
   const [dir, name] = app.source === "instance" ? [env.instanceDir, "instance checkout (INSTANCE_DIR)"] : [env.productDir, "product checkout (REPO_DIR)"];
   if (!dir) throw new Error(`${app.name} is a module app: its source is the host's ${name}, and none is configured`);
   return dir;

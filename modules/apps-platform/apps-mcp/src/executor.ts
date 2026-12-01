@@ -98,7 +98,7 @@ export function appsExecutor(p: Platform): Executor {
         case "apps-platform.restart": { const r = await p.engine.restart(a); return { ok: r.healthy, text: JSON.stringify(r) }; }
         case "apps-platform.rollback": { const r = await p.engine.rollback(a, { by }); return { ok: r.status === "healthy", text: JSON.stringify(r) }; }
         case "apps-platform.api_write": {
-          const r = await callApi(a, args.caller, { method: args.method, path: args.path, body: args.body, role: args.role }, { sign: p.sign, send: p.sendApi, resolve: p.resolveApi, audit: p.auditApi });
+          const r = await callApi(a, args.caller, { method: args.method, path: args.path, body: args.body, role: args.role }, { sign: p.sign, send: p.sendApi, target: p.targetApi, audit: p.auditApi });
           return { ok: r.status >= 200 && r.status < 300, text: JSON.stringify(r) };
         }
       }

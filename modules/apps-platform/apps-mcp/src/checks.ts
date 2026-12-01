@@ -316,6 +316,7 @@ const v6 = (h) => {
   for (let i = 0; i < 16; i += 2) g.push(((b[i] << 8) | b[i + 1]).toString(16));
   return g.join(":");
 };
+const canon = (a) => (String(a).includes(":") ? new URL("http://[" + a + "]").hostname.slice(1, -1) : String(a));
 const raw = (host, port) => new Promise((done) => {
   let got = "";
   const end = (r) => { s.destroy(); done(r); };
@@ -370,7 +371,8 @@ let s = "";
 process.stdin.on("data", (c) => (s += c)).on("end", async () => {
   const r = JSON.parse(s);
   const proc = r.proc ?? "/proc";
-  const wild = ["127.0.0.1", ...r.ips];
+  // Hosted (kube-runtime.ts scan): the pod's address only, from outside it, and every listener (no fd table to hold them).
+  const wild = r.loopback === false ? r.ips : ["127.0.0.1", ...r.ips];
   const held = new Set(), denied = [];
   for (const p of fs.readdirSync(proc)) {
     if (!/^\d+$/.test(p)) continue;
@@ -391,12 +393,12 @@ process.stdin.on("data", (c) => (s += c)).on("end", async () => {
     try { t = fs.readFileSync(f, "utf8"); } catch { continue; }
     for (const l of t.split("\n").slice(1)) {
       const c = l.trim().split(/\s+/);
-      if (c[3] !== "0A" || !held.has(c[9])) continue;
+      if (c[3] !== "0A" || !(r.all || held.has(c[9]))) continue;
       const [hex, ph] = c[1].split(":");
       const addr = dec(hex), port = parseInt(ph, 16);
-      if (addr === "127.0.0.11") continue;
-      if (addr === "0.0.0.0" || addr === "0:0:0:0:0:0:0:0") for (const h of [...wild, ...(addr.includes(":") ? ["::1"] : [])]) add(port, h, true);
-      else add(port, addr, true);
+      if (addr === "127.0.0.11" || (r.loopback === false && (addr.startsWith("127.") || addr === "0:0:0:0:0:0:0:1"))) continue;
+      if (addr === "0.0.0.0" || addr === "0:0:0:0:0:0:0:0") for (const h of [...wild, ...(addr.includes(":") && r.loopback !== false ? ["::1"] : [])]) add(port, h, true);
+      else if (r.loopback !== false || r.ips.map(canon).includes(canon(addr))) add(port, addr, true); // hosted: only the pod's own address
     }
   }
   const listening = new Set([...sockets.values()].map((x) => x.port));

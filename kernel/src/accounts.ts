@@ -113,15 +113,17 @@ export function doorHost(g: GateInfo | undefined, origin: string): string | unde
   if (g?.moduleDoors && Object.hasOwn(g.moduleDoors, origin)) return g.moduleDoors[origin];
   const d = g?.door;
   if (!d) return undefined;
-  const prefix = `${d.scheme}://`, suffix = `.${d.base}${d.port ? `:${d.port}` : ""}`;
-  if (!origin.startsWith(prefix) || !origin.endsWith(suffix)) return undefined;
+  // <name>.<base>, or (hosted) the base with `{app}` in it: one label per app.
+  const [pre, post] = d.base.includes("{app}") ? (d.base.split("{app}") as [string, string]) : ["", `.${d.base}`];
+  const prefix = `${d.scheme}://${pre}`, suffix = `${post}${d.port ? `:${d.port}` : ""}`;
+  if (!origin.startsWith(prefix) || !origin.endsWith(suffix) || origin.length <= prefix.length + suffix.length) return undefined;
   const name = origin.slice(prefix.length, origin.length - suffix.length);
-  return /^[a-z][a-z0-9-]{1,30}$/.test(name) && d.apps.includes(name) && !d.reserved.includes(name) ? `${name}.${d.base}` : undefined;
+  return /^[a-z][a-z0-9-]{1,30}$/.test(name) && d.apps.includes(name) && !d.reserved.includes(name) ? `${pre}${name}${post}` : undefined;
 }
 
 /** Every door origin as CSP source expressions (`http://*.localhost:3130`, the module door's origin), or undefined without a door. */
 export const doorSource = (g: GateInfo | undefined): string | undefined =>
-  [...(g?.door ? [`${g.door.scheme}://*.${g.door.base}${g.door.port ? `:${g.door.port}` : ""}`] : []), ...Object.keys(g?.moduleDoors ?? {})].join(" ") || undefined;
+  [...(g?.door ? (g.door.base.includes("{app}") ? g.door.apps.map((a) => `${g.door!.scheme}://${g.door!.base.replace("{app}", a)}${g.door!.port ? `:${g.door!.port}` : ""}`) : [`${g.door.scheme}://*.${g.door.base}${g.door.port ? `:${g.door.port}` : ""}`]) : []), ...Object.keys(g?.moduleDoors ?? {})].join(" ") || undefined;
 
 const HANDOFF_TTL_MS = 60_000;
 /** The board's MCP endpoint: the resource (RFC 8707) every MCP client's token names. */

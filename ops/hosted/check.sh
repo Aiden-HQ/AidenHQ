@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 # Manual checks of a hosted instance on a real cluster (docs/design/hosted.md, Milestone 1). Needs kubectl on the instance's
-# context. NS: the instance namespace; JOBS: its jobs namespace; REPO: a GitHub repo the instance's GitHub sign-in reaches.
+# context. NS: the instance's namespace (its services, apps and jobs); REPO: a GitHub repo the instance's GitHub sign-in reaches.
 #   check.sh engineer           a TEST task for the Engineer (a one-line README change in $REPO): shows the attempt's pod while
 #                               it runs (runtime class, no linkerd-proxy, no service-account token), then waits for its PR write
 #   check.sh restart            a TEST task; once its Job runs, the kernel restarts; the job is reattached by UID and finishes
 #                               with no duplicate event line
 #   check.sh burst [n]          n TEST tasks at once (default 10): p50 and p95 of first_output_ms once they finish
+#   check.sh isolation          from a pod with a job's labels and runtime class: the kernel's box port answers, the public
+#                               Internet answers, and nothing else does: the kernel's other ports, Paperclip, OTHER (another
+#                               instance's service, host:port), SYSTEM (a service in the platform's shared namespace, host:port)
+#                               and PRIVATE (a private production address, ip:port). Run it before onboarding anyone.
+#   check.sh apps <app> <good> <bad>   an app in the registry: <good> deploys healthy and its door answers through the gate
+#                               (sign-in redirect), <bad> (a commit that fails its health check) is rolled back to <good>
 set -euo pipefail
-NS="${NS:?set NS to the instance namespace}"; JOBS="${JOBS:?set JOBS to its jobs namespace}"
+NS="${NS:?set NS to the instance namespace}"
 k() { kubectl -n "$NS" "$@"; }
 # A node program in the kernel's pod, with the kernel's own files (config, kernel.db) and keys.
 kernel() { k exec -i deploy/kernel -- node --input-type=module -e "$1" "${@:2}"; }
@@ -41,8 +47,8 @@ case "${1:-}" in
     # The attempt's pod is read while it runs: the kernel deletes a job's Jobs when it releases the box.
     wait_for "a running job" job_running "$task"
     name="$(job_of "$task" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(`${JSON.parse(j.box).container}-1`)})')"
-    wait_for "the attempt's pod" sh -c 'kubectl -n "$1" get pod -l "job-name=$2" -o name | grep -q .' sh "$JOBS" "$name"
-    kubectl -n "$JOBS" get pod -l "job-name=$name" -o jsonpath='runtimeClassName={.items[0].spec.runtimeClassName} containers={.items[0].spec.containers[*].name} automount={.items[0].spec.automountServiceAccountToken}{"\n"}'
+    wait_for "the attempt's pod" sh -c 'kubectl -n "$1" get pod -l "job-name=$2" -o name | grep -q .' sh "$NS" "$name"
+    kubectl -n "$NS" get pod -l "job-name=$name" -o jsonpath='runtimeClassName={.items[0].spec.runtimeClassName} containers={.items[0].spec.containers[*].name} automount={.items[0].spec.automountServiceAccountToken}{"\n"}'
     wait_for "the PR write" pr_landed "$task"
     echo "job $(job_of "$task")"
     ;;
@@ -60,5 +66,26 @@ case "${1:-}" in
     for t in "${tasks[@]}"; do wait_for "task $t" job_finished "$t"; done
     for t in "${tasks[@]}"; do job_of "$t"; done | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=s.trim().split("\n").map((l)=>JSON.parse(JSON.parse(l).progress||"{}").first_output_ms).filter((x)=>x!==undefined).sort((a,b)=>a-b);const q=(p)=>v[Math.min(v.length-1,Math.floor(p*v.length))];console.log(`first_output_ms over ${v.length}: p50 ${q(0.5)} p95 ${q(0.95)}`)})'
     ;;
-  *) sed -n '2,10p' "$0"; exit 2 ;;
+  isolation)
+    inst="$(k get deploy kernel -o jsonpath='{.spec.template.metadata.labels.app\.kubernetes\.io/instance}')"
+    rc="${RUNTIME_CLASS-$(k get deploy kernel -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="AIDENHQ_JOBS_RUNTIME_CLASS")].value}')}"
+    want="kernel:8200=open ${INTERNET:-1.1.1.1:443}=open kernel:3130=blocked kernel:3120=blocked paperclip:3100=blocked board:3121=blocked ${OTHER:?set OTHER to another instance\'s host:port}=blocked ${SYSTEM:?set SYSTEM to a host:port in the platform\'s shared namespace}=blocked ${PRIVATE:?set PRIVATE to a private production ip:port}=blocked"
+    # The pod waits a moment first: a new pod's traffic is dropped until the dataplane has its policy (job pods retry too).
+    over="{\"spec\":{\"automountServiceAccountToken\":false${rc:+,\"runtimeClassName\":\"$rc\"}}}"
+    got="$(k run "isolation-$RANDOM" --rm -i --restart=Never --quiet --image="${IMAGE:-busybox:1.37.0}" --labels="aidenhq.ai/role=job,aidenhq.ai/job=check,aidenhq.ai/jobs-of=$inst" --annotations=linkerd.io/inject=disabled --overrides="$over" -- sh -c 'sleep 5; for t in "$@"; do a="${t%=*}"; if nc -w 3 "${a%:*}" "${a##*:}" </dev/null >/dev/null 2>&1; then echo "$a=open"; else echo "$a=blocked"; fi; done' sh $want)"
+    echo "$got"; bad=0
+    for w in $want; do echo "$got" | grep -qx "$w" || { echo "FAIL: expected $w" >&2; bad=1; }; done
+    [ "$bad" = 0 ] && echo "isolation ok"; exit "$bad"
+    ;;
+  apps)
+    app="${2:?app}"; good="${3:?good sha}"; bad="${4:?bad sha}"
+    deploy() { k exec deploy/apps-mcp -- node dist/src/cli.js deploy "$app" "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const r=JSON.parse(s);console.log(r.status, r.previous ?? "")})'; }
+    echo "deploy $good: $(deploy "$good" || true)"
+    echo "doors $(k exec deploy/apps-mcp -- cat /aidenhq/data/previews/doors.json)"
+    host="$(k exec deploy/kernel -- printenv AIDENHQ_APPS_HOST | sed "s/{app}/$app/")"
+    k exec deploy/apps-mcp -- node -e 'require("http").get({host:"gate",port:8080,path:"/",headers:{host:process.argv[1]}},(r)=>{console.log("door", r.statusCode, r.headers.location ?? "");process.exit(r.statusCode===302?0:1)})' "$host"
+    echo "deploy $bad: $(deploy "$bad" || true)"
+    echo "running $(k get deploy "app-$app" -o jsonpath='{.spec.template.metadata.labels.aidenhq\.ai/app-sha}')"
+    ;;
+  *) sed -n '2,16p' "$0"; exit 2 ;;
 esac
