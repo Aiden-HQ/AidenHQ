@@ -49,7 +49,8 @@ const orgOf = (repo: unknown) => String(repo).split("/")[0];
 const GITHUB = /(^|\/)\.github\//;
 /** The org codehost-local owns (docs/design/codehost-local.md §2): its repos are bare repos on this server. */
 export const LOCAL_ORG = "local";
-const isLocal = (repo: unknown) => same(orgOf(repo), LOCAL_ORG);
+/** A repo on this server (codehost-local's org): Git and GitHub reads can't serve it. */
+export const isLocal = (repo: unknown) => same(orgOf(repo), LOCAL_ORG);
 const agentsOrgs = (s: State) => [s.agentsOrgs ?? s.agentsOrg].flat().filter(Boolean);
 const inAgentsOrg = (repo: unknown, s: State) => agentsOrgs(s).some((o) => same(orgOf(repo), o));
 /** A repo the owner listed for the Maintainer or Ship outside the agents org (`listed`, compile's listed_repos): the fleet merges and closes there as in the agents org (owner, 2026-11-20). The owner's account reaching a repo never counts by itself. */

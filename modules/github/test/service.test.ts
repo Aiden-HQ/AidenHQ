@@ -25,7 +25,7 @@ const boxBundle = (ws, branch) => {
 };
 const listen = (handler) => new Promise((ok) => { const s = createServer(handler); s.listen(0, "127.0.0.1", () => ok({ s, url: `http://127.0.0.1:${s.address().port}` })); });
 
-async function setup(t, { routes = () => undefined, listed, connected = () => true, scopes = () => ["repo"], remoteHooks = "", refuse, signed, taskStatus } = {}) {
+async function setup(t, { routes = () => undefined, listed, connected = () => true, scopes = () => ["repo"], remoteHooks = "", refuse, signed, taskStatus, instanceRepo = "acme-agents/aidenhq-instance" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "codehost-svc-"));
   const marker = join(root, "RAN");
   // "GitHub": a bare repo with main.
@@ -113,7 +113,7 @@ async function setup(t, { routes = () => undefined, listed, connected = () => tr
   const handle = createService({
     key: "ch-key", kernelUrl: kernel.url, cacheDir: join(root, "cache"), tasksDir: join(root, "tasks"), access: withActors(access),
     reportNeed,
-    remoteUrl: (slug) => join(root, "github", `${slug}.git`), fleetOrg: "acme-agents", instanceRepo: "acme-agents/aidenhq-instance",
+    remoteUrl: (slug) => join(root, "github", `${slug}.git`), fleetOrg: "acme-agents", instanceRepo,
     ops: serveOps, productRepo: "acme/aidenhq", allowedOrgs: ["acme-agents", "partner"], listed, reviewGate: async () => undefined,
   });
   const svc = await listen((req, res) => void handle(req, res));
@@ -126,6 +126,17 @@ async function setup(t, { routes = () => undefined, listed, connected = () => tr
   const get = (path, key = "ch-key") => fetch(`${svc.url}${path}`, { headers: { authorization: `Bearer ${key}` } });
   return { root, ws, marker, origin, sha, wfSha, outcomes, states, reported, oursRefs, created, ghCalls, call, raw, get, handle };
 }
+
+// The repo set Flow's backfill and churn read: an instance repo on this server (org local) is never GitHub's, so it is left out;
+// the product, the instance repo on GitHub and the fleet org's own repos stay.
+test("managedRepos leaves a local instance repo (and any local/* repo) out, keeping the GitHub-hosted ones", async (t) => {
+  const fleet = { status: 200, body: [{ full_name: "acme-agents/app", archived: false, fork: false }, { full_name: "acme-agents/old", archived: true, fork: false }] };
+  const local = await setup(t, { instanceRepo: "local/aidenhq-instance", routes: (m, p) => (m === "GET" && p.startsWith("/orgs/acme-agents/repos") ? fleet : undefined) });
+  assert.deepEqual((await local.handle.managedRepos()).sort(), ["acme-agents/app", "acme/aidenhq"], "no local/* repo is managed");
+
+  const hosted = await setup(t, { routes: (m, p) => (m === "GET" && p.startsWith("/orgs/acme-agents/repos") ? fleet : undefined) });
+  assert.deepEqual((await hosted.handle.managedRepos()).sort(), ["acme-agents/aidenhq-instance", "acme-agents/app", "acme/aidenhq"], "a GitHub instance repo is still managed");
+});
 
 test("create_repo is Tier 0 in an allowed org besides the agents org; a core repo's name, and an org nobody allowed, are refused", async (t) => {
   const { call } = await setup(t);

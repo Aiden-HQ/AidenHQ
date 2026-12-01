@@ -27,6 +27,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { latestChecks, namedChecks } from "./aidenhq-sdk/checks.ts";
 import { sendEvents, type EventPost } from "@aidenhq/sdk/event-send";
+import { isLocal } from "./plan.ts";
 import type { Kind } from "./flow.ts";
 
 type Json = any;
@@ -462,7 +463,9 @@ export function createFeed(o: FeedOptions) {
       managed = (await o.managed()).map((r) => r.toLowerCase());
       wanted = (await o.kernel.call("GET", "/v1/events/sources?connection=github")).resources ?? [];
     } catch (e) { log("feed: the watched set couldn't be read; kept", { err: String((e as Error).message).slice(0, 200) }); return; }
-    const next = [...new Set([...managed, ...wanted.filter((r) => r !== "*" && /^[\w.-]+\/[\w.-]+$/.test(r)).map((r) => r.toLowerCase())])];
+    // A repo on this server (codehost-local's org) is never a GitHub one: a module subscribing one can't put it back in the set,
+    // and the next watch drops the state a local entry left behind.
+    const next = [...new Set([...managed, ...wanted.filter((r) => r !== "*" && /^[\w.-]+\/[\w.-]+$/.test(r)).map((r) => r.toLowerCase())])].filter((r) => !isLocal(r));
     // What the feed covers is the scope the owner approved for this source. A new set is watched only once the kernel holds it:
     // a new repo's first events (its resync) would otherwise be filtered out under the old scope. A failure keeps the old set.
     if (!(await o.events.scope(next))) { log("feed: the watched set's scope wasn't stated; kept the old set", {}); return; }

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFeed } from "../service/src/feed.ts";
@@ -12,7 +12,7 @@ const R = "acme/app";
 const A = "a".repeat(40), B = "b".repeat(40), C = "c".repeat(40), T = "f".repeat(40);
 const pr = (n: number, head: string, title = `PR ${n}`) => ({ number: n, title, body: "body", draft: false, user: { login: "dev" }, author_association: "MEMBER", created_at: "2026-11-24T10:00:00Z", html_url: `https://github.com/${R}/pull/${n}`, labels: [], head: { sha: head, ref: `b${n}`, repo: { full_name: R } }, base: { sha: T, ref: "main" } });
 
-function rig(extra: Record<string, unknown> = {}) {
+function rig(extra: Record<string, unknown> = {}, seed?: (dir: string) => void) {
   let t = Date.parse("2026-11-24T12:00:00Z");
   const world: { prs: any[]; closed: Record<number, any>; runs: Record<string, any[]>; statuses: Record<string, any[]>; reviews: Record<number, any[]>; comments: any[]; issues: any[] } = { prs: [pr(1, A)], closed: {}, runs: {}, statuses: {}, reviews: {}, comments: [], issues: [] };
   const calls: string[] = [];
@@ -53,6 +53,7 @@ function rig(extra: Record<string, unknown> = {}) {
     scope: async (r: string[] | "*") => (scopes.push(r as string[]), true),
   };
   const dir = mkdtempSync(join(tmpdir(), "feed-"));
+  seed?.(dir);
   const seen: any[] = [];
   let connected = true;
   const feed = createFeed({ gh: gh as any, cacheDir: dir, kernel, events, managed: async () => { if (!connected) throw new Error("GitHub isn't connected"); return [R]; }, kindOf: async () => "owner", member: async (_w: string, a: string) => a === "OWNER" || a === "MEMBER", hooks: [(e) => void seen.push(e)], now: () => t, ...extra });
@@ -112,6 +113,30 @@ test("baseline, changes as typed events, 304s when quiet, and an outbox that wai
   await r.feed.send();
   assert.deepEqual(r.sent.map((e) => [e.kind, e.data.merged, e.data.merge_sha]), [["pull_request.closed", true, T]]);
   assert.equal(r.feed.tip(R)?.tip, T);
+});
+
+test("a repo on this server (org local) is never watched or fetched, from the managed set or the kernel's resources", async () => {
+  const LOCAL = "local/instance-state";
+  // A stale watched set from before the fix, saved beside a marker (not a lost state): the next watch drops the local entry.
+  const r = rig({ managed: async () => [R, LOCAL], kernel: { call: async () => ({ resources: [LOCAL, "acme/other"] }) } }, (dir) => {
+    writeFileSync(join(dir, "feed.started"), "2026-11-24T12:00:00Z");
+    writeFileSync(join(dir, "feed.json"), JSON.stringify({ gen: "01234567", k: {}, outbox: [], repos: { [LOCAL]: { base: 0, every: 15_000, due: 0 } }, own: {} }));
+  });
+  await r.feed.watch();
+  assert.deepEqual(r.scopes.at(-1), [R.toLowerCase(), "acme/other"], "the watched set holds no local/* repo");
+  await r.feed.pass(R);
+  await r.feed.send();
+  assert.deepEqual(r.sent.map((e) => e.kind), ["github.resync"], "the GitHub-hosted repo is still watched and baselined");
+  assert.equal(JSON.parse(readFileSync(join(r.dir, "feed.json"), "utf8")).repos[LOCAL], undefined, "the local entry's state is dropped on the watch");
+  assert.ok(r.calls.every((c) => !c.includes("/repos/local/")), r.calls.join("\n"));
+  assert.ok(r.calls.every((c) => !c.includes("local/instance-state")), r.calls.join("\n"));
+
+  // The managed set alone, with no kernel resources: a local repo still stays out.
+  const only = rig({ managed: async () => [LOCAL] });
+  await only.feed.watch();
+  assert.deepEqual(only.scopes.at(-1), [], "a local-only managed set watches nothing");
+  await only.feed.step();
+  assert.ok(only.calls.every((c) => !c.includes("local/")), only.calls.join("\n"));
 });
 
 test("a PR missing from the open list but still open is no close; signed out, the watched repos keep their state", async () => {

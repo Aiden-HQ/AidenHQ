@@ -40,7 +40,8 @@ Two connections. Destructive tools are reviewed and need a grant naming them.
 The `github` service is the one timer-driven reader of GitHub (`service/src/feed.ts`). Other modules and routines get
 events instead of polling.
 
-- **Reads.** Per watched repo (the repos the code host manages plus every subscriber's resources), conditional REST reads
+- **Reads.** Per watched repo (the repos the code host manages plus every subscriber's resources, never one in `local/*`:
+  codehost-local's are not GitHub's to read), conditional REST reads
   (ETags; a `304` is free): open PRs, issues, issue events, conversation and review comments, the default branch, and per head
   its check runs, statuses and reviews. A repo is read 15 s after a change (and every 15 s while a head's checks or statuses run, for up
   to 30 minutes), then at doubling intervals up to 60 s; settled heads every 5 minutes. A secondary rate limit pauses the whole scheduler. The `src_github` sync and Flow's churn and
