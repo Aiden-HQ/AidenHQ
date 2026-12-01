@@ -43,10 +43,13 @@ function rig(extra: Record<string, unknown> = {}) {
   // The kernel's log keeps an id once (UNIQUE): a repeat is answered as a duplicate and not logged again.
   const sent: any[] = [], logged = new Set<string>();
   let kernelUp = true;
+  // A chosen whole-batch answer (404, 413, 422, 429…): `undefined` answers as the kernel does.
+  let answer: { status: number; json?: unknown; retryAfterS?: number } | undefined;
   const kernel = { call: async () => ({ resources: [] }) };
   const scopes: string[][] = [];
   const events = {
     post: async ({ events: batch }: { events: any[] }) => {
+      if (answer) return answer;
       if (!kernelUp) return { status: 503, retryAfterS: 5 };
       return { status: 200, json: { results: batch.map((e) => logged.has(e.id) ? { id: e.id, duplicate: true } : (logged.add(e.id), sent.push(e), { id: e.id, seq: sent.length })) } };
     },
@@ -56,7 +59,7 @@ function rig(extra: Record<string, unknown> = {}) {
   const seen: any[] = [];
   let connected = true;
   const feed = createFeed({ gh: gh as any, cacheDir: dir, kernel, events, managed: async () => { if (!connected) throw new Error("GitHub isn't connected"); return [R]; }, kindOf: async () => "owner", member: async (_w: string, a: string) => a === "OWNER" || a === "MEMBER", hooks: [(e) => void seen.push(e)], now: () => t, ...extra });
-  return { feed, world, calls, sent, scopes, seen, dir, connect: (c: boolean) => void (connected = c), tick: (ms: number) => void (t += ms), kernel: (up: boolean) => void (kernelUp = up), at: () => new Date(t).toISOString() };
+  return { feed, world, calls, sent, scopes, seen, dir, connect: (c: boolean) => void (connected = c), tick: (ms: number) => void (t += ms), kernel: (up: boolean) => void (kernelUp = up), answer: (a: typeof answer) => void (answer = a), at: () => new Date(t).toISOString() };
 }
 
 test("baseline, changes as typed events, 304s when quiet, and an outbox that waits for the kernel", async () => {
@@ -170,6 +173,56 @@ test("a rate-limit pause still records a health row that names the pause", async
   assert.ok(rows.length >= 2 && rows.every((x) => /rate limited|paused for GitHub's rate limit until/.test(x)), rows.join("\n"));
   assert.ok(rows.some((x) => /paused for GitHub's rate limit until 2026-11-24T12:30:00/.test(x)), rows.join("\n"));
   limited = false;
+});
+
+test("a stalled outbox names the kernel's answer: retryable stays queued, 422 drops the batch as a loss", async () => {
+  const rows: { scope: string; ok: boolean; text: string }[] = [];
+  const r = rig({
+    record: async (scope: string, fn: () => Promise<number>) => { try { await fn(); rows.push({ scope, ok: true, text: "" }); } catch (e) { rows.push({ scope, ok: false, text: (e as Error).message }); } },
+  });
+  await r.feed.pass(R);
+  await r.feed.send();
+  r.sent.length = 0;
+  const outbox = () => JSON.parse(readFileSync(join(r.dir, "feed.json"), "utf8")).outbox;
+  const lastRow = () => rows.filter((x) => x.scope === `repo:${R}`).at(-1)!;
+
+  await r.feed.watch();
+  // A 503 keeps the event queued; the kernel's next answer is a 403 with its own body, which the row names.
+  r.kernel(false);
+  r.feed.moved(R, "b1", B);
+  await r.feed.send();
+  assert.equal(outbox().length, 1, "a 503 keeps the event queued");
+  r.tick(5_000);
+  r.answer({ status: 403, json: { error: "connection github is not this module's" } });
+  await r.feed.send();
+  assert.equal(outbox().length, 1, "a 403 keeps the event queued");
+  r.tick(11 * 60_000);
+  await r.feed.health();
+  const row403 = lastRow();
+  assert.equal(row403.ok, false, row403.text);
+  assert.match(row403.text, /outbox stalled: kernel answered 403 \{"error":"connection github is not this module's"\} \(1 event, oldest 665s\)/, row403.text);
+
+  // A 429 is retryable too: queued, and the row names its status and body.
+  r.answer({ status: 429, json: { error: "the event log is behind; try again shortly" }, retryAfterS: 1 });
+  await r.feed.send();
+  assert.equal(outbox().length, 1, "a 429 keeps the event queued");
+  r.tick(2_000);
+  await r.feed.health();
+  assert.match(lastRow().text, /kernel answered 429 \{"error":"the event log is behind; try again shortly"\}/, lastRow().text);
+
+  // A 422 can never be fixed by retrying the same bytes: the batch leaves the outbox and each event is a loss.
+  r.answer({ status: 422, json: { error: "a batch holds at most 500 events and 1000000 bytes" } });
+  await r.feed.send();
+  assert.deepEqual(outbox(), [], "a 422 drops the batch");
+  await r.feed.health();
+  assert.match(lastRow().text, /the kernel refused pull_request\.synchronize .*: 422 \{"error":"a batch holds at most 500 events and 1000000 bytes"\}/, lastRow().text);
+
+  // The kernel answers again: the 200 clears what was recorded and the outbox drains.
+  r.answer(undefined);
+  r.kernel(true);
+  r.feed.moved(R, "b1", C);
+  await r.feed.send();
+  assert.deepEqual(r.sent.map((e) => e.data.head), [C], "the outbox drains once the kernel answers 200");
 });
 
 test("own writes are events at once under the pass's ids, so the pass's later read of them lands once", async () => {
