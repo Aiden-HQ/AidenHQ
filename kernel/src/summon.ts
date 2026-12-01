@@ -168,8 +168,8 @@ export function createSummon(o: {
   };
   const agentId = (key: string) => Object.entries(o.agents()).find(([, g]) => g?.key === key)?.[0];
   const nameOf = (key: string, fallback: string) => roster().find((t) => t.key === key)?.name || fallback || key;
-  /** Whether owner-written text ends with the signature as any agent signs it: an agent's send from the owner's account. */
-  const signed = (text: string) => endsSigned(settings().signature, text);
+  /** Whether owner-written text ends with an agent's signature (by its teammate name or key): an agent's send from the owner's account. */
+  const signed = (text: string) => endsSigned(settings().signature, text, [...roster().map((t) => t.name), ...Object.values(o.agents()).map((g) => g?.key ?? "")]);
   const where = (r: { resource: string; thread?: string | null }) => `${r.resource}${r.thread ? ` thread ${r.thread}` : ""}`;
   /** The newest summons behind a task, for the agent's tools: the conversation it is bound to. */
   const rowOf = (task: string, agent: string) => db.prepare("SELECT * FROM summons WHERE task = ? AND agent = ? AND state IN ('filed', 'closed', 'done') ORDER BY id DESC LIMIT 1").get(task, agent) as Row | undefined;
