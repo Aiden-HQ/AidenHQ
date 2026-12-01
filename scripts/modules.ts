@@ -974,8 +974,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       if (c.tools.destructive != null && !Array.isArray(c.tools.destructive)) fail(`connection ${k}: tools.destructive must be a list`);
       // `unreviewed`: destructive tools whose calls skip the AI reviewer (Tier 0; still granted only by name, and code's refusals hold).
       if (c.tools.unreviewed != null && (!Array.isArray(c.tools.unreviewed) || c.tools.unreviewed.some((t: string) => !(c.tools.destructive ?? []).includes(t)))) fail(`connection ${k}: tools.unreviewed lists only its destructive tools`);
-      // `owner`: destructive tools whose calls wait for the owner's own approval, never the AI reviewer's. A map tool -> on/off so a setting can switch one (`gmail_send: ${settings.x}`).
-      if (c.tools.owner != null && (typeof c.tools.owner !== "object" || Array.isArray(c.tools.owner) || Object.entries<unknown>(c.tools.owner).some(([t, v]) => !(c.tools.destructive ?? []).includes(t) || !["true", "false"].includes(String(v))))) fail(`connection ${k}: tools.owner maps its destructive tools to true or false`);
+      // `owner`: destructive tools whose calls wait for the owner's own approval, never the AI reviewer's. A map tool -> on/off so a setting can switch one (`gmail_send: ${settings.x}`, on or off).
+      if (c.tools.owner != null && (typeof c.tools.owner !== "object" || Array.isArray(c.tools.owner) || Object.entries<unknown>(c.tools.owner).some(([t, v]) => !(c.tools.destructive ?? []).includes(t) || !["on", "off"].includes(String(v))))) fail(`connection ${k}: tools.owner maps its destructive tools to on or off`);
       if (c.tools.named != null && (!Array.isArray(c.tools.named) || c.tools.named.some((t: string) => typeof t !== "string" || !t))) fail(`connection ${k}: tools.named must be a list of its read tools`);
       // `named` only narrows a read tool out of the read shorthand: tagging a write/destructive tool named, or a tool named without read, would make the tag stand for a tool the read path forwards.
       for (const t of c.tools.named ?? []) {
@@ -1385,7 +1385,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // The kernel's connection table (config/kernel/connections.json): where each connection is and with which key.
   const connections = Object.fromEntries(Object.entries<Obj>(paperclip.mcp_servers).map(([k, c]) => [k, {
     url: c.url, auth_secret: c.auth, module: c.module, returns: c.returns ?? "untrusted",
-    tools: { read: [...c.tools.read], write: [...c.tools.write], destructive: [...(c.tools.destructive ?? [])], ...(c.tools.named?.length ? { named: [...c.tools.named] } : {}), ...(c.tools.unreviewed?.length ? { unreviewed: [...c.tools.unreviewed] } : {}), ...(Object.values(c.tools.owner ?? {}).some((v) => String(v) === "true") ? { owner: Object.entries<unknown>(c.tools.owner).filter(([, v]) => String(v) === "true").map(([t]) => t) } : {}) }, ...(c.tool_timeout_sec ? { tool_timeout_s: c.tool_timeout_sec } : {}),
+    tools: { read: [...c.tools.read], write: [...c.tools.write], destructive: [...(c.tools.destructive ?? [])], ...(c.tools.named?.length ? { named: [...c.tools.named] } : {}), ...(c.tools.unreviewed?.length ? { unreviewed: [...c.tools.unreviewed] } : {}), ...(Object.values(c.tools.owner ?? {}).some((v) => v === "on") ? { owner: Object.entries<unknown>(c.tools.owner).filter(([, v]) => v === "on").map(([t]) => t) } : {}) }, ...(c.tool_timeout_sec ? { tool_timeout_s: c.tool_timeout_sec } : {}),
     ...(c.model_as_caller === true ? { model_as_caller: true } : {}),
     ...(c.health_probes ? { health_probes: c.health_probes } : {}),
     ...(c.events ? { events: c.events } : {}),

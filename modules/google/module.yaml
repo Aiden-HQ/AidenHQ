@@ -128,10 +128,11 @@ settings:
     entry: address
     pattern: '^[^\s<>,;:"()\\@]+@[^\s<>,;:"()\\@]+\.[^\s<>,;:"()\\@]+$'
     writers: [ owner ]
-  # true: every gmail_send waits for the owner's approval card, with no AI review first (connections.google_workspace.tools.owner).
+  # "on": every gmail_send, an email sent as the owner, waits for the owner's approval card with no AI review first (connections.google_workspace.tools.owner). An agent's own address replies in a conversation (summon) are not gmail_send.
   google_send_needs_owner:
     title: Email sends need your approval
-    default: false
+    default: "off"
+    values: [ "on", "off" ]
     writers: [ owner ]
 # Empty until pasted: with them empty, the client already in google_oauth.json (set up before the guided flow) stands.
 optional_secrets:

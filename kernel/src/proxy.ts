@@ -103,7 +103,7 @@ export function fenceAnswer(m: Record<string, any>, source: string): void {
 
 /** What a write tool call answers when its record isn't done at once: the record, and who decides it. */
 export function pendingText(r: Rec): string {
-  return `${JSON.stringify({ approval: r.id, tier: r.tier, state: r.state })}\nFiled for approval (${r.kind}): ${r.tier === 1 ? "the AI reviewer decides" : "the AI reviewer, then the owner, decide"}. It runs once approved, and the outcome lands on your task. Don't say it is done until then.`;
+  return `${JSON.stringify({ approval: r.id, tier: r.tier, state: r.state })}\nFiled for approval (${r.kind}): ${r.tier === 1 ? "the AI reviewer decides" : r.rule === "owner-approval" ? "the owner decides, with no AI review first" : "the AI reviewer, then the owner, decide"}. It runs once approved, and the outcome lands on your task. Don't say it is done until then.`;
 }
 
 /** The socket errors a connect-level failure reports: the request never reached the module. */
