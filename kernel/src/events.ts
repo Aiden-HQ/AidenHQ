@@ -42,6 +42,11 @@ export const BATCH_EVENTS = 500, BATCH_BYTES = 1_000_000, QUEUE_EVENTS = 10_000,
 export const PAGE_SCAN = 5_000, PAGE_EVENTS = 200, PAGE_BYTES = 256_000, WAITING_SCAN = 50_000;
 export const RANGE_PAGE_EVENTS = 50, RANGE_PAGE_CHARS = 6_000, RUN_MATCHED_BYTES = 120_000, RUN_SCAN_ROWS = 500_000, RANGE_TRIES = 3;
 export const LIVE_DEADLINE_MS = 10_000, SWEEP_MS = 60_000;
+/** How long a live routine's fired range waits for a run's job row (three times the dispatcher's 5-minute deferral cap), so a task
+ * queued behind the computer pool is never released as one whose run ended. */
+export const JOB_GRACE_MS = 15 * 60_000;
+/** The least time between two `/run` refusals for the same live range: Paperclip says an earlier run is still open, so the next try is a minute away. */
+export const RUN_REFUSED_MS = 60_000;
 /** The release key of a held event handed back to the routines (events-store.ts: code readers skip it). */
 export const REOFFER = "reoffer";
 /** The legacy event router's tables (before the event log): their presence stops the log from starting. */
@@ -204,6 +209,12 @@ export function createEvents(o: {
     try { st = await o.routine(r.routine!.id); } catch { throw new EventsError(503, "the routine couldn't be read now; try again", RETRY_AFTER_S); }
     if (st?.status !== "active" || st.assignee !== agent) throw new EventsError(403, "this routine is paused or no longer assigned to this agent");
   }
+  /** A task's run as kernel.db records it: any job row (`seen`), and whether one is still admitted or running (`live`). */
+  function jobState(task: string): { seen: boolean; live: boolean } {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs'").get()) return { seen: false, live: false };
+    const rows = db.prepare("SELECT state FROM jobs WHERE task = ? OR identifier = ?").all(task, task) as { state: string }[];
+    return { seen: rows.length > 0, live: rows.some((r) => r.state === "admitted" || r.state === "running") };
+  }
   // Live routines: the first append after a quiet spell arms one wake at a fixed deadline, so a burst lands in one run.
   let armed: ReturnType<typeof setTimeout> | undefined, waking = false, sweeping = false, closed = false, synced = "";
   const spent = new Map<string, { bytes: number; rows: number }>();
@@ -216,8 +227,11 @@ export function createEvents(o: {
     if (state?.status !== "active" || state.assignee !== rt.agent) return;
     // The claim is atomic with the lookup above's end: a scheduled run of the same routine that bound the range to `fired` meanwhile
     // keeps it, and no run is started. `dispatching` stays claimable so an ambiguous run answer is retried with the same key.
+    const last = await store.call<{ key: string; attempt: number; state: string; at: number } | undefined>("dispatch.last", { range: g.id });
+    // Paperclip refused the last try (its earlier run is still open): wait out RUN_REFUSED_MS instead of calling /run on every
+    // wake. The range stays open and the next wake after the wait tries a new key.
+    if (last && ["not_taken", "refused"].includes(last.state) && now() - last.at < RUN_REFUSED_MS) return;
     if (!(await store.call<RangeRow | null>("range.claim", { id: g.id }))) return;
-    const last = await store.call<{ key: string; attempt: number; state: string } | undefined>("dispatch.last", { range: g.id });
     // An ambiguous answer (a timeout, a 5xx) is retried with the same key: Paperclip's idempotency returns the same issue.
     const attempt = last?.state === "dispatching" ? last.attempt : (last?.attempt ?? -1) + 1, key = `range:${g.id}:${attempt}`;
     await store.call("dispatch.put", { key, range: g.id, attempt, state: "dispatching", issue: null, at: now() });
@@ -513,7 +527,9 @@ export function createEvents(o: {
       } finally { waking = false; }
     },
     /**
-     * Each fired range whose task Paperclip says ended (a definitive answer: a terminal status, or gone): done when acknowledged
+     * Each fired range whose run ended: Paperclip says its task is terminal (or gone), or kernel.db has no admitted/running job
+     * for the task (a task left open after its run's job ended must not hold the range). A task with no job row yet (queued behind
+     * the computer pool) keeps its range until JOB_GRACE_MS, so releasing can't double-dispatch. Then done when acknowledged
      * through its tail; else its remainder is the reader's next range, a try counted only when the run acknowledged nothing, and
      * skipped at RANGE_TRIES. Then readers are synced and live ones woken.
      */
@@ -522,9 +538,14 @@ export function createEvents(o: {
       sweeping = true;
       try {
         for (const g of await store.call<RangeRow[]>("range.list", { state: "fired" })) {
-          let st: { status: string } | undefined;
-          try { st = await o.issue(g.task!); } catch { continue; }
-          if (st && !["done", "cancelled"].includes(st.status)) continue;
+          let st: { status: string } | undefined, read = true;
+          try { st = await o.issue(g.task!); } catch { read = false; }
+          const taskEnded = read && (!st || ["done", "cancelled"].includes(st.status));
+          const job = jobState(g.task!);
+          if (!taskEnded && (job.live || !(job.seen || now() - g.at >= JOB_GRACE_MS))) continue;
+          // The run's job ended but its task stayed open: the range is released on the job, not the task (a task nothing will close
+          // must not hold the routine's events forever).
+          if (!taskEnded) log("events: a fired range's job ended while its task is open; released", { reader: g.reader, task: g.task, seen: job.seen });
           spent.delete(g.task!);
           if (g.acked >= g.to_seq) { await store.call("range.set", { id: g.id, set: { state: "done", at: now() } }); continue; }
           const progress = g.acked >= g.from_seq;
