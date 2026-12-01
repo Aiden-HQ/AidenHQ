@@ -3,7 +3,8 @@
 //  1. the tag is a published, non-rejected pre-release and the oldest pending one newer than latest;
 //  2. its release.yml tag run (named in the notes' `Tested: {"ci_run": …}`) passed at the tag's current commit, `publish` job included;
 //  3. the latest completed graduate.yml run since publish failed before the candidate stage: no other release's notes name it, its `reject` job succeeded and opened the "Graduation of <tag> didn't finish" issue naming it, and the candidate isn't marked `graduation: failed` or `graduation: incomplete <run>`.
-// Then the release becomes a full release and latest, with a notes line naming the failed run.
+// Then the release becomes a full release and latest, with a notes line naming the failed run, and what the distro's promote and mirror steps do is done too: the issues it settles are closed and the product repo gets its release (a repeat call finishes whatever is missing).
+// A last resort: the default is to fix what broke graduation (the harness, the baseline) and run graduate again; this is for an emergency or when the owner asks.
 import { GitHubRefused } from "./github.js";
 
 type Rest = (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }>;
@@ -68,10 +69,72 @@ export async function graduationCheck(rest: Rest, repo: string, tag: string): Pr
   return { release: { id: rel.id, body: String(rel.body ?? "") }, run: run.html_url };
 }
 
-export async function graduate(rest: Rest, repo: string, tag: string) {
-  const { release, run } = await graduationCheck(rest, repo, tag);
-  const body = `${release.body.trimEnd()}\n\ngraduated by hand: ${run} failed before the candidate stage\n`;
-  const r = await rest("PATCH", `/repos/${repo}/releases/${release.id}`, { prerelease: false, make_latest: "true", body });
-  if (r.status !== 200) throw new Error(`GitHub answered ${r.status} graduating ${tag}`);
-  return { graduated: tag, repo, because: run };
+type Product = { repo: string; rest: Rest };
+const BY_HAND = /^graduated by hand: (\S+)/m;
+const tagOrder = (a: string, b: string) => compare(a, b);
+/** The open issues graduation opened that a graduated `tag` settles (the distro's promote step): cuts it couldn't judge, older rejected cuts, this or an older cut's stall. */
+const closable = (issues: any[], tag: string) => issues.filter((i) => !i.pull_request && /^github-actions(\[bot\])?$/.test(i.user?.login ?? "") &&
+  (/^Graduation of \S+ didn't finish$/.test(i.title) || (/^Release (\S+) failed graduation$/.test(i.title) && tagOrder(i.title.split(" ")[1], tag) < 0) ||
+    (/^Graduation stalled: \S+ waiting since /.test(i.title) && tagOrder(i.title.split(" ")[2], tag) <= 0)));
+
+async function closeIssues(rest: Rest, repo: string, tag: string, run: string) {
+  const issues = await get(rest, `/repos/${repo}/issues?state=open&creator=${encodeURIComponent("github-actions[bot]")}&per_page=100`);
+  for (const i of closable(issues, tag)) {
+    const c = await rest("POST", `/repos/${repo}/issues/${i.number}/comments`, { body: `${tag} graduated by hand: ${run}` });
+    if (c.status !== 201) throw new Error(`GitHub answered ${c.status} commenting on #${i.number}`);
+    const r = await rest("PATCH", `/repos/${repo}/issues/${i.number}`, { state: "closed", state_reason: "completed" });
+    if (r.status !== 200) throw new Error(`GitHub answered ${r.status} closing #${i.number}`);
+  }
+}
+
+/** The product repo's release for a graduated `tag` (the distro's mirror step): the tag's kernel commit, the distro release's notes and compare link, latest while it is the distro's latest. Already there is success. */
+async function mirror(rest: Rest, repo: string, tag: string, body: string, product: Product): Promise<string> {
+  const file = JSON.parse(Buffer.from((await get(rest, `/repos/${repo}/contents/releases/${tag}.json?ref=${tag}`)).content, "base64").toString("utf8"));
+  const kernel = String(file.kernel ?? "");
+  if (!/^[0-9a-f]{40}$/.test(kernel) || file.release !== tag) throw new Error(`${tag}.json names no kernel commit for ${tag}`);
+  const ref = await product.rest("GET", `/repos/${product.repo}/git/ref/tags/${tag}`);
+  if (ref.status === 200) {
+    let obj = ref.body.object;
+    for (let i = 0; obj?.type === "tag" && i < 5; i++) obj = (await get(product.rest, `/repos/${product.repo}/git/tags/${obj.sha}`)).object;
+    if (obj?.sha !== kernel) throw new Error(`${product.repo} already has a tag ${tag} on ${String(obj?.sha).slice(0, 12)}, not the release's kernel ${kernel.slice(0, 12)}`);
+  } else if (ref.status !== 404) throw new Error(`GitHub answered ${ref.status} for ${product.repo}'s tag ${tag}`);
+  const there = await product.rest("GET", `/repos/${product.repo}/releases/tags/${tag}`);
+  if (there.status === 200) return there.body.html_url ?? `${product.repo}@${tag}`;
+  if (there.status !== 404) throw new Error(`GitHub answered ${there.status} for ${product.repo}'s release ${tag}`);
+  // The distro release's body is the notes, the install line, the compare link and its own marks: the product release carries the notes and the compare link.
+  const notes = body.split("\n").filter((l) => !/^(Install: `curl |Tested: |graduated by hand: |graduation: )/.test(l)).join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";
+  const latest = (await get(rest, `/repos/${repo}/releases/latest`)).tag_name === tag;
+  const r = await product.rest("POST", `/repos/${product.repo}/releases`, { tag_name: tag, name: `AidenHQ ${tag}`, target_commitish: kernel, body: notes, make_latest: String(latest) });
+  if (r.status !== 201) throw new Error(`GitHub answered ${r.status} publishing ${product.repo}'s release ${tag}`);
+  return r.body.html_url ?? `${product.repo}@${tag}`;
+}
+
+/**
+ * Everything the distro's graduate workflow does after a passing test, so a hand graduation is never half done: the release is made
+ * full and latest, the graduation issues it settles are closed, and the product repo gets its release. Called again on a release this
+ * tool already graduated (the latest, with its "graduated by hand" line), it finishes whatever of that is missing.
+ */
+export async function graduate(rest: Rest, repo: string, tag: string, product: Product) {
+  if (!product.repo) throw new GitHubRefused("no product repo is configured (settings.product_repo): graduation publishes the product's release too");
+  let release: { id: number; body: string };
+  let run: string;
+  const latest = await get(rest, `/repos/${repo}/releases/latest`);
+  const handRun = latest.tag_name === tag ? BY_HAND.exec(String(latest.body ?? ""))?.[1] : undefined;
+  if (handRun) {
+    release = { id: latest.id, body: String(latest.body) };
+    run = handRun;
+  } else {
+    ({ release, run } = await graduationCheck(rest, repo, tag));
+    const body = `${release.body.trimEnd()}\n\ngraduated by hand: ${run} failed before the candidate stage\n`;
+    const r = await rest("PATCH", `/repos/${repo}/releases/${release.id}`, { prerelease: false, make_latest: "true", body });
+    if (r.status !== 200) throw new Error(`GitHub answered ${r.status} graduating ${tag}`);
+    release = { id: release.id, body };
+  }
+  try {
+    await closeIssues(rest, repo, tag, run);
+    const page = await mirror(rest, repo, tag, release.body, product);
+    return { graduated: tag, repo, because: run, product_release: page };
+  } catch (e) {
+    throw new Error(`${tag} is a full release, but finishing it failed: ${(e as Error).message}. Call again to finish what is missing.`);
+  }
 }

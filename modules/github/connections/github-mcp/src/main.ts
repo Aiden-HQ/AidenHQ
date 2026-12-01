@@ -458,7 +458,7 @@ function buildServer(caller?: Caller): McpServer {
   server.registerTool(
     "github_release_graduate",
     {
-      description: `Graduate a maintained repo's pre-release by hand when graduation stalled on something other than it: code checks that the tag is the next one graduation tests, that its release run passed, and that the latest graduation run failed before the candidate stage (the baseline, the runner, a bootstrap), then makes it a full release and latest. Anything else is refused with the reason. Maintained repos: ${REPOS}.`,
+      description: `LAST RESORT, only in an emergency or when the owner asks: the default is to fix what broke graduation (the harness or baseline bug: file it or fix it as its owner) and run graduate again. Graduates a maintained repo's pre-release by hand when graduation stalled on something other than it: code checks that the tag is the next one graduation tests, that its release run passed, and that the latest graduation run failed before the candidate stage (the baseline, the runner, a bootstrap), then does what the graduate workflow does after a passing test: makes it a full release and latest, closes the graduation issues it settles and publishes the product repo's release for it (called again on a release it graduated, it finishes what is missing). Anything else is refused with the reason. Maintained repos: ${REPOS}.`,
       inputSchema: { repo: appRepo, tag: z.string().min(1).max(40).describe("the release, e.g. 2026.11.22") },
       annotations: write,
     },
@@ -468,7 +468,9 @@ function buildServer(caller?: Caller): McpServer {
         const r = maintainer.target(a.repo);
         // One attempt, one actor: the release write's (contents), which also reads what decides it.
         const actor = await access.actorFor({ repo: `${r.owner}/${r.name}` }, "release");
-        return graduate((m, p, b) => actor.rest(m, p, b), `${r.owner}/${r.name}`, a.tag.trim());
+        // The product release is written as the product repo's own actor (contents); graduate refuses first when none is configured.
+        const product = PRODUCT_REPO ? await access.actorFor({ repo: PRODUCT_REPO }, "contents") : undefined;
+        return graduate((m, p, b) => actor.rest(m, p, b), `${r.owner}/${r.name}`, a.tag.trim(), { repo: PRODUCT_REPO, rest: (m, p, b) => product!.rest(m, p, b) });
       }),
     ),
   );

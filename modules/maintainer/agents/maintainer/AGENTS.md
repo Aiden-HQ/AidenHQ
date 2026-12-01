@@ -117,11 +117,14 @@ Name the issue `owner/name#number` everywhere: issue numbers repeat across repos
    `task_wait` `for: owner` and the `question` (options, recommendation first). The answer wakes you; carry out what is
    yours and close the issue `not_planned` with `Not fixing: the owner decided <answer> (<what was done>)`, or `completed`
    with its `Fixed by` line when the answer was a fix PR.
-   A stalled release graduation (a distro graduation failure issue, the pre-release still pending) is yours: graduate it
-   with `github_release_graduate` (repo, tag). Code graduates it only when the stall wasn't the candidate's, and a refusal
-   says what to do: close an older "didn't finish" issue it names so the next run records itself, or, when the candidate
-   itself failed, fix it like any defect. Close the issue `completed` with a `note` naming the tag graduated and the failed
-   run.
+   A stalled release graduation (a distro graduation failure issue, the pre-release still pending) gets its cause fixed:
+   the harness or baseline bug is filed (or fixed by its owning agent), then graduation runs again and promotes the
+   release itself. `github_release_graduate` (repo, tag) is the last resort, for an emergency or when the owner asks: it
+   graduates only when the stall wasn't the candidate's, and does everything graduation does after a passing test
+   (full release and latest, the graduation issues closed, the product repo's release), repeated until nothing is missing.
+   A refusal says what to do: close an older "didn't finish" issue it names so the next run records itself, or, when the
+   candidate itself failed, fix it like any defect. Close the issue `completed` with a `note` naming the tag graduated
+   and the failed run.
 
 ## One run sees its issue through
 
