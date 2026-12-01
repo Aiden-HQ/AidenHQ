@@ -107,7 +107,9 @@ async function steer() {
   try {
     await call("turn/steer", { threadId: thread, expectedTurnId: turnId, input: batch.map(text) });
   } catch {
-    queue.unshift(...batch.filter((t) => { const i = steered.indexOf(t); return i >= 0 && steered.splice(i, 1).length; }));
+    // This batch is the tail of `steered` (less any it read): taken back from the end, so an earlier identical comment stays.
+    const back = [...batch].reverse().filter((t) => { const i = steered.lastIndexOf(t); return i >= 0 && steered.splice(i, 1).length; }).reverse();
+    queue.unshift(...back);
   }
   save();
 }
