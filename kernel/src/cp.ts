@@ -83,7 +83,7 @@ export function leavesNoHolder(cur: { status?: string | null; assigneeAgentId?: 
 const EVIDENCE = /https?:\/\/\S+|\b[A-Z][A-Z0-9]*-\d+\b/;
 export const NO_HOLDER = "every open task has a holder: an agent (assigneeAgentId, yourself included) or the owner (assigneeUserId)";
 
-export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, agentKey, grants, fleetIssues = () => "", controlUrl, checks, appOwners, facts, observe, projects, log = () => {} }: {
+export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfFinished = () => {}, agentKey, grants, fleetIssues = () => "", controlUrl, checks, appOwners, facts, observe, projects, log = () => {} }: {
   /** Projects (projects.ts): an agent's `project` tag by name. */
   projects?: Pick<Projects, "serial" | "named">;
   /** The wake inbox's observe (wakes.ts): a task this route just changed has its facts recorded at once, from the issue the write returned. */
@@ -95,6 +95,8 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, agent
   once: Once;
   /** How many comment steps a job has read (jobs.ts sawn): a comment it writes carries it in its tag, so a reader knows which messages it answers. */
   sawn?: (job: string) => number;
+  /** A run's own `task_finish` closed its task `done` (jobs.ts selfFinished): its dispatcher lets the turn end rather than stopping it. */
+  selfFinished?: (job: string) => void;
   /** An agent's own Paperclip key (secrets paperclip-agents/<id>), or "". */
   agentKey: (agent: string) => string;
   /** The grants table's agents: roles, delegation targets and the tasks it names for each agent. */
@@ -357,6 +359,9 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, agent
       if (checks) await checks.finish(t.id, before);
       gated = true;
     }
+    // This job's own `task_finish` (not an evidence close, a settler's, nor a close by another actor): its dispatcher must let the
+    // run's turn end, not stop it as a task closed under it. Recorded once the write stands.
+    const ownFinish = status === "done" && t.id === task ? live.flight.job : undefined;
     const blocked = status === "blocked";
     const { blockedByIssueIds, project, ...rest } = patch;
     const d = await tagged(project !== undefined, async () => {
@@ -371,6 +376,7 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, agent
     });
     });
     if (!d) return;
+    if (ownFinish) selfFinished(ownFinish);
     if (d.comment) fact({ type: "task.commented", subject: `task:${t.id}`, version: String(d.comment), at: iso(Date.now()), actor: `agent:${c.key}`, task: t.id, data: { kind: "cp", job: live.flight.job ?? c.run } });
     if (method === "POST") return answer(201, Buffer.from(JSON.stringify({ id: d.comment, issueId: t.id })));
     return issueAnswer(t.id, 200);

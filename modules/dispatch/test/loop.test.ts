@@ -39,7 +39,7 @@ function fake({ task, comments = [], directory = {}, tasks = {}, paused = [] }) 
     start: async (req) => {
       if (k.busy) return (k.busy--, { busy: true });
       if (k.defer) return (k.defer--, { job: { id: "deferred", task: task.id, state: "deferred" } });
-      const job = { id: `j${++k.n}`, task: task.id, agent: task.assigneeAgentId, state: "running", exit: null, final: "", session: null, timedOut: false, at: k.n, ended: null, acked: false };
+      const job = { id: `j${++k.n}`, task: task.id, agent: task.assigneeAgentId, state: "running", exit: null, final: "", session: null, timedOut: false, cancelled: false, stoppedBy: null, selfFinished: false, at: k.n, ended: null, acked: false };
       k.jobs.set(job.id, job);
       k.started.push({ ...req, job: job.id });
       return { job };
@@ -430,6 +430,47 @@ test("a reply refused as task-closed while the task re-reads closed is acked qui
   k.kernel.post = async () => { throw new KernelError(422, "refused", { type: "refused", message: "the write was refused" }); };
   await k.dispatch.tick();
   assert.deepEqual(k.notified.map((n) => n.dedupe_key), ["outcome-dropped:j2"], "an open task's refused reply is still paged");
+});
+
+test("a task its own run closed `done` is not stopped: the run ends by itself and is acknowledged quietly", async () => {
+  const task = { id: "t1", identifier: "WOR-12", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
+  const k = fake({ task });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  // The run's own task_finish closed the task before its turn ended (kernel cp.ts marked the job).
+  Object.assign(k.jobs.get("j1"), { selfFinished: true });
+  Object.assign(task, { status: "done" });
+  await k.dispatch.tick();
+  assert.deepEqual(k.stopped, [], "a self-finished run is not stopped");
+  assert.equal(k.jobs.get("j1").state, "running", "left to end by its own turn");
+  // It ends done: the closed task takes no outcome, and the job is acknowledged.
+  k.end("j1", "Done.");
+  await k.dispatch.tick();
+  assert.deepEqual(k.posts, [], "nothing is posted on a task its own run finished");
+  assert.equal(k.jobs.get("j1").acked, true, "the ended job is acknowledged");
+  assert.deepEqual(k.notified, [], "and nobody is paged");
+  assert.deepEqual(k.scheduled, [], "no retry for a run that finished");
+});
+
+test("a task closed `done` by anyone else still stops its running job", async () => {
+  const task = { id: "t1", identifier: "WOR-13", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
+  const k = fake({ task });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  Object.assign(task, { status: "done" });
+  await k.dispatch.tick();
+  assert.deepEqual(k.stopped, ["j1"], "an externally closed task stops its run");
+});
+
+test("a self-finished job is left alone only for a `done` task: a cancelled task still stops it", async () => {
+  const task = { id: "t1", identifier: "WOR-14", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
+  const k = fake({ task });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  Object.assign(k.jobs.get("j1"), { selfFinished: true });
+  Object.assign(task, { status: "cancelled" });
+  await k.dispatch.tick();
+  assert.deepEqual(k.stopped, ["j1"], "a cancelled task stops the run whatever the flag says");
 });
 
 test("a cancelled task under a running job takes no outcome at all, for any kind", async () => {
