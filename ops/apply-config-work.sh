@@ -771,17 +771,17 @@ validateChecks() {
   if [ -f config.next/cloudflared.yml ]; then
     node scripts/edge.ts check config.next/cloudflared.yml || { why="the staged config/cloudflared.yml targets something other than the gate"; return 1; }
   fi
-  local files; files="$(stagedComposeFiles)"
-  COMPOSE_FILE="$files" docker compose config -q || { why="docker compose config refused the staged compose files"; return 1; }
-  # The kernel's admin listener binds 127.0.0.1:3120 (lean-core 3a): a host override that still publishes 3120 on the board
-  # would keep one of the two from starting.
-  if [ -f kernel/src/admin.ts ] && COMPOSE_FILE="$files" docker compose config board 2>/dev/null | grep -qE '^[[:space:]]+published: "?3120"?$'; then
-    why="the board still publishes 3120 (compose.override.yaml?): the kernel's admin listener binds it"; return 1
-  fi
-  # The kernel's sign-in listener binds 127.0.0.1:3129 (lean-core 3g): the same for a host override that still publishes it.
-  if [ -f kernel/src/signin.ts ] && COMPOSE_FILE="$files" docker compose config board 2>/dev/null | grep -qE '^[[:space:]]+published: "?3129"?$'; then
-    why="the board still publishes 3129 (compose.override.yaml?): the kernel's sign-in listener binds it; drop that port from the override"; return 1
-  fi
+  local files; files="$(stagedComposeFiles)" model port
+  # One read of the merged model (it also refuses a bad file): the port checks below and the image build use it.
+  model="$(COMPOSE_FILE="$files" docker compose config --format json)" || { why="docker compose config refused the staged compose files"; return 1; }
+  # The kernel's admin (3120, lean-core 3a) and sign-in (3129, 3g) listeners bind 127.0.0.1: a host override that still
+  # publishes one of them on the board would keep one of the two from starting.
+  for port in 3120:admin 3129:signin; do
+    [ -f "kernel/src/${port#*:}.ts" ] || continue
+    if jq -e --arg p "${port%:*}" '[.services.board.ports // [] | .[] | .published | tostring] | index($p)' <<< "$model" >/dev/null; then
+      why="the board still publishes ${port%:*} (compose.override.yaml?): a kernel listener binds it; drop that port from the override"; return 1
+    fi
+  done
   # A pinned release (instance.yaml release:, spec §6.8) is read from the distro repo at its sha; `product:` must be its kernel.
   if [ -f scripts/compiler/release.ts ]; then
     node scripts/compiler/release.ts "$inst/instance.yaml" || { why="the release in instance.yaml could not be resolved"; return 1; }
@@ -810,7 +810,7 @@ validateChecks() {
   lap pull
   # Only the services whose build inputs moved since they were last built here, or whose image is missing (buildImages).
   build_files="$files"
-  buildImages || { why="an image failed to build"; return 1; }
+  buildImages "$model" || { why="an image failed to build"; return 1; }
   lap build
 }
 
@@ -841,7 +841,9 @@ buildImages() {
   local -a order=() todo=()
   local -A hash=() img=() dep=() byimg=() want=()
   rm -f "$GEN_DIR/steps/images" # the global stamp of the product before this one: an older apply would trust it over images built here
-  if ! model="$(COMPOSE_FILE="$build_files" docker compose config --format json)"; then
+  # `$1`: the model validate already read (the switch of a generation nothing validated reads its own).
+  model="${1:-}"
+  if [ -z "$model" ] && ! model="$(COMPOSE_FILE="$build_files" docker compose config --format json)"; then
     echo "images: compose config unreadable: building every service"; rm -rf "$stamps"
     env BUILDX_NO_DEFAULT_ATTESTATIONS=1 COMPOSE_FILE="$build_files" docker compose build; return
   fi
