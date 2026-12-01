@@ -106,6 +106,30 @@ test("the host's apply generations: the pin skips a refused apply, and a missing
   assert.deepEqual(g.generations.map((x) => x.reclaimed_bytes), [null, 1500000000]);
 });
 
+test("a failed generation carries the bounded tail of its log; a missing log is null", async () => {
+  const { fleetGenerations } = await import("../src/generations.ts");
+  const dir = mkdtempSync(join(tmpdir(), "gens-tail-"));
+  const file = join(dir, "generations.jsonl");
+  const lines = Array.from({ length: 150 }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
+  writeFileSync(join(dir, "apply-3.log"), lines);
+  writeFileSync(file, JSON.stringify({ n: 3, product: "aaa", health: "failed", reason: "the apply died mid-run" }) + "\n");
+  let g = fleetGenerations(file).generations[0];
+  // The last 100 lines, not the whole 150-line file, and the path keeps its meaning.
+  assert.equal(g.log_tail, Array.from({ length: 100 }, (_, i) => `line ${i + 51}`).join("\n"));
+  assert.ok(Buffer.byteLength(g.log_tail) <= 8 * 1024);
+  // A big log is cut to at most 8 KiB.
+  writeFileSync(join(dir, "apply-3.log"), "x".repeat(20 * 1024));
+  g = fleetGenerations(file).generations[0];
+  assert.ok(Buffer.byteLength(g.log_tail) <= 8 * 1024);
+  // A missing log is null, and nothing throws.
+  writeFileSync(file, JSON.stringify({ n: 4, product: "bbb", health: "failed", reason: "the apply died mid-run" }) + "\n");
+  g = fleetGenerations(file).generations[0];
+  assert.equal(g.log_tail, null);
+  // A good generation has no tail.
+  writeFileSync(file, JSON.stringify({ n: 5, product: "ccc", health: "good" }) + "\n");
+  assert.equal(fleetGenerations(file).generations[0].log_tail, null);
+});
+
 test("an agent's jobs and the records and billed cost since a time are reads of the role", async (t) => {
   const { work, records } = setup();
   records.db.exec("CREATE TABLE calls (key TEXT PRIMARY KEY, at TEXT NOT NULL, day TEXT NOT NULL, agent_id TEXT, cost_usd REAL, component TEXT, task_subject TEXT, status TEXT NOT NULL DEFAULT 'ok', input INTEGER NOT NULL DEFAULT 100, cached INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0)");

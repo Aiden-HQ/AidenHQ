@@ -458,13 +458,13 @@ revertTo() {
       genMark "$rev" pending
       if ! kernelRestart "$ksha" "$kcode"; then
         echo "apply alert: the kernel could not be restarted on generation $lkg's code; log $log" >&2
-        genMark "$rev" failed "the kernel could not be restarted on the reverted generation's code"
+        genMark "$rev" failed "the kernel could not be restarted on the reverted generation's code" "$GEN_DIR/apply-$rev.log"
         rrc=1
       elif health "$base" "$prev_config"; then
         # The child's failure reason described a kernel that is no longer running: this verdict replaces it.
         rrc=0; rechecked="the kernel was restarted on the reverted generation's code and answered every check"
       else
-        genMark "$rev" failed "$HEALTH_WHY"; rrc=1
+        genMark "$rev" failed "$HEALTH_WHY" "$GEN_DIR/apply-$rev.log"; rrc=1
       fi
     fi
   fi
@@ -479,7 +479,7 @@ revertTo() {
   fi
   if [ "$rrc" -eq 0 ] && ! runnerTemplateMatches "$(genGet "$lkg" product)"; then
     echo "apply alert: the runner template is still not generation $lkg's; log $log" >&2
-    genMark "$rev" failed "the runner template could not be put back"
+    genMark "$rev" failed "the runner template could not be put back" "$GEN_DIR/apply-$rev.log"
     rrc=1
   fi
   # The revert's own line was left pending for this check: it is good only now, when both its health check passed and the
@@ -545,7 +545,7 @@ recoverDead() {
   d="$(genJs unsettled)"; [ -n "$d" ] || return 0
   read -r n target <<< "$d"
   why="$(genGet "$n" reason)"
-  if [ "$(genGet "$n" health)" = pending ]; then why="the apply died mid-run"; genMark "$n" failed "$why"; fi
+  if [ "$(genGet "$n" health)" = pending ]; then why="the apply died mid-run"; genMark "$n" failed "$why" "$GEN_DIR/apply-$n.log"; fi
   if [ "$target" = - ]; then
     genJs recovered "$n"
     echo "apply alert: generation $n (a rollback) died mid-run; run ops/rollback.sh again"
