@@ -1805,7 +1805,9 @@ export function createEngine(d: EngineDeps) {
     }
     const codes = v.reasons.map((r) => r.code);
     const reason = codes.includes("findings") ? "findings" : FAILING.has(codes[0]!) ? codes[0]! : undefined;
-    return reason ? { reason, important } : v.tier.state === "classified" ? "reviewing" : undefined;
+    // A tier being classified changes nothing for a head this PR already had (a settings edit, a retarget), but a PR new to the head
+    // (another PR opened at a green commit) has its review to come.
+    return reason ? { reason, important } : v.tier.state === "classified" || prRow(repo, n)?.handled !== head ? "reviewing" : undefined;
   }
   /** The only writer of aidenhq/review, one verdict per commit (table `statuses`): each gated repo's open non-draft PR heads, a head
    * several PRs share taking the worst of theirs (open findings, another failure, a review to come, success; a tier being classified
@@ -2009,9 +2011,10 @@ export function createEngine(d: EngineDeps) {
     // have threads, so the merge waits for it rather than pass a head whose findings aren't on GitHub yet.
     const posting = latest.filter((r) => r.status === "done" && (r.posted === "pending" || r.posted === "retry"));
     // A failed or unposted mandatory run holds the head until a mandatory review of it lands after it (`aiden review`, whatever its
-    // slot); one by a reviewer the tier no longer names holds nothing (its posted findings still gate on their own).
+    // slot, from a later batch: never a sibling of its own); one by a reviewer the tier no longer names holds nothing (its posted
+    // findings still gate on their own).
     const stands = (r: RunRow) => (named(cfg, r) || (r.moment ?? "open") === "open" && cfg.on_open.some((c) => c.mandatory && sameCombo(c, r)))
-      && !one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND head = ? AND mandatory = 1 AND status = 'done' AND posted IN ('posted', 'carried') AND created > ?", repo, n, head, r.created);
+      && !one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND head = ? AND mandatory = 1 AND status = 'done' AND posted IN ('posted', 'carried') AND batch != ? AND created > ?", repo, n, head, r.batch, r.created);
     // Backlog is waited on by nobody: the commit status says how to start it.
     if (!latest.length && backlog({ repo, number: n })) reasons.push({ code: "backlog", text: `the review of ${head.slice(0, 7)} hasn't started: this pull request was already open when the repo was first watched`, unblock: "comment `aiden review` on it to start one" });
     else if (!latest.length) reasons.push({ code: "not_started", text: `the review of ${head.slice(0, 7)} hasn't started`, unblock: "it starts by itself within a minute or two" });

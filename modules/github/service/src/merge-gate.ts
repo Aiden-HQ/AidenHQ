@@ -167,6 +167,8 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
     if (missing.length && !ship.checks.some((c) => c.pending)) return { do: "wait", why: `required check(s) never reported on its head: ${missing.map((m) => `\`${m.replace(/`/g, "")}\``).join(", ")} (a person reruns or fixes the workflow)` };
     if (judged.some((c) => c.check?.pending)) return { do: "wait", why: "required checks are still running on its head" };
   } else {
+    // A red review is said first: on a repo with no CI, "no checks yet" would hide what to do.
+    if (review?.some((c) => !c.pending && !(c.ok ?? c.success))) return { do: "fail", why: `code review: ${reviewWords(pr) ?? "its status is red on its head"}` };
     const rollup = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup;
     if (rollup?.contexts?.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its head, so not all of them can be read" };
     // Each name by its newest run (headChecks), as GitHub's branch protection does: a superseded run's check stays on the head forever. A name whose only runs were cancelled passes nothing and doesn't wait: it is red.
