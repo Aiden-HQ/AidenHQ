@@ -34,6 +34,9 @@ export function headChecks<T extends NamedCheck>(checks: T[]): T[] {
   return latestChecks(checks);
 }
 
+/** The wait while code review hasn't written its status on a gated head (merges.ts keys it as the review's wait). */
+export const REVIEW_WAIT = "waiting for code review's verdict on its head";
+
 /** The label that holds a PR from every automatic merge (ship's default stop label; `aidenhq publish --hold` puts it on). */
 export const HOLD_LABEL = "ship:stop";
 
@@ -185,7 +188,7 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
   if (review) {
     const red = review.find((c) => !c.pending && !(c.ok ?? c.success));
     if (red) return { do: ship ? "fix_review" : "fail", why: `code review: ${reviewWords(pr) ?? "its status is red on its head"}` };
-    if (!review.length || review.some((c) => c.pending)) return { do: "wait", why: "waiting for code review's verdict on its head" };
+    if (!review.length || review.some((c) => c.pending)) return { do: "wait", why: REVIEW_WAIT };
   }
   // Members' open review comments (owner, 2026-11-26) stand where findings do: the PR is fixed before it is approved or merged.
   if (ship?.comments) return { do: "fix_review", why: "members have open review comments on it" };

@@ -432,9 +432,11 @@ A combo marked `mandatory` gates its repo's merges (the two compiled lists are u
   without a patch, 300 files) is reviewed as usual. A non-mandatory combo never holds anything; its findings are
   advice.
 - **Posted first.** A finding gates only once a mandatory run that found it posted (its GitHub thread exists, so it can be fixed
-  or answered). While a head's mandatory review is still being posted the verdict waits on the post; a post refused by something
-  other than a decision (a rate limit, a restart, a failed call) is filed again 2, 4, 8, 16, then every 32 minutes while the PR is
-  open; one rejected never gates. A module's own write (the post, filed on the PR's review task) runs even when that task has
+  or answered). While a head's mandatory review is still being posted the verdict waits on the post, also while a post refused by
+  something other than a decision (a rate limit, a restart, a failed call) is filed again 2, 4, 8, 16, then every 32 minutes while
+  the PR is open; one refused for good (rejected, or out of tries) fails the head as not posted, its findings never gating, until a
+  mandatory review lands after it (`aiden review`). A failed mandatory run holds the head the same way; one by a reviewer the tier
+  no longer names holds nothing. A module's own write (the post, filed on the PR's review task) runs even when that task has
   closed meanwhile: the kernel's closed-task rule ends an agent's leftover request only.
 - **Findings.** A finding stays open (`findings.outcome` null) until a mandatory run's recheck confirms it fixed, it is answered
   on its thread, or the owner dismisses it on the board. Old and new findings gate alike. Every new head's first mandatory run gets

@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import { mergeable, trailer } from "./git-auth.ts";
 import { MEMBER_COMMENTS_QUERY, openMemberComments, readMemberComments, type CommentsAsk, type OpenItem } from "./member-comments.ts";
 import { ASYNC_POLL_MS, DIRECT_POLLS, mergeDirect, requestStore } from "./async-merge.ts";
-import { HOLD_LABEL, PR_FILES_QUERY, PR_QUERY, allPrFiles, decide, headChecks, mergeMethod, mergePath, productMergeEligible, requiredChecks, withGate } from "./merge-gate.ts";
+import { HOLD_LABEL, PR_FILES_QUERY, PR_QUERY, REVIEW_WAIT, allPrFiles, decide, headChecks, mergeMethod, mergePath, productMergeEligible, requiredChecks, withGate } from "./merge-gate.ts";
 import type { ReviewGate } from "./review-gate.ts";
 import type { Actor } from "../../connections/github-mcp/src/client.ts";
 import type { ShipAdoptions } from "./service.ts";
@@ -466,7 +466,7 @@ export function createMerges(d: {
         return void q.said.push(ours ? `Merged ${p.url}.` : `${p.url} was ${v.why}.`);
       }
       if (v.do === "fail") return fail(v.why ?? "");
-      if (v.do === "wait") return wait(v.why ?? "", v.why);
+      if (v.do === "wait") return wait(v.why === REVIEW_WAIT ? "review" : v.why ?? "", v.why);
       if (v.do !== "merge") return;
       // A Tier 0 product merge rests on its eligibility at this head now, by the same rule the plan used.
       if (q.tier0 && d.productRepo && same(p.repo, d.productRepo) && !productMergeEligible({ repo: p.repo, head: p.head, checks: named, verdict: review, productRepo: d.productRepo })) return fail("eligibility lost at merge: file the merge again");
@@ -826,8 +826,9 @@ export function createMerges(d: {
       const fromRollup = () => contextChecks(rollup);
       const checks = listed && !rollup?.contexts?.pageInfo?.hasNextPage ? fromRollup() : await allChecks(repo, head);
       const { required: rules, queue } = await rulesOf(repo, String(data.repository.defaultBranchRef?.name ?? ""));
-      const required = withReview(rules ?? fallbackRequired(checks), g);
-      if (!rules && !required.length) return { do: "wait" as const, why: "no checks have reported on its head yet, and the branch's rules can't be read", failing: [] as string[], redChecks: [] as string[], dirty: false, queue };
+      const bare = rules ?? fallbackRequired(checks);
+      if (!rules && !bare.length) return { do: "wait" as const, why: "no checks have reported on its head yet, and the branch's rules can't be read", failing: [] as string[], redChecks: [] as string[], dirty: false, queue };
+      const required = withReview(bare, g);
       const mine = d.approvals?.(repo, number) ?? [];
       const ctx = { queue, required, checks, mine, ...(view?.stackedOn ? { stackedOn: view.stackedOn } : {}) };
       // Members' open review comments (member-comments.ts), asked for by ship where its `fix` includes review: read only once no earlier

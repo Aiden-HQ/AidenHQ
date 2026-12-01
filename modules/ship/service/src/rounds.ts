@@ -441,9 +441,9 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
         const did = await wake("fix_review", [
           open.length && !f.findingsKey && v.why !== "changes are requested on it"
             ? `${pr.url}: members have open review comments at head ${pr.head}. Verify each as the \`ship\` skill says: fix the real ones in one commit, decline the rest with evidence.`
-            // A red review with no open findings is one that couldn't run or wasn't posted: its status says what unblocks it.
+            // A red review with no open findings is one that couldn't run or wasn't posted (the status's words are GitHub's text: never passed on).
             : !f.findingsKey && v.why?.startsWith("code review: ")
-              ? `${pr.url}: code review's required status is red at head ${pr.head} with no finding open (${v.why.slice(0, 300)}). Do what it says: usually comment \`aiden review\` on the pull request to run the review again, or fix what stopped it.`
+              ? `${pr.url}: code review's required check \`aidenhq/review\` is red at head ${pr.head} with no finding open: its review failed, wasn't posted or was skipped. \`gh pr checks\` shows why; then comment \`aiden review\` on the pull request to run it again, or fix what stopped it (the install's spend limit is the owner's).`
               : `${pr.url}: code review has open important findings (or changes requested) at head ${pr.head}. Verify each as the \`ship\` skill says: fix the real ones in one commit, decline the rest with evidence through code_review_resolve.`,
           // Authors and places only (a path is the PR's own text: bounded to plain path characters): the comments' own text is untrusted
           // and the wake keeps 2,000 characters.

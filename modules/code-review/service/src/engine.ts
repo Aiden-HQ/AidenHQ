@@ -49,8 +49,6 @@ const RECONCILE_MS = 60_000;
 const HOT_MS = 60_000;
 /** A refused status write is filed again after this. */
 const STATUS_RETRY = 5 * 60_000;
-/** A commit's status record is kept this long after its verdict last changed (a PR reopened at it later writes it at most once more). */
-const STATUS_KEEP_MS = 30 * 86_400_000;
 /** A head's final aidenhq/review (github-mcp review-render.ts STATUS_STATE): success for these, pending for `rechecking`, failure otherwise. */
 type Final = { reason: string; important: number; partial?: true };
 const SUCCESS = new Set(["pass", "not_required"]);
@@ -58,7 +56,7 @@ const SUCCESS = new Set(["pass", "not_required"]);
 const FAILING = new Set(["failed", "not_posted", "spend_limit", "not_reviewed", "backlog"]);
 /** A Final in one canonical form, so the same verdict always compares equal. */
 const keyOf = (f: Final) => JSON.stringify({ reason: f.reason, important: f.important, ...(f.partial ? { partial: true } : {}) });
-type StatusRow = { repo: string; sha: string; pr: number; want: string | null; filed: string | null; write: string | null; sent: string | null; due: number; at: number };
+type StatusRow = { repo: string; sha: string; pr: number; want: string | null; filed: string | null; write: string | null; sent: string | null; due: number };
 /** A post refused by something other than a decision (stale after a restart, a failed GitHub call, a rate limit) is filed again
  * after this, doubling each time (2 to 32 minutes), up to POST_TRIES times while its PR is open. */
 export const POST_RETRY = 2 * 60_000;
@@ -164,9 +162,10 @@ CREATE TABLE IF NOT EXISTS prs (repo TEXT NOT NULL, number INTEGER NOT NULL, hea
   author TEXT NOT NULL DEFAULT '', draft INTEGER NOT NULL DEFAULT 0, fork INTEGER NOT NULL DEFAULT 0, open INTEGER NOT NULL DEFAULT 1,
   merged INTEGER NOT NULL DEFAULT 0, last_reviewed_base TEXT, title TEXT, close_due INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (repo, number));
 -- One aidenhq/review per commit: want (the verdict to show), filed (the payload of the write in flight, saved before filing), write (its
--- kernel record), sent (what GitHub was last told), due (a refused write's retry). pr: the PR the status links to.
+-- kernel record), sent (what GitHub was last told), due (a refused write's retry). pr: the PR the status links to. Kept: GitHub keeps
+-- a commit's status, so a PR opened or reopened at an old commit still knows what it shows.
 CREATE TABLE IF NOT EXISTS statuses (repo TEXT NOT NULL, sha TEXT NOT NULL, pr INTEGER NOT NULL, want TEXT, filed TEXT, write TEXT, sent TEXT,
-  due INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY (repo, sha));
+  due INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (repo, sha));
 CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, repo TEXT NOT NULL, number INTEGER NOT NULL, head TEXT NOT NULL, base TEXT NOT NULL,
   engine TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, why TEXT,
   cost_usd REAL NOT NULL DEFAULT 0, tokens_in INTEGER, tokens_cached INTEGER, tokens_out INTEGER, duration_ms INTEGER,
@@ -248,13 +247,16 @@ export function createEngine(d: EngineDeps) {
     ["runs", "target", "TEXT NOT NULL DEFAULT 'pr'"], ["runs", "option", "TEXT"], ["runs", "profile", "TEXT"], ["runs", "area", "TEXT"], ["batches", "plan", "TEXT"], ["batches", "blobs", "TEXT"], ["batches", "full", "INTEGER NOT NULL DEFAULT 0"], ["runs", "carried", "TEXT"],
     ["prs", "tier", "TEXT"], ["prs", "rule", "INTEGER"], ["prs", "why", "TEXT"], ["prs", "facts", "TEXT"], ["prs", "cls", "TEXT"], ["runs", "tier", "TEXT"], ["prs", "handled", "TEXT"], ["prs", "noted", "TEXT"]] as const)
     if (!(db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
-  // The per-PR status key before `statuses`: a head GitHub shows green from it is recorded as shown, so a verdict that isn't final
-  // there revokes it (mirror()); then the column goes.
+  // The per-PR status key before `statuses`: what GitHub shows on each open head is recorded as sent, so an unchanged verdict writes
+  // nothing and a green whose verdict isn't final is taken back (mirror()); then the column goes.
   if ((db.prepare("PRAGMA table_info(prs)").all() as { name: string }[]).some((c) => c.name === "status_key")) {
     for (const p of db.prepare("SELECT repo, number, head, status_key FROM prs WHERE open = 1 AND status_key LIKE '{%'").all() as { repo: string; number: number; head: string; status_key: string }[]) {
-      const k = JSON.parse(p.status_key) as { head?: string; reason?: string; important?: number };
-      if (k.head === p.head && ["pass", "ungated", "failed"].includes(String(k.reason)))
-        db.prepare("INSERT OR IGNORE INTO statuses (repo, sha, pr, want, sent, at) VALUES (?, ?, ?, ?, ?, ?)").run(p.repo, p.head, p.number, keyOf({ reason: "pass", important: k.important ?? 0 }), keyOf({ reason: "pass", important: -1 }), now());
+      const k = JSON.parse(p.status_key) as { head?: string; reason?: string; important?: number; partial?: true };
+      // Words unchanged (pass, findings, not_reviewed): recorded as they are, so an unchanged verdict isn't written again. The old
+      // `failed` was a success: recorded as a green shown, so its verdict now (a failure) replaces it.
+      const was = ["pass", "findings", "not_reviewed"].includes(String(k.reason)) ? keyOf({ reason: String(k.reason), important: k.important ?? 0, ...(k.partial ? { partial: true as const } : {}) })
+        : k.reason === "failed" ? keyOf({ reason: "pass", important: -1 }) : undefined;
+      if (k.head === p.head && was) db.prepare("INSERT OR IGNORE INTO statuses (repo, sha, pr, want, sent) VALUES (?, ?, ?, ?, ?)").run(p.repo, p.head, p.number, was, was);
     }
     db.exec("ALTER TABLE prs DROP COLUMN status_key");
   }
@@ -519,7 +521,7 @@ export function createEngine(d: EngineDeps) {
     const opening = all<RunRow>("SELECT * FROM runs WHERE repo = ? AND number = ? AND mandatory = 1 AND kind != 'oneoff' AND COALESCE(moment, 'open') = 'open' ORDER BY created DESC", repo, n)
       .filter((r) => cfg.on_open.some((c) => c.mandatory && sameCombo(c, r)))
       .filter((r) => { const k = `${r.engine}|${r.model}|${r.effort}`; return !seen.has(k) && !!seen.add(k); });
-    const pending = all<RunRow>("SELECT * FROM runs WHERE repo = ? AND number = ? AND mandatory = 1 AND kind != 'oneoff' AND status = 'done' AND posted = 'pending' AND post_tries = 0 ORDER BY created DESC", repo, n);
+    const pending = all<RunRow>("SELECT * FROM runs WHERE repo = ? AND number = ? AND mandatory = 1 AND kind != 'oneoff' AND status = 'done' AND posted IN ('pending', 'retry') ORDER BY created DESC", repo, n);
     const out = [...opening];
     for (const r of [...at, ...pending]) if (!out.some((o) => o.id === r.id)) out.push(r);
     return out;
@@ -1785,11 +1787,12 @@ export function createEngine(d: EngineDeps) {
   }
 
 
-  /** A PR head's final aidenhq/review, or undefined while it isn't final (classifying, queued, running, being posted): nothing is written
-   * for those, GitHub shows the required check as expected. Open important findings fail first; then a mandatory review that can't
-   * run or wasn't posted, a skipped one and a backlog PR, each failing with what unblocks it; a pass succeeds, as `not_required` when
-   * its tier needs no review. */
-  function finalOf(repo: string, n: number, head: string): Final | undefined {
+  /** A PR head's final aidenhq/review; `reviewing` while a mandatory review of it is still to come (not started, queued, running, being
+   * posted), which takes back a green; undefined while its tier is being classified (nothing changes). Nothing is written for a head
+   * that isn't final: GitHub shows the required check as expected. Open important findings fail first; then a mandatory review that
+   * can't run or wasn't posted, a skipped one and a backlog PR, each failing with what unblocks it; a pass succeeds, as `not_required`
+   * when its tier needs no review. */
+  function finalOf(repo: string, n: number, head: string): Final | "reviewing" | undefined {
     const v = verdict(repo, n, head);
     const important = openGating(repo, n).length;
     if (v.verdict === "pass") {
@@ -1802,16 +1805,17 @@ export function createEngine(d: EngineDeps) {
     }
     const codes = v.reasons.map((r) => r.code);
     const reason = codes.includes("findings") ? "findings" : FAILING.has(codes[0]!) ? codes[0]! : undefined;
-    return reason ? { reason, important } : undefined;
+    return reason ? { reason, important } : v.tier.state === "classified" ? "reviewing" : undefined;
   }
   /** The only writer of aidenhq/review, one verdict per commit (table `statuses`): each gated repo's open non-draft PR heads, a head
-   * several PRs share taking the worst of theirs (open findings, another failure, not final, success). A head is written only when its
-   * verdict changes, one write in flight per head, its payload saved before it is filed and acknowledged by that write's own outcome.
-   * A head shown green whose verdict is no longer final (a review asked again, a stricter tier, another PR at it) is set pending so no
-   * stale green passes the required check; anything else not final writes nothing. A repo that stops gating gets nothing more. */
+   * several PRs share taking the worst of theirs (open findings, another failure, a review to come, success; a tier being classified
+   * changes nothing). A head is written only when its verdict changes, one write in flight per head, its payload saved before it is
+   * filed and acknowledged by that write's own outcome. A head shown green with a mandatory review to come (asked again, a reviewer it
+   * never had, another PR at it) is set pending so no stale green passes the required check; anything else not final writes nothing.
+   * A repo that stops gating gets nothing more. */
   async function mirror() {
-    const rank = (f: Final | undefined) => (f === undefined ? 1 : SUCCESS.has(f.reason) ? 0 : f.reason === "findings" ? 3 : 2);
-    const heads = new Map<string, { repo: string; sha: string; pr: number; f: Final | undefined }>();
+    const rank = (f: Final | "reviewing" | undefined) => (f === undefined ? -1 : f === "reviewing" ? 1 : SUCCESS.has(f.reason) ? 0 : f.reason === "findings" ? 3 : 2);
+    const heads = new Map<string, { repo: string; sha: string; pr: number; f: Final | "reviewing" | undefined }>();
     for (const cfg of d.config().repos) {
       if (!gatesAny(cfg)) continue;
       for (const p of all<{ number: number; head: string }>("SELECT number, head FROM prs WHERE repo = ? AND open = 1 AND draft = 0 ORDER BY number", cfg.repo)) {
@@ -1822,10 +1826,9 @@ export function createEngine(d: EngineDeps) {
     for (const h of heads.values()) {
       const row = one<StatusRow>("SELECT * FROM statuses WHERE repo = ? AND sha = ?", h.repo, h.sha);
       const shown = row?.filed ?? row?.sent ?? null;
-      const want = h.f ? keyOf(h.f) : shown && SUCCESS.has((JSON.parse(shown) as Final).reason) ? keyOf({ reason: "rechecking", important: 0 }) : shown;
+      const want = h.f === undefined ? (row?.want ?? null) : h.f !== "reviewing" ? keyOf(h.f) : shown && SUCCESS.has((JSON.parse(shown) as Final).reason) ? keyOf({ reason: "rechecking", important: 0 }) : shown;
       if (want === (row?.want ?? null)) continue;
-      run(`INSERT INTO statuses (repo, sha, pr, want, at) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT (repo, sha) DO UPDATE SET pr = excluded.pr, want = excluded.want, at = excluded.at`, h.repo, h.sha, h.pr, want, now());
+      run("INSERT INTO statuses (repo, sha, pr, want) VALUES (?, ?, ?, ?) ON CONFLICT (repo, sha) DO UPDATE SET pr = excluded.pr, want = excluded.want", h.repo, h.sha, h.pr, want);
     }
     for (const r of all<StatusRow>("SELECT * FROM statuses WHERE write IS NOT NULL")) {
       const o = await d.poster.outcome(r.write!).catch(() => ({ state: "pending" as const }));
@@ -1843,7 +1846,6 @@ export function createEngine(d: EngineDeps) {
       if (o.write) run("UPDATE statuses SET write = ? WHERE repo = ? AND sha = ?", o.write, r.repo, r.sha);
       if (o.state !== "pending") settleStatus({ ...r, filed: r.want }, o.write ?? "", o);
     }
-    run("DELETE FROM statuses WHERE write IS NULL AND at < ?", now() - STATUS_KEEP_MS);
   }
   /** A status write's outcome acknowledges its own payload only: posted, it is what GitHub shows; refused, it is filed again after STATUS_RETRY. */
   function settleStatus(r: StatusRow, write: string, o: Posted) {
@@ -2003,19 +2005,23 @@ export function createEngine(d: EngineDeps) {
     // A mandatory opening reviewer the PR has never had (one the owner just added, or the tier's): the watcher queues it (opening()).
     const lacking = unopened(cfg, repo, n);
     const busy = latest.filter((r) => r.status === "queued" || r.status === "running");
-    // A review whose first post is still being decided: its findings gate once they have threads, so the merge waits for it. A
-    // post refused once (filed again in the background) holds nothing: its findings are pending, never blocking.
-    const posting = latest.filter((r) => r.status === "done" && r.posted === "pending" && !r.post_tries);
+    // A review still being posted (first filing, or filed again after a refusal that wasn't a decision): its findings gate once they
+    // have threads, so the merge waits for it rather than pass a head whose findings aren't on GitHub yet.
+    const posting = latest.filter((r) => r.status === "done" && (r.posted === "pending" || r.posted === "retry"));
+    // A failed or unposted mandatory run holds the head until a mandatory review of it lands after it (`aiden review`, whatever its
+    // slot); one by a reviewer the tier no longer names holds nothing (its posted findings still gate on their own).
+    const stands = (r: RunRow) => (named(cfg, r) || (r.moment ?? "open") === "open" && cfg.on_open.some((c) => c.mandatory && sameCombo(c, r)))
+      && !one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND head = ? AND mandatory = 1 AND status = 'done' AND posted IN ('posted', 'carried') AND created > ?", repo, n, head, r.created);
     // Backlog is waited on by nobody: the commit status says how to start it.
     if (!latest.length && backlog({ repo, number: n })) reasons.push({ code: "backlog", text: `the review of ${head.slice(0, 7)} hasn't started: this pull request was already open when the repo was first watched`, unblock: "comment `aiden review` on it to start one" });
     else if (!latest.length) reasons.push({ code: "not_started", text: `the review of ${head.slice(0, 7)} hasn't started`, unblock: "it starts by itself within a minute or two" });
-    else if (latest.some((r) => (r.status === "queued" || r.status === "running" || r.status === "failed") && SPEND_LIMIT.test(r.why ?? ""))) reasons.push({ code: "spend_limit", text: `install spend limit reached: the mandatory review of ${head.slice(0, 7)} can't run (${String(latest.find((r) => SPEND_LIMIT.test(r.why ?? ""))!.why).slice(0, 200)})`, unblock: "the owner raises spend_day_usd or spend_month_usd in Settings, or the limit resets; a failed review then runs again on `aiden review`" });
+    else if (latest.some((r) => (r.status === "queued" || r.status === "running" || (r.status === "failed" && stands(r))) && SPEND_LIMIT.test(r.why ?? ""))) reasons.push({ code: "spend_limit", text: `install spend limit reached: the mandatory review of ${head.slice(0, 7)} can't run (${String(latest.find((r) => SPEND_LIMIT.test(r.why ?? ""))!.why).slice(0, 200)})`, unblock: "the owner raises spend_day_usd or spend_month_usd in Settings, or the limit resets; a failed review then runs again on `aiden review`" });
     else if (busy.length) reasons.push({ code: "running", text: `the mandatory review of ${head.slice(0, 7)} is ${busy.some((r) => r.status === "running") ? "running" : "queued"}`, unblock: "it resumes by itself when the review finishes" });
     else if (posting.length) reasons.push({ code: "running", text: `the mandatory review of ${head.slice(0, 7)} is being posted to GitHub`, unblock: "it resumes by itself once the post lands (a refused post is filed again)" });
     else if (lacking.length) reasons.push({ code: "not_started", text: `the opening review by ${lacking.map(label).join(", ")} hasn't started`, unblock: "it starts by itself within a minute or two" });
     // A mandatory review that can't run blocks until it is reviewed (owner, 2026-12-01): past its retries, or its post refused for good.
-    else if (latest.some((r) => r.posted === "refused")) reasons.push({ code: "not_posted", text: `the mandatory review of ${head.slice(0, 7)} finished but wasn't posted (${String(latest.find((r) => r.posted === "refused")!.why ?? "refused").slice(0, 200)})`, unblock: "comment `aiden review` on the pull request to run it again" });
-    else if (latest.some((r) => r.status === "failed" && !one("SELECT 1 FROM reviews WHERE run = ?", r.id))) reasons.push({ code: "failed", text: `the mandatory review of ${head.slice(0, 7)} failed past its retries (${String(latest.find((r) => r.status === "failed")!.why ?? "").slice(0, 200)})`, unblock: "comment `aiden review` on the pull request to run it again, or fix what made it fail" });
+    else if (latest.some((r) => r.posted === "refused" && stands(r))) reasons.push({ code: "not_posted", text: `the mandatory review of ${head.slice(0, 7)} finished but wasn't posted (${String(latest.find((r) => r.posted === "refused")!.why ?? "refused").slice(0, 200)})`, unblock: "comment `aiden review` on the pull request to run it again" });
+    else if (latest.some((r) => r.status === "failed" && !one("SELECT 1 FROM reviews WHERE run = ?", r.id) && stands(r))) reasons.push({ code: "failed", text: `the mandatory review of ${head.slice(0, 7)} failed past its retries (${String(latest.find((r) => r.status === "failed")!.why ?? "").slice(0, 200)})`, unblock: "comment `aiden review` on the pull request to run it again, or fix what made it fail" });
     else if (latest.some((r) => r.status === "skipped")) reasons.push({ code: "not_reviewed", text: `${head.slice(0, 7)} hasn't been reviewed by every mandatory reviewer (${String(latest.find((r) => r.status === "skipped")!.why ?? "").slice(0, 200)})`, unblock: "say `aiden review` on the pull request" });
     if (open.length) findings();
     return reasons.length ? wait(...reasons) : { verdict: "pass", reasons: [], requires_review: true, tier, policy: t.policy };

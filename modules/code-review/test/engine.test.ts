@@ -534,9 +534,14 @@ test("two mandatory combos: each must finish; a failing one retries a minute lat
   await w.tick({ github: false });
   assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("2"))), ["failed"], "failed past its retries: blocked until reviewed");
   assert.equal(w.statuses.at(-1).reason, "failed", "GitHub's status fails, saying how to run it again");
-  // The opening review finished (codex), so the next head is a push, reviewed whole (nothing was covered).
+  // `aiden review`, as the status says: a mandatory review landing after the failure clears it.
+  w.later(1000); w.say(2, "alice", "aiden review"); await w.tick();
+  for (const i of [6, 7]) w.finish(i, NONE);
+  await w.tick({ github: false });
+  assert.deepEqual([w.engine.verdict(REPO, 2, sha("2")).verdict, w.statuses.at(-1).reason], ["pass", "pass"]);
+  // The opening review finished, so the next head is a push.
   w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
-  assert.deepEqual(w.started.slice(6).map((s) => [s.head, label(s), s.incremental_from]), [[sha("3"), "codex/low", null]]);
+  assert.deepEqual(w.started.slice(8).map((s) => [s.head, label(s)]), [[sha("3"), "codex/low"]]);
 });
 test("a partial mandatory review still lets the head pass, but never makes it a baseline; every later head is a push, never the opening batch again", async () => {
   const w = gatedWorld();
@@ -980,7 +985,7 @@ test("a status write in flight survives a restart: its intent and write id are s
   assert.deepEqual(w.statuses.map((s) => s.reason), ["pass", "rechecking", "rechecking"]);
 });
 
-test("a finding gates only once posted: the merge waits on the first post, a refused one (a rate limit, a restart) is filed again with backoff and holds nothing meanwhile, a rejected one fails the head as not posted", async () => {
+test("a finding gates only once posted: the merge waits on the post, a refused one (a rate limit, a restart) is filed again with backoff and the head waits meanwhile, a rejected one fails the head as not posted", async () => {
   const w = gatedWorld();
   w.posts.pending = true;
   await opened(w, 2, sha("2"));
@@ -989,8 +994,8 @@ test("a finding gates only once posted: the merge waits on the first post, a ref
   w.outcomes.set("k-1", { state: "refused", why: "write k-1 failed: GitHub 403 rate limit", retry: true });
   await w.tick({ github: false });
   assert.equal(w.engine.runs({ repo: REPO })[0].posted, "retry");
-  assert.equal(w.engine.verdict(REPO, 2, sha("2")).verdict, "pass", "refused once: its findings are pending, never blocking");
-  assert.deepEqual([w.statuses.at(-1).head, w.statuses.at(-1).reason], [sha("2"), "pass"]);
+  assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("2"))), ["running"], "filed again: the head waits for its findings to reach GitHub");
+  assert.equal(w.statuses.length, 0, "no green while the review's findings aren't posted");
   w.later(2 * 60_000 + 1); await w.tick({ github: false });
   assert.equal(w.posted.length, 2, "filed again");
   w.outcomes.set("k-2", { state: "refused", why: "write k-2 failed", retry: true });
@@ -1001,7 +1006,7 @@ test("a finding gates only once posted: the merge waits on the first post, a ref
   assert.equal(w.posted.length, 3, "and again, until it lands");
   w.outcomes.set("k-3", { state: "posted", comments: [41] }); await w.tick({ github: false });
   assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("2"))), ["findings"], "posted: it gates");
-  assert.deepEqual([w.statuses.at(-1).head, w.statuses.at(-1).reason], [sha("2"), "findings"], "a late finding turns the commit's green red, at the same commit");
+  assert.deepEqual([w.statuses.at(-1).head, w.statuses.at(-1).reason], [sha("2"), "findings"]);
   const r = gatedWorld();
   r.posts.pending = true;
   await opened(r, 3, sha("3"));
