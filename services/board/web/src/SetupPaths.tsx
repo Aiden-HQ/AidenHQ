@@ -112,10 +112,12 @@ export function SetupPaths({ flow, board, org, reload, fail, restartFor, onSaved
 
   // The bot's app: made here, or one made before that predates today's manifest (its update), or the sign-in app made here
   // (the bot is added to it), or a new one beside the organisation's sign-in.
-  // current, or current but for its redirect URLs (`redirectStale`): that update is made here, but it changes no event or scope,
-  // so the bot needn't be reinstalled and the install step stays done.
-  const upToDate = status?.part === "advanced" && (status.current || Boolean(status.redirectStale));
-  const update = botSaved && status?.part === "advanced" && !status.current && !status.redirectStale;
+  // current, or current but for its redirect URLs (`redirectStale`): both are updated from here, but a redirect-only change adds no
+  // event or scope, so only it leaves the install step done (no reinstall). The update is offered for either.
+  const upToDate = status?.part === "advanced" && Boolean(status.current || status.redirectStale);
+  const update = botSaved && status?.part === "advanced" && !status.current;
+  // A reinstall changes what Slack applies: events, scopes and the redirect list together. A redirect-only change needs no reinstall.
+  const botEventsChange = update && !status?.redirectStale;
   const addTo = !orgSigns && status?.part === "basic" && status.app_id ? status.app_id : undefined;
   // A sign-in app made elsewhere (its client saved, its id unknown here): the bot is added to it by its App ID, so the sign-in stays.
   const ownUnknown = !orgSigns && !addTo && clientReady;
@@ -125,8 +127,13 @@ export function SetupPaths({ flow, board, org, reload, fail, restartFor, onSaved
     state: update ? "open" : botStarted ? "done" : "open",
     body: update ? (
         <>
-          <p className="setup-hint">An app made before this page lacks events Slack triage needs (📌 tasks). Update it to today's manifest, then reinstall it from the next step. Your tokens stay.</p>
-          {app && <MakeApp module={flow.module} app={app} part="advanced" action="Update my app" askAppId={status?.part === "advanced" ? status.app_id ?? undefined : ""} reload={reload} fail={fail} onSaved={onSaved} onDone={() => markReinstall(true)} />}
+          <p className="setup-hint">
+            {status?.redirectStale
+              ? "The board's sign-in address changed since this app was made. Update it to today's manifest and keep its bot and tokens: Slack applies the new redirect at once, with nothing to reinstall."
+              : "An app made before this page lacks events Slack triage needs (📌 tasks). Update it to today's manifest, then reinstall it from the next step. Your tokens stay."}
+          </p>
+          {/* An app made outside the board (its tokens saved here) has no manifest record: the form takes its App ID and updates it. */}
+          {app && <MakeApp module={flow.module} app={app} part="advanced" action="Update my app" askAppId={status?.part === "advanced" ? status.app_id ?? undefined : ""} reload={reload} fail={fail} onSaved={onSaved} onDone={() => (status?.redirectStale ? undefined : markReinstall(true))} />}
         </>
       ) : botStarted ? (
         <p className="setup-ok-line">{upToDate || status?.part === "advanced" ? "Your app is made" : "Your app is set up"}.</p>
@@ -148,7 +155,7 @@ export function SetupPaths({ flow, board, org, reload, fail, restartFor, onSaved
     {
       key: "install",
       title: "Install it and copy two tokens",
-      state: botSaved && !update && !reinstall ? "done" : botStarted ? "open" : "wait",
+      state: botSaved && !botEventsChange && !reinstall ? "done" : botStarted ? "open" : "wait",
       body: (
         <>
           {reinstall && (

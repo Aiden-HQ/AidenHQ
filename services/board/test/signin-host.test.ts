@@ -239,6 +239,39 @@ it("files an untargeted Connect's landing under the app it signs in with, so the
   expect(view.via).toBe("callback");
 });
 
+it("treats a newly configured app as a new sign-in, not the old grant's", async () => {
+  // The owner replaces a connected app (old grant ok, client 999.999) with a new one the proxy now reports (333.333): an
+  // untargeted Connect is that new app, which has landed nowhere, so it starts on the callback (and may not take the old app's key).
+  const swapped = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL) => {
+    const path = new URL(String(u)).pathname;
+    if (path === "/auth/status") return Response.json({ state: "ok", configured: true, since: "2026-12-01T00:00:00Z", client_id: "333.333", accounts: [
+      { id: "T1", label: "One", state: "ok", primary: true, client_id: "999.999" },
+    ] });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  const store6 = new Store(":memory:");
+  store6.setMeta("signin_redirect:acme:999.999", "http://localhost:3121"); // the old app lists loopback only
+  store6.setMeta("signin_redirect:acme", "http://localhost:3121");
+  const app6 = createApp({
+    records: fakeRecords(), paperclip: {} as Paperclip, store: store6, log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC",
+    signIns: [{ id: "acme", label: "Acme", connect: "/acme/connect", callback: "/acme/callback", redirect: "preregistered", namedHost: true, missing: "m", stopped: "s", fields: [], auth: swapped }],
+    session: () => ({ accountId: "owner", role: "admin" as const }),
+    allowedHosts: ["203.0.113.5"], mode: "lan", lan: { url: "https://203.0.113.5" },
+  });
+  await new Promise<void>((r) => app6.listen(0, "127.0.0.1", r));
+  const port6 = (app6.address() as AddressInfo).port;
+  const view = await new Promise<any>((resolve, reject) => {
+    const r = request({ host: "127.0.0.1", port: port6, path: "/api/sign-ins/acme", headers: { host: "203.0.113.5", "x-aidenhq-board": "1" } }, (res) => {
+      let text = "";
+      res.on("data", (c) => (text += c));
+      res.on("end", () => resolve(JSON.parse(text)));
+    });
+    r.on("error", reject).end();
+  });
+  app6.close();
+  expect(view.via).toBe("callback");
+});
+
 it("serves nothing to the sign-in name itself: only Caddy answers there", async () => {
   expect((await get("/acme/callback?code=c0de&state=mine", "0-signin.203-0-113-5.sslip.io")).status).toBe(403);
 });

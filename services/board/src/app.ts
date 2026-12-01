@@ -1684,11 +1684,12 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // "Change access" on that primary are the same app and share its memory. Undefined (one client): the sign-in's own key.
     if (!which.account && !which.client_id) {
       // `status.client_id`: the app the proxy would sign an untargeted Connect in with now (Slack reports its configured client),
-      // which after a settings change is a different app than the primary grant still records until it signs in again.
-      const primary = status?.accounts?.find((a) => a.primary);
-      const key = status?.client_id ?? primary?.client_id;
-      const signedBefore = states.includes((status?.client_id ? status.state : primary?.state) ?? "");
-      return key ? { key, signedBefore, existing: true } : { key: "", signedBefore: states.includes(status?.state ?? ""), existing: true };
+      // which after a settings change is a different app than the primary grant still records until it signs in again. The
+      // primary's grant stands in only where the proxy names no client (an adopted single sign-in).
+      const key = status?.client_id ?? status?.accounts?.find((a) => a.primary)?.client_id ?? "";
+      if (!key) return { key: "", signedBefore: states.includes(status?.state ?? ""), existing: true };
+      const grant = status?.accounts?.find((a) => a.client_id === key);
+      return { key, signedBefore: states.includes(grant?.state ?? ""), existing: Boolean(grant) };
     }
     // "existing": this account is one the proxy already reports. A brand-new app is not, so no earlier landing may stand in for it.
     return { key: which.client_id ?? account?.client_id ?? `account:${which.account}`, signedBefore: states.includes(account?.state ?? ""), existing: Boolean(account) };
