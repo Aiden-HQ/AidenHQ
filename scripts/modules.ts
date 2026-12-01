@@ -32,7 +32,7 @@ import { parseRepos } from "../kernel/sdk/src/maintained-repos.ts";
 import { KINDS as CHECK_KINDS } from "../kernel/src/checkjobs.ts";
 import { KERNEL_KINDS, KERNEL_ROLES, repoKey } from "../kernel/src/kinds.ts";
 import { teamProblems, weightsOf } from "../kernel/src/team-routing.ts";
-import { readConfig as readCodeReview } from "../modules/code-review/service/src/config.ts";
+import { gatesAny, readConfig as readCodeReview } from "../modules/code-review/service/src/config.ts";
 
 export type Obj = Record<string, any>;
 const PROFILES = ["trusted", "untrusted", "code-exec"];
@@ -1533,11 +1533,12 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, localBuilds: { builder: BUILDER_IMAGE, builds: localBuilds }, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
 }
 
-/** settings.code_review through code review's own parser (config.ts readConfig): the watched repos. An entry that doesn't parse fails the compile, never dropped. */
+/** settings.code_review through code review's own parser (config.ts readConfig): the repos it gates (a tier with a mandatory combo),
+ * whose merges need its `aidenhq/review` status. An entry that doesn't parse fails the compile, never dropped. */
 export function codeReviewGated(cr: unknown): string[] {
   const c = readCodeReview(JSON.stringify(cr ?? {}));
   if (c.errors.length) fail(`settings.code_review: ${c.errors.join("; ")}`);
-  return c.repos.map((e) => e.repo);
+  return c.repos.filter(gatesAny).map((e) => e.repo);
 }
 
 /** Modules' setup fields (spec §6.10): provided secrets with `setup: { label, pattern, help?, required? }` the owner gives in the board's setup flows; each is written to the vault once it matches its anchored pattern (`required` ones while the vault has none). Never a generated secret; each asked for by one module. */

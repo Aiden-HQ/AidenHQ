@@ -11,7 +11,6 @@ const pr = (number: number, headRepo: string | null) => ({
 let perms = 0;
 const gh = (async (input: URL | string) => {
   const u = new URL(String(input));
-  if (u.pathname === "/repos/Acme/App/pulls") return Response.json([pr(1, "Acme/App"), pr(2, "stranger/App"), pr(3, null)]);
   if (u.pathname === "/repos/Acme/App/pulls/6") return Response.json({ ...pr(6, "Acme/App"), user: { login: "priv" }, author_association: "CONTRIBUTOR" });
   if (u.pathname.toLowerCase() === "/repos/acme/app/collaborators/priv/permission") { perms++; return Response.json({ permission: "write", role_name: "write" }); }
   if (u.pathname === "/repos/Acme/App/pulls/4") return Response.json({ ...pr(4, "Acme/App"), state: "closed", merged_at: "2026-01-04T00:00:00Z" });
@@ -31,6 +30,10 @@ const gh = (async (input: URL | string) => {
   return new Response("{}", { status: 404 });
 }) as typeof fetch;
 const reader = new CodeReviewReader(new GitHub(accessFor(gh, "t"), gh));
+// The change feed's snapshot of Acme/App's open PRs (feed.ts openPrs): the only source of the open list.
+const snap = (n: number, fork: boolean) => ({ n, head: "h".repeat(40), base: "b".repeat(40), base_ref: "main", draft: false, fork, title: "", body: "", author: "dev", association: "NONE", url: `https://github.com/Acme/App/pull/${n}` });
+const feed = (repo: string) => (repo === "acme/app" ? [snap(1, false), snap(2, true), snap(3, true)] : undefined);
+reader.useFeed(feed);
 
 it("only the code-review module may call; PRs, PR comments and permission come back in the seam's shape", async () => {
   const kernel = (module: string) => (async () => Response.json({ kind: "module", module })) as typeof fetch;
@@ -39,6 +42,8 @@ it("only the code-review module may call; PRs, PR comments and permission come b
 
   const prs = (await codeReviewRoute(reader, "prs", new URLSearchParams({ repo: "Acme/App" }))).body as { prs: { repo: string; fork: boolean; base_ref: string }[] };
   expect(prs.prs.map((p) => [p.repo, p.fork, p.base_ref])).toEqual([["acme/app", false, "main"], ["acme/app", true, "main"], ["acme/app", true, "main"]]);
+  // A repo the feed hasn't read recently: no GitHub read, an error the caller asks again after.
+  expect((await codeReviewRoute(reader, "prs", new URLSearchParams({ repo: "Acme/Other" }))).status).toBe(502);
 
   // A merged PR says so (the engine posts a review that finishes after the merge, and one-offs review merged PRs).
   const one = (await codeReviewRoute(reader, "pr", new URLSearchParams({ repo: "Acme/App", number: "4" }))).body as { pr: { open: boolean; merged: boolean } };
@@ -89,6 +94,7 @@ it("a PR's change fingerprint: the same files and patches over another merge bas
 
 it("a same-repo CONTRIBUTOR with write access (a private org member) reads COLLABORATOR, one permission read per author; a fork or a failed read keeps the raw one", async () => {
   const r = new CodeReviewReader(reader["github"]);
+  r.useFeed(feed);
   const get = async () => (await codeReviewRoute(r, "pr", new URLSearchParams({ repo: "Acme/App", number: "6" }))).body as { pr: { association: string; elevated?: boolean } };
   expect((await get()).pr).toMatchObject({ association: "COLLABORATOR", elevated: true });
   await get();

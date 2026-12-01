@@ -2,16 +2,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-// A verdict reason the engine can emit but github-mcp's STATUS_STATE lacks makes every status post for it a 422 (spend_limit did).
-test("every verdict reason code the engine can emit is a commit-status reason github-mcp accepts", () => {
+// A status reason the engine can write but github-mcp's STATUS_STATE lacks makes every status post for it a 422 (spend_limit did).
+test("every status reason the engine writes is one github-mcp and the kernel's schema accept, and each failure is a verdict code", () => {
   const engine = readFileSync(new URL("../service/src/engine.ts", import.meta.url), "utf8");
   const render = readFileSync(new URL("../../github/connections/github-mcp/src/review-render.ts", import.meta.url), "utf8");
   const accepted = new Set([...render.match(/STATUS_STATE = \{([^}]*)\}/)![1]!.matchAll(/(\w+):/g)].map((m) => m[1]));
-  const emitted = new Set([...engine.matchAll(/\bcode: "(\w+)"/g)].map((m) => m[1]!).concat("queued", "failed", "pass"));
+  const set = (name: string) => [...engine.match(new RegExp(`const ${name} = new Set\\(\\[([^\\]]*)\\]`))![1]!.matchAll(/"(\w+)"/g)].map((m) => m[1]!);
+  const written = [...set("SUCCESS"), ...set("FAILING"), "findings", "rechecking"];
   const kernel = new Set(JSON.parse(readFileSync(new URL("../schemas/status.json", import.meta.url), "utf8")).properties.reason.enum);
   assert.deepEqual([...kernel].sort(), [...accepted].sort(), "the kernel's status schema and github-mcp's STATUS_STATE list the same reasons");
-  assert.ok(emitted.size > 8);
-  for (const c of emitted) assert.ok(accepted.has(c), `${c} is not a STATUS_STATE key`);
+  assert.deepEqual([...new Set(written)].sort(), [...accepted].sort(), "the engine writes every reason STATUS_STATE lists, and no other");
+  const codes = new Set([...engine.matchAll(/\bcode: "(\w+)"/g)].map((m) => m[1]!));
+  for (const c of [...set("FAILING"), "findings"]) assert.ok(codes.has(c), `${c} is not a verdict code the engine emits`);
 });
 
 test("only the gateway's cap_reached is the install's spend limit; any other 402 is the provider's refusal", async () => {

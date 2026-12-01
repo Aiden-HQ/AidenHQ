@@ -4,10 +4,10 @@
 //
 // One queue per repository: a poll merges at most one PR per repository, records in the order they were approved, so two merges
 // never race on a base. A PR merges only at the head the record bound (the merge call carries that sha, so GitHub refuses any
-// other), once the gate says so and, last, on a repo code review gates, code review's verdict for that head is pass
-// (review-gate.ts). A review wait has no time limit: it resumes when the verdict passes, and ends only when the PR moves or
-// closes. So does every other wait (running checks, mergeability, GitHub's errors): waiting is never failing, and a PR fails only on a
-// terminal state (closed, head moved, red checks on the head, changes requested).
+// other), once the gate says so: on a repo code review gates (review-gate.ts), that includes its `aidenhq/review` status green on the
+// head (a red one ends the merge with its words). A wait has no time limit (code review not reported yet, running checks,
+// mergeability, GitHub's errors): waiting is never failing, and a PR fails only on a terminal state (closed, head moved, red checks
+// or a red review on the head, changes requested).
 // A product merge the kernel ran at Tier 0 (eligible: ci-required green and code review's pass on its head, merge-gate.ts
 // productMergeEligible) is checked again right before the merge; no longer eligible, it fails and the merge is filed again.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import { mergeable, trailer } from "./git-auth.ts";
 import { MEMBER_COMMENTS_QUERY, openMemberComments, readMemberComments, type CommentsAsk, type OpenItem } from "./member-comments.ts";
 import { ASYNC_POLL_MS, DIRECT_POLLS, mergeDirect, requestStore } from "./async-merge.ts";
-import { HOLD_LABEL, PR_FILES_QUERY, PR_QUERY, allPrFiles, decide, headChecks, mergeMethod, mergePath, productMergeEligible, requiredChecks, withGate } from "./merge-gate.ts";
+import { HOLD_LABEL, PR_FILES_QUERY, PR_QUERY, REVIEW_WAIT, allPrFiles, decide, headChecks, mergeMethod, mergePath, productMergeEligible, requiredChecks, withGate } from "./merge-gate.ts";
 import type { ReviewGate } from "./review-gate.ts";
 import type { Actor } from "../../connections/github-mcp/src/client.ts";
 import type { ShipAdoptions } from "./service.ts";
@@ -309,6 +309,8 @@ export function createMerges(d: {
   /** Rules unreadable (requiredOf undefined: no admin read of classic protection): every check on the head counts;
    * with none reported yet the caller waits. */
   const fallbackRequired = (checks: { name: string }[]) => [...new Set(checks.map((c) => c.name))];
+  /** The required checks plus code review's status where it gates the repo (`gate` answered, whatever it said). */
+  const withReview = (required: string[], gate: Awaited<ReturnType<ReviewGate>>) => (gate && !required.includes(CODE_REVIEW_STATUS) ? [...required, CODE_REVIEW_STATUS] : required);
   async function mergePut(id: string, repo: string, number: number, sha: string, method: string, body: string, token: string, stop?: string): Promise<string> {
     // A squash or merge commit is the owner's, signed by the queue that made it (the rebase method keeps the PR's own commits).
     // The trailer goes on whatever the body says (withTrailer would keep a body's own AidenHQ trailer and drop ours), and it
@@ -412,15 +414,22 @@ export function createMerges(d: {
       const required = rules ?? fallbackRequired(checks);
       // Unreadable rules (an error, or a 403 that is not the plan's) wait for a check to judge; a plan with no rules has none to read.
       if (open && !rules && !required.length && !rr?.noPlan) { const why = "no checks have reported on its head yet, and the branch's rules can't be read"; return wait(why, why); }
-      // Code review's verdict is read below, once decide says merge (its wait is the record's reason there).
+      // On a repo code review gates (the gate answers undefined elsewhere) its `aidenhq/review` status on the head is required, whatever
+      // the ruleset says: decide judges it. The live base branch goes along: a risk tier computed from another base is stale (code
+      // review: pending). The author association is not compared: the classifier and the queue read it under different identities.
+      const pr1 = data.repository.pullRequest;
+      const review = pr1?.state === "OPEN" ? await d.reviewGate(p.repo, p.number, p.head, { base: String(pr1.baseRefName ?? ""), association: String(pr1.authorAssociation ?? "") }) : undefined;
       // Ship's own App approvals on the head count as in ship's own decision (approvals.ts).
       const mine = open ? d.approvals?.(p.repo, p.number) ?? [] : [];
-      const ship = open ? { queue: false, approve: false, required, checks, mine } : undefined;
+      const ship = open ? { queue: false, approve: false, required: withReview(required, review), checks, mine } : undefined;
       // A repo with no CI at all (GitHub lists no workflow) never reports a check: with none on the head and GitHub calling the PR
       // CLEAN, decide goes on without them. A repo that has workflows always waits for their checks.
       const pr0 = data.repository.pullRequest;
       const noChecksOk = !q.ship && pr0?.state === "OPEN" && pr0.mergeStateStatus === "CLEAN" && !namedChecks(pr0.commits?.nodes?.[0]?.commit?.statusCheckRollup).length && await noCi(p.repo);
-      const v = decide(data, p.head, ship, noChecksOk);
+      const v = decide(data, p.head, ship, noChecksOk, review !== undefined);
+      // A red review ends the merge: ship's next round asks for the repair and wakes the fixer (rounds.ts fix_review); a record that is
+      // not ship's (an owner's or Engineer's `aidenhq merge`) has no fixer to wake, so it ends with what to fix before filing it again.
+      if ((v.do === "fix_review" || v.do === "fail") && v.why?.startsWith("code review: ")) return fail(`${v.why} at \`${p.head.slice(0, 12)}\`: ${q.ship || q.byShip ? "the merge ends so ship asks for the repair; the next head files a new merge" : "fix it and file the merge again; nothing wakes a fixer for a merge ship did not file"}`, review && "findings" in review ? review.findings : undefined);
       if (q.ship && !["merge", "done", "wait", "fail"].includes(v.do)) return fail(`not ready to merge (${v.do}): ${v.why}`);
       const pull = data.repository.pullRequest;
       // The PR's state is read: a merge call that got no answer did not merge it unless this poll finds it merged. Every unanswered
@@ -457,30 +466,10 @@ export function createMerges(d: {
         return void q.said.push(ours ? `Merged ${p.url}.` : `${p.url} was ${v.why}.`);
       }
       if (v.do === "fail") return fail(v.why ?? "");
-      if (v.do === "wait") return wait(v.why ?? "", v.why);
+      if (v.do === "wait") return wait(v.why === REVIEW_WAIT ? "review" : v.why ?? "", v.why);
       if (v.do !== "merge") return;
-      // The live base branch goes along: a risk tier computed from another base is stale (code review: pending). The author
-      // association is not compared: the classifier and the queue read it under different identities.
-      const review = await d.reviewGate(p.repo, p.number, p.head, { base: String(data.repository.pullRequest?.baseRefName ?? ""), association: String(data.repository.pullRequest?.authorAssociation ?? "") });
-      if (review && "wait" in review) {
-        // Open important findings at the bound head are the author's to fix, not a wait that can pass at this head: ending the
-        // record takes the live merge off ship's task, so its next round asks for the fix and wakes the fixer (rounds.ts fix_review).
-        // A record that is not ship's (an owner's or Engineer's `aidenhq merge`) has no fixer to wake: it ends with the truth for
-        // that case, the findings named so the author can fix and file the merge again.
-        const at = `\`${p.head.slice(0, 12)}\``;
-        if (review.findings) return fail(`code review has ${review.findings} at ${at}: ${q.ship || q.byShip ? "the merge ends so ship asks for the fix; a fixer's next push files a new merge" : "fix them and file the merge again; nothing wakes a fixer for a merge ship did not file"}`, review.findings);
-        // Why this PR still waits: the record's own reason is built from every PR still waiting after the poll (publishWait), so
-        // one PR leaving its wait never clears another's.
-        // The card is read by the owner and agents: it carries how to unblock; ship's decision (merge-gate.ts) carries the wait alone.
-        const note = review.unblock ? `${review.wait} (${review.unblock})` : review.wait;
-        if (p.note !== note) log("merge waits for code review", { pr: p.url, why: note.slice(0, 500) });
-        p.note = note;
-        return wait("review");
-      }
-      // A Tier 0 product merge rests on its eligibility at this head now, by the same rule the plan used (after a wait: code review
-      // unreachable or still running waits for its verdict rather than ending the merge).
+      // A Tier 0 product merge rests on its eligibility at this head now, by the same rule the plan used.
       if (q.tier0 && d.productRepo && same(p.repo, d.productRepo) && !productMergeEligible({ repo: p.repo, head: p.head, checks: named, verdict: review, productRepo: d.productRepo })) return fail("eligibility lost at merge: file the merge again");
-      // Code review passed on this head: this PR no longer waits on it (the queue publishes whatever the others still wait on).
       delete p.note;
       const method = mergeMethod(data.repository);
       if (!method) return fail(`\`${p.repo}\` allows no merge method I can use`);
@@ -830,16 +819,18 @@ export function createMerges(d: {
       // The live base branch goes along: a risk tier computed from another base is stale (code review: pending). The author
       // association is not compared: the classifier and the queue read it under different identities.
       const g = await d.reviewGate(repo, number, head, { base: String(data.repository.pullRequest?.baseRefName ?? ""), association: String(data.repository.pullRequest?.authorAssociation ?? "") });
+      // Code review's API gives only the findings' key here (a new set of findings at one head is a new fix_review); its status is the gate.
       const rollup = data.repository.pullRequest?.commits?.nodes?.[0]?.commit?.statusCheckRollup;
       // Every context by name, advisory ones included (a branch may require them), with the kind and rank the gate picks the
       // newest of a name by.
       const fromRollup = () => contextChecks(rollup);
       const checks = listed && !rollup?.contexts?.pageInfo?.hasNextPage ? fromRollup() : await allChecks(repo, head);
       const { required: rules, queue } = await rulesOf(repo, String(data.repository.defaultBranchRef?.name ?? ""));
-      const required = rules ?? fallbackRequired(checks);
-      if (!rules && !required.length) return { do: "wait" as const, why: "no checks have reported on its head yet, and the branch's rules can't be read", failing: [] as string[], redChecks: [] as string[], dirty: false, queue };
+      const bare = rules ?? fallbackRequired(checks);
+      if (!rules && !bare.length) return { do: "wait" as const, why: "no checks have reported on its head yet, and the branch's rules can't be read", failing: [] as string[], redChecks: [] as string[], dirty: false, queue };
+      const required = withReview(bare, g);
       const mine = d.approvals?.(repo, number) ?? [];
-      const ctx = { queue, verdict: g, required, checks, mine, ...(view?.stackedOn ? { stackedOn: view.stackedOn } : {}) };
+      const ctx = { queue, required, checks, mine, ...(view?.stackedOn ? { stackedOn: view.stackedOn } : {}) };
       // Members' open review comments (member-comments.ts), asked for by ship where its `fix` includes review: read only once no earlier
       // gate (a repair, red CI) decides, since they come after those. A read that fails throws: nothing merges on a PR not read.
       const first = decide(data, head, { ...ctx, approve: false });
@@ -848,7 +839,7 @@ export function createMerges(d: {
       const v = memberComments.length ? decide(data, head, { ...gated, approve: false }) : first;
       const approval = v.do === "wait" && decide(data, head, { ...gated, approve: true }).do === "approve";
       const onHead = judgedOnHead(checks);
-      const failing = [...new Set(headChecks(onHead).filter((c) => required.includes(c.name) && !c.ok && !c.pending).map((c) => c.name))];
+      const failing = [...new Set(headChecks(onHead).filter((c) => c.name !== CODE_REVIEW_STATUS && required.includes(c.name) && !c.ok && !c.pending).map((c) => c.name))];
       // Every named check red on the head, required or not: a repo whose rules require only `ci-required` hides the `policy` job's
       // own red behind it, and ship's title-only wake reads it from here (a check red on the base too is ship's to filter).
       const redChecks = [...new Set(headChecks(onHead).filter((c) => c.name !== CODE_REVIEW_STATUS && !c.ok && !c.pending).map((c) => c.name))];

@@ -1,16 +1,16 @@
 // The code-review state service's decisions: which PR head gets which review, when, and whether it may spend.
-// The github module's change feed (kernel event log, read every tick: feed()) names each PR to read once (PrSource), each PR comment to check for a
-// command and each review reply to read as an answer; a repo is read whole at process start, on a log gap, the feed's resync or a failed event
-// (bootstrap()). A new PR is reviewed with each on_open combo, a push with each on_push combo (incrementally), and `aiden review …` from someone with
+// The open PRs come from the github module's change-feed snapshot (PrSource.open: no GitHub read), reconciled against the rows (reconcile()) at start, every
+// RECONCILE_MS, and every tick for HOT_MS after a feed event names the repo (an event only wakes the loop: its own copy of the head may already be stale);
+// each PR comment in the feed is checked for a command and each review reply read as an answer; a repo is also read whole on a log gap, the feed's resync
+// or a failed event (bootstrap()). A new PR is reviewed with each on_open combo, a push with each on_push combo (incrementally), and `aiden review …` from someone with
 // write access does what it says. One trigger is a batch: one run per combo, each posting its own review; only its first run rechecks the PR's
 // still-open findings. Queued runs start when due while the day's real spend is under the repo's and instance's day caps (one transaction); running
 // ones are polled and a finished one is posted (Poster) unless its PR has moved on. Every run starts and ends with a flow fact on its PR and keeps plain
 // columns for analysing reviewers: engine, model, effort, billed cost, tokens, duration, and its findings (table findings) with their later outcome
 // (fixed, open_at_merge, open_at_close).
 // The first look at a newly added repo reviews only the newest open PR and every PR opened after it; the other open PRs are backlog (cutoffs): no
-// automatic review or tier comment until `aiden review` or a request asks, then followed like any PR. A push debounces (DEBOUNCE): another push in the
-// window replaces the queued batch. On a gated repo each open PR's head carries the commit status aidenhq/review mirroring verdict() (mirror); the merge
-// queue still asks verdict() itself. A skip is a run too (status skipped, why), acknowledged once per PR and reason.
+// automatic review or tier comment until `aiden review` or a request asks, then followed like any PR. On a gated repo each open
+// PR head gets one final aidenhq/review status per commit (mirror(): table `statuses`), a required check that the merge gate and ship read. A skip is a run too (status skipped, why), acknowledged once per PR and reason.
 // Risk tiers (docs/design/code-review.md): each open PR head is classified before anything is queued (classifyPr: one consistent read of its files and the
 // repo's rules, stored on its row with its inputs); a head without a current classification is pending and gets nothing. What runs is its tier's (tierCfg).
 // A PR keeps the reviews it has had across a tier change, settings edit and retarget: a new setting applies from its next push, push rounds keep counting,
@@ -29,7 +29,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { parseCommand, type Command } from "./commands.ts";
 import { combos as parseCombos, DEFAULT_MODEL, ENGINES, gated, gatesAny, label, modelFits, openOnly, optionMisfit, optionModel, policyOf, PRESETS, tierCfg, type Combo, type Config, type Entry, type Repo } from "./config.ts";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type Facts, type Tier } from "./aidenhq-sdk/tiers.ts";
-import type { Ack, CodeHost, Feed, Finding, Posted, Poster, PrComment, PrSource, Publisher, PullRequest, Review, ReviewRunner, ReviewSpec, RunResult, Status as Mirror, Thread, Unsafe } from "./seams.ts";
+import type { Ack, CodeHost, Feed, Finding, Posted, Poster, PrComment, PrSource, Publisher, PullRequest, Review, ReviewRunner, ReviewSpec, RunResult, Thread, Unsafe } from "./seams.ts";
 import { detect, toolSpec, whyNot, type Option } from "./catalog.ts";
 import { render } from "./report.ts";
 import { PREVIOUS_BUDGET, SETUP_PATH } from "./adapters.ts";
@@ -40,13 +40,23 @@ import { dayStart, ownerDay, ownerZone } from "@aidenhq/sdk/owner-day";
 
 const REOPENED = { title: "Reopened, its answer found unsafe: ", why: "The recheck found the answer to this finding unsafe: its fix or reason hides the problem or adds one.\n\n" };
 
-/** A push waits this long for another before its review is queued: a burst of pushes seconds apart collapses (an Engineer pushes one commit a round). */
-export const DEBOUNCE = 5_000;
 /** A PR head whose tier couldn't be classified (its files unreadable, the head moved during the read, or the rule config changed) is read again after this. */
 export const AGAIN_MS = 60_000;
-/** The idle pass (every open PR's triggers from its row: a run settling or failing can change them) and the status mirror's
- * retries run at least this often, with no GitHub read. */
-const IDLE_MS = 60_000;
+/** The full reconcile (every open PR's triggers: a run settling or failing can change them) runs this often, with no GitHub read. */
+const RECONCILE_MS = 60_000;
+/** After a feed event names a repo, its changed PRs are reconciled every tick for this long: the feed's snapshot reaches a head moved by our
+ * own write only on its next pass (within about 15 s), after the event that announced it. */
+const HOT_MS = 60_000;
+/** A refused status write is filed again after this. */
+const STATUS_RETRY = 5 * 60_000;
+/** A head's final aidenhq/review (github-mcp review-render.ts STATUS_STATE): success for these, pending for `rechecking`, failure otherwise. */
+type Final = { reason: string; important: number; partial?: true };
+const SUCCESS = new Set(["pass", "not_required"]);
+/** The verdict reasons that are final failures: each needs an action (named in the status) before the head can merge. */
+const FAILING = new Set(["failed", "not_posted", "spend_limit", "not_reviewed", "backlog"]);
+/** A Final in one canonical form, so the same verdict always compares equal. */
+const keyOf = (f: Final) => JSON.stringify({ reason: f.reason, important: f.important, ...(f.partial ? { partial: true } : {}) });
+type StatusRow = { repo: string; sha: string; pr: number; want: string | null; filed: string | null; write: string | null; sent: string | null; due: number };
 /** A post refused by something other than a decision (stale after a restart, a failed GitHub call, a rate limit) is filed again
  * after this, doubling each time (2 to 32 minutes), up to POST_TRIES times while its PR is open. */
 export const POST_RETRY = 2 * 60_000;
@@ -151,6 +161,11 @@ CREATE TABLE IF NOT EXISTS prs (repo TEXT NOT NULL, number INTEGER NOT NULL, hea
   mode TEXT NOT NULL DEFAULT 'auto', focus TEXT, updated TEXT NOT NULL,
   author TEXT NOT NULL DEFAULT '', draft INTEGER NOT NULL DEFAULT 0, fork INTEGER NOT NULL DEFAULT 0, open INTEGER NOT NULL DEFAULT 1,
   merged INTEGER NOT NULL DEFAULT 0, last_reviewed_base TEXT, title TEXT, close_due INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (repo, number));
+-- One aidenhq/review per commit: want (the verdict to show), filed (the payload of the write in flight, saved before filing), write (its
+-- kernel record), sent (what GitHub was last told), due (a refused write's retry). pr: the PR the status links to. Kept: GitHub keeps
+-- a commit's status, so a PR opened or reopened at an old commit still knows what it shows.
+CREATE TABLE IF NOT EXISTS statuses (repo TEXT NOT NULL, sha TEXT NOT NULL, pr INTEGER NOT NULL, want TEXT, filed TEXT, write TEXT, sent TEXT,
+  due INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (repo, sha));
 CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, repo TEXT NOT NULL, number INTEGER NOT NULL, head TEXT NOT NULL, base TEXT NOT NULL,
   engine TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, why TEXT,
   cost_usd REAL NOT NULL DEFAULT 0, tokens_in INTEGER, tokens_cached INTEGER, tokens_out INTEGER, duration_ms INTEGER,
@@ -228,10 +243,23 @@ export function createEngine(d: EngineDeps) {
   // An area_seen table of the first shape (no model and effort in its key) holds only a cache: rebuilt.
   if ((db.prepare("PRAGMA table_info(area_seen)").all() as { name: string }[]).length && !(db.prepare("PRAGMA table_info(area_seen)").all() as { name: string }[]).some((c) => c.name === "combo")) db.exec("DROP TABLE area_seen");
   db.exec(DDL);
-  for (const [table, col, type] of [["runs", "box_at", "TEXT"], ["prs", "close_due", "INTEGER NOT NULL DEFAULT 0"], ["runs", "mandatory", "INTEGER NOT NULL DEFAULT 0"], ["runs", "complete", "INTEGER"], ["findings", "why", "TEXT"], ["findings", "evidence", "TEXT"], ["runs", "post_tries", "INTEGER NOT NULL DEFAULT 0"], ["runs", "post_due", "INTEGER"], ["runs", "notice", "TEXT"], ["runs", "notice_tries", "INTEGER NOT NULL DEFAULT 0"], ["runs", "notice_write", "TEXT"], ["runs", "notice_due", "INTEGER"], ["prs", "merged", "INTEGER NOT NULL DEFAULT 0"], ["prs", "status_key", "TEXT"], ["prs", "ack", "INTEGER"], ["runs", "moment", "TEXT"], ["findings", "claim", "TEXT"], ["runs", "bills", "TEXT"], ["runs", "need", "TEXT"], ["askers", "runs", "TEXT NOT NULL DEFAULT ''"], ["askers", "text", "TEXT"], ["askers", "pending", "TEXT"], ["askers", "sent", "TEXT"], ["askers", "claim", "TEXT"],
+  for (const [table, col, type] of [["runs", "box_at", "TEXT"], ["prs", "close_due", "INTEGER NOT NULL DEFAULT 0"], ["runs", "mandatory", "INTEGER NOT NULL DEFAULT 0"], ["runs", "complete", "INTEGER"], ["findings", "why", "TEXT"], ["findings", "evidence", "TEXT"], ["runs", "post_tries", "INTEGER NOT NULL DEFAULT 0"], ["runs", "post_due", "INTEGER"], ["runs", "notice", "TEXT"], ["runs", "notice_tries", "INTEGER NOT NULL DEFAULT 0"], ["runs", "notice_write", "TEXT"], ["runs", "notice_due", "INTEGER"], ["prs", "merged", "INTEGER NOT NULL DEFAULT 0"], ["prs", "ack", "INTEGER"], ["runs", "moment", "TEXT"], ["findings", "claim", "TEXT"], ["runs", "bills", "TEXT"], ["runs", "need", "TEXT"], ["askers", "runs", "TEXT NOT NULL DEFAULT ''"], ["askers", "text", "TEXT"], ["askers", "pending", "TEXT"], ["askers", "sent", "TEXT"], ["askers", "claim", "TEXT"],
     ["runs", "target", "TEXT NOT NULL DEFAULT 'pr'"], ["runs", "option", "TEXT"], ["runs", "profile", "TEXT"], ["runs", "area", "TEXT"], ["batches", "plan", "TEXT"], ["batches", "blobs", "TEXT"], ["batches", "full", "INTEGER NOT NULL DEFAULT 0"], ["runs", "carried", "TEXT"],
     ["prs", "tier", "TEXT"], ["prs", "rule", "INTEGER"], ["prs", "why", "TEXT"], ["prs", "facts", "TEXT"], ["prs", "cls", "TEXT"], ["runs", "tier", "TEXT"], ["prs", "handled", "TEXT"], ["prs", "noted", "TEXT"]] as const)
     if (!(db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
+  // The per-PR status key before `statuses`: what GitHub shows on each open head is recorded as sent, so an unchanged verdict writes
+  // nothing and a green whose verdict isn't final is taken back (mirror()); then the column goes.
+  if ((db.prepare("PRAGMA table_info(prs)").all() as { name: string }[]).some((c) => c.name === "status_key")) {
+    for (const p of db.prepare("SELECT repo, number, head, status_key FROM prs WHERE open = 1 AND status_key LIKE '{%'").all() as { repo: string; number: number; head: string; status_key: string }[]) {
+      const k = JSON.parse(p.status_key) as { head?: string; reason?: string; important?: number; partial?: true };
+      // Words unchanged (pass, findings, not_reviewed): recorded as they are, so an unchanged verdict isn't written again. The old
+      // `failed` was a success: recorded as a green shown, so its verdict now (a failure) replaces it.
+      const was = ["pass", "findings", "not_reviewed"].includes(String(k.reason)) ? keyOf({ reason: String(k.reason), important: k.important ?? 0, ...(k.partial ? { partial: true as const } : {}) })
+        : k.reason === "failed" ? keyOf({ reason: "pass", important: -1 }) : undefined;
+      if (k.head === p.head && was) db.prepare("INSERT OR IGNORE INTO statuses (repo, sha, pr, want, sent) VALUES (?, ?, ?, ?, ?)").run(p.repo, p.head, p.number, was, was);
+    }
+    db.exec("ALTER TABLE prs DROP COLUMN status_key");
+  }
   // 1 → 2: a finding is stored per option observation (one tools run reports for several options), so its key gains the option.
   if (version === 1) {
     db.exec(`BEGIN IMMEDIATE;
@@ -288,7 +316,7 @@ export function createEngine(d: EngineDeps) {
     // A caller's live base branch that differs (a PR retargeted, which the feed doesn't announce), a classification stored under
     // another rule config, or an author association that dropped from member to outsider: the PR is read again on the next tick.
     const stale = !!p?.open && !!i && i.head === head && (lostAccess(i, p, live.association) || (live.base !== undefined && live.base !== i.ref) || i.config !== cfg.hash);
-    if (stale && !again.has(`${repo}#${n}`)) again.set(`${repo}#${n}`, 0);
+    if (stale) hot.set(repo, now() + HOT_MS);
     if (!p || !i || !p.tier || p.head !== head || i.head !== head || stale) return { state: "pending" };
     return { state: "classified", tier: p.tier, rule: p.rule ?? -1, why: p.why ?? "", facts: p.facts ? JSON.parse(p.facts) : null, c: tierCfg(cfg, p.tier), policy: policyOf(cfg, p.tier, i.ref) };
   }
@@ -382,7 +410,6 @@ export function createEngine(d: EngineDeps) {
   /** One trigger's batch: a queued run per combo, the first rechecking the PR's still-open findings. An automatic batch replaces the PR's queued automatic runs (its push is superseded); the same ask twice (two comments, a double click) is the batch already waiting or running on that head. */
   function queue(p: Target, list: Combo[], kind: Kind, o: { due?: number; full?: boolean; focus?: string | null; moment?: Moment; asker?: Asker } = {}): RunRow[] {
     const due = o.due ?? now();
-    mirrorDue = true;
     if (kind === "auto") {
       // The push they were for is superseded; a run of a batch that already started (a retry, or the sibling of a run that ran)
       // stays as a skipped run, so its head's batch never reads as finished (pushRounds).
@@ -494,7 +521,7 @@ export function createEngine(d: EngineDeps) {
     const opening = all<RunRow>("SELECT * FROM runs WHERE repo = ? AND number = ? AND mandatory = 1 AND kind != 'oneoff' AND COALESCE(moment, 'open') = 'open' ORDER BY created DESC", repo, n)
       .filter((r) => cfg.on_open.some((c) => c.mandatory && sameCombo(c, r)))
       .filter((r) => { const k = `${r.engine}|${r.model}|${r.effort}`; return !seen.has(k) && !!seen.add(k); });
-    const pending = all<RunRow>("SELECT * FROM runs WHERE repo = ? AND number = ? AND mandatory = 1 AND kind != 'oneoff' AND status = 'done' AND posted = 'pending' AND post_tries = 0 ORDER BY created DESC", repo, n);
+    const pending = all<RunRow>("SELECT * FROM runs WHERE repo = ? AND number = ? AND mandatory = 1 AND kind != 'oneoff' AND status = 'done' AND posted IN ('pending', 'retry') ORDER BY created DESC", repo, n);
     const out = [...opening];
     for (const r of [...at, ...pending]) if (!out.some((o) => o.id === r.id)) out.push(r);
     return out;
@@ -539,7 +566,6 @@ export function createEngine(d: EngineDeps) {
   async function startRun(r: RunRow) {
     if (r.target === "tree") return startTree(r);
     const cfg = repoCfg(r.repo);
-    mirrorDue = true;
     // A retry is incremental too: the ancestor check below is asked again, so a force-push since makes it full.
     let incremental_from = baseline(r);
     run("UPDATE runs SET attempts = attempts + 1 WHERE id = ?", r.id);
@@ -715,7 +741,6 @@ export function createEngine(d: EngineDeps) {
   };
   async function finish(r: RunRow, res: { state: "failed"; why: string; billed_usd?: number } | { state: "done"; review: Review; billed_usd?: number }) {
     live.delete(r.id);
-    mirrorDue = true;
     // A result is bound to its run: one for another repo, PR, head or base (what a box could claim) is refused, never posted.
     if (res.state === "done" && r.profile === PLAN) {
       // The plan is the run's kept file (its result only the summary); a read that fails now is asked again next tick.
@@ -1406,7 +1431,7 @@ export function createEngine(d: EngineDeps) {
       if (!must.length) return skip(p, list[0]!, "auto", "fork: a PR from a fork is reviewed when someone with write access asks (`aiden review`)");
       list = must;
     }
-    queue(p, list, "auto", { due: which === "push" ? now() + DEBOUNCE : now(), focus: row.focus, moment: which, full });
+    queue(p, list, "auto", { focus: row.focus, moment: which, full });
   }
 
   /** The tier's mandatory opening combos the PR has never had an opening review from: a PR with none gets the full opening batch, one that had one (a reviewer added later) only the combos it lacks, each over the whole PR. Queued once per head; a push supersedes it with the same runs at the new head, never an on_push run. True while it holds the PR (ordinary triggers wait). */
@@ -1472,21 +1497,25 @@ export function createEngine(d: EngineDeps) {
     }
   }
 
-  /** Classifies the head when an input changed (head, base, author kind, repo class/rules): one consistent file snapshot plus the rules, stored with those inputs. A failed read or a moved PR leaves it pending, re-read after AGAIN_MS. */
+  /** Classifies the head when an input changed (head, base, author kind, repo class/rules): one consistent file snapshot plus the rules, stored with those inputs. A failed read or a moved PR leaves it pending; the same inputs are read again only after AGAIN_MS. */
   async function classifyPr(cfg: Entry, p: PullRequest) {
     const row = prRow(p.repo, p.number);
-    if (row?.cls === JSON.stringify(inputsOf(p, cfg))) return;
+    const key = JSON.stringify(inputsOf(p, cfg)), at = `${p.repo}#${p.number}`;
+    if (row?.cls === key) return;
     // Changed inputs make the stored tier stale at once: pending, never the old tier.
-    if (row?.cls) (run("UPDATE prs SET tier = NULL, rule = NULL, why = NULL, facts = NULL, cls = NULL WHERE repo = ? AND number = ?", p.repo, p.number), mirrorDue = true);
+    if (row?.cls) run("UPDATE prs SET tier = NULL, rule = NULL, why = NULL, facts = NULL, cls = NULL WHERE repo = ? AND number = ?", p.repo, p.number);
+    const t = tried.get(at);
+    if (t?.key === key && now() - t.at < AGAIN_MS) return;
+    tried.set(at, { key, at: now() });
     let s: Awaited<ReturnType<PrSource["snapshot"]>>;
     try { s = await d.source.snapshot(p.repo, p.number); } catch (e) { return void log("a pull request's files couldn't be read; its tier is read again later", { repo: p.repo, pr: p.number, err: String((e as Error).message).slice(0, 200) }); }
     if ("moved" in s || s.pr.head !== p.head) return;
+    tried.delete(at);
     const i = inputsOf(s.pr, cfg);
     const facts = factsOf(s.files, { author: i.author as Facts["author"], base: s.pr.base_ref, repo_class: cfg.repo_class });
     const c = s.changed_files > TOO_MANY_FILES ? tooMany(s.changed_files) : classify(facts, cfg.rules);
     run("UPDATE prs SET tier = ?, rule = ?, why = ?, facts = ?, cls = ? WHERE repo = ? AND number = ?", c.tier, c.rule, c.why.slice(0, 500),
       JSON.stringify({ ...facts, paths: facts.paths.slice(0, 50), paths_total: facts.paths.length }), JSON.stringify(i), p.repo, p.number);
-    mirrorDue = true;
   }
 
   /** Keeps the tier comment (edited in place) current: any head or tier not yet `noted` is said, so failed writes, restarts and upgrades converge. Only when the PR's slot is free, never over a waiting notice; a why-only rule edit leaves it alone. */
@@ -1499,44 +1528,38 @@ export function createEngine(d: EngineDeps) {
     if ((row.tier !== "skip" && lastRunAck(p.repo, p.number)) || await ack({ repo: p.repo, number: p.number, head: p.head, state: "classified" })) run("UPDATE prs SET noted = ? WHERE repo = ? AND number = ? AND head = ?", key, p.repo, p.number, p.head);
   }
 
-  /** One PR as GitHub has it now: row, tier (classified when an input changed), then decide(). A pending tier is re-read after AGAIN_MS. */
+  /** One PR as the feed's snapshot has it now: row, tier (classified when an input changed), then decide(). A pending tier is read again by a later reconcile. */
   async function observe(cfg: Entry, p: PullRequest) {
     const was = prRow(p.repo, p.number);
     // A reopened PR's findings that were open at close gate again (merged stays terminal).
     if (was && !was.open) run("UPDATE findings SET outcome = NULL, outcome_at = NULL WHERE repo = ? AND number = ? AND outcome = 'open_at_close'", p.repo, p.number);
     upsertPr(p);
-    mirrorDue = true;
     await classifyPr(cfg, p);
     void noteTier(p); // not awaited: a slow comment write never delays queueing a review (the PR's slot, taken inside, guards a second)
-    if (!decide(cfg, p, was)) again.set(`${p.repo}#${p.number}`, now() + AGAIN_MS);
-    else again.delete(`${p.repo}#${p.number}`);
+    decide(cfg, p, was);
   }
-  /** The triggers for an open PR against its row before this look (`was`): new PR or head, draft marked ready, never reviewed, gated head missing a mandatory reviewer. With `was` as the row itself only the last two can act (the idle pass runs them every IDLE_MS). False while the tier is pending: nothing queues on a guessed tier. */
-  function decide(cfg: Entry, p: PullRequest, was: PrRow | undefined): boolean {
+  /** The triggers for an open PR against its row before this look (`was`): new PR or head, draft marked ready, never reviewed, gated head missing a mandatory reviewer. With `was` as the row itself only the last two can act (the full reconcile runs them every RECONCILE_MS). Nothing while the tier is pending: nothing queues on a guessed tier. */
+  function decide(cfg: Entry, p: PullRequest, was: PrRow | undefined): void {
     const t = current(p.repo, p.number, p.head);
-    if (!t) return false;
+    if (!t) return;
     // The head the triggers last ran for: a push seen while its tier was pending is still a push once it is classified.
     const seen = was?.handled ?? was?.head;
     run("UPDATE prs SET handled = ? WHERE repo = ? AND number = ?", p.head, p.repo, p.number);
-    if (backlog(p)) return true;
+    if (backlog(p)) return;
     const c = t.c;
-    if ((!p.draft || c.drafts) && opening(c, p)) return true;
+    if ((!p.draft || c.drafts) && opening(c, p)) return;
     if (!was) trigger(c, p, "open");
     else if (seen !== p.head) trigger(c, p, pushed(p) ? "push" : "open");
     else if (was.draft && !p.draft && !runsOn(p)) trigger(c, p, "open");
     else if (!p.draft && !anyRun(p)) trigger(c, p, "open");
     else if (!p.draft && gated(c)) missing(c, p);
-    return true;
   }
-  const rowPr = (r: PrRow): PullRequest => ({ repo: r.repo, number: r.number, head: r.head, base: r.base, base_ref: "", draft: !!r.draft, fork: !!r.fork, author: r.author, open: !!r.open, url: `https://github.com/${r.repo}/pull/${r.number}` });
   function closePr(repo: string, n: number, merged: boolean | undefined) {
     if (one("SELECT 1 FROM findings WHERE repo = ? AND number = ? AND outcome IS NULL", repo, n) && merged !== undefined)
       run("UPDATE findings SET outcome = ?, outcome_at = ? WHERE repo = ? AND number = ? AND outcome IS NULL", merged ? "open_at_merge" : "open_at_close", iso(), repo, n);
     for (const q of all<RunRow>("SELECT * FROM runs WHERE repo = ? AND number = ? AND status = 'queued'", repo, n)) skipQueued(q.id, "closed");
     // Its review task held only its posts' approvals; the close is retried each tick (closeTasks).
     run("UPDATE prs SET open = 0, merged = COALESCE(?, merged), close_due = EXISTS (SELECT 1 FROM runs WHERE repo = ? AND number = ? AND write_id IS NOT NULL) WHERE repo = ? AND number = ?", merged === undefined ? null : merged ? 1 : 0, repo, n, repo, n);
-    again.delete(`${repo}#${n}`);
-    mirrorDue = true;
   }
   async function prEvent(cfg: Entry, n: number) {
     const p = await d.source.get(cfg.repo, n);
@@ -1566,13 +1589,7 @@ export function createEngine(d: EngineDeps) {
       // The cursor goes in with the snapshot so a retry after a failed read isn't a first look.
       run("INSERT OR IGNORE INTO cursors (repo, comments) VALUES (?, ?)", cfg.repo, iso());
     }
-    const seenNow = new Set(open.map((p) => p.number));
-    for (const p of open) await observe(cfg, p);
-    for (const gone of all<{ number: number }>("SELECT number FROM prs WHERE repo = ? AND open = 1", cfg.repo)) {
-      if (seenNow.has(gone.number)) continue;
-      // Read once: a PR still open is observed; a merge or close sets its findings' outcome. A failed read throws so the repo is re-read, never closed on a guess.
-      await prEvent(cfg, gone.number).catch((e) => { if (!permanent(e)) throw e; closePr(cfg.repo, gone.number, undefined); });
-    }
+    await reconcile(cfg, true);
     if (cursor) {
       const got = await d.source.comments(cfg.repo, cursor.comments);
       // A failure stops here: the cursor stays and the repo is re-read from it (handled ones are skipped by id).
@@ -1581,10 +1598,28 @@ export function createEngine(d: EngineDeps) {
     }
     // An earlier mandatory run's finding may still hold a merge whatever the tiers say now, so every watched repo's answers count.
     for (const p of all<{ number: number }>("SELECT number FROM prs WHERE repo = ? AND open = 1", cfg.repo)) await claims(cfg, p.number);
-    idleAt = now();
   }
 
-  /** Reads the kernel's github change-feed log (module.yaml `subscribes:`) after the last seq handled: each PR named is observed once, a comment is a command, a review reply reads that PR's threads, a resync reads the repo whole. A failed handler marks its repo to be read whole next tick (a 4xx is final and logged). The cursor is per process: a start (also after any apply) and a gap in the log read every repo whole. */
+  /** The repo's open PRs from the feed's snapshot (no GitHub read) against the rows: `all` observes every open PR (its triggers run again), else
+   * only a PR that is new, reopened, moved, retargeted, turned draft or ready, or whose tier inputs changed. A PR the snapshot no longer lists
+   * closed: merged or not from its close event when the feed sent one, else one read of it (a failed read throws: never closed on a guess). */
+  async function reconcile(cfg: Entry, all_: boolean) {
+    const open = await d.source.open(cfg.repo);
+    for (const p of open) {
+      const was = prRow(p.repo, p.number);
+      if (all_ || !was || !was.open || was.head !== p.head || was.base !== p.base || !!was.draft !== p.draft || was.cls !== JSON.stringify(inputsOf(p, cfg))) await observe(cfg, p);
+    }
+    const listed = new Set(open.map((p) => p.number));
+    for (const gone of all<{ number: number }>("SELECT number FROM prs WHERE repo = ? AND open = 1", cfg.repo)) {
+      if (listed.has(gone.number)) continue;
+      const merged = closes.get(`${cfg.repo}#${gone.number}`);
+      if (merged !== undefined) closePr(cfg.repo, gone.number, merged);
+      else await prEvent(cfg, gone.number).catch((e) => { if (!permanent(e)) throw e; closePr(cfg.repo, gone.number, undefined); });
+      closes.delete(`${cfg.repo}#${gone.number}`);
+    }
+  }
+
+  /** Reads the kernel's github change-feed log (module.yaml `subscribes:`) after the last seq handled: a PR event makes its repo hot (reconciled every tick for HOT_MS), a comment is a command, a review reply reads that PR's threads, a resync reads the repo whole. A failed handler marks its repo to be read whole next tick (a 4xx is final and logged). The cursor is per process: a start (also after any apply) and a gap in the log read every repo whole. */
   async function feed() {
     const repos = new Map(d.config().repos.map((c) => [c.repo, c]));
     if (after === undefined) {
@@ -1595,7 +1630,7 @@ export function createEngine(d: EngineDeps) {
     }
     const page = await d.feed(after);
     if (page.gap) for (const r of repos.keys()) boot.add(r);
-    const prs = new Map<string, { cfg: Entry; n: number }>(), threads = new Map<string, { cfg: Entry; n: number }>();
+    const threads = new Map<string, { cfg: Entry; n: number }>();
     const comments: { cfg: Entry; c: PrComment }[] = [];
     for (const e of page.events) {
       const cfg = repos.get(e.resource.toLowerCase());
@@ -1603,17 +1638,14 @@ export function createEngine(d: EngineDeps) {
       const n = Number(e.data?.number);
       if (e.kind === "github.resync") boot.add(cfg.repo);
       else if (e.kind === "pull_request_review_comment.created") threads.set(`${cfg.repo}#${n}`, { cfg, n });
-      else if (e.kind.startsWith("pull_request.")) prs.set(`${cfg.repo}#${n}`, { cfg, n });
+      else if (e.kind.startsWith("pull_request.")) {
+        hot.set(cfg.repo, now() + HOT_MS);
+        if (e.kind === "pull_request.closed" && typeof e.data?.merged === "boolean") closes.set(`${cfg.repo}#${n}`, e.data.merged);
+      }
       // A clipped comment (over 2,000 characters) is never a command: the rest can't be checked.
       else if (e.kind === "issue_comment.created" && e.data?.pr === true && !e.truncated)
         comments.push({ cfg, c: { id: e.id.replace(/^comment:/, ""), number: n, author: e.author ?? "", body: e.text ?? "", created_at: String(e.data?.created_at ?? iso()) } });
     }
-    const failed = (repo: string, what: string, e: unknown) => {
-      if (permanent(e)) return void log(`${what} refused by GitHub; passed over`, { repo, err: String((e as Error).message).slice(0, 200) });
-      log(`${what} not handled; the repo is read whole next tick`, { repo, err: String((e as Error).message).slice(0, 200) });
-      boot.add(repo);
-    };
-    for (const { cfg, n } of prs.values()) if (!boot.has(cfg.repo)) await prEvent(cfg, n).catch((e) => failed(cfg.repo, `pull request #${n}`, e));
     // Kept until handled: one on a repo still to be read whole, or whose handling failed, is retried each tick (a bootstrap's comment read can't stand in).
     for (const x of comments) commentsDue.set(`${x.cfg.repo}:${x.c.id}`, x);
     for (const { cfg, n } of threads.values()) claimsDue.add(`${cfg.repo}#${n}`);
@@ -1660,14 +1692,18 @@ export function createEngine(d: EngineDeps) {
 
   const errors = new Map<string, string>();
   const said = (key: string, msg: string, what: string, f: Record<string, unknown>) => { if (errors.get(key) !== msg) log(what, { ...f, err: msg }); errors.set(key, msg); };
-  /** Something a verdict reads changed since the status mirror last ran (the tick runs it then, and every IDLE_MS for its retries). */
-  let mirrorDue = true, mirroredAt = 0;
   /** Feed cursor: last log seq handled, undefined until this process's first read. */
   let after: number | undefined;
-  const boot = new Set<string>(), again = new Map<string, number>(), claimsDue = new Set<string>(), commentsDue = new Map<string, { cfg: Entry; c: PrComment }>();
-  /** Last idle pass: decide() on every open PR from its row, no GitHub read. */
-  let idleAt = 0;
-  /** One tick (every 10 seconds): feed, kernel answers (checks, posts, due runs), status mirror. */
+  const boot = new Set<string>(), claimsDue = new Set<string>(), commentsDue = new Map<string, { cfg: Entry; c: PrComment }>();
+  /** Repos reconciled every tick until the time given (a feed event named them, or a caller asked about a head the rows don't have yet). */
+  const hot = new Map<string, number>();
+  /** Close events' merged flag by PR, used when the snapshot drops the PR (else it is read once). */
+  const closes = new Map<string, boolean>();
+  /** The last classification that failed per PR, by its inputs: the same inputs are tried again after AGAIN_MS. */
+  const tried = new Map<string, { key: string; at: number }>();
+  /** Last full reconcile of every repo. */
+  let fullAt = 0;
+  /** One tick (every TICK_SECONDS, main.ts): feed, reconcile, kernel answers (checks, posts, due runs), status mirror. */
   async function tick() {
     try {
       await tickWork();
@@ -1688,39 +1724,18 @@ export function createEngine(d: EngineDeps) {
       if (boot.has(cfg.repo)) continue;
       try { await comment(cfg, c); commentsDue.delete(k); } catch (e) { log("review command not handled; tried again next tick", { repo: cfg.repo, pr: c.number, err: String((e as Error).message).slice(0, 200) }); }
     }
-    for (const [k, due] of [...again]) {
-      if (due > now()) continue;
-      const [r, n] = [k.slice(0, k.lastIndexOf("#")), Number(k.slice(k.lastIndexOf("#") + 1))];
-      const cfg = repos.get(r);
-      if (!cfg) { again.delete(k); continue; }
-      again.set(k, now() + AGAIN_MS);
-      await prEvent(cfg, n).catch((e) => { if (permanent(e)) again.delete(k); log("a pull request not read; asked again later", { repo: r, pr: n, err: String((e as Error).message).slice(0, 200) }); });
-    }
     for (const k of [...claimsDue]) {
       const r = k.slice(0, k.lastIndexOf("#")), cfg = repos.get(r);
       if (cfg) await claims(cfg, Number(k.slice(k.lastIndexOf("#") + 1)));
       else claimsDue.delete(k);
     }
-    if (now() - idleAt >= IDLE_MS) {
-      idleAt = now();
-      const rows = all<PrRow>("SELECT * FROM prs WHERE open = 1").flatMap((r) => { const cfg = repos.get(r.repo); return cfg ? [{ r, cfg }] : []; });
-      // One live read per open PR, together: a push the feed never delivered (a ship push through GitHub's API) otherwise leaves
-      // the row's head stale forever, and a slow GitHub read must not stack the pass.
-      const lives = rows.map(({ r }) => d.source.get(r.repo, r.number).catch((e) => {
-        // A failed read leaves the row as it is: the next idle pass asks again.
-        log("a pull request's live head not read; the idle pass asks again", { repo: r.repo, pr: r.number, err: String((e as Error).message).slice(0, 200) });
-        return undefined;
-      }));
-      await Promise.all(lives);
-      for (const [i, { r, cfg }] of rows.entries()) {
-        const live = await lives[i];
-        if (live && !live.open) { closePr(r.repo, r.number, !!live.merged); continue; }
-        if (live && (live.head !== r.head || live.base !== r.base)) await observe(cfg, live);
-        const row = prRow(r.repo, r.number) ?? r, p = rowPr(row);
-        decide(cfg, p, row);
-        void noteTier(p);
-      }
+    const full = now() - fullAt >= RECONCILE_MS;
+    if (full) fullAt = now();
+    for (const [r, cfg] of repos) {
+      if (boot.has(r) || (!full && (hot.get(r) ?? 0) < now())) continue;
+      try { await reconcile(cfg, full); errors.delete(`open:${r}`); } catch (e) { said(`open:${r}`, String((e as Error).message).slice(0, 200), "open pull requests not reconciled; the next tick asks again", { repo: r }); hot.set(r, now() + HOT_MS); }
     }
+    for (const [r, until] of hot) if (until < now()) hot.delete(r);
     await replies();
     for (const r of all<RunRow>("SELECT * FROM runs WHERE posted = 'pending' AND write_id IS NOT NULL")) await settle(r);
     for (const r of all<RunRow>("SELECT * FROM runs WHERE posted = 'retry' AND (post_due IS NULL OR post_due <= ?)", now())) await repost(r);
@@ -1766,90 +1781,80 @@ export function createEngine(d: EngineDeps) {
     }
     // Last, in one pass: every refusal this tick is recorded by now, so each pending notice goes out exactly once, by this path only.
     for (const r of all<RunRow>("SELECT * FROM runs WHERE notice = 'pending' AND (notice_due IS NULL OR notice_due <= ?)", now())) await deliver(r);
-    if (mirrorDue || now() - mirroredAt >= IDLE_MS) { mirrorDue = false; mirroredAt = now(); await mirror(); }
+    // Every tick (a few SQLite reads per open PR, no GitHub read): whatever changed a verdict, its commit's status follows within a tick.
+    await mirror();
     await sendSummaries();
   }
 
 
-  function mirrored(repo: string, n: number, head: string): Mirror {
+  /** A PR head's final aidenhq/review; `reviewing` while a mandatory review of it is still to come (not started, queued, running, being
+   * posted), which takes back a green; undefined while its tier is being classified (nothing changes). Nothing is written for a head
+   * that isn't final: GitHub shows the required check as expected. Open important findings fail first; then a mandatory review that
+   * can't run or wasn't posted, a skipped one and a backlog PR, each failing with what unblocks it; a pass succeeds, as `not_required`
+   * when its tier needs no review. */
+  function finalOf(repo: string, n: number, head: string): Final | "reviewing" | undefined {
     const v = verdict(repo, n, head);
-    const busy = all<{ model: string; effort: string; status: string }>("SELECT model, effort, status FROM runs WHERE repo = ? AND number = ? AND head = ? AND mandatory = 1 AND status IN ('queued', 'running') ORDER BY created", repo, n, head);
-    // A needed mandatory reviewer that failed past its retries (no review stored) says so on a pass, never looks reviewed.
-    const t = current(repo, n, head);
-    const runs = t && gated(t.c) ? gateRuns(t.c, repo, n, head) : [];
-    const failed = !v.reasons.length && runs.some((r) => r.status === "failed" && !one("SELECT 1 FROM reviews WHERE run = ?", r.id));
-    const code = v.reasons[0]?.code ?? (failed ? "failed" : "pass");
-    const reason = code === "running" && !busy.some((r) => r.status === "running") ? "queued" : code;
-    // Partial coverage (unread file, withheld finding, unchecked recheck) is shown, never waited on.
-    const partial = t && openOnlyPr(t.c, n) ? runs.some((r) => r.complete === 0)
-      : !!one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND head = ? AND mandatory = 1 AND kind != 'oneoff' AND complete = 0", repo, n, head);
-    return { repo, number: n, head, reason, important: openGating(repo, n).length, running: busy.map((r) => ({ model: r.model, effort: r.effort })), ...(partial ? { partial: true } : {}) };
-  }
-  /** Refused status writes by repo and head: retried after STATUS_RETRY or once the verdict changes. */
-  const statusFailed = new Map<string, { key: string; at: number }>();
-  /** Status writes filed and not settled yet, by repo and head: the key is saved only once GitHub has it. */
-  const statusFiled = new Map<string, { key: string; write: string }>();
-  const STATUS_RETRY = 5 * 60_000;
-  const PENDING = new Set(["queued", "running", "not_started", "moved"]);
-  /** The only writer of aidenhq/review: mirrors each gated repo's open PR verdicts to the head's commit status, only when prs.status_key changes. A draft gets none. */
-  async function mirror() {
-    // A repo no longer gated or watched retires its published statuses once (success, saying so).
-    const gatedRepos = new Set(d.config().repos.filter(gatesAny).map((c) => c.repo));
-    for (const p of all<{ repo: string; number: number; head: string }>("SELECT repo, number, head FROM prs WHERE open = 1 AND status_key IS NOT NULL AND status_key != 'retired'")) {
-      if (gatedRepos.has(p.repo)) continue;
-      // Filed and pending: settled on later ticks (its write id kept), never filed again meanwhile.
-      const id = `${p.repo}@${p.head}`;
-      let filed = statusFiled.get(id);
-      // A verdict status still in flight from before: settled first, then the retirement filed.
-      if (filed && filed.key !== "retired") {
-        if ((await d.poster.outcome(filed.write).catch(() => ({ state: "pending" as const }))).state === "pending") continue;
-        statusFiled.delete(id);
-        filed = undefined;
-      }
-      const o: Posted = filed ? await d.poster.outcome(filed.write).catch(() => ({ state: "pending" as const }))
-        : await d.poster.status({ repo: p.repo, number: p.number, head: p.head, reason: "ungated", important: 0, running: [] }).catch(() => ({ state: "refused" as const }));
-      if (o.state === "pending" && (o.write ?? filed?.write)) { statusFiled.set(id, { key: "retired", write: (o.write ?? filed?.write)! }); continue; }
-      statusFiled.delete(id);
-      if (o.state === "posted") run("UPDATE prs SET status_key = 'retired' WHERE repo = ? AND number = ?", p.repo, p.number);
+    const important = openGating(repo, n).length;
+    if (v.verdict === "pass") {
+      if (!v.requires_review) return { reason: "not_required", important };
+      const t = current(repo, n, head);
+      // Partial coverage (unread file, withheld finding, unchecked recheck) is said, never waited on.
+      const partial = t && openOnlyPr(t.c, n) ? gateRuns(t.c, repo, n, head).some((r) => r.complete === 0)
+        : !!one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND head = ? AND mandatory = 1 AND kind != 'oneoff' AND complete = 0", repo, n, head);
+      return { reason: "pass", important, ...(partial ? { partial: true as const } : {}) };
     }
+    const codes = v.reasons.map((r) => r.code);
+    const reason = codes.includes("findings") ? "findings" : FAILING.has(codes[0]!) ? codes[0]! : undefined;
+    // A tier being classified changes nothing for a head this PR already had (a settings edit, a retarget), but a PR new to the head
+    // (another PR opened at a green commit) has its review to come.
+    return reason ? { reason, important } : v.tier.state === "classified" || prRow(repo, n)?.handled !== head ? "reviewing" : undefined;
+  }
+  /** The only writer of aidenhq/review, one verdict per commit (table `statuses`): each gated repo's open non-draft PR heads, a head
+   * several PRs share taking the worst of theirs (open findings, another failure, a review to come, success; a tier being classified
+   * changes nothing). A head is written only when its verdict changes, one write in flight per head, its payload saved before it is
+   * filed and acknowledged by that write's own outcome. A head shown green with a mandatory review to come (asked again, a reviewer it
+   * never had, another PR at it) is set pending so no stale green passes the required check; anything else not final writes nothing.
+   * A repo that stops gating gets nothing more. */
+  async function mirror() {
+    const rank = (f: Final | "reviewing" | undefined) => (f === undefined ? -1 : f === "reviewing" ? 1 : SUCCESS.has(f.reason) ? 0 : f.reason === "findings" ? 3 : 2);
+    const heads = new Map<string, { repo: string; sha: string; pr: number; f: Final | "reviewing" | undefined }>();
     for (const cfg of d.config().repos) {
       if (!gatesAny(cfg)) continue;
-      // A status is per commit: PRs sharing a head get the least ready verdict (failure, then backlog needing an ask, then in progress, then pass with a failed review's warning, then pass).
-      const prs = all<{ number: number; head: string; status_key: string | null }>("SELECT number, head, status_key FROM prs WHERE repo = ? AND open = 1 AND draft = 0", cfg.repo);
-      const heads = new Map<string, Mirror>();
-      const rank = (m: Mirror) => (m.reason === "pass" ? 4 : m.reason === "failed" ? 3 : PENDING.has(m.reason) ? 2 : m.reason === "backlog" ? 1 : 0);
-      for (const p of prs) { const m = mirrored(cfg.repo, p.number, p.head), had = heads.get(p.head); if (!had || rank(m) < rank(had)) heads.set(p.head, m); }
-      for (const p of prs) {
-        const id = `${cfg.repo}@${p.head}`;
-        const saved = (key: string, o: Posted) => {
-          if (o.state === "pending") {
-            // A pending outcome read back carries no write id: keep the one filed. None known: nothing to settle, filed again later.
-            const write = o.write ?? statusFiled.get(id)?.write;
-            return void (write ? statusFiled.set(id, { key, write }) : statusFiled.delete(id));
-          }
-          statusFiled.delete(id);
-          if (o.state === "refused") return void (statusFailed.set(id, { key, at: now() }), log("review status not set", { repo: cfg.repo, pr: p.number, why: String(o.why ?? "").slice(0, 200) }));
-          statusFailed.delete(id);
-          run("UPDATE prs SET status_key = ? WHERE repo = ? AND head = ? AND open = 1", key, cfg.repo, p.head);
-          for (const q of prs) if (q.head === p.head) q.status_key = key;
-        };
-        const filed = statusFiled.get(id);
-        if (filed) {
-          saved(filed.key, await d.poster.outcome(filed.write).catch(() => ({ state: "pending" as const, write: filed.write })));
-          if (statusFiled.has(id)) continue;
-        }
-        const s = heads.get(p.head)!;
-        // One status per head: its verdict. Queued/reviewing stages aren't written unless the head already shows a red or green verdict being reviewed again (that pending write replaces it). The saved verdict may be an earlier head's: upsertPr moves the head and keeps the key.
-        const saved_ = p.status_key?.startsWith("{") ? (JSON.parse(p.status_key) as Mirror) : undefined;
-        const shown = saved_?.head === p.head ? saved_.reason : undefined;
-        if (PENDING.has(s.reason) && (!shown || PENDING.has(shown))) continue;
-        const key = JSON.stringify(s), failed = statusFailed.get(id);
-        if (key === p.status_key || (failed?.key === key && now() - failed.at < STATUS_RETRY)) continue;
-        saved(key, await d.poster.status(s).catch((e) => ({ state: "refused" as const, why: String((e as Error).message).slice(0, 200) })));
+      for (const p of all<{ number: number; head: string }>("SELECT number, head FROM prs WHERE repo = ? AND open = 1 AND draft = 0 ORDER BY number", cfg.repo)) {
+        const f = finalOf(cfg.repo, p.number, p.head), k = `${cfg.repo}@${p.head}`, had = heads.get(k);
+        if (!had || rank(f) > rank(had.f)) heads.set(k, { repo: cfg.repo, sha: p.head, pr: p.number, f });
       }
     }
+    for (const h of heads.values()) {
+      const row = one<StatusRow>("SELECT * FROM statuses WHERE repo = ? AND sha = ?", h.repo, h.sha);
+      const shown = row?.filed ?? row?.sent ?? null;
+      const want = h.f === undefined ? (row?.want ?? null) : h.f !== "reviewing" ? keyOf(h.f) : shown && SUCCESS.has((JSON.parse(shown) as Final).reason) ? keyOf({ reason: "rechecking", important: 0 }) : shown;
+      if (want === (row?.want ?? null)) continue;
+      run("INSERT INTO statuses (repo, sha, pr, want) VALUES (?, ?, ?, ?) ON CONFLICT (repo, sha) DO UPDATE SET pr = excluded.pr, want = excluded.want", h.repo, h.sha, h.pr, want);
+    }
+    for (const r of all<StatusRow>("SELECT * FROM statuses WHERE write IS NOT NULL")) {
+      const o = await d.poster.outcome(r.write!).catch(() => ({ state: "pending" as const }));
+      if (o.state !== "pending") settleStatus(r, r.write!, o);
+    }
+    for (const r of all<StatusRow>("SELECT * FROM statuses WHERE write IS NULL AND want IS NOT NULL AND want IS NOT sent AND due <= ?", now())) {
+      if (!heads.has(`${r.repo}@${r.sha}`)) continue;
+      // The intent is saved before it is filed: a restart between the two files it again (at worst one identical status twice).
+      run("UPDATE statuses SET filed = want WHERE repo = ? AND sha = ?", r.repo, r.sha);
+      const o = await d.poster.status({ repo: r.repo, number: r.pr, head: r.sha, ...(JSON.parse(r.want!) as Final) }).catch((e) => {
+        log("review status not filed; tried again later", { repo: r.repo, pr: r.pr, err: String((e as Error).message).slice(0, 200) });
+        return undefined;
+      });
+      if (!o) { run("UPDATE statuses SET due = ? WHERE repo = ? AND sha = ?", now() + RECONCILE_MS, r.repo, r.sha); continue; }
+      if (o.write) run("UPDATE statuses SET write = ? WHERE repo = ? AND sha = ?", o.write, r.repo, r.sha);
+      if (o.state !== "pending") settleStatus({ ...r, filed: r.want }, o.write ?? "", o);
+    }
   }
-
+  /** A status write's outcome acknowledges its own payload only: posted, it is what GitHub shows; refused, it is filed again after STATUS_RETRY. */
+  function settleStatus(r: StatusRow, write: string, o: Posted) {
+    if (o.state === "posted") return void run("UPDATE statuses SET sent = ?, filed = NULL, write = NULL WHERE repo = ? AND sha = ? AND COALESCE(write, '') = ?", r.filed, r.repo, r.sha, write);
+    log("review status not set", { repo: r.repo, pr: r.pr, why: String(o.why ?? "").slice(0, 200) });
+    run("UPDATE statuses SET filed = NULL, write = NULL, due = ? WHERE repo = ? AND sha = ? AND COALESCE(write, '') = ?", now() + STATUS_RETRY, r.repo, r.sha, write);
+  }
 
   /** A reply that answers a finding: its first word (fixed, disputed, by design, won't fix) and the reason after it. */
   const ANSWER = /^\s*(fixed|disputed|by design|won['’]?t fix)\b[\s:,.;\-–—]*([\s\S]*)$/i;
@@ -1873,7 +1878,6 @@ export function createEngine(d: EngineDeps) {
       if (c) dispose([id], at, outcome, `${label}: ${claim}`, by, evidence);
       return c;
     });
-    if (changed) mirrorDue = true;
     return changed;
   }
 
@@ -1974,7 +1978,7 @@ export function createEngine(d: EngineDeps) {
   /** The tier the verdict serves (ship and the merge queue read it): classified with its rule and why, pending, or unwatched. */
   type TierView = { state: "unwatched" | "pending" } | { state: "classified"; tier: Tier; rule: number; why: string };
   type Verdict = { verdict: "pass" | "wait"; reasons: Reason[]; requires_review: boolean; tier: TierView; policy?: string };
-  /** Whether a PR may merge at `head`, judged against the head's tier: pass once mandatory reviewers are done and no important finding from a mandatory run is open; else wait with each reason and how it unblocks. A tier with no mandatory combo passes unless an earlier mandatory run's important finding is open; an unclassified head waits. No fail: the merge queue asks again. `live` is the caller's read of the base branch; a differing one is pending (author-access loss is compared one-directionally: see tierState). */
+  /** Whether a PR may merge at `head`, judged against the head's tier: pass once mandatory reviewers are done (a review that failed past its retries or wasn't posted is a wait that names `aiden review`) and no important finding from a mandatory run is open; else wait with each reason and how it unblocks. A tier with no mandatory combo passes unless an earlier mandatory run's important finding is open; an unclassified head waits. No fail: the merge queue asks again. `live` is the caller's read of the base branch; a differing one is pending (author-access loss is compared one-directionally: see tierState). */
   function verdict(repo: string, n: number, head: string, live: { base?: string; association?: string } = {}): Verdict {
     const t = tierState(repo, n, head, live);
     const tier: TierView = t.state === "classified" ? { state: t.state, tier: t.tier, rule: t.rule, why: t.why } : { state: t.state };
@@ -1983,8 +1987,8 @@ export function createEngine(d: EngineDeps) {
     const p = prRow(repo, n);
     if (!p) return wait({ code: "not_started", text: "the review hasn't started: code review hasn't seen this pull request yet", unblock: "it starts by itself within a minute or two" });
     if (p.head !== head) {
-      // An active wait on a head the row hasn't seen: read the PR now rather than waiting for one more idle pass.
-      if (p.open && !again.has(`${repo}#${n}`)) again.set(`${repo}#${n}`, 0);
+      // An active wait on a head the row hasn't seen: reconcile the repo every tick until the feed's snapshot has it.
+      if (p.open) hot.set(repo, now() + HOT_MS);
       return wait({ code: "moved", text: `code review sees the pull request at ${p.head.slice(0, 12)}, not ${head.slice(0, 12)}: the newer head is being reviewed`, unblock: "it resumes by itself once the head is reviewed" });
     }
     if (t.state === "pending") return wait({ code: "not_started", text: `classifying: the risk tier of ${head.slice(0, 7)} isn't read yet`, unblock: "it resumes by itself within a minute or two" });
@@ -2003,16 +2007,24 @@ export function createEngine(d: EngineDeps) {
     // A mandatory opening reviewer the PR has never had (one the owner just added, or the tier's): the watcher queues it (opening()).
     const lacking = unopened(cfg, repo, n);
     const busy = latest.filter((r) => r.status === "queued" || r.status === "running");
-    // A review whose first post is still being decided: its findings gate once they have threads, so the merge waits for it. A
-    // post refused once (filed again in the background) holds nothing: its findings are pending, never blocking.
-    const posting = latest.filter((r) => r.status === "done" && r.posted === "pending" && !r.post_tries);
+    // A review still being posted (first filing, or filed again after a refusal that wasn't a decision): its findings gate once they
+    // have threads, so the merge waits for it rather than pass a head whose findings aren't on GitHub yet.
+    const posting = latest.filter((r) => r.status === "done" && (r.posted === "pending" || r.posted === "retry"));
+    // A failed or unposted mandatory run holds the head until a mandatory review of it lands after it (`aiden review`, whatever its
+    // slot, from a later batch: never a sibling of its own); one by a reviewer the tier no longer names holds nothing (its posted
+    // findings still gate on their own).
+    const stands = (r: RunRow) => (named(cfg, r) || (r.moment ?? "open") === "open" && cfg.on_open.some((c) => c.mandatory && sameCombo(c, r)))
+      && !one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND head = ? AND mandatory = 1 AND status = 'done' AND posted IN ('posted', 'carried') AND batch != ? AND created > ?", repo, n, head, r.batch, r.created);
     // Backlog is waited on by nobody: the commit status says how to start it.
     if (!latest.length && backlog({ repo, number: n })) reasons.push({ code: "backlog", text: `the review of ${head.slice(0, 7)} hasn't started: this pull request was already open when the repo was first watched`, unblock: "comment `aiden review` on it to start one" });
     else if (!latest.length) reasons.push({ code: "not_started", text: `the review of ${head.slice(0, 7)} hasn't started`, unblock: "it starts by itself within a minute or two" });
-    else if (latest.some((r) => (r.status === "queued" || r.status === "running" || r.status === "failed") && SPEND_LIMIT.test(r.why ?? ""))) reasons.push({ code: "spend_limit", text: `install spend limit reached: the mandatory review of ${head.slice(0, 7)} can't run (${String(latest.find((r) => SPEND_LIMIT.test(r.why ?? ""))!.why).slice(0, 200)})`, unblock: "the owner raises spend_day_usd or spend_month_usd in Settings, or the limit resets; a failed review then runs again on `aiden review`" });
+    else if (latest.some((r) => (r.status === "queued" || r.status === "running" || (r.status === "failed" && stands(r))) && SPEND_LIMIT.test(r.why ?? ""))) reasons.push({ code: "spend_limit", text: `install spend limit reached: the mandatory review of ${head.slice(0, 7)} can't run (${String(latest.find((r) => SPEND_LIMIT.test(r.why ?? ""))!.why).slice(0, 200)})`, unblock: "the owner raises spend_day_usd or spend_month_usd in Settings, or the limit resets; a failed review then runs again on `aiden review`" });
     else if (busy.length) reasons.push({ code: "running", text: `the mandatory review of ${head.slice(0, 7)} is ${busy.some((r) => r.status === "running") ? "running" : "queued"}`, unblock: "it resumes by itself when the review finishes" });
     else if (posting.length) reasons.push({ code: "running", text: `the mandatory review of ${head.slice(0, 7)} is being posted to GitHub`, unblock: "it resumes by itself once the post lands (a refused post is filed again)" });
     else if (lacking.length) reasons.push({ code: "not_started", text: `the opening review by ${lacking.map(label).join(", ")} hasn't started`, unblock: "it starts by itself within a minute or two" });
+    // A mandatory review that can't run blocks until it is reviewed (owner, 2026-12-01): past its retries, or its post refused for good.
+    else if (latest.some((r) => r.posted === "refused" && stands(r))) reasons.push({ code: "not_posted", text: `the mandatory review of ${head.slice(0, 7)} finished but wasn't posted (${String(latest.find((r) => r.posted === "refused")!.why ?? "refused").slice(0, 200)})`, unblock: "comment `aiden review` on the pull request to run it again" });
+    else if (latest.some((r) => r.status === "failed" && !one("SELECT 1 FROM reviews WHERE run = ?", r.id) && stands(r))) reasons.push({ code: "failed", text: `the mandatory review of ${head.slice(0, 7)} failed past its retries (${String(latest.find((r) => r.status === "failed")!.why ?? "").slice(0, 200)})`, unblock: "comment `aiden review` on the pull request to run it again, or fix what made it fail" });
     else if (latest.some((r) => r.status === "skipped")) reasons.push({ code: "not_reviewed", text: `${head.slice(0, 7)} hasn't been reviewed by every mandatory reviewer (${String(latest.find((r) => r.status === "skipped")!.why ?? "").slice(0, 200)})`, unblock: "say `aiden review` on the pull request" });
     if (open.length) findings();
     return reasons.length ? wait(...reasons) : { verdict: "pass", reasons: [], requires_review: true, tier, policy: t.policy };
@@ -2039,7 +2051,6 @@ export function createEngine(d: EngineDeps) {
       return c;
     });
     if (!changed) throw new RequestError(`finding ${id} isn't open on ${repo}#${n}`);
-    mirrorDue = true;
     return { dismissed: id };
   }
 

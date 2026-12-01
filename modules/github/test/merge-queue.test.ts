@@ -21,7 +21,9 @@ const HEAD = "a".repeat(40);
 const check = (name, state, rank) => ({ __typename: "CheckRun", ...(rank === undefined ? {} : { databaseId: rank }), name, status: state === "PENDING" ? "IN_PROGRESS" : "COMPLETED", conclusion: state === "PENDING" ? null : state });
 /** A rollup: one check per name in `names` with one `state`, or `runs` when they differ ({ name, state, rank }); `rank` is the
  * check run's databaseId, the only thing that says which of two runs of one name is newer. */
-const rollup = (state, { names = ["build"], more = false, runs } = {}) => ({ state, contexts: { pageInfo: { hasNextPage: more }, nodes: (runs ?? names.map((n) => ({ name: n, state }))).map((r) => check(r.name, r.state, r.rank)) } });
+const rollup = (state, { names = ["build"], more = false, runs, review, reviewWords } = {}) => ({ state, contexts: { pageInfo: { hasNextPage: more }, nodes: [...(runs ?? names.map((n) => ({ name: n, state }))).map((r) => check(r.name, r.state, r.rank)), ...(review ? [reviewStatus(review, reviewWords)] : [])] } });
+/** Code review's `aidenhq/review` commit status on the head (`review` on a fake PR: SUCCESS, FAILURE or PENDING), with its words. */
+const reviewStatus = (state, description = "") => ({ __typename: "StatusContext", id: 7, context: "aidenhq/review", state, description, createdAt: "2026-01-01T00:00:00Z" });
 
 /** GitHub with one open PR per repo (`prs[repo]`, or `prs["repo#n"]` for one PR of a repo with several); merges and writes are recorded. */
 function fakeGitHub(prs) {
@@ -98,7 +100,7 @@ function fakeGitHub(prs) {
       const p = prs[runs[1]] ?? Object.entries(prs).find(([k]) => k.startsWith(`${runs[1]}#`))?.[1];
       if (!p) return { status: 200, body: runs[3] === "check-runs" ? { check_runs: [] } : [] };
       if (runs[3] === "check-runs") return { status: 200, body: { check_runs: (p.runs ?? (p.names ?? ["build"]).map((name) => ({ name, status: "completed", conclusion: "success" }))) } };
-      return { status: 200, body: [] };
+      return { status: 200, body: p.review ? [{ id: 7, context: "aidenhq/review", state: p.review.toLowerCase(), description: p.reviewWords ?? "", created_at: "2026-01-01T00:00:00Z" }] : [] };
     }
     const commit = /^\/repos\/([^/]+\/[^/]+)\/commits\/([0-9a-f]{40})$/.exec(path);
     if (commit) {
@@ -394,11 +396,11 @@ test("a Tier 0 product merge fails at merge once its eligibility is lost: file t
   const prs = { "acme/aidenhq": { head: HEAD, checks: "SUCCESS", names: ["build", "ci-required"] } };
   const verdict = { v: { pass: true } };
   const { handle, github, outcomes, merge, settle } = await setup(t, { prs, reviewGate: async () => verdict.v });
-  // Code review unreachable at the merge: it waits for the verdict, never ends the merge.
-  verdict.v = { wait: "code review can't be reached: the merge waits until it answers" };
+  // No aidenhq/review on the head yet: it waits for the status, never ends the merge.
   await merge("k-00000000000000e1", [{ repo: "acme/aidenhq", number: 1, head: HEAD }], undefined, undefined, 0);
   await handle.stepMerges();
   assert.deepEqual([github.merges(), outcomes.length], [[], 0], "waiting, not failed");
+  prs["acme/aidenhq"].review = "SUCCESS";
   verdict.v = { pass: true, unreviewed: true };
   await handle.stepMerges();
   await settle();
@@ -406,27 +408,28 @@ test("a Tier 0 product merge fails at merge once its eligibility is lost: file t
   assert.match(outcomes[0].text, /eligibility lost at merge: file the merge again/);
 });
 
-test("a merge that meets code review's open findings at its head ends, so ship can ask for the fix", async (t) => {
+test("a merge that meets code review's red status at its head ends, so ship can ask for the fix", async (t) => {
   const prs = { "acme/aidenhq": { head: HEAD, checks: "SUCCESS", names: ["build", "ci-required"] } };
-  const verdict = { v: { wait: "code review: classifying: the risk tier of deadbee isn't read yet", unblock: "it resumes by itself within a minute or two" } };
+  const verdict = { v: { wait: "code review: classifying: the risk tier of deadbee isn't read yet" } };
   const { handle, github, outcomes, merge, settle } = await setup(t, { prs, reviewGate: async () => verdict.v });
   await merge("k-00000000000000a7", [{ repo: "acme/aidenhq", number: 1, head: HEAD }]);
   await handle.stepMerges();
-  assert.deepEqual([github.merges(), outcomes.length], [[], 0], "a classifying head waits, it does not end");
-  verdict.v = { wait: "code review: 1 important finding open: look up paths literally (service.ts:200, id f1)", unblock: "fix and push, or record it with code_review_resolve", findings: "code review: 1 important finding open: look up paths literally (service.ts:200, id f1)", findingsKey: "abc123" };
+  assert.deepEqual([github.merges(), outcomes.length], [[], 0], "no status yet: it waits, it does not end");
+  Object.assign(prs["acme/aidenhq"], { review: "FAILURE", reviewWords: "1 important finding open: fix and push, or answer on its thread (fixed / disputed …)" });
+  verdict.v = { wait: "code review: 1 important finding open (service.ts:200, id f1)", findings: "code review: 1 important finding open (service.ts:200, id f1)", findingsKey: "abc123" };
   await handle.stepMerges();
   await settle();
-  assert.deepEqual(github.merges(), [], "never merged on findings");
+  assert.deepEqual(github.merges(), [], "never merged on a red review");
   assert.equal(outcomes[0]?.ok, false);
-  assert.match(outcomes[0].text, /open important findings|1 important finding open/);
+  assert.match(outcomes[0].text, /code review: 1 important finding open/);
   // A record ship did not file has no fixer to wake: its text must not claim ship will ask for one.
   assert.match(outcomes[0].text, /nothing wakes a fixer for a merge ship did not file/);
-  assert.doesNotMatch(outcomes[0].text, /ship asks for the fix/);
+  assert.doesNotMatch(outcomes[0].text, /ship asks for the repair/);
 });
 
 test("a merge ship filed ends on findings with ship's fix wake, and a batch keeps the failed PR's findings on its card", async (t) => {
   const prs = {
-    "acme-agents/widget": { head: HEAD, checks: "SUCCESS" },
+    "acme-agents/widget": { head: HEAD, checks: "SUCCESS", review: "FAILURE", reviewWords: "1 important finding open: fix and push" },
     "acme-agents/gadget": { head: "d".repeat(40), checks: "SUCCESS" },
   };
   const github = fakeGitHub(prs);
@@ -459,7 +462,7 @@ test("a merge ship filed ends on findings with ship's fix wake, and a batch keep
   assert.equal(widget.state, "running", "the gadget keeps the batch live");
   const card = waits.at(-1)?.reason;
   assert.match(String(card), /acme-agents\/widget.*important finding/, "the failed PR's findings stay on the live card");
-  assert.match(String(card), /acme-agents\/gadget.*classifying/, "and the PR still waiting is named too");
+  assert.match(String(card), /acme-agents\/gadget.*waiting for code review's verdict/, "and the PR still waiting is named too");
   assert.equal(outcomes.length, 0, "the batch has not ended");
 });
 
@@ -1251,47 +1254,7 @@ test("merge queue waits while disconnected", async (t) => {
   assert.deepEqual(facts.filter((f) => f.type === "work.resumed").map((f) => f.data.reason), ["github"]);
 });
 
-test("a code review wait posts its reason to the kernel once per distinct reason, never per poll, and keeps its no-time-limit wait", async () => {
-  const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS" } };
-  const github = fakeGitHub(prs);
-  let verdict = { status: 200, body: { verdict: "wait", reasons: [{ code: "running", text: "the review is running", unblock: "it resumes by itself" }] } };
-  const fetchFn = async () => new Response(JSON.stringify(verdict.body), { status: verdict.status });
-  const waits = [];
-  const clock = { t: Date.now() };
-  const merges = createMerges({
-    dir: mkdtempSync(join(tmpdir(), "merges-")), gh: github.gh, fleetOrg: "acme-agents", now: () => new Date(clock.t),
-    evalGate: async () => undefined, report: async () => {}, waiting: async (id, reason) => void waits.push({ id, reason }),
-    reviewGate: createReviewGate({ gated: ["Acme-Agents/Widget"], url: "http://code-review:8098", key: () => "github-module-token", fetchFn }),
-  });
-  void merges.enqueue("k-00000000000000h1", { prs: [{ repo: "acme-agents/widget", number: 1, head: HEAD }] });
-  await merges.step();
-  await merges.step();
-  await merges.step();
-  assert.deepEqual(waits.map((w) => w.reason), ["code review: the review is running (it resumes by itself)"], "once per distinct reason, not per poll");
-  assert.equal(merges.status("k-00000000000000h1").state, "running");
-  // A week later the same reason: still no second post, and the gate's Infinity limit never stops the wait.
-  clock.t += 7 * 24 * 3600_000;
-  await merges.step();
-  assert.equal(waits.length, 1);
-  assert.equal(merges.status("k-00000000000000h1").state, "running");
-  // A materially changed reason is posted once more.
-  verdict = { status: 200, body: { verdict: "wait", reasons: [{ code: "classifying", text: "the risk tier of deadbee isn't read yet", unblock: "it resumes by itself within a minute or two" }] } };
-  await merges.step();
-  await merges.step();
-  assert.deepEqual(waits.map((w) => w.reason), [
-    "code review: the review is running (it resumes by itself)",
-    "code review: the risk tier of deadbee isn't read yet (it resumes by itself within a minute or two)",
-  ]);
-  assert.equal(github.merges().length, 0, "never merged while the gate waits");
-  verdict = { status: 200, body: { verdict: "pass", reasons: [] } };
-  await merges.step();
-  assert.deepEqual(github.merges().map((w) => w.body.sha), [HEAD]);
-  assert.deepEqual(waits.map((w) => w.id), ["k-00000000000000h1", "k-00000000000000h1", "k-00000000000000h1"]);
-  // The wait ended (review passed): the record's reason is cleared, so no stale "code review: …" sits on a merging record.
-  assert.equal(waits.at(-1).reason, null);
-});
-
-test("a repo code review gates merges only on its pass for the bound head; wait (unreachable too) keeps the merge queued with no time limit; other repos never ask", async () => {
+test("a gated repo's merge waits for code review's status on the bound head, with no time limit, its reason posted once; code review's API down never merges and never holds a green head; other repos never ask", async () => {
   const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS" }, "acme-agents/other": { head: HEAD, checks: "SUCCESS" } };
   const github = fakeGitHub(prs);
   const asked = [];
@@ -1302,74 +1265,69 @@ test("a repo code review gates merges only on its pass for the bound head; wait 
     return new Response(JSON.stringify(answer.body), { status: answer.status });
   };
   const clock = { t: Date.now() };
-  const logs = [];
+  const waits = [];
   const merges = createMerges({
     dir: mkdtempSync(join(tmpdir(), "merges-")), gh: github.gh, fleetOrg: "acme-agents", now: () => new Date(clock.t),
-    report: async () => {}, log: (msg, f) => logs.push([msg, f]),
+    report: async () => {}, waiting: async (id, reason) => void waits.push({ id, reason }),
     flow: { checksCompleted: () => {}, waiting: () => {}, resumed: () => {}, merged: () => {} },
     reviewGate: createReviewGate({ gated: ["Acme-Agents/Widget"], url: "http://code-review:8098", key: () => "github-module-token", fetchFn }),
   });
   void merges.enqueue("k-00000000000000g1", { prs: [{ repo: "acme-agents/widget", number: 1, head: HEAD }] });
   void merges.enqueue("k-00000000000000g2", { prs: [{ repo: "acme-agents/other", number: 2, head: HEAD }] });
   await merges.step();
-  assert.deepEqual(asked, [[`http://code-review:8098/v1/verdict?repo=acme-agents%2Fwidget&pr=1&head=${HEAD}&base=main`, "Bearer github-module-token"]], "only the gated repo asks, with its live base branch");
+  await merges.step();
+  assert.deepEqual(asked[0], [`http://code-review:8098/v1/verdict?repo=acme-agents%2Fwidget&pr=1&head=${HEAD}&base=main`, "Bearer github-module-token"], "only the gated repo asks, with its live base branch");
+  assert.ok(asked.every(([u]) => u.includes("widget")));
   assert.deepEqual(github.merges().map((w) => w.path), ["/repos/acme-agents/other/pulls/2/merge-async"]);
-  assert.match(logs.find(([m]) => m === "merge waits for code review")[1].why, /the review is running \(it resumes by itself\)/);
-  clock.t += 7 * 24 * 3600_000; // a week of waiting on the review: still waiting
-  await merges.step();
-  assert.equal(merges.status("k-00000000000000g1").state, "running");
-  answer = "down"; // the service goes down: a wait for as long as it lasts, never a merge without its verdict
+  assert.deepEqual(waits.filter((w) => w.id === "k-00000000000000g1").map((w) => w.reason), ["waiting for code review's verdict on its head"], "once, not per poll");
+  answer = "down"; // code review's API goes down: no status, so a wait for as long as it lasts, never a merge
   for (let i = 0; i < 24 * 120; i++) { clock.t += 30_000; await merges.step(); }
-  assert.deepEqual(github.merges().map((w) => w.path), ["/repos/acme-agents/other/pulls/2/merge-async"], "a day unreachable: still not merged");
+  assert.deepEqual(github.merges().map((w) => w.path), ["/repos/acme-agents/other/pulls/2/merge-async"], "a day without a status: still not merged");
   assert.equal(merges.status("k-00000000000000g1").state, "running");
-  assert.match(logs.filter(([m]) => m === "merge waits for code review").at(-1)[1].why, /code review can't be reached: the merge waits until it answers/);
-  answer = { status: 200, body: { verdict: "pass" } };
+  // The status lands green (the API still down): the status is the gate, so it merges and the reason is cleared.
+  prs["acme-agents/widget"].review = "SUCCESS";
   await merges.step();
-  assert.deepEqual(github.merges().map((w) => [w.path, w.body.sha]), [["/repos/acme-agents/other/pulls/2/merge-async", HEAD], ["/repos/acme-agents/widget/pulls/1/merge-async", HEAD]], "merged once code review passes it");
+  assert.deepEqual(github.merges().map((w) => [w.path, w.body.sha]), [["/repos/acme-agents/other/pulls/2/merge-async", HEAD], ["/repos/acme-agents/widget/pulls/1/merge-async", HEAD]]);
+  assert.equal(waits.filter((w) => w.id === "k-00000000000000g1").at(-1).reason, null);
 });
 
 test("a review reason is cleared when another gate takes the PR over, not only when the review passes", async () => {
   // The card's reason belongs to the gate that actually holds the merge: a required check rerun on the same head takes the PR
-  // over from code review, so "code review: …" must not sit on a card that is now waiting on CI.
+  // over from code review, so the review's wait must not sit on a card that is now waiting on CI.
   const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS" } };
   const github = fakeGitHub(prs);
   const waits = [];
-  let review = { wait: "code review: 1 important finding open: t (a.ts:3)" };
   const merges = createMerges({
     dir: mkdtempSync(join(tmpdir(), "merges-")), gh: github.gh, fleetOrg: "acme-agents", now: () => new Date(Date.now()),
     report: async () => {}, waiting: async (id, reason) => void waits.push({ id, reason }),
-    reviewGate: async () => review,
+    reviewGate: async () => ({ wait: "code review: running" }),
   });
   void merges.enqueue("k-00000000000000c1", { prs: [{ repo: "acme-agents/widget", number: 1, head: HEAD }] });
   await merges.step();
-  assert.deepEqual(waits.map((w) => w.reason), ["code review: 1 important finding open: t (a.ts:3)"]);
-  // A required check is rerun on the same head: CI holds the merge now, so the review reason is no longer the record's wait.
+  assert.deepEqual(waits.map((w) => w.reason), ["waiting for code review's verdict on its head"]);
   prs["acme-agents/widget"].checks = "PENDING";
   await merges.step();
   assert.equal(waits.at(-1).reason, "checks are still running on its head", "the review reason gives way to the checks' own when they take over");
   assert.equal(merges.status("k-00000000000000c1").state, "running");
-  // The checks come back green and the review passes: nothing is republished, nothing stale is left.
-  prs["acme-agents/widget"].checks = "SUCCESS";
-  review = undefined;
+  Object.assign(prs["acme-agents/widget"], { checks: "SUCCESS", review: "SUCCESS" });
   await merges.step();
   assert.equal(waits.at(-1).reason, null, "no reason is left once nothing waits");
   assert.equal(github.merges().length, 1);
 });
 
 test("the record's wait is the whole queue's: one PR leaving its wait never clears another PR's reason", async () => {
-  // Both PRs of one merge record wait on code review. The second passes and merges; the first is still blocked, and its reason
-  // must stay on the card (it never changes, so it is not republished: the record must not have been cleared for it).
+  // Both PRs of one merge record wait: the widget on its checks, the gadget on code review. The gadget passes and merges; the widget
+  // is still blocked, and its reason must stay on the card (the record must not have been cleared for it).
   const prs = {
-    "acme-agents/widget": { head: HEAD, checks: "SUCCESS" },
+    "acme-agents/widget": { head: HEAD, checks: "PENDING", review: "SUCCESS" },
     "acme-agents/gadget": { head: "d".repeat(40), checks: "SUCCESS" },
   };
   const github = fakeGitHub(prs);
   const waits = [];
-  const passing = new Set();
   const merges = createMerges({
     dir: mkdtempSync(join(tmpdir(), "merges-")), gh: github.gh, fleetOrg: "acme-agents", now: () => new Date(Date.now()),
     report: async () => {}, waiting: async (id, reason) => void waits.push({ id, reason }),
-    reviewGate: async (repo) => (passing.has(repo) ? undefined : { wait: `code review: 1 important finding open: ${repo}` }),
+    reviewGate: async () => ({ wait: "code review: running" }),
   });
   void merges.enqueue("k-00000000000000c2", { prs: [{ repo: "acme-agents/widget", number: 1, head: HEAD }, { repo: "acme-agents/gadget", number: 2, head: "d".repeat(40) }] });
   await merges.step();
@@ -1377,16 +1335,14 @@ test("the record's wait is the whole queue's: one PR leaving its wait never clea
   const first = waits.at(-1).reason;
   assert.match(first, /acme-agents\/widget/);
   assert.match(first, /acme-agents\/gadget/);
-  // The gadget's review passes: it merges, and the widget is still waiting on its own review.
-  passing.add("acme-agents/gadget");
+  // The gadget's review passes: it merges, and the widget is still waiting on its checks.
+  prs["acme-agents/gadget"].review = "SUCCESS";
   await merges.step();
   await merges.step();
   assert.equal(github.merges().length, 1, "the gadget merged");
   assert.equal(merges.status("k-00000000000000c2").state, "running", "the widget still waits");
   const last = waits.at(-1).reason;
-  assert.equal(typeof last, "string", "the widget's reason is still on the record, never cleared by the other PR");
-  assert.match(last, /acme-agents\/widget/);
-  assert.doesNotMatch(last, /gadget/);
+  assert.equal(last, "checks are still running on its head", "the widget's reason is still on the record, never cleared by the other PR");
 });
 
 test("a PR cut at 100 files is read page by page: non-image files with a skipped image scan merge, an image on a later page does not", async (t) => {

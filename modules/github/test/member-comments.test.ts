@@ -87,7 +87,7 @@ test("a decision asked for member comments is fix_review ahead of approval and m
     return path.includes("/rules/branches/") ? { status: 200, body: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "build" }] } }] } : { status: 404, body: {} };
   };
   const flow = { isMember: async () => true } as any;
-  const merges = createMerges({ dir: mkdtempSync(join(tmpdir(), "member-decision-")), gh, fleetOrg: "acme-agents", reviewGate: async () => ({ pass: true }), report: async () => {}, flow });
+  const merges = createMerges({ dir: mkdtempSync(join(tmpdir(), "member-decision-")), gh, fleetOrg: "acme-agents", reviewGate: async () => undefined, report: async () => {}, flow });
   const rollup = (conclusion: string) => ({ state: "SUCCESS", contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion }] } });
   const view = (conclusion = "SUCCESS", state = "CLEAN") => ({ pr: { number: 3, headRefOid: H, baseRefName: "main", mergeStateStatus: state, reviewDecision: null, isDraft: false, isInMergeQueue: false, latestOpinionatedReviews: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: rollup(conclusion) } }] } }, main: { name: "main", oid: "c".repeat(40), rollup: { state: "SUCCESS" } }, comments: { since: "2026-11-24T01:00:00Z" } });
   const asked = await merges.decision("acme-agents/widget", 3, H, view()) as any;

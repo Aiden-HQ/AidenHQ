@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readConfig } from "../service/src/config.ts";
-import { AGAIN_MS, createEngine, DEBOUNCE } from "../service/src/engine.ts";
+import { AGAIN_MS, createEngine } from "../service/src/engine.ts";
 import { parseCommand } from "../service/src/commands.ts";
 import { reasonOf } from "../service/src/adapters.ts";
 
@@ -94,7 +94,7 @@ const CODEX = { engine: "codex", model: "~deepseek/deepseek-flash-latest", effor
 const CLAUDE = { engine: "claude-code", model: "anthropic/claude-sonnet-5.5", effort: "high" };
 const label = (s) => `${s.combo.engine}/${s.combo.effort}`;
 
-test("a new PR runs each on_open combo, each posted with its combo; a push debounces into one incremental batch whose first run rechecks; cost, tokens and findings are kept", async () => {
+test("a new PR runs each on_open combo, each posted with its combo; pushes between two snapshot reads are one incremental batch whose first run rechecks; cost, tokens and findings are kept", async () => {
   const w = world({ repos: [{ repo: REPO, on_open: [CODEX, CLAUDE] }] });
   await w.tick(); // first look: nothing open
   w.later(1000);
@@ -115,11 +115,9 @@ test("a new PR runs each on_open combo, each posted with its combo; a push debou
   assert.deepEqual(w.engine.run(cc.id).findings, [{ id: "f2", severity: "nit", path: "b.ts", line: 1, title: "n", outcome: null }]);
   assert.deepEqual(w.facts.filter((f) => f.type === "review.ended").map((f) => f.data.engine).sort(), ["claude-code", "codex"]);
 
-  // The posts land: the baseline moves. Two pushes inside the debounce: one batch (the on_push default), of the last head.
+  // The posts land: the baseline moves. Two pushes between two reads of the feed's snapshot: one batch (the on_push default), of the last head.
   w.outcomes.set("k-1", { state: "posted" }); w.outcomes.set("k-2", { state: "posted" });
-  w.pr(2, sha("3")); await w.tick();
-  w.later(60_000); w.pr(2, sha("4")); await w.tick();
-  w.later(DEBOUNCE); await w.tick();
+  w.later(60_000); w.pr(2, sha("3")); w.pr(2, sha("4")); await w.tick();
   assert.equal(w.started.length, 3);
   assert.deepEqual([label(w.started[2]), w.started[2].head, w.started[2].incremental_from], ["codex-native/low", sha("4"), sha("2")]);
   // It rechecks every still-open finding of the PR, whichever combo found it; one found gone is fixed.
@@ -152,8 +150,8 @@ test("the first look at a repo reviews only its newest open PR, then each PR ope
   await w.tick(); // first look: #5 is the newest
   assert.deepEqual(w.started.map((s) => s.number), [5]);
   assert.deepEqual(w.classifieds.map((a) => a.number), []); // a reviewed PR gets no comment of its own (its review says the risk)
-  // A new PR is reviewed, a push to the backlog is not; the idle pass leaves the backlog alone.
-  w.later(1000); w.pr(6, sha("6")); w.pr(3, sha("3b")); await w.tick(); w.later(3_600_000); await w.tick(); w.later(DEBOUNCE); await w.tick();
+  // A new PR is reviewed, a push to the backlog is not; the full reconcile leaves the backlog alone.
+  w.later(1000); w.pr(6, sha("6")); w.pr(3, sha("3b")); await w.tick(); w.later(3_600_000); await w.tick(); w.later(5_000); await w.tick();
   assert.deepEqual(w.started.map((s) => s.number), [5, 6]);
   // `aiden review` on the backlog's PR reviews it (any head), and it is followed from then on.
   w.later(1000); w.say(3, "alice", "aiden review"); await w.tick();
@@ -172,10 +170,10 @@ test("backlog is the set of PRs open at the first look, not every lower number: 
   w.pr(3, sha("3"), { open: false, merged: false }); w.pr(5, sha("5"));
   await w.tick();
   assert.deepEqual(w.started.map((s) => s.number), [5]);
-  w.later(1000); w.pr(3, sha("3b")); await w.tick(); w.later(DEBOUNCE); await w.tick();
+  w.later(1000); w.pr(3, sha("3b")); await w.tick(); w.later(5_000); await w.tick();
   assert.deepEqual(w.started.map((s) => s.number), [5, 3], "a PR that was closed at the first look is reviewed when it reopens");
   // The reasoning holds for a PR whose number is below the newest but opened after: never backlog either.
-  w.later(1000); w.pr(4, sha("4")); await w.tick(); w.later(DEBOUNCE); await w.tick();
+  w.later(1000); w.pr(4, sha("4")); await w.tick(); w.later(5_000); await w.tick();
   assert.deepEqual(w.started.map((s) => s.number), [5, 3, 4]);
 });
 
@@ -186,7 +184,7 @@ test("a force-push past the last reviewed head reviews in full", async () => {
   w.finish(0); await w.tick();
   w.outcomes.set("k-1", { state: "posted" }); await w.tick();
   w.rewritten.add(sha("2"));
-  w.pr(4, sha("3")); await w.tick(); w.later(DEBOUNCE); await w.tick();
+  w.pr(4, sha("3")); await w.tick(); w.later(5_000); await w.tick();
   assert.deepEqual([w.started[1].incremental_from, w.started[1].full], [null, true]);
 });
 
@@ -211,7 +209,7 @@ test("commands: a comment whose first word is aiden (an @ or not), from a writer
   w.later(1000);
   w.say(7, "alice", "aiden review stop");
   await w.tick();
-  w.pr(7, sha("8")); w.later(DEBOUNCE + 1); await w.tick(); await w.tick();
+  w.pr(7, sha("8")); w.later(5_000 + 1); await w.tick(); await w.tick();
   assert.equal(w.started.length, 1, "a stopped PR gets no automatic review");
   assert.deepEqual(parseCommand("aiden review focus: the retry path"), { cmd: "focus", text: "the retry path" });
   assert.equal(parseCommand("aiden review deep"), undefined);
@@ -477,7 +475,7 @@ test("push before the first review finished → the newest head gets the first r
   await w.tick();
   assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass");
   // The next push is on_push, incremental from the covered head.
-  w.pr(2, sha("4")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("4")); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.deepEqual([w.started[2].combo.effort, w.started[2].incremental_from], ["low", sha("3")]);
 });
 
@@ -491,26 +489,26 @@ test("an important finding gates until a mandatory recheck confirms it fixed; a 
   assert.match(v.reasons[0].text, /1 important finding open: t \(a\.ts:3, id f1\)/);
   // A force-push: the review is full, and still gets f1 to recheck (with its evidence).
   w.rewritten.add(sha("2"));
-  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.deepEqual([w.started[1].combo.effort, w.started[1].full, w.started[1].previous], ["low", true, [{ id: "f1", severity: "important", path: "a.ts", line: 3, title: "t", gating: true, why: "w", evidence: "e" }]]);
   // Unsure (not in fixed, not found again): still open.
   w.finish(1, NONE); await w.tick();
   assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("3"))), ["findings"]);
   // A result for a head the PR moved on from is discarded.
-  w.pr(2, sha("4")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("4")); await w.tick(); w.later(5_000 + 1); await w.tick();
   w.pr(2, sha("5")); await w.tick();
   w.finish(2, { findings: [], fixed: ["f1"] }); await w.tick();
   assert.equal(w.engine.run(w.engine.runs({ repo: REPO })[0].id).gate.open.length, 1, "f1 still open");
-  w.later(DEBOUNCE + 1); await w.tick();
+  w.later(5_000 + 1); await w.tick();
   w.finish(3, { findings: [], fixed: ["f1"] }); await w.tick();
   assert.equal(w.engine.verdict(REPO, 2, sha("5")).verdict, "pass");
   // Reported again later: it opens again.
-  w.pr(2, sha("6")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("6")); await w.tick(); w.later(5_000 + 1); await w.tick();
   w.finish(4); await w.tick();
   assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("6"))), ["findings"]);
 });
 
-test("two mandatory combos: each must finish; a failing one retries a minute later each time (flat: #1286 sat queued 30+ minutes on 4x backoff) and, past its retries, no longer holds the merge; the next head is a push", async () => {
+test("two mandatory combos: each must finish; a failing one retries a minute later each time (flat: #1286 sat queued 30+ minutes on 4x backoff) and, past its retries, fails the head (a mandatory review that can't run blocks until reviewed); the next head is a push", async () => {
   const w = world({ repos: [{ repo: REPO, on_open: [MUST, { ...CLAUDE, mandatory: true }], on_push: [MUST_PUSH] }] });
   await opened(w, 2, sha("2"));
   w.finish(0, NONE); await w.tick();
@@ -527,17 +525,23 @@ test("two mandatory combos: each must finish; a failing one retries a minute lat
   w.results.set("c-5", { state: "failed", why: "no finder finished: spend cap reached: the install's daily $50.00 of $50.00", billed_usd: 0 });
   await w.tick({ github: false });
   assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("2"))), ["spend_limit"], "the verdict says why it waits");
+  assert.equal(w.statuses.at(-1).reason, "spend_limit", "the spend limit is a final failure that names it, never a silent wait");
   w.later(60_000 + 1); await w.tick({ github: false });
   assert.equal(w.started.length, 5, "the cap holds it longer than a minute");
   w.later(30 * 60_000); await w.tick({ github: false });
   assert.equal(w.started.length, 6, "tried again once the wait is over, still within its attempts");
   w.results.set("c-6", { state: "failed", why: "github is unreachable", billed_usd: 0 });
   await w.tick({ github: false });
-  assert.equal(w.engine.verdict(REPO, 2, sha("2")).verdict, "pass", "failed past its retries: infrastructure never stalls the merge");
-  assert.equal(w.statuses.at(-1).reason, "failed", "GitHub's status says the review failed, not that it passed review");
-  // The opening review finished (codex), so the next head is a push, reviewed whole (nothing was covered).
-  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
-  assert.deepEqual(w.started.slice(6).map((s) => [s.head, label(s), s.incremental_from]), [[sha("3"), "codex/low", null]]);
+  assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("2"))), ["failed"], "failed past its retries: blocked until reviewed");
+  assert.equal(w.statuses.at(-1).reason, "failed", "GitHub's status fails, saying how to run it again");
+  // `aiden review`, as the status says: a mandatory review landing after the failure clears it.
+  w.later(1000); w.say(2, "alice", "aiden review"); await w.tick();
+  for (const i of [6, 7]) w.finish(i, NONE);
+  await w.tick({ github: false });
+  assert.deepEqual([w.engine.verdict(REPO, 2, sha("2")).verdict, w.statuses.at(-1).reason], ["pass", "pass"]);
+  // The opening review finished, so the next head is a push.
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
+  assert.deepEqual(w.started.slice(8).map((s) => [s.head, label(s)]), [[sha("3"), "codex/low"]]);
 });
 test("a partial mandatory review still lets the head pass, but never makes it a baseline; every later head is a push, never the opening batch again", async () => {
   const w = gatedWorld();
@@ -546,7 +550,7 @@ test("a partial mandatory review still lets the head pass, but never makes it a 
   await w.tick();
   assert.equal(w.engine.verdict(REPO, 2, sha("2")).verdict, "pass");
   for (const [i, c] of [[1, "3"], [2, "4"]]) {
-    w.pr(2, sha(c)); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+    w.pr(2, sha(c)); await w.tick(); w.later(5_000 + 1); await w.tick();
     assert.deepEqual([label(w.started[i]), w.started[i].incremental_from], ["codex/low", null], "a push, reviewed whole: no covered baseline");
     w.finish(i, { findings: [], coverage: { reviewed: ["a.ts"], excluded: [], incomplete: "partial" } }); await w.tick();
   }
@@ -556,15 +560,15 @@ test("a settings edit after the opening review and the push rounds: no new openi
   const w = world({ repos: [{ repo: REPO, on_open: [MUST, { ...CLAUDE, mandatory: true }], on_push: [MUST_PUSH], push_rounds: 1 }] });
   await opened(w, 2, sha("2"));
   w.finish(0, NONE); w.finish(1, NONE); await w.tick();
-  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
   w.finish(2, NONE); await w.tick();
   assert.deepEqual(w.started.map((s) => [s.head, label(s)]), [[sha("2"), "codex/medium"], [sha("2"), "claude-code/high"], [sha("3"), "codex/low"]]);
   // The owner drops claude-code from on_open and changes the push reviewer (#1901): a restart under the new settings.
   const g = world({ db: w.db, repos: [{ repo: REPO, on_open: [MUST], on_push: [{ ...CLAUDE, mandatory: true }], push_rounds: 1 }] });
   g.pr(2, sha("3"));
   assert.equal(g.engine.verdict(REPO, 2, sha("3")).verdict, "pass", "the reviews it had still stand");
-  await g.tick(); g.later(DEBOUNCE + 1); await g.tick();
-  g.pr(2, sha("4")); await g.tick(); g.later(DEBOUNCE + 1); await g.tick();
+  await g.tick(); g.later(5_000 + 1); await g.tick();
+  g.pr(2, sha("4")); await g.tick(); g.later(5_000 + 1); await g.tick();
   assert.deepEqual(g.started, [], "no opening batch again, and the push rounds keep counting: the cap is reached");
   assert.equal(reasonOf(g.acks.find((a) => a.state === "skipped").why), "push_cap");
   assert.equal(g.engine.verdict(REPO, 2, sha("4")).verdict, "pass");
@@ -582,10 +586,10 @@ test("a mandatory opening reviewer the owner adds mid-PR reviews the whole PR on
   await g.tick();
   assert.deepEqual(g.started.map((s) => [label(s), s.incremental_from, s.full]), [["claude-code/high", null, true]], "only the added combo, over the whole PR");
   assert.deepEqual(codes(g.engine.verdict(REPO, 2, sha("2"))), ["running"]);
-  g.finish(0, NONE); await g.tick(); g.later(DEBOUNCE + 1); await g.tick();
+  g.finish(0, NONE); await g.tick(); g.later(5_000 + 1); await g.tick();
   assert.equal(g.started.length, 1, "once");
   assert.equal(g.engine.verdict(REPO, 2, sha("2")).verdict, "pass");
-  g.pr(2, sha("3")); await g.tick(); g.later(DEBOUNCE + 1); await g.tick();
+  g.pr(2, sha("3")); await g.tick(); g.later(5_000 + 1); await g.tick();
   assert.deepEqual(g.started.slice(1).map((s) => [label(s), s.incremental_from]), [["claude-code/high", sha("2")]], "the next push: the tier's push reviewer, incremental");
 });
 
@@ -623,7 +627,7 @@ test("risk tiers: each head runs its tier's reviewers; a pending head waits; a t
   w.pr(2, sha("3")); await w.tick();
   assert.equal(w.started.length, 1, "nothing runs on a pending head");
   assert.deepEqual([codes(w.engine.verdict(REPO, 2, sha("3"))), tierOf(sha("3")).state], [["not_started"], "pending"]);
-  w.later(1000); await w.tick();
+  w.later(AGAIN_MS); await w.tick();
   assert.equal(tierOf(sha("3")).tier, "sensitive");
   assert.deepEqual(w.started.slice(1).map((s) => [label(s), s.incremental_from]), [["codex-native/medium", null], ["claude-code/medium", null]], "both sensitive opening reviewers read the whole PR");
   assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("3"))), ["running"]);
@@ -631,7 +635,7 @@ test("risk tiers: each head runs its tier's reviewers; a pending head waits; a t
   assert.deepEqual([w.engine.verdict(REPO, 2, sha("3")).verdict, w.engine.evidence(REPO, 2, sha("3")).kind], ["pass", "completed"]);
   // Trimmed back to trivial: its opening reviewer already reviewed the PR and trivial has no push review, so nothing runs again.
   w.snaps.files.delete(2);
-  w.pr(2, sha("4")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("4")); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.equal(w.started.length, 3);
   assert.deepEqual([w.engine.verdict(REPO, 2, sha("4")).tier.tier, w.engine.verdict(REPO, 2, sha("4")).verdict], ["trivial", "pass"]);
 
@@ -646,13 +650,13 @@ test("risk tiers: each head runs its tier's reviewers; a pending head waits; a t
   await opened(same, 6, sha("6"));
   same.finish(0, NONE); await same.tick();
   same.snaps.files.set(6, [{ path: "src/auth.ts", additions: 3, deletions: 0 }]);
-  same.pr(6, sha("7")); await same.tick(); same.later(DEBOUNCE + 1); await same.tick();
+  same.pr(6, sha("7")); await same.tick(); same.later(5_000 + 1); await same.tick();
   assert.equal(same.engine.verdict(REPO, 6, sha("7")).tier.tier, "sensitive");
   assert.deepEqual(same.started.slice(1).map((x) => x.incremental_from), [sha("6")], "the push review, incremental: no new opening batch");
   // A push whose files can't be read at first is still a push once its tier is known.
   same.finish(1, NONE); await same.tick();
   same.snaps.down = 1; same.pr(6, sha("8")); await same.tick();
-  same.later(1000); await same.tick(); same.later(DEBOUNCE + 1); await same.tick();
+  same.later(AGAIN_MS); await same.tick(); same.later(5_000 + 1); await same.tick();
   assert.deepEqual(same.started.slice(2).map((x) => [x.head, x.incremental_from]), [[sha("8"), sha("7")]]);
 });
 
@@ -699,26 +703,27 @@ test("a bare rebase carries the review and its verdict unrun; a push on the same
   const w = gatedWorld();
   await opened(w, 2, sha("2"));
   w.finish(0); await w.tick(); // f1 open, gating
+  w.later(1000);
   // Rebased onto a newer main: a new merge base, the same change.
   w.patches.set(sha("2"), "same").set(sha("3"), "same");
   w.bases.set(sha("3"), sha("n")).set(sha("4"), sha("n")).set(sha("5"), sha("o"));
-  w.pr(2, sha("3"), { base: sha("c") }); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("3"), { base: sha("c") }); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.equal(w.started.length, 1, "no review ran");
   const carried = w.engine.runs({ repo: REPO }).find((r) => r.head === sha("3"));
   assert.deepEqual([carried.status, carried.cost_usd, carried.why?.startsWith("carried: a bare rebase")], ["done", 0, true]);
   assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("3"))), ["findings"], "its findings carried with it");
   // A push on top (GitHub's base sha moved again, the merge base didn't): incremental from the carried head.
-  w.pr(2, sha("4"), { base: sha("d") }); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("4"), { base: sha("d") }); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.deepEqual(w.started.slice(1).map((s) => s.incremental_from), [sha("3")]);
   w.finish(1); await w.tick();
   // Rebased with a change of its own: reviewed whole.
-  w.pr(2, sha("5")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("5")); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.deepEqual(w.started.slice(2).map((s) => [s.head, s.incremental_from]), [[sha("5"), null]]);
   w.finish(2); await w.tick();
   // An answer since that review waits for a mandatory recheck: a bare rebase after it is reviewed, never carried.
   w.later(1000); w.threads.set(2, [{ finding: "f1", comment: 41, replies: [{ id: 70, author: "bob", body: "by design: refunds credit on purpose" }] }]); await w.tick();
   w.patches.set(sha("5"), "five").set(sha("6"), "five"); w.bases.set(sha("6"), sha("p"));
-  w.pr(2, sha("6")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("6")); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.deepEqual(w.started.slice(3).map((s) => [s.head, s.previous.map((f) => f.claim)]), [[sha("6"), ["by design: refunds credit on purpose"]]]);
 });
 
@@ -753,7 +758,7 @@ test("an agent's `fixed: …` closes the finding at once, with no GitHub write; 
   assert.deepEqual(w.replied.map((r) => [r.comment, r.body]), [[41, "fixed: moved the lock into pay.ts (abc1234)"]]);
   await w.tick({ github: false });
   assert.equal(w.replied.length, 1, "posted once");
-  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.deepEqual(w.started[1].previous.map((x) => [x.id, x.claim]).sort(), [["f1", "fixed: moved the lock into pay.ts (abc1234)"], ["n1", "won't fix: style only, left as is"]], "answers go to the next review as claims, checked only for an unsafe fix or reason");
 });
 
@@ -762,7 +767,7 @@ test("a finding open at merge keeps that outcome when a later review of the same
   const w = world();
   await opened(w, 2, sha("2"));
   w.finish(0); await w.tick(); // f1 open; the opening review posts
-  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick(); // a push starts a second, incremental review still running
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick(); // a push starts a second, incremental review still running
   assert.equal(w.started.length, 2);
   w.prs.set(2, { ...w.prs.get(2), open: false, merged: true }); await w.tick(); // merged: f1 is open at merge
   const rows = () => w.db.prepare("SELECT outcome FROM findings WHERE repo = ? AND number = 2 AND id = 'f1' ORDER BY rowid").all(REPO).map((r) => r.outcome);
@@ -860,11 +865,11 @@ test("an answer on a gating finding's thread closes it: fixed, disputed, by desi
   const f = w.db.prepare("SELECT outcome, claim FROM findings WHERE id = 'f1'").get();
   assert.deepEqual({ ...f }, { outcome: "dismissed", claim: "won't fix: the caller holds the lock (pay.ts:10)" });
   // The next head's mandatory recheck reads the claim; found again it stays closed, unless the recheck calls the answer unsafe.
-  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.deepEqual(w.started[1].previous.map((x) => [x.id, x.claim]), [["f1", "won't fix: the caller holds the lock (pay.ts:10)"]]);
   w.finish(1); await w.tick();
   assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass", "reported again, still answered");
-  w.pr(2, sha("4")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("4")); await w.tick(); w.later(5_000 + 1); await w.tick();
   const rows = () => w.db.prepare("SELECT count(*) n FROM findings WHERE id = 'f1'").get().n, before = rows();
   const why = "the lock is not held by the caller: refund() takes it in pay.ts:10";
   w.finish(2, { findings: [], unsafe: [{ id: "f1", why }] }); await w.tick();
@@ -883,14 +888,14 @@ test("a claim reopens only with a reason naming the defect: a bare id or an entr
   await w.tick();
   assert.equal(w.engine.verdict(REPO, 2, sha("2")).verdict, "pass", "the answer closed it");
   // A recheck that only lists the id (or an entry without a why) never reopens it.
-  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
   w.finish(1, { findings: [], unsafe: ["f1"] }); await w.tick();
   assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass", "a bare id is silence");
-  w.pr(2, sha("4")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("4")); await w.tick(); w.later(5_000 + 1); await w.tick();
   w.finish(2, { findings: [], unsafe: [{ id: "f1", why: "   " }, null] }); await w.tick();
   assert.equal(w.engine.verdict(REPO, 2, sha("4")).verdict, "pass", "an entry with no why is silence too");
   // A reason reopens it, and the posted finding's why carries it.
-  w.pr(2, sha("5")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("5")); await w.tick(); w.later(5_000 + 1); await w.tick();
   const why = "the alias resolves to trixie while the image pins bookworm at src/pins.ts:98";
   w.finish(3, { findings: [], unsafe: [{ id: "f1", why, line: 98 }] }); await w.tick();
   assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("5"))), ["findings"], "the reason reopened it");
@@ -901,7 +906,7 @@ test("a claim reopens only with a reason naming the defect: a bare id or an entr
   w.threads.set(2, [{ finding: "f1", comment: 41, replies: [{ id: 50, author: "bob", body: "disputed: debian:stable-slim ships the same suite" }, { id: 51, author: "bob", body: "disputed: the image really pins bookworm" }] }]);
   await w.tick();
   assert.equal(w.engine.verdict(REPO, 2, sha("5")).verdict, "pass", "answered again");
-  w.pr(2, sha("6")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("6")); await w.tick(); w.later(5_000 + 1); await w.tick();
   w.finish(4, { findings: [], unsafe: [{ id: "f1", why, line: 98 }] }); await w.tick();
   assert.equal(w.engine.verdict(REPO, 2, sha("6")).verdict, "pass", "the same reason at the same line never reopens it twice");
 });
@@ -924,34 +929,63 @@ test("a PR open before its repo was gated gets its mandatory review; a fork's au
   assert.deepEqual(codes(f.engine.verdict(REPO, 3, sha("3"))), ["findings"]);
 });
 
-test("the commit status mirrors the verdict per head, written only when it changes and only once decided: nothing while the review runs, failure with findings open, success once clean", async () => {
+test("one final status per commit, written only when its verdict changes: nothing while the review runs, failure with findings open, success once clean, a green taken back while the commit is reviewed again, PRs at one commit sharing it", async () => {
   const w = gatedWorld();
   await opened(w, 2, sha("2"));
   assert.equal(w.statuses.length, 0, "a running review writes no status");
-  const last = () => { const s = w.statuses.at(-1); return [s.head, s.reason, s.important, s.running.length]; };
+  const last = () => { const s = w.statuses.at(-1); return [s.head, s.reason, s.important]; };
   w.finish(0); await w.tick({ github: false });
-  assert.deepEqual(last(), [sha("2"), "findings", 1, 0]);
+  assert.deepEqual(last(), [sha("2"), "findings", 1]);
   const n = w.statuses.length;
-  w.outcomes.set(`s-${n}`, { state: "pending" }); // still settling: its outcome read back names no write
+  w.outcomes.set(`s-${n}`, { state: "pending" });
   await w.tick({ github: false });
   w.outcomes.delete(`s-${n}`);
   await w.tick({ github: false });
   assert.equal(w.statuses.length, n, "nothing changed, nothing written: the pending write settled by its own id");
   w.later(1000); w.say(2, "alice", "aiden review full"); await w.tick();
-  assert.deepEqual([w.statuses.length, last()[1]], [n + 1, "running"], "a head showing a failure gets one pending while it is reviewed again");
+  assert.equal(w.statuses.length, n, "a red stays while the commit is reviewed again: no pending write");
   w.finish(1); await w.tick({ github: false });
-  w.pr(2, sha("3")); await w.tick();
-  assert.equal(w.statuses.length, n + 2, "the push's review waits out its debounce without a status (the new head shows none)");
-  w.later(DEBOUNCE + 1); await w.tick({ github: false });
+  assert.equal(w.statuses.length, n, "the same verdict again writes nothing");
+  w.pr(2, sha("3")); await w.tick(); await w.tick();
+  assert.deepEqual(last(), [sha("3"), "findings", 1], "the PR's open finding fails its new head at once, its review still running");
   w.finish(2, { findings: [], fixed: ["f1"] }); await w.tick({ github: false });
-  assert.deepEqual(last(), [sha("3"), "pass", 0, 0]);
+  assert.deepEqual(last(), [sha("3"), "pass", 0]);
+  // A green commit reviewed again is taken back (pending) until the new verdict, then green again.
+  w.later(1000); w.say(2, "alice", "aiden review full"); await w.tick();
+  assert.deepEqual(last(), [sha("3"), "rechecking", 0]);
+  w.finish(3, NONE); await w.tick({ github: false });
+  assert.deepEqual([w.statuses.length, last()], [n + 4, [sha("3"), "pass", 0]]);
+  // A second PR at the same commit shares its one status: its review holds the green back, its finding turns it red for both.
+  w.later(1000); w.pr(5, sha("3")); await w.tick(); await w.tick();
+  assert.deepEqual(last(), [sha("3"), "rechecking", 0]);
+  w.finish(4); w.outcomes.set("k-5", { state: "posted" }); await w.tick({ github: false });
+  assert.deepEqual([w.statuses.length, last()], [n + 6, [sha("3"), "findings", 1]]);
   // An ungated repo gets no status.
   const plain = world();
   await opened(plain, 4, sha("4"));
   assert.equal(plain.statuses.length, 0);
 });
 
-test("a finding gates only once posted: the merge waits on the first post, a refused one (a rate limit, a restart) is filed again with backoff and holds nothing meanwhile, a rejected one never gates", async () => {
+test("a status write in flight survives a restart: its intent and write id are stored, settled once, never filed twice", async () => {
+  const w = gatedWorld();
+  await opened(w, 2, sha("2"));
+  w.outcomes.set("s-1", { state: "pending" });
+  w.finish(0, NONE); await w.tick({ github: false });
+  assert.deepEqual(w.statuses.map((s) => s.reason), ["pass"]);
+  w.restart();
+  await w.tick(); await w.tick();
+  assert.equal(w.statuses.length, 1, "the write in flight is read back by its id, not filed again");
+  w.outcomes.delete("s-1"); await w.tick(); w.later(60_000); await w.tick();
+  assert.equal(w.statuses.length, 1, "settled: GitHub has it");
+  // A refused write is filed again later; its outcome acknowledges only itself.
+  w.later(1000); w.say(2, "alice", "aiden review full"); await w.tick();
+  w.outcomes.set("s-2", { state: "refused", why: "GitHub 502" }); await w.tick();
+  assert.deepEqual(w.statuses.map((s) => s.reason), ["pass", "rechecking"]);
+  w.later(5 * 60_000 + 1); await w.tick();
+  assert.deepEqual(w.statuses.map((s) => s.reason), ["pass", "rechecking", "rechecking"]);
+});
+
+test("a finding gates only once posted: the merge waits on the post, a refused one (a rate limit, a restart) is filed again with backoff and the head waits meanwhile, a rejected one fails the head as not posted", async () => {
   const w = gatedWorld();
   w.posts.pending = true;
   await opened(w, 2, sha("2"));
@@ -960,7 +994,8 @@ test("a finding gates only once posted: the merge waits on the first post, a ref
   w.outcomes.set("k-1", { state: "refused", why: "write k-1 failed: GitHub 403 rate limit", retry: true });
   await w.tick({ github: false });
   assert.equal(w.engine.runs({ repo: REPO })[0].posted, "retry");
-  assert.equal(w.engine.verdict(REPO, 2, sha("2")).verdict, "pass", "refused once: its findings are pending, never blocking");
+  assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("2"))), ["running"], "filed again: the head waits for its findings to reach GitHub");
+  assert.equal(w.statuses.length, 0, "no green while the review's findings aren't posted");
   w.later(2 * 60_000 + 1); await w.tick({ github: false });
   assert.equal(w.posted.length, 2, "filed again");
   w.outcomes.set("k-2", { state: "refused", why: "write k-2 failed", retry: true });
@@ -971,6 +1006,7 @@ test("a finding gates only once posted: the merge waits on the first post, a ref
   assert.equal(w.posted.length, 3, "and again, until it lands");
   w.outcomes.set("k-3", { state: "posted", comments: [41] }); await w.tick({ github: false });
   assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("2"))), ["findings"], "posted: it gates");
+  assert.deepEqual([w.statuses.at(-1).head, w.statuses.at(-1).reason], [sha("2"), "findings"]);
   const r = gatedWorld();
   r.posts.pending = true;
   await opened(r, 3, sha("3"));
@@ -978,18 +1014,18 @@ test("a finding gates only once posted: the merge waits on the first post, a ref
   r.outcomes.set("k-1", { state: "refused", why: "write k-1 rejected" });
   r.later(5 * 60_000); await r.tick({ github: false }); await r.tick({ github: false });
   assert.deepEqual([r.engine.runs({ repo: REPO })[0].status, r.posted.length], ["failed", 1]);
-  assert.equal(r.engine.verdict(REPO, 3, sha("3")).verdict, "pass", "a finding nobody can see never holds the merge");
+  assert.deepEqual(codes(r.engine.verdict(REPO, 3, sha("3"))), ["not_posted"], "a review that wasn't posted blocks until reviewed again, never its unseen findings");
+  assert.equal(r.statuses.at(-1).reason, "not_posted");
 });
 
 test("on a gated repo, `aiden review stop` (anyone posting as the owner can write it) stops the advice only: mandatory combos still review each push", async () => {
   const w = world({ repos: [{ repo: REPO, on_open: [MUST, CLAUDE], on_push: [MUST_PUSH, CLAUDE] }] });
   await opened(w, 2, sha("2"));
   w.finish(0, NONE); w.finish(1, NONE); await w.tick();
-  w.pr(2, sha("3")); await w.tick();
   w.later(1000); w.say(2, "alice", "aiden review stop"); await w.tick();
-  w.later(DEBOUNCE + 1); await w.tick();
-  assert.deepEqual(w.started.slice(2).map((s) => [s.head, label(s)]), [[sha("3"), "codex/low"]], "the queued mandatory run stays; the advice is dropped");
-  w.pr(2, sha("4")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
+  assert.deepEqual(w.started.slice(2).map((s) => [s.head, label(s)]), [[sha("3"), "codex/low"]], "the mandatory run reviews the push; the advice doesn't");
+  w.pr(2, sha("4")); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.deepEqual(w.started.slice(3).map((s) => [s.head, label(s)]), [[sha("4"), "codex/low"]]);
 });
 
@@ -1011,7 +1047,7 @@ test("an `aiden review` at a head never drops the push reviewers still running t
   await opened(w, 2, sha("2"));
   w.finish(0, NONE); await w.tick();
   w.outcomes.set("k-1", { state: "refused", why: "write k-1 rejected" }); await w.tick({ github: false });
-  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.deepEqual(w.started.slice(1).map(label), ["codex/low"], "a push, not the opening batch again");
   w.later(1000); w.say(2, "alice", "aiden review"); await w.tick();
   w.finish(2, NONE); await w.tick();
@@ -1024,7 +1060,7 @@ test("a combo mandatory at both moments is two reviewers at a head: an `aiden re
   const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST] }] });
   await opened(w, 2, sha("2"));
   w.finish(0, NONE); await w.tick();
-  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
   w.later(1000); w.say(2, "alice", "aiden review"); await w.tick();
   w.finish(2, NONE); await w.tick();
   assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("3"))), ["running"]);
@@ -1038,14 +1074,14 @@ test("a gated repo with no mandatory on_push: a push needs no review of its own,
   const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [] }] });
   await opened(w, 2, sha("2"));
   w.finish(0); await w.tick(); // f1 open, gating
-  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.equal(w.started.length, 1, "no review of the push");
   assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("3"))), ["findings"], "the opening review stands; its open finding still holds the merge");
   w.engine.resolve({ repo: REPO, number: 2, id: "f1", word: "fixed", reason: "moved the lock into pay.ts (abc1234)", by: "agent:engineer" });
   await w.tick();
   assert.equal(w.started.length, 1, "no recheck of the claim");
   assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass");
-  w.pr(2, sha("4")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("4")); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.equal(w.started.length, 1, "a later push runs nothing");
   assert.equal(w.engine.verdict(REPO, 2, sha("4")).verdict, "pass");
   assert.deepEqual([w.statuses.at(-1).head, w.statuses.at(-1).reason], [sha("4"), "pass"]);
@@ -1064,7 +1100,7 @@ test("no mandatory on_push: a mandatory opening run a push superseded is run aga
   assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass");
   w.later(1000); w.say(2, "alice", "aiden review always"); await w.tick();
   const n = w.started.length;
-  w.pr(2, sha("4")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("4")); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.ok(w.started.length > n && w.started.slice(n).every((s) => !s.mandatory), "the push is reviewed, as advice");
   assert.equal(w.engine.verdict(REPO, 2, sha("4")).verdict, "pass");
 });
@@ -1073,12 +1109,12 @@ test("push_rounds 1: a push superseded mid-review isn't a round; after the one p
   const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST_PUSH], push_rounds: 1 }] });
   await opened(w, 2, sha("2"));
   w.finish(0); await w.tick(); // f1 open, gating
-  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
   w.pr(2, sha("4")); await w.tick(); // pushed while the push review of 3 runs
-  w.finish(1, NONE); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.finish(1, NONE); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.deepEqual(w.started.slice(1).map((s) => [s.head, label(s)]), [[sha("3"), "codex/low"], [sha("4"), "codex/low"]], "the superseded review of 3 isn't a round: 4 gets it");
   w.finish(2, { findings: [{ id: "f2", severity: "important", path: "b.ts", line: 1, title: "t2", why: "w", evidence: "e", fix_brief: "b" }] }); await w.tick();
-  w.pr(2, sha("5")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("5")); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.equal(w.started.length, 3, "the cap is reached: 5 gets no push review");
   assert.equal(reasonOf(w.acks.find((a) => a.state === "skipped").why), "push_cap", "the notice carries its fixed reason");
   assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("5"))), ["findings"], "the open findings hold the merge; nothing waits on a review of 5");
@@ -1095,7 +1131,7 @@ test("ship's evidence: a covered head is completed; past the push cap the verdic
   await opened(w, 2, sha("2"));
   w.finish(0, NONE); await w.tick();
   assert.deepEqual(w.engine.evidence(REPO, 2, sha("2")), { reviewed: sha("2"), kind: "completed" });
-  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick();
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
   assert.equal(w.started.length, 1, "no push review past the cap");
   assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass");
   assert.deepEqual(w.engine.evidence(REPO, 2, sha("3")), { reviewed: sha("2"), kind: "exhausted" });
@@ -1143,7 +1179,7 @@ test("one answer per thread: a reason that repeats its word is not doubled, and 
   assert.deepEqual(w.replied.map((r) => [r.comment, r.body]), [[41, "fixed: moved the lock into pay.ts"]]);
 });
 
-test("the change feed drives it: a PR's events read only that PR, a comment is a command, a reply answers its finding, a close settles the findings; a failed read reads the repo whole instead", async () => {
+test("the change feed drives it: a PR's event reconciles its repo from the feed's snapshot (no PR read), a comment is a command, a reply answers its finding, a close settles the findings", async () => {
   const w = gatedWorld();
   // The first look (this process's start) reads the repo whole; from here on only what the feed names is read.
   await w.tick({ github: false });
@@ -1170,22 +1206,19 @@ test("the change feed drives it: a PR's events read only that PR, a comment is a
   ev("issue_comment.created", 2, { id: "comment:900", author: "alice", text: "aiden review", data: { pr: true } });
   await w.tick({ github: false });
   assert.equal(w.started.length, 2, "a comment is handled once");
-  // A read GitHub didn't answer: the repo is read whole instead, so the push is still seen.
+  // A push the feed names: reconciled from the snapshot on that tick.
   w.pr(2, sha("3"));
-  w.readsDown.push(502);
   ev("pull_request.synchronize", 2);
   await w.tick({ github: false });
-  assert.deepEqual(w.readsDown, [], "the PR's own read failed");
-  w.later(DEBOUNCE + 1); await w.tick({ github: false });
   assert.deepEqual(w.started.slice(2).map((s) => s.head), [sha("3")]);
-  // Merged: the close the feed names settles what is still open as open at merge and closes the review task.
+  // Merged: the close the feed names (merged, in its data) settles what is still open as open at merge and closes the review task.
   real.set(2, { ...real.get(2), open: false, merged: true });
-  ev("pull_request.closed", 2);
+  ev("pull_request.closed", 2, { data: { merged: true } });
   await w.tick({ github: false });
   assert.deepEqual(w.closed.map((c) => c.slice(0, 2)), [[REPO, 2]]);
 });
 
-test("a push the feed never delivered: the idle pass reads the live head and runs the push review, so the verdict at the new head passes once posted", async () => {
+test("a push the feed never delivered: the verdict's ask reconciles the repo from the feed's snapshot and runs the push review, so the verdict at the new head passes once posted", async () => {
   const w = gatedWorld();
   await opened(w, 2, sha("2"));
   w.finish(0, NONE); await w.tick();
@@ -1197,19 +1230,19 @@ test("a push the feed never delivered: the idle pass reads the live head and run
   assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("3"))), ["moved"]);
   // The verdict's own ask heals it within a tick, on the live head.
   w.later(1000); await w.tick({ github: false });
-  w.later(DEBOUNCE + 1); await w.tick({ github: false });
+  w.later(5_000 + 1); await w.tick({ github: false });
   assert.deepEqual(w.started.slice(1).map((s) => [s.head, label(s)]), [[sha("3"), "codex/low"]], "the live head's push review, started by the verdict's read");
   assert.deepEqual(w.db.prepare("SELECT head, moment FROM runs WHERE repo = ? AND number = 2 ORDER BY created DESC LIMIT 1").all(REPO).map((r) => [r.head, r.moment]), [[sha("3"), "push"]], "queued as the push trigger, not an opening batch");
   w.finish(1, NONE); w.outcomes.set("k-1", { state: "posted" }); await w.tick({ github: false });
   assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass");
 });
 
-test("a push the feed never delivered reaches the idle pass on its own: one live read per open PR per idle pass, and push_rounds 0 still reviews the opening head only", async () => {
+test("a push whose events were lost reaches the full reconcile on its own (no GitHub read), and push_rounds 0 still reviews the opening head only", async () => {
   const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST_PUSH], push_rounds: 0 }] });
   await opened(w, 2, sha("2"));
   w.finish(0, NONE); await w.tick();
   w.pr(2, sha("3"));
-  // A minute later the idle pass reads the moved head; the tier's no-push-review rule stands: no push run, and the opening review covers the head.
+  // A minute later the full reconcile sees the moved head in the snapshot; the tier's no-push-review rule stands: no push run, and the opening review covers the head.
   w.later(60_000); await w.tick({ github: false });
   assert.equal(w.started.length, 1, "no push review past push_rounds 0");
   assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass", "the opening review stands for the later head, never moved");
@@ -1219,7 +1252,7 @@ test("`aiden review` at a stale stored head reads the live head and reviews that
   const w = gatedWorld();
   await opened(w, 2, sha("2"));
   w.finish(0, NONE); await w.tick();
-  // The head moves with no pull_request event; a writer asks before any idle pass has read it.
+  // The head moves with no pull_request event; a writer asks before any reconcile has seen it.
   w.pr(2, sha("3"));
   w.later(1000);
   w.events.push({ resource: REPO, id: `issue_comment.created:2:${w.now()}`, kind: "issue_comment.created", author: "alice", text: "aiden review", data: { number: 2, pr: true } });
@@ -1229,7 +1262,7 @@ test("`aiden review` at a stale stored head reads the live head and reviews that
   assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass");
 });
 
-test("a non-review command at a stale head reads it only for the push review; a PR closed unseen is closed on the idle pass's read", async () => {
+test("a non-review command at a stale head reads it only for the push review; a PR closed unseen is closed by the reconcile", async () => {
   const w = gatedWorld();
   await opened(w, 2, sha("2"));
   w.finish(0, NONE); await w.tick();
@@ -1238,9 +1271,9 @@ test("a non-review command at a stale head reads it only for the push review; a 
   w.events.push({ resource: REPO, id: `issue_comment.created:2:${w.now()}`, kind: "issue_comment.created", author: "alice", text: "aiden review status", data: { number: 2, pr: true } });
   await w.tick({ github: false });
   w.later(60_000); await w.tick({ github: false });
-  w.later(DEBOUNCE + 1); await w.tick({ github: false });
+  w.later(5_000 + 1); await w.tick({ github: false });
   assert.deepEqual(w.started.slice(1).map((s) => [s.head, label(s)]), [[sha("3"), "codex/low"]], "a status ask doesn't swallow the head's push review");
-  // Closed with its push still unposted, seen no earlier than the idle pass: its findings settle and its review task closes.
+  // Closed with its push still unposted, seen no earlier than the reconcile: its findings settle and its review task closes.
   w.prs.set(2, { ...w.prs.get(2), open: false, merged: false });
   w.later(60_000); await w.tick({ github: false });
   assert.deepEqual(w.closed.map((c) => c.slice(0, 2)), [[REPO, 2]]);

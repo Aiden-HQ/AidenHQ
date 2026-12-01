@@ -8,8 +8,8 @@
 //   INSTANCE_REPO, PRODUCT_REPO
 //   GITHUB_LISTED_REPOS     the listed repos (compile's listed_repos: the Maintainer's and Ship's lists, comma-separated):
 //                           the fleet merges and closes there as in the fleet org
-//   GITHUB_REVIEW_GATED     the repos code review gates (comma-separated; compile derives it): their merges wait for its verdict,
-//                           asked with the module's own token
+//   GITHUB_REVIEW_GATED     the repos code review gates (comma-separated; compile derives it): their merges need its
+//                           `aidenhq/review` status green on the head; its API (the module's own token) gives findings and tier
 // Its loops start here: the change feed (feed.ts: the one timer-driven reader of GitHub, which also schedules the src_github sync
 // and Flow's churn and backfill, and feeds Flow and the release train in-process), the merge queue, the held
 // writes, the release train's kernel-only minute and the reviewed refs' tidying. The PR watch is the
@@ -39,7 +39,7 @@ const { access, app: githubApp, reportNeed, sync, sources, useFeed } = await sta
 const fleetOrg = env.GITHUB_FLEET_ORG ?? "";
 
 const listed = (env.GITHUB_LISTED_REPOS ?? "").split(",").map((r) => r.trim()).filter(Boolean);
-// Code review's verdict for the merge queue and for ship's watch loop (/internal/ship/verdict) alike.
+// Whether code review gates a repo, and its findings and pass for the merge queue and ship's decision (the status is the gate).
 const reviewGate = createReviewGate({ gated: (env.GITHUB_REVIEW_GATED ?? "").split(",").filter(Boolean), url: "http://code-review:8098", key: () => key });
 const handle = createService({
   key, kernelUrl: env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130", cacheDir: env.CACHE_DIR ?? "/cache", tasksDir: env.TASKS_DIR || undefined,
@@ -89,7 +89,7 @@ access.onWrite((method, path, status, body) => void feed.wrote(method, path, sta
 access.withCaller("feed", () => feed.start());
 startTidy({ cacheDir, log });
 const ship = shipRoutes({
-  gh: access.rest, decision: handle.shipDecision, gate: reviewGate, cacheDir, log,
+  gh: access.rest, decision: handle.shipDecision, cacheDir, log,
   // A head's check runs from the feed's snapshot while it is fresh, instead of a second read of the same list.
   checkRuns: (repo, sha) => feed.checkRuns(repo, sha),
   allowed: (repo) => mergeable(repo, fleetOrg, env.PRODUCT_REPO || undefined, listed),

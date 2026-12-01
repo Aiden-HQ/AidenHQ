@@ -16,6 +16,26 @@ Needs the `github` module. Add repos by asking Aiden (the Reviewer Manager chang
 settings. It hears what changes on watched repos from the github module's change feed (within about a minute), so nothing
 polls GitHub.
 
+## The merge gate: `aidenhq/review`
+
+A repo with a mandatory reviewer in any tier is gated: every open, non-draft PR head gets one final commit status
+`aidenhq/review` (success when reviewed or no review is needed; failure with what unblocks it: open findings, a review that
+failed, wasn't posted or hit the spend limit, a backlog PR that needs `aiden review`). Nothing is written while a review runs.
+Ship and the code host's merge queue require it on a gated repo whatever the ruleset says; so that GitHub's own Merge button
+waits too, a repo admin adds it to the default branch's ruleset as a required status check beside `ci-required`, with no
+`integration_id` (the App and the owner both write it) and strict ("branch up to date") off. Design and costs:
+`docs/design/code-review.md` ("The status `aidenhq/review`").
+
+**Retiring a gated repo** (it stops being gated: its mandatory reviewers removed, or the repo unwatched) goes in this order:
+
+1. A repo admin removes `aidenhq/review` from the ruleset's required checks.
+2. Then the repo is ungated in `code_review`. Code review stops writing the status at once; heads keep the last one they got.
+
+In the other order, open PRs without a status wait on GitHub's "Expected" until step 1 is done.
+
+Notes for other installs: the check isn't pinned to one GitHub App (both identities write it); GitHub's merge queue needs a status
+on its own merge-group commits, which code review doesn't write, so keep the merge queue off on a gated repo.
+
 ## What agents get
 
 - The `code_review` connection. Read: `code_review_config`, `code_review_runs`, `code_review_findings`, `code_review_combos`

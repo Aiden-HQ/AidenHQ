@@ -1,7 +1,6 @@
 // What ship's watch loop (modules/ship/service/src/loop.ts) reads and does on GitHub through this service with ship's own module token (the kernel vouches for it, GET /v1/whoami); the owner's sign-in stays here. Every route is ship's alone:
 //   POST /internal/ship/gh       {method, path, body?, deadline?} -> {status, body} | {thrown: {message, cause}}: one background GitHub call from a fixed list (reads, check re-runs, update-branch, closing an abandoned PR, its comment) on a repo the fleet merges in; no merge. Writes go as the actor its row's op picks (client.ts actorFor); REST reads as the App where it can read the repo (readerFor); a head's check-run list (filter=latest) comes from the change feed's snapshot while fresh and holding every run the request's `covers` names. POST /graphql is OPEN_PRS_QUERY with ship's {owner, repo, after}, never a query of ship's, read as the repo's merge actor (merge and repair decisions read mergeStateStatus and code-owner reviewers as GitHub shows them to the merging identity).
 //   POST /internal/ship/sweep    {repo} -> {deleted, kept}: the daily branch sweep (branch-sweep.ts), the only branch delete ship asks for
-//   POST /internal/ship/verdict  {repo, number, head} -> code review's verdict for that head (review-gate.ts; null: not gated)
 //   POST /internal/ship/decision {repo, number, head, pr?, main?} -> a PR's round decision (merges.ts decision); `pr` and `main` are the list read's node and default branch so the PR isn't read again; `stackedOn`: the open PR whose branch is its base
 //   GET  /internal/ship/openers  -> pr-tasks.json: which task opened each PR
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -9,7 +8,6 @@ import { withBranch } from "./branch-lock.ts";
 import { sweep } from "./branch-sweep.ts";
 import { readPrTasks } from "./pr-tasks.ts";
 import { commentsAsk, type CommentsAsk } from "./member-comments.ts";
-import type { ReviewGate } from "./review-gate.ts";
 import type { Op } from "../../connections/github-mcp/src/client.ts";
 
 type Gh = (method: string, path: string, body?: unknown, o?: { background?: boolean; deadline?: number }) => Promise<{ status: number; body: any }>;
@@ -41,7 +39,7 @@ const CALLS: [string, RegExp, ((b: Json) => boolean)?, Op?][] = [
   ["GET", new RegExp(`^/repos/${REPO}/actions/runs/\\d+$`)],
 ];
 /** The loop's one GraphQL read: a repo's open PRs (a page) with checks, and its default branch's. Ship names only the variables, so no other query runs on the owner's sign-in. */
-const ROLLUP = "statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { id databaseId name status conclusion startedAt completedAt checkSuite { workflowRun { databaseId } } } ... on StatusContext { context state createdAt } } } }";
+const ROLLUP = "statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { id databaseId name status conclusion startedAt completedAt checkSuite { workflowRun { databaseId } } } ... on StatusContext { context state description createdAt } } } }";
 export const OPEN_PRS_QUERY = `query($owner: String!, $repo: String!, $after: String, $first: Int!) {
   repository(owner: $owner, name: $repo) {
     defaultBranchRef { name target { oid ... on Commit { ${ROLLUP} } } }
@@ -53,7 +51,7 @@ export const OPEN_PRS_QUERY = `query($owner: String!, $repo: String!, $after: St
 }`;
 
 export function shipRoutes(o: {
-  gh: Gh; decision?: (repo: string, number: number, head: string, view?: { pr: Json; main: { name: string; oid?: string; rollup?: Json }; stackedOn?: number; comments?: CommentsAsk }) => Promise<unknown>; gate: ReviewGate; cacheDir: string;
+  gh: Gh; decision?: (repo: string, number: number, head: string, view?: { pr: Json; main: { name: string; oid?: string; rollup?: Json }; stackedOn?: number; comments?: CommentsAsk }) => Promise<unknown>; cacheDir: string;
   checkRuns?: (repo: string, sha: string) => Json[] | undefined;
   actorFor: (repo: string, op: Op) => Promise<{ rest: Gh; graphql: (query: string, vars: Record<string, unknown>, o?: { background?: boolean }) => Promise<Json>; mutate: (name: "UPDATE_REFS", vars: Record<string, unknown>, o?: { deadline?: number }) => Promise<{ status: number; body: any }> }>;
   log?: (msg: string, f?: Record<string, unknown>) => void;
@@ -147,7 +145,6 @@ export function shipRoutes(o: {
         }
         catch (e) { return send(res, 200, { thrown: { message: String((e as Error).message ?? e).slice(0, 500) } }), true; }
       }
-      if (op === "verdict") return send(res, 200, (await o.gate(String(b.repo), Number(b.number), String(b.head))) ?? null), true;
       if (op === "decision" && o.decision) {
         const repo = String(b.repo);
         if (!o.allowed(repo)) return send(res, 403, { error: `ship may not read ${repo.slice(0, 200)}` }), true;

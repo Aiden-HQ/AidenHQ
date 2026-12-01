@@ -20,7 +20,9 @@ import { decide } from "../../github/service/src/merge-gate.ts";
 // github's pr-tasks.json (opener provenance), read through `openers`.
 const prTasks = (dir) => join(dir, "pr-tasks.json");
 const notePrTask = (dir, url, v) => writeFileSync(prTasks(dir), JSON.stringify({ ...(existsSync(prTasks(dir)) ? JSON.parse(readFileSync(prTasks(dir), "utf8")) : {}), [url.toLowerCase()]: v }));
-/** github's decision from ship's list node (merges.ts decision), every named check required, code review's verdict as given. */
+/** github's decision from ship's list node (merges.ts decision), every named check required; on a gated repo (the review gate answers)
+ * code review's `aidenhq/review` status is required too, standing for what code review would have written for the verdict given:
+ * green on a pass, red on findings, none yet otherwise. */
 const decisionOf = (reviewGate) => async (repo, number, head, { pr, main, stackedOn }) => {
   const rollup = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup;
   const checks = namedChecks(rollup);
@@ -28,8 +30,9 @@ const decisionOf = (reviewGate) => async (repo, number, head, { pr, main, stacke
   const g = reviewGate ? await reviewGate(repo, number, head) : undefined;
   // `requiredChecks` on the node stands in for branch protection: only those names are required (the product requires
   // `ci-required` alone), while every named check is still read from the rollup.
-  const required = pr.requiredChecks ?? checks.map((c) => c.name);
-  const v = decide(data, head, { queue: false, approve: false, verdict: g, required, checks, ...(stackedOn ? { stackedOn } : {}) });
+  const required = [...(pr.requiredChecks ?? checks.map((c) => c.name)), ...(g ? ["aidenhq/review"] : [])];
+  const status = !g ? [] : "pass" in g ? [{ name: "aidenhq/review", kind: "status", ok: true, success: true, pending: false }] : g.findings ? [{ name: "aidenhq/review", kind: "status", ok: false, success: false, pending: false }] : [];
+  const v = decide(data, head, { queue: false, approve: false, required, checks: [...checks, ...status], ...(stackedOn ? { stackedOn } : {}) });
   const red = checks.filter((c) => !c.ok && !c.pending).map((c) => c.name);
   return { ...v, failing: red.filter((n) => required.includes(n)), redChecks: red, dirty: pr.mergeStateStatus === "DIRTY", ...(g && g.findingsKey ? { findingsKey: g.findingsKey } : {}) };
 };

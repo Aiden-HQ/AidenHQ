@@ -122,39 +122,33 @@ export const ReplyArgsSchema = z.object({
 });
 export type ReplyArgs = z.infer<typeof ReplyArgsSchema>;
 
-/** The commit status code review mirrors its merge verdict to (computed per PR head from /v1/verdict). */
+/** The commit status code review writes, one final verdict per commit: a required check on a gated repo (docs/design/code-review.md). */
 export const STATUS_CONTEXT = "aidenhq/review";
-/** Verdict codes (code-review engine.ts) and their commit state; "failed" is a pass whose mandatory review failed past its retries. */
-export const STATUS_STATE = { pass: "success", ungated: "success", queued: "pending", running: "pending", not_started: "pending", backlog: "pending", moved: "pending", spend_limit: "pending", findings: "failure", failed: "success", incomplete: "failure", not_reviewed: "failure", config: "failure" } as const;
+/** Final verdict reasons (code-review engine.ts finalOf) and their commit state. `rechecking` only takes back a green whose verdict is no longer final. */
+export const STATUS_STATE = { pass: "success", not_required: "success", findings: "failure", failed: "failure", not_posted: "failure", spend_limit: "failure", not_reviewed: "failure", backlog: "failure", rechecking: "pending" } as const;
 export const StatusArgsSchema = z.object({
   repo: z.string().regex(new RegExp(`^${NAME}/${NAME}$`)),
   pr: z.number().int().min(1),
   head: z.string().regex(SHA),
   reason: z.enum(Object.keys(STATUS_STATE) as [keyof typeof STATUS_STATE, ...(keyof typeof STATUS_STATE)[]]),
   important: z.number().int().min(0).max(9999),
-  running: z.array(z.object({ model: MODEL, effort: EFFORT })).max(8).default([]),
   /** A mandatory review at this head covered only part of it: said, never waited on. */
   partial: z.boolean().optional(),
 });
 export type StatusArgs = z.infer<typeof StatusArgsSchema>;
-/** State and description (GitHub caps it at 140 characters) in fixed words. */
+/** State and description (GitHub caps it at 140 characters) in fixed words: a failure says what unblocks it. */
 export function renderStatus(a: StatusArgs): { state: "pending" | "failure" | "success"; description: string } {
   const open = a.important ? `${a.important} important finding${a.important === 1 ? "" : "s"} open` : "";
-  const who = a.running.map((r) => `${modelName(r.model)} (${r.effort})`).join(", ");
   const text: Record<StatusArgs["reason"], string> = {
     pass: "Reviewed: no important finding open",
-    ungated: "Code review no longer gates this repository",
-    queued: `Review queued${who ? `: ${who}` : ""}`,
-    running: `Reviewing${who ? ` with ${who}` : ""}`,
-    not_started: "Review starting",
-    backlog: `Not reviewed: comment "aiden review" to start one`,
-    moved: "A newer commit is being reviewed",
-    spend_limit: "Review waiting: the install's spend limit was reached",
+    not_required: "No review needed for this change",
     findings: `${open}: fix and push, or answer on its thread (fixed / disputed …)`,
-    failed: `Not reviewed: the review failed past its retries, so it doesn't block. Comment "aiden review" to run it again`,
-    incomplete: `Partial review: comment "aiden review full"`,
+    failed: `Not reviewed: the review failed past its retries. Comment "aiden review" to run it again`,
+    not_posted: `Not reviewed: the review couldn't be posted. Comment "aiden review" to run it again`,
+    spend_limit: `Not reviewed: the install's spend limit was reached. Raise it in Settings, then comment "aiden review"`,
     not_reviewed: `Not reviewed: comment "aiden review"`,
-    config: "The code review setting has errors",
+    backlog: `Not reviewed: open before code review watched the repo. Comment "aiden review" to start one`,
+    rechecking: "Being reviewed again",
   };
   const t = text[a.reason];
   const d = [open && a.reason !== "findings" ? `${t} · ${open}` : t, ...(a.partial ? ["partial coverage"] : [])].join(" · ");

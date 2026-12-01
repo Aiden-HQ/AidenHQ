@@ -441,7 +441,10 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
         const did = await wake("fix_review", [
           open.length && !f.findingsKey && v.why !== "changes are requested on it"
             ? `${pr.url}: members have open review comments at head ${pr.head}. Verify each as the \`ship\` skill says: fix the real ones in one commit, decline the rest with evidence.`
-            : `${pr.url}: code review has open important findings (or changes requested) at head ${pr.head}. Verify each as the \`ship\` skill says: fix the real ones in one commit, decline the rest with evidence through code_review_resolve.`,
+            // A red review with no open findings is one that couldn't run or wasn't posted (the status's words are GitHub's text: never passed on).
+            : !f.findingsKey && v.why?.startsWith("code review: ")
+              ? `${pr.url}: code review's required check \`aidenhq/review\` is red at head ${pr.head} with no finding open: its review failed, wasn't posted or was skipped. \`gh pr checks\` shows why; then comment \`aiden review\` on the pull request to run it again, or fix what stopped it (the install's spend limit is the owner's).`
+              : `${pr.url}: code review has open important findings (or changes requested) at head ${pr.head}. Verify each as the \`ship\` skill says: fix the real ones in one commit, decline the rest with evidence through code_review_resolve.`,
           // Authors and places only (a path is the PR's own text: bounded to plain path characters): the comments' own text is untrusted
           // and the wake keeps 2,000 characters.
           threads.length ? `Open review threads (read them with github_pr_threads): ${threads.slice(0, 8).map((t) => `${(t.path ?? "?").replace(/[^\w./@+-]/g, "?").slice(0, 80)}:${t.line ?? "?"} by ${t.author.replace(/[^\w-]/g, "?").slice(0, 40)}`).join("; ")}${threads.length > 8 ? `; and ${threads.length - 8} more` : ""}.` : "",
@@ -464,7 +467,8 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
           if (/^ship-head-moved/.test(text)) return "nothing";
           // Ended by a pause or a stop (the adoption moved on): filed again now that it is worked again. Anything else didn't land:
           // the PR holds (its owner told, the outcome on the record), never filed again at this head; a new head resumes it.
-          if (!/adoption ended or moved on|^ship-generation|ship-tier-pending/.test(text)) return hold(`ship's merge at \`${pr.head.slice(0, 12)}\` ended ${String(r.state)}; its outcome is on record ${a!.merge.record}`, HOLD.failed);
+          // A merge that ended on a red review is filed again once the review at this head is green (`aiden review` needs no push).
+          if (!/adoption ended or moved on|^ship-generation|ship-tier-pending|code review: /.test(text)) return hold(`ship's merge at \`${pr.head.slice(0, 12)}\` ended ${String(r.state)}; its outcome is on record ${a!.merge.record}`, HOLD.failed);
         }
         const attempt = a!.merge?.head === pr.head ? a!.merge.attempt + 1 : 1;
         const holder = a!.task || a!.holder ? undefined : await recordTask(d.kernel, pr, a!);

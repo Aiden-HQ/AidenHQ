@@ -134,7 +134,7 @@ export type Ack = {
   counts?: { important: number; nit: number; pre_existing: number; cost_usd: number; /** the run covered only part of the head (its review says so) */ partial?: true };
   review?: string;
 };
-export type Status = { repo: string; number: number; head: string; reason: string; important: number; running: { model: string; effort: string }[]; partial?: true };
+export type Status = { repo: string; number: number; head: string; reason: string; important: number; partial?: true };
 export type PostNeed = { cause: string; org?: string; url?: string; scope?: string };
 export type Unsafe = { id: string; why: string; line?: number };
 
@@ -154,8 +154,8 @@ export interface Poster {
    * review posted on this PR (its threads are the ones Aiden may resolve). */
   post(p: { run: string; target: { repo: string; number: number; head: string; once?: boolean }; review: Review; previous: Review | null; gated: boolean; own?: number[]; ack?: number;
     tier?: { tier: string; why: string }; first?: boolean }): Promise<Posted>;
-  /** The commit status aidenhq/review on a gated repo's PR head: its merge verdict's reason, the open important findings and the
-   * mandatory reviewers still queued or running (a Tier 0 write: fixed words). */
+  /** The commit status aidenhq/review on a gated repo's PR head: its final verdict's reason and the open important findings (a Tier 0
+   * write: fixed words). */
   status(s: Status): Promise<Posted>;
   ack(a: Ack & { ack?: number }): Promise<Posted | undefined>;
   reply(p: { repo: string; number: number; head: string; comment: number; body: string }): Promise<Posted>;
