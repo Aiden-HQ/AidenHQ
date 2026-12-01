@@ -3,7 +3,7 @@
 ## What it does
 
 Looks after the GitHub repos you list in `maintainer_repos`. It validates each issue labelled for a fix (default
-`agent-fix`), hands the fix to an engineer and sees it through to a merged PR that closes the issue. Per repo it can also hold back every issue that asks for new or changed behaviour (features, and "bugs" whose fix would change a design choice, default or policy) under `needs-decision`, and carry out a trusted collaborator's answer: the `agent-build` label, or a comment (build it, a variant, a setting toggle, close it as by design, or a question back). Issues only: pull requests
+`agent-fix`), hands the fix to an engineer and sees it through to a merged PR that closes the issue. Every issue whose change would alter a design choice, default or policy (even one filed as a bug) waits under `needs-decision` on any repo with `fixes` on, as do new-feature requests where `features` is on (off: a comment saying where they belong); it carries out a trusted collaborator's answer: the `agent-build` label, or a comment (build it, a variant, a setting toggle, close it as by design, or a question back). Issues only: pull requests
 (Dependabot updates, quiet contributor PRs) are Ship's, set per repo on the Ship page. `maintainer_repos` is the Maintainer's own list: adding or removing a repo here never touches Ship's or code
 review's. While the module is on, its repos are also listed repos (compile's `listed_repos`), where the fleet's work may merge and
 close.

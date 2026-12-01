@@ -267,10 +267,15 @@ test("a trusted collaborator's comment on a needs-decision issue files one decis
   w.log.push(ev(9, "issues.labeled", { number: 6, label: "agent-fix" }), ev(10, "issues.labeled", { number: 6, label: "agent-build" }));
   await w.look();
   assert.deepEqual(w.fired, [[6, "fix"], [6, "build"]], "a build approved after the issue's fix run still files");
-  const off = world({ ones: { "6:needs-decision": issue(6) }, comments: { 101: { trusted: true } } });
+  const fixesOnly = world({ ones: { "6:needs-decision": issue(6) }, comments: { 101: { trusted: true } } });
+  await fixesOnly.look();
+  fixesOnly.log.push(ev(1, "issues.labeled", { number: 6, label: "needs-decision" }), said(2, 6, 101, "owner"));
+  assert.equal(await fixesOnly.look(), 1, "fixes on, features off: a behaviour change still waits on a decision, and the answer acts");
+  assert.deepEqual(fixesOnly.decided, [[6, 101]]);
+  const off = world({ repos: [repo({ fixes: false })], ones: { "6:needs-decision": issue(6) }, comments: { 101: { trusted: true } } });
   await off.look();
   off.log.push(ev(1, "issues.labeled", { number: 6, label: "needs-decision" }), said(2, 6, 101, "owner"));
-  assert.equal(await off.look(), 0, "features off: no decisions are read");
+  assert.equal(await off.look(), 0, "fixes and features off: no decisions are read");
   assert.equal(off.decided, undefined);
 });
 
@@ -297,14 +302,14 @@ test("a comment on an issue whose needs-decision label could not be read is stil
   assert.deepEqual(w.state().repos[R.toLowerCase()].decisions ?? [], [], "an unread label is never a trusted decision issue");
 });
 
-test("agent-build and needs-decision need features on; a trusted needs-decision joins the valid reports", async () => {
+test("agent-build and needs-decision need fixes or features on; a trusted needs-decision joins the valid reports", async () => {
   const w = world({ repos: [repo({ features: true, triage: "new+backlog" })], ones: { "5:agent-build": issue(5), "6:needs-decision": issue(6) } });
   await w.look();
   w.log.push(ev(1, "issues.labeled", { number: 5, label: "agent-build" }), ev(2, "issues.labeled", { number: 6, label: "needs-decision" }));
   assert.equal(await w.look(), 1);
   assert.deepEqual(w.fired, [[5, "build"]]);
   assert.deepEqual(w.state().repos[R.toLowerCase()].decisions, [6]);
-  const off = world({ ones: { "5:agent-build": issue(5) } });
+  const off = world({ repos: [repo({ fixes: false })], ones: { "5:agent-build": issue(5) } });
   await off.look();
   off.log.push(ev(1, "issues.labeled", { number: 5, label: "agent-build" }));
   assert.equal(await off.look(), 0);
@@ -558,7 +563,7 @@ test("new-issue triage follows the repo's triage setting alone, and with `new` a
   assert.deepEqual(w.state().repos[R.toLowerCase()].held, [], "with the backlog on, the daily run has an issue held over a day");
 });
 
-test("a long silence bootstraps again, an old mixed-case state is kept, features off clears the valid reports, and an author's held issues are released oldest first", async () => {
+test("a long silence bootstraps again, an old mixed-case state is kept, fixes and features off clear the valid reports, and an author's held issues are released oldest first", async () => {
   const w = world({ repos: [repo({ features: true })], bootstrap: { repos: [{ repo: R, issues: [], builds: [], decisions: [4] }] } });
   await w.look();
   assert.deepEqual(w.state().repos[R.toLowerCase()].decisions, [4]);
@@ -568,9 +573,9 @@ test("a long silence bootstraps again, an old mixed-case state is kept, features
   await w.look();
   assert.equal(w.boots, 2, "silent for hours: read afresh");
   assert.deepEqual(Object.keys(w.state().repos), [R.toLowerCase()], "the mixed-case key is normalised, not dropped");
-  w.repos = [repo()];
+  w.repos = [repo({ fixes: false })];
   await w.look();
-  assert.deepEqual(w.state().repos[R.toLowerCase()].decisions, [], "features off: no feature exemptions");
+  assert.deepEqual(w.state().repos[R.toLowerCase()].decisions, [], "fixes and features off: no decision exemptions");
   const t = world();
   await t.look();
   const o = (seq, n) => ev(seq, "issues.opened", { number: n, author_kind: "outside", created_at: new Date().toISOString() }, { author: "ada", labels: [] });
