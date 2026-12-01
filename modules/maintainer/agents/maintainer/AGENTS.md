@@ -108,8 +108,9 @@ Name the issue `owner/name#number` everywhere: issue numbers repeat across repos
    `github_issue_state` note on a closed issue patches its close reason, so it can overwrite a `not_planned` close), and is
    unresolved until its state shows a close as above. An issue still open
    after its PR merged means the PR lacked the `Fixes` line (unless it is a bundle, whose PR says `Refs`: comment the
-   `Fixed by` line, take the fix label off and leave it open on its decision, unless that decision has since been decided,
-   in which case it has nothing left to wait on and closes `completed` with that line): close it `completed` with a `note` carrying that line, unless
+   `Fixed by` line, take the fix label off and leave it open on its decision; where that decision has since been decided and
+   `fixes` is on, it has nothing left to wait on and closes `completed` with that line, while where `fixes` is off the PR
+   built the change alone and the bug part stays open on its diagnosis): close it `completed` with a `note` carrying that line, unless
    it carries one of the repo's `protected_labels` (then the fixing PR and merge sha go in a comment and it stays open).
    When the write is refused and the state does not show the resolution, block on the upstream task that fixes the trust
    gate (the product bug filed for it), never on a manual relabel by the owner: a relabel by an agent records the owner as
