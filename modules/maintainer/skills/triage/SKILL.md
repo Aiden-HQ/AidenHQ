@@ -1,6 +1,6 @@
 ---
 name: triage
-description: "Judges one issue's impact against what its fix would cost to maintain, then gives one verdict (label for a fix, ask, comment, or the repo's action for a duplicate, invalid or already-fixed report). Use for each new issue and for the unlabelled backlog on a maintained repo."
+description: "Judges one issue's impact against what its fix would cost to maintain, and whether it is a bug to fix or a behaviour change that waits for a decision, then gives one verdict (fix label, needs-decision, ask, comment, or the repo's action for a duplicate, invalid or already-fixed report). Use for each new or labelled issue and for the unlabelled backlog on a maintained repo."
 ---
 
 # Triaging an issue
@@ -29,6 +29,37 @@ An issue carrying one of the repo's `protected_labels` stays open: under `close`
 - **The fix is ours to choose.** The reporter's patch is a claim about the cause. Read the code, pick the best fix
   yourself, and state the requirement as the behaviour the product should have.
 
+## Fix it, or wait for a decision
+
+Judge what the change does, whatever the issue calls itself. Fixed without a person (the fix label):
+- a real bug: the product fails to do what it is evidently meant to do (a crash, an error, stuck work, wrong or lost data, a
+  race, a leak, a security hole);
+- clearer error and diagnostic text;
+- a tool or grant an agent needs for its own job (for example, its own skill tells it to use the tool);
+- an additive connector ability: a tool gains paging, a field, DM posting, recurrence;
+- a minor, clearly needed visible fix with no downside.
+
+Everything else waits for a decision by the repo's trusted collaborators:
+- a change to an intentional design choice, default or policy (who may do what, gates, review and approval policy, alerts,
+  limits, retention), even when the reporter calls it a bug. A request to change an intended default is at most a proposal
+  for a setting toggle, and that waits too;
+- a change with wider impact or a design or UX trade-off: a redesign, a new banner or flow, removing a feature, consent or
+  security posture (new OAuth scopes, open ports);
+- new behaviour (a feature request).
+
+When two fixes both restore the intended behaviour, brief the one that changes the least behaviour. A fix that only works by
+changing a design choice is a decision.
+
+**A bundle** (a real bug plus a behaviour change in one issue): the bug part is fixed and the behaviour part waits. The issue
+carries both labels, the fix brief names the bug part only and asks the PR to reference the issue with `Refs <owner>/<repo>#<n>`
+(no `Fixes` line), and after its merge the fix label comes off with the `Fixed by` line in a comment, leaving the issue open on
+the decision alone.
+
+**The decision verdict.** Where `features` is on: add `needs-decision` and one comment of a few lines: the decision needed,
+the options with their trade-off, your recommendation first, and how to answer (a trusted collaborator adds `agent-build` to
+build it as written, or comments what to do). Where `features` is off: the same comment, and the issue stays open and
+unlabelled for the repo's maintainers.
+
 ## Check, then decide
 
 0. A security report (a vulnerability, a leaked credential) goes to the security agent (`security-watch`): no label and no detail in the public
@@ -40,11 +71,12 @@ An issue carrying one of the repo's `protected_labels` stays open: under `close`
    any age, takes its `fixed` action as the skill `resolved-check` says; an open PR whose body carries `Fixes <owner>/<repo>#<n>`
    is the fix in progress, so the issue stays unlabelled and the run follows that PR.
 3. Give one verdict:
-   - **High impact, low cost:** where `fixes` is on, add the repo's fix label and one comment naming the code path; the label
-     files the fix. Where `fixes` is off, the label files nothing (the watcher ignores it), so the whole verdict is one comment
-     with the diagnosis and the fix, the issue left unlabelled and open.
-   - **High impact, high cost:** comment with the fix you recommend, why, and the alternatives you ruled out, and leave it
-     unlabelled until the handbook's `owner-decision` path settles it; the fix label follows when the answer is a fix.
+   - **A behaviour change** (by "Fix it, or wait for a decision"): the decision verdict.
+   - **A bug, high impact, low cost:** where `fixes` is on, add the repo's fix label and one comment naming the code path; the
+     label files the fix. Where `fixes` is off, the label files nothing (the watcher ignores it), so the whole verdict is one
+     comment with the diagnosis and the fix, the issue left unlabelled and open.
+   - **A bug, high impact, high cost** (the fix adds lasting weight or a trade-off): the decision verdict, with the fix you
+     recommend, why, and the alternatives you ruled out.
    - **Not a bug or a request** (a question, a usage problem, a claim the code disproves): the repo's `invalid` action.
    - **Low impact, or a defect that belongs to an upstream project or another owner:** a short comment saying why (or where
      it belongs); it stays open for the owner and for new evidence.
@@ -68,4 +100,4 @@ follows it.
 The comment is complete on its own. Where it needs something from the reporter (which issue a page belongs to, a version, a
 log line), it names exactly what to add and where, so the reporter can give it by editing the issue or replying, and the next
 maintainer who reads the reply acts on it. "What happens next" is a change the issue itself will show: a label, a linked PR,
-the issue staying open for the owner.
+the issue staying open for a maintainer's decision.

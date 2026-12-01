@@ -392,6 +392,15 @@ function buildServer(caller?: Caller): McpServer {
     run("github_label_events", (a: { repo: string; number: number; label?: string }) => maintainer.labelEvents(a.repo, a.number, a.label)),
   );
   server.registerTool(
+    "github_decision_comment",
+    {
+      description: `One comment on a maintained repo's needs-decision issue, read now: \`trusted\` is true only when a collaborator with one of the repo's trusted roles wrote it (no App, bot or AidenHQ footer) after the trusted needs-decision label, the issue unedited since and the comment edited by no one outside those roles. A trusted one returns its current text, the scope that collaborator approved; otherwise \`reason\` says why it doesn't count.`,
+      inputSchema: { repo: appRepo, number: appIssue, comment: z.number().int().min(1).describe("the comment's id (from the task, or the number after #issuecomment- in its URL)") },
+      annotations: ro,
+    },
+    run("github_decision_comment", (a: { repo: string; number: number; comment: number }) => maintainer.decisionComment(a.repo, a.number, a.comment)),
+  );
+  server.registerTool(
     "github_repo_tree",
     {
       description: `A maintained repo's file list at a ref (recursive trees API), capped in entries and depth; \`truncated\` says whether the cap cut it.`,
@@ -412,7 +421,7 @@ function buildServer(caller?: Caller): McpServer {
   server.registerTool(
     "github_issue_label",
     {
-      description: `Add or remove ${repoLabel}, feature-request, or a verdict label (duplicate, invalid, fixed) on a maintained repo's issue, and no other label (agent-build is the owner's label and is refused). Refused when the issue's current label is untrusted.`,
+      description: `Add or remove ${repoLabel}, needs-decision, or a verdict label (duplicate, invalid, fixed) on a maintained repo's issue, and no other label (agent-build is the owner's label and is refused). Refused when the issue's current label is untrusted.`,
       inputSchema: { repo: appRepo, number: appIssue, action: z.enum(["add", "remove"]), label: z.string().min(1).max(100).optional() },
       annotations: write,
     },
@@ -596,8 +605,9 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
   }
   // The Maintainer's watcher (the maintainer module's service, authenticated as that module): `/internal/maintainer/issues` is its
   // bootstrap, each maintained repo's open labelled issues with their trust verdict; `/internal/maintainer/issue?repo=&number=&label=`
-  // is one issue's trust read after a change-feed event named its label. Read-only, no model call.
-  if (url.pathname === "/internal/maintainer/issues" || url.pathname === "/internal/maintainer/issue") {
+  // is one issue's trust read after a change-feed event named its label; `/internal/maintainer/comment?repo=&number=&comment=` is one
+  // comment's trust read on a needs-decision issue. Read-only, no model call.
+  if (url.pathname === "/internal/maintainer/issues" || url.pathname === "/internal/maintainer/issue" || url.pathname === "/internal/maintainer/comment") {
     { const ok = await isModule(kernelUrl, String(req.headers.authorization ?? ""), "maintainer"); if (!ok) return void res.writeHead(ok === undefined ? 503 : 401).end(); }
     if (req.method !== "GET") return void res.writeHead(405).end();
     try {
@@ -606,7 +616,9 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
       else {
         const number = Number(url.searchParams.get("number"));
         if (!Number.isInteger(number) || number < 1) throw new GitHubRefused("number must be an issue number");
-        out = await maintainer.oneIssue(url.searchParams.get("repo") ?? undefined, number, url.searchParams.get("label") || undefined);
+        const comment = Number(url.searchParams.get("comment"));
+        if (url.pathname === "/internal/maintainer/comment" && (!Number.isInteger(comment) || comment < 1)) throw new GitHubRefused("comment must be a comment id");
+        out = url.pathname === "/internal/maintainer/comment" ? await maintainer.decisionComment(url.searchParams.get("repo") ?? undefined, number, comment) : await maintainer.oneIssue(url.searchParams.get("repo") ?? undefined, number, url.searchParams.get("label") || undefined);
       }
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(out));
     } catch (err) {

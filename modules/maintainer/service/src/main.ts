@@ -8,7 +8,7 @@ import { factEmitter, kernelClient } from "@aidenhq/sdk/kernel-client";
 import { configTools } from "./config-tool.ts";
 import { createMcp, pageHtml, serveMcp } from "@aidenhq/sdk/module-mcp";
 import { parseRepos } from "@aidenhq/sdk/maintained-repos";
-import { maintainerFeed, maintainerReads, maintainerTriageWake, maintainerWake, startMaintainer } from "./watcher.ts";
+import { maintainerDecisionWake, maintainerFeed, maintainerReads, maintainerTriageWake, maintainerWake, startMaintainer } from "./watcher.ts";
 
 const stateFile = process.env.MAINTAINER_STATE_FILE ?? "/data/state.json";
 const state = (() => {
@@ -36,7 +36,7 @@ const emitter = () => {
 };
 
 startMaintainer({
-  wiring: () => { const [fire, reads, feed, triage] = [maintainerWake(), maintainerReads(), maintainerFeed(), maintainerTriageWake()]; return fire && reads && feed && triage ? { fire, ...reads, feed, triage, repos: () => parseRepos(process.env.MAINTAINER_REPOS ?? ""), emit: (f) => emitter()?.emit(f) } : undefined; },
+  wiring: () => { const [fire, reads, feed, triage, decide] = [maintainerWake(), maintainerReads(), maintainerFeed(), maintainerTriageWake(), maintainerDecisionWake()]; return fire && reads && feed && triage && decide ? { fire, ...reads, feed, triage, decide, repos: () => parseRepos(process.env.MAINTAINER_REPOS ?? ""), emit: (f) => emitter()?.emit(f) } : undefined; },
   store, log,
 });
 
