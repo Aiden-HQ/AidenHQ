@@ -132,7 +132,7 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
         "Upload a file's bytes to My Drive (or `parent_id`) as you: `name`, `content` (base64 of the bytes), `mime_type` (the source type). convert (default true) has Google's importer make a native Doc, so revision marks survive only as far as it keeps them; false keeps the source type. Answers id, name, url. Reviewed first.",
       inputSchema: {
         name: z.string().min(1).max(500),
-        content: base64.describe(`Base64 of the file's bytes (standard alphabet, padded; at most ${DRIVE_CREATE_MAX_BYTES.toLocaleString("en-US")} bytes decoded)`),
+        content: base64.describe(`Base64 of the file's bytes (standard alphabet, padded; at most ${DRIVE_CREATE_MAX_BYTES} bytes decoded)`),
         mime_type: z.string().min(3).max(255).describe("The source MIME type, e.g. application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
         convert: z.boolean().default(true).describe("true: Google's importer converts it to a native Google Doc (default); false: keep the source type as a Drive file"),
         parent_id: z.string().min(1).max(200).optional().describe("A Drive folder id to create the file in; default My Drive"),
