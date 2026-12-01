@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A stand-in `codex app-server`: a thread (the resumed one when asked; "gone" has no rollout), each turn a command then an answer
 // echoing its input and any steers, with a cumulative token count. FAKE_TURN_MS: how long a turn runs; FAKE_NO_STEER: refuse
-// steers; FAKE_CODEX_LOG: the argv and each request, one JSON line each.
+// steers; FAKE_STEER_UNREAD: accept steers but never read them; FAKE_CODEX_LOG: the argv and each request, one JSON line each.
 import { appendFileSync } from "node:fs";
 const log = (v) => process.env.FAKE_CODEX_LOG && appendFileSync(process.env.FAKE_CODEX_LOG, `${JSON.stringify(v)}\n`);
 log({ argv: process.argv.slice(2) });
@@ -41,13 +41,16 @@ process.stdin.on("data", (d) => {
       turn = { id: `turn-${++n}`, said: [words(m.params.input)] };
       ok({ turn: { id: turn.id, status: "inProgress" } });
       note("turn/started", { threadId: thread, turn: { id: turn.id, status: "inProgress" } });
+      note("item/started", { threadId: thread, turnId: turn.id, item: { type: "userMessage", id: `u${n}`, content: m.params.input } });
       note("item/started", { threadId: thread, turnId: turn.id, item: { type: "commandExecution", id: `c${n}`, command: "make test" } });
       const t = turn;
       setTimeout(() => turn === t && finish("completed"), Number(process.env.FAKE_TURN_MS ?? 800));
     } else if (m.method === "turn/steer") {
       if (!turn || turn.id !== m.params.expectedTurnId || process.env.FAKE_NO_STEER) { no("no active turn to steer"); continue; }
-      turn.said.push(`steer: ${words(m.params.input)}`);
       ok({ turnId: turn.id });
+      if (process.env.FAKE_STEER_UNREAD) continue;
+      turn.said.push(`steer: ${words(m.params.input)}`);
+      note("item/started", { threadId: thread, turnId: turn.id, item: { type: "userMessage", id: `s${n}`, content: m.params.input } });
     } else if (m.method === "turn/interrupt") { ok({}); if (turn) finish("interrupted"); }
     else no(`unknown method ${m.method}`);
   }

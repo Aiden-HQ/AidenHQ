@@ -15,10 +15,11 @@ const spec = io.spec;
 const { argv, env } = codexCommand(spec);
 const ev = codexEvents(spec, io.emit);
 
-// Comments codex hasn't taken yet; dispatch counts a comment delivered once it is in the inbox, so they are kept on disk.
-const queue: string[] = [];
+// Comments codex hasn't read yet, kept on disk: dispatch counts a comment delivered once it is in the inbox. `steered`: accepted by
+// turn/steer but not yet read (its user message not seen), which an interrupted turn drops.
+const queue: string[] = [], steered: string[] = [];
 const pendingFile = env.CODEX_HOME ? join(env.CODEX_HOME, "pending.json") : "";
-const save = () => { if (pendingFile) writeFileSync(`${pendingFile}.tmp`, JSON.stringify(queue)), renameSync(`${pendingFile}.tmp`, pendingFile); };
+const save = () => { if (pendingFile) writeFileSync(`${pendingFile}.tmp`, JSON.stringify([...steered, ...queue])), renameSync(`${pendingFile}.tmp`, pendingFile); };
 try { queue.push(...(JSON.parse(readFileSync(pendingFile, "utf8")) as string[]).filter((t) => typeof t === "string")); } catch {}
 const keepUnread = () => { try { for (const c of io.drain()) queue.push(c.text); save(); } catch {} };
 
@@ -30,7 +31,8 @@ const [cmd = "", ...args] = argv;
 const child = spawn(cmd, args, { env, stdio: ["pipe", "pipe", "inherit"] });
 process.on("exit", () => child.kill("SIGKILL"));
 child.on("error", (e: NodeJS.ErrnoException) => { io.emit({ t: "final", text: `The job couldn't start: couldn't start ${cmd}: ${e.code ?? e.message}.` }); end(127); });
-child.on("exit", (code, signal) => fail(`codex app-server exited (${code ?? signal})`));
+// The kernel signals the whole group: app-server ending on that SIGTERM first is the same stop.
+child.on("exit", (code, signal) => (signal === "SIGTERM" ? void stop() : fail(`codex app-server exited (${code ?? signal})`)));
 child.stdin.on("error", () => {});
 
 let seq = 0;
@@ -60,6 +62,7 @@ child.stdout.on("data", (d: string) => {
       else c?.ok(m.result);
     } else {
       ev.take(m);
+      if (m.method === "item/started" && m.params?.item?.type === "userMessage") read(m.params.item.content);
       if (m.method === "turn/started" && active) turnId ||= String(m.params?.turn?.id ?? "");
       if (m.method === "turn/completed" && active && m.params?.turn?.id === turnId) { const t = m.params.turn; serial(() => ended(t)); }
     }
@@ -84,6 +87,16 @@ async function startTurn(texts: string[], comments: number) {
   if (comments) ev.read(comments);
 }
 
+// A steered comment is read once its user message starts.
+function read(content: unknown) {
+  let n = 0;
+  for (const c of Array.isArray(content) ? content : []) {
+    const i = typeof c?.text === "string" ? steered.indexOf(c.text) : -1;
+    if (i >= 0) steered.splice(i, 1), n++;
+  }
+  if (n) save(), ev.read(n);
+}
+
 // A comment that arrives while a turn runs goes in as a steer, all waiting ones at once; one codex refuses (the turn just ended,
 // or can't be steered) waits for the next turn.
 async function steer() {
@@ -92,9 +105,8 @@ async function steer() {
   try {
     await call("turn/steer", { threadId: thread, expectedTurnId: turnId, input: queue.slice(0, n).map(text) });
   } catch { return; }
-  queue.splice(0, n);
+  steered.push(...queue.splice(0, n));
   save();
-  ev.read(n);
 }
 
 async function ended(turn: { status?: string; error?: { message?: string } | null }) {
@@ -109,6 +121,8 @@ async function ended(turn: { status?: string; error?: { message?: string } | nul
     else console.error(`codex failed: ${why}`);
     end(1);
   }
+  // A steer the turn ended without reading goes in the next turn.
+  queue.unshift(...steered.splice(0));
   for (const c of io.drain()) queue.push(c.text);
   if (!queue.length) {
     if (said) io.emit({ t: "final", text: said });
@@ -121,16 +135,17 @@ async function ended(turn: { status?: string; error?: { message?: string } | nul
   await steer();
 }
 
-process.on("SIGTERM", async () => {
+async function stop() {
   if (stopping) return;
   stopping = true;
   keepUnread();
-  // The kernel signals the whole group, so app-server may already be going: the interrupt is bounded well under its SIGKILL.
-  if (active && turnId) await Promise.race([call("turn/interrupt", { threadId: thread, turnId }).catch(() => {}), new Promise((r) => setTimeout(r, 3000))]);
+  // App-server may already be going: the interrupt is bounded well under the kernel's SIGKILL.
+  if (active && turnId && child.exitCode === null && !child.signalCode) await Promise.race([call("turn/interrupt", { threadId: thread, turnId }).catch(() => {}), new Promise((r) => setTimeout(r, 3000))]);
   if (active) io.emit({ t: "turn", busy: false });
   keepUnread();
   process.exit(143);
-});
+}
+process.on("SIGTERM", () => void stop());
 
 try {
   await call("initialize", { clientInfo: { name: "aidenhq", title: "AidenHQ", version: "1" }, capabilities: { experimentalApi: true } });

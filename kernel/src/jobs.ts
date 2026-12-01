@@ -430,12 +430,13 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     const save = () => db.prepare("UPDATE jobs SET offset = ?, session = ?, final = ?, vendor_error = ?, progress = ?, usage = ? WHERE id = ?").run(offset, session, final ?? "", vendorError, JSON.stringify(progress), usage.seen ? JSON.stringify({ input: usage.input, cached: usage.cached, output: usage.output, ...(usage.n ? { cost: usage.cost, n: usage.n } : {}) }) : null, id);
     /**
      * A turn whose job already commented on its own task (the task.commented fact the control plane records for each comment a
-     * job writes, by job id) between the turn's start and end: its last words were said there, so no reply is queued.
+     * job writes, by job id) between the turn's start and end: its last words were said there, so no reply is queued. Dispatch's
+     * post of an earlier turn's reply (kind `reply`) is not the job's own comment.
      */
     const commentedIn = (e: { start?: unknown; end?: unknown }) => {
       if (!facts || !Number.isFinite(e.start) || !Number.isFinite(e.end)) return false;
       try {
-        return Boolean(db.prepare("SELECT 1 FROM facts WHERE type = 'task.commented' AND task = ? AND json_extract(data, '$.job') = ? AND at >= ? AND at <= ? LIMIT 1").get(r.task, id, iso(Number(e.start)), iso(Number(e.end))));
+        return Boolean(db.prepare("SELECT 1 FROM facts WHERE type = 'task.commented' AND task = ? AND json_extract(data, '$.job') = ? AND json_extract(data, '$.kind') = 'cp' AND at >= ? AND at <= ? LIMIT 1").get(r.task, id, iso(Number(e.start)), iso(Number(e.end))));
       } catch { return false; }
     };
     const read = () => {

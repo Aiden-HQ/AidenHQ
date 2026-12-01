@@ -1,5 +1,6 @@
 // engine-codex against a stand-in app-server (test/bin/codex): a comment mid-turn steers it, the turn's words are the final, token
-// use is counted once per request (a resumed thread's replayed total is not), and a stop keeps the comments codex never took.
+// use is counted once per request (a resumed thread's replayed total is not), a comment it refuses mid-turn starts the next turn
+// (the first turn's words a reply), and a stop keeps the comments codex never read.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -45,10 +46,21 @@ test("codex app-server: a comment steers the running turn, and a stop keeps the 
   assert.equal(calls.find((c) => c.method === "thread/start").params.model, "m");
   assert.deepEqual(calls.find((c) => c.method === "turn/steer").params.expectedTurnId, "turn-1");
 
-  const b = job({ session: "thread-1", env: { FAKE_TURN_MS: "20000", FAKE_NO_STEER: "1" } });
+  const c = job({ env: { FAKE_TURN_MS: "800", FAKE_NO_STEER: "1" } });
+  await until(() => running(c.events()));
+  c.comment("next");
+  assert.equal(await c.exit, 0);
+  const cev = c.events();
+  assert.deepEqual(cev.filter((e) => e.t === "reply").map((e) => e.text), ["ok: P"]);
+  assert.deepEqual(cev.filter((e) => e.t === "final").map((e) => e.text), ["ok: next"]);
+  assert.deepEqual(cev.filter((e) => e.t === "turn").map((e) => e.busy), [true, false, true, false]);
+  assert.equal(cev.filter((e) => e.t === "usage").length, 2);
+
+  // Accepted by turn/steer but never read before the stop: still the next job's.
+  const b = job({ session: "thread-1", env: { FAKE_TURN_MS: "20000", FAKE_STEER_UNREAD: "1" } });
   await until(() => running(b.events()));
   b.comment("late");
-  await until(() => { try { return readFileSync(join(b.state, "pending.json"), "utf8").includes("late"); } catch { return false; } });
+  await until(() => b.calls().some((x) => x.method === "turn/steer"));
   b.child.kill("SIGTERM");
   assert.equal(await b.exit, 143);
   assert.deepEqual(JSON.parse(readFileSync(join(b.state, "pending.json"), "utf8")), ["late"]);
