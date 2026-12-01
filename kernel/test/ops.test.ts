@@ -109,8 +109,10 @@ test("an agent pause holds only that agent, and resume never undoes another's ho
   assert.equal(ops.paused(), false, "an agent's pause is not the instance's");
   // a2 was held by the owner: pausing it records nothing, so resume leaves the owner's hold.
   assert.equal((await call("POST", "/v1/ops/pause", { agent: "a2" })).status, 200);
-  assert.equal((await call("POST", "/v1/ops/resume", { agent: "a2" })).json.resumed, false);
-  assert.equal(cp.agents.a2!.status, "paused");
+  assert.equal(ops.agentHeld("a2"), true, "the platform's pause holds even over the owner's");
+  assert.equal((await call("POST", "/v1/ops/resume", { agent: "a2" })).json.resumed, true);
+  assert.equal(ops.agentHeld("a2"), false);
+  assert.equal(cp.agents.a2!.status, "paused", "the owner's Paperclip hold is left");
   assert.equal((await call("POST", "/v1/ops/resume", { agent: "a1" })).json.resumed, true);
   assert.equal(cp.agents.a1!.status, "idle");
   assert.equal((await call("POST", "/v1/ops/pause", { agent: "../x" })).status, 400);

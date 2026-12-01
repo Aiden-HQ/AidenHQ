@@ -66,7 +66,7 @@ export function createOps(d: {
   const log = d.log ?? (() => {});
   const { db } = d;
   db.exec(`CREATE TABLE IF NOT EXISTS ops_state (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS ops_pauses (target TEXT PRIMARY KEY, at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS ops_pauses (target TEXT PRIMARY KEY, at TEXT NOT NULL, owned INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE IF NOT EXISTS ops_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, route TEXT NOT NULL, agent TEXT, result TEXT NOT NULL)`);
   const get = (k: string) => (db.prepare("SELECT v FROM ops_state WHERE k = ?").get(k) as { v: string } | undefined)?.v;
   const set = (k: string, v: string) => void db.prepare("INSERT OR REPLACE INTO ops_state (k, v) VALUES (?, ?)").run(k, v);
@@ -90,12 +90,15 @@ export function createOps(d: {
   async function pauseAgent(id: string) {
     if (!AGENT.test(id)) throw refuse(400, "agent is an agent id");
     const a = await agentState(id);
-    // A hold someone else made stays theirs: only a pause this call made is recorded, so resume never undoes another's.
+    // The platform's pause is always recorded (admission refuses the agent until the platform resumes it), but it owns the Paperclip
+    // hold only when this call made it: a hold someone else made stays theirs, and resume never releases it.
+    let owned = 0;
     if (!agentPaused(a)) {
       const u = await d.owner("POST", `/api/agents/${encodeURIComponent(id)}/pause`, {});
       if (u.status !== 200) throw refuse(502, `the control plane answered ${u.status} pausing agent ${id}`);
-      db.prepare("INSERT OR REPLACE INTO ops_pauses (target, at) VALUES (?, ?)").run(`agent:${id}`, new Date().toISOString());
+      owned = 1;
     }
+    db.prepare("INSERT OR REPLACE INTO ops_pauses (target, at, owned) VALUES (?, ?, COALESCE((SELECT MAX(owned) FROM ops_pauses WHERE target = ?), ?))").run(`agent:${id}`, new Date().toISOString(), `agent:${id}`, owned);
     const jobs = d.live(id);
     for (const j of jobs) d.stop(j);
     return { paused: true, jobs_stopped: jobs.length };
@@ -104,10 +107,13 @@ export function createOps(d: {
   async function resumeAgent(id: string) {
     if (!AGENT.test(id)) throw refuse(400, "agent is an agent id");
     if (!agentHeld(id)) return { resumed: false, why: "not paused by the platform" };
-    const u = await d.owner("POST", `/api/agents/${encodeURIComponent(id)}/resume`, {});
-    if (u.status !== 200 && u.status !== 404) throw refuse(502, `the control plane answered ${u.status} resuming agent ${id}`);
+    const owned = (db.prepare("SELECT owned FROM ops_pauses WHERE target = ?").get(`agent:${id}`) as { owned: number }).owned === 1;
+    if (owned) {
+      const u = await d.owner("POST", `/api/agents/${encodeURIComponent(id)}/resume`, {});
+      if (u.status !== 200 && u.status !== 404) throw refuse(502, `the control plane answered ${u.status} resuming agent ${id}`);
+    }
     db.prepare("DELETE FROM ops_pauses WHERE target = ?").run(`agent:${id}`);
-    return { resumed: true };
+    return { resumed: true, ...(owned ? {} : { hold_left: "another's Paperclip hold stays" }) };
   }
 
   async function pauseInstance(workloads = true) {
@@ -171,6 +177,8 @@ export function createOps(d: {
     set("paused", "1");
     const steps: Record<string, string> = {};
     const step = async (name: string, f: () => unknown) => { try { await f(); steps[name] = "ok"; } catch (e) { steps[name] = String((e as Error).message ?? e).slice(0, 200); } };
+    // Jobs stop first (a slow connector must not leave them running); only the workloads wait for the disconnects.
+    for (const j of d.live()) d.stop(j);
     await step("sessions_and_grants", () => { if (d.accounts) d.accounts.revokeEverything(); });
     const without: string[] = [];
     for (const m of d.signins()) await step(`disconnect:${m}`, () => disconnect(m, without));
@@ -182,12 +190,14 @@ export function createOps(d: {
 
   /** One connection's disconnect, remembered once done (or once it has none), so a restart finishes only the rest. */
   async function disconnect(m: string, without: string[]) {
+    const done = disconnected();
+    if (done[m]) { if (done[m] === "none") without.push(m); return; }
     const r = await d.disconnect(m);
     if (r.status === 404) without.push(m);
     else if (r.status >= 300) throw new Error(`answered ${r.status}`);
-    const done = new Set<string>(JSON.parse(get("disconnected") ?? "[]"));
-    set("disconnected", JSON.stringify([...done.add(m)]));
+    set("disconnected", JSON.stringify({ ...disconnected(), [m]: r.status === 404 ? "none" : "ok" }));
   }
+  const disconnected = (): Record<string, "ok" | "none"> => { try { const v = JSON.parse(get("disconnected") ?? "{}"); return v && !Array.isArray(v) ? v : {}; } catch { return {}; } };
 
   /** What a restart enforces again of a persisted pause or offboarding: the disconnects not yet done, the sessions, the pause. Throws while any part is incomplete, so the caller retries. */
   async function enforcePersisted() {
@@ -195,8 +205,7 @@ export function createOps(d: {
     // Each part on its own, so one failing never keeps the others from running; the first failure is thrown after all were tried.
     const failed: Error[] = [];
     const attempt = async (f: () => unknown) => { try { await f(); } catch (e) { failed.push(e as Error); } };
-    const done = new Set<string>(JSON.parse(get("disconnected") ?? "[]"));
-    for (const m of d.signins().filter((x) => !done.has(x))) await attempt(() => disconnect(m, []));
+    for (const m of d.signins().filter((x) => !disconnected()[x])) await attempt(() => disconnect(m, []));
     const pending = failed.length > 0;
     await attempt(() => d.accounts?.revokeEverything());
     await attempt(() => pauseInstance(!pending));
@@ -250,7 +259,7 @@ export function createOps(d: {
       if (!authorized(req)) { json(res, 401, { error: "the ops key is required" }); return true; }
       if ((route === "agents") !== (req.method === "GET")) { json(res, 405, { error: "method not allowed" }); return true; }
       try {
-        if (route === "agents") return json(res, 200, await agents()), true;
+        if (route === "agents") { const out = await agents(); audit(route, undefined, "ok"); return json(res, 200, out), true; }
         const chunks: Buffer[] = [];
         let n = 0;
         for await (const c of req) { n += c.length; if (n > 10_000) throw refuse(413, "too large"); chunks.push(c as Buffer); }

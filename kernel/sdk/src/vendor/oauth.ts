@@ -529,7 +529,8 @@ export function oauth(o: OAuthOptions): Auth {
             if (err || !p.ok) throw new AuthError(vendorWords(p.body) || `${o.name} answered ${p.status}`);
             const parsed = parse(p.body);
             if (run !== me || me.state.state !== "pending") return; // cancelled while the answer was on its way: nothing saved
-            await save({ ...strip(parsed), client_id: d.client_id, token_endpoint: tokenUrl, issuer, ...binding() });
+            // A cancel that lands while the save waits its turn wins: the token never takes effect.
+            if (!(await save({ ...strip(parsed), client_id: d.client_id, token_endpoint: tokenUrl, issuer, ...binding() }, () => run === me && me.state.state === "pending"))) return;
             signedInCount += 1;
             mark("ok");
             end({ state: "ok" });

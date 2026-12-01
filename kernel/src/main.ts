@@ -1092,7 +1092,8 @@ function listen(addr: string, ci = false, handler: http.RequestListener = (req, 
 }
 for (const addr of env("AIDENHQ_GATEWAY_LISTEN", "127.0.0.1:8201,10.231.0.1:8201").split(",").map((s) => s.trim()).filter(Boolean)) listen(addr);
 // The backplane listener: containers on the backplane reach it (Codex in the control plane, modules); jobs never do.
-listen(backplaneAddr, false, backplane);
+// An offboarded instance answers modules and channels nothing (a paired channel could otherwise still speak as the owner).
+listen(backplaneAddr, false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : void backplane(req, res)));
 
 // The admin listener: loopback only; the front door reaches it there.
 // The ops routes come first (they answer with accounts off, and while offboarded); nothing else answers an offboarded instance.
@@ -1132,6 +1133,8 @@ if (ops.startPaused(env("AIDENHQ_PAUSED", "") === "true")) afterPrevious(() => {
   const enforce = () => { if (!draining) ops.enforce().catch((e: Error) => { log("pause not yet enforced; retrying", { err: String(e.message).slice(0, 300) }); const t = setTimeout(enforce, 30_000); t.unref(); timers.push(t); }); };
   enforce();
 });
+// An apply may add active routines while paused: every five minutes a paused instance holds them again (recorded, so resume restores them).
+every(() => { if (ops.paused() && !ops.offboarded()) ops.enforce().catch((e: Error) => log("pause not enforced", { err: String(e.message).slice(0, 300) })); }, 5 * 60_000);
 // The CI listener, on the CI runners' bridge address (modules/ci; ops/units/aidenhq-ci-net.service lets that bridge reach this
 // port only): CI routes and CI tokens only (lib.ts). Bound once config/gateway.json turns CI on (checked every minute, so
 // an apply that enables the ci module needs no restart); a host without the CI network never tries.
