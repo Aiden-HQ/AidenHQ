@@ -32,7 +32,9 @@ async function rig(o: { pending?: () => { events: number; bytes: number }; repla
   const kdb = new DatabaseSync(":memory:");
   // kernel.db's jobs (jobs.ts): a task's run as the sweep reads it. A row's state is what admission/jobs.ts write.
   kdb.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, task TEXT NOT NULL, identifier TEXT, state TEXT NOT NULL)");
+  kdb.exec("CREATE TABLE wakes (key TEXT PRIMARY KEY, task TEXT NOT NULL, agent TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', job TEXT)");
   const job = (task: string, state: string, identifier = task) => void kdb.prepare("INSERT INTO jobs (id, task, identifier, state) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET state = excluded.state").run(`j-${task}`, task, identifier, state);
+  const wake = (task: string, state = "open", job: string | null = null) => void kdb.prepare("INSERT OR REPLACE INTO wakes (key, task, agent, state, job) VALUES (?, ?, 'a1', ?, ?)").run(`w-${task}`, task, state, job);
   const events = createEvents({
     store, db: kdb, grants: () => grants, subscriptions: () => subs,
     connections: () => ({ slack: { module: "slack", events: { reads: ["slack_read_channel"], reconcile: "http://slack-live:8090/reconcile" } } as never, github: { module: "github", events: { reads: ["github_read"] } } as never }),
@@ -46,7 +48,7 @@ async function rig(o: { pending?: () => { events: number; bytes: number }; repla
   await events.activate();
   const done = async () => { events.close(); await store.close(); rmSync(dir, { recursive: true, force: true }); };
   const post = (module: string, ...list: unknown[]) => events.ingest(module, { events: list });
-  return { events, store, kdb, grants, subs, issues, runs, job, post, done, tick: (ms: number) => void (t += ms), answer: (f: typeof answer) => void (answer = f), routine: (f: typeof routineLookup) => void (routineLookup = f) };
+  return { events, store, kdb, grants, subs, issues, runs, job, wake, post, done, tick: (ms: number) => void (t += ms), answer: (f: typeof answer) => void (answer = f), routine: (f: typeof routineLookup) => void (routineLookup = f) };
 }
 const status = async (f: () => unknown) => { try { await f(); } catch (e) { assert.ok(e instanceof EventsError, String(e)); return e.status; } return 200; };
 
@@ -303,6 +305,24 @@ test("a task with no job row yet keeps its range (queued behind the pool) until 
     await r.events.sweep();
     assert.equal(r.runs.length, 2, "past the grace a task that never got a job row is released");
     assert.equal(r.issues.get(task), "todo");
+  } finally { await r.done(); }
+});
+
+test("a task the dispatcher still holds a wake for keeps its range past the grace (no double-dispatch)", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("w1"));
+    await r.events.wake();
+    const task = `task-${r.runs[0]!.key}`;
+    // Queued behind the computer pool for longer than the grace: its wake is still open, so the run hasn't started yet.
+    r.wake(task);
+    r.tick(10 * JOB_GRACE_MS);
+    await r.events.sweep();
+    assert.equal(r.runs.length, 1, "the pending wake holds the range");
+    r.kdb.prepare("UPDATE wakes SET state = 'done'").run();
+    await r.events.sweep();
+    assert.equal(r.runs.length, 2, "with no wake and no job, the range is released");
   } finally { await r.done(); }
 });
 
