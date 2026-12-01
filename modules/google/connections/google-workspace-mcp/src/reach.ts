@@ -236,6 +236,9 @@ export function newWords(text: string): string {
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+/** The new words of a message's body: quoted history cut, in plain text or HTML. */
+export const ownWords = (payload: GmailMessage["payload"]) => newWords(messageText(payload, false));
+
 /** Whether a message is one of ours: an agent send (its token header), as a message of the owner's sent mail it is never the owner's words. */
 // Only mail in the owner's own sent folder can be an agent send: an inbound message carrying the header is anyone's forgery, and is ordinary mail.
 export const agentSend = (m: GmailMessage) => (m.labelIds ?? []).includes("SENT") && Boolean(header(m, SEND_HEADER));
@@ -252,7 +255,7 @@ export function toEvent(m: GmailMessage, account: string, a: Address, link: (thr
   const who = personOf(header(m, "From"));
   // The owner's event carries only the owner's new words (a reply keeps the other person's subject, which must not read as the owner's);
   // the subject travels as data. Anyone else's message leads with it.
-  const subject = (header(m, "Subject") ?? "(no subject)").replace(/\s+/g, " ").slice(0, 190), words = newWords(messageText(m.payload));
+  const subject = (header(m, "Subject") ?? "(no subject)").replace(/\s+/g, " ").slice(0, 190), words = ownWords(m.payload);
   const mine = fromOwner(m);
   const text = mine ? words : `Subject: ${subject}\n\n${words}`;
   return {

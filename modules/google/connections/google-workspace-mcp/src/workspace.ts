@@ -868,7 +868,8 @@ export const header = (m: GmailMessage, name: string) => m.payload?.headers?.fin
 
 export const b64url = (data: string) => Buffer.from(data.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
 
-export function messageText(part: GmailPart | undefined): string {
+/** A message's text: its plain part, else its HTML flattened (`quotes: false` cuts the HTML at its first quoted block). */
+export function messageText(part: GmailPart | undefined, quotes = true): string {
   if (!part) return "";
   const walk = (p: GmailPart, type: string): string | undefined => {
     if (p.mimeType === type && p.body?.data) return b64url(p.body.data);
@@ -880,7 +881,8 @@ export function messageText(part: GmailPart | undefined): string {
   };
   const plain = walk(part, "text/plain");
   if (plain) return plain;
-  const html = walk(part, "text/html");
+  const found = walk(part, "text/html");
+  const html = found && !quotes ? found.split(/<blockquote\b|<div[^>]*\bclass="[^"]*\bgmail_quote\b/i)[0] : found;
   return html ? html.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, "").replace(/<br\s*\/?>|<\/p>|<\/div>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\n{3,}/g, "\n\n") : "";
 }
 

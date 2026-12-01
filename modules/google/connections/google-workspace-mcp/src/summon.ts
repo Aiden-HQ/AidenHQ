@@ -1,15 +1,15 @@
 // The summon contract (kernel/src/summon.ts; module.yaml `summon:`): POST /summon/context, /prepare, /reply and /react, with the connection's key.
 // Two kinds of conversation: an agent's address (resource `<account>:<address>`, entry `gmail:<account>:<address>`) and the owner's own
-// mailbox (resource `<account>`, entry ""), where the owner's sent mail named a teammate (`cc Aria`). In the owner's mailbox the reply
-// goes from the teammate's own address when it has one this account may send as, else from the account (the kernel has signed it).
+// mailbox (resource `<account>`, entry ""), where the owner's sent mail named a teammate (`cc Aria`) and the reply goes from the account,
+// signed by the kernel (spec 2026-11-28-agent-reach-design: the owner's own chats answer as the owner).
 //   context  the thread, oldest first, as the mail feed saw it (ids are event ids);
 //   prepare  resolves and FREEZES the reply from the anchor alone: anchor message, account, send-as-verified From and exact reply-all recipients, stored by the kernel in the reviewed record;
 //   reply    sends exactly that payload (never recipients from the call), once per `key`; a reply without a payload is refused;
 //   react    no-op.
 // A Cc added while a reply is in review never widens its audience: only the send-as check is read again at send time.
 import { z } from "zod";
-import { type Address, eventId, fromOwner, type Identities, isEmail, mailboxesIn, newWords, parseEntry, parseEventId, parseResource, personOf, type SendLedger, type Mailboxes } from "./reach.js";
-import { fromHeader, type GmailMessage, header, messageText, type FrozenMail } from "./workspace.js";
+import { type Address, eventId, fromOwner, type Identities, isEmail, mailboxesIn, ownWords, parseEntry, parseEventId, parseResource, personOf, type SendLedger, type Mailboxes } from "./reach.js";
+import { fromHeader, type GmailMessage, header, type FrozenMail } from "./workspace.js";
 
 export class SummonError extends Error { constructor(public status: number, message: string) { super(message); } }
 type Json = Record<string, unknown>;
@@ -66,7 +66,7 @@ export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => 
     return {
       messages: kept.map((m) => {
         const who = personOf(header(m, "From"));
-        return { id: idIn(account, m.id, address), author: who.name ? `${who.name} <${who.address}>` : who.address, is_owner: fromOwner(m), text: newWords(messageText(m.payload)).slice(0, 4000), ts: m.internalDate ? new Date(Number(m.internalDate)).toISOString() : "" };
+        return { id: idIn(account, m.id, address), author: who.name ? `${who.name} <${who.address}>` : who.address, is_owner: fromOwner(m), text: ownWords(m.payload).slice(0, 4000), ts: m.internalDate ? new Date(Number(m.internalDate)).toISOString() : "" };
       }),
     };
   }
@@ -89,10 +89,8 @@ export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => 
     const { account, address: conv, ws } = bind(b, true);
     const text = str(b.text, BODY_MAX), anchorId = str(b.in_reply_to) ? parseIdIn(str(b.in_reply_to)!, conv) : undefined;
     if (!text || !anchorId || anchorId.account !== account) throw new SummonError(400, "text and an in_reply_to message of this conversation are required");
-    // In the owner's mailbox: the teammate's own address, when it has one, else the account.
-    const own = conv ? undefined : o.addresses().find((a) => a.agent === (b.agent as Json | undefined)?.key)?.address;
-    const address = conv ?? own ?? account;
-    const as = conv ? (b.reply_as === "owner" ? "owner" : "agent") : own ? "agent" : "owner";
+    const address = conv ?? account;
+    const as = conv && b.reply_as !== "owner" ? "agent" : "owner";
     const from = as === "owner" ? account : address;
     const who = await o.identities.check(account, from).catch((err) => { throw new SummonError(502, `send-as check: ${String((err as Error).message).slice(0, 200)}`); });
     if (!who.ok) throw new SummonError(409, `${account} cannot send as ${from}: add it as a verified "Send mail as" address in Gmail settings`);
@@ -104,7 +102,8 @@ export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => 
     const subject = /^re:/i.test(subject0) ? subject0 : `Re: ${subject0 || "(no subject)"}`;
     const msgId = header(m, "Message-ID") ?? "";
     const { to, cc } = recipients(m, new Set([address, account.toLowerCase(), from.toLowerCase()]));
-    if (!to.length && as === "agent" && fromOwner(m)) to.push(account.toLowerCase());
+    // The owner writing only to themselves gets the answer back.
+    if (!to.length && fromOwner(m)) to.push(account.toLowerCase());
     if (!to.length) throw new SummonError(422, "nobody to reply to");
     if (to.length + cc.length > MAX_RECIPIENTS) throw new SummonError(422, `more than ${MAX_RECIPIENTS} recipients`);
     const name = (as === "agent" ? who.name ?? str((b.agent as Json | undefined)?.name, 200) : who.name) ?? undefined;
@@ -122,9 +121,7 @@ export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => 
     if (!parsed.success) throw new SummonError(400, "reply needs the payload prepare froze");
     const p = parsed.data;
     const { account, address: conv, ws } = bind(b, true);
-    // The owner's mailbox sends from the account or from the calling teammate's own address, nothing else.
-    const own = o.addresses().find((a) => a.agent === (b.agent as Json | undefined)?.key)?.address;
-    if (p.account !== account || p.address !== (conv ?? (p.as === "agent" ? own : account))) throw new SummonError(400, "the payload is for another conversation");
+    if (p.account !== account || p.address !== (conv ?? account) || (!conv && p.as !== "owner")) throw new SummonError(400, "the payload is for another conversation");
     for (const a of [...p.to, ...p.cc]) if (!isEmail(a)) throw new SummonError(400, "the payload has an invalid recipient");
     const fromAddress = p.as === "owner" ? p.account : p.address;
     // The identity is checked again at send time; nothing else is read again.

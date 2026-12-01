@@ -51,7 +51,7 @@ moves only after every page was read and its events are in the service's durable
   `auto` or `no-reply`, absent for a person's mail), `category` (Gmail's Promotions, Social, Updates or Forums, absent for the main inbox),
   `cc_only` and, for your own mail (its labels carry `SENT`; a From header never counts), `from_owner` and `subject`: its `text` is then
   your new words only, quoted history cut. Naming a teammate there (`cc Aria`, `@Aria`, `Aria@AidenHQ`) summons it into the thread: it
-  answers reply-all, from its own address when it has one (below), else from your account, signed. Drafts, spam, trash and an agent's own send are not events.
+  answers reply-all from your account, signed (an agent's own address, below, is a separate way in). Drafts, spam, trash and an agent's own send are not events.
 - `calendar_reply`: a message whose calendar part (inline or the `invite.ics` attachment) is an iTIP REPLY or COUNTER, read in code before
   any automated-mail check. `data`: `method`, `uid`, `recurrence_id`, `attendee`, `response`, `proposed_start`/`proposed_end` (UTC) and
   `sender_is_attendee` (the message's sender is that attendee). Pair it with `calendar_find_occurrence`.

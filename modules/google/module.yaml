@@ -115,7 +115,7 @@ connections:
 roles:
   requests: [ kernel.events, kernel.attest-owner ]
 # The kernel's calls for an email conversation (kernel/src/summon.ts), an agent's address or the owner's own mailbox: thread, frozen reply-all, send as
-# that address (in the owner's mailbox: the teammate's own address, else the account), no-op reaction.
+# that address (in the owner's mailbox: the account, signed), no-op reaction.
 summon:
   connection: google_workspace
   url: http://google-workspace-mcp:8081/summon

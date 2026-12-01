@@ -19,8 +19,8 @@ import { createHash } from "node:crypto";
 import { GoogleAuthError } from "./google.js";
 import { agentQuery, automated, category, ccOnly } from "./inbox.js";
 import { parseItip } from "./itip.js";
-import { type Address, agentSend, fromOwner, type Identities, mailboxesIn, type Mailboxes, newWords, personOf, type ReachState, toEvent } from "./reach.js";
-import { b64url, header, type GmailMessage, type GmailPart, type GmailRef, messageText, type Workspace } from "./workspace.js";
+import { type Address, agentSend, fromOwner, type Identities, mailboxesIn, type Mailboxes, ownWords, personOf, type ReachState, toEvent } from "./reach.js";
+import { b64url, header, type GmailMessage, type GmailPart, type GmailRef, type Workspace } from "./workspace.js";
 
 /** What the kernel's event log takes from this connection (kernel/src/events.ts SourceEvent). */
 export type FeedEvent = {
@@ -346,7 +346,7 @@ export class MailFeed {
       if (reply) return [{ ...base, kind: "calendar_reply", text: subject, data: reply }];
     }
     const why = automated((n) => header(m, n)), cat = category(labels);
-    const text = owner ? newWords(messageText(m.payload)) : `Subject: ${subject}\n\n${m.snippet ?? ""}`;
+    const text = owner ? ownWords(m.payload) : `Subject: ${subject}\n\n${m.snippet ?? ""}`;
     return [{ ...base, kind: "message", text: text.slice(0, TEXT_MAX), ...(text.length > TEXT_MAX ? { truncated: true as const } : {}), labels: await this.namesOf(account, ws, labels), from_owner: owner,
       data: { cc_only: ccOnly(account, header(m, "To"), header(m, "Cc")), ...(why ? { automated: why } : {}), ...(cat ? { category: cat } : {}), ...(owner ? { from_owner: true, subject } : {}) } }];
   }

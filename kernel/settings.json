@@ -97,7 +97,7 @@
       "on",
       "off"
     ],
-    "doc": "Summon a teammate from your own chats: \"cc Aria\", \"@Aria\" or \"Aria@AidenHQ\" in a message you write on a connected account (Slack, Telegram, or an email you send from your connected Gmail, in your own words above any quoted history) gives that teammate the message and the conversation as a task, and it answers there from your account, signed (in email, reply-all from the teammate's own address when it has one). Off: those messages go to triage like any other. docs/superpowers/specs/2026-11-28-summon-agents-design.md."
+    "doc": "Summon a teammate from your own chats: \"cc Aria\", \"@Aria\" or \"Aria@AidenHQ\" in a message you write on a connected account (Slack, Telegram, or an email you send from your connected Gmail, in your own words above any quoted history) gives that teammate the message and the conversation as a task, and it answers there from your account, signed (in email, a reply-all in the thread). Off: those messages go to triage like any other. docs/superpowers/specs/2026-11-28-summon-agents-design.md."
   },
   "summon_signature": {
     "title": "Summon signature",
