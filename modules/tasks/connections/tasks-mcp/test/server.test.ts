@@ -173,6 +173,26 @@ test("task_comments with `since` reads every comment after the mark, past one pa
   assert.deepEqual(out.out.comments.map((c) => c.id), Array.from({ length: 19 }, (_, n) => `c-${41 + n}`));
 });
 
+test("task_comments labels a wake notice and a system note posted with the owner's key as system, not user", async () => {
+  const mk = (id: string, body: string, n: number) => ({ id, body, authorType: "user", createdAt: `2026-01-01T00:0${n}:00Z` });
+  const comments = [
+    mk("c-4", "please also add tests", 4),
+    mk("c-3", "[wake] a module woke you\n\n<!-- aidenhq-wake -->\n<!-- aidenhq-wake-id:x -->", 3),
+    mk("c-2", "graded\n\n<!-- aidenhq-notice -->", 2),
+    mk("c-1", "a colleague asked\n\n<!-- aidenhq-for-others -->", 1),
+  ];
+  const board = async (req, res) => {
+    for await (const _ of req) void _;
+    const send = (x) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(x));
+    const url = new URL(req.url ?? "", "http://x");
+    if (url.pathname === "/api/agents/me") return send({ id: "me", companyId: "co" });
+    send(url.pathname.endsWith("/comments") ? comments : []);
+  };
+  const { call } = bridge({ handler: board, states: {} });
+  const out = parse(await call("task_comments", { issue: "WOR-1" }));
+  assert.deepEqual(out.out.comments.map((c) => [c.id, c.author, c.from_aidenhq]), [["c-1", "system", true], ["c-2", "system", true], ["c-3", "system", true], ["c-4", "user", false]]);
+});
+
 test("a task_list cursor that is not one from a `more` note is refused, never read as an offset", async () => {
   const { call } = bridge({ handler: issueBoard({ rows: [row("a-1", "todo")] }) });
   const out = parse(await call("task_list", { limit: 10, cursor: "3" }));
