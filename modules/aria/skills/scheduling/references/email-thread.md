@@ -6,8 +6,9 @@ even when the others are internal colleagues. This is the default, and step 2 sa
 
 1. Read the thread with `gmail_read_thread`. A draft in it is the owner's private text: never take recipients from it.
 2. Book as skill `scheduling` says. When the owner said not to email anyone, pass `send_updates: none` and send no
-   confirmation; tell him it is booked and unsent. When he limited who may hear of it, pass `send_updates: none` too, and
-   tell him the other guests on the event are not emailed but still see the new time in their calendars.
+   confirmation; tell him it is booked and unsent. "Only email Dana" is not "only Dana may know": `send_updates: none` stops
+   the emails but the guests already on the event still see the new time in their calendars, and a guest taken off it sees it
+   go. When he asked for that, ask before changing the shared event which of the two he means.
 3. Unless step 2 stopped it, send one reply with `gmail_send`, passing `thread_id` and the same `account`, and no `subject`.
    The To and Cc lines are context, not permission: send to the people he asked you to tell, and leave out anyone he put
    outside the booking. When he named nobody, take the people the meeting is between: for a booking, those on the thread up

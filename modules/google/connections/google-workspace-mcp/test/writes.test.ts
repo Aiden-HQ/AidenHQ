@@ -240,6 +240,14 @@ describe("Gmail writes", () => {
     expect(text).not.toContain("never@x");
   });
 
+  it("refuses a reply to a thread that holds only an unsent draft", async () => {
+    const draftsOnly = { messages: [{ id: "m1", threadId: "t1", labelIds: ["DRAFT"], payload: { headers: [{ name: "Subject", value: "Agenda" }, { name: "Message-ID", value: "<d@x>" }] } }] };
+    const g = google({ [`GET ${GM}/threads/t1`]: draftsOnly });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    await expect(ws.gmailSend({ to: ["dana@example.com"], body: "Yes", thread_id: "t1" })).rejects.toThrow(/no message anyone received/);
+    expect(g.calls.some((c) => c.url.pathname.endsWith("/messages/send"))).toBe(false);
+  });
+
   it("changes only the mailbox's own labels, by name; never a system label", async () => {
     const g = google({ [`GET ${GM}/labels`]: { labels: [{ id: "INBOX", name: "INBOX", type: "system" }, { id: "Label_7", name: "Aiden", type: "user" }] }, [`POST ${GM}/threads/t1/modify`]: {} });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
