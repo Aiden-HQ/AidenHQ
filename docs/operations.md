@@ -166,12 +166,15 @@ It is idempotent. The Engineer runs it for you after you approve a change.
 - The Fleet Steward detects stuck runs, failing apps and sources, and firing alerts and files its "Fleet Ops: check" tasks: [modules/fleet-steward](../modules/fleet-steward/README.md#the-detector).
 - The Maintainer (the maintainer module's `maintainer-watcher` service, `modules/maintainer/service/src/watcher.ts`): it has no GitHub
   timer. The github module's change feed posts each issue event to the kernel, and every few seconds the watcher reads the kernel's
-  log of the `issues.opened`, `issues.labeled`, `issues.closed` and `github.resync` events on the repos in the github setting
+  log of the `issues.*`, `issue_comment.created` and `github.resync` events on the repos in the github setting
   `maintainer_repos` (the module's `subscribes:` selector; `GET /v1/events/log` with its own committed cursor, `more` says it has not caught up) and files one task for the Maintainer
   per trusted issue (`POST /v1/tasks`, source `maintainer-issue:<repo>#<number>`: the same issue is never two tasks; the text names the
   repo and number only, never the issue's title). An event naming the repo's fix label (or `agent-build`) costs one trust read of that
   issue through github-mcp (`/internal/maintainer/issue`), whose verdict, never the event's actor, decides; a label from anyone else is
-  logged once and starts nothing. At a first start, after a feed gap (the log is kept 3 days), after a `github.resync` and for a repo
+  logged once and starts nothing. An `issue_comment.created` by a member on an issue whose trusted `needs-decision` label the watcher
+  holds costs one trust read of that comment (`/internal/maintainer/comment`: its author's role, newer than the label, no edit since by
+  anyone outside the trusted roles) and files one decision task (source `maintainer-decision:<repo>#<number>:<comment id>`); every
+  other comment costs nothing. At a first start, after a feed gap (the log is kept 3 days), after a `github.resync` and for a repo
   whose settings changed, github-mcp's bootstrap read (`/internal/maintainer/issues`) lists every open labelled issue and files the
   ones with no task. The cursor and the filed issues are in the watcher's data file (`data/modules/maintainer/state.json`); the cursor
   moves only after a batch's effects are written, so a refused filing or a failed read is retried on the next look and a restart repeats
