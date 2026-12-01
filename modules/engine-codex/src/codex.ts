@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import type { EngineEvent, JobSpec } from "../sdk/types.ts";
 import { tracker, withArg, clip } from "../sdk/progress.ts";
 
@@ -6,50 +5,65 @@ import { tracker, withArg, clip } from "../sdk/progress.ts";
 // plugins fetched from marketplaces (unpinned code).
 const CODEX_OFF = ["apps", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "image_generation", "memories", "hooks", "plugins", "remote_plugin", "recommended_plugins", "plugin_discovery_prefetch", "tool_suggest"];
 
-// The box is the boundary: Codex's own sandbox is off.
-export function codexCommand(spec: JobSpec, jobDir: string, base: NodeJS.ProcessEnv = process.env): { argv: string[]; env: NodeJS.ProcessEnv } {
-  const exec = spec.session ? ["codex", "exec", "resume", spec.session] : ["codex", "exec"];
+// `codex app-server` (JSON-RPC over stdio; the model goes on thread/start or thread/resume). The box is the boundary: Codex's own sandbox is off.
+export function codexCommand(spec: JobSpec, base: NodeJS.ProcessEnv = process.env): { argv: string[]; env: NodeJS.ProcessEnv } {
   const search = spec.web ? "live" : "disabled";
-  const model = [...(spec.model.id ? ["-m", spec.model.id] : []), ...(spec.model.effort ? ["-c", `model_reasoning_effort="${spec.model.effort}"`] : [])];
   const provider = ["-c", 'model_provider="or"', "-c", 'model_providers.or.name="OpenRouter"', "-c", `model_providers.or.base_url=${JSON.stringify(spec.model.base_url)}`, "-c", `model_providers.or.env_key="${spec.model.token_env}"`, "-c", 'model_providers.or.wire_api="responses"'];
   const off = CODEX_OFF.flatMap((f) => ["-c", `features.${f}=false`]);
-  // The workspace holds several clones and isn't a git repository itself.
-  const argv = [...exec, "--json", "--skip-git-repo-check", "-o", join(jobDir, "last.md"),
-    "-c", 'sandbox_mode="danger-full-access"', "-c", 'approval_policy="never"', ...model, "-c", `web_search="${search}"`, ...provider,
+  const argv = ["codex", "app-server",
+    "-c", 'sandbox_mode="danger-full-access"', "-c", 'approval_policy="never"',
+    ...(spec.model.effort ? ["-c", `model_reasoning_effort="${spec.model.effort}"`] : []),
+    "-c", `web_search="${search}"`, ...provider,
     // The box's env holds only the run's own revocable token and its read-only gh token, which its shell tools need.
     "-c", "shell_environment_policy.ignore_default_excludes=true", ...off,
     // Codex's bundled skills are off: their listing is prompt text every call. The agent's own skills are in its Codex home.
-    "-c", "skills.bundled.enabled=false", "-"];
+    "-c", "skills.bundled.enabled=false"];
   return { argv, env: { ...base, ...(spec.state ? { CODEX_HOME: spec.state } : {}) } };
 }
 
+/** The app-server's notifications as engine events: progress, usage per model request, and each turn's last words. */
 export function codexEvents(spec: JobSpec, emit: (e: EngineEvent) => void) {
   const p = tracker();
-  let session = "", failure = "", lastError = "";
+  const ours = new Set<string>();
+  let used = { input: 0, cached: 0, output: 0 }, said = "", lastError = "";
   return {
-    /** Why the run failed in Codex's own words (its `turn.failed`, else its last non-retry `error`): what the engine prints to stderr when the run failed with nothing said. */
-    failure: () => failure || lastError,
-    take(e: any) {
-      if (e?.type === "turn.failed" && e.error?.message) failure = clip(String(e.error.message), 500);
-      else if (e?.type === "error" && typeof e.message === "string" && !/^Reconnecting\.\.\./.test(e.message)) lastError = clip(e.message, 500);
-      if (e?.type === "thread.started" && e.thread_id && !session) emit({ t: "session", id: (session = String(e.thread_id)) });
-      if (e?.type === "turn.completed" && e.usage) {
-        const cached = e.usage.cached_input_tokens ?? 0;
-        // input_tokens includes the cached ones; output_tokens the reasoning ones.
-        emit({ t: "usage", input: Math.max(0, (e.usage.input_tokens ?? 0) - cached), cached, output: e.usage.output_tokens ?? 0, model: spec.model.id || "codex" });
+    /** Comments codex took (a steer or a turn): a step, so the kernel marks them seen. */
+    read(n: number) { p.step(n > 1 ? `Reading ${n} new comments` : "Reading a new comment"); emit(p.snapshot()); },
+    /** The current turn's last words. */
+    said: () => said,
+    /** Codex's last error it won't retry, in its own words. */
+    lastError: () => lastError,
+    take(m: { method?: string; params?: any }) {
+      const q = m.params ?? {};
+      // Only a turn this job started counts its tokens: a resumed thread first replays its old total.
+      if (m.method === "turn/started" && q.turn?.id) ours.add(q.turn.id), (said = "");
+      if (m.method === "error" && q.willRetry !== true && q.error?.message) lastError = clip(String(q.error.message), 500);
+      if (m.method === "thread/tokenUsage/updated" && q.tokenUsage?.total) {
+        const t = q.tokenUsage.total;
+        const now = { input: t.inputTokens ?? 0, cached: t.cachedInputTokens ?? 0, output: t.outputTokens ?? 0 };
+        // Cumulative per thread: each of our turns reports the delta since the last total. inputTokens includes the cached ones,
+        // outputTokens the reasoning ones. A turn's start repeats the last total: nothing new, nothing emitted.
+        const cached = Math.max(0, now.cached - used.cached), input = Math.max(0, now.input - used.input - cached), output = Math.max(0, now.output - used.output);
+        if (ours.has(q.turnId) && input + cached + output > 0) emit({ t: "usage", input, cached, output, model: spec.model.id || "codex" });
+        used = now;
+        return;
       }
-      if (!/^item\.(started|updated|completed)$/.test(e?.type ?? "") || !e.item) return;
-      const it = e.item;
       let changed = false;
-      if (e.type === "item.started" && it.type === "command_execution" && it.command) changed = p.step(`Running ${clip(it.command, 120)}`);
-      if (e.type === "item.started" && it.type === "mcp_tool_call") changed = p.step(withArg(`${it.server} · ${it.tool}`, it.arguments));
-      if (e.type === "item.started" && it.type === "web_search" && it.query) changed = p.step(`Searching the web: ${clip(it.query, 120)}`);
-      if (e.type === "item.completed" && it.type === "file_change") changed = p.step(`Editing ${(it.changes ?? []).map((c: any) => c.path).join(", ") || "files"}`);
-      if (it.type === "agent_message" && e.type === "item.completed") changed = p.said(it.text) || changed;
-      // The plan tool's list has no "in progress": the first open item is it.
-      if (it.type === "todo_list" && Array.isArray(it.items)) {
-        const open = it.items.findIndex((t: any) => !t.completed);
-        changed = p.plan(it.items.map((t: any, i: number) => ({ step: t.text, done: Boolean(t.completed), ...(i === open ? { doing: true } : {}) }))) || changed;
+      if (m.method === "turn/plan/updated" && Array.isArray(q.plan)) {
+        changed = p.plan(q.plan.map((s: any) => ({ step: String(s.step ?? ""), done: s.status === "completed", ...(s.status === "inProgress" ? { doing: true } : {}) })));
+      }
+      const it = q.item;
+      if (it && m.method === "item/started") {
+        if (it.type === "commandExecution" && it.command) changed = p.step(`Running ${clip(it.command, 120)}`);
+        if (it.type === "mcpToolCall") changed = p.step(withArg(`${it.server} · ${it.tool}`, it.arguments));
+        if (it.type === "webSearch" && it.query) changed = p.step(`Searching the web: ${clip(it.query, 120)}`);
+      }
+      if (it && m.method === "item/completed") {
+        if (it.type === "fileChange") changed = p.step(`Editing ${(it.changes ?? []).map((c: any) => c.path).join(", ") || "files"}`);
+        if (it.type === "agentMessage" && typeof it.text === "string") {
+          if (it.text.trim()) said = it.text.trim();
+          changed = p.said(it.text) || changed;
+        }
       }
       if (changed) emit(p.snapshot());
     },
