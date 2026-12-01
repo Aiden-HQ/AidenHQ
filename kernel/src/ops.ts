@@ -110,7 +110,7 @@ export function createOps(d: {
     return { resumed: true };
   }
 
-  async function pauseInstance() {
+  async function pauseInstance(workloads = true) {
     set("paused", "1");
     const rec: Record_ = record() ?? { at: new Date().toISOString(), routines: {}, workloads: [] };
     set("pause", JSON.stringify(rec));
@@ -129,6 +129,8 @@ export function createOps(d: {
         set("pause", JSON.stringify(rec));
       }
     }
+    // Workloads stay up while an offboarding's disconnects are pending: a stopped connection service cannot revoke its vendor sign-in.
+    if (!workloads) return { paused: true, jobs_stopped: jobs.length, workloads_stopped: rec.workloads.length };
     for (const w of await d.runtime.stopWorkloads()) {
       if (!rec.workloads.some((x) => x.kind === w.kind && x.name === w.name)) rec.workloads.push(w);
       set("pause", JSON.stringify(rec));
@@ -172,7 +174,9 @@ export function createOps(d: {
     await step("sessions_and_grants", () => { if (d.accounts) d.accounts.revokeEverything(); });
     const without: string[] = [];
     for (const m of d.signins()) await step(`disconnect:${m}`, () => disconnect(m, without));
-    await step("pause", pauseInstance);
+    const pending = Object.entries(steps).some(([k, v]) => k.startsWith("disconnect:") && v !== "ok");
+    await step("pause", () => pauseInstance(!pending));
+    if (pending) steps.workloads = "kept up until the pending disconnects are done: run revoke-all again";
     return { steps, no_disconnect: without };
   }
 
@@ -193,8 +197,9 @@ export function createOps(d: {
     const attempt = async (f: () => unknown) => { try { await f(); } catch (e) { failed.push(e as Error); } };
     const done = new Set<string>(JSON.parse(get("disconnected") ?? "[]"));
     for (const m of d.signins().filter((x) => !done.has(x))) await attempt(() => disconnect(m, []));
+    const pending = failed.length > 0;
     await attempt(() => d.accounts?.revokeEverything());
-    await attempt(pauseInstance);
+    await attempt(() => pauseInstance(!pending));
     if (failed.length) throw failed[0];
   }
 

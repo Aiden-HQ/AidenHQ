@@ -1128,9 +1128,9 @@ if (metricsAddr) {
 // Started paused (the chart's `paused`, AIDENHQ_PAUSED=true): admission refuses from the first request, and once the previous kernel is
 // gone and the control plane answers, the routines and workloads are paused too (retried until it works; a resume ends it for good).
 if (ops.startPaused(env("AIDENHQ_PAUSED", "") === "true")) afterPrevious(() => {
-  const t = setInterval(() => { if (!ops.paused()) return clearInterval(t); ops.enforce().then(() => clearInterval(t), (e: Error) => log("pause not yet enforced; retrying", { err: String(e.message).slice(0, 300) })); }, 30_000);
-  t.unref(); timers.push(t);
-  ops.enforce().then(() => clearInterval(t), () => {});
+  // The next attempt is 30 s after the last one ended, so a slow one never queues behind itself.
+  const enforce = () => { if (!draining) ops.enforce().catch((e: Error) => { log("pause not yet enforced; retrying", { err: String(e.message).slice(0, 300) }); const t = setTimeout(enforce, 30_000); t.unref(); timers.push(t); }); };
+  enforce();
 });
 // The CI listener, on the CI runners' bridge address (modules/ci; ops/units/aidenhq-ci-net.service lets that bridge reach this
 // port only): CI routes and CI tokens only (lib.ts). Bound once config/gateway.json turns CI on (checked every minute, so

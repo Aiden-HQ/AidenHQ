@@ -152,7 +152,9 @@ test("revoke-all persists offboarded, lists the modules with no disconnect, and 
   const e = rig({ disconnect: async (m) => { asked.push(m); if (m === "github" && asked.length === 2) return { status: 503 }; return { status: 200 }; } });
   await serveOps(t, e.ops).then((cl) => cl("POST", "/v1/ops/revoke-all"));
   assert.deepEqual(asked, ["google", "github"]);
+  assert.deepEqual(e.scaled, [], "a pending disconnect keeps the workloads up: a stopped service can't revoke");
   await e.ops.enforce();
+  assert.deepEqual(e.scaled, ["stop"], "once nothing is pending the workloads stop");
   assert.deepEqual(asked, ["google", "github", "github"], "only the pending disconnect is asked again");
 });
 
