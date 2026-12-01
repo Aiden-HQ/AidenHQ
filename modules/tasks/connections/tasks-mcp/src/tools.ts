@@ -120,8 +120,10 @@ function typeMatches(v: Json, type: string) {
 function schemaMismatch(schema: Json, value: Json, path: string): string | undefined {
   if (!schema || typeof schema !== "object") return undefined;
   if (Array.isArray(schema.anyOf)) {
-    const errors = schema.anyOf.map((s: Json) => schemaMismatch(s, value, path));
-    return errors.every((e: string | undefined) => e === undefined) ? undefined : errors.find((e: string | undefined) => e !== undefined);
+    // At least one branch must hold; its own object checks still run below, so a matching branch doesn't skip the rest.
+    // A branch that only states `required` takes the sibling's declared types, so its message names the field's type too (`marker` is a string).
+    const errors = schema.anyOf.map((s: Json) => schemaMismatch({ ...s, ...(s.properties ? {} : { properties: schema.properties }) }, value, path));
+    if (!errors.some((e: string | undefined) => e === undefined)) return errors[0];
   }
   if (Array.isArray(schema.enum) && !schema.enum.includes(value)) return `expected one of ${schema.enum.map((e: Json) => JSON.stringify(e)).join(", ")}, received ${JSON.stringify(value)}${at(path)}`;
   if (schema.type) {
@@ -1306,7 +1308,9 @@ const TOOLS: Record<string, Tool> = {
         deliverable: { ...DELIVERABLE_INPUT, description: `with an assignee: ${DELIVERABLE_INPUT.description}` },
         rubric: RUBRIC_INPUT,
       },
-      required: ["title", "description", "marker"],
+      // A recurring request's marker is its owner message id, which the run derives: it needs no `marker` of its own.
+      required: ["title", "description"],
+      anyOf: [{ required: ["marker"] }, { required: ["recurring"] }],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },

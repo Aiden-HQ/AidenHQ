@@ -70,3 +70,17 @@ test("the check is generic over every tasks tool: a missing required argument an
   assert.match(parse(await call("task_create", { title: "t", description: "d", recurring: { owner_words: 7 } })).error ?? "", /expected string, received number at recurring\.owner_words/);
   assert.deepEqual(posts, [], "nothing was posted");
 });
+
+test("an `anyOf` field accepts any one matching branch, and task_create still takes a recurring request without `marker`", async () => {
+  const { call, posts } = setup();
+  // self_change's event.resource is `anyOf` string / array of strings: both forms conform.
+  for (const resource of ["C1", ["C1", "C2"]]) {
+    const err = parse(await call("self_change", { changes: [{ kind: "routine_def", key: "k", routine: { title: "t", event: { connection: "slack", resource } } }], why: "w" })).error ?? "";
+    assert.doesNotMatch(err, /expected .* at resource/, `resource ${JSON.stringify(resource)} is a valid branch`);
+  }
+  // task_create requires `marker`, or `recurring` in its place: neither is the call's error.
+  assert.match(parse(await call("task_create", { title: "t", description: "d" })).error ?? "", /expected string, received undefined at marker/);
+  const recurring = parse(await call("task_create", { title: "t", description: "d", recurring: { owner_words: "11111111-2222-4333-8444-555555555555" } }));
+  assert.doesNotMatch(recurring.error ?? "", /marker/, JSON.stringify(recurring));
+  assert.deepEqual(posts, []);
+});
