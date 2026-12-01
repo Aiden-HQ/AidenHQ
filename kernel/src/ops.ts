@@ -7,10 +7,12 @@
 //                                  Volumes are kept. The core (kernel, Paperclip, board, gate) stays up so these routes answer.
 //   POST /v1/ops/resume {agent?}   undoes exactly what that pause recorded: a hold or routine someone else made stays theirs.
 //   POST /v1/ops/revoke-all        offboarding: persisted `offboarded` (implies the pause; nothing signs in or calls the gateway
-//                                  again), every board session and MCP grant ends, every connection's own disconnect is called;
+//                                  again), every board session and MCP grant ends, every connection's own disconnect is called
+//                                  (workloads an earlier pause scaled to 0 are started for it, then stopped again);
 //                                  answers each step, and lists the modules with no disconnect (their vendor-side revoke is the
 //                                  platform's runbook). Re-runnable.
 //   GET  /v1/ops/agents            per agent: status, running jobs, today's jobs and errors, spend: counts and dollars, no task text.
+// Any other method on a route answers 405; the key is the `Bearer ` credential, nothing else.
 // The runtime (compose here, Kubernetes hosted) is the one seam: `RuntimeOps` stops and restores workloads.
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -25,8 +27,8 @@ export type Workload = { kind: "deployment" | "cronjob"; name: string; replicas?
 export interface RuntimeOps {
   /** Scales every kernel-owned module and app Deployment to 0 and suspends their CronJobs; returns what it changed (nothing already at 0). Idempotent. */
   stopWorkloads(): Promise<Workload[]>;
-  /** Restores exactly `changed`. */
-  startWorkloads(changed: Workload[]): Promise<void>;
+  /** Restores exactly `changed`. `ready`: also waits (bounded) until the services answer, for a caller that is about to call one. */
+  startWorkloads(changed: Workload[], opts?: { ready?: boolean }): Promise<void>;
 }
 export const composeRuntime: RuntimeOps = { stopWorkloads: async () => [], startWorkloads: async () => {} };
 
@@ -39,6 +41,7 @@ export const OPS_ROUTES = [
 ] as const;
 
 type Record_ = { at: string; routines: Record<string, string[]>; workloads: Workload[] };
+const METHOD = { pause: "POST", resume: "POST", "revoke-all": "POST", agents: "GET" } as const;
 const refuse = (status: number, message: string) => Object.assign(new Error(message), { status });
 const AGENT = /^[\w-]{1,100}$/;
 
@@ -181,11 +184,18 @@ export function createOps(d: {
     for (const j of d.live()) d.stop(j);
     await step("sessions_and_grants", () => { if (d.accounts) d.accounts.revokeEverything(); });
     const without: string[] = [];
+    if (scaledDown()) await step("connectors_started", reachConnectors);
     for (const m of d.signins()) await step(`disconnect:${m}`, () => disconnect(m, without));
     const pending = Object.entries(steps).some(([k, v]) => k.startsWith("disconnect:") && v !== "ok");
     await step("pause", () => pauseInstance(!pending));
     if (pending) steps.workloads = "kept up until the pending disconnects are done: run revoke-all again";
     return { steps, no_disconnect: without };
+  }
+
+  /** A pause scaled the services to 0, and a stopped connection service cannot revoke its vendor sign-in: while any disconnect is still to do, the paused workloads are started (and awaited), then `pauseInstance` stops them again. */
+  const scaledDown = () => Boolean(record()?.workloads.length) && d.signins().some((m) => !disconnected()[m]);
+  async function reachConnectors() {
+    if (scaledDown()) await d.runtime.startWorkloads(record()!.workloads, { ready: true });
   }
 
   /** One connection's disconnect, remembered once done (or once it has none), so a restart finishes only the rest. */
@@ -205,6 +215,7 @@ export function createOps(d: {
     // Each part on its own, so one failing never keeps the others from running; the first failure is thrown after all were tried.
     const failed: Error[] = [];
     const attempt = async (f: () => unknown) => { try { await f(); } catch (e) { failed.push(e as Error); } };
+    await attempt(reachConnectors);
     for (const m of d.signins().filter((x) => !disconnected()[x])) await attempt(() => disconnect(m, []));
     const pending = failed.length > 0;
     await attempt(() => d.accounts?.revokeEverything());
@@ -238,7 +249,7 @@ export function createOps(d: {
 
   const json = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
   const authorized = (req: IncomingMessage) => {
-    const want = Buffer.from(d.key()), got = Buffer.from(String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim());
+    const want = Buffer.from(d.key()), got = Buffer.from(/^Bearer (\S+)$/i.exec(String(req.headers.authorization ?? ""))?.[1] ?? "");
     return want.length > 0 && got.length === want.length && timingSafeEqual(got, want);
   };
 
@@ -257,7 +268,7 @@ export function createOps(d: {
       const route = /^\/v1\/ops\/(pause|resume|revoke-all|agents)$/.exec(path)?.[1];
       if (!route) return false;
       if (!authorized(req)) { json(res, 401, { error: "the ops key is required" }); return true; }
-      if ((route === "agents") !== (req.method === "GET")) { json(res, 405, { error: "method not allowed" }); return true; }
+      if (req.method !== METHOD[route as keyof typeof METHOD]) { json(res, 405, { error: "method not allowed" }); return true; }
       try {
         if (route === "agents") { const out = await agents(); audit(route, undefined, "ok"); return json(res, 200, out), true; }
         const chunks: Buffer[] = [];

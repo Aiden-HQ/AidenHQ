@@ -15,6 +15,7 @@ import { DatabaseSync } from "node:sqlite";
 import YAML from "yaml";
 import { kubeClient, objectPath, type Kube, type KubeObject } from "../kernel/src/kube/client.ts";
 import { syncRuntime } from "../kernel/src/kube/secrets.ts";
+import { STATE_SECRET_DIR } from "../kernel/src/kube/state-secret-name.ts";
 import { render } from "./kube-render.ts";
 
 const repo = resolve(import.meta.dirname, "..");
@@ -131,7 +132,14 @@ async function main() {
       secrets: { static: env("AIDENHQ_STATIC_SECRET"), staticKeys, runtime: env("AIDENHQ_RUNTIME_SECRET") }, claim: env("AIDENHQ_CLAIM", "data"),
     });
     // Each folder a service mounts from the volume, made as this user first (the kubelet would make a missing one as root).
-    for (const o of objects) for (const c of (o as any).spec?.template?.spec?.containers ?? []) for (const m of c.volumeMounts ?? []) if (m.name === "data" && m.subPath && !/\.json$/.test(m.subPath)) mkdirSync(join(env("AIDENHQ_VOLUME", "/data"), m.subPath), { recursive: true });
+    for (const o of objects) for (const c of (o as any).spec?.template?.spec?.containers ?? []) for (const m of c.volumeMounts ?? []) {
+      if (m.name === "data" && m.subPath && !/\.json$/.test(m.subPath)) mkdirSync(join(env("AIDENHQ_VOLUME", "/data"), m.subPath), { recursive: true });
+      // The mountpoint of a module's state Secret inside its state folder, made here: a read-only parent (slack-live's) can't have the runtime make it.
+      if (m.name === "state-secret") {
+        const parent = (c.volumeMounts as { name: string; mountPath: string; subPath?: string }[]).find((x) => x.name === "data" && m.mountPath === `${x.mountPath}/${STATE_SECRET_DIR}`);
+        if (parent?.subPath) mkdirSync(join(env("AIDENHQ_VOLUME", "/data"), parent.subPath, STATE_SECRET_DIR), { recursive: true });
+      }
+    }
     mkdirSync(join(stateDir, "gens", String(n)), { recursive: true });
     // The generation keeps what it wants; what is applied honours the platform's pause as it stands now.
     writeFileSync(join(stateDir, "gens", String(n), "kube.json"), JSON.stringify(objects));

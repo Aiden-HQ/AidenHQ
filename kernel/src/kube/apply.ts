@@ -69,14 +69,24 @@ export function kubeRestart({ kube, namespace, sync }: { kube: Kube; namespace: 
 export const ready = (secretsDir: string, generations: () => Generation[]) => () => existsSync(join(secretsDir, "bootstrap_done")) && generations().some((g) => g.health === "good");
 
 /** The platform's pause (ops.ts RuntimeOps): the module services this kernel applies scaled to 0 and their CronJobs suspended. */
-export function kubeRuntime({ kube, namespace }: { kube: Kube; namespace: string }): RuntimeOps {
+export function kubeRuntime({ kube, namespace, waitMs }: { kube: Kube; namespace: string; waitMs?: number }): RuntimeOps {
   const sel = `?labelSelector=${encodeURIComponent("aidenhq.ai/managed=modules")}`;
   const patch = async (kind: "deployments" | "cronjobs", name: string, body: unknown) => {
     const r = await kube.request("PATCH", `/apis/${kind === "deployments" ? "apps/v1" : "batch/v1"}/namespaces/${namespace}/${kind}/${encodeURIComponent(name)}`, body, "application/merge-patch+json");
     if (r.status >= 300 && r.status !== 404) throw new Error(`${kind} ${name}: ${r.status}`);
   };
-  const start = async (changed: Workload[]) => {
+  const start = async (changed: Workload[], opts: { ready?: boolean; waitMs?: number } = {}) => {
     for (const w of changed) await (w.kind === "deployment" ? patch("deployments", w.name, { spec: { replicas: w.replicas ?? 1 } }) : patch("cronjobs", w.name, { spec: { suspend: false } }));
+    if (!opts.ready) return;
+    // Bounded, and never a failure of its own: a service still down answers its caller's request with an error that is reported there.
+    const until = Date.now() + (opts.waitMs ?? 90_000);
+    for (const w of changed.filter((x) => x.kind === "deployment")) {
+      while (Date.now() < until) {
+        const r = await kube.request<{ status?: { readyReplicas?: number } }>("GET", `/apis/apps/v1/namespaces/${namespace}/deployments/${encodeURIComponent(w.name)}`);
+        if (r.status !== 200 || (r.json.status?.readyReplicas ?? 0) >= (w.replicas ?? 1)) break;
+        await new Promise((ok) => setTimeout(ok, 2_000));
+      }
+    }
   };
   return {
     async stopWorkloads() {
@@ -84,7 +94,7 @@ export function kubeRuntime({ kube, namespace }: { kube: Kube; namespace: string
       // All or nothing: a patch that fails part way puts back what this pass already stopped, so no stopped workload goes unrecorded.
       try { return await stopAll(changed); } catch (e) { await start(changed).catch(() => {}); throw e; }
     },
-    startWorkloads: start,
+    startWorkloads: (changed, opts) => start(changed, { ...opts, ...(waitMs === undefined ? {} : { waitMs }) }),
   };
   async function stopAll(changed: Workload[]): Promise<Workload[]> {
     {

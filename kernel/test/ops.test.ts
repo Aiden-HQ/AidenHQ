@@ -39,7 +39,7 @@ function rig(o: { db?: DatabaseSync; key?: string; live?: string[]; accounts?: {
   const live = o.live ?? ["j-1", "j-2"];
   const runtime: RuntimeOps = {
     stopWorkloads: async (): Promise<Workload[]> => { scaled.push("stop"); return [{ kind: "deployment", name: "slack-live", replicas: 1 }, { kind: "cronjob", name: "digest" }]; },
-    startWorkloads: async (w) => void scaled.push(`start ${w.map((x) => `${x.kind}:${x.name}:${x.replicas ?? "-"}`).join(",")}`),
+    startWorkloads: async (w, opts) => void scaled.push(`start${opts?.ready ? " ready" : ""} ${w.map((x) => `${x.kind}:${x.name}:${x.replicas ?? "-"}`).join(",")}`),
   };
   const ops = createOps({
     db, key: () => o.key ?? "ops-key", owner: cp.owner, live: () => live.filter((j) => !stopped.includes(j)), stop: (j) => void stopped.push(j), runtime,
@@ -72,6 +72,22 @@ test("ops routes need the ops key", async (t) => {
   assert.equal((await callOff("POST", "/v1/ops/pause", {}, "")).status, 401);
   assert.equal((await callOff("POST", "/v1/ops/pause", {}, "anything")).status, 401);
   assert.equal(lines.length, 0, "a refused call is not an audited action");
+});
+
+test("a route answers only its own method, and the key is the Bearer credential", async (t) => {
+  const { ops } = rig();
+  const call = await serveOps(t, ops);
+  for (const [m, p] of [["PUT", "/v1/ops/pause"], ["GET", "/v1/ops/pause"], ["DELETE", "/v1/ops/resume"], ["GET", "/v1/ops/revoke-all"], ["POST", "/v1/ops/agents"]]) assert.equal((await call(m!, p!)).status, 405, `${m} ${p}`);
+  assert.equal(ops.paused(), false);
+  // The bare key, another scheme and a Bearer with extra words all refuse; only `Bearer <key>` passes.
+  const server = createServer((req, res) => void ops.handle(req, res).then(() => undefined));
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const at = (authorization: string) => fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1/ops/resume`, { method: "POST", headers: { authorization } }).then((r) => r.status);
+  assert.equal(await at("ops-key"), 401);
+  assert.equal(await at("Basic ops-key"), 401);
+  assert.equal(await at("Bearer  ops-key extra"), 401);
+  assert.equal(await at("Bearer ops-key"), 200);
 });
 
 test("an instance pause stops the jobs, the routines and the workloads, and resume restores exactly those", async (t) => {
@@ -158,6 +174,19 @@ test("revoke-all persists offboarded, lists the modules with no disconnect, and 
   await e.ops.enforce();
   assert.deepEqual(e.scaled, ["stop"], "once nothing is pending the workloads stop");
   assert.deepEqual(asked, ["google", "github", "github"], "only the pending disconnect is asked again");
+});
+
+test("revoke-all after a pause starts the scaled workloads for the disconnects, then stops them again", async (t) => {
+  const order: string[] = [];
+  const { ops, scaled } = rig({ disconnect: async (m) => { order.push(`disconnect ${m}`); return { status: m === "google" ? 200 : 404 }; } });
+  const call = await serveOps(t, ops);
+  assert.equal((await call("POST", "/v1/ops/pause", {})).status, 200);
+  scaled.push("--revoke");
+  const r = await call("POST", "/v1/ops/revoke-all");
+  assert.equal(r.status, 200);
+  assert.deepEqual(scaled, ["stop", "--revoke", "start ready deployment:slack-live:1,cronjob:digest:-", "stop"]);
+  assert.equal(r.json.steps.connectors_started, "ok");
+  assert.deepEqual(order, ["disconnect google", "disconnect github"]);
 });
 
 test("revokeEverything ends every session and grant and disables every account", async () => {

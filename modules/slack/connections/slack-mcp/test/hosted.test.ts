@@ -1,5 +1,6 @@
 // The hosted Connect (`slack_events: http`, hosted.ts): one Slack v2 install gives the owner's reads and the instance's bot. The bot
 // token is saved (awaited) before the sign-in answers, and never lands in the owner's workspace record.
+import { createServer } from "node:http";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,4 +46,23 @@ it("one Connect saves the owner's reads and the bot's token, awaited, and keeps 
   // The workspace record holds the owner's token only.
   expect(w.file.get("TACME")).toMatchObject({ access_token: "xoxp-owner", user_id: "UA" });
   expect(JSON.stringify(w.file.data())).not.toContain("xoxb-");
+});
+
+it("the bot token goes through the kernel's state route when this process has a service key", async () => {
+  const seen: { url?: string; auth?: string; body: string }[] = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const c of req) body += c;
+    seen.push({ url: req.url, auth: req.headers.authorization, body });
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ version: "7" }));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "slack-bot-route-"));
+    await saveBotToken(dir, { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, key: "svc-key" })("xoxb-routed");
+    expect(seen).toEqual([{ url: `/v1/state/${BOT_TOKEN_FILE}`, auth: "Bearer svc-key", body: "xoxb-routed" }]);
+    expect(() => readFileSync(join(dir, BOT_TOKEN_FILE))).toThrow();
+  } finally {
+    server.close();
+  }
 });

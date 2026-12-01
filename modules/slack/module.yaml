@@ -245,7 +245,7 @@ services:
       tmp: 16m
       egress: true
       data: ["slack-live:/data"]
-      state: /state/slack_live_bot_token:ro # only the bot token a hosted Connect saved (src/bot-token.ts): never the owner's workspace store
+      state: /state:ro # the module's state folder, read-only: the bot token a hosted Connect saved (src/bot-token.ts) is read from it (a directory, so the state route's replaced file or Secret link shows). slack-live reads that one file only
       env:
         SLACK_LIVE_DB: /data/slack-live.sqlite
         SLACK_EVENTS: "${settings.slack_events}"

@@ -38,6 +38,9 @@ bootstrap:
   settings:
     quiet_start: "on"
     exposure: local
+# models-openrouter's base URL (its adapter's AIDENHQ_GATEWAY_UPSTREAM): a gateway that speaks OpenRouter's API, such as the
+# platform's own. Empty: OpenRouter's (https://openrouter.ai/api/v1).
+openrouterBaseUrl: ""
 extraLabels: {}
 # The namespace the ingress gateway runs in: it alone reaches the kernel's admin port.
 ingress:

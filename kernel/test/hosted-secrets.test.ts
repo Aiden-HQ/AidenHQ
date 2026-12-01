@@ -1,0 +1,79 @@
+// The Kubernetes Secret backend (kube/secrets.ts kubeSecretStore): a write is persisted when the API answered, its version is the
+// Secret's resourceVersion, a module's state file becomes a link to its Secret's key, and its pod mounts that Secret inside /state.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { kubeSecretStore } from "../src/kube/secrets.ts";
+import { vaultStore } from "../src/module-secrets.ts";
+import { kubeRuntime } from "../src/kube/apply.ts";
+import type { Kube } from "../src/kube/client.ts";
+
+function fakeKube(known: string[]) {
+  const patches: { path: string; data: Record<string, string> }[] = [];
+  let rv = 100;
+  const kube = {
+    async request(method: string, path: string, body?: any) {
+      if (method !== "PATCH") return { status: 404, json: {} };
+      const name = path.split("/").pop()!;
+      if (!known.includes(name)) return { status: 403, json: {} };
+      await new Promise((r) => setTimeout(r, 30));
+      patches.push({ path, data: body.data });
+      return { status: 200, json: { metadata: { resourceVersion: String(++rv) } } };
+    },
+  } as unknown as Kube;
+  return { kube, patches };
+}
+
+test("a module's state is written through to its Secret, answers its resourceVersion, and shows at the name the module reads", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kube-store-"));
+  const vault = join(dir, "vault");
+  mkdirSync(join(vault, "modules", "slack"), { recursive: true });
+  // A file the module (or an earlier self-hosted save) left at the name is replaced by the link.
+  writeFileSync(join(vault, "modules", "slack", "token.json"), "old");
+  const { kube, patches } = fakeKube(["aidenhq-state-slack", "runtime"]);
+  const store = kubeSecretStore({ kube, namespace: "ns", runtimeSecret: "runtime", staticKeys: ["slack_client_secret"], secretsDir: vault, vault: vaultStore(vault) });
+  const started = Date.now();
+  const r = await store.saveState("slack", "token.json", '{"a":1}');
+  assert.ok(Date.now() - started >= 30, "the answer waited for the API write");
+  assert.deepEqual(r, { version: "101" });
+  assert.deepEqual(patches, [{ path: "/api/v1/namespaces/ns/secrets/aidenhq-state-slack", data: { "token.json": Buffer.from('{"a":1}').toString("base64") } }]);
+  const link = join(vault, "modules", "slack", "token.json");
+  assert.equal(lstatSync(link).isSymbolicLink(), true);
+  assert.equal(readlinkSync(link), ".secret/token.json");
+  assert.equal(existsSync(join(vault, "modules", "slack", ".secret")), true, "the mountpoint of the Secret exists for a read-only parent");
+  // A module with no state Secret (not in secrets.stateModules) fails loudly and leaves no link.
+  await assert.rejects(store.saveState("other", "token.json", "x"), /writing Secret aidenhq-state-other: 403/);
+  assert.equal(existsSync(join(vault, "modules", "other")), false);
+  // The state's name is one key, never the mount directory or a parent.
+  await assert.rejects(store.saveState("slack", ".secret", "x"), /\.secret/);
+  await assert.rejects(store.saveState("slack", "..x", "x"), /not a Secret key/);
+});
+
+test("a board paste is written through to the runtime Secret before the vault view holds it; ESO's keys stay out", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kube-store-"));
+  const { kube, patches } = fakeKube(["runtime"]);
+  const store = kubeSecretStore({ kube, namespace: "ns", runtimeSecret: "runtime", staticKeys: ["slack_client_secret"], secretsDir: dir, vault: vaultStore(dir) });
+  const p = store.saveSecret("openrouter_key", "sk-or-1");
+  assert.equal(existsSync(join(dir, "openrouter_key")), false, "not in the vault view before the API has it");
+  assert.deepEqual(await p, { version: "101" });
+  assert.equal(readFileSync(join(dir, "openrouter_key"), "utf8"), "sk-or-1");
+  assert.equal(patches.length, 1);
+  await store.saveSecret("slack_client_secret", "static");
+  assert.equal(patches.length, 1, "a static key is not written to the runtime Secret");
+});
+
+test("a pause's start can wait for the pods to be ready", async () => {
+  const ready: Record<string, number> = { "slack-live": 0 };
+  const calls: string[] = [];
+  const kube = {
+    async request(method: string, path: string, body?: any) {
+      calls.push(`${method} ${path.split("/").pop()}`);
+      if (method === "PATCH") { ready["slack-live"] = body.spec.replicas; return { status: 200, json: {} }; }
+      return { status: 200, json: { status: { readyReplicas: ready["slack-live"] } } };
+    },
+  } as unknown as Kube;
+  await kubeRuntime({ kube, namespace: "ns", waitMs: 100 }).startWorkloads([{ kind: "deployment", name: "slack-live", replicas: 1 }], { ready: true });
+  assert.deepEqual(calls, ["PATCH slack-live", "GET slack-live"]);
+});

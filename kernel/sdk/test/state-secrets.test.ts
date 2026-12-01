@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileStore } from "../src/vendor/oauth.ts";
@@ -41,4 +41,24 @@ test("a refused or failed save rejects, and the token store keeps its old token"
   const store = fileStore("/nonexistent/state/token.json");
   await assert.rejects(Promise.resolve(store.write({ access_token: "new" })), /did not save/);
   assert.equal(store.read(), undefined);
+});
+
+test("a saved token stays read until its file shows, and is dropped only once the file was there and is gone", async (t) => {
+  const k = await kernel(200);
+  t.after(k.close);
+  const dir = mkdtempSync(join(tmpdir(), "sdk-store-"));
+  const prev = { url: process.env.AIDENHQ_KERNEL_URL, key: process.env.MCP_SERVICE_TOKEN_FILE };
+  const keyFile = join(dir, "key");
+  writeFileSync(keyFile, "svc-key\n");
+  process.env.AIDENHQ_KERNEL_URL = k.url;
+  process.env.MCP_SERVICE_TOKEN_FILE = keyFile;
+  t.after(() => { for (const [n, v] of [["AIDENHQ_KERNEL_URL", prev.url], ["MCP_SERVICE_TOKEN_FILE", prev.key]] as const) v === undefined ? delete process.env[n] : (process.env[n] = v); });
+  const path = join(dir, "token.json");
+  const store = fileStore(path);
+  await store.write({ access_token: "first" });
+  assert.equal(store.read()?.access_token, "first", "the mount has not projected the file yet: still signed in");
+  writeFileSync(path, JSON.stringify({ access_token: "first" }));
+  assert.equal(store.read()?.access_token, "first");
+  rmSync(path);
+  assert.equal(store.read(), undefined, "the file was there and is gone: signed out");
 });
