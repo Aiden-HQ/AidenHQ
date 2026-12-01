@@ -420,6 +420,62 @@ describe("Docs, Sheets and Slides writes", () => {
     expect(seen).toContain("dana@example.com");
   });
 
+  it("sheets_share reads back a grant whose answer was cut off, and reports it as landed rather than unshared", async () => {
+    let posts = 0;
+    const cut = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if ((init?.method ?? "GET") === "POST") {
+        posts += 1;
+        // The first grant is created but its answer never arrives.
+        if (posts === 1) throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+        return Response.json({ id: "p2", role: "writer" }, { status: 200 });
+      }
+      return Response.json({ permissions: [{ id: "p1", type: "user", role: "writer", emailAddress: "Dana@Example.com" }] });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", cut);
+
+    const out = await ws.sheetsShare({ file: "S1", role: "writer", type: "user", emails: ["dana@example.com", "lee@example.com"] });
+    // The timed-out grant is in the answer (matched case-insensitively), and the second one still goes out.
+    expect(out).toMatchObject({ permissions: [{ email: "dana@example.com", role: "writer", permission_id: "p1" }, { email: "lee@example.com", role: "writer", permission_id: "p2" }] });
+    expect(posts).toBe(2);
+  });
+
+  it("sheets_share says an unanswered grant's outcome is unknown, never that it was not shared", async () => {
+    const cut = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if ((init?.method ?? "GET") === "POST") throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+      return Response.json({ permissions: [] });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", cut);
+
+    const err = await ws.sheetsShare({ file: "S1", role: "writer", type: "user", emails: ["dana@example.com"] }).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(String(err.message)).toContain("dana@example.com: outcome unknown");
+    expect(String(err.message)).not.toContain("Nothing was shared");
+    // The 300-character answer an agent sees keeps the unknown target, the one thing it must not misread.
+    const seen = JSON.parse((toolFailure(err).content[0] as { text: string }).text).detail as string;
+    expect(seen).toContain("dana@example.com: outcome unknown");
+  });
+
+  it("sheets_share reports a removal whose answer was cut off as removed once the file no longer grants it", async () => {
+    let deletes = 0;
+    const cut = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if ((init?.method ?? "GET") === "DELETE") {
+        deletes += 1;
+        throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+      }
+      // The delete landed: the permission is gone on the read that follows.
+      return Response.json({ permissions: deletes ? [] : [{ id: "p1", type: "user", role: "writer", emailAddress: "dana@example.com" }] });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", cut);
+
+    expect(await ws.sheetsShare({ file: "S1", role: "none", type: "user", emails: ["dana@example.com"] })).toMatchObject({ removed: [{ email: "dana@example.com", permission_id: "p1" }] });
+  });
+
   it("sheets_share keeps a refused sign-in's reconnect answer, with whatever landed named in it", async () => {
     let posts = 0;
     const dead = (async (input: string | URL) => {
