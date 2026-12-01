@@ -158,6 +158,8 @@ export interface AccountsOptions {
   linkTtlHours?: number;
   /** settings.owner_email, read at each use: when set, setup makes only this email the owner's account. */
   ownerEmail?: () => string | undefined;
+  /** settings.owner_name: the name of the account `login: oidc` makes on first sign-in. */
+  ownerName?: () => string | undefined;
   /** One line to the owner's channel: sign-in alerts and new-sign-in notices. */
   notify: (line: string) => void;
   /** apps-mcp's manifest of one shared app at its running commit (custom roles, default). */
@@ -752,6 +754,36 @@ export async function openAccounts(o: AccountsOptions) {
       const account = await made.finally(() => { claiming = null; });
       log.info({ account: account.id }, "owner account created on the first-run page");
       return account;
+    },
+
+    /**
+     * `login: oidc` (oidc.ts, after the provider vouched for `issuer` and `subject`): a session for the one owner account, made on
+     * first use, bound to that pair (a Better Auth account row, provider `oidc:<issuer>`, id the subject). Another pair, or an
+     * owner who was made another way, is refused: this never adopts an account. The provider did the multi-factor step, so the
+     * account is flagged enrolled (every `ready` check) and its cookie comes back for this request's listener.
+     */
+    async signInOidc(req: Pick<IncomingMessage, "headers">, who: { issuer: string; subject: string }): Promise<{ cookies: string[]; expires: string }> {
+      const key = { providerId: `oidc:${who.issuer}`, accountId: who.subject };
+      let userId = (await ctx.internalAdapter.findAccountByKey(key))?.userId;
+      if (!userId) {
+        if (accounts.hasOwner()) throw new AccountError(403, "the owner's account is bound to another sign-in");
+        const email = o.ownerEmail?.()?.trim().toLowerCase();
+        if (!email) throw new AccountError(400, "settings.owner_email is the owner's account");
+        const user = await ctx.internalAdapter.createUser({ email, name: o.ownerName?.() || email, emailVerified: true, role: "admin", owner: true, twoFactorEnabled: true }, { method: "admin" });
+        await ctx.internalAdapter.linkAccount({ ...key, userId: user.id });
+        userId = user.id;
+        void changed().catch(() => {});
+        log.info({ account: userId }, "owner account created by oidc sign-in");
+      }
+      const account = await find(userId);
+      if (account.disabled) throw new AccountError(403, "this account can't sign in");
+      const session = await ctx.internalAdapter.createSession(userId).catch(() => null);
+      if (!session) throw new AccountError(403, "this account can't sign in");
+      const signed = `${session.token}.${createHmac("sha256", ctx.secret).update(session.token).digest("base64")}`;
+      const expires = new Date(session.expiresAt);
+      const maxAge = Math.max(1, Math.floor((expires.getTime() - Date.now()) / 1000));
+      const raw = `better-auth.session_token=${encodeURIComponent(signed)}; Max-Age=${maxAge}; HttpOnly`;
+      return { cookies: [outboundCookie(raw, https(req), "admin")], expires: expires.toISOString() };
     },
 
     async list(): Promise<Account[]> {

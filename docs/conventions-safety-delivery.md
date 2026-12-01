@@ -5,8 +5,8 @@ Part 2 of 2; [conventions-design.md](conventions-design.md) comes first.
 - **Inbound:** the kernel's admin listener (3120: sign-in and the kernel's own pages) and the board (3121) are loopback-only, reached
   through the exposure mode's front door (`settings.exposure`: Caddy on the public IP, the default off a tailnet; Tailscale
   serve; a Cloudflare tunnel; or an SSH tunnel for `local`; see `docs/design/access.md`), but every host process shares that loopback, so every route on 3120 and 3121 needs a signed-in
-  admin (beyond sign-in, only OpenRouter's PKCE callback, by a single-use state an admin's page made, and the MCP's OAuth routes on 3120: `/oauth2/*`, `/oauth/consent`, `/.well-known/oauth-authorization-server`, which sign an admin in themselves and answer only to a registered client) (accounts: Better Auth in the kernel, password + TOTP, `data/kernel/auth/auth.db`, which the board's 3129 listener
-  also opens until 3g; no SSO, sign-in beyond that is Cloudflare Access). Cards are decided by
+  admin (beyond sign-in, only OpenRouter's PKCE callback, by a single-use state an admin's page made, and the MCP's OAuth routes on 3120: `/oauth2/*`, `/oauth/consent`, `/.well-known/oauth-authorization-server`, which sign an admin in themselves and answer only to a registered client) (accounts: Better Auth in the kernel, password + TOTP, or with `settings.login: oidc` one identity provider bound to the owner's issuer and subject (no password, no other account), `data/kernel/auth/auth.db`, which the board's 3129 listener
+  also opens until 3g; no other SSO, sign-in beyond that is Cloudflare Access). Cards are decided by
   channel token, or by a signed-in admin through the board, the one approvals UI (his board session on a card's Approve or Reject,
   one or a batch, or his MCP token at the board's `/mcp`), the kernel checking that credential (`/v1/owner/decide`); the kernel's
   old approval addresses redirect to the board; a settings change saved in a signed-in board session is

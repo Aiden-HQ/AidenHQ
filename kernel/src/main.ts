@@ -25,6 +25,7 @@ import { createGateway, watched } from "./gateway/lib.ts";
 import { loadAdapters, loadSignins } from "./gateway/providers.ts";
 import { convert as convertGithubApp, removeApp as removeGithubApp, saveApp as saveGithubApp, type MadeApp } from "./github-app.ts";
 import { createAdmin, type SetupField } from "./admin.ts";
+import { createOidc } from "./oidc.ts";
 import { createAuthApi, OPERATOR_KEY } from "./auth-api.ts";
 import { createModuleValidate } from "./module-validate.ts";
 import { createModelStep } from "./model-step.ts";
@@ -949,6 +950,7 @@ const accounts = await import("./accounts.ts").then((a) => a.openAccounts({
   gateAccountsFile: path.join(dataDir, "gate", "accounts.json"),
   ...(ttl > 0 ? { linkTtlHours: ttl } : {}), // settings.owner_email (compile writes it to config/kernel/modules.json): the only email setup makes the owner's account.
   ownerEmail: () => modulesFile().owner?.email,
+  ownerName: () => modulesFile().owner?.name,
   notify: toOwner("done"), manifest,
   wake: webhookWake(path.join(env("AIDENHQ_SECRETS_DIR", ""), "apps_platform_app_request_webhook_url"), path.join(env("AIDENHQ_SECRETS_DIR", ""), "apps_platform_app_request_webhook_secret"), accountLog, controlUrl),
   feedbackWake: routineWake(ownerApi, accountLog),
@@ -985,7 +987,10 @@ const githubApp = Object.hasOwn(modulesFile().modules ?? {}, "github") ? {
   save: (app: MadeApp) => saveGithubApp(app, githubVault),
   remove: () => removeGithubApp(githubVault),
 } : undefined;
-const admin = accounts && createAdmin({ accounts, firstRun, model, githubApp, uiOrigins, updates, doorSource: () => doorSource(gateInfo()), boardUrl: () => boardOrigins[0], ownerMessage: (b) => channels.ownerMessageAs("web", b, () => chiefOfStaff(grantsTable().agents)), owner: ownerApi, hosts: () => adminHosts, origins: () => adminOrigins, frameOrigins: () => boardOrigins, log });
+// settings.login oidc (compile writes it to config/kernel/modules.json): the identity provider signs the owner in.
+const login = modulesFile().login;
+const oidc = accounts && login ? createOidc({ issuer: login.issuer, clientId: login.client_id, ownerSubject: login.owner_subject, redirectUri: login.redirect_uri, secret: () => secret("oidc_client_secret"), signIn: (who, req) => accounts.signInOidc(req, who) }) : undefined;
+const admin = accounts && createAdmin({ accounts, ...(oidc ? { oidc } : {}), firstRun, model, githubApp, uiOrigins, updates, doorSource: () => doorSource(gateInfo()), boardUrl: () => boardOrigins[0], ownerMessage: (b) => channels.ownerMessageAs("web", b, () => chiefOfStaff(grantsTable().agents)), owner: ownerApi, hosts: () => adminHosts, origins: () => adminOrigins, frameOrigins: () => boardOrigins, log });
 
 // Claimed records a restart left without an outcome: their executors say how they went (never replayed). Executors may
 // still be starting at boot, so once, a minute in.

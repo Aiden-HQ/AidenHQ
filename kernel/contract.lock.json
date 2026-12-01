@@ -7,6 +7,8 @@
     "admin route GET /approvals/:id": {"state":"experimental","fp":"auth=admin"},
     "admin route GET /auth/enrol": {"state":"experimental","fp":"auth=session"},
     "admin route GET /auth/handoff": {"state":"experimental","fp":"auth=admin"},
+    "admin route GET /auth/oidc/callback": {"state":"experimental","fp":"auth=oidc-state"},
+    "admin route GET /auth/oidc/start": {"state":"experimental","fp":"auth=none"},
     "admin route GET /auth/password": {"state":"experimental","fp":"auth=admin"},
     "admin route GET /auth/set-password": {"state":"experimental","fp":"auth=none"},
     "admin route GET /auth/sign-in": {"state":"experimental","fp":"auth=none"},
