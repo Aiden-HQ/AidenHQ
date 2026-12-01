@@ -23,6 +23,23 @@ async function get(rest: Rest, path: string) {
   return r.body;
 }
 
+/**
+ * The tag's own release run, named in its notes, passed at the tag's current commit and published: the provenance a graduation
+ * rests on. Read from GitHub's records, so edited notes alone never stand in for it (a resume checks it again).
+ */
+async function tested(rest: Rest, repo: string, tag: string, body: string) {
+  const ci = /"ci_run"\s*:\s*"https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/(\d+)"/.exec(body);
+  if (!ci || ci[1]!.toLowerCase() !== repo.toLowerCase()) throw new GitHubRefused(`${tag}'s notes name no release run of ${repo}`);
+  const tagRun = await get(rest, `/repos/${repo}/actions/runs/${ci[2]}`);
+  if (tagRun.path !== ".github/workflows/release.yml" || tagRun.head_branch !== tag || tagRun.status !== "completed" || tagRun.conclusion !== "success") throw new GitHubRefused(`${tag}'s release run ${ci[2]} isn't a passed release.yml run on the tag`);
+  // An annotated tag is followed to its commit: that commit is what the run tested.
+  let obj = (await get(rest, `/repos/${repo}/git/ref/tags/${tag}`)).object;
+  for (let i = 0; obj?.type === "tag" && i < 5; i++) obj = (await get(rest, `/repos/${repo}/git/tags/${obj.sha}`)).object;
+  if (obj?.type !== "commit" || obj.sha !== tagRun.head_sha) throw new GitHubRefused(`${tag} no longer points at the commit its release run tested`);
+  const tagJobs: any[] = (await get(rest, `/repos/${repo}/actions/runs/${ci[2]}/jobs?per_page=100`)).jobs ?? [];
+  if (tagJobs.find((j) => j.name === "publish")?.conclusion !== "success") throw new GitHubRefused(`${tag}'s release run didn't publish`);
+}
+
 export async function graduationCheck(rest: Rest, repo: string, tag: string): Promise<{ release: { id: number; body: string }; run: string }> {
   if (!NAME.test(tag)) throw new GitHubRefused(`${tag} isn't a release name (YYYY.MM.DD[.N])`);
   const releases: any[] = [];
@@ -37,16 +54,7 @@ export async function graduationCheck(rest: Rest, repo: string, tag: string): Pr
   if (!rel || rel.draft || rel.prerelease !== true) throw new GitHubRefused(`${tag} isn't a published pre-release`);
   if (REJECTED.test(String(rel.body ?? ""))) throw new GitHubRefused(`${tag} is marked rejected: its own checks failed graduation`);
   if (pending[0]?.tag_name !== tag) throw new GitHubRefused(`${tag} isn't the next release graduation tests (${pending[0]?.tag_name ?? "none pending"}, after latest ${latest.tag_name})`);
-  const ci = /"ci_run"\s*:\s*"https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/(\d+)"/.exec(String(rel.body ?? ""));
-  if (!ci || ci[1]!.toLowerCase() !== repo.toLowerCase()) throw new GitHubRefused(`${tag}'s notes name no release run of ${repo}`);
-  const tagRun = await get(rest, `/repos/${repo}/actions/runs/${ci[2]}`);
-  if (tagRun.path !== ".github/workflows/release.yml" || tagRun.head_branch !== tag || tagRun.status !== "completed" || tagRun.conclusion !== "success") throw new GitHubRefused(`${tag}'s release run ${ci[2]} isn't a passed release.yml run on the tag`);
-  // An annotated tag is followed to its commit: that commit is what the run tested.
-  let obj = (await get(rest, `/repos/${repo}/git/ref/tags/${tag}`)).object;
-  for (let i = 0; obj?.type === "tag" && i < 5; i++) obj = (await get(rest, `/repos/${repo}/git/tags/${obj.sha}`)).object;
-  if (obj?.type !== "commit" || obj.sha !== tagRun.head_sha) throw new GitHubRefused(`${tag} no longer points at the commit its release run tested`);
-  const tagJobs: any[] = (await get(rest, `/repos/${repo}/actions/runs/${ci[2]}/jobs?per_page=100`)).jobs ?? [];
-  if (tagJobs.find((j) => j.name === "publish")?.conclusion !== "success") throw new GitHubRefused(`${tag}'s release run didn't publish`);
+  await tested(rest, repo, tag, String(rel.body ?? ""));
   const def = (await get(rest, `/repos/${repo}`)).default_branch;
   // A run still going may yet judge the candidate itself.
   const runs: any[] = (await get(rest, `/repos/${repo}/actions/workflows/graduate.yml/runs?branch=${encodeURIComponent(def)}&per_page=1`)).workflow_runs ?? [];
@@ -71,11 +79,13 @@ export async function graduationCheck(rest: Rest, repo: string, tag: string): Pr
 }
 
 type Product = { repo: string; rest: Rest };
+/** Explicit authorization to publish a private distro's notes on a public product repo. */
+type Options = { publishNotes?: boolean };
 const BY_HAND = /^graduated by hand: (\S+)/m;
 const tagOrder = (a: string, b: string) => compare(a, b);
-/** The open issues graduation opened that a graduated `tag` settles (the distro's promote step): cuts it couldn't judge, older rejected cuts, this or an older cut's stall. */
+/** The open issues graduation opened that a graduated `tag` settles (the distro's promote step): cuts it couldn't judge, older rejected cuts, this or an older cut's stall. Each is bound to its own tag: a newer candidate's issue stays open for its own graduation. */
 const closable = (issues: any[], tag: string) => issues.filter((i) => !i.pull_request && /^github-actions(\[bot\])?$/.test(i.user?.login ?? "") &&
-  (/^Graduation of \S+ didn't finish$/.test(i.title) || (/^Release (\S+) failed graduation$/.test(i.title) && tagOrder(i.title.split(" ")[1], tag) < 0) ||
+  ((/^Graduation of (\S+) didn't finish$/.test(i.title) && tagOrder(i.title.split(" ")[2], tag) <= 0) || (/^Release (\S+) failed graduation$/.test(i.title) && tagOrder(i.title.split(" ")[1], tag) < 0) ||
     (/^Graduation stalled: \S+ waiting since /.test(i.title) && tagOrder(i.title.split(" ")[2], tag) <= 0)));
 
 async function closeIssues(rest: Rest, repo: string, tag: string, run: string) {
@@ -88,20 +98,35 @@ async function closeIssues(rest: Rest, repo: string, tag: string, run: string) {
   }
 }
 
-/** The product repo's release for a graduated `tag` (the distro's mirror step): the tag's kernel commit, the distro release's notes and compare link, latest while it is the distro's latest. Already there is success. */
-async function mirror(rest: Rest, repo: string, tag: string, body: string, product: Product): Promise<string> {
+/**
+ * What the product's release will rest on, checked before the distro release is promoted or its issues closed: the tag's kernel
+ * from the manifest at the tag, no product tag on another commit, and no private distro notes going to a public product repo.
+ */
+async function productCheck(rest: Rest, repo: string, tag: string, product: Product, o: Options = {}): Promise<{ kernel: string; page?: string }> {
+  // A release already there is success: nothing is written, so nothing needs checking.
+  const there = await product.rest("GET", `/repos/${product.repo}/releases/tags/${tag}`);
+  if (there.status === 200) return { kernel: "", page: there.body.html_url ?? `${product.repo}@${tag}` };
+  if (there.status !== 404) throw new GitHubRefused(`GitHub answered ${there.status} for ${product.repo}'s release ${tag}`);
   const file = JSON.parse(Buffer.from((await get(rest, `/repos/${repo}/contents/releases/${tag}.json?ref=${tag}`)).content, "base64").toString("utf8"));
   const kernel = String(file.kernel ?? "");
-  if (!/^[0-9a-f]{40}$/.test(kernel) || file.release !== tag) throw new Error(`${tag}.json names no kernel commit for ${tag}`);
+  if (!/^[0-9a-f]{40}$/.test(kernel) || file.release !== tag) throw new GitHubRefused(`${tag}.json names no kernel commit for ${tag}`);
   const ref = await product.rest("GET", `/repos/${product.repo}/git/ref/tags/${tag}`);
   if (ref.status === 200) {
     let obj = ref.body.object;
     for (let i = 0; obj?.type === "tag" && i < 5; i++) obj = (await get(product.rest, `/repos/${product.repo}/git/tags/${obj.sha}`)).object;
-    if (obj?.sha !== kernel) throw new Error(`${product.repo} already has a tag ${tag} on ${String(obj?.sha).slice(0, 12)}, not the release's kernel ${kernel.slice(0, 12)}`);
-  } else if (ref.status !== 404) throw new Error(`GitHub answered ${ref.status} for ${product.repo}'s tag ${tag}`);
-  const there = await product.rest("GET", `/repos/${product.repo}/releases/tags/${tag}`);
-  if (there.status === 200) return there.body.html_url ?? `${product.repo}@${tag}`;
-  if (there.status !== 404) throw new Error(`GitHub answered ${there.status} for ${product.repo}'s release ${tag}`);
+    if (obj?.sha !== kernel) throw new GitHubRefused(`${product.repo} already has a tag ${tag} on ${String(obj?.sha).slice(0, 12)}, not the release's kernel ${kernel.slice(0, 12)}`);
+  } else if (ref.status !== 404) throw new GitHubRefused(`GitHub answered ${ref.status} for ${product.repo}'s tag ${tag}`);
+  // The distro's notes are what the product release publishes: a private distro's notes go to a public repo only when asked for.
+  const [distro, dest] = await Promise.all([get(rest, `/repos/${repo}`), get(product.rest, `/repos/${product.repo}`)]);
+  if (distro.private && !dest.private && !o.publishNotes) throw new GitHubRefused(`${repo} is private and ${product.repo} is public: its release notes would be published to everyone. Pass publish_notes to authorize that, or graduate without the mirror`);
+  return { kernel };
+}
+
+/** The product repo's release for a graduated `tag` (the distro's mirror step): the tag's kernel commit, the distro release's notes and compare link, latest while it is the distro's latest. Already there is success. */
+async function mirror(rest: Rest, repo: string, tag: string, body: string, product: Product, o: Options = {}): Promise<string> {
+  const checked = await productCheck(rest, repo, tag, product, o);
+  if (checked.page) return checked.page;
+  const kernel = checked.kernel;
   // The distro release's body is the notes, the install line, the compare link and its own marks: the product release carries the notes and the compare link.
   const notes = body.split("\n").filter((l) => !/^(Install: `curl |Tested: |graduated by hand: |graduation: )/.test(l)).join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";
   const latest = (await get(rest, `/repos/${repo}/releases/latest`)).tag_name === tag;
@@ -115,7 +140,7 @@ async function mirror(rest: Rest, repo: string, tag: string, body: string, produ
  * full and latest, the graduation issues it settles are closed, and the product repo gets its release. Called again on a release this
  * tool already graduated (the latest, with its "graduated by hand" line), it finishes whatever of that is missing.
  */
-export async function graduate(rest: Rest, repo: string, tag: string, product: Product) {
+export async function graduate(rest: Rest, repo: string, tag: string, product: Product, o: Options = {}) {
   if (!product.repo) throw new GitHubRefused("no product repo is configured (settings.product_repo): graduation publishes the product's release too");
   let release: { id: number; body: string };
   let run: string;
@@ -125,8 +150,12 @@ export async function graduate(rest: Rest, repo: string, tag: string, product: P
   if (handRun) {
     release = { id: there!.body.id, body: String(there!.body.body) };
     run = handRun;
+    // The marker is in editable notes: the tag must still be the one whose release run passed, at the commit it tested.
+    await tested(rest, repo, tag, release.body);
+    await productCheck(rest, repo, tag, product, o);
   } else {
     ({ release, run } = await graduationCheck(rest, repo, tag));
+    await productCheck(rest, repo, tag, product, o);
     const body = `${release.body.trimEnd()}\n\ngraduated by hand: ${run} failed before the candidate stage\n`;
     const r = await rest("PATCH", `/repos/${repo}/releases/${release.id}`, { prerelease: false, make_latest: "true", body });
     if (r.status !== 200) throw new Error(`GitHub answered ${r.status} graduating ${tag}`);
@@ -135,7 +164,7 @@ export async function graduate(rest: Rest, repo: string, tag: string, product: P
   try {
     // A repeat call after a newer release took over leaves that release's issues alone.
     if (!handRun || (await get(rest, `/repos/${repo}/releases/latest`)).tag_name === tag) await closeIssues(rest, repo, tag, run);
-    const page = await mirror(rest, repo, tag, release.body, product);
+    const page = await mirror(rest, repo, tag, release.body, product, o);
     return { graduated: tag, repo, because: run, product_release: page };
   } catch (e) {
     if (e instanceof GitHubNeed || e instanceof GitHubRefused) throw e;
