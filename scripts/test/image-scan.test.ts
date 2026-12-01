@@ -124,6 +124,10 @@ test("a changed engineer or session computer Dockerfile emits its base chain's n
   git("add", "-A");
   git("commit", "-qm", "other");
   assert.deepEqual(select(), { dockerfiles: "services/other/Dockerfile", contexts: [] });
+  // A change to the context mapping itself (scripts/computers.ts) selects every computer image: it can repoint a context with no file under a root changing.
+  put("scripts/computers.ts", readFileSync(join(dir, "scripts/computers.ts"), "utf8") + "// remap\n");
+  git("commit", "-qam", "remap");
+  assert.deepEqual(select().dockerfiles.split(" ").sort(), ["agent-base", "browser", "engineer", "session"].map(img).sort());
   // And the scan resolves the chain with exactly those contexts, as CI passes them: the base's COPY --from=app-starter finds it.
   const contexts = new Map([["services/computer/images/agent-base/Dockerfile", new Map(Object.entries({ "design-system": "modules/apps-platform/design-system", "app-starter": "modules/apps-platform/starter", "design-eval": "modules/design/eval" }))]]);
   const local = new Map(Object.entries({ "aidenhq/computer-browser": img("browser"), "aidenhq/computer-agent-base": img("agent-base"), "aidenhq/computer-engineer": img("engineer"), "aidenhq/computer-session": img("session") }));
@@ -348,6 +352,10 @@ test("main: grype exit 2 is findings (advisory green, default red), any other no
   const badExceptions = runScan(t, { grype: 0, exceptions: "exceptions:\n  - { image: postgres }\n" });
   assert.equal(badExceptions(true), 1);
   assert.equal(badExceptions(false), 1);
+  // An expired accepted risk is a finding (it stops suppressing its CVE), not a scan that couldn't run: advisory green, default red.
+  const expired = runScan(t, { grype: 0, accepted: `accepted:\n  - { id: CVE-2026-1234, image: postgres:17.12${d}, expires: 2020-01-01, reason: "no release fixed it then" }\n` });
+  assert.equal(expired(true), 0);
+  assert.equal(expired(false), 1);
   // And a clean completed scan is green either way.
   const clean = runScan(t, { grype: 0 });
   assert.equal(clean(true), 0);
