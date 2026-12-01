@@ -23,7 +23,7 @@
  * - `issues.reopened`: the issue's labels are read afresh (a closed issue that already carried a label has no task yet), as for a label event.
  * - `issues.unlabeled` of `needs-decision`: the issue leaves `decisions`.
  * - `issues.labeled` with `invalid` or `duplicate`: the issue is rejected (a rejected issue whose label comes off stops being one unless it was also closed).
- * - `issues.closed`: a held issue is let go, a close as not planned or a duplicate marks the issue rejected, and a completed close leaves the run
+ * - `issues.closed`: a held issue is let go and the issue leaves `decisions`, a close as not planned or a duplicate marks the issue rejected, and a completed close leaves the run
  *   as it is (a self-closed spam run stays unanswered); an issue opened and closed in the same read is not triaged.
  * - `github.resync` (the feed read a repo afresh): that repo is bootstrapped.
  *
@@ -405,6 +405,7 @@ async function handle(d: PumpDeps, r: MaintainedRepo, ev: FeedEvent, st: RepoSta
     case "github.resync": return boot();
     case "issues.closed": {
       if (st.held) st.held = st.held.filter((h) => h.number !== number);
+      if (st.decisions) st.decisions = st.decisions.filter((n) => n !== number);
       const reason = String(ev.data?.state_reason ?? "");
       if (["not_planned", "duplicate"].includes(reason)) {
         // A close as a duplicate is a rejection whatever labels it also carries.
