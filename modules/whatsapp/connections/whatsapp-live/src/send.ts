@@ -32,6 +32,8 @@ const UNKNOWN = "Outcome unknown: AidenHQ restarted while sending. Check the cha
 const UNKNOWN_TIMEOUT = "Outcome unknown: WhatsApp didn't confirm in time. Check the chat in WhatsApp before asking again.";
 
 export const KIND_ACTION: Record<string, SendArgs["action"]> = { "whatsapp.send": "send", "whatsapp.reply": "reply", "whatsapp.react": "react", "whatsapp.forward": "forward", "whatsapp.edit": "edit", "whatsapp.delete": "delete" };
+/** An agent's forward is refused: it resends the source's words under the Forwarded flag, with no room for the agent's signature. */
+export const FORWARD_UNSIGNED = "An agent can't forward on WhatsApp: a forward carries the source's words, not the agent's signature, and an agent's send from your account must be signed. Send it as a new message with a note instead.";
 
 const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
 export const newId = () => `3EB0${randomBytes(10).toString("hex").toUpperCase()}`;
@@ -108,6 +110,11 @@ export function sender(d: {
     async plan(req) {
       if (!d.wa()) throw new Error("WhatsApp isn't connected: set it up on the board (#/setup/whatsapp)");
       const a = normalise(req.args, String(req.requester?.name ?? ""), req.kind);
+      // An agent's forward can't carry its signature (WhatsApp sends the source's words with the Forwarded flag, so there is no
+      // text to sign), and an agent must never send from the owner's account without one: refused here, before a card, so the
+      // agent learns why. Approval re-plans the record, so a forward queued before this rule never runs either. A module filing
+      // for itself is no agent and keeps its forward.
+      if (req.requester?.kind === "run" && a.action === "forward") throw new Error(FORWARD_UNSIGNED);
       const chat = canon(a.chat_id);
       refuseExcluded(chat);
       // The forward's source is a chat the owner may not read: its stored words can't be shown in a card or forwarded.

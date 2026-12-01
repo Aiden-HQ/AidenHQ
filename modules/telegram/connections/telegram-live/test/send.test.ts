@@ -100,7 +100,11 @@ test("plans put the words they act on in the card's details", async () => {
   expect((await plan({ chat_id: "-1", text: "hello" })).card?.details).toBe("hello");
   expect((await plan({ chat_id: "-1", message_id: "2", text: "new words" }, "telegram.edit")).card?.details).toContain("Was: UNTRUSTED CONTENT");
   expect((await plan({ chat_id: "-1", message_id: "2" }, "telegram.delete")).card?.details).toMatch(/^Deletes for everyone: UNTRUSTED CONTENT[\s\S]*old words/);
-  expect((await plan({ chat_id: "-1", from_chat_id: "-1", message_id: "2" }, "telegram.forward")).card?.details).toMatch(/^Forwards from UNTRUSTED CONTENT[\s\S]*old words/);
+  // An agent's forward can't carry its signature (a native forward sends the source's message): refused at plan, never carded,
+  // so a forward queued before this rule never runs either (approval re-plans it). A module filing for itself still plans one.
+  await expect(ex.plan({ kind: "telegram.forward", args: { chat_id: "-1", from_chat_id: "-1", message_id: "2" }, requester: { kind: "run", name: "Aiden" } as any, task: "t" })).rejects.toThrow("can't forward on Telegram");
+  const modulePlan = await ex.plan({ kind: "telegram.forward", args: { chat_id: "-1", from_chat_id: "-1", message_id: "2" }, requester: { kind: "module", name: "telegram" } as any, task: "t" });
+  expect(modulePlan.card?.details).toMatch(/^Forwards from UNTRUSTED CONTENT[\s\S]*old words/);
 });
 
 test("Telegram's words on the card are fenced; the agent's own text is not", async () => {

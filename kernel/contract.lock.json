@@ -316,6 +316,7 @@
     "schema writes.json.*.filer": {"state":"experimental","fp":"{\"req\":false,\"enum\":[\"owner\"]}"},
     "schema writes.json.*.floor": {"state":"experimental","fp":"{\"req\":true,\"enum\":[0,1,2]}"},
     "schema writes.json.*.panel": {"state":"experimental","fp":"{\"req\":false,\"type\":\"boolean\"}"},
+    "schema writes.json.*.signs": {"state":"experimental","fp":"{\"req\":false,\"type\":\"string\"}"},
     "schema writes.json.*.stale": {"state":"experimental","fp":"{\"req\":false,\"enum\":[\"fail\"]}"},
     "schema writes.json.*.tools": {"state":"experimental","fp":"{\"req\":false,\"type\":\"array\"}"},
     "schema writes.json.*.tools[]": {"state":"experimental","fp":"{\"req\":false,\"type\":\"string\"}"}

@@ -530,6 +530,7 @@ export const REMOVED_SETTINGS: Record<string, string> = {
   history_days: "a fixed 365 days",
   monitoring_retention: "a fixed 30 days (a Prometheus volume kept longer than 30 days loses the blocks past 30 days on its next start: raise the flag in modules/monitoring/module.yaml first if that history matters)",
   ci_review_models: "a fixed model list (the review model is `ci_review_model`)",
+  summon_signature: "renamed to `agent_signature`: rename the key in instance.yaml (the value carries over; nothing is read from the old key)",
 };
 /** Fails on a removed setting the instance still sets; a key an enabled module declares is that module's, not the retired one. */
 function removedSettings(instance: Obj, declared: [string, Obj][]) {
@@ -986,6 +987,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       if (c.tools.unreviewed != null && (!Array.isArray(c.tools.unreviewed) || c.tools.unreviewed.some((t: string) => !(c.tools.destructive ?? []).includes(t)))) fail(`connection ${k}: tools.unreviewed lists only its destructive tools`);
       // `owner`: destructive tools whose calls wait for the owner's own approval, never the AI reviewer's. A map tool -> on/off so a setting can switch one (`gmail_send: ${settings.x}`, on or off).
       if (c.tools.owner != null && (typeof c.tools.owner !== "object" || Array.isArray(c.tools.owner) || Object.entries<unknown>(c.tools.owner).some(([t, v]) => !(c.tools.destructive ?? []).includes(t) || !["on", "off"].includes(String(v))))) fail(`connection ${k}: tools.owner maps its destructive tools to on or off`);
+      // `signed`: a sending tool -> its message-text argument, where an agent's call carries its signature (kernel/src/signature.ts).
+      if (c.tools.signed != null && (typeof c.tools.signed !== "object" || Array.isArray(c.tools.signed) || Object.entries<unknown>(c.tools.signed).some(([t, a]) => ![...c.tools.write, ...(c.tools.destructive ?? [])].includes(t) || typeof a !== "string" || !a))) fail(`connection ${k}: tools.signed maps its write or destructive tools to their message-text argument`);
       if (c.tools.named != null && (!Array.isArray(c.tools.named) || c.tools.named.some((t: string) => typeof t !== "string" || !t))) fail(`connection ${k}: tools.named must be a list of its read tools`);
       // `named` only narrows a read tool out of the read shorthand: tagging a write/destructive tool named, or a tool named without read, would make the tag stand for a tool the read path forwards.
       for (const t of c.tools.named ?? []) {
@@ -1398,7 +1401,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // The kernel's connection table (config/kernel/connections.json): where each connection is and with which key.
   const connections = Object.fromEntries(Object.entries<Obj>(paperclip.mcp_servers).map(([k, c]) => [k, {
     url: c.url, auth_secret: c.auth, module: c.module, returns: c.returns ?? "untrusted",
-    tools: { read: [...c.tools.read], write: [...c.tools.write], destructive: [...(c.tools.destructive ?? [])], ...(c.tools.named?.length ? { named: [...c.tools.named] } : {}), ...(c.tools.unreviewed?.length ? { unreviewed: [...c.tools.unreviewed] } : {}), ...(Object.values(c.tools.owner ?? {}).some((v) => v === "on") ? { owner: Object.entries<unknown>(c.tools.owner).filter(([, v]) => v === "on").map(([t]) => t) } : {}) }, ...(c.tool_timeout_sec ? { tool_timeout_s: c.tool_timeout_sec } : {}),
+    tools: { read: [...c.tools.read], write: [...c.tools.write], destructive: [...(c.tools.destructive ?? [])], ...(c.tools.named?.length ? { named: [...c.tools.named] } : {}), ...(c.tools.unreviewed?.length ? { unreviewed: [...c.tools.unreviewed] } : {}), ...(c.tools.signed ? { signed: { ...c.tools.signed } } : {}), ...(Object.values(c.tools.owner ?? {}).some((v) => v === "on") ? { owner: Object.entries<unknown>(c.tools.owner).filter(([, v]) => v === "on").map(([t]) => t) } : {}) }, ...(c.tool_timeout_sec ? { tool_timeout_s: c.tool_timeout_sec } : {}),
     ...(c.model_as_caller === true ? { model_as_caller: true } : {}),
     ...(c.health_probes ? { health_probes: c.health_probes } : {}),
     ...(c.events ? { events: c.events } : {}),
@@ -1531,11 +1534,11 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // Every service that mounts each setup secret, other modules' included: they are recreated with it.
   const mounted = composeSecretFiles(base, compose);
   const mounts = Object.fromEntries(setup.map((f) => [f.secret, [...(mounted[f.secret] ?? [])].sort()]));
-  // Summons (kernel/src/summon.ts): on/off, the reply signature (never empty: the loop guard and honesty rest on it) and the teammates summonable by name.
-  const signature = String(settings.summon_signature ?? "").trim();
-  if (!signature || signature.length > 300) fail("settings.summon_signature: the signature replies carry, 1 to 300 characters ({agent} is the teammate's name)");
+  // The agent signature every agent send carries (kernel/src/signature.ts; never empty: honesty and the summon echo guard rest on it), summons on/off and the teammates summonable by name.
+  const signature = String(settings.agent_signature ?? "").trim();
+  if (!signature || signature.length > 300) fail("settings.agent_signature: the signature every agent's message carries, 1 to 300 characters ({agent} is the agent's name)");
   const teammates = Object.entries<Obj>(paperclip.agents).filter(([, a]) => a.teammate).map(([key, a]) => ({ key, name: String(a.name ?? key) })).sort((x, y) => x.key.localeCompare(y.key));
-  const kernelModules = { ...(settings.login === "oidc" ? { login: { issuer: String(settings.oidc_issuer), client_id: String(settings.oidc_client_id), owner_subject: String(settings.oidc_owner_subject), redirect_uri: String(settings.oidc_redirect_uri), require_mfa: settings.oidc_require_mfa !== false } } : {}), owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, security_prs: securityPrs }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, paperclip), teammates, summon: { on: settings.summon !== "off", signature }, services, ...(reviewer ? { reviewer } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
+  const kernelModules = { ...(settings.login === "oidc" ? { login: { issuer: String(settings.oidc_issuer), client_id: String(settings.oidc_client_id), owner_subject: String(settings.oidc_owner_subject), redirect_uri: String(settings.oidc_redirect_uri), require_mfa: settings.oidc_require_mfa !== false } } : {}), owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, security_prs: securityPrs }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, paperclip), teammates, summon: { on: settings.summon !== "off" }, signature, services, ...(reviewer ? { reviewer } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
   // Every agent is dispatched by the one enabled module with kernel.jobs; the kernel starts a job only for an agent its requester dispatches (kernel/src/jobs.ts).
   const dispatchers = Object.entries<Obj>(kernelModules.modules).filter(([, m]) => (m.roles ?? []).includes("kernel.jobs")).map(([n]) => n);
   if (dispatchers.length > 1) fail(`modules ${dispatchers.join(", ")} all request kernel.jobs: one job dispatcher at a time`);
@@ -1913,7 +1916,7 @@ export function writeKinds(name: string, def: Obj, root: string, instanceWrites:
   for (const [k, w] of entries) {
     const id = `${name}.${k}`;
     if (!/^[a-z][a-z0-9_]{0,40}$/.test(k)) fail(`write kind ${id}: the name is lowercase letters, digits and _`);
-    const extra = Object.keys(w ?? {}).filter((f) => !["args", "floor", "panel", "binds", "card", "tools", "filed_by", "filer", "stale"].includes(f));
+    const extra = Object.keys(w ?? {}).filter((f) => !["args", "floor", "panel", "binds", "card", "tools", "filed_by", "filer", "stale", "signs"].includes(f));
     if (extra.length) fail(`write kind ${id}: unknown field ${extra.join(", ")} (kernel/schemas/writes.json)`);
     if (![0, 1, 2].includes(w.floor)) fail(`write kind ${id}: floor is 0, 1 or 2`);
     if (w.panel != null && typeof w.panel !== "boolean") fail(`write kind ${id}: panel is true or false`);
@@ -1943,8 +1946,9 @@ export function writeKinds(name: string, def: Obj, root: string, instanceWrites:
       if (!/^schemas\/[\w.-]+\.json$/.test(String(w.args)) || !existsSync(file)) fail(`write kind ${id}: args names a schema file in the module (schemas/<kind>.json)`);
       args = JSON.parse(readFileSync(file, "utf8"));
     }
+    if (w.signs != null && (typeof w.signs !== "string" || args?.properties?.[w.signs]?.type !== "string")) fail(`write kind ${id}: signs names a string property of its args, the message text an agent's signature goes on`);
     const floor = Math.max(w.floor, Number(instanceWrites[id]?.floor ?? 0));
-    out[id] = { module: name, floor, ...(w.panel ? { panel: true } : {}), ...(binds ? { binds } : {}), ...(w.filed_by ? { filed_by: w.filed_by } : {}), ...(w.filer ? { filer: w.filer } : {}), ...(w.stale ? { stale: w.stale } : {}), tools, card, ...(args ? { args } : {}), executor: { url: ex.url, auth_secret: ex.auth, rev } };
+    out[id] = { module: name, floor, ...(w.signs ? { signs: w.signs } : {}), ...(w.panel ? { panel: true } : {}), ...(binds ? { binds } : {}), ...(w.filed_by ? { filed_by: w.filed_by } : {}), ...(w.filer ? { filer: w.filer } : {}), ...(w.stale ? { stale: w.stale } : {}), tools, card, ...(args ? { args } : {}), executor: { url: ex.url, auth_secret: ex.auth, rev } };
   }
   return out;
 }

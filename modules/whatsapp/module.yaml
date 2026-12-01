@@ -52,18 +52,19 @@ connections:
     guide: "Your WhatsApp as you: chats, stored history (the last 30 days at link time, then live), search, a message with its reply context; reviewed sends. Search src_whatsapp in the warehouse for older or cross-chat questions."
     url: http://whatsapp-live:8090/mcp
     auth: whatsapp_live_service_key
-    # Reads come from the module's own store and touch no read state. Every send, reply, reaction, forward, edit and delete acts as the owner: `destructive` (only a named grant reaches it) and a record the AI reviewer decides first. No server-side drafts, so no draft tool.
+    # Reads come from the module's own store and touch no read state. Every send, reply, reaction, forward, edit and delete acts as the owner: `destructive` (only a named grant reaches it) and a record the AI reviewer decides first. No server-side drafts, so no draft tool. An agent's forward is refused at plan and at execution: a forward resends the source's words with the Forwarded flag and can carry no signature, and an agent's send from the owner's account is always signed (setting `agent_signature`).
     tools:
       read: [ whatsapp_list_chats, whatsapp_read_chat, whatsapp_search, whatsapp_get_message, whatsapp_chat_info, whatsapp_owner ]
       write: []
       destructive: [ whatsapp_send, whatsapp_reply, whatsapp_react, whatsapp_forward, whatsapp_edit_own, whatsapp_delete_own ]
     events: { resource: "chat JID", kinds: [ message ], filter: [ kind, author, label ], reads: [ whatsapp_read_chat ] }
-# Every agent send is a kernel record the AI reviewer reads first (floor 1). One kind per action, each routing one tool: the kernel authorises a kind by the tools a caller holds, so a send grant can never file a delete, and the executor's plan refuses a record whose args are another action's.
+# Every agent send is a kernel record the AI reviewer reads first (floor 1); a send, reply or edit (`signs: text`) ends with the agent's signature, appended by the kernel. One kind per action, each routing one tool: the kernel authorises a kind by the tools a caller holds, so a send grant can never file a delete, and the executor's plan refuses a record whose args are another action's.
 writes:
   send:
     args: schemas/send.json
     floor: 1
     tools: [ whatsapp_send ]
+    signs: text
     card:
       sentence: "WhatsApp, as you: {{what}} in {{chat}}."
       changes: "{{changes}}"
@@ -74,6 +75,7 @@ writes:
     args: schemas/reply.json
     floor: 1
     tools: [ whatsapp_reply ]
+    signs: text
     card:
       sentence: "WhatsApp, as you: {{what}} in {{chat}}."
       changes: "{{changes}}"
@@ -104,6 +106,7 @@ writes:
     args: schemas/edit.json
     floor: 1
     tools: [ whatsapp_edit_own ]
+    signs: text
     card:
       sentence: "WhatsApp, as you: {{what}} in {{chat}}."
       changes: "{{changes}}"

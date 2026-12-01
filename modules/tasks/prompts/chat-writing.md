@@ -8,4 +8,4 @@ Whatever you send into a chat (Slack, Telegram, a summoned reply, a message to t
 - Put each link on the words it describes, as `[the PR](https://…)`, and keep the address out of the sentence.
 - End with at most one question, and only when you need the answer.
 - Write with this markdown and nothing else: `**bold**`, `_italic_`, `` `code` ``, `[text](url)`, `- ` bullets, `> ` quotes, and blank lines between paragraphs. Each chat renders it natively; headers and tables come out as plain lines.
-- In email, write a normal short business email: a greeting, the point in the first sentence, short paragraphs, a plain sign-off, no markdown.
+- In email, write a normal short business email: a greeting, the point in the first sentence, short paragraphs, no markdown, ending with the last line of content; code adds your signature to every message you send.

@@ -1,7 +1,7 @@
 // Summons (docs/superpowers/specs/2026-11-28-summon-agents-design.md, 2026-11-28-agent-reach-design.md): a conversation becomes
 // one task for one teammate, who answers in the same conversation. Two ways in, one path:
 // - the owner writes `cc <Name>`, `@<Name>` or `<Name>@AidenHQ` in a chat on their own account: the teammate answers from the
-//   owner's account, signed (reply_as owner);
+//   owner's account (reply_as owner);
 // - anyone writes to an agent's entry point (the instance bot, a channel bound to an agent, an agent's own Slack app or email
 //   address): the source marks the event `to_agent` (a key, or "*": the teammate named, else the chief of staff) and `entry`,
 //   and the teammate answers as itself, through that entry point (reply_as agent). Someone other than the owner carries no
@@ -23,7 +23,7 @@
 //   follow-ups (the owner's as his words, anyone else's fenced as a notice). A follow-up whose task has closed goes back to
 //   the routines (events.ts deliver): a closed summons never swallows a chat.
 // - conversation.reply (kinds.ts): the agent's reply, planned here (bound to the task's conversation and entry point; the
-//   owner's signature appended when it replies as the owner; the source's /prepare freezes what it will send, e.g. Gmail's
+//   agent's signature appended in code, signature.ts; the source's /prepare freezes what it will send, e.g. Gmail's
 //   recipients, into the reviewed record) and executed here (idempotent on the record id, the frozen payload sent unchanged).
 import { createHash } from "node:crypto";
 import http from "node:http";
@@ -31,12 +31,12 @@ import type { DatabaseSync } from "node:sqlite";
 import { FOR_OTHERS } from "../sdk/src/for-others.ts";
 import { neutral as neutralOnly, type Api } from "./channels.ts";
 import { maskSecrets } from "./mask-secrets.ts";
+import { DEFAULT_SIGNATURE, endsSigned, plain, signText } from "./signature.ts";
 import type { SourceEvent } from "./events.ts";
 import type { Resolver } from "./net.ts";
 import type { Rec } from "./records.ts";
 import type { Planner } from "./writes.ts";
 
-export const DEFAULT_SIGNATURE = "Sent by {agent} from [AidenHQ](https://aidenhq.ai)";
 export const DEBOUNCE_MS = 5_000;
 /** The role a source module holds to say which of its connection's events the owner wrote. */
 export const ATTEST = "kernel.attest-owner";
@@ -50,7 +50,7 @@ const CONTEXT_N = 10, CONTEXT_MAX = 50, REPLY_MAX = 3500, KEEP_MS = 7 * 24 * 360
 export type SummonDecl = { connection: string; url: string; auth_secret: string };
 /** A teammate the owner can summon: its agent key and the name the owner knows it by (compiled `teammates`). */
 export type Teammate = { key: string; name: string };
-type SummonModules = { modules?: Record<string, { roles?: string[]; summon?: SummonDecl; label?: string }>; teammates?: Teammate[]; summon?: { on?: boolean; signature?: string } };
+type SummonModules = { modules?: Record<string, { roles?: string[]; summon?: SummonDecl; label?: string }>; teammates?: Teammate[]; summon?: { on?: boolean }; signature?: string };
 type ReplyAs = "owner" | "agent";
 type Row = { id: number; connection: string; resource: string; thread: string | null; conv: string; message: string; agent: string; text: string; state: string; task: string | null; reacted: number; posted: number; events: string; at: number; due: number; entry: string | null; reply_as: ReplyAs; owner: number; author: string | null; closed_at: number | null };
 type Line = { id: number; connection: string; conv: string; owner: number; author: string | null; text: string; event: string; at: number };
@@ -77,9 +77,6 @@ export function matchSummons(text: string, roster: Teammate[]): string[] {
 /** Who wrote an event, as code labels it for the agent and the reviewer: the owner, or the sender's name and id. */
 const authorOf = (ev: Pick<SourceEvent, "from_owner" | "author" | "author_name">) => ev.from_owner === true ? "the owner"
   : neutral(ev.author_name && ev.author ? `${ev.author_name} (${ev.author})` : ev.author_name || ev.author || "someone").replace(/[\s`\]]+/g, " ").trim().slice(0, 120);
-/** Text as a person reads it: markdown and Slack links down to their labels, whitespace folded (an echo comes back in the source's own markup). */
-export const plain = (s: string) => s.replace(/\[([^\]]*)\]\([^)\s]*\)/g, "$1").replace(/<[^|>\s]+\|([^>]*)>/g, "$1").replace(/\s+/g, " ").trim();
-export const signatureOf = (template: string, agent: string) => template.replaceAll("{agent}", agent);
 /**
  * One conversation: the source's connection, its resource (channel, chat), the thread's root, if any, and the entry point it came
  * in by: the owner's account and the bot in one channel are two conversations, each answered as its own sender.
@@ -162,7 +159,7 @@ export function createSummon(o: {
   // When the row left 'filed' (closed, or superseded as done): retention counts from then, not from the opening, so a summons
   // that stayed active for weeks still keeps its last-teammate and thread link for the full period after it closes.
   if (!cols.has("closed_at")) db.exec("ALTER TABLE summons ADD COLUMN closed_at INTEGER");
-  const settings = () => ({ on: o.modules().summon?.on !== false, signature: o.modules().summon?.signature || DEFAULT_SIGNATURE });
+  const settings = () => ({ on: o.modules().summon?.on !== false, signature: o.modules().signature || DEFAULT_SIGNATURE });
   const roster = () => o.modules().teammates ?? [];
   /** The module whose summon contract serves this connection, holding the attest role. */
   const adapter = (connection: string) => {
@@ -171,8 +168,8 @@ export function createSummon(o: {
   };
   const agentId = (key: string) => Object.entries(o.agents()).find(([, g]) => g?.key === key)?.[0];
   const nameOf = (key: string, fallback: string) => roster().find((t) => t.key === key)?.name || fallback || key;
-  /** Whether owner-written text ends with the signature as any teammate signs it (markup stripped on both sides). */
-  const signed = (text: string) => { const p = plain(text); return roster().some((t) => p.endsWith(plain(signatureOf(settings().signature, t.name)))); };
+  /** Whether owner-written text ends with an agent's signature (by its teammate name or key): an agent's send from the owner's account. */
+  const signed = (text: string) => endsSigned(settings().signature, text, [...roster().map((t) => t.name), ...Object.values(o.agents()).map((g) => g?.key ?? "")]);
   const where = (r: { resource: string; thread?: string | null }) => `${r.resource}${r.thread ? ` thread ${r.thread}` : ""}`;
   /** The newest summons behind a task, for the agent's tools: the conversation it is bound to. */
   const rowOf = (task: string, agent: string) => db.prepare("SELECT * FROM summons WHERE task = ? AND agent = ? AND state IN ('filed', 'closed', 'done') ORDER BY id DESC LIMIT 1").get(task, agent) as Row | undefined;
@@ -459,8 +456,8 @@ export function createSummon(o: {
     },
     /**
      * conversation.reply's plan: the agent's text, bound to the conversation and entry point its task was summoned in (never one
-     * the agent names), as whom the conversation said (the owner's account with the owner's signature appended in code, or the
-     * agent itself). A source with /prepare freezes what it will send (recipients, the sending address) into the record: the
+     * the agent names), as whom the conversation said (the owner's account or the agent itself), with the agent's signature appended
+     * in code. A source with /prepare freezes what it will send (recipients, the sending address) into the record: the
      * reviewer approves exactly that. The reviewer reads the conversation's lines beside it, each with its author.
      */
     plan: (async ({ args, requester, task }) => {
@@ -472,7 +469,7 @@ export function createSummon(o: {
       if (!text || text.length > REPLY_MAX) throw refuse(400, `text is the reply, 1 to ${REPLY_MAX} characters`);
       const name = nameOf(requester.key, requester.name);
       const asOwner = r.reply_as !== "agent";
-      const full = asOwner ? `${text}\n\n${signatureOf(settings().signature, name)}` : text;
+      const full = signText(settings().signature, name, text);
       const agent = { key: requester.key, name };
       const to = { ...at(r), in_reply_to: r.message, reply_as: r.reply_as, agent };
       const p = await o.call(a.decl, "prepare", { ...to, text: full }).catch((e: Error) => ({ status: 0, json: { error: e.message } }));
@@ -492,12 +489,12 @@ export function createSummon(o: {
         targets: { conversation: { connection: r.connection, ...to, ...(prepared ? { payload: p.json.payload } : {}) } },
         card: {
           sentence: `Reply in the ${a.label} conversation ${r.owner ? `the owner summoned ${name} into` : `${who} opened with ${name}`}.`, target: `${via(r, a.label)} ${where(r)}`,
-          changes: `${asOwner ? "Posts this as the owner, signed" : `Posts this as ${name}, through ${via(r, a.label)}`}:\n${full}${preview ? `\n\nAs the source will send it:\n${preview}` : ""}`, reads: "Nothing new.", cost: "No model cost.",
+          changes: `${asOwner ? `Posts this as the owner, signed as ${name}` : `Posts this as ${name}, through ${via(r, a.label)}, signed`}:\n${full}${preview ? `\n\nAs the source will send it:\n${preview}` : ""}`, reads: "Nothing new.", cost: "No model cost.",
           details: [
             r.owner ? "" : `Opened by ${who}, not the owner, through ${via(r, a.label)}.`,
             r.owner ? `The owner's ask (their own words):\n${fenced(neutral(r.text))}` : "",
             r.owner && !since.length ? "" : `The conversation${r.owner ? " since" : ""}, each line under its author as code knows it (only "the owner" lines are the owner's words):\n${fenced([...(r.owner ? [] : opening), ...since].join("\n"))}`,
-            `The reply, as it will be posted${asOwner ? " (the agent's text and code's signature)" : ""}:\n${fenced(full)}`,
+            `The reply, as it will be posted (the agent's text and code's signature):\n${fenced(full)}`,
             preview ? `What the source will send, frozen now (sender and recipients):\n${fenced(preview)}` : "",
           ].filter(Boolean).join("\n\n"),
         },

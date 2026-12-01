@@ -98,6 +98,8 @@ connections:
               slack_read_canvas, slack_list_channel_members, slack_read_file, slack_read_list, slack_search_emojis, slack_get_reactions ]
       named: [ slack_read_canvas, slack_list_channel_members, slack_read_file, slack_read_list, slack_search_emojis, slack_get_reactions ]
       write: [ slack_send_message_draft ]
+      # An agent's message from the owner's account ends with its signature (setting agent_signature), appended by the kernel before review; a draft stays unsigned.
+      signed: { slack_send_message: message, slack_schedule_message: message }
       destructive: [ slack_send_message, slack_schedule_message, slack_add_reaction, slack_create_conversation, slack_create_list, slack_update_list, slack_add_list_record, slack_update_list_record, slack_create_canvas, slack_update_canvas, slack_get_file_upload_url, slack_complete_file_upload ]
     # Routines' events from the live listener (advanced mode): a routine subscribes to a channel its agent's slack_read_channel reaches. `reconcile`: the kernel asks slack-live to replay a gap (a read of every workspace from `since`, posted as events of that run).
     events: { resource: "channel id", kinds: [ message, app_mention, reaction_added, reaction_removed ], filter: [ kind, author, contains, bot ], reads: [ slack_read_channel ], reconcile: http://slack-live:8089/reconcile }
@@ -115,6 +117,7 @@ writes:
     args: schemas/post.json
     floor: 1
     tools: [ slack_post ]
+    signs: text
     card:
       sentence: "Post as {{agent}} (AI agent) in {{where}}."
       changes: "A new Slack message from the instance's bot in {{where}}, which everyone in that channel sees."

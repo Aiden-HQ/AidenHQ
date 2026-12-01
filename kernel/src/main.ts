@@ -91,6 +91,7 @@ import { createMemory, fillMemory } from "./memory.ts";
 import { createEvents, routineRun, SWEEP_MS } from "./events.ts";
 import { openEventsDb } from "./events-db.ts";
 import { createSummon, httpCall } from "./summon.ts";
+import { signer } from "./signature.ts";
 import { createRouting } from "./routing-tune.ts";
 import { createBoardApi, createSigninApi, forward, type SigninDecl } from "./board-api.ts";
 import { createViews } from "./views.ts";
@@ -294,6 +295,7 @@ const securityPrs = createSecurityPrs({
 }).refusal;
 const writes = createWrites({
   records, registry, connections, secret, resolver, reviews, onTask, log, replay: (r) => replay(r as never), repos, securityPrs,
+  sign: signer(modulesFile),
   // A write a module or the kernel files on a named task records that task's identifier (there is no job row to take it
   // from): the control plane's own read of the task (task-identifier.ts). None when the task answers without one; a failed
   // read refuses the filing (503, retryable) rather than store an identifier-less record the merge queue could never land.

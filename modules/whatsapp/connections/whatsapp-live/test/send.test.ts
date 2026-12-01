@@ -36,25 +36,21 @@ test("the 31st send in an hour is refused, and says so", async () => {
   expect(s.wa.calls.filter((c) => c.call === "send")).toHaveLength(SEND_CAP_PER_HOUR);
 });
 
-test("a forward is rechecked at execution: a source deleted for everyone while the card was pending is refused, its saved text never sent", async () => {
+test("an agent's forward is refused at plan: a forward resends the source's words and can carry no signature", async () => {
   const { s, ex } = exec();
   s.ingest.handle(
     {
       event: "message",
-      data: { chat: "5552@s.whatsapp.net", id: "F1", sender: "5552@s.whatsapp.net", from_me: false, ts: NOW_S - 60, text: "secret", quoted_id: null, mentions: [], media_kind: null },
+      data: { chat: "5552@s.whatsapp.net", id: "G1", sender: "5552@s.whatsapp.net", from_me: false, ts: NOW_S - 60, text: "their words", quoted_id: null, mentions: [], media_kind: null },
     } as never,
   );
-  const forward = { ...rec(1, "5551@s.whatsapp.net"), kind: "whatsapp.forward", args: { action: "forward", chat_id: "5551@s.whatsapp.net", from_chat_id: "5552@s.whatsapp.net", message_id: "F1", source_text: "secret", agent: "Aiden" } };
-  s.ingest.handle(
-    {
-      event: "message",
-      data: { chat: "5552@s.whatsapp.net", id: "F1", sender: "5552@s.whatsapp.net", from_me: false, ts: NOW_S, quoted_id: null, mentions: [], media_kind: null, is_revoke: true, revoke_target: "F1" },
-    } as never,
-  );
-  const r = await ex.execute(forward);
-  expect(r.ok).toBe(false);
-  expect(r.text).toContain("can't be forwarded");
+  const forward = { kind: "whatsapp.forward", args: { action: "forward", chat_id: "5551@s.whatsapp.net", from_chat_id: "5552@s.whatsapp.net", message_id: "G1" }, requester: { kind: "run", name: "Aiden" } as never, task: "t" };
+  // An agent's call: refused before a card is filed, so no record and nothing sent.
+  await expect(ex.plan(forward)).rejects.toThrow("can't forward on WhatsApp");
+  // A record queued before this rule is re-planned at approval: the same refusal blocks it, so nothing goes out unsigned.
   expect(s.wa.calls.filter((c) => c.call === "forward")).toHaveLength(0);
+  // A module filing its own forward is no agent and still plans one.
+  expect((await ex.plan({ ...forward, requester: { kind: "module", name: "whatsapp" } as never })).card?.details).toContain("Forwards from");
 });
 
 test("a reply carries its quoted id; an excluded chat is refused; wa's refusal is a failure, a timeout an unknown outcome", async () => {

@@ -96,7 +96,7 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
   );
   server.registerTool(
     "gmail_send",
-    { description: "Send an email as you (a new message, or a reply in thread_id). Reviewed before it runs.", inputSchema: mail, annotations: rw },
+    { description: "Send an email from your account (a new message, or a reply in thread_id). An agent's body ends with its signature, added by code: end it with your last line of content. Reviewed before it runs.", inputSchema: mail, annotations: rw },
     run("gmail_send", (ws, a: Mail) => method(ws, "gmailSend", "gmail_send")(message(a), a.account)),
   );
   // Docs, Sheets and Slides: one tool per product, `change` a strict union on `op`, so the reviewer reads the operation, account, exact target and content. Text and cells are literals (Sheets values stored RAW).

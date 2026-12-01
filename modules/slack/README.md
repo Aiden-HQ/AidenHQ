@@ -94,7 +94,8 @@ summon path). slack-live is the Slack side of the contract:
   `slack_send_message_draft` (needs the `chat:write` user scope: the basic app declares it, Connect pre-selects the reads only,
   and an owner who wants drafts saved as them ticks `chat:write` there, so without it a call asks for the scope rather than
   saying Slack doesn't offer the tool); destructive (reviewed, named grants only) `slack_send_message`, `slack_schedule_message`,
-  `slack_add_reaction`, `slack_create_canvas` and others.
+  `slack_add_reaction`, `slack_create_canvas` and others. An agent's message ends with its signature (setting
+  `agent_signature`), appended by the kernel before review; a draft carries none.
 - `slack_live` (advanced): read `slack_owner` (the paired account, else the sign-in's), `slack_channel_context`; write `slack_post` and
   `channel_memory`, granted per agent.
 - Every agent post is a record the AI reviewer reads first. A destination outside `slack_post_channels` is raised on its card.

@@ -98,6 +98,8 @@ connections:
       # except gmail_label: upkeep of the owner's own existing labels (checked in code), which runs at once (Tier 0). Rules for agents: skills calendar-changes, gmail-writes, docs-writes.
       destructive: [ calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond, gmail_draft, gmail_send, gmail_label, docs_write, drive_create_file, sheets_write, slides_write, sheets_share ]
       unreviewed: [ gmail_label ]
+      # An agent's gmail_send ends with its signature (setting agent_signature), appended by the kernel before review; a draft is the owner's to finish, unsigned.
+      signed: { gmail_send: body }
       # gmail_send is the AI reviewer's by default; the owner's setting google_send_needs_owner makes every send wait for the owner's approval card instead.
       owner: { gmail_send: "${settings.google_send_needs_owner}" }
     # The host's health probes (kernel/src/health.ts): one read each, as the narrowest agent granted the tool.
