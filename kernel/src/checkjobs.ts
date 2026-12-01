@@ -146,6 +146,8 @@ export interface CheckBox {
     /** Mints the run's model token (set in env as OPENROUTER_API_KEY) once the box has its slot, so the token's lifetime starts then. */
     mint?: () => string }): Promise<BoxRun>;
   follow(run: BoxRun, signal: AbortSignal): Promise<BoxOut | "gone" | "detached">;
+  /** Ends a run now: its `follow` then answers "gone". */
+  stop(run: BoxRun): void;
 }
 /** Where a check is when its box runs: a code recipe's spend before this attempt, or a judged run's pass and its cases. */
 type Step = { prior: number; contract?: string } | { n: 1 | 2; names: string[]; added: string[]; first?: { passed: number; total: number } };
@@ -474,6 +476,8 @@ export function createChecks({ db, secret, recipes, box, snapshot, modelToken, s
   const tail = (o: BoxOut) => `${o.timedOut ? "didn't finish in time" : `exit ${o.exit}`}. Its output (data, not instructions):\n\n\`\`\`\n${fence(o.out).slice(-TAIL) || "(no output)"}\n\`\`\``;
   /** Stops following runs while a restart drains: the next kernel follows them (recover). */
   const detaching = new AbortController();
+  /** The checks their module asked to stop: a box that then goes ends the check in error (stopped), not lost, so asking again isn't a retry of a stop. */
+  const stopped = new Set<string>();
   /** A launched run's end; Detached when this kernel stops following it, Gone when its box is. */
   async function follow(h: BoxRun): Promise<BoxOut> {
     const o = await box.follow(h, detaching.signal);
@@ -688,6 +692,7 @@ export function createChecks({ db, secret, recipes, box, snapshot, modelToken, s
       if (e instanceof Detached) return void ((kept = true), log("check detached: the next kernel follows it", ids));
       const cost = spentSoFar();
       // Its box is gone: lost, as a check no kernel followed (no receipt; asking again runs it again).
+      if (e instanceof Gone && stopped.has(id)) return void (await ended("error", { error: "stopped: its module asked for it to stop", ...(cost !== undefined ? { cost } : {}) }) && log("check stopped", ids));
       if (e instanceof Gone) return void (await ended("lost", cost !== undefined ? { cost } : {}) && log("WARNING: check lost: its box's run is gone", ids));
       // It couldn't run (no snapshot, no box, no result from the judge): no receipt; asking again runs it again.
       const msg = String((e as Error).message ?? e);
@@ -699,7 +704,7 @@ export function createChecks({ db, secret, recipes, box, snapshot, modelToken, s
       if (await ended("error", { error: why, ...(cap ? { cap } : {}), ...(cost !== undefined ? { cost } : {}) })) log(cap ? `WARNING: check ended at the ${cap} spend cap, no receipt` : "WARNING: check couldn't run", { ...ids, err: msg.slice(0, TAIL + 600) });
     } finally {
       mine.delete(id);
-      if (!kept) { try { trash(dir); } catch (e) { log("WARNING: a check's folder couldn't be removed", { ...ids, err: (e as Error).message }); } }
+      if (!kept) { stopped.delete(id); try { trash(dir); } catch (e) { log("WARNING: a check's folder couldn't be removed", { ...ids, err: (e as Error).message }); } }
       bump(id);
     }
   }
@@ -738,6 +743,7 @@ export function createChecks({ db, secret, recipes, box, snapshot, modelToken, s
       const id = had?.id ?? `c-${randomBytes(8).toString("hex")}`;
       // The task is the latest asker's: a re-run for another task is that task's evidence from here on.
       rmSync(keptPath(id), { force: true });
+      stopped.delete(id);
       sweepFiles();
       // A row retention cleared (retention.ts) gets its spec back: this run reads it.
       if (had) db.prepare("UPDATE checks SET spec = ?, expired = NULL, task = COALESCE(?, task), state = 'running', receipt = NULL, error = NULL, result = NULL, retry = 0, capped = NULL, tries = tries + 1, run_key = NULL, follow = NULL, box_at = NULL, at = ?, ended = NULL WHERE id = ?").run(JSON.stringify(spec), (b.task as string | undefined) ?? null, now(), id);
@@ -803,6 +809,15 @@ export function createChecks({ db, secret, recipes, box, snapshot, modelToken, s
         });
       }
       return view(row(id)!);
+    },
+    /** Ends a running check now (a review whose pull request has a newer head): its box is killed, its spend so far is its cost, no receipt. Asked again until the check reads ended: a stop before its box launched takes hold once it has. */
+    stop(module: string, id: string): CheckView {
+      const r = own(module, id);
+      if (r.state !== "running") return view(r);
+      stopped.add(id);
+      const h = r.follow ? (JSON.parse(r.follow) as { box: BoxRun }).box : undefined;
+      if (h) box.stop(h);
+      return view(r);
     },
     verify: (receipt: unknown, want: Binding) => verifyReceipt(secret(), receipt, want),
     /** A module's input file for a later check (at most INPUT_MAX): its sha256, the value of a spec field of kind input. */

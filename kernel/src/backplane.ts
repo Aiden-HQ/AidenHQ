@@ -88,6 +88,7 @@
 //                              {repo, head, run, judge?, policy?} (checkjobs.ts)
 //   POST /v1/checks/inputs, GET /v1/checks/:check/kept  (the same) a file a later check's spec names by its sha256 (raw bytes in,
 //                              {sha256} out), and the file a keep recipe left after its run (raw bytes; 404 when none)
+//   POST /v1/checks/:check/stop  (the same) ends a running check now: its box is killed, it reads error (stopped) with its spend so far
 //   POST /v1/checkout          (a kernel job's own token) {repo, sha?}: a code host snapshot (tar.gz) for a job holding the
 //                              kernel.repo-checkout role, an agents-org repo only: GitHub's, or local/… from codehost-local (jobtools.ts checkout)
 //   POST /v1/jobtools/git-token {repo}   an agent job's own token: the code host's App token for that repo, at most an hour (jobtools.ts gitToken)
@@ -263,6 +264,7 @@ export const ROUTES = [
   { method: "POST", path: "/v1/checks/inputs", auth: "module" },
   { method: "GET", path: "/v1/checks/:check", auth: "module" },
   { method: "GET", path: "/v1/checks/:check/kept", auth: "module" },
+  { method: "POST", path: "/v1/checks/:check/stop", auth: "module" },
   { method: "POST", path: "/v1/receipts/verify", auth: "module" },
   { method: "POST", path: "/v1/jobtools/:cmd", auth: "job" },
   { method: "POST", path: "/v1/jobtools/module/:module/:cmd", auth: "job" },
@@ -1382,7 +1384,7 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           throw e;
         }
       }
-      if (hit && ["/v1/checks", "/v1/checks/inputs", "/v1/checks/:check", "/v1/checks/:check/kept", "/v1/receipts/verify"].includes(hit.path)) {
+      if (hit && ["/v1/checks", "/v1/checks/inputs", "/v1/checks/:check", "/v1/checks/:check/kept", "/v1/checks/:check/stop", "/v1/receipts/verify"].includes(hit.path)) {
         const w = await moduleOf(req);
         if (!w.roles.includes("kernel.checks")) throw fail(403, "forbidden", `${w.module} may not run checks (role kernel.checks)`);
         if (!checkJobs) throw fail(503, "unavailable", "check jobs are off");
@@ -1393,6 +1395,7 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           }
           if (hit.path === "/v1/receipts/verify") { const b = await json(req); return send(res, 200, checkJobs.verify(b.receipt, b.for ?? {})); }
           if (hit.path === "/v1/checks/inputs") return send(res, 200, checkJobs.putInput(w.module!, await bytes(req, INPUT_MAX)));
+          if (hit.path === "/v1/checks/:check/stop") return send(res, 200, checkJobs.stop(w.module!, m[0]!));
           if (hit.path === "/v1/checks/:check/kept") {
             const data = checkJobs.kept(w.module!, m[0]!);
             if (!data) throw fail(404, "not_found", "the check kept no file");

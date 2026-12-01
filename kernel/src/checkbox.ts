@@ -55,6 +55,7 @@ export function checkBoxes({ call, spawnRun = spawnDetached, sleep = (ms: number
       if (pool && !holding.has(run.container)) { holding.add(run.container); pool.adopt(); }
       return await following(run, signal);
     },
+    stop({ pid }) { try { process.kill(-pid, "SIGKILL"); } catch {} },
   };
   async function start({ check, image, workspace, cwd, argv, env: given, timeoutMs, readOnly, out, mint }: Parameters<CheckBox["launch"]>[0], boxed: (container: string) => void): Promise<BoxRun> {
     {

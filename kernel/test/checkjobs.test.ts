@@ -425,6 +425,26 @@ test("checks: a restart's re-run never shares the draining kernel's folder, and 
   assert.deepEqual([after.state, after.receipt.verdict, after.receipt.at], ["done", "pass", v.receipt.at]);
 });
 
+test("checks: a stopped check kills its box and ends in error (not lost) with what it spent; a stop of an ended check is a read", async () => {
+  const review = { module: "code-review", argv: ["node", "x"], timeout_min: 30, title: "the review", spec: { base: "sha" }, files: {}, model: true, result: true };
+  const dir = mkdtempSync(join(tmpdir(), "checks-"));
+  const db = new DatabaseSync(join(dir, "kernel.db"));
+  let ends, killed = 0;
+  const box = {
+    launch: async (o) => (o.mint(), { container: "c", pid: 1, log: "", deadline: 0, at: 1 }),
+    follow: () => new Promise((r) => (ends = r)),
+    stop: () => { killed++; ends("gone"); },
+  };
+  const k = createChecks({ db, secret: () => "s", recipes: () => ({ "code-review": review }), box, snapshot: () => async () => {}, modelToken: () => "tok", spent: () => 0.4, gatewayUrl: "http://gw", workDir: dir, log: () => {} });
+  const started = k.start("github", { repo: "acme/app", head: A, run: "code-review", spec: { base: B } });
+  while (!ends) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(k.stop("github", started.id).state, "running");
+  let v; for (let i = 0; i < 100 && (v = k.find("github", { repo: "acme/app", head: A, run: "code-review", spec: { base: B } }))?.state === "running"; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual([v.state, v.billed_usd, /^stopped:/.test(v.error)], ["error", 0.4, true]);
+  assert.equal(k.stop("github", started.id).state, "error");
+  assert.equal(killed, 1);
+});
+
 test("checks: a model recipe's run lost to a restart (its box gone) doesn't use up a try, but its spend counts and lost runs are capped", async () => {
   const review = { module: "code-review", argv: ["node", "x"], timeout_min: 30, title: "the review", spec: { base: "sha" }, files: {}, model: true, result: true };
   const dir = mkdtempSync(join(tmpdir(), "checks-"));

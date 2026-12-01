@@ -15,7 +15,7 @@ function world(settings = {}) {
   const prs = new Map();
   const comments = [];
   const perms = { alice: "write", mallory: "read" };
-  const started = [], replied = [], posted = [], acks = [], classifieds = [], facts = [], statuses = [];
+  const started = [], stops = [], replied = [], posted = [], acks = [], classifieds = [], facts = [], statuses = [];
   const results = new Map();
   const outcomes = new Map();
   const rewritten = new Set(), closed = [], fails = [], notes = [];
@@ -59,7 +59,7 @@ function world(settings = {}) {
     },
     runner: {
       start: async (s) => { started.push(s); return { check: `c-${started.length}` }; },
-      result: async (c) => results.get(c) ?? { state: "running" },
+      stop: async (c) => void stops.push(c), result: async (c) => results.get(c) ?? { state: "running" },
     },
     // A post lands at once unless the test makes it wait (`posts.pending`): only a posted finding gates.
     poster: { post: async (p) => (posted.push(p), refusals.get(p.run) ?? { state: posts.pending ? "pending" : "posted", write: `k-${posted.length}`, ...(posts.noComments ? {} : { comments: [41], run: p.run }) }), ack: async (a) => { if (a.state === "classified") return void classifieds.push(a); if (w.ackErr) throw Object.assign(new Error(w.ackErr), w.ackStatus ? { status: w.ackStatus } : {}); if (w.acksDown) { w.acksDown--; throw new Error("kernel 502"); } acks.push(a); return w.ackPending ? { state: "pending" as const, write: w.ackPending } : w.ackId ? { state: "posted" as const, ack: w.ackId } : undefined; }, reply: async (r) => (replied.push(r), { state: "posted", write: `r-${replied.length}` }), outcome: async (id) => outcomes.get(id) ?? (id.startsWith("s-") ? { state: "posted" } : { state: "pending" }), close: async (...a) => { if (perms.closeDown) { perms.closeDown = false; throw new Error("kernel 502"); } closed.push(a); }, status: async (st) => (statuses.push(st), { state: "pending", write: `s-${statuses.length}` }),
@@ -83,7 +83,7 @@ function world(settings = {}) {
   const finish = (i, o, billed) => results.set(`c-${i + 1}`, { state: "done", review: review(started[i], o), ...(billed !== undefined ? { billed_usd: billed } : {}) });
   const pr = (n, head, o = {}) => prs.set(n, { repo: REPO, number: n, head, base: sha("b"), base_ref: "main", draft: false, fork: false, author: "bob", open: true, url: `https://github.com/${REPO}/pull/${n}`, ...o });
   const say = (n, author, body) => comments.push({ id: String(comments.length + 1), number: n, author, body, created_at: new Date(t).toISOString() });
-  const w = { db, engine, posts, snaps, statuses, threads, commits, patches, bases, fails, rewritten, closed, outcomes, refusals, perms, prs, pr, say, started, posted, replied, acks, classifieds, facts, notes, finish, results, readsDown, acksDown: 0, ackErr: "", ackStatus: 0, ackPending: "", ackId: 0, later: (ms) => (t += ms), now: () => t, events: feedQueue,
+  const w = { db, engine, stops, posts, snaps, statuses, threads, commits, patches, bases, fails, rewritten, closed, outcomes, refusals, perms, prs, pr, say, started, posted, replied, acks, classifieds, facts, notes, finish, results, readsDown, acksDown: 0, ackErr: "", ackStatus: 0, ackPending: "", ackId: 0, later: (ms) => (t += ms), now: () => t, events: feedQueue,
     // A tick reads every watched repo whole (the feed's resync), as GitHub changes in a test aren't announced; `{ github: false }`: only what the feed holds.
     tick: (o) => { if (o?.github !== false) for (const r of cfg.repos) feedQueue.push({ resource: r.repo, id: `resync:${seq}`, kind: "github.resync" }); return w.engine.tick(); }, restart: () => { w.engine = createEngine({ ...deps, now: () => t }); } };
   // `w` is returned after createEngine's deps, so the fake's ack can read acksDown from it.
@@ -1085,6 +1085,16 @@ test("a gated repo with no mandatory on_push: a push needs no review of its own,
   assert.equal(w.started.length, 1, "a later push runs nothing");
   assert.equal(w.engine.verdict(REPO, 2, sha("4")).verdict, "pass");
   assert.deepEqual([w.statuses.at(-1).head, w.statuses.at(-1).reason], [sha("4"), "pass"]);
+});
+
+test("a running review whose PR moved to a newer head is stopped, and ends as the superseded skip charged what it spent", async () => {
+  const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST] }] });
+  await opened(w, 2, sha("2"));
+  w.pr(2, sha("3")); await w.tick();
+  assert.ok(w.stops.includes("c-1"), "the run of the old head is told to stop");
+  w.results.set("c-1", { state: "failed", why: "stopped: its module asked for it to stop", billed_usd: 0.7 }); await w.tick();
+  const old = w.db.prepare("SELECT status, why, cost_usd, attempts FROM runs WHERE head = ?").get(sha("2"));
+  assert.deepEqual({ ...old }, { status: "skipped", why: "superseded: a newer head is being reviewed", cost_usd: 0.7, attempts: 1 });
 });
 
 test("no mandatory on_push: a mandatory opening run a push superseded is run again at the newest head; `always` adds no gate", async () => {

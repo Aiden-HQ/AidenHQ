@@ -147,6 +147,8 @@ const SETUP_RETRY = 24 * 3600_000;
 const SETUP_FILES_MAX = 16_000;
 /** The longest a request waits for a repo's snapshot listing: under the board's 15 seconds. */
 const TREE_WAIT_MS = 12_000;
+/** The kernel's error for a check its module asked to stop (checkjobs.ts stop). */
+const STOPPED = "stopped:";
 const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 /** What `aiden review`, `always` and a one-off run where the head's tier has no opening reviewer: one cheap review, as advice. */
 const ADVICE: Combo[] = PRESETS.standard.trivial.on_open.map((c) => ({ ...c, mandatory: false }));
@@ -762,6 +764,11 @@ export function createEngine(d: EngineDeps) {
       // A tools run's findings each name one of the options it was asked for (a box's word for another's is no word at all).
       else if (r.target === "tree" && r.profile === "code-review-tools" && !v.findings!.every((f) => typeof f.option === "string" && r.option!.split(",").includes(f.option)))
         res = { state: "failed", why: "the review's result isn't for this run: a finding names an option the run wasn't asked for", billed_usd: res.billed_usd };
+    }
+    // A review stopped because its PR moved to a newer head (the tick's stop): it ends as the superseded skip, the spend so far charged, never retried.
+    if (res.state === "failed" && res.why.startsWith(STOPPED)) {
+      run("UPDATE runs SET status = 'skipped', why = ?, cost_usd = ?, ended = ?, duration_ms = ? WHERE id = ?", "superseded: a newer head is being reviewed", charge(r, res.billed_usd), iso(), r.started ? now() - Date.parse(r.started) : null, r.id);
+      return end(runRow(r.id)!);
     }
     if (res.state === "failed") {
       // A spend limit the gateway refused waits for it (the owner raises it, or the day or month turns), its attempt not counted, its why kept for the verdict meanwhile. A repo review run the limit refused ends failed with that reason: waiting would hold the whole review.
@@ -1755,6 +1762,8 @@ export function createEngine(d: EngineDeps) {
         await (async () => { if (r.engine === "deepsec") await absorbDeepsec(r); await finish(r, res); })()
           .catch((e) => void log("a finished run couldn't be applied; the next tick asks again", { run: r.id, err: String((e as Error).message).slice(0, 200) }));
       } else {
+        // A review whose PR has a newer head can only be thrown away: stop it now rather than pay for the rest of it. Asked again each tick until it reads ended.
+        if (r.target === "pr" && prRow(r.repo, r.number)?.open && prRow(r.repo, r.number)!.head !== r.head) await d.runner.stop(r.check_job!).catch(() => {});
         if (res.waiting && !("err" in res)) waiting.add(r.id);
         if (res.billed_usd !== undefined && !("err" in res)) live.set(r.id, res.billed_usd);
         else live.delete(r.id);
