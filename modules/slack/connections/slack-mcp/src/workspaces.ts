@@ -2,11 +2,12 @@
 //   { primary, bot?, staged?: { client_id, at }, removed: [team_id], workspaces: { <team_id>: { name, domain, client_id, user_id, access_token, refresh_token, expires_at, scope, ... } } }
 // The primary is the first workspace connected, or the bot's (slack-live binds it): reads default to it and another never replaces it on its own. Each workspace has its own oauth sign-in (src/vendor/oauth.ts, this file as its store) and proxy session (src/vendor/proxy.ts, one lazy upstream session each); the public proxy routes every call here (`hooks.call`).
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Logger } from "pino";
 import { needsOwner, signedIn } from "@aidenhq/sdk/vendor/needs";
 import { AuthError, oauth, SignInError, type Auth, type AuthStatus, type OAuthOptions, type SignInFlow, type StoredToken, type TokenStore } from "@aidenhq/sdk/vendor/oauth";
+import { canSaveState, saveState, type StateOptions } from "@aidenhq/sdk/state-secrets";
 import { createVendorProxy, type Hooks, type VendorProxy } from "@aidenhq/sdk/vendor/proxy";
 import { SUMMON_SCOPES, TOOL_SCOPES } from "./slack.js";
 
@@ -26,61 +27,85 @@ interface File {
   workspaces: Record<string, Workspace>;
 }
 
-export function workspacesFile(path: string) {
+/** Every change is saved before it is visible and answers once saved: through the kernel into the module's own secret store (it holds the tokens), or beside the reads where this process has no key (a dev or test run). One change at a time, each built from what the last left. */
+export function workspacesFile(path: string, state?: StateOptions) {
   const saved = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Partial<File>) : {};
   let data: File = { ...saved, removed: saved.removed ?? [], workspaces: saved.workspaces ?? {} };
-  const write = () => {
+  const persist = async (d: File) => {
+    const text = JSON.stringify(d, null, 2);
+    if (canSaveState(state)) return void (await saveState(basename(path), text, state));
     const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+    writeFileSync(tmp, text, { mode: 0o600 });
     renameSync(tmp, path);
   };
+  let queue: Promise<unknown> = Promise.resolve();
+  const commit = <T>(fn: (cur: File) => { next: File; result: T }): Promise<T> => {
+    const run = queue.then(async () => {
+      const { next, result } = fn(data);
+      if (next !== data) {
+        await persist(next);
+        data = next;
+      }
+      return result;
+    });
+    queue = run.catch(() => undefined);
+    return run;
+  };
   // Every entry keeps its object (a refresh in flight compares it to tell a new sign-in from its own answer).
-  const change = (fn: (d: File) => void) => {
-    const next: File = { ...data, removed: [...data.removed], workspaces: { ...data.workspaces } };
-    fn(next);
-    data = next;
-    write();
-  };
-  const put = (team: string, w: Workspace) => {
-    // Only this workspace's entry is replaced: every other one keeps the object a refresh may be holding.
-    // A workspace disconnected and connected again stays `removed` until slack-live has deleted its old rows.
-    data = { ...data, workspaces: { ...data.workspaces, [team]: w }, ...(data.primary && data.workspaces[data.primary] ? {} : { primary: team }) };
-    write();
-  };
+  const change = (fn: (d: File) => void) =>
+    commit((cur) => {
+      const next: File = { ...cur, removed: [...cur.removed], workspaces: { ...cur.workspaces } };
+      fn(next);
+      return { next, result: undefined };
+    });
+  // Only this workspace's entry is replaced: every other one keeps the object a refresh may be holding.
+  // A workspace disconnected and connected again stays `removed` until slack-live has deleted its old rows.
+  const put = (team: string, w: Workspace) =>
+    commit((cur) => ({ next: { ...cur, workspaces: { ...cur.workspaces, [team]: w }, ...(cur.primary && cur.workspaces[cur.primary] ? {} : { primary: team }) }, result: undefined }));
   return {
     data: () => data,
     get: (team: string): Workspace | undefined => data.workspaces[team],
     teams: () => Object.keys(data.workspaces),
     primary: () => (data.primary && data.workspaces[data.primary] ? data.primary : undefined),
     put,
-    remove(team: string) {
+    /** Name, address and user id read later: applied to the entry as it is when the save runs, and skipped if the workspace is gone. */
+    patch: (team: string, fn: (w: Workspace) => Partial<Workspace>) =>
+      commit((cur) => {
+        const w = cur.workspaces[team];
+        return { next: w ? { ...cur, workspaces: { ...cur.workspaces, [team]: { ...w, ...fn(w) } } } : cur, result: undefined };
+      }),
+    remove: (team: string) =>
       change((d) => {
         delete d.workspaces[team];
         if (d.primary === team) delete d.primary;
         if (d.bot === team) delete d.bot;
         d.removed = [...new Set([...d.removed, team])];
-      });
-    },
-    purged: (team: string) => (data.removed.includes(team) ? (change((d) => void (d.removed = d.removed.filter((t) => t !== team))), true) : false),
+      }),
+    purged: (team: string) => commit((cur) => (cur.removed.includes(team) ? { next: { ...cur, removed: cur.removed.filter((t) => t !== team) }, result: true } : { next: cur, result: false })),
     /** The bot's workspace becomes the primary once its sign-in is here. An empty `team` clears the bot flag (the bot was removed); the primary stays, so that workspace can be disconnected like any other. */
-    bind(team: string): boolean {
-      if (!team) {
-        if (data.bot !== undefined) change((d) => void delete d.bot);
-        return true;
-      }
-      if (!data.workspaces[team]) return false;
-      if (data.primary !== team || data.bot !== team) change((d) => void ((d.primary = team), (d.bot = team)));
-      return true;
-    },
+    bind: (team: string) =>
+      commit((cur) => {
+        if (!team) {
+          const { bot: _bot, ...rest } = cur;
+          return { next: cur.bot !== undefined ? rest : cur, result: true };
+        }
+        if (!cur.workspaces[team]) return { next: cur, result: false };
+        return { next: cur.primary !== team || cur.bot !== team ? { ...cur, primary: team, bot: team } : cur, result: true };
+      }),
     stage: (client_id: string | undefined) => change((d) => void (client_id ? (d.staged = { client_id, at: new Date().toISOString() }) : delete d.staged)),
     store(team: string): TokenStore {
       return {
         read: () => data.workspaces[team],
-        write: (t) => {
+        write: async (t) => {
           if (t.team_id !== undefined && t.team_id !== team) throw new SignInError("Slack answered for another workspace; nothing changed");
-          const prev = data.workspaces[team];
-          if (!prev) throw new AuthError("that Slack workspace was disconnected");
-          put(team, { ...prev, ...t, team_id: team, client_id: prev.client_id });
+          const asked = data.workspaces[team];
+          // Checked and applied inside the one queued change: a disconnect or a reconnect that committed meanwhile is never undone by a refresh of the grant it replaced.
+          await commit((cur) => {
+            const prev = cur.workspaces[team];
+            if (!prev) throw new AuthError("that Slack workspace was disconnected");
+            if (asked && (prev.access_token !== asked.access_token || prev.refresh_token !== asked.refresh_token)) throw new AuthError("that Slack workspace was signed in again meanwhile");
+            return { next: { ...cur, workspaces: { ...cur.workspaces, [team]: { ...prev, ...t, team_id: team, client_id: prev.client_id } } }, result: undefined };
+          });
         },
       };
     },
@@ -109,7 +134,7 @@ export async function adoptTokenFile(stateDir: string, ws: WorkspacesFile, clien
   const team = t.team_id ?? who!.team_id;
   if (who && who.team_id !== team) throw new Error("token.json names another workspace than Slack does");
   const client = typeof t.client_id === "string" && t.client_id ? t.client_id : clientId;
-  ws.put(team, { ...t, team_id: team, client_id: client, ...(t.user_id ?? who?.user_id ? { user_id: t.user_id ?? who?.user_id } : {}), ...(who?.name ? { name: who.name } : {}), ...(who?.domain ? { domain: who.domain } : {}) });
+  await ws.put(team, { ...t, team_id: team, client_id: client, ...(t.user_id ?? who?.user_id ? { user_id: t.user_id ?? who?.user_id } : {}), ...(who?.name ? { name: who.name } : {}), ...(who?.domain ? { domain: who.domain } : {}) });
   // What this service posted for agents (posted.ts) was the primary's: kept, under its workspace.
   if (existsSync(join(stateDir, "posted.json"))) renameSync(join(stateDir, "posted.json"), join(stateDir, `posted-${team}.json`));
   unlinkSync(file);
@@ -208,14 +233,14 @@ export function workspaces(o: WorkspacesOptions) {
       const secret = o.hosted?.clientSecret();
       const flow = base(() => ({ id: client, ...(secret ? { secret } : {}) }), {
         read: () => (landed ? ws.get(landed) : undefined),
-        write: ({ bot_token, ...t }) => {
+        write: async ({ bot_token, ...t }) => {
           if (typeof bot_token === "string") bot = bot_token;
           const id = typeof t.team_id === "string" ? t.team_id : undefined;
           if (!id) throw new SignInError("Slack didn't say which workspace this sign-in is for; nothing changed");
           // The workspace a reconnect is for, and no other: a sign-in to another one replaces nothing.
           if (account && id !== account) throw new SignInError(`you signed in to another Slack workspace than ${label(account)}; nothing changed`);
           const prev = ws.get(id);
-          ws.put(id, { ...(prev ? { name: prev.name, domain: prev.domain } : {}), ...t, team_id: id, client_id: client } as Workspace);
+          await ws.put(id, { ...(prev ? { name: prev.name, domain: prev.domain } : {}), ...t, team_id: id, client_id: client } as Workspace);
           landed = id;
         },
       }).signIn!;
@@ -225,7 +250,7 @@ export function workspaces(o: WorkspacesOptions) {
       const now = Date.now();
       for (const [k, f] of flows) if (f.expires < now) flows.delete(k);
       flows.set(state, { flow, landed: () => landed, bot: () => bot, client, expires: now + 10 * 60_000 });
-      if (target?.client_id) ws.stage(client);
+      if (target?.client_id) await ws.stage(client);
       return { url };
     },
     async finish(state, code) {
@@ -237,10 +262,10 @@ export function workspaces(o: WorkspacesOptions) {
       // The hosted grant's bot token is saved (awaited) before this sign-in answers, so Connect never reports done without it.
       if (f.bot()) await o.hosted!.saveBot(f.bot()!);
       const id = f.landed()!;
-      if (ws.data().staged?.client_id === f.client) ws.stage(undefined);
+      if (ws.data().staged?.client_id === f.client) await ws.stage(undefined);
       const fresh = team(id);
       await whoIs(ws.get(id)!.access_token, fetchImpl).then(
-        (who) => ws.put(id, { ...ws.get(id)!, name: who.name ?? ws.get(id)!.name, domain: who.domain ?? ws.get(id)!.domain, user_id: ws.get(id)!.user_id ?? who.user_id }),
+        (who) => ws.patch(id, (w) => ({ name: who.name ?? w.name, domain: who.domain ?? w.domain, user_id: w.user_id ?? who.user_id })),
         (err: Error) => o.log.warn({ team: id, err: err.message }, "couldn't read the new Slack workspace's name"),
       );
       fresh.auth.mark("ok");
@@ -252,9 +277,9 @@ export function workspaces(o: WorkspacesOptions) {
   };
 
   /** The bot's workspace bound (relay's POST /internal/primary): when that moves the primary, the public proxy's session (which listed tools through the old sign-in) is retired, so Test connection opens one from the new credentials. An empty team clears the bot flag and moves nothing. */
-  const bindPrimary = (bound: string): boolean => {
+  const bindPrimary = async (bound: string): Promise<boolean> => {
     const was = ws.primary();
-    const ok = ws.bind(bound);
+    const ok = await ws.bind(bound);
     if (ok && was !== ws.primary()) o.sessionChanged?.();
     return ok;
   };
@@ -274,7 +299,7 @@ export function workspaces(o: WorkspacesOptions) {
         const teams = ws.teams();
         for (const id of teams) {
           const token = ws.get(id)?.access_token;
-          ws.remove(id);
+          await ws.remove(id);
           void live.get(id)?.proxy.signedIn();
           live.delete(id);
           if (token) await fetchImpl("https://slack.com/api/auth.revoke", { method: "POST", headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
@@ -289,7 +314,7 @@ export function workspaces(o: WorkspacesOptions) {
       if (account === primary && ws.data().bot === account) throw new SignInError(`${label(account)} is where Aiden's bot lives; it stays connected while the bot does`);
       if (account === primary && ws.teams().length > 1) throw new SignInError(`${label(account)} is the primary workspace; disconnect the others first`);
       const token = ws.get(account)!.access_token;
-      ws.remove(account);
+      await ws.remove(account);
       void live.get(account)?.proxy.signedIn();
       live.delete(account);
       await fetchImpl("https://slack.com/api/auth.revoke", { method: "POST", headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
@@ -437,8 +462,7 @@ export function workspaces(o: WorkspacesOptions) {
       if (w.name && w.domain && w.user_id) continue;
       try {
         const who = await whoIs((await team(id).auth.headers()).authorization!.replace(/^Bearer /, ""), fetchImpl);
-        const now = ws.get(id);
-        if (now) ws.put(id, { ...now, name: now.name ?? who.name, domain: now.domain ?? who.domain, user_id: now.user_id ?? who.user_id });
+        await ws.patch(id, (now) => ({ name: now.name ?? who.name, domain: now.domain ?? who.domain, user_id: now.user_id ?? who.user_id }));
       } catch (err) {
         o.log.warn({ team: id, err: (err as Error).message }, "couldn't read a Slack workspace's name and address");
       }

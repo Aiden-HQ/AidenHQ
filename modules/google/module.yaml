@@ -164,6 +164,7 @@ services:
       egress: true
       state: /state
       env:
+        AIDENHQ_KERNEL_URL: http://10.231.0.1:3130
         GOOGLE_CREDENTIALS_FILE: /state/google_oauth.json
         GOOGLE_CLIENT_ID_FILE: ${secrets.google_client_id}
         GOOGLE_CLIENT_SECRET_FILE: ${secrets.google_client_secret}

@@ -5,7 +5,7 @@
     "": {
       "name": "jira-mcp",
       "dependencies": {
-        "@aidenhq/sdk": "0.4.0",
+        "@aidenhq/sdk": "0.5.14",
         "@modelcontextprotocol/sdk": "1.32.2",
         "pg": "8.23.1",
         "pino": "10.4.0",
@@ -23,7 +23,7 @@
     "body-parser": "2.4.0",
   },
   "packages": {
-    "@aidenhq/sdk": ["@aidenhq/sdk@0.4.0", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-7sTtrpEwlvm4jMyL7dxi+Qg4fCdy8Gu8HmeLEm8VlhMg5zz44KG+IDgipr6DdwL/FbylWXwUHX+WXp95a4El1w=="],
+    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.14", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-yIvYGuaS5jqJg16ECSrkQ8nwIe0lCni9xOF/l+/MPDpYz8Mgk2jrPb483J+xQcZiTD8w7WcqWbB9uk8t4lyoow=="],
 
     "@hono/node-server": ["@hono/node-server@2.1.6", "", { "peerDependencies": { "hono": "^4 || ^5.0.0-0" } }, "sha512-p/KH9MnfNcsm3sR6x4lNgm5j+QN4Et8srKredl9DZfXiyZ1UQ3aQ2YVpFLbqktYN5JI+DB+VZFKM2PqE5hLKjQ=="],
 

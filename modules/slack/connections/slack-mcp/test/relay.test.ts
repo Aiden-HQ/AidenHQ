@@ -50,8 +50,8 @@ it("lends slack-live each workspace's reads and whose it is, never the token, an
     key: "k",
     account: (team) => { const id = team ?? "T1"; return teams[id] ? { team_id: id, user_id: `U-${id}`, headers: async () => ({ authorization: `Bearer ${teams[id]}` }), posted: postedStore(join(dir, `p-${id}.json`)) } : undefined; },
     workspaces: () => ({ primary: "T1", workspaces: Object.keys(teams).map((team_id) => ({ team_id })), removed: ["T3"] }),
-    purged: (t) => (purged.push(t), true),
-    primary: () => true,
+    purged: async (t) => (purged.push(t), true),
+    primary: async () => true,
     provenance: () => false,
     fetchImpl: slack,
   });

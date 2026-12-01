@@ -13,7 +13,7 @@ import pino from "pino";
 import { afterAll, beforeAll, expect, it } from "bun:test";
 import { slackAnswer } from "../src/slack.js";
 import { SIGNED_IN } from "@aidenhq/sdk/vendor/needs";
-import { adoptTokenFile, workspaces } from "../src/workspaces.js";
+import { adoptTokenFile, workspaces, workspacesFile } from "../src/workspaces.js";
 
 const TEAMS: Record<string, { team_id: string; user_id: string; team: string; url: string }> = {
   "xoxp-acme": { team_id: "TACME", user_id: "UA", team: "Acme", url: "https://acme.slack.com/" },
@@ -89,7 +89,7 @@ it("folds an upgraded sign-in in, adds a workspace beside the bot's, and never l
   expect(existsSync(join(dir, "token.json"))).toBe(false);
   expect(existsSync(join(dir, "posted-TACME.json"))).toBe(true);
   expect(w.file.get("TACME")).toMatchObject({ name: "Acme", domain: "acme", client_id: "111.111", user_id: "UA" });
-  w.file.bind("TACME"); // slack-live's verified bot workspace
+  await w.file.bind("TACME"); // slack-live's verified bot workspace
 
   // Add a workspace with the app made there: its client goes with the sign-in, and is kept until the sign-in lands.
   const add = await w.auth.signIn!.start(REDIRECT, undefined, { client_id: "222.222" });
@@ -127,9 +127,9 @@ it("folds an upgraded sign-in in, adds a workspace beside the bot's, and never l
 it("disconnects every workspace and the saved bot token when no account is named (revoke-all)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "slack-ws-"));
   const w = make(dir);
-  w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme" });
-  w.file.put("TEXAMPLE", { team_id: "TEXAMPLE", client_id: "222.222", access_token: "xoxp-example", name: "Example" });
-  w.file.bind("TACME");
+  await w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme" });
+  await w.file.put("TEXAMPLE", { team_id: "TEXAMPLE", client_id: "222.222", access_token: "xoxp-example", name: "Example" });
+  await w.file.bind("TACME");
   const saved: string[] = [];
   const revoked: string[] = [];
   const seen: string[] = [];
@@ -155,8 +155,8 @@ it("disconnects every workspace and the saved bot token when no account is named
 it("searches every workspace, keeps the one that failed in the answer, and reads in the workspace a result names", async () => {
   const dir = mkdtempSync(join(tmpdir(), "slack-ws-"));
   const w = make(dir);
-  w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme" });
-  w.file.put("TEXAMPLE", { team_id: "TEXAMPLE", client_id: "222.222", access_token: "xoxp-example", name: "Example" });
+  await w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme" });
+  await w.file.put("TEXAMPLE", { team_id: "TEXAMPLE", client_id: "222.222", access_token: "xoxp-example", name: "Example" });
 
   const found = await w.call("slack_search_public", { query: "hello" }, false);
   expect(found.isError).toBeUndefined();
@@ -184,11 +184,11 @@ it("searches every workspace, keeps the one that failed in the answer, and reads
 it("clears the bot flag when the bot is removed, and stops pinning the workspace it lived in", async () => {
   const dir = mkdtempSync(join(tmpdir(), "slack-ws-"));
   const w = make(dir);
-  w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme" });
-  expect(w.bindPrimary("TACME")).toBe(true);
+  await w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme" });
+  expect(await w.bindPrimary("TACME")).toBe(true);
   expect(w.status().accounts[0]).toMatchObject({ primary: true, disconnect: false, note: "Aiden's bot lives here" });
   // The bot is removed: its flag is cleared, the primary stays (so it can be disconnected with nothing else holding it).
-  expect(w.bindPrimary("")).toBe(true);
+  expect(await w.bindPrimary("")).toBe(true);
   expect(w.file.data().bot).toBeUndefined();
   expect(w.status().accounts[0]).toMatchObject({ primary: true, disconnect: true });
   expect(w.status().accounts[0]!.note).toBeUndefined();
@@ -196,20 +196,20 @@ it("clears the bot flag when the bot is removed, and stops pinning the workspace
   // new one's), and an unchanged bind retires nothing.
   let changes = 0;
   const withHook = workspaces({ ...options(dir), sessionChanged: () => void changes++ });
-  withHook.file.put("TEXAMPLE", { team_id: "TEXAMPLE", client_id: "222.222", access_token: "xoxp-example", name: "Example" });
-  expect(withHook.bindPrimary("TEXAMPLE")).toBe(true);
+  await withHook.file.put("TEXAMPLE", { team_id: "TEXAMPLE", client_id: "222.222", access_token: "xoxp-example", name: "Example" });
+  expect(await withHook.bindPrimary("TEXAMPLE")).toBe(true);
   expect(withHook.file.data().primary).toBe("TEXAMPLE");
   expect(withHook.file.data().bot).toBe("TEXAMPLE");
   expect(changes).toBe(1);
-  expect(withHook.bindPrimary("TEXAMPLE")).toBe(true);
+  expect(await withHook.bindPrimary("TEXAMPLE")).toBe(true);
   expect(changes).toBe(1);
 });
 
 it("keeps a filed write's workspace fixed, resumes a cut page with the workspace's own cursor, and reads an older thread", async () => {
   const dir = mkdtempSync(join(tmpdir(), "slack-ws-"));
   const w = make(dir);
-  w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme" });
-  w.file.put("TEXAMPLE", { team_id: "TEXAMPLE", client_id: "222.222", access_token: "xoxp-example", name: "Example" });
+  await w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme" });
+  await w.file.put("TEXAMPLE", { team_id: "TEXAMPLE", client_id: "222.222", access_token: "xoxp-example", name: "Example" });
   // A write filed for review is replayed with the arguments it was filed with: it names its workspace, so a later primary never moves it.
   const unnamed = await w.call("slack_send_message", { channel_id: "C1", text: "hi" }, false);
   expect(unnamed.isError).toBe(true);
@@ -227,7 +227,7 @@ it("keeps a filed write's workspace fixed, resumes a cut page with the workspace
 it("answers a write the sign-in's scopes don't serve with the scope to add, and never asks the vendor for it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "slack-ws-"));
   const w = make(dir);
-  w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme", scope: "search:read.public" });
+  await w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme", scope: "search:read.public" });
   const before = vendorCalls.length;
   const draft = await w.call("slack_send_message_draft", { channel_id: "C1", message: "hi", workspace: "TACME" }, false);
   expect(draft.isError).toBe(true);
@@ -243,7 +243,7 @@ it("answers a write the sign-in's scopes don't serve with the scope to add, and 
 it("forwards a write the session advertises, even though the same name is missing elsewhere", async () => {
   const dir = mkdtempSync(join(tmpdir(), "slack-ws-"));
   const w = make(dir);
-  w.file.put("TEXAMPLE", { team_id: "TEXAMPLE", client_id: "222.222", access_token: "xoxp-example", name: "Example", scope: "search:read.public,chat:write" });
+  await w.file.put("TEXAMPLE", { team_id: "TEXAMPLE", client_id: "222.222", access_token: "xoxp-example", name: "Example", scope: "search:read.public,chat:write" });
   const before = vendorCalls.length;
   const draft = await w.call("slack_send_message_draft", { channel_id: "C1", message: "hi", workspace: "TEXAMPLE" }, false);
   expect(draft.isError).toBeUndefined();
@@ -254,7 +254,7 @@ it("forwards a write the session advertises, even though the same name is missin
 it("refuses a write with no mapped scope by naming the missing capability, not the vendor's 'doesn't offer'", async () => {
   const dir = mkdtempSync(join(tmpdir(), "slack-ws-"));
   const w = make(dir);
-  w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme", scope: "search:read.public,chat:write" });
+  await w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme", scope: "search:read.public,chat:write" });
   const before = vendorCalls.length;
   const refused = await w.call("slack_make_breakfast", { workspace: "TACME" }, false);
   expect(refused.isError).toBe(true);
@@ -263,4 +263,42 @@ it("refuses a write with no mapped scope by naming the missing capability, not t
   expect(text).not.toContain("doesn't offer");
   expect(text).toContain("slack_make_breakfast");
   expect(vendorCalls.slice(before)).toEqual([]);
+});
+
+it("saves a refreshed token through the kernel's state route, and a restart reads it back", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ws-state-"));
+  const path = join(dir, "workspaces.json");
+  const posts: { url: string; auth: string; body: string }[] = [];
+  // The kernel's route: the write lands in the module's own vault dir before it answers.
+  const kernel = (async (url: string | URL, init?: RequestInit) => {
+    posts.push({ url: String(url), auth: String((init?.headers as Record<string, string>).authorization), body: String(init?.body) });
+    writeFileSync(join(dir, String(url).split("/").pop()!), String(init?.body));
+    return Response.json({ version: "1" });
+  }) as unknown as typeof fetch;
+  const state = { key: "module-key", url: "http://kernel", fetchImpl: kernel };
+  const first = workspacesFile(path, state);
+  await first.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "old", refresh_token: "r1", name: "Acme" });
+  await first.store("TACME").write({ access_token: "fresh", refresh_token: "r2" });
+  expect(posts.map((p) => p.url)).toEqual(["http://kernel/v1/state/workspaces.json", "http://kernel/v1/state/workspaces.json"]);
+  expect(posts.at(-1)!.auth).toBe("Bearer module-key");
+  expect(JSON.parse(posts.at(-1)!.body).workspaces.TACME).toMatchObject({ access_token: "fresh", refresh_token: "r2", name: "Acme" });
+  const restarted = workspacesFile(path, state);
+  expect(restarted.get("TACME")).toMatchObject({ access_token: "fresh", refresh_token: "r2" });
+  // A refused write is not kept: the old token stays what is read.
+  const refusing = workspacesFile(path, { ...state, fetchImpl: (async () => new Response("{}", { status: 500 })) as unknown as typeof fetch });
+  await expect(refusing.store("TACME").write({ access_token: "lost", refresh_token: "r3" })).rejects.toThrow(/did not save/);
+  expect(refusing.get("TACME")!.access_token).toBe("fresh");
+});
+
+it("a refresh of a grant a reconnect replaced while it waited is refused, never applied over the new one", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ws-stale-"));
+  const slow = (async () => (await new Promise((r) => setTimeout(r, 20)), Response.json({ version: "1" }))) as unknown as typeof fetch;
+  const f = workspacesFile(join(dir, "workspaces.json"), { key: "k", url: "http://kernel", fetchImpl: slow });
+  await f.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "old", refresh_token: "r1", name: "Acme" });
+  const reconnect = f.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "new", refresh_token: "n1", name: "Acme" });
+  // The refresh was built on the old grant, which is still what is read while the reconnect is being saved.
+  const refresh = f.store("TACME").write({ access_token: "refreshed-old", refresh_token: "r2" });
+  await reconnect;
+  await expect(refresh).rejects.toThrow(/signed in again/);
+  expect(f.get("TACME")).toMatchObject({ access_token: "new", refresh_token: "n1" });
 });

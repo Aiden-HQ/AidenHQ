@@ -129,6 +129,7 @@ services:
       egress: true
       state: /state
       env:
+        AIDENHQ_KERNEL_URL: http://10.231.0.1:3130
         PRIMER_MCP_URL_FILE: ${secrets.primer_mcp_url}
         PRIMER_MODE: "${settings.primer_mode}"
         PRIMER_LOCAL_URL: http://primer-server:3000
