@@ -14,7 +14,7 @@
 // - The admin listener (127.0.0.1:3120, admin.ts): admins' sign-in (accounts.ts, data/kernel/auth/); its old approval addresses redirect to the board.
 // - The sign-in listener (127.0.0.1:3129, signin.ts): the gate's half of shared apps' sign-in (Better Auth's steps, handoffs,
 //   app access). The kernel is the only process that opens the accounts file (lean 3g).
-import { execFile, spawn, execFileSync } from "node:child_process";
+import { execFile, spawn, execFileSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import http from "node:http";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -121,9 +121,10 @@ import { ensureStateDirs, readEngines } from "./sandbox.ts";
 import { sandboxConfig } from "./sandbox-config.ts";
 import { createCertWatch } from "./front-door.ts";
 import { createUpdates, runCheck, runMain, runVerify, updateTask } from "./updates.ts";
-import { BOX_EXEC_WRAP } from "../../services/computer/lib.ts";
+import { BOX_EXEC_WRAP, CLAUDE_BOX } from "../../services/computer/lib.ts";
 import { TYPED, jsonApi as asApi, limitIssueLists, markCode, shareReads } from "./cplimit.ts";
 import { createHosted, hostedRuntime } from "./kube/hosted.ts";
+import { kubeRun, kubeRunSync } from "./kube/exec.ts";
 import { dnsResolver, kubeApply, ready as hostedReady } from "./kube/apply.ts";
 import { boxListener } from "./kube/box.ts";
 
@@ -741,7 +742,8 @@ const firstRun = {
 // and the adapters are built below; the step reads them when a request comes.
 const providerDeps = {
   secret, saveSecret: firstRun.save, env, log, now: Date.now,
-  boxSpawn: (box: string, argv: string[], env: Record<string, string> = {}) => spawn("docker", ["exec", "-i", ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), box, ...argv], { stdio: "pipe" }),
+  // Hosted: the same `docker exec` as the pod exec tool, into the box's Deployment (the claude box's component is `claude-box`).
+  boxSpawn: (box: string, argv: string[], env: Record<string, string> = {}) => (hosted ? kubeRun : spawn)("docker", ["exec", "-i", ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), hosted && box === CLAUDE_BOX ? "claude-box" : box, ...argv], { stdio: "pipe" }) as ChildProcessWithoutNullStreams,
 };
 const signins = await loadSignins(path.join(configDir, "providers.json"), repo, (e) => ({
   ...providerDeps,
@@ -1094,7 +1096,7 @@ providerSwitch.recover(); // a switch that died with its kernel left a pause not
 // previous kernel alive afterPrevious runs at once, and a lost run's cost is read from the gateway (spent).
 afterPrevious(() => void checkJobs.recover().catch((e: Error) => log("WARNING: adopted checks failed outside their own handling", { err: String(e?.message ?? e).slice(0, 300) })));
 // Retention (retention.ts): finished rows lose their big text after 14 days, Paperclip prunes its runs; ten minutes after start, then daily.
-const retention = createRetention({ db: records.db, log, stopping: () => draining });
+const retention = createRetention({ db: records.db, log, stopping: () => draining, ...(hosted ? { exec: { run: kubeRun, runSync: kubeRunSync } } : {}) });
 afterPrevious(() => { once(() => void retention.run(), 10 * 60_000); every(() => void retention.run(), 864e5); });
 
 // host:port pairs. Each binds on its own: the backplane address exists only once compose is up, so a failed bind is retried
@@ -1127,6 +1129,8 @@ for (const addr of env("AIDENHQ_GATEWAY_LISTEN", "127.0.0.1:8201,10.231.0.1:8201
 const backplaneHandler: http.RequestListener = (req, res) => void backplane(req, res);
 listen(backplaneAddr, false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : hosted ? void hosted.files.serveBundle(req, res).then((hit) => { if (!hit) backplaneHandler(req, res); }) : backplaneHandler(req, res)));
 // Hosted: what a job pod reaches (kube/box.ts), on the port the NetworkPolicy opens to the jobs namespace.
+// Hosted: the launcher the Claude adapter asks to start its box (AIDENHQ_LAUNCHER_URL, the chart points it here) is this process, on loopback.
+if (hosted) listen("127.0.0.1:8199", false, (req, res) => void (req.method === "POST" && req.url === "/claude/start" ? hosted.computers.call("/claude/start", {}).then((j) => [200, j] as const, (e: Error & { status?: number }) => [e.status ?? 500, { error: e.message }] as const) : Promise.resolve([404, { error: "not found" }] as const)).then(([code, j]) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(j))));
 if (hosted) listen(env("AIDENHQ_BOX_LISTEN", "0.0.0.0:8200"), false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : boxListener({ gateway: (q, r) => gw.handle(q, r, { ci: false }), backplane: backplaneHandler, files: hosted.files })(req, res)));
 
 // The admin listener: loopback only; the front door reaches it there.

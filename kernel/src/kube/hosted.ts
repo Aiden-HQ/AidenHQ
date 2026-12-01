@@ -22,7 +22,7 @@ export function createHosted({ env, sandbox, secret, whoami, privileged, log }: 
 }) {
   const cluster = clusterFromEnv(env);
   const kube = kubeClient();
-  const computers = kubeComputers({ cluster, kube, cfg: sandbox, secret, log });
+  const computers = kubeComputers({ cluster, kube, cfg: sandbox, secret, log, claudeLoginDir: join(env("AIDENHQ_STATE_DIR") ?? "/data/state", "claude-login") });
   const files = createFiles({ secret: () => secret("gateway_job_secret"), runsDir: join(sandbox.boxDir, "runs"), tasksDir: join(sandbox.workDir, "tasks"), whoami, mayReadBundles: (m) => privileged(m).includes("git-credential"), log });
   const sync = () => syncRuntime({ kube, namespace: cluster.namespace, name: env("AIDENHQ_RUNTIME_SECRET") ?? "", dir: sandbox.secretsDir, staticKeys: JSON.parse(env("AIDENHQ_STATIC_KEYS") || "[]") as string[] });
   const restart = kubeRestart({ kube, namespace: cluster.namespace, sync });

@@ -109,7 +109,7 @@ export async function clearFinished(db: DatabaseSync, { now = Date.now(), stoppi
 }
 
 /** Paperclip's run history and activity log, pruned inside its container (paperclip-prune.mjs): the container has the only client that reaches its embedded Postgres. */
-export function pruneIn(container: string, { stopping = (): boolean => false, run = spawn }: { stopping?: () => boolean; run?: typeof spawn } = {}): Promise<string> {
+export function pruneIn(container: string, { stopping = (): boolean => false, run = spawn, runSync = spawnSync }: { stopping?: () => boolean; run?: typeof spawn; runSync?: typeof spawnSync } = {}): Promise<string> {
   const script = readFileSync(new URL("./paperclip-prune.mjs", import.meta.url));
   return new Promise((ok, no) => {
     const stop = `/tmp/aidenhq-prune-${randomBytes(6).toString("hex")}.stop`;
@@ -119,7 +119,7 @@ export function pruneIn(container: string, { stopping = (): boolean => false, ru
     const t = setTimeout(() => child.kill("SIGTERM"), 70 * 60_000);
     // A drain: this pass's own stop file ends its worker at the next batch (killing the docker client would not). Polled twice a
     // second, and touched on exit too, since a drained kernel can exit before a poll.
-    const touch = () => spawnSync("docker", ["exec", container, "touch", stop], { stdio: "ignore", timeout: 10_000 });
+    const touch = () => runSync("docker", ["exec", container, "touch", stop], { stdio: "ignore", timeout: 10_000 });
     const drain = setInterval(() => { if (stopping()) (clearInterval(drain), touch()); }, 500).unref();
     process.once("exit", touch);
     child.stdin!.on("error", () => {}); // the docker client exited before reading the script: its exit code says so
@@ -132,7 +132,7 @@ export function pruneIn(container: string, { stopping = (): boolean => false, ru
 }
 
 /** The daily pass: `run()` clears the kernel's finished rows, then prunes Paperclip; each logs its result or its failure, and one failing never stops the other. */
-export function createRetention({ db, log, container = process.env.AIDENHQ_PAPERCLIP_CONTAINER || "aidenhq-paperclip-1", stopping = (): boolean => false }: { db: DatabaseSync; log: (msg: string, fields?: Record<string, unknown>) => void; container?: string; stopping?: () => boolean }) {
+export function createRetention({ db, log, container = process.env.AIDENHQ_PAPERCLIP_CONTAINER || "aidenhq-paperclip-1", stopping = (): boolean => false, exec }: { db: DatabaseSync; log: (msg: string, fields?: Record<string, unknown>) => void; container?: string; stopping?: () => boolean; /** Hosted: `docker exec` as the pod exec tool (kube/exec.ts). */ exec?: { run: typeof spawn; runSync: typeof spawnSync } }) {
   let busy = false;
   return {
     async run() {
@@ -141,7 +141,7 @@ export function createRetention({ db, log, container = process.env.AIDENHQ_PAPER
       try {
         const t = Date.now();
         await clearFinished(db, { stopping }).then((c) => log("retention: kernel rows cleared", { ...c, ms: Date.now() - t }), (e: Error) => log("WARNING: retention failed on the kernel's rows", { err: String(e.message).slice(0, 300) }));
-        if (!stopping()) await pruneIn(container, { stopping }).then((s) => log("retention: paperclip pruned", { result: s }), (e: Error) => log("WARNING: retention couldn't prune paperclip", { err: String(e.message).slice(0, 300) }));
+        if (!stopping()) await pruneIn(container, { stopping, ...exec }).then((s) => log("retention: paperclip pruned", { result: s }), (e: Error) => log("WARNING: retention couldn't prune paperclip", { err: String(e.message).slice(0, 300) }));
       } finally { busy = false; }
     },
   };

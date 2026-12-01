@@ -49,6 +49,9 @@ spec:
             - { name: AIDENHQ_INSTANCE_REPO, value: local/aidenhq-instance }
             - { name: AIDENHQ_SOURCES_DIR, value: /data/cache/sources }
             - { name: PAPERCLIP_URL, value: "http://paperclip:3100" }
+            - { name: AIDENHQ_PAPERCLIP_CONTAINER, value: paperclip }
+            # The claude box's start is asked of the kernel itself (main.ts, loopback).
+            - { name: AIDENHQ_LAUNCHER_URL, value: "http://127.0.0.1:8199" }
             # The volume's repos are the instance's own, whatever owner the storage driver gives its folders.
             - { name: GIT_CONFIG_COUNT, value: "1" }
             - { name: GIT_CONFIG_KEY_0, value: safe.directory }
