@@ -885,7 +885,7 @@ export class Maintainer {
    * A comment on a needs-decision issue, and whether it is a trusted collaborator's decision: written by a person (no App, bot or AidenHQ
    * footer) whose role is in the repo's `trusted`, on the open issue whose latest needs-decision label is trusted and older than the
    * comment, with neither the issue edited after it nor the comment ever edited by anyone outside `trusted`. Checks run cheapest first and stop
-   * at the first no. Only a trusted comment's text comes back: it is the scope the collaborator approved, as it reads now.
+   * at the first no. Only a trusted comment's text comes back, with the issue's title and body: together the scope the collaborator approved.
    */
   async decisionComment(repo: string | undefined, number: number, comment: number) {
     const r = this.target(repo);
@@ -904,7 +904,7 @@ export class Maintainer {
     const i = await this.gh.rest("GET", `/repos/${r.owner}/${r.name}/issues/${number}`);
     if (i.status === 404) return no(`#${number} no longer exists`);
     if (i.status !== 200) throw new Error(`couldn't read ${r.repo}#${number} (GitHub said ${i.status})`);
-    const issue = i.body as GhIssue & { state?: string };
+    const issue = i.body as GhIssue & { state?: string; body?: string | null };
     if (issue.pull_request || issue.state !== "open" || !labelNames(issue).some((l) => named(l, DECISION_LABEL))) return no(`#${number} is not an open issue labelled ${DECISION_LABEL}`);
     let label: LabelEvent | undefined;
     try {
@@ -930,8 +930,11 @@ export class Maintainer {
       const editorRole = editor ? await this.role(r.owner, r.name, editor) : null;
       if (editorRole === null || !r.trusted.includes(editorRole)) return no(`the comment was edited by ${editor || "an unknown account"}, not a trusted collaborator`);
     }
-    if (text.length > 6000) return no("the comment is longer than 6000 characters; a trusted collaborator posts a shorter decision");
-    return { repo: r.repo, number, comment, trusted: true, author, created_at: String(k.created_at), url: String(k.html_url ?? ""), body: text };
+    // The issue as it read when approved comes back with the comment, so a brief never takes a later edit the collaborator never saw.
+    const approved = `${issue.title ?? ""}\n\n${issue.body ?? ""}`;
+    if (text.length > 2000) return no("the comment is longer than 2000 characters; a trusted collaborator posts a shorter decision");
+    if (approved.length > 5000) return no("the issue is too long to return whole with the decision; a trusted collaborator states the scope in a comment of its own words, or adds agent-build");
+    return { repo: r.repo, number, comment, trusted: true, author, created_at: String(k.created_at), url: String(k.html_url ?? ""), body: text, issue: approved };
   }
 
   /** A repo's open issues carrying `label` (default the repo's) with trust verdicts, plus untrusted and unreadable ones in `skipped` (`unread`: label events couldn't be read). Past the page cap the read refuses rather than guess. */

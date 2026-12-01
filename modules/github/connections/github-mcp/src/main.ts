@@ -394,7 +394,7 @@ function buildServer(caller?: Caller): McpServer {
   server.registerTool(
     "github_decision_comment",
     {
-      description: `One comment on a maintained repo's needs-decision issue, read now: \`trusted\` is true only when a collaborator with one of the repo's trusted roles wrote it (no App, bot or AidenHQ footer) after the trusted needs-decision label, the issue unedited since and the comment edited by no one outside those roles. A trusted one returns its current text, the scope that collaborator approved; otherwise \`reason\` says why it doesn't count.`,
+      description: `One comment on a maintained repo's needs-decision issue, read now: \`trusted\` is true only when a collaborator with one of the repo's trusted roles wrote it (no App, bot or AidenHQ footer) after the trusted needs-decision label, the issue unedited since and the comment edited by no one outside those roles. A trusted one returns its text and the issue's (title and body), the scope that collaborator approved; otherwise \`reason\` says why it doesn't count.`,
       inputSchema: { repo: appRepo, number: appIssue, comment: z.number().int().min(1).describe("the comment's id (from the task, or the number after #issuecomment- in its URL)") },
       annotations: ro,
     },

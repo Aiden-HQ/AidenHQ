@@ -92,6 +92,8 @@ interface RepoState {
   /** Issues whose fix task, or build task, is filed. */
   fired?: number[];
   built?: number[];
+  /** Issues whose needs-decision label event was skipped unread: their comments are still read until the bootstrap settles the set. */
+  unsure?: number[];
   /** Decision comments whose trust read or filing failed on every allowed look: retried each look for a day. */
   answers?: { number: number; comment: number; at: number }[];
   noted?: number[];
@@ -304,6 +306,8 @@ export async function maintainerPump(d: PumpDeps): Promise<number> {
           // and releaseHeld files its triage task once the kernel accepts it. The bootstrap still clears the skip record.
           const comment = ev.kind === "issue_comment.created" ? commentId(ev) : 0;
           if (comment) { const st = of(r.repo); st.answers = [...(st.answers ?? []).filter((a) => a.comment !== comment), { number, comment, at: Date.now() }]; }
+          // github-mcp's comment read checks the label itself: an unread label only keeps the issue's comments read, never trusted.
+          if (ev.kind === "issues.labeled" && ev.data?.label === DECISION_LABEL) { const st = of(r.repo); st.unsure = keep([...(st.unsure ?? []), number]); }
           if (ev.kind === "issues.opened" && r.triage !== "off") {
             const st = of(r.repo);
             if (!(st.triaged ?? []).includes(number) && !(st.held ?? []).some((h) => h.number === number)) {
@@ -347,7 +351,7 @@ async function bootRepo(d: PumpDeps, r: MaintainedRepo, row: BootstrapRow, st: R
     try { count += await file(d, r, i, "build", st); } catch (e) { failed.push(errorText(e)); }
   }
   if (!r.features) st.decisions = [];
-  else if (row.decisions && !row.incomplete) st.decisions = keep(row.decisions);
+  else if (row.decisions && !row.incomplete) { st.decisions = keep(row.decisions); st.unsure = []; }
   if (row.incomplete) throw new Error(`${r.repo}: ${row.incomplete}`);
   if (failed.length) throw new Error(`${r.repo}: ${failed.join("; ")}`);
   return count;
@@ -456,7 +460,7 @@ async function handle(d: PumpDeps, r: MaintainedRepo, ev: FeedEvent, st: RepoSta
     }
     case "issue_comment.created": {
       const comment = commentId(ev);
-      if (!r.features || ev.data?.pr === true || ev.data?.author_kind !== "owner" || !comment || !(st.decisions ?? []).includes(number)) return 0;
+      if (!r.features || ev.data?.pr === true || ev.data?.author_kind !== "owner" || !comment || ![...(st.decisions ?? []), ...(st.unsure ?? [])].includes(number)) return 0;
       return answer(d, r, number, comment);
     }
     case "issues.opened": return closedLater ? 0 : opened(d, r, ev, st);

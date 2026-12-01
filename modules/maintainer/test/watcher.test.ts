@@ -287,6 +287,16 @@ test("a decision comment whose trust read keeps failing is kept and filed once g
   assert.deepEqual(w.state().repos[R.toLowerCase()].answers, []);
 });
 
+test("a comment on an issue whose needs-decision label could not be read is still read, and github-mcp decides", async () => {
+  const w = world({ repos: [repo({ features: true })], comments: { 301: { trusted: true } } });
+  await w.look();
+  w.log.push(ev(1, "issues.labeled", { number: 8, label: "needs-decision" }), { seq: 2, resource: R, id: "comment:301", kind: "issue_comment.created", author: "boss", data: { number: 8, pr: false, author_kind: "owner" } });
+  const down = { one: async () => { throw new Error("github-mcp: 502"); } };
+  for (let i = 0; i < 3; i++) await w.look(down);
+  assert.deepEqual(w.decided, [[8, 301]]);
+  assert.deepEqual(w.state().repos[R.toLowerCase()].decisions ?? [], [], "an unread label is never a trusted decision issue");
+});
+
 test("agent-build and needs-decision need features on; a trusted needs-decision joins the valid reports", async () => {
   const w = world({ repos: [repo({ features: true, triage: "new+backlog" })], ones: { "5:agent-build": issue(5), "6:needs-decision": issue(6) } });
   await w.look();
