@@ -101,11 +101,14 @@ function read(content: unknown) {
 // or can't be steered) waits for the next turn.
 async function steer() {
   if (stopping || !active || !turnId || !queue.length) return;
-  const n = queue.length;
+  // Counted as steered before the request: its user message can arrive in the same read as the answer.
+  const batch = queue.splice(0, queue.length);
+  steered.push(...batch);
   try {
-    await call("turn/steer", { threadId: thread, expectedTurnId: turnId, input: queue.slice(0, n).map(text) });
-  } catch { return; }
-  steered.push(...queue.splice(0, n));
+    await call("turn/steer", { threadId: thread, expectedTurnId: turnId, input: batch.map(text) });
+  } catch {
+    queue.unshift(...batch.filter((t) => { const i = steered.indexOf(t); return i >= 0 && steered.splice(i, 1).length; }));
+  }
   save();
 }
 
