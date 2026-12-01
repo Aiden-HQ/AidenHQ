@@ -12,7 +12,19 @@ contributes:
     - { id: slack, label: Slack, status_url: "http://slack-mcp:8082/auth/status", connect_url: /slack/connect, callback: /slack/callback, redirect: preregistered, named_host: true, also_loopback: true,
         missing: "The agents can't read Slack until it is.", stopped: "The agents can't read Slack." }
   board.setup_flows:
+    # slack_events: http (hosted): the app is made for the instance from slack-app-manifest.hosted.json, so the owner presses Connect (the sign-in saves their reads and the bot together) and pairs; nothing of Socket Mode is shown.
     - order: 30
+      when: { slack_events: http }
+      title: Slack
+      why: Agents search and read the Slack you can see, and Aiden's bot takes your DMs and mentions.
+      effort: one click
+      admin: a Slack workspace admin may need to approve the app
+      signin: slack
+      pair_url: http://slack-live:8089/pair
+      steps: |
+        Press **Connect**: Slack asks you to allow the app, and one approval gives the agents your reads and gives Aiden's bot to your workspace. Then DM the bot the pairing code shown here.
+    - order: 30
+      when: { slack_events: socket }
       title: Slack
       why: Agents search and read the Slack you can see, save drafts for you, and (if you allow it) post as you, each post reviewed first.
       effort: about 1 minute
@@ -28,6 +40,7 @@ contributes:
       steps: |
         Connect starts with the recommended reads: agents see only what you can see. To let them act as you too (every post, reaction or change is reviewed first), add the **User Token Scopes** you want under **OAuth & Permissions** in your app (`chat:write`, `reactions:write`, `channels:write`, `groups:write`, `im:write`, `mpim:write`, `files:write`, `canvases:write`, `lists:write`), then use **Change access** on the Slack connection in Settings, Connections.
     - order: 31
+      when: { slack_events: socket }
       mode: advanced
       title: Aiden's Slack bot
       why: 'Optional: a bot you DM, live triage, and summoning (write "cc Aria" in any chat and she takes over).'
@@ -131,6 +144,12 @@ writes:
 prompts:
   - { id: slack-threads, file: prompts/slack-threads.md, when: { tools: [ slack_live.slack_channel_context ] } }
 settings:
+  # How Slack's events reach slack-live. socket (the default): Socket Mode from your own Slack app, set up on the board with an app-level token. http (hosted): Slack posts signed events, slash commands and interactivity to https://<domain>/slack/events, the bot comes from the one-click Connect, and none of Socket Mode's setup shows. Set once at install.
+  slack_events:
+    title: Slack events
+    default: socket
+    values: [ socket, http ]
+    install: true
   # The agents that have a Slack app of their own (agent reach): one entry each, `{ agent: <key> }`. The app's two tokens are the
   # secret of the same name, a map by agent key. Everyone else reaches an agent through the instance's bot.
   slack_agent_apps:
@@ -158,6 +177,17 @@ secrets:
         pattern: '^[0-9]{6,20}\.[0-9]{6,20}$'
         help: "From the app's Basic Information page: two numbers with a dot between them."
         public_client: true # a client ID is public: an organisation may list its internal app's (PKCE, no secret exists)
+    # slack_events: http only, from the hosted platform (the Slack app's Client Secret and Signing Secret).
+    - name: slack_client_secret
+      setup:
+        label: Slack app Client Secret
+        pattern: '^[0-9a-f]{32}$'
+        help: "Basic Information, App Credentials, Client Secret (hosted)."
+    - name: slack_signing_secret
+      setup:
+        label: Slack app Signing Secret
+        pattern: '^[0-9a-f]{32}$'
+        help: "Basic Information, App Credentials, Signing Secret (hosted)."
     - name: slack_live_app_token
       setup:
         label: Slack app-level token
@@ -177,6 +207,8 @@ secrets:
         help: 'One entry per agent: {"aria": {"app_token": "xapp-…", "bot_token": "xoxb-…"}}. The agent must also be listed in the setting slack_agent_apps.'
 optional_secrets:
   - slack_client_id
+  - slack_client_secret
+  - slack_signing_secret
   - slack_live_app_token
   - slack_live_bot_token
   - slack_agent_apps
@@ -192,6 +224,9 @@ services:
       env:
         SLACK_CLIENT_ID_FILE: ${secrets.slack_client_id}
         SLACK_CLIENT_ID: "${SLACK_CLIENT_ID:-}"
+        # Hosted (slack_events: http): Connect is Slack's v2 install (the bot beside the owner's reads), which needs the client secret.
+        SLACK_EVENTS: "${settings.slack_events}"
+        SLACK_CLIENT_SECRET_FILE: ${secrets.slack_client_secret}
         BOARD_URL: "${BOARD_LAN_URL:-}"
         SLACK_AUTH_TOKEN_FILE: ${secrets.slack_auth_token}
         MCP_TOKEN_FILE: ${secrets.slack_service_key}
@@ -207,8 +242,11 @@ services:
       tmp: 16m
       egress: true
       data: ["slack-live:/data"]
+      state: /state:ro # the bot token a hosted Connect saved (src/bot-token.ts)
       env:
         SLACK_LIVE_DB: /data/slack-live.sqlite
+        SLACK_EVENTS: "${settings.slack_events}"
+        SLACK_SIGNING_SECRET_FILE: ${secrets.slack_signing_secret}
         SLACK_POST_CHANNELS: "${settings.slack_post_channels}"
         INSTANCE_NAME: "${settings.instance_name}"
         OWNER_NAME: "${settings.owner_name}"

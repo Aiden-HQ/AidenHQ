@@ -639,6 +639,8 @@ export function setupFlows(defs: Obj, compiled: Obj, settings: Obj = {}) {
     });
   };
   for (const x of compiled.board?.signins ?? []) if (x.secrets) x.fields = fieldsOf(x.module, x.secrets, `module ${x.module}: signins ${x.id}`);
+  // A flow with `when: { <setting>: <value> }` exists only in that mode; the others are dropped before any check.
+  if (compiled.board?.setup_flows) compiled.board.setup_flows = compiled.board.setup_flows.flatMap(({ when, ...f }: Obj) => (Object.entries(when ?? {}).every(([k, v]) => String(settings[k]) === String(v)) ? [f] : []));
   const flows = compiled.board?.setup_flows ?? [];
   // `mode: advanced` is an optional second flow ("your own app"), shown under the module's basic one.
   for (const f of flows) {

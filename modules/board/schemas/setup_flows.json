@@ -4,6 +4,7 @@
   "additionalProperties": false,
   "required": ["order", "title", "why", "effort", "steps"],
   "properties": {
+    "when": { "type": "object", "minProperties": 1, "description": "setting: value; the flow exists only while the module's settings hold (a module with modes shows each mode its own flow: compile drops the others)" },
     "order": { "type": "integer", "minimum": 0, "maximum": 999, "description": "where it sits among the flows, lowest first" },
     "title": { "type": "string", "minLength": 1, "maxLength": 40 },
     "label": { "type": "string", "minLength": 1, "maxLength": 40, "description": "basic, with an advanced flow: the basic option's short name on the page's two option cards (the advanced one's is its title)" },

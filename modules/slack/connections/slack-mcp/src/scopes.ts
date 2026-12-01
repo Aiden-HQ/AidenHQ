@@ -14,3 +14,6 @@ export const TOOL_SCOPES: Record<string, string> = {
   slack_get_file_upload_url: "files:write",
   slack_complete_file_upload: "files:write",
 };
+
+/** The bot scopes of the hosted Slack app (modules/slack/slack-app-manifest.yml `advanced` bot scopes: a test keeps them equal): what the one-click Connect asks beside the owner's user scopes. */
+export const HOSTED_BOT_SCOPES = ["chat:write", "chat:write.public", "chat:write.customize", "users:read", "reactions:write", "app_mentions:read", "commands", "im:history", "im:read", "im:write", "channels:history", "groups:history", "channels:read", "groups:read", "mpim:read"];

@@ -36,6 +36,25 @@ An app made before this page lacks the 📌 reaction events: the page offers "Up
 then a reinstall in Slack. The bot is never installed by an OAuth redirect: Slack refuses bot scopes on a PKCE app's
 localhost redirect and takes server redirects over https only (`slack-app-manifest.yml`).
 
+### Hosted: Slack over HTTP (`slack_events: http`)
+
+The hosted platform makes the app for the instance from `slack-app-manifest.hosted.json` (the advanced manifest with `{{domain}}`,
+`{{slug}}` and `{{handle}}` filled in; `node scripts/slack-manifest.ts --write` regenerates it) and gives the instance the app's
+Client Secret and Signing Secret (`slack_client_secret`, `slack_signing_secret`). Nothing of Socket Mode shows: no App Configuration
+Token, no pasted tokens.
+
+- **Events:** Slack posts events, the `/aiden` command and interactivity to one address, `https://<domain>/slack/events`
+  (`slack-live` port 8089, `src/events-http.ts`). The `v0` signature is checked over the raw bytes with a 5-minute window before
+  anything is parsed; the payload must name this app (`api_app_id`) and a workspace the instance knows (the bot's, or one the owner
+  connected). Slack gets its 200 only once the event is durably stored (the same body Socket Mode runs, `socket.ts handleEnvelope`);
+  any failure is a 500 and Slack retries, and a repeated event is dropped by its id. There is no timer.
+- **Connect:** the one Slack sign-in on the board is Slack's v2 install: one approval gives the owner's reads (user scopes) and the
+  instance's bot (bot scopes, the manifest's `HOSTED_BOT_SCOPES`). `slack-mcp` keeps the owner's token as always and saves the bot token
+  to the module's state folder before the sign-in answers; `slack-live` reads it from there (`src/bot-token.ts`) and restarts once to hold
+  it. The kernel's runtime-secret route replaces that file write when it lands. The owner then pairs by DMing the bot the code, as in
+  Socket Mode.
+- Socket Mode stays the self-hosted default (`slack_events: socket`).
+
 ## Summoning (advanced only)
 
 Writing `cc <Agent>`, `@<Agent>` or `<Agent>@AidenHQ` in your own Slack message hands it to that agent as a task (the kernel's

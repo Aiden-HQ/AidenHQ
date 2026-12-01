@@ -16,7 +16,9 @@ import { BOT_ENTRY, type Route, type SourceEvent } from "./map.js";
 import { once } from "./once.js";
 import { ScopeUnproven, appIdOf, identity, namer, proveApp, readTokens, reach, slackWeb } from "./reach.js";
 import { poster } from "./post.js";
-import { startSocket, type Listener } from "./socket.js";
+import { handleEnvelope, startSocket, type Listener } from "./socket.js";
+import { slackEvents } from "./events-http.js";
+import { restartOnNewToken, savedBotToken } from "./bot-token.js";
 import { createPairing, handlePairingDm } from "./pair.js";
 import { openStore } from "./store.js";
 import { postMessage, transportSend, type SlackConfig } from "./send.js";
@@ -59,7 +61,12 @@ const store = openStore(process.env.SLACK_LIVE_DB ?? "/data/slack-live.sqlite");
 // The paired owner (the board mints the code, the owner DMs it) is the owner, and that DM is the command channel.
 const pairing = createPairing(store.db);
 const pairToken = env("PAIR_TOKEN");
-const cfg: SlackConfig = { botToken: env("SLACK_BOT_TOKEN"), ownerId: pairing.owner()?.user ?? "", boardUrl: env("BOARD_LAN_URL") };
+// `slack_events: http` (hosted): Slack posts signed events to /slack/events, no Socket Mode and no app-level token; the bot token comes from
+// the hosted Connect (bot-token.ts). `socket` (the default) is the self-hosted way.
+const httpEvents = (process.env.SLACK_EVENTS ?? "socket") === "http";
+const signingSecret = env("SLACK_SIGNING_SECRET");
+const startedBotToken = env("SLACK_BOT_TOKEN") || savedBotToken();
+const cfg: SlackConfig = { botToken: startedBotToken, ownerId: pairing.owner()?.user ?? "", boardUrl: env("BOARD_LAN_URL") };
 // The kernel's bearer on /transport/send: this module's own token.
 const channelToken = env("CHANNEL_TOKEN");
 // slack.post's executor (executor@1): the kernel calls it with the service key; execute only for an approved record.
@@ -162,7 +169,7 @@ adoptLegacy(store);
 const slackApps = appsOf(store);
 // Whether the bot is set up (the board's Connections shows it): booleans only, never a token. Once the owner uses Slack (signed
 // in) but has no bot, the connection needs them: Slack triage and 📌 tasks (Intake) come only from the bot's live events.
-const bot = Boolean(appToken && cfg.botToken);
+const bot = Boolean(cfg.botToken && (httpEvents || appToken));
 // The socket's real state (socket.ts reports every connect and disconnect); "off" is no app token to listen with.
 let socketState: "connected" | "disconnected" = "disconnected";
 // Why the socket was not started: the two tokens failed the app check (proveTokens).
@@ -181,7 +188,7 @@ const health = async () => {
   // The dedicated agent apps, from their installation records and workers (reach.ts): the board's "How to reach" card reads this.
   const app = slackApps.status();
   return healthBody({
-    bot, signedIn: Boolean(ownerNow), socket: appToken ? socketState : "off", listenError, updateNote,
+    bot, signedIn: Boolean(ownerNow), socket: httpEvents ? "http" : appToken ? socketState : "off", listenError, updateNote,
     paired: pairing.paired(), pairedAt: pairing.pairedAt(),
     // A redirect-only difference (`redirectStale`) doesn't touch the scopes the app lists: it still grants summon.
     summonScopes: Boolean(app.part === "advanced" && (app.current || app.redirectStale)), agentApps: agentApps.status(),
@@ -215,7 +222,7 @@ let pairWatch: { at: number; events: number; dms: number; rejected: number } | u
 const STALL_MS = 60_000;
 /** Shown only when pairing stalls: what we observe (apart from) what to check, since a missing event can't name its cause. */
 const stalled = async (): Promise<{ stalled?: { observed: string[]; check: string[] } }> => {
-  if (!pairWatch || pairing.paired() || Date.now() - pairWatch.at < STALL_MS) return {};
+  if (httpEvents || !pairWatch || pairing.paired() || Date.now() - pairWatch.at < STALL_MS) return {};
   const token = await proveTokens().then((p) => `Slack accepts the bot token (@${p.handle}, workspace ${p.team_id}) and it matches the app-level token`, (e: Error) => e.message);
   const seen = `${pairWatch.events} Slack event${pairWatch.events === 1 ? "" : "s"} (${pairWatch.dms} DM${pairWatch.dms === 1 ? "" : "s"}) reached the bot since the code was shown`;
   const events = pairWatch.rejected ? "The bot got a code that didn't work: make a new code and paste it alone, exactly as shown" : pairWatch.events ? seen : "No Slack event has reached the bot since the code was shown";
@@ -230,6 +237,7 @@ const stalled = async (): Promise<{ stalled?: { observed: string[]; check: strin
 const http = createServer(async (req, res) => {
   let url: URL;
   try { url = new URL(req.url ?? "/", "http://localhost"); } catch { return void res.writeHead(400).end(); }
+  if (url.pathname === "/slack/events") return httpEvents ? void (await eventsListener(req, res)) : void res.writeHead(404).end();
   if (url.pathname === "/healthz") return void res.writeHead(200, { "content-type": "application/json" }).end(await health());
   if (url.pathname === "/pair") {
     // The board's pairing endpoint: only with the pair token (a signed-in admin with an authenticator reaches it there).
@@ -240,7 +248,7 @@ const http = createServer(async (req, res) => {
     if (req.method === "POST") {
       // The two tokens are proven one app before a code is made: a pair from different apps never receives a DM, so say so now.
       // An app made before users:read can't be matched (ScopeUnproven): it listens, so it pairs too (health says to update it).
-      const result = bot ? await proveTokens().catch((err: Error) => err) : undefined;
+      const result = bot && !httpEvents ? await proveTokens().catch((err: Error) => err) : undefined;
       if (result instanceof Error && !(result instanceof ScopeUnproven)) return json(400, { error: result.message });
       // Legacy: the link opens the app-level token's app (the one listening); its bot's handle is unproven, so the label names none.
       const legacy = result instanceof ScopeUnproven;
@@ -378,6 +386,7 @@ const http = createServer(async (req, res) => {
 http.listen(port, "0.0.0.0", () => log.info({ port }, "slack-live listening"));
 // Both sockets close before the process ends: a replacement started after this one must be the only consumer of the token.
 let socket: Listener | undefined;
+if (httpEvents) restartOnNewToken(startedBotToken, () => { log.info("a new bot token was saved; restarting to hold it"); process.exit(0); });
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void Promise.race([Promise.all([socket?.stop(), agentApps.stop()]), new Promise((r) => setTimeout(r, 5_000))]).finally(() => process.exit(0)));
 
 // The owner's own messages in their command channel: chat with Aiden, posted by the kernel as the owner, stamped [slack].
@@ -478,6 +487,21 @@ const kernelLog = channelToken ? kernelEvents(kernelUrl, channelToken, "slack") 
 const verify = async () => { for (const e of retry.unverified()) { try { retry.keep(await attest(e, agentPosted)); retry.doneUnverified(e.id); } catch { /* next pass */ } } };
 const outbox = kernelLog && drainLoop(async () => (await verify(), flushEvents({ load: retry.pending, save: (rest) => { const left = new Set(rest.map((e) => e.id)); for (const e of retry.pending()) if (!left.has(e.id)) retry.done(e.id); } }, kernelLog.post, (r) => log.warn({ id: r.id, why: r.why.slice(0, 200) }, "the kernel's log refused an event; dropped"))), { log: (m, f) => log.warn(f ?? {}, m) });
 
+/** What one Slack envelope needs, the same for Socket Mode and the HTTP receiver. */
+const envelopeDeps = () => ({ store, onIngress: (l: Record<string, string>) => { if (pairWatch) (pairWatch.events++, l.type === "message" && l.channel_type === "im" && pairWatch.dms++); }, chat, pair, route, learnDm, ...(binding ? { bind: binding } : {}), ...(tee ? { tee } : {}), ...(channelToken ? { forward } : {}), log });
+// Hosted: the payload must be this app's (api_app_id) and from a workspace this instance knows (the bot's, or one the owner connected).
+let ownApp: Promise<string> | undefined;
+const appId = () => (ownApp ??= slackCall("auth.test", cfg.botToken).then((a) => slackCall("bots.info", cfg.botToken, { bot: String(a.bot_id ?? "") })).then((r) => String((r.bot as { app_id?: string } | undefined)?.app_id ?? "") || Promise.reject(new Error("Slack didn't name the bot's app"))).catch((e: unknown) => { ownApp = undefined; throw e; }));
+const accept = async (b: Record<string, any>): Promise<boolean> => {
+  if (!cfg.botToken) return false;
+  if (b.api_app_id !== (await appId())) return false;
+  const team = String(b.team_id ?? b.team?.id ?? b.authorizations?.[0]?.team_id ?? "");
+  if (!team) return true;
+  await botIdentity.load();
+  return botIdentity.team === team || (await workspaces(5 * 60_000)).workspaces.some((w) => w.team_id === team);
+};
+const eventsListener = slackEvents({ signingSecret: () => signingSecret, handle: handleEnvelope(envelopeDeps()), accept, log: (m, f) => log.warn(f ?? {}, m) });
+
 // Socket Mode starts only once the bot and app-level tokens are proven one app (a token from another running app would split its events).
 const listen = async () => {
   if (socket) return;
@@ -493,10 +517,11 @@ const listen = async () => {
   }
   listenError = undefined;
   clearInterval(listenRetry);
-  socket = startSocket({ appToken, store, onIngress: (l) => { if (pairWatch) (pairWatch.events++, l.type === "message" && l.channel_type === "im" && pairWatch.dms++); }, chat, pair, route, learnDm, ...(binding ? { bind: binding } : {}), ...(tee ? { tee } : {}), ...(channelToken ? { forward } : {}), onState: (s) => void (socketState = s), log });
+  socket = startSocket({ appToken, ...envelopeDeps(), onState: (s) => void (socketState = s) });
 };
 let listenRetry: ReturnType<typeof setInterval> | undefined;
-if (appToken && cfg.botToken) { void listen(); listenRetry = setInterval(() => void listen(), 30_000).unref(); }
+if (httpEvents) log.info("Slack events arrive over signed HTTP at /slack/events");
+else if (appToken && cfg.botToken) { void listen(); listenRetry = setInterval(() => void listen(), 30_000).unref(); }
 else log.warn("SLACK_APP_TOKEN or SLACK_BOT_TOKEN not set; not listening to Slack");
 // The bot's own user id (so a mention of it is known) and the agents' own apps, checked and started on a timer. Without the bot the
 // whole instance may still hold a sign-in (basic mode), so its workspace's bot flag is cleared by the same check.

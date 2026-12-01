@@ -6,8 +6,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { compile, moduleReads, modulePages, organisations } from "../modules.ts";
-import { MANIFESTS_JSON, manifestsJson, manifests } from "../slack-manifest.ts";
-import { TOOL_SCOPES } from "../../modules/slack/connections/slack-mcp/src/scopes.ts";
+import { HOSTED_JSON, MANIFESTS_JSON, hosted, hostedJson, manifestsJson, manifests } from "../slack-manifest.ts";
+import { HOSTED_BOT_SCOPES, TOOL_SCOPES } from "../../modules/slack/connections/slack-mcp/src/scopes.ts";
 
 const mods = join(dirname(fileURLToPath(import.meta.url)), "fixtures/mods");
 const inst = (modules) => {
@@ -55,6 +55,21 @@ test("organisations: listed clients reach the board for enabled modules, and onl
 
 test("slack-live sends the manifest in slack-app-manifest.yml (node scripts/slack-manifest.ts --write)", () => {
   assert.equal(readFileSync(MANIFESTS_JSON, "utf8"), manifestsJson());
+});
+
+test("the hosted manifest is the advanced one over HTTP (node scripts/slack-manifest.ts --write)", () => {
+  assert.equal(readFileSync(HOSTED_JSON, "utf8"), hostedJson());
+  const h = hosted() as any, a = manifests().advanced as any;
+  // Same scopes, bot and events as the advanced app; only the transport and the install's return differ.
+  assert.deepEqual(h.oauth_config.scopes, a.oauth_config.scopes);
+  assert.deepEqual(h.settings.event_subscriptions.bot_events, a.settings.event_subscriptions.bot_events);
+  assert.equal(h.settings.socket_mode_enabled, false);
+  assert.equal(h.settings.token_rotation_enabled, false);
+  const urls = [h.settings.event_subscriptions.request_url, h.settings.interactivity.request_url, ...h.features.slash_commands.map((c: any) => c.url)];
+  assert.deepEqual([...new Set(urls)], ["https://{{domain}}/slack/events"]);
+  assert.deepEqual(h.oauth_config.redirect_urls, ["https://{{domain}}/slack/callback"]);
+  // The one-click Connect asks exactly the manifest's bot scopes (slack-mcp src/scopes.ts).
+  assert.deepEqual([...HOSTED_BOT_SCOPES].sort(), [...h.oauth_config.scopes.bot].sort());
 });
 
 test("the basic Slack app declares the user scope of every write tool it grants, and advanced stays a superset", () => {

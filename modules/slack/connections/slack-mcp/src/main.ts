@@ -13,6 +13,7 @@ import { relay } from "./relay.js";
 import { createVendorProxy } from "@aidenhq/sdk/vendor/proxy";
 import { adoptTokenFile, workspaces } from "./workspaces.js";
 import { signinOrigin } from "./signin-host.js";
+import { HOSTED_ENDPOINTS, hostedAuthorize, saveBotToken, withBot } from "./hosted.js";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "slack-mcp" }, redact: ["authorization", "*.authorization", "token", "*.token", "code"] });
 const readToken = (file: string | undefined) => (file && existsSync(file) ? readFileSync(file, "utf8").trim() || undefined : undefined);
@@ -27,10 +28,12 @@ const caller = (req: Parameters<Parameters<typeof createVendorProxy>[0]["caller"
 // Whether the app AidenHQ made for the bot is current (slack-live's /healthz `summon_scopes`): then Connect pre-selects the summon
 // scopes too. Any other app's manifest may lack them, and Slack refuses a scope the app doesn't list, so Connect never asks then.
 const liveUrl = (process.env.SLACK_LIVE_URL ?? "http://slack-live:8089").replace(/\/$/, "");
-let advanced = false;
+// Hosted (slack_events: http): the app is the full one from its first day, and Connect is the v2 install with the app's client secret.
+const hosted = process.env.SLACK_EVENTS === "http";
+let advanced = hosted;
 const checkAdvanced = () => void fetch(`${liveUrl}/healthz`, { signal: AbortSignal.timeout(5_000) }).then(async (r) => void (advanced = ((await r.json()) as { summon_scopes?: boolean }).summon_scopes === true)).catch(() => undefined);
-checkAdvanced();
-setInterval(checkAdvanced, 30_000).unref();
+if (!hosted) checkAdvanced();
+if (!hosted) setInterval(checkAdvanced, 30_000).unref();
 
 // What an agent posted as the owner, per workspace (posted.ts).
 const postedBy = new Map<string, Posted>();
@@ -44,13 +47,14 @@ const slackWorkspaces = workspaces({
   mcpUrl,
   log,
   clientId,
+  ...(hosted ? { hosted: { clientSecret: () => readToken(process.env.SLACK_CLIENT_SECRET_FILE) ?? "", authorize: hostedAuthorize, saveBot: saveBotToken(stateDir) } } : {}),
   oauth: {
     // Slack refuses an IP as the redirect host (named_host): on a board at an IP it returns to the sign-in name instead.
     ...(process.env.BOARD_URL ? { boardUrl: signinOrigin(process.env.BOARD_URL) } : {}),
-    endpoints: { authorize: "https://slack.com/oauth/v2_user/authorize", token: "https://slack.com/api/oauth.v2.user.access" },
+    endpoints: hosted ? HOSTED_ENDPOINTS : { authorize: "https://slack.com/oauth/v2_user/authorize", token: "https://slack.com/api/oauth.v2.user.access" },
     scopes: { supported: [...READ_SCOPES, ...WRITE_SCOPES], get recommended() { return connectScopes(advanced); }, separator: "," },
     resource: false,
-    tokenAnswer: slackAnswer,
+    tokenAnswer: hosted ? (json) => withBot(slackAnswer(json), json) : slackAnswer,
   },
   readScopes: READ_SCOPES,
   reads,

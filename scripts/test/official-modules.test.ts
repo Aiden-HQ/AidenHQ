@@ -57,3 +57,25 @@ test("the default bundle and every official module compile", () => {
     assert.deepEqual(r.faces, {}, "no module ships a face file yet");
   }
 });
+
+test("Slack's two event modes each show their own setup, from a fresh install to connected", () => {
+  const flows = (mode) => {
+    const dir = join(tmp, `slack-${mode}`);
+    mkdirSync(join(dir, "agents"), { recursive: true });
+    writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: market.bundle, settings: { timezone: "Europe/London", owner_name: "Sam", owner_email: "me@example.com", product_repo: "acme/aidenhq", ...(mode ? { slack_events: mode } : {}) } }));
+    const r = compile(product, dir);
+    return { flows: r.points.board.setup_flows.filter((f) => f.module === "slack"), env: r.compose.services["slack-live"]?.environment ?? {} };
+  };
+  // socket (the default, self-hosted): the app made from an App Configuration Token, then the bot's two pasted tokens.
+  const socket = flows(undefined);
+  assert.equal(socket.flows.length, 1);
+  assert.ok(socket.flows[0].app && socket.flows[0].advanced?.secrets.includes("slack_live_app_token"));
+  assert.equal(socket.env.SLACK_EVENTS, "socket");
+  // http (hosted): one Connect that carries the bot, then pairing; no app-creation token, no pasted tokens, no Socket Mode.
+  const http = flows("http");
+  assert.equal(http.flows.length, 1);
+  const [only] = http.flows;
+  assert.deepEqual([only.signin, only.pair_url, only.app, only.advanced, only.fields], ["slack", "http://slack-live:8089/pair", undefined, undefined, []]);
+  assert.equal(http.env.SLACK_EVENTS, "http");
+  assert.ok(!JSON.stringify(only).includes("xapp"));
+});
