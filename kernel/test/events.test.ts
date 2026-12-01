@@ -603,9 +603,11 @@ test("activation continues past the legacy sequence space, so a module's legacy 
     await events.ingest("slack", { events: [ev("new")] });
     const page = await events.log("watcher", "slack", 1000);
     assert.deepEqual([page.events.map((e) => e.id), page.gap], [["new"], false], "the legacy cursor reads the new event, not an empty page");
-    // A cursor still past the tail (a replaced events.db) is reset to the tail with a gap, never a silent skip.
+    // A cursor still past the tail (a replaced events.db) is reset to the retained start with a gap, so retained events are
+    // read, never skipped; the page carries them and `next` passes them.
+    await events.ingest("slack", { events: [ev("mid")] });
     const past = await events.log("watcher", "slack", 9999);
-    assert.deepEqual([past.events, past.gap, past.next], [[], true, (await store.call<{ tail: number }>("tail")).tail]);
+    assert.deepEqual([past.events.map((e) => e.id), past.gap], [["new", "mid"], true], "the reset reads the retained rows");
     await events.ingest("slack", { events: [ev("later")] });
     assert.deepEqual((await events.log("watcher", "slack", past.next)).events.map((e) => e.id), ["later"], "the reset cursor reads on");
   } finally { events.close(); await store.close(); rmSync(dir, { recursive: true, force: true }); }

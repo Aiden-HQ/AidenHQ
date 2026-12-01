@@ -135,11 +135,19 @@ export function createEvents(o: {
   let off: string | null = null;
   /** The legacy router's tables still in kernel.db (the ones already moved aside are not among them). */
   const legacyTables = () => (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${LEGACY.map(() => "?").join(", ")})`).all(...LEGACY) as { name: string }[]).map((t) => t.name);
-  /** The highest legacy sequence (the log's rows and its prune point, and the queue's), read before the tables are moved aside. */
-  const legacySeq = (tables: string[]) => {
-    const has = (t: string) => tables.includes(t);
-    const max = (sql: string) => Number((db.prepare(sql).get() as { m: number | null }).m ?? 0);
-    return Math.max(has("event_log") ? max("SELECT max(seq) AS m FROM event_log") : 0, has("event_queue") ? max("SELECT max(seq) AS m FROM event_queue") : 0, has("event_log_pruned") ? max("SELECT max(through) AS m FROM event_log_pruned") : 0);
+  /**
+   * The highest legacy sequence (the log's rows and its prune point, and the queue's). Both a table's own name and its
+   * `_legacy_router` name count: a pass that moved some tables and then could not move another is retried over only the ones
+   * left, and the watermark it raises must still cover what it already moved.
+   */
+  const legacySeq = () => {
+    const has = (t: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t));
+    const max = (t: string, col: string) => (has(t) ? Number((db.prepare(`SELECT max(${col}) AS m FROM ${t}`).get() as { m: number | null }).m ?? 0) : 0);
+    return Math.max(
+      max("event_log", "seq"), max(legacyAside("event_log"), "seq"),
+      max("event_queue", "seq"), max(legacyAside("event_queue"), "seq"),
+      max("event_log_pruned", "through"), max(legacyAside("event_log_pruned"), "through"),
+    );
   };
   /**
    * A read or write before the log is active: a retryable 503 while activation is still running, and once it has finished without
@@ -311,7 +319,10 @@ export function createEvents(o: {
         // One transaction, so an interrupted move leaves either all of the tables or none of them. A target already taken by an
         // earlier pass is skipped, never overwritten: its rows are the manual import's.
         const rows = Object.fromEntries(legacy.map((t) => [t, Number((db.prepare(`SELECT count(*) AS n FROM ${t}`).get() as { n: number }).n)]));
-        const seq = legacySeq(legacy);
+        // The watermark is raised before the rename commits: a crash between the two leaves the legacy tables in place and the
+        // counter already high, so the retry raises it again (idempotent) and moves the tables; it can never start below a legacy
+        // cursor. The rows themselves are not imported (the recorded decision); only the counter moves.
+        await store.call("seq.raise", { seq: legacySeq() });
         db.exec("BEGIN IMMEDIATE");
         let failed: string | undefined;
         try {
@@ -330,12 +341,8 @@ export function createEvents(o: {
           log("events: the legacy event router's tables could not be moved aside; the event log stays off", { tables: left, rows, err: failed });
           return false;
         }
-        // The new log continues the legacy sequence space: a module's own persisted cursor (Sessions', Intake's) is a legacy seq,
-        // and starting the log at 1 would leave it ahead of the tail, silently skipping every new event. The rows themselves are
-        // not imported (the recorded decision); only the counter moves, so the next append is past any legacy cursor.
-        await store.call("seq.raise", { seq });
         off = null;
-        log("events: moved the legacy router's tables aside; the event log starts", { tables: Object.keys(rows), rows, seq });
+        log("events: moved the legacy router's tables aside; the event log starts", { tables: Object.keys(rows), rows });
       }
       await api.sync();
       active = true;
@@ -457,14 +464,16 @@ export function createEvents(o: {
       // after a lost answer, keeps it; an ordinary cursor that a lost answer left behind is not a reset and may read again.
       const fence = await store.call<number | null | undefined>("meta.get", { k: resetKey(r.id) });
       if ((reset || (typeof fence === "number" && after < fence)) && cur.acked >= pruned) return { events: [], next: cur.acked, gap: true, more: false, tail };
-      // A cursor past the tail is not this log's (a legacy router's, or one left by a replaced events.db): it can never catch up,
-      // so it is reset to the tail with a gap instead of silently passing every event the log goes on to hold.
-      if (after > tail) {
-        await store.call("reader.put", { reader: r.id, set: { acked: tail, gap_at: now(), gap_why: "the cursor was past the log's tail (a legacy cursor); it was reset to the tail", at: now() } });
-        return { events: [], next: tail, gap: true, more: false, tail };
+      // A cursor past the tail is not this log's (a legacy router's, or one left by a replaced events.db): it can never catch up.
+      // It is reset to the oldest retained row and read forward, with a gap, so events already in the log are not skipped.
+      const past = after > tail;
+      const gap = after < pruned || past;
+      if (past) {
+        await store.call("reader.put", { reader: r.id, set: { acked: pruned, gap_at: now(), gap_why: "the cursor was past the log's tail (a legacy cursor); it was reset to the retained start", at: now() } });
+        after = pruned;
+      } else {
+        await store.call("reader.put", { reader: r.id, set: { acked: after, at: now(), ...(gap ? { gap_at: now(), gap_why: "retention" } : {}) } });
       }
-      const gap = after < pruned;
-      await store.call("reader.put", { reader: r.id, set: { acked: after, at: now(), ...(gap ? { gap_at: now(), gap_why: "retention" } : {}) } });
       if (typeof fence === "number" && Math.max(after, pruned) >= fence) await store.call("meta.set", { k: resetKey(r.id), v: null });
       const p = await read(r, Math.max(after, pruned), undefined, { events: Math.min(Math.max(1, limit), PAGE_EVENTS), bytes: PAGE_BYTES, scan: WINDOWS * PAGE_SCAN });
       return { events: p.rows.map(logged), next: p.next, gap, more: p.more, tail: p.tail };
