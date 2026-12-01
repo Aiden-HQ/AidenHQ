@@ -12,6 +12,8 @@
 //      digest. An image is present only while its tag still names that digest.
 // A marketplace image built again (a product release that moved the builder, a new host, a pruned image) is listed in
 // `rebuilt`, which the CLI leaves for the board's module page (rebuilt.json beside the generations mirror).
+// Hosted (`remote`, kube/cloudbuild.ts): step 1 is the same, Cloud Build builds the staged context instead of a box, and the
+// record's `image` (repo@digest) is what deploys; no docker, builder pull or launcher.
 // Builds run one at a time. Every failure throws one `local image: …` line.
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -31,7 +33,7 @@ type Run = { exitCode: number; stdout: string; stderr: string };
  * stripped; null without one), the commit it was built from and the module's build context in it; `input` the cache key;
  * `digest` the image ID the loaded tag named, checked against BuildKit's own report of what it built.
  */
-export type Artifact = { tag: string; service: string; module: string; source: { repo: string | null; commit: string; path: string }; input: string; builder: string; digest: string; built: string };
+export type Artifact = { tag: string; service: string; module: string; source: { repo: string | null; commit: string; path: string }; input: string; builder: string; digest: string; built: string; /** A hosted build's pushed image (repo@digest): no docker image holds it. */ image?: string };
 
 export type LocalImageDeps = {
   instanceDir: string; commit: string;
@@ -42,6 +44,8 @@ export type LocalImageDeps = {
   /** The sources cache (scripts/compiler/sources.ts) a marketplace module's commit is read from: the compile fetched it. */
   cacheDir?: string;
   call: Call;
+  /** Hosted: Cloud Build builds the staged context (kube/cloudbuild.ts); no docker, build box or launcher is used. */
+  remote?: (b: LocalBuild, ctxDir: string) => Promise<{ image: string; digest: string }>;
   docker(args: string[], o?: { timeoutMs?: number }): Promise<Run>;
   sleep?(ms: number): Promise<void>;
   log?(...a: unknown[]): void;
@@ -57,11 +61,31 @@ const fail = (msg: string): never => { throw new Error(`local image: ${msg}`); }
 const failBuild = (msg: string): never => { throw Object.assign(new Error(`local image: ${msg}`), { build: true }); };
 const recordFile = (store: string, tag: string) => join(store, `${tag.slice("aidenhq-local/".length).replace(":", "@")}.json`);
 
+/** A hosted build's pushed image (repo@digest) for a tag, from its record. */
+export function imageOf(store: string, tag: string): string | undefined {
+  try { return (JSON.parse(readFileSync(recordFile(store, tag), "utf8")) as Artifact).image; } catch { return undefined; }
+}
+function saveRecord(d: LocalImageDeps, rec: Artifact) {
+  mkdirSync(d.store, { recursive: true });
+  const file = recordFile(d.store, rec.tag);
+  writeFileSync(`${file}.tmp`, JSON.stringify(rec, null, 2) + "\n");
+  renameSync(`${file}.tmp`, file);
+}
+/** A staged context's content hash, with the check that every image its Dockerfile names is a stage or pinned by digest; a failure is the context's own. */
+function hashed(dir: string, service: string, context: string, at: string): string {
+  try {
+    const hash = contextHash(dir);
+    dockerfilePins(service, context, readFileSync(join(dir, "Dockerfile"), "utf8"));
+    return hash;
+  } catch (e) { return failBuild(`${service}: ${context} ${at}: ${(e as Error).message}`); }
+}
+
 /** The record of an image whose tag still names the digest it was built as, else null. */
 async function presentAs(b: LocalBuild, d: LocalImageDeps): Promise<Artifact | null> {
   const file = recordFile(d.store, b.tag);
   if (!existsSync(file)) return null;
   const rec = JSON.parse(readFileSync(file, "utf8")) as Artifact;
+  if (d.remote) return rec.input === b.input && rec.image ? rec : null;
   const id = (await d.docker(["image", "inspect", "-f", "{{.Id}}", b.tag])).stdout.trim();
   return rec.input === b.input && rec.digest === id ? rec : null;
 }
@@ -76,7 +100,7 @@ export async function ensureLocalImages(plan: LocalBuilds, d: LocalImageDeps): P
     if (b.input !== localInput(plan.builder, b.hash) || b.tag !== localTag(b.service, b.input) || !LOCAL_TAG.test(b.tag)) fail(`${b.service}: its tag doesn't match its inputs (recompile)`);
     if (await presentAs(b, d)) { present.push(b.tag); continue; }
     // The builder is pulled here, by digest, so the launcher's /build only starts the box.
-    if (!pulled && (await d.docker(["image", "inspect", plan.builder])).exitCode !== 0) {
+    if (!d.remote && !pulled && (await d.docker(["image", "inspect", plan.builder])).exitCode !== 0) {
       const p = await d.docker(["pull", "-q", plan.builder], { timeoutMs: 10 * 60_000 });
       if (p.exitCode !== 0) fail(`couldn't pull the builder: ${p.stderr.trim().slice(-300)}`);
     }
@@ -105,14 +129,20 @@ export function appBuildOf(b: Record<string, unknown>, apps: { name?: string; mo
   const context = posix.normalize(String(b.context ?? ""));
   if (context.startsWith("..") || posix.isAbsolute(context) || !(context === app.path || context.startsWith(`${app.path}/`))) bad(`${app.name}: a build context is a folder of its own path ${app.path}`);
   if ((b.dockerfile ?? "Dockerfile") !== "Dockerfile") bad(`${app.name}: an instance app's build uses its context's Dockerfile`);
-  // A Compose service name ([a-zA-Z0-9._-]) as an image key: lower-cased, other characters as `-`, and a short hash of the
-  // name whenever that changed it, so `api_worker` and `api-worker` never share a tag.
-  const name = String(b.service ?? "");
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name)) bad(`${app.name}: service ${name.slice(0, 64)} isn't a Compose service name`);
-  const plain = name.toLowerCase().replace(/[^a-z0-9-]/g, "-");
-  const service = `app-${app.name}-${plain}${plain === name ? "" : `-${createHash("sha256").update(name).digest("hex").slice(0, 8)}`}`;
-  if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(service)) bad(`${app.name}: service ${name} makes too long an image name`);
+  const service = appService(String(app.name), String(b.service ?? ""), bad);
   return { module: String(app.module), service, context, commit: b.commit as string };
+}
+
+/**
+ * A Compose service name ([a-zA-Z0-9._-]) as an app's image key: lower-cased, other characters as `-`, and a short hash of the
+ * name whenever that changed it, so `api_worker` and `api-worker` never share a tag.
+ */
+export function appService(app: string, name: string, bad: (msg: string) => never): string {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name)) bad(`${app}: service ${name.slice(0, 64)} isn't a Compose service name`);
+  const plain = name.toLowerCase().replace(/[^a-z0-9-]/g, "-");
+  const service = `app-${app}-${plain}${plain === name ? "" : `-${createHash("sha256").update(name).digest("hex").slice(0, 8)}`}`;
+  if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(service)) bad(`${app}: service ${name} makes too long an image name`);
+  return service;
 }
 
 /**
@@ -135,18 +165,29 @@ export async function ensureContextImage(o: { module: string; service: string; c
     });
     if (type !== "tree") failBuild(`${o.service}: ${o.context} isn't a folder of commit ${d.commit.slice(0, 12)}`);
     await stage(d.instanceDir, d.commit, o.context, dir);
-    try {
-      hash = contextHash(dir);
-      // As the compile checks a service's: every image its Dockerfile names is a stage or pinned by digest, so its tag names one image.
-      dockerfilePins(o.service, o.context, readFileSync(join(dir, "Dockerfile"), "utf8"));
-    } catch (e) { failBuild(`${o.service}: ${o.context} at ${d.commit.slice(0, 12)}: ${(e as Error).message}`); }
+    // As the compile checks a service's: every image its Dockerfile names is a stage or pinned by digest, so its tag names one image.
+    hash = hashed(dir, o.service, o.context, `at ${d.commit.slice(0, 12)}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
   const input = localInput(o.builder, hash);
   const b: LocalBuild = { service: o.service, module: o.module, context: o.context, hash, input, tag: localTag(o.service, input) };
   await ensureLocalImages({ builder: o.builder, builds: [b] }, d);
-  return b.tag;
+  return d.remote ? imageOf(d.store, b.tag)! : b.tag;
+}
+
+/**
+ * Hosted: one image of a build context the caller sent (PUT /v1/builds/context), unpacked in `dir`: named and cached as a
+ * commit's context is (its content hash and the builder name the tag), built by Cloud Build. Returns repo@digest.
+ */
+export async function ensureUploadedImage(o: { module: string; service: string; dir: string; builder: string }, d: LocalImageDeps & { remote: NonNullable<LocalImageDeps["remote"]> }): Promise<string> {
+  const hash = hashed(o.dir, o.service, ".", "as uploaded"), input = localInput(o.builder, hash);
+  const b: LocalBuild = { service: o.service, module: o.module, context: ".", hash, input, tag: localTag(o.service, input) };
+  const have = await presentAs(b, d);
+  if (have) return have.image!;
+  const r = await d.remote(b, o.dir);
+  saveRecord(d, { tag: b.tag, service: b.service, module: b.module, source: { repo: null, commit: "", path: "." }, input, builder: o.builder, digest: r.digest, image: r.image, built: new Date().toISOString() });
+  return r.image;
 }
 
 async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
@@ -164,6 +205,13 @@ async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
     try { hash = contextHash(ctx); } catch (e) { failBuild(`${b.service}: ${b.context} at ${commit.slice(0, 12)}: ${(e as Error).message}`); }
     if (hash !== b.hash) fail(`${b.service}: ${b.context} in the checkout differs from commit ${commit.slice(0, 12)} (an uncommitted or untracked file?)`);
     d.log?.(`local image: building ${b.tag} from ${b.context} at ${commit.slice(0, 12)}`);
+    const source = { repo: b.from ? b.from.url : await originOf(d.instanceDir), commit, path: b.context };
+    if (d.remote) {
+      const r = await d.remote(b, ctx);
+      saveRecord(d, { tag: b.tag, service: b.service, module: b.module, source, input: b.input, builder, digest: r.digest, image: r.image, built: new Date().toISOString() });
+      d.log?.(`local image: ${b.tag} is ${r.image}`);
+      return;
+    }
     let box: { container: string } | undefined;
     // A launcher that isn't answering yet (a fresh install's, starting once the apply seeded its computers.json) is waited for
     // a minute; one whose computers are all busy (503), up to an hour.
@@ -208,11 +256,7 @@ async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
     const [digest = "", local = ""] = insp.stdout.trim().split(" ");
     // The containerd image store names an image by its manifest digest, the classic one by its config digest.
     if (insp.exitCode !== 0 || local !== "1" || !meta.includes(digest)) fail(`${b.service}: the loaded ${b.tag} is ${digest || "missing"}, not the image the build reported (${meta.join(", ")})`);
-    const rec: Artifact = { tag: b.tag, service: b.service, module: b.module, source: { repo: b.from ? b.from.url : await originOf(d.instanceDir), commit, path: b.context }, input: b.input, builder, digest, built: new Date().toISOString() };
-    mkdirSync(d.store, { recursive: true });
-    const file = recordFile(d.store, b.tag);
-    writeFileSync(`${file}.tmp`, JSON.stringify(rec, null, 2) + "\n");
-    renameSync(`${file}.tmp`, file);
+    saveRecord(d, { tag: b.tag, service: b.service, module: b.module, source, input: b.input, builder, digest, built: new Date().toISOString() });
     d.log?.(`local image: ${b.tag} is ${digest}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });

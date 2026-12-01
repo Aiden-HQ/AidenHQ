@@ -37,6 +37,16 @@ behaves exactly as before. Code: `kernel/src/kube/`, `scripts/kube-render.ts`, `
   generation already runs, so a new product or release image map reaches the module services.
 - **`GET /readyz`** on the kernel's admin port: 200 once bootstrap is done and a generation was good, 503 before.
 
+## Builds
+
+Every image the instance builds (its modules' `build:` services, the marketplace modules', each app's) is built by Cloud Build
+and deployed by digest; no docker daemon or build box exists here. `kernel/src/kube/cloudbuild.ts` is the `remote` builder of
+`kernel/src/local-images.ts`: the staged context (checked against its content hash as on a host) goes to the bucket, one step
+builds its Dockerfile as the build identity, and the pushed `<repo>/<instance>/<service>@<digest>` is kept in the artifact
+record (`data/kernel/local-images`) and rendered into the Deployment. The apply builds before it renders. Apps' contexts arrive
+as `PUT /v1/builds/context` (a gzip tar, unpacked with the box files' checks) and are cached the same way. A missing `builds.*`
+fails the apply, or the request, by name.
+
 ## Jobs and checks
 
 Each attempt of an agent job or a check is a Kubernetes **Job** in the jobs namespace (`kernel/src/kube/job.ts`): name
@@ -69,8 +79,8 @@ only empty folders.
   did: the model gateway, the tool proxy, write records and job tools on the job's token, plus the files routes.
 
 Not hosted yet: a session's standing box, the owner's Claude login in a job, `repo-checkout` (`POST /repo` answers 501),
-live input into a running job (comments wait for the next turn), instance-built images, and a clone refusal as a prompt note
-(the pod logs it instead).
+live input into a running job (comments wait for the next turn), and a clone refusal as a prompt note (the pod logs it
+instead).
 
 ## The chart's contract
 
@@ -82,6 +92,7 @@ live input into a running job (comments wait for the next turn), instance-built 
 | `secrets.static`, `secrets.staticKeys` | The externally made Secret and the vault names it holds. |
 | `secrets.runtime`, `secrets.stateModules` | The kernel's Secret (made empty, kept across upgrades) and the per-module state Secrets made for a later step. |
 | `paused` | `AIDENHQ_PAUSED` for the kernel. |
+| `builds.{project,bucket,repo,serviceAccount}` | Cloud Build for instance-built images (`AIDENHQ_BUILDS`): the project, the context bucket, the Artifact Registry repository (`<region>-docker.pkg.dev/<project>/<repository>`) and the build identity that writes only to it. |
 | `jobs.{namespace,runtimeClassName,nodeSelector,tolerations,image}` | Where and how job pods run; `image` is the crew image to preload. |
 | `bootstrap.settings` | The first instance.yaml's settings (owner, provider, `quiet_start`, `exposure`…). |
 | `extraLabels` | Extra labels on every object; `{service}` is the component. |
@@ -102,4 +113,4 @@ A new hosted instance starts from the chart's values alone: bootstrap seeds its 
 host-only modules, with quiet start on, so nothing is scheduled until the owner turns it on. Optional modules (GitHub, the
 model providers) start unconnected, exactly as on a fresh self-hosted install, and are connected from the board. Another
 owner's own modules plug in through their instance repo as on any install; a module that needs the host (`host_mounts`, the
-Docker socket) or an image built on the instance is refused by name at render.
+Docker socket) is refused by name at render.
