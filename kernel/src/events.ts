@@ -49,12 +49,15 @@ export const JOB_GRACE_MS = 15 * 60_000;
 export const RUN_REFUSED_MS = 60_000;
 /** The release key of a held event handed back to the routines (events-store.ts: code readers skip it). */
 export const REOFFER = "reoffer";
-/** The legacy event router's tables (before the event log): their presence stops the log from starting. */
+/** The legacy event router's tables (before the event log). A kernel that finds them moves them aside once (`<name>_legacy_router`)
+ * at activation: their rows stay on disk for a manual import, and nothing reads them. */
 /** How long a reader's gap flag stays: the Fleet Steward reports a gap seen within this day. */
 const GAP_KEEP_MS = 24 * 3600_000;
 /** How long a reader stays undeclared before its row is dropped (a rolled-back apply or a half-written config file keeps it). */
 const ABSENT_MS = 3600_000;
 const LEGACY = ["event_queue", "event_batches", "event_log", "event_log_pruned", "event_readers"];
+/** Where a legacy table is moved: its rows stay on disk for a manual import, and no reader sees them. */
+const legacyAside = (name: string) => `${name}_legacy_router`;
 /** How many scan windows one read walks before it answers an empty page (a sparse reader's catch-up). */
 const WINDOWS = 20;
 
@@ -128,6 +131,22 @@ export function createEvents(o: {
   const { store, db } = o, now = o.now ?? Date.now, log = o.log ?? (() => {});
   db.exec("CREATE TABLE IF NOT EXISTS event_scopes (connection TEXT PRIMARY KEY, resources TEXT NOT NULL, at INTEGER NOT NULL)");
   let active = false;
+  /** Why the log is off after activation ran: set only when the legacy tables could not be moved aside (a retry cannot fix it). */
+  let off: string | null = null;
+  /** The legacy router's tables still in kernel.db (the ones already moved aside are not among them). */
+  const legacyTables = () => (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${LEGACY.map(() => "?").join(", ")})`).all(...LEGACY) as { name: string }[]).map((t) => t.name);
+  /** The highest legacy sequence (the log's rows and its prune point, and the queue's), read before the tables are moved aside. */
+  const legacySeq = (tables: string[]) => {
+    const has = (t: string) => tables.includes(t);
+    const max = (sql: string) => Number((db.prepare(sql).get() as { m: number | null }).m ?? 0);
+    return Math.max(has("event_log") ? max("SELECT max(seq) AS m FROM event_log") : 0, has("event_queue") ? max("SELECT max(seq) AS m FROM event_queue") : 0, has("event_log_pruned") ? max("SELECT max(through) AS m FROM event_log_pruned") : 0);
+  };
+  /**
+   * A read or write before the log is active: a retryable 503 while activation is still running, and once it has finished without
+   * the log, a 503 naming the cause (`off`) and no Retry-After: sources keep their items either way, but only the first clears on
+   * its own.
+   */
+  const inactive = () => new EventsError(503, off ?? "the event log is starting", off === null ? INACTIVE_RETRY_S : undefined);
   const iso = (t: number) => new Date(t).toISOString();
   const ownerOf = (module: string, connection: string) => {
     if (o.connections()[connection]?.module !== module) throw new EventsError(403, `${module} isn't connection ${connection.slice(0, 100)}'s module`);
@@ -280,17 +299,47 @@ export function createEvents(o: {
     /** Whether the log is active: main.ts starts it once the previous kernel has exited (ingest answers 503 before). */
     active: () => active,
     /**
-     * Starts the log: every reader's row first, at the tail as it is now (nothing is taken before this), then ingest opens. The
-     * legacy router's tables in kernel.db mean the release that moved them into the log was skipped: it stays off and says so.
+     * Starts the log: the legacy router's tables are moved aside once (one transaction: each `<name>_legacy_router`, its rows left
+     * on disk for a manual import, nothing imported), then every reader's row is written at the tail as it is now (nothing is taken
+     * before this) and ingest opens. A table that could not be moved aside keeps the log off, with a reason the reads report (a
+     * retry cannot clear it); a second start finds nothing to move and is quiet.
      */
     async activate(): Promise<boolean> {
-      const legacy = (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${LEGACY.map(() => "?").join(", ")})`).all(...LEGACY) as { name: string }[]).map((t) => t.name);
+      if (active) return true;
+      const legacy = legacyTables();
       if (legacy.length) {
-        log("events: the legacy event router's tables are still in kernel.db; the event log stays off: apply the event log's first release (PR A) first", { tables: legacy });
-        return false;
+        // One transaction, so an interrupted move leaves either all of the tables or none of them. A target already taken by an
+        // earlier pass is skipped, never overwritten: its rows are the manual import's.
+        const rows = Object.fromEntries(legacy.map((t) => [t, Number((db.prepare(`SELECT count(*) AS n FROM ${t}`).get() as { n: number }).n)]));
+        const seq = legacySeq(legacy);
+        db.exec("BEGIN IMMEDIATE");
+        let failed: string | undefined;
+        try {
+          for (const t of legacy) {
+            if (legacyTables().includes(legacyAside(t)) || (db.prepare("SELECT 1 FROM sqlite_master WHERE type IN ('table', 'index', 'view') AND name = ?").get(legacyAside(t)))) continue;
+            db.exec(`ALTER TABLE ${t} RENAME TO ${legacyAside(t)}`);
+          }
+          db.exec("COMMIT");
+        } catch (e) {
+          db.exec("ROLLBACK");
+          failed = String((e as Error).message).slice(0, 200);
+        }
+        const left = legacyTables();
+        if (left.length) {
+          off = `the event log is off: the legacy event router's tables (${left.join(", ")}) are still in kernel.db and could not be moved aside; their rows are intact for a manual import, and the log starts once they can be`;
+          log("events: the legacy event router's tables could not be moved aside; the event log stays off", { tables: left, rows, err: failed });
+          return false;
+        }
+        // The new log continues the legacy sequence space: a module's own persisted cursor (Sessions', Intake's) is a legacy seq,
+        // and starting the log at 1 would leave it ahead of the tail, silently skipping every new event. The rows themselves are
+        // not imported (the recorded decision); only the counter moves, so the next append is past any legacy cursor.
+        await store.call("seq.raise", { seq });
+        off = null;
+        log("events: moved the legacy router's tables aside; the event log starts", { tables: Object.keys(rows), rows, seq });
       }
       await api.sync();
       active = true;
+      off = null;
       return true;
     },
     /**
@@ -321,7 +370,7 @@ export function createEvents(o: {
      * claimed, nothing committed). Each envelope the schema refuses is answered by its index; the rest commit together.
      */
     async ingest(module: string, body: unknown): Promise<IngestAnswer> {
-      if (!active) throw new EventsError(503, "the event log is starting", INACTIVE_RETRY_S);
+      if (!active) throw inactive();
       // A reader declared since the last batch (an apply added a subscription or routine) gets its row, at the tail, before this
       // batch is appended: so a source's first events after the apply (a mailbox's label seeds) are never behind its start.
       const decl = JSON.stringify([modSubs(), routines()]);
@@ -371,7 +420,7 @@ export function createEvents(o: {
      */
     async deliver(ev: SourceEvent): Promise<void> {
       // Before activation the summon pump keeps the hand-back and tries again (its readers don't exist yet).
-      if (!active) throw new EventsError(503, "the event log is starting", INACTIVE_RETRY_S);
+      if (!active) throw inactive();
       const release = REOFFER;
       const { connection: _c, ...rest } = ev;
       await store.append([{ connection: ev.connection, resource: ev.resource, id: ev.id, object: ev.object ?? ev.id, kind: ev.kind, author: ev.author ?? null, bot: ev.bot === true, held: false, release, body: JSON.stringify(rest), at: now() }]);
@@ -397,7 +446,7 @@ export function createEvents(o: {
      * scanned; `more`: the scan stopped before `tail`. `gap`: rows after `after` were already pruned.
      */
     async log(module: string, key: string, after?: number, limit = PAGE_EVENTS): Promise<{ events: LoggedEvent[]; next: number; gap: boolean; more: boolean; tail: number }> {
-      if (!active) throw new EventsError(503, "the event log is starting", INACTIVE_RETRY_S);
+      if (!active) throw inactive();
       const r = moduleReader(module, key);
       if (!r) throw new EventsError(403, `${module} doesn't subscribe to ${key.slice(0, 100)}'s events`);
       const { row: cur, reset } = await row(r);
@@ -408,6 +457,12 @@ export function createEvents(o: {
       // after a lost answer, keeps it; an ordinary cursor that a lost answer left behind is not a reset and may read again.
       const fence = await store.call<number | null | undefined>("meta.get", { k: resetKey(r.id) });
       if ((reset || (typeof fence === "number" && after < fence)) && cur.acked >= pruned) return { events: [], next: cur.acked, gap: true, more: false, tail };
+      // A cursor past the tail is not this log's (a legacy router's, or one left by a replaced events.db): it can never catch up,
+      // so it is reset to the tail with a gap instead of silently passing every event the log goes on to hold.
+      if (after > tail) {
+        await store.call("reader.put", { reader: r.id, set: { acked: tail, gap_at: now(), gap_why: "the cursor was past the log's tail (a legacy cursor); it was reset to the tail", at: now() } });
+        return { events: [], next: tail, gap: true, more: false, tail };
+      }
       const gap = after < pruned;
       await store.call("reader.put", { reader: r.id, set: { acked: after, at: now(), ...(gap ? { gap_at: now(), gap_why: "retention" } : {}) } });
       if (typeof fence === "number" && Math.max(after, pruned) >= fence) await store.call("meta.set", { k: resetKey(r.id), v: null });
@@ -421,7 +476,7 @@ export function createEvents(o: {
      * once. Only a module whose subscription reads the connection may ask.
      */
     async reconcile(module: string, connection: string, since: unknown): Promise<{ run: string; posted: number; complete: boolean }> {
-      if (!active) throw new EventsError(503, "the event log is starting", INACTIVE_RETRY_S);
+      if (!active) throw inactive();
       if (typeof since !== "string" || !Number.isFinite(Date.parse(since))) throw new EventsError(422, "since is an ISO instant");
       const reads = Object.keys(modSubs()[module] ?? {}).some((k) => moduleReader(module, k)?.grants.some((g) => g.connection === connection));
       if (!reads) throw new EventsError(403, `${module} doesn't read ${connection.slice(0, 100)}'s events`);
@@ -464,7 +519,7 @@ export function createEvents(o: {
      * fixed tail or the run's budget (`done`); a page with no events acknowledges what it scanned.
      */
     async range(job: { task: string; agent: string; routine?: string | null }, after?: number): Promise<{ events: LoggedEvent[]; next: number; done: boolean; budget_left: { bytes: number; rows: number } } | { none: true }> {
-      if (!active) throw new EventsError(503, "the event log is starting", INACTIVE_RETRY_S);
+      if (!active) throw inactive();
       let g = await store.call<RangeRow | undefined>("range.byTask", { task: job.task });
       if (g && !["fired", "dispatching"].includes(g.state)) g = undefined;
       const key = g ? g.reader.replace(/^routine:/, "") : job.routine ?? "";
@@ -497,7 +552,7 @@ export function createEvents(o: {
     },
     /** The run finished every event through `through` (at most what it was served): its range and its reader's cursor move there. */
     async ack(job: { task: string; agent: string }, through: number): Promise<{ acked: number }> {
-      if (!active) throw new EventsError(503, "the event log is starting", INACTIVE_RETRY_S);
+      if (!active) throw inactive();
       const g = await store.call<RangeRow | undefined>("range.byTask", { task: job.task });
       if (!g || g.state !== "fired") throw new EventsError(409, "this run holds no events to acknowledge");
       const r = routineReader(g.reader.replace(/^routine:/, ""));

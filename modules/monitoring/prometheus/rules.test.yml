@@ -329,3 +329,36 @@ tests:
       - eval_time: 12h
         alertname: CiRunnerUnitMissing
         exp_alerts: []
+
+  # The event log off is silent for what a restart covers: the kernel's first activation, and a short stall. Ten minutes off
+  # means sources' items sit behind 503s and routine runs start, burn and read nothing, so it fires and names the state.
+  - name: an event log off for over 10 minutes fires
+    interval: 1m
+    input_series:
+      - series: 'aidenhq_kernel_event_log_active'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: KernelEventLogOff
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: KernelEventLogOff
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "the kernel's event log has been off for over 10 minutes: ingest and every read answer 503, so no source's events reach a routine or a module"
+
+  # An active event log is the normal state: no alert, however long it is watched, and a log that comes back inside the window
+  # clears the pending one.
+  - name: an active event log, or one back within 10 minutes, fires nothing
+    interval: 1m
+    input_series:
+      - series: 'aidenhq_kernel_event_log_active'
+        values: '1x20'
+      - series: 'aidenhq_kernel_event_log_active{host="recovered"}'
+        values: '0x4 1x16'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: KernelEventLogOff
+        exp_alerts: []

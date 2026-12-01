@@ -146,6 +146,14 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "the install has spent over 80% of its {{ $labels.period }} spend limit ({{ $value | humanizePercentage }})"
+      # The event log takes every source's events and serves every reader; off, each source's items wait behind 503s and routines
+      # start, burn and read nothing (a leftover legacy router's table the kernel could not move aside is the usual cause).
+      - alert: KernelEventLogOff
+        expr: aidenhq_kernel_event_log_active == 0
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "the kernel's event log has been off for over 10 minutes: ingest and every read answer 503, so no source's events reach a routine or a module"
       # The kernel's one event loop serves every model call, tool call and board read, so a saturated one slows all of them.
       - alert: KernelEventLoopSaturated
         expr: aidenhq_kernel_event_loop_delay_p99_seconds > 0.5 or aidenhq_kernel_event_loop_utilization > 0.8

@@ -51,6 +51,9 @@ its final stage is `alpine:3.24.4`, 2026-11-08, and the Dockerfile upgrades that
 - Gateway: `aidenhq_gateway_spend_usd_today{agent,kind}`, `aidenhq_gateway_install_spend_usd{period}` and
   `aidenhq_gateway_install_limit_usd{period}` (`period` is `day` or `month`), `aidenhq_gateway_cap_refusals_today{agent,kind}`,
   `aidenhq_gateway_inflight`. Labels are agent keys.
+- Kernel (the `kernel.prom` textfile): `aidenhq_kernel_event_loop_delay_p99_seconds`, `_max_seconds`,
+  `aidenhq_kernel_event_loop_utilization` and `aidenhq_kernel_event_log_active` (1 while the event log takes and serves events,
+  0 while it answers 503; the legacy router's tables it could not move aside are named in the refusal).
 - Kernel jobs (relayed by the Fleet Steward's `/metrics`, role `kernel.work-read`): `aidenhq_kernel_jobs_running`, `_oldest_seconds`
   (running jobs other than sessions: sessions are deadline-free, so their age is no fault), `_duration_seconds` (histogram over
   every job on record), and `aidenhq_kernel_session_oldest_seconds` for the age of the oldest running session job.
@@ -90,9 +93,10 @@ refused registration is `activating` rather than `active`, so the loop is named 
 empties `CiRunnersDown`'s active count), `CiRunnerBackoff` (a runner whose persisted wait is at the 60-second cap and has
 held it for ten minutes: the wait is the loop's own state, so it fires even when a scrape misses every brief active
 interval between backoffs, while a wait that has since cleared breaks the condition and raises nothing), `CiRunnerUnitMissing` (a runner unit seen in
-the last day and gone now, named by unit), `JobOverlong`, `GatewaySpendNearLimit` (over 80% of the install's day or month spend limit), `KernelEventLoopSaturated` and `AppsCpuStarved` (an
-`app-*` container's own CPU pressure over 20% while the host's is over 15%; the alert names the app's project, and host
-pressure alone never fires it). Only `CoreServiceDown` and `ApplyFailed` are critical.
+the last day and gone now, named by unit), `JobOverlong`, `GatewaySpendNearLimit` (over 80% of the install's day or month spend
+limit), `KernelEventLogOff` (the event log off for 10 minutes: every source's events wait behind 503s and routine runs read
+nothing), `KernelEventLoopSaturated` and `AppsCpuStarved` (an `app-*` container's own CPU pressure over 20% while the host's
+is over 15%; the alert names the app's project, and host pressure alone never fires it). Only `CoreServiceDown` and `ApplyFailed` are critical.
 
 The rules' test is `modules/monitoring/prometheus/rules.test.yml` (a host-only spike fires nothing, an `app-*` match carries its
 project, an app at its own limit with an idle host does not fire, a restart-looping runner fires and a steady one, one going

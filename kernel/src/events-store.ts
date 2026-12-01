@@ -153,6 +153,17 @@ const ops: Record<string, (a: any) => unknown> = {
   page,
   waiting,
   prune: () => prune(),
+  /**
+   * Raises the events table's AUTOINCREMENT counter to at least `seq` (never lowers it). Activation uses it to continue the
+   * legacy router's sequence space: a module's persisted cursor from before the log stays behind the tail, so its next read
+   * gets the new events instead of silently passing them.
+   */
+  "seq.raise": (a: { seq: number }) => {
+    const cur = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'events'").get() as { seq: number } | undefined;
+    if (!cur) db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('events', ?)").run(a.seq);
+    else if (Number(cur.seq) < a.seq) db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'events'").run(a.seq);
+    return { tail: tail() };
+  },
   "meta.get": (a: { k: string }) => meta(a.k),
   "meta.set": (a: { k: string; v: unknown }) => void setMeta(a.k, a.v),
   "reader.get": (a: { reader: string }) => reader(a.reader),

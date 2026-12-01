@@ -176,8 +176,8 @@ const events = createEvents({
     return { status: String(j.status ?? ""), assignee: String(j.assigneeAgentId ?? "") };
   },
 });
-// The log takes and serves events at once (unless a skipped release left the legacy router's tables: events.ts says so and stays
-// off); only wakes and sweeps wait for the previous kernel to exit (below).
+// The log takes and serves events at once: activation moves any legacy router's tables aside (events.ts) and stays off, with the
+// reason on every 503, only when they could not be moved; only wakes and sweeps wait for the previous kernel to exit (below).
 const eventsOn = (async function start(): Promise<boolean> {
   try { return await events.activate(); } catch (e) { log("events start failed; tried again", { err: String((e as Error).message).slice(0, 300) }); await new Promise((r) => setTimeout(r, 10_000)); return start(); }
 })();
@@ -1100,9 +1100,11 @@ const loopText = () => {
   const p99 = loopDelay.percentile(99) / 1e9, max = loopDelay.max / 1e9;
   loopDelay.reset();
   const gauge = (name: string, help: string, v: number) => `# HELP ${name} ${help}\n# TYPE ${name} gauge\n${name} ${Math.round(v * 1e4) / 1e4}\n`;
+  // Ingest and every read answer 503 while this is 0, so the alert on it needs no other signal.
   return gauge("aidenhq_kernel_event_loop_delay_p99_seconds", "The kernel's event loop delay, 99th percentile over the last 30 seconds.", p99)
     + gauge("aidenhq_kernel_event_loop_delay_max_seconds", "The kernel's longest event loop delay over the last 30 seconds.", max)
-    + gauge("aidenhq_kernel_event_loop_utilization", "The share of the last 30 seconds the kernel's event loop was busy.", busy);
+    + gauge("aidenhq_kernel_event_loop_utilization", "The share of the last 30 seconds the kernel's event loop was busy.", busy)
+    + `# HELP aidenhq_kernel_event_log_active Whether the kernel's event log takes and serves events (1) or refuses them (0).\n# TYPE aidenhq_kernel_event_log_active gauge\naidenhq_kernel_event_log_active ${events.active() ? 1 : 0}\n`;
 };
 const writeProm = (name: string, text: string) => {
   const tmp = path.join(textfile, `.${name}.tmp`);
