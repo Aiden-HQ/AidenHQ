@@ -1,14 +1,16 @@
-// Deploy engine. Every docker call is `docker [--context <host>] ...`; exec, checkout and the health probe are injected.
+// Deploy engine. Running containers are the runtime's (runtime.ts: compose on the host, or Kubernetes); resolving an app's
+// compose file is `docker compose config` (no daemon). exec, checkout and the health probe are injected.
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { relative } from "node:path";
 import { checkSources, sandbox, serializeCompose, withSecrets, type ComposeJson } from "./policy.js";
-import { pickService, runArgv } from "./run.js";
+import { pickService } from "./run.js";
 import { MANIFEST_FILE, parseManifest } from "./manifest.js";
 import { failed, probeResult, summary, type Declared, type ProbeResult } from "./checks.js";
 import { PREVIEW_NAME, type App } from "./registry.js";
 import { placeholders } from "./database.js";
 import type { Deploy, Store } from "./store.js";
 import type { LocalAppBuild } from "./local-build.js";
+import { composeRuntime, type Runtime } from "./runtime.js";
 
 export interface Deps {
   /** `both`: stdout and stderr together. A failure throws with `stdout` and `killed` (timed out) attached. */
@@ -44,6 +46,10 @@ export interface Deps {
   log?: { info: (o: object, m: string) => void };
   /** A local module's app service image, built in a build box from the exact commit (local-build.ts kernelBuilder). */
   buildLocalImage?: (b: LocalAppBuild) => Promise<string>;
+  /** Hosted: every built service's image, from its context folder in the checkout (local-build.ts contextBuilder). */
+  buildContext?: (b: { app: string; service: string; dir: string }) => Promise<string>;
+  /** Where the app's containers run; default the host's Docker through compose. */
+  runtime?: Runtime;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -83,11 +89,11 @@ export function createEngine(d: Deps) {
   const locks = new Set<string>();
   let draining = false;
   const project = (app: App) => `app-${app.name}`;
+  const rt = d.runtime ?? composeRuntime({ exec: d.exec, appsData: d.appsData });
   const dir = (app: App) => `${d.appsData}/.platform/${app.name}`; // platform-only (see policy.ts)
   const sandboxed = (app: App) => `${dir(app)}/compose.sandboxed.json`;
   type Opts = { timeout?: number; both?: boolean };
   const docker = (app: App, args: string[], o: Opts = {}) => d.exec([...(app.host === "local" ? [] : ["--context", app.host]), ...args], { env: { APPS_DATA: d.appsData }, ...o });
-  const compose = (app: App, args: string[], o?: Opts) => docker(app, ["compose", "-p", project(app), "-f", sandboxed(app), ...args], o);
 
   /** The newest good deploy that may be returned to: one found answering without sign-in is never a target again. */
   const usableGood = (good: Deploy[]): Deploy | undefined => good.find((g) => !g.disqualified);
@@ -142,13 +148,20 @@ export function createEngine(d: Deps) {
     const sb = withSecrets(sandbox(JSON.parse(out) as ComposeJson, app, { APPS_DATA: d.appsData }).compose, app, d.hostSecretsDir, d.identityKeysHostFile, d.tailnetNode());
     // A local module's app (instance code) never builds on the host: each built service runs the image the build box made from
     // the exact commit, and compose never builds it (`up --build` then has nothing to build).
-    if (app.source === "instance") {
+    // Hosted, every app's built service is: the cluster runs only registry images.
+    if (app.source === "instance" || d.buildContext) {
       for (const [n, svc] of Object.entries<any>(sb.services ?? {})) {
         if (!svc.build) continue;
         // The box builds the context's Dockerfile as it is, into this host's daemon: no other build option, no other host.
         const extra = Object.keys(svc.build).filter((k) => !["context", "dockerfile"].includes(k));
-        if (extra.length) throw new Error(`${app.name}: ${n}: an instance app's build takes only a context and its Dockerfile (not ${extra.join(", ")})`);
+        if (extra.length) throw new Error(`${app.name}: ${n}: ${d.buildContext ? "a hosted" : "an instance"} app's build takes only a context and its Dockerfile (not ${extra.join(", ")})`);
         if (app.host !== "local") throw new Error(`${app.name}: an instance app with a build runs on this host only (host: local)`);
+        if (d.buildContext) {
+          if (String(svc.build.dockerfile ?? "Dockerfile") !== "Dockerfile") throw new Error(`${app.name}: ${n}: a hosted app's build uses its context's Dockerfile`);
+          svc.image = await d.buildContext({ app: app.name, service: n, dir: String(svc.build.context) }).catch((e: Error & { commit?: boolean }) => { throw e.commit ? new BuildFailed(co.sha, `${n}: ${String(e.message)}`) : e; });
+          delete svc.build;
+          continue;
+        }
         // The context as the instance tree names it: the kernel builds only this app's own folder, at its pin.
         if (!d.buildLocalImage) throw new Error(`${app.name}: ${n} builds from the instance repo, and this service has no build box to build it in`);
         // A build the kernel says failed is the commit's (build_failed, counted toward the auto-deploy retry limit); a host
@@ -165,13 +178,7 @@ export function createEngine(d: Deps) {
     return { sha: co.sha, images: Object.entries<any>(sb.services ?? {}).map(([n, s]) => s.image ?? `${project(app)}-${n}`), declared: manifest.checks ?? {} };
   }
 
-  /** Each container's running state and RestartCount, from docker inspect (empty: none to inspect). */
-  async function snapshot(app: App): Promise<Map<string, string>> {
-    const ids = (await compose(app, ["ps", "-a", "-q"])).split("\n").filter(Boolean);
-    if (!ids.length) return new Map();
-    const rows = (await docker(app, ["inspect", "--format", "{{.Id}} {{.State.Running}} {{.RestartCount}}", ...ids])).split("\n").filter(Boolean);
-    return new Map(rows.map((r) => { const [id = "", running = "", restarts = ""] = r.trim().split(" "); return [id, `${running} ${restarts}`]; }));
-  }
+  const snapshot = (app: App) => rt.snapshot(app);
 
   /**
    * Healthy within the grace period: health.url answers; without one, the containers run (the probe) and stay up through
@@ -225,7 +232,7 @@ export function createEngine(d: Deps) {
    */
   const halt = async (app: App): Promise<string | undefined> => {
     try {
-      await compose(app, ["down", "--remove-orphans"]);
+      await rt.down(app);
     } catch {
       // Something may still be serving and its identity is not confirmed: withdraw the app's routes until a deploy is
       // recorded healthy. Nothing else proves what is up, whatever the history says. The edge is re-read right here, so no
@@ -263,7 +270,6 @@ export function createEngine(d: Deps) {
     return left ? `${why}; ${left}` : why;
   }
 
-  const up = (app: App) => compose(app, ["up", "-d", "--build", "--remove-orphans"]);
   const record = async (app: App, r: Result, by: string, detail = ""): Promise<number> => {
     const id = d.store.addDeploy({ app: app.name, sha: r.sha, images_json: JSON.stringify(r.images), by, at: now(), status: r.status, detail });
     // A healthy record is the proof that what is up is the commit that was checked: serve it again, and re-read the edge
@@ -284,7 +290,7 @@ export function createEngine(d: Deps) {
     // Nothing started: what runs is untouched (no rollback, no stop).
     if ("failed" in p) return { sha: p.sha, images: p.images, declared: p.declared, ok: false, err: p.failed, built: false, untouched: true };
     try {
-      await up(app);
+      await rt.up(app, composeOf(app), p.sha);
     } catch (e) {
       return { ...p, ok: false, err: String((e as Error).message).slice(0, 300), built: false };
     }
@@ -418,7 +424,7 @@ export function createEngine(d: Deps) {
 
   async function restart(app: App): Promise<{ healthy: boolean }> {
     return exclusive(app, async () => {
-      await compose(app, ["restart"]);
+      await rt.restart(app);
       return { healthy: await waitHealthy(app) };
     });
   }
@@ -428,21 +434,16 @@ export function createEngine(d: Deps) {
 
   async function logs(app: App, o: { tail?: number; service?: string }): Promise<string> {
     if (!deployed(app)) throw new Error(`${app.name} is not deployed`);
-    return (await compose(app, ["logs", "--no-color", "--tail", String(o.tail ?? 200), ...(o.service ? [o.service] : [])])).slice(-20_000);
+    return (await rt.logs(app, o.tail ?? 200, o.service)).slice(-20_000);
   }
 
   async function stats(app: App): Promise<{ cpu_pct: number; mem_bytes: number; mem_limit_bytes: number } | undefined> {
     if (!deployed(app)) return undefined;
-    const ids = (await compose(app, ["ps", "-q"])).split("\n").filter(Boolean);
-    if (!ids.length) return undefined;
-    const rows = (await docker(app, ["stats", "--no-stream", "--format", "{{json .}}", ...ids])).split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    const bytes = (s: string) => parseFloat(s) * ({ B: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, kB: 1e3, MB: 1e6, GB: 1e9 } as Record<string, number>)[/[A-Za-z]+$/.exec(s.trim())?.[0] ?? "B"]!;
-    const sum = (f: (r: any) => number) => rows.reduce((t, r) => t + f(r), 0);
-    return { cpu_pct: sum((r) => parseFloat(r.CPUPerc)), mem_bytes: sum((r) => bytes(r.MemUsage.split("/")[0]!)), mem_limit_bytes: sum((r) => bytes(r.MemUsage.split("/")[1]!)) };
+    return rt.stats(app);
   }
 
   async function containers(app: App): Promise<any[]> {
-    return (await compose(app, ["ps", "-a", "--format", "json"])).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    return rt.containers(app);
   }
 
   /** Container-level health of the running project, for the probe when the app has no health url. */
@@ -459,10 +460,8 @@ export function createEngine(d: Deps) {
 
   /** Stops running app-<name> projects no longer in the registry (volumes kept). Previews are previews.ts's to remove. */
   async function reap(registered: Set<string>): Promise<void> {
-    for (const row of JSON.parse((await d.exec(["compose", "ls", "--format", "json"])) || "[]") as { Name: string }[]) {
-      const name = /^app-(.+)$/.exec(row.Name)?.[1];
-      const file = name && `${dir({ name } as App)}/compose.sandboxed.json`;
-      if (name && file && !registered.has(name) && !PREVIEW_NAME.test(name) && existsSync(file)) await d.exec(["compose", "-p", row.Name, "-f", file, "down", "--remove-orphans"]);
+    for (const name of await rt.apps()) {
+      if (!registered.has(name) && !PREVIEW_NAME.test(name) && existsSync(sandboxed({ name } as App))) await rt.down({ name, host: "local" } as App);
     }
   }
 
@@ -489,7 +488,7 @@ export function createEngine(d: Deps) {
   async function remove(app: App): Promise<void> {
     if (!PREVIEW_NAME.test(app.name)) throw new Error(`${app.name} is not a preview`);
     return exclusive(app, async () => {
-      if (existsSync(sandboxed(app))) await compose(app, ["down", "--volumes", "--rmi", "local", "--remove-orphans"]);
+      if (existsSync(sandboxed(app))) await rt.down(app, { purge: true });
       rmSync(dir(app), { recursive: true, force: true });
       d.store.clearRunning(app.name);
     });
@@ -508,7 +507,7 @@ export function createEngine(d: Deps) {
       if (running !== o.sha) throw new Error(`${app.name} now runs ${running?.slice(0, 8) ?? "nothing"}, not the approved ${o.sha.slice(0, 8)}: ask for the run again`);
       const service = pickService(services(app), o.service);
       try {
-        return { ok: true, timed_out: false, output: (await compose(app, runArgv(service, o.script, o.timeoutMs), { timeout: o.timeoutMs + 30_000, both: true })).slice(-8000) };
+        return { ok: true, timed_out: false, output: (await rt.run(app, service, o.script, o.timeoutMs, o.sha)).slice(-8000) };
       } catch (e: any) {
         return { ok: false, timed_out: Boolean(e.killed), output: `${e.stdout ?? ""}\n${e.message}`.slice(-8000) };
       }
@@ -537,8 +536,8 @@ export function createEngine(d: Deps) {
 
   /** Each service's config hash in the deployed compose (what compose stamps on its containers as com.docker.compose.config-hash). */
   const hashes = async (app: App): Promise<Record<string, string>> =>
-    Object.fromEntries((await compose(app, ["config", "--hash", "*"])).split("\n").map((l) => l.trim().split(/\s+/)).filter((x) => x.length === 2));
+    Object.fromEntries((await docker(app, ["compose", "-p", project(app), "-f", sandboxed(app), "config", "--hash", "*"])).split("\n").map((l) => l.trim().split(/\s+/)).filter((x) => x.length === 2));
 
-  return { drain, draining: () => draining, preview, hashes, remove, check, run, services, deployed, compose: composeOf, deploy, redeploy, rollback, reap, restart, logs, stats, containersHealthy, exitedContainer, locked: (app: App) => locks.has(app.name) };
+  return { runtime: rt, drain, draining: () => draining, preview, hashes, remove, check, run, services, deployed, compose: composeOf, deploy, redeploy, rollback, reap, restart, logs, stats, containersHealthy, exitedContainer, locked: (app: App) => locks.has(app.name) };
 }
 export type Engine = ReturnType<typeof createEngine>;

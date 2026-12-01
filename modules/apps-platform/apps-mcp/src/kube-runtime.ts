@@ -1,0 +1,286 @@
+// Hosted apps (AIDENHQ_RUNTIME=kubernetes): the sandboxed compose of an app as Kubernetes objects in the instance's namespace.
+// One pod per app (a Deployment `app-<name>`), one container per long-running service: they share the pod's network, so every
+// compose service name (and the apps node's edge alias) resolves to 127.0.0.1 there, as on the app's own compose network,
+// with no port list needed. A one-shot service (restart "no" or "on-failure", or none) runs as a Job beside it, its service
+// names pointed at the app pod. A Service named like the compose container (`app-<name>-<service>-1`) carries each service's
+// published and exposed ports: the gate's door and the warehouse's address. Named volumes, the read-only binds inside the
+// checkout and the app's secret files are subPaths of the instance's one volume (so the pod runs on the kernel's node); the
+// identity keys come from the kernel's runtime Secret. A NetworkPolicy admits the app's own pods, the gate, apps-mcp and the
+// pods that share one of its networks; an app without `internet` gets an egress policy to just those and DNS.
+import { execFile } from "node:child_process";
+import { mkdirSync, chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, posix } from "node:path";
+import { IDENTITY_SCRIPT } from "./checks.js";
+import type { Kube, KubeObject } from "./kube.js";
+import { objectPath } from "./kube.js";
+import type { ComposeJson } from "./policy.js";
+import type { App } from "./registry.js";
+import { runArgv } from "./run.js";
+import type { Container, Runtime } from "./runtime.js";
+
+export interface KubeRuntimeOptions {
+  kube: Kube;
+  /** The chart's release name: the kernel's pods carry it (the volume's node), and the gate's and apps-mcp's. */
+  instance: string;
+  /** The instance volume's claim and where apps-mcp mounts it: a host path under `root` is the claim's subPath below it. */
+  claim: string; root: string;
+  appsData: string;
+  /** The runtime class an `untrusted` app runs under (gVisor). */
+  untrustedClass?: string;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const LABEL = { managed: "aidenhq.ai/managed", app: "aidenhq.ai/app", sha: "aidenhq.ai/app-sha", oneShot: "aidenhq.ai/app-job" };
+const SERVICES = "aidenhq.ai/app-services"; // pod annotation: container name → compose service
+const dns = (s: string, max = 63) => s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "");
+const mem = (v: unknown) => (/^\d+$/.test(String(v)) ? String(v) : String(v).replace(/^(\d+(?:\.\d+)?)([kmg])b?$/i, (_m, n, u) => `${n}${u.toUpperCase()}i`));
+const dur = (s: unknown) => { const m = /^(\d+(?:\.\d+)?)(ms|s|m)?$/.exec(String(s ?? "")); return m ? Math.max(1, Math.round(Number(m[1]) * (m[2] === "m" ? 60 : m[2] === "ms" ? 0.001 : 1))) : undefined; };
+/** A compose network as a pod label: pods sharing a label reach each other (the app's NetworkPolicy, kube-render's for `sources`). */
+const netLabel = (network: string) => `aidenhq.ai/net-${dns(network.replace(/^aidenhq_/, ""), 40)}`;
+export const longRunning = (s: { restart?: unknown }) => ["always", "unless-stopped"].includes(String(s.restart ?? ""));
+const deploymentOf = (app: { name: string }) => `app-${app.name}`;
+export const serviceName = (app: { name: string }, service: string) => dns(`app-${app.name}-${service}-1`);
+
+export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit<KubeRuntimeOptions, "kube" | "sleep"> & { namespace: string; appPodIp?: string }) {
+  const ns = o.namespace;
+  const services = Object.entries<any>(compose.services ?? {}).filter(([, s]) => !(Array.isArray(s.profiles) && s.profiles.length));
+  const nets = Object.values<any>(compose.networks ?? {}).map((n) => netLabel(String(n.name)));
+  const labels = { [LABEL.managed]: "apps", [LABEL.app]: app.name };
+  const podLabels = { ...labels, [LABEL.sha]: sha, ...Object.fromEntries(nets.map((l) => [l, "1"])) };
+  const names = new Map<string, string>();
+  for (const [n] of services) {
+    const c = dns(n);
+    if (!c || [...names.values()].includes(c)) throw new Error(`${app.name}: service ${n} has no container name of its own on Kubernetes`);
+    names.set(n, c);
+  }
+  const subPath = (hostPath: string) => {
+    const p = posix.normalize(hostPath);
+    if (!p.startsWith(`${o.root}/`)) throw new Error(`${app.name}: ${hostPath} isn't on the instance volume`);
+    return p.slice(o.root.length + 1);
+  };
+  const volumeDir = (key: string) => posix.join(o.appsData, ".volumes", `app-${app.name}_${key}`);
+  let claim = false;
+  const extra: any[] = [];
+  const container = (n: string, s: any) => {
+    const mounts: any[] = [];
+    for (const v of s.volumes ?? []) {
+      if (v.type === "volume") { claim = true; mounts.push({ name: "data", mountPath: v.target, subPath: subPath(volumeDir(v.source)), ...(v.read_only ? { readOnly: true } : {}) }); }
+      else if (v.type === "bind") { claim = true; mounts.push({ name: "data", mountPath: v.target, subPath: subPath(v.source), readOnly: true }); }
+      else { const vol = dns(`tmp-${n}-${v.target}`); extra.push({ name: vol, emptyDir: { medium: "Memory" } }); mounts.push({ name: vol, mountPath: v.target }); }
+    }
+    for (const t of (s.tmpfs ?? []) as string[]) {
+      const [path = "/tmp", opts = ""] = t.split(":");
+      const size = /size=(\d+[kmg]?)/i.exec(opts)?.[1];
+      const vol = dns(`tmp-${n}-${path}`);
+      extra.push({ name: vol, emptyDir: { medium: "Memory", ...(size ? { sizeLimit: mem(size) } : {}) } });
+      mounts.push({ name: vol, mountPath: path });
+    }
+    // Secret files: each one is mounted alone at /run/secrets/<name>, from the volume or (secret://<Secret>/<key>) a Secret.
+    for (const x of (s.secrets ?? []) as (string | { source: string; target?: string })[]) {
+      const source = typeof x === "string" ? x : x.source;
+      const target = typeof x === "string" ? `/run/secrets/${x}` : x.target?.startsWith("/") ? x.target : `/run/secrets/${x.target ?? x.source}`;
+      const file = String((compose.secrets as Record<string, { file?: string }> | undefined)?.[source]?.file ?? "");
+      const ref = /^secret:\/\/([a-z0-9.-]+)\/(.+)$/.exec(file);
+      if (ref) {
+        const vol = dns(`secret-${ref[1]}-${ref[2]}`);
+        if (!extra.some((e) => e.name === vol)) extra.push({ name: vol, secret: { secretName: ref[1], items: [{ key: ref[2], path: "file" }] } });
+        mounts.push({ name: vol, mountPath: target, subPath: "file", readOnly: true });
+      } else { claim = true; mounts.push({ name: "data", mountPath: target, subPath: subPath(file), readOnly: true }); }
+    }
+    const user = /^(\d+)(?::(\d+))?$/.exec(String(s.user ?? ""));
+    const test = s.healthcheck?.test as string[] | undefined;
+    const probe = test && test[0] !== "NONE" && !s.healthcheck?.disable ? { exec: { command: test[0] === "CMD-SHELL" ? ["sh", "-c", test[1]!] : test.slice(test[0] === "CMD" ? 1 : 0) }, periodSeconds: dur(s.healthcheck.interval) ?? 30, timeoutSeconds: dur(s.healthcheck.timeout) ?? 30, failureThreshold: Number(s.healthcheck.retries) || 3 } : undefined;
+    return {
+      name: names.get(n)!, image: String(s.image),
+      ...(s.entrypoint ? { command: s.entrypoint } : {}), ...(s.command ? { args: s.command } : {}),
+      ...(s.working_dir ? { workingDir: s.working_dir } : {}),
+      env: Object.entries<unknown>(s.environment ?? {}).map(([name, value]) => ({ name, value: String(value ?? "") })),
+      resources: { requests: { cpu: "50m", memory: "64Mi" }, limits: { memory: mem(s.mem_limit ?? "1g") } },
+      securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"], ...(s.cap_add?.length ? { add: s.cap_add } : {}) }, ...(s.read_only ? { readOnlyRootFilesystem: true } : {}), ...(user ? { runAsUser: Number(user[1]), ...(user[2] ? { runAsGroup: Number(user[2]) } : {}) } : {}) },
+      ...(probe ? { readinessProbe: probe } : {}),
+      volumeMounts: mounts,
+    };
+  };
+  const pod = (list: [string, any][], aliases: { ip: string; hostnames: string[] }[]) => {
+    claim = false;
+    extra.length = 0;
+    const containers = list.map(([n, s]) => container(n, s));
+    return {
+      metadata: { labels: podLabels, annotations: { [SERVICES]: JSON.stringify(Object.fromEntries(list.map(([n]) => [names.get(n), n]))) } },
+      spec: {
+        automountServiceAccountToken: false, enableServiceLinks: false, hostAliases: aliases,
+        ...(app.untrusted && o.untrustedClass ? { runtimeClassName: o.untrustedClass } : {}),
+        ...(claim ? { affinity: { podAffinity: { requiredDuringSchedulingIgnoredDuringExecution: [{ topologyKey: "kubernetes.io/hostname", labelSelector: { matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": "kernel" } } }] } } } : {}),
+        securityContext: { seccompProfile: { type: "RuntimeDefault" } },
+        containers,
+        volumes: [...(claim ? [{ name: "data", persistentVolumeClaim: { claimName: o.claim } }] : []), ...extra],
+      },
+    };
+  };
+  const hostnames = [...new Set([...services.map(([n]) => n), `edge-${app.name}`])];
+  const long = services.filter(([, s]) => longRunning(s));
+  const once = services.filter(([, s]) => !longRunning(s));
+  const out: KubeObject[] = [];
+  if (long.length) out.push({ apiVersion: "apps/v1", kind: "Deployment", metadata: { name: deploymentOf(app), namespace: ns, labels }, spec: { replicas: 1, strategy: { type: "Recreate" }, selector: { matchLabels: { [LABEL.app]: app.name } }, template: pod(long, [{ ip: "127.0.0.1", hostnames }]) } });
+  for (const [n, s] of long) {
+    const ports = [...new Set([...(s.ports ?? []).map((p: any) => Number(p.target)), ...(s.expose ?? []).map((p: unknown) => parseInt(String(p), 10))])].filter((p) => Number.isInteger(p) && p > 0);
+    if (ports.length) out.push({ apiVersion: "v1", kind: "Service", metadata: { name: serviceName(app, n), namespace: ns, labels }, spec: { selector: { [LABEL.app]: app.name, [LABEL.sha]: sha }, ports: ports.map((p) => ({ name: `p${p}`, port: p, targetPort: p })) } });
+  }
+  // One-shot services start once the app's pod has an address, which their compose service names resolve to.
+  if (o.appPodIp !== undefined || !long.length) for (const [n, s] of once) {
+    const t = pod([[n, s]], o.appPodIp ? [{ ip: o.appPodIp, hostnames }] : []);
+    out.push({ apiVersion: "batch/v1", kind: "Job", metadata: { name: dns(`app-${app.name}-${n}-${sha.slice(0, 8)}`), namespace: ns, labels: { ...labels, [LABEL.oneShot]: "1" } }, spec: { backoffLimit: 0, ttlSecondsAfterFinished: 86400, template: { metadata: { ...t.metadata, labels: { ...t.metadata.labels, [LABEL.oneShot]: "1" } }, spec: { ...t.spec, restartPolicy: "Never" } } } });
+  }
+  const peers = [{ podSelector: { matchLabels: { [LABEL.app]: app.name } } }, ...["gate", "apps-mcp"].map((c) => ({ podSelector: { matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": c } } })), ...nets.map((l) => ({ podSelector: { matchLabels: { [l]: "1" } } }))];
+  out.push({
+    apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: { name: deploymentOf(app), namespace: ns, labels },
+    spec: {
+      podSelector: { matchLabels: { [LABEL.app]: app.name } }, policyTypes: app.internet ? ["Ingress"] : ["Ingress", "Egress"], ingress: [{ from: peers }],
+      ...(app.internet ? {} : { egress: [{ to: peers }, { ports: [{ port: 53, protocol: "UDP" }, { port: 53, protocol: "TCP" }] }] }),
+    },
+  });
+  return { objects: out, oneShots: once.length, volumes: Object.keys(compose.volumes ?? {}).map(volumeDir) };
+}
+
+export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App): Promise<string>; scan(app: App, compose: ComposeJson, input: object): Promise<{ service: string; scan: any }> } {
+  const { kube } = o;
+  const ns = kube.namespace;
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const sel = (l: Record<string, string>) => `labelSelector=${encodeURIComponent(Object.entries(l).map(([k, v]) => `${k}=${v}`).join(","))}`;
+  const list = async (kind: "Deployment" | "Service" | "Job" | "NetworkPolicy" | "Pod", l: Record<string, string>) => {
+    const api = kind === "Deployment" ? "apps/v1" : kind === "Job" ? "batch/v1" : kind === "NetworkPolicy" ? "networking.k8s.io/v1" : "v1";
+    const r = await kube.request<{ items?: any[] }>("GET", `${objectPath({ apiVersion: api, kind, metadata: { namespace: ns } }, false)}?${sel(l)}`);
+    if (r.status !== 200) throw new Error(`listing ${kind}s: ${r.status}`);
+    return { api, items: r.json.items ?? [] };
+  };
+  const live = (p: any) => !p.metadata?.deletionTimestamp;
+  /** The sha the app's Deployment runs now (its pod template's label). */
+  const current = async (app: App) => (await kube.request<any>("GET", `/apis/apps/v1/namespaces/${ns}/deployments/${deploymentOf(app)}`)).json?.spec?.template?.metadata?.labels?.[LABEL.sha] as string | undefined;
+  /** The app's running pod of revision `sha` (default: the Deployment's), never a terminating one. */
+  const podOf = async (app: { name: string }, sha?: string) => {
+    const want = sha ?? (await current(app as App));
+    const p = (await list("Pod", { [LABEL.app]: app.name })).items.filter((x) => live(x) && x.status?.phase === "Running" && !x.metadata.labels?.[LABEL.oneShot] && (!want || x.metadata.labels?.[LABEL.sha] === want));
+    if (!p.length) throw new Error(`${app.name} has no running pod${want ? ` at ${want.slice(0, 8)}` : ""}`);
+    return p[0];
+  };
+  const services = (p: any): Record<string, string> => { try { return JSON.parse(p.metadata.annotations?.[SERVICES] ?? "{}"); } catch { return {}; } };
+  const containerFor = (p: any, service: string) => Object.entries(services(p)).find(([, s]) => s === service)?.[0] ?? (() => { throw new Error(`no service ${service} in ${p.metadata.name}`); })();
+  const execOrThrow = async (p: any, c: string, argv: string[], opt: { input?: string; timeoutMs?: number }) => {
+    const r = await kube.exec(p.metadata.name, c, argv, opt);
+    if (r.code !== 0) throw Object.assign(new Error(`${argv[0]} in ${c} failed${r.timedOut ? " (timed out)" : ""} (exit ${r.code}): ${r.out.trim().slice(-600)}`), { stdout: r.out, killed: !!r.timedOut, code: r.code });
+    return r.out;
+  };
+  async function removeAll(app: { name: string }, keep: Set<string> = new Set()) {
+    for (const kind of ["Job", "Service", "NetworkPolicy", "Deployment"] as const) {
+      const { api, items } = await list(kind, { [LABEL.app]: app.name, [LABEL.managed]: "apps" });
+      for (const x of items) if (!keep.has(`${kind}/${x.metadata.name}`)) await kube.remove(objectPath({ apiVersion: api, kind, metadata: { name: x.metadata.name, namespace: ns } }));
+    }
+  }
+  const opts = { instance: o.instance, claim: o.claim, root: o.root, appsData: o.appsData, untrustedClass: o.untrustedClass, namespace: ns };
+  return {
+    kind: "kubernetes",
+    async up(app, compose, sha) {
+      const first = kubeObjects(app, compose, sha, opts);
+      for (const v of first.volumes) { mkdirSync(v, { recursive: true }); chmodSync(v, 0o777); } // any uid the image runs as writes it
+      for (const x of first.objects) await kube.apply(x);
+      let all = first.objects;
+      if (first.oneShots && first.objects.some((x) => x.kind === "Deployment")) {
+        let ip: string | undefined;
+        for (let i = 0; i < 60 && !ip; i++) { ip = await podOf(app, sha).then((p) => p.status?.podIP as string | undefined, () => undefined); if (!ip) await sleep(2000); }
+        if (!ip) throw new Error(`${app.name}: its pod got no address, so its one-shot services can't start`);
+        const jobs = kubeObjects(app, compose, sha, { ...opts, appPodIp: ip }).objects.filter((x) => x.kind === "Job");
+        for (const j of jobs) await kube.apply(j);
+        all = [...all, ...jobs];
+      }
+      await removeAll(app, new Set(all.map((x) => `${x.kind}/${x.metadata.name}`)));
+    },
+    async down(app, { purge = false } = {}) {
+      await removeAll(app);
+      // Confirmed stopped only once its pods are gone (compose down returns after its containers stop).
+      for (let i = 0; ; i++) {
+        if (!(await list("Pod", { [LABEL.app]: app.name })).items.length) break;
+        if (i >= 60) throw new Error(`${app.name}: its pods didn't stop within 2 minutes`);
+        await sleep(2000);
+      }
+      if (purge) for (const f of readdirSync(posix.join(o.appsData, ".volumes"), { withFileTypes: true }).filter((e) => e.name.startsWith(`app-${app.name}_`))) rmSync(posix.join(o.appsData, ".volumes", f.name), { recursive: true, force: true });
+    },
+    async restart(app) {
+      const r = await kube.request("PATCH", `/apis/apps/v1/namespaces/${ns}/deployments/${deploymentOf(app)}`, { spec: { template: { metadata: { annotations: { "aidenhq.ai/restarted-at": new Date().toISOString() } } } } }, "application/strategic-merge-patch+json");
+      if (r.status >= 300) throw new Error(`restarting ${app.name}: ${r.status}`);
+    },
+    async snapshot(app) {
+      const out = new Map<string, string>();
+      for (const p of (await list("Pod", { [LABEL.app]: app.name })).items.filter((x) => live(x) && !x.metadata.labels?.[LABEL.oneShot]))
+        for (const c of p.status?.containerStatuses ?? []) out.set(`${p.metadata.uid}/${c.name}`, `${!!c.state?.running} ${c.restartCount ?? 0}`);
+      return out;
+    },
+    async containers(app) {
+      const out: Container[] = [];
+      for (const p of (await list("Pod", { [LABEL.app]: app.name })).items.filter(live)) {
+        const map = services(p);
+        const probed = new Set((p.spec?.containers ?? []).filter((c: any) => c.readinessProbe).map((c: any) => c.name));
+        for (const c of p.status?.containerStatuses ?? []) {
+          const st = c.state ?? {};
+          const State = st.running ? "running" : st.terminated ? "exited" : st.waiting?.reason === "CrashLoopBackOff" ? "restarting" : "created";
+          out.push({ Service: map[c.name] ?? c.name, State, ...(probed.has(c.name) && st.running ? { Health: c.ready ? "healthy" : "starting" } : {}), ExitCode: st.terminated?.exitCode ?? c.lastState?.terminated?.exitCode ?? 0 });
+        }
+      }
+      return out;
+    },
+    async logs(app, tail, service) {
+      const p = await podOf(app).catch(() => undefined);
+      if (!p) return "";
+      const parts = [];
+      for (const [c, s] of Object.entries(services(p))) if (!service || s === service) parts.push((await kube.log(p.metadata.name, c, tail).catch((e: Error) => `(${e.message})\n`)).split("\n").filter(Boolean).map((l) => `${s}  | ${l}`).join("\n"));
+      return parts.join("\n");
+    },
+    stats: async () => undefined,
+    async run(app, service, script, timeoutMs, sha) {
+      // The same command `docker compose exec` runs (run.ts runArgv): its -e pairs, then the argv after the service.
+      const a = runArgv(service, script, timeoutMs);
+      const at = a.lastIndexOf(service);
+      const env = a.slice(0, at).filter((_x, i, all) => all[i - 1] === "-e");
+      const p = await podOf(app, sha);
+      return execOrThrow(p, containerFor(p, service), ["env", ...env, ...a.slice(at + 1)], { timeoutMs: timeoutMs + 30_000 });
+    },
+    apps: async () => [...new Set((await list("Deployment", { [LABEL.managed]: "apps" })).items.map((d) => String(d.metadata.labels?.[LABEL.app] ?? "")).filter(Boolean))],
+    async execIn(t, argv, opt = {}) {
+      const p = await podOf({ name: t.app });
+      return execOrThrow(p, containerFor(p, t.service), argv, { ...(opt.input !== undefined ? { input: opt.input } : {}), timeoutMs: opt.timeout ?? 900_000 });
+    },
+    instanceOf: (t) => podOf({ name: t.app }).then((p) => `${p.metadata.uid}/${(p.status?.containerStatuses ?? []).find((c: any) => services(p)[c.name] === t.service)?.containerID ?? ""}`, () => undefined),
+    door(app, compose) {
+      const [n, s] = Object.entries<any>(compose?.services ?? {}).find(([, s]) => s.ports?.length) ?? [];
+      return n ? `${serviceName(app, n)}:${Number(s.ports[0].target)}` : undefined;
+    },
+    address: async (app) => String((await podOf(app)).status?.podIP ?? ""),
+    /**
+     * The identity gate's scan (checks.ts IDENTITY_SCRIPT) of the app pod, from apps-mcp: the pod's TCP listeners as one of its
+     * own containers reads them (`cat /proc/net/tcp*`: the pod shares one network namespace), each probed on the pod's address.
+     * A listener bound to loopback only is reachable from nothing outside the pod, so it isn't probed.
+     */
+    async scan(app, compose, input) {
+      const p = await podOf(app);
+      const dir = mkdtempSync(join(tmpdir(), "scan-"));
+      try {
+        mkdirSync(join(dir, "net"));
+        let read = false, why = "";
+        for (const c of Object.keys(services(p))) {
+          try {
+            for (const f of ["tcp", "tcp6"]) writeFileSync(join(dir, "net", f), await execOrThrow(p, c, ["cat", `/proc/net/${f}`], { timeoutMs: 30_000 }));
+            read = true;
+            break;
+          } catch (e) { why = (e as Error).message; }
+        }
+        if (!read) throw new Error(`couldn't read ${app.name}'s listening sockets (no container runs \`cat\`): ${why.slice(0, 200)}`);
+        const scan = await new Promise<string>((ok, no) => {
+          const child = execFile(process.execPath, ["-e", IDENTITY_SCRIPT], { timeout: 300_000, maxBuffer: 10e6 }, (err, stdout) => (err ? no(err) : ok(stdout)));
+          child.stdin?.end(JSON.stringify({ ...input, proc: dir, all: true, loopback: false, ips: [p.status?.podIP] }));
+        });
+        const declared = Object.entries<any>(compose.services ?? {}).find(([, s]) => s.ports?.length || s.expose?.length)?.[0] ?? Object.keys(compose.services ?? {})[0] ?? app.name;
+        return { service: declared, scan: JSON.parse(scan) };
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    },
+  };
+}

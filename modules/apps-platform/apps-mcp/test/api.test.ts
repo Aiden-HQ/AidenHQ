@@ -204,7 +204,7 @@ describe("callApi", () => {
     const id = await identityFixture();
     const sent: ApiRequest[] = [];
     const into: string[] = [];
-    return { id, sent, into, d: { sign: id.sign, resolve: fakeDocker([ctr("c1", "app-roadmap-keeper", "app", "172.22.0.5")]), send: async (_a: unknown, r: ApiRequest, c: string) => (sent.push(r), into.push(c), reply(r)) } };
+    return { id, sent, into, d: { sign: id.sign, target: (a: any, svc: string) => targetContainer(a, svc, fakeDocker([ctr("c1", "app-roadmap-keeper", "app", "172.22.0.5")])), send: async (_a: unknown, r: ApiRequest, c: string) => (sent.push(r), into.push(c), reply(r)) } };
   };
   it("sends a signed agent identity the app's middleware accepts, for this method and path only, and never echoes it", async () => {
     const { id, sent, into, d } = await setup((r) => ({ status: 200, headers: {}, body: JSON.stringify({ ok: true, echo: r.headers["x-aidenhq-identity"] }) }));
