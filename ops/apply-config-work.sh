@@ -411,7 +411,9 @@ revertTo() {
     echo "apply alert: generation $n failed ($why) and there is no last known good to revert to; log $log"
     return 1
   fi
-  if ! read -r target what <<< "$(revertInstance "$n" "$lkg")" || [ -z "$target" ]; then
+  # Its status, not just its output: revertInstance prints a target before its last step (the .env exposure rewrite), and a
+  # failure there would otherwise be read as a revert that worked.
+  if ! target_line="$(revertInstance "$n" "$lkg")" || [ -z "$target_line" ] || ! read -r target what <<< "$target_line"; then
     echo "apply alert: generation $n failed ($why) and its instance commit $(genGet "$n" instance | cut -c1-12) does not revert cleanly: nothing was reverted; run ops/rollback.sh $lkg from the owner's shell; log $log"
     return 1
   fi
@@ -560,9 +562,13 @@ fs.writeFileSync(process.argv[1], rest.flat().join("\n") + "\n");' "$i/instance.
   git -C "$i" update-ref "refs/aidenhq/revert-of-$n" HEAD
 }
 
-# One line under `settings:` in instance.yaml (its quoted or plain value, either quote style), or nothing.
+# One setting under `settings:` in instance.yaml, as the compiler reads it: YAML, so any indentation, a quoted value, and a
+# value that reads differently by grep (local against 'local') all count. The compiler (scripts/compile.ts) parses the same
+# file with the kernel's YAML parser, and a grep that assumed two spaces missed a four-space setting -- the revert then
+# defaulted the mode and rewrote .env to a mode the instance did not name, which compile refused. Nothing (or an unreadable
+# file) prints nothing.
 setting_of() { # FILE KEY
-  sed -n "s/^  $2: *[\"']\{0,1\}\([^\"' #]*\)[\"']\{0,1\} *\(#.*\)\{0,1\}\$/\1/p" "$1" 2>/dev/null | head -1 || true
+  node kernel/src/apply.ts setting "$1" "$2" 2>/dev/null || true
 }
 
 # Put the .env lines the given exposure needs beside AIDENHQ_EXPOSURE, as ops/setup.sh writes them. Public's compile checks
@@ -578,9 +584,15 @@ revertEnvExposure() { # MODE INSTANCE_DIR
       [ -n "$ip" ] || { echo "the .env has no AIDENHQ_PUBLIC_IP for exposure public" >&2; return 1; }
       board="https://$ip"; admin="https://$ip:8446"; ttl=24; hosts="$ip,127.0.0.1:3121,localhost:3121" ;;
     cloudflare)
-      board="https://$(setting_of "$inst/instance.yaml" board_hostname)"
-      admin="https://$(setting_of "$inst/instance.yaml" admin_hostname)"
-      [ "$board" != https:// ] && [ "$admin" != https:// ] || { echo "settings.board_hostname and admin_hostname are missing for exposure cloudflare" >&2; return 1; }
+      board="$(setting_of "$inst/instance.yaml" board_hostname)"
+      admin="$(setting_of "$inst/instance.yaml" admin_hostname)"
+      # instance.yaml is data, never a script: .env is sourced (set -a; . ./.env) before compile can check a name, so a name
+      # is written only when it is a lowercase DNS name (the same check scripts/edge.ts makes), never shell syntax.
+      for n in "$board" "$admin"; do
+        [[ "$n" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] \
+          || { echo "settings.board_hostname and admin_hostname must be lowercase DNS names for exposure cloudflare (got '$n')" >&2; return 1; }
+      done
+      board="https://$board"; admin="https://$admin"
       ttl=24; hosts="${board#https://},127.0.0.1:3121,localhost:3121" ;;
     local)
       board="http://localhost:3121"; admin="http://localhost:3120"; ttl=""; hosts="127.0.0.1:3121,localhost:3121" ;;
@@ -690,6 +702,25 @@ applyGeneration() {
   # the closure's hash instead, and a generation re-applied with older code restarts it too.)
   local before="${AIDENHQ_APPLY_BEFORE:-$(git rev-parse HEAD)}"
   local applied="${AIDENHQ_DATA_DIR:-$PWD/data}/applied-product"
+  # A rollback to a generation from another exposure (public to cloudflare, or back) must move .env with it before anything
+  # this host runs for it: the auto-revert does that in revertInstance, but this path (ops/rollback.sh, whose alert a failed
+  # revert names) does not. Done before the module data below, because compile refuses .env's exposure against the returning
+  # settings.exposure at the switch -- after the data is replaced, that would leave a module stopped on older data with no
+  # completed rollback. Refuse loudly here instead of failing later with nothing to say which line disagreed.
+  if [ -z "${AIDENHQ_REVERT_OF:-}" ]; then
+    local env_mode env_want gen_yaml tmp
+    # The returning generation's instance.yaml, not the tree's (the checkout below comes after the data restore): its
+    # exposure and, for cloudflare, its board/admin names come from generation $gen's own instance commit.
+    tmp="$(mktemp -d)"; git -C "$inst" show "$instance:instance.yaml" > "$tmp/instance.yaml" 2>/dev/null || { rm -rf "$tmp"; echo "refusing: generation $gen's instance.yaml could not be read; nothing was rolled back" >&2; exit 1; }
+    env_mode="$(sed -n 's/^AIDENHQ_EXPOSURE=//p' .env 2>/dev/null | tail -1 | tr -d '[:space:]' || true)"
+    env_want="$(setting_of "$tmp/instance.yaml" exposure)"; env_want="${env_want:-tailscale}"
+    if [ -n "$env_mode" ] && [ "$env_mode" != "$env_want" ]; then
+      revertEnvExposure "$env_want" "$tmp" \
+        || { rm -rf "$tmp"; echo "refusing: this host is set up for exposure $env_mode but generation $gen is $env_want, and .env could not be moved to $env_want; nothing was rolled back" >&2; exit 1; }
+      echo "rollback: .env moved to exposure $env_want for generation $gen (was $env_mode)"
+    fi
+    rm -rf "$tmp"
+  fi
   local plan="" mod k at tar
   if [ -z "${AIDENHQ_REVERT_OF:-}" ]; then plan="$(genJs plan "$gen" "$(genDataDir)")" || exit 1; fi
   while read -r mod k at tar; do

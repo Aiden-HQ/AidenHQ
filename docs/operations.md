@@ -136,7 +136,8 @@ It is idempotent. The Engineer runs it for you after you approve a change.
 - **Roll back:** revert the instance commit (or set `product:` to the earlier sha), push, apply again. That rolls back
   code, not module data. `ops/rollback.sh <n> [--plan]` goes back to apply generation `n`
   (`~/.local/state/aidenhq/generations.jsonl`) with the data it needs (above); `--plan` prints the shas and each module
-  whose data it would restore, with the time that data goes back to.
+  whose data it would restore, with the time that data goes back to. Run as root (`sudo ops/rollback.sh <n>`, the command a
+  failed revert's alert names), it re-execs as the instance's user, since the apply it starts drives that user's units.
 - **After changing a connection service:** nothing; apply rebuilds its image and recreates it. A rotated compose secret
   is picked up the same way on the next apply. Force-recreate (`docker compose up -d --force-recreate <svc>`) only after
   changing a file a service reads once at start that is not a compose secret (a bind-mounted config, for example):

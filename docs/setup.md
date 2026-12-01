@@ -644,8 +644,9 @@ working `public` install is kept reachable there until Cloudflare's provisioning
 succeeds: nothing is applied before it, and its 443 and 8446 stay open, so a provisioning failure leaves the board on its
 public address, not on `local`. If the apply itself fails after the switch was written, setup puts the previous mode back
 and re-applies it: a working `public` install returns to its public address (Caddy and its URL lines restored), and any
-other host, or a fresh install with no previous mode, goes back to `local`. Setup then ends by naming the mode it is on and
-how to retry the switch: `sudo ops/setup.sh --unattended --exposure cloudflare --domain <your domain>`. Once the apply has
+other host, or a fresh install with no previous mode, goes back to `local`; either way it finishes the first install
+(the Paperclip company and the board on it, and the units that bring the stack back after a reboot) before saying the board
+is reachable. Setup then ends by naming the mode it is on and how to retry the switch: `sudo ops/setup.sh --unattended --exposure cloudflare --domain <your domain>`. Once the apply has
 run and the tunnel still doesn't answer within 5 minutes, the switch falls back to `local` loudly (Caddy is gone by then);
 on any other host a failed switch falls back to `local` too. Switching away is a rerun with another `--exposure`; the
 tunnel keeps serving My apps and shared apps.

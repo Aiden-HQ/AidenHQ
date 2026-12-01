@@ -303,10 +303,21 @@ test("a cloudflare switch whose apply fails goes back to the previous mode, not 
   assert.match(body, /instance_on_main/);
   assert.match(src, /instance_on_main\(\) \{[\s\S]{0,400}?symbolic-ref -q HEAD[\s\S]{0,200}?checkout --quiet main/);
   assert.match(body, /fall_back_local "\$1"/);
-  assert.match(body, /\( set -e; back_to_local \)/, "local's re-apply is not swallowed by `||`");
+  assert.match(body, /if ! back_to_local; then/, "local's re-apply failing stops the restore");
   assert.match(body, /set_instance_exposure public/);
   assert.match(body, /set_env AIDENHQ_EXPOSURE public/);
   assert.match(body, /AIDENHQ_EXPOSURE=public AIDENHQ_NO_TAILSCALE=1/);
+  // First-install finalization (the company id into .env and the board recreated on it) runs on the restored mode before
+  // setup reports it usable: a fresh install whose cloudflare apply failed otherwise says "available" over a board still
+  // on WORK_COMPANY_ID=pending and no recreated board. The units the normal path enables (the stack after a reboot) go with
+  // it in the same step. A fault in either fails the setup, as on the normal path.
+  assert.match(body, /if ! finish_apply; then/, "the restore finishes the first install before announcing the mode");
+  assert.match(body, /if ! enable_units; then/, "and enables the units a reboot needs");
+  // Each helper returns 1 on its own failed step: errexit is off in a command whose status is tested (`if !`), even across
+  // a function boundary, so `set -e` inside the helper alone would let a later successful step mask a failed one.
+  assert.ok(/docker compose up -d --remove-orphans" \|\| return 1/.test(src), "finish_apply fails on its own step, not only at the end");
+  assert.ok(/apply-config\.sh" --force \|\| return 1/.test(src), "back_to_local too");
+  assert.match(src, /enable_units\(\) \{[\s\S]{0,400}?aidenhq-apply-recover/, "the units the normal path enables are a helper the restore can call");
   // Run it: local (no previous mode), tailscale, and public each end where the brief says, with the loud line naming the mode.
   const dir = mkdtempSync(join(tmpdir(), "setup-fallback-"));
   const fn = join(dir, "fn.sh");
@@ -316,15 +327,19 @@ test("a cloudflare switch whose apply fails goes back to the previous mode, not 
     try { return execFileSync("bash", ["-c", `
     . ${JSON.stringify(fn)}
     ENVF=${JSON.stringify(join(dir, ".env"))}
-    OWNER_EMAIL=alice@example.com OWNER_NAME=Alice PW= U=alice REPO=${JSON.stringify(dir)} SRC=${JSON.stringify(dir)} DRY=0 NO_FALLBACK=0
+    OWNER_EMAIL=alice@example.com OWNER_NAME=Alice PW= U=alice REPO=${JSON.stringify(dir)} SRC=${JSON.stringify(dir)} DRY=0 NO_FALLBACK=0 UNATTENDED=1
     CF_DOMAIN=example.com CF_BOARD=board.example.com CF_ADMIN=signin.example.com
     FW_PREV=${JSON.stringify(fwPrev)}
+    setup_link() { echo "AIDENHQ_SETUP_URL=http://localhost:3120/setup?token=t" >> ${JSON.stringify(join(dir, "calls"))}; }
+    phase() { :; }
     instance_on_main() { echo "instance_on_main" >> ${JSON.stringify(join(dir, "calls"))}; }
     fall_back_local() { echo "fall_back_local:$1" >> ${JSON.stringify(join(dir, "calls"))}; EXPOSURE=local; PUBLIC=0; BOARD_URL=http://localhost:3121; ADMIN_URL=http://localhost:3120; }
     back_to_local() { echo "back_to_local" >> ${JSON.stringify(join(dir, "calls"))}; }
     set_instance_exposure() { echo "setting:$1" >> ${JSON.stringify(join(dir, "calls"))}; }
     set_env() { echo "env:$1=$2" >> ${JSON.stringify(join(dir, "calls"))}; }
     as_user() ( echo "as_user:\${*: -1}" >> ${JSON.stringify(join(dir, "calls"))}; )
+    finish_apply() { echo "finish_apply" >> ${JSON.stringify(join(dir, "calls"))}; }
+    enable_units() { echo "enable_units" >> ${JSON.stringify(join(dir, "calls"))}; }
     systemctl() { :; }
     run() { echo "run:$*" >> ${JSON.stringify(join(dir, "calls"))}; }
     restore_after_failed_switch "the apply failed (above)"
@@ -334,12 +349,15 @@ test("a cloudflare switch whose apply fails goes back to the previous mode, not 
   const local = run("");
   assert.match(local, /SETUP ENDED ON LOCAL MODE/);
   assert.match(local, /--exposure cloudflare --domain example\.com/);
-  assert.match(readFileSync(join(dir, "calls"), "utf8"), /instance_on_main\nfall_back_local:.*\nback_to_local/);
+  const localCalls = readFileSync(join(dir, "calls"), "utf8");
+  assert.match(localCalls, /instance_on_main\nfall_back_local:.*\nback_to_local\nfinish_apply\nenable_units\nAIDENHQ_SETUP_URL=/,
+    "local's restore finishes the first install, units included, before it mints the first-run link");
   writeFileSync(join(dir, "calls"), "");
   writeFileSync(join(dir, ".env"), "");
   const ts = run("tailscale");
   assert.match(ts, /SETUP ENDED ON LOCAL MODE/, "a tailscale host goes local too");
   assert.match(readFileSync(join(dir, "calls"), "utf8"), /fall_back_local:.*\nback_to_local/);
+  assert.match(readFileSync(join(dir, "calls"), "utf8"), /^AIDENHQ_SETUP_URL=/m, "a host that ended on local gets local's first-run link");
   writeFileSync(join(dir, "calls"), "");
   writeFileSync(join(dir, ".env"), "AIDENHQ_PUBLIC_IP=203.0.113.7\n");
   const pub = run("public");
@@ -350,9 +368,58 @@ test("a cloudflare switch whose apply fails goes back to the previous mode, not 
   assert.match(calls, /env:AIDENHQ_EXPOSURE=public/);
   assert.match(calls, /as_user:--force/, "public re-applies through the apply");
   assert.match(calls, /run:env AIDENHQ_EXPOSURE=public AIDENHQ_NO_TAILSCALE=1/, "its firewall opens after the apply");
+  assert.match(calls, /as_user:--force[\s\S]*finish_apply[\s\S]*enable_units/, "the first install, units included, is finished after the restoring apply");
   assert.doesNotMatch(calls, /fall_back_local|back_to_local/);
-  // It ends the run: setup does not fall through into compose and the setup link as if the switch had worked.
-  for (const out of [local, ts, pub]) assert.doesNotMatch(out, /AIDENHQ_SETUP_URL/);
+  assert.doesNotMatch(calls, /^AIDENHQ_SETUP_URL=/m, "public mode has its own address, no first-run link needed");
+  // It ends the run: setup does not fall through into compose and the normal end-of-run setup link as if the switch had
+  // worked. A local ending is different: a fresh install has no owner account, so the board behind its SSH tunnel has no way
+  // in without a first-run link -- setup mints one for it (setup_link), and only for local.
+  assert.match(localCalls, /enable_units\nAIDENHQ_SETUP_URL=http:\/\/localhost:3120\/setup/, "the link is minted for local after the install is finished");
+  assert.equal((localCalls.match(/^AIDENHQ_SETUP_URL=/gm) ?? []).length, 1, "one first-run link");
+  assert.match(localCalls, /^AIDENHQ_SETUP_URL=/m);
+  // A failing step in the restore must stop it, not be masked by the next success. errexit is off inside a subshell that is
+  // A failing step in the restore must stop it, not be masked by the next success. errexit is off inside a subshell that is
+  // the left of `||` (bash keeps it off there), so the restore runs the subshell under `if ! ( … )`: a failed first-install
+  // finalization must die with its own message, never announce a mode over an install that did not finish. Die by exiting
+  // with a distinct status (rather than the harness `exit`), so a masked failure would fall through to "SETUP ENDED".
+  const failRun = (fwPrev: string) => {
+    // The real finish_apply, with its first `docker compose up` failing and the later ones succeeding: a masked failure would
+    // let the restore announce local mode over an install that never finished. It is spliced into the script before bash
+    // parses it (a heredoc here would dry-run a template that does not exist yet).
+    const finish = src.slice(src.indexOf("finish_apply() {"), src.indexOf("\n}\n", src.indexOf("finish_apply() {")) + 2);
+    // So the first step that fails is the compose up in the middle, not the company-id lookup before it.
+    mkdirSync(join(dir, "config"), { recursive: true });
+    writeFileSync(join(dir, "config", "system.yaml"), "paperclip:\n  company_id: 11111111-1111-1111-1111-111111111111\n");
+    const script = `
+    . ${JSON.stringify(fn)}
+    ENVF=${JSON.stringify(join(dir, ".env"))}
+    OWNER_EMAIL=alice@example.com OWNER_NAME=Alice PW= U=alice REPO=${JSON.stringify(dir)} SRC=${JSON.stringify(dir)} DRY=0 NO_FALLBACK=0
+    CF_DOMAIN=example.com CF_BOARD=board.example.com CF_ADMIN=signin.example.com
+    FW_PREV=${JSON.stringify(fwPrev)}
+    instance_on_main() { :; }
+    fall_back_local() { EXPOSURE=local; PUBLIC=0; BOARD_URL=http://localhost:3121; ADMIN_URL=http://localhost:3120; }
+    back_to_local() { :; }
+    set_instance_exposure() { :; }
+    as_user() ( echo "as_user:$*" >&2; case "$*" in *"compose up -d --remove-orphans"*) return 9 ;; esac; )
+    set_env() { :; }
+    die() { echo "$*" >&2; exit 3; }
+    run() { :; }
+    systemctl() { :; }
+    ${finish}
+    enable_units() { echo "reached-after-failed-step" >&2; }
+    restore_after_failed_switch "the apply failed (above)"
+    `;
+    try { execFileSync("bash", ["-c", script], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (e) {
+      return { status: (e as { status?: number }).status, out: String((e as { stdout?: string }).stdout ?? "") + String((e as { stderr?: string }).stderr ?? "") };
+    }
+    return { status: 0, out: "" };
+  };
+  writeFileSync(join(dir, ".env"), "");
+  const failedFinish = failRun("");
+  assert.equal(failedFinish.status, 3, `a failed finish must die, not be masked by enable_units\n${failedFinish.out}`);
+  assert.match(failedFinish.out, /could not be finished/);
+  assert.doesNotMatch(failedFinish.out, /SETUP ENDED ON LOCAL MODE/, "a failed restore never reports a usable mode");
+  assert.doesNotMatch(failedFinish.out, /reached-after-failed-step/, "the step after the failure never runs");
 });
 
 // The failed switch's apply can leave the instance checkout detached at its own local revert. instance_on_main must put it

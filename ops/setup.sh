@@ -469,15 +469,17 @@ fall_back_local() { # WHY
 }
 # After the apply, a mode that never answered goes back to local everywhere: the firewall first, then .env, the apply (which
 # drops Caddy, or cloudflare's board routes and door) and the kernel on loopback URLs.
+# Each step `|| return 1`: its callers test it (`if !`), where bash keeps errexit off, so a failed apply must not be masked
+# by the kernel restart after it.
 back_to_local() {
-  run env AIDENHQ_EXPOSURE=local AIDENHQ_NO_TAILSCALE=1 AIDENHQ_USER="$U" AIDENHQ_CHECKOUT="$REPO" bash "$SRC/ops/vm/setup.sh"
-  set_env AIDENHQ_EXPOSURE local
-  set_env BOARD_LAN_HOSTS "127.0.0.1:3121,localhost:3121"
-  set_env BOARD_LAN_URL "$BOARD_URL"
-  set_env AIDENHQ_ADMIN_URL "$ADMIN_URL"
-  set_env AIDENHQ_LINK_TTL_HOURS ""
-  as_user PAPERCLIP_EMAIL="$OWNER_EMAIL" PAPERCLIP_PASSWORD="$PW" PAPERCLIP_NAME="$OWNER_NAME" bash "$REPO/ops/apply-config.sh" --force
-  as_user systemctl --user restart aidenhq-kernel
+  run env AIDENHQ_EXPOSURE=local AIDENHQ_NO_TAILSCALE=1 AIDENHQ_USER="$U" AIDENHQ_CHECKOUT="$REPO" bash "$SRC/ops/vm/setup.sh" || return 1
+  set_env AIDENHQ_EXPOSURE local || return 1
+  set_env BOARD_LAN_HOSTS "127.0.0.1:3121,localhost:3121" || return 1
+  set_env BOARD_LAN_URL "$BOARD_URL" || return 1
+  set_env AIDENHQ_ADMIN_URL "$ADMIN_URL" || return 1
+  set_env AIDENHQ_LINK_TTL_HOURS "" || return 1
+  as_user PAPERCLIP_EMAIL="$OWNER_EMAIL" PAPERCLIP_PASSWORD="$PW" PAPERCLIP_NAME="$OWNER_NAME" bash "$REPO/ops/apply-config.sh" --force || return 1
+  as_user systemctl --user restart aidenhq-kernel || return 1
 }
 # The failed switch's apply may have left the instance checkout detached at its own revert (apply-config-work.sh's
 # revertInstance commits locally, never on the instance's main; it never pushes). A settings change committed there would
@@ -488,6 +490,38 @@ instance_on_main() {
   as_user git -C "$INST" fetch --quiet origin main || true
   as_user git -C "$INST" merge --quiet --ff-only origin/main \
     || die "the instance checkout at $INST could not be put back on its main; the cloudflare switch failed and nothing was restored"
+}
+# What follows a successful apply, wherever the apply that landed the mode ran: the Paperclip company's id into .env and
+# the board recreated on it (a fresh install's company and key exist only now), both healthy before anything says the mode
+# is usable. The normal path runs it after its own apply; a failed cloudflare switch's restore runs it after the apply that
+# put the previous mode back, so the board is never reported reachable while it still runs on the incomplete first-install
+# config (WORK_COMPANY_ID=pending, no recreated board).
+#
+# Every call here is `|| return 1`. The restore runs each helper under `if !` (a failure must stop it, by the caller's own
+# status), and bash keeps errexit off in any command whose status is tested -- `if !`, `||`, `&&` -- even across a function
+# boundary and an explicit `set -e`, so `set -e` alone would let a failed `docker compose up` be masked by the successful
+# `--force-recreate` after it. One `if !` per helper, not `a || b`, so neither step's failure can hide behind the other's.
+finish_apply() {
+  if [ "$DRY" = 1 ]; then echo "  + .env: WORK_COMPANY_ID=<from config/system.yaml>, PAPERCLIP_DISABLE_SIGN_UP=true; docker compose up -d"; return 0; fi
+  local company
+  company="$(sed -n 's/^ *company_id: *"\{0,1\}\([0-9a-f-]\{36\}\)"\{0,1\}.*/\1/p' "$REPO/config/system.yaml" | head -1)"
+  [ -n "$company" ] || { echo "setup: Paperclip's setup didn't write company_id to config/system.yaml" >&2; return 1; }
+  set_env WORK_COMPANY_ID "$company" || return 1
+  set_env PAPERCLIP_DISABLE_SIGN_UP true || return 1
+  as_user bash -c "cd '$REPO' && docker compose up -d --remove-orphans" || return 1
+  # The board reads its Paperclip key and company at start: both exist only now.
+  as_user bash -c "cd '$REPO' && docker compose up -d --no-deps --force-recreate board" || return 1
+  # Both were just recreated (Paperclip by its sign-up setting): healthy before the setup link, or its first page meets them starting.
+  as_user bash -c "cd '$REPO' && docker compose up -d --no-deps --wait --wait-timeout 300 paperclip board" || return 1
+}
+# The user units a first install needs enabled so the stack comes back after a reboot: the kernel, the computer launcher
+# and run pruning are on, pruning's unit is enabled for its timer, and the boot recovery finishes an apply that died. The
+# normal path runs this in step 8; a failed cloudflare switch's restore runs it too, because it ends the run early and a
+# host reported usable must not come back empty after a reboot. Idempotent; each step `|| return 1` for the reason above.
+enable_units() {
+  as_user systemctl --user enable --now aidenhq-kernel aidenhq-computers prune-docker.timer || return 1
+  as_user systemctl --user enable prune-docker.service || return 1
+  as_user systemctl --user enable aidenhq-apply-recover || return 1
 }
 # A cloudflare switch whose apply fails after the new mode was written (settings.exposure, .env, the firewall) goes back to
 # the one that was working, never staying on the half-switched mode. The mode this checkout last compiled (FW_PREV) is that
@@ -522,16 +556,39 @@ restore_after_failed_switch() { # WHY
       || die "the cloudflare switch failed and the board could not be put back on public (above); fix the cause and run: sudo ops/setup.sh --unattended --exposure public"
     run env AIDENHQ_EXPOSURE=public AIDENHQ_NO_TAILSCALE=1 AIDENHQ_USER="$U" AIDENHQ_CHECKOUT="$REPO" bash "$SRC/ops/vm/setup.sh"
     as_user systemctl --user restart aidenhq-kernel
+    # The company and board a first install makes only once the apply has run: finish them here too, or the board is
+    # reported reachable while it still runs the incomplete first-install config.
+    # Each helper returns 1 on its own failed step (errexit is off in a command whose status is tested), so a `!` here really
+    # stops the restore rather than letting the next step's success report a mode the install did not reach.
+    if ! finish_apply; then
+      die "the cloudflare switch failed and the board was put back on public but its company/board could not be finished (above); fix the cause and run: sudo ops/setup.sh --unattended --exposure public"
+    fi
+    if ! enable_units; then
+      die "the cloudflare switch failed and the board was put back on public but its units could not be started (above); fix the cause and run: sudo ops/setup.sh --unattended --exposure public"
+    fi
     echo; echo "!!! SETUP ENDED ON PUBLIC MODE: the board is at $BOARD_URL (sign-in $ADMIN_URL), as it was before the switch."
     echo "!!! Retry cloudflare once its apply failure is fixed: sudo ops/setup.sh --unattended --exposure cloudflare --domain $again_domain"; echo
     exit 1
   else
     fall_back_local "$1"
-    # A subshell with errexit on: back_to_local's apply is the step that must land, and called with `||` its own failures
-    # would be swallowed.
-    ( set -e; back_to_local ) || die "the cloudflare switch failed and the board could not be put back on local (above); fix the cause and run setup again"
+    # back_to_local returns 1 on its own failed step (errexit is off in a command whose status is tested), so a failed apply
+    # is not masked by the successful kernel restart after it.
+    if ! back_to_local; then
+      die "the cloudflare switch failed and the board could not be put back on local (above); fix the cause and run setup again"
+    fi
+    # As for public: a first install's company and board exist only after an apply, so the local re-apply's are finished
+    # before the board is reported reachable.
+    if ! finish_apply; then
+      die "the cloudflare switch failed and the board was put back on local but its company/board could not be finished (above); fix the cause and run setup again"
+    fi
+    if ! enable_units; then
+      die "the cloudflare switch failed and the board was put back on local but its units could not be started (above); fix the cause and run setup again"
+    fi
     echo; echo "!!! SETUP ENDED ON LOCAL MODE: the board is on this host's loopback; open the SSH tunnel:"
     echo "!!!   $(ssh_tunnel)"
+    # A fresh install has no owner account yet: without a first-run link, the board behind that tunnel cannot be finished.
+    # The link is minted here (the kernel is up on loopback by now); installs that already have an owner skip it.
+    if [ "$UNATTENDED" = 1 ]; then phase link; setup_link; fi
     echo "!!! Retry cloudflare once its apply failure is fixed: sudo ops/setup.sh --unattended --exposure cloudflare --domain $again_domain"; echo
     exit 1
   fi
@@ -984,18 +1041,8 @@ if ! as_user AIDENHQ_PROGRESS_BASE="$(progress_slice SETUP_PHASES apply)" PAPERC
     die "the apply failed (above)${PIN_COMMIT:+; the pin of the instance is back on the release before $AIDENHQ_RELEASE}"
   fi
 fi
-if [ "$DRY" = 1 ]; then echo "  + .env: WORK_COMPANY_ID=<from config/system.yaml>, PAPERCLIP_DISABLE_SIGN_UP=true; docker compose up -d"
-else
-  company="$(sed -n 's/^ *company_id: *"\{0,1\}\([0-9a-f-]\{36\}\)"\{0,1\}.*/\1/p' "$REPO/config/system.yaml" | head -1)"
-  [ -n "$company" ] || die "Paperclip's setup didn't write company_id to config/system.yaml"
-  set_env WORK_COMPANY_ID "$company"
-  set_env PAPERCLIP_DISABLE_SIGN_UP true
-  as_user bash -c "cd '$REPO' && docker compose up -d --remove-orphans"
-  # The board reads its Paperclip key and company at start: both exist only now.
-  as_user bash -c "cd '$REPO' && docker compose up -d --no-deps --force-recreate board"
-  # Both were just recreated (Paperclip by its sign-up setting): healthy before the setup link, or its first page meets them starting.
-  as_user bash -c "cd '$REPO' && docker compose up -d --no-deps --wait --wait-timeout 300 paperclip board"
-fi
+# The company and the board on it exist only now; the same step the failed switch's restore runs.
+finish_apply
 # 8447, the module door (the gate; docs/design/app-doors.md), is the apply's (scripts/host-serve.ts door).
 [ -z "$BOARD_HOST" ] || { run tailscale serve --bg --https=443 http://127.0.0.1:3121; run tailscale serve --bg --https=8446 http://127.0.0.1:3120; }
 # Cloudflare: a host that came from public kept 443 and 8446 open through provisioning; the apply just compiled
@@ -1019,10 +1066,8 @@ say "Kernel, model gateway and run pruning (user units)"
 # fresh host `docker system df` can exceed its cap right after the first builds, the verification fails the unit, and
 # `enable --now` returns nonzero before the remaining setup steps. The timer's Persistent=true runs the unit at once if it
 # is due, and its failure is a UnitFailed alert, not an install failure.
-as_user systemctl --user enable --now aidenhq-kernel aidenhq-computers prune-docker.timer
-as_user systemctl --user enable prune-docker.service
-# aidenhq-apply-recover: at boot, finishes an apply that died mid-run (ops/apply-config.sh --recover).
-as_user systemctl --user enable aidenhq-apply-recover
+# aidenhq-apply-recover (in enable_units) finishes an apply that died mid-run at boot (ops/apply-config.sh --recover).
+enable_units
 [ "${KERNEL_RESTART:-0}" = 0 ] || as_user systemctl --user restart aidenhq-kernel
 # A release install's first update check now, so the kernel's /updates page has its state from the start (it checks hourly after).
 [ "$DRY" = 1 ] || [ -z "${AIDENHQ_RELEASE:-}" ] || as_user AIDENHQ_INSTANCE_DIR="$INST" node "$REPO/kernel/src/updates.ts" check || echo "  (the first update check failed; the kernel's hourly check retries it)"
