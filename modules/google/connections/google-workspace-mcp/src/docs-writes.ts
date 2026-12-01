@@ -36,7 +36,9 @@ export async function docsWrite(g: GoogleClient, o: DocsOp): Promise<Record<stri
     return { id: f.id, title: f.name, url: link("document", f.id) };
   }
   const { id, tab: urlTab } = docIdFrom(o.document);
-  const doc = await g.get<{ documentId: string; tabs?: Parameters<typeof flattenTabs>[0] }>(`${DOCS}/${encodeURIComponent(id)}`, { includeTabsContent: true, fields: "documentId,tabs(tabProperties(tabId,title),childTabs)" });
+  // An insert_section also reads each tab's paragraphs, to check its offset and to bind the write to the revision it was checked against.
+  const fields = o.op === "insert_section" ? "documentId,revisionId,tabs" : "documentId,tabs(tabProperties(tabId,title),childTabs)";
+  const doc = await g.get<{ documentId: string; revisionId?: string; tabs?: Parameters<typeof flattenTabs>[0] }>(`${DOCS}/${encodeURIComponent(id)}`, { includeTabsContent: true, fields });
   const tabs = flattenTabs(doc.tabs);
   const wanted = o.tab_id ?? urlTab;
   // A document with several tabs needs the one to change named; an unknown tab is refused, never replaced by the first.
@@ -46,8 +48,12 @@ export async function docsWrite(g: GoogleClient, o: DocsOp): Promise<Record<stri
   if (!tab) throw new Error(`${byTitle.length > 1 ? `several tabs are titled "${wanted}": use tab_id` : `no tab "${wanted}" in this document`} (docs_read lists the tabs)`);
   const url = `${DOCS}/${encodeURIComponent(id)}:batchUpdate`;
   if (o.op === "insert_section") {
+    const starts = (tab.tab.documentTab?.body?.content ?? []).filter((e) => e.paragraph).map((e) => ({ at: e.startIndex ?? 0, text: (e.paragraph?.elements ?? []).map((x) => x.textRun?.content ?? "").join("").trim() }));
+    if (!starts.some((p) => p.at === o.index)) {
+      throw new Error(`index ${o.index} is not the start of a paragraph in this tab; paragraph starts: ${starts.slice(0, 60).map((p) => `${p.at} "${p.text.slice(0, 30)}"`).join(", ")}`);
+    }
     const { requests, end } = sectionRequests(o.index, o.blocks, tab.id);
-    await g.request("POST", url, {}, { requests });
+    await g.request("POST", url, {}, { requests, ...(doc.revisionId ? { writeControl: { requiredRevisionId: doc.revisionId } } : {}) });
     return { id: doc.documentId, tab_id: tab.id, url: link("document", doc.documentId), inserted_range: { start_index: o.index, end_index: end } };
   }
   const request =
@@ -68,13 +74,18 @@ export function sectionRequests(index: number, blocks: SectionBlock[], tabId: st
   const spans: { start: number; end: number; block: SectionBlock }[] = [];
   let at = index;
   for (const block of blocks) {
-    if (/[\n\t]/.test(block.text)) throw new Error("a block's text is one line with no tabs: use one block per paragraph");
+    // Docs strips \r and private-use characters on insert, which would shift every later range.
+    if (/[\n\r\t\uE000-\uF8FF]/.test(block.text)) throw new Error("a block's text is one line with no tabs: use one block per paragraph");
     spans.push({ start: at, end: at + block.text.length + 1, block });
     at += block.text.length + 1;
   }
   const requests: unknown[] = [{ insertText: { location: { index, tabId }, text: blocks.map((b) => `${b.text}\n`).join("") } }];
-  for (const s of spans) requests.push({ updateParagraphStyle: { range: range(s.start, s.end), paragraphStyle: { namedStyleType: s.block.namedStyle ?? "NORMAL" }, fields: "namedStyleType" } });
+  // A deleted bullet leaves its nesting as indentation, so the plain paragraphs' indent is reset after it.
   for (const s of spans) if (!s.block.bullet) requests.push({ deleteParagraphBullets: { range: range(s.start, s.end) } });
+  for (const s of spans) {
+    const flat = s.block.bullet ? {} : { indentStart: { unit: "PT" }, indentFirstLine: { unit: "PT" } };
+    requests.push({ updateParagraphStyle: { range: range(s.start, s.end), paragraphStyle: { namedStyleType: s.block.namedStyle ?? "NORMAL", ...flat }, fields: s.block.bullet ? "namedStyleType" : "namedStyleType,indentStart,indentFirstLine" } });
+  }
   // Consecutive bullets form one list.
   for (let i = 0; i < spans.length; i++) {
     if (!spans[i]!.block.bullet) continue;

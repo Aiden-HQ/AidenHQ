@@ -825,7 +825,7 @@ function attachments(part: GmailPart | undefined): string[] {
 interface DocsTextRun { content?: string }
 interface DocsElement { textRun?: DocsTextRun }
 interface DocsParagraph { elements?: DocsElement[]; paragraphStyle?: { namedStyleType?: string }; bullet?: { nestingLevel?: number } }
-interface DocsStructural { paragraph?: DocsParagraph; table?: { tableRows?: { tableCells?: { content?: DocsStructural[] }[] }[] } }
+interface DocsStructural { startIndex?: number; paragraph?: DocsParagraph; table?: { tableRows?: { tableCells?: { content?: DocsStructural[] }[] }[] } }
 interface DocsTab { tabProperties?: { tabId?: string; title?: string }; documentTab?: { body?: { content?: DocsStructural[] } }; childTabs?: DocsTab[] }
 
 function paragraphText(p: DocsParagraph): string {

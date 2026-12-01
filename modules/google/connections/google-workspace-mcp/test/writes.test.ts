@@ -257,20 +257,29 @@ describe("Docs, Sheets and Slides writes", () => {
     expect(await ws.docsWrite({ op: "replace_text", document: "D1", find: "old", replacement: "new" })).toMatchObject({ occurrences_changed: 3, tab_id: "t.0" });
     expect(g.calls.at(-1)!.body).toEqual({ requests: [{ replaceAllText: { containsText: { text: "old", matchCase: true }, replaceText: "new", tabsCriteria: { tabIds: ["t.0"] } } }] });
 
-    await ws.docsWrite({ op: "insert_section", document: "D1", index: 5, blocks: [{ text: "Hi", namedStyle: "HEADING_2" }, { text: "" , bullet: true }, { text: "b", bullet: true }, { text: "end" }] });
-    expect(g.calls.at(-1)!.body).toEqual({
+    const flat = { indentStart: { unit: "PT" }, indentFirstLine: { unit: "PT" } };
+    const style = (startIndex: number, endIndex: number, namedStyleType: string, bullet = false) => ({ updateParagraphStyle: { range: { startIndex, endIndex, tabId: "t.0" }, paragraphStyle: { namedStyleType, ...(bullet ? {} : flat) }, fields: bullet ? "namedStyleType" : "namedStyleType,indentStart,indentFirstLine" } });
+    const unbullet = (startIndex: number, endIndex: number) => ({ deleteParagraphBullets: { range: { startIndex, endIndex, tabId: "t.0" } } });
+    const withBody = { documentId: "D1", revisionId: "R1", tabs: [{ tabProperties: { tabId: "t.0", title: "Tab 1" }, documentTab: { body: { content: [{ startIndex: 1, paragraph: { elements: [{ textRun: { content: "Top\n" } }] } }, { startIndex: 5, paragraph: { elements: [{ textRun: { content: "Next\n" } }] } }] } } }] };
+    const g2 = google({ "GET /v1/documents/D1": withBody, "POST /v1/documents/D1:batchUpdate": { replies: [{}] } });
+    const ws2 = new MultiWorkspace(creds(), "primary", g2.impl);
+    const out = await ws2.docsWrite({ op: "insert_section", document: "D1", index: 5, blocks: [{ text: "Hi", namedStyle: "HEADING_2" }, { text: "", bullet: true }, { text: "b", bullet: true }, { text: "end" }] });
+    expect(out).toMatchObject({ inserted_range: { start_index: 5, end_index: 15 } });
+    expect(g2.calls.at(-1)!.body).toEqual({
       requests: [
         { insertText: { location: { index: 5, tabId: "t.0" }, text: "Hi\n\nb\nend\n" } },
-        { updateParagraphStyle: { range: { startIndex: 5, endIndex: 8, tabId: "t.0" }, paragraphStyle: { namedStyleType: "HEADING_2" }, fields: "namedStyleType" } },
-        { updateParagraphStyle: { range: { startIndex: 8, endIndex: 9, tabId: "t.0" }, paragraphStyle: { namedStyleType: "NORMAL" }, fields: "namedStyleType" } },
-        { updateParagraphStyle: { range: { startIndex: 9, endIndex: 11, tabId: "t.0" }, paragraphStyle: { namedStyleType: "NORMAL" }, fields: "namedStyleType" } },
-        { updateParagraphStyle: { range: { startIndex: 11, endIndex: 15, tabId: "t.0" }, paragraphStyle: { namedStyleType: "NORMAL" }, fields: "namedStyleType" } },
-        { deleteParagraphBullets: { range: { startIndex: 5, endIndex: 8, tabId: "t.0" } } },
-        { deleteParagraphBullets: { range: { startIndex: 11, endIndex: 15, tabId: "t.0" } } },
+        unbullet(5, 8),
+        unbullet(11, 15),
+        style(5, 8, "HEADING_2"),
+        style(8, 9, "NORMAL", true),
+        style(9, 11, "NORMAL", true),
+        style(11, 15, "NORMAL"),
         { createParagraphBullets: { range: { startIndex: 8, endIndex: 11, tabId: "t.0" }, bulletPreset: "BULLET_DISC_CIRCLE_SQUARE" } },
       ],
+      writeControl: { requiredRevisionId: "R1" },
     });
-    await expect(ws.docsWrite({ op: "insert_section", document: "D1", index: 1, blocks: [{ text: "a\nb" }] })).rejects.toThrow(/one line/);
+    await expect(ws2.docsWrite({ op: "insert_section", document: "D1", index: 3, blocks: [{ text: "x" }] })).rejects.toThrow(/not the start of a paragraph.*5 "Next"/);
+    await expect(ws2.docsWrite({ op: "insert_section", document: "D1", index: 1, blocks: [{ text: "a\nb" }] })).rejects.toThrow(/one line/);
 
     await expect(ws.docsWrite({ op: "append", document: "D2", text: "x" })).rejects.toThrow(/2 tabs: pass tab_id/);
     await expect(ws.docsWrite({ op: "append", document: "D2", text: "x", tab_id: "nope" })).rejects.toThrow(/no tab "nope"/);
