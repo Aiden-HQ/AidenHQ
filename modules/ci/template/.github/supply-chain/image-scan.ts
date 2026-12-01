@@ -10,14 +10,14 @@
 // in one base image, for files a Dockerfile replaces or never copies out, only while every Dockerfile using that image
 // still meets the exception's condition; or one accepted advisory with no fixed release in one image, until it expires.
 // Accepted risks (.github/image-scan-accepted.yaml, read from the base commit, approved by the PR's review): one finding in one
-// image pinned by digest that no newer upstream release of that image fixes yet, for at most 14 days; an expired entry fails the scan
-// until the Maintainer renews it (after checking no release fixes it) or drops it.
+// image pinned by digest that no newer upstream release of that image fixes yet, for at most 14 days; an expired entry stops
+// suppressing its finding and is reported as one until the Maintainer renews it (after checking no release fixes it) or drops it.
 // No dependencies, Node 22+; a byte-identical copy is in the app CI template.
 //   node image-scan.ts [--exceptions <file>] [--accepted <file>] [--advisory] [--local <name>=<Dockerfile>]... [--context <Dockerfile>:<name>=<dir>]... [--service-image <ref>]... -- <Dockerfile>...
 //     (options only before --; everything after it is a path, even one that starts with -)
 //     (grype on PATH; GRYPE_DB_CACHE_DIR)
-// --advisory: a completed scan's findings are annotations only and exit 0; a scan that did not run (grype missing, a bad
-// database, a pull failure, any exit but 0/2), an expired accepted risk or a malformed exceptions/accepted file still
+// --advisory: a completed scan's findings (an expired accepted risk among them) are annotations only and exit 0; a scan that
+// did not run (grype missing, a bad database, a pull failure, any exit but 0/2) or a malformed exceptions/accepted file still
 // exits non-zero, as it does without the flag (the default, and what app repos use, fails on findings too).
 // --local: an image this repository builds itself, named by a FROM (e.g. an ARG default): scanned through its own
 // Dockerfile, never pulled from a registry under the same name.
@@ -212,7 +212,7 @@ const PINNED = new RegExp(`^${REPO}(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha25
 /**
  * Accepted risks, one flow-style line each, every other line a comment, blank or `accepted:`:
  * `- { id: GO-2026-6888, image: grafana/grafana:13.3.0, expires: 2026-11-30, reason: "…" }`. Returns the entries in
- * force and the expired ones (which fail the scan: the Maintainer renews or drops them).
+ * force and the expired ones (reported as findings: the Maintainer renews or drops them).
  */
 export function readAccepted(text: string, now = Date.now()): { entries: Accepted[]; expired: Accepted[] } {
   const entries: Accepted[] = [], expired: Accepted[] = [];
@@ -378,9 +378,10 @@ export function main(argv: string[]): number {
     return 1;
   }
   // A completed scan that found something (`findings`) and a scan that never ran (`failed`) are kept apart: --advisory lets
-  // findings through with exit 0, but a scan that did not run is a cannot-run failure in both modes.
+  // findings through with exit 0, but a scan that did not run is a cannot-run failure in both modes. An expired acceptance no
+  // longer suppresses its finding and is reported like one: it is bookkeeping, not a scan that couldn't run.
   let findings = false, failed = false, n = 0;
-  for (const e of accepted.expired) { console.log(`::error::accepted risk ${e.id} in ${e.image} expired on ${e.expires} (.github/image-scan-accepted.yaml): renew it (after checking no release fixes it) or drop it`); failed = true; }
+  for (const e of accepted.expired) { console.log(`::error::accepted risk ${e.id} in ${e.image} expired on ${e.expires} (.github/image-scan-accepted.yaml): renew it (after checking no release fixes it) or drop it`); findings = true; }
   const scan = (label: string, target: string, { ignore = [], vulnerabilities = [], risks = [] }: { ignore?: string[]; vulnerabilities?: string[]; risks?: string[] }, ...extra: string[]) => {
     const config = join(cwd, `grype-${++n}.yaml`);
     writeFileSync(config, JSON.stringify({ ignore: [...ignore.map((path) => ({ package: { location: path } })), ...[...vulnerabilities, ...risks].map((vulnerability) => ({ vulnerability }))] }) + "\n");
