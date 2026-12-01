@@ -20,7 +20,8 @@ export function readDoor(gateFile: string | undefined): Door | undefined {
   }
 }
 
-export const doorHost = (door: Door, app: string) => `${app}.${door.base}`;
+/** <app>.<base>, or the base with `{app}` in it (hosted: one label per app under the platform's domain). */
+export const doorHost = (door: Door, app: string) => (door.base.includes("{app}") ? door.base.replace("{app}", app) : `${app}.${door.base}`);
 export const doorUrl = (door: Door, app: string) => `${door.scheme}://${doorHost(door, app)}${door.port ? `:${door.port}` : ""}`;
 
 /** A public door's IPv4, from its sslip.io base (203-0-113-7.sslip.io → 203.0.113.7); undefined for any other base. */

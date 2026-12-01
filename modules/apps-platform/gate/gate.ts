@@ -56,12 +56,21 @@ export type VerifiedEmail = Brand<string, "VerifiedEmail">;
 export type IdentityToken = Brand<string, "IdentityToken">;
 
 /** A shared app's host in the compiled config. */
-export interface HostSite { app: string; port: number; aud?: string; default_role?: string; door?: true; origin?: string }
+/** `host`: the upstream's address when it isn't this host's loopback (hosted: the app's or module service's Service). */
+export interface HostSite { app: string; port: number; host?: string; aud?: string; default_role?: string; door?: true; origin?: string }
 /** The site a request is for: a shared app's host, a preview of one (`parent`: the live app), or a door (`door`). */
 export type Site = HostSite & { parent?: string; door?: true };
 /** config/gate.json, as scripts/edge.ts compiles it (my_apps, auth_url and hosts are always written). */
 export interface GateConfig {
   port: number;
+  /** The listener's address (hosted: 0.0.0.0, the instance's one ingress target). Absent: 127.0.0.1. */
+  address?: string;
+  /**
+   * Hosted (exposure gateway): the instance's own host, passed through unchanged (its own sign-in is the kernel's and the
+   * board's): a path under `kernel_paths`, or `/auth/handoff` with `to` (the kernel's half of the board handoff), goes to the
+   * kernel's admin listener, everything else to the board.
+   */
+  instance?: { host: string; kernel: string; board: string; kernel_paths: string[] };
   login?: string;
   issuer?: string;
   certs_url?: string;
@@ -79,7 +88,7 @@ export interface GateConfig {
   my_apps?: { host: string; aud?: string };
   /** How browsers name this gate's hosts: the scheme and, unless the default, the port. Absent: https. */
   origin?: { scheme: "http" | "https"; port?: number };
-  /** Doors: every exposed app at <app>.<base>, its port from apps-mcp's `file`. */
+  /** Doors: every exposed app at <app>.<base> (or `base` with `{app}` in it), its port (or `host:port`) from apps-mcp's `file`. */
   doors?: { base: string; file: string };
   /** settings.edge.test_user (scripts/edge.ts): the one non-owner account an allowlisted agent may sign in as, for these apps. */
   test_user?: { email: string; apps: string[] };
@@ -443,8 +452,10 @@ export function doorSites(): (cfg: GateConfig, host: string) => Site | undefined
   let text: string | undefined, map: Record<string, unknown> = {};
   return (cfg, host) => {
     const d = cfg.doors;
-    if (!d || !host.endsWith(`.${d.base}`)) return undefined;
-    const app = host.slice(0, -d.base.length - 1);
+    if (!d) return undefined;
+    const [pre, post] = d.base.includes("{app}") ? d.base.split("{app}") as [string, string] : ["", `.${d.base}`];
+    if (!host.startsWith(pre) || !host.endsWith(post) || host.length <= pre.length + post.length) return undefined;
+    const app = host.slice(pre.length, host.length - post.length);
     if (!DOOR_NAME.test(app)) return undefined;
     let t: string;
     try { t = readFileSync(d.file, "utf8"); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") t = "{}"; else throw e; }
@@ -454,12 +465,15 @@ export function doorSites(): (cfg: GateConfig, host: string) => Site | undefined
       map = next;
       text = t;
     }
-    const port = (Object.hasOwn(map, app) ? map[app] : undefined) as number; // checked next
-    if (!Number.isInteger(port) || port < 1024 || port > 65535 || PLATFORM_PORTS.has(port)) return undefined;
+    const v = Object.hasOwn(map, app) ? map[app] : undefined;
+    // Hosted, apps-mcp names the app's own Service (app-<name>-…): never another address.
+    const m = typeof v === "string" ? /^(app-[a-z0-9-]{1,60}):(\d{1,5})$/.exec(v) : undefined;
+    const port = m ? Number(m[2]) : (v as number); // checked next
+    if (!Number.isInteger(port) || port < 1 || port > 65535 || (!m && (port < 1024 || PLATFORM_PORTS.has(port)))) return undefined;
     // A name a compiled host already serves (the module door's service, e.g. primer) is never an app door's: its token would be
     // good at that service.
     if (Object.values(cfg.hosts ?? {}).some((h) => h.app === app)) return undefined;
-    return { app, port, door: true };
+    return { app, port, door: true, ...(m ? { host: m[1]! } : {}) };
   };
 }
 
@@ -918,6 +932,28 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
     }
   }
 
+  /** Hosted: the instance's own host, to the kernel's admin listener or the board as it is (GateConfig.instance). */
+  const instance = (req: IncomingMessage, res: ServerResponse, i: NonNullable<GateConfig["instance"]>) => {
+    const url = new URL(String(req.url ?? "/"), "http://x");
+    const under = (p: string) => url.pathname === p || url.pathname.startsWith(p.endsWith("/") ? p : `${p}/`);
+    const toKernel = i.kernel_paths.some(under) || (url.pathname === "/auth/handoff" && url.searchParams.has("to"));
+    const u = new URL(toKernel ? i.kernel : i.board);
+    const headers = { ...req.headers };
+    for (const k of [...HOP, ...Object.keys(headers).filter((h) => h.startsWith("x-aidenhq-"))]) delete headers[k];
+    const up = httpRequest({ host: u.hostname, port: Number(u.port) || 80, method: req.method, path: req.url, headers });
+    up.on("response", (r) => {
+      const h = { ...r.headers };
+      for (const k of HOP) delete h[k];
+      res.writeHead(r.statusCode ?? 502, r.statusMessage, h);
+      res.flushHeaders(); // SSE
+      r.pipe(res);
+      r.on("close", () => r.complete || res.destroy());
+    });
+    up.on("error", () => (res.headersSent ? res.destroy() : res.writeHead(502, { "content-type": "text/plain" }).end("bad gateway\n")));
+    res.on("close", () => up.destroy());
+    req.pipe(up);
+  };
+
   const serve = async (req: IncomingMessage, res: ServerResponse) => {
     // Caddy's on-demand TLS asks here (on loopback) before ordering a certificate: only for a door that serves an app.
     const cfg0 = config();
@@ -926,6 +962,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
       try { ok = !!doorOf(cfg0, (new URL(`http://gate${req.url}`).searchParams.get("domain") ?? "").toLowerCase()); } catch {}
       return plain(res, ok ? 200 : 404, ok ? "ok" : "not found");
     }
+    if (cfg0.instance && hostOf(req) === cfg0.instance.host) return instance(req, res, cfg0.instance);
     const a = await authorize(req, { upgrade: false });
     const cfg = config(); // read again after the sign-in checks and kept for this response: the callbacks below never read it
     if (a.go) return go(req, res, a.query);
@@ -944,7 +981,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
     if (a.auth) {
       const u = new URL(cfg.auth_url);
       target = { host: u.hostname, port: Number(u.port) || 80, headers: authHeaders(req, boardSecret(cfg), fromTunnel) };
-    } else if (a.site) target = { host: "127.0.0.1", port: a.site.port, headers: upstreamHeaders(req, a.token, { strip: cfg.identity?.header, proto: cfg.origin?.scheme }) };
+    } else if (a.site) target = { host: a.site.host ?? "127.0.0.1", port: a.site.port, headers: upstreamHeaders(req, a.token, { strip: cfg.identity?.header, proto: cfg.origin?.scheme }) };
     else return void res.writeHead(a.status, { "content-type": "text/plain", ...(a.location ? { location: a.location, "cache-control": "no-store" } : {}), ...(a.cookie ? { "set-cookie": a.cookie } : {}) }).end(`${a.msg}\n`);
     const up = httpRequest({ ...target, method: req.method, path: a.auth ? a.path : req.url });
     up.on("response", (r) => {
@@ -997,7 +1034,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
       return void socket.end(`HTTP/1.1 ${r.status} ${({ 400: "Bad Request", 401: "Unauthorized", 404: "Not Found", 503: "Service Unavailable" } as Record<number, string>)[r.status] ?? "Forbidden"}\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: ${r.msg.length + 1}\r\n\r\n${r.msg}\n`);
     }
     const cfg = config(); // read again after the sign-in checks and kept for this upgrade: the callbacks below never read it
-    const up = httpRequest({ host: "127.0.0.1", port: a.site.port, method: req.method, path: req.url, headers: upstreamHeaders(req, a.token!, { upgrade: true, strip: cfg.identity?.header, proto: cfg.origin?.scheme }) });
+    const up = httpRequest({ host: a.site.host ?? "127.0.0.1", port: a.site.port, method: req.method, path: req.url, headers: upstreamHeaders(req, a.token!, { upgrade: true, strip: cfg.identity?.header, proto: cfg.origin?.scheme }) });
     const raw = (cur: GateConfig, status: number | undefined, message: string | undefined, rawHeaders: string[]) => {
       let s = `HTTP/1.1 ${status} ${message}\r\n`;
       for (let i = 0; i < rawHeaders.length; i += 2) {

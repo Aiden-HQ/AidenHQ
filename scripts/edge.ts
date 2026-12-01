@@ -48,6 +48,10 @@ export function edgeConfig(settings: Obj, instanceApps: Obj[], moduleApps: Obj[]
     const t = (a.connects ?? []).find((c: string) => shared.some((x: Obj) => x.name === c));
     if (t) fail(`app ${a.name} connects to ${t}, a shared app: shared apps are reached only through the gate`);
   }
+  if (settings.exposure === "gateway") {
+    if (shared.length) fail(`app ${shared[0]!.name} has share.host, which exposure gateway doesn't serve: its door is AIDENHQ_APPS_HOST's`);
+    return gatewayConfig(settings, door, instanceApps.filter((a) => a.service && !a.share?.host));
+  }
   const edge = settings.edge;
   const portal = portalHosts(settings);
   const domain = domainOf(settings);
@@ -241,7 +245,38 @@ function domainOf(settings: Obj): string | undefined {
   return d;
 }
 
-interface Door { publicIp?: string; adminUrl?: string; boardUrl?: string }
+interface Door { publicIp?: string; adminUrl?: string; boardUrl?: string; appsHost?: string }
+
+/**
+ * The kernel admin listener's paths (kernel/src/admin.ts ROUTES, minus `/` and `/approvals`, which only redirect to the board)
+ * plus the platform's ops routes: on a hosted instance's one host, these go to the kernel and the rest to the board.
+ */
+export const KERNEL_PATHS = ["/healthz", "/readyz", "/setup", "/auth/sign-in", "/auth/oidc", "/auth/totp", "/auth/set-password", "/auth/enrol", "/auth/password", "/auth/sign-out", "/owner", "/updates", "/.well-known/oauth-authorization-server", "/oauth2", "/oauth", "/v1/ops"];
+export const GATEWAY_PORT = 8080;
+
+/**
+ * exposure gateway (hosted, docs/design/hosted.md): the gate is the instance's one ingress target, on 0.0.0.0:8080 in its own
+ * pod. The instance's host (AIDENHQ_ADMIN_URL's) passes through to the kernel's admin listener and the board; apps and
+ * module doors open at AIDENHQ_APPS_HOST (one host per app, `{app}` in it) to signed-in admins, as local doors do. No
+ * service is compiled for it: the chart runs the gate.
+ */
+function gatewayConfig(settings: Obj, { adminUrl, appsHost }: Door, moduleDoors: Obj[]) {
+  if (settings.edge) fail("settings.edge isn't used with exposure gateway: the platform's ingress is the instance's door");
+  const host = (() => { try { return new URL(String(adminUrl)).hostname; } catch { return fail("exposure gateway needs AIDENHQ_ADMIN_URL, the instance's https address (the chart sets it)"); } })();
+  if (appsHost !== undefined && appsHost !== "" && !/^[a-z0-9.-]*\{app\}[a-z0-9.-]*\.[a-z]{2,63}$/.test(appsHost)) fail("AIDENHQ_APPS_HOST must be a lowercase host name with {app} in it");
+  const hosts: Obj = {}, urls: Obj = {};
+  for (const a of appsHost ? moduleDoors : []) {
+    const h = appsHost!.replace("{app}", a.name);
+    hosts[h] = { app: a.name, port: a.port, host: a.service, door: true, origin: `https://${h}` };
+    urls[a.service] = `https://${h}`;
+  }
+  const gate: Obj = {
+    port: GATEWAY_PORT, address: "0.0.0.0", login: "password", auth_url: "http://kernel:3129", auth_secret_file: AUTH_SECRET_FILE, accounts_file: ACCOUNTS_FILE, identity_key_file: IDENTITY_KEY_FILE,
+    hosts, signin: `https://${host}`, instance: { host, kernel: "http://kernel:3120", board: "http://board:3121", kernel_paths: KERNEL_PATHS },
+    ...(appsHost ? { doors: { base: appsHost, file: DOORS_FILE } } : {}),
+  };
+  return { gate, cloudflared: null, compose: { services: {}, secrets: {} }, urls };
+}
 
 /** Doors without `edge`, or null: `local` <app>.localhost:<GATE_PORT> over http, `public` <app>.<ip-with-dashes>.sslip.io through Caddy, plus the module door. Sign-in is the admin listener's, never the gate's. */
 function doorConfig(exposure: unknown, { publicIp, adminUrl, boardUrl }: Door = {}, moduleDoors: Obj[] = []) {
@@ -257,7 +292,6 @@ function doorConfig(exposure: unknown, { publicIp, adminUrl, boardUrl }: Door = 
     signin = adminUrl || `https://${publicIp}:8446`;
   } else if ((exposure ?? "tailscale") === "tailscale" && /^https:\/\//.test(boardUrl ?? "") && adminUrl) signin = adminUrl;
   else return null;
-  if (moduleDoors.length > 1) fail(`modules ${moduleDoors.map((a) => a.name).join(", ")} each share a service with no host: the module door serves one (give the others a host)`);
   const hosts: Obj = {}, urls: Obj = {};
   for (const a of moduleDoors) {
     // The board's host name (cookies ignore ports; the gate keeps its session apart).

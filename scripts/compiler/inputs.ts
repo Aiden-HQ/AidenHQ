@@ -25,5 +25,5 @@ export function loadInputs(repo: string, env = hostEnv(repo)) {
   // The bundle last compiled and what it added (modules.ts); the first compile after an upgrade learns the previous bundle from AIDENHQ_OLD_BUNDLE (a JSON list).
   let bundleState: Obj | undefined; try { bundleState = JSON.parse(readFileSync(join(repo, "data", "bundle-state.json"), "utf8")); } catch {}
   let oldBundle: Obj | undefined; try { oldBundle = JSON.parse(env("AIDENHQ_OLD_BUNDLE") || "null") ?? undefined; } catch {}
-  return { revision, instanceRevision, bundleState, oldBundle, door: { publicIp: env("AIDENHQ_PUBLIC_IP"), adminUrl: env("AIDENHQ_ADMIN_URL"), boardUrl: env("BOARD_LAN_URL") } };
+  return { revision, instanceRevision, bundleState, oldBundle, door: { publicIp: env("AIDENHQ_PUBLIC_IP"), adminUrl: env("AIDENHQ_ADMIN_URL"), boardUrl: env("BOARD_LAN_URL"), appsHost: env("AIDENHQ_APPS_HOST") } };
 }

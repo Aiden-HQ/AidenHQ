@@ -10,7 +10,7 @@ import { createTestListenerReconciler } from "./test-listener.ts";
 // The compiled config: re-read on every change, with a mid-write read tolerated for a moment (config-reader.ts). A config the
 // gate can't read at all refuses the request (gate.ts's own 503), never serves a stale access policy.
 const config = createConfigReader(process.env.GATE_CONFIG ?? "/config/gate.json");
-const { port, front, socket } = config();
+const { port, address, front, socket } = config();
 /**
  * The test-user canary's listener (test-listener.ts): bound exactly while the compile wrote both settings.edge.test_user and
  * its address. `config()` re-reads the file on every change, so a settings-only apply that turns the test user on (or off)
@@ -19,7 +19,7 @@ const { port, front, socket } = config();
 const testListener = createTestListenerReconciler({ config });
 testListener.reconcile();
 setInterval(() => testListener.reconcile(), 5000).unref();
-createGate({ config }).listen(port, "127.0.0.1", () => console.log(JSON.stringify({ msg: "gate listening", port })));
+createGate({ config }).listen(port, address ?? "127.0.0.1", () => console.log(JSON.stringify({ msg: "gate listening", port })));
 if (front) createGate({ config }).listen(front.port, front.address, () => console.log(JSON.stringify({ msg: "gate listening (front)", address: front.address, port: front.port })));
 if (socket) {
   rmSync(socket, { force: true }); // a stale socket from the last run
