@@ -21,8 +21,9 @@ secrets:
   staticKeys: [oidc_client_secret, gateway_key, ops_key, metrics_token, slack_client_id, slack_client_secret, slack_signing_secret, primer_token]
   # Created empty here and never reset by an upgrade; the kernel owns its keys.
   runtime: aidenhq-runtime
-  # Each module's connector state Secret (aidenhq-state-<module>), pre-created empty for the kernel's writes (a follow-up).
-  stateModules: []
+  # Each module's connector state Secret (aidenhq-state-<module>), pre-created empty for the kernel's writes: every module that
+  # declares `secrets.state` (the built-in connectors). A module added to the bundle that saves state through the kernel is added here.
+  stateModules: [clickhouse, github, google, grafana, hubspot, jira, primer, slack]
 # true: the kernel starts paused (AIDENHQ_PAUSED); the core keeps running.
 paused: false
 jobs:

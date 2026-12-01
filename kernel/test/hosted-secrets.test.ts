@@ -66,14 +66,16 @@ test("a board paste is written through to the runtime Secret before the vault vi
 
 test("a pause's start can wait for the pods to be ready", async () => {
   const ready: Record<string, number> = { "slack-live": 0 };
+  let reads = 0;
   const calls: string[] = [];
   const kube = {
     async request(method: string, path: string, body?: any) {
       calls.push(`${method} ${path.split("/").pop()}`);
       if (method === "PATCH") { ready["slack-live"] = body.spec.replicas; return { status: 200, json: {} }; }
-      return { status: 200, json: { status: { readyReplicas: ready["slack-live"] } } };
+      // The controller has not seen the scale-up on the first read (generation 2, observed 1, the old pod still ready), and has on the second.
+      return { status: 200, json: { metadata: { generation: 2 }, status: reads++ === 0 ? { observedGeneration: 1, readyReplicas: 1 } : { observedGeneration: 2, readyReplicas: ready["slack-live"] } } };
     },
   } as unknown as Kube;
-  await kubeRuntime({ kube, namespace: "ns", waitMs: 100 }).startWorkloads([{ kind: "deployment", name: "slack-live", replicas: 1 }], { ready: true });
-  assert.deepEqual(calls, ["PATCH slack-live", "GET slack-live"]);
+  await kubeRuntime({ kube, namespace: "ns", waitMs: 5_000 }).startWorkloads([{ kind: "deployment", name: "slack-live", replicas: 1 }], { ready: true });
+  assert.deepEqual(calls, ["PATCH slack-live", "GET slack-live", "GET slack-live"]);
 });

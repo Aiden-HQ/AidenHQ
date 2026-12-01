@@ -8,7 +8,7 @@
 //   POST /v1/ops/resume {agent?}   undoes exactly what that pause recorded: a hold or routine someone else made stays theirs.
 //   POST /v1/ops/revoke-all        offboarding: persisted `offboarded` (implies the pause; nothing signs in or calls the gateway
 //                                  again), every board session and MCP grant ends, every connection's own disconnect is called
-//                                  (workloads an earlier pause scaled to 0 are started for it, then stopped again);
+//                                  (the services a pause scaled to 0 that those disconnects need are started for it, then stopped again);
 //                                  answers each step, and lists the modules with no disconnect (their vendor-side revoke is the
 //                                  platform's runbook). Re-runnable.
 //   GET  /v1/ops/agents            per agent: status, running jobs, today's jobs and errors, spend: counts and dollars, no task text.
@@ -22,7 +22,7 @@ import type { Api } from "./channels.ts";
 import { opsEvent } from "./ops-events.ts";
 
 /** A workload pause changed, so a resume restores exactly it. */
-export type Workload = { kind: "deployment" | "cronjob"; name: string; replicas?: number };
+export type Workload = { kind: "deployment" | "cronjob"; name: string; replicas?: number; /** The module it belongs to (its label), so an offboarding starts only the services of a connection still to disconnect. */ module?: string };
 /** Where the platform's pause reaches the runtime. Self-hosted compose has no module workloads to scale (its pause is jobs, routines and admission); the Kubernetes runtime scales Deployments and suspends CronJobs. */
 export interface RuntimeOps {
   /** Scales every kernel-owned module and app Deployment to 0 and suspends their CronJobs; returns what it changed (nothing already at 0). Idempotent. */
@@ -184,7 +184,7 @@ export function createOps(d: {
     for (const j of d.live()) d.stop(j);
     await step("sessions_and_grants", () => { if (d.accounts) d.accounts.revokeEverything(); });
     const without: string[] = [];
-    if (scaledDown()) await step("connectors_started", reachConnectors);
+    if (neededNow().length) await step("connectors_started", reachConnectors);
     for (const m of d.signins()) await step(`disconnect:${m}`, () => disconnect(m, without));
     const pending = Object.entries(steps).some(([k, v]) => k.startsWith("disconnect:") && v !== "ok");
     await step("pause", () => pauseInstance(!pending));
@@ -193,9 +193,14 @@ export function createOps(d: {
   }
 
   /** A pause scaled the services to 0, and a stopped connection service cannot revoke its vendor sign-in: while any disconnect is still to do, the paused workloads are started (and awaited), then `pauseInstance` stops them again. */
-  const scaledDown = () => Boolean(record()?.workloads.length) && d.signins().some((m) => !disconnected()[m]);
+  /** The paused services of the modules whose disconnect is still to do (never an unrelated module's, a CronJob or an app). */
+  const neededNow = () => {
+    const pending = d.signins().filter((m) => !disconnected()[m]);
+    return (record()?.workloads ?? []).filter((w) => w.kind === "deployment" && w.module !== undefined && pending.includes(w.module));
+  };
   async function reachConnectors() {
-    if (scaledDown()) await d.runtime.startWorkloads(record()!.workloads, { ready: true });
+    const need = neededNow();
+    if (need.length) await d.runtime.startWorkloads(need, { ready: true });
   }
 
   /** One connection's disconnect, remembered once done (or once it has none), so a restart finishes only the rest. */

@@ -38,8 +38,13 @@ function files(dir: string): string[] {
   return out;
 }
 
+/** One Secret write or bulk sync at a time in this process: a sync that read a Secret between a write-through's patch and its vault write would put the old value back. */
+let chain: Promise<unknown> = Promise.resolve();
+const serial = <T>(f: () => Promise<T>): Promise<T> => { const p = chain.then(f, f); chain = p.catch(() => {}); return p; };
+
 /** The vault folder's non-static files into the runtime Secret (only changed keys), awaited; how many changed. */
-export async function syncRuntime({ kube, namespace, name, dir, staticKeys }: { kube: Kube; namespace: string; name: string; dir: string; staticKeys: string[] }) {
+export const syncRuntime = (o: Parameters<typeof syncRuntimeNow>[0]) => serial(() => syncRuntimeNow(o));
+async function syncRuntimeNow({ kube, namespace, name, dir, staticKeys }: { kube: Kube; namespace: string; name: string; dir: string; staticKeys: string[] }) {
   const path = `/api/v1/namespaces/${namespace}/secrets/${name}`;
   const cur = await kube.request<{ data?: Record<string, string> }>("GET", path);
   if (cur.status !== 200) throw new Error(`reading Secret ${name}: ${cur.status}`);
@@ -93,9 +98,11 @@ export function kubeSecretStore({ kube, namespace, runtimeSecret, staticKeys, se
     async saveSecret(name, text) {
       // A key the static Secret (ESO's) holds is not this one's to write; the vault view keeps it as before.
       if (staticKeys.includes(name) || !KEY.test(keyOf(name))) return vault.saveSecret(name, text);
-      const version = await patchKey({ kube, namespace, secret: runtimeSecret, key: keyOf(name), text });
-      await vault.saveSecret(name, text);
-      return { version };
+      return serial(async () => {
+        const version = await patchKey({ kube, namespace, secret: runtimeSecret, key: keyOf(name), text });
+        await vault.saveSecret(name, text);
+        return { version };
+      });
     },
     async saveState(module, name, text) {
       const version = await patchKey({ kube, namespace, secret: stateSecretName(module), key: name, text });

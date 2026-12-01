@@ -38,7 +38,7 @@ function rig(o: { db?: DatabaseSync; key?: string; live?: string[]; accounts?: {
   const stopped: string[] = [], scaled: string[] = [];
   const live = o.live ?? ["j-1", "j-2"];
   const runtime: RuntimeOps = {
-    stopWorkloads: async (): Promise<Workload[]> => { scaled.push("stop"); return [{ kind: "deployment", name: "slack-live", replicas: 1 }, { kind: "cronjob", name: "digest" }]; },
+    stopWorkloads: async (): Promise<Workload[]> => { scaled.push("stop"); return [{ kind: "deployment", name: "slack-live", replicas: 1, module: "google" }, { kind: "deployment", name: "other-svc", replicas: 1, module: "grafana" }, { kind: "cronjob", name: "digest" }]; },
     startWorkloads: async (w, opts) => void scaled.push(`start${opts?.ready ? " ready" : ""} ${w.map((x) => `${x.kind}:${x.name}:${x.replicas ?? "-"}`).join(",")}`),
   };
   const ops = createOps({
@@ -96,20 +96,20 @@ test("an instance pause stops the jobs, the routines and the workloads, and resu
   const { ops, cp, stopped, scaled, db } = rig();
   const call = await serveOps(t, ops);
   const r = await call("POST", "/v1/ops/pause", {});
-  assert.deepEqual(r, { status: 200, json: { paused: true, jobs_stopped: 2, workloads_stopped: 2 } });
+  assert.deepEqual(r, { status: 200, json: { paused: true, jobs_stopped: 2, workloads_stopped: 3 } });
   assert.equal(ops.paused(), true);
   assert.deepEqual(stopped, ["j-1", "j-2"]);
   assert.deepEqual([cp.routines.r1, cp.routines.r2, cp.routines.r3], ["paused", "paused", "paused"]);
   assert.deepEqual(scaled, ["stop"]);
   // A second pause stops nothing twice and records nothing new.
   assert.equal((await call("POST", "/v1/ops/pause", {})).status, 200);
-  assert.deepEqual(JSON.parse(db.prepare("SELECT v FROM ops_state WHERE k = 'pause'").get().v).workloads.length, 2);
+  assert.deepEqual(JSON.parse(db.prepare("SELECT v FROM ops_state WHERE k = 'pause'").get().v).workloads.length, 3);
   // r2 was paused by someone else: resume brings back only r1 and r3, and the workloads pause stopped.
   // r3 was archived by an apply while paused: it stays as it is.
   cp.routines.r3 = "archived";
   assert.equal((await call("POST", "/v1/ops/resume", {})).status, 200);
   assert.deepEqual([cp.routines.r1, cp.routines.r2, cp.routines.r3], ["active", "paused", "archived"]);
-  assert.equal(scaled.at(-1), "start deployment:slack-live:1,cronjob:digest:-");
+  assert.equal(scaled.at(-1), "start deployment:slack-live:1,deployment:other-svc:1,cronjob:digest:-");
   assert.equal(ops.paused(), false);
   // Every call was audited, with an ops event and no content.
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM ops_audit WHERE result = 'ok'").get().n, 3);
@@ -176,7 +176,7 @@ test("revoke-all persists offboarded, lists the modules with no disconnect, and 
   assert.deepEqual(asked, ["google", "github", "github"], "only the pending disconnect is asked again");
 });
 
-test("revoke-all after a pause starts the scaled workloads for the disconnects, then stops them again", async (t) => {
+test("revoke-all after a pause starts only the paused services a pending disconnect needs, then stops them again", async (t) => {
   const order: string[] = [];
   const { ops, scaled } = rig({ disconnect: async (m) => { order.push(`disconnect ${m}`); return { status: m === "google" ? 200 : 404 }; } });
   const call = await serveOps(t, ops);
@@ -184,7 +184,7 @@ test("revoke-all after a pause starts the scaled workloads for the disconnects, 
   scaled.push("--revoke");
   const r = await call("POST", "/v1/ops/revoke-all");
   assert.equal(r.status, 200);
-  assert.deepEqual(scaled, ["stop", "--revoke", "start ready deployment:slack-live:1,cronjob:digest:-", "stop"]);
+  assert.deepEqual(scaled, ["stop", "--revoke", "start ready deployment:slack-live:1", "stop"]);
   assert.equal(r.json.steps.connectors_started, "ok");
   assert.deepEqual(order, ["disconnect google", "disconnect github"]);
 });

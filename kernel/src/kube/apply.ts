@@ -82,8 +82,9 @@ export function kubeRuntime({ kube, namespace, waitMs }: { kube: Kube; namespace
     const until = Date.now() + (opts.waitMs ?? 90_000);
     for (const w of changed.filter((x) => x.kind === "deployment")) {
       while (Date.now() < until) {
-        const r = await kube.request<{ status?: { readyReplicas?: number } }>("GET", `/apis/apps/v1/namespaces/${namespace}/deployments/${encodeURIComponent(w.name)}`);
-        if (r.status !== 200 || (r.json.status?.readyReplicas ?? 0) >= (w.replicas ?? 1)) break;
+        const r = await kube.request<{ metadata?: { generation?: number }; status?: { observedGeneration?: number; readyReplicas?: number } }>("GET", `/apis/apps/v1/namespaces/${namespace}/deployments/${encodeURIComponent(w.name)}`);
+        // Counted only once the controller has seen the scale-up (a status from before it still shows the old pod).
+        if (r.status !== 200 || ((r.json.status?.observedGeneration ?? 0) >= (r.json.metadata?.generation ?? 0) && (r.json.status?.readyReplicas ?? 0) >= (w.replicas ?? 1))) break;
         await new Promise((ok) => setTimeout(ok, 2_000));
       }
     }
@@ -98,9 +99,9 @@ export function kubeRuntime({ kube, namespace, waitMs }: { kube: Kube; namespace
   };
   async function stopAll(changed: Workload[]): Promise<Workload[]> {
     {
-      const deps = await kube.request<{ items?: { metadata: { name: string }; spec?: { replicas?: number } }[] }>("GET", `/apis/apps/v1/namespaces/${namespace}/deployments${sel}`);
+      const deps = await kube.request<{ items?: { metadata: { name: string; labels?: Record<string, string> }; spec?: { replicas?: number } }[] }>("GET", `/apis/apps/v1/namespaces/${namespace}/deployments${sel}`);
       if (deps.status !== 200) throw new Error(`listing the module services: ${deps.status}`);
-      for (const d of deps.json.items ?? []) if ((d.spec?.replicas ?? 1) > 0) { await patch("deployments", d.metadata.name, { spec: { replicas: 0 } }); changed.push({ kind: "deployment", name: d.metadata.name, replicas: d.spec?.replicas ?? 1 }); }
+      for (const d of deps.json.items ?? []) if ((d.spec?.replicas ?? 1) > 0) { await patch("deployments", d.metadata.name, { spec: { replicas: 0 } }); changed.push({ kind: "deployment", name: d.metadata.name, replicas: d.spec?.replicas ?? 1, ...(d.metadata.labels?.["aidenhq.ai/module"] ? { module: d.metadata.labels["aidenhq.ai/module"] } : {}) }); }
       const crons = await kube.request<{ items?: { metadata: { name: string }; spec?: { suspend?: boolean } }[] }>("GET", `/apis/batch/v1/namespaces/${namespace}/cronjobs${sel}`);
       if (crons.status !== 200) throw new Error(`listing the module CronJobs: ${crons.status}`);
       for (const c of crons.json.items ?? []) if (!c.spec?.suspend) { await patch("cronjobs", c.metadata.name, { spec: { suspend: true } }); changed.push({ kind: "cronjob", name: c.metadata.name }); }
