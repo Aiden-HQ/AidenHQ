@@ -432,6 +432,19 @@ test("a Tier 0 GitHub reply carrying an instance host is refused by code", async
   assert.deepEqual(((r) => [r.tier, r.state])(await writes.fileTool(ada, "github", "github_pr_thread_reply", { body: "fixed" }, "TASK-1")), [0, "claimed"], "unreviewed: Tier 0");
 });
 
+test("a tool a connection reserves for the owner waits on his card, no reviewer", async () => {
+  let reviewed = 0;
+  const mk = (owner?: string[]) => {
+    const google = { module: "google", tools: { read: [], write: [], destructive: ["gmail_send"], ...(owner ? { owner } : {}) } };
+    return createWrites({ records: openRecords(db()), reviews: { request: async () => (reviewed++, OK) }, secret: () => "", resolver: createResolver(), connections: () => ({ google }), registry: () => ({}), replay: async () => ({ ok: true, text: "" }), onTask: { open: async () => true } as any });
+  };
+  const ada = { kind: "run", agent: "ag-ada", key: "ada", name: "Ada", roles: [], tools: {} };
+  const own = await mk(["gmail_send"]).fileTool(ada, "google", "gmail_send", { to: "a@b.co" }, "TASK-1");
+  assert.deepEqual([own.tier, own.state, own.rule], [2, "owner", "owner-approval"]);
+  const rev = await mk().fileTool(ada, "google", "gmail_send", { to: "a@b.co" }, "TASK-1");
+  assert.deepEqual([rev.tier, rev.state], [1, "review"]);
+});
+
 test("code refuses a diff the code host's count doesn't match, before any review", async (t) => {
   const mod = await reviewer(t);
   const k = await side(t, db(), mod);

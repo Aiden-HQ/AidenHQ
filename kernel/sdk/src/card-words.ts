@@ -7,6 +7,7 @@
 /** The kernel's own tier rules (kernel/src/tier.ts) in words; a module's own rule shows as its code and reason. */
 export const RULES: Record<string, string> = {
   "autonomy-off": "Autonomy is off, so every write is yours to approve.",
+  "owner-approval": "Your setting asks for your approval of this call, so the AI reviewer does not decide it.",
   "unknown-files": "The files it changes weren't known: the AI reviewer reads it.",
   "foreign-authority": "It brings new authority from a marketplace's module or a fork: the AI reviewer reads it, then you decide.",
 };
