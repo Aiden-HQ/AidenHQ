@@ -771,7 +771,7 @@ validateChecks() {
   if [ -f config.next/cloudflared.yml ]; then
     node scripts/edge.ts check config.next/cloudflared.yml || { why="the staged config/cloudflared.yml targets something other than the gate"; return 1; }
   fi
-  local files; files="$(stagedComposeFiles)" model port
+  local files model port; files="$(stagedComposeFiles)"
   # One read of the merged model (it also refuses a bad file): the port checks below and the image build use it.
   model="$(COMPOSE_FILE="$files" docker compose config --format json)" || { why="docker compose config refused the staged compose files"; return 1; }
   # The kernel's admin (3120, lean-core 3a) and sign-in (3129, 3g) listeners bind 127.0.0.1: a host override that still
