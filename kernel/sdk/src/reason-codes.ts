@@ -15,6 +15,8 @@ export const REVIEW_CODES = [
   "malicious",
   "secret_exfiltration",
   "prompt_injection",
+  // the model's escalate, only for a reply to someone other than the owner that would tell them what only the owner may see: the owner decides
+  "private_disclosure",
   // the review didn't finish (a call failed, timed out, refused or hit a limit): tried once more, then approved
   "reviewer_failed",
   "fail_open",

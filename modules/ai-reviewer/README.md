@@ -7,7 +7,7 @@ Reviews every write that isn't Tier 0 so you are not asked about it. Agents are 
 backdoor, destruction nobody asked for, sabotage) and approves everything else. Scope, design, quality and bugs are code
 review's and CI's. It is one schema-bound model call whose only tools read the request's own change (the diff, the changed
 files, a search), so a change of any size is read whole. A review that fails, times out or hits a limit is tried once more,
-then approved (fail open); a reject goes back to the agent, never to you. Its own check job, the reviewer eval
+then approved (fail open); a reject goes back to the agent, never to you. One narrow exception asks you instead of blocking: a reply to a colleague (a conversation you didn't open) that would disclose your private mail, messages or calendar details is escalated (`private_disclosure`) as a card you decide. Its own check job, the reviewer eval
 (`scripts/reviewer-eval.ts`), gates changes to it.
 
 ## Connect

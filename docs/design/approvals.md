@@ -53,7 +53,7 @@ autonomy he set below full, and new authority from foreign code (a marketplace's
 ## Tiers
 
 - **Tier 0: runs at once.** Executed directly with an audit-only record (`auto`, outcome filled in). No card, no ping.
-- **Tier 1: AI reviewer.** One reviewer, one verdict: approve, or reject naming the malice. A reject goes back to the agent
+- **Tier 1: AI reviewer.** One reviewer, one verdict: approve, or reject naming the malice (plus one narrow `escalate` with `private_disclosure`: a reply to someone who isn't the owner that would disclose the owner's private mail, messages or calendar details becomes an owner card, nothing blocked). A reject goes back to the agent
   (never the owner) and is posted on its task. A review that fails (the reviewer module unreachable, a call error or timeout,
   every model refusing, a spend or tool-round limit) is tried once more after `RETRY_MS` (a minute; the model gateway already
   retries transient model errors), then approved by code (`fail_open`, `reviewer:kernel/code`). The only writes that never
