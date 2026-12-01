@@ -289,3 +289,16 @@ it("saves a refreshed token through the kernel's state route, and a restart read
   await expect(refusing.store("TACME").write({ access_token: "lost", refresh_token: "r3" })).rejects.toThrow(/did not save/);
   expect(refusing.get("TACME")!.access_token).toBe("fresh");
 });
+
+it("a refresh of a grant a reconnect replaced while it waited is refused, never applied over the new one", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ws-stale-"));
+  const slow = (async () => (await new Promise((r) => setTimeout(r, 20)), Response.json({ version: "1" }))) as unknown as typeof fetch;
+  const f = workspacesFile(join(dir, "workspaces.json"), { key: "k", url: "http://kernel", fetchImpl: slow });
+  await f.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "old", refresh_token: "r1", name: "Acme" });
+  const reconnect = f.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "new", refresh_token: "n1", name: "Acme" });
+  // The refresh was built on the old grant, which is still what is read while the reconnect is being saved.
+  const refresh = f.store("TACME").write({ access_token: "refreshed-old", refresh_token: "r2" });
+  await reconnect;
+  await expect(refresh).rejects.toThrow(/signed in again/);
+  expect(f.get("TACME")).toMatchObject({ access_token: "new", refresh_token: "n1" });
+});
