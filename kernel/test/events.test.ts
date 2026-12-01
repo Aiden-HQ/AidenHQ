@@ -167,6 +167,22 @@ test("a reset by sync() before the module polls, or a retried lost reset, still 
   } finally { await r.done(); }
 });
 
+test("a cursor past the tail after a selector reset resumes at the reset boundary, not the retained start", async () => {
+  const r = await rig();
+  try {
+    await r.post("slack", ev("e1"), ev("e2"), ev("e3"));
+    const first = await r.events.log("watcher", "slack");
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", contains: ["hello"] };
+    // The reset is applied by sync() while the module is away; its own cursor is from another log (past this one's tail).
+    await r.events.sync();
+    const rewound = await r.events.log("watcher", "slack", 9999);
+    assert.deepEqual([rewound.events, rewound.gap, rewound.next], [[], true, 3], "the fence wins over the past-tail rewind");
+    assert.deepEqual((await r.events.log("watcher", "slack", rewound.next)).events, [], "nothing from before the reset is delivered");
+    await r.post("slack", ev("e4"));
+    assert.deepEqual((await r.events.log("watcher", "slack", rewound.next)).events.map((e) => e.id), ["e4"], "it reads live events from the boundary");
+  } finally { await r.done(); }
+});
+
 test("a reset cursor still retained fences a stale cursor that is already below the prune boundary", async () => {
   const r = await rig();
   try {

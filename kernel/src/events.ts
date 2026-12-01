@@ -462,12 +462,19 @@ export function createEvents(o: {
       // A reset by a changed selector or grants starts at the tail: the module's stale `after` can't pull it back before the reset.
       // The fence is the stored reset boundary, not this call's, so a reset by `sync()`/`activate()`/`readers()`, or a retried call
       // after a lost answer, keeps it; an ordinary cursor that a lost answer left behind is not a reset and may read again.
-      const fence = await store.call<number | null | undefined>("meta.get", { k: resetKey(r.id) });
-      if ((reset || (typeof fence === "number" && after < fence)) && cur.acked >= pruned) return { events: [], next: cur.acked, gap: true, more: false, tail };
       // A cursor past the tail is not this log's (a legacy router's, or one left by a replaced events.db): it can never catch up.
       // It is reset to the oldest retained row and read forward, with a gap, so events already in the log are not skipped.
       const past = after > tail;
-      const gap = after < pruned || past;
+      const start = past ? pruned : after;
+      const gap = start < pruned || past;
+      // The fence is checked against the effective start, so a past-tail rewind cannot jump back over a selector reset's boundary
+      // and deliver events from before the reset. The reset boundary is where the reader resumes.
+      const fence = await store.call<number | null | undefined>("meta.get", { k: resetKey(r.id) });
+      if ((reset || (typeof fence === "number" && start < fence)) && cur.acked >= pruned) {
+        const next = typeof fence === "number" ? Math.max(fence, pruned) : cur.acked;
+        if (past) await store.call("reader.put", { reader: r.id, set: { acked: next, gap_at: now(), gap_why: "the cursor was past the log's tail (a legacy cursor); it was reset to the reset boundary", at: now() } });
+        return { events: [], next, gap: true, more: false, tail };
+      }
       if (past) {
         await store.call("reader.put", { reader: r.id, set: { acked: pruned, gap_at: now(), gap_why: "the cursor was past the log's tail (a legacy cursor); it was reset to the retained start", at: now() } });
         after = pruned;
