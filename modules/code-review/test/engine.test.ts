@@ -1184,3 +1184,66 @@ test("the change feed drives it: a PR's events read only that PR, a comment is a
   await w.tick({ github: false });
   assert.deepEqual(w.closed.map((c) => c.slice(0, 2)), [[REPO, 2]]);
 });
+
+test("a push the feed never delivered: the idle pass reads the live head and runs the push review, so the verdict at the new head passes once posted", async () => {
+  const w = gatedWorld();
+  await opened(w, 2, sha("2"));
+  w.finish(0, NONE); await w.tick();
+  assert.equal(w.engine.verdict(REPO, 2, sha("2")).verdict, "pass");
+  // The head moves with no pull_request.synchronize event (a ship push through GitHub's API); no resync either.
+  w.pr(2, sha("3"));
+  await w.tick({ github: false });
+  assert.equal(w.started.length, 1, "nothing reads the moved head on the tick after it moved");
+  assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("3"))), ["moved"]);
+  // The verdict's own ask heals it within a tick, on the live head.
+  w.later(1000); await w.tick({ github: false });
+  w.later(DEBOUNCE + 1); await w.tick({ github: false });
+  assert.deepEqual(w.started.slice(1).map((s) => [s.head, label(s)]), [[sha("3"), "codex/low"]], "the live head's push review, started by the verdict's read");
+  assert.deepEqual(w.db.prepare("SELECT head, moment FROM runs WHERE repo = ? AND number = 2 ORDER BY created DESC LIMIT 1").all(REPO).map((r) => [r.head, r.moment]), [[sha("3"), "push"]], "queued as the push trigger, not an opening batch");
+  w.finish(1, NONE); w.outcomes.set("k-1", { state: "posted" }); await w.tick({ github: false });
+  assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass");
+});
+
+test("a push the feed never delivered reaches the idle pass on its own: one live read per open PR per idle pass, and push_rounds 0 still reviews the opening head only", async () => {
+  const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST_PUSH], push_rounds: 0 }] });
+  await opened(w, 2, sha("2"));
+  w.finish(0, NONE); await w.tick();
+  w.pr(2, sha("3"));
+  // A minute later the idle pass reads the moved head; the tier's no-push-review rule stands: no push run, and the opening review covers the head.
+  w.later(60_000); await w.tick({ github: false });
+  assert.equal(w.started.length, 1, "no push review past push_rounds 0");
+  assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass", "the opening review stands for the later head, never moved");
+});
+
+test("`aiden review` at a stale stored head reads the live head and reviews that", async () => {
+  const w = gatedWorld();
+  await opened(w, 2, sha("2"));
+  w.finish(0, NONE); await w.tick();
+  // The head moves with no pull_request event; a writer asks before any idle pass has read it.
+  w.pr(2, sha("3"));
+  w.later(1000);
+  w.events.push({ resource: REPO, id: `issue_comment.created:2:${w.now()}`, kind: "issue_comment.created", author: "alice", text: "aiden review", data: { number: 2, pr: true } });
+  await w.tick({ github: false });
+  assert.deepEqual(w.started.slice(1).map((s) => [s.head, label(s)]), [[sha("3"), "codex/medium"]], "the ask reviews the live head, not the stored one");
+  w.finish(1, NONE); await w.tick({ github: false });
+  assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass");
+});
+
+test("a non-review command at a stale head reads it only for the push review; a PR closed unseen is closed on the idle pass's read", async () => {
+  const w = gatedWorld();
+  await opened(w, 2, sha("2"));
+  w.finish(0, NONE); await w.tick();
+  w.pr(2, sha("3"));
+  w.later(1000);
+  w.events.push({ resource: REPO, id: `issue_comment.created:2:${w.now()}`, kind: "issue_comment.created", author: "alice", text: "aiden review status", data: { number: 2, pr: true } });
+  await w.tick({ github: false });
+  w.later(60_000); await w.tick({ github: false });
+  w.later(DEBOUNCE + 1); await w.tick({ github: false });
+  assert.deepEqual(w.started.slice(1).map((s) => [s.head, label(s)]), [[sha("3"), "codex/low"]], "a status ask doesn't swallow the head's push review");
+  // Closed with its push still unposted, seen no earlier than the idle pass: its findings settle and its review task closes.
+  w.prs.set(2, { ...w.prs.get(2), open: false, merged: false });
+  w.later(60_000); await w.tick({ github: false });
+  assert.deepEqual(w.closed.map((c) => c.slice(0, 2)), [[REPO, 2]]);
+  w.finish(1, NONE); await w.tick({ github: false });
+  assert.equal(w.posted.filter((p) => p.review.head === sha("3")).length, 0, "a review of a closed PR posts nothing");
+});
