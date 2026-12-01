@@ -38,7 +38,7 @@ async function setup(t, { projects } = {}) {
     [CHASE]: { id: CHASE, identifier: "WOR-11", status: "todo", assigneeAgentId: null, assigneeUserId: "u-owner", createdByAgentId: TESS, companyId: "co", parentId: LOOP },
   });
   const plugin = [];
-  let k, jobs;
+  let k, jobs, failPost = 0;
   // The module's tool makes the control-plane call its arguments name, for the caller it serves.
   const todo = await moduleServer(t, { key: "todo-key", tools: ["act"], answer: async (msg, req) => {
     const { method = "POST", path, body, twice } = msg.params.arguments;
@@ -68,6 +68,8 @@ async function setup(t, { projects } = {}) {
       const ref = /^\/api\/issues\/([^/?]+)$/.exec(req.url)?.[1];
       if (ref && req.method === "GET") { const i = Object.values(h.issues).find((x) => x.id === decodeURIComponent(ref) || x.identifier === decodeURIComponent(ref)); return i ? { body: i } : { status: 404, body: {} }; }
       if (req.url === "/api/plugins/aidenhq.events/actions/post") {
+        // `failPost`: the first post's answer is lost (a 5xx the kernel treats as unknown), so the same write is retried.
+        if (failPost) return (failPost--, { status: 503, body: {} });
         const b = JSON.parse(body);
         plugin.push(b.params);
         return { body: { data: await post(h.ctx, { ...b.params, companyId: b.companyId, renderEnvironment: null }, { actor: { type: "agent", agentId: me, runId: null }, companyId: b.companyId }, "post-key") } };
@@ -81,7 +83,7 @@ async function setup(t, { projects } = {}) {
   // The live job the caller's token is minted for (helpers.ts mints `job-${alias}`): its finish is what cp.ts marks.
   insert.run("job-ada", ADA, OWN);
   const act = async (who, method, path, body, twice = false) => JSON.parse((await (await k.call("todo", who, { method: "tools/call", params: { name: "act", arguments: { method, path, body, twice } } })).json()).result.content[0].text);
-  return { k, h, act, plugin, finished, jobs };
+  return { k, h, act, plugin, finished, jobs, failFirstPost: () => (failPost = 1) };
 }
 
 test("a job writes on its own task and the tasks it created, as its agent through the plugin; another agent's task is refused", async (t) => {
@@ -272,6 +274,18 @@ test("a job's own `task_finish` marks the job; another task's close, or a cancel
   r = await act("ada", "PATCH", `/api/issues/${OTHER}`, { status: "cancelled" });
   assert.equal(r.status, 200);
   assert.deepEqual(finished, ["job-ada"], "a cancelled task is not a finish");
+});
+
+test("a finish whose first answer was lost is still marked: the retry a later call makes reads its pending note", async (t) => {
+  const { h, act, finished, jobs, failFirstPost } = await setup(t);
+  failFirstPost();   // the first write's outcome is unknown (a 5xx): cp.ts holds its key and tells the caller to retry
+  const body = { status: "done", comment: "Done." };
+  assert.equal((await act("ada", "PATCH", "/api/issues/WOR-1", body)).status, 502);
+  assert.equal(h.issues[OWN].status, "in_progress", "the first write never landed");
+  // A later call of the same write: the held key's pending note marks the job even though the plugin doesn't run again.
+  const r = await act("ada", "PATCH", "/api/issues/WOR-1", body);
+  assert.equal(r.status, 200, "the retry reads the held write");
+  assert.equal((await jobs.get("dispatch", "job-ada")).selfFinished, true, "the job is marked on the retry, not only on the first try");
 });
 
 test("a source marker is appended by the task's filer, never by another agent", async (t) => {

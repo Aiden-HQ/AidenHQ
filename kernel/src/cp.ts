@@ -213,16 +213,21 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
       const owner = r.status === 200 ? JSON.parse(r.out.toString("utf8")).defaultResponsibleUserId : undefined;
       if (!owner || user !== owner) throw fail(403, "forbidden", "a task goes to an agent or to the owner, no other user");
     };
-    const send = async (params: Record<string, unknown>) => {
+    // `ownFinish`: the job's own id when this write is its task_finish, so the once-key's pending note can be read back on a retry
+    // (a crash between the close landing and its mark record).
+    const send = async (params: Record<string, unknown>, ownFinish?: string) => {
       type Data = { comment: string | null; child: string | null; found: boolean; status: string | null };
+      const pending = ownFinish ? { job: ownFinish } : undefined;
       const refused = { r: undefined as { refused: string; details?: unknown } | undefined };
-      const d = await viaPlugin(async () => ((r) => ({ ...r.value, found: r.value.found || r.again }))(await once(`cp:${op}`, async (retry): Promise<Data> => {
+      const d = await viaPlugin(async () => ((r) => ({ ...r.value, found: r.value.found || r.again }))(await once(`cp:${op}`, async (retry, _since, had): Promise<Data> => {
+        // The first try may have landed a self-finish before its mark was recorded: mark it now (the write may not run again).
+        if (retry && (had as { job?: string } | undefined)?.job) selfFinished((had as { job: string }).job);
         const r = await plugin.post(agent, { ...params, ...(retry ? { again: true } : {}) });
         if (r.status >= 500 || !r.data) throw new OutcomeError(502, "unknown", `the post action answered ${r.status}; retry the same write`);
         if (r.status >= 300) throw new OutcomeError(502, "bad_upstream", `the post action answered ${r.status}`);
         if (r.data.refused) { refused.r = r.data; throw new OutcomeError(409, "refused", r.data.refused); }
         return r.data;
-      }))).catch((e) => {
+      }, { pending }))).catch((e) => {
         if (!refused.r) throw e;
         if (refused.r.details) return void answer(409, Buffer.from(JSON.stringify({ error: refused.r.refused, details: refused.r.details })));
         throw e;
@@ -361,7 +366,7 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
     }
     // This job's own `task_finish` (not an evidence close, a settler's, nor a close by another actor): its dispatcher must let the
     // run's turn end, not stop it as a task closed under it. Marked before the close lands, so a dispatcher that sees the task done
-    // finds the job marked; a write that fails leaves the mark on a task that isn't done, where nothing reads it.
+    // finds the job marked.
     const ownFinish = status === "done" && t.id === task ? live.flight.job : undefined;
     if (ownFinish) selfFinished(ownFinish);
     const blocked = status === "blocked";
@@ -375,7 +380,7 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
       ...(blocked ? { blockedBy: blockedByIssueIds ?? [] } : {}),
       ...(handTo ? { delegateTo: [handTo] } : {}),
       ...(Object.keys(rest).length || (!blocked && blockedByIssueIds !== undefined) ? { patch: { ...rest, ...(!blocked && blockedByIssueIds !== undefined ? { blockedByIssueIds } : {}) } } : {}),
-    });
+    }, ownFinish);
     });
     if (!d) return;
     if (d.comment) fact({ type: "task.commented", subject: `task:${t.id}`, version: String(d.comment), at: iso(Date.now()), actor: `agent:${c.key}`, task: t.id, data: { kind: "cp", job: live.flight.job ?? c.run } });

@@ -834,6 +834,12 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       db.prepare("UPDATE jobs SET self_finished = 1 WHERE id = ?").run(id);
       bump(id);
     },
+    /** Clears that mark: the finish write it was set for was refused (a definitive answer), so an owner's later `done` closes on
+     * their own word. Never on an unknown outcome, whose retry may still have landed the close. */
+    unmarkSelfFinished(id: string) {
+      db.prepare("UPDATE jobs SET self_finished = 0 WHERE id = ?").run(id);
+      bump(id);
+    },
     /** A restart: every watcher stops and saves its offset; the runs go on for the next kernel. */
     detach() {
       for (const [, w] of watchers) w.stop();
