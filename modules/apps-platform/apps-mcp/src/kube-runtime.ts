@@ -38,7 +38,7 @@ export interface KubeRuntimeOptions {
 const PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8", "240.0.0.0/4"];
 const LABEL = { managed: "aidenhq.ai/managed", app: "aidenhq.ai/app", sha: "aidenhq.ai/app-sha", oneShot: "aidenhq.ai/app-job" };
 const SERVICES = "aidenhq.ai/app-services"; // pod annotation: container name → compose service
-/** `docker compose config` doubles each literal `$` for compose's second parse, which Kubernetes never does. */
+/** `docker compose config` doubles each literal `$` for compose's second parse; an exec probe gets no such parse. */
 const lit = (v: unknown) => String(v).replaceAll("$$", "$");
 const dns = (s: string, max = 63) => s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "");
 const mem = (v: unknown) => (/^\d+$/.test(String(v)) ? String(v) : String(v).replace(/^(\d+(?:\.\d+)?)([kmg])b?$/i, (_m, n, u) => `${n}${u.toUpperCase()}i`));
@@ -101,10 +101,11 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
     const probe = test && test[0] !== "NONE" && !s.healthcheck?.disable ? { exec: { command: (test[0] === "CMD-SHELL" ? ["sh", "-c", test[1]!] : test.slice(test[0] === "CMD" ? 1 : 0)).map(lit) }, periodSeconds: dur(s.healthcheck.interval) ?? 30, timeoutSeconds: dur(s.healthcheck.timeout) ?? 30, failureThreshold: Number(s.healthcheck.retries) || 3 } : undefined;
     return {
       name: names.get(n)!, image: String(s.image),
-      ...(s.entrypoint ? { command: s.entrypoint.map(lit) } : {}), ...(s.command ? { args: s.command.map(lit) } : {}),
+      // Kubernetes reads `$$` as one `$` in these fields, as compose's second parse does: left as compose wrote them.
+      ...(s.entrypoint ? { command: s.entrypoint } : {}), ...(s.command ? { args: s.command } : {}),
       ...(s.working_dir ? { workingDir: s.working_dir } : {}),
-      env: Object.entries<unknown>(s.environment ?? {}).map(([name, value]) => ({ name, value: lit(value ?? "") })),
-      resources: { requests: { cpu: "50m", memory: "64Mi" }, limits: { memory: mem(s.mem_limit ?? "1g"), ...(Number(s.cpus) > 0 ? { cpu: String(s.cpus) } : {}) } },
+      env: Object.entries<unknown>(s.environment ?? {}).map(([name, value]) => ({ name, value: String(value ?? "") })),
+      resources: { requests: { cpu: Number(s.cpus) > 0 && Number(s.cpus) < 0.05 ? String(s.cpus) : "50m", memory: "64Mi" }, limits: { memory: mem(s.mem_limit ?? "1g"), ...(Number(s.cpus) > 0 ? { cpu: String(s.cpus) } : {}) } },
       securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"], ...(s.cap_add?.length ? { add: s.cap_add } : {}) }, ...(s.read_only ? { readOnlyRootFilesystem: true } : {}), ...(user ? { runAsUser: Number(user[1]), ...(user[2] ? { runAsGroup: Number(user[2]) } : {}) } : {}) },
       ...(probe ? { readinessProbe: probe } : {}),
       volumeMounts: mounts,
@@ -138,7 +139,7 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
   // One-shot services start once the app's pod has an address, which their compose service names resolve to.
   if (o.appPodIp !== undefined || !long.length) for (const [n, s] of once) {
     const t = pod([[n, s]], o.appPodIp ? [{ ip: o.appPodIp, hostnames }] : []);
-    out.push({ apiVersion: "batch/v1", kind: "Job", metadata: { name: dns(`app-${app.name}-${n}-${sha.slice(0, 8)}-${o.run ?? ""}`), namespace: ns, labels: { ...labels, [LABEL.oneShot]: "1" } }, spec: { backoffLimit: 0, ttlSecondsAfterFinished: 86400, template: { metadata: { ...t.metadata, labels: { ...t.metadata.labels, [LABEL.oneShot]: "1" } }, spec: { ...t.spec, restartPolicy: "Never" } } } });
+    out.push({ apiVersion: "batch/v1", kind: "Job", metadata: { name: `${dns(`app-${app.name}-${n}-${sha.slice(0, 8)}`, 62 - (o.run ?? "").length)}-${o.run ?? ""}`.replace(/-$/, ""), namespace: ns, labels: { ...labels, [LABEL.oneShot]: "1" } }, spec: { backoffLimit: 0, ttlSecondsAfterFinished: 86400, template: { metadata: { ...t.metadata, labels: { ...t.metadata.labels, [LABEL.oneShot]: "1" } }, spec: { ...t.spec, restartPolicy: "Never" } } } });
   }
   const peers = [{ matchLabels: { [LABEL.app]: app.name } }, ...["gate", "apps-mcp"].map((c) => ({ matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": c } })), ...nets.map((l) => ({ matchLabels: { [l]: "1" } }))];
   if (o.cilium) out.push({
