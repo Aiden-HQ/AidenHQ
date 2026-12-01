@@ -7,7 +7,7 @@ import { copyFileSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createOps, type RuntimeOps, type Workload } from "../src/ops.ts";
+import { createOps, offboardedAllows, type RuntimeOps, type Workload } from "../src/ops.ts";
 import { openAccounts } from "../src/accounts.ts";
 import { opsSink } from "../src/ops-events.ts";
 
@@ -38,13 +38,13 @@ function rig(o: { db?: DatabaseSync; key?: string; live?: string[]; accounts?: {
   const stopped: string[] = [], scaled: string[] = [];
   const live = o.live ?? ["j-1", "j-2"];
   const runtime: RuntimeOps = {
-    stopWorkloads: async (): Promise<Workload[]> => { scaled.push("stop"); return [{ kind: "deployment", name: "slack-live", replicas: 1 }, { kind: "cronjob", name: "digest" }]; },
-    startWorkloads: async (w) => void scaled.push(`start ${w.map((x) => `${x.kind}:${x.name}:${x.replicas ?? "-"}`).join(",")}`),
+    stopWorkloads: async (): Promise<Workload[]> => { scaled.push("stop"); return [{ kind: "deployment", name: "slack-live", replicas: 1, module: "google" }, { kind: "deployment", name: "other-svc", replicas: 1, module: "grafana" }, { kind: "cronjob", name: "digest" }]; },
+    startWorkloads: async (w, opts) => void scaled.push(`start${opts?.ready ? " ready" : ""} ${w.map((x) => `${x.kind}:${x.name}:${x.replicas ?? "-"}`).join(",")}`),
   };
   const ops = createOps({
     db, key: () => o.key ?? "ops-key", owner: cp.owner, live: () => live.filter((j) => !stopped.includes(j)), stop: (j) => void stopped.push(j), runtime,
     ...(o.accounts ? { accounts: o.accounts } : {}), signins: () => ["google", "github"], disconnect: o.disconnect ?? (async (m) => ({ status: m === "google" ? 200 : 404 })),
-    agents: () => [{ id: "a1", name: "cos" }], today: () => ({ day: "2026-12-01", month: "2026-12", start: Date.now() - 864e5 }),
+    agents: () => [{ id: "a1", name: "cos" }], warmupMs: 1, today: () => ({ day: "2026-12-01", month: "2026-12", start: Date.now() - 864e5 }),
   });
   return { db, ops, cp, stopped, scaled };
 }
@@ -74,26 +74,42 @@ test("ops routes need the ops key", async (t) => {
   assert.equal(lines.length, 0, "a refused call is not an audited action");
 });
 
+test("a route answers only its own method, and the key is the Bearer credential", async (t) => {
+  const { ops } = rig();
+  const call = await serveOps(t, ops);
+  for (const [m, p] of [["PUT", "/v1/ops/pause"], ["GET", "/v1/ops/pause"], ["DELETE", "/v1/ops/resume"], ["GET", "/v1/ops/revoke-all"], ["POST", "/v1/ops/agents"]]) assert.equal((await call(m!, p!)).status, 405, `${m} ${p}`);
+  assert.equal(ops.paused(), false);
+  // The bare key, another scheme and a Bearer with extra words all refuse; only `Bearer <key>` passes.
+  const server = createServer((req, res) => void ops.handle(req, res).then(() => undefined));
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const at = (authorization: string) => fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1/ops/resume`, { method: "POST", headers: { authorization } }).then((r) => r.status);
+  assert.equal(await at("ops-key"), 401);
+  assert.equal(await at("Basic ops-key"), 401);
+  assert.equal(await at("Bearer  ops-key extra"), 401);
+  assert.equal(await at("Bearer ops-key"), 200);
+});
+
 test("an instance pause stops the jobs, the routines and the workloads, and resume restores exactly those", async (t) => {
   const lines: string[] = [];
   opsSink((l) => lines.push(l));
   const { ops, cp, stopped, scaled, db } = rig();
   const call = await serveOps(t, ops);
   const r = await call("POST", "/v1/ops/pause", {});
-  assert.deepEqual(r, { status: 200, json: { paused: true, jobs_stopped: 2, workloads_stopped: 2 } });
+  assert.deepEqual(r, { status: 200, json: { paused: true, jobs_stopped: 2, workloads_stopped: 3 } });
   assert.equal(ops.paused(), true);
   assert.deepEqual(stopped, ["j-1", "j-2"]);
   assert.deepEqual([cp.routines.r1, cp.routines.r2, cp.routines.r3], ["paused", "paused", "paused"]);
   assert.deepEqual(scaled, ["stop"]);
   // A second pause stops nothing twice and records nothing new.
   assert.equal((await call("POST", "/v1/ops/pause", {})).status, 200);
-  assert.deepEqual(JSON.parse(db.prepare("SELECT v FROM ops_state WHERE k = 'pause'").get().v).workloads.length, 2);
+  assert.deepEqual(JSON.parse(db.prepare("SELECT v FROM ops_state WHERE k = 'pause'").get().v).workloads.length, 3);
   // r2 was paused by someone else: resume brings back only r1 and r3, and the workloads pause stopped.
   // r3 was archived by an apply while paused: it stays as it is.
   cp.routines.r3 = "archived";
   assert.equal((await call("POST", "/v1/ops/resume", {})).status, 200);
   assert.deepEqual([cp.routines.r1, cp.routines.r2, cp.routines.r3], ["active", "paused", "archived"]);
-  assert.equal(scaled.at(-1), "start deployment:slack-live:1,cronjob:digest:-");
+  assert.equal(scaled.at(-1), "start deployment:slack-live:1,deployment:other-svc:1,cronjob:digest:-");
   assert.equal(ops.paused(), false);
   // Every call was audited, with an ops event and no content.
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM ops_audit WHERE result = 'ok'").get().n, 3);
@@ -158,6 +174,40 @@ test("revoke-all persists offboarded, lists the modules with no disconnect, and 
   await e.ops.enforce();
   assert.deepEqual(e.scaled, ["stop"], "once nothing is pending the workloads stop");
   assert.deepEqual(asked, ["google", "github", "github"], "only the pending disconnect is asked again");
+});
+
+test("revoke-all after a pause starts only the paused services a pending disconnect needs, then stops them again", async (t) => {
+  const order: string[] = [];
+  const { ops, scaled } = rig({ disconnect: async (m) => { order.push(`disconnect ${m}`); return { status: m === "google" ? 200 : 404 }; } });
+  const call = await serveOps(t, ops);
+  assert.equal((await call("POST", "/v1/ops/pause", {})).status, 200);
+  scaled.push("--revoke");
+  const r = await call("POST", "/v1/ops/revoke-all");
+  assert.equal(r.status, 200);
+  assert.deepEqual(scaled, ["stop", "--revoke", "start ready deployment:slack-live:1", "stop"]);
+  assert.equal(r.json.steps.connectors_started, "ok");
+  assert.deepEqual(order, ["disconnect google", "disconnect github"]);
+});
+
+test("a service just started is tried again until its endpoint answers, and a finished offboarding starts nothing", async (t) => {
+  let asked = 0;
+  const { ops, scaled } = rig({ disconnect: async (m) => { if (m === "google" && asked++ < 2) { if (asked === 1) throw new Error("ECONNREFUSED"); return { status: 503 }; } return { status: m === "google" ? 200 : 404 }; } });
+  const call = await serveOps(t, ops);
+  await call("POST", "/v1/ops/pause", {});
+  const r = await call("POST", "/v1/ops/revoke-all");
+  assert.equal(r.json.steps["disconnect:google"], "ok");
+  assert.equal(asked, 3, "refused, 503, then answered");
+  // Everything is disconnected now: a repeat starts no workload.
+  scaled.length = 0;
+  await call("POST", "/v1/ops/revoke-all");
+  assert.equal(scaled.some((x) => x.startsWith("start")), false);
+});
+
+test("an offboarded backplane still takes a module's state save, and nothing else", () => {
+  assert.equal(offboardedAllows("POST", "/v1/state/workspaces.json"), true);
+  assert.equal(offboardedAllows("POST", "/v1/state/a/b"), false);
+  assert.equal(offboardedAllows("GET", "/v1/state/x"), false);
+  assert.equal(offboardedAllows("POST", "/v1/connections/need"), false);
 });
 
 test("revokeEverything ends every session and grant and disables every account", async () => {

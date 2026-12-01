@@ -10,7 +10,7 @@ import { clusterFromEnv } from "./job.ts";
 import { kubeRestart, kubeRuntime } from "./apply.ts";
 import type { SecretStore } from "../module-secrets.ts";
 import { bootstrap } from "./bootstrap.ts";
-import { syncRuntime } from "./secrets.ts";
+import { kubeSecretStore, syncRuntime } from "./secrets.ts";
 
 export const hostedRuntime = (env: (k: string) => string | undefined) => env("AIDENHQ_RUNTIME") === "kubernetes";
 
@@ -30,12 +30,8 @@ export function createHosted({ env, sandbox, secret, whoami, privileged, log }: 
     cluster, kube, computers, files, sync,
     /** ops.ts's pause: the module services scaled to 0, their CronJobs suspended. */
     runtime: kubeRuntime({ kube, namespace: cluster.namespace }),
-    /** The vault store, then the runtime Secret before the save counts (a module's state is on the volume already). The full
-     * Kubernetes Secret backend (state in aidenhq-state-<module>) is a follow-up. */
-    store: (vault: SecretStore): SecretStore => ({
-      saveSecret: async (name, text) => { const v = await vault.saveSecret(name, text); await sync(); return v; },
-      saveState: (module, name, text) => vault.saveState(module, name, text),
-    }),
+    /** The Kubernetes Secret backend (secrets.ts kubeSecretStore) over the vault view. */
+    store: (vault: SecretStore): SecretStore => kubeSecretStore({ kube, namespace: cluster.namespace, runtimeSecret: env("AIDENHQ_RUNTIME_SECRET") ?? "", staticKeys: JSON.parse(env("AIDENHQ_STATIC_KEYS") || "[]") as string[], secretsDir: sandbox.secretsDir, vault }),
     /** module-secrets.ts and fleet-ops `recreate`: the saved secret into the runtime Secret, then the Deployments rolled. */
     restart,
     /** The first start's setup (bootstrap.ts), in the background; tried again a minute after a failure. */

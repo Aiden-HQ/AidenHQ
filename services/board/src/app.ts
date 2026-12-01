@@ -3080,20 +3080,26 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       path: /^\/api\/issues$/,
       handle: async (_m, body) => {
         const input = parse(CreateSchema, body);
-        const ctx = await context();
-        const todo = ctx.labels.find((l) => l.name === "todo");
-        const issue = await pc.createIssue({
-          title: input.title,
-          description: input.description,
-          status: "todo",
-          priority: "medium",
-          assigneeUserId: ctx.me,
-          ...(todo ? { labelIds: [todo.id] } : {}),
-        });
-        store.move(issue.id, input.bucket, "top");
-        store.markSeen(issue.id, new Date(Date.now() + 5_000).toISOString());
-        log.info({ issue: issue.identifier, bucket: input.bucket }, "task created");
-        return { id: issue.id, identifier: issue.identifier };
+        log.info({ bucket: input.bucket }, "task create started");
+        try {
+          const ctx = await context();
+          const todo = ctx.labels.find((l) => l.name === "todo");
+          const issue = await pc.createIssue({
+            title: input.title,
+            description: input.description,
+            status: "todo",
+            priority: "medium",
+            assigneeUserId: ctx.me,
+            ...(todo ? { labelIds: [todo.id] } : {}),
+          });
+          store.move(issue.id, input.bucket, "top");
+          store.markSeen(issue.id, new Date(Date.now() + 5_000).toISOString());
+          log.info({ issue: issue.identifier, bucket: input.bucket }, "task created");
+          return { id: issue.id, identifier: issue.identifier };
+        } catch (e) {
+          log.warn({ bucket: input.bucket, err: String((e as Error).message ?? e).slice(0, 300) }, "task create failed");
+          throw e;
+        }
       },
     },
     {

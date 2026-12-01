@@ -30,7 +30,15 @@ behaves exactly as before. Code: `kernel/src/kube/`, `scripts/kube-render.ts`, `
   memory volume). At start it is filled from the two mounted Secrets: the runtime one (the kernel's writes) and the static one
   (made outside the chart, e.g. by External Secrets; it wins). After bootstrap, each apply and a module's saved secret
   (before its restart), every non-static file is copied into the runtime Secret (`kernel/src/kube/secrets.ts`), awaited. A
-  path's `/` is `__` in a key. Module pods mount their secret files as projected items of those Secrets.
+  path's `/` is `__` in a key. Module pods mount their secret files as projected items of those Secrets. A board paste is
+  written through: the runtime Secret is patched (awaited) and its `resourceVersion` is the save's version, which the module
+  restart stamps on the pod template. The vault view takes the value first (so a sync can't put the old one back) and is put back if the API refuses.
+- **Runtime state.** A connector's saved tokens (`POST /v1/state/<name>`, the SDK's `saveState`) are KMS-encrypted Kubernetes
+  Secrets: the kernel patches the key in the module's `aidenhq-state-<module>` Secret (awaited; a module the chart made no
+  Secret for fails the save) and answers its `resourceVersion`. The module's `/state` is its volume folder (its non-secret
+  files), with that Secret mounted inside at `.secret`; the kernel leaves a relative link `<name>` -> `.secret/<name>` on the
+  folder, so the module reads the name it always did and sees a change as the kubelet projects it. The mountpoint is made by
+  the apply, since a read-only parent (slack-live's `/state`) can't have the runtime make it.
 - **Paperclip sign-up** is open only until the owner's account exists: bootstrap writes `bootstrap_done` after the first apply
   and rolls Paperclip, whose start then closes sign-up.
 - **First start** (`kernel/src/kube/bootstrap.ts`): the starting secrets (`scripts/bootstrap.sh`'s list), Paperclip's owner
@@ -162,8 +170,9 @@ live input into a running job (comments wait for the next turn), and a clone ref
 | `domain`, `owner.email`, `owner.oidc.{issuer,subject}`, `oidc.clientId` | The instance's host and its one owner. |
 | `apps.host` | Each app's door host, with `{app}` in it (`AIDENHQ_APPS_HOST`); empty: no app doors. The platform routes these hosts to `gate:http`. |
 | `secrets.static`, `secrets.staticKeys` | The externally made Secret and the vault names it holds (`oidc_client_secret`, `relay_key`, `gateway_key`, `ops_key`, `metrics_token`, the Slack app's, `primer_token`). |
-| `secrets.runtime`, `secrets.stateModules` | The kernel's Secret (made empty, kept across upgrades) and the per-module state Secrets made for a later step. |
+| `secrets.runtime`, `secrets.stateModules` | The kernel's Secret (made empty, kept across upgrades) and the per-module state Secrets (one per module that saves state through the kernel; the kernel may get and patch only these). |
 | `paused` | `AIDENHQ_PAUSED` for the kernel. |
+| `openrouterBaseUrl` | `AIDENHQ_GATEWAY_UPSTREAM` for the kernel: models-openrouter's base URL, so a gateway that speaks OpenRouter's API can stand in for it. Unset: OpenRouter's own. |
 | `builds.{project,bucket,repo,serviceAccount}` | Cloud Build for instance-built images (`AIDENHQ_BUILDS`): the project, the context bucket, the Artifact Registry repository (`<region>-docker.pkg.dev/<project>/<repository>`) and the build identity that writes only to it. |
 | `jobs.{namespace,runtimeClassName,computeClass,nodeSelector,tolerations,image}` | How job pods run: in the release's namespace (`namespace` empty or that one), gVisor, the sandboxed ComputeClass (node selector `cloud.google.com/compute-class`); `image` is the crew image to preload. Job pods carry `aidenhq.ai/role: job` and `linkerd.io/inject: disabled`. |
 | `networkPolicies.enabled` | The chart's, the kernel's and apps-mcp's Cilium policies (default true); false: the platform owns isolation. |
