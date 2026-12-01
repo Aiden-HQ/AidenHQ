@@ -3,6 +3,7 @@ import { needsOwner } from "./aidenhq-sdk/needs.js";
 import { type AuthStatus, FREEBUSY, GoogleAuthError, GoogleClient, type StoredCredentials, WRITE_SCOPE } from "./google.js";
 import { blocksOf, checkTimes, DEFAULT_HOURS, DEFAULT_STRETCH, DEFAULT_STRETCH_HOURS, HISTORY_DAYS, hhmm, inferHours, locationsOf, minutes, type AttendeeFreebusy, type AttendeeStatus, findTimes, type FindTimesArgs, type FoundTimes, LOOKBACK_MS, type LocationDay, type PersonInput, type PersonView, windowOf } from "./find-times.js";
 import type { DocsOp, SheetsOp, SlidesOp } from "./docs-writes.js";
+import { type ShareInput, type ShareOp, shareOpOf } from "./share-writes.js";
 import { type DriveSearch, type EventInput, type MailInput, type NormalizedEvent, type OccurrenceFound, type SendUpdates, Workspace, type Attendee } from "./workspace.js";
 import { apiNotEnabled, enableRedo, type Redo } from "./google-errors.js";
 import { validZone } from "./zones.js";
@@ -43,7 +44,7 @@ const GMAIL_READ = "gmail.readonly";
 
 const SCOPE_WORDS: Record<string, string> = {
   [WRITE_SCOPE.gmail]: "Gmail drafts, sends and labels",
-  [WRITE_SCOPE.files]: "creating Google Docs",
+  [WRITE_SCOPE.files]: "creating and sharing Google files",
   [WRITE_SCOPE.calendar]: "calendar changes",
   [GMAIL_READ]: "reading Gmail",
   [WRITE_SCOPE.docs]: "writing Google Docs",
@@ -575,6 +576,11 @@ export class MultiWorkspace {
 
   sheetsWrite(op: SheetsOp, account?: string) {
     return this.write(account, WRITE_SCOPE.sheets, (w) => w.sheetsWrite(op));
+  }
+
+  sheetsShare(input: ShareInput, account?: string) {
+    const op: ShareOp = shareOpOf(input);
+    return this.write(account, WRITE_SCOPE.files, (w) => w.shareFile(op));
   }
 
   slidesWrite(op: SlidesOp, account?: string) {

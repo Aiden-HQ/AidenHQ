@@ -27,9 +27,11 @@ AI reviewer decides first; and `gmail_label` (your own existing labels only, nev
 Docs, Sheets and Slides writes, each a record the AI reviewer decides first, each with a strict `op`:
 `docs_write` (`create` a Doc from Markdown in My Drive; `append` text to the end of a tab; `replace_text` a literal phrase in a
 tab, answering how many were changed; `insert_section` adds headings, paragraphs and bullet items, empty bullets included, at a paragraph start `docs_read` lists, bound to the revision it answered), `sheets_write` (`create` with optional rows; `update` an exact cell rectangle;
-`append` rows after a table; values are typed literals stored as given, never run as formulas) and `slides_write` (`create` a deck or
-`append` slides, one Title and body slide per entry). New files land in My Drive and are not shared (there is no sharing tool);
-edits reach any file the connected account can edit. They have no folder, whole-document replace, rich-formatting or comment options.
+`append` rows after a table; values are typed literals stored as given, never run as formulas; `create` also takes `tabs`, the named tabs made in the
+same call, and the first one takes the values) and `slides_write` (`create` a deck or
+`append` slides, one Title and body slide per entry). New files land in My Drive; `sheets_share` grants access to one (an email list,
+a domain or anyone with the link, one Drive permission each, with no notification email) and removes it again, within the `drive.file` limit:
+only a file the app created can be shared, not a file the owner already had. Edits reach any file the connected account can edit. They have no folder, whole-document replace, rich-formatting or comment options.
 `calendar_free_busy` returns people's busy blocks, hours and working locations, and `calendar_check_times` verifies candidate times you composed (the owner's conflicts, each person's status and hours-tier). `calendar_find_times` proposes ranked meeting slots (`required` people must be free, `optional` ones only raise `optional_free`; `owner_hours` strict/stretch/any, `movable_event_ids`, `weeks`, `days`, `preferred`) from your working hours, buffers, notice and call windows, in the zone
 you are in each day (flights, stays and working locations you organised or accepted move it, when they carry their own time zone). Creates refuse a time another
 event holds and make one event per `request_key` on a retry; moves are refused when the event changed since it was read.

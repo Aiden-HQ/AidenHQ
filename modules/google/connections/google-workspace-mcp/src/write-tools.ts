@@ -3,9 +3,10 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { MultiWorkspace } from "./accounts.js";
 import type { DocsOp, SheetsOp, SlidesOp } from "./docs-writes.js";
+import type { ShareInput } from "./share-writes.js";
 import { RECURRENCE_LINE_CHARS, RECURRENCE_LINES, type Attendee } from "./workspace.js";
 
-export type Writer = Partial<Pick<MultiWorkspace, "createEvent" | "updateEvent" | "deleteEvent" | "respondToEvent" | "gmailDraft" | "gmailSend" | "gmailLabel" | "docsWrite" | "sheetsWrite" | "slidesWrite">>;
+export type Writer = Partial<Pick<MultiWorkspace, "createEvent" | "updateEvent" | "deleteEvent" | "respondToEvent" | "gmailDraft" | "gmailSend" | "gmailLabel" | "docsWrite" | "sheetsWrite" | "slidesWrite" | "sheetsShare">>;
 type Run<W> = <A extends { account?: string }>(name: string, fn: (ws: W, a: A) => Promise<unknown>) => (a: A) => Promise<CallToolResult>;
 
 function method<W extends Writer, K extends keyof Writer>(ws: W, k: K, tool: string): NonNullable<Writer[K]> {
@@ -126,10 +127,10 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
     "sheets_write",
     {
       description:
-        "Write Google Sheets as you; values are stored as typed literals (never run as formulas). create: a new Sheet in My Drive, optionally with `values` (rows) from A1. update: write `values` into `range`, an exact rectangle ('Tab'!A1:C3) the size of `values`. append: add `values` as new rows after the table at `range` ('Tab'!A1); answers the range written. Answers the id and link. Reviewed before it runs.",
+        "Write Google Sheets as you; values are stored as typed literals (never run as formulas). create: a new Sheet in My Drive, optionally with `values` (rows) from A1 and `tabs` (named tabs created in the same call; `values` land in the first named tab, and without `tabs` in Google's single default tab). update: write `values` into `range`, an exact rectangle ('Tab'!A1:C3) the size of `values`. append: add `values` as new rows after the table at `range` ('Tab'!A1); answers the range written. Answers the id, link and the created tab titles. Reviewed before it runs. Share the file with sheets_share.",
       inputSchema: {
         change: z.discriminatedUnion("op", [
-          z.object({ op: z.literal("create"), title: z.string().min(1).max(500), values: grid.optional() }).strict(),
+          z.object({ op: z.literal("create"), title: z.string().min(1).max(500), values: grid.optional(), tabs: z.array(z.string().min(1).max(100)).min(1).max(50).refine((t) => new Set(t.map((x) => x.trim().toLowerCase())).size === t.length, "tab titles must be distinct").optional().describe("Named tabs, created in the same spreadsheets.create; `values` land in the first") }).strict(),
           z.object({ op: z.literal("update"), spreadsheet: doc, range: z.string().min(3).max(500), values: grid }).strict(),
           z.object({ op: z.literal("append"), spreadsheet: doc, range: z.string().min(3).max(500), values: grid }).strict(),
         ]),
@@ -138,6 +139,42 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
       annotations: rw,
     },
     run("sheets_write", (ws, a: { change: SheetsOp; account?: string }) => method(ws, "sheetsWrite", "sheets_write")(a.change, a.account)),
+  );
+  // The target must match the type: user/group need emails, domain a domain, anyone neither; a removal names one of them.
+  const shareInput = z
+    .object({
+      file: z.string().min(1).max(2000).describe("A file id or a Drive/Docs/Sheets URL"),
+      op: z.enum(["grant", "remove"]).default("grant").describe("grant: add a permission (default); remove: delete the matching permission(s)"),
+      role: z.enum(["reader", "commenter", "writer", "none"]).optional().describe("The access to grant; none removes the permission (same as op remove)"),
+      type: z.enum(["user", "group", "domain", "anyone"]).optional().describe("Who the permission is for: user/group need emails, domain needs a domain, anyone needs neither"),
+      emails: z.array(z.string().email().max(320)).min(1).max(100).optional().describe("Recipient emails for type user or group (one permission each; ≤100)"),
+      domain: z.string().min(1).max(320).optional().describe("The Workspace domain for type domain"),
+      account: writeAccount,
+    })
+    .strict()
+    .superRefine((v, ctx) => {
+      if (!(v.op === "remove" || v.role === "none") && !v.role) ctx.addIssue({ code: "custom", path: ["role"], message: "role is required: reader, commenter or writer" });
+      if (v.type === "user" || v.type === "group") {
+        if (!v.emails?.length) ctx.addIssue({ code: "custom", path: ["emails"], message: `type ${v.type} needs emails` });
+        if (v.domain) ctx.addIssue({ code: "custom", path: ["domain"], message: `type ${v.type} takes emails, not a domain` });
+      } else if (v.type === "domain") {
+        if (!v.domain) ctx.addIssue({ code: "custom", path: ["domain"], message: "type domain needs a domain" });
+        if (v.emails?.length) ctx.addIssue({ code: "custom", path: ["emails"], message: "type domain takes a domain, not emails" });
+      } else if (v.type === "anyone") {
+        if (v.emails?.length || v.domain) ctx.addIssue({ code: "custom", path: ["type"], message: "type anyone takes neither emails nor a domain" });
+      } else {
+        ctx.addIssue({ code: "custom", path: ["type"], message: "type is required: user, group, domain or anyone" });
+      }
+    });
+  server.registerTool(
+    "sheets_share",
+    {
+      description:
+        "Share a Google file (a Sheet, Doc or other file) as you, or remove a share: Drive permissions.create, one permission per email, per domain, or for anyone with the link. Recipients get no email (sendNotificationEmail=false), so send them the link yourself. Only a file the app created can be shared or have a permission removed (the drive.file limit): a file the owner already had is refused in words. remove (or role none) lists the file's permissions and deletes the matching ones. Answers the id, link and each permission (email or domain, role, permission_id). Reviewed before it runs.",
+      inputSchema: shareInput,
+      annotations: rw,
+    },
+    run("sheets_share", (ws, a: ShareInput & { account?: string }) => method(ws, "sheetsShare", "sheets_share")({ file: a.file, op: a.op, role: a.role, type: a.type, emails: a.emails, domain: a.domain }, a.account)),
   );
   server.registerTool(
     "slides_write",
