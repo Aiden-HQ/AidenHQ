@@ -29,6 +29,7 @@ lets in. Everything else on that interface is dropped, and 80 is closed in every
 | `tailscale` | `tailscale serve` to 127.0.0.1:3121 | tcp 22, udp 41641 |
 | `cloudflare` | a Cloudflare tunnel that dials out (`cloudflared`) on the owner's domain (`settings.domain`): the host opens nothing inbound. The board at `board.<domain>` and the admin sign-in listener at `signin.<domain>`, behind board sign-in (password and authenticator) with no Cloudflare Access in front, the same exposure as public mode; My apps at `apps.<domain>`, the module door at `door.<domain>` and every app's door at `<app>.<domain>`, through the gate | tcp 22 |
 | `local` | none: an SSH tunnel to 127.0.0.1:3121 | tcp 22 |
+| `gateway` | a hosted instance (docs/design/hosted.md): the platform's ingress routes the instance's host and the app hosts to the gate, which passes the kernel admin listener's paths to it and the rest to the board | none on a host: the cluster's ingress and network policy |
 
 - **Admin and board listeners stay loopback** (the kernel's 3120 and 3129; the board's 3121, 3122); the front door
   reaches 3121 and 3120 there. The one exception: a LAN-only VM in `local` mode with `AIDENHQ_PUBLIC_IF=none` may publish
