@@ -283,3 +283,248 @@ test("a rerun repairs the empty VAULT_FOLDERS the old installer wrote", () => {
   assert.ok(out.includes("+ .env: VAULT_FOLDERS=Meetings"), out);
 });
 // An unquoted value ends at ' #' as the shell ends it; a quoted one keeps the text. Either way the folder is the apply's.
+
+// A cloudflare switch whose apply fails must not strand the host on the half-switched mode. restore_after_failed_switch
+// goes back to the mode the checkout last compiled: public through public's own path (settings, .env, the apply, then the
+// firewall), anything else through fall_back_local + back_to_local, which write .env, settings.exposure and the stack.
+test("a cloudflare switch whose apply fails goes back to the previous mode, not the half-switched one", () => {
+  const src = readFileSync(setup, "utf8");
+  // The apply's failure branch calls it; every other apply failure still stops setup with the error.
+  const apply = src.slice(src.indexOf('bash "$REPO/ops/apply-config.sh" --force; then'));
+  assert.match(apply.slice(0, 1400), /if \[ "\$EXPOSURE" = cloudflare \] && \[ "\$DRY" = 0 \] && \[ "\$\{FW_PREV:-\}" != cloudflare \]; then\s+restore_after_failed_switch /,
+    "a rerun on a host already on cloudflare is not a switch: it must not tear its working tunnel down to local");
+  assert.match(apply.slice(0, 1600), /else\s+die "the apply failed/);
+  // The function exists once, with both modes routed through the existing fallback paths.
+  const start = src.indexOf("restore_after_failed_switch() {");
+  assert.ok(start > 0, "restore_after_failed_switch is defined");
+  const body = src.slice(start, src.indexOf("\n}\n", start) + 3);
+  // A detached instance checkout (the failed apply's own local revert) is put back on main before the restore commits, or
+  // its settings.exposure commit would never reach the instance's main and the re-apply would compile the failed mode.
+  assert.match(body, /instance_on_main/);
+  assert.match(src, /instance_on_main\(\) \{[\s\S]{0,400}?symbolic-ref -q HEAD[\s\S]{0,200}?checkout --quiet main/);
+  assert.match(body, /fall_back_local "\$1"/);
+  assert.match(body, /if ! back_to_local; then/, "local's re-apply failing stops the restore");
+  assert.match(body, /set_instance_exposure public/);
+  assert.match(body, /set_env AIDENHQ_EXPOSURE public/);
+  assert.match(body, /AIDENHQ_EXPOSURE=public AIDENHQ_NO_TAILSCALE=1/);
+  // First-install finalization (the company id into .env and the board recreated on it) runs on the restored mode before
+  // setup reports it usable: a fresh install whose cloudflare apply failed otherwise says "available" over a board still
+  // on WORK_COMPANY_ID=pending and no recreated board. The units the normal path enables (the stack after a reboot) go with
+  // it in the same step. A fault in either fails the setup, as on the normal path.
+  assert.match(body, /if ! finish_apply; then/, "the restore finishes the first install before announcing the mode");
+  assert.match(body, /if ! enable_units; then/, "and enables the units a reboot needs");
+  // Each helper returns 1 on its own failed step: errexit is off in a command whose status is tested (`if !`), even across
+  // a function boundary, so `set -e` inside the helper alone would let a later successful step mask a failed one.
+  assert.ok(/docker compose up -d --remove-orphans" \|\| return 1/.test(src), "finish_apply fails on its own step, not only at the end");
+  assert.ok(/apply-config\.sh" --force \|\| return 1/.test(src), "back_to_local too");
+  assert.match(src, /enable_units\(\) \{[\s\S]{0,400}?aidenhq-apply-recover/, "the units the normal path enables are a helper the restore can call");
+  // Run it: local (no previous mode), tailscale, and public each end where the brief says, with the loud line naming the mode.
+  const dir = mkdtempSync(join(tmpdir(), "setup-fallback-"));
+  const fn = join(dir, "fn.sh");
+  writeFileSync(fn, `set -eu\n${body}\n`);
+  // It ends the run (exit 1: the switch failed), so capture the output whatever the status.
+  const run = (fwPrev: string) => {
+    try { return execFileSync("bash", ["-c", `
+    . ${JSON.stringify(fn)}
+    ENVF=${JSON.stringify(join(dir, ".env"))}
+    OWNER_EMAIL=alice@example.com OWNER_NAME=Alice PW= U=alice REPO=${JSON.stringify(dir)} SRC=${JSON.stringify(dir)} DRY=0 NO_FALLBACK=0 UNATTENDED=1
+    CF_DOMAIN=example.com CF_BOARD=board.example.com CF_ADMIN=signin.example.com
+    FW_PREV=${JSON.stringify(fwPrev)}
+    setup_link() { echo "AIDENHQ_SETUP_URL=http://localhost:3120/setup?token=t" >> ${JSON.stringify(join(dir, "calls"))}; }
+    owner_link() { echo "owner_link:$BOARD_URL" >> ${JSON.stringify(join(dir, "calls"))}; }
+    phase() { :; }
+    instance_on_main() { echo "instance_on_main" >> ${JSON.stringify(join(dir, "calls"))}; }
+    fall_back_local() { echo "fall_back_local:$1" >> ${JSON.stringify(join(dir, "calls"))}; EXPOSURE=local; PUBLIC=0; BOARD_URL=http://localhost:3121; ADMIN_URL=http://localhost:3120; }
+    back_to_local() { echo "back_to_local" >> ${JSON.stringify(join(dir, "calls"))}; }
+    set_instance_exposure() { echo "setting:$1" >> ${JSON.stringify(join(dir, "calls"))}; }
+    set_env() { echo "env:$1=$2" >> ${JSON.stringify(join(dir, "calls"))}; }
+    as_user() ( echo "as_user:\${*: -1}" >> ${JSON.stringify(join(dir, "calls"))}; )
+    finish_apply() { echo "finish_apply" >> ${JSON.stringify(join(dir, "calls"))}; }
+    enable_units() { echo "enable_units" >> ${JSON.stringify(join(dir, "calls"))}; }
+    systemctl() { :; }
+    run() { echo "run:$*" >> ${JSON.stringify(join(dir, "calls"))}; }
+    restore_after_failed_switch "the apply failed (above)"
+  `], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { assert.equal((e as { status?: number }).status, 1, "the run ends: the switch failed"); return String((e as { stdout?: string }).stdout ?? ""); }
+  };
+  writeFileSync(join(dir, ".env"), "");
+  const local = run("");
+  assert.match(local, /SETUP ENDED ON LOCAL MODE/);
+  assert.match(local, /--exposure cloudflare --domain example\.com/);
+  const localCalls = readFileSync(join(dir, "calls"), "utf8");
+  assert.match(localCalls, /instance_on_main\nfall_back_local:.*\nback_to_local\nfinish_apply\nenable_units\nAIDENHQ_SETUP_URL=/,
+    "local's restore finishes the first install, units included, before it mints the first-run link");
+  writeFileSync(join(dir, "calls"), "");
+  writeFileSync(join(dir, ".env"), "");
+  const ts = run("tailscale");
+  assert.match(ts, /SETUP ENDED ON LOCAL MODE/, "a tailscale host goes local too");
+  assert.match(readFileSync(join(dir, "calls"), "utf8"), /fall_back_local:.*\nback_to_local/);
+  assert.match(readFileSync(join(dir, "calls"), "utf8"), /^AIDENHQ_SETUP_URL=/m, "a host that ended on local gets local's first-run link");
+  writeFileSync(join(dir, "calls"), "");
+  writeFileSync(join(dir, ".env"), "AIDENHQ_PUBLIC_IP=203.0.113.7\n");
+  const pub = run("public");
+  assert.match(pub, /SETUP ENDED ON PUBLIC MODE/);
+  assert.match(pub, /https:\/\/203\.0\.113\.7/);
+  const calls = readFileSync(join(dir, "calls"), "utf8");
+  assert.match(calls, /setting:public/);
+  assert.match(calls, /env:AIDENHQ_EXPOSURE=public/);
+  assert.match(calls, /as_user:--force/, "public re-applies through the apply");
+  assert.match(calls, /run:env AIDENHQ_EXPOSURE=public AIDENHQ_NO_TAILSCALE=1/, "its firewall opens after the apply");
+  assert.match(calls, /as_user:--force[\s\S]*finish_apply[\s\S]*enable_units/, "the first install, units included, is finished after the restoring apply");
+  assert.doesNotMatch(calls, /fall_back_local|back_to_local/, "public is restored through its own path, not local's");
+  // The restore ends the run, so the normal ending's owner call is never reached: a first install that ended on public is
+  // in the same shape as one that ended on local (no account yet), so it gets the link too.
+  assert.match(calls, /enable_units\nAIDENHQ_SETUP_URL=/, "a fresh install is given its way in on the restored address");
+  assert.doesNotMatch(calls, /owner_link:/, "unattended prints the bare URL, as the installer's handover reads");
+  // It ends the run: setup does not fall through into compose and the normal end-of-run setup link as if the switch had
+  // worked. A local ending is different: a fresh install has no owner account, so the board behind its SSH tunnel has no way
+  // in without a first-run link -- setup mints one for it (setup_link), and only for local.
+  assert.match(localCalls, /enable_units\nAIDENHQ_SETUP_URL=http:\/\/localhost:3120\/setup/, "the link is minted for local after the install is finished");
+  assert.equal((localCalls.match(/^AIDENHQ_SETUP_URL=/gm) ?? []).length, 1, "one first-run link");
+  assert.match(localCalls, /^AIDENHQ_SETUP_URL=/m);
+  // A failing step in the restore must stop it, not be masked by the next success. errexit is off inside a subshell that is
+  // A failing step in the restore must stop it, not be masked by the next success. errexit is off inside a subshell that is
+  // the left of `||` (bash keeps it off there), so the restore runs the subshell under `if ! ( … )`: a failed first-install
+  // finalization must die with its own message, never announce a mode over an install that did not finish. Die by exiting
+  // with a distinct status (rather than the harness `exit`), so a masked failure would fall through to "SETUP ENDED".
+  const failRun = (fwPrev: string) => {
+    // The real finish_apply, with its first `docker compose up` failing and the later ones succeeding: a masked failure would
+    // let the restore announce local mode over an install that never finished. It is spliced into the script before bash
+    // parses it (a heredoc here would dry-run a template that does not exist yet).
+    const finish = src.slice(src.indexOf("finish_apply() {"), src.indexOf("\n}\n", src.indexOf("finish_apply() {")) + 2);
+    // So the first step that fails is the compose up in the middle, not the company-id lookup before it.
+    mkdirSync(join(dir, "config"), { recursive: true });
+    writeFileSync(join(dir, "config", "system.yaml"), "paperclip:\n  company_id: 11111111-1111-1111-1111-111111111111\n");
+    const script = `
+    . ${JSON.stringify(fn)}
+    ENVF=${JSON.stringify(join(dir, ".env"))}
+    OWNER_EMAIL=alice@example.com OWNER_NAME=Alice PW= U=alice REPO=${JSON.stringify(dir)} SRC=${JSON.stringify(dir)} DRY=0 NO_FALLBACK=0
+    CF_DOMAIN=example.com CF_BOARD=board.example.com CF_ADMIN=signin.example.com
+    FW_PREV=${JSON.stringify(fwPrev)}
+    instance_on_main() { :; }
+    fall_back_local() { EXPOSURE=local; PUBLIC=0; BOARD_URL=http://localhost:3121; ADMIN_URL=http://localhost:3120; }
+    back_to_local() { :; }
+    set_instance_exposure() { :; }
+    as_user() ( echo "as_user:$*" >&2; case "$*" in *"compose up -d --remove-orphans"*) return 9 ;; esac; )
+    set_env() { :; }
+    die() { echo "$*" >&2; exit 3; }
+    run() { :; }
+    systemctl() { :; }
+    ${finish}
+    enable_units() { echo "reached-after-failed-step" >&2; }
+    restore_after_failed_switch "the apply failed (above)"
+    `;
+    try { execFileSync("bash", ["-c", script], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (e) {
+      return { status: (e as { status?: number }).status, out: String((e as { stdout?: string }).stdout ?? "") + String((e as { stderr?: string }).stderr ?? "") };
+    }
+    return { status: 0, out: "" };
+  };
+  writeFileSync(join(dir, ".env"), "");
+  const failedFinish = failRun("");
+  assert.equal(failedFinish.status, 3, `a failed finish must die, not be masked by enable_units\n${failedFinish.out}`);
+  assert.match(failedFinish.out, /could not be finished/);
+  assert.doesNotMatch(failedFinish.out, /SETUP ENDED ON LOCAL MODE/, "a failed restore never reports a usable mode");
+  assert.doesNotMatch(failedFinish.out, /reached-after-failed-step/, "the step after the failure never runs");
+});
+
+// A cloudflare switch writes app_login password (doors sign in on the admin listener). When its apply fails the fallback
+// runs set_instance_exposure for the previous mode in the same setup process, which restores what the instance had (unset,
+// the Access default, included) in the same commit as settings.exposure. A switch *to* cloudflare keeps password.
+test("a failed switch back from cloudflare restores the previous app_login, unset included", () => {
+  const src = readFileSync(setup, "utf8");
+  // Anchored at a line start: "set_instance_setting() {" also contains "inst_setting() {".
+  const pick = (name: string) => src.slice(src.indexOf("\n" + name + "() {") + 1, src.indexOf("\n}\n", src.indexOf("\n" + name + "() {")) + 2);
+  const dir = mkdtempSync(join(tmpdir(), "setup-applogin-"));
+  const g = (...a: string[]) => execFileSync("git", a, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
+  g("init", "-q", "--bare", "-b", "main", "i.git");
+  g("clone", "-q", "i.git", "w");
+  const w = join(dir, "w");
+  const wg = (...a: string[]) => execFileSync("git", a, { cwd: w, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
+  const fn = join(dir, "fn.sh");
+  writeFileSync(fn, `set -eo pipefail\n${pick("inst_setting")}\n${pick("set_instance_setting")}\n${pick("set_instance_exposure")}\n`);
+  // The same process, as setup runs it: a switch to cloudflare, then the failed apply's fallback to `back` (public or local).
+  const run = (from: string, back: string) => {
+    writeFileSync(join(w, "instance.yaml"), from);
+    wg("add", "-A"); wg("commit", "-qm", `from ${back}`); wg("push", "-q", "origin", "HEAD:main");
+    execFileSync("bash", ["-c", `INST=${JSON.stringify(w)}; DRY=0; CF_DOMAIN=example.com; CF_BOARD=board.example.com; CF_ADMIN=signin.example.com; CF_APPS=apps.example.com; CF_TUNNEL=11111111-1111-1111-1111-111111111111; DOMAIN_ARG=; EXPOSURE=; SETTING_CHANGED=0; export INST DRY CF_DOMAIN CF_BOARD CF_ADMIN CF_APPS CF_TUNNEL
+      as_user() { "$@"; }
+      . ${JSON.stringify(fn)}
+      set_instance_exposure cloudflare "switch"
+      set_instance_exposure ${back} "cloudflare mode isn't working"`], { cwd: w, stdio: ["ignore", "pipe", "pipe"] });
+    return readFileSync(join(w, "instance.yaml"), "utf8");
+  };
+  // Cloudflare Access (the default: no app_login line) -> back to public: no app_login is left behind.
+  const back = run("settings:\n  exposure: public\n", "public");
+  assert.match(back, /^  exposure: public$/m);
+  assert.doesNotMatch(back, /^  app_login:/m, "the Access default is restored by leaving the line out");
+  // A front door (header-jwt) -> back to public: exactly that value, not password.
+  assert.match(run("settings:\n  exposure: public\n  app_login: header-jwt\n", "public"), /^  app_login: header-jwt$/m);
+  // The local fallback restores it too.
+  assert.doesNotMatch(run("settings:\n  exposure: public\n", "local"), /^  app_login:/m);
+  // And the switch itself still writes password for cloudflare (no fallback after it).
+  writeFileSync(join(w, "instance.yaml"), "settings:\n  exposure: public\n");
+  wg("add", "-A"); wg("commit", "-qm", "cf"); wg("push", "-q", "origin", "HEAD:main");
+  execFileSync("bash", ["-c", `INST=${JSON.stringify(w)}; DRY=0; CF_DOMAIN=example.com; CF_BOARD=board.example.com; CF_ADMIN=signin.example.com; CF_APPS=apps.example.com; CF_TUNNEL=11111111-1111-1111-1111-111111111111; DOMAIN_ARG=; EXPOSURE=; SETTING_CHANGED=0; export INST DRY CF_DOMAIN CF_BOARD CF_ADMIN CF_APPS CF_TUNNEL
+    as_user() { "$@"; }
+    . ${JSON.stringify(fn)}
+    set_instance_exposure cloudflare "switch"`], { cwd: w, stdio: ["ignore", "pipe", "pipe"] });
+  assert.match(readFileSync(join(w, "instance.yaml"), "utf8"), /^  app_login: password$/m);
+});
+
+// A fresh cloudflare install has no settings.edge; the switch makes one (no Access audience), and a failed switch's return to
+// public restores the previous app_login. Left together, the default Access login would refuse that edge block for its missing
+// audience (scripts/edge.ts) and the restore would not compile: the switch's own edge block goes back with the app_login it made.
+test("a failed switch away from a fresh cloudflare install removes the edge block it created", () => {
+  const src = readFileSync(setup, "utf8");
+  const pick = (name: string) => src.slice(src.indexOf("\n" + name + "() {") + 1, src.indexOf("\n}\n", src.indexOf("\n" + name + "() {")) + 2);
+  const dir = mkdtempSync(join(tmpdir(), "setup-edge-"));
+  const opt = { cwd: dir, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } };
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", "i.git"], opt);
+  execFileSync("git", ["clone", "-q", "i.git", "w"], opt);
+  const w = join(dir, "w"), g = (...a: string[]) => execFileSync("git", a, { ...opt, cwd: w, encoding: "utf8" }).trim();
+  writeFileSync(join(w, "instance.yaml"), "settings:\n  exposure: public\n");
+  g("add", "-A"); g("commit", "-qm", "public"); g("push", "-q", "origin", "HEAD:main");
+  const fn = join(dir, "fn.sh");
+  writeFileSync(fn, `set -eo pipefail\n${pick("inst_setting")}\n${pick("set_instance_setting")}\n${pick("set_instance_exposure")}\n`);
+  // One process, as setup runs it: the switch, then the failed apply's fallback to public.
+  execFileSync("bash", ["-c", `INST=${JSON.stringify(w)}; DRY=0; CF_DOMAIN=example.com; CF_BOARD=board.example.com; CF_ADMIN=signin.example.com; CF_APPS=apps.example.com; CF_TUNNEL=11111111-1111-1111-1111-111111111111; DOMAIN_ARG=; EXPOSURE=; SETTING_CHANGED=0; export INST DRY CF_DOMAIN CF_BOARD CF_ADMIN CF_APPS CF_TUNNEL
+    as_user() { "$@"; }
+    . ${JSON.stringify(fn)}
+    set_instance_exposure cloudflare "switch"
+    set_instance_exposure public "cloudflare mode isn't working"`], { cwd: w, stdio: ["ignore", "pipe", "pipe"] });
+  const back = readFileSync(join(w, "instance.yaml"), "utf8");
+  assert.doesNotMatch(back, /^  edge:/m, "the block the switch made goes back with app_login");
+  assert.doesNotMatch(back, /^  app_login:/m);
+});
+
+// The failed switch's apply can leave the instance checkout detached at its own local revert. instance_on_main must put it
+// back on main at origin's tip first: settings.exposure committed on a detached HEAD never reaches main, and the re-apply
+// then compiles the failed mode over a .env that says the previous one.
+test("a detached instance checkout is put back on main before a failed switch is restored", () => {
+  const src = readFileSync(setup, "utf8");
+  const start = src.indexOf("instance_on_main() {");
+  assert.ok(start > 0, "instance_on_main is defined");
+  const body = src.slice(start, src.indexOf("\n}\n", start) + 3);
+  const dir = mkdtempSync(join(tmpdir(), "setup-onmain-"));
+  const g = (...a: string[]) => execFileSync("git", a, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
+  g("init", "-q", "--bare", "-b", "main", join(dir, "i.git"));
+  g("clone", "-q", join(dir, "i.git"), join(dir, "w"));
+  const w = join(dir, "w");
+  const wg = (...a: string[]) => execFileSync("git", a, { cwd: w, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
+  writeFileSync(join(w, "instance.yaml"), "settings:\n  exposure: public\n");
+  wg("add", "-A"); wg("commit", "-q", "-m", "public"); wg("push", "-q", "origin", "HEAD:main");
+  // Main moves on (another commit) while this checkout is detached at its own revert of the switch.
+  const i1 = wg("rev-parse", "HEAD");
+  wg("checkout", "-q", "--detach", i1);
+  writeFileSync(join(w, "instance.yaml"), "settings:\n  exposure: cloudflare\n");
+  wg("commit", "-qam", "revert: cloudflare");
+  g("clone", "-q", join(dir, "i.git"), join(dir, "other"));
+  const o = join(dir, "other");
+  execFileSync("bash", ["-c", "printf 'settings:\\n  exposure: public\\n  company_name: acme\\n' > instance.yaml && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm main-moved && git push -q origin HEAD:main"], { cwd: o });
+  const mainTip = execFileSync("git", ["rev-parse", "origin/main"], { cwd: o, encoding: "utf8" }).trim();
+  const fn = join(dir, "fn.sh");
+  writeFileSync(fn, `set -eu\n${body}\n`);
+  execFileSync("bash", ["-c", `. ${JSON.stringify(fn)}; INST=${JSON.stringify(w)}; as_user() { "$@"; }; die() { echo "die: $*" >&2; exit 1; }; instance_on_main`], { cwd: w, stdio: ["ignore", "pipe", "pipe"] });
+  assert.equal(wg("rev-parse", "HEAD"), mainTip, "the checkout is on main at origin's tip");
+  assert.equal(wg("symbolic-ref", "--short", "HEAD"), "main", "on a branch, not detached");
+  assert.match(readFileSync(join(w, "instance.yaml"), "utf8"), /company_name: acme/, "origin's commit came in");
+});

@@ -322,10 +322,15 @@ export function hostApply({ repo, stateDir, instanceDir, resolver, codehost, loc
 
 // `node apply.ts product-pin <instance.yaml>`: the pin, for ops/apply-config.sh (one parser for both). `product-fork`: the
 // kernel's fork (product_fork:, spec §6.9b) as "<url> <sha>", or nothing; a malformed one exits 1.
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href && ["product-pin", "product-fork"].includes(process.argv[2]!)) {
+// `setting <instance.yaml> <key>`: one settings.<key> as YAML (the compiler's own parser), for ops/apply-config-work.sh's
+// revert of settings.exposure; a scalar only, quoted or plain, printed with no trailing newline.
+if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href && ["product-pin", "product-fork", "setting"].includes(process.argv[2]!)) {
   const text = readFileSync(process.argv[3]!, "utf8");
   if (process.argv[2] === "product-pin") process.stdout.write(productPin(text) ?? "");
-  else {
+  else if (process.argv[2] === "setting") {
+    const v = YAML.parse(text)?.settings?.[process.argv[4]!];
+    process.stdout.write(v === undefined || v === null || typeof v === "object" ? "" : String(v));
+  } else {
     const { forksOf } = await import("../../scripts/compiler/sources.ts");
     const k = forksOf(YAML.parse(text) ?? {}).find((x) => x.target === "kernel");
     process.stdout.write(k ? `${k.at.url} ${k.at.sha}` : "");

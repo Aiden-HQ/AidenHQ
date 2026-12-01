@@ -8,7 +8,7 @@
 // (/proc, flock, stat -c): CI's runners.
 import assert from "node:assert/strict";
 import { describe, it as bunTest } from "bun:test";
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -60,6 +60,12 @@ if (/multiline: true/.test(inst)) {
   process.exit(1);
 }
 if (/broken: true/.test(inst)) { console.error("compile: broken"); process.exit(1); }
+// scripts/compile.ts:106-107: settings.exposure must be the mode this host is set up for (.env's AIDENHQ_EXPOSURE, exported
+// by the apply, which sources .env before it compiles), so a revert that writes one without the other is refused.
+const mode = /^  exposure: *"?([a-z]+)"?/m.exec(inst)?.[1];
+if (mode && process.env.AIDENHQ_EXPOSURE && process.env.AIDENHQ_EXPOSURE !== mode) {
+  console.error("compile: settings.exposure is " + mode + ", but this host is set up for " + process.env.AIDENHQ_EXPOSURE); process.exit(1);
+}
 const v = fs.readFileSync("VERSION", "utf8");
 const out = stage ? "config.next" : "config";
 fs.mkdirSync(out + "/kernel", { recursive: true });
@@ -97,6 +103,15 @@ if (!stage) fs.appendFileSync(process.env.CALLS, "compile\\n");
 import { readFileSync } from "node:fs";
 if (process.argv[2] === "product-pin") process.stdout.write(/^product:\\s*([0-9a-f]{40})\\s*$/m.exec(readFileSync(process.argv[3], "utf8"))?.[1] ?? "");
 if (process.argv[2] === "product-fork") process.stdout.write(/^product_fork: (\\S+ [0-9a-f]{40})$/m.exec(readFileSync(process.argv[3], "utf8"))?.[1] ?? "");
+// The real setting command parses YAML with the kernel's parser; this stub reads the fixture's settings: block at any
+// indent (the four-space test pins that), a plain or quoted value, and a trailing comment. String.fromCharCode(10)
+// keeps a newline out of the emitted script's own string literals.
+if (process.argv[2] === "setting") {
+  const line = readFileSync(process.argv[3], "utf8").split(String.fromCharCode(10)).find((l) => new RegExp("^[ \\t]*" + process.argv[4] + ":").test(l)) ?? "";
+  let v = line.slice(line.indexOf(":") + 1).trim().split(" #")[0].trim();
+  v = v.replace(/^['"]/, "").replace(/['"]$/, "");
+  process.stdout.write(v);
+}
 `,
 };
 const SCRIPTS = {
@@ -134,6 +149,8 @@ echo "  ok    kernel (10.231.0.1:3130)"
   "ops/compose-recreate.sh": `#!/usr/bin/env bash
 touch "$CTRL/switched"
 echo recreate >> "$CALLS"
+# ctrl/fail-compose-once: this generation's switch fails at compose, and the next (the auto-revert's) does not.
+[ -f "$CTRL/fail-compose-once" ] && { rm -f "$CTRL/fail-compose-once"; echo "compose: recreate failed"; exit 1; }
 [ -f "$CTRL/badrevert" ] && { echo "compose: recreate failed in the revert"; exit 1; }
 if [ -f "$CTRL/block" ]; then touch "$CTRL/blocked"; while [ ! -f "$CTRL/release" ]; do sleep 0.1; done; rm -f "$CTRL/block"; fi
 echo "compose: recreated what moved"
@@ -282,7 +299,7 @@ function world() {
   git(root, "clone", "-q", d("i.git"), "inst");
   const env = () => ({
     PATH: `${d("bin")}:${NODE_DIR}:/usr/bin:/bin`, HOME: d("home"), AIDENHQ_STATE_DIR: d("state"), AIDENHQ_INSTANCE_DIR: d("inst"),
-    CTRL: d("ctrl"), CALLS: d("calls"), AIDENHQ_HEALTH_DEADLINE_S: "2", AIDENHQ_KERNEL_DEADLINE_S: "2", AIDENHQ_HEALTH_INTERVAL_S: "1", AIDENHQ_KERNEL_READ_S: "1",
+    CTRL: d("ctrl"), CALLS: d("calls"), AIDENHQ_PUBLIC_FW_FILE: d("ctrl/public-fw"), AIDENHQ_HEALTH_DEADLINE_S: "2", AIDENHQ_KERNEL_DEADLINE_S: "2", AIDENHQ_HEALTH_INTERVAL_S: "1", AIDENHQ_KERNEL_READ_S: "1",
     GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com",
   });
   const sh = (script, ...args) => new Promise((resolve) => {
@@ -667,6 +684,150 @@ test("a failed pin rollback to a product without the runner helper puts that pro
   assert.equal(readFileSync(join(units, "aidenhq-ci-runner@.service"), "utf8"), "[Unit]\nDescription=p3\n", "the template is the one the hosted product carries, not P2's");
 });
 
+// A generation whose instance commit moves exposure cannot compile after its own revert unless .env moves with
+// settings.exposure: compile refuses a board set up for one mode and configured for another (scripts/compile.ts:106-107),
+// so the reverted generation's switch failed and the revert never landed. revertInstance writes both in one step.
+test("an auto-revert of an exposure move puts .env back with settings.exposure, so the returning generation compiles", async () => {
+  const w = world();
+  writeFileSync(w.d("prod/.env"), "AIDENHQ_EXPOSURE=public\nAIDENHQ_PUBLIC_IP=203.0.113.7\nBOARD_LAN_URL=https://203.0.113.7\nAIDENHQ_ADMIN_URL=https://203.0.113.7:8446\nBOARD_LAN_HOSTS=203.0.113.7,127.0.0.1:3121,localhost:3121\n# kept\nOTHER=keep\n");
+  w.commitInstance(w.p1, "settings:\n  exposure: public\n");
+  assert.equal((await w.run()).status, 0);
+
+  // The switch wrote cloudflare's settings and .env (as ops/setup.sh does), then its apply failed.
+  writeFileSync(w.d("prod/.env"), "AIDENHQ_EXPOSURE=cloudflare\nBOARD_LAN_URL=https://board.acme.com\nAIDENHQ_ADMIN_URL=https://signin.acme.com\nBOARD_LAN_HOSTS=board.acme.com,127.0.0.1:3121,localhost:3121\nAIDENHQ_LINK_TTL_HOURS=24\nAIDENHQ_PUBLIC_IP=203.0.113.7\n# kept\nOTHER=keep\n");
+  writeFileSync(w.d("ctrl/fail-compose-once"), "");
+  const i2 = w.commitInstance(w.p1, "settings:\n  exposure: cloudflare\n  board_hostname: board.acme.com\n  admin_hostname: signin.acme.com\n");
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  const g = w.gens();
+  assert.deepEqual(g.map((x) => [x.n, x.health]), [[1, "good"], [2, "good"], [3, "failed"], [4, "good"]], r.out);
+  assert.equal(g[3].revert_of, 3);
+  assert.equal(w.head("prod"), w.p1, "the product is back at the last known good");
+  assert.equal(git(w.d("inst"), "rev-parse", "origin/main"), i2, "the instance's main is not moved");
+  assert.equal(w.head("inst"), g[3].instance, "the revert's generation runs the reverted instance");
+  assert.match(git(w.d("inst"), "show", "HEAD:instance.yaml"), /^  exposure: public$/m, "settings.exposure is back to public");
+  assert.equal(w.gens().at(-1).instance, w.head("inst"));
+  assert.match(readFileSync(w.d("state/apply-3.log"), "utf8"), /exposure: \.env moved to public with settings\.exposure/);
+  // .env names public again, with public's URLs, so the returning generation compiled and was marked good.
+  const e = readFileSync(w.d("prod/.env"), "utf8");
+  assert.match(e, /^AIDENHQ_EXPOSURE=public$/m);
+  assert.match(e, /^BOARD_LAN_URL=https:\/\/203\.0\.113\.7$/m);
+  assert.match(e, /^AIDENHQ_ADMIN_URL=https:\/\/203\.0\.113\.7:8446$/m);
+  assert.match(e, /^BOARD_LAN_HOSTS=203\.0\.113\.7,127\.0\.0\.1:3121,localhost:3121$/m);
+  assert.match(e, /^AIDENHQ_LINK_TTL_HOURS=24$/m, "public's links live 24 hours");
+  assert.match(e, /^# kept$/m, "lines the revert does not own are kept");
+  assert.match(e, /^OTHER=keep$/m);
+  assert.doesNotMatch(e, /board\.acme\.com|signin\.acme\.com/, "no cloudflare URL survives");
+  assert.equal((e.match(/^AIDENHQ_EXPOSURE=/gm) ?? []).length, 1, "one live AIDENHQ_EXPOSURE line");
+});
+
+// instance.yaml is YAML, not a shell file: `exposure: 'public'` is the same value as `exposure: public`. A parser that kept
+// the quotes would refuse the mode and the revert would fail with nothing wrong with it.
+test("a quoted settings.exposure in the returned generation reverts to the mode it names", async () => {
+  const w = world();
+  writeFileSync(w.d("prod/.env"), "AIDENHQ_EXPOSURE=public\nAIDENHQ_PUBLIC_IP=203.0.113.7\nBOARD_LAN_URL=https://203.0.113.7\nAIDENHQ_ADMIN_URL=https://203.0.113.7:8446\n");
+  w.commitInstance(w.p1, "settings:\n  exposure: 'public'\n");
+  assert.equal((await w.run()).status, 0);
+  writeFileSync(w.d("prod/.env"), "AIDENHQ_EXPOSURE=cloudflare\nBOARD_LAN_URL=https://board.acme.com\nAIDENHQ_ADMIN_URL=https://signin.acme.com\nBOARD_LAN_HOSTS=board.acme.com,127.0.0.1:3121,localhost:3121\nAIDENHQ_PUBLIC_IP=203.0.113.7\n");
+  writeFileSync(w.d("ctrl/fail-compose-once"), "");
+  w.commitInstance(w.p1, "settings:\n  exposure: cloudflare\n  board_hostname: board.acme.com\n  admin_hostname: signin.acme.com\n");
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  assert.equal(w.gens().at(-1).health, "good", "the revert landed");
+  assert.match(git(w.d("inst"), "show", "HEAD:instance.yaml"), /^  exposure: 'public'$/m);
+  assert.match(readFileSync(w.d("prod/.env"), "utf8"), /^AIDENHQ_EXPOSURE=public$/m);
+});
+
+// revertInstance prints a target line ("<sha> <what it did>") before its last step, the .env exposure rewrite. A failure
+// there must fail the revert: revertTo reads the target through `revertInstance`'s own status, so it must not fall through to
+// restore module data and re-apply the last known good with a target whose .env exposure no longer agrees (the child then
+// fails to compile, after its module data is already replaced).
+test("a revert whose .env exposure rewrite fails is reported as failed, not carried on with its printed target", async () => {
+  const src = readFileSync(join(repo, "ops/apply-config-work.sh"), "utf8");
+  const revertTo = src.slice(src.indexOf("revertTo() {"), src.indexOf("\n}\n", src.indexOf("revertTo() {")) + 2);
+  const d = mkdtempSync(join(tmpdir(), "revert-status-"));
+  // genGet/genRestore/genLkg stand in for the generation store; revertInstance fails after printing a target; the child apply
+  // and module restore would record themselves if the code reached them.
+  const script = `set -euo pipefail
+genGet() { case "$1:$2" in "lkg:") echo 5 ;; esac; }
+genLkg() { echo 5; }
+genRestore() { echo "RESTORED $1" >> ${JSON.stringify(join(d, "calls"))}; }
+revertInstance() { echo "deadbeefcafe0000000000000000000000000000 the instance commit is reverted"; return 1; }
+${revertTo}
+revertTo 6 "the health check failed" /log || echo "ret=1" >> ${JSON.stringify(join(d, "calls"))}`;
+  writeFileSync(join(d, "calls"), "");
+  const r = spawnSync("bash", ["-c", script], { encoding: "utf8", cwd: d });
+  assert.match(r.stdout + r.stderr, /does not revert cleanly: nothing was reverted/, "the alert says the revert did not land");
+  const calls = readFileSync(join(d, "calls"), "utf8");
+  assert.doesNotMatch(calls, /RESTORED/, "no module data is restored on a failed revert");
+  assert.match(calls, /ret=1/, "revertTo reports the failure");
+});
+
+// A revert moves .env to the returning generation's mode, and .env is sourced by the apply (set -a; . ./.env) before compile
+// can check a hostname. instance.yaml is data, not a script: a board_hostname/admin_hostname carrying shell syntax must be
+// refused, never written verbatim into .env where it would run as the service user.
+test("a revert refuses a cloudflare hostname that is not a DNS name instead of writing it into .env", async () => {
+  const src = readFileSync(join(repo, "ops/apply-config-work.sh"), "utf8");
+  // setting_of (the YAML parser) is covered on its own; this test is about revertEnvExposure refusing a bad hostname, so a
+  // simple read of the fixture stands in for it.
+  const settings = `setting_of() { local v; v="$(sed -n "s/^ *$2: *//p" "$1" | head -1)"; v="\${v#\\\"}"; v="\${v%\\\"}"; printf %s "$v"; }`;
+  const revertEnv = src.slice(src.indexOf("revertEnvExposure() {"), src.indexOf("\n}\n", src.indexOf("revertEnvExposure() {")) + 2);
+  const d = mkdtempSync(join(tmpdir(), "revert-env-"));
+  writeFileSync(join(d, ".env"), "AIDENHQ_EXPOSURE=public\n");
+  const run = (host: string) => {
+    writeFileSync(join(d, "instance.yaml"), `settings:\n  exposure: cloudflare\n  board_hostname: ${JSON.stringify(host)}\n  admin_hostname: signin.acme.com\n`);
+    return spawnSync("bash", ["-c", `set -euo pipefail\ncd ${JSON.stringify(d)}\n${settings}\n${revertEnv}\nrevertEnvExposure cloudflare ${JSON.stringify(d)}`], { encoding: "utf8" });
+  };
+  const bad = run("$(touch pwned).acme.com");
+  assert.notEqual(bad.status, 0, bad.stdout + bad.stderr);
+  assert.match(bad.stderr, /must be lowercase DNS names/);
+  assert.equal(readFileSync(join(d, ".env"), "utf8"), "AIDENHQ_EXPOSURE=public\n", ".env is untouched by a refused rewrite");
+  assert.ok(!existsSync(join(d, "pwned")), "the shell syntax never ran");
+  const ok = run("board.acme.com");
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  const e = readFileSync(join(d, ".env"), "utf8");
+  assert.match(e, /^AIDENHQ_EXPOSURE=cloudflare$/m);
+  assert.match(e, /^BOARD_LAN_URL=https:\/\/board\.acme\.com$/m);
+  assert.match(e, /^AIDENHQ_ADMIN_URL=https:\/\/signin\.acme\.com$/m);
+});
+
+// instance.yaml may indent under `settings:` with more than two spaces; the compiler (scripts/compile.ts) parses it as YAML
+// and does not care. A two-space grep for settings.exposure missed a four-space one, defaulted the mode to tailscale and
+// rewrote .env to it while the revert put `exposure: local` back, and the returning generation's compile refused a pair
+// the revert itself had made disagree. setting_of parses the file the compiler's way, so the revert keeps them agreeing.
+test("a four-space settings.exposure is read as YAML, so a revert keeps .env and the setting agreeing", async () => {
+  const w = world();
+  const env = "AIDENHQ_EXPOSURE=local\nBOARD_LAN_URL=http://localhost:3121\nAIDENHQ_ADMIN_URL=http://localhost:3120\n";
+  writeFileSync(w.d("prod/.env"), env);
+  w.commitInstance(w.p1, "settings:\n    exposure: local\n");
+  const first = await w.run();
+  assert.equal(first.status, 0, first.out);
+  writeFileSync(w.d("ctrl/fail-compose-once"), "");
+  // An unrelated instance change on top (not an exposure move): reverting it leaves exposure local, in four-space YAML.
+  w.commitInstance(w.p1, "settings:\n    exposure: local\n    company_name: acme\n");
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  assert.equal(w.gens().at(-1).health, "good", "the revert landed and compiled");
+  assert.match(git(w.d("inst"), "show", "HEAD:instance.yaml"), /^    exposure: local$/m);
+  assert.equal(readFileSync(w.d("prod/.env"), "utf8"), env, "a revert that leaves the mode where it was does not touch .env");
+});
+
+// A revert of a change that is not an exposure move must leave .env exactly as it was (a comment, a line order and all):
+// the exposure rewrite is keyed on the revert actually changing settings.exposure.
+test("an auto-revert of a non-exposure instance change leaves .env untouched", async () => {
+  const w = world();
+  const env = "AIDENHQ_EXPOSURE=local\nBOARD_LAN_URL=http://localhost:3121\n# a comment kept as it is\nOTHER=keep\n";
+  writeFileSync(w.d("prod/.env"), env);
+  w.commitInstance(w.p1, "settings:\n  exposure: local\n");
+  assert.equal((await w.run()).status, 0);
+  writeFileSync(w.d("ctrl/fail-compose-once"), "");
+  w.commitInstance(w.p1, "settings:\n  exposure: local\n  company_name: acme\n");
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  assert.equal(w.gens().at(-1).health, "good", "the revert landed");
+  assert.equal(readFileSync(w.d("prod/.env"), "utf8"), env);
+});
+
 // A revert's own line is recorded good only by the parent, after it has seen the template systemd ends with: the child that
 // re-applies the last known good leaves the line pending when the parent asked it to verify (AIDENHQ_REVERT_VERIFY), so an
 // apply that dies between the two is found unsettled by the next one rather than read as a good revert.
@@ -828,6 +989,84 @@ test("A14: a post-apply health failure reverts to the LKG's product, keeps what 
   assert.deepEqual(w.gens().at(-1), { ...w.gens().at(-1), product: p2, instance: i2, health: "good" });
   assert.equal(w.head("prod"), p2);
   assert.equal(git(w.d("inst"), "symbolic-ref", "--short", "HEAD"), "main");
+});
+
+// The failed-revert alert names `sudo ops/rollback.sh <lkg>`, but the apply that command starts belongs to the instance
+// user: it reads their HOME, writes their ~/.config/systemd/user and drives `systemctl --user`, none of which root's own
+// session has. Run as root, ops/rollback.sh hands itself to that user before reading .env or applying. The stubs here stand
+// in for the root check, the host's user records and runuser, so the real script's own block runs: the instance user is the
+// owner of the checkout .env names — the service account setup was given, not necessarily the admin who typed `sudo` —
+// then this checkout's owner, then the sudo caller; never root, and it refuses when no non-root user is found.
+test("the rollback the failed-revert alert names re-execs as the instance's user, never root", () => {
+  const w = world();
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
+  // A checkout of its own (the real script, a .env beside ops/): the alert's command runs there, on a host where the instance
+  // checkout `svc` owns, the product checkout `admin` owns, and the sudo caller is `admin`.
+  const co = mkdtempSync(join(tmpdir(), "rollback-asuser-"));
+  mkdirSync(join(co, "ops"), { recursive: true });
+  const script = join(co, "ops", "rollback.sh");
+  copyFileSync(join(repoRoot, "ops/rollback.sh"), script);
+  writeFileSync(join(w.d("bin"), "id"), '#!/bin/sh\n[ "$1" = -u ] || exec /usr/bin/id "$@"\n[ -n "$2" ] && { echo 1000; exit 0; }\necho 0\n');
+  writeFileSync(join(w.d("bin"), "getent"), `#!/bin/sh
+[ "$1" = passwd ] || exit 1
+case "$2" in svc) echo "svc:x:1001:1001::/home/svc:/bin/bash" ;; admin) echo "admin:x:1002:1002::/home/admin:/bin/bash" ;; *) exit 1 ;; esac
+`);
+  writeFileSync(join(w.d("bin"), "stat"), `#!/bin/sh
+case "$*" in *"$INST_DIR"*) echo svc ;; *) echo admin ;; esac
+`);
+  // The hand-over is recorded; the dirty-checkout guard runs `runuser -u <user> -- git …` first and needs a real answer, so
+  // a git call is delegated to the real git (as the owner would see it) and anything else is the hand-over.
+  writeFileSync(join(w.d("bin"), "runuser"), `#!/bin/sh
+[ "$4" = git ] || { printf "%s\\n" "$*" > "$CTRL/handoff"; exit 0; }
+shift 4
+exec /usr/bin/git "$@"
+`);
+  for (const f of ["id", "getent", "stat", "runuser"]) chmodSync(join(w.d("bin"), f), 0o755);
+  const env = () => ({ ...w.env(), INST_DIR: w.d("inst"), PATH: `${w.d("bin")}:${NODE_DIR}:/usr/bin:/bin` });
+  const handoff = () => readFileSync(join(w.d("ctrl"), "handoff"), "utf8").trim();
+  const as = (who: string) => "-u " + who + " -- env HOME=/home/" + who + " XDG_RUNTIME_DIR=/run/user/1000 bash " + script + " 7 --plan";
+  // A checkout is a git repo (the guard reads its state as its owner), committed clean.
+  execFileSync("git", ["init", "-q"], { cwd: co });
+  execFileSync("git", ["add", "-A"], { cwd: co });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "checkout"], { cwd: co });
+  // Setup was given AIDENHQ_USER=svc, so the instance checkout is svc's; an admin's own `sudo` must still land on svc.
+  writeFileSync(join(co, ".env"), `AIDENHQ_INSTANCE_DIR=${w.d("inst")}\n`);
+  execFileSync("bash", [script, "7", "--plan"], { cwd: co, env: { ...env(), SUDO_USER: "admin" } });
+  assert.equal(handoff(), as("svc"), "the instance's user, not the admin who ran sudo");
+  // Root never runs a modified checkout: the script was read from it already, so a tracked change refuses before the
+  // hand-over (a clean tree is what an admin's checkout is; untracked files are allowed).
+  execFileSync("bash", [script, "7", "--plan"], { cwd: co, env: { ...env(), SUDO_USER: "admin" } });
+  assert.equal(handoff(), as("svc"), "a clean checkout hands over as usual");
+  writeFileSync(join(co, "ops", "rollback.sh"), readFileSync(script, "utf8") + "\n# local edit\n");
+  assert.throws(() => execFileSync("bash", [script, "7", "--plan"], { cwd: co, env: { ...env(), SUDO_USER: "admin" }, stdio: ["ignore", "pipe", "pipe"] }),
+    (e: { stderr?: Buffer }) => /refusing to run a checkout with local changes as root/.test(String(e.stderr)), "a dirty checkout is refused, never run as root");
+  execFileSync("git", ["checkout", "--", "ops/rollback.sh"], { cwd: co });
+  const clean = () => { execFileSync("git", ["add", "-A"], { cwd: co }); execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "env", "--allow-empty"], { cwd: co }); };
+  // No .env (or it names no path): this checkout's owner answers, the sudo caller only after that.
+  writeFileSync(join(co, ".env"), ""); clean();
+  execFileSync("bash", [script, "7", "--plan"], { cwd: co, env: { ...env(), SUDO_USER: "admin" } });
+  assert.equal(handoff(), as("admin"), "with no instance owner to read, the product checkout's owner is used");
+  // Nothing names a non-root user: it stops and says who to run it as rather than apply under root.
+  writeFileSync(join(w.d("bin"), "getent"), '#!/bin/sh\nexit 1\n');
+  assert.throws(() => execFileSync("bash", [script, "7", "--plan"], { cwd: co, env: { ...env(), SUDO_USER: "root" }, stdio: ["ignore", "pipe", "pipe"] }),
+    (e: { stderr?: Buffer }) => /run this as the host's AidenHQ user, not root/.test(String(e.stderr)), "it refuses rather than apply as root");
+});
+
+// ops/rollback.sh (and the alert a failed revert names) goes through applyGeneration, not revertInstance, so its .env
+// exposure rewrite is its own. A rollback to a generation from another exposure must move .env to that generation's mode
+// before anything it runs: compile refuses .env's exposure against the returning settings.exposure at the switch, and after
+// the module data is replaced that leaves a module stopped on older data with no completed rollback.
+test("a manual rollback to a generation from another exposure moves .env with it before any module data", () => {
+  const src = readFileSync(join(repo, "ops/apply-config-work.sh"), "utf8");
+  const fn = src.slice(src.indexOf("applyGeneration() {"), src.indexOf("\n}\n", src.indexOf("applyGeneration() {")) + 2);
+  const exposure = fn.indexOf("revertEnvExposure");
+  const plan = fn.indexOf("genJs plan");
+  const restore = fn.indexOf("genRestore \"$mod\"");
+  assert.ok(exposure > 0, "applyGeneration rewrites .env's exposure for a rollback");
+  assert.ok(exposure < plan && exposure < restore, "before it plans or restores any module data, and only then");
+  assert.ok(fn.slice(0, exposure).includes('if [ -z "${AIDENHQ_REVERT_OF:-}" ]'), "the auto-revert keeps its own (revertInstance's) rewrite");
+  // It reads the returning generation's instance.yaml, not the tree's: the checkout comes after the data restore.
+  assert.match(fn.slice(fn.indexOf('if [ -z "${AIDENHQ_REVERT_OF:-}" ]'), exposure), /git -C "\$inst" show "\$instance:instance.yaml"/);
 });
 
 test("an auto-revert whose data restore fails stops there, and the rollback its alert names puts the data back", async () => {
@@ -1193,4 +1432,52 @@ test("a module service this apply starts is waited on: healthy on its second pro
   assert.match(r.out, /health: waiting on module service server-manager\/ssh  running starting/, r.out);
   assert.equal(w.gens().at(-1).health, "good", r.out);
   assert.equal(Number(readFileSync(w.d("ctrl/new-module-probes"), "utf8")), 2, "probed twice before passing");
+});
+
+// A manual (non-auto-revert) rollback that changes exposure cannot reconcile the host's root-owned public firewall: this
+// apply runs as the instance user, and only ops/vm/setup.sh (root) writes /etc/default/aidenhq-public-fw. Going
+// cloudflare->public would restore Caddy behind a firewall still open only for tcp 22; public->cloudflare would leave
+// 443/8446 open with nothing behind them. So it refuses before touching anything and names setup, rather than half-roll-back.
+// The rewrite, when the host's firewall does agree, must also reach the compile: main() sourced the old .env, and hostEnv
+// gives the process value precedence over the file.
+test("a manual rollback that changes exposure refuses until the firewall is reconciled, then re-sources .env", () => {
+  const src = readFileSync(join(repo, "ops/apply-config-work.sh"), "utf8");
+  const fn = src.slice(src.indexOf("applyGeneration() {"), src.indexOf("\n}\n", src.indexOf("applyGeneration() {")) + 2);
+  const fw = fn.indexOf("AIDENHQ_PUBLIC_FW_FILE");
+  const rewrite = fn.indexOf("revertEnvExposure");
+  const plan = fn.indexOf("genJs plan");
+  assert.ok(fw > 0, "the cross-exposure rollback checks the firewall");
+  assert.ok(fw < rewrite && fw < plan, "before it rewrites .env or restores data");
+  assert.match(fn.slice(fw, fw + 600), /only setup writes it/, "the refusal says the firewall is setup's to write");
+  assert.match(fn.slice(fw, fw + 600), /sudo ops\/setup\.sh --unattended --exposure \$env_want/, "and names the command that writes it");
+  // The new .env is re-sourced after the rewrite and before the switch (the plan/compile step), so the compile sees it.
+  const resrc = fn.indexOf("set -a; . ./.env; set +a");
+  assert.ok(resrc > rewrite, "the rewritten .env is re-sourced");
+  assert.ok(resrc < plan || resrc < fn.indexOf("switchOver"), "before the compile");
+});
+
+// The auto-revert goes through revertInstance, which moves .env when the failed generation changed exposure. Like a manual
+// rollback it cannot reconcile the root-owned public firewall: a public host that moved to local (or cloudflare) and failed
+// has 443/8446 closed, so rewiring .env back to public without reopening them would pass loopback health checks over a host
+// unreachable at its own address. It stops, leaves the instance as the failed generation had it, and names setup.
+test("an auto-revert that changes exposure stops when the root-owned firewall says another mode", async () => {
+  const w = world();
+  writeFileSync(w.d("prod/.env"), "AIDENHQ_EXPOSURE=public\nAIDENHQ_PUBLIC_IP=203.0.113.7\nBOARD_LAN_URL=https://203.0.113.7\nAIDENHQ_ADMIN_URL=https://203.0.113.7:8446\n");
+  w.commitInstance(w.p1, "settings:\n  exposure: public\n");
+  assert.equal((await w.run()).status, 0);
+  // The switch wrote local's settings and .env, closed the public firewall, and its apply then failed.
+  const before = readFileSync(w.d("prod/.env"), "utf8");
+  writeFileSync(w.d("prod/.env"), "AIDENHQ_EXPOSURE=local\nBOARD_LAN_URL=http://localhost:3121\nAIDENHQ_ADMIN_URL=http://localhost:3120\n");
+  writeFileSync(w.d("ctrl/public-fw"), "PUBLIC_IF=eth0\nEXPOSURE=local\n");
+  writeFileSync(w.d("ctrl/fail-compose-once"), "");
+  const i2 = w.commitInstance(w.p1, "settings:\n  exposure: local\n");
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  assert.match(readFileSync(w.d("state/apply-3.log"), "utf8") + r.out, /cannot be reverted from this apply: the public firewall is set up for local/);
+  assert.match(readFileSync(w.d("state/apply-3.log"), "utf8") + r.out, /sudo ops\/setup\.sh --unattended --exposure public/);
+  // Nothing was reverted: no good return generation, the instance's main is still the failed commit, .env stays local.
+  assert.ok(!w.gens().some((x: { revert_of?: number }) => x.revert_of === 3), "no revert generation");
+  assert.equal(git(w.d("inst"), "rev-parse", "HEAD"), i2, "the instance checkout is left as the failed generation had it");
+  assert.match(readFileSync(w.d("prod/.env"), "utf8"), /^AIDENHQ_EXPOSURE=local$/m, "the .env was not moved to a mode the firewall does not serve");
+  assert.notEqual(before, "");
 });

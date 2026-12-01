@@ -3,9 +3,10 @@
 // ever launching it again.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createApply, readDigest } from "../src/apply.ts";
 import { providerRemovalRefusal } from "../src/apply-tier.ts";
 import { SETTINGS_PATHS, strayFiles } from "../sdk/src/instance-paths.ts";
@@ -224,4 +225,23 @@ test("a failed apply marks the record failed, though the auto-revert left the ho
     assert.equal(h.launches.length, 1);
     assert.match(b.notices.join("\n"), /\*\*Failed\*\*/);
   }
+});
+
+// `node apply.ts setting <instance.yaml> <key>` is ops/apply-config-work.sh's reader for settings.exposure on a revert. It
+// must see the value as the compiler does (YAML), so a four-space setting, a quoted one and a trailing comment all read the
+// same, and anything that is not a scalar reads as nothing. A two-space grep missed the four-space form and the revert
+// then wrote .env to a mode the instance did not name, which compile refused.
+test("apply.ts setting reads one settings key as YAML, whatever the indent or quoting", () => {
+  const d = mkdtempSync(join(tmpdir(), "setting-"));
+  const read = (yaml: string, key = "exposure") => {
+    writeFileSync(join(d, "instance.yaml"), yaml);
+    return execFileSync("node", [join(dirname(new URL(import.meta.url).pathname), "../src/apply.ts"), "setting", join(d, "instance.yaml"), key], { encoding: "utf8" });
+  };
+  assert.equal(read("settings:\n  exposure: public\n"), "public");
+  assert.equal(read("settings:\n    exposure: local\n"), "local", "four-space indentation");
+  assert.equal(read("settings:\n  exposure: 'public'\n"), "public", "single quotes are YAML, not part of the value");
+  assert.equal(read('settings:\n  exposure: "cloudflare"\n'), "cloudflare");
+  assert.equal(read("settings:\n  exposure: public # the host's mode\n"), "public", "a trailing comment");
+  assert.equal(read("settings:\n  exposure: local\nother: 1\n", "missing"), "", "an absent key is nothing");
+  assert.equal(read("settings:\n  edge: { tunnel_id: x }\n", "edge"), "", "an object is not a scalar setting");
 });
