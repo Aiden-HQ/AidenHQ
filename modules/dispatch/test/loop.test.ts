@@ -44,6 +44,9 @@ function fake({ task, comments = [], directory = {}, tasks = {}, paused = [] }) 
       k.started.push({ ...req, job: job.id });
       return { job };
     },
+    // One job read fresh: the kernel's own row, never the snapshot `open()` handed this tick.
+    job: async (id) => k.jobs.get(id),
+    // What `open()` answers: the live snapshot, taken once per tick (a test may pin it to read the mark late).
     open: async () => [...k.jobs.values()].filter((j) => !j.acked),
     jobsOf: async (t) => [...k.jobs.values()].filter((j) => j.task === t).sort((a, b) => b.at - a.at),
     // A wake the kernel holds for the task, still waiting to start its job (routines.ts: a run in flight).
@@ -450,6 +453,20 @@ test("a task its own run closed `done` is not stopped: the run ends by itself an
   assert.equal(k.jobs.get("j1").acked, true, "the ended job is acknowledged");
   assert.deepEqual(k.notified, [], "and nobody is paged");
   assert.deepEqual(k.scheduled, [], "no retry for a run that finished");
+});
+
+test("a stale open() snapshot doesn't stop a run the fresh row says finished itself", async () => {
+  const task = { id: "t1", identifier: "WOR-15", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
+  const k = fake({ task });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  Object.assign(task, { status: "done" });
+  // This tick's open() was read before cp.ts marked the job; the fresh read has the mark.
+  const live = [...k.jobs.values()];
+  k.kernel.open = async () => live.map((j) => ({ ...j, selfFinished: false }));
+  Object.assign(k.jobs.get("j1"), { selfFinished: true });
+  await k.dispatch.tick();
+  assert.deepEqual(k.stopped, [], "the fresh row's mark keeps it from being stopped");
 });
 
 test("a task closed `done` by anyone else still stops its running job", async () => {

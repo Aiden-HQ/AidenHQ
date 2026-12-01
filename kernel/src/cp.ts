@@ -360,8 +360,10 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
       gated = true;
     }
     // This job's own `task_finish` (not an evidence close, a settler's, nor a close by another actor): its dispatcher must let the
-    // run's turn end, not stop it as a task closed under it. Recorded once the write stands.
+    // run's turn end, not stop it as a task closed under it. Marked before the close lands, so a dispatcher that sees the task done
+    // finds the job marked; a write that fails leaves the mark on a task that isn't done, where nothing reads it.
     const ownFinish = status === "done" && t.id === task ? live.flight.job : undefined;
+    if (ownFinish) selfFinished(ownFinish);
     const blocked = status === "blocked";
     const { blockedByIssueIds, project, ...rest } = patch;
     const d = await tagged(project !== undefined, async () => {
@@ -376,7 +378,6 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
     });
     });
     if (!d) return;
-    if (ownFinish) selfFinished(ownFinish);
     if (d.comment) fact({ type: "task.commented", subject: `task:${t.id}`, version: String(d.comment), at: iso(Date.now()), actor: `agent:${c.key}`, task: t.id, data: { kind: "cp", job: live.flight.job ?? c.run } });
     if (method === "POST") return answer(201, Buffer.from(JSON.stringify({ id: d.comment, issueId: t.id })));
     return issueAnswer(t.id, 200);

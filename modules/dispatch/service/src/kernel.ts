@@ -29,6 +29,8 @@ export interface Kernel {
   open(): Promise<JobView[]>;
   /** This module's jobs on a task, newest first. */
   jobsOf(task: string): Promise<JobView[]>;
+  /** One of this module's jobs, read fresh (the kernel keeps no stale snapshot here). */
+  job(id: string): Promise<JobView>;
   /** An ended job is dealt with (its outcome posted, whoever asked told): it leaves the open list. */
   ack(job: string): Promise<void>;
   /** A comment into a running job; the wake is delivered only when `sent`. */
@@ -83,6 +85,7 @@ export function createKernel(url: string, token: string, fetcher: typeof fetch =
     start: (req) => call("POST", "/v1/jobs", req).then((job) => ({ job }), (err: KernelError) => (err.status === 429 ? { busy: true as const } : Promise.reject(err))),
     open: async () => (await call("GET", "/v1/jobs?open=1")).jobs ?? [],
     jobsOf: async (task) => (await call("GET", `/v1/jobs?task=${e(task)}`)).jobs ?? [],
+    job: (id) => call("GET", `/v1/jobs/${e(id)}`),
     ack: async (job) => void (await call("POST", `/v1/jobs/${e(job)}/ack`, {})),
     input: (job, b) => call("POST", `/v1/jobs/${e(job)}/input`, b),
     post: async (job, b) => void (await call("POST", `/v1/jobs/${e(job)}/post`, b)),
