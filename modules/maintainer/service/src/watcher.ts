@@ -198,6 +198,7 @@ function hold(st: RepoState, h: Held, log?: Log) {
 }
 
 const keep = (xs: Iterable<number>) => [...new Set(xs)].slice(-KEEP);
+const ANSWERS_PER_LOOK = 3;
 const commentId = (ev: FeedEvent) => Number(/^comment:(\d+)$/.exec(ev.id)?.[1] ?? 0);
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const errorText = (err: unknown) => String(err instanceof Error ? err.message : err).slice(0, 300);
@@ -389,13 +390,13 @@ async function answer(d: PumpDeps, r: MaintainedRepo, number: number, comment: n
 async function retryAnswers(d: PumpDeps, r: MaintainedRepo, st: RepoState): Promise<number> {
   if (!st.answers?.length) return 0;
   let count = 0;
-  const left: NonNullable<RepoState["answers"]> = [];
   const due = st.answers.filter((x) => r.features && Date.now() - x.at < DAY);
-  // The first failure ends the pass (github-mcp is still down): the rest wait for the next look rather than hold up the feed.
-  for (const [i, a] of due.entries()) {
-    try { count += await answer(d, r, a.number, a.comment); } catch { left.push(...due.slice(i)); break; }
+  // A few a look, so a slow github-mcp can't hold up the feed; a failed one goes to the back, so it never starves the rest.
+  const failed: typeof due = [];
+  for (const a of due.slice(0, ANSWERS_PER_LOOK)) {
+    try { count += await answer(d, r, a.number, a.comment); } catch { failed.push(a); }
   }
-  st.answers = left;
+  st.answers = [...due.slice(ANSWERS_PER_LOOK), ...failed];
   return count;
 }
 
