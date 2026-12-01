@@ -115,4 +115,17 @@ CREATE TABLE external_tasks (
 );
 `,
   },
+  {
+    version: 2,
+    sql: `
+CREATE TABLE drive_registrations (
+  file_id    TEXT NOT NULL,                 -- Drive file ID
+  revision   TEXT NOT NULL,                 -- the file's version (or modifiedTime) the pages belong to
+  content    TEXT NOT NULL,                 -- the pages received so far, in order
+  complete   INTEGER NOT NULL DEFAULT 0,    -- 1 once the last page arrived
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (file_id, revision)
+);
+`,
+  },
 ];

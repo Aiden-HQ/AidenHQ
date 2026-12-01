@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { DriveFile, DriveSearch, NormalizedEvent } from "./workspace.js";
+import { type DriveFile, type DriveSearch, type NormalizedEvent, pageText } from "./workspace.js";
 
 interface FixtureDoc extends DriveFile {
   text: string;
@@ -54,10 +54,12 @@ export class FixtureWorkspace {
     return { files, truncated: false };
   }
 
-  async readFile(id: string): Promise<{ file: DriveFile; text: string; truncated: boolean }> {
+  async readFile(id: string, maxChars = 400_000, offset = 0, expectVersion?: string): Promise<{ file: DriveFile; revision: string; text: string; truncated: boolean; next_offset?: number }> {
     const d = this.docs.find((x) => x.id === id);
     if (!d) throw new Error(`fixture document not found: ${id}`);
-    return { file: strip(d), text: d.text, truncated: false };
+    const revision = String(d.version ?? d.modifiedTime ?? "");
+    if (expectVersion !== undefined && revision !== expectVersion) throw new Error("The document changed while it was being read: call drive_read_file again with offset 0");
+    return { file: strip(d), revision, ...pageText(d.text, Math.max(0, Math.floor(offset)), maxChars) };
   }
 }
 

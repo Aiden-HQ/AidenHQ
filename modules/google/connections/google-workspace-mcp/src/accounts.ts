@@ -528,16 +528,16 @@ export class MultiWorkspace {
     return this.one(account)[1].changedFiles(since, pageToken);
   }
 
-  readFile(id: string, maxChars?: number, account?: string) {
-    return this.firstThat(account, (w) => w.readFile(id, maxChars));
+  readFile(id: string, maxChars?: number, offset?: number, expectVersion?: string, account?: string) {
+    return this.firstThat(account, (w) => w.readFile(id, maxChars, offset, expectVersion));
   }
 
   readSheet(input: string, range?: string, maxChars?: number, account?: string) {
     return this.firstThat(account, (w) => w.readSheet(input, range, maxChars));
   }
 
-  readDoc(input: string, tabId?: string, maxChars?: number, paragraphCursor?: number, account?: string) {
-    return this.firstThat(account, (w) => w.readDoc(input, tabId, maxChars, paragraphCursor));
+  readDoc(input: string, tabId?: string, maxChars?: number, paragraphCursor?: number, expectVersion?: string, account?: string) {
+    return this.firstThat(account, (w) => w.readDoc(input, tabId, maxChars, paragraphCursor, expectVersion));
   }
 
   async gmailSearch(query: string, max = 20, account?: string) {
