@@ -25,13 +25,13 @@ export function codexCommand(spec: JobSpec, jobDir: string, base: NodeJS.Process
 
 export function codexEvents(spec: JobSpec, emit: (e: EngineEvent) => void) {
   const p = tracker();
-  let session = "", failure = "";
+  let session = "", failure = "", lastError = "";
   return {
-    /** Why the run failed in Codex's own words (its `turn.failed`, else its last non-retry `error`): the final text when the model wrote none. */
-    failure: () => failure,
+    /** Why the run failed in Codex's own words (its `turn.failed`, else its last non-retry `error`): what the engine prints to stderr when the run failed with nothing said. */
+    failure: () => failure || lastError,
     take(e: any) {
       if (e?.type === "turn.failed" && e.error?.message) failure = clip(String(e.error.message), 500);
-      else if (e?.type === "error" && typeof e.message === "string" && !/^Reconnecting\.\.\./.test(e.message)) failure ||= clip(e.message, 500);
+      else if (e?.type === "error" && typeof e.message === "string" && !/^Reconnecting\.\.\./.test(e.message)) lastError = clip(e.message, 500);
       if (e?.type === "thread.started" && e.thread_id && !session) emit({ t: "session", id: (session = String(e.thread_id)) });
       if (e?.type === "turn.completed" && e.usage) {
         const cached = e.usage.cached_input_tokens ?? 0;

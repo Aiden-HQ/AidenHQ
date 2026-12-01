@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 import { CLAUDE_BOX, claudeBoxArgs, claudeLoginMount, engineFolder, MAX_CHECK_MIN, WARM_MS, standingMounts,  forwardModel, forwardModelList, PROGRESS_SCRIPT, UNTAR_SCRIPT, boxOf, checkoutDest, compatKey, Jobs, tokenHash, JOB_HOME, JOB_ROUTES, CHECK_ROUTES, checkMounts, admit, controlAllowed, jobEnvFile, jobFolder, jobMounts, reapLapsed, builtImage, dockerRunArgs, stale, drainServers } from "./lib.ts";
 import type { Box } from "./lib.ts";
 import { BUILD_ID, BUILDER_REF, LOCAL_TAG, buildMounts, buildRunArgs } from "./builder.ts";
-import { ClaudeBox, STALE_QUIET_MS, STANDING_AGENT, Standing, dropStandingFiles } from "./standing.ts";
+import { ClaudeBox, STANDING_AGENT, Standing, dropStandingFiles } from "./standing.ts";
 import { createSessionProxy } from "./session-proxy.ts";
 
 type Failure = Error & { status?: number };
@@ -607,7 +607,7 @@ const reaper = setInterval(() => {
   for (const l of lapsed) if (!l.lease) destroy(l.container, "lease lapsed");
   for (const n of stale(boxes, WARM_MS, Date.now(), held)) retire(n, "idle");
   for (const n of unremoved) destroy(n, "removal retried");
-  void imageNamed("session").then((id) => standing.refresh(id, STALE_QUIET_MS)).catch((e: Error) => log("standing image refresh:", e.message));
+  if (jobs.standingBox()) void imageNamed("session").then((id) => standing.refresh(id)).catch((e: Error) => log("standing image refresh:", e.message));
 }, 60_000).unref();
 // A restart (ops/run-draining.sh): stop reaping and saving (the next launcher adopts jobs.json), close listeners so the next can bind, serve only held calls, exit when done or at DRAIN_MS.
 process.on("SIGUSR2", () => {

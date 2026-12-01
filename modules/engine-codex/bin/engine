@@ -12,6 +12,8 @@ const events = codexEvents(io.spec, io.emit);
 const r = await runProgram(argv, { env, input: io.spec.prompt, onJson: events.take });
 let last = "";
 try { last = readFileSync(join(jobDir, "last.md"), "utf8").trim(); } catch {}
-const text = last || (r.error ? `The job couldn't start: ${r.error}.` : r.code ? events.failure() : "");
+const text = last || (r.error ? `The job couldn't start: ${r.error}.` : "");
 if (text) io.emit({ t: "final", text });
+// Codex reports its failures as JSON on stdout; the kernel quotes a failed run's first stderr error line (jobs.ts firstError, redacted).
+if (r.code && !text && events.failure()) console.error(`codex failed: ${events.failure()}`);
 process.exit(r.code);

@@ -166,19 +166,13 @@ test("the claude box follows the provider, and the model step can start it", asy
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("a stale box moves to the current image only once every session in it is quiet", async () => {
+test("a stale box is retired once no session is left in it, never while one is", async () => {
   const t = setup();
-  const a = await t.lease("PEN-1"), b = await t.lease("PEN-2");
-  const log = (l: { outDir: string }) => { mkdirSync(join(l.outDir, "job"), { recursive: true }); const f = join(l.outDir, "job/events.jsonl"); writeFileSync(f, '{"t":"turn","busy":false}\n'); return f; };
-  log(a); log(b);
-  const later = Date.now() + 40 * 60_000;
-  writeFileSync(join(b.outDir, "job/events.jsonl"), '{"t":"turn","busy":true}\n');
-  await t.standing.refresh("sha256:new", 30 * 60_000, later);
-  assert.deepEqual(t.stops(), [], "a session mid-turn keeps the box");
-  writeFileSync(join(b.outDir, "job/events.jsonl"), '{"t":"turn","busy":false}\n');
-  await t.standing.refresh("sha256:new", 30 * 60_000, Date.now());
-  assert.deepEqual(t.stops(), [], "a session that just wrote keeps the box");
-  await t.standing.refresh("sha256:new", 30 * 60_000, later);
-  assert.deepEqual(t.stops().sort(), [a.lease, b.lease].sort());
+  const a = await t.lease("PEN-1");
+  await t.standing.refresh("sha256:new");
+  assert.deepEqual(t.removed, [], "a box with a session stays");
+  await t.standing.stop(a.container, a.lease);
+  await t.standing.refresh("sha256:new");
+  assert.deepEqual(t.removed, [a.container]);
   t.done();
 });
