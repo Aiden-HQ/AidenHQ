@@ -169,6 +169,9 @@ The rest of this spec is as approved; these are the builder's choices within "Le
   jobcap's URL; the jobcap still grants its reads).
 - **Reconnect after the move.** Glean and Lightdash sign in again once (owner accepted): their tokens move from each
   module's own state to the connector's.
+- **Revisions** are never reused for a name (a removed and re-added connection starts above its last), and a finished
+  sign-in or disconnect of a listed connection bumps it. An HTTP API's two tool schemas are the kernel's, set on save
+  with the owner's notes fenced as data; an MCP connection's notes go to its server instructions.
 - **Defaults by role:** the chief of staff by `kernel.fleet-admin` (reads), the Researcher by a new agent role
   `kernel.researcher` (reads and reviewed writes).
 
