@@ -7,8 +7,9 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { jobServers } from "../../services/computer/lib.ts";
-import { createListedConnections } from "../src/listed-connections.ts";
+import { createListedConnections, LISTED_KIND_DECL } from "../src/listed-connections.ts";
 import { openRecords } from "../src/records.ts";
+import { validate } from "../src/writes.ts";
 import { kernel, moduleServer } from "./helpers.ts";
 
 const AGENTS = { "ag-aiden": { key: "aiden", roles: ["kernel.fleet-admin"] }, "ag-res": { key: "researcher", roles: ["kernel.researcher"] }, "ag-other": { key: "other", roles: [] } };
@@ -66,6 +67,28 @@ test("a saved connection reaches the next job's frozen tools and routes, by the 
   assert.equal(listed.asConnections().acme.revision, 3);
   listed.signedIn("acme");
   assert.equal(listed.asConnections().acme.revision, 4);
+});
+
+test("a save after a confirmed tool list keeps its schemas and passes the kind's own args check", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async () => ({ status: 200, body: JSON.stringify({ ok: true, tools: [{ name: "search", description: "Find one", inputSchema: { type: "object", properties: { q: { type: "string" } } } }] }) }) });
+  const body = { name: "acme", label: "Acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [{ name: "search", class: "read" }], grants: { "ag-aiden": { access: "read" } } };
+  assert.equal((await listed.test(body)).ok, true);
+  const first = listed.prepare(body, false);
+  // The record's args are strict: a field the definition doesn't carry is refused before it is filed.
+  validate(LISTED_KIND_DECL.args, first);
+  await listed.execute({ id: "k-10", args: first } as never);
+  listed.confirmed("acme");
+  assert.deepEqual(Object.keys(listed.def("acme")!.def.seen ?? {}), ["search"]);
+
+  // A later save that only moves a grant (no Test) keeps the confirmed schema, and its args still validate.
+  const next = listed.prepare({ ...body, revision: 1, grants: { "ag-aiden": { access: "read" }, "ag-res": { access: "read" } } }, false);
+  validate(LISTED_KIND_DECL.args, next);
+  assert.deepEqual(Object.keys((next as { def: { seen?: object } }).def.seen ?? {}), ["search"]);
+  await listed.execute({ id: "k-11", args: next } as never);
+  assert.deepEqual(listed.schemas("acme")?.map((t) => t.name), ["search"]);
+  assert.equal(listed.def("acme")!.revision, 2);
 });
 
 test("the proxy: confirmed tools listed locally, a read grant reaches no write, writes reviewed (a session's too), a change or revocation holds at once", async (t) => {

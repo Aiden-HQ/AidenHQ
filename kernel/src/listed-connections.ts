@@ -235,7 +235,8 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     // Named per save as well as per revision: two saves filed against one base never overwrite each other's key, and the
     // revision the second writes is refused below at record time, leaving the file unreferenced.
     if (value) { nonce = randomBytes(16).toString("hex"); staged.set(nonce, { file: `${name}.${base + 1}.${nonce}.secret`, value: String(value).trim() }); }
-    return { op: "save", name, base, def: { ...def, ...(keep ? { state: keep } : {}) }, ...(keepSeen ? { seen: keepSeen } : {}), ...(nonce ? { staged: nonce } : {}) };
+    // `seen` is the definition's own field: the record's args are strict, so a top-level one is refused as an unknown field.
+    return { op: "save", name, base, def: { ...def, ...(keep ? { state: keep } : {}), ...(keepSeen ? { seen: keepSeen } : {}) }, ...(nonce ? { staged: nonce } : {}) };
   }
 
   /** The owner's record's card: what changes, in full (the record is the connection's history). */
