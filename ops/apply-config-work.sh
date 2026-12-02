@@ -701,9 +701,11 @@ switchExit() {
   exit "$rc"
 }
 
+# The reason's text for a step: one line, and only characters the alert's label can carry (ops/host-metrics.sh reads the
+# reason out with a regex that stops at the first quote; quotes also break the JSON, so a quoted argument keeps its words).
 switchErrOf() {
   local cmd="$1"
-  cmd="${cmd//$'\n'/ }" cmd="${cmd//$'\t'/ }"
+  cmd="${cmd//$'\n'/ }" cmd="${cmd//$'\t'/ }" cmd="${cmd//\"/}"
   printf 'at step `%s`' "${cmd:0:200}"
 }
 
@@ -1116,7 +1118,9 @@ stepRun() {
   local name="$1" inputs="$2" stamp="$GEN_DIR/steps/$1"; shift 2
   if [ "$(cat "$stamp" 2>/dev/null)" = "$($inputs | git hash-object --stdin)" ]; then echo "$name: inputs unchanged since it last succeeded: skipped"; return 0; fi
   rm -f "$stamp"
-  "$@" || return
+  # Under `|| return` the ERR trap would see `return`, not this command: record the step here, so the generation's reason
+  # names it.
+  "$@" || { at="$(switchErrOf "$*")"; [ -s "$switchErrFile" ] || printf '%s\n' "$at" > "$switchErrFile" || true; return; }
   mkdir -p "$GEN_DIR/steps" && $inputs | git hash-object --stdin > "$stamp"
 }
 
