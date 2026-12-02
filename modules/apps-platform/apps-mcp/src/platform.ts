@@ -462,7 +462,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
       if (cfg.kube) {
         const app = /^app:([a-z0-9-]+)$/.exec(network)?.[1];
         if (!app && network !== WEB_NETWORK) throw new Error(`bad render network ${network}`);
-        return await cfg.kube.render(app ? { app } : {}, script, full, timeout);
+        return await cfg.kube.render(app ? { app, internet: find(app).internet } : {}, script, full, timeout);
       }
       const args = renderArgs(network, BROWSER_IMAGE, script);
       args.splice(1, 0, "--name", name);
@@ -476,8 +476,8 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
       else renders--;
     }
   };
-  const render: Render = async (network, req) => {
-    const r = JSON.parse(await renderWith(network, VIEW_SCRIPT, req, RENDER_TIMEOUT_MS)) as ViewResult;
+  const render: Render = async (network, req, before) => {
+    const r = JSON.parse(await renderWith(network, VIEW_SCRIPT, req, RENDER_TIMEOUT_MS, before)) as ViewResult;
     if (r.error) throw new Error(r.error);
     return r;
   };

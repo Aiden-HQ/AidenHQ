@@ -23,8 +23,10 @@ const WIDTHS = { min: 320, max: 1920, default: 1280 };
 
 export interface RenderRequest { url: string; width: number; screenshot: boolean; web: boolean; headers?: Record<string, string> }
 export interface ViewResult { error?: string; status: number; url: string; title: string; timed_out: boolean; snapshot: string; truncated: boolean; png?: string }
-/** Runs the renderer on a docker network (`container:<id>` or a named network; hosted `app:<name>` or WEB_NETWORK) and returns its result. */
-export type Render = (network: string, req: RenderRequest) => Promise<ViewResult>;
+/** Runs the renderer on a docker network (`container:<id>` or a named network; hosted `app:<name>` or WEB_NETWORK) and returns its result.
+ * `before` runs once the browser is about to start (hosted: once its pod runs), so an identity token minted there isn't
+ * spent on the queue; what it returns is merged over the request. */
+export type Render = (network: string, req: RenderRequest, before?: () => Promise<object>) => Promise<ViewResult>;
 /** Where an app's page render runs and the host it loads the app at (platform.ts viewTarget). */
 export type ViewTarget = { network: string; host: string };
 
@@ -49,11 +51,12 @@ export async function viewApp(app: App, caller: { key: string; roles: string[] }
   const w = width(req.width);
   const t = apiTarget(app);
   const v = await d.target(app, t.service);
-  // An agent looking is a member that may only read; the renderer attaches the token to the app's own origin alone.
-  const secret = d.sign(app.name, caller.key, memberScope());
+  // An agent looking is a member that may only read; the renderer attaches the token to the app's own origin alone. Signed
+  // once the browser starts (as the deploy's render check does), so a hosted render that waited in the queue still has it.
+  let secret: string | undefined;
   let r: ViewResult;
   try {
-    r = await d.render(v.network, { url: `${t.protocol}//${v.host}${t.port ? `:${t.port}` : ""}${path}`, width: w, screenshot: !!req.screenshot, web: false, headers: { [IDENTITY_HEADER]: secret } });
+    r = await d.render(v.network, { url: `${t.protocol}//${v.host}${t.port ? `:${t.port}` : ""}${path}`, width: w, screenshot: !!req.screenshot, web: false }, async () => ({ headers: { [IDENTITY_HEADER]: (secret = d.sign(app.name, caller.key, memberScope())) } }));
   } catch (e) {
     throw new Error(redact(String((e as Error).message ?? e), secret));
   }

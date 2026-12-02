@@ -92,7 +92,11 @@ metadata:
   name: aidenhq-renders
   labels: {{- include "aidenhq.labels" (list . "apps-mcp") | nindent 4 }}
 spec:
-  endpointSelector: { matchLabels: {{ $renders | toJson }} }
+  # An app with internet: false reaches no public address, so neither does its page render: those carry
+  # aidenhq.ai/render-no-internet and this policy leaves them out (their app policy admits them to the app's pod alone).
+  endpointSelector:
+    matchLabels: {{ $renders | toJson }}
+    matchExpressions: [{ key: aidenhq.ai/render-no-internet, operator: DoesNotExist }]
   egress:
     {{- include "aidenhq.internet" . | nindent 4 }}
 ---

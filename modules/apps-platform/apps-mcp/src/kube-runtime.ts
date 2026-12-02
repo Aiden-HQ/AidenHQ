@@ -37,6 +37,10 @@ export interface KubeRuntimeOptions {
   scanImage?: string;
   /** The runtime class an `untrusted` app runs under (gVisor), and every render Job. */
   untrustedClass?: string;
+  /** Where job pods (the kernel's) are scheduled by the chart's `jobs` settings: a render pod is a job pod and needs the same
+   * nodes, or it stays unschedulable on an instance that pins them (a sandboxed ComputeClass). */
+  nodeSelector?: Record<string, string>;
+  tolerations?: unknown[];
   /** The browser image (computer-browser) render Jobs run. */
   browserImage?: string;
   sleep?: (ms: number) => Promise<void>;
@@ -47,7 +51,7 @@ const PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10
 // serves: the Deployment's pod only (a Service's endpoints), never a one-shot Job's.
 const LABEL = { managed: "aidenhq.ai/managed", app: "aidenhq.ai/app", sha: "aidenhq.ai/app-sha", oneShot: "aidenhq.ai/app-job", serves: "aidenhq.ai/app-serves" };
 /** A render Job's pod: never the instance's labels or an app's (the chart's aidenhq-renders policy keys on these). */
-const RENDER = { of: "aidenhq.ai/renders-of", kind: "aidenhq.ai/render", app: "aidenhq.ai/render-app" };
+const RENDER = { of: "aidenhq.ai/renders-of", kind: "aidenhq.ai/render", app: "aidenhq.ai/render-app", noInternet: "aidenhq.ai/render-no-internet" };
 const SERVICES = "aidenhq.ai/app-services";
 const SCAN = "aidenhq-scan"; // pod annotation: container name → compose service
 /** `docker compose config` doubles each literal `$` for compose's second parse; an exec probe gets no such parse. */
@@ -61,8 +65,9 @@ export const longRunning = (s: { restart?: unknown }) => ["always", "unless-stop
 const deploymentOf = (app: { name: string }) => `app-${app.name}`;
 export const serviceName = (app: { name: string }, service: string) => dns(`app-${app.name}-${service}-1`);
 
-/** Where a render's browser sits: on the public Internet alone, or also next to one app's pod. */
-export type RenderAt = { app?: string };
+/** Where a render's browser sits: on the public Internet alone, or also next to one app's pod. `internet` (an app's setting)
+ * is false for an app whose own pods reach no public address, so its render is held to the same rule. */
+export type RenderAt = { app?: string; internet?: boolean };
 
 /** `run`: this deploy's own suffix for its one-shot Jobs (a Job's pod template can't change, and a redeploy runs them again). */
 export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit<KubeRuntimeOptions, "kube" | "sleep"> & { namespace: string; appPodIp?: string; run?: string }) {
@@ -317,7 +322,7 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
     async render(at, script, input, timeoutMs) {
       if (!o.browserImage) throw new Error("no browser image (AIDENHQ_BROWSER_IMAGE): the page renderer can't start");
       const name = `render-${randomBytes(5).toString("hex")}`;
-      const labels = { "app.kubernetes.io/name": "aidenhq", [RENDER.of]: o.instance, [RENDER.kind]: at.app ? "app" : "web", ...(at.app ? { [RENDER.app]: at.app } : {}) };
+      const labels = { "app.kubernetes.io/name": "aidenhq", [RENDER.of]: o.instance, [RENDER.kind]: at.app ? "app" : "web", ...(at.app ? { [RENDER.app]: at.app } : {}), ...(at.internet === false ? { [RENDER.noInternet]: "1" } : {}) };
       const deadline = Math.ceil(timeoutMs / 1000) + 180; // the image pull and the start, then the script's own limit
       const job: KubeObject = {
         apiVersion: "batch/v1", kind: "Job", metadata: { name, namespace: ns, labels },
@@ -328,6 +333,8 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
             spec: {
               restartPolicy: "Never", automountServiceAccountToken: false, enableServiceLinks: false,
               ...(o.untrustedClass ? { runtimeClassName: o.untrustedClass } : {}),
+              ...(o.nodeSelector && Object.keys(o.nodeSelector).length ? { nodeSelector: o.nodeSelector } : {}),
+              ...(o.tolerations?.length ? { tolerations: o.tolerations } : {}),
               securityContext: { runAsUser: 65534, runAsGroup: 65534, runAsNonRoot: true, seccompProfile: { type: "RuntimeDefault" } },
               containers: [{
                 name: "browser", image: o.browserImage, command: ["sleep", String(deadline)], workingDir: "/tmp",

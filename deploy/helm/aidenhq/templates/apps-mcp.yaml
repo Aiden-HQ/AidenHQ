@@ -41,6 +41,9 @@ spec:
             - { name: AIDENHQ_SCAN_IMAGE, value: {{ index .Values.images "apps-mcp" | quote }} }
             - { name: AIDENHQ_CILIUM_POLICIES, value: {{ ternary "true" "" .Values.networkPolicies.enabled | quote }} }
             - { name: AIDENHQ_UNTRUSTED_RUNTIME_CLASS, value: {{ .Values.jobs.runtimeClassName | quote }} }
+            # A render Job is a job pod: it needs the same nodes the kernel's jobs are pinned to (a sandboxed ComputeClass).
+            - { name: AIDENHQ_JOBS_NODE_SELECTOR, value: {{ merge (dict) .Values.jobs.nodeSelector (ternary (dict "cloud.google.com/compute-class" .Values.jobs.computeClass) (dict) (ne .Values.jobs.computeClass "")) | toJson | quote }} }
+            - { name: AIDENHQ_JOBS_TOLERATIONS, value: {{ .Values.jobs.tolerations | toJson | quote }} }
             - { name: NODE_EXTRA_CA_CERTS, value: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt }
             - { name: HOME, value: /tmp }
             - { name: REPO_DIR, value: /aidenhq }
