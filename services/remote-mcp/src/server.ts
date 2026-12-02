@@ -24,7 +24,9 @@ export interface Options {
   caller(req: IncomingMessage, aud: string): Promise<unknown>;
 }
 
+/** A name the form may give a new connection; served ones (a module's too, e.g. `google_workspace`) route by ROUTE. */
 const NAME = /^[a-z][a-z0-9]{1,30}$/;
+const ROUTE = /^[a-z][a-z0-9_-]{0,63}$/;
 const CHANGED = "the connection changed since this call was checked; not sent";
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const json = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -183,7 +185,7 @@ export function createConnector(o: Options): HttpServer {
       if (path === "/healthz") return json(res, 200, { ok: true, connections: o.store.count() });
       if (path === "/discover" && req.method === "POST") return bearer(req, o.serviceKey) ? await discover(req, res) : void res.writeHead(401).end();
       const m = /^\/c\/([^/]+)(\/.*)$/.exec(path);
-      if (m && NAME.test(m[1] as string)) return await connection(req, res, m[1] as string, m[2] as string);
+      if (m && ROUTE.test(m[1] as string)) return await connection(req, res, m[1] as string, m[2] as string);
       res.writeHead(404).end();
     } catch (err) {
       log.error({ err: String((err as Error).message).slice(0, 300), url: req.url?.split("?")[0] }, "request failed");

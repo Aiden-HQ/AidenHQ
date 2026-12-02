@@ -53,16 +53,16 @@ Part 2 of 2; [conventions-design.md](conventions-design.md) comes first.
   calling a UI change done, set the browser viewport explicitly and screenshot it at 1512x982, 1920x1080, 2560x1440,
   768, 1024 and 390 wide, never in a small default window.
 - **Simple.** Less code, fewer moving parts. No speculative abstractions, knobs or compatibility shims. Handle the
-  common path and let rare cases fail loudly. Between designs, choose the one simplest to maintain long term (fewer
-  paths, credentials, setup steps and special cases), decide it yourself and state why in one line; ask the owner only
-  what is theirs to decide (money, credentials they must create, security trade-offs, what users see).
+  common path and let rare cases fail loudly. Choose the design simplest to maintain long term yourself, saying why in one
+  line; ask the owner only what is theirs to decide (money, credentials they must create, security trade-offs, what users see).
 - **Comments say only what the code can't.** A non-obvious why in one line: an invariant, trust boundary, API quirk, ordering trap. No
-  restating, narration, excuses, history or commented-out code. Rationale goes to the module README or `docs/design/`, a still-true TODO to
+  restating, narration, history or commented-out code. Rationale goes to the module README or `docs/design/`, a still-true TODO to
   a GitHub issue.
 - **No owner data in the product.** Real names, emails, IPs, hostnames, org names and ids belong in the instance repo
   or `CLAUDE.local.md`. Tests use neutral examples (`acme`, `acme-agents`, `example.com`, documentation IP ranges).
 - **A write's card states facts** (who asked, the ask fenced, what will happen) and never addresses the reviewer; the
   reviewer's policy holds the rules.
+- **A connected system's writes go to the AI reviewer** (Tier 1), a session's too.
 - **Changes that must deploy together go in one PR,** or merge in dependency order with each PR safe on main alone.
 - **Commit per meaningful change**, with a Conventional Commit subject (`fix(kernel): …`) and a body that says why.
 - **Licence:** `AGPL-3.0-only`, except the app starter and the design system, which are MIT (their own `LICENSE`) so
