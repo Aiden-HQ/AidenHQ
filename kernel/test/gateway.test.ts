@@ -633,11 +633,12 @@ test("gateway: openrouter call unchanged: role:default with no provider file goe
   const dir = mkdtempSync(join(tmpdir(), "gw-"));
   writeFileSync(join(dir, "grants.json"), "{}");
   writeFileSync(join(dir, "gateway.json"), "{}");
-  const seen = [];
+  const seen = [], sessions = [];
   const upstream = await serve(async (req, res) => {
     if (req.method === "GET") return json(res, 200, { data: { model: "anthropic/claude-haiku-5.5", total_cost: 0.007, native_tokens_prompt: 30, native_tokens_cached: 10, native_tokens_completion: 4 } });
     const body = await read(req);
     seen.push(body);
+    sessions.push(req.headers["x-session-id"]);
     res.writeHead(200, { "content-type": "text/event-stream" });
     if (seen.length === 3) { res.write(`data: {"type":"response.output_text.delta","id":"gen-cut-1"}\n\n`); return setTimeout(() => res.destroy(), 20); }
     res.end(completedSse(body.model));
@@ -654,6 +655,8 @@ test("gateway: openrouter call unchanged: role:default with no provider file goe
   assert.ok(seen[0].provider.ignore.includes("sail-research"));
   assert.equal(seen[0].reasoning, undefined, "no effort is added on OpenRouter");
   assert.equal(seen[0].cache_control, undefined);
+  // The caller's own stable name rides as the sticky-routing session: the same on every call it makes, a new conversation or not.
+  assert.equal(sessions[0], "aidenhq:reviewer");
   assert.equal(await call("anthropic/claude-haiku-5.5"), 200);
   assert.deepEqual(seen[1].cache_control, { type: "ephemeral" });
   await call("anthropic/claude-haiku-5.5");

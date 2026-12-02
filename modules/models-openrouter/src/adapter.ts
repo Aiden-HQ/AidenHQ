@@ -52,7 +52,7 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "log" | "now" |
     catalog: () => prices.catalog(),
     price: (route, ids) => (route === "embeddings" ? embeddingPrices : prices).lookup(ids),
     suggest: () => PICKS,
-    invoke(route, body, { signal, headers }) {
+    invoke(route, body, { signal, headers, affinity }) {
       const caller = body.provider && typeof body.provider === "object" ? (body.provider as { ignore?: unknown }) : {};
       const ignore = [...new Set([...(Array.isArray(caller.ignore) ? caller.ignore : []), ...IGNORED_UPSTREAMS])];
       const b: Record<string, unknown> = { ...body, provider: { ...caller, ignore, zdr: true } };
@@ -60,7 +60,12 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "log" | "now" |
       // (a per-block one on a Responses input_text is not carried). A body that marks its own breakpoints (Claude Code sends up to Anthropic's 4)
       // is left alone: one more would pass the limit.
       if (route !== "embeddings" && /^~?anthropic\//.test(String(b.model)) && !marksCache(b)) b.cache_control = { type: "ephemeral" };
-      return post(route, b, signal, headers);
+      // OpenRouter keeps its prompt cache per upstream host and picks a host at random for a conversation it has not seen; Codex's
+      // prompt_cache_key is new for every task, so each run's first call missed. A session id keeps one caller on one host (an hour past
+      // its last call). A caller's own session id wins.
+      const sticky: Record<string, string> = affinity && route !== "embeddings" && b.session_id === undefined && !Object.keys(headers).some((h) => h.toLowerCase() === "x-session-id")
+        ? { "x-session-id": `aidenhq:${affinity}`.slice(0, 256) } : {};
+      return post(route, b, signal, { ...headers, ...sticky });
     },
     classify: () => undefined,
     async probe(model) {

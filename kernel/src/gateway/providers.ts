@@ -28,7 +28,12 @@ export interface Adapter {
   /** The reservation prices of these ids on this route. */
   price(route: Route, ids: string[]): Promise<PriceLookup>;
   suggest(c: CatalogModel[]): Picks;
-  invoke(route: Route, body: Record<string, unknown>, o: { signal: AbortSignal; headers: Record<string, string> }): Promise<Response>;
+  /**
+   * `affinity`: one stable name for whoever is calling (an agent's id, else the kind of check), the same on every call it makes.
+   * A provider that routes among many upstream hosts keeps its prompt cache per host, so it uses this to keep one caller's calls on
+   * one host (OpenRouter: a sticky-routing session).
+   */
+  invoke(route: Route, body: Record<string, unknown>, o: { signal: AbortSignal; headers: Record<string, string>; affinity?: string }): Promise<Response>;
   /** A vendor error (a non-2xx answer's body, or an in-band error event's data) → its kind; runs before any retry decision. */
   classify(status: number, text: string): ProviderError | undefined;
   /** One Responses call of at least 16 output tokens. */
