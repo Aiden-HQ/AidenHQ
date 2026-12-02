@@ -3,7 +3,7 @@
 // The caller names a probe and nothing else; it gets back whether the call worked, never what the tool answered.
 import http from "node:http";
 import { fail } from "./proxy.ts";
-import type { Connection, Grant } from "./identity.ts";
+import { connectorServed, type Connection, type Grant } from "./identity.ts";
 import type { Requester } from "./records.ts";
 import type { Resolver } from "./net.ts";
 
@@ -39,10 +39,11 @@ export function createHealthProbe({ grants, connections, kindOf, callAs, log = (
  * board network is probed the same as any other). ok unless the HTTP status or `ok: false` says otherwise; the board's Connections page reads this.
  */
 export function createConnectionHealth({ connections, resolver, timeoutMs = 4000 }: { connections: () => Record<string, Connection>; resolver: Resolver; timeoutMs?: number }) {
-  const one = async (url: string) => {
+  const one = async (url: string, served: boolean) => {
     const checkedAt = new Date().toISOString();
     try {
-      const to = await resolver.resolve(new URL("/healthz", url).href);
+      // A connector-served connection answers for itself at /c/<name>/healthz, beside its /mcp.
+      const to = await resolver.resolve(new URL(served ? "healthz" : "/healthz", url).href);
       const r = await fetch(`http://${to.host}:${to.port}${to.path}`, { signal: AbortSignal.timeout(timeoutMs) });
       let j: Record<string, unknown> = {};
       try { j = JSON.parse(await r.text()); } catch {}
@@ -55,7 +56,7 @@ export function createConnectionHealth({ connections, resolver, timeoutMs = 4000
       return { ok: false, detail: `unreachable: ${err.cause?.code ?? err.message}`.slice(0, 200), checkedAt };
     }
   };
-  return async () => Object.fromEntries(await Promise.all(Object.entries(connections()).filter(([, c]) => c.url).map(async ([n, c]) => [n, await one(c.url)] as const)));
+  return async () => Object.fromEntries(await Promise.all(Object.entries(connections()).filter(([, c]) => c.url).map(async ([n, c]) => [n, await one(c.url, connectorServed(c))] as const)));
 }
 
 /**

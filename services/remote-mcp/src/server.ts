@@ -1,7 +1,7 @@
 // The one connector service: every connection at /c/<name>/..., its config pulled from the kernel (config.ts).
 // MCP connections are one SDK vendor proxy each (never listening: requests are handed to it), HTTP connections an MCP server of two tools (http-api.ts).
 import { timingSafeEqual } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -26,7 +26,7 @@ export interface Options {
 
 /** A name the form may give a new connection; served ones (a module's too, e.g. `google_workspace`) route by ROUTE. */
 const NAME = /^[a-z][a-z0-9]{1,30}$/;
-const ROUTE = /^[a-z][a-z0-9_-]{0,63}$/;
+const ROUTE = /^[a-z0-9_][a-z0-9_-]*$/;
 const CHANGED = "the connection changed since this call was checked; not sent";
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const json = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -50,11 +50,9 @@ async function readJson(req: IncomingMessage, limit = 8 * 1024 * 1024): Promise<
   return chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
 }
 
-/** The tools an agent sees: only `on` for a listed connection, nothing in `deny`. */
+/** Tools never served: a module's `deny`. Which tools an agent may call (a listed connection's `on`, its grants) is the kernel's check. */
 function denyRule(s: Served): RegExp | undefined {
-  const on = s.on ? new Set(s.on) : undefined;
-  const deny = s.deny?.length ? new RegExp(s.deny.map(escape).join("|"), "i") : undefined;
-  return on || deny ? ({ test: (n: string) => Boolean((on && !on.has(n)) || deny?.test(n)) } as RegExp) : undefined;
+  return s.deny?.length ? new RegExp(s.deny.map(escape).join("|"), "i") : undefined;
 }
 
 interface Instance { sig: string; proxy: VendorProxy; auth: Auth; cur: Served }
@@ -62,6 +60,12 @@ interface Instance { sig: string; proxy: VendorProxy; auth: Auth; cur: Served }
 export function createConnector(o: Options): HttpServer {
   const { log } = o;
   const instances = new Map<string, Instance>();
+  // A removed connection takes its sign-in with it: re-adding the name starts signed out.
+  o.store.onGone((name) => {
+    instances.get(name)?.proxy.forget();
+    instances.delete(name);
+    rmSync(join(o.stateDir, name), { recursive: true, force: true });
+  });
   const revisionOf = (req: IncomingMessage) => {
     const h = req.headers["x-aidenhq-revision"];
     return typeof h === "string" && h !== "" && Number.isFinite(Number(h)) ? Number(h) : undefined;

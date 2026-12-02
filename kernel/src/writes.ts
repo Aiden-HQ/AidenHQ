@@ -14,7 +14,7 @@ import http from "node:http";
 import { createHash } from "node:crypto";
 import { fence } from "../sdk/src/fence.ts";
 import { neutral } from "./channels.ts";
-import type { Connection, Identity } from "./identity.ts";
+import { connectorServed, type Connection, type Identity } from "./identity.ts";
 import type { Resolver } from "./net.ts";
 import { UPDATER, canonical, isUpdater, digestOf, type Card, type Rec, type Records, type Requester } from "./records.ts";
 import type { Reviews } from "./reviews.ts";
@@ -62,8 +62,6 @@ export type FiledCheckFn = (input: { kind: string; args: unknown; paths: unknown
 /** The kernel's own planner for one of its kinds (kernel.apply: apply-tier.ts), in place of an executor's plan. */
 export type Planner = (b: { kind: string; args: unknown; requester: Requester; task: string; workspace?: string }) => Promise<Plan>;
 export const CONN_TOOL = "conn.tool";
-/** A connection the connections module's connector serves (an owner-listed one, or a shipped `upstream:` definition): its writes never fail open. */
-export const connectorServed = (c: Connection | undefined) => Boolean(c && (c.remote || c.revision !== undefined));
 // What an agent may be handed back from one tool call (a result with an image block, a screenshot, is exempt): the proxy's
 // live answers and a record's outcome read later (shownOutcome) alike.
 export const MAX_RESULT = 1024 * 1024;

@@ -69,14 +69,14 @@ async function start() {
 const base = { module: "m", revision: 1, instructions: "Untrusted." };
 
 describe("connector", () => {
-  it("serves two MCP connections and an HTTP one, with lead lines and `on`", async () => {
+  it("serves two MCP connections and an HTTP one, with lead lines and `deny`", async () => {
     const a = vendor(["search", "drop_all"]);
     const b = vendor(["lookup"]);
     servers.push(a, b);
     const [ua, ub, ux] = [await listen(a), await listen(b), await listen(fakeApi)];
     const key = { mode: "header" as const, header: "x-api-key", secret_file: file("k", "k") };
     list = [
-      { ...base, name: "acme", kind: "mcp", url: ua, auth: key, lead: { search: "Start here." }, on: ["search"] },
+      { ...base, name: "acme", kind: "mcp", url: ua, auth: key, lead: { search: "Start here." }, deny: ["drop_all"] },
       { ...base, name: "beta", kind: "mcp", url: ub, auth: key },
       { ...base, name: "api", kind: "http", url: `${ux}/v1`, auth: { mode: "header", header: "x-token", secret_file: file("t2", "s3cret") } },
     ];

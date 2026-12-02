@@ -7,6 +7,8 @@
 import { timingSafeEqual } from "node:crypto";
 import { verifyToken } from "./gateway/token.ts";
 
+/** A connection the connections module's connector serves (an owner-listed one, or a shipped `upstream:` definition): its writes never fail open. */
+export const connectorServed = (c: Connection | undefined) => Boolean(c && (c.remote || c.revision !== undefined));
 export type Grant = { key?: string; roles?: string[]; tools?: Record<string, string[]>; jobcaps?: string[]; [k: string]: unknown };
 export type Connection = { url: string; auth_secret: string; module: string; returns: "trusted" | "untrusted"; tools: { read: string[]; write: string[]; destructive: string[]; named?: string[]; unreviewed?: string[]; owner?: string[];
     /** A sending tool's message-text argument, by tool: an agent's call is signed there (signature.ts). */

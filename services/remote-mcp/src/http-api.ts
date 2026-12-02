@@ -76,11 +76,13 @@ async function callTool(s: Served, policy: Policy, name: string, a: Record<strin
   try {
     if (typeof a.path !== "string") return text("path is required", true);
     const query = a.query && typeof a.query === "object" ? (a.query as Record<string, unknown>) : undefined;
-    if (name === "get") return text(shown(await send(s, policy, "GET", a.path, query)));
+    // A vendor's 4xx/5xx is a failed call (the status and body stay readable).
+    const answered = (r: Reply) => text(shown(r), r.status >= 400);
+    if (name === "get") return answered(await send(s, policy, "GET", a.path, query));
     if (name !== "request") return text(`unknown tool ${name}`, true);
     const method = String(a.method ?? "").toUpperCase();
     if (!WRITE_METHODS.includes(method)) return text(`method must be one of ${WRITE_METHODS.join(", ")}; use get to read`, true);
-    return text(shown(await send(s, policy, method, a.path, query, a.body)));
+    return answered(await send(s, policy, method, a.path, query, a.body));
   } catch (err) {
     return text(`Not sent or failed: ${(err as Error).message.slice(0, 300)}`, true);
   }

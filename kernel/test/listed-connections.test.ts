@@ -40,15 +40,23 @@ test("a saved connection reaches the next job's frozen tools and routes, by the 
   // The connector reads its definition with the key as a file path only.
   const served = listed.served().connections.find((c) => c.name === "acme")!;
   assert.deepEqual(served.auth, { mode: "header", header: "X-Api-Key", secret_file: "/state/acme.secret" });
-  assert.deepEqual(served.on, ["search", "create", "wipe"]);
 
   // An HTTP API: `get` reads, `request` writes; "review every call" makes `get` a write too.
-  const http = { name: "billing", kind: "http", url: "https://api.billing.example/v2", auth: { mode: "none" }, tools: [{ name: "get", class: "read" }, { name: "request", class: "write" }], grants: { "ag-aiden": { access: "read" } } };
+  // The form's classes for them are ignored: a `request` sent as a read is still a write.
+  const http = { name: "billing", kind: "http", url: "https://api.billing.example/v2", auth: { mode: "none" }, tools: [{ name: "get", class: "read" }, { name: "request", class: "read" }], grants: { "ag-aiden": { access: "read" } } };
   await listed.execute({ id: "k-2", args: listed.prepare(http, false) } as never);
   assert.deepEqual(listed.withGrants(AGENTS)["ag-aiden"].tools?.billing, ["get"]);
   await listed.execute({ id: "k-3", args: listed.prepare({ ...http, review_all: true, revision: 1 }, false) } as never);
   assert.equal(listed.withGrants(AGENTS)["ag-aiden"].tools?.billing, undefined);
   assert.deepEqual(listed.asConnections().billing.tools, { read: [], write: ["get", "request"], destructive: [] });
+  assert.deepEqual(listed.schemas("billing")?.map((t) => t.name), ["get", "request"]);
+
+  // A removed and re-added name never takes an old revision (a write filed under it can't run on the new one); a sign-in bumps it too.
+  await listed.execute({ id: "k-4", args: listed.prepare({ name: "acme", revision: 1 }, true) } as never);
+  await listed.execute({ id: "k-5", args: listed.prepare({ ...body, revision: 0 }, false) } as never);
+  assert.equal(listed.asConnections().acme.revision, 3);
+  listed.signedIn("acme");
+  assert.equal(listed.asConnections().acme.revision, 4);
 });
 
 test("the proxy: confirmed tools listed locally, a read grant reaches no write, writes reviewed (a session's too), a change or revocation holds at once", async (t) => {

@@ -908,11 +908,17 @@ const lane = createLane({ latency, once: outcomes.once, owner: ownerApi, grantsF
 const moduleBoardApi = createBoardApi({ decl: (m) => (modulesFile().modules?.[m] as { board?: { url: string; auth_secret: string } } | undefined)?.board, secret, resolver });
 // The board's Connect and setup pairing for every module (its board.signins, upstream connection or pairing flow), through the kernel.
 // A listed connection that signs in by OAuth signs in at the connector's /c/<name>/auth/* with its sign-in key.
-const signinApi = createSigninApi({ decl: (m) => {
+const signinVia = createSigninApi({ decl: (m) => {
   const own = (modulesFile().modules?.[m] as { signin?: SigninDecl } | undefined)?.signin;
   const c = (modulesFile() as { connector?: { url: string } }).connector;
   return own ?? (c && listed?.def(m)?.def.auth.mode === "oauth" ? { auth: { url: `${c.url.replace(/\/+$/, "")}/c/${m}`, auth_secret: `${CONNECTOR_MODULE}_auth_token` } } : undefined);
 }, secret, resolver });
+// A listed connection's finished sign-in or disconnect changes its revision: writes filed under the old account don't run.
+const signinApi: typeof signinVia = async (m, method, path, query, body) => {
+  const r = await signinVia(m, method, path, query, body);
+  if (method === "POST" && (path === "/auth/finish" || path === "/auth/disconnect") && r.status < 300) listed?.signedIn(m);
+  return r;
+};
 // The platform's kill switch and offboarding (ops.ts), behind `ops_key` on the admin listener; the runtime seam is compose's here.
 const ops = createOps({
   db: records.db, key: () => secret("ops_key"), owner: ownerApi, runtime: hosted?.runtime ?? composeRuntime,
