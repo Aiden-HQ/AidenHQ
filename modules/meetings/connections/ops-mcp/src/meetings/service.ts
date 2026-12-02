@@ -58,6 +58,7 @@ interface MeetingRow {
   extraction_json: string | null;
   html_link: string | null;
   created_at: string;
+  updated_at: string;
 }
 
 const RECONCILE_PREFIX = "reconcile:merge:";
@@ -1042,7 +1043,11 @@ export class MeetingService {
 
     if (meeting.canonical_note_path && this.vault.exists(path)) {
       const snap = this.vault.read(path);
-      if (snap.content === content) return { path, state: "unchanged" };
+      if (snap.content === content) {
+        // The bytes are exactly what we render: record them as ours, so a later change is applied.
+        if (snap.version !== meeting.canonical_note_hash) this.setCanonical(meeting.id, path, snap.version);
+        return { path, state: "unchanged" };
+      }
       if (snap.version !== meeting.canonical_note_hash) return { path, state: "kept_user_edits" };
       const written = this.vault.replaceIfUnchanged(path, snap.version, content);
       this.setCanonical(meeting.id, path, written.version);
@@ -1057,21 +1062,21 @@ export class MeetingService {
         return { path, state: "created" };
       }
       const existing = this.vault.read(path);
-      if (existing.content.includes(meetingMarker(meeting.calendar_event_id))) {
+      const owner = this.meetingByCanonicalPath(path, meeting.id);
+      // Two meetings a person deliberately kept apart (one chosen event each) must not share a note:
+      // never adopt the other's. Otherwise the path is this document's own note to take over.
+      const keptSeparate = owner && this.hasUserResolution(owner.id);
+      if (existing.content.includes(meetingMarker(meeting.calendar_event_id)) && !keptSeparate) {
         // Adopt as last written by us, not as it is now: a note differing from the owning meeting's
-        // stored hash is the owner's edit. With no stored hash (the database was recreated) nothing
-        // proves the note is ours, so it is kept and the caller reports the gap.
-        this.adoptNote(meeting.id, path, this.meetingByCanonicalPath(path, meeting.id)?.canonical_note_hash ?? null);
+        // stored hash is the owner's edit. With no stored hash (the database was recreated) a note that
+        // renders exactly the same is provably ours; otherwise nothing proves it, so it is kept.
+        this.adoptNote(meeting.id, path, owner?.canonical_note_hash ?? (existing.content === content ? existing.version : null));
         return this.writeCanonical(this.meeting(meeting.id), x, s);
       }
       // Backstop for meetings created before the Drive-document dedupe: a note that lists this document
       // under `sources:` is this document's note, so adopt it rather than writing a `(2)` copy.
-      if (s.source_type === "google_drive" && this.noteDriveSourceIds(existing.content).includes(s.external_id)) {
-        // Adopt the note as it was last written by us, not as it is now: a version that differs from the
-        // owning meeting's stored hash is the owner's edit, which the recursion keeps rather than replaces.
-        // With no stored hash (the database was recreated) nothing proves the note is ours: leave the hash
-        // unset, so the note is treated as edited and kept.
-        this.adoptNote(meeting.id, path, this.meetingByCanonicalPath(path, meeting.id)?.canonical_note_hash ?? null);
+      if (!keptSeparate && s.source_type === "google_drive" && this.noteDriveSourceIds(existing.content).includes(s.external_id)) {
+        this.adoptNote(meeting.id, path, existing.content === content ? existing.version : null);
         return this.writeCanonical(this.meeting(meeting.id), x, s);
       }
       path = path.replace(/( \(\d+\))?\.md$/, ` (${n + 1}).md`);
@@ -1268,14 +1273,21 @@ export class MeetingService {
   private foldMeeting(survivor: MeetingRow, duplicate: MeetingRow): MeetingRow {
     const other = duplicate;
     const finalPath = survivor.canonical_note_path ?? duplicate.canonical_note_path;
-    const latest = survivor.extraction_hash !== null || other.extraction_hash === null ? survivor : other;
+    // Keep the most recently stored extraction: a newer revision may hold a summary the older row's
+    // copy does not, and deleting the row would delete its only copy.
+    const latest = [survivor, duplicate].filter((m) => m.extraction_json).sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0] ?? survivor;
     const noteOwner = survivor.canonical_note_path ? survivor : duplicate;
     const extraNote = finalPath && duplicate.canonical_note_path && duplicate.canonical_note_path !== finalPath ? duplicate.canonical_note_path : undefined;
     const targets = this.db.prepare("SELECT obsidian_path FROM meeting_targets WHERE meeting_id = ?").all(other.id) as { obsidian_path: string }[];
-    // The warehouse row the discarded note had: its text is kept so the tombstone still explains the meeting.
-    const tombstone = other.canonical_note_path
-      ? { meeting: other, note: this.vault.available() && this.vault.exists(other.canonical_note_path) ? this.vault.read(other.canonical_note_path).content : null }
-      : null;
+    // If the discarded row ever reached the warehouse (the sync's own filter), its row must be
+    // tombstoned even when no separate file exists. Its last text is kept in the tombstone.
+    const tombstone =
+      other.canonical_note_path || other.extraction_json
+        ? {
+            meeting: other,
+            note: other.canonical_note_path && this.vault.available() && this.vault.exists(other.canonical_note_path) ? this.vault.read(other.canonical_note_path).content : null,
+          }
+        : null;
     tx(this.db, () => {
       this.mergeMeeting(this.meeting(survivor.id), this.meeting(other.id), noteOwner, latest, finalPath);
       this.queueReconcile({
@@ -1308,7 +1320,7 @@ export class MeetingService {
         .prepare("UPDATE meetings SET canonical_note_path = ?, canonical_note_hash = ?, updated_at = ? WHERE id = ?")
         .run(finalPath, noteOwner.canonical_note_hash, ts, into.id);
     }
-    if (latest.id !== into.id && latest.extraction_json) {
+    if (latest.id !== into.id && latest.extraction_json && latest.extraction_hash !== into.extraction_hash) {
       this.db
         .prepare("UPDATE meetings SET extraction_json = ?, extraction_hash = ?, updated_at = ? WHERE id = ?")
         .run(latest.extraction_json, latest.extraction_hash, ts, into.id);
@@ -1364,16 +1376,14 @@ export class MeetingService {
         this.setCanonical(survivor.id, path, written.version);
       }
     }
-    if (job.extra_note) {
-      if (this.vault.exists(job.extra_note)) {
-        const pointer = to ? `[[${wikiTarget(to)}]]` : "the meeting note";
-        this.vault.editNote(job.extra_note, (content) =>
-          content.includes("no longer updated by AidenHQ") ? content : `${content.trimEnd()}\n\n> [!note] This note repeats the same Drive document as ${pointer}; it is no longer updated by AidenHQ.\n`,
-        );
-      }
-      // The note the warehouse held for the discarded row is now marked superseded: tombstone that row.
-      this.queueTombstone(job.warehouse_tombstone);
+    if (job.extra_note && this.vault.exists(job.extra_note)) {
+      const pointer = to ? `[[${wikiTarget(to)}]]` : "the meeting note";
+      this.vault.editNote(job.extra_note, (content) =>
+        content.includes("no longer updated by AidenHQ") ? content : `${content.trimEnd()}\n\n> [!note] This note repeats the same Drive document as ${pointer}; it is no longer updated by AidenHQ.\n`,
+      );
     }
+    // The discarded row is gone from SQLite: tombstone whatever the warehouse still holds for it.
+    this.queueTombstone(job.warehouse_tombstone);
   }
 
   /** Queues the warehouse row of a merged-away meeting to be marked deleted, keeping its last text. */
@@ -1494,7 +1504,15 @@ export function removeDuplicateEntries(content: string, marker: string, canonica
   const seen: { start: number; end: number }[] = [];
   for (let k = 0; k < starts.length; k++) {
     const start = starts[k]!;
-    const end = k + 1 < starts.length ? starts[k + 1]! : lines.length;
+    // The entry ends at the next `###` entry or at the next `##`/`#` section (e.g. `## Links`), so a
+    // section that follows the log is never part of the dropped range.
+    let end = lines.length;
+    for (let i = start + 1; i < lines.length; i++) {
+      if (/^#{1,3} /.test(lines[i]!)) {
+        end = i;
+        break;
+      }
+    }
     const block = lines.slice(start, end).join("\n");
     if (!block.includes(marker)) continue;
     if (canonicalPath && !block.includes(`[[${wikiTarget(canonicalPath)}]]`) && !block.includes(wikiTarget(canonicalPath))) continue;
