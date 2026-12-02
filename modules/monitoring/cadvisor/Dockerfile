@@ -3,7 +3,23 @@ FROM ghcr.io/google/cadvisor:v0.61.1@sha256:4929b70e82079d001d0028b85d6a4dd25ad4
 
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
+# Keyed to the version below so raising it rebuilds this layer: Docker reuses an unchanged `RUN apk upgrade` from an earlier build, which would skip the upgrade and fail the check.
+RUN echo 'openssl runtime: 3.5.10-r0'
 RUN apk upgrade --no-cache
+# Fail the build unless the upgrade installed the fixed versions: a stale apk index can let `apk upgrade` succeed while leaving the old packages. openssl's runtime is libcrypto3/libssl3.
+RUN for p in libcrypto3:3.5.10-r0 libssl3:3.5.10-r0; do \
+      pkg="${p%%:*}" want="${p#*:}"; \
+      line="$(apk info -e -v "$pkg" 2>/dev/null)"; \
+      have="${line#"${pkg}-"}"; \
+      [ -n "$line" ] && [ "$have" != "$line" ] \
+        || { echo "apk: $pkg is not installed" >&2; exit 1; }; \
+      cmp="$(apk version -t "$have" "$want" 2>/dev/null)"; \
+      case "$cmp" in \
+        "="|">") ;; \
+        "<") echo "apk: $pkg $have is older than the fixed $want" >&2; exit 1 ;; \
+        *) echo "apk: cannot compare $pkg $have with $want" >&2; exit 1 ;; \
+      esac; \
+    done
 
 RUN apk add --no-cache libc6-compat device-mapper findutils ndctl thin-provisioning-tools zfs && \
     echo 'hosts: files mdns4_minimal [NOTFOUND=return] dns mdns4' >> /etc/nsswitch.conf && \
