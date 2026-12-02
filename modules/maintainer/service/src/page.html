@@ -13,10 +13,10 @@
   .mc { --ctl: 340px; }
   .mc .top { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 14px; padding: 14px 20px; background: var(--color-background-secondary, transparent); }
   .mc.open .top { border-bottom: 1px solid var(--line); }
-  .mc .who { display: grid; gap: 3px; min-width: 0; }
+  .mc .who { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0; }
   .mc .name { font-weight: 600; font-size: 14.5px; overflow-wrap: anywhere; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .mc .sum { color: var(--soft); font-size: 13px; }
-  .mc .acts { display: flex; gap: 8px; }
+  .mc .acts { display: flex; gap: 8px; flex-wrap: wrap; }
   .sec { padding: 0 20px; }
   .sec + .sec { border-top: 1px solid var(--line); }
   .sech { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 14px 0 4px; }
@@ -25,7 +25,7 @@
   .srow { display: grid; grid-template-columns: 200px minmax(0, 1fr) var(--ctl); gap: 6px 24px; align-items: center; padding: 10px 0; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
   .sech + .srow { border-top: 0; }
   .st { font-weight: 560; font-size: 13.5px; }
-  .sd { display: grid; gap: 6px; min-width: 0; color: var(--soft); font-size: 13px; line-height: 1.45; }
+  .sd { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; color: var(--soft); font-size: 13px; line-height: 1.45; }
   .sd code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 0 4px; border-radius: 4px; background: color-mix(in srgb, var(--line) 22%, transparent); color: var(--color-text-primary, CanvasText); }
   .days { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
   .days input { width: 64px; text-align: right; }

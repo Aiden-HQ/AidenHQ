@@ -14,7 +14,7 @@
   .mc { --ctl: 340px; }
   .mc .top { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 14px; padding: 14px 20px; background: var(--color-background-secondary, transparent); }
   .mc.open .top { border-bottom: 1px solid var(--line); }
-  .mc .who { display: grid; gap: 3px; min-width: 0; }
+  .mc .who { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0; }
   .mc .name { font-weight: 600; font-size: 14.5px; overflow-wrap: anywhere; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .mc .sum { color: var(--soft); font-size: 13px; }
   .mc .acts { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -27,7 +27,7 @@
   .srow { display: grid; grid-template-columns: 200px minmax(0, 1fr) var(--ctl); gap: 6px 24px; align-items: center; padding: 10px 0; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
   .sech + .srow { border-top: 0; }
   .st { font-weight: 560; font-size: 13.5px; }
-  .sd { display: grid; gap: 6px; min-width: 0; color: var(--soft); font-size: 13px; line-height: 1.45; }
+  .sd { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; color: var(--soft); font-size: 13px; line-height: 1.45; }
   .sd code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 0 4px; border-radius: 4px; background: color-mix(in srgb, var(--line) 22%, transparent); color: var(--color-text-primary, CanvasText); }
   .ctl { width: var(--ctl); min-width: 0; }
   .ctl .seg { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; padding: 3px; gap: 3px; border-radius: 8px; }
@@ -43,9 +43,10 @@
   .adder .add { border-top: 0; padding: 14px 20px 6px; }
   .adder .msg { margin: 0; padding: 0 14px 14px; min-height: 20px; color: var(--soft); font-size: 13px; }
   .adder .msg.err { color: var(--color-text-danger, #b00020); }
-  .tkey { display: block; padding-top: 4px; }
+  .tkey { display: block; padding-top: 4px; overflow-wrap: anywhere; }
+  .inl { display: flex; align-items: center; gap: 8px; }
   @media (max-width: 1000px) { .mc { --ctl: 100%; } .srow { grid-template-columns: minmax(0, 1fr); gap: 4px; } .ctl { margin-top: 6px; } }
-  @media (max-width: 520px) { .mc .top { grid-template-columns: minmax(0, 1fr); } .sec, .mc .top { padding-left: 14px; padding-right: 14px; } .sech small { display: none; } .adv span { display: none; } }
+  @media (max-width: 520px) { .inl { flex-wrap: wrap; } .inl > input { width: auto; flex: 1 1 80px; } .mc .top { grid-template-columns: minmax(0, 1fr); } .sec, .mc .top { padding-left: 14px; padding-right: 14px; } .sech small { display: none; } .adv span { display: none; } }
 </style>
 </head>
 <body>
@@ -214,9 +215,9 @@
         h("div", { className: "srow" }, keyRow, h("div", { className: "sd" }, keyVal, h("div", { className: "tkey" }, "Key name: ", keyName)), h("div", { className: "ctl" }, text(name, "key", "Key name", d.key, (v, live) => change(name, { key: v }, live), { placeholder: "e.g. vm-one" })))),
       sec("Schedule", null,
         srow("Check for updates", ["How often it looks for upgrades, in minutes (15 to 1440)."], num(name, "security_minutes", "Minutes", d.security_minutes, (v, live) => change(name, { security_minutes: v }, live), 15, 1440)),
-        srow("Weekly full pass", ["Once a week, install every upgradable package, not only security updates."], h("div", { style: "display:flex;gap:8px" }, daySeg(name, d.weekly_day), time(name, "weekly_time", "Time", d.weekly_time, (v, live) => change(name, { weekly_time: v }, live)))),
+        srow("Weekly full pass", ["Once a week, install every upgradable package, not only security updates."], h("div", { className: "inl" }, daySeg(name, d.weekly_day), time(name, "weekly_time", "Time", d.weekly_time, (v, live) => change(name, { weekly_time: v }, live)))),
         srow("Reboot policy", ["In its quiet window, a machine set to Auto reboots when a kernel update needs it; Ask me first files a card you approve."], seg(name, "reboot_policy", policy, d.reboot_policy, (v) => change(name, { reboot_policy: v }))),
-        srow("Quiet window", ["The hours it may install and reboot, in your timezone. A window that ends before it starts wraps midnight."], h("div", { style: "display:flex;gap:8px;align-items:center" }, time(name, "quiet_start", "Starts", d.quiet_start, (v, live) => change(name, { quiet_start: v }, live)), "to", time(name, "quiet_end", "Ends", d.quiet_end, (v, live) => change(name, { quiet_end: v }, live))))),
+        srow("Quiet window", ["The hours it may install and reboot, in your timezone. A window that ends before it starts wraps midnight."], h("div", { className: "inl" }, time(name, "quiet_start", "Starts", d.quiet_start, (v, live) => change(name, { quiet_start: v }, live)), "to", time(name, "quiet_end", "Ends", d.quiet_end, (v, live) => change(name, { quiet_end: v }, live))))),
       h("div", { className: "sec last" }, advBtn, ...(adv ? [
         srow("Expected fingerprint", ["Optional: the SSH host-key fingerprint you expect, ", code("SHA256:…"), ". Empty pins whatever the host presents on the first connection, then refuses a change."], text(name, "expected_fingerprint", "Fingerprint", d.expected_fingerprint, (v, live) => change(name, { expected_fingerprint: v }, live), { placeholder: "SHA256:… (optional)" })),
         srow("Enabled", ["Off stops every check and run on this machine; it stays listed."], seg(name, "enabled", onoff, String(d.enabled), (v) => change(name, { enabled: v === "true" }))),

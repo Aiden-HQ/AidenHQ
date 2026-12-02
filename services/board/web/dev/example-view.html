@@ -9,7 +9,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- The shared kit (kernel/sdk/assets/page-kit.css and .js), inlined at the markers as a module's mcp.ts pageHtml does. -->
 <style>/*kit:css*/</style>
-<style>#notes .row { grid-template-columns: 1fr auto auto; }</style>
+<style>
+  #notes .row { grid-template-columns: minmax(0, 1fr) auto auto; }
+  #notes .row > span:first-child { overflow-wrap: anywhere; }
+  @media (max-width: 520px) { #notes .row { grid-template-columns: minmax(0, 1fr) auto; } #notes .row > small { grid-column: 1 / -1; } }
+</style>
 </head>
 <body>
 <section class="card">
