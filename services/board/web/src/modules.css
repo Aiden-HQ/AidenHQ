@@ -58,7 +58,7 @@
   .mod-body { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 560px) {
-  .mods .ui-seg { width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .mods .ui-seg { width: 100%; }
   .mods .ui-seg button { flex: 1; padding: 4px 8px; }
   .mod-meta { margin-left: 0; }
   .mods-search { flex: 1 1 100%; margin-left: 0; }

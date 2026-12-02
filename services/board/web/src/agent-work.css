@@ -7,7 +7,7 @@
 .tt-tools .spacer { flex: 1; }
 .tt-tools .ui-seg { flex: none; }
 .tt-boards { display: flex; gap: 2px; align-items: center; min-width: 0; }
-.tt-tabs { display: flex; gap: 2px; align-items: center; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.tt-tabs { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; min-width: 0; }
 .tt-tab-wrap { display: contents; }
 .tt-tab { flex: none; display: inline-flex; gap: 6px; align-items: center; height: 28px; padding: 0 10px; border: 0; border-radius: var(--radius-md); background: none; color: var(--muted); font-size: var(--text-base); white-space: nowrap; cursor: pointer; }
 .tt-tab:hover { background: var(--hover); color: var(--text); }
@@ -71,7 +71,7 @@
 /* One row, never wrapped: a count growing a digit (1 → 12) must not push the counts onto a second row and move the board after
    the query answered. On a phone the counts scroll sideways instead, as the board's tabs do. */
 .attn-compact .attn-head { flex-wrap: nowrap; }
-.attn-counts { flex: 1 1 auto; min-width: 0; display: flex; gap: 14px; overflow-x: auto; scrollbar-width: none; }
+.attn-counts { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 14px; }
 /* The loading line's placeholders are the count buttons themselves, disabled, with a bone where the number goes: the same box,
    so the strip's height is the same before and after the counts arrive. */
 .attn-count-load { display: inline-flex; align-items: center; gap: 3px; }

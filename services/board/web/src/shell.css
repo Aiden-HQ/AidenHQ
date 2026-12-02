@@ -148,9 +148,9 @@
 
 /* ------------------------------------------------------------ phone */
 .app.mobile .topbar { gap: 10px; }
-.topbar-title { font-size: var(--text-lg); font-weight: 650; letter-spacing: -0.015em; white-space: nowrap; }
+.topbar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-lg); font-weight: 650; letter-spacing: -0.015em; white-space: nowrap; }
 .app.mobile .app-row { padding-bottom: calc(58px + env(safe-area-inset-bottom)); }
-.bucket-tabs { flex: none; display: flex; gap: 18px; padding: 0 14px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+.bucket-tabs { flex: none; display: flex; flex-wrap: wrap; gap: 0 18px; padding: 0 14px; border-bottom: 1px solid var(--border); }
 .bucket-tabs button { position: relative; flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 10px 0; border: 0; background: none; color: var(--muted); font-size: var(--text-md); cursor: pointer; }
 .bucket-tabs button[aria-selected="true"] { color: var(--text); font-weight: 600; }
 .bucket-tabs button[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }

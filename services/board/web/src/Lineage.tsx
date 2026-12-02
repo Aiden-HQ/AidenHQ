@@ -119,9 +119,9 @@ export function LineageStrip({ data, refId, title, agent, crew, prefix, href, on
       <td className={`lin-latest${r.state?.reason === "failed" ? " bad" : ""}`} title={r.latest?.text}>
         {r.latest?.text ?? ""}
       </td>
-      <td className="r">{tokens(r.tokens)}</td>
+      <td className="r lin-tok">{tokens(r.tokens)}</td>
       <td className="r">{usd(r.usd)}</td>
-      <td className="r m">{took(r)}</td>
+      <td className="r m lin-took">{took(r)}</td>
       <td className="lin-act">
         <button className={`btn sm ghost lin-ask${r.state?.reason === "failed" ? " shown" : ""}`} onClick={(e) => open(r, e.currentTarget)} title="Ask about this task: not posted, doesn't wake the agent">
           ✦ {r.state?.reason === "failed" ? "Why?" : "Ask"}
@@ -182,9 +182,9 @@ export function LineageStrip({ data, refId, title, agent, crew, prefix, href, on
                 <th>Model</th>
                 <th>Status</th>
                 <th>Latest</th>
-                <th className="r">Tokens</th>
+                <th className="r lin-tok">Tokens</th>
                 <th className="r">Cost</th>
-                <th className="r">Time</th>
+                <th className="r lin-took">Time</th>
                 <th />
               </tr>
             </thead>
@@ -200,9 +200,9 @@ export function LineageStrip({ data, refId, title, agent, crew, prefix, href, on
                 <td className="lin-model" />
                 <td />
                 <td className="lin-latest" />
-                <td className="r">{tokens(t.tokens)}</td>
+                <td className="r lin-tok">{tokens(t.tokens)}</td>
                 <td className="r">{usd(t.usd)}</td>
-                <td className="r">{span(t.ms)}</td>
+                <td className="r lin-took">{span(t.ms)}</td>
                 <td />
               </tr>
             </tbody>
