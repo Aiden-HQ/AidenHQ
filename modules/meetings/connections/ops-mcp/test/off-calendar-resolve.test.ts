@@ -1,7 +1,10 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { EXTRACTION, event, makeEnv, people, writeAt } from "./helpers.js";
+import { openDb } from "../src/db/db.js";
+import { TaskService } from "../src/paperclip/tasks.js";
+import { sha256 } from "../src/util/ids.js";
+import { EXTRACTION, FakePaperclip, event, makeEnv, people, silentLog, writeAt } from "./helpers.js";
 
 describe("resolving a meeting as off-calendar without an open review task", () => {
   it("publishes a needs_review source whose review task was closed first", async () => {
@@ -144,5 +147,284 @@ describe("resolving a meeting as off-calendar without an open review task", () =
     expect(picked).toMatchObject({ status: "matched", event_id: "weekly_1" });
     const ignored = (await env.app.meetings.resolve(sourceId, "ignore")) as { status: string };
     expect(ignored.status).toBe("ignored");
+  });
+
+  it("keeps the published meeting when a renamed transcript is resolved off-calendar again", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    writeAt(join(env.transcripts, "2026-10-04_1501.md"), "[Them] Kinexys...\n", "2026-10-04T15:40:00+02:00");
+    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const sourceId = scan.work[0]!.source_id;
+    const weekly = event({ id: "w", title: "Wallet Weekly", start: "2026-10-04T14:45:00+02:00", end: "2026-10-04T15:15:00+02:00" });
+    await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [weekly], hints: { title_guesses: [], people: [] } });
+    await env.app.meetings.resolve(sourceId, "unscheduled", "Impromptu call.");
+    const first = await env.app.meetings.publish(sourceId, EXTRACTION, "none", "Kinexys call with JPM");
+    expect(first.status).toBe("processed");
+    const before = env.app.db.prepare("SELECT id, start_at, end_at FROM meetings").all();
+    // Publishing renamed the recorder-named transcript, so repeating the resolution no longer computes the same event id.
+    const externalId = (env.app.db.prepare("SELECT external_id FROM sources WHERE id = ?").get(sourceId) as { external_id: string }).external_id;
+    expect(externalId).not.toBe("2026-10-04_1501.md");
+
+    await env.app.meetings.resolve(sourceId, "unscheduled", "Still the impromptu call.");
+    expect(env.app.db.prepare("SELECT id, start_at, end_at FROM meetings").all()).toEqual(before);
+    const again = await env.app.meetings.publish(sourceId, EXTRACTION, "none", "A different title");
+    expect(again.canonical_note.path).toBe(first.canonical_note.path);
+  });
+
+  it("takes a corrected match's own published meeting and Meeting Log entry out of the record", async () => {
+    const env = makeEnv();
+    writeFileSync(join(env.vault, "Projects", "Open Merchant Stack.md"), "# Open Merchant Stack\n\nHuman notes here.\n\n## Meeting Log\n\n## Links\n\n- keep\n");
+    writeAt(join(env.transcripts, "2026-10-04_1401.md"), "[Them] Alice here.\n", "2026-10-04T12:05:00+02:00");
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const sourceId = scan.work[0]!.source_id;
+    const cal = event({ id: "evt_oms_nimbus_20261004", title: "OMS <> Nimbus Integration", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alice", "Bob", "Alex") });
+    const matched = (await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [cal], hints: { title_guesses: ["OMS Nimbus"], people: ["Alice"] } })) as { status: string };
+    expect(matched.status).toBe("matched");
+    const pub = await env.app.meetings.publish(sourceId, EXTRACTION);
+    expect(pub.targets).toEqual([{ path: "Projects/Open Merchant Stack.md", method: "rule", state: "written" }]);
+    expect(readFileSync(join(env.vault, pub.canonical_note.path), "utf8")).toContain("paperclip-meeting:evt_oms_nimbus_20261004");
+
+    await env.app.meetings.resolve(sourceId, "unscheduled", "Actually an impromptu call.");
+    // The old calendar meeting had only this transcript: it is gone from the published record, and its note says so.
+    expect(env.app.db.prepare("SELECT 1 FROM meetings WHERE calendar_event_id = ?").get("evt_oms_nimbus_20261004")).toBeUndefined();
+    expect(env.app.db.prepare("SELECT COUNT(*) AS n FROM meeting_sources WHERE source_id = ?").get(sourceId)).toEqual({ n: 1 });
+    expect(readFileSync(join(env.vault, pub.canonical_note.path), "utf8")).toContain("no longer reflects a published meeting");
+    const log = readFileSync(join(env.vault, "Projects", "Open Merchant Stack.md"), "utf8");
+    expect(log).not.toContain("paperclip-meeting:evt_oms_nimbus_20261004");
+    expect(log).toContain("Human notes here.");
+    expect(log).toContain("## Links");
+  });
+
+  it("cancels a review task still waiting to be created and never files it", async () => {
+    const db = openDb(":memory:");
+    const paperclip = new FakePaperclip();
+    const tasks = new TaskService(db, paperclip, silentLog);
+    const draft = { title: "Review match", provenance: [], reason: "check", labels: ["needs_review"] };
+    paperclip.up = false;
+    expect((await tasks.upsert("review:match:local:abc", "meeting_review", draft)).state).toBe("pending_create");
+    await tasks.resolve("review:match:local:abc", "Resolved off-calendar.");
+    paperclip.up = true;
+    expect(await tasks.retryPending()).toHaveLength(0);
+    expect(paperclip.issues.size).toBe(0);
+  });
+
+  it("closes the idempotent issue a concurrent creation returned, and keeps its id when the close is refused", async () => {
+    const db = openDb(":memory:");
+    const paperclip = new FakePaperclip();
+    const tasks = new TaskService(db, paperclip, silentLog);
+    const draft = { title: "Review match", provenance: [], reason: "check", labels: ["needs_review"] };
+    const marker = "review:match:local:shared";
+    const ts = new Date().toISOString();
+    // Paperclip returns the same issue to two creations. The other caller marks the row open after this call gets the issue back.
+    paperclip.byKey.set(`pw-${sha256(marker).slice(0, 32)}`, "iss_shared");
+    paperclip.issues.set("iss_shared", { id: "iss_shared", identifier: "PEN-9", status: "todo", input: { title: "Review match", description: "", labels: ["needs_review"], idempotency_key: "" } });
+    db.prepare("INSERT INTO external_tasks (marker, kind, status, payload_json, created_at, updated_at) VALUES (?, 'meeting_review', 'pending_create', ?, ?, ?)").run(marker, JSON.stringify({ draft, context: {} }), ts, ts);
+    const create = paperclip.createIssue.bind(paperclip);
+    paperclip.createIssue = async (input) => {
+      const issue = await create(input);
+      db.prepare("UPDATE external_tasks SET status = 'open' WHERE marker = ?").run(marker);
+      return issue;
+    };
+    expect((await tasks.upsert(marker, "meeting_review", draft)).state).toBe("created");
+    // The row is open, so this is a concurrent creation, not a resolution: the issue must stay open.
+    expect(paperclip.issues.get("iss_shared")!.status).toBe("todo");
+    expect(tasks.get(marker)!.status).toBe("open");
+
+    // A resolution that lands after the issue was created keeps the issue id even when the direct close is refused.
+    paperclip.refuseUpdates = true;
+    const refused = "review:match:local:refused";
+    db.prepare("INSERT INTO external_tasks (marker, kind, status, payload_json, created_at, updated_at) VALUES (?, 'meeting_review', 'pending_create', ?, ?, ?)").run(refused, JSON.stringify({ draft, context: {} }), ts, ts);
+    const created = await tasks.upsert(refused, "meeting_review", draft);
+    expect(created.issue_id).toBeDefined();
+    await tasks.resolve(refused, "Resolved off-calendar.");
+    const row = tasks.get(refused)!;
+    expect(row.status).toBe("resolved");
+    expect(row.issue_id).toBe(created.issue_id!);
+    expect((await tasks.pendingCloses()).map((c) => c.issue_id)).toContain(created.issue_id!);
+  });
+  it("reconciles a calendar match when the transcript was edited into a new revision first", async () => {
+    const env = makeEnv();
+    const target = join(env.vault, "Projects", "Open Merchant Stack.md");
+    writeFileSync(target, "# Open Merchant Stack\n\nHuman notes here.\n\n## Meeting Log\n\n## Links\n\n- keep\n");
+    writeAt(join(env.transcripts, "2026-10-04_1401.md"), "[Them] Alice here.\n", "2026-10-04T12:05:00+02:00");
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const oldId = scan.work[0]!.source_id;
+    const cal = event({ id: "evt_oms_nimbus_20261004", title: "OMS <> Nimbus Integration", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alice", "Bob", "Alex") });
+    await env.app.meetings.match({ source_id: oldId, calendar_status: "ok", events: [cal], hints: { title_guesses: ["OMS Nimbus"], people: ["Alice"] } });
+    const pub = await env.app.meetings.publish(oldId, EXTRACTION);
+    // The file changes, so the next scan registers a new revision that is not matched yet.
+    writeAt(join(env.transcripts, "2026-10-04_1401.md"), "[Them] Alice here. Bob joined late.\n", "2026-10-04T14:35:00+02:00");
+    const next = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const newId = next.work[0]!.source_id;
+    expect(newId).not.toBe(oldId);
+
+    await env.app.meetings.resolve(newId, "unscheduled", "Actually an impromptu call.");
+    expect(env.app.db.prepare("SELECT 1 FROM meetings WHERE calendar_event_id = ?").get("evt_oms_nimbus_20261004")).toBeUndefined();
+    const links = env.app.db.prepare("SELECT m.calendar_event_id FROM meeting_sources ms JOIN meetings m ON m.id = ms.meeting_id WHERE ms.source_id IN (?, ?)").all(oldId, newId);
+    expect(links).toEqual([{ calendar_event_id: expect.stringContaining("unscheduled:") }]);
+    expect(readFileSync(join(env.vault, pub.canonical_note.path), "utf8")).toContain("no longer reflects a published meeting");
+    expect(readFileSync(target, "utf8")).not.toContain("paperclip-meeting:evt_oms_nimbus_20261004");
+  });
+
+  it("reuses the off-calendar meeting when an edited transcript is never matched", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    writeAt(join(env.transcripts, "2026-10-04_1501.md"), "[Them] Kinexys...\n", "2026-10-04T15:40:00+02:00");
+    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string; status: string }[] };
+    const sourceId = scan.work[0]!.source_id;
+    const weekly = event({ id: "w", title: "Wallet Weekly", start: "2026-10-04T14:45:00+02:00", end: "2026-10-04T15:15:00+02:00" });
+    await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [weekly], hints: { title_guesses: [], people: [] } });
+    await env.app.meetings.resolve(sourceId, "unscheduled", "Impromptu call.");
+    const first = await env.app.meetings.publish(sourceId, EXTRACTION, "none", "Kinexys call with JPM");
+    const meeting = env.app.db.prepare("SELECT id FROM meetings").get();
+    expect(first.status).toBe("processed");
+    // The (renamed) transcript changes and is resolved off-calendar before its new revision is matched.
+    const path = (env.app.db.prepare("SELECT path FROM sources WHERE id = ?").get(sourceId) as { path: string }).path;
+    writeAt(path, "[Them] Kinexys... and more.\n");
+    env.now.ms += 60_000;
+    await env.app.meetings.scan();
+    const newId = (env.app.db.prepare("SELECT id FROM sources WHERE external_id = ? ORDER BY revision DESC LIMIT 1").get(path) as { id: string }).id;
+    expect(newId).not.toBe(sourceId);
+    await env.app.meetings.resolve(newId, "unscheduled", "Still the impromptu call.");
+    expect(env.app.db.prepare("SELECT id FROM meetings").all()).toHaveLength(1);
+    expect(env.app.db.prepare("SELECT id FROM meetings").get()).toEqual(meeting);
+    const again = await env.app.meetings.publish(newId, EXTRACTION, "none", "Kinexys call with JPM");
+    expect(again.canonical_note.path).toBe(first.canonical_note.path);
+  });
+
+  it("keeps a Meeting Log entry the owner edited instead of removing it", async () => {
+    const env = makeEnv();
+    const target = join(env.vault, "Projects", "Open Merchant Stack.md");
+    writeFileSync(target, "# Open Merchant Stack\n\nHuman notes here.\n\n## Meeting Log\n\n## Links\n\n- keep\n");
+    writeAt(join(env.transcripts, "2026-10-04_1401.md"), "[Them] Alice here.\n", "2026-10-04T12:05:00+02:00");
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const sourceId = scan.work[0]!.source_id;
+    const cal = event({ id: "evt_oms_nimbus_20261004", title: "OMS <> Nimbus Integration", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alice", "Bob", "Alex") });
+    await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [cal], hints: { title_guesses: ["OMS Nimbus"], people: ["Alice"] } });
+    await env.app.meetings.publish(sourceId, EXTRACTION);
+    // The owner adds a follow-up inside the entry, and edits the attendee line.
+    const log = readFileSync(target, "utf8");
+    writeFileSync(target, log.replace("**Attendees:** Alice, Bob, Alex", "**Attendees:** Alice, Bob, Alex, and Dana").replace("[[Meetings/2026/10/2026-10-04 1400 - OMS Nimbus Integration]]", "[[Meetings/2026/10/2026-10-04 1400 - OMS Nimbus Integration]]\n\nFollow-up next week with Bob."));
+    await env.app.meetings.resolve(sourceId, "unscheduled", "Actually an impromptu call.");
+    const kept = readFileSync(target, "utf8");
+    expect(kept).toContain("Follow-up next week with Bob.");
+    expect(kept).toContain("and Dana");
+  });
+
+  it("retries the old note's retirement after a vault outage during the correction", async () => {
+    const env = makeEnv();
+    const target = join(env.vault, "Projects", "Open Merchant Stack.md");
+    writeFileSync(target, "# Open Merchant Stack\n\nHuman notes here.\n\n## Meeting Log\n\n## Links\n\n- keep\n");
+    writeAt(join(env.transcripts, "2026-10-04_1401.md"), "[Them] Alice here.\n", "2026-10-04T12:05:00+02:00");
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const sourceId = scan.work[0]!.source_id;
+    const cal = event({ id: "evt_oms_nimbus_20261004", title: "OMS <> Nimbus Integration", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alice", "Bob", "Alex") });
+    await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [cal], hints: { title_guesses: ["OMS Nimbus"], people: ["Alice"] } });
+    const pub = await env.app.meetings.publish(sourceId, EXTRACTION);
+    const offline = `${env.vault}-offline`;
+    renameSync(env.vault, offline);
+    await env.app.meetings.resolve(sourceId, "unscheduled", "Actually an impromptu call.");
+    expect(env.app.db.prepare("SELECT 1 FROM sync_cursors WHERE name LIKE 'reconcile:merge:%'").get()).toBeDefined();
+    renameSync(offline, env.vault);
+    await env.app.meetings.scan();
+    expect(readFileSync(join(env.vault, pub.canonical_note.path), "utf8")).toContain("no longer reflects a published meeting");
+    expect(readFileSync(target, "utf8")).not.toContain("paperclip-meeting:evt_oms_nimbus_20261004");
+  });
+  it("keeps a log entry whose wiki link the owner edited", async () => {
+    const env = makeEnv();
+    const target = join(env.vault, "Projects", "Open Merchant Stack.md");
+    writeFileSync(target, "# Open Merchant Stack\n\nHuman notes here.\n\n## Meeting Log\n\n## Links\n\n- keep\n");
+    writeAt(join(env.transcripts, "2026-10-04_1401.md"), "[Them] Alice here.\n", "2026-10-04T12:05:00+02:00");
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const sourceId = scan.work[0]!.source_id;
+    const cal = event({ id: "evt_oms_nimbus_20261004", title: "OMS <> Nimbus Integration", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alice", "Bob", "Alex") });
+    await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [cal], hints: { title_guesses: ["OMS Nimbus"], people: ["Alice"] } });
+    await env.app.meetings.publish(sourceId, EXTRACTION);
+    const log = readFileSync(target, "utf8");
+    writeFileSync(target, log.replace("[[Meetings/2026/10/2026-10-04 1400 - OMS Nimbus Integration]]", "[[Projects/Open Merchant Stack|the stack]]"));
+    await env.app.meetings.resolve(sourceId, "unscheduled", "Actually an impromptu call.");
+    expect(readFileSync(target, "utf8")).toContain("the stack");
+  });
+
+  it("tombstones the corrected meeting in the warehouse even while the vault is down", async () => {
+    const env = makeEnv();
+    writeFileSync(join(env.vault, "Projects", "Open Merchant Stack.md"), "# Open Merchant Stack\n\nHuman notes here.\n\n## Meeting Log\n\n## Links\n\n- keep\n");
+    writeAt(join(env.transcripts, "2026-10-04_1401.md"), "[Them] Alice here.\n", "2026-10-04T12:05:00+02:00");
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const sourceId = scan.work[0]!.source_id;
+    const cal = event({ id: "evt_oms_nimbus_20261004", title: "OMS <> Nimbus Integration", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alice", "Bob", "Alex") });
+    await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [cal], hints: { title_guesses: ["OMS Nimbus"], people: ["Alice"] } });
+    await env.app.meetings.publish(sourceId, EXTRACTION);
+    const before = env.app.db.prepare("SELECT id FROM meetings WHERE calendar_event_id = ?").get("evt_oms_nimbus_20261004") as { id: string };
+    renameSync(env.vault, `${env.vault}-offline`);
+    await env.app.meetings.resolve(sourceId, "unscheduled", "Actually an impromptu call.");
+    expect(env.app.db.prepare("SELECT 1 FROM sync_cursors WHERE name = ?").get(`warehouse:tombstone:${before.id}`)).toBeDefined();
+    expect(env.app.db.prepare("SELECT 1 FROM meetings WHERE id = ?").get(before.id)).toBeUndefined();
+    renameSync(`${env.vault}-offline`, env.vault);
+  });
+
+  it("finds the calendar match across several unmatched revisions", async () => {
+    const env = makeEnv();
+    writeFileSync(join(env.vault, "Projects", "Open Merchant Stack.md"), "# Open Merchant Stack\n\nHuman notes here.\n\n## Meeting Log\n\n## Links\n\n- keep\n");
+    writeAt(join(env.transcripts, "2026-10-04_1401.md"), "[Them] Alice here.\n", "2026-10-04T12:05:00+02:00");
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const sourceId = scan.work[0]!.source_id;
+    const cal = event({ id: "evt_oms_nimbus_20261004", title: "OMS <> Nimbus Integration", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alice", "Bob", "Alex") });
+    await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [cal], hints: { title_guesses: ["OMS Nimbus"], people: ["Alice"] } });
+    const pub = await env.app.meetings.publish(sourceId, EXTRACTION);
+    // Two revisions land before either is matched.
+    for (const body of ["[Them] Alice here, one edit.\n", "[Them] Alice here, second edit.\n"]) {
+      writeAt(join(env.transcripts, "2026-10-04_1401.md"), body);
+      env.now.ms += 60_000;
+      await env.app.meetings.scan();
+    }
+    const newest = env.app.db.prepare("SELECT id FROM sources WHERE external_id = ? ORDER BY revision DESC LIMIT 1").get(join(env.transcripts, "2026-10-04_1401.md")) as { id: string };
+    await env.app.meetings.resolve(newest.id, "unscheduled", "Actually an impromptu call.");
+    expect(env.app.db.prepare("SELECT 1 FROM meetings WHERE calendar_event_id = ?").get("evt_oms_nimbus_20261004")).toBeUndefined();
+    expect(readFileSync(join(env.vault, pub.canonical_note.path), "utf8")).toContain("no longer reflects a published meeting");
+  });
+
+  it("keeps the owner's note when an edited revision is resolved without one", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    writeAt(join(env.transcripts, "2026-10-04_1501.md"), "[Them] Kinexys...\n", "2026-10-04T15:40:00+02:00");
+    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const sourceId = scan.work[0]!.source_id;
+    const weekly = event({ id: "w", title: "Wallet Weekly", start: "2026-10-04T14:45:00+02:00", end: "2026-10-04T15:15:00+02:00" });
+    await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [weekly], hints: { title_guesses: [], people: [] } });
+    await env.app.meetings.resolve(sourceId, "unscheduled", "Impromptu call with Sarthak from JPM.");
+    await env.app.meetings.publish(sourceId, EXTRACTION, "none", "Kinexys call with JPM");
+    const path = (env.app.db.prepare("SELECT path FROM sources WHERE id = ?").get(sourceId) as { path: string }).path;
+    writeAt(path, "[Them] Kinexys... and more.\n");
+    env.now.ms += 60_000;
+    await env.app.meetings.scan();
+    const newId = (env.app.db.prepare("SELECT id FROM sources WHERE external_id = ? ORDER BY revision DESC LIMIT 1").get(path) as { id: string }).id;
+    await env.app.meetings.resolve(newId, "unscheduled");
+    const md = JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(newId) as { metadata_json: string }).metadata_json) as { user_note?: string };
+    expect(md.user_note).toBe("Impromptu call with Sarthak from JPM.");
+  });
+
+  it("keeps a meeting that another usable source still supports", async () => {
+    const env = makeEnv();
+    const target = join(env.vault, "Projects", "Open Merchant Stack.md");
+    writeFileSync(target, "# Open Merchant Stack\n\nHuman notes here.\n\n## Meeting Log\n\n## Links\n\n- keep\n");
+    writeAt(join(env.transcripts, "2026-10-04_1401.md"), "[Them] Alice here.\n", "2026-10-04T12:05:00+02:00");
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const sourceId = scan.work[0]!.source_id;
+    const cal = event({ id: "evt_oms_nimbus_20261004", title: "OMS <> Nimbus Integration", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alice", "Bob", "Alex") });
+    await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [cal], hints: { title_guesses: ["OMS Nimbus"], people: ["Alice"] } });
+    const pub = await env.app.meetings.publish(sourceId, EXTRACTION);
+    // Another readable transcript still supports the meeting, so it stays published; the correction only unlinks this one.
+    const meeting = env.app.db.prepare("SELECT id FROM meetings").get() as { id: string };
+    const other = join(env.transcripts, "2026-10-04_1402.md");
+    writeAt(other, "[Them] Alice here too.\n", "2026-10-04T12:06:00+02:00");
+    await env.app.meetings.scan();
+    const otherId = (env.app.db.prepare("SELECT id FROM sources WHERE external_id = ?").get(other) as { id: string }).id;
+    env.app.db.prepare("INSERT INTO meeting_sources (meeting_id, source_id, linked_at, link_method) VALUES (?, ?, ?, 'auto')").run(meeting.id, otherId, new Date().toISOString());
+
+    await env.app.meetings.resolve(sourceId, "unscheduled", "Actually an impromptu call.");
+    expect(readFileSync(join(env.vault, pub.canonical_note.path), "utf8")).not.toContain("no longer reflects a published meeting");
+    expect(env.app.db.prepare("SELECT 1 FROM meetings WHERE id = ?").get(meeting.id)).toBeDefined();
+    expect(env.app.db.prepare("SELECT COUNT(*) AS n FROM meeting_sources WHERE meeting_id = ? AND source_id = ?").get(meeting.id, sourceId)).toEqual({ n: 0 });
   });
 });
