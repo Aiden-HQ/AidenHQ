@@ -89,14 +89,12 @@ export async function syncConfluence(store: SourceStore, call: CallJira, site: s
       const u = Date.parse(String(row.source_updated_at ?? ""));
       if (u > newest) newest = u;
       if (row.owner_id) await store.upsert(USERS, { user_id: row.owner_id, display_name: row.owner_name ?? null, is_bot: false }, { baseline: false });
-      seen++;
+      if (!st.cursor || u > since) seen++; // only pages past the cursor count toward the cap: the late-item window is re-read on top of it, so a capped pass always moves the cursor on
     }
     next = p.next;
   } while (next && seen < MAX_PAGES);
   // The baseline is done once a pass got to the end; until then later passes continue it, still as baseline.
-  // A pass cut off by the cap resumes where it stopped: the next read starts LATE_WINDOW_MS behind the cursor, so the cursor is put that far ahead (more than MAX_PAGES pages inside the window would never be passed otherwise).
-  const cursor = newest ? newest + (next ? LATE_WINDOW_MS : 0) : since;
-  await store.saveScope("confluence", new Date(cursor).toISOString(), !next);
+  await store.saveScope("confluence", new Date(newest || since).toISOString(), !next);
   return written;
 }
 

@@ -102,7 +102,7 @@ it("403 Forbidden still stamps the page: a per-page denial is not retried until 
   expect(writes[0]!.row).toMatchObject({ page_id: "1", summary: null, summary_error: expect.stringContaining("403") });
 });
 
-it("src_jira confluence: a page listed late is read inside the late-item window; a pass cut off by the page cap puts the cursor ahead so the next read starts at the newest page", async () => {
+it("src_jira confluence: a page listed late is read inside the late-item window; only pages past the cursor count toward the page cap, so a capped pass still moves the cursor on", async () => {
   const { store, writes, scopes } = fakeStore();
   const cqls: string[] = [];
   await syncConfluence(store, async (_t, a) => (cqls.push(String(a.cql)), json({ results: [hit("1", "2026-11-10T10:00:00.000Z")] })), "https://acme.atlassian.net", Date.parse("2026-11-10T10:30:00Z"));
@@ -115,5 +115,5 @@ it("src_jira confluence: a page listed late is read inside the late-item window;
   // 10 full pages of 50, with more behind them: capped.
   let n = 0;
   await syncConfluence(store, async () => json({ results: Array.from({ length: 50 }, (_, i) => hit(`p${n++}_${i}`, "2026-11-10T10:45:00.000Z")), nextCursor: "more" }), "https://acme.atlassian.net", Date.parse("2026-11-10T11:00:00Z"));
-  expect(scopes.get("confluence")?.cursor).toBe("2026-11-10T12:45:00.000Z"); // newest + 2 h: the next read starts at 10:45
+  expect(scopes.get("confluence")?.cursor).toBe("2026-11-10T10:45:00.000Z"); // the newest page: the next read goes 2 h behind it
 });
