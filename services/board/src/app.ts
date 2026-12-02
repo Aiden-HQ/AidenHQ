@@ -1597,17 +1597,17 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     { method: "POST", path: /^\/internal\/issues\/([^/]+)\/recurring$/, handle: async (m, body, _u, req) => (await requireAgentTool(req, "task_recurring", "kernel.board-writer"), recurringChange(dec(m[1]!), body)) },
     { method: "POST", path: /^\/internal\/issues\/([^/]+)\/merge$/, handle: async (m, body, _u, req) => (await requireAgentTool(req, "task_merge", "kernel.board-writer"), merge(dec(m[1]!), body)) },
     {
-      // An agent attaches a file to the task it is working on (a `file` deliverable): only that task, never another's.
+      // An agent attaches a file to the task its run is on (a `file` deliverable) or one assigned to it: never another's.
       // The body is the browser route's ({name, type, data} base64); the reply is the new file as the board lists it.
       method: "POST",
       path: /^\/internal\/issues\/([^/]+)\/files$/,
       maxBody: MAX_UPLOAD_BODY + 1024,
       handle: async (m, body, _u, req) => {
-        const agent = await requireAgentTool(req, "task_file_upload");
+        const { agent, caller } = await requireAgentToolCaller(req, "task_file_upload");
         const ref = dec(m[1]!);
         if (!REF.test(ref)) throw new HttpError(400, "bad task reference");
         const issue = await pc.issue(ref);
-        if (issue.assigneeAgentId !== agent.id) throw new HttpError(403, "a file may be attached only to the task assigned to you");
+        if (issue.assigneeAgentId !== agent.id && issue.id !== caller.task) throw new HttpError(403, "a file may be attached only to the task this run is working on, or one assigned to you");
         const { attachment } = await upload(issue, body);
         const [all, owner] = await Promise.all([pc.attachments(issue.id).catch(() => [attachment]), pc.me()]);
         // fileViews gives the same shape the browser's file list has (a PDF's text version is `textOf`).
