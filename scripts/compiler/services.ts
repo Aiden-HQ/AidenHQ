@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { scanFile } from "../supply-chain/pins.ts";
-import { REMOTE_MCP_IMAGE } from "./upstream.ts";
+import { CONNECTOR_MODULE } from "./upstream.ts";
 import { sourceSecret } from "./warehouse.ts";
 
 type Dict = Record<string, unknown>;
@@ -88,7 +88,7 @@ export type Legacy = { links?: string[]; secrets?: string[]; hostEnv?: string[];
 /** The closed privileged list (spec §5.6): each entry a product module uses; host-metrics is read-only host /, /sys and /proc for collectors. */
 export const PRIVILEGED = ["speaks-as-owner", "git-credential", "reviewer", "host-metrics"];
 
-export const SERVICE_FIELDS = ["upstream", "image", "build", "command", "entrypoint", "env", "secrets", "port", "ui_port", "healthcheck", "cpus", "memory", "pids", "user", "read_only", "tmp", "data", "state", "points", "workspaces", "host_mounts", "egress", "links", "join", "on_demand", "when", "share"];
+export const SERVICE_FIELDS = ["connector", "image", "build", "command", "entrypoint", "env", "secrets", "port", "ui_port", "healthcheck", "cpus", "memory", "pids", "user", "read_only", "tmp", "data", "state", "points", "workspaces", "host_mounts", "egress", "links", "join", "on_demand", "when", "share"];
 /** The gate's public keys (scripts/identity.ts), which a shared service verifies people's identity with, as apps do. */
 export const IDENTITY_KEYS_SECRET = "aidenhq_identity_keys";
 /** Code host (privileged: [git-credential]): job workspaces (kernel work_dir/tasks) read-only, plus host variables naming the product and instance repos. */
@@ -142,7 +142,8 @@ export function ownEndpoint(name: string, def: Dict, url: unknown, what: string,
 export function ownSecrets(def: Dict): string[] {
   const s = isMap(def.secrets) ? def.secrets : {};
   const provided = (Array.isArray(s.provided) ? s.provided : []).map((p) => (isMap(p) ? p.name : p));
-  const auth = Object.values(isMap(def.connections) ? def.connections : {}).map((c) => (isMap(c) ? c.auth : undefined));
+  // A connector-served connection (`remote`) is keyed with the connector module's service key, which is not this module's.
+  const auth = Object.values(isMap(def.connections) ? def.connections : {}).map((c) => (isMap(c) && c.remote == null ? c.auth : undefined));
   const jobcaps = (Array.isArray(def.jobcaps) ? def.jobcaps : []).map((j) => (isMap(j) ? j.read_secret : undefined));
   const all = [def.generated_secrets, def.optional_secrets, s.generated, provided, auth, jobcaps].flat().filter((x): x is string => typeof x === "string");
   return [...new Set(all)];
@@ -152,7 +153,7 @@ export function ownSecrets(def: Dict): string[] {
  * Validates a module's `services:` (and `board_env`, `secrets.state`, `privileged`) and returns its compose contributions: services keyed `<module>-<svc>` (old name stays a network alias), networks, secret files, additions to root services (`roots`) and data dirs to create.
  * Builds: an official module's on the host; an instance module's (ctx.instance) and a marketplace module's (ctx.remote) in a build box, never on the host. ctx.rootServices/rootNetworks/rootSecrets are the root compose's, reached only through ctx.legacy. ctx.writes: source writers (compiler/warehouse.ts), service to schema: each gets its login as WAREHOUSE_PASSWORD_FILE and the warehouse's `sources` network.
  */
-export function generateCompose(name: string, def: Dict, ctx: { root: string; instance?: { dir: string; builder: string }; remote?: { url: string; path: string; sha: string; builder: string; inputs: Record<string, string> }; remoteMcp?: string; rootServices?: string[]; rootNetworks?: string[]; rootSecrets?: string[]; legacy?: Legacy; writes?: Record<string, string>; workDir?: string; settings?: Dict }): Generated {
+export function generateCompose(name: string, def: Dict, ctx: { root: string; instance?: { dir: string; builder: string }; remote?: { url: string; path: string; sha: string; builder: string; inputs: Record<string, string> }; connector?: string; rootServices?: string[]; rootNetworks?: string[]; rootSecrets?: string[]; legacy?: Legacy; writes?: Record<string, string>; workDir?: string; settings?: Dict }): Generated {
   const out: Generated = { services: {}, networks: {}, secrets: {}, roots: {}, dataDirs: [], stateDirs: [], stateFiles: [], shares: [], localBuilds: [] };
   const svcs = def.services;
   const where = (f: string) => `${name}: ${f}`;
@@ -175,7 +176,7 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; in
   const contributed = isMap(def.contributes) ? def.contributes : {};
   const signIns = contributed["board.signins"];
   const setupFlows = contributed["board.setup_flows"];
-  const boardAddress = (Array.isArray(signIns) && signIns.length) || (Array.isArray(setupFlows) && setupFlows.length);
+  const boardAddress = (Array.isArray(signIns) && signIns.length) || (Array.isArray(setupFlows) && setupFlows.length) || (isMap(svcs) && isMap(svcs.run) && Object.values(svcs.run).some((x) => isMap(x) && x.connector === true));
   const gitCredential = privileged.includes("git-credential");
   const host = [...(lg.hostEnv ?? []), ...(boardAddress ? ["BOARD_LAN_URL"] : []), ...(gitCredential ? GIT_CREDENTIAL_HOST_ENV : [])];
   const envOf = (env: unknown, what: string, mounts: string[]) => {
@@ -221,9 +222,10 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; in
     }
     const key = composeKey(name, svc);
     const o: Dict = {};
-    if (s.upstream != null) {
-      if (s.build != null || s.image != null || !ctx.remoteMcp) fail(`${at("upstream")}: generated from a connection's upstream only`);
-      Object.assign(o, { build: ctx.remoteMcp, image: REMOTE_MCP_IMAGE });
+    if (s.connector != null) {
+      // The one shared connector: the product's services/remote-mcp, run only by the core module `connections`.
+      if (s.connector !== true || name !== CONNECTOR_MODULE || svc !== "connector" || s.build != null || s.image != null || !ctx.connector) fail(`${at("connector")}: the product's connector, run only as service connector of module ${CONNECTOR_MODULE}`);
+      Object.assign(o, { build: ctx.connector, image: "aidenhq/remote-mcp:local" });
     } else if (s.build != null) {
       if (s.image != null) fail(`${at("image")}: a built service names no image (it is aidenhq/${key}:local)`);
       // Code that isn't the product's never builds on the host: a build box builds it from its exact commit (kernel/src/local-images.ts) and compose runs the tag its content names, never pulled; a marketplace module's runs only from the source its owner saved.
@@ -360,7 +362,7 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; in
     o.networks = Object.fromEntries([...new Set(nets)].map((n) => [n, key === svc ? {} : { aliases: [svc] }]));
     // Read by the kernel's resolver (net.ts) and the host's isolation check, which compares the running networks against them.
     const links = [...(s.links == null ? [] : (s.links as string[])), ...(schema ? ["sources"] : [])], joins = s.join == null ? [] : (s.join as string[]);
-    o.labels = { "aidenhq.module": name, "aidenhq.service": svc, ...(s.upstream != null ? { "aidenhq.upstream": String(s.upstream) } : {}), ...(links.length ? { "aidenhq.links": links.join(",") } : {}), ...(joins.length ? { "aidenhq.join": joins.join(",") } : {}), ...(ops ? { "aidenhq.ops_network": ops } : {}) };
+    o.labels = { "aidenhq.module": name, "aidenhq.service": svc, ...(links.length ? { "aidenhq.links": links.join(",") } : {}), ...(joins.length ? { "aidenhq.join": joins.join(",") } : {}), ...(ops ? { "aidenhq.ops_network": ops } : {}) };
     if (key in out.services) fail(where(`two services are named ${key}`));
     out.services[key] = o;
   }

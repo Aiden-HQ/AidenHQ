@@ -14,7 +14,7 @@ import { STATE_SECRET_DIR, stateSecretName } from "../kernel/src/kube/state-secr
 type Dict = Record<string, any>;
 export type RenderOptions = {
   ns: string; instance: string;
-  /** The release's image digests by name (`<module>-<service>`, `remote-mcp`). */
+  /** The release's image digests by name (`<module>-<service>`, `remote-mcp`: the connections module's connector). */
   images: Record<string, string>;
   /** The instance's own builds: `aidenhq-local/<service>:<hash>` → the pushed `repo@sha256:…` (hosted-apply builds them). */
   built?: Record<string, string>;

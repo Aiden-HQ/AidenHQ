@@ -43,7 +43,7 @@ enums and the name rule: [configuration.md](../docs/configuration.md) "teammate"
 
 The owner's and the agents' own modules live in the instance repo, `modules/<name>/` (tier `local`), and the same compiler
 loads them. One is always on: its folder enables it. Its `module.yaml` has the official schema: agents, routines, settings,
-connections (an `upstream:` remote MCP too), services built from its own code, apps, warehouse sources, engines and the rest;
+connections (an `upstream:` remote MCP too, served by the connector), services built from its own code, apps, warehouse sources, engines and the rest;
 only the product's control-plane powers stay the product's (`docs/configuration.md` "Control-plane capabilities"). Skills are
 `skills/<name>/SKILL.md`, found by folder. Every agent lists the skills it uses in `skills:`; nothing is selected implicitly.
 Each routine names the `agent` it runs as, with schedules in plain English that together run at most every 15 minutes; a

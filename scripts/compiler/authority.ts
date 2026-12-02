@@ -287,9 +287,9 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
       const [from, to] = [tagOf(was, t), tagOf(now, t)];
       if (to && from !== to) owner(`connection ${id(c)}: retags ${id(t)} from ${from} to ${to}`);
     }
-    // An upstream (compiler/upstream.ts) generates a service with egress and a read-write vault dir: the authority of a hand-written one; where it points is a review.
+    // An upstream (compiler/upstream.ts) is served by the connector, which calls its address with the module's key or sign-in: new authority; where it points is a review.
     const host = (u: unknown) => { const url = map(u).url; return typeof url === "string" && URL.canParse(url) ? new URL(url).host : String(url ?? ""); };
-    if (now.upstream != null && was.upstream == null) owner(`connection ${id(c)}: runs a remote MCP service at ${id(host(now.upstream))} (outbound network, the module's vault dir read-write)`);
+    if (now.upstream != null && was.upstream == null) owner(`connection ${id(c)}: serves a remote MCP connection at ${id(host(now.upstream))} (the connector calls it with the module's key or sign-in)`);
     else if (now.upstream != null && host(now.upstream) !== host(was.upstream)) review(`connection ${id(c)}: its upstream moves to ${id(host(now.upstream))}`);
     if (now.returns === "trusted" && was.returns !== "trusted") owner(`connection ${id(c)}: returns trusted (no fencing)`);
     if (now.model_as_caller === true && was.model_as_caller !== true) owner(`connection ${id(c)}: model_as_caller`);

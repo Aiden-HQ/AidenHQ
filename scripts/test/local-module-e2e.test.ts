@@ -51,14 +51,16 @@ test("a local module with a built service, an upstream connection, a warehouse s
   assert.ok(plan.args.authority?.includes("code changes in local-echo (review)"), String(plan.args.authority));
   assert.ok(plan.args.authority?.some((l) => /^local-echo: .*(echo|docs|svc|egress|connection|service)/.test(l)), String(plan.args.authority));
 
-  // Compiled from the instance tree: the service names its content tag (no host build), the upstream connection is its own
-  // remote-mcp service, the warehouse source gets its writer's login, and the agent its grants.
+  // Compiled from the instance tree: the service names its content tag (no host build), the upstream connection is served by the
+  // connector (its key mounted there, no service of its own), the warehouse source gets its writer's login, and the agent its grants.
   const r = compile(product, i.src);
   const svc = r.compose.services["local-echo-svc"];
   assert.equal(svc.build, undefined);
   assert.equal(svc.pull_policy, "never");
   assert.match(String(svc.image), /^aidenhq-local\/local-echo-svc:[0-9a-f]{16}$/);
-  assert.ok(Object.keys(r.compose.services).some((k) => /^local-echo-docs/.test(k)), Object.keys(r.compose.services).join(", "));
+  assert.ok(!Object.keys(r.compose.services).some((k) => /^local-echo-docs/.test(k)));
+  assert.deepEqual([r.connections.docs.url, r.connections.docs.remote.auth], ["http://connector:8080/c/docs/mcp", { mode: "header", header: "Authorization", secret_file: "/run/secrets/context7_api_key" }]);
+  assert.ok(r.compose.services["connections-connector"].secrets.includes("context7_api_key"));
   assert.ok(JSON.stringify(svc).includes("WAREHOUSE_PASSWORD_FILE"), "the writer gets its warehouse login");
   assert.deepEqual([r.paperclip.agents.echoer.enabled_tools.echo, r.paperclip.agents.echoer.enabled_tools.docs], [["echo_say"], ["resolve-library-id", "get-library-docs"]]);
   assert.equal(r.paperclip.agents.echoer.name, "Echo");

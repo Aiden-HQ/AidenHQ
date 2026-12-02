@@ -173,23 +173,22 @@ else
   printf '  skip  primer (not connected: %s)\n' "$(echo "$p_health" | cut -c1-80)"
 fi
 
-# Each `upstream` connection's service (aidenhq.upstream label): read tools via its jobs' token (at least one; listing signs in without a query), else its sign-in detail, else skip while off or unaddressed.
-for id in $(docker ps -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-aidenhq}" --filter label=aidenhq.upstream); do
-  conn="$(docker inspect "$id" --format '{{index .Config.Labels "aidenhq.upstream"}}')"
-  ip="$(docker inspect "$id" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' | awk '{print $1}')"
+# The one connector (module connections): each connection it serves answers /c/<connection>/healthz: connected, else its sign-in detail, else skip while off or unaddressed.
+cid="$(docker ps -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-aidenhq}" --filter label=aidenhq.module=connections --filter label=aidenhq.service=connector | head -1)"
+if [ -n "$cid" ]; then
+  ip="$(docker inspect "$cid" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' | awk '{print $1}')"
   at="http://${ip:-not-running}:8080"
-  up_health="$(curl -s -m 10 "$at/healthz" 2>&1)"
-  if echo "$up_health" | grep -q '"ok":true'; then
-    uptoken="$(cat "${AIDENHQ_SECRETS_DIR:-/nonexistent}/${conn}_mcp_read_token" 2>/dev/null)"
-    # A connection that tags no read tool lists none there: then an answer at all is the check.
-    want='"name"'; docker inspect "$id" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -qx 'READ_TOOLS=' && want='"tools"'
-    check "$conn (read tools)" sh -c "curl -fsS -m 30 -X POST '$at/mcp/read' -H 'Authorization: Bearer $uptoken' -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | grep -qF '$want'"
-  elif echo "$up_health" | grep -q '"ok":false' && ! unconfigured "$up_health"; then
-    check "$conn sign-in" sign_in_detail "$up_health" "$conn"
-  else
-    printf '  skip  %s (off, or its address is not set: its setup on the board)\n' "$conn"
-  fi
-done
+  for conn in $(node -e 'for (const [k, c] of Object.entries(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")))) if (c.remote) console.log(k)' config/kernel/connections.json 2>/dev/null); do
+    up_health="$(curl -s -m 10 "$at/c/$conn/healthz" 2>&1)"
+    if echo "$up_health" | grep -q '"ok":true'; then
+      check "$conn (connected)" true
+    elif echo "$up_health" | grep -q '"ok":false' && ! unconfigured "$up_health"; then
+      check "$conn sign-in" sign_in_detail "$up_health" "$conn"
+    else
+      printf '  skip  %s (off, or its address is not set: its setup on the board)\n' "$conn"
+    fi
+  done
+fi
 
 # Grafana via the kernel; listing tools signs in without running a query.
 gf_health="$(curl -s -m 10 "$(svc grafana-mcp 8087)/healthz" 2>/dev/null)"

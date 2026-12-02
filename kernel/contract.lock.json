@@ -259,6 +259,7 @@
     "schema services.json.run.*.build": {"state":"experimental","fp":"{\"req\":false,\"type\":\"string\",\"pattern\":\"^\\\\.(/[\\\\w./-]+)?$\"}"},
     "schema services.json.run.*.command": {"state":"experimental","fp":"{\"req\":false,\"type\":\"array\"}"},
     "schema services.json.run.*.command[]": {"state":"experimental","fp":"{\"req\":false,\"type\":\"string\"}"},
+    "schema services.json.run.*.connector": {"state":"experimental","fp":"{\"req\":false,\"type\":\"boolean\"}"},
     "schema services.json.run.*.cpus": {"state":"experimental","fp":"{\"req\":false,\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":64}"},
     "schema services.json.run.*.data": {"state":"experimental","fp":"{\"req\":false,\"type\":\"array\"}"},
     "schema services.json.run.*.data[]": {"state":"experimental","fp":"{\"req\":false,\"type\":\"string\",\"pattern\":\"^[a-z0-9][a-z0-9_-]*:/[^:]+(:ro)?$\"}"},

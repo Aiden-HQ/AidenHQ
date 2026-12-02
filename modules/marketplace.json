@@ -62,6 +62,10 @@
       "source": "./codehost-local"
     },
     {
+      "name": "connections",
+      "source": "./connections"
+    },
+    {
       "name": "design",
       "source": "./design"
     },
@@ -282,6 +286,7 @@
     "chief-of-staff",
     "code-review",
     "codehost-local",
+    "connections",
     "design",
     "dispatch",
     "engine-claude",
