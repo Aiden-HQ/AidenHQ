@@ -42,16 +42,16 @@ export function brokerBuild(d: BrokerDeps) {
     const { id } = await api<{ id: string }>("/v1/builds", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ object: up.object, service: b.service }) });
     // The deadline starts when the build does: a queued build waits for a worker, and Cloud Build expires it itself (EXPIRED).
     let end = 0, down = 0;
-    for (;;) {
+    for (;; await sleep()) {
+      if (end && Date.now() > end) fail(`${b.service}: the build didn't end in time (build ${id})`);
       let r: { status: string; detail?: string; image?: string; digest?: string };
       try {
-        r = await api(`/v1/builds/${encodeURIComponent(id)}`);
+        r = await api(`/v1/builds/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(60_000) });
         down = 0;
       } catch (e) {
         // The broker restarting (a deploy) is waited out; a refusal (4xx) is final.
         const status = (e as { brokerStatus?: number }).brokerStatus;
         if ((status !== undefined && status < 500) || (down ||= Date.now()) < Date.now() - BROKER_DOWN_MS) throw e;
-        await sleep();
         continue;
       }
       if (r.status === "SUCCESS") {
@@ -61,8 +61,6 @@ export function brokerBuild(d: BrokerDeps) {
       // FAILURE and TIMEOUT are the commit's own; an internal error, a cancel or an expiry is Google's or the owner's.
       if (["FAILURE", "TIMEOUT", "INTERNAL_ERROR", "CANCELLED", "EXPIRED"].includes(r.status)) fail(`${b.service}: the build ${String(r.status).toLowerCase()}: ${r.detail ?? ""} (build ${id}, see Cloud Logging)`, { build: r.status === "FAILURE" || r.status === "TIMEOUT" });
       if (!end && r.status !== "QUEUED" && r.status !== "PENDING") end = Date.now() + (BUILD_S + 300) * 1000;
-      if (end && Date.now() > end) fail(`${b.service}: the build didn't end in time (build ${id})`);
-      await sleep();
     }
   };
 }
