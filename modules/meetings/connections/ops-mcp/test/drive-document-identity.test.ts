@@ -1,0 +1,182 @@
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "bun:test";
+import { event, EXTRACTION, makeEnv, people } from "./helpers.js";
+
+const TITLE = "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini";
+const CONTENT = Array.from({ length: 20 }, (_, i) => `Line ${i + 1} of the Product Weekly notes.`).join("\n");
+
+/**
+ * One Drive document can be matched to two calendar events when the event id shifts by a character:
+ * a new revision must not become a second meeting row (and so a second `<title> (2).md` note).
+ */
+describe("one Drive document, one meeting", () => {
+  it("keeps a single meeting row and note when the calendar event id shifts and intermediate revisions were never matched", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
+
+    const first = event({
+      id: "evt_a",
+      title: "Product Weekly",
+      start: "2026-12-01T14:00:00+01:00",
+      end: "2026-12-01T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+    });
+    const shifted = event({
+      id: "evt_ab",
+      title: "Product Weekly",
+      start: "2026-12-01T14:00:00+01:00",
+      end: "2026-12-01T14:30:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+    });
+
+    // V1 matches evt_a and is published.
+    const v1 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_2480",
+      title: TITLE,
+      modified_time: "2026-12-01T15:05:00+01:00",
+      version: "V1",
+      content: CONTENT,
+    }) as { source_id: string };
+    const m1 = (await env.app.meetings.match({
+      source_id: v1.source_id,
+      calendar_status: "ok",
+      events: [first],
+      hints: { title_guesses: [], people: [] },
+      source_text: CONTENT,
+    })) as { status: string };
+    expect(m1.status).toBe("matched");
+    const p1 = (await env.app.meetings.publish(v1.source_id, EXTRACTION)) as { canonical_note: { path: string; state: string } };
+    expect(p1.canonical_note.state).toBe("created");
+    expect(p1.canonical_note.path).toBe("Meetings/2026/12/2026-12-01 1400 - Product Weekly.md");
+
+    // V2 and V3 are re-registrations of the same document, never matched: the chain breaks at V3.
+    env.app.meetings.registerDriveDocument({
+      file_id: "drive_2480",
+      title: TITLE,
+      modified_time: "2026-12-01T15:10:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nOne more line.`,
+    });
+    const v3 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_2480",
+      title: TITLE,
+      modified_time: "2026-12-01T15:15:00+01:00",
+      version: "V3",
+      content: `${CONTENT}\nTwo more lines.`,
+    }) as { source_id: string };
+
+    // The shifted event id no longer matches the chain, so it must resolve to the Drive document's meeting.
+    const m3 = (await env.app.meetings.match({
+      source_id: v3.source_id,
+      calendar_status: "ok",
+      events: [shifted],
+      hints: { title_guesses: [], people: [] },
+      source_text: `${CONTENT}\nTwo more lines.`,
+    })) as { status: string; event_id?: string };
+    expect(m3.status).toBe("matched");
+    expect(m3.event_id).toBe("evt_a");
+    const p3 = (await env.app.meetings.publish(v3.source_id, EXTRACTION)) as { canonical_note: { path: string; state: string } };
+
+    const counts = env.app.db.prepare("SELECT (SELECT COUNT(*) FROM meetings) meetings, (SELECT COUNT(DISTINCT meeting_id) FROM meeting_sources) meetings_linked").get() as { meetings: number; meetings_linked: number };
+    expect(counts).toEqual({ meetings: 1, meetings_linked: 1 });
+    expect(p3.canonical_note.path).toBe("Meetings/2026/12/2026-12-01 1400 - Product Weekly.md");
+    expect(["updated", "unchanged"]).toContain(p3.canonical_note.state);
+    const files = readdirSync(join(env.vault, "Meetings", "2026", "12"));
+    expect(files).toEqual(["2026-12-01 1400 - Product Weekly.md"]);
+    expect(files.some((f) => f.includes("(2)"))).toBe(false);
+    const note = readFileSync(join(env.vault, "Meetings", "2026", "12", "2026-12-01 1400 - Product Weekly.md"), "utf8");
+    expect(note).toContain('id: "drive_2480"');
+  });
+
+  it("adopts an existing note that already lists the Drive document instead of writing a (2) copy", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
+    const base = { file_id: "drive_2480", title: TITLE, content: CONTENT };
+    const first = event({ id: "evt_a", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
+    const v1 = env.app.meetings.registerDriveDocument({ ...base, modified_time: "2026-12-01T15:05:00+01:00", version: "V1" }) as { source_id: string };
+    await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [first], hints: { title_guesses: [], people: [] }, source_text: CONTENT });
+    const path = "Meetings/2026/12/2026-12-01 1400 - Product Weekly.md";
+    await env.app.meetings.publish(v1.source_id, EXTRACTION);
+    expect(existsSync(join(env.vault, path))).toBe(true);
+
+    // A duplicate meeting left by the old behaviour, for a shifted event id and the same note path.
+    env.app.db
+      .prepare(
+        `INSERT INTO meetings (id, calendar_provider, calendar_event_id, title, start_at, end_at, timezone, attendees_json, match_status, created_at, updated_at)
+         VALUES ('mtg_dup', 'google', 'evt_ab', 'Product Weekly', ?, ?, 'Europe/Madrid', '[]', 'matched', ?, ?)`,
+      )
+      .run("2026-12-01T13:00:00.000Z", "2026-12-01T13:30:00.000Z", new Date().toISOString(), new Date().toISOString());
+    const src = env.app.db.prepare("SELECT id FROM sources WHERE external_id = 'drive_2480'").get() as { id: string };
+    env.app.db
+      .prepare("UPDATE match_decisions SET chosen_event_id = 'evt_ab' WHERE source_id = ?")
+      .run(src.id);
+
+    const pub = (await env.app.meetings.publish(src.id, EXTRACTION)) as { canonical_note: { path: string; state: string } };
+    expect(pub.canonical_note.path).toBe(path);
+    expect(readdirSync(join(env.vault, "Meetings", "2026", "12"))).toEqual(["2026-12-01 1400 - Product Weekly.md"]);
+  });
+
+  it("folds a duplicate row the old path created for the same document into one meeting", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
+    const first = event({ id: "evt_a", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
+    const shifted = event({ id: "evt_ab", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
+    const v1 = env.app.meetings.registerDriveDocument({ file_id: "drive_2480", title: TITLE, modified_time: "2026-12-01T15:05:00+01:00", version: "V1", content: CONTENT }) as { source_id: string };
+    await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [first], hints: { title_guesses: [], people: [] }, source_text: CONTENT });
+    await env.app.meetings.publish(v1.source_id, EXTRACTION);
+
+    // The old behaviour: a second revision of the same document created its own meeting for evt_ab.
+    const v2 = env.app.meetings.registerDriveDocument({ file_id: "drive_2480", title: TITLE, modified_time: "2026-12-01T15:10:00+01:00", version: "V2", content: `${CONTENT}\nOne more line.` }) as { source_id: string };
+    env.app.db
+      .prepare(
+        `INSERT INTO meetings (id, calendar_provider, calendar_event_id, title, start_at, end_at, timezone, attendees_json, match_status, created_at, updated_at)
+         VALUES ('mtg_ab', 'google', 'evt_ab', 'Product Weekly', ?, ?, 'Europe/Madrid', '[]', 'matched', ?, ?)`,
+      )
+      .run("2026-12-01T13:00:00.000Z", "2026-12-01T14:00:00.000Z", "2026-12-01T15:20:00.000Z", "2026-12-01T15:20:00.000Z");
+    env.app.db
+      .prepare("INSERT INTO match_decisions (source_id, status, score, chosen_event_id, components_json, explanation, candidates_json, decided_by, decided_at) VALUES (?, 'matched', 1, 'evt_ab', '{}', 'old path', '[]', 'matcher', ?)")
+      .run(v2.source_id, "2026-12-01T15:20:00.000Z");
+    env.app.db.prepare("INSERT INTO meeting_sources (meeting_id, source_id, linked_at, link_method) VALUES ('mtg_ab', ?, ?, 'auto')").run(v2.source_id, "2026-12-01T15:20:00.000Z");
+    // A transcript linked to that duplicate moves with it, so the one note keeps both sources.
+    env.app.db
+      .prepare("INSERT INTO sources (id, source_type, external_id, content_hash, size, revision, first_seen_at, status, metadata_json) VALUES ('src_notes', 'manual', 'notes_1', 'h', 1, 1, ?, 'matched', '{}')")
+      .run("2026-12-01T15:20:00.000Z");
+    env.app.db.prepare("INSERT INTO meeting_sources (meeting_id, source_id, linked_at, link_method) VALUES ('mtg_ab', 'src_notes', ?, 'auto')").run("2026-12-01T15:20:00.000Z");
+    const pub = (await env.app.meetings.publish(v2.source_id, EXTRACTION)) as { canonical_note: { path: string } };
+    const counts = env.app.db.prepare("SELECT (SELECT COUNT(*) FROM meetings) meetings").get() as { meetings: number };
+    expect(counts.meetings).toBe(1);
+    expect(pub.canonical_note.path).toBe("Meetings/2026/12/2026-12-01 1400 - Product Weekly.md");
+    expect(readdirSync(join(env.vault, "Meetings", "2026", "12"))).toEqual(["2026-12-01 1400 - Product Weekly.md"]);
+    const note = readFileSync(join(env.vault, pub.canonical_note.path), "utf8");
+    expect(note).toContain('id: "drive_2480"');
+    expect(note).toContain('id: "src_notes"');
+  });
+
+  it("keeps the owner's edits when adopting an existing note", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
+    const first = event({ id: "evt_a", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
+    const v1 = env.app.meetings.registerDriveDocument({ file_id: "drive_2480", title: TITLE, modified_time: "2026-12-01T15:05:00+01:00", version: "V1", content: CONTENT }) as { source_id: string };
+    await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [first], hints: { title_guesses: [], people: [] }, source_text: CONTENT });
+    const path = "Meetings/2026/12/2026-12-01 1400 - Product Weekly.md";
+    await env.app.meetings.publish(v1.source_id, EXTRACTION);
+    const edited = `${readFileSync(join(env.vault, path), "utf8")}\nA sentence the owner added.\n`;
+    writeFileSync(join(env.vault, path), edited);
+
+    // A duplicate meeting for the same document, whose publish adopts the owner-edited note.
+    env.app.db
+      .prepare(
+        `INSERT INTO meetings (id, calendar_provider, calendar_event_id, title, start_at, end_at, timezone, attendees_json, match_status, created_at, updated_at)
+         VALUES ('mtg_dup', 'google', 'evt_ab', 'Product Weekly', ?, ?, 'Europe/Madrid', '[]', 'matched', ?, ?)`,
+      )
+      .run("2026-12-01T13:00:00.000Z", "2026-12-01T13:30:00.000Z", new Date().toISOString(), new Date().toISOString());
+    const src = env.app.db.prepare("SELECT id FROM sources WHERE external_id = 'drive_2480'").get() as { id: string };
+    env.app.db.prepare("UPDATE match_decisions SET chosen_event_id = 'evt_ab' WHERE source_id = ?").run(src.id);
+
+    const pub = (await env.app.meetings.publish(src.id, EXTRACTION)) as { canonical_note: { path: string; state: string } };
+    expect(pub.canonical_note).toEqual({ path, state: "kept_user_edits" });
+    expect(readFileSync(join(env.vault, path), "utf8")).toBe(edited);
+    expect(readdirSync(join(env.vault, "Meetings", "2026", "12"))).toEqual(["2026-12-01 1400 - Product Weekly.md"]);
+  });
+});

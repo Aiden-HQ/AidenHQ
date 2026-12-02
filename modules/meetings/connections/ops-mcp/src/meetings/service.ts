@@ -1,4 +1,5 @@
 import { fence } from "@aidenhq/sdk/fence";
+import { parse } from "yaml";
 import type { Config } from "../config.js";
 import type { Db } from "../db/db.js";
 import { tx } from "../db/db.js";
@@ -56,6 +57,7 @@ interface MeetingRow {
   extraction_hash: string | null;
   extraction_json: string | null;
   html_link: string | null;
+  created_at: string;
 }
 
 interface PublishResult {
@@ -412,11 +414,36 @@ export class MeetingService {
 
     const runId = this.startRun("meeting_match", [s.id]);
     let reviewTask: TaskOutcome | undefined;
+    let recorded = decision;
     tx(this.db, () => {
+      const chosen = decision.status === "matched" ? stored.find((c) => c.event_id === decision.chosen!.event_id)! : undefined;
+      // A Drive document is one meeting even when the calendar event id shifts: if another revision of the
+      // same file is already linked to a meeting, this revision belongs there, not to a new meeting row.
+      const documentMeeting = chosen && s.source_type === "google_drive" ? this.meetingForDriveDocument(s) : undefined;
+      if (chosen && documentMeeting && documentMeeting.calendar_event_id !== chosen.event.id) {
+        // A duplicate row left for the shifted event id (before this dedupe existed) becomes part of the
+        // document's meeting: its sources and targets move over, so one note still carries every source.
+        const shifted = this.meetingByEvent(chosen.event.id);
+        if (shifted && shifted.id !== documentMeeting.id && this.onlyLinksThisDriveDocument(shifted.id, s.external_id)) {
+          this.mergeMeeting(documentMeeting, shifted);
+        }
+        this.db
+          .prepare("INSERT OR IGNORE INTO meeting_sources (meeting_id, source_id, linked_at, link_method) VALUES (?, ?, ?, 'auto')")
+          .run(documentMeeting.id, s.id, nowIso());
+        recorded = {
+          status: decision.status,
+          score: decision.score,
+          chosen: { ...decision.chosen!, event_id: documentMeeting.calendar_event_id },
+          candidates: decision.candidates,
+          explanation: `Same Google Drive document as meeting ${documentMeeting.calendar_event_id}; kept that meeting instead of event ${chosen.event.id}. ${decision.explanation}`,
+        };
+        this.saveDecision(s.id, recorded, stored);
+        this.sources.setStatus(s.id, "matched", "same Drive document as an existing meeting");
+        return;
+      }
       this.saveDecision(s.id, decision, stored);
       if (decision.status === "matched") {
-        const chosen = stored.find((c) => c.event_id === decision.chosen!.event_id)!;
-        this.linkMeeting(s.id, chosen, decision.score, "auto");
+        this.linkMeeting(s.id, chosen!, decision.score, "auto");
         this.sources.setStatus(s.id, "matched", noText ? "no usable text; publishes a stub note" : undefined);
       } else if (decision.status === "unmatched" && noText) {
         // An empty source whose document can never match is given one terminal disposition once its
@@ -431,23 +458,23 @@ export class MeetingService {
       }
       this.sources.setMetadata(s.id, { ...this.sources.metadata(s), no_usable_text: noText || undefined });
     });
-    if (decision.status === "needs_review") {
-      reviewTask = await this.requestMatchReview(s, md, decision, stored);
+    if (recorded.status === "needs_review") {
+      reviewTask = await this.requestMatchReview(s, md, recorded, stored);
     }
-    this.finishRun(runId, "ok", { status: decision.status, score: decision.score, candidates: stored.map((c) => c.event_id) });
+    this.finishRun(runId, "ok", { status: recorded.status, score: recorded.score, candidates: stored.map((c) => c.event_id) });
     this.log.info(
-      { run_id: runId, tool: "meeting_match", source_id: s.id, status: decision.status, score: decision.score, candidates: stored.map((c) => [c.event_id, c.score]) },
+      { run_id: runId, tool: "meeting_match", source_id: s.id, status: recorded.status, score: recorded.score, candidates: stored.map((c) => [c.event_id, c.score]) },
       "match decided",
     );
     return {
       source_id: s.id,
-      status: decision.status,
-      score: decision.score,
-      event_id: decision.chosen?.event_id,
-      explanation: decision.explanation,
+      status: recorded.status,
+      score: recorded.score,
+      event_id: recorded.chosen?.event_id,
+      explanation: recorded.explanation,
       candidates: stored.map((c, i) => ({ n: i + 1, event_id: c.event_id, title: c.title, start: c.start, score: c.score, components: c.components })),
       review_task: reviewTask,
-      next_step: decision.status === "matched" ? "read the source and call meeting_publish" : "none (do not write anything for this source)",
+      next_step: recorded.status === "matched" ? "read the source and call meeting_publish" : "none (do not write anything for this source)",
     };
   }
 
@@ -758,6 +785,12 @@ export class MeetingService {
     }
     let meeting = this.meetingByEvent(decision.chosen_event_id);
     if (!meeting) throw new Error("internal: matched decision without meeting row");
+    // A meeting left over for a shifted calendar event id (before the Drive-document dedupe) is folded
+    // into the document's meeting here, so the same document never keeps two rows and two notes.
+    meeting = this.consolidateDriveDocument(s, meeting);
+    if (meeting.calendar_event_id !== decision.chosen_event_id) {
+      this.db.prepare("UPDATE match_decisions SET chosen_event_id = ? WHERE source_id = ?").run(meeting.calendar_event_id, s.id);
+    }
 
     const named = title ? inline(title).slice(0, 120).trim() : "";
     if (named && meeting.calendar_provider === "none" && !meeting.canonical_note_path) {
@@ -789,6 +822,7 @@ export class MeetingService {
       throw new UserFacingError("An extraction is required for the first publish", "bad_request");
     }
     const extractionHash = sha256(JSON.stringify(extraction));
+    const firstExtraction = meeting.extraction_hash === null;
     const extractionChanged = meeting.extraction_hash !== null && meeting.extraction_hash !== extractionHash;
     this.db
       .prepare("UPDATE meetings SET extraction_json = ?, extraction_hash = ?, updated_at = ? WHERE id = ?")
@@ -811,7 +845,7 @@ export class MeetingService {
     if (vaultUp) {
       try {
         result.canonical_note = this.writeCanonical(meeting, extraction, s);
-        if (result.canonical_note.state === "kept_user_edits" && extractionChanged) {
+        if (result.canonical_note.state === "kept_user_edits" && (extractionChanged || firstExtraction)) {
           result.review_tasks.push(await this.conflictTask(meeting, result.canonical_note.path, "The canonical meeting note was edited by you, so the updated summary was not applied."));
         }
       } catch (err) {
@@ -1011,9 +1045,34 @@ export class MeetingService {
         this.setCanonical(meeting.id, path, existing.version);
         return this.writeCanonical(this.meeting(meeting.id), x, s);
       }
+      // Backstop for meetings created before the Drive-document dedupe: a note that lists this document
+      // under `sources:` is this document's note, so adopt it rather than writing a `(2)` copy.
+      if (s.source_type === "google_drive" && this.noteDriveSourceIds(existing.content).includes(s.external_id)) {
+        // Adopt the note as it was last written by us, not as it is now: a version that differs from the
+        // owning meeting's stored hash is the owner's edit, which the recursion keeps rather than replaces.
+        // With no stored hash (the database was recreated) nothing proves the note is ours: leave the hash
+        // unset, so the note is treated as edited and kept.
+        const owner = this.meetingByCanonicalPath(path, meeting.id);
+        if (owner?.canonical_note_hash) this.setCanonical(meeting.id, path, owner.canonical_note_hash);
+        else this.db.prepare("UPDATE meetings SET canonical_note_path = ?, canonical_note_hash = NULL, updated_at = ? WHERE id = ?").run(path, nowIso(), meeting.id);
+        return this.writeCanonical(this.meeting(meeting.id), x, s);
+      }
       path = path.replace(/( \(\d+\))?\.md$/, ` (${n + 1}).md`);
     }
     throw new Error("could not find a free canonical note path");
+  }
+
+  /** The Drive document ids a note's frontmatter lists under `sources:`. */
+  private noteDriveSourceIds(content: string): string[] {
+    if (!content.startsWith("---\n")) return [];
+    const end = content.indexOf("\n---", 3);
+    if (end < 0) return [];
+    try {
+      const fm = parse(content.slice(4, end)) as { sources?: { type?: string; id?: string }[] } | null;
+      return (fm?.sources ?? []).filter((r) => r?.type === "google-drive" && typeof r.id === "string").map((r) => r.id!);
+    } catch {
+      return [];
+    }
   }
 
   private writeTarget(meeting: MeetingRow, x: Extraction, t: { path: string; method: string; confidence: number; reason: string }): string {
@@ -1133,6 +1192,64 @@ export class MeetingService {
            decided_by = excluded.decided_by, decided_at = excluded.decided_at`,
       )
       .run(sourceId, d.status, d.score, d.chosen?.event_id ?? null, JSON.stringify(d.chosen?.components ?? {}), d.explanation, JSON.stringify(stored), nowIso());
+  }
+
+  /** Folds a duplicate meeting for a shifted event id into the meeting the Drive document belongs to. */
+  private consolidateDriveDocument(s: SourceRow, meeting: MeetingRow): MeetingRow {
+    if (s.source_type !== "google_drive") return meeting;
+    const other = this.meetingForDriveDocument(s, meeting.id);
+    if (!other) return meeting;
+    if (!this.onlyLinksThisDriveDocument(other.id, s.external_id) || !this.onlyLinksThisDriveDocument(meeting.id, s.external_id)) return meeting;
+    // Keep the note the document already has; otherwise the older row is the one to keep.
+    const survivor = meeting.canonical_note_path ? meeting : other;
+    const duplicate = survivor.id === meeting.id ? other : meeting;
+    tx(this.db, () => this.mergeMeeting(this.meeting(survivor.id), this.meeting(duplicate.id)));
+    return this.meeting(survivor.id);
+  }
+
+  /** Whether every Drive document linked to this meeting is the one given. */
+  private onlyLinksThisDriveDocument(meetingId: string, documentId: string): boolean {
+    const ids = this.db
+      .prepare(
+        `SELECT DISTINCT src.external_id FROM sources src JOIN meeting_sources ms ON ms.source_id = src.id
+         WHERE ms.meeting_id = ? AND src.source_type = 'google_drive'`,
+      )
+      .all(meetingId) as { external_id: string }[];
+    return ids.every((r) => r.external_id === documentId);
+  }
+
+  /** Folds one meeting row into another: sources, targets and decisions move over; the empty row goes. */
+  private mergeMeeting(into: MeetingRow, duplicate: MeetingRow): void {
+    const ts = nowIso();
+    this.db
+      .prepare("INSERT OR IGNORE INTO meeting_sources (meeting_id, source_id, linked_at, link_method) SELECT ?, source_id, linked_at, link_method FROM meeting_sources WHERE meeting_id = ?")
+      .run(into.id, duplicate.id);
+    this.db
+      .prepare("INSERT OR IGNORE INTO meeting_targets (meeting_id, obsidian_path, routing_method, routing_confidence, write_status, written_at) SELECT ?, obsidian_path, routing_method, routing_confidence, write_status, written_at FROM meeting_targets WHERE meeting_id = ?")
+      .run(into.id, duplicate.id);
+    this.db.prepare("UPDATE match_decisions SET chosen_event_id = ? WHERE chosen_event_id = ?").run(into.calendar_event_id, duplicate.calendar_event_id);
+    this.db.prepare("DELETE FROM meeting_sources WHERE meeting_id = ?").run(duplicate.id);
+    this.db.prepare("DELETE FROM meeting_targets WHERE meeting_id = ?").run(duplicate.id);
+    this.db.prepare("DELETE FROM meetings WHERE id = ?").run(duplicate.id);
+    if (!into.extraction_json && duplicate.extraction_json) {
+      this.db.prepare("UPDATE meetings SET extraction_json = ?, extraction_hash = ?, updated_at = ? WHERE id = ?").run(duplicate.extraction_json, duplicate.extraction_hash, ts, into.id);
+    }
+  }
+
+  /** Another meeting that already owns this canonical note path, if any. */
+  private meetingByCanonicalPath(path: string, exceptMeetingId: string): MeetingRow | undefined {
+    return this.db.prepare("SELECT * FROM meetings WHERE canonical_note_path = ? AND id != ? LIMIT 1").get(path, exceptMeetingId) as MeetingRow | undefined;
+  }
+
+  /** The meeting a Drive document is already linked to (its most recent link), if any. */
+  private meetingForDriveDocument(s: SourceRow, exceptMeetingId?: string): MeetingRow | undefined {
+    return this.db
+      .prepare(
+        `SELECT m.* FROM meetings m JOIN meeting_sources ms ON ms.meeting_id = m.id JOIN sources src ON src.id = ms.source_id
+         WHERE src.source_type = 'google_drive' AND src.external_id = ? AND m.id != ?
+         ORDER BY m.created_at ASC LIMIT 1`,
+      )
+      .get(s.external_id, exceptMeetingId ?? "") as MeetingRow | undefined;
   }
 
   private linkMeeting(sourceId: string, c: StoredCandidate, score: number, method: "auto" | "manual", provider: "google" | "none" = "google"): void {
