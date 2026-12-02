@@ -685,17 +685,25 @@ recoverLogged() {
 # The ERR trap under `( set -eE; switchOver )`: the first step to fail ends the switch, and this records the command it was
 # in a scratch file (a subshell cannot write a variable back) for the generation's reason and its alert. It is its own
 # function so the trap needs no `$?` of its own, and it ignores a failure in a command substitution's shell (those are
-# probes the code handles with `|| true`); `set -E` reaches failures inside switchOver's functions.
+# probes the code handles with `|| true`); `set -E` reaches failures inside switchOver's functions. A step that checks a
+# status and exits itself (an explicit `exit` skips ERR) records its command first: switchExit.
 switchFailed() {
-  local rc=$?
   [ "$BASHPID" = "$switchShell" ] || return 0
-  [ -s "$switchErrFile" ] || switchErrOf "$rc" "$BASH_COMMAND" > "$switchErrFile" || true
+  [ -s "$switchErrFile" ] || switchErrOf "$BASH_COMMAND" > "$switchErrFile" || true
+}
+
+# switchExit <status> <what failed>: record it as the switch's reason, then end the switch with that status.
+switchExit() {
+  local rc="$1" what="$2" at
+  at="$(switchErrOf "$what")"
+  [ -s "$switchErrFile" ] || printf '%s\n' "$at" > "$switchErrFile" || true
+  echo "the switch failed (exit $rc) $at" >&2
+  exit "$rc"
 }
 
 switchErrOf() {
-  local rc="$1" cmd="$2"
+  local cmd="$1"
   cmd="${cmd//$'\n'/ }" cmd="${cmd//$'\t'/ }"
-  [ "$rc" = 1 ] || cmd="$cmd (exit $rc)"
   printf 'at step `%s`' "${cmd:0:200}"
 }
 
@@ -1235,7 +1243,7 @@ switchOver() {
   node scripts/compile.ts
   if [ "$staged" = 1 ]; then sameAsStaged; rm -rf config.next compose.modules.next.yaml; fi
   # Shared access: the tunnel may only point at the gate (never the board, Paperclip or an app port directly).
-  node scripts/edge.ts check config/cloudflared.yml || { echo "refusing: config/cloudflared.yml targets something other than the gate" >&2; exit 1; }
+  node scripts/edge.ts check config/cloudflared.yml || { echo "refusing: config/cloudflared.yml targets something other than the gate" >&2; switchExit 1 "node scripts/edge.ts check config/cloudflared.yml"; }
   lap compile
   ops/computer-images.sh # the browser image (always: apps-mcp renders in it) and the computer images an agent names
   lap computer-images
@@ -1315,7 +1323,7 @@ switchOver() {
   # Paperclip once after the recreate (a fresh host has no file until its first start, so its second apply restarts it).
   # A rollback to a product from before the script has none to run.
   pgtuned=0; if [ -x ops/paperclip-pg-tune.sh ]; then ops/paperclip-pg-tune.sh || pgtuned=$?; fi
-  [ "$pgtuned" = 0 ] || [ "$pgtuned" = 10 ] || exit "$pgtuned"
+  [ "$pgtuned" = 0 ] || [ "$pgtuned" = 10 ] || switchExit "$pgtuned" "ops/paperclip-pg-tune.sh"
   # The warehouse dump guards a product's migrations: a recreate on the product already running dumps only if an image moved.
   moved=1; [ "$before" != "$product" ] || moved=0
   AIDENHQ_PRODUCT_MOVED="$moved" ops/compose-recreate.sh # recreate only the services that moved, and stop and remove what this config dropped

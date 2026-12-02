@@ -991,6 +991,24 @@ test("a failed switch step is named in the generation's reason and the switch lo
   assert.match(log, new RegExp(`generation ${failed.n} failed: the switch failed \\(exit 1\\) at step`), "and the generation line names it");
 });
 
+// A step that checks a status and exits itself skips an ERR trap: the pg-tune step and the edge check call switchExit so
+// their command still reaches the reason, not only `the switch failed (exit 1)`.
+test("a switch step that exits itself still records its command in the reason", async () => {
+  const w = world();
+  assert.equal((await w.run()).status, 0);
+  // In a product commit: the apply refuses a checkout with local changes to tracked files, and the auto-revert returns to
+  // the generation before this one (where the step is the product's own).
+  const p2 = w.commitProduct("2", { "ops/paperclip-pg-tune.sh": "#!/usr/bin/env bash\nexit 3\n" });
+  chmodSync(w.d("prod/ops/paperclip-pg-tune.sh"), 0o755);
+  w.commitInstance(p2);
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  const failed = w.gens().find((x: { health?: string }) => x.health === "failed");
+  assert.equal(failed.health, "failed", JSON.stringify(failed));
+  assert.match(failed.reason, /^the switch failed \(exit 3\) at step `ops\/paperclip-pg-tune\.sh`/, failed.reason);
+  assert.match(readFileSync(failed.log, "utf8"), /the switch failed \(exit 3\) at step `ops\/paperclip-pg-tune\.sh`/);
+});
+
 // The home copy's write is the other way this cleanup used to end the switch: a $HOME the apply user cannot write made the
 // `>` redirect exit 1. It is a NOTICE too, the key stays in the vault, and nothing is shredded (there is no copy to compare
 // against), so the generation is good.
