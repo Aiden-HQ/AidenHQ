@@ -291,17 +291,27 @@ describe("Gmail writes", () => {
   });
 
   it("archives a thread by removing INBOX and trashes it via threads.trash, leaving other labels alone", async () => {
-    const g = google({ [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {} });
+    const g = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] }, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {} });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
 
-    expect(await ws.gmailArchive("t1", "task-1")).toMatchObject({ thread_id: "t1", archived: true });
+    expect(await ws.gmailArchive("t1", ["m1", "m2"])).toMatchObject({ thread_id: "t1", archived: true });
     expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1/modify`);
     expect(g.calls.at(-1)!.body).toEqual({ removeLabelIds: ["INBOX"] });
 
-    expect(await ws.gmailTrash("t1", "task-2")).toMatchObject({ thread_id: "t1", trashed: true });
+    expect(await ws.gmailTrash("t1", ["m2", "m1"])).toMatchObject({ thread_id: "t1", trashed: true });
     expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1/trash`);
     expect(g.calls.at(-1)!.method).toBe("POST");
     expect(g.calls.at(-1)!.body).toBeUndefined();
+  });
+
+  it("refuses an archive or trash when the thread gained a message after it was read", async () => {
+    const grown = { messages: [{ id: "m1" }, { id: "m2" }] };
+    const g = google({ [`GET ${GM}/threads/t1`]: grown, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {} });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    await expect(ws.gmailArchive("t1", ["m1"])).rejects.toThrow(/thread changed since you read it/);
+    await expect(ws.gmailTrash("t1", ["m1"])).rejects.toThrow(/thread changed since you read it/);
+    expect(g.calls.some((c) => c.method === "POST")).toBe(false);
   });
 });
 
@@ -836,9 +846,9 @@ describe("the write tools over MCP", () => {
       const tool = tools.find((t) => t.name === name)!;
       expect(tool).toBeDefined();
       expect(tool.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
-      // A repeat key is required: the kernel answers an identical call within ten minutes with the record it already ran, which would skip a second archive after the thread came back to the Inbox.
-      expect((tool.inputSchema.properties as Record<string, unknown>).request_key).toBeDefined();
-      expect((tool.inputSchema.required as string[]).sort()).toEqual(["request_key", "thread_id"]);
+      // The ids read bind the call: the write refuses a thread that gained a message while the call waited, and the kernel answers an identical call within ten minutes with the record it already ran.
+      expect((tool.inputSchema.properties as Record<string, unknown>).message_ids).toBeDefined();
+      expect((tool.inputSchema.required as string[]).sort()).toEqual(["message_ids", "thread_id"]);
     }
     expect(tools.find((t) => t.name === "gmail_label")!.annotations).toMatchObject({ destructiveHint: false });
   });

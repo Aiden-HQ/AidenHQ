@@ -758,14 +758,29 @@ export class Workspace {
     return { thread_id: threadId, added: add, removed: remove };
   }
 
-  /** Takes the whole thread out of the inbox (Gmail's archive): removes INBOX only, leaving unread state and every other label as they are. `requestKey` is the caller's idempotency token: the kernel keeps a repeat of the same call from re-running, so a later archive of the same thread carries a new one. */
-  async gmailArchive(threadId: string, _requestKey: string): Promise<{ thread_id: string; archived: true }> {
+  /**
+   * Refuses when the thread no longer holds exactly `messageIds`, the ids the caller read: a message gained while the
+   * write waited for review would otherwise be archived or trashed unseen.
+   */
+  private async assertSameMessages(threadId: string, messageIds: string[]): Promise<void> {
+    const { messages = [] } = await this.g.get<{ messages?: { id: string }[] }>(`${GMAIL}/threads/${encodeURIComponent(threadId)}`, { format: "minimal" });
+    const now = messages.map((m) => m.id).sort();
+    const read = [...messageIds].sort();
+    if (now.length !== read.length || now.some((id, i) => id !== read[i])) {
+      throw new Error("the thread changed since you read it: re-read it and ask the owner again");
+    }
+  }
+
+  /** Takes the whole thread out of the inbox (Gmail's archive): removes INBOX only, leaving unread state and every other label as they are. `messageIds` binds the action to the messages the caller read; a thread that gained or lost one is refused. */
+  async gmailArchive(threadId: string, messageIds: string[]): Promise<{ thread_id: string; archived: true }> {
+    await this.assertSameMessages(threadId, messageIds);
     await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/modify`, {}, { removeLabelIds: ["INBOX"] });
     return { thread_id: threadId, archived: true };
   }
 
-  /** Moves the whole thread to Gmail's Trash (recoverable for 30 days); never a permanent delete. `requestKey`: the caller's idempotency token, as gmailArchive's. */
-  async gmailTrash(threadId: string, _requestKey: string): Promise<{ thread_id: string; trashed: true }> {
+  /** Moves the whole thread to Gmail's Trash (recoverable for 30 days); never a permanent delete. `messageIds`: binds it as gmailArchive's does. */
+  async gmailTrash(threadId: string, messageIds: string[]): Promise<{ thread_id: string; trashed: true }> {
+    await this.assertSameMessages(threadId, messageIds);
     // Gmail's trash takes no body: any JSON body is refused.
     await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/trash`, {});
     return { thread_id: threadId, trashed: true };
