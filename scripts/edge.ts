@@ -369,8 +369,8 @@ export function adminProof(board: string, admin: string, get: (url: string) => P
   return async () => {
     const r = await get(`https://${admin}/auth/sign-in`);
     if (!r) return false;
-    // OIDC mode: the sign-in page is a redirect to the provider start, which the Host allowlist already let through.
-    if ([302, 303, 307, 308].includes(r.status)) return (() => { try { return new URL(r.headers.get("location") ?? "", `https://${admin}`).pathname === "/auth/oidc/start"; } catch { return false; } })();
+    // OIDC mode: the sign-in page is a redirect to the provider start on this same host, which the Host allowlist already let through. Another origin (a redirect rule pointing elsewhere) is not this instance's answer.
+    if ([302, 303, 307, 308].includes(r.status)) return (() => { try { const to = new URL(r.headers.get("location") ?? "", `https://${admin}`); return to.origin === `https://${admin}` && to.pathname === "/auth/oidc/start"; } catch { return false; } })();
     if (r.status !== 200) return false;
     const body = await r.text().catch(() => "");
     if (/<title>Refused/.test(body)) return false;

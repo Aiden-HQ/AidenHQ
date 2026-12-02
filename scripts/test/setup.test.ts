@@ -383,8 +383,10 @@ test("AIDENHQ_BOARD_ORIGINS is kept in step with the board address setup writes"
   const body = src.slice(src.indexOf("\nboard_origins_keep() {") + 1, src.indexOf("\n}\n", src.indexOf("\nboard_origins_keep() {")) + 2);
   writeFileSync(join(fn, "fn.sh"), `set -euo pipefail\n${body}\n`);
   const envf = join(fn, ".env");
-  // The helper's set_env writes through ENVF, as setup's own does: a plain stand-in, no awk needed.
-  writeFileSync(join(fn, "stub.sh"), "set_env() { grep -v \"^$1=\" \"$ENVF\" > \"$ENVF.t\" || true; printf '%s=%s\\n' \"$1\" \"$2\" >> \"$ENVF.t\"; mv -f \"$ENVF.t\" \"$ENVF\"; }\n");
+  // The real setter: it decides which .env line the apply reads (the last assignment). as_user takes the K/V/F it passes
+  // into the environment of the command, as setup's own does, so no root is needed for a temp file the test user owns.
+  const setter = src.slice(src.indexOf("\nset_env_effective() {") + 1, src.indexOf("\n}\n", src.indexOf("\nset_env_effective() {")) + 2);
+  writeFileSync(join(fn, "stub.sh"), `set -euo pipefail\nas_user() { while [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do export "$1"; shift; done; "$@"; }\n${setter}\n`);
   const run = (lines: string[], board: string) => {
     writeFileSync(envf, lines.join("\n") + "\n");
     execFileSync("bash", ["-c", `. ${JSON.stringify(join(fn, "fn.sh"))}; . ${JSON.stringify(join(fn, "stub.sh"))}; DRY=0; ENVF=${JSON.stringify(envf)}; BOARD_URL=${JSON.stringify(board)}; board_origins_keep`], { encoding: "utf8" });
@@ -398,6 +400,14 @@ test("AIDENHQ_BOARD_ORIGINS is kept in step with the board address setup writes"
   assert.match(local, /^AIDENHQ_BOARD_ORIGINS=http:\/\/localhost:3121,http:\/\/127\.0\.0\.1:3121,https:\/\/board\.example\.com,https:\/\/old\.example\.com$/m);
   // No override in .env: the kernel's own default already covers it, so setup writes nothing new.
   assert.equal(run(["BOARD_LAN_URL=https://old.example.com"], "https://board.example.com"), "BOARD_LAN_URL=https://old.example.com\n");
+  // A quoted override (a value with a comma in it, as an owner may write it): its quotes are not part of the first origin.
+  const quoted = run(['AIDENHQ_BOARD_ORIGINS="https://alias1.example.com,https://alias2.example.com"'], "https://board.example.com");
+  assert.match(quoted, /^AIDENHQ_BOARD_ORIGINS=https:\/\/board\.example\.com,http:\/\/localhost:3121,http:\/\/127\.0\.0\.1:3121,https:\/\/alias1\.example\.com,https:\/\/alias2\.example\.com$/m);
+  // A commented example above an active line: the apply reads the last assignment, so the rewritten value replaces it there.
+  const commented = run(["# AIDENHQ_BOARD_ORIGINS=https://example.com", "AIDENHQ_BOARD_ORIGINS=https://old.example.com"], "https://board.example.com");
+  assert.match(commented, /^# AIDENHQ_BOARD_ORIGINS=https:\/\/example\.com$/m, "the example stays a comment");
+  assert.match(commented, /^AIDENHQ_BOARD_ORIGINS=https:\/\/board\.example\.com,http:\/\/localhost:3121,http:\/\/127\.0\.0\.1:3121,https:\/\/old\.example\.com$/m);
+  assert.doesNotMatch(commented, /^AIDENHQ_BOARD_ORIGINS=https:\/\/old\.example\.com$/m, "the old assignment is gone");
 });
 
 // A cloudflare switch whose apply fails must not strand the host on the half-switched mode. restore_after_failed_switch

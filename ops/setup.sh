@@ -195,6 +195,7 @@ board_origins_keep() {
   local -a given
   for o in http://localhost:3121 http://127.0.0.1:3121; do case ",$list," in *",$o,"*) ;; *) list+=",$o" ;; esac; done
   cur="$(sed -n 's/^AIDENHQ_BOARD_ORIGINS=//p' "$ENVF" 2>/dev/null | tail -1 || true)"
+  cur="${cur%\"}"; cur="${cur#\"}"; cur="${cur%\'}"; cur="${cur#\'}"   # a quoted value, as the kernel reads it
   [ -n "$cur" ] || return 0
   IFS=, read -r -a given <<< "$cur"
   for o in "${given[@]}"; do
@@ -202,13 +203,14 @@ board_origins_keep() {
     [ -n "$o" ] || continue
     case ",$list," in *",$o,"*) ;; *) list+=",$o" ;; esac
   done
-  set_env AIDENHQ_BOARD_ORIGINS "$list"
+  # The apply reads the last assignment (a commented example above an active line is not it): write that one.
+  set_env_effective AIDENHQ_BOARD_ORIGINS "$list"
 }
-# login: oidc leaves oidc_redirect_uri in settings. A direct callback is on this instance's own sign-in host, so a switch off
-# another exposure moves the host under it: the provider would return the browser to the old host, where the new sign-in
-# host's cookie never reaches it (kernel/src/oidc.ts sends redirect_uri to the provider). A shared relay host (a platform's
-# one callback for every instance, docs/design/access.md#oidc-sign-in) forwards to the instance's own origin and stays as
-# it is. Stops before the apply: the provider has to be told the new address first.
+# login: oidc leaves oidc_redirect_uri in settings. A direct callback is on this instance's own sign-in host, so a switch
+# that moves the host must move it too: the provider would return the browser to the old host, where the new sign-in host's
+# cookie never reaches it (kernel/src/oidc.ts sends redirect_uri to the provider). A shared relay host (a platform's one
+# callback for every instance, docs/design/access.md#oidc-sign-in) forwards to the instance's own origin and stays as it is.
+# Stops before the apply: the provider has to be told the new address first.
 oidc_callback_check() { # URI OLD_SIGNIN_HOST NEW_SIGNIN_HOST
   local uri="$1" old="$2" new="$3" host
   [ -n "$uri" ] && [ -n "$old" ] && [ "$old" != "$new" ] || return 0
@@ -296,13 +298,14 @@ if [ "$EXPOSURE" = cloudflare ] && [ "$LINK_ONLY" = 0 ] && [ -z "$RESET" ]; then
   # Doors sign in on the admin listener, so the apps' login is the password (a host's Access audience still applies).
   [ "$(inst_setting app_login)" != header-jwt ] || die "this instance's apps sign in through a front door (app_login: header-jwt), which cloudflare exposure doesn't use: change app_login first"
   if grep -q '^  edge:' "$INST/instance.yaml" 2>/dev/null && [ -z "$CF_TUNNEL" ]; then die "settings.edge in $INST/instance.yaml has no tunnel_id: add the instance's tunnel there, or remove settings.edge, then run setup again"; fi
-  # A switch off another exposure moves the sign-in host: an OIDC install whose provider returns to the old host can't sign
-  # the owner in. (A cloudflare rerun keeps signin.<domain> or moves it on a new --domain, which setup re-applies.)
-  if [ "$(inst_setting login)" = oidc ] && [ "$(inst_setting exposure)" != cloudflare ]; then
-    old_admin="$(sed -n 's/^AIDENHQ_ADMIN_URL=//p' "$ENVF" 2>/dev/null | tail -1 || true)"
-    old_admin="$(printf '%s' "$old_admin" | sed -n 's#^[a-z][a-z0-9+.-]*://\([^/:?]*\).*#\1#p')"
-    oidc_callback_check "$(inst_setting oidc_redirect_uri)" "$old_admin" "$CF_ADMIN"
-  fi
+  # A switch that moves the sign-in host leaves an OIDC install's provider returning to the old host, where the owner can't
+  # sign in: check it whenever the host changes (another exposure, or another --domain), not for a rerun that keeps it.
+  old_admin="$(sed -n 's/^AIDENHQ_ADMIN_URL=//p' "$ENVF" 2>/dev/null | tail -1 || true)"
+  old_admin="${old_admin%\"}"; old_admin="${old_admin#\"}"; old_admin="${old_admin%\'}"; old_admin="${old_admin#\'}"
+  old_admin="$(printf '%s' "$old_admin" | sed -n 's#^[a-z][a-z0-9+.-]*://\([^/:?]*\).*#\1#p')"
+  # inst_setting keeps a quoted value's quotes (login: 'oidc'), which compile strips: compare the unquoted word.
+  login_now="$(inst_setting login)"; login_now="${login_now%\"}"; login_now="${login_now#\"}"; login_now="${login_now%\'}"; login_now="${login_now#\'}"
+  [ "$login_now" != oidc ] || [ "$old_admin" = "$CF_ADMIN" ] || oidc_callback_check "$(inst_setting oidc_redirect_uri)" "$old_admin" "$CF_ADMIN"
 fi
 unset AIDENHQ_DOMAIN
 # The board's address on the tailnet: the link, Google's redirect and the apps all hang off it.

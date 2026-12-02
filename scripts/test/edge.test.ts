@@ -91,6 +91,8 @@ test("the tunnel's admin proof is the sign-in page: a 421 Refused fails, as does
   assert.equal(await redirect("https://acme.cloudflareaccess.com/authorize?x=1")(), false);
   // A 303 to another path is not proof: only the kernel's own provider start counts.
   assert.equal(await redirect("/auth/totp")(), false);
+  // A redirect rule on the sign-in host can answer for it: only this sign-in origin's own provider start is proof.
+  assert.equal(await redirect("https://old.example.com/auth/oidc/start?next=%2F")(), false);
 });
 
 test("the test user compiles into the gate's test block, with its own listener; absent writes neither", () => {
