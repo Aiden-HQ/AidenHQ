@@ -204,8 +204,10 @@ const EXAMPLES = ["Someone who answers customer questions in Slack", "Someone wh
 // Archie's options are checked against what this page listed, never trusted (D14): anything else is a plain answer.
 const INSTALL = /^Install ([a-z0-9-]+(?:@[a-z0-9-]+)?)$/;
 const EXTEND = /^Extend ([a-z0-9-]+)$/;
+const RECIPE = /^Use recipe ([a-z0-9-]+(?:@[a-z0-9-]+)?)$/;
+const EXTEND_APP = /^Extend app /;
 
-type Next = { kind: "install"; row: HireRow } | { kind: "extend"; row: HireRow } | { kind: "handoff" };
+type Next = { kind: "install"; row: HireRow } | { kind: "extend"; row: HireRow } | { kind: "handoff" } | { kind: "app" } | { kind: "library"; id: string };
 
 /** Describe → Look for existing → Set up: the description is a chat with the builder; its answer form picks the path. */
 function Describe({ data, chat: chatId, owner, onBack, reload, onSignIn }: { data: TeammatesList; chat?: string; owner: boolean; onBack: () => void; reload: () => void; onSignIn: () => void }) {
@@ -218,8 +220,9 @@ function Describe({ data, chat: chatId, owner, onBack, reload, onSignIn }: { dat
   const nextKey = `aidenhq.hire-next.${chatId ?? ""}`;
   const [next, setNextState] = useState<Next | null>(() => {
     try {
-      const saved = chatId ? (JSON.parse(sessionStorage.getItem(nextKey) ?? "null") as { kind: Next["kind"]; ref?: string } | null) : null;
-      if (saved?.kind === "handoff") return { kind: "handoff" };
+      const saved = chatId ? (JSON.parse(sessionStorage.getItem(nextKey) ?? "null") as { kind: Next["kind"]; ref?: string; id?: string } | null) : null;
+      if (saved?.kind === "handoff" || saved?.kind === "app") return { kind: saved.kind };
+      if (saved?.kind === "library" && saved.id) return { kind: "library", id: saved.id };
       const row = saved?.ref ? data.rows.find((r) => r.ref === saved.ref) : undefined;
       return row && (saved?.kind === "install" || saved?.kind === "extend") ? { kind: saved.kind, row } : null;
     } catch {
@@ -248,7 +251,7 @@ function Describe({ data, chat: chatId, owner, onBack, reload, onSignIn }: { dat
   const setNext = (n: Next) => {
     setNextState(n);
     try {
-      sessionStorage.setItem(nextKey, JSON.stringify(n.kind === "handoff" ? n : { kind: n.kind, ref: n.row.ref }));
+      sessionStorage.setItem(nextKey, JSON.stringify("row" in n ? { kind: n.kind, ref: n.row.ref } : n));
     } catch {
       /* no storage: the path holds for this page only */
     }
@@ -278,6 +281,7 @@ function Describe({ data, chat: chatId, owner, onBack, reload, onSignIn }: { dat
     if (!chat?.state?.wait_since) throw new Error("This question was already answered or has changed.");
     await api.answer(chat.identifier, label, chat.state.wait_since);
     const inst = INSTALL.exec(label)?.[1];
+    const recipe = RECIPE.exec(label)?.[1];
     const ext = EXTEND.exec(label)?.[1];
     const installRow = inst ? data.rows.find((r) => r.id === inst && !r.onTeam) : undefined;
     const extendRow = ext ? data.rows.find((r) => r.key === ext && r.onTeam) : undefined;
@@ -285,6 +289,8 @@ function Describe({ data, chat: chatId, owner, onBack, reload, onSignIn }: { dat
     const final = asking?.kind === "reply" && (asking.questions ?? []).some((q) => q.options?.includes("Build new"));
     if (installRow) setNext({ kind: "install", row: installRow });
     else if (extendRow) setNext({ kind: "extend", row: extendRow });
+    else if (final && (recipe ?? inst)) setNext({ kind: "library", id: (recipe ?? inst)! });
+    else if (final && EXTEND_APP.test(label)) setNext({ kind: "app" });
     else if (final) setNext({ kind: "handoff" });
     else void api.chat(chat.identifier).then(setChat, fail);
   };
@@ -351,13 +357,24 @@ function Describe({ data, chat: chatId, owner, onBack, reload, onSignIn }: { dat
             </>
           )}
         </section>
+      ) : next?.kind === "library" ? (
+        <section className="hire-look ui-card enter">
+          <div className="hire-ask-head">
+            <Face seed={builder.key} {...faceProps(builder.face)} size={48} label={builder.name} />
+            <div>
+              <h2>Install it from the Library</h2>
+              <p>You see what it needs and every permission before it is installed.</p>
+            </div>
+          </div>
+          <div className="hire-ask-foot"><LinkButton variant="primary" href={`#/fleet/library?entry=${encodeURIComponent(next.id)}`}>Open it in the Library</LinkButton></div>
+        </section>
       ) : next ? (
         <section className="hire-look ui-card enter">
           <div className="hire-ask-head">
             <Face seed={builder.key} {...faceProps(builder.face)} size={48} label={builder.name} />
             <div>
-              <h2>{next.kind === "extend" ? `${builder.name} is adding this to ${next.row.name}` : `${builder.name} takes it from here`}</h2>
-              <p>{next.kind === "extend" ? "You'll see the change for approval." : "The design, the build and a trial on your own data continue in your chat."}</p>
+              <h2>{next.kind === "extend" ? `${builder.name} is adding this to ${next.row.name}` : next.kind === "app" ? "Your request continues in the chat" : `${builder.name} takes it from here`}</h2>
+              <p>{next.kind === "extend" ? "You'll see the change for approval." : next.kind === "app" ? "The change to the app goes ahead there." : "The design, the build and a trial on your own data continue in your chat."}</p>
             </div>
           </div>
           <div className="hire-ask-foot"><LinkButton variant="primary" href={chatLink}>Open the chat with {builder.name}</LinkButton></div>
