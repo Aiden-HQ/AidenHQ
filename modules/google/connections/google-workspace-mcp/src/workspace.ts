@@ -853,12 +853,40 @@ function encoded(v: string): string {
   return words.map((w) => `=?UTF-8?B?${Buffer.from(w, "utf8").toString("base64")}?=`).join(FOLD);
 }
 
-/** A mail body as a person reads it: `[label](url)` becomes `label (url)`, outside fenced blocks and inline code spans, so a signature link arrives as words plus its address. Bare URLs and everything else stay as written. */
+/** A mail body as a person reads it: `[label](url)` becomes `label (url)`, outside code spans and fenced blocks, so a signature link arrives as words plus its address. Bare URLs and everything else stay as written. */
 export function mailText(body: string): string {
-  return body
-    .split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)/)
-    .map((part, i) => (i % 2 ? part : part.replace(/\[([^\]\n]*)\]\(([^)\s]+)\)/g, "$1 ($2)")))
-    .join("");
+  const convert = (plain: string) => plain.replace(/\[([^\]\n]*)\]\(([^)\s]+)\)/g, "$1 ($2)");
+  // A code span is a backtick run closed by a run of the same length on its line; a fence (3+ backticks or tildes opening a line) closes with a line-leading run of its character that long, and one that never closes runs to the end. A backtick run that never closes is plain text.
+  const runs: { at: number; n: number; ch: string; lineStart: boolean }[] = [];
+  for (let m, re = /`+|[ ]*~{3,}/g; (m = re.exec(body)); ) {
+    const at = m.index + m[0].length - m[0].trimStart().length;
+    runs.push({ at, n: body.slice(at).match(/^[`~]+/)![0].length, ch: body[at]!, lineStart: /^[ ]*$/.test(body.slice(body.lastIndexOf("\n", at - 1) + 1, at)) });
+  }
+  const spans: [number, number][] = [];
+  for (let r = 0; r < runs.length; r++) {
+    const open = runs[r]!;
+    if (open.ch === "~" && !open.lineStart) continue;
+    const fence = open.n >= 3 && open.lineStart;
+    let closed = false;
+    for (let q = r + 1; q < runs.length; q++) {
+      const c = runs[q]!;
+      if (c.ch !== open.ch) continue;
+      if (fence ? c.n >= open.n && c.lineStart : c.n === open.n && !body.slice(open.at, c.at).includes("\n")) {
+        spans.push([open.at, c.at + c.n]);
+        r = q;
+        closed = true;
+        break;
+      }
+    }
+    if (fence && !closed) spans.push([open.at, body.length]);
+  }
+  let out = "";
+  let last = 0;
+  for (const [a, b] of spans) {
+    out += convert(body.slice(last, a)) + body.slice(a, b);
+    last = b;
+  }
+  return out + convert(body.slice(last));
 }
 
 export function mimeMessage(m: { from?: string; to: string[]; cc?: string[]; bcc?: string[]; subject: string; body: string; inReplyTo?: string; references?: string; token?: string }): string {

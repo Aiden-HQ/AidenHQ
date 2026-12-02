@@ -236,15 +236,17 @@ describe("Gmail writes", () => {
     const sig = "Sent by Aria from [AidenHQ](https://aidenhq.ai)";
     const g = google({ [`POST ${GM}/messages/send`]: { id: "s1", threadId: "t1" }, [`POST ${GM}/drafts`]: { id: "d1", message: { id: "m9", threadId: "t9" } } });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
-    const body = `Here are the notes, in [the doc](https://docs.example.com/notes).\n\n\`[not a link](https://example.com/raw)\`\n\n${sig}`;
+    const body = `Here are the notes, in [the doc](https://docs.example.com/notes).\n\n\`[not a link](https://example.com/raw)\`\n\n\`\`a [two tick](https://example.com/two)\`\`\n\n\`\`\`\n[three tick](https://example.com/three)\n\`\`\`\n\n${sig}`;
 
     await ws.gmailSend({ to: ["dana@example.com"], subject: "Notes", body });
     const sent = Buffer.from(mime(String(g.calls.find((c) => c.method === "POST")!.body!.raw)).split("\r\n\r\n")[1]!, "base64").toString("utf8");
     expect(sent).toContain("Sent by Aria from AidenHQ (https://aidenhq.ai)");
     expect(sent).not.toContain("[AidenHQ](https://aidenhq.ai)");
     expect(sent).toContain("in the doc (https://docs.example.com/notes)");
-    // A code span keeps its text exactly.
+    // A code span keeps its text exactly, however many backticks delimit it.
     expect(sent).toContain("`[not a link](https://example.com/raw)`");
+    expect(sent).toContain("``a [two tick](https://example.com/two)``");
+    expect(sent).toContain("```\n[three tick](https://example.com/three)\n```");
 
     await ws.gmailDraft({ to: ["dana@example.com"], subject: "Notes", body });
     const draft = Buffer.from(mime(String((g.calls.at(-1)!.body!.message as { raw: string }).raw)).split("\r\n\r\n")[1]!, "base64").toString("utf8");
