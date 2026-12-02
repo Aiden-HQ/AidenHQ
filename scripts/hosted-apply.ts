@@ -19,7 +19,7 @@ import { noBox, remoteBuilder } from "../kernel/src/kube/cloudbuild.ts";
 import { ensureLocalImages, imageOf } from "../kernel/src/local-images.ts";
 import type { LocalBuilds } from "./compiler/services.ts";
 import { STATE_SECRET_DIR } from "../kernel/src/kube/state-secret-name.ts";
-import { render } from "./kube-render.ts";
+import { render, stateModulesOf } from "./kube-render.ts";
 
 const repo = resolve(import.meta.dirname, "..");
 const env = (k: string, d = "") => process.env[k] ?? d;
@@ -143,7 +143,7 @@ async function main() {
       cilium: Boolean(env("AIDENHQ_CILIUM_POLICIES")),
       stamp: (subPath) => stampOf(join(env("AIDENHQ_VOLUME", "/data"), subPath)),
       ns, instance: env("AIDENHQ_INSTANCE", ns), images: JSON.parse(env("AIDENHQ_IMAGES", "{}")), built, labels: JSON.parse(env("AIDENHQ_KUBE_LABELS", "{}")), reserved: JSON.parse(env("AIDENHQ_RESERVED", "[]")),
-      secrets: { static: env("AIDENHQ_STATIC_SECRET"), staticKeys, runtime: env("AIDENHQ_RUNTIME_SECRET") }, claim: env("AIDENHQ_CLAIM", "data"),
+      secrets: { static: env("AIDENHQ_STATIC_SECRET"), staticKeys, runtime: env("AIDENHQ_RUNTIME_SECRET") }, stateModules: stateModulesOf(JSON.parse(readFileSync(join(repo, "config", "kernel", "modules.json"), "utf8")).modules), claim: env("AIDENHQ_CLAIM", "data"),
       placement: { nodeSelector: JSON.parse(env("AIDENHQ_CORE_NODE_SELECTOR", "{}")), tolerations: JSON.parse(env("AIDENHQ_CORE_TOLERATIONS", "[]")) },
     });
     // Each folder a service mounts from the volume, made as this user first (the kubelet would make a missing one as root).

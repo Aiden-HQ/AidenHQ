@@ -24,6 +24,8 @@ export type RenderOptions = {
   reserved?: string[];
   /** The chart's Secrets: static (ESO) names its keys; every other secret file is the runtime one's. */
   secrets: { static: string; staticKeys: string[]; runtime: string };
+  /** The modules compile says save state (`secrets.state`, kernel/modules.json): each gets its empty `aidenhq-state-<module>` Secret here, and a module mounting its state folder must be one of them. */
+  stateModules: string[];
   /** The instance's one volume claim (the kernel's). */
   claim: string;
   /** Host env for compose interpolations compile leaves (`${AIDENHQ_PRODUCT_REPO:-}`). */
@@ -35,6 +37,8 @@ export type RenderOptions = {
   /** A hash of what a volume subPath holds now: config a service reads only at start rolls its pods when it changes. */
   stamp?: (subPath: string) => string;
 };
+/** The modules compile says save state (`secrets.state`, official or local), from kernel/modules.json's `modules`. */
+export const stateModulesOf = (kernelModules: Record<string, { state?: boolean }> = {}) => Object.entries(kernelModules).filter(([, m]) => m.state === true).map(([k]) => k);
 export const MANAGED = { "aidenhq.ai/managed": "modules" };
 const fail = (m: string): never => { throw new Error(`kube-render: ${m}`); };
 /** compose's `${NAME}`, `${NAME:-default}`, `${NAME:?msg}` and `$$`, from the host env. */
@@ -48,6 +52,8 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
   const env = o.env ?? process.env;
   const out: KubeObject[] = [];
   const nets = new Set<string>();
+  // A state Secret is made empty (the kernel's saves fill it) and never pruned or reset; applied before the Deployments that mount it.
+  for (const m of o.stateModules) out.push({ apiVersion: "v1", kind: "Secret", metadata: { name: stateSecretName(m), namespace: o.ns, annotations: { "helm.sh/resource-policy": "keep", "argocd.argoproj.io/sync-options": "Prune=false,Delete=false" }, labels: { "app.kubernetes.io/name": "aidenhq", "app.kubernetes.io/instance": o.instance, "aidenhq.ai/module": m, "aidenhq.ai/state": "true" } }, type: "Opaque" });
   const secretFiles = (compose.secrets ?? {}) as Record<string, { file?: string }>;
   for (const [key, s] of Object.entries((compose.services ?? {}) as Record<string, Dict>)) {
     const module = s.labels?.["aidenhq.module"];
@@ -72,6 +78,7 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
       else if ((m = /^\$\{AIDENHQ_SECRETS_DIR\}\/(modules\/[a-z0-9-]+)$/.exec(src))) {
         // A module's state folder: writable, on the volume (its non-secret files), and its saved tokens (kernel/src/kube/secrets.ts
         // `linkState`: a link per file into `.secret`) are the module's own KMS-encrypted Secret mounted inside it, live.
+        if (!o.stateModules.includes(module)) fail(`${at}: mounts its state folder, but compile lists no state Secret for ${module} (secrets.state)`);
         claimAt(`state/${m[1]}`, dst, ro);
         volumes.push({ name: "state-secret", secret: { secretName: stateSecretName(module), optional: true } });
         mounts.push({ name: "state-secret", mountPath: `${dst}/${STATE_SECRET_DIR}`, readOnly: true });
@@ -150,5 +157,5 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
 // `node scripts/kube-render.ts <compose.modules.yaml>`: the objects as JSON (for a look; hosted-apply renders in process).
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   const j = (k: string) => JSON.parse(process.env[k] || "{}");
-  console.log(JSON.stringify(render(YAML.parse(readFileSync(process.argv[2]!, "utf8")), { ns: process.env.AIDENHQ_NAMESPACE ?? "aidenhq", instance: process.env.AIDENHQ_INSTANCE ?? "aidenhq", images: j("AIDENHQ_IMAGES"), labels: j("AIDENHQ_KUBE_LABELS"), claim: "data", secrets: { static: "static", staticKeys: [], runtime: "runtime" } }), null, 1));
+  console.log(JSON.stringify(render(YAML.parse(readFileSync(process.argv[2]!, "utf8")), { ns: process.env.AIDENHQ_NAMESPACE ?? "aidenhq", instance: process.env.AIDENHQ_INSTANCE ?? "aidenhq", images: j("AIDENHQ_IMAGES"), labels: j("AIDENHQ_KUBE_LABELS"), claim: "data", secrets: { static: "static", staticKeys: [], runtime: "runtime" }, stateModules: stateModulesOf(JSON.parse(readFileSync(process.argv[3] ?? "config/kernel/modules.json", "utf8")).modules) }), null, 1));
 }
