@@ -754,6 +754,44 @@ test("gateway: a key out of credit: one notice, the provider pauses, nothing mor
   assert.equal(told.length, 1);
 });
 
+test("gateway: a rate limit caps only that model's calls in flight; a caller queues, successes lift the cap, other models never wait", async (t) => {
+  let hits = 0, limitNext = false, open = false;
+  const held: (() => void)[] = [];
+  const upstream = await serve(async (req, res) => {
+    const b = await read(req); hits++;
+    const ok = () => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ id: `gen-${hits}`, model: b.model, choices: [], usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0.001 } })); };
+    if (b.model === "breaks" || open) return ok();
+    if (limitNext) { limitNext = false; res.writeHead(429, { "content-type": "application/json" }); return void res.end(JSON.stringify({ error: { code: "rate_limit_exceeded", message: "slow" } })); }
+    held.push(ok);
+  });
+  const dir = mkdtempSync(join(tmpdir(), "gw-"));
+  writeFileSync(join(dir, "grants.json"), "{}");
+  writeFileSync(join(dir, "gateway.json"), "{}");
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, retryDelaysMs: [0, 0], cooldownMs: [0, 0] });
+  const front = await serve((req, res) => gw.handle(req, res));
+  t.after(() => { open = true; held.forEach((f) => f()); upstream.s.closeAllConnections?.(); upstream.s.close(); front.s.close(); gw.close(); });
+  const token = mintToken("job-secret", { kind: "check", component: "review:run7" });
+  const call = (model: string) => fetch(`${front.url}/api/v1/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ model, messages: [] }) }).then((r) => r.status);
+  const until = async (f: () => boolean) => { for (let i = 0; i < 300 && !f(); i++) await new Promise((r) => setTimeout(r, 10)); assert.ok(f()); };
+
+  // Uncapped: five calls to one model are all in flight at once (the fifth is rate limited, then re-run and held too).
+  const first = [call("m"), call("m"), call("m"), call("m")];
+  await until(() => held.length === 4);
+  limitNext = true;
+  first.push(call("m"));
+  await until(() => held.length === 5);
+  // Capped at half of the five in flight (the floor, 2): a sixth call queues and sends nothing, a call to another model goes through.
+  const hitsBefore = hits;
+  const queued = call("m");
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(hits, hitsBefore, "the queued call is not sent");
+  assert.equal(await call("breaks"), 200, "another model never waits");
+  // Successes give slots back; at the level the cap was set from it is lifted and the queued call goes up.
+  open = true;
+  held.splice(0).forEach((f) => f());
+  assert.deepEqual(await Promise.all([...first, queued]), [200, 200, 200, 200, 200, 200]);
+});
+
 test("gateway: plan routes refused: a route the plan doesn't serve is 400 unsupported and nothing goes up", async (t) => {
   let hits = 0;
   const upstream = await serve((_req, res) => { hits++; json(res, 500, {}); });

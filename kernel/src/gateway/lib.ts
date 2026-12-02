@@ -476,8 +476,7 @@ const RETRY_DELAYS_MS = [1000, 3000, 9000, 20000];
  * seconds after an error mostly fail again and add load; a retry after a minute or two mostly succeeds.
  */
 const IN_BAND_RETRY = { baseMs: 2000, capMs: 30_000, max: 9 };
-/** Calls in flight to one model: halved on a rate limit (down to MODEL_MIN), +1 on each success (up to MODEL_MAX). */
-const MODEL_MAX = 16;
+/** Calls in flight to one model: uncapped until it is rate limited, then halved (down to MODEL_MIN) and +1 on each success until the cap is lifted. */
 const MODEL_MIN = 2;
 /** How much of a stream, and for how long, is held back while looking for its first output before it is passed through. */
 const PEEK_BYTES = 64 * 1024;
@@ -710,12 +709,22 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
    * halves what that model may have in flight and each success gives one back. Callers over the limit queue here instead of
    * firing and failing; a hang-up or a drain ends a wait.
    */
-  const lanes = new Map<string, { limit: number; busy: number }>();
-  const lane = (model: string) => { let l = lanes.get(model); if (!l) lanes.set(model, (l = { limit: MODEL_MAX, busy: 0 })); return l; };
+  type Lane = { limit: number; busy: number; from: number; waiting: Set<() => void> };
+  const lanes = new Map<string, Lane>();
+  const lane = (model: string) => { let l = lanes.get(model); if (!l) lanes.set(model, (l = { limit: Infinity, busy: 0, from: 0, waiting: new Set() })); return l; };
+  const wakeLane = (l: Lane) => { for (const w of [...l.waiting]) w(); };
   const aimd = (model: string, rateLimited: boolean) => {
     const l = lane(model);
-    l.limit = rateLimited ? Math.max(MODEL_MIN, Math.floor(l.limit / 2)) : Math.min(MODEL_MAX, l.limit + 1);
-    if (!rateLimited) for (const w of [...waiting]) w();
+    if (rateLimited) {
+      // No cap until the model is rate limited: then half of what is in flight (or of the cap, when one is already set).
+      l.from = Math.max(l.from, l.busy);
+      l.limit = Math.max(MODEL_MIN, Math.floor(Math.min(l.limit, l.busy) / 2));
+    } else if (l.limit !== Infinity) {
+      // Each success gives one back; at the in-flight level the cap was set from, it is gone again.
+      l.limit++;
+      if (l.limit >= l.from) { l.limit = Infinity; l.from = 0; }
+      wakeLane(l);
+    }
   };
   async function modelSlot(model: string, res: ServerResponse): Promise<() => void> {
     const l = lane(model);
@@ -731,8 +740,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         while (l.busy >= l.limit) {
           if (signal.aborted) throw refuse();
           await new Promise<void>((ok) => {
-            const wake = () => { waiting.delete(wake); signal.removeEventListener("abort", wake); ok(); };
-            waiting.add(wake);
+            const wake = () => { l.waiting.delete(wake); signal.removeEventListener("abort", wake); ok(); };
+            l.waiting.add(wake);
             signal.addEventListener("abort", wake, { once: true });
           });
         }
@@ -741,7 +750,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     }
     l.busy++;
     let freed = false;
-    return () => { if (freed) return; freed = true; l.busy--; for (const w of [...waiting]) w(); };
+    return () => { if (freed) return; freed = true; l.busy--; wakeLane(l); };
   }
   async function slot(a: Adapter, who: Caller, res: ServerResponse): Promise<{ release: () => void; waited: boolean }> {
     const c = a.concurrency;
