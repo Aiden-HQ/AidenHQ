@@ -455,6 +455,8 @@ function alive(owner: string | null): boolean {
   if (boot !== BOOT || !Number(pid)) return false;
   try { process.kill(Number(pid), 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
 }
+/** An in-band error reason (streamError) that is a rate limit. */
+const RATE_LIMITED = /^(?:429|rate_limit_error|rate_limit_exceeded)$|error event: (?:429|rate_limit_error|rate_limit_exceeded)$/;
 /** How long after a call was cut off OpenRouter's record of it is looked for (it appears with a delay). */
 const TRUE_UP_MS = 30 * 60_000;
 
@@ -468,8 +470,15 @@ const retryAfterMs = (h: string | null, t: number): number | undefined => {
   return Number.isFinite(ms) && ms > 0 ? ms : undefined;
 };
 const RETRY_DELAYS_MS = [1000, 3000, 9000, 20000];
-/** The longest wait before re-running an attempt that failed in-band (a rate limit or server error before any output). */
-const IN_BAND_RETRY_MS = 3000;
+/**
+ * Re-running an attempt that failed in-band (a rate limit or server error before any output): exponential backoff with full
+ * jitter (a wait of random(0, min(capMs, baseMs * 2^n))), up to `max` re-runs (about two minutes in all). Retries in the first
+ * seconds after an error mostly fail again and add load; a retry after a minute or two mostly succeeds.
+ */
+const IN_BAND_RETRY = { baseMs: 2000, capMs: 30_000, max: 9 };
+/** Calls in flight to one model: halved on a rate limit (down to MODEL_MIN), +1 on each success (up to MODEL_MAX). */
+const MODEL_MAX = 16;
+const MODEL_MIN = 2;
 /** How much of a stream, and for how long, is held back while looking for its first output before it is passed through. */
 const PEEK_BYTES = 64 * 1024;
 const FIRST_EVENT_MS = 10_000;
@@ -483,7 +492,7 @@ const PAUSE_PROBE_MS = 5 * 60_000;
  * The gateway: handle(req, res). `secret(name)` reads a secret file (fresh each time, so a rotation needs no restart);
  * `adapters` are the providers (the first: an install's without provider.json); Paperclip and the board's internal API as URLs.
  */
-export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, stateFile, adapters, onUnpause = () => {}, asCaller, secret, paperclipUrl, notifyOwner, tellDelegator, githubJwksUrl, appLogin = async () => undefined, jobLive = () => false, jobProfile = () => undefined, log = () => {}, now = Date.now, retryDelaysMs = RETRY_DELAYS_MS, cooldownMs = retryDelaysMs, streamIdleMs = 120_000, taskRetryMs = [500, 2_000] }: {
+export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, stateFile, adapters, onUnpause = () => {}, asCaller, secret, paperclipUrl, notifyOwner, tellDelegator, githubJwksUrl, appLogin = async () => undefined, jobLive = () => false, jobProfile = () => undefined, log = () => {}, now = Date.now, retryDelaysMs = RETRY_DELAYS_MS, inBandRetry = IN_BAND_RETRY, cooldownMs = retryDelaysMs, streamIdleMs = 120_000, taskRetryMs = [500, 2_000] }: {
   /** data/kernel/provider.json: the active provider, its picks and a pause. */
   stateFile: string;
   /** The provider modules' adapters, the default one first (providers.ts loadAdapters). */
@@ -502,6 +511,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
   githubJwksUrl?: string; log?: Log; now?: () => number;
   /** Waits between attempts at a transient OpenRouter failure (tests pass zeros). */
   retryDelaysMs?: number[];
+  /** Backoff for an in-band failure's re-runs (tests pass zeros). */
+  inBandRetry?: { baseMs: number; capMs: number; max: number };
   /** A rate-limited model's cooldown ladder without Retry-After (cool): the retry waits by default. */
   cooldownMs?: number[];
   /** How long an answer's stream may go quiet before it is cut (OpenRouter sends keep-alives while a model thinks). */
@@ -694,6 +705,44 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
    */
   let busy = 0;
   const waiting = new Set<() => void>();
+  /**
+   * Each model's calls in flight, adaptive (AIMD): our own concurrency is the main driver of in-band rate limits, so a rate limit
+   * halves what that model may have in flight and each success gives one back. Callers over the limit queue here instead of
+   * firing and failing; a hang-up or a drain ends a wait.
+   */
+  const lanes = new Map<string, { limit: number; busy: number }>();
+  const lane = (model: string) => { let l = lanes.get(model); if (!l) lanes.set(model, (l = { limit: MODEL_MAX, busy: 0 })); return l; };
+  const aimd = (model: string, rateLimited: boolean) => {
+    const l = lane(model);
+    l.limit = rateLimited ? Math.max(MODEL_MIN, Math.floor(l.limit / 2)) : Math.min(MODEL_MAX, l.limit + 1);
+    if (!rateLimited) for (const w of [...waiting]) w();
+  };
+  async function modelSlot(model: string, res: ServerResponse): Promise<() => void> {
+    const l = lane(model);
+    if (l.busy >= l.limit) {
+      const gone = new AbortController();
+      const hangUp = () => gone.abort();
+      if (res.destroyed || res.writableEnded) gone.abort();
+      res.once("close", hangUp);
+      const signal = AbortSignal.any([gone.signal, stopping.signal]);
+      const refuse = () => fail(503, "unavailable", stopping.signal.aborted ? "the gateway is restarting; try again" : "the caller hung up");
+      live++;
+      try {
+        while (l.busy >= l.limit) {
+          if (signal.aborted) throw refuse();
+          await new Promise<void>((ok) => {
+            const wake = () => { waiting.delete(wake); signal.removeEventListener("abort", wake); ok(); };
+            waiting.add(wake);
+            signal.addEventListener("abort", wake, { once: true });
+          });
+        }
+        if (signal.aborted) throw refuse();
+      } finally { live--; res.off("close", hangUp); }
+    }
+    l.busy++;
+    let freed = false;
+    return () => { if (freed) return; freed = true; l.busy--; for (const w of [...waiting]) w(); };
+  }
   async function slot(a: Adapter, who: Caller, res: ServerResponse): Promise<{ release: () => void; waited: boolean }> {
     const c = a.concurrency;
     if (!c) return { release: () => {}, waited: false };
@@ -1119,8 +1168,10 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     const price = await priceOf(a, body, path);
     const unready = a.unready();
     if (unready) throw fail(503, "no_upstream_key", unready);
-    const { release, waited } = await slot(a, who, res);
+    const freeModel = await modelSlot(body.model, res);
+    let release = () => {}, waited = false;
     try {
+      ({ release, waited } = await slot(a, who, res));
       // A wait for a slot may outlive the credential (a job that ended) or meet a pause another call started: both are checked again.
       if (waited) {
         who = await identify(cred, routeKind, ci);
@@ -1128,7 +1179,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         if (now2.provider === a.id && pauseActive(a, now2.paused)) throw pausedError(a, now2.paused!);
       }
       await call(req, res, { a, who, cred, body: body as Record<string, unknown> & { model: string }, raw, price, path, routeKind, ci, t0 });
-    } finally { release(); }
+    } finally { release(); freeModel(); }
   }
 
   async function call(req: IncomingMessage, res: ServerResponse, c: { a: Adapter; who: Caller; cred: string; body: Record<string, unknown> & { model: string }; raw: string; price: Price; path: Route; routeKind: string; ci: boolean; t0: number }) {
@@ -1312,9 +1363,10 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         // within a second and often (a provider's own limit, not the model's): it is retried promptly like a server_error, so one
         // failed call never idles every other call to the model.
         if (up?.status === 429) cool(body.model, up?.headers.get("retry-after") ?? null);
+        if (up?.status === 429 || (failed && RATE_LIMITED.test(failed.reason))) aimd(body.model, true);
         const transient = err ? !["ECONNREFUSED", "ENOTFOUND"].includes(String(((err as Error).cause as { code?: string } | undefined)?.code)) : failed ? (failed.transient || classified?.kind === "unavailable") : RETRY_STATUS.has(up.status) || classified?.kind === "unavailable";
         // A caller that hung up, or a check its module stopped, gets no new attempt (a vendor call nobody reads): this answer is the call's.
-        if (stopped || !transient || n >= retryDelaysMs.length || res.destroyed) { if (err) throw err; break; }
+        if (stopped || !transient || n >= (failed === NO_OUTPUT ? 1 : failed ? inBandRetry.max : retryDelaysMs.length) || res.destroyed) { if (err) throw err; break; }
         if (failed) {
           // The re-run is cap-checked and sized like a new call, in the call's own periods, with the discarded attempt's cost
           // counted (refused: this attempt goes to the caller and settles on the call's own row). The discarded attempt keeps
@@ -1340,8 +1392,9 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         const cooled = String(body.model);
         const deadline = () => (q.cooldown.get(cooled) as { until: number } | undefined)?.until ?? 0;
         let until = deadline();
-        // An in-band failure waits at most IN_BAND_RETRY_MS (a few seconds, jittered); a status answer follows the ladder or its Retry-After.
-        const wait = Math.min(Math.max(Math.min(after ?? Math.min(retryDelaysMs[n]!, failed ? IN_BAND_RETRY_MS : 20_000) * (0.75 + Math.random() / 2), 20_000), until - now()), COOLDOWN_MAX_MS);
+        // An in-band failure backs off with full jitter; a status answer follows the ladder or its Retry-After.
+        const backoff = failed ? Math.random() * Math.min(inBandRetry.capMs, inBandRetry.baseMs * 2 ** n) : retryDelaysMs[n]! * (0.75 + Math.random() / 2);
+        const wait = Math.min(Math.max(Math.min(after ?? backoff, failed ? Math.max(inBandRetry.capMs, 1) : 20_000), until - now()), COOLDOWN_MAX_MS);
         log("upstream retry", { model: body.model, attempt: n + 1, ...(failed ? { stream_error: failed.reason } : { status: up?.status ?? String((err as Error).message).slice(0, 100) }), wait_ms: Math.round(wait) });
         await reader?.cancel().catch(() => {});
         // The wait ends on a stop too (a check its module stopped does not sit out a retry delay): the reservation is then
@@ -1436,6 +1489,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       if (failed) log("upstream stream error", { model: body.model, gen, reason: failed.reason });
       const named = failed?.data ? a.classify(up.status, failed.data) : undefined;
       if ((named?.kind === "quota" || named?.kind === "auth") && a.id === state().provider) pause(named.kind, named.resetAt, attemptCred);
+      if (failed && !peeked?.failed && RATE_LIMITED.test(failed.reason)) aimd(body.model, true);
+      else if (status === "ok" && !failed) aimd(body.model, false);
       if (failed?.inBand && status === "ok") settle("stream_error", u && { ...u, costUsd: 0 }, true);
       else if (failed) settle(status, undefined, false, tap.streamed());
       else settle(status, u, !up.ok && !sse && status !== "upstream_aborted"); // free: a definite error answer, no stream started
