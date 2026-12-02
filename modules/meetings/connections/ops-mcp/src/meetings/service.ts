@@ -76,6 +76,8 @@ interface ReconcileJob {
   targets: string[];
   /** The discarded row's own rendered entry, used to prove a duplicate Meeting Log block is generated text. */
   generated_entry?: string | null;
+  /** Per-target entries a publish actually appended, so a correction removes the text that is there, not a newer render. */
+  generated_entries?: Record<string, string | null>;
   /** A job queued before the tombstone moved into the deletion transaction still carries it; queued when reconciled. */
   warehouse_tombstone?: { meeting: MeetingRow; note: string | null } | null;
   /** Set when the match was corrected away rather than folded: the note to mark as no longer updated; no survivor. */
@@ -93,6 +95,8 @@ interface PublishResult {
 }
 
 const UNSCHEDULED_PREFIX = "unscheduled:";
+/** Appended to a note whose meeting was corrected away; such a note must never be adopted by a later meeting. */
+const RETIRED_NOTE_MARKER = "no longer reflects a published meeting";
 
 /** `meeting_resolve`'s explicit choice for a meeting the user says was not on the calendar. */
 const OFF_CALENDAR_CHOICE = /^(unscheduled|off[-_ ]?calendar|not[-_ ]on[-_ ](?:the[-_ ])?calendar)$/i;
@@ -639,8 +643,12 @@ export class MeetingService {
     // A repeat resolution after publishing must not reset the published meeting's title and dates. The event id
     // changes when publishing renames the transcript, so the earlier off-calendar decision is what identifies it;
     // the id in the new decision follows the existing meeting rather than creating a second one.
-    const prior = this.decision(s.id) ?? this.priorDecision(s);
-    const priorEventId = prior?.status === "matched" && prior.chosen_event_id?.startsWith(UNSCHEDULED_PREFIX) ? prior.chosen_event_id : undefined;
+    const prior = this.latestDecisionOfFile(s);
+    // A rename that did not rewrite the earlier revision's external id leaves no decision to find; the same bytes
+    // already linked to an off-calendar meeting still identify it, so the recording is never published twice.
+    const priorEventId =
+      (prior?.status === "matched" && prior.chosen_event_id?.startsWith(UNSCHEDULED_PREFIX) ? prior.chosen_event_id : undefined) ??
+      this.unscheduledEventForContent(s);
     const priorMeeting = priorEventId ? this.meetingByEvent(priorEventId) : undefined;
     // The same file resolved off-calendar before keeps that meeting even when this revision was never matched: a
     // re-edited transcript must not publish a second meeting for the same recording.
@@ -665,7 +673,7 @@ export class MeetingService {
       });
       return { source_id: s.id, status: "matched", event_id: priorEventId, unscheduled: true, next_step: "read the source and call meeting_publish" };
     }
-    const decision = this.decision(s.id) ?? this.priorDecision(s);
+    const decision = this.latestDecisionOfFile(s);
     // A correction replaces an earlier calendar match. Its published meeting is reconciled after the transaction:
     // it loses this source, so it drops from the warehouse (its old note is marked as no longer updated) and any
     // Meeting Log entry written for it is removed -- one transcript, not two published meetings.
@@ -680,14 +688,17 @@ export class MeetingService {
       // The user's correction replaces an earlier calendar match: no revision of this file stays linked to both meetings.
       if (correcting) {
         this.db
-          .prepare("DELETE FROM meeting_sources WHERE meeting_id = ? AND source_id IN (SELECT id FROM sources WHERE source_type = ? AND external_id = ?)")
-          .run(correcting.id, s.source_type, s.external_id);
+          .prepare(
+            `DELETE FROM meeting_sources WHERE meeting_id = ? AND source_id IN
+               (SELECT id FROM sources WHERE source_type = ? AND (external_id = ? OR content_hash = ?))`,
+          )
+          .run(correcting.id, s.source_type, s.external_id, s.content_hash);
       }
       this.linkMeeting(s.id, chosen, 0, "manual", "none");
       this.sources.setMetadata(s.id, { ...md, user_note: note });
       this.sources.setStatus(s.id, "matched", "not on the calendar (user)");
     });
-    if (correcting) this.reconcileCorrectedMatch(correcting);
+    if (correcting) this.reconcileCorrectedMatch(correcting, s, event.id);
     await this.tasks.resolve(marker, "Resolved: published as a meeting that was not on the calendar, using your note. The next meeting scan publishes it. (applied by ops-mcp)");
     return { source_id: s.id, status: "matched", event_id: event.id, unscheduled: true, next_step: "read the source and call meeting_publish" };
   }
@@ -704,6 +715,32 @@ export class MeetingService {
     return undefined;
   }
 
+  /**
+   * The newest decision on this file, this revision or any earlier one. Publishing a recorder transcript renames
+   * it, which changes the external id, so a resolution for the new name must still see the decision the old one
+   * recorded. The `external_id` column is rewritten for every revision on a rename, so the file's rows are found
+   * by the id its meeting was linked under as well as this one.
+   */
+  private latestDecisionOfFile(s: SourceRow): DecisionRow | undefined {
+    const own = this.decision(s.id);
+    if (own) return own;
+    return this.priorDecision(s);
+  }
+
+  /** An off-calendar meeting already linked to a source holding these bytes (a rename that left the old id behind). */
+  private unscheduledEventForContent(s: SourceRow): string | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT m.calendar_event_id FROM meetings m
+         JOIN meeting_sources ms ON ms.meeting_id = m.id
+         JOIN sources src ON src.id = ms.source_id
+         WHERE src.source_type = ? AND src.content_hash = ? AND m.calendar_event_id LIKE ?
+         ORDER BY m.created_at LIMIT 1`,
+      )
+      .get(s.source_type, s.content_hash, `${UNSCHEDULED_PREFIX}%`) as { calendar_event_id: string } | undefined;
+    return row?.calendar_event_id;
+  }
+
   /** The owner's description of the meeting, stored by whichever revision of the file resolved it off-calendar. */
   private storedUserNote(s: SourceRow): string | undefined {
     const own = this.sources.metadata(s).user_note;
@@ -715,6 +752,13 @@ export class MeetingService {
       const note = (JSON.parse(row.metadata_json) as SourceMetadata).user_note;
       if (note) return note;
     }
+    const byContent = this.db
+      .prepare(`SELECT metadata_json FROM sources WHERE source_type = ? AND content_hash = ? AND id != ? ORDER BY revision DESC`)
+      .all(s.source_type, s.content_hash, s.id) as { metadata_json: string }[];
+    for (const row of byContent) {
+      const note = (JSON.parse(row.metadata_json) as SourceMetadata).user_note;
+      if (note) return note;
+    }
     return undefined;
   }
 
@@ -723,12 +767,37 @@ export class MeetingService {
    * sources; when this transcript was its only one it is no longer a published meeting: it leaves the row while the
    * cleanup is queued, and the queue marks its canonical note as no longer updated and takes the Meeting Log entry a
    * publish rendered for it out of each routed note -- only when the block is still the generated text, never an owner
-   * edit. The queue is retried on every scan until the vault accepts the edits.
+   * edit. When other sources still support it, the meeting stays and those sources are queued for a republish so the
+   * note stops carrying the removed transcript's summary. The queue is retried on every scan until the vault accepts
+   * the edits.
    */
-  private reconcileCorrectedMatch(meeting: MeetingRow): void {
-    const remaining = this.db.prepare("SELECT source_id FROM meeting_sources WHERE meeting_id = ?").all(meeting.id) as { source_id: string }[];
-    if (remaining.length > 0) return;
-    const targets = this.db.prepare("SELECT obsidian_path FROM meeting_targets WHERE meeting_id = ?").all(meeting.id) as { obsidian_path: string }[];
+  private reconcileCorrectedMatch(meeting: MeetingRow, corrected: SourceRow, correctedEventId: string): void {
+    const remaining = this.db
+      .prepare("SELECT source_id FROM meeting_sources WHERE meeting_id = ? AND source_id != ?")
+      .all(meeting.id, corrected.id) as { source_id: string }[];
+    // The correction's own decision moves every earlier revision of this file to the off-calendar meeting, so a
+    // retried publish of an older revision finds a live row instead of `matched decision without meeting row`.
+    this.db
+      .prepare(
+        `UPDATE match_decisions SET chosen_event_id = ? WHERE chosen_event_id = ?
+         AND source_id IN (SELECT id FROM sources WHERE source_type = ? AND external_id = ?)`,
+      )
+      .run(correctedEventId, meeting.calendar_event_id, corrected.source_type, corrected.external_id);
+    if (remaining.length > 0) {
+      // Another readable source still supports the calendar meeting. The summary it keeps may be the corrected
+      // transcript's; queue each remaining source for a republish so the note is refreshed from its own text.
+      this.db
+        .prepare(
+          `UPDATE sources SET status = 'matched', status_detail = 'another transcript was moved off the calendar; republish this source'
+           WHERE id IN (${remaining.map(() => "?").join(",")}) AND status NOT IN ('superseded', 'ignored', 'pending')`,
+        )
+        .run(...remaining.map((r) => r.source_id));
+      return;
+    }
+    const targets = this.db.prepare("SELECT obsidian_path, entry_text FROM meeting_targets WHERE meeting_id = ?").all(meeting.id) as {
+      obsidian_path: string;
+      entry_text: string | null;
+    }[];
     const entry = this.renderedEntry(meeting, meeting.canonical_note_path);
     // Only a meeting that reached the warehouse needs a tombstone there.
     const tombstone =
@@ -749,6 +818,7 @@ export class MeetingService {
         to: null,
         targets: targets.map((t) => t.obsidian_path),
         generated_entry: entry,
+        generated_entries: Object.fromEntries(targets.map((t) => [t.obsidian_path, t.entry_text])),
         corrected_note: meeting.canonical_note_path,
       });
     });
@@ -1191,7 +1261,10 @@ export class MeetingService {
       // links only this document is the duplicate consolidation folds, so its note is this one's.
       const keptSeparate =
         owner && (this.hasUserResolution(owner.id) || (s.source_type === "google_drive" && this.linksAnotherDriveDocument(owner.id, s.external_id)));
-      if (existing.content.includes(meetingMarker(meeting.calendar_event_id)) && !keptSeparate) {
+      // A note whose meeting was corrected away says so; adopting it would point this meeting at a retired note
+      // that still names the old event, so it is written fresh (the `(2)` copy below) instead.
+      const retired = existing.content.includes(RETIRED_NOTE_MARKER);
+      if (!retired && existing.content.includes(meetingMarker(meeting.calendar_event_id)) && !keptSeparate) {
         // Adopt as last written by us, not as it is now: a note differing from the owning meeting's
         // stored hash is the owner's edit. With no stored hash (the database was recreated) a note that
         // renders exactly the same is provably ours; otherwise nothing proves it, so it is kept.
@@ -1202,7 +1275,7 @@ export class MeetingService {
       // under `sources:` is this document's note, so adopt it rather than writing a `(2)` copy — but only
       // when no other live meeting still points at it. A note another meeting owns is that meeting's:
       // adopting it would leave both rows writing one file and this meeting's summary nowhere.
-      if (!keptSeparate && s.source_type === "google_drive" && this.noteDriveSourceIds(existing.content).includes(s.external_id)) {
+      if (!retired && !keptSeparate && s.source_type === "google_drive" && this.noteDriveSourceIds(existing.content).includes(s.external_id)) {
         this.adoptNote(meeting.id, path, existing.content === content ? existing.version : null);
         return this.writeCanonical(this.meeting(meeting.id), x, s);
       }
@@ -1239,12 +1312,13 @@ export class MeetingService {
     }
     this.db
       .prepare(
-        `INSERT INTO meeting_targets (meeting_id, obsidian_path, routing_method, routing_confidence, write_status, written_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO meeting_targets (meeting_id, obsidian_path, routing_method, routing_confidence, write_status, written_at, entry_text)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (meeting_id, obsidian_path) DO UPDATE SET write_status = excluded.write_status,
-           written_at = COALESCE(excluded.written_at, meeting_targets.written_at)`,
+           written_at = COALESCE(excluded.written_at, meeting_targets.written_at),
+           entry_text = COALESCE(meeting_targets.entry_text, excluded.entry_text)`,
       )
-      .run(meeting.id, t.path, t.method, t.confidence, state, state === "written" ? nowIso() : null);
+      .run(meeting.id, t.path, t.method, t.confidence, state, state === "written" ? nowIso() : null, state === "written" ? entry : null);
     return state;
   }
 
@@ -1508,16 +1582,19 @@ export class MeetingService {
       // A corrected match: no surviving meeting owns the old note or the old log entry; both are just retired.
       if (this.vault.exists(job.corrected_note)) {
         this.vault.editNote(job.corrected_note, (content) =>
-          content.includes("no longer reflects a published meeting")
+          content.includes(RETIRED_NOTE_MARKER)
             ? content
             : `${content.trimEnd()}\n\n> [!note] This note no longer reflects a published meeting: the transcript was resolved as not on the calendar.\n`,
         );
       }
-      if (job.generated_entry) {
-        for (const path of job.targets) {
-          if (!this.vault.exists(path)) continue;
-          this.vault.editNote(path, (content) => removeGeneratedEntry(content, job.old_event_id, job.generated_entry!));
-        }
+      for (const path of job.targets) {
+        if (!this.vault.exists(path)) continue;
+        // Each target holds the entry its own publish appended. A republish under the same marker leaves that
+        // first entry in place, so compare against it when it was recorded; a target written before this was
+        // tracked falls back to the row's render.
+        const generated = job.generated_entries?.[path] ?? job.generated_entry;
+        if (!generated) continue;
+        this.vault.editNote(path, (content) => removeGeneratedEntry(content, job.old_event_id, generated));
       }
       return;
     }
