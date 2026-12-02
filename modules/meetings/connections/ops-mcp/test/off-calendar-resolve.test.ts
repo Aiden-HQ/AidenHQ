@@ -83,6 +83,36 @@ describe("resolving a meeting as off-calendar without an open review task", () =
     expect(first.status).toBe("processed");
   });
 
+  it("keeps the stored note when a repeat resolution omits one", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    writeAt(join(env.transcripts, "2026-10-04_1501.md"), "[Them] Kinexys...\n", "2026-10-04T15:40:00+02:00");
+    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
+    const weekly = event({ id: "w", title: "Wallet Weekly", start: "2026-10-04T14:45:00+02:00", end: "2026-10-04T15:15:00+02:00" });
+    const partner = event({ id: "p", title: "Partner Wallet Call", start: "2026-10-04T15:00:00+02:00", end: "2026-10-04T15:30:00+02:00" });
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const sourceId = scan.work[0]!.source_id;
+    await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [weekly, partner], hints: { title_guesses: [], people: [] } });
+    await env.app.meetings.resolve(sourceId, "unscheduled", "Impromptu call with Sarthak from JPM.");
+    await env.app.meetings.resolve(sourceId, "unscheduled");
+    const md = JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(sourceId) as { metadata_json: string }).metadata_json) as { user_note?: string };
+    expect(md.user_note).toBe("Impromptu call with Sarthak from JPM.");
+  });
+
+  it("drops the old calendar link when a matched transcript is corrected to unscheduled", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    writeAt(join(env.transcripts, "2026-10-04_1401.md"), "[Them] Alice here.\n", "2026-10-04T12:05:00+02:00");
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const sourceId = scan.work[0]!.source_id;
+    const cal = event({ id: "evt_oms_nimbus_20261004", title: "OMS <> Nimbus Integration", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alice", "Bob", "Alex") });
+    const m = (await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [cal], hints: { title_guesses: ["OMS Nimbus"], people: ["Alice"] } })) as { status: string };
+    expect(m.status).toBe("matched");
+    expect((env.app.db.prepare("SELECT COUNT(*) AS n FROM meeting_sources").get() as { n: number }).n).toBe(1);
+
+    await env.app.meetings.resolve(sourceId, "unscheduled", "Actually an impromptu call.");
+    const links = env.app.db.prepare("SELECT m.calendar_event_id FROM meeting_sources ms JOIN meetings m ON m.id = ms.meeting_id WHERE ms.source_id = ?").all(sourceId) as { calendar_event_id: string }[];
+    expect(links).toEqual([{ calendar_event_id: expect.stringContaining("unscheduled:") }]);
+  });
+
   it("does not create a review task for a decision already made while Paperclip was down", async () => {
     const env = makeEnv({ routing: "routes: []\n" });
     writeAt(join(env.transcripts, "2026-10-04_1501.md"), "[Them] wallet...\n", "2026-10-04T15:40:00+02:00");

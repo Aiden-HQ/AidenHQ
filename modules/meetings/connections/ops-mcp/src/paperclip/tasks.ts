@@ -189,9 +189,14 @@ export class TaskService {
         idempotency_key: `pw-${sha256(marker).slice(0, 32)}`,
         assignee_agent_id: draft.assignee_agent_id,
       });
-      this.db
-        .prepare("UPDATE external_tasks SET issue_id = ?, issue_ref = ?, status = 'open', updated_at = ? WHERE marker = ?")
+      // A resolution that landed while this creation was in flight wins: close the issue it just made instead of reopening the task.
+      const resolved = this.db
+        .prepare("UPDATE external_tasks SET issue_id = ?, issue_ref = ?, status = 'open', updated_at = ? WHERE marker = ? AND status = 'pending_create'")
         .run(issue.id, issue.identifier ?? null, nowIso(), marker);
+      if (resolved.changes === 0) {
+        await this.api.setStatus(issue.id, "done").catch((err: unknown) => this.log.info({ marker, err: String(err).slice(0, 200) }, "resolved review task left open in Paperclip"));
+        return { marker, issue_id: issue.id, issue_ref: issue.identifier, state: "created" };
+      }
       return { marker, issue_id: issue.id, issue_ref: issue.identifier, state: "created" };
     } catch (err) {
       this.log.warn({ marker, err: String(err) }, "task creation failed; will retry");

@@ -564,7 +564,8 @@ export class MeetingService {
     const latest = this.sources.latestRevision(s.source_type, s.external_id);
     if (latest && latest.id !== s.id) s = latest;
     if (OFF_CALENDAR_CHOICE.test(choice.trim())) {
-      return this.resolveUnscheduled(s.id, note?.trim() || "Not on the calendar (user)");
+      const kept = this.sources.metadata(s).user_note;
+      return this.resolveUnscheduled(s.id, note?.trim() || kept || "Not on the calendar (user)");
     }
     const decision = this.decision(s.id) ?? (s.previous_source_id ? this.decision(s.previous_source_id) : undefined);
     const candidates: StoredCandidate[] = decision ? JSON.parse(decision.candidates_json) : [];
@@ -646,6 +647,10 @@ export class MeetingService {
            VALUES (?, 'matched', 0, ?, '{}', 'Not on the calendar (user)', ?, 'user', ?, ?)`,
         )
         .run(s.id, event.id, decision?.candidates_json ?? "[]", decision?.review_issue_id ?? null, nowIso());
+      // The user's correction replaces an earlier calendar match: the transcript must not stay linked to both meetings.
+      if (decision?.status === "matched" && decision.chosen_event_id && decision.chosen_event_id !== event.id) {
+        this.db.prepare("DELETE FROM meeting_sources WHERE source_id = ? AND meeting_id IN (SELECT id FROM meetings WHERE calendar_event_id = ?)").run(s.id, decision.chosen_event_id);
+      }
       this.linkMeeting(s.id, chosen, 0, "manual", "none");
       this.sources.setMetadata(s.id, { ...md, user_note: note });
       this.sources.setStatus(s.id, "matched", "not on the calendar (user)");
