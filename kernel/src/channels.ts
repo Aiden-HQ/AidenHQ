@@ -248,11 +248,13 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
       if (!file) return;
       if (retried) {
         const have = await now5xx(owner("GET", `/api/issues/${encodeURIComponent(issue.id)}/attachments`), "listing the task's files");
-        if (Array.isArray(have.json) && have.json.some((a: any) => a.byteSize === size)) return;
+        if (Array.isArray(have.json) && have.json.some((a: any) => a.byteSize === size && a.originalFilename === file.name)) return;
       }
       // The board's own upload (its name and type rules, a PDF's text for the agents): a refusal (4xx) is final, anything else is retried.
-      const r = await board("POST", `/internal/issues/${encodeURIComponent(String(issue.id))}/owner-files`, file).catch((e: Error) => { throw fail(502, "upstream", `attaching ${file.name}: ${e.message}`); });
-      if (r.status >= 300) throw fail(r.status < 500 ? 422 : 502, "upstream", `attaching ${file.name}: ${String(r.json?.error ?? r.status).slice(0, 200)}`);
+      const r = await board("POST", `/internal/issues/${encodeURIComponent(String(issue.id))}/owner-files`, file).catch((e: Error) => { throw Object.assign(fail(502, "unknown", `attaching ${file.name}: ${e.message}`), { code: "unknown" } as const); });
+      // A 5xx may have stored it: the key stays pending, and the retry looks for the file first.
+      if (r.status >= 500) throw Object.assign(fail(502, "unknown", `attaching ${file.name}: the board answered ${r.status}`), { code: "unknown" } as const);
+      if (r.status >= 300) throw fail(422, "upstream", `attaching ${file.name}: ${String(r.json?.error ?? r.status).slice(0, 200)}`);
     };
     const post = async (issue: any, pending: unknown, mark: (p: unknown) => void) => {
       await attachTo(issue);
@@ -302,7 +304,11 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
       // the one who filed it (otherwise the owner's follow-up there would not read as an authorized asker).
       db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(String(issue.id));
       // With a file, the chat starts in the backlog (no wake) and is made runnable once the file is on it.
-      if (file) { await attachTo(issue); await now5xx(owner("PATCH", `/api/issues/${encodeURIComponent(issue.id)}`, { status: "todo" }), "starting the chat"); }
+      if (file) {
+        await attachTo(issue);
+        const started = await now5xx(owner("PATCH", `/api/issues/${encodeURIComponent(issue.id)}`, { status: "todo" }), "starting the chat");
+        if (started.status >= 300) throw fail(422, "upstream", `starting the chat: the control plane answered ${started.status}`);
+      }
       return { task: { id: String(issue.id), identifier: String(issue.identifier ?? "") } };
     }
     const o = modules().owner ?? {};
