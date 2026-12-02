@@ -1,6 +1,7 @@
 import type { AuthorKind, FlowSummary, IdleList, JourneyInfo, JourneyList, JourneySort, Waterfall } from "../../src/flow";
 import type { SecretMapView, AgentProfile, TaskRow, FeatureCost, Features, Advisory, Agents, AsideMessage, Lineage, Home, AppRow, Approval, Board, Bucket, ChatAgent, ChatDetail, LaneAgent, LaneMessage, ChatRow, CostLedger, CostTop, IssueView, Models, ModuleDetail, ModuleRow, NeedsYou, PageRow, RecurringView, RosterAgent, RunTrace, Scorecard, SettingChange, SharePreview, FiledChange, SettingsData, Update, SessionRow } from "./types";
 import type { ConnectionsData } from "./connections";
+import type { ListedData, RefreshResult, SaveBody, TestBody, TestResult as ListedTestResult } from "../../src/listed-connections";
 import type { TimelineEntry } from "../../src/timeline";
 import type { Explanation } from "../../src/explain";
 import type { CatalogModel } from "../../src/model-catalog";
@@ -409,6 +410,12 @@ export const api = {
   /** Settings' three model picks (src/settings-provider.ts): a model id each, validated by the kernel. */
   setModelPicks: (picks: { default?: string; checker?: string; advisor?: string }) => call<ModelProviderView>("PUT", "/api/model-provider/picks", picks),
   connections: (fresh = false) => call<ConnectionsData>("GET", `/api/settings/connections${fresh ? "?fresh" : ""}`),
+  /** The connections added from a form (Add connection), with each OAuth one's sign-in state; the agents that can be granted them. */
+  listedConnections: () => call<ListedData & { signIns: Record<string, { state: string; configured: boolean; since: string; detail?: string } | null> }>("GET", "/api/connections"),
+  testConnection: (b: TestBody) => call<ListedTestResult>("POST", "/api/connections/test", b),
+  saveConnection: (b: SaveBody) => call<{ identifier: string; revision: number }>("POST", "/api/connections/save", b),
+  removeConnection: (b: { name: string; revision: number }) => call<{ identifier: string }>("POST", "/api/connections/remove", b),
+  refreshConnection: (name: string) => call<RefreshResult>("POST", "/api/connections/refresh", { name }),
   /** Files a settings change as the Engineer's task; its commit becomes an apply card. */
   testGoogle: () => call<TestResult>("POST", "/api/google/check"),
   testSignIn: (id: string) => call<TestResult>("POST", `/api/sign-ins/${encodeURIComponent(id)}/check`),

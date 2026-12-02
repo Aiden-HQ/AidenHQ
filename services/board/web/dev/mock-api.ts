@@ -756,7 +756,44 @@ const agentChats = (key: string, state: string, offset = 0) => {
   return { chats: rows[key] ?? [], agents: [{ key, name: a.name }], more: state === "settled", next_offset: 100 };
 };
 
+const MCP_TOOLS = [
+  { name: "search_pages", description: "Search pages and databases by title or text.", proposed: "read" },
+  { name: "get_page", description: "Read one page with its blocks.", proposed: "read" },
+  { name: "create_page", description: "Create a page under a parent page or database.", proposed: "write" },
+  { name: "update_page", description: "Change a page's title, properties or blocks.", proposed: "write" },
+  { name: "list_users", description: "List the people in the workspace.", proposed: "read" },
+  { name: "delete_page", description: "Move a page to the trash.", proposed: "destructive" },
+];
+const listedMock = () => ({
+  ready: true,
+  agents: [{ id: "a-aiden", name: "Aiden", default: "read" }, { id: "a-res", name: "Researcher", default: "write" }, { id: "a-inbox", name: "Intake", default: null }, { id: "a-eng", name: "Engineer", default: null }],
+  connections: [
+    { name: "notion", label: "Notion", kind: "mcp", url: "https://mcp.notion.example/mcp", auth: { mode: "oauth" }, origin: "form", revision: 3, listed_at: ago(3000), grants: { "a-aiden": { access: "read" }, "a-res": { access: "write" } }, tools: MCP_TOOLS.map((t) => ({ name: t.name, description: t.description, class: t.proposed, on: t.proposed !== "destructive" })) },
+    { name: "billing", label: "Billing", kind: "http", url: "https://api.billing.example/v2", auth: { mode: "header", header: "X-Api-Key" }, origin: "form", revision: 1, listed_at: ago(900), guide: "Our billing system: customers, invoices and refunds.\n\nGET /customers/{id}, GET /invoices?customer=…, POST /refunds {invoice, amount}.", review_all: false, grants: { "a-aiden": { access: "read" } }, tools: [{ name: "get", class: "read", on: true }, { name: "request", class: "write", on: true }] },
+    { name: "glean", label: "Glean", kind: "mcp", url: "https://acme-be.glean.com/mcp/default", auth: { mode: "oauth" }, origin: "module", module: "glean", revision: 1, grants: { "a-aiden": { access: "read" } }, tools: [{ name: "search", class: "read", on: true, description: "Search Drive, Confluence, Jira and Slack." }, { name: "read_document", class: "read", on: true, description: "Read a document found by search." }] },
+  ],
+  signIns: { notion: { state: "missing", configured: true, since: ago(3000) } },
+});
+/** Add connection (src/listed-connections.ts): the kernel's connection list. A test of the name "bigvendor" lists 26 tools (the "switch some off" hint). */
+function listedRoute(url: URL): [number, unknown] | null {
+  switch (url.pathname) {
+    case "/api/connections": return [200, listedMock()];
+    case "/api/connections/test": {
+      const b = lastBody as { name?: string; kind?: string; auth?: { mode?: string } };
+      if (b.auth?.mode === "oauth") return [200, { ok: true, signin: true }];
+      if (b.kind === "http") return [200, { ok: true, status: 401, sample: '{"error":"missing or invalid key"}' }];
+      const n = b.name === "bigvendor" ? 26 : 6;
+      return [200, { ok: true, tools: Array.from({ length: n }, (_, i) => MCP_TOOLS[i % MCP_TOOLS.length]!).map((t, i) => ({ ...t, name: n > 6 ? `${t.name}_${i}` : t.name })) }];
+    }
+    case "/api/connections/save": return [200, { identifier: "WOR-9", revision: 4 }];
+    case "/api/connections/remove": return [200, { identifier: "WOR-9" }];
+    case "/api/connections/refresh": return [200, { ok: true, new_tools: 2, tools: [{ name: "search_pages", description: "Search pages", proposed: "read", known: true }, { name: "export_workspace", description: "Export every page as a zip", proposed: "write", known: false }, { name: "delete_database", description: "Delete a database and its rows", proposed: "destructive", known: false }] }];
+  }
+  return null;
+}
 function route(method: string, url: URL): [number, unknown] {
+  const listed = listedRoute(url);
+  if (listed) return listed;
   const one = /^\/api\/approvals\/(k-[0-9a-f]{16})$/.exec(url.pathname)?.[1];
   if (one && method === "GET") { const a = approvals().find((x) => x.id === one); return a ? [200, { approval: a }] : [404, { error: "no such card" }]; }
   const p = url.pathname;

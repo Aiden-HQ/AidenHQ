@@ -45,3 +45,40 @@ bot is never shared (a bot token is the app's one install in a workspace), so ad
 
 A fresh install shows each vendor with its honest path: "Sign in" where possible, else "Create a small app" with the
 manifest link, with the organisation pre-selected from the email domain when listed. Nothing is required to reach Aiden.
+
+## Add connection: any MCP server or web API, from a form
+
+For a system no module covers, Settings, Connections, **Add connection** (`#/settings/connections/add`,
+`services/board/web/src/AddConnection.tsx`) is one screen; the kernel keeps the list and the connector service serves it
+(`docs/superpowers/specs/2026-12-03-add-connection-design.md`). Top to bottom:
+
+1. **What it is.** A name (2 to 31 lower-case letters and digits, free of every module's name) and a kind: an MCP server
+   address or a web API's base address.
+2. **How it signs in.** Sign in with the service (OAuth; "Bring your own client" fields only when the service asks for one),
+   a key or token (header name and value, kept in the vault and never shown again), or none.
+3. **Test it.** An MCP server lists its tools. A web API calls a path the owner gives (a harmless read) and shows the status
+   and the start of the answer. An OAuth service that needs sign-in first says so: save, press Connect, and its tools appear.
+4. **Tools** (MCP). Each tool with the class the kernel proposed (read, write reviewed, destructive) that the owner can change
+   or switch off. Over 20 tools the form says that every agent carries all of them and suggests switching some off.
+5. **What agents should know** (web API). A one-line "what it's for" and pasted docs (together the connection's guide), and a
+   "review every call" switch for an API whose GETs change things; otherwise GET reads freely and everything else is reviewed.
+6. **Who uses it.** Aiden (reads) and the Researcher (reads and reviewed writes) start ticked, from the kernel's defaults by
+   role; any other agent is picked with read or read and reviewed writes. A destructive tool reaches an agent only when that
+   agent is given it by name.
+7. **Save**, the one primary action; it says what is missing while it can't be pressed. A save is the owner's own task and
+   record; OAuth connections save first, then open their dialog to Connect, Refresh and confirm the tools (save again).
+
+The address takes prefill parameters `name`, `kind` (`mcp` or `http`), `url`, `header` and `guide`, and never a secret:
+Aiden answers "connect our Notion MCP" with that link (chief-of-staff skill `connect-something`), and the owner MCP's
+`connect` tool returns the bare form address as `add_connection`.
+
+Each connection added here is a tile under **Added by you** (state, agents, tools on). Its dialog holds the tools (with "N new
+tools" after **Refresh tools**: a tool the owner hasn't confirmed arrives off), who uses it, **Reconnect** for OAuth and
+**Remove**. A connection a module ships (Glean, Lightdash) shows the same dialog read-only, from its own tile's "See its
+tools", with Refresh only: its tools and grants change in git.
+
+A listed OAuth connection signs in through the one sign-in mechanism: the board reads the kernel's list (kept five seconds)
+and adds each as a sign-in beside the compiled `board.signins`, on `/connections/<name>/connect` and
+`/connections/<name>/callback` (`services/board/src/listed-connections.ts`), through the kernel's `/v1/signin/<name>`. The
+redirect is `register` without an own client and `preregistered` with one.
+
