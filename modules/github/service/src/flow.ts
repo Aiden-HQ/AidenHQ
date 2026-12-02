@@ -328,7 +328,7 @@ export function createFlow(d: FlowDeps) {
   return async (e, ctx) => {
     const repo = e.resource, x = e.data ?? {}, n = Number(x.number), head = String(x.head ?? "");
     const t = now().toISOString();
-    if (e.kind === "issues.opened") f.issueOpened(repo, { number: n, created_at: String(x.created_at ?? t), labels: (x.labels as string[]) ?? [], state: "open", author: e.author ?? "ghost", author_kind: x.author_kind as Kind });
+    if (e.kind === "issues.opened") f.issueOpened(repo, { number: n, created_at: String(x.created_at ?? t), labels: (x.labels as string[]) ?? [], state: String(x.state ?? "open"), author: e.author ?? "ghost", author_kind: x.author_kind as Kind });
     else if (e.kind === "issues.labeled") f.issueLabeled(repo, n, e.id.replace(/^ev:/, ""), String(x.label ?? ""), String(x.actor ?? "ghost"), String(ctx.pr?.created_at ?? t));
     else if (e.kind === "pull_request.opened") f.opened(repo, n, head, String(x.head_ref ?? ""), t, taskOf(repo, n), undefined, { title: String(e.text ?? "").split("\n")[0], author: e.author ?? "ghost", author_kind: x.author_kind });
     else if (e.kind === "pull_request.synchronize") {
