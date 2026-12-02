@@ -350,6 +350,56 @@ test("check_admin_origin runs for cloudflare and a configured/live mismatch rest
   assert.match(setupLink.slice(setupLink.indexOf('elif [ "$code" = 409 ]')), /^[\s\S]{0,400}check_admin_origin "\$ADMIN_URL"/, "the existing-admin path checks the live origins");
 });
 
+// A switch moves the sign-in host. With settings.login oidc, a direct oidc_redirect_uri on the old sign-in host would send
+// the provider's return (and its cookie) to a host this run leaves: setup stops before the apply, naming the new address. A
+// shared relay callback is on the relay's host and forwards to the instance, so it is left alone.
+test("a cloudflare switch from an OIDC install refuses a direct callback on the sign-in host it replaces", () => {
+  const src = readFileSync(setup, "utf8");
+  const fn = mkdtempSync(join(tmpdir(), "setup-oidc-"));
+  const body = src.slice(src.indexOf("\noidc_callback_check() {") + 1, src.indexOf("\n}\n", src.indexOf("\noidc_callback_check() {")) + 2);
+  writeFileSync(join(fn, "fn.sh"), `set -euo pipefail\n${body}\n`);
+  const run = (uri: string, old: string, nu: string) => {
+    try {
+      execFileSync("bash", ["-c", `. ${JSON.stringify(join(fn, "fn.sh"))}; die() { echo "die: $*" >&2; exit 3; }; oidc_callback_check "$1" "$2" "$3"`, "_", uri, old, nu], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      return { status: 0, out: "" };
+    } catch (e) { return { status: (e as { status?: number }).status, out: String((e as { stderr?: string }).stderr ?? "") }; }
+  };
+  const direct = run("https://alice.tail1234.ts.net:8446/auth/oidc/callback", "alice.tail1234.ts.net", "signin.example.com");
+  assert.equal(direct.status, 3);
+  assert.match(direct.out, /register https:\/\/signin\.example\.com\/auth\/oidc\/callback/);
+  // Same host (a rerun of a cloudflare install, or a switch that keeps the sign-in host): nothing to move.
+  assert.equal(run("https://signin.example.com/auth/oidc/callback", "signin.example.com", "signin.example.com").status, 0);
+  // A shared relay's callback is on the relay's own host: the change never touches it.
+  assert.equal(run("https://relay.aidenhq.ai/oidc/callback", "alice.tail1234.ts.net", "signin.example.com").status, 0);
+  assert.equal(run("", "alice.tail1234.ts.net", "signin.example.com").status, 0, "no oidc setting: nothing to check");
+});
+
+// A .env AIDENHQ_BOARD_ORIGINS replaces the kernel's defaults, so setup keeps it in step with the address it writes: this
+// board origin first (the sign-in page's form-action names it), the loopback origins next (the SSH tunnel's sign-in), the
+// owner's other origins after. A fallback to local then still lets the owner sign in over the tunnel setup prints.
+test("AIDENHQ_BOARD_ORIGINS is kept in step with the board address setup writes", () => {
+  const src = readFileSync(setup, "utf8");
+  const fn = mkdtempSync(join(tmpdir(), "setup-board-origins-"));
+  const body = src.slice(src.indexOf("\nboard_origins_keep() {") + 1, src.indexOf("\n}\n", src.indexOf("\nboard_origins_keep() {")) + 2);
+  writeFileSync(join(fn, "fn.sh"), `set -euo pipefail\n${body}\n`);
+  const envf = join(fn, ".env");
+  // The helper's set_env writes through ENVF, as setup's own does: a plain stand-in, no awk needed.
+  writeFileSync(join(fn, "stub.sh"), "set_env() { grep -v \"^$1=\" \"$ENVF\" > \"$ENVF.t\" || true; printf '%s=%s\\n' \"$1\" \"$2\" >> \"$ENVF.t\"; mv -f \"$ENVF.t\" \"$ENVF\"; }\n");
+  const run = (lines: string[], board: string) => {
+    writeFileSync(envf, lines.join("\n") + "\n");
+    execFileSync("bash", ["-c", `. ${JSON.stringify(join(fn, "fn.sh"))}; . ${JSON.stringify(join(fn, "stub.sh"))}; DRY=0; ENVF=${JSON.stringify(envf)}; BOARD_URL=${JSON.stringify(board)}; board_origins_keep`], { encoding: "utf8" });
+    return readFileSync(envf, "utf8");
+  };
+  // An instance that pinned its old board origin without loopback: the switch moves it first and adds the tunnel back.
+  const switched = run(["BOARD_LAN_URL=https://old.example.com", "AIDENHQ_BOARD_ORIGINS=https://old.example.com"], "https://board.example.com");
+  assert.match(switched, /^AIDENHQ_BOARD_ORIGINS=https:\/\/board\.example\.com,http:\/\/localhost:3121,http:\/\/127\.0\.0\.1:3121,https:\/\/old\.example\.com$/m);
+  // Back to local over the SSH tunnel: loopback first, the tunnel works, an origin the owner added stays.
+  const local = run(switched.split("\n").filter(Boolean), "http://localhost:3121");
+  assert.match(local, /^AIDENHQ_BOARD_ORIGINS=http:\/\/localhost:3121,http:\/\/127\.0\.0\.1:3121,https:\/\/board\.example\.com,https:\/\/old\.example\.com$/m);
+  // No override in .env: the kernel's own default already covers it, so setup writes nothing new.
+  assert.equal(run(["BOARD_LAN_URL=https://old.example.com"], "https://board.example.com"), "BOARD_LAN_URL=https://old.example.com\n");
+});
+
 // A cloudflare switch whose apply fails must not strand the host on the half-switched mode. restore_after_failed_switch
 // goes back to the mode the checkout last compiled: public through public's own path (settings, .env, the apply, then the
 // firewall), anything else through fall_back_local + back_to_local, which write .env, settings.exposure and the stack.
@@ -402,6 +452,7 @@ test("a cloudflare switch whose apply fails goes back to the previous mode, not 
     instance_on_main() { echo "instance_on_main" >> ${JSON.stringify(join(dir, "calls"))}; }
     fall_back_local() { echo "fall_back_local:$1" >> ${JSON.stringify(join(dir, "calls"))}; EXPOSURE=local; PUBLIC=0; BOARD_URL=http://localhost:3121; ADMIN_URL=http://localhost:3120; }
     back_to_local() { echo "back_to_local" >> ${JSON.stringify(join(dir, "calls"))}; }
+    board_origins_keep() { echo "board_origins_keep" >> ${JSON.stringify(join(dir, "calls"))}; }
     set_instance_exposure() { echo "setting:$1" >> ${JSON.stringify(join(dir, "calls"))}; }
     set_env() { echo "env:$1=$2" >> ${JSON.stringify(join(dir, "calls"))}; }
     as_user() ( echo "as_user:\${*: -1}" >> ${JSON.stringify(join(dir, "calls"))}; )
@@ -435,6 +486,7 @@ test("a cloudflare switch whose apply fails goes back to the previous mode, not 
   assert.match(calls, /env:AIDENHQ_EXPOSURE=public/);
   assert.match(calls, /as_user:--force/, "public re-applies through the apply");
   assert.match(calls, /run:env AIDENHQ_EXPOSURE=public AIDENHQ_NO_TAILSCALE=1/, "its firewall opens after the apply");
+  assert.match(calls, /env:AIDENHQ_ADMIN_URL=https:\/\/203\.0\.113\.7:8446\nboard_origins_keep\n/, "the restored board origin is kept for sign-in (AIDENHQ_BOARD_ORIGINS)");
   assert.match(calls, /as_user:--force[\s\S]*finish_apply[\s\S]*enable_units/, "the first install, units included, is finished after the restoring apply");
   assert.doesNotMatch(calls, /fall_back_local|back_to_local/, "public is restored through its own path, not local's");
   // The restore ends the run, so the normal ending's owner call is never reached: a first install that ended on public is

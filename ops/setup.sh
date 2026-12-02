@@ -184,6 +184,38 @@ set_env_effective() { # KEY VALUE: like set_env, but the line the apply reads wi
   if [ "$DRY" = 1 ]; then echo "  + .env: $1=$( [[ "$1" =~ KEY|SECRET|PASSWORD|TOKEN ]] && echo '…' || echo "$2")"; return 0; fi
   as_user K="$1" V="$2" F="$ENVF" sh -c 'umask 077; awk -v k="$K" -v v="$V" '"'"'BEGIN{d=0} $0 ~ "^#? *" k "=" {last=NR} {l[NR]=$0} END{n=NR; for(i=1;i<=n;i++){if(i==last) print k "=" v; else print l[i]} if(!last) print k "=" v}'"'"' "$F" > "$F.tmp" && mv -f "$F.tmp" "$F"'
 }
+# A .env AIDENHQ_BOARD_ORIGINS replaces the kernel's default (BOARD_LAN_URL plus the two loopback addresses): setup keeps it
+# in step with the address it writes, or a switch leaves the kernel handing sessions to (and naming in form-action) the
+# previous exposure's board, and a local fallback can't sign the owner in over the SSH tunnel it prints. This run's board
+# origin goes first (the kernel's front door and the sign-in page's form-action), the loopback origins follow, and any other
+# origin the owner added stays after them.
+board_origins_keep() {
+  [ "$DRY" = 1 ] && return 0
+  local cur list="$BOARD_URL" o
+  local -a given
+  for o in http://localhost:3121 http://127.0.0.1:3121; do case ",$list," in *",$o,"*) ;; *) list+=",$o" ;; esac; done
+  cur="$(sed -n 's/^AIDENHQ_BOARD_ORIGINS=//p' "$ENVF" 2>/dev/null | tail -1 || true)"
+  [ -n "$cur" ] || return 0
+  IFS=, read -r -a given <<< "$cur"
+  for o in "${given[@]}"; do
+    o="${o//[[:space:]]/}"
+    [ -n "$o" ] || continue
+    case ",$list," in *",$o,"*) ;; *) list+=",$o" ;; esac
+  done
+  set_env AIDENHQ_BOARD_ORIGINS "$list"
+}
+# login: oidc leaves oidc_redirect_uri in settings. A direct callback is on this instance's own sign-in host, so a switch off
+# another exposure moves the host under it: the provider would return the browser to the old host, where the new sign-in
+# host's cookie never reaches it (kernel/src/oidc.ts sends redirect_uri to the provider). A shared relay host (a platform's
+# one callback for every instance, docs/design/access.md#oidc-sign-in) forwards to the instance's own origin and stays as
+# it is. Stops before the apply: the provider has to be told the new address first.
+oidc_callback_check() { # URI OLD_SIGNIN_HOST NEW_SIGNIN_HOST
+  local uri="$1" old="$2" new="$3" host
+  [ -n "$uri" ] && [ -n "$old" ] && [ "$old" != "$new" ] || return 0
+  host="$(printf '%s' "$uri" | sed -n 's#^[a-z][a-z0-9+.-]*://\([^/:?]*\).*#\1#p')"
+  [ -n "$host" ] && [ "$host" = "$old" ] || return 0
+  die "settings.login is oidc and its direct callback $uri is on $old, which this switch replaces: register https://$new/auth/oidc/callback with your provider, set settings.oidc_redirect_uri to it, then run setup again (a shared relay callback stays as it is)"
+}
 json() { local s="${1//\\/\\\\}"; printf '"%s"' "${s//\"/\\\"}"; }   # a JSON string, without node (a dry run has none)
 read_secret() { [ -s "$SECRETS/$1" ] && cat "$SECRETS/$1" || true; }
 operator() { # OP [JSON]: the kernel's accounts (its backplane, POST /v1/operator/<op>) with the operator's key: setup link, resets.
@@ -264,6 +296,13 @@ if [ "$EXPOSURE" = cloudflare ] && [ "$LINK_ONLY" = 0 ] && [ -z "$RESET" ]; then
   # Doors sign in on the admin listener, so the apps' login is the password (a host's Access audience still applies).
   [ "$(inst_setting app_login)" != header-jwt ] || die "this instance's apps sign in through a front door (app_login: header-jwt), which cloudflare exposure doesn't use: change app_login first"
   if grep -q '^  edge:' "$INST/instance.yaml" 2>/dev/null && [ -z "$CF_TUNNEL" ]; then die "settings.edge in $INST/instance.yaml has no tunnel_id: add the instance's tunnel there, or remove settings.edge, then run setup again"; fi
+  # A switch off another exposure moves the sign-in host: an OIDC install whose provider returns to the old host can't sign
+  # the owner in. (A cloudflare rerun keeps signin.<domain> or moves it on a new --domain, which setup re-applies.)
+  if [ "$(inst_setting login)" = oidc ] && [ "$(inst_setting exposure)" != cloudflare ]; then
+    old_admin="$(sed -n 's/^AIDENHQ_ADMIN_URL=//p' "$ENVF" 2>/dev/null | tail -1 || true)"
+    old_admin="$(printf '%s' "$old_admin" | sed -n 's#^[a-z][a-z0-9+.-]*://\([^/:?]*\).*#\1#p')"
+    oidc_callback_check "$(inst_setting oidc_redirect_uri)" "$old_admin" "$CF_ADMIN"
+  fi
 fi
 unset AIDENHQ_DOMAIN
 # The board's address on the tailnet: the link, Google's redirect and the apps all hang off it.
@@ -508,6 +547,7 @@ back_to_local() {
   set_env BOARD_LAN_HOSTS "127.0.0.1:3121,localhost:3121" || return 1
   set_env BOARD_LAN_URL "$BOARD_URL" || return 1
   set_env AIDENHQ_ADMIN_URL "$ADMIN_URL" || return 1
+  board_origins_keep || return 1
   set_env AIDENHQ_LINK_TTL_HOURS "" || return 1
   as_user PAPERCLIP_EMAIL="$OWNER_EMAIL" PAPERCLIP_PASSWORD="$PW" PAPERCLIP_NAME="$OWNER_NAME" bash "$REPO/ops/apply-config.sh" --force || return 1
   as_user systemctl --user restart aidenhq-kernel || return 1
@@ -581,6 +621,7 @@ restore_after_failed_switch() { # WHY
     set_env BOARD_LAN_HOSTS "$ip,127.0.0.1:3121,localhost:3121"
     set_env BOARD_LAN_URL "$BOARD_URL"
     set_env AIDENHQ_ADMIN_URL "$ADMIN_URL"
+    board_origins_keep
     set_env AIDENHQ_LINK_TTL_HOURS 24
     # The order public's own path uses: the apply compiles Caddy, then the firewall opens 443 and 8446 (never a window with
     # the ports open and nothing behind them), then the kernel restarts on the restored URLs.
@@ -900,6 +941,8 @@ set_env BOARD_LAN_HOSTS "${BOARD_HOST:-${PUBLIC_IP:+$PUBLIC_IP,}${CF_BOARD:+$CF_
 kernel_urls="$(grep -E '^(BOARD_LAN_URL|AIDENHQ_ADMIN_URL|AIDENHQ_LINK_TTL_HOURS)=' "$ENVF" 2>/dev/null || true)"
 set_env BOARD_LAN_URL "$BOARD_URL"
 set_env AIDENHQ_ADMIN_URL "$ADMIN_URL"
+# A .env AIDENHQ_BOARD_ORIGINS override: this board origin first, the loopback addresses next, the owner's others after.
+board_origins_keep
 # Public: Caddy's address (compile writes config/Caddyfile for it), and one-time links last 24 hours (decision D9).
 [ "$PUBLIC" = 0 ] || set_env AIDENHQ_PUBLIC_IP "$PUBLIC_IP"
 set_env AIDENHQ_LINK_TTL_HOURS "$( { [ "$PUBLIC" = 0 ] && [ "$EXPOSURE" != cloudflare ]; } || echo 24)"
