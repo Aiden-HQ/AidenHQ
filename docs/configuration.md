@@ -95,13 +95,14 @@ connections:
       timeout_s: 120                       # optional: one call's limit, 1 to 600 (default 60)
 ```
 
-Compile (`scripts/compiler/upstream.ts`) runs it as its own service `<connection>-mcp` (port 8080) on the product's remote-mcp
-image (`services/remote-mcp`, the SDK's vendor proxy), so nothing is built from the module. The service gets its own keys
-(`<connection>_service_key` for the kernel, `<connection>_mcp_read_token` for the jobs' read endpoint, which serves only the
-`read` tags), outbound network and the module's vault dir (`secrets.state`) for its sign-in state; a jobcap on the
-connection gets the read endpoint filled in. An `oauth` upstream is signed in on the board: the module's `board.signins` entry
-names `connection: <connection>` in place of `status_url`, and the module generates `<module>_auth_token`. One upstream
-connection per module. A hand-written `url`, `auth`, jobcap `read_url` or a service of the same name is a compile error.
+Compile (`scripts/compiler/upstream.ts`) starts no service for it: the connection points at the one connector
+(`modules/connections`, the product's `services/remote-mcp`, the SDK's vendor proxy) at `/c/<connection>/mcp`, keyed with the
+connector's `connections_service_key`, and carries a `remote` block (address or `url_file`, `auth`, `instructions`, `lead`,
+`deny`, `timeout_s`) that the kernel serves to the connector (`GET /v1/connections/served`). A `${secrets.<name>}` the
+definition names is mounted into the connector as a file. An `oauth` upstream is signed in on the board: the module's
+`board.signins` entry names `connection: <connection>` in place of `status_url` (compile points it at the connector, whose
+`connections_auth_token` the kernel sends), and the module requires `connections`. A jobcap on the connection has no
+`read_url`. One upstream connection per module. A hand-written `url`, `auth`, `remote` or jobcap `read_url` is a compile error.
 
 The pass-through is tools only (`tools/list`, `tools/call`); prompts and resources aren't proxied. The scopes are the ones the
 owner picks at Connect, never fixed by the module. A saved OAuth token is bound to the whole address it was issued for

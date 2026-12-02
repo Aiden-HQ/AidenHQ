@@ -68,7 +68,7 @@ The Maintainer page (`modules/maintainer/service/src/page.html`) is the referenc
 ## Connections are MCP servers
 
 - **A vendor's hosted MCP server is YAML only:** declare `connections.<name>.upstream` (its address, OAuth or a key header,
-  deny and lead lines) and compile runs it on the product's remote-mcp image ([configuration.md](../docs/configuration.md)
+  deny and lead lines) and the one connector (`modules/connections`) serves it ([configuration.md](../docs/configuration.md)
   "Remote MCP connections"; `modules/glean`, `modules/lightdash`). Write a service only for real logic the proxy's hooks need
   (a pinned argument, an SQL policy): build it on the SDK's vendor proxy (`import { createVendorProxy } from "@aidenhq/sdk/vendor/proxy"`, pinned exactly in your service's `package.json`). Either way the full
   upstream MCP passes through and tools are tagged read, write or destructive in `module.yaml`. A first-party server uses the same SDK in stateless Streamable HTTP mode

@@ -30,8 +30,10 @@ function checkout({ modules = true, timer = true, healthz = {}, upstreams = [] a
   if (timer) writeFileSync(join(dir, "home/.config/systemd/user", timerUnit), "[Timer]\n");
   writeFileSync(join(dir, "execstart"), "");
   for (const [port, body] of Object.entries(healthz)) writeFileSync(join(dir, `healthz/${port}`), body);
-  // The running upstream connections' services (docker ps --filter label=aidenhq.upstream), each answering on 127.0.0.1:8080.
-  writeFileSync(join(dir, "upstreams"), upstreams.map((c) => `${c}\n`).join(""));
+  // The connector's connections (config/kernel/connections.json entries with a `remote`), served by one connector container answering on 127.0.0.1:8080.
+  mkdirSync(join(dir, "config/kernel"), { recursive: true });
+  writeFileSync(join(dir, "config/kernel/connections.json"), JSON.stringify(Object.fromEntries(upstreams.map((c) => [c, { remote: {} }]))));
+  writeFileSync(join(dir, "connector"), upstreams.length ? "up\n" : "");
   writeFileSync(join(dir, "bin/systemctl"), `#!/usr/bin/env bash
 case "$*" in
   *"show ${service}"*) cat "$EXECSTART" ;;
@@ -41,7 +43,7 @@ esac
   writeFileSync(join(dir, "bin/curl"), `#!/usr/bin/env bash
 for arg in "$@"; do
   case "$arg" in
-    http://*/healthz) port="\${arg#http://*:}"; port="\${port%/healthz}" ;;
+    http://*/healthz) port="\${arg#http://*:}"; port="\${port%%/*}" ;;
   esac
 done
 [ -n "\${port:-}" ] && [ -f "$HEALTHZ/$port" ] || exit 7
@@ -56,11 +58,11 @@ if [ "$1" = compose ]; then
   [ -f "$MODULES" ] && { cat "$MODULES"; exit 0; }
   exit 1
 fi
-if [ "$1" = ps ] && printf '%s\n' "$@" | grep -qx 'label=aidenhq.upstream'; then
-  sed 's/^/up-/' "$UPSTREAMS"; exit 0
+if [ "$1" = ps ] && printf '%s\n' "$@" | grep -qx 'label=aidenhq.module=connections'; then
+  sed 's/^/up-/' "$CONNECTOR"; exit 0
 fi
 if [ "$1" = inspect ] && [ "\${2#up-}" != "$2" ]; then
-  case "$4" in *aidenhq.upstream*) echo "\${2#up-}" ;; *) echo "127.0.0.1" ;; esac
+  echo "127.0.0.1"
   exit 0
 fi
 if [ "$1" = ps ]; then
@@ -96,7 +98,7 @@ function run(dir) {
   return new Promise((resolve) => {
     execFile("bash", [join(dir, "scripts/healthcheck.sh")], {
       cwd: dir,
-      env: { ...process.env, PATH: `${join(dir, "bin")}:${NODE_DIR}:/usr/bin:/bin`, HOME: join(dir, "home"), EXECSTART: join(dir, "execstart"), AIDENHQ_SECRETS_DIR: join(dir, "secrets"), HEALTHZ: join(dir, "healthz"), MODULES: join(dir, "modules.json"), STATE: join(dir, "state"), UPSTREAMS: join(dir, "upstreams") },
+      env: { ...process.env, PATH: `${join(dir, "bin")}:${NODE_DIR}:/usr/bin:/bin`, HOME: join(dir, "home"), EXECSTART: join(dir, "execstart"), AIDENHQ_SECRETS_DIR: join(dir, "secrets"), HEALTHZ: join(dir, "healthz"), MODULES: join(dir, "modules.json"), STATE: join(dir, "state"), CONNECTOR: join(dir, "connector") },
     }, (error, stdout, stderr) => resolve({ status: error ? error.code : 0, out: `${stdout}${stderr}` }));
   });
 }

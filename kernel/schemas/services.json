@@ -31,6 +31,7 @@
           "read_only": { "type": "boolean", "default": true },
           "tmp": { "type": "string", "pattern": "^\\d{1,5}[mg]$", "description": "a tmpfs at /tmp of this size" },
           "data": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*:/[^:]+(:ro)?$" }, "description": "<folder of the module's data dir>:<container path>[:ro]" },
+          "connector": { "type": "boolean", "description": "the product's shared connector (services/remote-mcp): only the core module `connections` runs it" },
           "state": { "type": "string", "pattern": "^/[^:]+(:ro)?$", "description": "the module's own vault dir (secrets.state: true) at this path" },
           "points": { "type": "string", "pattern": "^/[\\w./-]+$", "description": "its own points' contributions (config/points/<module>.json) at this path, read-only" },
           "workspaces": { "type": "string", "pattern": "^/[\\w./-]+$", "description": "privileged: [git-credential] only: the job workspaces (the host's work_dir/tasks) at this path, read-only (their boxes' bundles)" },

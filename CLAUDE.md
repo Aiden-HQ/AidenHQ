@@ -24,7 +24,7 @@ never in this file.
 - `kernel/`: the `aidenhq-kernel` host service (the model gateway and the tool proxy in front of every connection: grants,
   caller assertions, fencing) and the module SDK (`kernel/sdk`).
 - `services/`: `board` (owner UI and approvals), `computer` (the launcher of agent computers: every job runs in one),
-  `remote-mcp` (the image every `upstream` connection runs),
+  `remote-mcp` (the connector: the one service every remote MCP connection goes through, run by `modules/connections`),
   `paperclip-events` (the Paperclip plugin: task events to the kernel, and the `post` action for every write an agent makes),
   `shared` (code synced into services). Jobs come from `modules/dispatch` (wakes into kernel jobs for every agent);
   `modules/github` runs git writes, merges, releases, PR watch and tidy.
@@ -126,7 +126,7 @@ One line per pair: when the left changes, update the right in the same PR (the r
 - Setup flows (`board.setup_flows`) or owner-channel transports → `site/prompt.md`'s connect step (distro repo).
 - `scripts/compiler/capabilities.ts` `CONTROL_PLANE` or `kernel/src/kinds.ts` `KERNEL_ROLES` → `docs/configuration.md`
   "Control-plane capabilities", `docs/modules.md`.
-- `scripts/compiler/upstream.ts` (`expandUpstreams`, the REMOTE_MCP env) → `services/remote-mcp/src/config.ts` `readConfig`.
+- `scripts/compiler/upstream.ts` (the `remote` block) and the kernel's `/v1/connections/served` → `services/remote-mcp/src/config.ts`.
 - The board's kit (`services/board/web/src/ui`) → `kernel/sdk/assets/page-kit.{css,js}` (an SDK change: bump `kernel/sdk/package.json`'s version),
   `ModuleView.tsx` `TOKENS`, and the `#/design` catalogue.
 

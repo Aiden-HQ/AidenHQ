@@ -26,7 +26,7 @@ services. An instance's own modules are local modules in its instance repo (`mod
 | `models-openrouter`, `models-chatgpt`, `model-tools`, `memory` | The model providers (OpenRouter's key, priced from its list; ChatGPT, on your plan through the Codex backend); advisor and fan-out tools; agent memory. |
 | `google`, `slack`, `glean`, `jira`, `hubspot`, `primer`, `meetings`, `intake`, `open-loops` | Source connections and the agents built on them. |
 | `aria` | Aria, the executive assistant for your calendar: free times computed in code, booking first, scheduling in summoned chats, an optional nightly tidy-up, and her page. Not in the default bundle. |
-| `clickhouse`, `grafana`, `lightdash`, `monitoring`, `warehouse` | Data and observability (`lightdash` is YAML alone, on the product's remote MCP service; not in the default bundle). |
+| `clickhouse`, `grafana`, `lightdash`, `monitoring`, `warehouse` | Data and observability (`lightdash` is YAML alone, served by the connector; not in the default bundle). |
 
 ## Connections
 
