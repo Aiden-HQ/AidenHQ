@@ -817,6 +817,10 @@ export interface SettingRow {
   host?: string;
   /** An anchored regex a text value must match. */
   pattern?: string;
+  /** The field its list entries are checked by (`{ <field>: value }`), for the pattern check. */
+  entry?: string;
+  /** The board edits this list inline (one row per entry); without it the list is read-only (a list of whole configurations). */
+  editable?: boolean;
   /** Shown only while these settings hold (`{ <setting>: <value> }`). */
   when?: Record<string, unknown>;
   /** Its module's Fleet page edits it (board.pages settings): the generic settings screens leave it off. */

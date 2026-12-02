@@ -34,6 +34,10 @@ export interface SettingDef {
   /** An anchored regex a text value must match; `when`: it applies only while these settings hold. */
   pattern?: string;
   when?: Record<string, unknown>;
+  /** The field its list entries are checked by (`{ <field>: value }`), for compile's pattern check. */
+  entry?: string;
+  /** The board edits this list inline (one row per entry); without it the list is read-only (a list of whole configurations). */
+  editable?: boolean;
 }
 interface CatalogEntry {
   name: string;
@@ -234,6 +238,8 @@ export function settingsView(s: Sources) {
         ...(d?.def.whole ? { whole: true } : {}),
         ...(d?.def.exclusiveMin ? { exclusiveMin: true } : {}),
         ...(d?.def.pattern ? { pattern: d.def.pattern } : {}),
+        ...(d?.def.entry ? { entry: d.def.entry } : {}),
+        ...(d?.def.editable ? { editable: true } : {}),
         ...(d?.def.when ? { when: d.def.when } : {}),
         ...(live !== undefined ? { live } : {}),
       };

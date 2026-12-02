@@ -155,13 +155,14 @@ settings:
     default: socket
     values: [ socket, http ]
     install: true
-  # The agents that have a Slack app of their own (agent reach): one entry each, `{ agent: <key> }`. The app's two tokens are the
+  # The agents that have a Slack app of their own (agent reach): one entry each, `{ agent: <key> }`, and the app's two tokens are the
   # secret of the same name, a map by agent key. Everyone else reaches an agent through the instance's bot.
   slack_agent_apps:
     title: Agents with their own Slack app
     type: array
     default: []
     entry: agent
+    editable: true
     pattern: '^[a-z][a-z0-9-]{0,63}$'
     writers: [ owner ]
   # Slack channel ids agents may post to at the AI reviewer's word (an agent still needs slack_post granted); any other
