@@ -531,7 +531,7 @@ export function createEngine(d: EngineDeps) {
   const sameCombo = (c: Combo, r: { engine: string; model: string; effort: string }) => c.engine === r.engine && c.model === r.model && c.effort === r.effort;
   const named = (cfg: Repo, x: RunRow) => (x.moment === "push" ? cfg.on_push : cfg.on_open).some((c) => c.mandatory && sameCombo(c, x));
   /** The tier's mandatory opening combos this PR has never had an opening review from (a run done, or failed past its retries, at any head; one at an earlier head whose post GitHub refused for good doesn't count, as no later push review rechecks findings nobody saw): what opening() queues and the verdict waits on. A settings edit or tier change that adds one asks for that one only. */
-  const unopened = (cfg: Repo, repo: string, n: number, head: string) => cfg.on_open.filter((c) => c.mandatory && !one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND kind != 'oneoff' AND mandatory = 1 AND COALESCE(moment, 'open') = 'open' AND engine = ? AND model = ? AND effort = ? AND status IN ('done', 'failed') AND NOT (posted = 'refused' AND head != ?)", repo, n, c.engine, c.model, c.effort, head));
+  const unopened = (cfg: Repo, repo: string, n: number, head: string) => cfg.on_open.filter((c) => c.mandatory && !one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND kind != 'oneoff' AND mandatory = 1 AND COALESCE(moment, 'open') = 'open' AND engine = ? AND model = ? AND effort = ? AND status IN ('done', 'failed') AND full = 1 AND NOT (COALESCE(posted, '') = 'refused' AND head != ?)", repo, n, c.engine, c.model, c.effort, head));
   /** Whether an automatic opening review overtaken by `head` runs on to its end (owner, 2026-12-02): it stands as the PR's opening review, posted at its own head, and `head` then gets the push review (decide()). Only where that push review comes: the newer head's tier opens with this combo and has push rounds left; else the run is stopped and the newer head reviewed whole. Undefined while that head's tier is pending. */
   function finishes(r: RunRow, head: string): boolean | undefined {
     if (r.target !== "pr" || r.kind !== "auto" || (r.moment ?? "open") !== "open" || !r.mandatory || !repoCfg(r.repo)) return false;
@@ -902,10 +902,11 @@ export function createEngine(d: EngineDeps) {
         if (row) run("UPDATE findings SET why = ?, line = ? WHERE repo = ? AND number = ? AND id = ? AND rowid = (SELECT MAX(rowid) FROM findings WHERE repo = ? AND number = ? AND id = ?)",
           row.why.slice(0, 1500), row.line, r.repo, r.number, u.id, r.repo, r.number, u.id);
       }
-      // What the recheck confirmed gone at this head is fixed, wherever it was found (and not found again by this run); a gating finding is closed only by a mandatory run's recheck.
+      // What the recheck confirmed gone at this head is fixed, wherever it was found (and not found again by this run); a gating finding is closed only by a mandatory run's recheck. One an earlier head's opening review found but hasn't posted yet is left to the push review's recheck: it can't gate and isn't rechecked here.
       const again = new Set(review.findings.map((f) => f.id));
       const gate = new Set(openGating(r.repo, r.number).map((f) => f.id));
-      const fixed = (review.fixed ?? []).filter((x) => typeof x === "string" && !again.has(x) && (r.mandatory || !gate.has(x)));
+      const unposted = new Set(all<{ id: string }>("SELECT f.id FROM findings f JOIN runs x ON x.id = f.run WHERE f.repo = ? AND f.number = ? AND f.outcome IS NULL AND f.severity = 'important' AND x.mandatory = 1 AND x.posted IN ('pending', 'retry')", r.repo, r.number).map((f) => f.id));
+      const fixed = (review.fixed ?? []).filter((x) => typeof x === "string" && !again.has(x) && !unposted.has(x) && (r.mandatory || !gate.has(x)));
       for (const id of fixed) run("UPDATE findings SET outcome = 'fixed', outcome_at = ?, claim = NULL WHERE repo = ? AND number = ? AND id = ? AND outcome IS NULL", iso(), r.repo, r.number, id);
       dispose(fixed, r, "fixed", "a recheck at this head found it gone", `run:${r.id}`);
     });
@@ -1481,7 +1482,9 @@ export function createEngine(d: EngineDeps) {
       // A head whose snapshot couldn't be read stays unclassified: the comment is retried and classifies it then.
       await classifyPr(cfg, live);
       row = prRow(cfg.repo, c.number)!;
-      if (row.tier) run("UPDATE prs SET handled = ? WHERE repo = ? AND number = ?", live.head, live.repo, live.number);
+      // A held head still owes the push review that rechecks the earlier opening review's findings once it posts: the ask's own
+      // run doesn't stand for that review, so leave `handled` where it was until the hold lifts.
+      if (row.tier && !held({ repo: live.repo, number: live.number, head: live.head })) run("UPDATE prs SET handled = ? WHERE repo = ? AND number = ?", live.head, live.repo, live.number);
     }
     if (!row || !row.open) {
       const p = await d.source.get(cfg.repo, c.number);
@@ -2056,9 +2059,11 @@ export function createEngine(d: EngineDeps) {
     // findings still gate on their own).
     const stands = (r: RunRow) => (named(cfg, r) || (r.moment ?? "open") === "open" && cfg.on_open.some((c) => c.mandatory && sameCombo(c, r)))
       && !one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND head = ? AND mandatory = 1 AND status = 'done' AND posted IN ('posted', 'carried') AND batch != ? AND created > ?", repo, n, head, r.batch, r.created);
+    // An earlier head's opening review still running or posting holds the head even while a review of this one exists (an
+    // `aiden review`): its findings gate only once posted, and the merge must not pass before they can.
+    if (held({ repo, number: n, head })) reasons.push({ code: "running", text: `the opening review of an earlier head is finishing; ${head.slice(0, 7)} waits for its post so its findings can gate`, unblock: "it resumes by itself when the earlier review is posted and this head's review finishes" });
     // Backlog is waited on by nobody: the commit status says how to start it.
-    if (!latest.length && backlog({ repo, number: n })) reasons.push({ code: "backlog", text: `the review of ${head.slice(0, 7)} hasn't started: this pull request was already open when the repo was first watched`, unblock: "comment `aiden review` on it to start one" });
-    else if (!latest.length && held({ repo, number: n, head })) reasons.push({ code: "running", text: `the opening review of an earlier head is finishing; ${head.slice(0, 7)} gets its push review once that one is posted`, unblock: "it resumes by itself when both reviews finish" });
+    else if (!latest.length && backlog({ repo, number: n })) reasons.push({ code: "backlog", text: `the review of ${head.slice(0, 7)} hasn't started: this pull request was already open when the repo was first watched`, unblock: "comment `aiden review` on it to start one" });
     else if (!latest.length) reasons.push({ code: "not_started", text: `the review of ${head.slice(0, 7)} hasn't started`, unblock: "it starts by itself within a minute or two" });
     else if (latest.some((r) => (r.status === "queued" || r.status === "running" || (r.status === "failed" && stands(r))) && SPEND_LIMIT.test(r.why ?? ""))) reasons.push({ code: "spend_limit", text: `install spend limit reached: the mandatory review of ${head.slice(0, 7)} can't run (${String(latest.find((r) => SPEND_LIMIT.test(r.why ?? ""))!.why).slice(0, 200)})`, unblock: "the owner raises spend_day_usd or spend_month_usd in Settings, or the limit resets; a failed review then runs again on `aiden review`" });
     else if (busy.length) reasons.push({ code: "running", text: `the mandatory review of ${head.slice(0, 7)} is ${busy.some((r) => r.status === "running") ? "running" : "queued"}`, unblock: "it resumes by itself when the review finishes" });
