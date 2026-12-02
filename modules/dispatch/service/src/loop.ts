@@ -84,9 +84,13 @@ const toolSteps = (j: JobView) => (j.progress?.steps ?? []).filter((s) => !COMME
 /**
  * An engineer run that ended cleanly on words alone: its work needs a tool call (clone, edit, push), so a text-only end is the
  * model saying a plan and stopping, never an answer. Tried again like a silent run; a crew or session end on text is its answer,
- * and so is NO_REPLY (deliberate silence: its prompt asks for it when no answer is needed).
+ * and so is NO_REPLY (whole or as a final line after its note: deliberate silence, as kernel/sdk/src/model-text.ts reads it).
  */
-const textOnly = (j: JobView) => j.profile === "engineer" && j.state === "done" && !j.exit && !j.timedOut && !j.cancelled && String(j.final ?? "").trim() !== "" && String(j.final ?? "").trim() !== NO_REPLY && toolSteps(j) === 0;
+const silentReply = (text: string) => {
+  const t = text.trimEnd();
+  return t.trim() === NO_REPLY || /\n[ \t]*NO_REPLY$/.test(t);
+};
+const textOnly = (j: JobView) => j.profile === "engineer" && j.state === "done" && !j.exit && !j.timedOut && !j.cancelled && String(j.final ?? "").trim() !== "" && !silentReply(String(j.final ?? "")) && toolSteps(j) === 0;
 export const machineryStop = (j: { state: string; stoppedBy?: string | null }) => j.state === "cancelled" && j.stoppedBy === null;
 export const unfinished = (j: JobView) => neverStarted(j) || j.state === "lost" || (j.state === "failed" && j.exit != null && j.exit > 128) || silent(j) || machineryStop(j) || textOnly(j);
 
