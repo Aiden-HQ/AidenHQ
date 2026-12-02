@@ -1047,6 +1047,8 @@ test("gateway: a tool call with empty or disagreeing arguments is written to dia
   let [first] = lines();
   assert.deepEqual([first.tool, first.missing, first.agent, first.gen, first.args.done], ["slack_read_thread", ["channel_id"], "ag2", "gen-t", "{}"]);
   assert.ok(first.events.length >= 3);
+  assert.deepEqual(first.events.map((e) => e.type).slice(0, 1), ["response.output_item.added"]);
+  assert.ok(first.events.every((e) => e.delta === undefined && e.arguments === undefined), "an event carries a shape, not argument text");
 
   await call(flow(['{"channel_id":"C1"}'], "{}", "{}"));
   const [, second] = lines();
@@ -1073,4 +1075,13 @@ test("gateway: a tool call with empty or disagreeing arguments is written to dia
   assert.equal(fourth.args.delta, '{"channel_id":"[secret]"}');
   assert.ok(!JSON.stringify(fourth).includes(key), "no representation or event carries the key");
   assert.equal(lines().length, 4);
+
+  // A key split across two delta events: neither fragment reaches the file, though no single event matches a shape.
+  const split = key.slice(0, 6), rest = key.slice(6);
+  rig.answers.push(streamed(sse([...opened("gen-split"), ...flow([`{"channel_id":"${split}`, `${rest}"}`], "{}", "{}"), { type: "response.completed", response: { id: "gen-split", model: "m", output: [], usage: { input_tokens: 10, output_tokens: 5, cost: 0.02 } } }])));
+  await post();
+  const last = lines().at(-1);
+  assert.equal(last.args.delta, '{"channel_id":"[secret]"}');
+  assert.ok(!JSON.stringify(last).includes(split) && !JSON.stringify(last).includes(rest), "no event or representation carries a fragment");
+  assert.equal(lines().length, 5);
 });

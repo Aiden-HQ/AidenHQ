@@ -24,6 +24,25 @@ export function requiredOf(tools: unknown): Map<string, string[]> | undefined {
   return m;
 }
 
+/**
+ * One SSE event as a line safe to persist: its shape and sizes, never argument text. A credential can be split across two
+ * deltas, so no fragment of one is written either — the accumulated form in `args` is redacted whole instead.
+ */
+const shape = (data: string): Json => {
+  try {
+    const j = JSON.parse(data) as Json, item = j.item as Json | undefined, e: Json = { type: j.type };
+    for (const k of ["item_id", "output_index", "name"]) if (j[k] !== undefined) e[k] = j[k];
+    if (typeof j.delta === "string") e.delta_len = j.delta.length;
+    if (typeof j.arguments === "string") e.arguments_len = j.arguments.length;
+    if (item) {
+      e.item_type = item.type;
+      if (typeof item.name === "string") e.item_name = item.name;
+      if (typeof item.arguments === "string") e.item_arguments_len = item.arguments.length;
+    }
+    return e;
+  } catch { return { type: "unparsed", len: data.length }; }
+};
+
 /** Fed the same SSE text the usage tap reads; finish() → the lines to write (one per suspect function_call). */
 export function toolArgsTap(required: Map<string, string[]>) {
   const items = new Map<string, Item>(), byIndex = new Map<number, string>();
@@ -110,10 +129,11 @@ export function toolArgsTap(required: Map<string, string[]>) {
         for (const s of present) { const o = parse(s); for (const f of need) if (!o || !Object.hasOwn(o, f)) missing.add(f); }
         const disagree = new Set(present.map(canon)).size > 1;
         if (!missing.size && !disagree) continue;
-        // A credential in any form (a delta before a done that dropped it, a raw event) never reaches the file.
+        // A credential in any form (a delta before a done that dropped it, a split across deltas) never reaches the file:
+        // the accumulated form is redacted whole, and an event records only its shape, not the text that could carry a part.
         const cut = (s: string | undefined) => (s === undefined ? s : (s.length > MAX_REP ? `${s.slice(0, MAX_REP)}…[cut]` : s));
         const rep = (s: string | undefined) => cut(s === undefined ? undefined : redact(s));
-        out.push({ tool: it.name, missing: [...missing], disagree, args: { delta: rep(reps.delta), done: rep(reps.done), item_done: rep(reps.item_done), completed: rep(reps.completed) }, events: it.events.map((e) => redact(e)), events_cut: it.bytes > MAX_EVENTS });
+        out.push({ tool: it.name, missing: [...missing], disagree, args: { delta: rep(reps.delta), done: rep(reps.done), item_done: rep(reps.item_done), completed: rep(reps.completed) }, events: it.events.map(shape), events_cut: it.bytes > MAX_EVENTS });
       }
       } catch {}
       return out;
