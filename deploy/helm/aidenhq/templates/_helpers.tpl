@@ -43,7 +43,8 @@ aidenapp-{{ $handle }}--{app}.{{ regexReplaceAll "^aiden-[a-z0-9-]+\\." .Values.
 {{- /* A placement group's node selector as one JSON object: its ComputeClass (GKE) merged under its own nodeSelector. */ -}}
 {{- /* The kernel's unauthenticated metrics port: values `metrics.enabled`, else on exactly when the chart installs its policies. */ -}}
 {{- define "aidenhq.metrics" -}}
-{{- if kindIs "bool" .Values.metrics.enabled }}{{ .Values.metrics.enabled }}{{ else }}{{ .Values.networkPolicies.enabled }}{{ end -}}
+{{- $on := (.Values.metrics | default dict).enabled }}
+{{- if kindIs "bool" $on }}{{ $on }}{{ else }}{{ .Values.networkPolicies.enabled }}{{ end -}}
 {{- end -}}
 {{- define "aidenhq.selector.json" -}}
 {{ merge (dict) .nodeSelector (ternary (dict "cloud.google.com/compute-class" .computeClass) (dict) (ne .computeClass "")) | toJson }}
