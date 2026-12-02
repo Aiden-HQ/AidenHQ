@@ -164,6 +164,11 @@ export function LineageStrip({ data, refId, title, agent, crew, prefix, href, on
               </button>
             );
           })}
+          {rows.length > 4 && (
+            <button className="link-btn lin-more" onClick={() => setTable(true)}>
+              +{rows.length - 4} more
+            </button>
+          )}
         </div>
         <button className="btn sm ghost lin-ask-all" onClick={(e) => open({ identifier: refId, title, agent }, e.currentTarget)} title="Ask about this: not posted, doesn't wake the agent">
           ✦ Ask

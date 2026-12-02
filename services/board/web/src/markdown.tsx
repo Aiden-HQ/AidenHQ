@@ -21,7 +21,18 @@ const RENDERED_MAX = 1_500;
 
 // Task text comes from Slack, email and meetings: untrusted. Render Markdown, then sanitise; no
 // images (tracking pixels), forms or styles. Links open in a new tab without a referrer.
+// Table parts keep their roles and each cell its column's header, so a phone can show a table as one block per row.
+const TABLE_ROLES: Record<string, string> = { TABLE: "table", THEAD: "rowgroup", TBODY: "rowgroup", TR: "row", TH: "columnheader", TD: "cell" };
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+  const role = TABLE_ROLES[node.tagName];
+  if (role) {
+    node.setAttribute("role", role);
+    if (node.tagName === "TD") {
+      const head = node.closest("table")?.querySelectorAll("thead th")[(node as HTMLTableCellElement).cellIndex]?.textContent?.trim();
+      if (head) node.setAttribute("data-label", head);
+    }
+    return;
+  }
   if (node.tagName === "A") {
     const href = node.getAttribute("href") ?? "";
     if (href.startsWith("#/")) return; // a task reference inside the board
