@@ -283,6 +283,12 @@ export const ROUTES = [
   { method: "POST", path: "/v1/connections/:module/ok", auth: "board" },
   { method: "POST", path: "/v1/state/*", auth: "module" },
   { method: "POST", path: "/v1/connections/need", auth: "module" },
+  { method: "GET", path: "/v1/connections/served", auth: "module" },
+  { method: "GET", path: "/v1/connections/list", auth: "board" },
+  { method: "POST", path: "/v1/connections/test", auth: "board" },
+  { method: "POST", path: "/v1/connections/refresh", auth: "board" },
+  { method: "POST", path: "/v1/connections/save", auth: "board" },
+  { method: "POST", path: "/v1/connections/remove", auth: "board" },
   { method: "POST", path: "/v1/connections/ok", auth: "module" },
   { method: "GET", path: "/v1/connections/down", auth: "module" },
   { method: "GET", path: "/v1/connections/needs", auth: "module" },
@@ -407,9 +413,13 @@ function flowRead(flow: Flow, p: URLSearchParams) {
   return flow.summary({ since, to, by: by as By, scope: p.get("scope")?.slice(0, 100) || undefined, journey: p.get("insights")?.slice(0, 100) || undefined });
 }
 
-export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), boardOrigin = () => "", graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, appContext, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, stateSecrets, log = () => {} }: {
+/** The owner's connections from the form (listed-connections.ts), as main.ts wires them. */
+export type ConnectionsApi = { served(): unknown; list(): unknown; test(b: unknown): Promise<unknown>; refresh(b: unknown): Promise<unknown>; change(b: unknown, remove: boolean): Promise<unknown> };
+
+export function createBackplane({ connectionsApi, summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), boardOrigin = () => "", graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, appContext, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, stateSecrets, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
+  connectionsApi?: ConnectionsApi;
   /** Projects (projects.ts): a code host's new PR fills in its task's project. */
   projects?: Pick<Projects, "queue" | "touch">;
   /** An agent's own wait on its job's task (idle.ts): POST /v1/wait. */
@@ -888,6 +898,28 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           if (typeof b?.connection !== "string" || typeof b?.org !== "string" || !NAME.test(b.org)) throw fail(400, "bad_request", "send {connection, org}");
           if (!connectionState.owns(w.module!, b.connection)) throw fail(400, "bad_request", `${w.module} has no connection ${b.connection}`);
           return send(res, 200, { woken: connectionState.ok(b.connection, { org: b.org }) });
+        }
+        // The connector's config: only the connections module's own token reads it (no credential is in it: file paths only).
+        case "GET /v1/connections/served": {
+          const w = await moduleOf(req);
+          if (w.module !== "connections" || !w.own) throw fail(403, "forbidden", "only the connections module's connector reads this");
+          if (!connectionsApi) throw fail(503, "unavailable", "connections are off");
+          return send(res, 200, connectionsApi.served());
+        }
+        case "GET /v1/connections/list":
+        case "POST /v1/connections/test":
+        case "POST /v1/connections/refresh":
+        case "POST /v1/connections/save":
+        case "POST /v1/connections/remove": {
+          if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");
+          if (!connectionsApi) throw fail(503, "unavailable", "connections are off");
+          const op = hit!.path.slice("/v1/connections/".length);
+          if (op === "list") return send(res, 200, connectionsApi.list());
+          const b = await json(req, 200_000);
+          // The owner reads why: a refusal of the change itself, a moved revision (409), the connector's answer.
+          try {
+            return send(res, 200, op === "test" ? await connectionsApi.test(b) : op === "refresh" ? await connectionsApi.refresh(b) : await connectionsApi.change(b, op === "remove"));
+          } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
         }
         case "GET /v1/connections/down": {
           const w = await moduleOf(req);

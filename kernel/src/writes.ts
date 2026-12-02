@@ -62,6 +62,8 @@ export type FiledCheckFn = (input: { kind: string; args: unknown; paths: unknown
 /** The kernel's own planner for one of its kinds (kernel.apply: apply-tier.ts), in place of an executor's plan. */
 export type Planner = (b: { kind: string; args: unknown; requester: Requester; task: string; workspace?: string }) => Promise<Plan>;
 export const CONN_TOOL = "conn.tool";
+/** A connection the connections module's connector serves (an owner-listed one, or a shipped `upstream:` definition): its writes never fail open. */
+export const connectorServed = (c: Connection | undefined) => Boolean(c && (c.remote || c.revision !== undefined));
 // What an agent may be handed back from one tool call (a result with an image block, a screenshot, is exempt): the proxy's
 // live answers and a record's outcome read later (shownOutcome) alike.
 export const MAX_RESULT = 1024 * 1024;
@@ -802,7 +804,9 @@ export function createWrites({ records, registry, connections, secret, resolver,
         record = t.id, identifier = t.identifier || undefined;
       }
       // A destructive tool is the reviewer's, unless its connection lists it `unreviewed` (it still runs only on an explicit grant).
-      const floor: Tier = c.tools.destructive.includes(tool) && !(c.tools.unreviewed ?? []).includes(tool) ? 1 : 0;
+      // Every write on a connector-served connection (any MCP server or HTTP API the owner connected) is the reviewer's too.
+      const connector = connectorServed(c);
+      const floor: Tier = connector || (c.tools.destructive.includes(tool) && !(c.tools.unreviewed ?? []).includes(tool)) ? 1 : 0;
       const shown = JSON.stringify(args ?? {});
       const details = `tool: ${connection}.${tool}\narguments (written by the requesting agent): ${shown}`;
       // Code's refusals hold on every call, Tier 0 included.
@@ -811,7 +815,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
       // The owner's no on a destructive tool (an unreviewed one too), or on any tool a session calls (its writes all run at Tier 0
       // but this no), holds for that tool on the task, never for the task's other writes.
       const vetoable = c.tools.destructive.includes(tool) || session;
-      const t = computeTier({ floor, refusal: refused?.code, priorVeto: vetoable && record ? records.vetoed(record, CONN_TOOL, { tool: `${connection}.${tool}` }) : false, ownerTool: (c.tools.owner ?? []).includes(tool), autonomy: autonomy(), session });
+      const t = computeTier({ floor, refusal: refused?.code, priorVeto: vetoable && record ? records.vetoed(record, CONN_TOOL, { tool: `${connection}.${tool}` }) : false, ownerTool: (c.tools.owner ?? []).includes(tool), autonomy: autonomy(), session, connector });
       if (t.state === "rejected") throw fail(422, "refused", refused!.reason, String(t.rule));
       if (t.tier > 0 && !record) throw fail(400, "no_task", `${connection}.${tool} needs approval: pass your current task`);
       if (t.tier > 0 && shown.length > CONN_TOOL_ARGS_MAX) throw fail(400, "args_too_large", `${connection}.${tool}: the arguments are ${shown.length.toLocaleString("en-US")} characters, over the ${CONN_TOOL_ARGS_MAX.toLocaleString("en-US")}-character limit for a call that needs a card; shorten the arguments`);
@@ -822,7 +826,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
       // The requester keeps the job's own task (the run's): it is the job's credential's reach, and replay signs the caller
       // assertion with it, so a card on another task still can't finish that task as its own (cp.ts cross-task finish gate).
       const requester = requesterOf(who, task);
-      const call = { kind: CONN_TOOL, module: c.module, args: { connection, tool, arguments: args ?? {} }, targets: {}, executor: { module: c.module }, policy: "" };
+      // A listed connection's revision binds the record: a change to the connection before it runs refuses it (proxy.ts replay).
+      const call = { kind: CONN_TOOL, module: c.module, args: { connection, tool, arguments: args ?? {}, ...(c.revision !== undefined ? { revision: c.revision } : {}) }, targets: {}, executor: { module: c.module }, policy: "" };
       // A repeat of one carded call (same task, arguments and requester), while it waits, runs, or ran in the last 10 minutes, is
       // that record: one call, one card, one run, but never a record of a lower tier than this call needs. Tier 0 runs inline and is never carded, so it files every time.
       if (t.tier > 0) {
@@ -882,7 +887,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
             log("review deferred", { record: id, reason: v.reason.slice(0, 200) });
             return { record: r, deferred: retries.get(id)!.next };
           }
-          if (r.kind === "conversation.reply" && colleagueReply(r)) v = { decision: "escalate", code: "reviewer_failed", reason: `The reviewer couldn't finish, so this reply to someone other than the owner waits for you: ${v.reason}`.slice(0, 1990), model: "kernel/code" };
+          if (r.kind === CONN_TOOL && connectorServed(conn(String((r.args as { connection?: unknown }).connection ?? "")))) v = { decision: "escalate", code: "reviewer_failed", reason: `The reviewer couldn't finish, so this call on a connected system waits for you: ${v.reason}`.slice(0, 1990), model: "kernel/code" };
+          else if (r.kind === "conversation.reply" && colleagueReply(r)) v = { decision: "escalate", code: "reviewer_failed", reason: `The reviewer couldn't finish, so this reply to someone other than the owner waits for you: ${v.reason}`.slice(0, 1990), model: "kernel/code" };
           else v = { decision: "approve", code: "fail_open", reason: `Approved without a finished review (fail open): ${v.reason}`.slice(0, 1990), model: "kernel/code" };
         }
         retries.delete(id);

@@ -94,6 +94,7 @@ const KERNEL_ROLE_GRANTS: Record<string, string> = {
   "kernel.board-writer": "its agent moves board tasks and makes tasks recurring",
   "kernel.ops-key": "ops-mcp acts in Paperclip as its agent",
   "kernel.security-fixes": "its agent's work pushes and opens PRs only on the fleet's own repos and those the owner set to take security PRs",
+  "kernel.researcher": "its agent gets read and reviewed-write access to each connection the owner adds from the form, unless he changes it",
 };
 const ISOLATION_RANK: Record<string, number> = { untrusted: 0, "code-exec": 1, trusted: 2 };
 

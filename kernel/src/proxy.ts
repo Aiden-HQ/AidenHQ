@@ -32,6 +32,10 @@ const PASS = ["accept", "content-type", "mcp-session-id", "mcp-protocol-version"
 const HOP = new Set(["connection", "keep-alive", "transfer-encoding", "content-length", "content-encoding", "x-aidenhq-pending"]);
 /** The header that marks a write tool call's answer as a record still pending (its id): only the kernel sets it, never a module's text. */
 export const PENDING_HEADER = "x-aidenhq-pending";
+/** A listed connection's revision as the kernel checked the call against it: the connector refuses a call under another. */
+export const REVISION_HEADER = "x-aidenhq-revision";
+/** A connector-served connection's tool as an agent lists it when nothing confirmed its schema yet (a stand-in, never empty). */
+type Listed = { name: string; description?: string; inputSchema?: unknown };
 export const fail = (status: number, type: string, message: string) => Object.assign(new Error(message), { status, type });
 
 async function readAll(stream: IncomingMessage, max: number): Promise<Buffer> {
@@ -76,8 +80,9 @@ export function mapMessages(body: string, sse: boolean, fn: (m: Record<string, a
  * connection tags `named` is a read the `read` shorthand never reaches: it is listed only to a caller whose grant (a jobcap's
  * tool list included) names it, so to everyone else the manifest does not hold it.
  */
-export function toolsFor(who: Identity, connection: string, conn: Connection | undefined): { listed: Set<string>; allowed: Set<string> } {
-  const granted = new Set(who.tools[connection] ?? []);
+export function toolsFor(who: Identity, connection: string, conn: Connection | undefined, now?: Set<string>): { listed: Set<string>; allowed: Set<string> } {
+  // `now`: a listed connection's grant as it stands (listed-connections.ts live): a grant the owner took away holds mid-job.
+  const granted = new Set((who.tools[connection] ?? []).filter((t) => !now || now.has(t)));
   const named = new Set(conn?.tools.named ?? []);
   const tagged = conn ? [...conn.tools.read, ...conn.tools.write, ...conn.tools.destructive].filter((t) => !named.has(t) || granted.has(t)) : [];
   const listed = new Set(tagged);
@@ -149,9 +154,10 @@ async function sendWithResend<T>({ conn, resolver, name, log, send, failed, reso
  * The answer as it came (bounded); the caller reads it with mapMessages. The kernel's own calls (callAs, views.ts) go this way.
  */
 export async function postOnce({ conn, name, resolver, secret, caller, method, params, timeoutMs }: { conn: Connection; name: string; resolver: Resolver; secret: (name: string) => string; caller: string; method: string; params: unknown; timeoutMs?: number }): Promise<{ status: number; sse: boolean; text: string }> {
+  const rev = conn.revision !== undefined ? { [REVISION_HEADER]: String(conn.revision) } : {};
   const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }));
   return sendWithResend({ conn, resolver, name, send: (to) => new Promise((resolve, reject) => {
-    const out = http.request({ host: to.host, port: to.port, path: to.path, method: "POST", timeout: timeoutMs ?? ((conn.tool_timeout_s ?? 300) + 30) * 1000, headers: { host: new URL(conn.url).host, authorization: `Bearer ${secret(conn.auth_secret)}`, "x-aidenhq-caller": caller, accept: "application/json, text/event-stream", "content-type": "application/json", "content-length": body.length } }, async (ur) => {
+    const out = http.request({ host: to.host, port: to.port, path: to.path, method: "POST", timeout: timeoutMs ?? ((conn.tool_timeout_s ?? 300) + 30) * 1000, headers: { host: new URL(conn.url).host, authorization: `Bearer ${secret(conn.auth_secret)}`, "x-aidenhq-caller": caller, accept: "application/json, text/event-stream", "content-type": "application/json", "content-length": body.length, ...rev } }, async (ur) => {
       try { resolve({ status: ur.statusCode ?? 502, sse: String(ur.headers["content-type"] ?? "").includes("text/event-stream"), text: (await readAll(ur, MAX_ANSWER)).toString("utf8") }); } catch (e) { reject(e); }
     });
     let timedOut = false;
@@ -167,8 +173,12 @@ const servedAccount = (r: unknown) => {
   return typeof v === "string" && v ? v : undefined;
 };
 
-export function createProxy({ whoami, grants = () => ({}), connections, asserter, resolver, secret, writes, needs = () => undefined, socketTimeoutMs, log = () => {} }: {
+export function createProxy({ whoami, grants = () => ({}), connections, asserter, resolver, secret, writes, needs = () => undefined, live = () => undefined, served, socketTimeoutMs, log = () => {} }: {
   whoami: Whoami; connections: () => Record<string, Connection>; asserter: Asserter; resolver: Resolver; secret: (name: string) => string; writes?: Writes;
+  /** A listed connection's tools this agent may use now; undefined: not a listed connection (its frozen grant alone decides). */
+  live?: (agent: string, connection: string) => Set<string> | undefined;
+  /** A connector-served connection's confirmed tool schemas (undefined: not connector-served): tools/list is answered from them, so a job starts with the vendor offline. */
+  served?: (connection: string) => { tools: Listed[] } | undefined;
   /** The grants table's agents: whom the fast chat lane may speak for (identity.ts laneCaller). */
   grants?: () => Record<string, Grant>;
   /** The connection state (late-bound: main.ts builds it after the proxy): needs_owner answers, and a success that clears one. */
@@ -209,7 +219,11 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
     // The module acts at /v1/cp/agent as the requester (cp.ts: a kernel job's agent on its task, with the kernel-held agent key).
     asserter.begin(signed.jti, { credential: "", aud: conn.module, kind: q.kind }, conn.tool_timeout_s ?? 300);
     try {
-      const { status, sse, text } = await postOnce({ conn, name: connection, resolver, secret, caller: signed.jwt, method: "tools/call", params: { name: tool, arguments: args } }).catch((e) => { forgetSetup(connection); throw e; });
+      const { status, sse, text } = await postOnce({ conn, name: connection, resolver, secret, caller: signed.jwt, method: "tools/call", params: { name: tool, arguments: args } }).catch((e: Error) => {
+        forgetSetup(connection);
+        // Sent and its answer lost: it may have run at the vendor, so it is never sent again.
+        throw served?.(connection) && !(e instanceof ConnectFailure) ? new Error(`outcome unknown: ${e.message} (it may have run; it is not sent again)`) : e;
+      });
       if (status >= 300) return { ok: false, text: `${connection} answered ${status}: ${text.slice(0, 2000)}` };
       let ok = true, objects: unknown, need: Need | undefined, success = false, account: string | undefined;
       const answer = mapMessages(text, sse, (m) => {
@@ -228,8 +242,13 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
       asserter.end(signed.jti);
     }
   }
-  const replay = (r: Rec) => {
-    const a = r.args as { connection: string; tool: string; arguments: unknown };
+  const replay = async (r: Rec) => {
+    const a = r.args as { connection: string; tool: string; arguments: unknown; revision?: number };
+    // Checked again right before it runs: the connection as it was filed, and the grant as it stands now.
+    const conn = connections()[a.connection];
+    if (a.revision !== undefined && conn?.revision !== a.revision) return { ok: false, text: `Not run: ${a.connection} changed or was removed since this was filed.` };
+    const now = live(r.requester.agent, a.connection);
+    if (now && !now.has(a.tool)) return { ok: false, text: `Not run: ${a.connection}.${a.tool} is no longer granted to this agent.` };
     // The job's own task (the requester's), never the record's: a card filed on another task must not act as that task.
     return callAs(r.requester, a.connection, a.tool, a.arguments, r.requester.task);
   };
@@ -253,7 +272,7 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
     const source = (t?: string) => `${connection}.${t ?? ""}`;
     if (req.method !== "POST" && req.method !== "DELETE") { res.writeHead(405, { allow: "POST, DELETE" }).end(); return; }
     const raw = await readAll(req, MAX_BODY);
-    const { listed, allowed } = toolsFor(who, connection, conn);
+    const { listed, allowed } = toolsFor(who, connection, conn, who.agent ? live(who.agent, connection) : undefined);
     let method = req.method, tool: string | undefined, body = Buffer.alloc(0), reqId: unknown = null, rec: Rec | undefined;
     // ms: the kernel's own time before the call goes on (identity, checks, signing); total: with the module's answer.
     let forwarded: number | undefined;
@@ -317,7 +336,19 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
         // A record's own arguments (an agent's message signed by code), else the call's.
         const args = rec ? (rec.args as { arguments?: unknown }).arguments : params?.arguments;
         fwd = { name: tool, ...(args !== undefined ? { arguments: args } : {}), ...(params?._meta !== undefined ? { _meta: params._meta } : {}) };
-      } else if (method === "tools/list") { cursor = typeof params?.cursor === "string" ? params.cursor : ""; fwd = cursor ? { cursor } : undefined; }
+      } else if (method === "tools/list") {
+        const kept = served?.(connection);
+        if (kept && "id" in msg) {
+          const tag = (n: string) => (conn.tools.read.includes(n) ? { readOnlyHint: true, destructiveHint: false } : { readOnlyHint: false, destructiveHint: conn.tools.destructive.includes(n) });
+          const known = new Map(kept.tools.map((t) => [t.name, t]));
+          const tools = [...allowed].sort().map((n) => ({ name: n, description: known.get(n)?.description ?? `${connection}: its tool list isn't confirmed yet (the owner presses Refresh on Settings, Connections).`, inputSchema: known.get(n)?.inputSchema ?? { type: "object" }, annotations: tag(n) }));
+          const out = JSON.stringify({ jsonrpc: "2.0", id, result: { tools } });
+          bytes = Buffer.byteLength(out);
+          outcome("ok-local");
+          return void res.writeHead(200, { "content-type": "application/json", "content-length": bytes }).end(out);
+        }
+        cursor = typeof params?.cursor === "string" ? params.cursor : ""; fwd = cursor ? { cursor } : undefined;
+      }
       else if (method === "initialize") proto = typeof params?.protocolVersion === "string" ? params.protocolVersion : "";
       body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", ...("id" in msg ? { id } : {}), method, ...(fwd ? { params: fwd } : {}) }));
     }
@@ -364,6 +395,7 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
       asserter.begin(jti, { credential: who.credential, ...(who.job ? { bearer: callerToken, job: who.job } : {}), aud: conn.module, kind: who.kind, ...(who.run ? { run: who.run } : {}) }, timeout + 30);
     }
     headers.host = new URL(conn.url).host;
+    if (conn.revision !== undefined) headers[REVISION_HEADER] = String(conn.revision);
     const timeoutMs = socketTimeoutMs?.(conn) ?? (timeout + 30) * 1000;
       forwarded = Date.now();
       await sendWithResend({ conn, resolver, name: connection, log, send: (target) => new Promise<void>((resolve, reject) => {
@@ -480,7 +512,7 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
           } catch (e) { reject(e); }
         });
         let timedOut = false;
-        out.on("timeout", () => { timedOut = true; out.destroy(fail(504, "timeout", `${connection} didn't answer in time`)); });
+        out.on("timeout", () => { timedOut = true; out.destroy(fail(504, "timeout", rec && served?.(connection) ? `outcome unknown: ${connection} didn't answer in time (it may have run; it is not sent again)` : `${connection} didn't answer in time`)); });
         out.on("error", (e) => {
           resolver.forget(conn.url); forgetSetup(connection);
           if (!timedOut && connectFailure(out, e)) reject(new ConnectFailure(e as NodeJS.ErrnoException));

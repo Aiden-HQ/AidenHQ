@@ -127,7 +127,7 @@ Every module, official, local or a marketplace's, has the same manifest. One com
 - the product-only kernel roles (`KERNEL_ROLES` `product`: apply and identity authority, the jobs, checks, notify, grader,
   lane, routing, test-session and app-build routes, and the agent-held `kernel.session`, `kernel.platform-engineer`,
   `kernel.architect`, `kernel.fleet-admin`, `kernel.fleet-audit`, `kernel.fleet-settle`, `kernel.routing-tuner`,
-  `kernel.librarian`, `kernel.repo-checkout`, `kernel.app-tester`, `kernel.security-fixes`);
+  `kernel.librarian`, `kernel.repo-checkout`, `kernel.app-tester`, `kernel.security-fixes`, `kernel.researcher`);
 - the bypasses: `connections.<name>.tools.unreviewed`, `connections.<name>.tools.owner`, `connections.<name>.returns: trusted` and `writes.<kind>.floor: 0`;
 - `prompts` and `default_grants` that reach other modules' agents (one limited to `when: { fields: { module: <itself> } }` is
   open).
