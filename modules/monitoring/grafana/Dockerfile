@@ -6,7 +6,7 @@ USER root
 RUN apk upgrade --no-cache
 # Fail the build unless the upgrade installed the fixed versions: a stale apk index can let `apk upgrade` succeed while leaving the old
 # packages. openssl's runtime is libcrypto3/libssl3. `apk info -e -v` prints `<pkg>-<version>` on apk-tools 2 and 3.
-RUN for p in zlib:1.4-r0 libcrypto3:3.5.9-r1 libssl3:3.5.9-r1; do \
+RUN for p in zlib:1.4-r0 libcrypto3:3.5.10-r0 libssl3:3.5.10-r0; do \
       pkg="${p%%:*}" want="${p#*:}"; \
       line="$(apk info -e -v "$pkg" 2>/dev/null)"; \
       have="${line#"${pkg}-"}"; \
