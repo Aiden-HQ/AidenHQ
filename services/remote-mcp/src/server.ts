@@ -1,28 +1,193 @@
-// One vendor's remote MCP server, passed through whole (src/vendor/proxy.ts): the kernel decides which tools each agent reaches. OAuth signs in from the board (kernel's /v1/signin/<module>) or a header connection sends its key from the vault; the module adds only a deny list and lead lines from its module.yaml.
-import type { IncomingMessage } from "node:http";
+// The one connector service: every connection at /c/<name>/..., its config pulled from the kernel (config.ts).
+// MCP connections are one SDK vendor proxy each (never listening: requests are handed to it), HTTP connections an MCP server of two tools (http-api.ts).
+import { timingSafeEqual } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Logger } from "pino";
-import { oauth, staticAuth } from "@aidenhq/sdk/vendor/oauth";
+import { oauth, staticAuth, type Auth } from "@aidenhq/sdk/vendor/oauth";
 import { createVendorProxy, type VendorProxy } from "@aidenhq/sdk/vendor/proxy";
-import type { RemoteConfig } from "./config.js";
+import { readFile, type Served, type Store } from "./config.js";
+import { httpTools, send, serveHttpMcp } from "./http-api.js";
+import type { Policy } from "./policy.js";
 
-export function createRemote(cfg: RemoteConfig, log: Logger, caller: (req: IncomingMessage) => Promise<unknown>): VendorProxy {
-  const auth = cfg.auth === "oauth" ? oauth({ name: cfg.name, mcpUrl: cfg.upstream?.toString() ?? "", stateDir: cfg.stateDir }) : staticAuth(cfg.auth.value ? { [cfg.auth.header]: cfg.auth.value } : {});
-  return createVendorProxy({
-    name: cfg.name,
-    upstream: cfg.upstream,
-    auth,
-    log,
-    serviceKey: cfg.serviceKey,
-    readKey: cfg.readKey,
-    reads: cfg.reads,
-    authKey: cfg.authKey,
-    caller,
-    instructions: cfg.instructions,
-    callTimeoutMs: cfg.callTimeoutMs,
-    stateDir: cfg.stateDir,
-    hooks: {
-      ...(cfg.deny ? { deny: cfg.deny } : {}),
-      tools: (tools) => tools.map((t) => (cfg.lead[t.name] ? { ...t, description: `${cfg.lead[t.name]} ${t.description ?? ""}`.trim() } : t)),
-    },
+export interface Options {
+  store: Store;
+  policy: Policy;
+  log: Logger;
+  stateDir: string;
+  serviceKey: string;
+  authKey: string;
+  /** Throws to refuse: the kernel's signed caller assertion for `aud`. */
+  caller(req: IncomingMessage, aud: string): Promise<unknown>;
+}
+
+const NAME = /^[a-z][a-z0-9]{1,30}$/;
+const CHANGED = "the connection changed since this call was checked; not sent";
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const json = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+const refusal = (text: string) => ({ isError: true, content: [{ type: "text", text }] });
+
+function bearer(req: IncomingMessage, token: string) {
+  if (!token) return false;
+  const presented = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
+  const expected = Buffer.from(token);
+  return presented.length === expected.length && timingSafeEqual(presented, expected);
+}
+
+async function readJson(req: IncomingMessage, limit = 8 * 1024 * 1024): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req as AsyncIterable<Buffer>) {
+    size += c.length;
+    if (size > limit) throw new Error("request body too large");
+    chunks.push(c);
+  }
+  return chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
+}
+
+/** The tools an agent sees: only `on` for a listed connection, nothing in `deny`. */
+function denyRule(s: Served): RegExp | undefined {
+  const on = s.on ? new Set(s.on) : undefined;
+  const deny = s.deny?.length ? new RegExp(s.deny.map(escape).join("|"), "i") : undefined;
+  return on || deny ? ({ test: (n: string) => Boolean((on && !on.has(n)) || deny?.test(n)) } as RegExp) : undefined;
+}
+
+interface Instance { sig: string; proxy: VendorProxy; auth: Auth; cur: Served }
+
+export function createConnector(o: Options): HttpServer {
+  const { log } = o;
+  const instances = new Map<string, Instance>();
+  const revisionOf = (req: IncomingMessage) => {
+    const h = req.headers["x-aidenhq-revision"];
+    return typeof h === "string" && h !== "" && Number.isFinite(Number(h)) ? Number(h) : undefined;
+  };
+  /** A tool call is checked against the revision it was approved under, and its caller. */
+  async function checkCall(req: IncomingMessage, s: Served) {
+    const rev = revisionOf(req);
+    if (rev !== undefined && rev !== s.revision) throw new Error(CHANGED);
+    await o.caller(req, s.module);
+  }
+
+  function instanceFor(s: Served): Instance {
+    const url = s.url ?? readFile(s.url_file);
+    const secret = s.auth.mode === "header" ? readFile(s.auth.secret_file) : s.auth.mode === "oauth" ? readFile(s.auth.client_secret_file) : "";
+    const { revision: _r, ...definition } = s;
+    const sig = JSON.stringify([definition, url, secret]);
+    const have = instances.get(s.name);
+    if (have?.sig === sig) { have.cur = s; return have; }
+    have?.proxy.forget();
+    const stateDir = join(o.stateDir, s.name);
+    mkdirSync(stateDir, { recursive: true });
+    // A credential goes only over https (http on loopback: a local test server).
+    const parsed = URL.canParse(url) ? new URL(url) : undefined;
+    const secure = parsed && (parsed.protocol === "https:" || (parsed.protocol === "http:" && ["127.0.0.1", "localhost"].includes(parsed.hostname)));
+    const ready = Boolean(secure) && (s.auth.mode !== "header" || Boolean(secret));
+    const auth: Auth =
+      s.auth.mode === "oauth"
+        ? oauth({ name: s.name, mcpUrl: url, stateDir, ...(s.auth.client_id ? { client: () => ({ id: s.auth.mode === "oauth" ? (s.auth.client_id as string) : "", ...(secret ? { secret } : {}) }) } : {}) })
+        : staticAuth(s.auth.mode === "header" && secret ? { [s.auth.header]: secret } : {});
+    const entry: Instance = { sig, auth, cur: s, proxy: undefined as unknown as VendorProxy };
+    const lead = s.lead ?? {};
+    const deny = denyRule(s);
+    entry.proxy = createVendorProxy({
+      name: s.name,
+      upstream: ready && parsed ? parsed : undefined,
+      auth,
+      log,
+      serviceKey: o.serviceKey,
+      authKey: o.authKey,
+      caller: (req) => checkCall(req, entry.cur),
+      instructions: s.instructions,
+      ...(s.timeout_s ? { callTimeoutMs: s.timeout_s * 1000 } : {}),
+      stateDir,
+      hooks: {
+        ...(deny ? { deny } : {}),
+        tools: (tools) => tools.map((t) => (lead[t.name] ? { ...t, description: `${lead[t.name]} ${t.description ?? ""}`.trim() } : t)),
+      },
+    });
+    instances.set(s.name, entry);
+    return entry;
+  }
+
+  async function discover(req: IncomingMessage, res: ServerResponse) {
+    const b = (await readJson(req, 1024 * 1024)) as { name?: string; kind?: string; url?: string; auth?: { mode?: string; header?: string }; test_path?: string } | undefined;
+    if (!b?.name || !NAME.test(b.name) || !b.url || (b.kind !== "mcp" && b.kind !== "http")) return json(res, 400, { ok: false, error: "name, kind and url are required" });
+    if (b.auth?.mode === "oauth") return json(res, 200, { ok: false, error: "sign in first" });
+    // The kernel stages a Test's key beside, never over, a live connection's secret.
+    const secret = b.auth?.mode === "header" ? readFile(join(o.stateDir, `${b.name}.draft`)) : "";
+    const auth = b.auth?.mode === "header" && b.auth.header ? ({ mode: "header", header: b.auth.header, secret_file: join(o.stateDir, `${b.name}.draft`) } as const) : ({ mode: "none" } as const);
+    if (b.kind === "http") {
+      try {
+        const r = await send({ url: b.url, auth, base_path: undefined }, o.policy, "GET", b.test_path || "/");
+        return json(res, 200, { ok: r.status < 400, status: r.status, sample: r.body.slice(0, 2000), tools: httpTools("") });
+      } catch (err) {
+        return json(res, 200, { ok: false, error: (err as Error).message.slice(0, 300), tools: httpTools("") });
+      }
+    }
+    const client = new Client({ name: "aidenhq-discover", version: "0.1.0" });
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(b.url), { requestInit: { headers: secret && auth.mode === "header" ? { [auth.header]: secret } : {} }, fetch: (u, init) => fetch(u, { ...init, redirect: "error" }) }));
+      const tools = [];
+      let cursor: string | undefined;
+      do {
+        const page = await client.listTools(cursor ? { cursor } : undefined);
+        tools.push(...page.tools);
+        cursor = page.nextCursor;
+      } while (cursor);
+      return json(res, 200, { ok: true, tools });
+    } catch (err) {
+      return json(res, 200, { ok: false, error: String((err as Error).message).slice(0, 300) });
+    } finally {
+      void client.close().catch(() => undefined);
+    }
+  }
+
+  async function connection(req: IncomingMessage, res: ServerResponse, name: string, rest: string) {
+    const s = await o.store.get(name, rest === "/mcp" ? revisionOf(req) : undefined);
+    if (!s) return void res.writeHead(404).end();
+    if (s.kind === "http") {
+      if (rest === "/healthz") return json(res, 200, { ok: true });
+      if (rest.startsWith("/auth/")) return json(res, 400, { error: `${name} needs no sign-in` });
+      if (rest === "/tools" && req.method === "POST") return bearer(req, o.serviceKey) ? json(res, 200, { tools: httpTools(s.instructions), live: true }) : void res.writeHead(401).end();
+      if (rest !== "/mcp") return void res.writeHead(404).end();
+      if (!bearer(req, o.serviceKey)) return void res.writeHead(401).end();
+      if (req.method !== "POST") return void res.writeHead(405).end();
+      const body = await readJson(req);
+      const msgs = (Array.isArray(body) ? body : [body]) as { id?: unknown; method?: string }[];
+      if (msgs.some((m) => m?.method === "tools/call")) {
+        try { await checkCall(req, s); } catch (err) {
+          const refused = (m?: { id?: unknown }) => ({ jsonrpc: "2.0", id: m?.id ?? null, result: refusal(`Refused: ${(err as Error).message}.`) });
+          return json(res, 200, Array.isArray(body) ? msgs.map(refused) : refused(msgs[0]));
+        }
+      }
+      return serveHttpMcp(s, o.policy, req, res, body);
+    }
+    const inst = instanceFor(s);
+    if (rest === "/tools" && req.method === "POST") {
+      if (!bearer(req, o.serviceKey)) return void res.writeHead(401).end();
+      const tools = await inst.proxy.list();
+      const live = tools !== undefined && inst.auth.signedIn();
+      return json(res, 200, { tools: live ? tools : [], live });
+    }
+    if (rest === "/mcp/read" || !(rest === "/mcp" || rest === "/healthz" || rest.startsWith("/auth/"))) return void res.writeHead(404).end();
+    req.url = rest + (req.url?.includes("?") ? req.url.slice(req.url.indexOf("?")) : "");
+    inst.proxy.emit("request", req, res);
+  }
+
+  return createServer(async (req, res) => {
+    try {
+      const path = new URL(req.url ?? "/", "http://localhost").pathname;
+      if (path === "/healthz") return json(res, 200, { ok: true, connections: o.store.count() });
+      if (path === "/discover" && req.method === "POST") return bearer(req, o.serviceKey) ? await discover(req, res) : void res.writeHead(401).end();
+      const m = /^\/c\/([^/]+)(\/.*)$/.exec(path);
+      if (m && NAME.test(m[1] as string)) return await connection(req, res, m[1] as string, m[2] as string);
+      res.writeHead(404).end();
+    } catch (err) {
+      log.error({ err: String((err as Error).message).slice(0, 300), url: req.url?.split("?")[0] }, "request failed");
+      if (!res.headersSent) res.writeHead(500).end();
+    }
   });
 }
