@@ -72,6 +72,8 @@ export interface MetricsSource {
   jobs(): { agent: string; state: string; n: number }[];
   spend(): { agent: string; period: "day" | "month"; usd: number }[];
   paused(): boolean;
+  /** The model provider's pause: its key out of credit (`quota`) or its sign-in lost (`auth`), else `ready`. */
+  modelState(): "ready" | "quota" | "auth";
   /** 1 good, 0 anything else; undefined before any apply. */
   applyHealth(): number | undefined;
 }
@@ -89,6 +91,8 @@ export function renderMetrics(src: MetricsSource): string {
   BUCKETS.forEach((b, i) => L.push(`aidenhq_first_output_seconds_bucket{le="${b}"} ${first.counts[i]}`));
   L.push(`aidenhq_first_output_seconds_bucket{le="+Inf"} ${first.n}`, `aidenhq_first_output_seconds_sum ${first.sum}`, `aidenhq_first_output_seconds_count ${first.n}`);
   L.push(...series("aidenhq_paused", "1 while the instance is paused.", "gauge", [`aidenhq_paused ${src.paused() ? 1 : 0}`]));
+  const m = src.modelState();
+  L.push(...series("aidenhq_model_paused", "1 while model calls are paused: the key's credit or spend limit is reached (quota) or its sign-in is lost (auth).", "gauge", (["quota", "auth"] as const).map((k) => `aidenhq_model_paused{kind="${k}"} ${m === k ? 1 : 0}`)));
   const h = src.applyHealth();
   L.push(...series("aidenhq_apply_health", "1 when the last apply generation is good.", "gauge", h === undefined ? [] : [`aidenhq_apply_health ${h}`]));
   return `${L.join("\n")}\n`;

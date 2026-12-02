@@ -459,8 +459,6 @@ function alive(owner: string | null): boolean {
 const TRUE_UP_MS = 30 * 60_000;
 
 const RETRY_STATUS = new Set([429, 500, 502, 503, 504, 524]);
-/** An in-band error reason (streamError) that is a rate limit. */
-const RATE_LIMITED = /^(?:429|rate_limit_error|rate_limit_exceeded)$|error event: (?:429|rate_limit_error|rate_limit_exceeded)$/;
 /** The longest a model's cooldown runs from one rate limit, and the longest a new call waits one out. */
 const COOLDOWN_MAX_MS = 60_000;
 /** A Retry-After header in ms from `t`: delay-seconds or an HTTP-date; undefined when absent, unreadable or not in the future. */
@@ -470,6 +468,8 @@ const retryAfterMs = (h: string | null, t: number): number | undefined => {
   return Number.isFinite(ms) && ms > 0 ? ms : undefined;
 };
 const RETRY_DELAYS_MS = [1000, 3000, 9000, 20000];
+/** The longest wait before re-running an attempt that failed in-band (a rate limit or server error before any output). */
+const IN_BAND_RETRY_MS = 3000;
 /** How much of a stream, and for how long, is held back while looking for its first output before it is passed through. */
 const PEEK_BYTES = 64 * 1024;
 const FIRST_EVENT_MS = 10_000;
@@ -739,7 +739,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
 
   const pausedError = (a: Adapter, p: NonNullable<ProviderState["paused"]>) =>
     p.kind === "switch" ? fail(503, "switching", "the model provider is being switched; try again shortly")
-      : p.kind === "quota" ? fail(STATUS.quota, "quota", `the ${a.id} plan's usage limit is reached: model calls are paused until it resets (reset_at, when the vendor names it)`, p.until ? { reset_at: p.until } : {})
+      : p.kind === "quota" ? fail(STATUS.quota, "quota", a.billing === "metered" ? `the ${a.id} key's credit or spend limit is reached: model calls are paused until credit is added or the limit resets` : `the ${a.id} plan's usage limit is reached: model calls are paused until it resets (reset_at, when the vendor names it)`, p.until ? { reset_at: p.until } : {})
         : fail(STATUS.auth, "auth", `the ${a.id} sign-in expired or was revoked: model calls are paused until the owner reconnects`);
   /** When a paused provider is probed next (0: from its pause's reset time, or five minutes after it). */
   let nextProbe = 0;
@@ -747,7 +747,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
    * Pauses inference on the active provider (once: a pause already in force stands) and, for a plan limit or a lost sign-in,
    * tells the owner once.
    */
-  function pause(kind: "quota" | "auth" | "switch", until?: string, credential?: string | null) {
+  function pause(kind: "quota" | "auth" | "switch", until?: string, credential?: string | null, said?: string) {
     const s = state();
     const active = adapters.find((x) => x.id === s.provider);
     const nowCred = active?.credential?.() ?? null;
@@ -771,7 +771,10 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     if (kind === "switch") return;
     const a = adapters.find((x) => x.id === s.provider);
     const when = until ? ` until ${new Date(until).toLocaleString("en-GB", { timeZone: tz(), dateStyle: "medium", timeStyle: "short" })} (${tz()})` : "";
-    const text = kind === "quota"
+    const vendor = said ? ` The provider said: "${said.replace(/\s+/g, " ").slice(0, 200)}".` : "";
+    const text = kind === "quota" && a?.billing === "metered"
+      ? `Model spend limit reached: the ${s.provider} key has no credit or limit left, so AidenHQ has paused model calls${when}.${vendor} Add credit or raise the key's limit (or ask whoever manages the key); parked work resumes by itself within minutes of calls succeeding again.`
+      : kind === "quota"
       ? `Your ${s.provider} plan's usage limit is reached, so AidenHQ has paused model calls${when}. Parked work resumes by itself once a check passes. Manage usage: ${a?.manageUrl ?? "your plan's settings"}.`
       : `Your ${s.provider} sign-in expired or was revoked, so AidenHQ has paused model calls. Reconnect it on the model step in Settings.`;
     void Promise.resolve(notifyOwner?.(text)).catch((e: Error) => log("pause notice failed", { err: String(e?.message ?? e).slice(0, 300) }));
@@ -1271,7 +1274,6 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       // an answer that failed before any output (incomplete, nothing sent yet) once, when its error is transient.
       // The adapter names a vendor error first: `unavailable` is retried like any transient failure; any other kind goes to the
       // caller at once (quota and auth pause the provider).
-      let rerun = false;
       for (let n = 0; ; n++) {
         let err: unknown;
         attemptCred = a.credential?.() ?? null;
@@ -1307,8 +1309,11 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         if (stopped && !(up?.ok && !isSse(up))) throw halted;
         if (classified && classified.kind !== "unavailable") break;
         const failed = peeked?.failed;
-        if (up?.status === 429 || (failed && RATE_LIMITED.test(failed.reason))) cool(body.model, up?.headers.get("retry-after") ?? null);
-        const transient = err ? !["ECONNREFUSED", "ENOTFOUND"].includes(String(((err as Error).cause as { code?: string } | undefined)?.code)) : failed ? (failed.transient || classified?.kind === "unavailable") && !rerun : RETRY_STATUS.has(up.status) || classified?.kind === "unavailable";
+        // Only an HTTP 429 starts the model's shared cooldown. An in-band rate-limit error names no Retry-After and, on Sol, came back
+        // within a second and often (a provider's own limit, not the model's): it is retried promptly like a server_error, so one
+        // failed call never idles every other call to the model.
+        if (up?.status === 429) cool(body.model, up?.headers.get("retry-after") ?? null);
+        const transient = err ? !["ECONNREFUSED", "ENOTFOUND"].includes(String(((err as Error).cause as { code?: string } | undefined)?.code)) : failed ? (failed.transient || classified?.kind === "unavailable") : RETRY_STATUS.has(up.status) || classified?.kind === "unavailable";
         // A caller that hung up, or a check its module stopped, gets no new attempt (a vendor call nobody reads): this answer is the call's.
         if (stopped || !transient || n >= retryDelaysMs.length || res.destroyed) { if (err) throw err; break; }
         if (failed) {
@@ -1325,7 +1330,6 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
           hold = again.usd;
           body[field] = again.maxOutput;
           if (body.max_completion_tokens !== undefined) body.max_completion_tokens = again.maxOutput;
-          rerun = true;
           const tk = usageTap(true);
           tk.feed(peeked?.text ?? "");
           const ku = tk.done();
@@ -1337,7 +1341,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         const cooled = String(body.model);
         const deadline = () => (q.cooldown.get(cooled) as { until: number } | undefined)?.until ?? 0;
         let until = deadline();
-        const wait = Math.min(Math.max(Math.min(after ?? retryDelaysMs[n]! * (0.75 + Math.random() / 2), 20_000), until - now()), COOLDOWN_MAX_MS);
+        // An in-band failure waits at most IN_BAND_RETRY_MS (a few seconds, jittered); a status answer follows the ladder or its Retry-After.
+        const wait = Math.min(Math.max(Math.min(after ?? Math.min(retryDelaysMs[n]!, failed ? IN_BAND_RETRY_MS : 20_000) * (0.75 + Math.random() / 2), 20_000), until - now()), COOLDOWN_MAX_MS);
         log("upstream retry", { model: body.model, attempt: n + 1, ...(failed ? { stream_error: failed.reason } : { status: up?.status ?? String((err as Error).message).slice(0, 100) }), wait_ms: Math.round(wait) });
         await reader?.cancel().catch(() => {});
         // The wait ends on a stop too (a check its module stopped does not sit out a retry delay): the reservation is then
@@ -1381,7 +1386,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       // A refusal that still carries what the vendor billed (a repair the plan limit cut off after a billed first attempt) settles
       // at that, so the ledger sees the spend; one with nothing billed stays free.
       settle(up.ok ? "stream_error" : `upstream_${up.status}`, classified.usage && { model: classified.usage.model, input: classified.usage.input, cached: classified.usage.cached, output: classified.usage.output, costUsd: classified.usage.costUsd ?? null }, !classified.usage);
-      if (classified.kind === "quota" || classified.kind === "auth") pause(classified.kind, classified.resetAt, attemptCred);
+      if (classified.kind === "quota" || classified.kind === "auth") pause(classified.kind, classified.resetAt, attemptCred, classified.message);
       unreg();
       throw fail(classified.status, classified.kind, classified.message, { ...(classified.resetAt ? { reset_at: classified.resetAt } : {}), ...(classified.param ? { param: classified.param } : {}) });
     }
@@ -1431,8 +1436,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       const failed = sse ? tap.failure() : undefined;
       if (failed) log("upstream stream error", { model: body.model, gen, reason: failed.reason });
       const named = failed?.data ? a.classify(up.status, failed.data) : undefined;
-      if (named?.kind === "quota" || named?.kind === "auth") pause(named.kind, named.resetAt, attemptCred);
-      if (failed && RATE_LIMITED.test(failed.reason)) cool(body.model, null);
+      if (named?.kind === "quota" || named?.kind === "auth") pause(named.kind, named.resetAt, attemptCred, named.message);
       if (failed?.inBand && status === "ok") settle("stream_error", u && { ...u, costUsd: 0 }, true);
       else if (failed) settle(status, undefined, false, tap.streamed());
       else settle(status, u, !up.ok && !sse && status !== "upstream_aborted"); // free: a definite error answer, no stream started

@@ -1187,6 +1187,7 @@ if (metricsAddr) {
     jobs: () => rows("SELECT agent, state, COUNT(*) AS n FROM jobs WHERE state NOT IN ('admitted', 'running') GROUP BY agent, state").map((r) => ({ agent: String(r.agent), state: String(r.state), n: Number(r.n) })),
     spend: () => [...spend("day"), ...spend("month")],
     paused: () => ops.paused(),
+    modelState: () => { const k = gw.paused()?.kind; return k === "quota" || k === "auth" ? k : "ready"; },
     applyHealth: () => { const g = lastGeneration(); return g?.health ? (g.health === "good" ? 1 : 0) : undefined; },
   };
   const noAuth = env("AIDENHQ_METRICS_NO_AUTH", "") === "true";

@@ -24,7 +24,7 @@ test("ops events carry no free text", () => {
 });
 
 test("/metrics answers Prometheus text without auth, and drops rows whose labels are not tokens", async (t) => {
-  const src = { running: () => [{ agent: "cos", n: 1 }, { agent: "Fix the login bug for bob@x.com please", n: 1 }], jobs: () => [{ agent: "cos", state: "done", n: 3 }], spend: () => [{ agent: "cos", period: "day" as const, usd: 1.25 }], paused: () => true, applyHealth: () => 1 };
+  const src = { running: () => [{ agent: "cos", n: 1 }, { agent: "Fix the login bug for bob@x.com please", n: 1 }], jobs: () => [{ agent: "cos", state: "done", n: 3 }], spend: () => [{ agent: "cos", period: "day" as const, usd: 1.25 }], paused: () => true, modelState: () => "quota" as const, applyHealth: () => 1 };
   const server = createServer(metricsHandler(src));
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   t.after(() => server.close());
@@ -34,12 +34,13 @@ test("/metrics answers Prometheus text without auth, and drops rows whose labels
   const body = await r.text();
   assert.match(body, /aidenhq_spend_usd\{agent="cos",period="day"\} 1\.25/);
   assert.match(body, /aidenhq_paused 1/);
+  assert.match(body, /aidenhq_model_paused\{kind="quota"\} 1/);
   assert.doesNotMatch(body, /login|bob@/);
   assert.equal((await fetch(url.replace("/metrics", "/other"))).status, 404);
 });
 
 test("a token handler refuses without the bearer and serves with it; no handler is the opted-in scrape", async (t) => {
-  const src = { running: () => [], jobs: () => [], spend: () => [], paused: () => false, applyHealth: () => undefined };
+  const src = { running: () => [], jobs: () => [], spend: () => [], paused: () => false, modelState: () => "ready" as const, applyHealth: () => undefined };
   const authed = createServer(metricsHandler(src, () => "s3cret"));
   const open = createServer(metricsHandler(src));
   await Promise.all([new Promise<void>((r) => authed.listen(0, "127.0.0.1", r)), new Promise<void>((r) => open.listen(0, "127.0.0.1", r))]);
