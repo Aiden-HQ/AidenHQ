@@ -576,6 +576,14 @@ test("an engineer run that ends text-only with no tool step is retried; a crew r
   await c.dispatch.tick();
   assert.deepEqual(c.scheduled, [], "crew: no retry");
   assert.deepEqual(c.posts, [{ job: "j1", kind: "reply", body: "The answer is 42." }], "crew's words are the reply");
+  // NO_REPLY is deliberate silence, not a plan: an engineer ends on it without a retry.
+  const h = fake({ task: { ...engineering, id: "t3", identifier: "WOR-3", status: "todo" }, comments: [{ id: "h1", authorType: "agent", authorAgentId: "eng", body: "Thanks.", createdAt: "2026-11-18T10:00:00Z" }] });
+  h.inbox.push(wake("issue:t3:1", "assigned", { task: "t3" }));
+  await h.dispatch.tick();
+  Object.assign(h.jobs.get("j1"), { state: "done", exit: 0, final: "NO_REPLY", session: null, profile: "engineer", progress: {}, ended: Date.now() });
+  await h.dispatch.tick();
+  assert.deepEqual(h.scheduled, [], "NO_REPLY is not retried");
+  assert.deepEqual(h.posts, [], "NO_REPLY posts nothing");
 });
 
 test("an engineer text-only run past the retry bound posts a notice that it made no tool call", async () => {

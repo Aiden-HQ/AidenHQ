@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { KernelError, type JobView, type Kernel, type Wake } from "./kernel.ts";
-import { buildPrompt, outcome, type Words } from "./prompt.ts";
+import { buildPrompt, NO_REPLY, outcome, type Words } from "./prompt.ts";
 import { createAsker } from "./asker.ts";
 import { dataBlock as fence } from "@aidenhq/sdk/fence";
 import { createRoutines } from "./routines.ts";
@@ -83,9 +83,10 @@ const COMMENT_READ = /^Reading (?:a|\d+) new comments?$/;
 const toolSteps = (j: JobView) => (j.progress?.steps ?? []).filter((s) => !COMMENT_READ.test(String(s.text ?? "").trim())).length + (j.progress?.stepCount ?? 0);
 /**
  * An engineer run that ended cleanly on words alone: its work needs a tool call (clone, edit, push), so a text-only end is the
- * model saying a plan and stopping, never an answer. Tried again like a silent run; a crew or session end on text is its answer.
+ * model saying a plan and stopping, never an answer. Tried again like a silent run; a crew or session end on text is its answer,
+ * and so is NO_REPLY (deliberate silence: its prompt asks for it when no answer is needed).
  */
-const textOnly = (j: JobView) => j.profile === "engineer" && j.state === "done" && !j.exit && !j.timedOut && !j.cancelled && Boolean(String(j.final ?? "").trim()) && toolSteps(j) === 0;
+const textOnly = (j: JobView) => j.profile === "engineer" && j.state === "done" && !j.exit && !j.timedOut && !j.cancelled && String(j.final ?? "").trim() !== "" && String(j.final ?? "").trim() !== NO_REPLY && toolSteps(j) === 0;
 export const machineryStop = (j: { state: string; stoppedBy?: string | null }) => j.state === "cancelled" && j.stoppedBy === null;
 export const unfinished = (j: JobView) => neverStarted(j) || j.state === "lost" || (j.state === "failed" && j.exit != null && j.exit > 128) || silent(j) || machineryStop(j) || textOnly(j);
 
