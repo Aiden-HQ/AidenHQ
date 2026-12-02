@@ -132,12 +132,13 @@ export async function syncOrg(store: SourceStore, gh: Gh, org: string, now = Dat
       let last = since;
       let got = 0;
       let complete = false;
+      let total = 0;
       let ats: string[] = []; // each item's updated_at, in the order read (ascending), each taken once: where the next window starts
       // An item updating mid-walk moves to the end and shifts neighbours up, so a page boundary can skip one: a walk seeing fewer distinct items than the search counted is walked again.
       for (let attempt = 0; attempt < 3; attempt++) {
         const seen = new Set<number>();
         ats = [];
-        let total = 0, raw = 0;
+        let raw = 0;
         for (let page = 1; page <= 10; page++) {
           const q = encodeURIComponent(`${acct.user ? "user" : "org"}:${org} is:${kind === "pr" ? "pull-request" : "issue"} updated:>=${since}`);
           const r = await gh.request(org, "GET", `/search/issues?q=${q}&sort=updated&order=asc&per_page=100&page=${page}`);
@@ -164,12 +165,12 @@ export async function syncOrg(store: SourceStore, gh: Gh, org: string, now = Dat
       // all lie within that window can't start there (it would read the same 1000 again), so that window moves on by the last 100 items it saw and says so.
       const back = new Date(Date.parse(last) - LATE_WINDOW_MS).toISOString().replace(/\.\d{3}Z$/, "Z");
       let next = back > since ? back : since;
-      if (got >= 1000 && next === since) {
+      if (total > 1000 && next === since) {
         next = ats.length > 100 ? ats[ats.length - 101]! : last;
         log?.info({ org, kind, since }, "src_github: over 1000 items updated inside the late-item window; the next read starts at the last 100 seen");
       }
       await store.saveScope(scope, next);
-      if (got < 1000 || next === since) break; // a full 1000: query again from `next`
+      if (total <= 1000 || next === since) break; // more than the 1000 the search returns: query again from `next`
       since = next;
     }
     await store.saveScope(scope, null, scanned);

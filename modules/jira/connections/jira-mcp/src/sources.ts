@@ -262,7 +262,7 @@ export async function syncHistory(store: SourceStore, call: CallJira, site: stri
     let newest = st.cursor ?? new Date(now - days * DAY).toISOString();
     let done = false;
     try {
-      const minutes = Math.ceil((now - Date.parse(newest) + LATE_WINDOW_MS) / 60_000); // re-reads the late-item window: unchanged rows are no-ops
+      const minutes = Math.ceil((now - Date.parse(newest)) / 60_000) + 5; // a short overlap: a resumed pass must reach its cursor inside the budget, and this is a one-time backfill of old issues
       done = true;
       for await (const i of search(call, `project = "${project}" AND updated >= -${minutes}m ORDER BY updated ASC`, ["*navigable"])) {
         await putIssue(put, i, site, true);

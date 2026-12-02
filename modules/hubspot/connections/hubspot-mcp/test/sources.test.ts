@@ -37,14 +37,30 @@ it("deals: the first pass is baseline from history_days, later passes from the c
   await syncObject(store, call, "deals", opts());
   expect(Number(sinceSeen)).toBe(NOW - 30 * 86_400_000);
   expect(writes[0]).toMatchObject({ table: "deal", baseline: true, row: { deal_id: "1", name: "Acme renewal", stage: "contractsent", amount: 12000.5, owner_id: "77", company_ids: [], contact_ids: [], url: "https://app.hubspot.com/contacts/1234567/record/0-3/1" } });
-  expect(scopes.get("deals")).toEqual({ baselined: true, cursor: "2026-11-10T08:00:00.000Z" }); // the newest less the late-item window
+  expect(scopes.get("deals")).toEqual({ baselined: true, cursor: "2026-11-10T10:00:00.000Z" });
 
   writes.length = 0;
-  page = [deal("3", "2026-11-10T09:00:00.000Z"), deal("2", "2026-11-16T07:00:00.000Z")]; // #3 was indexed late: older than the newest the last pass saw
+  page = [deal("2", "2026-11-16T07:00:00.000Z")];
   await syncObject(store, call, "deals", opts());
-  expect(Number(sinceSeen)).toBe(Date.parse("2026-11-10T08:00:00.000Z"));
-  expect(writes.map((w) => w.row.deal_id)).toEqual(["3", "2"]);
-  expect(writes[0]).toMatchObject({ baseline: false });
+  expect(Number(sinceSeen)).toBe(Date.parse("2026-11-10T10:00:00.000Z"));
+  expect(writes[0]).toMatchObject({ row: { deal_id: "2" }, baseline: false });
+});
+
+it("deals: a record HubSpot indexes late, older than the newest seen but inside the late-item window, is still written; an old batch is not read again", async () => {
+  const { store, writes, scopes } = fakeStore();
+  let since = "";
+  let page = [deal("1", "2026-11-10T10:00:00.000Z")];
+  const call = async (_tool: string, args: Record<string, any>) => (since = args.filterGroups[0].filters[0].value, answer(page));
+  const at = (iso: string) => opts({ now: Date.parse(iso) });
+  await syncObject(store, call, "deals", at("2026-11-10T10:30:00Z"));
+  expect(scopes.get("deals")?.cursor).toBe("2026-11-10T08:30:00.000Z"); // two hours behind now
+  page = [deal("1", "2026-11-10T10:00:00.000Z"), deal("2", "2026-11-10T09:00:00.000Z")]; // #2 is listed only now
+  writes.length = 0;
+  await syncObject(store, call, "deals", at("2026-11-10T11:00:00Z"));
+  expect(Number(since)).toBe(Date.parse("2026-11-10T08:30:00.000Z"));
+  expect(writes.some((w) => w.row.deal_id === "2")).toBe(true);
+  await syncObject(store, call, "deals", at("2026-11-11T11:00:00Z")); // a day later: nothing new, and the cursor stops at the newest record
+  expect(scopes.get("deals")?.cursor).toBe("2026-11-10T10:00:00.000Z");
 });
 
 it("odd data never fails a pass (a junk amount, no timestamp); a search error leaves the cursor and the type un-baselined", async () => {
@@ -53,7 +69,7 @@ it("odd data never fails a pass (a junk amount, no timestamp); a search error le
   await syncObject(store, async () => answer([deal("1", "2026-11-10T00:00:00.000Z"), odd, deal("3", "2026-11-12T00:00:00.000Z")]), "deals", opts());
   expect(writes.map((w) => w.row.deal_id)).toEqual(["1", "2", "3"]);
   expect(writes[1]!.row).toMatchObject({ amount: null, company_ids: [], source_updated_at: null });
-  expect(scopes.get("deals")?.cursor).toBe("2026-11-11T22:00:00.000Z");
+  expect(scopes.get("deals")?.cursor).toBe("2026-11-12T00:00:00.000Z");
   const f2 = fakeStore();
   await expect(syncObject(f2.store, async () => ({ isError: true, content: [{ type: "text", text: "no access to deals" }] }), "deals", opts())).rejects.toThrow(/no access/);
   expect(f2.scopes.get("deals")).toEqual({ baselined: false, cursor: expect.any(String) });
@@ -74,7 +90,7 @@ it("pages by modified time (the next page starts at the last time seen); a spent
   const { store, writes, scopes } = fakeStore();
   await syncObject(store, searchOver(data, (id, time) => deal(String(id), time)), "deals", opts());
   expect(new Set(writes.map((w) => w.row.deal_id)).size).toBe(450);
-  expect(scopes.get("deals")).toEqual({ baselined: true, cursor: new Date(Date.parse(t(449)) - 2 * 3_600_000).toISOString() });
+  expect(scopes.get("deals")).toEqual({ baselined: true, cursor: t(449) });
 
   const slow = fakeStore();
   await syncObject(slow.store, searchOver(data, (id, time) => deal(String(id), time)), "deals", opts({ deadline: Date.now() - 1 }));
@@ -92,13 +108,13 @@ it("more than a page of records at one modified time (a bulk edit) are read by i
   scopes.set("contacts", { baselined: true, cursor: TIE });
   await syncObject(store, call, "contacts", opts());
   expect(new Set(writes.map((w) => w.row.contact_id)).size).toBe(TOTAL + 1);
-  expect(scopes.get("contacts")?.cursor).toBe("2026-09-01T22:00:00.000Z");
+  expect(scopes.get("contacts")?.cursor).toBe("2026-09-02T00:00:00.000Z");
 
-  // When the bulk edit is the newest time, finishing it leaves the cursor at its start (the late-item window never moves it before where the pass began).
+  // When the bulk edit is the newest time, finishing it moves the cursor past it (no rereading it every pass).
   const newest = fakeStore();
   newest.scopes.set("contacts", { baselined: true, cursor: TIE });
   await syncObject(newest.store, searchOver(data, contact), "contacts", opts());
-  expect(newest.scopes.get("contacts")?.cursor).toBe(TIE);
+  expect(newest.scopes.get("contacts")?.cursor).toBe(new Date(Date.parse(TIE) + 1).toISOString());
 
   // A budget that runs out inside the tie saves "<time>#<id>"; the next pass starts after that id.
   const part = fakeStore();
@@ -282,7 +298,7 @@ it("a short page that fills out on retry is read whole in the same pass", async 
   expect(calls).toBe(2);
   expect(new Set(writes.map((w) => w.row.contact_id)).size).toBe(150);
   expect(pass.complete).toEqual({ total: 150, fetched: 150 });
-  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: new Date(Date.parse(T) - 2 * 3_600_000).toISOString() }); // caught up, with the late-item window
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: new Date(NOW - 2 * 3_600_000).toISOString() }); // caught up, with the late-item window
 });
 
 it("deals: pipelines and their stages land with names, win probability and closed/won flags (won = closed at probability 1)", async () => {

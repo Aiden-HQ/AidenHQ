@@ -145,7 +145,7 @@ it("src_jira history: each listed project is read once as baseline rows, resumes
   };
   const now = Date.parse("2026-11-11T00:00:00Z");
   await syncHistory(store, call, "https://acme.atlassian.net", ["AGR", "BAD", "TRM"], 365, now);
-  expect(jql[0]).toBe(`project = "AGR" AND updated >= -${365 * 24 * 60 + 120}m ORDER BY updated ASC`);
+  expect(jql[0]).toBe(`project = "AGR" AND updated >= -${365 * 24 * 60 + 5}m ORDER BY updated ASC`);
   expect(writes.filter((w) => w.table === "issue").map((w) => [w.row.key, w.baseline])).toEqual([["AGR-1", true], ["TRM-1", true]]); // BAD failed, TRM still ran
   expect(scopes.get("history:AGR")?.baselined).toBe(true);
   expect(scopes.get("history:BAD")?.baselined).toBe(false);

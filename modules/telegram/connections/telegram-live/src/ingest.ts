@@ -426,8 +426,16 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       }
       missed.sort((a, b) => a.id - b.id);
       for (const m of missed) await ingestOne(m, "reconcile");
-      // History that stalled before the checkpoint may hide messages between: the checkpoint stays and this goes through the retries below.
-      if (!reachedEnd) throw new Error("history stalled before the checkpoint");
+      // History that stalled before the checkpoint may hide messages between: the checkpoint stays and the read is retried, as a failed one is; after STRIKES it moves on (a cleared chat has nothing below it).
+      if (!reachedEnd) {
+        const n = (strikes.get(id) ?? 0) + 1;
+        if (n < STRIKES) {
+          strikes.set(id, n);
+          log.warn({ chat: id }, "history stalled before the checkpoint; retrying");
+          return retryLater(id);
+        }
+        log.warn({ chat: id }, "history never reached the checkpoint; moving on");
+      }
       // The newest id this read saw, not the newest ingested: a message whose ingest failed meanwhile stays above the mark.
       q.advanceCp.run(id, newest);
       strikes.delete(id);
