@@ -30,6 +30,8 @@ export type RenderOptions = {
   env?: Record<string, string | undefined>;
   /** Render compose's networks as CiliumNetworkPolicies (the chart's networkPolicies.enabled). */
   cilium?: boolean;
+  /** Where the core and trusted pods run (the chart's `core`): the node selector and tolerations of every rendered pod. */
+  placement?: { nodeSelector?: Record<string, string>; tolerations?: unknown[] };
   /** A hash of what a volume subPath holds now: config a service reads only at start rolls its pods when it changes. */
   stamp?: (subPath: string) => string;
 };
@@ -114,6 +116,8 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
           metadata: { labels, ...(configs.length && o.stamp ? { annotations: { "aidenhq.ai/config": createHash("sha256").update(configs.join(",")).digest("hex").slice(0, 16) } } : {}) },
           spec: {
             automountServiceAccountToken: false, enableServiceLinks: false, shareProcessNamespace: s.init === true,
+            ...(Object.keys(o.placement?.nodeSelector ?? {}).length ? { nodeSelector: o.placement!.nodeSelector } : {}),
+            ...(o.placement?.tolerations?.length ? { tolerations: o.placement.tolerations } : {}),
             ...(usesClaim ? { affinity: { podAffinity: { requiredDuringSchedulingIgnoredDuringExecution: [{ topologyKey: "kubernetes.io/hostname", labelSelector: { matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": "kernel" } } }] } } } : {}),
             securityContext: { ...(user ? { runAsUser: Number(user[1]), runAsGroup: Number(user[2]), fsGroup: Number(user[2]) } : {}), seccompProfile: { type: "RuntimeDefault" } },
             containers: [{

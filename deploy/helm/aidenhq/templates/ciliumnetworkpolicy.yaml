@@ -33,9 +33,8 @@ metadata:
   labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
 spec:
   endpointSelector: {}
-  # An ingress rule that matches no endpoint puts every endpoint here into default-deny for ingress and allows nothing:
-  # an empty rule (`- {}`) would allow all inbound traffic instead (Cilium: a rule's members are ANDed, and an absent
-  # member constrains nothing). No pod carries this label, so only the policies below admit anyone. kubelet's own probes
+  # Any ingress rule puts every endpoint here into default-deny for ingress: this one matches no endpoint (no pod carries
+  # the label), so only the policies below admit anyone. (An empty rule `- {}` is Cilium's own documented default-deny too.) kubelet's own probes
   # from the node (reserved:host) stay allowed by the agent's allow-localhost, as on every default-deny pod.
   ingress:
     - fromEndpoints:
@@ -166,9 +165,8 @@ spec:
     - fromEndpoints: [{ matchLabels: {{ . | toJson }} }]
       toPorts: [{ ports: [{ port: "8080", protocol: TCP }, { port: "8089", protocol: TCP }] }]
     {{- end }}
-{{- $monitoring := dict }}{{ range $k, $v := .Values.monitoring.namespaceSelector }}{{ $_ := set $monitoring (printf "k8s:io.cilium.k8s.namespace.labels.%s" $k) $v }}{{ end }}
+{{- $monitoring := dict }}{{ range $k, $v := (.Values.monitoring.namespaceSelector | default (dict "kubernetes.io/metadata.name" "alloy")) }}{{ $_ := set $monitoring (printf "k8s:io.cilium.k8s.namespace.labels.%s" $k) $v }}{{ end }}
 {{- /* The kernel's metrics port (AIDENHQ_METRICS_LISTEN, docs/operations.md): the platform's Alloy namespace alone. */}}
-{{- with $monitoring }}
 ---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
@@ -178,8 +176,11 @@ metadata:
 spec:
   endpointSelector: { matchLabels: {{ merge (dict "app.kubernetes.io/component" "kernel") $self | toJson }} }
   ingress:
-    - fromEndpoints: [{ matchLabels: {{ . | toJson }} }]
+    - fromEndpoints: [{ matchLabels: {{ $monitoring | toJson }} }]
       toPorts: [{ ports: [{ port: "9464", protocol: TCP }] }]
-{{- end }}
+  # aidenhq-core admits every instance pod to every kernel port; a deny wins over it, so no service here reads the metrics.
+  ingressDeny:
+    - fromEndpoints: [{ matchLabels: {{ $self | toJson }} }]
+      toPorts: [{ ports: [{ port: "9464", protocol: TCP }] }]
 
 {{- end }}

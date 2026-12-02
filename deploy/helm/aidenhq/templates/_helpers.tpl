@@ -40,3 +40,17 @@ affinity:
 aidenapp-{{ $handle }}--{app}.{{ regexReplaceAll "^aiden-[a-z0-9-]+\\." .Values.domain "" }}
 {{- end -}}
 {{- end -}}
+{{- /* A placement group's node selector as one JSON object: its ComputeClass (GKE) merged under its own nodeSelector. */ -}}
+{{- define "aidenhq.selector.json" -}}
+{{ merge (dict) .nodeSelector (ternary (dict "cloud.google.com/compute-class" .computeClass) (dict) (ne .computeClass "")) | toJson }}
+{{- end -}}
+{{- /* Where the core and trusted pods run (values `core`): nothing set, the cluster's default. */ -}}
+{{- define "aidenhq.placement" -}}
+{{- $sel := include "aidenhq.selector.json" .Values.core | fromJson }}
+{{- with $sel }}
+nodeSelector: {{ . | toJson }}
+{{- end }}
+{{- with .Values.core.tolerations }}
+tolerations: {{ . | toJson }}
+{{- end }}
+{{- end -}}

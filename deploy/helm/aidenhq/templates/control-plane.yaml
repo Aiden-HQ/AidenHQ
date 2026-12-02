@@ -19,6 +19,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      {{- include "aidenhq.placement" . | nindent 6 }}
       terminationGracePeriodSeconds: 60
       securityContext: { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
       {{- include "aidenhq.withKernel" .Release.Name | nindent 6 }}

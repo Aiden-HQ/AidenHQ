@@ -29,13 +29,19 @@ secrets:
   stateModules: [clickhouse, github, google, grafana, hubspot, jira, primer, slack]
 # true: the kernel starts paused (AIDENHQ_PAUSED); the core keeps running.
 paused: false
+# Where the core and trusted pods run (kernel, Paperclip, board, gate, apps-mcp, module services incl. Postgres, trusted apps):
+# the platform's dedicated nodes. Same shape as jobs below; empty (the default): the cluster's own scheduling.
+core:
+  computeClass: ""
+  nodeSelector: {}
+  tolerations: []
 # Agent and check Jobs run in this release's namespace, under their own labels (aidenhq.ai/job), held by the network policy
 # to the kernel's box port, DNS and the public Internet.
 jobs:
   # The instance's namespace (one per person): empty or the release's own; any other is refused.
   namespace: ""
   runtimeClassName: gvisor
-  # The sandboxed GKE ComputeClass job pods ask for (node selector cloud.google.com/compute-class); empty: none.
+  # The sandboxed GKE ComputeClass job pods (and untrusted apps) ask for (node selector cloud.google.com/compute-class); empty: none.
   computeClass: ""
   nodeSelector: {}
   tolerations: []
@@ -58,8 +64,9 @@ ingress:
   namespaceSelector: {}
 # The namespace of the platform's Grafana Alloy: it alone reaches the kernel's metrics port (9464, no auth, content-free series),
 # which the kernel pod's prometheus.io/* annotations point it at.
+# Empty: the namespace named alloy; set it to select the scraper's namespace by other labels.
 monitoring:
-  namespaceSelector: { kubernetes.io/metadata.name: alloy }
+  namespaceSelector: {}
 # Agent-built apps' doors: one host per app, `{app}` in it. Empty: aidenapp-<handle>--{app}.<rest> when the domain is
 # aiden-<handle>.<rest>, else no app doors.
 apps:

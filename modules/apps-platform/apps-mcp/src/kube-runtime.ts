@@ -41,10 +41,14 @@ export interface KubeRuntimeOptions {
    * nodes, or it stays unschedulable on an instance that pins them (a sandboxed ComputeClass). */
   nodeSelector?: Record<string, string>;
   tolerations?: unknown[];
+  /** Where trusted apps run, with the core pods (the chart's `core`); untrusted apps use the job placement above. */
+  core?: { nodeSelector?: Record<string, string>; tolerations?: unknown[] };
   /** The browser image (computer-browser) render Jobs run. */
   browserImage?: string;
   sleep?: (ms: number) => Promise<void>;
 }
+
+const placed = (p?: { nodeSelector?: Record<string, string>; tolerations?: unknown[] }) => ({ ...(p?.nodeSelector && Object.keys(p.nodeSelector).length ? { nodeSelector: p.nodeSelector } : {}), ...(p?.tolerations?.length ? { tolerations: p.tolerations } : {}) });
 
 /** Never reached from an app: private, cluster and link-local ranges (the chart's policy keeps the same list). */
 const PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8", "240.0.0.0/4"];
@@ -141,6 +145,8 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
       spec: {
         automountServiceAccountToken: false, enableServiceLinks: false, hostAliases: aliases,
         ...(app.untrusted && o.untrustedClass ? { runtimeClassName: o.untrustedClass } : {}),
+        // A pod mounting the instance volume runs on the kernel's node (affinity below), so it takes the core placement.
+        ...placed(app.untrusted && !claim ? o : o.core),
         ...(claim ? { affinity: { podAffinity: { requiredDuringSchedulingIgnoredDuringExecution: [{ topologyKey: "kubernetes.io/hostname", labelSelector: { matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": "kernel" } } }] } } } : {}),
         securityContext: { seccompProfile: { type: "RuntimeDefault" } },
         containers,
@@ -228,7 +234,7 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
       await sleep(2000);
     }
   }
-  const opts = { route: o.route, cilium: o.cilium, instance: o.instance, claim: o.claim, root: o.root, appsData: o.appsData, untrustedClass: o.untrustedClass, namespace: ns };
+  const opts = { route: o.route, cilium: o.cilium, instance: o.instance, claim: o.claim, root: o.root, appsData: o.appsData, untrustedClass: o.untrustedClass, nodeSelector: o.nodeSelector, tolerations: o.tolerations, core: o.core, namespace: ns };
   return {
     kind: "kubernetes",
     async up(app, compose, sha) {

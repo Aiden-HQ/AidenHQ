@@ -115,7 +115,8 @@ in and out except DNS, then allows compose's edges back (`templates/ciliumnetwor
   namespace reaching the gate (a platform that owns isolation sets `networkPolicies.enabled: false` instead);
 - the platform's Alloy namespace (`monitoring.namespaceSelector`, default `kubernetes.io/metadata.name: alloy`) reaches only
   the kernel's metrics port (9464): `GET /metrics`, no token, content-free (the kernel pod's `prometheus.io/scrape`, `port`
-  and `path` annotations are what Alloy discovers it by). Nothing else is admitted to it: not the ingress, jobs or renders;
+  and `path` annotations are what Alloy discovers it by). Nothing else is admitted to it: not the ingress, jobs or renders, and
+  an `ingressDeny` keeps the instance's own services (which `aidenhq-core` otherwise admits to every kernel port) off it;
 - a job pod (labels `aidenhq.ai/role: job`, `aidenhq.ai/jobs-of: <instance>`) reaches only the kernel's box port (8200), DNS
   and the public Internet: no other pod here, no other namespace, no private, cluster or link-local address;
 - an app reaches its own pods and the pods sharing one of its networks, and with `internet` the public Internet; its policy
@@ -207,7 +208,9 @@ live input into a running job (comments wait for the next turn), and a clone ref
 | `extraLabels` | Extra labels on every object; `{service}` is the component. |
 | `ingress.namespaceSelector` | The platform ingress's namespace: it alone reaches `gate:http`, `slack-live:http` and `kernel:metrics` from outside. Required with `networkPolicies.enabled` (the render fails when empty). |
 | `storage.{className,size}`, `resources`, `reserved` | The volume, the core's sizes, module services with reserved memory. |
-| `monitoring.namespaceSelector` | The platform's Alloy namespace: it alone reaches `kernel:metrics`. |
+| `monitoring.namespaceSelector` | The scraper's namespace labels (empty: the namespace named `alloy`): it alone reaches `kernel:metrics`. |
+| `core.computeClass`, `core.nodeSelector`, `core.tolerations` | Where the core and trusted pods run (kernel, Paperclip, board, gate, apps-mcp, claude-box, module services incl. Postgres via kube-render, trusted apps via kube-runtime), as `jobs.*` does for agent jobs; untrusted apps use the `jobs` placement. Empty: the cluster's own scheduling. |
+| PVC `data` | `helm.sh/resource-policy: keep` and `argocd.argoproj.io/sync-options: Delete=false,Prune=false`: neither Helm nor Argo CD deletes the instance's data. |
 | Service `kernel` | `admin 3120` (`/healthz`, `/readyz`), `signin 3129`, `backplane 3130`, `box 8200`, `gateway 8201`, `metrics 9464` (`AIDENHQ_METRICS_LISTEN`). |
 | Services `paperclip:3100`, `board:3121/3122`, `gate:8080` (`http`), `apps-mcp:8090` | The control plane, the board, the one ingress target and the apps connection. The kernel's pod is labelled `app.kubernetes.io/component: kernel`. |
 

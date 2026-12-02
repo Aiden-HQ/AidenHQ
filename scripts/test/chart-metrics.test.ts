@@ -17,6 +17,22 @@ test("the kernel is annotated for the scrape and its metrics port opens to the m
   const policy = docs.find((d) => /name: aidenhq-metrics$/m.test(d))!;
   assert.match(policy, /metadata\.name":"alloy"/);
   assert.doesNotMatch(policy, /platform/);
-  assert.equal(policy.match(/port: "9464"/g)?.length, 1);
-  assert.equal(docs.filter((d) => /port: "9464"/.test(d) && /kind: CiliumNetworkPolicy/.test(d)).length, 1, "no other policy opens the metrics port");
+  assert.equal(policy.match(/port: "9464"/g)?.length, 2, "one allow, one deny");
+  assert.equal(docs.filter((d) => /port: "9464"/.test(d) && /^  ingress:/m.test(d) && /kind: CiliumNetworkPolicy/.test(d)).length, 1, "no other policy opens the metrics port");
+  assert.match(policy, /ingressDeny:\n    - fromEndpoints: \[\{ matchLabels: \{"app.kubernetes.io\/instance":"x"\} \}\]\n      toPorts: \[\{ ports: \[\{ port: "9464"/, "instance services are denied the port");
+  const custom = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,ingress.namespaceSelector.team=platform,monitoring.namespaceSelector.team=obs"], { encoding: "utf8" }).stdout;
+  const customPolicy = custom.split(/^---$/m).find((d) => /name: aidenhq-metrics$/m.test(d))!;
+  assert.match(customPolicy, /labels\.team":"obs"\}/);
+  assert.doesNotMatch(customPolicy, /alloy/);
+});
+
+test("core placement reaches every core pod and the data PVC is protected from Argo CD", { skip: !helm }, () => {
+  const base = "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,ingress.namespaceSelector.team=platform";
+  const out = (...a: string[]) => spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", base, ...a], { encoding: "utf8" }).stdout;
+  const on = out("--set", "core.computeClass=aiden-core", "--set", "core.tolerations[0].key=dedicated,core.tolerations[0].operator=Exists");
+  const pods = on.split(/^---$/m).filter((d) => /^kind: Deployment/m.test(d));
+  assert.ok(pods.length >= 5);
+  for (const d of pods) assert.match(d, /nodeSelector: \{"cloud.google.com\/compute-class":"aiden-core"\}/);
+  assert.doesNotMatch(out(), /compute-class/, "unset: the cluster's own scheduling");
+  assert.match(on, /argocd\.argoproj\.io\/sync-options: Delete=false,Prune=false/);
 });
