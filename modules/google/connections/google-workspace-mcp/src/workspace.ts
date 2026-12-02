@@ -640,7 +640,8 @@ export class Workspace {
   }
 
 
-  private async outgoing(m: MailInput, token?: string): Promise<{ raw: string; threadId?: string }> {
+  /** `links` renders markdown links the way a mail client shows them (a send, never a draft: a draft keeps the agent's own text). */
+  private async outgoing(m: MailInput, token?: string, links = false): Promise<{ raw: string; threadId?: string }> {
     let reply: { inReplyTo?: string; references?: string; subject?: string } = {};
     if (m.thread_id) {
       const t = await this.g.get<{ messages?: GmailMessage[] }>(`${GMAIL}/threads/${encodeURIComponent(m.thread_id)}`, { format: "metadata" });
@@ -657,7 +658,7 @@ export class Workspace {
     if (m.thread_id && !reply.subject) throw new Error(`thread ${m.thread_id}'s last message has no subject, so a reply can't be kept in it: send a new message instead`);
     const subject = m.thread_id ? (/^re:/i.test(reply.subject!) ? reply.subject! : `Re: ${reply.subject}`) : m.subject;
     if (subject === undefined) throw new Error("a new message needs a subject");
-    return { raw: mimeMessage({ to: m.to, cc: m.cc, bcc: m.bcc, subject, body: m.body, inReplyTo: reply.inReplyTo, references: reply.references, ...(token ? { token } : {}) }), ...(m.thread_id ? { threadId: m.thread_id } : {}) };
+    return { raw: mimeMessage({ to: m.to, cc: m.cc, bcc: m.bcc, subject, body: links ? mailText(m.body) : m.body, inReplyTo: reply.inReplyTo, references: reply.references, ...(token ? { token } : {}) }), ...(m.thread_id ? { threadId: m.thread_id } : {}) };
   }
 
   async gmailDraft(m: MailInput): Promise<{ draft_id: string; message_id: string; thread_id: string }> {
@@ -667,7 +668,7 @@ export class Workspace {
 
   /** `token` stamps the message with SEND_HEADER, the durable provenance of an agent's send (reach.ts SendLedger). */
   async gmailSend(m: MailInput, token?: string): Promise<{ message_id: string; thread_id: string }> {
-    const sent = await this.g.request<{ id: string; threadId: string }>("POST", `${GMAIL}/messages/send`, {}, await this.outgoing(m, token));
+    const sent = await this.g.request<{ id: string; threadId: string }>("POST", `${GMAIL}/messages/send`, {}, await this.outgoing(m, token, true));
     return { message_id: sent.id, thread_id: sent.threadId };
   }
 
@@ -729,7 +730,7 @@ export class Workspace {
 
   /** Sends the frozen reply (reach.ts prepare): exactly these headers and body, `From:` the verified address, in `thread_id`. */
   async sendFrozen(f: FrozenMail, token: string): Promise<{ message_id: string; thread_id: string }> {
-    const raw = mimeMessage({ from: f.from, to: f.to, cc: f.cc, subject: f.subject, body: f.body, inReplyTo: f.in_reply_to, references: f.references, token });
+    const raw = mimeMessage({ from: f.from, to: f.to, cc: f.cc, subject: f.subject, body: mailText(f.body), inReplyTo: f.in_reply_to, references: f.references, token });
     const sent = await this.g.request<{ id: string; threadId: string }>("POST", `${GMAIL}/messages/send`, {}, { raw, threadId: f.thread_id });
     return { message_id: sent.id, thread_id: sent.threadId };
   }
@@ -850,6 +851,46 @@ function encoded(v: string): string {
   }
   words.push(cur);
   return words.map((w) => `=?UTF-8?B?${Buffer.from(w, "utf8").toString("base64")}?=`).join(FOLD);
+}
+
+/** A mail body as a person reads it: `[label](url)` becomes `label (url)`, outside code spans and fenced blocks, so a signature link arrives as words plus its address. Bare URLs and everything else stay as written. */
+export function mailText(body: string): string {
+  const convert = (plain: string) => plain.replace(/\[([^\]\n]*)\]\(([^)\s]+)\)/g, "$1 ($2)");
+  // A code span is a backtick run closed by a run of the same length on its line; a fence (3+ backticks or tildes opening a line) closes with a line-leading run of its character that long, and one that never closes runs to the end. A backtick run that never closes is plain text.
+  const runs: { at: number; n: number; ch: string; lineStart: boolean }[] = [];
+  for (let m, re = /`+|[ ]*~{3,}/g; (m = re.exec(body)); ) {
+    const at = m.index + m[0].length - m[0].trimStart().length;
+    runs.push({ at, n: body.slice(at).match(/^[`~]+/)![0].length, ch: body[at]!, lineStart: /^[ ]*$/.test(body.slice(body.lastIndexOf("\n", at - 1) + 1, at)) });
+  }
+  const spans: [number, number][] = [];
+  for (let r = 0; r < runs.length; r++) {
+    const open = runs[r]!;
+    if (open.ch === "~" && !open.lineStart) continue;
+    const fence = open.n >= 3 && open.lineStart;
+    let closed = false;
+    for (let q = r + 1; q < runs.length; q++) {
+      const c = runs[q]!;
+      if (c.ch !== open.ch) continue;
+      if (fence ? c.n >= open.n && c.lineStart : c.n === open.n && !body.slice(open.at, c.at).includes("\n")) {
+        spans.push([open.at, c.at + c.n]);
+        r = q;
+        closed = true;
+        break;
+      }
+    }
+    if (fence && !closed) {
+      // Everything after an unclosed fence is code: stop here, so a span inside it can't overlap and be emitted twice.
+      spans.push([open.at, body.length]);
+      break;
+    }
+  }
+  let out = "";
+  let last = 0;
+  for (const [a, b] of spans) {
+    out += convert(body.slice(last, a)) + body.slice(a, b);
+    last = b;
+  }
+  return out + convert(body.slice(last));
 }
 
 export function mimeMessage(m: { from?: string; to: string[]; cc?: string[]; bcc?: string[]; subject: string; body: string; inReplyTo?: string; references?: string; token?: string }): string {

@@ -6,6 +6,7 @@ import { MultiWorkspace, toolFailure } from "../src/accounts.js";
 import { readNeed } from "../src/aidenhq-sdk/needs.js";
 import { DRIVE_CREATE_MAX_BYTES } from "../src/docs-writes.js";
 import { SCOPES } from "../src/google.js";
+import { mailText } from "../src/workspace.js";
 import { registerWrites } from "../src/write-tools.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -230,6 +231,31 @@ describe("Gmail writes", () => {
     const before = g.calls.length;
     await expect(ws.gmailSend({ to: ["dana@example.com"], subject: "Hi\r\nBcc: spy@example.com", body: "x" })).rejects.toThrow(/line break/);
     expect(g.calls.length).toBe(before);
+  });
+
+  it("sends an agent signature's markdown link as readable words, and leaves a draft's body as written", async () => {
+    const sig = "Sent by Aria from [AidenHQ](https://aidenhq.ai)";
+    const g = google({ [`POST ${GM}/messages/send`]: { id: "s1", threadId: "t1" }, [`POST ${GM}/drafts`]: { id: "d1", message: { id: "m9", threadId: "t9" } } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    const body = `Here are the notes, in [the doc](https://docs.example.com/notes).\n\n\`[not a link](https://example.com/raw)\`\n\n\`\`a [two tick](https://example.com/two)\`\`\n\n\`\`\`\n[three tick](https://example.com/three)\n\`\`\`\n\n${sig}`;
+
+    await ws.gmailSend({ to: ["dana@example.com"], subject: "Notes", body });
+    const sent = Buffer.from(mime(String(g.calls.find((c) => c.method === "POST")!.body!.raw)).split("\r\n\r\n")[1]!, "base64").toString("utf8");
+    expect(sent).toContain("Sent by Aria from AidenHQ (https://aidenhq.ai)");
+    expect(sent).not.toContain("[AidenHQ](https://aidenhq.ai)");
+    expect(sent).toContain("in the doc (https://docs.example.com/notes)");
+    // A code span keeps its text exactly, however many backticks delimit it.
+    expect(sent).toContain("`[not a link](https://example.com/raw)`");
+    expect(sent).toContain("``a [two tick](https://example.com/two)``");
+    expect(sent).toContain("```\n[three tick](https://example.com/three)\n```");
+    // An unclosed fence runs to the end and is emitted once, even with a code span after it (no duplicated text).
+    const unclosed = "```\nopen [a](https://example.com/a)\n\nstill `code` here";
+    expect(mailText(unclosed)).toBe(unclosed);
+
+    await ws.gmailDraft({ to: ["dana@example.com"], subject: "Notes", body });
+    const draft = Buffer.from(mime(String((g.calls.at(-1)!.body!.message as { raw: string }).raw)).split("\r\n\r\n")[1]!, "base64").toString("utf8");
+    expect(draft).toContain("[AidenHQ](https://aidenhq.ai)");
+    expect(draft).not.toContain("AidenHQ (https://aidenhq.ai)");
   });
 
   it("anchors a reply on the last message that went out, never on a draft left in the thread", async () => {
