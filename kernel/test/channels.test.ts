@@ -555,19 +555,23 @@ test("a card waiting on the owner names its task, what was asked and why it is h
   assert.ok(other.why.length > 0);
 });
 
-test("A11: an owner message with a file attaches it to the task before the words, once per retry, and refuses an oversize or empty one", async (t) => {
+test("A11: an owner message with a file puts it on the task through the board before the words (a new agent chat starts only once it is on), a retry doesn't attach it twice, and an oversize or empty one is refused", async (t) => {
   const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
   const files: { originalFilename: string; byteSize: number }[] = [];
+  const boardPosts: { path: string; body: any }[] = [];
   let lose = true;
-  const { k } = await setup(t, { issues, onControl: async (req, body) => {
+  const { k } = await setup(t, { issues, board: async (method, path, body) => {
+    boardPosts.push({ path, body });
+    files.push({ originalFilename: body.name, byteSize: 3 });
+    return { status: 200, json: { id: "a-1" } };
+  }, onControl: async (req, body) => {
     const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
     if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
     if (req.method === "GET" && req.url === "/api/issues/i-1/attachments") return { body: files };
     if (req.method === "GET" && req.url.startsWith("/api/issues/i-1/comments")) return { body: [] };
-    if (req.method === "POST" && req.url === "/api/issues/i-1/attachments") {
-      files.push({ originalFilename: /filename="([^"]+)"/.exec(body)![1]!, byteSize: 3 });
-      return { body: { id: "a-1" } };
-    }
+    if (req.method === "GET" && req.url === "/api/agents/ag-cos") return { body: { id: "ag-cos", companyId: "co" } };
+    if (req.method === "GET" && req.url === "/api/companies/co/labels") return { body: [{ id: "l-chat", name: "chat" }] };
+    if (req.method === "POST" && req.url === "/api/companies/co/issues") return { body: { id: "i-new", identifier: "WOR-12" } };
     if (req.method === "POST" && req.url === "/api/issues/i-1/comments") {
       // The first comment's answer is lost: the retry attaches nothing a second time.
       if (lose) { lose = false; return { status: 502, body: {} }; }
@@ -576,13 +580,19 @@ test("A11: an owner message with a file attaches it to the task before the words
     return undefined;
   } });
   const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
-  const file = { name: "../photo.jpg", type: "image/jpeg", data: Buffer.from("abc").toString("base64") };
+  const file = { name: "photo.jpg", type: "image/jpeg", data: Buffer.from("abc").toString("base64") };
   const body = { text: "see this\n\nAttached: `photo.jpg`", task: "WOR-1", key: "u-40", file };
   assert.equal((await say(body)).status, 502);
   assert.equal((await say(body)).status, 200);
-  const order = k.control.filter((c) => c.method === "POST" && /\/(attachments|comments)$/.test(c.url)).map((c) => c.url.split("/").pop());
-  assert.deepEqual(order, ["attachments", "comments", "comments"]);
-  assert.match(k.control.find((c) => c.method === "POST" && c.url.endsWith("/attachments")).body, /filename="\.\._photo\.jpg"/);
+  assert.deepEqual(boardPosts.map((p) => p.path), ["/internal/issues/i-1/owner-files"]);
+  assert.deepEqual(boardPosts[0].body, file);
+  const order = k.control.filter((c) => c.method === "POST" && c.url.endsWith("/comments")).length;
+  assert.equal(order, 2);
+  // A new chat with an agent is made in the backlog, gets the file, then is started.
+  assert.equal((await say({ text: "@x look", agent: "ag-x", file })).status, 200);
+  const steps = k.control.filter((c) => (c.method === "POST" && c.url === "/api/companies/co/issues") || (c.method === "PATCH" && c.url === "/api/issues/i-new")).map((c) => c.method === "POST" ? JSON.parse(c.body).status : JSON.parse(c.body).status);
+  assert.deepEqual(steps, ["backlog", "todo"]);
+  assert.equal(boardPosts.at(-1).path, "/internal/issues/i-new/owner-files");
   assert.equal((await say({ text: "x", task: "WOR-1", file: { ...file, data: "" } })).status, 400);
-  assert.equal((await say({ text: "x", task: "WOR-1", file: { ...file, data: Buffer.alloc(20 * 1024 * 1024 + 1).toString("base64") } })).status, 400);
+  assert.equal((await say({ text: "x", task: "WOR-1", file: { ...file, data: Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64") } })).status, 400);
 });

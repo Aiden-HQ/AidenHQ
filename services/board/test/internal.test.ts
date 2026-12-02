@@ -415,6 +415,22 @@ describe("internal listener", () => {
     expect((await call("GET", "/", undefined, { host: "board:3122", authorization: `Bearer ${TOKEN}` })).status).toBe(404);
   });
 
+  it("attaches the owner's channel file through the same upload, for the kernel only", async () => {
+    const stored: any[] = [];
+    (pc as any).addAttachment = async (issueId: string, name: string, type: string, data: Buffer) => (stored.push({ issueId, name, type, size: data.length }), { id: "aaaaaaaa-aaaa-aaaa-aaaa-000000000002", issueId, originalFilename: name, contentType: type, byteSize: data.length, createdAt: "" });
+    try {
+      const body = { name: "photo-9.jpg", type: "image/jpeg", data: Buffer.from("abc").toString("base64") };
+      const path = `/internal/issues/${issue.id}/owner-files`;
+      // The token alone (an agent's bridge call) is not the kernel.
+      expect((await post(path, body)).status).toBe(403);
+      const ok = await post(path, body, { "x-gateway-key": "d".repeat(40) });
+      expect([ok.status, await ok.json()]).toEqual([200, { id: "aaaaaaaa-aaaa-aaaa-aaaa-000000000002" }]);
+      expect(stored).toEqual([{ issueId: issue.id, name: "photo-9.jpg", type: "image/jpeg", size: 3 }]);
+    } finally {
+      delete (pc as any).addAttachment;
+    }
+  });
+
   it("attaches a file to the caller's own task only, and lists it back", async () => {
     const mine = { ...issue, id: "33333333-3333-3333-3333-333333333333", identifier: "PEN-3", assigneeUserId: null, assigneeAgentId: "ra" };
     (pc as any).issue = async (ref: string) => (ref === mine.identifier || ref === mine.id ? mine : issue);

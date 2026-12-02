@@ -35,6 +35,9 @@ export interface ChatMessage {
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const rec = (v: unknown): Record<string, any> => (v && typeof v === "object" ? (v as Record<string, any>) : {});
 
+/** A file name as one plain line: no control characters, quotes, backticks or path marks (it is shown in the owner's message and stored as the file's name). */
+const plainName = (n: string) => n.replace(/[\u0000-\u001f\u007f<>"`|*?:\\/]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
+
 /** The photo (its largest size) or document the owner sent; null for anything else. */
 export function attachmentOf(update: unknown): ChatMessage["attach"] | null {
   const msg = rec(rec(update).message);
@@ -43,7 +46,7 @@ export function attachmentOf(update: unknown): ChatMessage["attach"] | null {
   if (photo && str(photo.file_id)) return { fileId: str(photo.file_id), name: `photo-${rec(update).update_id}.jpg`, type: "image/jpeg", ...(photo.file_size ? { size: Number(photo.file_size) } : {}) };
   const doc = rec(msg.document);
   if (!str(doc.file_id)) return null;
-  return { fileId: str(doc.file_id), name: str(doc.file_name) || `document-${rec(update).update_id}`, type: str(doc.mime_type) || "application/octet-stream", ...(doc.file_size ? { size: Number(doc.file_size) } : {}) };
+  return { fileId: str(doc.file_id), name: plainName(str(doc.file_name)) || `document-${rec(update).update_id}`, type: str(doc.mime_type) || "application/octet-stream", ...(doc.file_size ? { size: Number(doc.file_size) } : {}) };
 }
 
 export function fromTelegram(update: unknown, ownerChatId: string): ChatMessage | null {
@@ -140,7 +143,7 @@ export function makeChat(cfg: ChatConfig, store: Store, kernel: Pick<Kernel, "ow
     const route = m.task ? ({ kind: "reply", issueId: m.task } as const) : m.source === "telegram" && !m.forward ? routeOwnerMessage(m.text, m.replyTo ? { chatId: cfg.telegramChatId, messageId: m.replyTo } : undefined, store, await agents()) : ({ kind: "aiden" } as const);
     let task: string | undefined;
     // As the board's chat does: the words, then the files named, and the file itself attached to the task.
-    const text = m.file ? `${m.text ? `${m.text}\n\n` : ""}Attached: \`${m.file.name.replace(/`/g, "")}\`` : m.text;
+    const text = m.file ? `${m.text ? `${m.text}\n\n` : ""}Attached: \`${m.file.name}\`` : m.text;
     const body = { sender: "owner", text, ...(m.file ? { file: m.file } : {}), ...(m.voice ? { voice: true as const } : {}), ...(m.forward ? { forward: m.forward } : {}), ...(m.key ? { key: m.key } : {}) };
     if (route.kind === "reply") {
       // The chat's recorded agent takes it back if nobody holds it now (the kernel reassigns only an unassigned chat).
@@ -186,8 +189,8 @@ export async function pressAnswer(a: AnswerPress, kernel: Pick<Kernel, "claimAns
   return claimed === "ok" ? "sent" : claimed;
 }
 
-export const FILE_MAX = 20 * 1024 * 1024; // the Bot API's download limit
-export const FILE_TOO_BIG = "That file is over 20 MB, the most a Telegram bot can download, so it didn't reach Aiden. Send a smaller one, or attach it on the board.";
+export const FILE_MAX = 10 * 1024 * 1024; // what a task can hold (the kernel and the board refuse more); the Bot API itself stops at 20 MB
+export const FILE_TOO_BIG = "That file is over 10 MB, the most a task can hold, so it didn't reach Aiden. Send a smaller one.";
 export const FILE_FAILED = "I couldn't download that file from Telegram, so it didn't reach Aiden. Please send it again.";
 
 /** A photo or document from the owner's chat: its bytes (base64) for the kernel to attach, or the notice to give the owner when it can't be had. */
@@ -243,7 +246,10 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
         else if (m && !store.getKv(`msg:${u.update_id}`)) {
           const { attach, ...words } = m;
           const got = attach ? await downloadFile(cfg.telegramToken, attach) : undefined;
-          if (got && "notice" in got) await extras?.reply({ text: got.notice });
+          if (got && "notice" in got) {
+            // The owner hears why before the update is let go: a notice that didn't send is retried with it.
+            if ((await extras?.reply({ text: got.notice })) === false) throw new Error("the file notice didn't reach Telegram");
+          }
           else await deliver({ ...words, key, ...(got ? { file: got } : {}) });
           store.setKv(`msg:${u.update_id}`, "1"); // a retry of this update (its voice note failed) doesn't deliver the caption again
         }

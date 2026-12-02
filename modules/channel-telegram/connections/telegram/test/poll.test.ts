@@ -87,14 +87,14 @@ describe("a photo or document in the owner chat", () => {
     expect(delivered).toEqual([{ source: "telegram", text: "see this", key: "t:9", file: { name: "photo-9.jpg", type: "image/jpeg", data: "AQID" } }]);
   });
   it("without a caption is still delivered, as a forward keeps its fence", async () => {
-    const doc = { update_id: 10, message: { message_id: 4, chat: { id: 42 }, document: { file_id: "d", file_name: "plan.pdf", mime_type: "application/pdf", file_size: 3 }, forward_origin: { type: "user", sender_user: { first_name: "Bo" }, date: 1 } } };
+    const doc = { update_id: 10, message: { message_id: 4, chat: { id: 42 }, document: { file_id: "d", file_name: "plan`\n.pdf", mime_type: "application/pdf", file_size: 3 }, forward_origin: { type: "user", sender_user: { first_name: "Bo" }, date: 1 } } };
     const { delivered } = await run({ updates: [doc], answer: served });
-    expect(delivered).toMatchObject([{ text: "", forward: { from: "Bo" }, file: { name: "plan.pdf", type: "application/pdf", data: "AQID" } }]);
+    expect(delivered).toMatchObject([{ text: "", forward: { from: "Bo" }, file: { name: "plan .pdf", type: "application/pdf", data: "AQID" } }]);
   });
   it("too big for a bot is told to the owner, not dropped silently", async () => {
-    const big = { update_id: 11, message: { message_id: 5, chat: { id: 42 }, document: { file_id: "d", file_name: "movie.mp4", file_size: 30 * 1024 * 1024 } } };
+    const big = { update_id: 11, message: { message_id: 5, chat: { id: 42 }, document: { file_id: "d", file_name: "movie.mp4", file_size: 12 * 1024 * 1024 } } };
     const { delivered, replies } = await run({ updates: [big], answer: served });
     expect(delivered).toEqual([]);
-    expect(replies.join()).toMatch(/over 20 MB/);
+    expect(replies.join()).toMatch(/over 10 MB/);
   });
 });

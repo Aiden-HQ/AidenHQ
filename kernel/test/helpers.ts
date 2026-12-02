@@ -141,7 +141,7 @@ export async function kernel(t, { agents = {}, grants = {}, settings = {}, conne
   const boardCalls = [];
   const boardApi = async (method, path, body) => (boardCalls.push({ method, path, body }), board(method, path, body));
   const moduleTasks = createModuleTasks({ db: records.db, owner, agents: () => grantsTable().agents ?? {}, plugin: () => { throw new Error("no plugin post in tests"); }, log: logf });
-  const channels = createChannels({ db: records.db, records, writes, once: createOnce(records.db), board: boardApi, owner, attach: async (task, name, type, data) => { const form = new FormData(); form.append("file", new Blob([data], { type }), name); await fetch(new URL(`/api/issues/${task}/attachments`, cpServer.url), { method: "POST", headers: { authorization: "Bearer board-key" }, body: form }); }, modules: modulesFile, log: logf });
+  const channels = createChannels({ db: records.db, records, writes, once: createOnce(records.db), board: boardApi, owner, modules: modulesFile, log: logf });
   const brake = createBrake({ db: records.db, owner });
   // The finish gate (checks.ts) over `checks`, config/kernel/checks.json's shape.
   // `checks` is the table, or a function (to stand for a file that fails to load).

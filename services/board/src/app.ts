@@ -1615,6 +1615,20 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       },
     },
     {
+      // The owner's file from a channel (Telegram's photo or document): the kernel attaches it through the board's own upload, so it gets
+      // the same name, type and PDF-text handling as a file attached on the board.
+      method: "POST",
+      path: /^\/internal\/issues\/([^/]+)\/owner-files$/,
+      maxBody: MAX_UPLOAD_BODY + 1024,
+      handle: async (m, body, _u, req) => {
+        if (!kernelKeyed(req)) throw new HttpError(403, "only the kernel attaches the owner's files");
+        const ref = dec(m[1]!);
+        if (!REF.test(ref)) throw new HttpError(400, "bad task reference");
+        const { attachment } = await upload(await pc.issue(ref), body);
+        return { id: attachment.id };
+      },
+    },
+    {
       // An agent passes one of the user's messages on to another agent on the same task. Only the
       // user's own comment travels, word for word: the agent picks which one and for whom, never the words.
       method: "POST",

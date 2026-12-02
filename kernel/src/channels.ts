@@ -31,8 +31,8 @@ export type ModulesFile = { login?: { issuer: string; client_id: string; owner_s
 export type Api = (method: string, path: string, body?: unknown) => Promise<{ status: number; json: any }>;
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 type OwnerWords = { text?: unknown; voice?: unknown; forward?: unknown; task?: unknown; agent?: unknown; note?: unknown; key?: unknown; file?: unknown };
-/** The largest file an owner message may carry (Telegram's bot download limit). */
-export const OWNER_FILE_MAX = 20 * 1024 * 1024;
+/** The largest file an owner message may carry: Paperclip's attachment limit (the board's files.ts), so a file it would refuse never reaches it. */
+export const OWNER_FILE_MAX = 10 * 1024 * 1024;
 /** How long a channel's repeat of an owner message or decision gets the first result back, before it is written again. */
 const ONCE_MS = 7 * 86_400_000;
 
@@ -61,7 +61,7 @@ export const neutral = (v: string) => v.replace(/<!/g, "‹!").replace(/-->/g, "
 /** May this module speak as the owner (a channel)? */
 export const isChannel = (m: ModuleInfo | undefined) => Boolean(m?.channel && m.privileged?.includes("speaks-as-owner"));
 
-export function createChannels({ db, records, writes, once, board, owner, ownerTyped = owner, attach, modules, facts, log = () => {}, now = Date.now, stopJobs }: {
+export function createChannels({ db, records, writes, once, board, owner, ownerTyped = owner, modules, facts, log = () => {}, now = Date.now, stopJobs }: {
   /** The fact log: the owner's message is a task.commented fact (actor `account:<channel>`). */
   facts?: Facts;
   db: DatabaseSync; records: Records; writes: Writes;
@@ -73,8 +73,6 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
   owner: Api;
   /** The same, for the owner's own typed words (their channel message): its comment isn't marked as code's (cplimit.ts markCode). */
   ownerTyped?: Api;
-  /** Attaches a file to a task as the owner (a multipart upload the JSON `owner` api can't make). */
-  attach: (task: string, name: string, type: string, data: Buffer) => Promise<void>;
   modules: () => ModulesFile; log?: Log; now?: () => number;
   /** Ends a task's running kernel jobs (as `by`); how many it ended. Unset when jobs are off. */
   stopJobs?: (task: string, by: string) => Promise<number>;
@@ -194,8 +192,9 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
     const text = clean(str(b.text, 8000)).trim();
     if (!text) throw fail(400, "bad_request", "send {text}");
     const f = b.file && typeof b.file === "object" ? (b.file as Record<string, unknown>) : undefined;
-    const file = f ? { name: str(f.name, 200).replace(/[\\/\0]/g, "_") || "file", type: str(f.type, 100) || "application/octet-stream", data: Buffer.from(str(f.data, Math.ceil(OWNER_FILE_MAX * 1.4)), "base64") } : undefined;
-    if (file && (!file.data.length || file.data.length > OWNER_FILE_MAX)) throw fail(400, "bad_request", "file: {name, type, data} base64, 1 byte to 20 MB");
+    const file = f ? { name: str(f.name, 200), type: str(f.type, 100), data: str(f.data, Math.ceil(OWNER_FILE_MAX * 1.4)) } : undefined;
+    const size = file ? Buffer.from(file.data, "base64").length : 0;
+    if (file && (!file.name || !size || size > OWNER_FILE_MAX)) throw fail(400, "bad_request", "file: {name, type, data} base64, 1 byte to 10 MB");
     const fwd = b.forward && typeof b.forward === "object" ? (b.forward as Record<string, unknown>) : undefined;
     const fence = "`".repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map((r) => r.length + 1)));
     const body = fwd
@@ -244,12 +243,16 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
       const after = typeof anchor === "string" ? seen.slice(0, Math.max(0, seen.findIndex((c) => c.id === anchor))) : seen;
       return after.some((c) => !c.deletedAt && c.body === body);
     };
-    // The file goes on before the words, so the agent the comment wakes finds it. A retry skips what an earlier try already attached.
+    // The file goes on before the words, so the agent the comment wakes finds it. A retry whose first try may have attached it skips it.
     const attachTo = async (issue: any) => {
       if (!file) return;
-      const have = await now5xx(owner("GET", `/api/issues/${encodeURIComponent(issue.id)}/attachments`), "listing the task's files");
-      if (Array.isArray(have.json) && have.json.some((a: any) => a.originalFilename === file.name && a.byteSize === file.data.length)) return;
-      await attach(String(issue.id), file.name, file.type, file.data).catch((e: Error) => { throw fail(502, "upstream", `attaching ${file.name}: ${e.message}`); });
+      if (retried) {
+        const have = await now5xx(owner("GET", `/api/issues/${encodeURIComponent(issue.id)}/attachments`), "listing the task's files");
+        if (Array.isArray(have.json) && have.json.some((a: any) => a.byteSize === size)) return;
+      }
+      // The board's own upload (its name and type rules, a PDF's text for the agents): a refusal (4xx) is final, anything else is retried.
+      const r = await board("POST", `/internal/issues/${encodeURIComponent(String(issue.id))}/owner-files`, file).catch((e: Error) => { throw fail(502, "upstream", `attaching ${file.name}: ${e.message}`); });
+      if (r.status >= 300) throw fail(r.status < 500 ? 422 : 502, "upstream", `attaching ${file.name}: ${String(r.json?.error ?? r.status).slice(0, 200)}`);
     };
     const post = async (issue: any, pending: unknown, mark: (p: unknown) => void) => {
       await attachTo(issue);
@@ -292,13 +295,14 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
       const note = neutral(str(b.note, 300));
       // Keyed by the channel's message id: a retry whose first answer was lost gets the chat it opened, never a second one.
       const keyed = typeof b.key === "string" && b.key ? { idempotencyKey: `channel-chat:${sha(`${label}\n${b.key}`)}` } : {};
-      const issue = await ok(owner("POST", `/api/companies/${company}/issues`, { title, description: `${body}${note ? `\n\n${note}` : ""}\n\n<!-- aidenhq-chat-agent:${agent.replace(/[^\w-]/g, "")} -->`, status: "todo", assigneeAgentId: agent, labelIds: [chat.id], ...keyed }), "a new chat");
+      const issue = await ok(owner("POST", `/api/companies/${company}/issues`, { title, description: `${body}${note ? `\n\n${note}` : ""}\n\n<!-- aidenhq-chat-agent:${agent.replace(/[^\w-]/g, "")} -->`, status: file ? "backlog" : "todo", assigneeAgentId: agent, labelIds: [chat.id], ...keyed }), "a new chat");
       // The owner's own message opened it (admission.ts reads this: a known filer).
       db.exec("CREATE TABLE IF NOT EXISTS task_filers (task TEXT PRIMARY KEY, filer TEXT NOT NULL)");
       // Also on a deduplicated answer: the retry of a chat whose first answer was lost gets the task it opened, and the owner is still
       // the one who filed it (otherwise the owner's follow-up there would not read as an authorized asker).
       db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(String(issue.id));
-      await attachTo(issue);
+      // With a file, the chat starts in the backlog (no wake) and is made runnable once the file is on it.
+      if (file) { await attachTo(issue); await now5xx(owner("PATCH", `/api/issues/${encodeURIComponent(issue.id)}`, { status: "todo" }), "starting the chat"); }
       return { task: { id: String(issue.id), identifier: String(issue.identifier ?? "") } };
     }
     const o = modules().owner ?? {};
