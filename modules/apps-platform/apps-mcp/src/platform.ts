@@ -502,13 +502,14 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     const browser = p.render.length ? await haveImage() : false;
     if (p.render.length && !browser) out.push(...p.render.map((x) => probeResult("render", x.path, [{ hard: false, what: `not checked: ${NO_IMAGE}` }])));
     if (p.render.length && browser) {
-      const secret = sign(app.name, "deploy-check", memberScope());
-      const headers = { [IDENTITY_HEADER]: secret };
+      // Signed once the browser starts (a hosted render pod can take minutes), so the token's five minutes cover the render.
+      let secret = "";
+      const headers = async () => ((secret = sign(app.name, "deploy-check", memberScope())), { headers: { [IDENTITY_HEADER]: secret } });
       let facts: { pages: PageFacts[]; error?: string } = { pages: [] };
       try {
         const v = await viewTarget(app, t.service);
-        const raw = await renderWith(v.network, CHECK_SCRIPT, { pages: p.render.map((x) => ({ path: x.path, url: at(v.host) + x.path })), headers }, CHECK_TIMEOUT_MS + 10_000);
-        facts = JSON.parse(raw.replaceAll(secret, "***"));
+        const raw = await renderWith(v.network, CHECK_SCRIPT, { pages: p.render.map((x) => ({ path: x.path, url: at(v.host) + x.path })) }, CHECK_TIMEOUT_MS + 10_000, headers);
+        facts = JSON.parse(secret ? raw.replaceAll(secret, "***") : raw);
       } catch (e) {
         facts = { pages: [], error: String((e as Error).message ?? e) };
       }

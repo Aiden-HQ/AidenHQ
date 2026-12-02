@@ -10,8 +10,9 @@ export interface Kube {
   apply(obj: KubeObject): Promise<KubeObject>;
   /** A delete that is a no-op when the object is gone. */
   remove(path: string): Promise<void>;
-  /** A command in a pod's container: its combined output (the tail), its whole stdout and exit code; stdin when given. */
-  exec(pod: string, container: string, argv: string[], o?: { input?: string; timeoutMs?: number }): Promise<{ code: number; out: string; stdout: string; timedOut?: boolean }>;
+  /** A command in a pod's container: its combined output (the tail) and exit code; stdin when given. `stdout`: also its
+   * whole stdout (up to 64 MB: a render's screenshot), never mixed with stderr. */
+  exec(pod: string, container: string, argv: string[], o?: { input?: string; timeoutMs?: number; stdout?: boolean }): Promise<{ code: number; out: string; stdout: string; timedOut?: boolean }>;
   /** A container's log text. */
   log(pod: string, container: string, tail: number): Promise<string>;
   namespace: string;
@@ -55,13 +56,14 @@ export function kubeClient({ namespace, base = process.env.AIDENHQ_KUBE_API || `
       if (!res.ok) throw new Error(`log ${pod}/${container}: ${res.status}`);
       return res.text();
     },
-    exec(pod, container, argv, { input, timeoutMs = 60_000 } = {}) {
+    exec(pod, container, argv, { input, timeoutMs = 60_000, stdout: whole = false } = {}) {
       const q = new URLSearchParams([["container", container], ...argv.map((a) => ["command", a]), ["stdout", "1"], ["stderr", "1"], ...(input !== undefined ? [["stdin", "1"]] : [])]);
       const t = token();
       const ws = new WebSocket(`${base.replace(/^http/, "ws")}${pods}/${pod}/exec?${q}`, ["v5.channel.k8s.io", ...(t ? [`base64url.bearer.authorization.k8s.io.${Buffer.from(t).toString("base64url")}`] : [])]);
       ws.binaryType = "arraybuffer";
       let out = "", status: any, timedOut = false;
       const stdout: Buffer[] = [];
+      let kept = 0;
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => { timedOut = true; ws.close(); }, timeoutMs);
         ws.onopen = () => {
@@ -71,7 +73,7 @@ export function kubeClient({ namespace, base = process.env.AIDENHQ_KUBE_API || `
         };
         ws.onmessage = (e) => {
           const b = Buffer.from(e.data as ArrayBuffer);
-          if (b[0] === 1) stdout.push(b.subarray(1));
+          if (b[0] === 1 && whole && (kept += b.length) <= 64 << 20) stdout.push(b.subarray(1));
           if (b[0] === 1 || b[0] === 2) out = (out + b.subarray(1).toString()).slice(-200_000);
           else if (b[0] === 3) status = JSON.parse(b.subarray(1).toString());
         };

@@ -353,7 +353,7 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
           await sleep(2000);
         }
         if (!p) throw new Error("the render pod didn't start within 3 minutes");
-        const r = await kube.exec(p.metadata.name, "browser", ["sh", "-c", 'exec node -e "$RENDER_SCRIPT"'], { input: JSON.stringify(await input()), timeoutMs });
+        const r = await kube.exec(p.metadata.name, "browser", ["sh", "-c", 'exec node -e "$RENDER_SCRIPT"'], { input: JSON.stringify(await input()), timeoutMs, stdout: true });
         if (r.code !== 0) throw new Error(`the renderer failed${r.timedOut ? " (timed out)" : ""} (exit ${r.code}): ${r.out.trim().slice(-300)}`);
         return r.stdout;
       } finally {
