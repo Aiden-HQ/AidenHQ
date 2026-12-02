@@ -515,7 +515,9 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     const waiting = () => Boolean(q("SELECT 1 FROM wakes WHERE task = ? AND agent = ? AND (state = 'open' OR (state = 'claimed' AND job IS NULL)) AND key LIKE 'wait:%'").get(issue.id, agent));
     for (const c of all) {
       if (c.deletedAt || c.authorAgentId === agent || SELF_TAG.test(c.body ?? "")) continue;
-      if (WAIT_FOOTER.test(String(c.body ?? "")) && waiting()) continue;
+      // A live job of the agent's (a session, or a run still going) reads only its input, never the thread again: the progress
+      // notice is passed to it as input. With no live job the due wait's run re-reads the thread, so the notice can wait there.
+      if (WAIT_FOOTER.test(String(c.body ?? "")) && waiting() && !liveJob(issue.id)) continue;
       if (stillClosed && !ownerWord(c)) continue;
       if (held && ownerWord(c)) continue;
       if (ms(c.createdAt) <= boundary && !(reopenedHere && ownerWord(c) && ms(c.createdAt) > finishedAt)) continue;

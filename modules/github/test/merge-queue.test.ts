@@ -450,7 +450,7 @@ test("a merge ship filed ends on findings with ship's fix wake, and a batch keep
   t.after(() => kernel.s.close());
   const merges = createMerges({
     dir: mkdtempSync(join(tmpdir(), "merges-")), gh: github.gh, fleetOrg: "acme-agents", now: () => new Date(),
-    report: async () => {}, waiting: async (id, reason) => void waits.push({ id, reason }),
+    report: async () => {}, waiting: async (id, reason, action) => void waits.push({ id, reason, action }),
     // The widget's merge is ship's (its args name a generation) and meets findings at its head; the gadget's is still classifying.
     reviewGate: async (repo) => repo === "acme-agents/widget"
       ? { wait: "code review: 1 important finding open (widget.ts:1)", findings: "code review: 1 important finding open (widget.ts:1)", findingsKey: "k1" }
@@ -463,6 +463,7 @@ test("a merge ship filed ends on findings with ship's fix wake, and a batch keep
   const card = waits.at(-1)?.reason;
   assert.match(String(card), /acme-agents\/widget.*important finding/, "the failed PR's findings stay on the live card");
   assert.match(String(card), /acme-agents\/gadget.*waiting for code review's verdict/, "and the PR still waiting is named too");
+  assert.equal(waits.at(-1)?.action, true, "the failed PR's findings need a fix, so the card's wait is actionable");
   assert.equal(outcomes.length, 0, "the batch has not ended");
 });
 
@@ -1268,7 +1269,7 @@ test("a gated repo's merge waits for code review's status on the bound head, wit
   const waits = [];
   const merges = createMerges({
     dir: mkdtempSync(join(tmpdir(), "merges-")), gh: github.gh, fleetOrg: "acme-agents", now: () => new Date(clock.t),
-    report: async () => {}, waiting: async (id, reason) => void waits.push({ id, reason }),
+    report: async () => {}, waiting: async (id, reason, action) => void waits.push({ id, reason, action }),
     flow: { checksCompleted: () => {}, waiting: () => {}, resumed: () => {}, merged: () => {} },
     reviewGate: createReviewGate({ gated: ["Acme-Agents/Widget"], url: "http://code-review:8098", key: () => "github-module-token", fetchFn }),
   });
@@ -1280,6 +1281,7 @@ test("a gated repo's merge waits for code review's status on the bound head, wit
   assert.ok(asked.every(([u]) => u.includes("widget")));
   assert.deepEqual(github.merges().map((w) => w.path), ["/repos/acme-agents/other/pulls/2/merge-async"]);
   assert.deepEqual(waits.filter((w) => w.id === "k-00000000000000g1").map((w) => w.reason), ["waiting for code review's verdict on its head"], "once, not per poll");
+  assert.equal(waits.filter((w) => w.id === "k-00000000000000g1").at(-1)?.action, false, "a plain progress wait is not actionable");
   answer = "down"; // code review's API goes down: no status, so a wait for as long as it lasts, never a merge
   for (let i = 0; i < 24 * 120; i++) { clock.t += 30_000; await merges.step(); }
   assert.deepEqual(github.merges().map((w) => w.path), ["/repos/acme-agents/other/pulls/2/merge-async"], "a day without a status: still not merged");
