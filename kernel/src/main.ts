@@ -325,13 +325,21 @@ const healthProbe = createHealthProbe({ grants: () => grantsTable().agents ?? {}
 // JSON both ways: the control plane as the owner (only the kernel holds the board key), and the board's internal listener with
 // the kernel's key (gateway_board_key).
 const ownerApi = asApi(cpApi);
+/** A file on a task, uploaded as the owner (the control plane takes an agent key's writes only inside a run); multipart, so no JSON content-type. */
+const attachFile = async (task: string, name: string, type: string, data: Buffer): Promise<void> => {
+  const company = String(((await cpJson(`/api/issues/${encodeURIComponent(task)}`)) as { companyId?: string }).companyId ?? "");
+  const form = new FormData();
+  form.append("file", new Blob([new Uint8Array(data)], { type }), name);
+  const r = await ownerFetch(new URL(`/api/companies/${company}/issues/${encodeURIComponent(task)}/attachments`, controlUrl), { method: "POST", headers: { authorization: `Bearer ${secret("paperclip_board_key")}` }, body: form, signal: AbortSignal.timeout(60_000) });
+  if (!r.ok) throw new Error(`the control plane answered ${r.status} attaching ${name}`);
+};
 // Projects (projects.ts): repos map into products; a PR's repo fills in its task's project, agents tag one by name.
 const projects = createProjects({ db: records.db, owner: ownerApi, products: () => (grantsTable().projects ?? {}) as Record<string, string[]>, log });
 const boardApi = asApi((p, init) => fetch(new URL(p, env("BOARD_INTERNAL_URL", "http://127.0.0.1:3122")), { ...init, headers: { authorization: `Bearer ${secret("board_internal_token")}`, "x-gateway-key": secret("gateway_board_key"), "content-type": "application/json" }, signal: AbortSignal.timeout(20_000) }));
 // The one durable once-only write (once.ts): channels, outcomes, cp and lane all write through it. Built here, first, because the
 // channel routes retry what they couldn't confirm through the same path.
 const onceOnly = createOnce(records.db);
-const channels = createChannels({ db: records.db, records, writes, once: onceOnly, board: boardApi, owner: ownerApi, ownerTyped: asApi((p, init) => cpApi(p, init, true)), modules: modulesFile, facts, log, stopJobs: async (task, by) => { const stopped = jobs.stopRunning({ task }, by); for (const j of stopped) await outcomes.post(j, { kind: "notice", body: STOPPED_NOTE }).catch((e: Error) => log("stop note failed", { job: j.id, err: e.message })); return stopped.length; } });
+const channels = createChannels({ db: records.db, records, writes, once: onceOnly, board: boardApi, owner: ownerApi, ownerTyped: asApi((p, init) => cpApi(p, init, true)), attach: attachFile, modules: modulesFile, facts, log, stopJobs: async (task, by) => { const stopped = jobs.stopRunning({ task }, by); for (const j of stopped) await outcomes.post(j, { kind: "notice", body: STOPPED_NOTE }).catch((e: Error) => log("stop note failed", { job: j.id, err: e.message })); return stopped.length; } });
 // The owner's messages: the kernel's own (alerts, the approvals digest) and the board's and the runner's, queued for
 // owner-channel's notify (notify.ts).
 // What the kernel has for the owner at take time: each card newly waiting for them (routed once, like any decision) and the approvals digest.
@@ -829,14 +837,7 @@ boxes = createBoxes({
   stateNeed: (e, episode) => warnStateNeed(e, episode),
   attachments: {
     list: async (task) => (await cpJson(`/api/issues/${encodeURIComponent(task)}/attachments`)) as { originalFilename?: string; byteSize?: number }[],
-    add: async (task, name, type, data) => {
-      const company = String(((await cpJson(`/api/issues/${encodeURIComponent(task)}`)) as { companyId?: string }).companyId ?? "");
-      const form = new FormData();
-      form.append("file", new Blob([new Uint8Array(data)], { type }), name);
-      // The owner key, multipart: no JSON content-type.
-      const r = await ownerFetch(new URL(`/api/companies/${company}/issues/${encodeURIComponent(task)}/attachments`, controlUrl), { method: "POST", headers: { authorization: `Bearer ${secret("paperclip_board_key")}` }, body: form, signal: AbortSignal.timeout(60_000) });
-      if (!r.ok) throw new Error(`the control plane answered ${r.status} attaching ${name}`);
-    },
+    add: attachFile,
   },
   // A box commits as the owner (name and noreply email from the code host, with the AidenHQ trailer its commit-msg hook adds) while
   // GitHub is connected; otherwise as the agent itself (<key>@<commit_domain>), which only a `local/…` repo takes.

@@ -28,26 +28,28 @@ function telegram(updates: unknown[], answer: (method: string, body: any) => any
     }
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     calls.push({ method, body });
-    return new Response(JSON.stringify(answer(method, body)));
+    const out = answer(method, body);
+    return new Response(out instanceof Uint8Array ? new Blob([out as BlobPart]) : JSON.stringify(out));
   }) as unknown as typeof fetch;
   return calls;
 }
 /** Runs the poll over `updates` until it has handled them and gone quiet, then stops it. */
-async function run(o: { updates: unknown[]; deliver?: (m: unknown) => Promise<void>; echo?: () => boolean; ms?: number }) {
+async function run(o: { updates: unknown[]; deliver?: (m: unknown) => Promise<void>; echo?: () => boolean; ms?: number; answer?: (method: string, body: any) => any }) {
   const store = openStore(":memory:");
   const delivered: unknown[] = [];
-  const calls = telegram(o.updates, (m) => (m === "sendMessage" ? { ok: true, result: { message_id: 7 } } : { ok: true, result: true }));
+  const replies: string[] = [];
+  const calls = telegram(o.updates, o.answer ?? ((m) => (m === "sendMessage" ? { ok: true, result: { message_id: 7 } } : { ok: true, result: true })));
   const stop = new AbortController();
   const p = startTelegramPoll(cfg, store, o.deliver ?? (async (m) => void delivered.push(m)), quiet as never, {
     command: async () => null,
     transcribe: async () => "call Sam",
-    reply: async () => (o.echo ? o.echo() : true) as unknown,
+    reply: async (r) => (replies.push(r.text), o.echo ? o.echo() : true) as unknown,
   }, AbortSignal.any([stop.signal, AbortSignal.timeout(o.ms ?? 2_000)])); // the test's own stop, and a fail-safe so a hung retry can't stall the file
   await new Promise((r) => setTimeout(r, 80));
   stop.abort(new Error("done"));
   await p.catch(() => {});
   (globalThis as { fetch: typeof fetch }).fetch = realFetch;
-  return { store, delivered, calls };
+  return { store, delivered, calls, replies };
 }
 const voice = (id: number) => ({ update_id: id, message: { message_id: 3, chat: { id: 42 }, voice: { file_id: "f1" } } });
 
@@ -74,5 +76,25 @@ describe("a permanent refusal", () => {
     expect(store.getKv("heard:5")).toBe("");
     expect(store.getKv("echoed:5")).toBe("");
     expect(store.getKv("tg_offset")).toBe("6");
+  });
+});
+
+describe("a photo or document in the owner chat", () => {
+  const photo = { update_id: 9, message: { message_id: 3, chat: { id: 42 }, caption: "see this", photo: [{ file_id: "small", file_size: 10 }, { file_id: "big", file_size: 3 }, { file_id: "huge", file_size: 900 }] } };
+  const served = (method: string, body: any) => (method === "getFile" ? { ok: true, result: { file_path: "photos/a.jpg", file_size: 3 } } : method === "a.jpg" ? new Uint8Array([1, 2, 3]) : { ok: true, result: true });
+  it("is downloaded (the largest size) and delivered with its caption and bytes", async () => {
+    const { delivered } = await run({ updates: [photo], answer: served });
+    expect(delivered).toEqual([{ source: "telegram", text: "see this", key: "t:9", file: { name: "photo-9.jpg", type: "image/jpeg", data: "AQID" } }]);
+  });
+  it("without a caption is still delivered, as a forward keeps its fence", async () => {
+    const doc = { update_id: 10, message: { message_id: 4, chat: { id: 42 }, document: { file_id: "d", file_name: "plan.pdf", mime_type: "application/pdf", file_size: 3 }, forward_origin: { type: "user", sender_user: { first_name: "Bo" }, date: 1 } } };
+    const { delivered } = await run({ updates: [doc], answer: served });
+    expect(delivered).toMatchObject([{ text: "", forward: { from: "Bo" }, file: { name: "plan.pdf", type: "application/pdf", data: "AQID" } }]);
+  });
+  it("too big for a bot is told to the owner, not dropped silently", async () => {
+    const big = { update_id: 11, message: { message_id: 5, chat: { id: 42 }, document: { file_id: "d", file_name: "movie.mp4", file_size: 30 * 1024 * 1024 } } };
+    const { delivered, replies } = await run({ updates: [big], answer: served });
+    expect(delivered).toEqual([]);
+    expect(replies.join()).toMatch(/over 20 MB/);
   });
 });

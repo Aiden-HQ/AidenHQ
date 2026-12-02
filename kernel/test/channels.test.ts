@@ -554,3 +554,35 @@ test("a card waiting on the owner names its task, what was asked and why it is h
   assert.deepEqual([other.task_title, other.asked ?? null], ["", null]);
   assert.ok(other.why.length > 0);
 });
+
+test("A11: an owner message with a file attaches it to the task before the words, once per retry, and refuses an oversize or empty one", async (t) => {
+  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
+  const files: { originalFilename: string; byteSize: number }[] = [];
+  let lose = true;
+  const { k } = await setup(t, { issues, onControl: async (req, body) => {
+    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
+    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
+    if (req.method === "GET" && req.url === "/api/issues/i-1/attachments") return { body: files };
+    if (req.method === "GET" && req.url.startsWith("/api/issues/i-1/comments")) return { body: [] };
+    if (req.method === "POST" && req.url === "/api/issues/i-1/attachments") {
+      files.push({ originalFilename: /filename="([^"]+)"/.exec(body)![1]!, byteSize: 3 });
+      return { body: { id: "a-1" } };
+    }
+    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") {
+      // The first comment's answer is lost: the retry attaches nothing a second time.
+      if (lose) { lose = false; return { status: 502, body: {} }; }
+      return { body: { id: "c-1" } };
+    }
+    return undefined;
+  } });
+  const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
+  const file = { name: "../photo.jpg", type: "image/jpeg", data: Buffer.from("abc").toString("base64") };
+  const body = { text: "see this\n\nAttached: `photo.jpg`", task: "WOR-1", key: "u-40", file };
+  assert.equal((await say(body)).status, 502);
+  assert.equal((await say(body)).status, 200);
+  const order = k.control.filter((c) => c.method === "POST" && /\/(attachments|comments)$/.test(c.url)).map((c) => c.url.split("/").pop());
+  assert.deepEqual(order, ["attachments", "comments", "comments"]);
+  assert.match(k.control.find((c) => c.method === "POST" && c.url.endsWith("/attachments")).body, /filename="\.\._photo\.jpg"/);
+  assert.equal((await say({ text: "x", task: "WOR-1", file: { ...file, data: "" } })).status, 400);
+  assert.equal((await say({ text: "x", task: "WOR-1", file: { ...file, data: Buffer.alloc(20 * 1024 * 1024 + 1).toString("base64") } })).status, 400);
+});

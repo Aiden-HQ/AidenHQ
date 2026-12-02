@@ -2,7 +2,7 @@
 
 ## What it does
 
-Your Telegram: chat with Aiden (typed, and voice notes with the `voice` module), decide approval cards with single-use
+Your Telegram: chat with Aiden (typed, photos and files up to 20 MB, and voice notes with the `voice` module), decide approval cards with single-use
 tokens, and receive owner-channel's notify messages. When 2 or more cards wait, it offers Approve all / Reject all. That
 is all or nothing: if any card was decided, expired or re-filed since the list was shown, nothing is decided and each such
 card is named. Each card stays its own record. After your message is delivered it shows "typing…" in your chat for as long
