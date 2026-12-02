@@ -350,16 +350,20 @@ describe("Docs, Sheets and Slides writes", () => {
     expect(g.calls.at(-1)!.body).toEqual({ requests, writeControl: { writeMode: "SUGGEST", requiredRevisionId: "R7" } });
   });
 
-  it("docs batch_update keeps the URL's tab: a tabId-less request on a ?tab= URL is refused, a request naming it goes through", async () => {
+  it("docs batch_update keeps the URL's tab: every request must name it (tabId or tabsCriteria), one that does not is refused", async () => {
     const g = google({ "POST /v1/documents/D2:batchUpdate": { replies: [{}] } });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
     const url = "https://docs.google.com/document/d/D2/edit?tab=t.1";
 
-    await expect(ws.docsWrite({ op: "batch_update", document: url, requests: [{ deleteContentRange: { range: { startIndex: 1, endIndex: 4 } } }] })).rejects.toThrow(/names tab t\.1, but no request carries it/);
+    await expect(ws.docsWrite({ op: "batch_update", document: url, requests: [{ deleteContentRange: { range: { startIndex: 1, endIndex: 4 } } }] })).rejects.toThrow(/request 1 of 1 does not carry it/);
     expect(g.calls.filter((c) => c.method === "POST")).toEqual([]);
 
-    // A request that names the tab (anywhere in its location/range) is what the URL asked for; it is sent as given.
-    const requests = [{ deleteContentRange: { range: { startIndex: 1, endIndex: 4, tabId: "t.1" } } }];
+    // One request naming the tab is not enough for the batch: the second would land in the first tab.
+    await expect(ws.docsWrite({ op: "batch_update", document: url, requests: [{ insertText: { text: "x", location: { index: 1, tabId: "t.1" } } }, { deleteContentRange: { range: { startIndex: 2, endIndex: 3 } } }] })).rejects.toThrow(/request 2 of 2 does not carry it/);
+    expect(g.calls.filter((c) => c.method === "POST")).toEqual([]);
+
+    // replaceAllText targets a tab with tabsCriteria.tabIds; every request naming the tab is sent as given.
+    const requests = [{ insertText: { text: "x", location: { index: 1, tabId: "t.1" } } }, { replaceAllText: { replaceText: "y", containsText: { text: "a" }, tabsCriteria: { tabIds: ["t.1"] } } }];
     await ws.docsWrite({ op: "batch_update", document: url, requests });
     expect(g.calls.at(-1)!.body).toEqual({ requests });
   });

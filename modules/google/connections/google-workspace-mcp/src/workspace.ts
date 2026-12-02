@@ -516,8 +516,11 @@ export class Workspace {
     const chosen = (wanted && tabs.find((t) => t.id === wanted || t.title.toLowerCase() === wanted.toLowerCase())) || tabs[0];
     // The revision and the paragraphs belong to the read that shows the text: an insert_section's index is checked against them.
     const revision = doc.revisionId;
-    // An inline read keeps the suggestion runs marked, so the caller can tell a proposed term from the current one.
-    const blocks = chosen ? docBlocks(chosen.tab.documentTab?.body?.content, suggestionsViewMode === "SUGGESTIONS_INLINE") : [];
+    // Mark suggestion runs whenever Google left them in the tab: an inline read asked for it, and Google's default for an
+    // editor is inline too, so the ids in the response decide rather than the parameter alone. The offsets stay unmarked.
+    const body = chosen?.tab.documentTab?.body?.content ?? [];
+    const inline = suggestionsViewMode === "SUGGESTIONS_INLINE" || hasSuggestionsDeep(body);
+    const blocks = chosen ? docBlocks(body, inline) : [];
     const tab = (content: string, truncated: boolean, paragraphs: { index: number; text: string }[], at: number) => ({
       id: doc.documentId,
       title: doc.title,
@@ -927,10 +930,21 @@ interface DocsParagraph { elements?: DocsElement[]; paragraphStyle?: { namedStyl
 interface DocsStructural { startIndex?: number; paragraph?: DocsParagraph; table?: { tableRows?: { tableCells?: { content?: DocsStructural[] }[] }[] } }
 interface DocsTab { tabProperties?: { tabId?: string; title?: string }; documentTab?: { body?: { content?: DocsStructural[] } }; childTabs?: DocsTab[] }
 
+/** Whether a paragraph shows any suggestion (ids on its runs or on the paragraph): Google leaves them in inline mode, including its default for editors. */
+export function hasSuggestions(p: DocsParagraph): boolean {
+  return !!(p.suggestedInsertionIds?.length || p.suggestedDeletionIds?.length || (p.elements ?? []).some((e) => e.textRun?.suggestedInsertionIds?.length || e.textRun?.suggestedDeletionIds?.length));
+}
+
+/** Whether any paragraph in a tab, table cells included, carries a suggestion. */
+function hasSuggestionsDeep(content: DocsStructural[] = []): boolean {
+  return content.some((e) => (!!e.paragraph && hasSuggestions(e.paragraph)) || (e.table?.tableRows ?? []).some((r) => (r.tableCells ?? []).some((c) => hasSuggestionsDeep(c.content))));
+}
+
 /**
- * The paragraph's text. With `markSuggestions` (an inline read) a suggested run is marked `{+inserted+}` or `[-deleted-]`:
- * Google puts the ids on the text run, or on the paragraph for a whole suggested paragraph. The paragraph's final newline is
- * dropped either way, so the marker closes around it rather than over a stray blank line.
+ * The paragraph's text. With `markSuggestions` a suggested run is marked `{+inserted+}` or `[-deleted-]`: Google puts the ids on
+ * the text run, or on the paragraph for a whole suggested paragraph. The paragraph's final newline is dropped either way, so
+ * the marker closes around it rather than over a stray blank line. The offsets (`docParagraphs`) never use these markers: a
+ * marker is not in the document, so an index counted through it would name other text.
  */
 function paragraphText(p: DocsParagraph, markSuggestions = false): string {
   const marked = (e: DocsElement) => {
@@ -945,9 +959,12 @@ function paragraphText(p: DocsParagraph, markSuggestions = false): string {
   return text.replace(/\n([+\-])[}\]]$/, (_, sign) => (sign === "+" ? "+}" : "-]")).replace(/\n$/, "");
 }
 
-/** Every paragraph in document order, table cells included, with its start offset: an insert_section index is one of these. */
-export function docParagraphs(content: DocsStructural[] = [], markSuggestions = false): { index: number; text: string }[] {
-  return content.flatMap((e) => (e.paragraph ? [{ index: e.startIndex ?? 0, text: paragraphText(e.paragraph, markSuggestions).slice(0, PARAGRAPH_TEXT_CHARS) }] : (e.table?.tableRows ?? []).flatMap((r) => (r.tableCells ?? []).flatMap((c) => docParagraphs(c.content, markSuggestions)))));
+/**
+ * Every paragraph in document order, table cells included, with its start offset: an insert_section index is one of these. The
+ * text is the document's own, unmarked even for an inline read, so a length counted from it matches the text it indexes.
+ */
+export function docParagraphs(content: DocsStructural[] = []): { index: number; text: string }[] {
+  return content.flatMap((e) => (e.paragraph ? [{ index: e.startIndex ?? 0, text: paragraphText(e.paragraph).slice(0, PARAGRAPH_TEXT_CHARS) }] : (e.table?.tableRows ?? []).flatMap((r) => (r.tableCells ?? []).flatMap((c) => docParagraphs(c.content)))));
 }
 
 export const paragraphStarts = (content: DocsStructural[] = []): number[] => docParagraphs(content).map((p) => p.index);
@@ -958,9 +975,9 @@ export function docBlocks(content: DocsStructural[] = [], markSuggestions = fals
     e.table
       ? (e.table.tableRows ?? []).map((row) => {
           const one = { table: { tableRows: [row] } } as DocsStructural;
-          return { markdown: docsBodyToMarkdown([one], markSuggestions), paragraphs: docParagraphs([one], markSuggestions) };
+          return { markdown: docsBodyToMarkdown([one], markSuggestions), paragraphs: docParagraphs([one]) };
         })
-      : [{ markdown: docsBodyToMarkdown([e], markSuggestions), paragraphs: docParagraphs([e], markSuggestions) }],
+      : [{ markdown: docsBodyToMarkdown([e], markSuggestions), paragraphs: docParagraphs([e]) }],
   );
 }
 

@@ -279,12 +279,13 @@ describe("docs_read", () => {
 
     const inline = await w.readDoc("D1", undefined, undefined, 0, undefined, "SUGGESTIONS_INLINE");
     expect(inline.tab.content).toBe("term is [-30-] {+60+} days");
-    expect(inline.tab.paragraphs).toEqual([{ index: 1, text: "term is [-30-] {+60+} days" }]);
+    // The offsets are the document's own text, unmarked: a marker is not in the document, so a length counted through it would index other text.
+    expect(inline.tab.paragraphs).toEqual([{ index: 1, text: "term is 30 60 days" }]);
 
-    // Without the inline mode the runs are ordinary text: nothing is marked, and the text is as Google renders it.
-    const plain = await w.readDoc("D1");
-    expect(plain.tab.content).toBe("term is 30 60 days");
-    expect(plain.tab.paragraphs).toEqual([{ index: 1, text: "term is 30 60 days" }]);
+    // The ids in the reply decide, not the parameter: Google's default for an editor is inline too, so its marks are not shown as current text.
+    const byDefault = await w.readDoc("D1");
+    expect(byDefault.tab.content).toBe("term is [-30-] {+60+} days");
+    expect(byDefault.tab.paragraphs).toEqual([{ index: 1, text: "term is 30 60 days" }]);
   });
 
   it("pages a long tab's text and offsets together, so every offset is reachable within the reply budget", async () => {
