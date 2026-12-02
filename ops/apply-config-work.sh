@@ -239,16 +239,21 @@ main() {
   fi
 
   # 3. Switch, in a subshell with errexit of its own: a failing step ends the switch and goes to the health verdict.
-  local rc=0
+  local rc=0 switchErr="" switchErrFile
+  switchErrFile="$(mktemp)"
   set +e
-  ( set -e; switchOver )
+  ( set -eE; switchShell="$BASHPID"; trap switchFailed ERR; switchOver )
   rc=$?
   set -e
+  switchErr="$(cat "$switchErrFile")"; rm -f "$switchErrFile"
+  [ "$rc" -eq 0 ] || echo "the switch failed (exit $rc)${switchErr:+ $switchErr}"
   # The switch's laps ran in its subshell: the next phase is timed from here, not from before the switch.
   apply_lap="$(apply_now)"
   [ ! -f config/module-data.json ] || genJs versions "$n" config/module-data.json || echo "generation $n: its data versions were not recorded (a rollback to it reads them as 0)"
   # 4. Health.
-  if [ "$rc" -ne 0 ]; then why="the switch failed (exit $rc)"
+  # The switch's own reason carries the step it stopped at, on one bounded line: this goes in an alert's label, the
+  # generation status and the card's outcome (AidenHQ#544).
+  if [ "$rc" -ne 0 ]; then why="the switch failed (exit $rc)${switchErr:+ $switchErr}"
   elif health "$baseline" "$prev_config"; then
     # Marked good before the fallible cleanup below, so a failure there (a `daemon-reload` in retireUnits) is not read by the
     # EXIT trap as a dead apply that still needs reverting.
@@ -677,6 +682,23 @@ recoverLogged() {
   ( logTo "$GEN_DIR/apply-$t.log"; recoverDead )
 }
 
+# The ERR trap under `( set -eE; switchOver )`: the first step to fail ends the switch, and this records the command it was
+# in a scratch file (a subshell cannot write a variable back) for the generation's reason and its alert. It is its own
+# function so the trap needs no `$?` of its own, and it ignores a failure in a command substitution's shell (those are
+# probes the code handles with `|| true`); `set -E` reaches failures inside switchOver's functions.
+switchFailed() {
+  local rc=$?
+  [ "$BASHPID" = "$switchShell" ] || return 0
+  [ -s "$switchErrFile" ] || switchErrOf "$rc" "$BASH_COMMAND" > "$switchErrFile" || true
+}
+
+switchErrOf() {
+  local rc="$1" cmd="$2"
+  cmd="${cmd//$'\n'/ }" cmd="${cmd//$'\t'/ }"
+  [ "$rc" = 1 ] || cmd="$cmd (exit $rc)"
+  printf 'at step `%s`' "${cmd:0:200}"
+}
+
 # Every line from here into the log file (appended), so no pipe can end the apply; a follower copies the new lines to
 # whoever started it, and when it dies (GNU tail preferred: uutils tail and tee 0.10 have panicked on a pipe) only that
 # copy stops. It holds no apply lock and ends with this shell.
@@ -764,12 +786,15 @@ applyGeneration() {
   logTo "$log"
   echo "generation $m: re-applying generation $gen (product ${product:0:12}, instance ${instance:0:12})"
   local prev_config; prev_config="$(mktemp)"; cp config/paperclip.yaml "$prev_config" 2>/dev/null || true
-  local rc=0 staged=0
+  local rc=0 staged=0 switchErr="" switchErrFile
   lap product # the data restore, both checkouts and the host-side deps
+  switchErrFile="$(mktemp)"
   set +e
-  ( set -e; switchOver )
+  ( set -eE; switchShell="$BASHPID"; trap switchFailed ERR; switchOver )
   rc=$?
   set -e
+  switchErr="$(cat "$switchErrFile")"; rm -f "$switchErrFile"
+  [ "$rc" -eq 0 ] || echo "the switch failed (exit $rc)${switchErr:+ $switchErr}"
   apply_lap="$(apply_now)"
   [ ! -f config/module-data.json ] || genJs versions "$m" config/module-data.json || echo "generation $m: its data versions were not recorded (a rollback to it reads them as 0)"
   # This re-apply's one reclaim (the normal apply's good/failed paths below own theirs): a re-applied or rollback generation
@@ -777,7 +802,7 @@ applyGeneration() {
   reclaimAfterApply "$m"
   genRecordReclaim "$m"
   local ok=0
-  if [ "$rc" -ne 0 ]; then HEALTH_WHY="the switch failed (exit $rc)"; elif health "${AIDENHQ_HEALTH_BASELINE:-}" "$prev_config"; then ok=1; fi
+  if [ "$rc" -ne 0 ]; then HEALTH_WHY="the switch failed (exit $rc)${switchErr:+ $switchErr}"; elif health "${AIDENHQ_HEALTH_BASELINE:-}" "$prev_config"; then ok=1; fi
   rm -f "$prev_config"
   echo "apply timing: total $(apply_secs "$apply_t0")s"
   if [ "$ok" = 1 ]; then
@@ -1304,13 +1329,25 @@ switchOver() {
   # The vault copy is shredded only once the home copy is proven to hold the same key: a restore that brought the vault copy back
   # beside an older home copy leaves the two differing, and then only the warning prints — the source is a vault's only key, so it
   # is never destroyed until a copy of exactly its bytes is on disk.
-  local rk="${AIDENHQ_SECRETS_DIR:-$HOME/.config/aidenhq}/vault_recovery_key" dst="$HOME/aidenhq-vault-recovery.txt"
+  # This is cleanup of a key that is already copied, so nothing in it may end the switch (AidenHQ#2479: a `shred -u` on a
+  # root-owned or read-only vault copy exited 1 and every upgrade from 2026.11.30.1 auto-reverted). A key left in the vault
+  # is the pre-existing state, not a failed apply: each failure is a NOTICE, and the `cmp -s` guard still holds.
+  local rk="${AIDENHQ_SECRETS_DIR:-$HOME/.config/aidenhq}/vault_recovery_key" dst="$HOME/aidenhq-vault-recovery.txt" copyfail=0
   if [ -s "$rk" ]; then
-    [ -e "$dst" ] || (umask 077; tr -d '[:space:]' < "$rk" > "$dst")
+    if [ ! -e "$dst" ]; then
+      if (umask 077; tr -d '[:space:]' < "$rk" > "$dst"); then :
+      else
+        copyfail=1; rm -f "$dst" 2>/dev/null || true
+        echo "NOTICE: the vault recovery key at $rk could not be copied to $dst (the home directory is not writable by this user); it stays in the vault, and the switch carries on"
+      fi
+    fi
     if [ -e "$dst" ] && cmp -s <(tr -d '[:space:]' < "$rk") "$dst"; then
-      shred -u "$rk"
-      echo "NOTICE: the vault recovery key moved out of the vault to $dst (only you can read it): store it in your password manager, then: sudo mv $dst /root/"
-    else
+      if shred -u "$rk"; then
+        echo "NOTICE: the vault recovery key moved out of the vault to $dst (only you can read it): store it in your password manager, then: sudo mv $dst /root/"
+      else
+        echo "NOTICE: the vault recovery key at $rk could not be removed (it is owned by another user, or its directory is read-only); the copy at $dst holds the same key, and the switch carries on. Remove the vault copy by hand once you have stored that copy"
+      fi
+    elif [ "$copyfail" = 0 ]; then
       echo "apply alert: the vault recovery key at $rk differs from the copy at $dst; both are kept. Check which is current and reconcile them by hand (the vault copy is never removed until the home copy matches it)."
     fi
   fi

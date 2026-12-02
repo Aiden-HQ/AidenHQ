@@ -933,7 +933,7 @@ test("a failed runner daemon-reload fails the switch instead of marking the gene
   const r = await w.run();
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /ci runner unit template: daemon-reload or its reload stamp failed/);
-  assert.match(r.out, /generation 2 failed: the switch failed \(exit 1\)/, "the switch reported the reload failure");
+  assert.match(r.out, /generation 2 failed: the switch failed \(exit 1\) at step `return 1`/, "the switch reported the failing step");
   assert.equal(readFileSync(join(units, "aidenhq-ci-runner@.service"), "utf8"), readFileSync(join(repo, "ops/units/aidenhq-ci-runner@.service"), "utf8"), "the template was copied");
   assert.ok(!existsSync(w.d("state/ci-runner-template.reloaded")), "a failed reload leaves no stamp");
   // The file now matches, but systemd never loaded it: the next apply forces the reload again.
@@ -942,6 +942,95 @@ test("a failed runner daemon-reload fails the switch instead of marking the gene
   assert.equal(retry.status, 0, retry.out);
   assert.match(retry.out, /ci runner unit template installed\/updated/, "the retry reloads the copied template");
   assert.match(readFileSync(w.d("state/ci-runner-template.reloaded"), "utf8").trim(), /^[0-9a-f]{40}$/, "and then records it");
+});
+
+// AidenHQ#2479: the vault recovery key's move out of the vault is cleanup of a key already copied home, and every apply from
+// 2026.11.30.1 on ran it inside the switch's `set -e` subshell. A `shred -u` that cannot remove the vault copy (root-owned
+// after a restore, or a read-only vault dir) exited 1 and took the whole upgrade down; the key was already safe, so the
+// switch must print a NOTICE and carry on, leaving the vault copy where it is.
+test("a vault recovery key the apply user cannot remove leaves the generation good, keeps the key, and logs a NOTICE", async () => {
+  const w = world();
+  const secrets = w.d("home/.config/aidenhq");
+  mkdirSync(secrets, { recursive: true });
+  const key = join(secrets, "vault_recovery_key");
+  const bytes = "rk-0123456789abcdef\n";
+  writeFileSync(key, bytes);
+  // The user owns the file but cannot write it: `shred -u` fails to open it, exactly as a root-owned vault copy does.
+  chmodSync(key, 0o400);
+  const r = await w.run();
+  assert.equal(r.status, 0, r.out);
+  assert.equal(w.gens().at(-1).health, "good", "the cleanup no longer fails the switch");
+  assert.ok(existsSync(key), "the vault copy is still there (nothing destroyed)");
+  assert.equal(readFileSync(key, "utf8"), bytes, "its bytes are untouched");
+  assert.equal(readFileSync(w.d("home/aidenhq-vault-recovery.txt"), "utf8"), "rk-0123456789abcdef", "the home copy holds the key, without the newline");
+  const log = readFileSync(w.d("state/apply-2.log"), "utf8");
+  assert.match(log, /NOTICE: the vault recovery key at .*vault_recovery_key could not be removed/, "the failure is a NOTICE");
+  assert.match(log, /generation 2 is good: the last known good/);
+});
+
+// AidenHQ#544: the switch recorded only `the switch failed (exit 1)`, so fleet_generation_status, the ApplyFailed alert and
+// the card outcome named no step. The ERR trap in the switch's subshell records the failing command in the log and in the
+// generation's reason, on one bounded line (both are an alert label and a card outcome).
+test("a failed switch step is named in the generation's reason and the switch log", async () => {
+  const w = world();
+  assert.equal((await w.run()).status, 0);
+  writeFileSync(w.d("ctrl/fail-compose-once"), "");
+  const p2 = w.commitProduct("2");
+  w.commitInstance(p2);
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  const g = w.gens();
+  const failed = g.find((x) => x.health === "failed");
+  assert.ok(failed, `a generation failed: ${JSON.stringify(g)}`);
+  assert.match(failed.reason, /^the switch failed \(exit 1\) at step `/, failed.reason);
+  assert.match(failed.reason, /compose-recreate\.sh/, `the failing step is named: ${failed.reason}`);
+  assert.ok(!failed.reason.includes("\n"), "one line");
+  assert.ok(failed.reason.length <= 400, `bounded: ${failed.reason.length}`);
+  const log = readFileSync(failed.log, "utf8");
+  assert.match(log, /the switch failed \(exit 1\) at step `.*compose-recreate\.sh/, "the log carries the step too");
+  assert.match(log, new RegExp(`generation ${failed.n} failed: the switch failed \\(exit 1\\) at step`), "and the generation line names it");
+});
+
+// The home copy's write is the other way this cleanup used to end the switch: a $HOME the apply user cannot write made the
+// `>` redirect exit 1. It is a NOTICE too, the key stays in the vault, and nothing is shredded (there is no copy to compare
+// against), so the generation is good.
+test("a home copy that cannot be written is a NOTICE, and the vault key is kept", async () => {
+  const w = world();
+  const secrets = w.d("home/.config/aidenhq");
+  mkdirSync(secrets, { recursive: true });
+  const key = join(secrets, "vault_recovery_key");
+  writeFileSync(key, "rk-fedcba9876543210\n");
+  // The home dir itself is read-only: the copy's redirect cannot create the file.
+  chmodSync(w.d("home"), 0o555);
+  const r = await w.run();
+  chmodSync(w.d("home"), 0o755);
+  assert.equal(r.status, 0, r.out);
+  assert.equal(w.gens().at(-1).health, "good");
+  assert.ok(existsSync(key), "the vault copy is untouched");
+  assert.ok(!existsSync(w.d("home/aidenhq-vault-recovery.txt")), "nothing was written");
+  assert.match(readFileSync(w.d("state/apply-2.log"), "utf8"), /NOTICE: the vault recovery key at .* could not be copied to/);
+});
+
+// The auto-revert's switch runs the same function, and the revert generation's reason must name the step it failed at too
+// (the main switch's test above covers the same trap on the parent): the child records it on its own line and in its log.
+test("a failed step in the auto-revert's switch is named in the revert generation's reason", async () => {
+  const w = world();
+  assert.equal((await w.run()).status, 0);
+  writeFileSync(w.d("ctrl/break"), "");
+  writeFileSync(w.d("ctrl/arm-badrevert"), "");
+  const p2 = w.commitProduct("2", { BAD_HEALTH: "" });
+  w.commitInstance(p2);
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  const g = w.gens();
+  const failed = g.find((x) => x.health === "failed" && !x.revert_of);
+  assert.ok(failed, `the apply's own generation failed: ${JSON.stringify(g)}`);
+  const revert = g.find((x) => x.revert_of === failed.n);
+  assert.ok(revert, `the revert started its own line: ${JSON.stringify(g)}`);
+  assert.equal(revert.health, "failed", JSON.stringify(revert));
+  assert.match(revert.reason, /^the switch failed \(exit 1\) at step `/, revert.reason);
+  assert.match(revert.reason, /compose-recreate\.sh/, `the failing step is named: ${revert.reason}`);
+  assert.match(readFileSync(revert.log, "utf8"), /the switch failed \(exit 1\) at step `.*compose-recreate\.sh/);
 });
 
 test("A14: a post-apply health failure reverts to the LKG's product, keeps what the instance gained since, and holds the pair until --force", async () => {
