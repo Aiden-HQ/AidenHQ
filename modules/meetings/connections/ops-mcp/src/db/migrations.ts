@@ -137,4 +137,13 @@ CREATE TABLE drive_registrations (
 ALTER TABLE meetings ADD COLUMN extraction_at TEXT;
 `,
   },
+  {
+    // The Meeting Log entry a publish actually appended to each target. A later republish keeps the first entry
+    // (`appendUnderHeading` reports `exists`), so removing a corrected match's entry must compare against the text
+    // that is there, not against a fresh render of a newer extraction.
+    version: 4,
+    sql: `
+ALTER TABLE meeting_targets ADD COLUMN entry_text TEXT;
+`,
+  },
 ];

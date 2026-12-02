@@ -97,14 +97,28 @@ export class TaskService {
     return comments.filter((c) => c.author === "user");
   }
 
-  /** Marks a task resolved locally and tries to close it in Paperclip. Agent keys may only update other issues inside a heartbeat run, so a refused direct close hands the task to the agent through pendingCloses(). */
+  /** Marks a task resolved locally and tries to close it in Paperclip. A task already closed (or resolved) is a no-op, so a resolution never depends on the review task still being open. Agent keys may only update other issues inside a heartbeat run, so a refused direct close hands the task to the agent through pendingCloses(). */
   async resolve(marker: string, note: string): Promise<void> {
     const row = this.get(marker);
-    if (!row) return;
+    // A task still waiting to be created is cancelled here too, so a later retry does not file a review for a decision already made.
+    if (!row || (row.status !== "open" && row.status !== "pending_create")) return;
+    // A task the user already closed is not an error and gets no further comment.
+    if (this.api && row.issue_id) {
+      try {
+        const issue = await this.api.getIssue(row.issue_id);
+        if (issue?.status === "done" || issue?.status === "cancelled") {
+          this.db.prepare("UPDATE external_tasks SET status = 'closed', updated_at = ? WHERE marker = ?").run(nowIso(), marker);
+          return;
+        }
+      } catch {
+        // Unknown issue state: record the resolution locally and let the close attempt below decide.
+      }
+    }
     const payload = { ...(JSON.parse(row.payload_json) as Record<string, unknown>), resolution_note: note };
     this.db
       .prepare("UPDATE external_tasks SET status = 'resolved', payload_json = ?, updated_at = ? WHERE marker = ?")
       .run(JSON.stringify(payload), nowIso(), marker);
+    if (row.status === "pending_create") return;
     if (this.api && row.issue_id) {
       try {
         await this.api.addComment(row.issue_id, note);
@@ -175,9 +189,26 @@ export class TaskService {
         idempotency_key: `pw-${sha256(marker).slice(0, 32)}`,
         assignee_agent_id: draft.assignee_agent_id,
       });
+      // A resolution that landed while this creation was in flight wins: close the issue it just made instead of
+      // reopening the task. Paperclip returns the same idempotent issue to concurrent creations, so a failed update
+      // alone does not mean resolved -- the row's current status decides. Its issue id is stored either way, so a
+      // close that is refused here is handed to the agent through pendingCloses() instead of stranding the issue.
+      const ts = nowIso();
       this.db
-        .prepare("UPDATE external_tasks SET issue_id = ?, issue_ref = ?, status = 'open', updated_at = ? WHERE marker = ?")
-        .run(issue.id, issue.identifier ?? null, nowIso(), marker);
+        .prepare("UPDATE external_tasks SET issue_id = ?, issue_ref = ?, updated_at = ? WHERE marker = ?")
+        .run(issue.id, issue.identifier ?? null, ts, marker);
+      const opened = this.db
+        .prepare("UPDATE external_tasks SET status = 'open', updated_at = ? WHERE marker = ? AND status = 'pending_create'")
+        .run(ts, marker);
+      const row = this.get(marker);
+      if (opened.changes === 0 && row && (row.status === "resolved" || row.status === "closed")) {
+        try {
+          await this.api.setStatus(issue.id, "done");
+          this.db.prepare("UPDATE external_tasks SET status = 'closed', updated_at = ? WHERE marker = ?").run(nowIso(), marker);
+        } catch (err) {
+          this.log.info({ marker, err: String(err).slice(0, 200) }, "resolved review task left open in Paperclip");
+        }
+      }
       return { marker, issue_id: issue.id, issue_ref: issue.identifier, state: "created" };
     } catch (err) {
       this.log.warn({ marker, err: String(err) }, "task creation failed; will retry");

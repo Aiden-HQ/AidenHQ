@@ -121,11 +121,15 @@ export function buildServer(deps: ToolDeps): McpServer {
     {
       title: "Resolve a meeting match",
       description:
-        "Record the user's choice for a source that needed review: a candidate number from the review task, an event ID from the stored candidates, or 'ignore'. Only use this when the user explicitly made the choice.",
-      inputSchema: { source_id: z.string(), choice: z.string().min(1).max(1024) },
+        "Record the user's choice for a source: a candidate number from the review task, an event ID from the stored candidates, 'ignore', or 'unscheduled' when the user says the meeting was not on the calendar (also works with no open review task, and for an unmatched source). Only use this when the user explicitly made the choice.",
+      inputSchema: {
+        source_id: z.string(),
+        choice: z.string().min(1).max(1024),
+        note: z.string().max(2000).optional().describe("For 'unscheduled': the user's note on who met and what it was about, kept with the meeting"),
+      },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    wrap("meeting_resolve", (a: { source_id: string; choice: string }) => meetings.resolve(a.source_id, a.choice)),
+    wrap("meeting_resolve", (a: { source_id: string; choice: string; note?: string }) => meetings.resolve(a.source_id, a.choice, a.note)),
   );
 
   server.registerTool(
