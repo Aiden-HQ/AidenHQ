@@ -61,3 +61,13 @@ test("a release upgraded with --reuse-values (no core or monitoring maps) render
   assert.doesNotMatch(r.stdout, /compute-class/);
   assert.match(r.stdout, /name: aidenhq-metrics/);
 });
+
+test("the kernel and apps-mcp may write Cilium policies only when the chart owns them", { skip: !helm }, () => {
+  const base = "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer-browser=cb,ingress.namespaceSelector.team=p";
+  const render = (extra: string) => spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", `${base},${extra}`], { encoding: "utf8" });
+  const on = render("networkPolicies.enabled=true"), off = render("networkPolicies.enabled=false");
+  assert.equal(on.status, 0, on.stderr);
+  assert.equal(off.status, 0, off.stderr);
+  assert.equal((on.stdout.match(/resources: \[ciliumnetworkpolicies\]/g) ?? []).length, 2, "kernel and apps roles");
+  assert.doesNotMatch(off.stdout, /resources: \[ciliumnetworkpolicies\]/);
+});

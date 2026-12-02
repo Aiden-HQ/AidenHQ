@@ -13,9 +13,12 @@ rules:
   - apiGroups: [""]
     resources: [services, configmaps]
     verbs: [get, list, watch, create, update, patch, delete]
+  {{- if .Values.networkPolicies.enabled }}
+  # Only when the chart owns the policies: otherwise a tenant able to write one could add an allow rule beside the platform's own.
   - apiGroups: ["cilium.io"]
     resources: [ciliumnetworkpolicies]
     verbs: [get, list, watch, create, update, patch, delete]
+  {{- end }}
   - apiGroups: ["batch"]
     resources: [cronjobs]
     verbs: [get, list, watch, create, update, patch, delete]
@@ -65,9 +68,12 @@ rules:
   - apiGroups: ["batch"]
     resources: [jobs]
     verbs: [get, list, watch, create, update, patch, delete]
+  {{- if .Values.networkPolicies.enabled }}
+  # Only when the chart owns the policies: otherwise a tenant able to write one could add an allow rule beside the platform's own.
   - apiGroups: ["cilium.io"]
     resources: [ciliumnetworkpolicies]
     verbs: [get, list, watch, create, update, patch, delete]
+  {{- end }}
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch]
