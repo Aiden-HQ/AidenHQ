@@ -33,7 +33,10 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
       const plain = heads.length > 0 && !node.querySelector("thead a, [colspan], [rowspan]") && node.querySelector("tbody td");
       if (plain) {
         node.classList.add("md-stack");
-        for (const td of node.querySelectorAll<HTMLTableCellElement>("tbody td")) if (heads[td.cellIndex]) td.setAttribute("data-label", heads[td.cellIndex]);
+        for (const td of node.querySelectorAll<HTMLTableCellElement>("tbody td")) {
+          const head = heads[td.cellIndex];
+          if (head) td.setAttribute("data-label", head);
+        }
       }
     }
     return;
