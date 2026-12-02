@@ -395,6 +395,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       const missed: Td.message[] = [];
       let from = 0;
       let stalled = false;
+      let reachedEnd = false;
       for (;;) {
         // From 0 the newest page; then strictly older than the oldest seen (offset 0 starts below from_message_id). A page with
         // nothing new is asked once more before it counts as the end (TDLib answers from its local copy first).
@@ -411,7 +412,10 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
           else missed.push(m);
         }
         // TDLib may answer with fewer than `limit`: page on until the checkpoint or the window's edge.
-        if (reached) break;
+        if (reached) {
+          reachedEnd = true;
+          break;
+        }
         if (fresh === 0) {
           if (stalled) break;
           stalled = true;
@@ -422,6 +426,8 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       }
       missed.sort((a, b) => a.id - b.id);
       for (const m of missed) await ingestOne(m, "reconcile");
+      // History that stalled before the checkpoint may hide messages between: the checkpoint stays and this goes through the retries below.
+      if (!reachedEnd) throw new Error("history stalled before the checkpoint");
       // The newest id this read saw, not the newest ingested: a message whose ingest failed meanwhile stays above the mark.
       q.advanceCp.run(id, newest);
       strikes.delete(id);

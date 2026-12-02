@@ -59,6 +59,8 @@ COMMENT ON VIEW src_github.changes IS 'Field changes after the baseline: entity 
 COMMENT ON TABLE src_github.users IS 'GitHub people seen in issues and pull requests: user_id (GitHub id), handle (login), email (the public profile email, else an address from their commits; never a noreply one; null when GitHub shows none).';
 GRANT SELECT ON src_github.issues, src_github.projects, src_github.project_items, src_github.changes, src_github.users TO agents_open;`;
 
+/** How long a search or list API may take to show an item: a sync re-reads this far behind its newest item (unchanged rows are no-ops). */
+const LATE_WINDOW_MS = 2 * 3_600_000;
 const DAY = 86_400_000;
 const BASELINE_DAYS = 30;
 const logins = (xs: unknown): string[] => (Array.isArray(xs) ? xs.map((u: any) => u?.login).filter(Boolean).sort() : []);
@@ -107,7 +109,6 @@ export function itemRow(project: string, n: any, refused = false): Row {
 
 type Gh = Pick<Projects, "request" | "account">;
 
-const OVERLAP = 100;
 const BOARD_EVERY = 60 * 60_000;
 const CLOSED_EVERY = 7 * 24 * BOARD_EVERY;
 
@@ -159,11 +160,16 @@ export async function syncOrg(store: SourceStore, gh: Gh, org: string, now = Dat
       // An item that moved on every attempt would leave the cursor past something never seen, so the cursor stays where it was and
       // the next pass reads the same window again (the upserts are idempotent).
       if (!complete) { scanned = false; break; }
-      // The next window repeats the last 100 items it saw: the 1000 the search allows is a place it stops, not every item, and an
-      // item updated during the walk moves up the order (to a later window); re-reading the boundary keeps the two windows joined.
-      const next = ats.length > OVERLAP ? ats[ats.length - 1 - OVERLAP]! : last;
+      // The next window starts LATE_WINDOW_MS behind the newest item seen: an item the search indexes late lands behind the newest and is still read. A full 1000 that
+      // all lie within that window can't start there (it would read the same 1000 again), so that window moves on by the last 100 items it saw and says so.
+      const back = new Date(Date.parse(last) - LATE_WINDOW_MS).toISOString().replace(/\.\d{3}Z$/, "Z");
+      let next = back > since ? back : since;
+      if (got >= 1000 && next === since) {
+        next = ats.length > 100 ? ats[ats.length - 101]! : last;
+        log?.info({ org, kind, since }, "src_github: over 1000 items updated inside the late-item window; the next read starts at the last 100 seen");
+      }
       await store.saveScope(scope, next);
-      if (got < 1000 || next === since) break; // a full 1000: query again from the newest seen
+      if (got < 1000 || next === since) break; // a full 1000: query again from `next`
       since = next;
     }
     await store.saveScope(scope, null, scanned);

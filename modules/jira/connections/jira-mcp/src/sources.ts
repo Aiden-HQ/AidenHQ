@@ -89,6 +89,8 @@ export const textsOf = (r: Awaited<ReturnType<CallJira>>): string[] => (Array.is
 
 export type CallJira = (tool: string, args: Record<string, unknown>) => Promise<{ content?: unknown; structuredContent?: unknown; isError?: boolean }>;
 
+/** How long a search or list API may take to show an item: a sync re-reads this far behind its newest item (unchanged rows are no-ops). */
+export const LATE_WINDOW_MS = 2 * 3_600_000;
 export const BASELINE_DAYS = 30;
 export const DAY = 86_400_000;
 const PAGE = 50;
@@ -205,7 +207,7 @@ export async function syncJira(store: SourceStore, call: CallJira, site: string,
   const st = await store.scope("issues");
   const baseline = !st.baselined;
   const since = st.cursor ? Date.parse(st.cursor) : now - BASELINE_DAYS * DAY;
-  const minutes = Math.ceil((now - since) / 60_000) + 5; // overlap: unchanged rows are no-ops
+  const minutes = Math.ceil((now - since + LATE_WINDOW_MS) / 60_000); // re-reads the late-item window: unchanged rows are no-ops
   let newest = st.cursor ?? new Date(since).toISOString();
   for await (const i of search(call, `updated >= -${minutes}m ORDER BY updated ASC`, ["*navigable"])) {
     await putIssue(put, i, site, baseline);
@@ -260,7 +262,7 @@ export async function syncHistory(store: SourceStore, call: CallJira, site: stri
     let newest = st.cursor ?? new Date(now - days * DAY).toISOString();
     let done = false;
     try {
-      const minutes = Math.ceil((now - Date.parse(newest)) / 60_000) + 5; // overlap: unchanged rows are no-ops
+      const minutes = Math.ceil((now - Date.parse(newest) + LATE_WINDOW_MS) / 60_000); // re-reads the late-item window: unchanged rows are no-ops
       done = true;
       for await (const i of search(call, `project = "${project}" AND updated >= -${minutes}m ORDER BY updated ASC`, ["*navigable"])) {
         await putIssue(put, i, site, true);

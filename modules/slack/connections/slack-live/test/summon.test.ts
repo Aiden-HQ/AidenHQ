@@ -49,12 +49,13 @@ describe("agent posts as the owner", () => {
 describe("gap sync", () => {
   function fakeStore() {
     const scopes = new Map<string, { baselined: boolean; cursor: string | null; syncedAt: number }>();
+    const stored = new Set<string>();
     const store = {
       migrate: async () => undefined,
       scope: async (s: string) => scopes.get(s) ?? { baselined: false, cursor: null },
       scopesByPrefix: async (p: string) => new Map([...scopes].filter(([k]) => k.startsWith(p))),
       saveScope: async (s: string, cursor: string | null, baselined = false) => void scopes.set(s, { baselined: baselined || !!scopes.get(s)?.baselined, cursor, syncedAt: 0 }),
-      upsert: async () => "new",
+      upsert: async (_t: unknown, row: unknown) => (stored.has(JSON.stringify(row)) ? "same" : (stored.add(JSON.stringify(row)), "new")), // an unchanged re-read is "same", as in the real store
       pool: { query: async () => ({ rows: [] }) },
     };
     return store as unknown as SourceStore;

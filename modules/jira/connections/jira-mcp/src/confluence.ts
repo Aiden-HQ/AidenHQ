@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import type { Logger } from "pino";
 import { ModelError, respond } from "@aidenhq/sdk/responses";
-import { BASELINE_DAYS, type CallJira, DAY, DDL, PAGE_T, textsOf, toolJson } from "./sources.js";
+import { BASELINE_DAYS, type CallJira, DAY, DDL, LATE_WINDOW_MS, PAGE_T, textsOf, toolJson } from "./sources.js";
 import { capText, type Row, type SourceStore, USERS } from "@aidenhq/sdk/source-store";
 
 const MAX_PAGES = 500;
@@ -74,9 +74,9 @@ export async function syncConfluence(store: SourceStore, call: CallJira, site: s
   const st = await store.scope("confluence");
   const baseline = !st.baselined;
   const since = st.cursor ? Date.parse(st.cursor) : now - BASELINE_DAYS * DAY;
-  const minutes = Math.ceil((now - since) / 60_000) + 5;
+  const minutes = Math.ceil((now - since + LATE_WINDOW_MS) / 60_000); // re-reads the late-item window: unchanged rows are no-ops
   const cql = `type = page AND lastmodified >= now("-${minutes}m") ORDER BY lastmodified ASC`;
-  let newest = st.cursor ?? new Date(since).toISOString();
+  let newest = 0;
   let written = 0;
   let seen = 0;
   let next: string | undefined;
@@ -87,14 +87,16 @@ export async function syncConfluence(store: SourceStore, call: CallJira, site: s
       if (!row) continue;
       if ((await store.upsert(PAGE_T, row, { baseline })) !== "same") written++;
       const u = Date.parse(String(row.source_updated_at ?? ""));
-      if (u > Date.parse(newest)) newest = new Date(u).toISOString();
+      if (u > newest) newest = u;
       if (row.owner_id) await store.upsert(USERS, { user_id: row.owner_id, display_name: row.owner_name ?? null, is_bot: false }, { baseline: false });
       seen++;
     }
     next = p.next;
   } while (next && seen < MAX_PAGES);
   // The baseline is done once a pass got to the end; until then later passes continue it, still as baseline.
-  await store.saveScope("confluence", newest, !next);
+  // A pass cut off by the cap resumes where it stopped: the next read starts LATE_WINDOW_MS behind the cursor, so the cursor is put that far ahead (more than MAX_PAGES pages inside the window would never be passed otherwise).
+  const cursor = newest ? newest + (next ? LATE_WINDOW_MS : 0) : since;
+  await store.saveScope("confluence", new Date(cursor).toISOString(), !next);
   return written;
 }
 

@@ -103,8 +103,9 @@ COMMENT ON VIEW src_hubspot.changes IS 'Field changes after the baseline: entity
 COMMENT ON TABLE src_hubspot.users IS 'HubSpot owners (the people records are assigned to) by owner id: name and email.';
 GRANT SELECT ON src_hubspot.contacts, src_hubspot.companies, src_hubspot.deals, src_hubspot.deals_won, src_hubspot.deal_stages, src_hubspot.activities, src_hubspot.changes, src_hubspot.users TO agents_open;`;
 
+/** How long a search or list API may take to show an item: a sync re-reads this far behind its newest item (unchanged rows are no-ops). */
+const LATE_WINDOW_MS = 2 * 3_600_000;
 export const DAY = 86_400_000;
-const OVERLAP_MS = 10 * 60_000;
 /** A pass stops starting new work after this long (shared across the types); the next pass resumes from each type's cursor. */
 export const PASS_BUDGET_MS = 5 * 60_000;
 const REFERENCE_BUDGET_MS = 60_000;
@@ -405,7 +406,7 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
     tieId = state.tieId;
     if (state.doneMs !== undefined && state.doneMs >= Date.parse(newest)) newest = new Date(state.doneMs + 1).toISOString();
   } finally {
-    // The type is baselined only when its search ended without a shortfall; a search that ended has caught up and the next pass starts a little before, for late-indexed bulk edits.
+    // The type is baselined only when its search ended without a shortfall; a search that ended has caught up and the next pass starts LATE_WINDOW_MS before the newest, for late-indexed records.
     const now = o.now ?? Date.now();
     // A pass that ended short of HubSpot's total (retries out, no budget, or a narrower window's smaller total) keeps the cursor at the pass's start so the next pass re-reads the window. An id-less result never makes it short.
     const read = (state.windowRead?.size ?? state.seen.size) + state.dropped;
@@ -418,7 +419,7 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
     }
     // No second search here: a lower count doesn't prove the rows were read, and a request in `finally` could throw before `saveScope`. The cursor is held and the alert keeps tripping until a pass reads the window whole (owner's call).
     const short = state.shortfall || (state.ended && typeof state.total === "number" && read < state.total);
-    const back = state.ended && !tieId && Date.parse(newest) > now - OVERLAP_MS ? new Date(Math.max(Date.parse(newest) - OVERLAP_MS, Date.parse(from))).toISOString() : newest;
+    const back = state.ended && !tieId ? new Date(Math.max(Date.parse(newest) - LATE_WINDOW_MS, Date.parse(from))).toISOString() : newest;
     const start = cursorId ? `${from}#${cursorId}` : from;
     await store.saveScope(scope, short ? start : tieId ? `${newest}#${tieId}` : back, state.ended && !short);
   }

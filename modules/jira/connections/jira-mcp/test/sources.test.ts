@@ -35,7 +35,7 @@ it("src_jira: the first pass is a baseline over the last 30 days, later passes f
   };
   const now = Date.parse("2026-11-11T00:00:00Z");
   await syncJira(store, call, "https://acme.atlassian.net", now);
-  expect(jql[0]).toBe(`updated >= -${30 * 24 * 60 + 5}m ORDER BY updated ASC`);
+  expect(jql[0]).toBe(`updated >= -${30 * 24 * 60 + 120}m ORDER BY updated ASC`);
   expect(writes.find((w) => w.table === "issue")).toMatchObject({ row: { key: "PRJ-1", project: "PRJ", sprint: "Sprint 7", sprint_ids: [7], description: "Details", url: "https://acme.atlassian.net/browse/PRJ-1" }, baseline: true });
   expect(writes.find((w) => w.table === "sprint")).toMatchObject({ row: { sprint_id: 7, board_id: 3, state: "active" }, baseline: true });
   expect(writes.find((w) => w.table === "users")?.row).toMatchObject({ user_id: "a1", email: "ann@x" });
@@ -145,7 +145,7 @@ it("src_jira history: each listed project is read once as baseline rows, resumes
   };
   const now = Date.parse("2026-11-11T00:00:00Z");
   await syncHistory(store, call, "https://acme.atlassian.net", ["AGR", "BAD", "TRM"], 365, now);
-  expect(jql[0]).toBe(`project = "AGR" AND updated >= -${365 * 24 * 60 + 5}m ORDER BY updated ASC`);
+  expect(jql[0]).toBe(`project = "AGR" AND updated >= -${365 * 24 * 60 + 120}m ORDER BY updated ASC`);
   expect(writes.filter((w) => w.table === "issue").map((w) => [w.row.key, w.baseline])).toEqual([["AGR-1", true], ["TRM-1", true]]); // BAD failed, TRM still ran
   expect(scopes.get("history:AGR")?.baselined).toBe(true);
   expect(scopes.get("history:BAD")?.baselined).toBe(false);
@@ -160,4 +160,20 @@ it("src_jira history: each listed project is read once as baseline rows, resumes
   jql.length = 0;
   await syncHistory(store, call, "https://acme.atlassian.net", ["QQQ"], 365, now, 0); // zero budget: stops before starting
   expect(jql).toEqual([]);
+});
+
+it("src_jira: an issue Jira lists late, older than the newest seen but inside the late-item window, is still written", async () => {
+  const { store, writes, scopes } = fakeStore();
+  const issue = (key: string, updated: string) => ({ key, fields: { summary: "s", status: { name: "Open" }, project: { key: "PRJ" }, updated } });
+  let issues = [issue("PRJ-1", "2026-11-10T10:00:00.000+0000")];
+  const jql: string[] = [];
+  const call = async (_tool: string, args: Record<string, any>) => (jql.push(args.jql), { content: [{ type: "text", text: JSON.stringify({ issues: args.fields[0] === "updated" ? [] : issues, isLast: true }) }] });
+  await syncJira(store, call, "https://acme.atlassian.net", Date.parse("2026-11-10T10:30:00Z"));
+  expect(scopes.get("issues")?.cursor).toBe("2026-11-10T10:00:00.000Z");
+  issues = [issue("PRJ-1", "2026-11-10T10:00:00.000+0000"), issue("PRJ-2", "2026-11-10T09:00:00.000+0000")];
+  jql.length = 0;
+  writes.length = 0;
+  await syncJira(store, call, "https://acme.atlassian.net", Date.parse("2026-11-10T11:00:00Z"));
+  expect(jql[0]).toBe("updated >= -180m ORDER BY updated ASC"); // 1 h since the cursor, plus the 2 h window
+  expect(writes.some((w) => w.table === "issue" && w.row.key === "PRJ-2")).toBe(true);
 });
