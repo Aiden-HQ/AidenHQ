@@ -160,6 +160,9 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
   const hostnames = [...new Set([...services.map(([n]) => n), `edge-${app.name}`])];
   const long = services.filter(([, s]) => longRunning(s));
   const once = services.filter(([, s]) => !longRunning(s));
+  // A one-shot pod is rendered only once the app's pod has an address; an untrusted app's volume rule is pod()'s, so run it here too:
+  // the refusal has to land before up() applies the Deployment, not after it has left the app half-deployed.
+  if (app.untrusted && o.appPodIp === undefined && long.length) for (const [n, s] of once) pod([[n, s]], []);
   const out: KubeObject[] = [];
   const tpl = pod(long, [{ ip: "127.0.0.1", hostnames }]);
   if (long.length) out.push({ apiVersion: "apps/v1", kind: "Deployment", metadata: { name: deploymentOf(app), namespace: ns, labels }, spec: { replicas: 1, strategy: { type: "Recreate" }, selector: { matchLabels: { [LABEL.app]: app.name } }, template: { ...tpl, metadata: { ...tpl.metadata, labels: { ...tpl.metadata.labels, [LABEL.serves]: "1" } } } } });
