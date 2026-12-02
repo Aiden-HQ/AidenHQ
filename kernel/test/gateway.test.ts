@@ -394,13 +394,15 @@ async function streamRig(t, settings = {}) {
   writeFileSync(join(dir, "gateway.json"), JSON.stringify(settings));
   const rig = { answers: [], posts: 0, logged: [], bodies: [] };
   const upstream = await serve((req, res) => { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => { rig.posts++; if (b) rig.bodies.push(JSON.parse(b)); rig.answers.shift()(res); }); });
-  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, retryDelaysMs: [0, 0], streamIdleMs: 300, log: (m, f) => rig.logged.push([m, f]) });
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret", gateway_lane_secret: "lane-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, retryDelaysMs: [0, 0], streamIdleMs: 300, log: (m, f) => rig.logged.push([m, f]) });
   const front = await serve((req, res) => gw.handle(req, res));
   t.after(() => { upstream.s.closeAllConnections?.(); upstream.s.close(); front.s.close(); gw.close(); });
   const token = mintToken("job-secret", { kind: "reviewer" });
   // A 30 KB prompt: reserved at about 10,000 input tokens x $1/M = $0.01.
   rig.body = { model: "m", stream: true, input: "x".repeat(30_000) };
   rig.gw = gw;
+  rig.dir = dir;
+  rig.front = front;
   rig.call = async (path = "responses", body = rig.body) => { const r = await fetch(`${front.url}/api/v1/${path}`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) }); return { status: r.status, text: await r.text() }; };
   rig.rows = () => gw.db.prepare("SELECT status, cost_usd, input, output FROM calls ORDER BY rowid").all().map((x) => ({ ...x }));
   rig.fresh = () => { gw.db.exec("DELETE FROM calls"); rig.posts = 0; };
@@ -1019,4 +1021,35 @@ test("gateway: a stop that lands while the request is in flight answers 503 and 
   assert.equal(row.status, "upstream_error");
   assert.ok(row.cost_usd > 0, `not free (${JSON.stringify(row)})`);
   assert.equal(gw.db.prepare("SELECT COUNT(*) AS n FROM calls WHERE run_key = ? AND status = 'reserved'").get(runKey).n, 0, "no hold left for settled() to wait on");
+});
+
+// Temporary (#2415): function_call items whose arguments miss a required field, or differ between the stream's forms, are logged.
+test("gateway: a tool call with empty or disagreeing arguments is written to diag/tool-args.jsonl; a normal one is not", async (t) => {
+  const rig = await streamRig(t);
+  const file = join(rig.dir, "diag", "tool-args.jsonl");
+  const lane = signed("lane-secret", { k: "agent", a: "ag2", c: "Aria" }, Date.now());
+  const tools = [{ type: "function", name: "slack_read_thread", parameters: { type: "object", required: ["channel_id"] } }];
+  const call = (events) => { rig.answers.push(streamed(sse([...opened("gen-t"), ...events, { type: "response.completed", response: { id: "gen-t", model: "m", output: [], usage: { input_tokens: 10, output_tokens: 5, cost: 0.02 } } }]))); return fetch(`${rig.front.url}/api/v1/responses`, { method: "POST", headers: { authorization: `Bearer ${lane}` }, body: JSON.stringify({ ...rig.body, tools }) }).then((r) => r.text()); };
+  const item = (args) => ({ type: "function_call", id: "fc_1", call_id: "call_1", name: "slack_read_thread", arguments: args });
+  const flow = (deltas, done, itemDone) => [
+    { type: "response.output_item.added", output_index: 0, item: item("") },
+    ...deltas.map((delta) => ({ type: "response.function_call_arguments.delta", item_id: "fc_1", output_index: 0, delta })),
+    { type: "response.function_call_arguments.done", item_id: "fc_1", output_index: 0, arguments: done },
+    { type: "response.output_item.done", output_index: 0, item: item(itemDone) },
+  ];
+  const lines = () => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+
+  await call(flow(['{"channel_id":', '"C1"}'], '{"channel_id":"C1"}', '{"channel_id":"C1"}'));
+  assert.equal(lines().length, 0, "a normal call logs nothing");
+
+  await call(flow([], "{}", "{}"));
+  let [first] = lines();
+  assert.deepEqual([first.tool, first.missing, first.agent, first.gen, first.args.done], ["slack_read_thread", ["channel_id"], "ag2", "gen-t", "{}"]);
+  assert.ok(first.events.length >= 3);
+
+  await call(flow(['{"channel_id":"C1"}'], "{}", "{}"));
+  const [, second] = lines();
+  assert.equal(second.disagree, true);
+  assert.equal(second.args.delta, '{"channel_id":"C1"}');
+  assert.equal(lines().length, 2);
 });
