@@ -16,7 +16,7 @@ import { faceKitProblem, type FaceKit } from "../kernel/sdk/src/face-kit.ts";
 import { MAX_CHECK_MIN, ROUTABLE_CONNECTION } from "../services/computer/lib.ts";
 import { OWNER_TOOLS } from "../services/board/src/mcp-tools.ts";
 import { generateCompose, ownEndpoint, ownSecrets, subnetFor, type LocalBuild } from "./compiler/services.ts";
-import { BUILDER_IMAGE } from "../services/computer/builder.ts";
+import { builderOf } from "../services/computer/builder.ts";
 import { capabilityProblems, conflictProblems, danglingBindings } from "./compiler/bindings.ts";
 import { checkCapabilities } from "./compiler/capabilities.ts";
 import { expandUpstreams } from "./compiler/upstream.ts";
@@ -1104,7 +1104,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     }
     for (const schema of Object.values(writers[name] ?? {})) secretOwner[sourceSecret(schema)] = name;
     const raw = all.get(name)!.def;
-    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, ...(all.get(name)!.tier === "local" ? { instance: { dir: instanceDir, builder: BUILDER_IMAGE } } : {}), ...(all.get(name)!.at ? { remote: { ...all.get(name)!.at, builder: BUILDER_IMAGE, inputs: all.get(name)!.inputs } } : {}), remoteMcp: join(productDir, "services/remote-mcp"), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, writes: writers[name], workDir, settings });
+    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, ...(all.get(name)!.tier === "local" ? { instance: { dir: instanceDir, builder: builderOf((k) => process.env[k]) } } : {}), ...(all.get(name)!.at ? { remote: { ...all.get(name)!.at, builder: builderOf((k) => process.env[k]), inputs: all.get(name)!.inputs } } : {}), remoteMcp: join(productDir, "services/remote-mcp"), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, writes: writers[name], workDir, settings });
     serviceShares.push(...gen.shares);
     for (const [k, s] of Object.entries(gen.services) as [string, Obj][]) {
       if (k in (base.services ?? {})) fail(`module ${name}: its service ${k} has a root service's name`);
@@ -1548,7 +1548,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   if (graders.length > 1) fail(`modules ${graders.join(", ")} all request kernel.grader: one grading module at a time`);
   for (const n of graders) if (!(enabledDefs[n]?.checks ?? []).some((c: Obj) => c.at === "task.rubric")) fail(`module ${n}: kernel.grader needs a rubric check (checks: at: task.rubric)`);
   const secretPatterns = Object.fromEntries([...all.values()].flatMap((m) => [m.def.secrets?.provided ?? []].flat().filter((p: Obj) => p?.setup?.pattern).map((p: Obj) => [p.name, p.setup.pattern])));
-  return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, stateFiles, localBuilds: { builder: BUILDER_IMAGE, builds: localBuilds }, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
+  return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, stateFiles, localBuilds: { builder: builderOf((k) => process.env[k]), builds: localBuilds }, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
 }
 
 /** settings.code_review through code review's own parser (config.ts readConfig): the repos it gates (a tier with a mandatory combo),

@@ -9,9 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { generateCompose } from "../../scripts/compiler/services.ts";
-import { BUILDER_IMAGE } from "../../services/computer/builder.ts";
+import { BUILDER_IMAGE, HOSTED_BUILDER, builderOf } from "../../services/computer/builder.ts";
 import { brokerBuild, remoteBuilder } from "../src/kube/cloudbuild.ts";
-import { ensureLocalImages, type Artifact } from "../src/local-images.ts";
+import { ensureLocalImages, ensureUploadedImage, type Artifact } from "../src/local-images.ts";
 
 const PIN = "node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54";
 const DIGEST = `sha256:${"d".repeat(64)}`;
@@ -24,7 +24,7 @@ test("a hosted build goes through the broker, records the pushed digest and neve
   writeFileSync(join(svc, "Dockerfile"), `FROM ${PIN}\nCOPY . /app\n`);
   const git = (...a: string[]) => execFileSync("git", ["-C", inst, ...a], { encoding: "utf8" }).trim();
   git("init", "-q"); git("add", "."); git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "echo");
-  const g = generateCompose("echo", { services: { run: { svc: { build: "./service" } } } }, { root: join(inst, "modules/echo"), instance: { dir: inst, builder: BUILDER_IMAGE } });
+  const g = generateCompose("echo", { services: { run: { svc: { build: "./service" } } } }, { root: join(inst, "modules/echo"), instance: { dir: inst, builder: HOSTED_BUILDER } });
 
   const seen: { method: string; path: string; auth?: string; type?: string; body: Buffer }[] = [];
   const statuses = ["QUEUED", "WORKING", "SUCCESS"];
@@ -50,7 +50,7 @@ test("a hosted build goes through the broker, records the pushed digest and neve
     const nodocker = async () => { throw new Error("docker was called"); };
     const store = join(root, "store");
     const deps = { instanceDir: inst, commit: git("rev-parse", "HEAD"), workDir: join(root, "work"), store, call: nodocker, docker: nodocker, remote };
-    const plan = { builder: BUILDER_IMAGE, builds: g.localBuilds };
+    const plan = { builder: HOSTED_BUILDER, builds: g.localBuilds };
 
     assert.equal((await ensureLocalImages(plan, deps)).built.length, 1);
     const b = g.localBuilds[0]!;
@@ -66,6 +66,22 @@ test("a hosted build goes through the broker, records the pushed digest and neve
     const before = seen.length;
     assert.deepEqual((await ensureLocalImages(plan, deps)).present, [b.tag]);
     assert.equal(seen.length, before);
+    // A release that moves BuildKit's pin names the same hosted builder, so the same tag and record: still nothing built.
+    assert.equal(builderOf((k) => ({ AIDENHQ_RUNTIME: "kubernetes" })[k]), HOSTED_BUILDER);
+    assert.notEqual(builderOf(() => undefined), HOSTED_BUILDER);
+    // An app redeploy or rollback sends the same content again (ensureUploadedImage): the recorded digest answers it.
+    const dir = join(root, "upload");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "Dockerfile"), `FROM ${PIN}\nCOPY . /app\n`);
+    const o = { module: "echo", service: "app-x-web", dir, builder: HOSTED_BUILDER }, up = { ...deps, remote: ((b, c) => (builds++, remote(b, c))) as typeof remote };
+    let builds = 0;
+    statuses.push("SUCCESS", "SUCCESS");
+    const first = await ensureUploadedImage(o, up);
+    assert.equal(await ensureUploadedImage(o, up), first);
+    assert.equal(builds, 1);
+    writeFileSync(join(dir, "x"), "changed");
+    await ensureUploadedImage(o, up);
+    assert.equal(builds, 2);
   } finally { broker.close(); }
 });
 

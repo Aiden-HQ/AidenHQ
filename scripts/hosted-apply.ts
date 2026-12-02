@@ -128,7 +128,7 @@ async function main() {
   console.log(`generation ${n}: instance ${instance.slice(0, 9)}, product ${product.slice(0, 9)}`);
   let objects: KubeObject[] = [];
   try {
-    run("node", ["scripts/compile.ts", "--stage"]);
+    run("node", ["scripts/compile.ts", "--stage"], { AIDENHQ_RUNTIME: "kubernetes" });
   } catch (e) {
     mark(n, { health: "refused", reason: (e as Error).message });
     say("failed");
@@ -136,7 +136,7 @@ async function main() {
     return;
   }
   try {
-    run("node", ["scripts/compile.ts"]);
+    run("node", ["scripts/compile.ts"], { AIDENHQ_RUNTIME: "kubernetes" });
     await sync();
     const built = await buildImages(instance);
     objects = render(YAML.parse(readFileSync(join(repo, "compose.modules.yaml"), "utf8")), {
