@@ -41,27 +41,27 @@ export function TeamsPage() {
               <TableRow className="hover:bg-transparent">
                 <TableHead className="pl-4">Team</TableHead>
                 {shown.map((s) => (
-                  <TableHead key={s} className="text-right">
+                  <TableHead key={s} className="text-right max-sm:px-1 max-sm:whitespace-normal">
                     {STATUS[s].label}
                   </TableHead>
                 ))}
-                <TableHead className="pr-4 text-right">Projects</TableHead>
+                <TableHead className="pr-3 text-right max-sm:px-1 max-sm:whitespace-normal sm:pr-4">Projects</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {teams.map((t) => (
                 <TableRow key={t.team}>
-                  <TableCell className="py-3 pl-4">
+                  <TableCell className="py-3 pl-4 whitespace-normal [overflow-wrap:anywhere]">
                     <Link href={`/?team=${encodeURIComponent(t.team)}`} className="font-medium underline-offset-4 hover:underline">
                       {t.team}
                     </Link>
                   </TableCell>
                   {shown.map((s) => (
-                    <TableCell key={s} className="text-right tabular-nums">
+                    <TableCell key={s} className="text-right tabular-nums max-sm:px-1">
                       {t.count(s).toLocaleString()}
                     </TableCell>
                   ))}
-                  <TableCell className="pr-4 text-right tabular-nums">{t.total.toLocaleString()}</TableCell>
+                  <TableCell className="pr-3 text-right tabular-nums max-sm:pl-1 sm:pr-4">{t.total.toLocaleString()}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
