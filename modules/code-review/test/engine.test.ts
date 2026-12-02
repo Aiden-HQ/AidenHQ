@@ -1278,6 +1278,20 @@ test("a finding from a refused post is still reported by the replacement review,
   assert.deepEqual(w.started[1].previous, [], "the refused post's finding is not presented as already reported");
 });
 
+test("a finding an advisory run posted is kept in the replacement review's list, never re-reported as a ghost", async () => {
+  const w = world({ repos: [{ repo: REPO, on_open: [CODEX, { ...CLAUDE, mandatory: true }], on_push: [MUST_PUSH] }] });
+  await opened(w, 2, sha("2"));
+  // The advisory codex run posts f1; the mandatory claude-code run finds f1 too but its post is refused for good.
+  w.finish(0); await w.tick();
+  const claude = w.engine.runs({ repo: REPO }).find((r) => r.engine === "claude-code").id;
+  w.refusals.set(claude, { state: "refused", why: "not allowed" });
+  w.finish(1); await w.tick(); await w.tick();
+  // Head 3 gets the opening review whole; f1 was shown on GitHub by the advisory post, so it is rechecked, not re-reported.
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
+  assert.deepEqual(w.started.slice(2).map((s) => [s.head, s.full]), [[sha("3"), true]]);
+  assert.deepEqual(w.started[2].previous.map((f) => f.id), ["f1"], "the posted finding stays in the list");
+});
+
 test("a backlog PR's `aiden review` that runs over the whole PR counts as its opening review: no second whole review", async () => {
   const w = gatedWorld();
   w.pr(3, sha("3")); w.pr(5, sha("5"));

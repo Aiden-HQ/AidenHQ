@@ -557,7 +557,9 @@ export function createEngine(d: EngineDeps) {
     // A finding whose every post was refused was never shown on GitHub and can't be answered there: presenting it as already
     // reported would tell the replacement review to leave it out while a full recheck skips it, losing it unseen. It is left
     // out of the list, so the replacement review reports it again.
-    const ghost = new Set(all<{ id: string }>("SELECT f.id FROM findings f JOIN runs x ON x.id = f.run WHERE f.repo = ? AND f.number = ? AND f.outcome IS NULL AND x.mandatory = 1 GROUP BY f.id HAVING MAX(x.posted = 'posted') = 0 AND MAX(x.posted = 'refused') = 1", repo, n).map((f) => f.id));
+    // Any run's post counts, advisory or mandatory: a finding one run posted is on GitHub and must stay in the list, and a run
+    // still posting (pending or retry, or a carried review) may yet show it.
+    const ghost = new Set(all<{ id: string }>("SELECT f.id FROM findings f JOIN runs x ON x.id = f.run WHERE f.repo = ? AND f.number = ? AND f.outcome IS NULL GROUP BY f.id HAVING MAX(COALESCE(x.posted, '') IN ('posted', 'pending', 'retry', 'carried')) = 0 AND MAX(x.posted = 'refused') = 1", repo, n).map((f) => f.id));
     const gating = open.filter((f) => f.gating), other = open.filter((f) => !f.gating && !ghost.has(f.id));
     const size = (v: unknown) => JSON.stringify(v).length;
     const entry = (f: Open, text: number) => ({ id: f.id, severity: f.severity, path: f.path, line: f.line, title: f.title.slice(0, 80), ...(f.gating ? { gating: true } : {}),
