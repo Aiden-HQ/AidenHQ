@@ -848,6 +848,8 @@ describe("the write tools over MCP", () => {
       expect(tool.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
       // The ids read bind the call: the write refuses a thread that gained a message while the call waited, and the kernel answers an identical call within ten minutes with the record it already ran.
       expect((tool.inputSchema.properties as Record<string, unknown>).message_ids).toBeDefined();
+      // A retry after a Gmail failure is a call of its own: the optional discriminator the kernel digest includes.
+      expect((tool.inputSchema.properties as Record<string, unknown>).retry_of).toBeDefined();
       expect((tool.inputSchema.required as string[]).sort()).toEqual(["message_ids", "thread_id"]);
     }
     expect(tools.find((t) => t.name === "gmail_label")!.annotations).toMatchObject({ destructiveHint: false });
