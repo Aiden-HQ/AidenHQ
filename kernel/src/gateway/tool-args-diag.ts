@@ -2,13 +2,14 @@
 // representations, to settle whether the upstream sends empty arguments or Codex misreads them. Removed once the cause is settled.
 import { appendFileSync, mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
+import { redact } from "../memory.ts";
 
 const MAX_FILE = 20 * 1024 * 1024;
 const MAX_REP = 8 * 1024;
 const MAX_EVENTS = 32 * 1024;
 const MAX_ITEMS = 64, MAX_DATA = 256 * 1024, MAX_ACC = 64 * 1024;
 
-type Item = { name: string; delta?: string; done?: string; itemDone?: string; completed?: string; events: string[]; bytes: number };
+type Item = { name: string; delta?: string; done?: string; itemDone?: string; completed?: string; events: string[]; bytes: number; dropped?: boolean };
 type Json = Record<string, unknown>;
 
 /** `required` names of each function tool in a Responses request body (empty map when it has none). */
@@ -26,7 +27,7 @@ export function requiredOf(tools: unknown): Map<string, string[]> | undefined {
 /** Fed the same SSE text the usage tap reads; finish() → the lines to write (one per suspect function_call). */
 export function toolArgsTap(required: Map<string, string[]>) {
   const items = new Map<string, Item>(), byIndex = new Map<number, string>();
-  let tail = "", event: string[] = [], held = 0, dropped = false; // dropped: something was too large to read, so deltas may be incomplete
+  let tail = "", event: string[] = [], held = 0, over = false, succeeded = false; // over: this event was too large to read, so deltas it held are lost
   const get = (id: string | undefined, index: unknown, name?: unknown) => {
     const key = id ?? (typeof index === "number" ? byIndex.get(index) : undefined);
     if (!key) return undefined;
@@ -37,12 +38,18 @@ export function toolArgsTap(required: Map<string, string[]>) {
     return it;
   };
   const keep = (it: Item | undefined, data: string) => { if (it && (it.bytes += data.length) <= MAX_EVENTS) it.events.push(data); };
+  // An event too large to read may have carried deltas for any item that already exists; later items' deltas are unaffected.
+  const dropDeltas = () => { for (const it of items.values()) it.dropped = true; };
   const str = (v: unknown) => (typeof v === "string" ? v : undefined);
   const take = (data: string) => {
-    if (!data.includes("function_call")) return;
     let j: Json;
     try { j = JSON.parse(data) as Json; } catch { return; }
     const type = j.type, item = j.item as Json | undefined;
+    if ((type === "response.completed" || type === "response.incomplete") && !data.includes("function_call")) {
+      if (type === "response.completed") succeeded = true;
+      return;
+    }
+    if (!data.includes("function_call")) return;
     if ((type === "response.output_item.added" || type === "response.output_item.done") && item?.type === "function_call") {
       const it = get(str(item.id) ?? str(item.call_id), j.output_index, item.name);
       keep(it, data);
@@ -50,12 +57,13 @@ export function toolArgsTap(required: Map<string, string[]>) {
     } else if (type === "response.function_call_arguments.delta") {
       const it = get(str(j.item_id), j.output_index);
       keep(it, data);
-      if (it) { it.delta = (it.delta ?? "") + (str(j.delta) ?? ""); if (it.delta.length > MAX_ACC) { it.delta = it.delta.slice(0, MAX_ACC); dropped = true; } }
+      if (it) { it.delta = (it.delta ?? "") + (str(j.delta) ?? ""); if (it.delta.length > MAX_ACC) { it.delta = it.delta.slice(0, MAX_ACC); it.dropped = true; } }
     } else if (type === "response.function_call_arguments.done") {
       const it = get(str(j.item_id), j.output_index, j.name);
       keep(it, data);
       if (it) it.done = str(j.arguments) ?? "";
     } else if (type === "response.completed" || type === "response.incomplete") {
+      if (type === "response.completed") succeeded = true;
       const output = (j.response as Json | undefined)?.output;
       for (const o of Array.isArray(output) ? (output as Json[]) : []) {
         if (o?.type !== "function_call") continue;
@@ -65,8 +73,13 @@ export function toolArgsTap(required: Map<string, string[]>) {
     }
   };
   const field = (l: string) => {
-    if (l.startsWith("data:")) { if ((held += l.length) > MAX_DATA) dropped = true; else event.push(l.slice(5).replace(/^ /, "").replace(/\r$/, "")); return; }
-    if (l.replace(/\r$/, "") === "") { if (event.length) take(event.join("\n")); event = []; held = 0; }
+    if (l.startsWith("data:")) {
+      if (over) return;
+      if ((held += l.length) > MAX_DATA) { over = true; event = []; dropDeltas(); return; }
+      event.push(l.slice(5).replace(/^ /, "").replace(/\r$/, ""));
+      return;
+    }
+    if (l.replace(/\r$/, "") === "") { if (!over && event.length) take(event.join("\n")); event = []; held = 0; over = false; }
   };
   return {
     // Never throws: a diagnostic must not touch forwarding or billing.
@@ -74,7 +87,7 @@ export function toolArgsTap(required: Map<string, string[]>) {
       try {
         const lines = (tail + text).split("\n");
         tail = lines.pop()!;
-        if (tail.length > MAX_DATA) { tail = ""; dropped = true; }
+        if (tail.length > MAX_DATA) { tail = ""; dropDeltas(); }
         for (const l of lines) field(l);
       } catch {}
     },
@@ -83,8 +96,10 @@ export function toolArgsTap(required: Map<string, string[]>) {
       try { field(tail); field(""); tail = ""; } catch {}
       try {
       for (const it of items.values()) {
-        const reps = { delta: dropped ? undefined : it.delta, done: it.done, item_done: it.itemDone, completed: it.completed };
-        if (it.done === undefined && it.itemDone === undefined && it.completed === undefined) continue; // a stream cut mid-call: not a finding
+        // Only a response that reached response.completed is a finished call; one cut earlier is the caller's partial answer,
+        // not evidence of empty arguments.
+        if (!succeeded) continue;
+        const reps = { delta: it.dropped ? undefined : it.delta, done: it.done, item_done: it.itemDone, completed: it.completed };
         const present = Object.values(reps).filter((v): v is string => v !== undefined);
         if (!present.length) continue;
         const parse = (s: string): Json | undefined => { try { const v = JSON.parse(s); return v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : undefined; } catch { return undefined; } };
@@ -95,8 +110,10 @@ export function toolArgsTap(required: Map<string, string[]>) {
         for (const s of present) { const o = parse(s); for (const f of need) if (!o || !Object.hasOwn(o, f)) missing.add(f); }
         const disagree = new Set(present.map(canon)).size > 1;
         if (!missing.size && !disagree) continue;
-        const cut = (s: string | undefined) => (s !== undefined && s.length > MAX_REP ? `${s.slice(0, MAX_REP)}…[cut]` : s);
-        out.push({ tool: it.name, missing: [...missing], disagree, args: { delta: cut(reps.delta), done: cut(reps.done), item_done: cut(reps.item_done), completed: cut(reps.completed) }, events: it.events, events_cut: it.bytes > MAX_EVENTS });
+        // A credential in any form (a delta before a done that dropped it, a raw event) never reaches the file.
+        const cut = (s: string | undefined) => (s === undefined ? s : (s.length > MAX_REP ? `${s.slice(0, MAX_REP)}…[cut]` : s));
+        const rep = (s: string | undefined) => cut(s === undefined ? undefined : redact(s));
+        out.push({ tool: it.name, missing: [...missing], disagree, args: { delta: rep(reps.delta), done: rep(reps.done), item_done: rep(reps.item_done), completed: rep(reps.completed) }, events: it.events.map((e) => redact(e)), events_cut: it.bytes > MAX_EVENTS });
       }
       } catch {}
       return out;

@@ -1037,6 +1037,7 @@ test("gateway: a tool call with empty or disagreeing arguments is written to dia
     { type: "response.function_call_arguments.done", item_id: "fc_1", output_index: 0, arguments: done },
     { type: "response.output_item.done", output_index: 0, item: item(itemDone) },
   ];
+  const post = () => fetch(`${rig.front.url}/api/v1/responses`, { method: "POST", headers: { authorization: `Bearer ${lane}` }, body: JSON.stringify({ ...rig.body, tools }) }).then((r) => r.text());
   const lines = () => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 
   await call(flow(['{"channel_id":', '"C1"}'], '{"channel_id":"C1"}', '{"channel_id":"C1"}'));
@@ -1052,4 +1053,24 @@ test("gateway: a tool call with empty or disagreeing arguments is written to dia
   assert.equal(second.disagree, true);
   assert.equal(second.args.delta, '{"channel_id":"C1"}');
   assert.equal(lines().length, 2);
+
+  // A huge opening event (Codex's echoed instructions) drops no later item's deltas.
+  rig.answers.push(streamed(sse([...opened("gen-big", "x".repeat(300_000)), ...flow(['{"channel_id":"C1"}'], "{}", "{}"), { type: "response.completed", response: { id: "gen-big", model: "m", output: [], usage: { input_tokens: 10, output_tokens: 5, cost: 0.02 } } }])));
+  await post();
+  const [, , third] = lines();
+  assert.equal(third.args.delta, '{"channel_id":"C1"}', "the delta survived an oversized earlier event");
+
+  // A stream cut before completion is not evidence of empty arguments.
+  rig.answers.push(streamed(sse([...opened("gen-cut"), ...flow([], "{}", "{}"), failed("gen-cut", "server_error")])));
+  await post();
+  assert.equal(lines().length, 3, "an aborted stream logs nothing");
+
+  // A credential in a delta (even one the done form drops) is redacted, as are the raw events.
+  const key = "sk-live_abcdefghijklmnopqrstuvwx";
+  rig.answers.push(streamed(sse([...opened("gen-key"), ...flow([`{"channel_id":"${key}"}`], "{}", "{}"), { type: "response.completed", response: { id: "gen-key", model: "m", output: [], usage: { input_tokens: 10, output_tokens: 5, cost: 0.02 } } }])));
+  await post();
+  const [, , , fourth] = lines();
+  assert.equal(fourth.args.delta, '{"channel_id":"[secret]"}');
+  assert.ok(!JSON.stringify(fourth).includes(key), "no representation or event carries the key");
+  assert.equal(lines().length, 4);
 });
