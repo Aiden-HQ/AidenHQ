@@ -28,6 +28,8 @@ import { CONTINUITY_MS, decisionText, pickMember, weightsOf, type Candidate, typ
 export const SELF_TAG = /<!-- aidenhq:job=/;
 /** Marks a "Still running" notice (writes.ts waitOf): informational, so it wakes its agent only when no wait of its own is armed. */
 export const WAIT_NOTICE = "<!-- aidenhq-wait-notice -->";
+/** The notice's own footer: the marker ends the comment (before the sender's tag), so quoted or fenced text never matches. */
+const WAIT_FOOTER = new RegExp(`${WAIT_NOTICE}\\s*(<!-- aidenhq-kernel-notice:\\w+ -->\\s*)?$`);
 const OPEN = "todo,in_progress,in_review";
 const LIVE = "('admitted','running')";
 /** A task unchanged since its comments were last read whole has them read again at least this often anyway. */
@@ -513,7 +515,7 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     const waiting = () => Boolean(q("SELECT 1 FROM wakes WHERE task = ? AND agent = ? AND (state = 'open' OR (state = 'claimed' AND job IS NULL)) AND key LIKE 'wait:%'").get(issue.id, agent));
     for (const c of all) {
       if (c.deletedAt || c.authorAgentId === agent || SELF_TAG.test(c.body ?? "")) continue;
-      if (String(c.body ?? "").includes(WAIT_NOTICE) && waiting()) continue;
+      if (WAIT_FOOTER.test(String(c.body ?? "")) && waiting()) continue;
       if (stillClosed && !ownerWord(c)) continue;
       if (held && ownerWord(c)) continue;
       if (ms(c.createdAt) <= boundary && !(reopenedHere && ownerWord(c) && ms(c.createdAt) > finishedAt)) continue;
