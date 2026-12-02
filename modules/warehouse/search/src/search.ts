@@ -38,6 +38,8 @@ const TSV = (a: string, b: string, c: string) => `setweight(to_tsvector('simple'
 
 // A model OpenRouter serves under ZDR for this account (every call carries provider.zdr): the Google endpoints stopped qualifying 2026-12-01 and every call answered 404. The threshold sits above the highest cosine twelve off-topic queries reached (0.24) over this model's task documents.
 export const SEARCH_MODEL = "openai/text-embedding-3-large";
+/** The fixed text every health check embeds: always valid input, so failing it means the model is down, not the input. */
+export const EMBED_PROBE = "task search embedding health probe";
 export const SEARCH_THRESHOLD = 0.3;
 const QUIET_MS = 20_000;
 /** Rebuilds in flight at once: 8 reaches the whole corpus (~11k tasks) in about an hour at 2-3 s a task. */
@@ -58,6 +60,8 @@ const EDITS_MS = 15_000;
 /** Passes with rebuilds are recorded at most this often; an idle service still reports one every HEARTBEAT_MS, so the source never reads as stale. */
 const PASS_MS = 60_000;
 const HEARTBEAT_MS = 10 * 60_000;
+/** How long a successful probe counts: shorter than PASS_MS, so a model that dies after a good call is re-probed within a pass or two. */
+const PROBE_UP_MS = 10_000;
 
 export type Models = {
   model: string; threshold: number;
@@ -210,11 +214,25 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
     tx(() => { for (const r of ids) markIn(r.task_id, 0, true); setMeta("embeddings", "1"); });
   }
 
-  /** The latest rebuild embedding's failure, cleared by the next success: what the sources' health reports (a query's own failure answers keyword hits and says so, `semantic: false`). */
-  let embedError: string | null = null, recordedAt = 0, embedTried = 0, embedFailed = 0;
+  /**
+   * The model's failure, cleared by the next success: what the sources' health reports. A rejected input (a task or a query
+   * the provider refuses) is not a model outage, so a failure is recorded as the model's only when a fixed, always-valid
+   * probe text fails too: a model that still embeds the probe works for everything else. A failed query answers keyword
+   * hits and says so (`semantic: false`) while its failure feeds the same signal.
+   */
+  let embedError: string | null = null, recordedAt = 0, probeAt = 0, probeUp = false, probing: Promise<boolean> | undefined;
+  /** Whether the model still embeds EMBED_PROBE: one call while a probe is in flight; a failure is kept for PASS_MS (an outage is not re-probed per rejected input), a success for PROBE_UP_MS so a model that dies right after a good call is still caught. */
+  const modelUp = (m: Models): Promise<boolean> => {
+    if (probing) return probing;
+    if (now() - probeAt < (probeUp ? PROBE_UP_MS : PASS_MS)) return Promise.resolve(probeUp);
+    return (probing = m.embed([EMBED_PROBE], 30_000).then(() => true, () => false).then((up) => { probeUp = up; probeAt = now(); probing = undefined; if (up) embedError = null; return up; }));
+  };
+  /** An embedding call failed: record it as the model's failure only when the model fails the probe too. Never throws. */
+  const noteEmbedFailure = (m: Models, e: Error) => void modelUp(m)
+    .then((up) => { if (!up) embedError = String(e?.message ?? e).slice(0, 300); })
+    .catch(() => undefined);
   async function embedRow(m: Models, text: string): Promise<number[]> {
-    embedTried++;
-    try { const v = (await m.embed([text], 30_000))[0]!; embedError = null; return v; } catch (e) { embedFailed++; embedError = String((e as Error).message).slice(0, 300); throw e; }
+    try { const v = (await m.embed([text], 30_000))[0]!; embedError = null; probeUp = true; probeAt = now(); return v; } catch (e) { await noteEmbedFailure(m, e as Error); throw e; }
   }
 
   let working = false, polling = false, unready = "";
@@ -245,7 +263,6 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
       const flying = new Set<string>();
       const active = new Set<Promise<void>>();
       let done = 0, tried = 0, retried = 0;
-      embedTried = embedFailed = 0;
       if (!embeddings()) embedError = null;
       const run = async ({ task, gen, tries }: { task: string; gen: number; tries: number }) => {
         const r = await rebuild(task, gen).catch((e: Error) => (log("search rebuild failed", { task, err: String(e.message).slice(0, 200) }), "retry" as const));
@@ -267,8 +284,9 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
       await Promise.all(active);
       if (record && now() - recordedAt >= (tried ? PASS_MS : HEARTBEAT_MS)) {
         recordedAt = now();
-        // Failed: the embedding model, as rows retry past their first backoffs (a pass whose every embedding failed; an idle pass sees it between the backed-off retries); or a pass in which several rebuilds all failed. One failing task never fails a pass.
-        const embedding = embedError && (embedTried ? embedFailed === embedTried : Boolean(db.prepare("SELECT 1 FROM search_dirty WHERE tries >= 3 LIMIT 1").get()));
+        // Failed: the embedding model, as the probe (on a rebuild's or a query's failure, or an idle pass between them) still fails; or a pass whose several rebuilds all failed. One rejected input never fails a pass.
+        const m = models();
+        const embedding = embedError !== null && !(await modelUp(m));
         const error = embedding ? `the embedding model fails: ${embedError}` : tried >= 3 && retried === tried ? `every one of ${tried} rebuilds failed` : null;
         await record({ rows: done, error }).catch((e: Error) => log("search pass not recorded", { err: String(e.message).slice(0, 200) }));
       }
@@ -326,7 +344,8 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
     const m = models();
     // A later page keeps its first page's mode (`keyword`: keyword only), so a cursor never skips meaning hits: a later page whose embedding fails is refused (the board asks again). Without an embedding model every page is keyword only and none is refused.
     const emb = embeddings();
-    const v = o.keyword || !emb ? null : await m.embed([q.slice(0, 2000)], QUERY_EMBED_MS).then((x) => x[0]!, (e: Error) => (log("search query embed failed", { err: String(e.message).slice(0, 200) }), null));
+    // A query's failure feeds the same health signal as a rebuild's: a dead model is reported even when only queries use it, while a query the provider rejects alone is not an outage.
+    const v = o.keyword || !emb ? null : await m.embed([q.slice(0, 2000)], QUERY_EMBED_MS).then((x) => (embedError = null, x[0]!), (e: Error) => (log("search query embed failed", { err: String(e.message).slice(0, 200) }), void noteEmbedFailure(m, e), null));
     if (o.after && !o.keyword && emb && !v) throw Object.assign(new Error("meaning search failed on a later page; ask again"), { status: 503 });
     const rows = (await s.query(`WITH q AS (
         SELECT (SELECT string_agg(phrase, ' & ' ORDER BY ord)::tsquery FROM (

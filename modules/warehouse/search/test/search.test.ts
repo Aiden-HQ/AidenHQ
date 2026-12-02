@@ -86,6 +86,33 @@ test("a failing embedding model is recorded as a failed pass, and a working one 
   assert.deepEqual(passes.at(-1), { rows: 1, error: null });
 });
 
+test("one task the provider rejects is not a model outage: the probe still embeds, so no failed pass", async () => {
+  const issues = new Map([["t-02", issue("t-02", "Kernel scheduler drains on restart")], ["t-03", issue("t-03", "Warehouse backups")]]);
+  const passes: { rows: number; error: string | null }[] = [];
+  // Only t-02's document is refused (too long, a bad character): the model works for everything else.
+  const { search, drain } = await setup({ issues, failEmbed: (texts) => texts[0]!.includes("Kernel scheduler"), record: async (p) => void passes.push(p) });
+  search.mark("t-02");
+  search.mark("t-03");
+  await drain();
+  assert.ok(passes.length > 0 && passes.every((p) => p.error === null), "no failed pass for one bad item");
+  assert.equal(search.pending(), 1, "the rejected task is still retried");
+});
+
+test("a model that dies with nothing to rebuild is reported from a query's failure, which still answers keyword hits", async () => {
+  const issues = new Map([["t-05", issue("t-05", "Code-review lenses")]]);
+  const passes: { rows: number; error: string | null }[] = [];
+  let down = false;
+  const { search, drain, advance } = await setup({ issues, failEmbed: () => down, record: async (p) => void passes.push(p) });
+  search.mark("t-05");
+  await drain();
+  down = true;
+  const r = await search.search("lenses review");
+  assert.deepEqual({ semantic: r.semantic, hits: r.hits.map((h) => h.identifier) }, { semantic: false, hits: ["WOR-05"] });
+  advance(3600_000);
+  await drain();
+  assert.match(passes.at(-1)!.error ?? "", /the embedding model fails: upstream down/, "a query-only outage reaches the health signal");
+});
+
 test("deletion needs a complete listing and a 404; a late write can't bring a tombstone back", async () => {
   const issues = new Map([["t-03", issue("t-03", "Warehouse backups")], ["t-04", issue("t-04", "Review the board")]]);
   let failing = false;
