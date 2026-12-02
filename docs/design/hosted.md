@@ -126,7 +126,8 @@ in and out except DNS, then allows compose's edges back (`templates/ciliumnetwor
   in its render either: that render pod carries `aidenhq.ai/render-no-internet`, which the public-Internet policy leaves out;
   likewise every pod of such an app (its Deployment and one-shot Jobs) carries `aidenhq.ai/app-no-internet: "1"`; a platform that
   disables the chart's policies (`networkPolicies.enabled: false`) and supplies its own must deny public egress to pods with
-  that label, as it must for `aidenhq.ai/render-no-internet`;
+  that label, as it must for `aidenhq.ai/render-no-internet`. Pods already running from an earlier release lack the label until
+  their app is redeployed at a new commit (a restart doesn't relabel): redeploy them before relying on the selector;
 - services reach pods here and the public Internet; the kernel and apps-mcp also the Kubernetes API, the kernel the
   platform's build broker (`builds.brokerNamespace`, the port in `builds.brokerUrl`).
 
