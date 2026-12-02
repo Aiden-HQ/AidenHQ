@@ -380,6 +380,7 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
   const table = isActivity ? ACTIVITY : kind === "contacts" ? CONTACT : kind === "companies" ? COMPANY : DEAL;
   const build = (r: CrmRecord) => (isActivity ? activityRow(kind, r) : kind === "contacts" ? contactRow(r) : kind === "companies" ? companyRow(r) : dealRow(r));
   await store.migrate(DDL);
+  const now = o.now ?? Date.now(); // before the first search: time spent paging doesn't shorten the late-item window
   let written = 0, skipped = 0;
   const st = await store.scope(scope);
   const baseline = !st.baselined;
@@ -407,7 +408,6 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
     if (state.doneMs !== undefined && state.doneMs >= Date.parse(newest)) newest = new Date(state.doneMs + 1).toISOString();
   } finally {
     // The type is baselined only when its search ended without a shortfall; a search that ended has caught up and the next pass starts LATE_WINDOW_MS before now, for late-indexed records.
-    const now = o.now ?? Date.now();
     // A pass that ended short of HubSpot's total (retries out, no budget, or a narrower window's smaller total) keeps the cursor at the pass's start so the next pass re-reads the window. An id-less result never makes it short.
     const read = (state.windowRead?.size ?? state.seen.size) + state.dropped;
     // A resumed pass compares the newer range it read against that range's own first total.
