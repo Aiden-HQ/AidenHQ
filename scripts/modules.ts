@@ -2240,7 +2240,7 @@ export function skillEntries(name: string, root: string, check = true): { id: st
   });
 }
 /** Skills an earlier release dropped with no successor: a saved override naming one is dropped, never failing an upgrade. */
-const RETIRED_SKILLS = new Set(["chief-of-staff.ideas"]);
+const RETIRED_SKILLS = new Set(["chief-of-staff.ideas", "agent-builder.hiring"]);
 
 /** An agent's skills: (its `skills:` ∪ override.add) − override.remove, sorted; `catalog` maps every available module's skill id to whether its module is enabled. A skill of a disabled module is dropped; an unknown id fails; a retired one in an override is dropped with `warn`. */
 export function effectiveSkills(key: string, def: Obj, override: Obj | undefined, catalog: Record<string, boolean>, warn: (msg: string) => void = () => {}): string[] {
