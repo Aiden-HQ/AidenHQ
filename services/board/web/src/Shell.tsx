@@ -135,6 +135,7 @@ export function TopNav({ view, needs, working, onNav, spend, settingsAlert, onPa
       </button>
       <a className={`tn-icon tn-settings${view === "settings" ? " on" : ""}`} href="#/settings" onClick={(e) => (e.preventDefault(), onNav("settings"))} aria-current={view === "settings" ? "page" : undefined} title="Settings: your profile, agents, connections and the server" aria-label="Settings">
         <Icon name="settings" />
+        <span className="tn-settings-label">Settings</span>
         {settingsAlert && <span className="tn-dot" title="A connection needs you" />}
       </a>
     </header>
