@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { usageTap } from "../src/gateway/lib.ts";
-import { marksCache } from "../../modules/models-openrouter/src/adapter.ts";
+import { classifyError, marksCache } from "../../modules/models-openrouter/src/adapter.ts";
 import { gateway } from "./gateway-rig.ts";
 import { createGateway } from "../src/gateway/lib.ts";
 import { ProviderError, type ProviderState } from "../sdk/src/provider.ts";
@@ -394,7 +394,7 @@ async function streamRig(t, settings = {}) {
   writeFileSync(join(dir, "gateway.json"), JSON.stringify(settings));
   const rig = { answers: [], posts: 0, logged: [], bodies: [] };
   const upstream = await serve((req, res) => { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => { rig.posts++; if (b) rig.bodies.push(JSON.parse(b)); rig.answers.shift()(res); }); });
-  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret", gateway_lane_secret: "lane-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, retryDelaysMs: [0, 0], streamIdleMs: 300, log: (m, f) => rig.logged.push([m, f]) });
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret", gateway_lane_secret: "lane-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, retryDelaysMs: [0, 0], inBandRetry: { baseMs: 0, capMs: 0, max: 2 }, streamIdleMs: 300, log: (m, f) => rig.logged.push([m, f]) });
   const front = await serve((req, res) => gw.handle(req, res));
   t.after(() => { upstream.s.closeAllConnections?.(); upstream.s.close(); front.s.close(); gw.close(); });
   const token = mintToken("job-secret", { kind: "reviewer" });
@@ -479,12 +479,19 @@ test("gateway: an answer that failed before any output is re-run once when its e
   assert.deepEqual(rig.rows().map((x) => [x.status, x.cost_usd]), [["ok", 0.02], ["stream_error", 0]]);
   assert.equal(rig.logged.find(([m]) => m === "upstream retry")[1].stream_error, "rate_limit_exceeded");
 
-  // Only once: a second failure goes to the caller as it came (Codex retries on its own).
+  // An in-band rate limit starts no shared cooldown and is re-run again: two failures then a completed answer reaches the caller.
   rig.fresh();
   rig.answers = [streamed(sse([...opened("gen-y"), failed("gen-y", "rate_limit_exceeded")])), streamed(sse([...opened("gen-z"), failed("gen-z", "rate_limit_exceeded")])), streamed(completed)];
-  assert.match((await rig.call()).text, /gen-z[\s\S]*response\.failed/);
-  assert.equal(rig.posts, 2);
-  assert.deepEqual(rig.rows().map((x) => x.status), ["stream_error", "stream_error"]);
+  assert.match((await rig.call()).text, /response\.completed/);
+  assert.equal(rig.posts, 3);
+  assert.deepEqual(rig.rows().map((x) => x.status).sort(), ["ok", "stream_error", "stream_error"]);
+  assert.equal(rig.gw.db.prepare("SELECT COUNT(*) AS n FROM model_cooldown").get().n, 0, "an in-band rate limit leaves no model cooldown");
+
+  // Bounded: failures past the ladder go to the caller as they came (Codex retries on its own).
+  rig.fresh();
+  rig.answers = Array.from({ length: 6 }, (_, i) => streamed(sse([...opened(`gen-f${i}`), failed(`gen-f${i}`, "rate_limit_exceeded")])));
+  assert.match((await rig.call()).text, /response\.failed/);
+  assert.equal(rig.posts, 3);
 
   // A Responses `error` event, its code at the top: read as transient too.
   rig.fresh();
@@ -589,6 +596,17 @@ test("usage tap: an echoed finish_reason is no finish, and completed usage outli
   counted.done();
   // "abc", one "explain", both in one delta (once), a summary, a refusal, and both legacy reasoning fields in one delta (8, not 6)
   assert.equal(counted.streamed(), 3 + 7 + 7 + 5 + 8 + 8);
+});
+
+test("openrouter classify: a top-level streaming error event's own code and message are read, not only a nested error", () => {
+  // The in-band event the gateway passes straight to classify (HTTP 200, the error at the top): a spent key pauses.
+  assert.equal(classifyError(200, JSON.stringify({ type: "error", code: 402, message: "Insufficient credits" }))?.kind, "quota");
+  // Without a message, the event's own 402 still names quota.
+  assert.equal(classifyError(200, JSON.stringify({ type: "error", code: 402 }))?.kind, "quota");
+  // A one-request 402 is a passing error, as for a nested error.
+  assert.equal(classifyError(200, JSON.stringify({ type: "error", code: 402, message: "requires more credits, or fewer max_tokens" })), undefined);
+  // An ordinary top-level error event is not a quota.
+  assert.equal(classifyError(200, JSON.stringify({ type: "error", code: 500, message: "server_error" })), undefined);
 });
 
 test("usage tap: a JSON answer without an id (an embedding) still counts its usage, under the call's own key", () => {
@@ -707,6 +725,88 @@ test("gateway: quota: one notice, no retry; the provider pauses and later calls 
   assert.deepEqual(rig.gw.db.prepare("SELECT cost_usd, status FROM calls").all().map((r) => ({ ...r })), [{ cost_usd: 0, status: "upstream_429" }]);
   rig.gw.unpause();
   assert.equal(JSON.parse(readFileSync(rig.stateFile, "utf8")).paused, undefined);
+});
+
+test("gateway: a key out of credit: one notice, the provider pauses, nothing more goes up; a one-request 402 never pauses", async (t) => {
+  let hits = 0, body: unknown = { error: { code: 402, message: "Insufficient credits. Add more using https://openrouter.ai/credits" } };
+  const upstream = await serve(async (req, res) => {
+    await read(req); hits++;
+    if (body) return json(res, 402, body);
+    res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ id: "gen-1", model: "m", choices: [], usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0.001 } }));
+  });
+  const dir = mkdtempSync(join(tmpdir(), "gw-"));
+  writeFileSync(join(dir, "grants.json"), "{}");
+  writeFileSync(join(dir, "gateway.json"), "{}");
+  const told: string[] = [];
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, retryDelaysMs: [0, 0], notifyOwner: (x) => void told.push(x) });
+  const front = await serve((req, res) => gw.handle(req, res));
+  t.after(() => { upstream.s.close(); front.s.close(); gw.close(); });
+  const token = mintToken("job-secret", { kind: "check", component: "review:run9" });
+  const call = () => fetch(`${front.url}/api/v1/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ model: "m", messages: [] }) });
+  const state = () => { try { return JSON.parse(readFileSync(join(dir, "provider.json"), "utf8")).paused; } catch { return undefined; } };
+
+  // One request asked for more than the credit left buys: that call fails alone, nothing pauses.
+  body = { error: { code: 402, message: "This request requires more credits, or fewer max_tokens. You requested up to 64000 tokens, but can only afford 120" } };
+  assert.equal((await call()).status, 402);
+  assert.equal(state(), undefined);
+  assert.deepEqual(told, []);
+
+  // The key itself is spent: a burst makes one upstream call, one notice, one pause; the rest never go up.
+  body = { error: { code: 402, message: "Insufficient credits. Add more using https://openrouter.ai/credits" } };
+  hits = 0;
+  for (let i = 0; i < 5; i++) { const r = await call(); assert.equal(r.status, 429); assert.equal((await r.json()).error.type, "quota"); }
+  assert.equal(hits, 1);
+  assert.equal(told.length, 1);
+  assert.match(told[0]!, /Model spend limit reached[\s\S]*Add credit/);
+  assert.equal(state().kind, "quota");
+  assert.equal((await (await fetch(`${front.url}/api/v1/provider`, { headers: { authorization: `Bearer ${token}` } })).json()).state, "quota");
+
+  // Credit is back: once the pause clears (the probe does it) calls go up again, with no new notice.
+  body = undefined;
+  gw.unpause();
+  assert.equal((await call()).status, 200);
+  assert.equal(told.length, 1);
+});
+
+test("gateway: a rate limit caps only that model's calls in flight; a caller queues, successes lift the cap, other models never wait", async (t) => {
+  let hits = 0, limitNext = false, open = false;
+  const held: (() => void)[] = [];
+  const upstream = await serve(async (req, res) => {
+    const b = await read(req); hits++;
+    const ok = () => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ id: `gen-${hits}`, model: b.model, choices: [], usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0.001 } })); };
+    if (b.model === "breaks" || open) return ok();
+    if (limitNext) { limitNext = false; res.writeHead(429, { "content-type": "application/json" }); return void res.end(JSON.stringify({ error: { code: "rate_limit_exceeded", message: "slow" } })); }
+    held.push(ok);
+  });
+  const dir = mkdtempSync(join(tmpdir(), "gw-"));
+  writeFileSync(join(dir, "grants.json"), "{}");
+  writeFileSync(join(dir, "gateway.json"), "{}");
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, retryDelaysMs: [0, 0], inBandRetry: { baseMs: 50, capMs: 50, max: 2 }, cooldownMs: [0, 0] });
+  const front = await serve((req, res) => gw.handle(req, res));
+  t.after(() => { open = true; held.splice(0).forEach((f) => f()); upstream.s.closeAllConnections?.(); upstream.s.close(); front.s.close(); gw.close(); });
+  const token = mintToken("job-secret", { kind: "check", component: "review:run7" });
+  const call = (model: string) => fetch(`${front.url}/api/v1/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ model, messages: [] }) }).then((r) => r.status);
+  const until = async (f: () => boolean) => { for (let i = 0; i < 300 && !f(); i++) await new Promise((r) => setTimeout(r, 10)); assert.ok(f()); };
+
+  // Uncapped: five calls to one model are all in flight at once (the fifth is rate limited).
+  const first = [call("m"), call("m"), call("m"), call("m")];
+  await until(() => held.length === 4);
+  limitNext = true;
+  first.push(call("m"));
+  await until(() => hits === 5);
+  // Capped at half of the five in flight (the floor, 2): a sixth call queues and sends nothing, a call to another model goes through.
+  const hitsBefore = hits;
+  const queued = call("m");
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(hits, hitsBefore, "the queued call is not sent");
+  assert.equal(await call("breaks"), 200, "another model never waits");
+  // A retry gives its slot back while it backs off and takes one again before going up: it does not add a sixth call while the
+  // four held calls fill the reduced lane either.
+  assert.equal(hits, hitsBefore + 1, "the rate-limited call's retry waited for a slot, like the sixth call");
+  // Successes give slots back; at the level the cap was set from it is lifted and the waiting calls go up.
+  open = true;
+  held.splice(0).forEach((f) => f());
+  assert.deepEqual(await Promise.all([...first, queued]), [200, 200, 200, 200, 200, 200]);
 });
 
 test("gateway: plan routes refused: a route the plan doesn't serve is 400 unsupported and nothing goes up", async (t) => {

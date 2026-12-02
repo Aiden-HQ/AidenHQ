@@ -29,17 +29,17 @@ describe("watch", () => {
     expect(notify.mock.calls).toEqual([]);
   });
 
-  it("a 402 failure alerts once an hour", async () => {
+  it("a rejected key alerts once an hour", async () => {
     const store = openStore(":memory:");
     const notify = vi.fn(async (_text: string, _kind: "alert" | "done") => true);
-    let recent = [job("failed", -1, "402 Payment Required: insufficient credits")];
+    let recent = [job("failed", -1, "401 Incorrect API key provided")];
     const work = async () => ({ recent });
     await tick({ work, api, notify, store, now: NOW });
     await tick({ work, api, notify, store, now: NOW + 5 * 60_000 });
     expect(notify.mock.calls).toEqual([
-      ["⚠️ Agents are failing: out of OpenRouter credits (402) (1 failed jobs, e.g. Fleet Engineer/WOR-9)", "alert"],
+      ["⚠️ Agents are failing: API key rejected (401) (1 failed jobs, e.g. Fleet Engineer/WOR-9)", "alert"],
     ]);
-    recent = [job("failed", 60, "402 Payment Required: insufficient credits")];
+    recent = [job("failed", 60, "401 Incorrect API key provided")];
     await tick({ work, api, notify, store, now: NOW + 61 * 60_000 });
     expect(notify).toHaveBeenCalledTimes(2);
   });

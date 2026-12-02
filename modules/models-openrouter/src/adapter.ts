@@ -1,7 +1,8 @@
 // OpenRouter as the gateway's provider (kernel/src/gateway/providers.ts Adapter): every route, priced from OpenRouter's own
 // models list (prices.ts), zero data retention forced on every call, an Anthropic model's cache breakpoint, and a cut-off
-// call's true-up from OpenRouter's record of its generation. Its errors keep the gateway's own retry and cooldown (classify
-// names none), so an OpenRouter install is never paused.
+// call's true-up from OpenRouter's record of its generation. A key out of credit or at its own limit is `quota` (the gateway
+// pauses model calls and tells the owner once; the probe lifts the pause when calls succeed again); any other error keeps the
+// gateway's own retry and cooldown (classify names none).
 import type { Adapter, AdapterDeps } from "../../../kernel/src/gateway/providers.ts";
 import { ProviderError, type Picks, type Route } from "../../../kernel/sdk/src/provider.ts";
 import { createPrices } from "./prices.ts";
@@ -33,6 +34,31 @@ export const marksCache = (body: unknown): boolean => {
   }
   return false;
 };
+
+// A 402 that is about one request, not the key: it asks for more output than the remaining credit buys, and a smaller one goes through.
+const ONE_REQUEST = /requires more credits|fewer max_tokens|can only afford/i;
+// The key's own words for being spent (OpenRouter answers a key limit 402 or 403 depending on the limit).
+const KEY_SPENT = /insufficient credits|key limit exceeded|credit limit|out of credits/i;
+
+/** An OpenRouter refusal (an HTTP answer's body, or an in-band error event's data) → `quota` when the key has no credit or limit left, else nothing (a passing error). Only the error's own fields are read. */
+export function classifyError(status: number, text: string): ProviderError | undefined {
+  type Fields = { message?: unknown; reset_at?: unknown; metadata?: { limit_source?: unknown }; code?: unknown };
+  let e: Fields = {};
+  try {
+    const j = JSON.parse(text) as { error?: Fields; response?: { error?: Fields }; type?: string } & Fields;
+    // An in-band error event may carry its fields at the top (a Responses `{"type":"error","code":402,...}`) rather than nested.
+    const event = j.type === "error" ? j : undefined;
+    e = (j.error && typeof j.error === "object" ? j.error : j.response?.error) ?? event ?? {};
+  } catch {}
+  // The code an error event carries says as much as an HTTP answer's: an event's own 402 counts even with no nested error.
+  const code = Number(e.code);
+  const status2 = Number.isFinite(code) && code >= 400 ? code : status;
+  const said = typeof e.message === "string" ? e.message.trim() : "";
+  // A passing 402: one request asked for more than the credit left buys, or in-flight budget is briefly held (the key is not spent).
+  if (ONE_REQUEST.test(said) || e.metadata?.limit_source === "openrouter_in_flight_budget") return undefined;
+  if (status2 !== 402 && !KEY_SPENT.test(said)) return undefined;
+  return new ProviderError("quota", said.slice(0, 300) || "the key has no credit left", typeof e.reset_at === "string" ? { resetAt: e.reset_at } : {});
+}
 
 export function createAdapter(deps: Pick<AdapterDeps, "secret" | "log" | "now" | "env">, o: { upstream?: string; modelsUrl?: string; embeddingModelsUrl?: string; priceRetryMs?: number[] } = {}): Adapter {
   const upstream = o.upstream ?? deps.env("AIDENHQ_GATEWAY_UPSTREAM", UPSTREAM);
@@ -67,7 +93,7 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "log" | "now" |
         ? { "x-session-id": `aidenhq:${affinity}`.slice(0, 256) } : {};
       return post(route, b, signal, { ...headers, ...sticky });
     },
-    classify: () => undefined,
+    classify: classifyError,
     async probe(model) {
       try {
         const r = await post("responses", { model, input: "Say OK.", max_output_tokens: 16, provider: { zdr: true } }, AbortSignal.timeout(30_000));

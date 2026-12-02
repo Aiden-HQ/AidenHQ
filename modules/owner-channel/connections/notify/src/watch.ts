@@ -1,4 +1,4 @@
-// Plain-code watcher (no LLM, never posts comments): tells the owner when agents' kernel jobs fail for a known cause (out of OpenRouter credits, API key rejected: one failure is enough, once an hour per cause). Agents that keep failing otherwise are the Fleet Steward's incidents. Jobs come from the kernel's job ledger (GET /v1/work, role kernel.work-read); app incidents and host resources are the monitoring module's alerts.
+// Plain-code watcher (no LLM, never posts comments): tells the owner when agents' kernel jobs fail for a known cause (API key rejected: one failure is enough, once an hour per cause). Agents that keep failing otherwise are the Fleet Steward's incidents. Jobs come from the kernel's job ledger (GET /v1/work, role kernel.work-read); app incidents and host resources are the monitoring module's alerts.
 import type { Store } from "./store.js";
 
 export interface Job { agent: string; task: string; state: string; ended_at: string | null; error?: string | null }
@@ -14,10 +14,9 @@ export interface WatchDeps {
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const FAILED = ["failed", "timeout", "lost"];
-const CREDITS = /insufficient credits|payment required|out of credits/i; // the gateway's words, not a bare 402 or "quota" in a job's last line
 // The model key's own refusal only, in OpenRouter's words: a tool's 401 or "authentication failed" in a job's last line is not it.
 const AUTH = /invalid api key|incorrect api key|no auth credentials found/i;
-const causeOf = (error: unknown): string => (CREDITS.test(String(error ?? "")) ? "out of OpenRouter credits (402)" : AUTH.test(String(error ?? "")) ? "API key rejected (401)" : "");
+const causeOf = (error: unknown): string => (AUTH.test(String(error ?? "")) ? "API key rejected (401)" : ""); // a key out of credit is the gateway's own pause and notice
 const t = (s: unknown): number => Date.parse(String(s ?? "")) || 0;
 
 export async function tick(d: WatchDeps): Promise<void> {

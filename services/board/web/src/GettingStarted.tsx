@@ -146,7 +146,7 @@ function ModelItem({ gs }: { gs: GetStartedView }) {
   return (
     <>
       <p className="gs-text">Aiden and your team think with an AI model. Pick where it comes from: your plan or a key. Nothing else here waits on it.</p>
-      {gs.model.state !== "ready" && <p className="gs-text gs-warn">{gs.model.state === "quota" ? "Your plan's usage limit is reached." : "The sign-in expired or was revoked."}</p>}
+      {gs.model.state !== "ready" && <p className="gs-text gs-warn">{gs.model.state === "quota" ? "Your model usage or credit limit is reached." : "The sign-in expired or was revoked."}</p>}
       <div className="gs-actions">
         {admin.url ? <LinkButton variant="primary" href={`${admin.url}/setup/model`}>Connect a model</LinkButton> : <LinkButton variant="primary" href="#/settings/model">Connect a model</LinkButton>}
       </div>
