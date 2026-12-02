@@ -95,8 +95,8 @@ export function LineageStrip({ data, refId, title, agent, crew, prefix, href, on
   const toggleRow = (id: string) => setUnfolded((u) => (u.has(id) ? new Set([...u].filter((x) => x !== id)) : new Set([...u, id])));
 
   const line = (r: LineageRow, grand: boolean) => (
-    <tr key={r.identifier} className={`${grand ? "lin-g" : ""}${r.approvals.length ? " lin-appr" : ""}`}>
-      <td>
+    <tr role="row" key={r.identifier} className={`${grand ? "lin-g" : ""}${r.approvals.length ? " lin-appr" : ""}`}>
+      <td role="cell">
         {!grand && (
           <button className="lin-fold" aria-label={unfolded.has(r.identifier) ? "Fold sub-tasks" : "Show sub-tasks"} style={r.children.length ? undefined : { visibility: "hidden" }} onClick={() => toggleRow(r.identifier)}>
             {unfolded.has(r.identifier) ? "−" : "+"}
@@ -107,22 +107,22 @@ export function LineageStrip({ data, refId, title, agent, crew, prefix, href, on
           {r.agent}
         </span>
       </td>
-      <td className="lin-task">
+      <td role="cell" className="lin-task">
         <a href={href(r.identifier)} title={`${r.identifier}: ${r.title}`}>
           {r.title}
         </a>
       </td>
-      <td className="lin-model">{r.model ?? "—"}</td>
-      <td className="lin-state">
+      <td role="cell" className="lin-model">{r.model ?? "—"}</td>
+      <td role="cell" className="lin-state">
         <TaskState state={r.state} />
       </td>
-      <td className={`lin-latest${r.state?.reason === "failed" ? " bad" : ""}`} title={r.latest?.text}>
+      <td role="cell" className={`lin-latest${r.state?.reason === "failed" ? " bad" : ""}`} title={r.latest?.text}>
         {r.latest?.text ?? ""}
       </td>
-      <td className="r">{tokens(r.tokens)}</td>
-      <td className="r">{usd(r.usd)}</td>
-      <td className="r m">{took(r)}</td>
-      <td className="lin-act">
+      <td role="cell" className="r lin-tok">{tokens(r.tokens)}</td>
+      <td role="cell" className="r">{usd(r.usd)}</td>
+      <td role="cell" className="r m lin-took">{took(r)}</td>
+      <td role="cell" className="lin-act">
         <button className={`btn sm ghost lin-ask${r.state?.reason === "failed" ? " shown" : ""}`} onClick={(e) => open(r, e.currentTarget)} title="Ask about this task: not posted, doesn't wake the agent">
           ✦ {r.state?.reason === "failed" ? "Why?" : "Ask"}
         </button>
@@ -131,8 +131,8 @@ export function LineageStrip({ data, refId, title, agent, crew, prefix, href, on
   );
   const cards = (r: LineageRow) =>
     r.approvals.length > 0 && (
-      <tr key={`${r.identifier}:cards`} className="lin-cards">
-        <td colSpan={9}>
+      <tr role="row" key={`${r.identifier}:cards`} className="lin-cards">
+        <td role="cell" colSpan={9}>
           <ul className="approval-list">
             {r.approvals.map((a) => (
               <ApprovalCard key={a.id} a={a} open={(id) => (location.hash = href(id))} inline unfold prefix={prefix} />
@@ -164,6 +164,11 @@ export function LineageStrip({ data, refId, title, agent, crew, prefix, href, on
               </button>
             );
           })}
+          {rows.length > 4 && (
+            <button className="link-btn lin-more" onClick={() => setTable(true)}>
+              +{rows.length - 4} more
+            </button>
+          )}
         </div>
         <button className="btn sm ghost lin-ask-all" onClick={(e) => open({ identifier: refId, title, agent }, e.currentTarget)} title="Ask about this: not posted, doesn't wake the agent">
           ✦ Ask
@@ -174,36 +179,36 @@ export function LineageStrip({ data, refId, title, agent, crew, prefix, href, on
       </div>
       {shown && (
         <div className="lin-table-wrap">
-          <table className="lin-table">
-            <thead>
-              <tr>
-                <th>Agent</th>
-                <th>Task</th>
-                <th>Model</th>
-                <th>Status</th>
-                <th>Latest</th>
-                <th className="r">Tokens</th>
-                <th className="r">Cost</th>
-                <th className="r">Time</th>
-                <th />
+          <table className="lin-table" role="table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader">Agent</th>
+                <th role="columnheader">Task</th>
+                <th role="columnheader">Model</th>
+                <th role="columnheader">Status</th>
+                <th role="columnheader">Latest</th>
+                <th role="columnheader" className="r lin-tok">Tokens</th>
+                <th role="columnheader" className="r">Cost</th>
+                <th role="columnheader" className="r lin-took">Time</th>
+                <th role="columnheader" />
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {rows.flatMap((r) => [line(r, false), cards(r), ...(unfolded.has(r.identifier) ? r.children.flatMap((g) => [line(g, true), cards(g)]) : [])])}
-              <tr className="lin-tot">
-                <td colSpan={2}>
+              <tr role="row" className="lin-tot">
+                <td role="cell" colSpan={2}>
                   {t.tasks} task{t.tasks === 1 ? "" : "s"}
                   {t.running > 0 && ` · ${t.running} running`}
                   {t.needs > 0 && ` · ${t.needs} need${t.needs === 1 ? "s" : ""} you`}
                   {t.failed > 0 && ` · ${t.failed} failed`}
                 </td>
-                <td className="lin-model" />
-                <td />
-                <td className="lin-latest" />
-                <td className="r">{tokens(t.tokens)}</td>
-                <td className="r">{usd(t.usd)}</td>
-                <td className="r">{span(t.ms)}</td>
-                <td />
+                <td role="cell" className="lin-model" />
+                <td role="cell" />
+                <td role="cell" className="lin-latest" />
+                <td role="cell" className="r lin-tok">{tokens(t.tokens)}</td>
+                <td role="cell" className="r">{usd(t.usd)}</td>
+                <td role="cell" className="r lin-took">{span(t.ms)}</td>
+                <td role="cell" />
               </tr>
             </tbody>
           </table>

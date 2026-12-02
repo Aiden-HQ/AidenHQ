@@ -244,7 +244,7 @@ export function ProjectsPage() {
                     data-state={p.id === openId ? "selected" : undefined}
                     onClick={() => openItem(p.id)}
                   >
-                    <TableCell className="py-3 pl-4 whitespace-normal">
+                    <TableCell className="py-3 pl-4 whitespace-normal [overflow-wrap:anywhere]">
                       <Link
                         href={itemHref(p.id)}
                         className="font-medium underline-offset-4 outline-none hover:underline focus-visible:underline"

@@ -200,7 +200,7 @@
 .aw-age { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .aw-phone-tabs { display: none; }
 @media (max-width: 860px) {
-  .aw-phone-tabs { flex: none; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; padding: 10px clamp(16px, 1.4vw, 28px) 0; }
+  .aw-phone-tabs { flex: none; display: flex; flex-wrap: wrap; gap: 4px; padding: 10px clamp(16px, 1.4vw, 28px) 0; }
   .aw-phone-tabs button { flex: none; min-height: 36px; border: 1px solid var(--border-strong); background: var(--surface); border-radius: var(--radius-md); padding: 5px 10px; font: inherit; font-size: var(--text-base); color: var(--text); display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
   .aw-phone-tabs button[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 650; }
   .aw-phone-tabs button i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); }

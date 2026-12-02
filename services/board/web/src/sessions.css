@@ -102,7 +102,7 @@ a.ses-row:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accen
 .ses-msg.notice { color: var(--muted); }
 .ses-msg > div { overflow-wrap: anywhere; }
 .ses-msg p { margin: 0 0 6px; }
-.ses-msg pre { overflow-x: auto; }
+.ses-msg pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ses-say { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
 .ses-text { width: 100%; min-width: 0; resize: vertical; padding: 8px 10px; border-radius: var(--radius-md); border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); font: inherit; font-size: var(--text-input); line-height: 1.45; outline: none; transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
 @media (min-width: 761px) { .ses-text { font-size: var(--text-md); } }

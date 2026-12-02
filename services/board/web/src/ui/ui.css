@@ -3,7 +3,7 @@
 
 /* ------------------------------------------------------------ page */
 /* A page: fluid gutters, scrolls on its own, sections stacked. Never a fixed narrow column on a large screen. */
-.ui-page { flex: 1; min-height: 0; min-width: 0; width: 100%; overflow-y: auto; padding: var(--page-top) var(--gutter) 64px; display: grid; gap: var(--stack); align-content: start; }
+.ui-page { flex: 1; min-height: 0; min-width: 0; width: 100%; overflow-y: auto; padding: var(--page-top) var(--gutter) 64px; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--stack); align-content: start; }
 
 /* Page header (PageHeader.tsx). */
 .ui-head { display: grid; gap: 10px; min-width: 0; }
@@ -60,7 +60,7 @@
 .ts-quiet .ui-status, .ts-quiet .ts-detail { color: var(--faint); }
 
 /* Status (StatusDot.tsx): a dot and a word; the dot carries the tone, the word the meaning. */
-.ui-status { display: inline-flex; align-items: center; gap: 7px; min-width: 0; font-size: var(--text-base); color: var(--muted); white-space: nowrap; }
+.ui-status { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; font-size: var(--text-base); color: var(--muted); white-space: nowrap; }
 .ui-status > i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
 .ui-status-word { overflow: hidden; text-overflow: ellipsis; }
 .ui-status-working > i, .ui-status-ok > i { background: var(--working); }
@@ -113,7 +113,7 @@ a.ui-tag:hover { color: var(--text); border-color: var(--border-strong); }
 
 /* ------------------------------------------------------------ choosing */
 /* Tabs (Tabs.tsx): the parts of one page. A crisp underline in the item's hue. */
-.ui-tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+.ui-tabs { display: flex; flex-wrap: wrap; gap: 0 22px; border-bottom: 1px solid var(--border); }
 .ui-tabs a, .ui-tabs button { position: relative; border: 0; background: none; padding: 8px 0 10px; font-size: var(--text-body); color: var(--muted); cursor: pointer; white-space: nowrap; text-decoration: none; }
 .ui-tabs a:hover, .ui-tabs button:hover { color: var(--text); }
 .ui-tabs [aria-selected="true"] { color: var(--text); font-weight: 600; }
@@ -121,7 +121,7 @@ a.ui-tag:hover { color: var(--text); border-color: var(--border-strong); }
 .ui-tabs :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 
 /* Segmented (Segmented.tsx): a filter or a small exclusive choice, side by side in one track. */
-.ui-seg { display: inline-flex; justify-self: start; max-width: 100%; padding: 2px; gap: 2px; border-radius: var(--radius-md); background: var(--col); border: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+.ui-seg { display: inline-flex; justify-self: start; max-width: 100%; padding: 2px; gap: 2px; border-radius: var(--radius-md); background: var(--col); border: 1px solid var(--border); flex-wrap: wrap; }
 .ui-seg button { border: 0; background: none; padding: 4px 12px; border-radius: 6px; font-size: var(--text-base); color: var(--muted); cursor: pointer; white-space: nowrap; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .ui-seg button:hover { color: var(--text); }
 .ui-seg button[aria-pressed="true"], .ui-seg button[aria-checked="true"] { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--shadow); }
@@ -252,6 +252,7 @@ a.ui-tag:hover { color: var(--text); border-color: var(--border-strong); }
 .ui-tile-facts { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: var(--text-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
 .ui-tile-facts > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; min-width: 0; }
 .ui-tile-facts svg { color: var(--faint); flex: none; }
+.ui-tile-facts > span > :not(svg) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ui-tile-foot { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border); display: flex; align-items: center; gap: 10px; min-height: 40px; }
 .ui-tile-foot-text { flex: 1; min-width: 0; font-size: var(--text-xs); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-tile-action { position: relative; z-index: 1; flex: none; display: flex; align-items: center; gap: 8px; }

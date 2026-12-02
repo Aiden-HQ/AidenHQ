@@ -7,9 +7,9 @@
 .tt-tools .spacer { flex: 1; }
 .tt-tools .ui-seg { flex: none; }
 .tt-boards { display: flex; gap: 2px; align-items: center; min-width: 0; }
-.tt-tabs { display: flex; gap: 2px; align-items: center; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.tt-tabs { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; min-width: 0; }
 .tt-tab-wrap { display: contents; }
-.tt-tab { flex: none; display: inline-flex; gap: 6px; align-items: center; height: 28px; padding: 0 10px; border: 0; border-radius: var(--radius-md); background: none; color: var(--muted); font-size: var(--text-base); white-space: nowrap; cursor: pointer; }
+.tt-tab { flex: 0 1 auto; max-width: 100%; display: inline-flex; gap: 6px; align-items: center; min-height: 28px; padding: 0 10px; border: 0; border-radius: var(--radius-md); background: none; color: var(--muted); font-size: var(--text-base); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .tt-tab:hover { background: var(--hover); color: var(--text); }
 .tt-tab[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .tt-tab:focus-visible, .tt-chip button:focus-visible, .tt-fbtn:focus-visible, .tt-clear:focus-visible, .tt-item:focus-visible { outline: none; box-shadow: var(--ring); }
@@ -58,25 +58,22 @@
 .tt-tools.phone .tt-row:first-child { flex-wrap: wrap; row-gap: 8px; }
 .tt-tools.phone .tt-asof { margin-left: auto; }
 .tt-boards.phone { order: 3; flex: 1 1 100%; }
-.tt-boards.phone .tt-tabs { flex: 1; mask-image: linear-gradient(to right, black calc(100% - 28px), transparent); padding-right: 24px; }
+.tt-boards.phone .tt-tabs { flex: 1; }
 .tt-tools.phone .tt-tab, .tt-tools.phone .tt-fbtn, .tt-tools.phone .btn { min-height: 36px; }
 
 /* A narrow desktop: the tabs scroll sideways under the same fade, never clipped mid-word. */
-@media (max-width: 1279px) { .tt-tabs { mask-image: linear-gradient(to right, black calc(100% - 28px), transparent); padding-right: 24px; } }
 
 /* Fleet attention on Agent work (Attention.tsx compact): one line of counts above the tools, each opening its list in place. */
 .attn.attn-compact { padding-top: 7px; padding-bottom: 7px; background: var(--surface-2); }
 .attn-compact .attn-head { gap: 6px 14px; }
 .attn-count { border: 0; background: none; padding: 2px 4px; margin: 0 -4px; border-radius: var(--radius-sm); font: inherit; font-size: var(--text-sm); color: var(--muted); cursor: pointer; white-space: nowrap; }
-/* One row, never wrapped: a count growing a digit (1 → 12) must not push the counts onto a second row and move the board after
-   the query answered. On a phone the counts scroll sideways instead, as the board's tabs do. */
+/* The title and counts share one row; on a phone the counts wrap under it rather than scroll sideways (nothing on the board scrolls sideways). */
 .attn-compact .attn-head { flex-wrap: nowrap; }
-.attn-counts { flex: 1 1 auto; min-width: 0; display: flex; gap: 14px; overflow-x: auto; scrollbar-width: none; }
+.attn-counts { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 14px; }
 /* The loading line's placeholders are the count buttons themselves, disabled, with a bone where the number goes: the same box,
    so the strip's height is the same before and after the counts arrive. */
 .attn-count-load { display: inline-flex; align-items: center; gap: 3px; }
 /* The fade marks the row as scrollable; the trailing padding lets the last count scroll clear of it, so it can be read whole. */
-@media (max-width: 479px) { .attn-counts { padding-right: 32px; mask-image: linear-gradient(to right, black calc(100% - 24px), transparent); } }
 .attn-count:hover { background: var(--hover); color: var(--text); }
 .attn-count:focus-visible { outline: none; box-shadow: var(--ring); }
 .attn-count[aria-expanded="true"] { background: var(--accent-soft); }
