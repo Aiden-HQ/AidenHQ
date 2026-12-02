@@ -328,6 +328,24 @@ describe("Docs, Sheets and Slides writes", () => {
     expect(JSON.stringify(g.calls.at(-1)!.body)).toContain('"tabId":"t.1"');
   });
 
+  it("docs batch_update: posts Google's requests as they are, with writeControl.writeMode only when given, and answers the suggestion ids", async () => {
+    const reply = { replies: [{ insertText: {} }], suggestionResponses: { createdSuggestionIds: { s1: true } }, commentUpdateState: "comment_update_state" };
+    const g = google({ "POST /v1/documents/D1:batchUpdate": reply });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    const requests = [{ insertText: { text: "x", location: { index: 1 } } }];
+
+    const out = await ws.docsWrite({ op: "batch_update", document: "https://docs.google.com/document/d/D1/edit", requests, write_mode: "SUGGEST" });
+    expect(out).toMatchObject({ id: "D1", url: "https://docs.google.com/document/d/D1/edit", replies: reply.replies, suggestion_responses: reply.suggestionResponses, comment_update_state: "comment_update_state" });
+    expect(g.calls.at(-1)!.url.pathname).toBe("/v1/documents/D1:batchUpdate");
+    expect(g.calls.at(-1)!.body).toEqual({ requests, writeControl: { writeMode: "SUGGEST" } });
+    // No tab pre-read: the batch update is the only call.
+    expect(g.calls.filter((c) => c.method === "GET")).toEqual([]);
+
+    // Without write_mode the body carries no writeControl: Google edits directly.
+    await ws.docsWrite({ op: "batch_update", document: "D1", requests });
+    expect(g.calls.at(-1)!.body).toEqual({ requests });
+  });
+
   it("sheets: creates with values, updates an exact rectangle, appends rows, all RAW", async () => {
     const g = google({ "POST /v4/spreadsheets": { spreadsheetId: "S1", sheets: [{ properties: { title: "Sheet1" } }] }, "PUT /v4/spreadsheets/S1/values/'Sheet1'!A1%3AB2": { updatedRange: "Sheet1!A1:B2" }, "PUT /v4/spreadsheets/S1/values/'T'!A1%3AB2": { updatedRange: "T!A1:B2" }, "POST /v4/spreadsheets/S1/values/'T'!A1:append": { updates: { updatedRange: "T!A5:B6" } } });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
@@ -740,6 +758,22 @@ describe("the write tools over MCP", () => {
     const tools = (await client.listTools()).tools.filter((t) => t.name === "calendar_create_event" || t.name === "calendar_update_event");
     expect(tools.map((t) => t.name)).toEqual(["calendar_create_event", "calendar_update_event"]);
     for (const t of tools) expect((t.inputSchema.properties as Record<string, unknown>).recurrence).toBeDefined();
+  });
+
+  it("docs_write accepts batch_update at the tool boundary and reaches documents.batchUpdate with write_mode as writeControl", async () => {
+    const g = google({ "POST /v1/documents/D1:batchUpdate": { replies: [{}], suggestionResponses: { createdSuggestionIds: { s1: true } }, commentUpdateState: "x" } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    const server = new McpServer({ name: "t", version: "0" });
+    registerWrites(server, <A,>(_name: string, fn: (w: MultiWorkspace, a: A) => Promise<unknown>) => async (a: A) => ({ content: [{ type: "text" as const, text: JSON.stringify(await fn(ws, a)) }] }));
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    const client = new Client({ name: "agent", version: "0" });
+    await client.connect(ct);
+
+    const requests = [{ insertText: { text: "x", location: { index: 1 } } }];
+    const res = JSON.parse(((await client.callTool({ name: "docs_write", arguments: { change: { op: "batch_update", document: "https://docs.google.com/document/d/D1/edit", requests, write_mode: "SUGGEST" } } })).content as { text: string }[])[0]!.text);
+    expect(res).toMatchObject({ id: "D1", suggestion_responses: { createdSuggestionIds: { s1: true } }, comment_update_state: "x" });
+    expect(g.calls.at(-1)!.body).toEqual({ requests, writeControl: { writeMode: "SUGGEST" } });
   });
 
   it("drive_create_file is listed as a write, takes base64 bytes, and its description promises no preserved revision marks", async () => {

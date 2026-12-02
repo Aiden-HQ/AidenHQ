@@ -151,6 +151,8 @@ export class EventChanged extends Error {
 }
 
 export type Attendee = string | { email: string; optional?: boolean };
+/** Google's documents.get suggestionsViewMode: how suggestions are shown, and whether SUGGESTIONS_INLINE makes their indexes valid for a following suggestion write. */
+export type SuggestionsViewMode = "DEFAULT_FOR_CURRENT_ACCESS" | "SUGGESTIONS_INLINE" | "PREVIEW_SUGGESTIONS_ACCEPTED" | "PREVIEW_WITHOUT_SUGGESTIONS";
 const guest = (a: Attendee) => (typeof a === "string" ? { email: a } : { email: a.email, ...(a.optional ? { optional: true } : {}) });
 const emailOf = (a: Attendee) => (typeof a === "string" ? a : a.email);
 
@@ -486,12 +488,12 @@ export class Workspace {
     return this.collectFiles(driveSearchQ(query), max, pageToken);
   }
 
-  /** A Google Doc with all its tabs (the Drive text export returns only the first). */
-  async readDoc(input: string, tabId?: string, maxChars = DOCS_REPLY_CHARS, paragraphCursor = 0, expectVersion?: string): Promise<{ id: string; title: string; revision_id?: string; tabs: { id: string; title: string; depth: number }[]; tab: { id: string; title: string; content: string; truncated: boolean; revision_id?: string; paragraphs: { index: number; text: string }[]; next_paragraph_cursor?: number } }> {
+  /** A Google Doc with all its tabs (the Drive text export returns only the first). suggestionsViewMode is Google's documents.get mode: SUGGESTIONS_INLINE keeps suggestions in the text and makes its indexes valid for a following suggestion write. */
+  async readDoc(input: string, tabId?: string, maxChars = DOCS_REPLY_CHARS, paragraphCursor = 0, expectVersion?: string, suggestionsViewMode?: SuggestionsViewMode): Promise<{ id: string; title: string; revision_id?: string; tabs: { id: string; title: string; depth: number }[]; tab: { id: string; title: string; content: string; truncated: boolean; revision_id?: string; paragraphs: { index: number; text: string }[]; next_paragraph_cursor?: number } }> {
     const { id, tab: urlTab } = docIdFrom(input);
     let doc: { documentId: string; title: string; revisionId?: string; tabs?: DocsTab[] };
     try {
-      doc = await this.g.get(`https://docs.googleapis.com/v1/documents/${encodeURIComponent(id)}`, { includeTabsContent: true });
+      doc = await this.g.get(`https://docs.googleapis.com/v1/documents/${encodeURIComponent(id)}`, { includeTabsContent: true, ...(suggestionsViewMode ? { suggestionsViewMode } : {}) });
     } catch (err) {
       // Docs API not enabled in the Cloud project: fall back to Drive's text export (first tab only). It pages like any
       // other document: `paragraph_cursor` is then a character offset, continued by `next_paragraph_cursor` (no paragraphs to index).

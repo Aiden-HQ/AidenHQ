@@ -4,7 +4,7 @@ import { type AuthStatus, FREEBUSY, GoogleAuthError, GoogleClient, type StoredCr
 import { blocksOf, checkTimes, DEFAULT_HOURS, DEFAULT_STRETCH, DEFAULT_STRETCH_HOURS, HISTORY_DAYS, hhmm, inferHours, locationsOf, minutes, type AttendeeFreebusy, type AttendeeStatus, findTimes, type FindTimesArgs, type FoundTimes, LOOKBACK_MS, type LocationDay, type PersonInput, type PersonView, windowOf } from "./find-times.js";
 import type { DocsOp, DriveCreateOp, SheetsOp, SlidesOp } from "./docs-writes.js";
 import { type ShareInput, type ShareOp, shareOpOf } from "./share-writes.js";
-import { type DriveSearch, type EventInput, type MailInput, type NormalizedEvent, type OccurrenceFound, type SendUpdates, Workspace, type Attendee } from "./workspace.js";
+import { type DriveSearch, type EventInput, type MailInput, type NormalizedEvent, type OccurrenceFound, type SendUpdates, Workspace, type SuggestionsViewMode, type Attendee } from "./workspace.js";
 import { apiNotEnabled, enableRedo, type Redo } from "./google-errors.js";
 import { validZone } from "./zones.js";
 import { mailKey, ReachState, SendLedger } from "./reach.js";
@@ -537,8 +537,8 @@ export class MultiWorkspace {
     return this.firstThat(account, (w) => w.readSheet(input, range, maxChars));
   }
 
-  readDoc(input: string, tabId?: string, maxChars?: number, paragraphCursor?: number, expectVersion?: string, account?: string) {
-    return this.firstThat(account, (w) => w.readDoc(input, tabId, maxChars, paragraphCursor, expectVersion));
+  readDoc(input: string, tabId?: string, maxChars?: number, paragraphCursor?: number, expectVersion?: string, suggestionsViewMode?: SuggestionsViewMode, account?: string) {
+    return this.firstThat(account, (w) => w.readDoc(input, tabId, maxChars, paragraphCursor, expectVersion, suggestionsViewMode));
   }
 
   async gmailSearch(query: string, max = 20, account?: string) {

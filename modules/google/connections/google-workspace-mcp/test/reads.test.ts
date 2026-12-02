@@ -240,6 +240,25 @@ describe("docs_read", () => {
     expect(r).toMatchObject({ id: "D1", revision_id: "R7", tab: { id: "t.0", revision_id: "R7", paragraphs: [{ index: 1, text: "Top" }, { index: 5, text: "Cell" }, { index: 11, text: "Next" }] } });
   });
 
+  it("sends suggestions_view_mode as suggestionsViewMode, and omits the parameter when not asked", async () => {
+    const urls: URL[] = [];
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      urls.push(url);
+      return Response.json({ documentId: "D1", title: "Plan", revisionId: "R1", tabs: [{ tabProperties: { tabId: "t.0", title: "Tab 1" }, documentTab: { body: { content: [{ startIndex: 1, paragraph: { elements: [{ textRun: { content: "Top\n" } }] } }] } } }] });
+    }) as typeof fetch;
+    const w = ws(impl);
+
+    await w.readDoc("D1", undefined, undefined, 0, undefined, "SUGGESTIONS_INLINE");
+    expect(urls[0]!.pathname).toBe("/v1/documents/D1");
+    expect(urls[0]!.searchParams.get("suggestionsViewMode")).toBe("SUGGESTIONS_INLINE");
+    expect(urls[0]!.searchParams.get("includeTabsContent")).toBe("true");
+
+    await w.readDoc("D1");
+    expect(urls[1]!.searchParams.has("suggestionsViewMode")).toBe(false);
+  });
+
   it("pages a long tab's text and offsets together, so every offset is reachable within the reply budget", async () => {
     const content = Array.from({ length: 400 }, (_, i) => ({ startIndex: 1 + i * 60, paragraph: { elements: [{ textRun: { content: `${"x".repeat(50)}\n` } }] } }));
     const impl = (async (input: string | URL) => {

@@ -6,7 +6,10 @@ export type DocsOp =
   | { op: "create"; title: string; markdown: string }
   | { op: "append"; document: string; text: string; tab_id?: string }
   | { op: "replace_text"; document: string; find: string; replacement: string; tab_id?: string }
-  | { op: "insert_section"; document: string; index: number; blocks: SectionBlock[]; revision_id: string; tab_id?: string };
+  | { op: "insert_section"; document: string; index: number; blocks: SectionBlock[]; revision_id: string; tab_id?: string }
+  | { op: "batch_update"; document: string; requests: Record<string, unknown>[]; write_mode?: "EDIT" | "SUGGEST" };
+/** Google's batchUpdate reply: created suggestion ids, each request's reply, and the comment state after the call. */
+type BatchUpdateReply = { replies?: unknown[]; suggestionResponses?: Record<string, unknown>; commentUpdateState?: unknown };
 export type SectionBlock = { text: string; namedStyle?: "HEADING_1" | "HEADING_2" | "NORMAL"; bullet?: boolean };
 export type Cell = string | number | boolean | null;
 export type SheetsOp =
@@ -66,6 +69,12 @@ export async function driveCreateFile(g: GoogleClient, o: DriveCreateOp): Promis
 }
 
 export async function docsWrite(g: GoogleClient, o: DocsOp): Promise<Record<string, unknown>> {
+  if (o.op === "batch_update") {
+    // Google's own documents.batchUpdate requests, untouched: write_mode SUGGEST turns insertions and deletions into suggestions.
+    const { id } = docIdFrom(o.document);
+    const res = await g.request<BatchUpdateReply>("POST", `${DOCS}/${encodeURIComponent(id)}:batchUpdate`, {}, { requests: o.requests, ...(o.write_mode ? { writeControl: { writeMode: o.write_mode } } : {}) });
+    return { id, url: link("document", id), replies: res.replies ?? [], suggestion_responses: res.suggestionResponses ?? {}, comment_update_state: res.commentUpdateState };
+  }
   if (o.op === "create") {
     const f = await g.upload<{ id: string; name: string }>(DRIVE_UPLOAD, { uploadType: "multipart", fields: "id,name", supportsAllDrives: true }, { name: o.title, mimeType: "application/vnd.google-apps.document" }, o.markdown, "text/markdown");
     return { id: f.id, title: f.name, url: link("document", f.id) };
