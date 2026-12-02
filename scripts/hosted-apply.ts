@@ -43,6 +43,8 @@ const paused = () => {
 };
 /** The objects as the pause stands now: unpaused as they are; paused, a copy with every Deployment at 0 (holdForPause). */
 const forPause = (objects: KubeObject[]) => (paused() ? holdForPause(structuredClone(objects)) : objects);
+/** A kept generation's objects, minus Cilium policies when the chart no longer owns them (the kernel may not write them). */
+const forPolicies = (objects: KubeObject[]) => (env("AIDENHQ_CILIUM_POLICIES") ? objects : objects.filter((o) => o.kind !== "CiliumNetworkPolicy"));
 /** A file's or folder's contents as one short hash: a pod reading it only at start rolls when it changes. */
 function stampOf(path: string): string {
   const h = createHash("sha256");
@@ -185,7 +187,7 @@ async function main() {
           cpSync(kept, live, { recursive: true });
         } catch (c) { console.error(`its config wasn't restored: ${(c as Error).message}`); }
       } else console.error(`generation ${lkg.n} kept no config; the live config stays as this apply left it`);
-      try { await applyAll(kube, forPause(JSON.parse(readFileSync(join(stateDir, "gens", String(lkg.n), "kube.json"), "utf8")))); console.error(`generation ${lkg.n}'s services applied again`); } catch (r) { console.error(`the revert failed too: ${(r as Error).message}`); }
+      try { await applyAll(kube, forPause(forPolicies(JSON.parse(readFileSync(join(stateDir, "gens", String(lkg.n), "kube.json"), "utf8"))))); console.error(`generation ${lkg.n}'s services applied again`); } catch (r) { console.error(`the revert failed too: ${(r as Error).message}`); }
     }
     say("failed");
     process.exitCode = 1;
