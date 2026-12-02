@@ -525,8 +525,16 @@ export class MultiWorkspace {
     return { files: out, truncated: short, served, ...(incomplete ? { incomplete_search: true } : {}) };
   }
 
-  changedFiles(since: string, pageToken?: string, account?: string) {
-    return this.one(account)[1].changedFiles(since, pageToken);
+  modifiedSince(since: string, pageToken?: string, account?: string) {
+    return this.one(account)[1].modifiedSince(since, pageToken);
+  }
+
+  startPageToken(account?: string) {
+    return this.one(account)[1].startPageToken();
+  }
+
+  changes(pageToken: string, account?: string) {
+    return this.one(account)[1].changes(pageToken);
   }
 
   readFile(id: string, maxChars?: number, offset?: number, expectVersion?: string, account?: string) {
