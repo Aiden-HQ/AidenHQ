@@ -1,4 +1,4 @@
-// Ops events and the metrics scrape (ops-events.ts): content-free by construction, and the scrape answers without a token.
+// Ops events and the metrics scrape (ops-events.ts): content-free by construction; the scrape answers with or without a token, as asked.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -36,4 +36,17 @@ test("/metrics answers Prometheus text without auth, and drops rows whose labels
   assert.match(body, /aidenhq_paused 1/);
   assert.doesNotMatch(body, /login|bob@/);
   assert.equal((await fetch(url.replace("/metrics", "/other"))).status, 404);
+});
+
+test("a token handler refuses without the bearer and serves with it; no handler is the opted-in scrape", async (t) => {
+  const src = { running: () => [], jobs: () => [], spend: () => [], paused: () => false, applyHealth: () => undefined };
+  const authed = createServer(metricsHandler(src, () => "s3cret"));
+  const open = createServer(metricsHandler(src));
+  await Promise.all([new Promise<void>((r) => authed.listen(0, "127.0.0.1", r)), new Promise<void>((r) => open.listen(0, "127.0.0.1", r))]);
+  t.after(() => { authed.close(); open.close(); });
+  const at = (s: ReturnType<typeof createServer>) => `http://127.0.0.1:${(s.address() as { port: number }).port}/metrics`;
+  assert.equal((await fetch(at(authed))).status, 401, "no token: refused, so an operator's own listener keeps its auth");
+  assert.equal((await fetch(at(authed), { headers: { authorization: "Bearer s3cret" } })).status, 200);
+  assert.equal((await fetch(at(authed), { headers: { authorization: "Bearer wrong" } })).status, 401);
+  assert.equal((await fetch(at(open))).status, 200, "the chart's opted-in scrape carries no token");
 });

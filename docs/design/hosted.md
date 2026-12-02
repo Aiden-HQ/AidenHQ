@@ -114,7 +114,7 @@ in and out except DNS, then allows compose's edges back (`templates/ciliumnetwor
   `networkPolicies.enabled` it is required: the render fails, naming the setting, when it is empty, because the default-deny leaves nothing outside the
   namespace reaching the gate (a platform that owns isolation sets `networkPolicies.enabled: false` instead);
 - the platform's Alloy namespace (`monitoring.namespaceSelector`, default `kubernetes.io/metadata.name: alloy`) reaches only
-  the kernel's metrics port (9464): `GET /metrics`, no token, content-free (the kernel pod's `prometheus.io/scrape`, `port`
+  the kernel's metrics port (9464): `GET /metrics`, no token (`AIDENHQ_METRICS_NO_AUTH`; a listener set outside this chart keeps the bearer `metrics_token`), content-free (the kernel pod's `prometheus.io/scrape`, `port`
   and `path` annotations are what Alloy discovers it by). Nothing else is admitted to it: not the ingress, jobs or renders, and
   an `ingressDeny` keeps the instance's own services (which `aidenhq-core` otherwise admits to every kernel port) off it. With `networkPolicies.enabled=false` the port and annotations are off unless `metrics.enabled: true`, and then the platform's own policies must restrict 9464 to its scraper (Polygon: shared CiliumClusterwideNetworkPolicies);
 - a job pod (labels `aidenhq.ai/role: job`, `aidenhq.ai/jobs-of: <instance>`) reaches only the kernel's box port (8200), DNS

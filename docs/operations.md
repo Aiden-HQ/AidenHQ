@@ -496,7 +496,7 @@ vault; an instance without it serves none of this. The routes are on the kernel'
 Each route answers only its method (`POST` for pause, resume and revoke-all, `GET` for agents; any other is 405), and the key is the `Bearer <ops_key>` credential.
 - `GET /v1/ops/agents` answers, per agent: status, running jobs, jobs and errors today, spend today and this month. No task text.
 
-`AIDENHQ_METRICS_LISTEN` (an address) serves `GET /metrics` for Prometheus on its own port, without auth (the hosted chart's NetworkPolicy admits the platform's Alloy alone and annotates the pod for its scrape; a label value that is not a short token drops its row):
+`AIDENHQ_METRICS_LISTEN` (an address) serves `GET /metrics` for Prometheus on its own port, with `Authorization: Bearer <metrics_token>`; an empty token refuses every scrape. The hosted chart sets `AIDENHQ_METRICS_NO_AUTH=true` with the listener (its NetworkPolicy admits the platform's Alloy alone and annotates the pod for its scrape), so only the platform's opted-in scrape is unauthenticated. A label value that is not a short token drops its row:
 `aidenhq_jobs_running`, `aidenhq_jobs_total`, `aidenhq_spend_usd`, `aidenhq_first_output_seconds`, `aidenhq_paused`,
 `aidenhq_apply_health`. The kernel's stdout also carries `{"stream":"ops", …}` lines (job start and end, apply generation,
 connection state, ops calls, errors): fixed fields, numbers and short tokens only, never free text (`kernel/src/ops-events.ts`).

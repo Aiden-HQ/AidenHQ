@@ -11,6 +11,7 @@ import { placeholders } from "./database.js";
 import type { Deploy, Store } from "./store.js";
 import type { LocalAppBuild } from "./local-build.js";
 import { composeRuntime, type Runtime } from "./runtime.js";
+import { Refused } from "./kube-runtime.js";
 
 export interface Deps {
   /** `both`: stdout and stderr together. A failure throws with `stdout` and `killed` (timed out) attached. */
@@ -292,6 +293,8 @@ export function createEngine(d: Deps) {
     try {
       await rt.up(app, composeOf(app), p.sha);
     } catch (e) {
+      // A preflight refusal wrote no object: what runs is untouched, as a build failure is (no rollback, no stop, no one-shot rerun).
+      if (e instanceof Refused) return { ...p, ok: false, err: String(e.message).slice(0, 300), built: false, untouched: true };
       return { ...p, ok: false, err: String((e as Error).message).slice(0, 300), built: false };
     }
     d.store.setRunning(app.name, p.sha); // its containers are up now, healthy or not

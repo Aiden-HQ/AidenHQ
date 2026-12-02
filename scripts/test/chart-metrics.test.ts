@@ -47,9 +47,11 @@ test("without the chart's policies the kernel opens no unauthenticated metrics p
   assert.equal(absent.status, 0, absent.stderr);
   assert.match(absent.stdout, /AIDENHQ_METRICS_LISTEN, value: "0.0.0.0:9464"/, "a missing metrics map follows networkPolicies.enabled");
   assert.match(own, /AIDENHQ_METRICS_LISTEN, value: "0.0.0.0:9464"/);
+  assert.match(own, /AIDENHQ_METRICS_NO_AUTH, value: "true"/, "the chart's own scrape carries no token");
   assert.match(own, /prometheus\.io\/port: "9464"/);
   assert.doesNotMatch(own, /aidenhq-metrics/, "the platform owns the 9464 rule");
   assert.match(r.stdout, /AIDENHQ_METRICS_LISTEN, value: ""/);
+  assert.match(r.stdout, /AIDENHQ_METRICS_NO_AUTH, value: ""/, "off: the listener would still require the token");
   assert.doesNotMatch(r.stdout, /prometheus\.io/);
 });
 

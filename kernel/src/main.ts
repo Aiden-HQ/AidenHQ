@@ -1173,7 +1173,9 @@ listen(env("AIDENHQ_KERNEL_ADMIN", "127.0.0.1:3120"), false, (req, res) => void 
 const signinHandler: http.RequestListener = accounts ? createSignin({ accounts, hosts: signinHosts, gate: gateInfo, log: accountLog }) : ((_req, res) => void res.writeHead(503, { "content-type": "text/plain" }).end("accounts are off: see the kernel's log"));
 listen(env("AIDENHQ_KERNEL_SIGNIN", "127.0.0.1:3129"), false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : signinHandler(req, res)));
 
-// The metrics scrape (ops-events.ts), only where the platform asks for one (hosted: kernel:metrics, no auth: the chart's NetworkPolicy admits the platform's scraper alone and the series are content-free).
+// The metrics scrape (ops-events.ts), only where the platform asks for one. It is bearer `metrics_token` by default, so a listener an
+// operator set up by hand (AIDENHQ_METRICS_LISTEN in the environment) keeps the auth it was documented with. Hosted, the chart sets
+// AIDENHQ_METRICS_NO_AUTH: its NetworkPolicy admits the platform's scraper alone and the series are content-free, so it carries no token.
 const metricsAddr = env("AIDENHQ_METRICS_LISTEN", "");
 const lastGeneration = () => { const g = work.generations(); return "error" in g ? undefined : g.generations[0]; };
 if (metricsAddr) {
@@ -1187,7 +1189,8 @@ if (metricsAddr) {
     paused: () => ops.paused(),
     applyHealth: () => { const g = lastGeneration(); return g?.health ? (g.health === "good" ? 1 : 0) : undefined; },
   };
-  listen(metricsAddr, false, metricsHandler(source));
+  const noAuth = env("AIDENHQ_METRICS_NO_AUTH", "") === "true";
+  listen(metricsAddr, false, noAuth ? metricsHandler(source) : metricsHandler(source, () => secret("metrics_token")));
 }
 // The newest apply generation, as an ops event when it changes (the apply script records it; nothing here applies).
 { let seen: number | null | undefined; every(() => { const g = lastGeneration(); if (g && g.n !== seen) { if (seen !== undefined) opsEvent("apply.generation", { n: g.n ?? undefined, health: g.health ?? undefined }); seen = g.n; } }, 60_000); }

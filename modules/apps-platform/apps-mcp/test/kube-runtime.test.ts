@@ -124,3 +124,23 @@ it("refuses an untrusted app whose one-shot service needs the data volume before
   expect(applied).toEqual([]);
   expect([...objects.keys()]).toEqual([]);
 });
+
+it("treats the same tolerations in another order as the same placement", () => {
+  const tol = [{ key: "a", operator: "Exists", effect: "NoSchedule" }, { key: "b", operator: "Exists", effect: "NoSchedule" }];
+  const o = { cilium: true, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", namespace: "acme", untrustedClass: "gvisor", nodeSelector: { pool: "same" }, tolerations: [tol[1], tol[0]], core: { nodeSelector: { pool: "same" }, tolerations: tol } };
+  const app = parseApp({ name: "demo", repo: "example-org/demo", owner: "a", description: "d", port: 8080, untrusted: true });
+  const compose = { services: { web: { image: "x", restart: "always", ports: [{ target: 8080 }], volumes: [{ type: "volume", source: "db", target: "/db" }] } } } as any;
+  expect(() => kubeObjects(app, compose, "v1", o)).not.toThrow();
+});
+
+it("keeps the running app when a preflight refusal applies nothing", async () => {
+  const o = { cilium: true, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", namespace: "acme", untrustedClass: "gvisor", nodeSelector: { pool: "sandbox" }, core: { nodeSelector: { pool: "core" } } };
+  const compose = { services: { web: { image: "x", restart: "always", ports: [{ target: 8080 }], volumes: [{ type: "volume", source: "db", target: "/db" }] } } } as any;
+  const app = parseApp({ name: "demo", repo: "example-org/demo", owner: "a", description: "d", port: 8080, untrusted: true });
+  const rt = kubeRuntime({ kube: fakeKube().kube, ...o, sleep: async () => {} });
+  expect(() => kubeObjects(app, compose, "v1", o)).toThrow(/untrusted and mounts the instance's data/);
+  // The last deploy records what the refusal leaves running: `deploy` must not treat it as a started rollout.
+  const { objects } = fakeKube();
+  expect(objects.size).toBe(0);
+  await expect(rt.up(app, compose, "v1")).rejects.toThrow(/untrusted and mounts the instance's data/);
+});

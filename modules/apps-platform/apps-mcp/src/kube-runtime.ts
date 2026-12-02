@@ -74,6 +74,9 @@ export const serviceName = (app: { name: string }, service: string) => dns(`app-
 export type RenderAt = { app?: string; internet?: boolean };
 
 /** `run`: this deploy's own suffix for its one-shot Jobs (a Job's pod template can't change, and a redeploy runs them again). */
+/** Thrown by kubeObjects when the app's own config is refused before any object is built: `up()` has applied nothing. */
+export class Refused extends Error {}
+
 export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit<KubeRuntimeOptions, "kube" | "sleep"> & { namespace: string; appPodIp?: string; run?: string }) {
   const ns = o.namespace;
   const services = Object.entries<any>(compose.services ?? {}).filter(([, s]) => !(Array.isArray(s.profiles) && s.profiles.length));
@@ -141,7 +144,9 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
     extra.length = 0;
     const containers = list.map(([n, s]) => container(n, s));
     // The instance volume pins a pod to the kernel's (core) node: an untrusted app needing it is only schedulable where the job and core placements are the same.
-    if (app.untrusted && claim && JSON.stringify([o.nodeSelector ?? {}, o.tolerations ?? []]) !== JSON.stringify([o.core?.nodeSelector ?? {}, o.core?.tolerations ?? []])) throw new Error(`app ${app.name} is untrusted and mounts the instance's data (a named volume, bind mount or file-backed secret): it must run on the sandbox nodes, which the data volume (on the core nodes) cannot reach; remove the mount or run the app trusted`);
+    // The same set of constraints in another order is the same placement to Kubernetes (a toleration list is a set): compare it sorted.
+    const placementOf = (p: { nodeSelector?: Record<string, string>; tolerations?: unknown[] }) => JSON.stringify([p.nodeSelector ?? {}, [...(p.tolerations ?? [])].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))]);
+    if (app.untrusted && claim && placementOf(o) !== placementOf(o.core ?? {})) throw new Refused(`app ${app.name} is untrusted and mounts the instance's data (a named volume, bind mount or file-backed secret): it must run on the sandbox nodes, which the data volume (on the core nodes) cannot reach; remove the mount or run the app trusted`);
     return {
       metadata: { labels: podLabels, annotations: { [SERVICES]: JSON.stringify(Object.fromEntries(list.map(([n]) => [names.get(n), n]))) } },
       spec: {
@@ -242,7 +247,7 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
   return {
     kind: "kubernetes",
     async up(app, compose, sha) {
-      const first = kubeObjects(app, compose, sha, opts);
+      const first = kubeObjects(app, compose, sha, opts); // a Refused here has applied nothing, and deploy.ts keeps the running app
       // A Service name is the compose container's, as Docker's is: another app's of the same name fails loudly, as `up` would.
       for (const x of first.objects.filter((y) => y.kind === "Service")) {
         const other = (await kube.request<any>("GET", objectPath(x))).json?.metadata?.labels?.[LABEL.app];
