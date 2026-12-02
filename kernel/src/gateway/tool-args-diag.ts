@@ -26,7 +26,7 @@ export function requiredOf(tools: unknown): Map<string, string[]> | undefined {
 /** Fed the same SSE text the usage tap reads; finish() → the lines to write (one per suspect function_call). */
 export function toolArgsTap(required: Map<string, string[]>) {
   const items = new Map<string, Item>(), byIndex = new Map<number, string>();
-  let tail = "", event: string[] = [], held = 0;
+  let tail = "", event: string[] = [], held = 0, dropped = false; // dropped: something was too large to read, so deltas may be incomplete
   const get = (id: string | undefined, index: unknown, name?: unknown) => {
     const key = id ?? (typeof index === "number" ? byIndex.get(index) : undefined);
     if (!key) return undefined;
@@ -39,7 +39,7 @@ export function toolArgsTap(required: Map<string, string[]>) {
   const keep = (it: Item | undefined, data: string) => { if (it && (it.bytes += data.length) <= MAX_EVENTS) it.events.push(data); };
   const str = (v: unknown) => (typeof v === "string" ? v : undefined);
   const take = (data: string) => {
-    if (data.length > MAX_DATA || !data.includes("function_call")) return;
+    if (!data.includes("function_call")) return;
     let j: Json;
     try { j = JSON.parse(data) as Json; } catch { return; }
     const type = j.type, item = j.item as Json | undefined;
@@ -50,7 +50,7 @@ export function toolArgsTap(required: Map<string, string[]>) {
     } else if (type === "response.function_call_arguments.delta") {
       const it = get(str(j.item_id), j.output_index);
       keep(it, data);
-      if (it) it.delta = ((it.delta ?? "") + (str(j.delta) ?? "")).slice(0, MAX_ACC);
+      if (it) { it.delta = (it.delta ?? "") + (str(j.delta) ?? ""); if (it.delta.length > MAX_ACC) { it.delta = it.delta.slice(0, MAX_ACC); dropped = true; } }
     } else if (type === "response.function_call_arguments.done") {
       const it = get(str(j.item_id), j.output_index, j.name);
       keep(it, data);
@@ -65,7 +65,7 @@ export function toolArgsTap(required: Map<string, string[]>) {
     }
   };
   const field = (l: string) => {
-    if (l.startsWith("data:")) { if ((held += l.length) <= MAX_DATA) event.push(l.slice(5).replace(/^ /, "").replace(/\r$/, "")); return; }
+    if (l.startsWith("data:")) { if ((held += l.length) > MAX_DATA) dropped = true; else event.push(l.slice(5).replace(/^ /, "").replace(/\r$/, "")); return; }
     if (l.replace(/\r$/, "") === "") { if (event.length) take(event.join("\n")); event = []; held = 0; }
   };
   return {
@@ -74,7 +74,7 @@ export function toolArgsTap(required: Map<string, string[]>) {
       try {
         const lines = (tail + text).split("\n");
         tail = lines.pop()!;
-        if (tail.length > MAX_DATA) tail = "";
+        if (tail.length > MAX_DATA) { tail = ""; dropped = true; }
         for (const l of lines) field(l);
       } catch {}
     },
@@ -83,7 +83,7 @@ export function toolArgsTap(required: Map<string, string[]>) {
       try { field(tail); field(""); tail = ""; } catch {}
       try {
       for (const it of items.values()) {
-        const reps = { delta: it.delta, done: it.done, item_done: it.itemDone, completed: it.completed };
+        const reps = { delta: dropped ? undefined : it.delta, done: it.done, item_done: it.itemDone, completed: it.completed };
         if (it.done === undefined && it.itemDone === undefined && it.completed === undefined) continue; // a stream cut mid-call: not a finding
         const present = Object.values(reps).filter((v): v is string => v !== undefined);
         if (!present.length) continue;
