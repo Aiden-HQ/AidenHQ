@@ -27,7 +27,11 @@ test("a saved connection reaches the next job's frozen tools and routes, by the 
   assert.ok(!JSON.stringify(args).includes("k1"), "the key never rides in the record");
   assert.match(listed.card(args as never).details, /search \(read\), create \(write\), wipe \(destructive\), noisy \(read, off\)/);
   assert.deepEqual(await listed.execute({ id: "k-1", args } as never), { ok: true, text: "Saved acme (revision 1)." });
-  assert.deepEqual(staged, [["acme.secret", "k1"]]);
+  // A revision's key lives in its own file: a later save never overwrites what a write approved at revision 1 still reads.
+  assert.equal(staged.length, 1);
+  assert.match(staged[0]![0], /^acme\.1\.[0-9a-f]{32}\.secret$/);
+  assert.equal(staged[0]![1], "k1");
+  const firstFile = `/state/${staged[0]![0]}`;
   assert.throws(() => listed.prepare(body, false), /changed since you opened it/);
 
   const grants = listed.withGrants(AGENTS);
@@ -39,7 +43,12 @@ test("a saved connection reaches the next job's frozen tools and routes, by the 
   assert.deepEqual(jobServers(grants["ag-res"].tools, { acme: {} }, "http://gw").map((s) => [s.name, s.url, s.tools]), [["acme", "http://gw/c/acme/mcp", ["search", "create"]]]);
   // The connector reads its definition with the key as a file path only.
   const served = listed.served().connections.find((c) => c.name === "acme")!;
-  assert.deepEqual(served.auth, { mode: "header", header: "X-Api-Key", secret_file: "/state/acme.secret" });
+  assert.deepEqual(served.auth, { mode: "header", header: "X-Api-Key", secret_file: firstFile });
+
+  // A change (a new key) stages into the next revision's file; revision 1 keeps naming its own, so nothing overwrites it.
+  const next = listed.prepare({ ...body, revision: 1, auth: { mode: "header", header: "X-Api-Key", value: "k2" } }, false);
+  assert.match(String((next as { staged?: string }).staged), /^[0-9a-f]{32}$/);
+  assert.deepEqual(listed.served().connections.find((c) => c.name === "acme")!.auth, { mode: "header", header: "X-Api-Key", secret_file: firstFile });
 
   // An HTTP API: `get` reads, `request` writes; "review every call" makes `get` a write too.
   // The form's classes for them are ignored: a `request` sent as a read is still a write.
@@ -60,7 +69,9 @@ test("a saved connection reaches the next job's frozen tools and routes, by the 
 });
 
 test("the proxy: confirmed tools listed locally, a read grant reaches no write, writes reviewed (a session's too), a change or revocation holds at once", async (t) => {
-  const acme = await moduleServer(t, { key: "conn-key", tools: ["search", "create"], answer: () => ({ content: [{ type: "text", text: "ran" }] }) });
+  // `awaiting`: the next create is taken and its answer lost (the connector's reply never comes), as a vendor timeout is.
+  let awaiting = false;
+  const acme = await moduleServer(t, { key: "conn-key", tools: ["search", "create"], answer: (_m, req) => (awaiting ? (req.socket.destroy(), new Promise(() => {})) : { content: [{ type: "text", text: "ran" }] }) });
   let revision = 1, granted = { "ag-ro": ["search"], "ag-rw": ["search", "create"], "ag-sess": ["search", "create"] } as Record<string, string[]>;
   const conn = () => ({ acme: { url: `${acme.url}/mcp`, auth_secret: "connections_service_key", module: "connections", returns: "untrusted", tools: { read: ["search"], write: ["create"], destructive: [] }, revision } });
   const k = await kernel(t, {
@@ -95,10 +106,17 @@ test("the proxy: confirmed tools listed locally, a read grant reaches no write, 
     const rec = k.records.get(res.headers.get("x-aidenhq-pending"));
     assert.equal(rec.tier, 1, who);
     assert.equal(rec.args.revision, 1);
+    if (who === "rw") {
+      // Approve this one against a connector whose answer for it is lost after the request: the record says the outcome is
+      // unknown, never that the write failed (it may have run at the vendor).
+      awaiting = true;
+      await k.writes.review(rec.id, { verdict: { decision: "approve", code: "clean", reason: "fine", model: "~acme/model-a" }, request: {} });
+      for (let i = 0; i < 50 && !k.records.get(rec.id).outcome; i++) await new Promise((s) => setTimeout(s, 50));
+      assert.match(k.records.get(rec.id).outcome.text, /^outcome unknown:/);
+    }
   }
-  assert.equal(acme.seen.filter((s) => s.method === "tools/call" && s.name === "create").length, 0);
-
   // The owner changes the connection before a reviewed write runs: it doesn't run.
+  const reached = acme.seen.filter((s) => s.method === "tools/call" && s.name === "create").length;
   const pending = k.records.list(["review"], 10, {}).find((x) => x.args.connection === "acme");
   revision = 2;
   writeFileSync(join(k.dir, "connections.json"), JSON.stringify(conn()));
@@ -106,7 +124,26 @@ test("the proxy: confirmed tools listed locally, a read grant reaches no write, 
   assert.equal((await k.writes.review(pending.id, { verdict: { decision: "approve", code: "clean", reason: "fine", model: "~acme/model-a" }, request: {} })).record.state, "approved");
   for (let i = 0; i < 50 && !k.records.get(pending.id).outcome; i++) await new Promise((s) => setTimeout(s, 50));
   assert.match(k.records.get(pending.id).outcome.text, /changed or was removed since this was filed/);
-  assert.equal(acme.seen.filter((s) => s.method === "tools/call" && s.name === "create").length, 0);
+  assert.equal(acme.seen.filter((s) => s.method === "tools/call" && s.name === "create").length, reached);
+
+  // A compiled connection's write binds to its address too: once its host moves (an apply, a redeploy), the queued one refuses.
+  const lightdash = () => ({ lightdash: { url: "http://connector:8080/c/lightdash/mcp", auth_secret: "connections_service_key", module: "connections", returns: "untrusted", tools: { read: [], write: ["run_sql"], destructive: [] }, remote: { kind: "mcp", url: "https://ld.example/mcp" } } });
+  const kc = await kernel(t, {
+    agents: { rw: { id: "ag-rw" } }, grants: { "ag-rw": { key: "rw", tools: { lightdash: ["run_sql"] } } },
+    secrets: { connections_service_key: "conn-key" }, connections: lightdash(), live: () => undefined,
+  });
+  const filed = await kc.call("lightdash", "rw", { method: "tools/call", params: { name: "run_sql", arguments: { sql: "select 1" } } });
+  const lrec = kc.records.get(filed.headers.get("x-aidenhq-pending")!);
+  assert.equal(lrec.args.revision, undefined);
+  // The vendor address, not the connector route that stays put: the file and the dispatch compare the same value.
+  assert.equal(lrec.args.destination, "https://ld.example/mcp");
+  const moved = lightdash();
+  moved.lightdash.remote = { kind: "mcp", url: "https://ld2.example/mcp" };
+  writeFileSync(join(kc.dir, "connections.json"), JSON.stringify(moved));
+  await new Promise((s) => setTimeout(s, 1200));
+  await kc.writes.review(lrec.id, { verdict: { decision: "approve", code: "clean", reason: "fine", model: "~acme/model-a" }, request: {} });
+  for (let i = 0; i < 50 && !kc.records.get(lrec.id).outcome; i++) await new Promise((s) => setTimeout(s, 50));
+  assert.match(kc.records.get(lrec.id).outcome.text, /moved since this was filed/);
 
   // A grant taken away mid-job holds at once: listed no more, refused on call.
   granted = { "ag-ro": [] };
@@ -114,4 +151,30 @@ test("the proxy: confirmed tools listed locally, a read grant reaches no write, 
   assert.deepEqual(r.result.tools, []);
   r = await json(await k.call("acme", "ro", { method: "tools/call", params: { name: "search", arguments: {} } }));
   assert.deepEqual(r.error, { code: -32602, message: "no-grant" });
+});
+
+test("a test path without its leading / is refused, and a save keeps no tools confirmed at another address", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  const calls: { path: string; body: any }[] = [];
+  const listed = createListedConnections({
+    db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS,
+    stage: async () => {},
+    call: async (path, body) => { calls.push({ path, body }); return { status: 200, body: JSON.stringify({ ok: true, live: true, tools: [{ name: "search", class: "read", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }] }) }; },
+  });
+  const http = { name: "billing", kind: "http", url: "https://api.billing.example/v2", auth: { mode: "none" }, tools: [{ name: "get", class: "read" }, { name: "request", class: "write" }], grants: {} };
+  // A path the owner typed without its leading slash is refused, never quietly replaced by the base: nothing was tested.
+  await assert.rejects(() => listed.test({ ...http, test_path: "status" }), /begins with \//);
+  assert.equal(calls.length, 0);
+  await listed.test({ ...http, test_path: "/status" });
+  assert.equal(calls[0]!.body.test_path, "/status");
+
+  // Tools were confirmed at one MCP address; saving those classes for another is refused until it is tested there.
+  const mcp = { name: "acme", kind: "mcp", url: "https://staging.acme.example/mcp", auth: { mode: "none" }, tools: [{ name: "search", class: "read" }], grants: {} };
+  await listed.test(mcp);
+  assert.equal(calls.at(-1)!.body.url, "https://staging.acme.example/mcp");
+  // Refused when filed, before any card is made: the classes were confirmed elsewhere.
+  assert.throws(() => listed.prepare({ ...mcp, url: "https://prod.acme.example/mcp" }, false), /tested at another address/);
+  // The same address saves as tested.
+  const ok = listed.prepare(mcp, false);
+  assert.deepEqual((await listed.execute({ id: "k-2", args: ok } as never)).ok, true);
 });

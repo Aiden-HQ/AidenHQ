@@ -2815,14 +2815,16 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const data = await viaKernel(() => listed.list());
         await liveSignIns(true);
         const signIns = Object.fromEntries(await Promise.all(data.connections.filter((c) => c.origin === "form" && c.auth.mode === "oauth").map(async (c) => {
-          const st = await allSignIns().find((x) => x.id === c.name)?.auth.status(0);
-          return [c.name, st ? { state: st.state, configured: st.configured, since: st.since, ...(st.detail ? { detail: st.detail } : {}) } : null] as const;
+          const auth = allSignIns().find((x) => x.id === c.name)?.auth;
+          const st = await auth?.status(0);
+          // Its scopes on offer: Reconnect opens the picker rather than signing straight in, as a module's does.
+          return [c.name, st ? { state: st.state, configured: st.configured, since: st.since, offer: (await auth!.offers()) || undefined, ...(st.detail ? { detail: st.detail } : {}) } : null] as const;
         })));
         return { ...data, signIns };
       },
     },
     { method: "POST", path: /^\/api\/connections\/test$/, handle: async (_m, body) => viaKernel(() => listed.test(parse(TestSchema, body))) },
-    { method: "POST", path: /^\/api\/connections\/refresh$/, handle: async (_m, body) => viaKernel(() => listed.refresh(parse(z.object({ name: ConnName }).strict(), body).name)) },
+    { method: "POST", path: /^\/api\/connections\/refresh$/, handle: async (_m, body) => viaKernel(() => listed.refresh(parse(z.object({ name: RouteName }).strict(), body).name)) },
     {
       method: "POST",
       path: /^\/api\/connections\/save$/,
@@ -3939,6 +3941,10 @@ function bearerMatches(header: string | undefined, token: string): boolean {
 }
 
 const ConnName = z.string().regex(/^[a-z][a-z0-9]{1,30}$/, "a name is 2 to 31 lower-case letters and digits, starting with a letter");
+/** The kernel's guide limit (parseDef): over it the docs are not dropped, the save is refused, so the form states the same limit. */
+export const GUIDE_MAX = 20_000;
+/** A connection the connector serves: a form's name, or a compiled one's (a local module's `upstream:` may use `_`, or start with a digit). */
+const RouteName = z.string().regex(/^[a-z0-9_][a-z0-9_-]{0,62}$/, "that isn't a connection name");
 const DraftAuthSchema = z.object({ mode: z.enum(["oauth", "header", "none"]), header: z.string().regex(/^[A-Za-z0-9-]{1,100}$/).optional(), value: z.string().max(8000).optional(), client_id: z.string().max(500).optional(), client_secret: z.string().max(2000).optional() }).strict();
 const ConnUrl = z.string().max(2000).refine((u) => { try { return /^https?:$/.test(new URL(u).protocol); } catch { return false; } }, "that isn't a web address");
 const TestSchema = z.object({ name: ConnName, kind: z.enum(["mcp", "http"]), url: ConnUrl, auth: DraftAuthSchema, test_path: z.string().max(500).optional() }).strict();
@@ -3950,7 +3956,7 @@ const SaveSchema = z.object({
   url: ConnUrl,
   auth: DraftAuthSchema,
   tools: z.array(z.object({ name: z.string().max(200), class: ClassSchema, on: z.boolean() }).strict()).max(1000),
-  guide: z.string().max(100_000).optional(),
+  guide: z.string().max(GUIDE_MAX).optional(),
   review_all: z.boolean().optional(),
   grants: z.record(z.string().max(100), z.object({ access: z.enum(["read", "write"]), destructive: z.array(z.string().max(200)).max(1000).optional() }).strict()),
   revision: z.number().int().optional(),
@@ -3958,7 +3964,7 @@ const SaveSchema = z.object({
 
 function parse<T extends z.ZodType>(schema: T, body: unknown): z.infer<T> {
   const r = schema.safeParse(body);
-  if (!r.success) throw new BadRequest(r.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; "));
+  if (!r.success) throw new BadRequest(r.error.issues.map((i) => (i.path.join(".") === "guide" && i.code === "too_big" ? `guide: the pasted docs are over ${GUIDE_MAX.toLocaleString("en-US")} characters; shorten them` : `${i.path.join(".") || "body"}: ${i.message}`)).join("; "));
   return r.data;
 }
 

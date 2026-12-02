@@ -178,7 +178,12 @@ cid="$(docker ps -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT
 if [ -n "$cid" ]; then
   ip="$(docker inspect "$cid" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' | awk '{print $1}')"
   at="http://${ip:-not-running}:8080"
-  for conn in $(node -e 'for (const [k, c] of Object.entries(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")))) if (c.remote) console.log(k)' config/kernel/connections.json 2>/dev/null); do
+  # The instance's own config dir (AIDENHQ_CONFIG_DIR), as compile writes it; an unreadable table is said, never silently empty.
+  conns="${AIDENHQ_CONFIG_DIR:-config}/kernel/connections.json"
+  if [ ! -r "$conns" ]; then
+    printf '  warn  connector connections (%s is unreadable: its connections are unchecked)\n' "$conns"
+  fi
+  for conn in $(node -e 'for (const [k, c] of Object.entries(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")))) if (c.remote) console.log(k)' "$conns" 2>/dev/null); do
     up_health="$(curl -s -m 10 "$at/c/$conn/healthz" 2>&1)"
     if echo "$up_health" | grep -q '"ok":true'; then
       check "$conn (connected)" true

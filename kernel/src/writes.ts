@@ -10,6 +10,7 @@
 // and plan again: the same digest, else stale and refiled) → executed. Before the tier, the modules' write.filed checks on the
 // kind run (config/kernel/checks.json, in process: filedRaises): each raises or refuses the write, never lowers it. A conn.tool record is executed by the proxy itself;
 // kernel.apply by the kernel.
+import { readFileSync } from "node:fs";
 import http from "node:http";
 import { createHash } from "node:crypto";
 import { fence } from "../sdk/src/fence.ts";
@@ -62,6 +63,16 @@ export type FiledCheckFn = (input: { kind: string; args: unknown; paths: unknown
 /** The kernel's own planner for one of its kinds (kernel.apply: apply-tier.ts), in place of an executor's plan. */
 export type Planner = (b: { kind: string; args: unknown; requester: Requester; task: string; workspace?: string }) => Promise<Plan>;
 export const CONN_TOOL = "conn.tool";
+/**
+ * A compiled, connector-served connection's destination: the vendor endpoint its `remote` entry names (a URL, or the address
+ * inside its url file), never the connector's internal route, which stays put while a setting or an apply moves the vendor.
+ */
+export const upstreamOf = (c: Connection): string => {
+  const r = (c.remote ?? {}) as { url?: unknown; url_file?: unknown };
+  if (typeof r.url === "string" && r.url) return r.url;
+  if (typeof r.url_file === "string" && r.url_file) { try { return readFileSync(r.url_file, "utf8").trim().slice(0, 400) || r.url_file; } catch { return r.url_file; } }
+  return c.url;
+};
 // What an agent may be handed back from one tool call (a result with an image block, a screenshot, is exempt): the proxy's
 // live answers and a record's outcome read later (shownOutcome) alike.
 export const MAX_RESULT = 1024 * 1024;
@@ -825,7 +836,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
       // assertion with it, so a card on another task still can't finish that task as its own (cp.ts cross-task finish gate).
       const requester = requesterOf(who, task);
       // A listed connection's revision binds the record: a change to the connection before it runs refuses it (proxy.ts replay).
-      const call = { kind: CONN_TOOL, module: c.module, args: { connection, tool, arguments: args ?? {}, ...(c.revision !== undefined ? { revision: c.revision } : {}) }, targets: {}, executor: { module: c.module }, policy: "" };
+      // A compiled connector-served one has no revision, so its address is the binding: a moved destination refuses it too.
+      const call = { kind: CONN_TOOL, module: c.module, args: { connection, tool, arguments: args ?? {}, ...(c.revision !== undefined ? { revision: c.revision } : connector && c.remote ? { destination: upstreamOf(c) } : {}) }, targets: {}, executor: { module: c.module }, policy: "" };
       // A repeat of one carded call (same task, arguments and requester), while it waits, runs, or ran in the last 10 minutes, is
       // that record: one call, one card, one run, but never a record of a lower tier than this call needs. Tier 0 runs inline and is never carded, so it files every time.
       if (t.tier > 0) {

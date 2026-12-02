@@ -16,7 +16,7 @@ import type { Asserter } from "./assert.ts";
 import { laneCaller, NoGrants, type Connection, type Grant, type Identity, type Whoami } from "./identity.ts";
 import type { Resolver, Target } from "./net.ts";
 import type { Rec, Requester } from "./records.ts";
-import { CONN_TOOL, MAX_RESULT, oversized, type Writes } from "./writes.ts";
+import { CONN_TOOL, MAX_RESULT, oversized, upstreamOf, type Writes } from "./writes.ts";
 
 type Log = (msg: string, fields?: Record<string, unknown>) => void;
 // A 10 MB task file as base64 (~13.4 MB), inside its tools/call JSON (tasks-mcp task_file_upload).
@@ -34,6 +34,9 @@ const HOP = new Set(["connection", "keep-alive", "transfer-encoding", "content-l
 export const PENDING_HEADER = "x-aidenhq-pending";
 /** A listed connection's revision as the kernel checked the call against it: the connector refuses a call under another. */
 export const REVISION_HEADER = "x-aidenhq-revision";
+
+/** How a lost vendor answer's recorded outcome starts: it may have run, so it is never resent and never read as a plain failure. */
+export const UNKNOWN_OUTCOME = "outcome unknown:";
 /** A connector-served connection's tool as an agent lists it when nothing confirmed its schema yet (a stand-in, never empty). */
 type Listed = { name: string; description?: string; inputSchema?: unknown };
 export const fail = (status: number, type: string, message: string) => Object.assign(new Error(message), { status, type });
@@ -173,7 +176,7 @@ const servedAccount = (r: unknown) => {
   return typeof v === "string" && v ? v : undefined;
 };
 
-export function createProxy({ whoami, grants = () => ({}), connections, asserter, resolver, secret, writes, needs = () => undefined, live = () => undefined, served, socketTimeoutMs, log = () => {} }: {
+export function createProxy({ whoami, grants = () => ({}), connections, asserter, resolver, secret, writes, needs = () => undefined, live = () => undefined, served, shadows = () => false, socketTimeoutMs, log = () => {} }: {
   whoami: Whoami; connections: () => Record<string, Connection>; asserter: Asserter; resolver: Resolver; secret: (name: string) => string; writes?: Writes;
   /** A listed connection's tools this agent may use now; undefined: not a listed connection (its frozen grant alone decides). */
   live?: (agent: string, connection: string) => Set<string> | undefined;
@@ -181,6 +184,8 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
   served?: (connection: string) => { tools: Listed[] } | undefined;
   /** The grants table's agents: whom the fast chat lane may speak for (identity.ts laneCaller). */
   grants?: () => Record<string, Grant>;
+  /** A name a compiled definition holds: a listed row under it is another connection, so its live grant never certifies this one. */
+  shadows?: (connection: string) => boolean;
   /** The connection state (late-bound: main.ts builds it after the proxy): needs_owner answers, and a success that clears one. */
   needs?: () => Pick<ConnectionState, "hit" | "ok" | "down"> | undefined;
   log?: Log;
@@ -212,9 +217,12 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
    * host's health probe. A requester that is an agent's run acts at /v1/cp/agent/* as that agent, with its own key and the run it
    * asked from, while this one call is in flight, as its live call did; any other requester has no control-plane identity.
    */
-  async function callAs(q: Requester, connection: string, tool: string, args: unknown, task?: string): Promise<{ ok: boolean; text: string; objects?: unknown }> {
+  async function callAs(q: Requester, connection: string, tool: string, args: unknown, task?: string, destination?: string): Promise<{ ok: boolean; text: string; objects?: unknown }> {
     const conn = connections()[connection];
     if (!conn) throw new Error(`no connection ${connection}`);
+    // A compiled (shipped) connection has no revision to bind a write to: its vendor address is the binding, told apart from the
+    // one the record was approved at when a redeployed module or an apply moves it (writes.ts files the same value).
+    if (destination !== undefined && destination !== upstreamOf(conn)) throw new Error(`Not run: ${connection} moved since this was filed.`);
     const signed = asserter.signCaller({ agent: q.agent, key: q.key, name: q.name, roles: q.roles, ...(task ? { task } : {}), tool: `${connection}.${tool}`, aud: conn.module, kind: q.kind });
     // The module acts at /v1/cp/agent as the requester (cp.ts: a kernel job's agent on its task, with the kernel-held agent key).
     asserter.begin(signed.jti, { credential: "", aud: conn.module, kind: q.kind }, conn.tool_timeout_s ?? 300);
@@ -237,20 +245,23 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
         if (state && need) await state.hit({ kind: "module", module: conn.module, roles: [], tools: {}, credential: "" }, connection, need);
         else if (state && success && state.down(connection, account)) state.ok(connection, { account, fullOnly: true });
       } catch (e) { log("connection state not updated", { connection, err: (e as Error).message }); }
-      return { ok, text: answer, ...(objects !== undefined ? { objects } : {}) };
+      // The connector says the vendor may have taken the call and lost its answer (http-api.ts "outcome unknown"): the record
+      // must not read as an ordinary failure, or a retry could create a duplicate.
+      return { ok, text: !ok && answer.includes(UNKNOWN_OUTCOME) ? answer.replace(/^[\s\S]*?outcome unknown:/, UNKNOWN_OUTCOME) : answer, ...(objects !== undefined ? { objects } : {}) };
     } finally {
       asserter.end(signed.jti);
     }
   }
   const replay = async (r: Rec) => {
-    const a = r.args as { connection: string; tool: string; arguments: unknown; revision?: number };
+    const a = r.args as { connection: string; tool: string; arguments: unknown; revision?: number; destination?: string };
     // Checked again right before it runs: the connection as it was filed, and the grant as it stands now.
     const conn = connections()[a.connection];
     if (a.revision !== undefined && conn?.revision !== a.revision) return { ok: false, text: `Not run: ${a.connection} changed or was removed since this was filed.` };
+    if (a.destination !== undefined && (!conn || upstreamOf(conn) !== a.destination)) return { ok: false, text: `Not run: ${a.connection} moved or was removed since this was filed.` };
     const now = live(r.requester.agent, a.connection);
     if (now && !now.has(a.tool)) return { ok: false, text: `Not run: ${a.connection}.${a.tool} is no longer granted to this agent.` };
     // The job's own task (the requester's), never the record's: a card filed on another task must not act as that task.
-    return callAs(r.requester, a.connection, a.tool, a.arguments, r.requester.task);
+    return callAs(r.requester, a.connection, a.tool, a.arguments, r.requester.task, a.destination);
   };
 
   const proxy = async function proxy(req: IncomingMessage, res: ServerResponse, connection: string): Promise<void> {
@@ -272,7 +283,12 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
     const source = (t?: string) => `${connection}.${t ?? ""}`;
     if (req.method !== "POST" && req.method !== "DELETE") { res.writeHead(405, { allow: "POST, DELETE" }).end(); return; }
     const raw = await readAll(req, MAX_BODY);
-    const { listed, allowed } = toolsFor(who, connection, conn, who.agent ? live(who.agent, connection) : undefined);
+    const now = who.agent ? live(who.agent, connection) : undefined;
+    // A name a compiled definition holds is not the listed row underneath it: a job frozen before the module was enabled holds
+    // that row's tools, which are no authority on the module's connection. Its current grants for the name (frozen tools ∩ today's)
+    // are the only authority there, so the module's own tool runs only for an agent actually granted it.
+    const authority = shadows?.(connection) && who.agent ? new Set(grants()[who.agent]?.tools?.[connection] ?? []) : now;
+    const { listed, allowed } = toolsFor(who, connection, conn, authority);
     let method = req.method, tool: string | undefined, body = Buffer.alloc(0), reqId: unknown = null, rec: Rec | undefined;
     // ms: the kernel's own time before the call goes on (identity, checks, signing); total: with the module's answer.
     let forwarded: number | undefined;
@@ -471,8 +487,10 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
                 res.writeHead(status, { ...hdrs, "content-length": String(raw.length) }).end(raw);
                 return resolve();
               }
-              // Fail closed: an answer the kernel can't read strictly reaches the caller as an error naming no upstream text.
-              done(false, `${connection}'s answer isn't well-formed JSON-RPC`);
+              // Fail closed: an answer the kernel can't read strictly reaches the caller as an error naming no upstream text. A
+              // write's record says the outcome is unknown, not failed: the vendor's answer was lost after it took the call.
+              const why = `${connection}'s answer isn't well-formed JSON-RPC`;
+              done(false, rec && fenced ? `${UNKNOWN_OUTCOME} ${why} (it may have run; it is not sent again)` : why);
               const err = JSON.stringify({ jsonrpc: "2.0", id: reqId, error: { code: -32603, message: `${connection}: ${(e as Error).message}` } });
               bytes = Buffer.byteLength(err);
               res.writeHead(502, { "content-type": "application/json", "content-length": bytes }).end(err);
@@ -488,7 +506,10 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
               res.writeHead(200, { "content-type": "application/json", "content-length": bytes }).end(out);
               return resolve();
             }
-            if (rec) done(okAnswer, text);
+            // A write's record says the vendor's answer was unknown when it is a plain error carrying the unknown-outcome word:
+            // the call may have run, so the record never reads as an ordinary failure.
+            const unknown = rec && !okAnswer && text.includes(UNKNOWN_OUTCOME);
+            if (rec) done(okAnswer, unknown ? text.replace(/^[\s\S]*?outcome unknown:/, UNKNOWN_OUTCOME) : text);
             if (setupCall && status === 200) {
               if (ur.headers["mcp-session-id"]) sessionful.add(deploy);
               else if (setupKey && captured) { if (setup.size >= SETUP_MAX) setup.clear(); setup.set(setupKey, { at: Date.now(), result: captured }); }

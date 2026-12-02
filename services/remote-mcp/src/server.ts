@@ -6,6 +6,7 @@ import { createServer, type IncomingMessage, type Server as HttpServer, type Ser
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Logger } from "pino";
 import { oauth, staticAuth, type Auth } from "@aidenhq/sdk/vendor/oauth";
 import { createVendorProxy, type VendorProxy } from "@aidenhq/sdk/vendor/proxy";
@@ -55,7 +56,7 @@ function denyRule(s: Served): RegExp | undefined {
   return s.deny?.length ? new RegExp(s.deny.map(escape).join("|"), "i") : undefined;
 }
 
-interface Instance { sig: string; proxy: VendorProxy; auth: Auth; cur: Served; dir: string }
+interface Instance { sig: string; proxy: VendorProxy; auth: Auth; cur: Served; dir: string; /** Its vendor address (undefined while it has none). */ url?: URL; upstream?: URL }
 
 export function createConnector(o: Options): HttpServer {
   const { log } = o;
@@ -71,7 +72,11 @@ export function createConnector(o: Options): HttpServer {
     const h = req.headers["x-aidenhq-revision"];
     return typeof h === "string" && h !== "" && Number.isFinite(Number(h)) ? Number(h) : undefined;
   };
-  /** A tool call is checked against the revision it was approved under, and its caller. */
+  /**
+   * A tool call is checked against the revision it was approved under, and its caller. The revision asked for is served from
+   * the connection's installed session, never a refetch: a refetch would move the session to the latest key, so the call would
+   * pass its check and read a credential the owner saved after approving it. A newer revision gets no session here at all.
+   */
   async function checkCall(req: IncomingMessage, s: Served) {
     const rev = revisionOf(req);
     if (rev !== undefined && rev !== s.revision) throw new Error(CHANGED);
@@ -96,7 +101,7 @@ export function createConnector(o: Options): HttpServer {
       s.auth.mode === "oauth"
         ? oauth({ name: s.name, mcpUrl: url, stateDir, ...(s.auth.client_id ? { client: () => ({ id: s.auth.mode === "oauth" ? (s.auth.client_id as string) : "", ...(secret ? { secret } : {}) }) } : {}) })
         : staticAuth(s.auth.mode === "header" && secret ? { [s.auth.header]: secret } : {});
-    const entry: Instance = { sig, auth, cur: s, dir: stateDir, proxy: undefined as unknown as VendorProxy };
+    const entry: Instance = { sig, auth, cur: s, dir: stateDir, url: parsed, upstream: ready && parsed ? parsed : undefined, proxy: undefined as unknown as VendorProxy };
     const lead = s.lead ?? {};
     const deny = denyRule(s);
     entry.proxy = createVendorProxy({
@@ -120,13 +125,18 @@ export function createConnector(o: Options): HttpServer {
   }
 
   async function discover(req: IncomingMessage, res: ServerResponse) {
-    const b = (await readJson(req, 1024 * 1024)) as { name?: string; kind?: string; url?: string; auth?: { mode?: string; header?: string }; test_path?: string } | undefined;
+    const b = (await readJson(req, 1024 * 1024)) as { name?: string; kind?: string; url?: string; auth?: { mode?: string; header?: string }; draft?: string; test_path?: string } | undefined;
     if (!b?.name || !NAME.test(b.name) || !b.url || (b.kind !== "mcp" && b.kind !== "http")) return json(res, 400, { ok: false, error: "name, kind and url are required" });
     if (b.auth?.mode === "oauth") return json(res, 200, { ok: false, error: "sign in first" });
-    // The kernel stages a Test's key beside, never over, a live connection's secret.
-    const secret = b.auth?.mode === "header" ? readFile(join(o.stateDir, `${b.name}.draft`)) : "";
-    const auth = b.auth?.mode === "header" && b.auth.header ? ({ mode: "header", header: b.auth.header, secret_file: join(o.stateDir, `${b.name}.draft`) } as const) : ({ mode: "none" } as const);
+    // The kernel stages a Test's key in a file named for that test (never over a live connection's secret), and names it here.
+    if (b.auth?.mode === "header" && !(b.draft && /^[a-z][a-z0-9]{1,30}\.draft-[0-9a-f]{24}$/.test(b.draft))) return json(res, 400, { ok: false, error: "a header Test needs its draft" });
+    const draft = b.draft ? join(o.stateDir, `${b.draft}.secret`) : "";
+    const secret = draft ? readFile(draft) : "";
+    const auth = b.auth?.mode === "header" && b.auth.header ? ({ mode: "header", header: b.auth.header, secret_file: draft } as const) : ({ mode: "none" } as const);
     if (b.kind === "http") {
+      // The path is the API's own, as a call sends it: a bare word is read from the base, never replaced by `/` (a base path
+      // answering 200 would confirm a path the owner didn't give, and the kernel later refuses the nameless one).
+      if (b.test_path !== undefined && !/^\/[^\s]{0,500}$/.test(b.test_path)) return json(res, 400, { ok: false, error: "the path begins with /" });
       try {
         const r = await send({ url: b.url, auth, base_path: undefined }, o.policy, "GET", b.test_path || "/");
         return json(res, 200, { ok: r.status < 400, status: r.status, sample: r.body.slice(0, 2000), tools: httpTools("") });
@@ -136,7 +146,7 @@ export function createConnector(o: Options): HttpServer {
     }
     const client = new Client({ name: "aidenhq-discover", version: "0.1.0" });
     try {
-      await client.connect(new StreamableHTTPClientTransport(new URL(b.url), { requestInit: { headers: secret && auth.mode === "header" ? { [auth.header]: secret } : {} }, fetch: (u, init) => fetch(u, { ...init, redirect: "error" }) }));
+      await client.connect(new StreamableHTTPClientTransport(new URL(b.url), { requestInit: { headers: secret && b.auth?.header ? { [b.auth.header]: secret } : {} }, fetch: (u, init) => fetch(u, { ...init, redirect: "error" }) }));
       const tools = [];
       let cursor: string | undefined;
       do {
@@ -150,6 +160,24 @@ export function createConnector(o: Options): HttpServer {
     } finally {
       void client.close().catch(() => undefined);
     }
+  }
+
+  /** A fresh tools/list from the vendor over its own session, with each tool's original annotations (proxy.list() caches and re-hints). */
+  async function discoverTools(inst: Instance): Promise<Tool[]> {
+    const client = new Client({ name: `aidenhq-${inst.cur.name}-refresh`, version: "0.1.0" });
+    await client.connect(new StreamableHTTPClientTransport(inst.upstream!, { requestInit: { headers: await inst.auth.headers() }, fetch: (u, init) => fetch(u, { ...init, redirect: "error" }) }));
+    const tools: Tool[] = [];
+    let cursor: string | undefined;
+    try {
+      do {
+        const page = await client.listTools(cursor ? { cursor } : undefined);
+        tools.push(...page.tools);
+        cursor = page.nextCursor;
+      } while (cursor);
+    } finally {
+      void client.close().catch(() => undefined);
+    }
+    return tools;
   }
 
   async function connection(req: IncomingMessage, res: ServerResponse, name: string, rest: string) {
@@ -175,9 +203,13 @@ export function createConnector(o: Options): HttpServer {
     const inst = instanceFor(s);
     if (rest === "/tools" && req.method === "POST") {
       if (!bearer(req, o.serviceKey)) return void res.writeHead(401).end();
-      const tools = await inst.proxy.list();
-      const live = tools !== undefined && inst.auth.signedIn();
-      return json(res, 200, { tools: live ? tools : [], live });
+      // A Refresh asks the vendor now, not the session's snapshot (up to 30 minutes old): the vendor's own annotations come back,
+      // so a tool that declares destructiveHint: true is proposed as destructive, never as an ordinary write.
+      if (!inst.auth.signedIn() || !inst.upstream) return json(res, 200, { tools: [], live: false });
+      // The vendor's own list and its own annotations, read now: proxy.list() is the session's snapshot (up to 30 minutes old)
+      // and overwrites the hints, so a changed schema or a tool the vendor declares destructive would never reach the owner.
+      const tools = await discoverTools(inst);
+      return json(res, 200, { tools, live: true });
     }
     if (rest === "/mcp/read" || !(rest === "/mcp" || rest === "/healthz" || rest.startsWith("/auth/"))) return void res.writeHead(404).end();
     req.url = rest + (req.url?.includes("?") ? req.url.slice(req.url.indexOf("?")) : "");

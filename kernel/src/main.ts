@@ -329,7 +329,8 @@ const writes = createWrites({
 // Connect on first use (connection-state.ts): built below once notify, wakes and idle are; the proxy reads it late-bound.
 let connectionState: ConnectionState | undefined;
 const proxy = createProxy({ whoami, grants: () => grantsTable().agents ?? {}, connections, asserter, resolver, secret, writes, needs: () => connectionState, log,
-  live: (agent, c) => listed?.live(agent, c), served: (c) => (listed?.isServed(c, connections()[c]) ? { tools: listed.schemas(c) ?? [] } : undefined) });
+  live: (agent, c) => listed?.live(agent, c), served: (c) => (listed?.isServed(c, connections()[c]) ? { tools: listed.schemas(c) ?? [] } : undefined),
+  shadows: (c) => Boolean(listed?.def(c) && compiledConnections()[c]) });
 replay = proxy.replay as never;
 const healthProbe = createHealthProbe({ grants: () => grantsTable().agents ?? {}, connections, kindOf: writes.kindOf, callAs: proxy.callAs, log });
 // JSON both ways: the control plane as the owner (only the kernel holds the board key), and the board's internal listener with
@@ -913,11 +914,13 @@ const signinVia = createSigninApi({ decl: (m) => {
   const c = (modulesFile() as { connector?: { url: string } }).connector;
   return own ?? (c && listed?.def(m)?.def.auth.mode === "oauth" ? { auth: { url: `${c.url.replace(/\/+$/, "")}/c/${m}`, auth_secret: `${CONNECTOR_MODULE}_auth_token` } } : undefined);
 }, secret, resolver });
-// A listed connection's finished sign-in or disconnect changes its revision: writes filed under the old account don't run.
+// A listed connection's sign-in or disconnect changes its revision: writes filed under the old account don't run.
 const signinApi: typeof signinVia = async (m, method, path, query, body) => {
-  const r = await signinVia(m, method, path, query, body);
-  if (method === "POST" && (path === "/auth/finish" || path === "/auth/disconnect") && r.status < 300) listed?.signedIn(m);
-  return r;
+  // A reconnect saves the new token and replaces the connector's session before it answers: bump first, so a write that was
+  // waiting is refused rather than run against the new account under the old revision.
+  // (Bumped even when the switch then fails: an approved write refused is the safe side.)
+  if (method === "POST" && (path === "/auth/finish" || path === "/auth/disconnect")) listed?.signedIn(m);
+  return signinVia(m, method, path, query, body);
 };
 // The platform's kill switch and offboarding (ops.ts), behind `ops_key` on the admin listener; the runtime seam is compose's here.
 const ops = createOps({
@@ -1014,7 +1017,12 @@ const connectionsApi: ConnectionsApi = {
   served: () => listed!.served(),
   list: () => listed!.list(),
   test: (b) => listed!.test((b ?? {}) as Record<string, unknown>),
-  refresh: (b) => listed!.refresh(String((b as { name?: unknown } | undefined)?.name ?? "")),
+  refresh: (b) => {
+    const name = String((b as { name?: unknown } | undefined)?.name ?? "");
+    // A changed schema (same name) is switched off and the revision bumped once the vendor's list came through: a write filed
+    // under the old one won't run, and the tool dispatches again only when the owner saves it.
+    return listed!.refresh(name, (tools) => listed!.changed(name, tools));
+  },
   change: async (body, remove) => {
     const b = (body ?? {}) as Record<string, unknown>;
     const { account } = await settingsChange.ownerTask(b.task, b.credential);

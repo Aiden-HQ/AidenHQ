@@ -47,24 +47,31 @@ export async function send(s: Pick<Served, "url" | "url_file" | "auth" | "base_p
   }
   await policy.resolve(url.hostname);
   return new Promise<Reply>((resolve, reject) => {
+    const write = method !== "GET";
     const req = (url.protocol === "https:" ? httpsRequest : httpRequest)(url, { method, headers, lookup: policy.lookup as never, timeout: 30_000 }, (res) => {
       const chunks: Buffer[] = [];
-      let size = 0;
+      let size = 0, cut = false, ended = false, settled = false;
+      const settle = (fn: () => void) => { if (!settled) { settled = true; fn(); } };
+      // A response cut at the size limit is the API's own answer (the status stands); one that stops for any other reason is not.
+      const lost = () => (write ? new Error("outcome unknown: the API's answer was cut off (it may have run; don't repeat it)") : undefined);
+      const done = () => {
+        const all = Buffer.concat(chunks).toString("utf8");
+        settle(() => resolve({ status: res.statusCode ?? 0, body: all.length > MAX_CHARS || size > MAX_CHARS * 4 ? `${all.slice(0, MAX_CHARS)}\n[cut at ${MAX_CHARS} characters]` : all }));
+      };
       res.on("data", (c: Buffer) => {
         size += c.length;
         if (size <= MAX_CHARS * 4) chunks.push(c);
-        else res.destroy();
+        else { cut = true; res.destroy(); }
       });
-      const done = () => {
-        const all = Buffer.concat(chunks).toString("utf8");
-        resolve({ status: res.statusCode ?? 0, body: all.length > MAX_CHARS || size > MAX_CHARS * 4 ? `${all.slice(0, MAX_CHARS)}\n[cut at ${MAX_CHARS} characters]` : all });
-      };
-      res.on("end", done);
-      res.on("close", done);
-      res.on("error", reject);
+      res.on("end", () => { ended = true; done(); });
+      // A close before the end, or a stream error, means the answer never arrived: a write may have run, so it is unknown.
+      res.on("close", () => { if (ended || cut) return done(); const e = lost(); if (e) settle(() => reject(e)); else done(); });
+      res.on("error", (e: Error) => { if (cut) return; const u = lost(); settle(() => reject(u ?? e)); });
     });
-    req.on("timeout", () => req.destroy(new Error("the API didn't answer in 30 s")));
-    req.on("error", reject);
+    // A write is sent: whatever loses its answer after that (a timeout, a reset) may have run at the vendor, so it is reported
+    // as unknown, never a plain failure. A failure before the send (a lookup) never left here.
+    req.on("timeout", () => req.destroy(new Error(write ? "outcome unknown: the API didn't answer in 30 s (it may have run; don't repeat it)" : "the API didn't answer in 30 s")));
+    req.on("error", (e: Error) => reject(String(e.message).startsWith("outcome unknown") ? e : write && req.writableFinished ? new Error(`outcome unknown: ${e.message} (it may have run; don't repeat it)`) : e));
     req.end(payload);
   });
 }
@@ -84,7 +91,9 @@ async function callTool(s: Served, policy: Policy, name: string, a: Record<strin
     if (!WRITE_METHODS.includes(method)) return text(`method must be one of ${WRITE_METHODS.join(", ")}; use get to read`, true);
     return answered(await send(s, policy, method, a.path, query, a.body));
   } catch (err) {
-    return text(`Not sent or failed: ${(err as Error).message.slice(0, 300)}`, true);
+    // The send path says "outcome unknown" when the call may have reached the API; anything else never left here (so "not sent").
+    const why = (err as Error).message.slice(0, 300);
+    return text(why.startsWith("outcome unknown:") ? why : `Not sent or failed: ${why}`, true);
   }
 }
 

@@ -26,6 +26,7 @@ describe("Add connection: the board's routes and live sign-ins", () => {
       case "/v1/connections/list": return send(200, { ready: true, agents: [{ id: "a1", name: "Aiden", default: "read" }], connections });
       case "/v1/connections/test": return send(200, { ok: true, tools: [{ name: "search", proposed: "read" }] });
       case "/v1/connections/save": return send(200, { record: "k-1", revision: 4 });
+      case "/v1/connections/refresh": return send(200, { ok: true, tools: [], new_tools: 0 });
       case "/v1/signin/notion/auth/status": return send(200, { state: "missing", configured: true, since: "2026-12-03T00:00:00.000Z" });
       case "/v1/signin/notion/auth/start": return send(200, { url: "https://notion.example/oauth?state=s1" });
       default: return send(404, { error: { message: "no route" } });
@@ -85,6 +86,17 @@ describe("Add connection: the board's routes and live sign-ins", () => {
     expect(seen.findLast((x) => x.path === "/v1/connections/save")).toMatchObject({ path: "/v1/connections/save", auth: `Bearer ${BOARD_KEY}`, body: { ...body, task: "i1", credential: { board: tokenOf } } });
     // The owner's task never carries a secret, only what changed in words.
     expect(JSON.stringify(created.at(-1))).not.toContain("secret");
+  });
+
+  it("refreshes a compiled connection (its name may use _), and refuses docs over the kernel's 20,000 characters instead of dropping them", async () => {
+    expect((await call("POST", "/api/connections/refresh", { name: "acme_docs" })).status).toBe(200);
+    expect(seen.at(-1)).toMatchObject({ path: "/v1/connections/refresh", body: { name: "acme_docs" } });
+    expect((await call("POST", "/api/connections/refresh", { name: "../x" })).status).toBe(400);
+    const body = { name: "notion", kind: "http", url: "https://api.notion.example", auth: { mode: "none" }, tools: [{ name: "get", class: "read", on: true }], grants: {}, guide: "x".repeat(20_001) };
+    const r = await call("POST", "/api/connections/save", body);
+    expect(r.status).toBe(400);
+    expect(r.json.error).toContain("shorten");
+    expect(seen.some((x) => x.path === "/v1/connections/save" && x.body?.guide?.length === 20_001)).toBe(false);
   });
 
   it("refuses a name that could shadow a route, and a save with no signed-in admin", async () => {

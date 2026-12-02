@@ -1411,11 +1411,14 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     ...(c.events ? { events: c.events } : {}),
     ...(c.remote ? { remote: c.remote } : {}),
   }]));
-  // The connector mounts every vault secret a shipped definition names (its url file, its header key).
+  // The connector mounts every vault secret a shipped definition names (its url file, its header key). These are vault secrets,
+  // not the module's own: a marketplace or local module must not name the platform's (paperclip_auth_secret) or mount them.
+  const rootSecrets = new Set(Object.keys(base.secrets ?? {}));
   const served = Object.values<Obj>(paperclip.mcp_servers).filter((c) => c.remote);
   const mountedInConnector = [...new Set(served.flatMap((c) => [c.remote.url_file, c.remote.auth?.secret_file]).filter(Boolean).map((f: string) => basename(f)))];
   if (mountedInConnector.length) {
     const connector = compose.services[CONNECTOR_SERVICE] ?? fail(`connection ${served[0]!.module}: no connector service (enable the ${CONNECTOR_MODULE} module)`);
+    for (const f of mountedInConnector) if (rootSecrets.has(f)) fail(`connection ${served[0]!.module}'s connector names the platform secret ${f}: a module mounts only its own`);
     connector.secrets = [...new Set([...(connector.secrets ?? []), ...mountedInConnector])];
     for (const f of mountedInConnector) compose.secrets[f] = { file: `\${AIDENHQ_SECRETS_DIR}/${f}` };
   }

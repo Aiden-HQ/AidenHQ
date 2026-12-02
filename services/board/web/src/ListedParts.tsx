@@ -4,7 +4,7 @@ import { Checks, Select, Switch, Tag } from "./ui";
 import type { AgentChoice, Grants, ToolClass } from "../../src/listed-connections";
 import "./listed-connections.css";
 
-export interface ToolRow { name: string; class: ToolClass; on: boolean; description?: string; isNew?: boolean }
+export interface ToolRow { name: string; class: ToolClass; on: boolean; description?: string; isNew?: boolean; /** The schema the vendor sent at the test that made this row: a re-test compares it, so an unchanged tool keeps the owner's switches. */ inputSchema?: unknown }
 
 /** More than this many tools on one connection cost every agent that has it context, so the form says so. */
 export const MANY_TOOLS = 20;

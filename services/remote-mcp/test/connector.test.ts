@@ -43,6 +43,7 @@ const fakeApi = createServer((req, res) => {
 });
 
 let list: Served[] = [];
+let stateDir = "";
 const kernel = createServer((_req, res) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ connections: list })));
 servers.push(vendor([]), fakeApi, kernel);
 
@@ -58,7 +59,7 @@ async function start() {
     store: createStore({ kernelUrl, tokenFile: file("tok", "t"), log, ttlMs: 60_000 }),
     policy: createPolicy({ kernelUrl, allow: ["127.0.0.1"] }),
     log,
-    stateDir: mkdtempSync(join(tmpdir(), "connector-state-")),
+    stateDir: (stateDir = mkdtempSync(join(tmpdir(), "connector-state-"))),
     serviceKey: "svc",
     authKey: "auth",
     caller: async () => ({}),
@@ -120,6 +121,19 @@ describe("connector", () => {
     expect(stale.body.result.content[0].text).toContain("changed");
     expect(upstreamCalls).toBe(before);
     expect((await rpc(at, "/c/acme/mcp", "tools/call", { name: "search", arguments: {} }, { "x-aidenhq-revision": "1" })).body.result.content[0].text).toBe("done");
+  });
+
+  it("a header Test uses the draft file the kernel names for it (two tests of one name never share a key), and a header Test with no draft is refused", async () => {
+    const v = vendor(["search"]);
+    servers.push(v);
+    const u = await listen(v);
+    const at = await start();
+    // The kernel stages `acme.draft-<hex>.secret` beside a live connection's key and names it; the vendor only accepts `k`.
+    writeFileSync(join(stateDir, "acme.draft-0123456789abcdef01234567.secret"), "k");
+    const ok = await fetch(`${at}/discover`, { method: "POST", headers: { authorization: "Bearer svc", "content-type": "application/json" }, body: JSON.stringify({ name: "acme", kind: "mcp", url: u, auth: { mode: "header", header: "x-api-key" }, draft: "acme.draft-0123456789abcdef01234567" }) });
+    expect((await ok.json() as { ok: boolean }).ok).toBe(true);
+    const missing = await fetch(`${at}/discover`, { method: "POST", headers: { authorization: "Bearer svc", "content-type": "application/json" }, body: JSON.stringify({ name: "acme", kind: "mcp", url: u, auth: { mode: "header", header: "x-api-key" } }) });
+    expect(missing.status).toBe(400);
   });
 
   it("holds the HTTP destination policy", async () => {

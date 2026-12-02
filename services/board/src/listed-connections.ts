@@ -32,7 +32,7 @@ export interface DraftAuth { mode: "oauth" | "header" | "none"; header?: string;
 export interface TestBody { name: string; kind: "mcp" | "http"; url: string; auth: DraftAuth; test_path?: string }
 export interface TestResult { ok: boolean; error?: string; signin?: true; tools?: { name: string; description?: string; inputSchema?: unknown; proposed: ToolClass }[]; status?: number; sample?: string }
 export interface SaveBody { name: string; label?: string; kind: "mcp" | "http"; url: string; auth: DraftAuth; tools: { name: string; class: ToolClass; on: boolean }[]; guide?: string; review_all?: boolean; grants: Grants; revision?: number }
-export interface RefreshResult { ok: boolean; tools: { name: string; description?: string; proposed: ToolClass; known: boolean }[]; new_tools: number; error?: string }
+export interface RefreshResult { ok: boolean; tools: { name: string; description?: string; proposed: ToolClass; known: boolean }[]; new_tools: number; error?: string; revision?: number }
 export type Owned = { task: string; credential: unknown };
 
 /** The kernel's own refusal, thrown as it is (`status`), or an answer that never came (`status` 0: nothing says it wasn't written). */

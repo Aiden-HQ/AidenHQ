@@ -411,7 +411,7 @@ export const api = {
   setModelPicks: (picks: { default?: string; checker?: string; advisor?: string }) => call<ModelProviderView>("PUT", "/api/model-provider/picks", picks),
   connections: (fresh = false) => call<ConnectionsData>("GET", `/api/settings/connections${fresh ? "?fresh" : ""}`),
   /** The connections added from a form (Add connection), with each OAuth one's sign-in state; the agents that can be granted them. */
-  listedConnections: () => call<ListedData & { signIns: Record<string, { state: string; configured: boolean; since: string; detail?: string } | null> }>("GET", "/api/connections"),
+  listedConnections: () => call<ListedData & { signIns: Record<string, { state: string; configured: boolean; since: string; detail?: string; offer?: boolean } | null> }>("GET", "/api/connections"),
   testConnection: (b: TestBody) => call<ListedTestResult>("POST", "/api/connections/test", b),
   saveConnection: (b: SaveBody) => call<{ identifier: string; revision: number }>("POST", "/api/connections/save", b),
   removeConnection: (b: { name: string; revision: number }) => call<{ identifier: string }>("POST", "/api/connections/remove", b),

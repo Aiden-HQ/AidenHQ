@@ -12,7 +12,7 @@ import type { AgentChoice, Grants, ListedConnection, RefreshResult, SaveBody } f
 import { Banner, Button, Dialog, Disclosure, Section, StatusDot, Switch, Tile, TileGrid, type StatusTone } from "./ui";
 import "./listed-connections.css";
 
-export type SignInState = { state: string; configured: boolean; since: string; detail?: string } | null;
+export type SignInState = { state: string; configured: boolean; since: string; detail?: string; offer?: boolean } | null;
 export type ListedView = { ready: boolean; agents: AgentChoice[]; connections: ListedConnection[]; signIns: Record<string, SignInState> };
 
 /** The listed connections, read now and again whenever a sign-in lands or the owner saves. */
@@ -31,7 +31,7 @@ const wordOf = (c: ListedConnection, s: SignInState | undefined): { tone: Status
   if (s.state === "expired") return { tone: "needs", word: "Signed out" };
   return { tone: "idle", word: "Checking" };
 };
-const connectable = (c: ListedConnection, s: SignInState | undefined) => ({ id: c.name, label: c.label || displayName(c.name), signIn: s ? { state: s.state, offer: false } : { state: "missing", offer: false }, connect: `/connections/${c.name}/connect` });
+const connectable = (c: ListedConnection, s: SignInState | undefined) => ({ id: c.name, label: c.label || displayName(c.name), signIn: s ? { state: s.state, offer: Boolean(s.offer) } : { state: "missing", offer: false }, connect: `/connections/${c.name}/connect` });
 const toolWords = (c: ListedConnection) => {
   const on = c.tools.filter((t) => t.on).length;
   return c.kind === "http" ? "Web API" : `${on} tool${on === 1 ? "" : "s"} on`;
@@ -103,11 +103,20 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
     api.refreshConnection(c.name).then((r) => {
       setRefreshed(r);
       if (!r.ok) return setProblem(r.error ?? "It didn't answer.");
-      // A tool the owner hasn't confirmed arrives off, marked New; he switches on the ones he wants and saves.
-      const known = new Set(tools.map((t) => t.name));
-      const fresh = r.tools.filter((t) => !t.known && !known.has(t.name));
-      if (fresh.length) setTools([...tools, ...fresh.map((t) => ({ name: t.name, description: t.description, class: t.proposed, on: false, isNew: true }))]);
-      if (fresh.length && mine) setDirty(true);
+      // A tool the owner hasn't confirmed arrives off, marked New; he switches on the ones he wants and saves. A tool whose
+      // schema changed under the same name is not known either: its row is replaced, off, so it is confirmed again (the kernel
+      // has already held it until this save).
+      const shown = new Map(tools.map((t) => [t.name, t]));
+      const fresh = r.tools.filter((t) => !t.known && !shown.has(t.name));
+      const changed = new Map(r.tools.filter((t) => !t.known && shown.has(t.name)).map((t) => [t.name, t]));
+      // Both changes in one update, or the second replaces the first: an added tool keeps its row beside the changed ones.
+      if (fresh.length || changed.size) {
+        setTools([...tools.map((t) => (changed.has(t.name) ? { name: t.name, description: changed.get(t.name)!.description, class: changed.get(t.name)!.proposed, on: false, isNew: true } : t)),
+          ...fresh.map((t) => ({ name: t.name, description: t.description, class: t.proposed, on: false, isNew: true }))]);
+      }
+      // Refresh switched changed tools off, which bumped the revision it answers with: Save is filed against that one.
+      if (typeof r.revision === "number" && r.revision !== base) setBase(r.revision);
+      if ((fresh.length || changed.size) && mine) setDirty(true);
     }, fail).finally(() => setBusy(""));
   };
 
@@ -151,7 +160,7 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
         </p>
         {!mine && <Banner>Shipped with {c.module ? `the ${c.module} module` : "a module"}. Its tools and grants change in git; Refresh checks what the server offers now.</Banner>}
         {problem && <Banner tone="danger">{problem}</Banner>}
-        {fresh > 0 && <Banner>{fresh} new tool{fresh === 1 ? "" : "s"} found. {mine ? "They stay off until you switch them on and save." : "A module's tools are confirmed in git."}</Banner>}
+        {fresh > 0 && <Banner>{fresh} new or changed tool{fresh === 1 ? "" : "s"} found. {mine ? "They stay off until you switch them on and save." : "A module's tools are confirmed in git."}</Banner>}
         {refreshed?.ok && !fresh && <Banner>Checked: nothing new.</Banner>}
 
         {c.kind === "mcp" ? (

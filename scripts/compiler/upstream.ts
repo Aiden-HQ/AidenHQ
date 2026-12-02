@@ -27,6 +27,8 @@ export function expandUpstreams(module: string, def: Obj): Obj {
   // The module's sign-in is one per module (board.signins id = the module's name).
   if (ups.length > 1) fail(`module ${module}: one upstream connection per module (${ups.map(([k]) => k).join(", ")})`);
   const [conn, c] = ups[0]!;
+  // Its route is the connector's (/c/<conn>/…, and its sign-in state folder): one plain path segment, never `..` or a slash.
+  if (!NAME.test(conn)) fail(`module ${module}: connection ${conn}: an upstream connection's name is lower-case letters, digits and _`);
   const where = `module ${module}: connection ${conn}: upstream`;
   const u = isMap(c.upstream) ? c.upstream : fail(`${where} is { ${FIELDS.join(", ")} }`);
   for (const f of Object.keys(u)) if (!FIELDS.includes(f)) fail(`${where}.${f} isn't a field (${FIELDS.join(", ")})`);
