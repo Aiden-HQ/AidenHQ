@@ -229,6 +229,34 @@ test("a delegator blocked on its sub-task is woken by that sub-task's question, 
   assert.deepEqual(w.wakes.claim("dispatch").map((x) => x.key), ["comment:ask1"]);
 });
 
+test("a Still running notice wakes its agent only when the agent has no armed wait of its own", async () => {
+  const w = world();
+  w.issue("t1", { status: "in_progress" });
+  w.issue("t2", { status: "in_progress" });
+  await w.wakes.poll();
+  w.tick();
+  w.wakes.open({ key: "wait:t1:9:1", task: "t1", agent: AGENT, cause: "wait: merge gate", at: Date.parse("2099-01-01T00:00:00Z") });
+  const body = "**Still running** (approval a1, github.merge).\n\n<!-- aidenhq-approval -->\n<!-- aidenhq-wake -->\n<!-- aidenhq-wait-notice -->";
+  w.comment("t1", "n1", { body });
+  w.comment("t2", "n2", { body });
+  await w.wakes.poll();
+  assert.deepEqual(w.rows("t1"), ["wait:t1:9:1 open"], "the armed wait brings the agent back; the notice files no wake");
+  assert.deepEqual(w.rows("t2"), ["comment:n2 open"], "no wait armed: the notice wakes the agent");
+});
+
+test("a Still running notice reaches a live session even while a wait is armed: its input is the only copy it reads", async () => {
+  const w = world();
+  w.issue("t3", { status: "in_progress" });
+  await w.wakes.poll();
+  w.tick();
+  w.wakes.open({ key: "wait:t3:9:1", task: "t3", agent: AGENT, cause: "wait: merge gate", at: Date.parse("2099-01-01T00:00:00Z") });
+  // The agent's session job is live on the task: it takes the notice as input, and never rereads the thread.
+  w.db.prepare("INSERT INTO jobs (id, task, agent, state, at, profile) VALUES ('j-t3', 't3', ?, 'running', ?, 'session')").run(AGENT, w.tick());
+  w.comment("t3", "n3", { body: "**Still running** (approval a9, github.merge).\n\n<!-- aidenhq-approval -->\n<!-- aidenhq-wake -->\n<!-- aidenhq-wait-notice -->" });
+  await w.wakes.poll();
+  assert.deepEqual(w.rows("t3").filter((r) => r.startsWith("comment:")), ["comment:n3 open"], "the live session gets the notice as input");
+});
+
 test("a dispatcher cancels only an open or blocked routine run of an agent it dispatches, as that agent", async () => {
   const w = world();
   w.issue("r1", { originKind: "routine_execution", originId: "rt" });

@@ -56,7 +56,7 @@ export function createSecurityPrs(o: {
     async refusal(task: string, repos: string[]): Promise<string | undefined> {
       const off = [...new Set(repos.filter((r) => !open(r)))];
       if (!off.length || !task || !(await security(task))) return undefined;
-      return `${off.join(", ")} doesn't take security fix PRs (its Maintainer setting "Security fixes open PRs" is off, or it isn't a maintained repo): this is security work, so report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR`;
+      return `Security fix PRs are off for ${off.join(", ")} (its Maintainer setting "Security fixes open PRs" is off, or it isn't a maintained repo). For ${off.length === 1 ? "that repository" : "those repositories"}, report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR; work in any other repository named by the task goes ahead as usual`;
     },
   };
 }

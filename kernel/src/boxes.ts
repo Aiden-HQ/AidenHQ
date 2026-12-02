@@ -63,6 +63,8 @@ export type Clones = {
   text: (task: string) => Promise<string>;
   /** Whether `module`'s codehost grant lets it clone `repo` (checked here, so a token that names no repository never reaches GitHub). */
   may: (module: string, repo: string) => boolean;
+  /** Why a push or PR on these repos is refused for this task (security-prs.ts), told to the job before it builds; undefined when none is. */
+  refusal?: (task: string, repos: string[]) => Promise<string | undefined>;
 };
 const MAX_CLONES = 5;
 /** A session's frozen handbook, in the kernel's state root (never the box's engine home: the job writes there, and a link it left
@@ -303,6 +305,9 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
   async function cloneNamed(job: Admitted, box: Box): Promise<string[]> {
     const named = mentionedRepos(await clones.text(job.task)).filter((r) => clones.may(job.module, r)).slice(0, MAX_CLONES);
     const notes: string[] = [];
+    // The push policy is enforced at publish (writes.ts, the git token); said here too, so the job doesn't build what it can't push.
+    const refused = named.length ? await clones.refusal?.(job.task, named).catch((e: Error) => { log("push policy not read", { job: job.id, err: String(e.message).slice(0, 200) }); return undefined; }) : undefined;
+    if (refused) notes.push(`Before you build: ${refused}.`);
     for (const repo of named) {
       const r = await boxExec(box, ["aidenhq", "clone", "--keep", repo]);
       const said = r.out.replace(/^aidenhq: /, "").slice(0, 200);

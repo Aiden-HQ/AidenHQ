@@ -867,7 +867,7 @@ test("a claimed record's wait reason comes from its own module only, and its tas
   const k = await kernel(t, { repos: { product: "acme/aidenhq", instance: "acme/aidenhq-instance" }, modules: { modules: { github: { token: "github_token" }, other: { token: "other_token" } } }, secrets: { github_token: "github-key", other_token: "other-key" } });
   const file = (module, executor = module) => k.records.file({ kind: `${module}.post`, module, args: { n: 1 }, targets: {}, executor: { module: executor, url: "http://127.0.0.1:9/aidenhq/v1/executor" }, policy: "p", tier: 1, panel: false, card: { sentence: "s", changes: "", reads: "", cost: "", details: "" }, requester: { agent: "ag-ada", key: "ada", name: "Ada", roles: [], kind: "run" }, task: "TASK-1", state: "claimed" });
   const r = file("github");
-  const wait = (id, reason, key = "github-key") => k.v1("POST", `/v1/writes/${id}/wait`, { reason }, key);
+  const wait = (id, reason, key = "github-key", action = false) => k.v1("POST", `/v1/writes/${id}/wait`, { reason, ...(action ? { action } : {}) }, key);
   // Its own module's key (the executor's connection key) reports the reason; the task hears it.
   assert.equal((await wait(r.id, "code review: 1 important finding open")).status, 200, JSON.stringify(k.log.filter((l) => l.msg === "backplane error")));
   assert.equal(k.records.get(r.id).wait, "code review: 1 important finding open");
@@ -905,7 +905,12 @@ test("a claimed record's wait reason comes from its own module only, and its tas
   assert.equal(k.records.get(r.id).waits, 5, "clearing a wait keeps the claim's count");
   assert.equal((await wait(r.id, "code review: 1 important finding open")).json.new, true);
   await until(() => k.notices.length === 6);
+  assert.match(k.notices[5].text, /<!-- aidenhq-wait-notice -->$/, "a progress wait carries the footer, so a scan may leave it for the wait's run");
   assert.equal(k.records.get(r.id).waits, 6, "a reason after a clear is a new notice");
+  // A reason that asks the agent to act (a live batch's failed PR) has no footer: it wakes beside an armed wait.
+  assert.equal((await wait(r.id, "acme/x#1: findings need a fix", "github-key", true)).json.new, true);
+  await until(() => k.notices.length === 7);
+  assert.doesNotMatch(k.notices[6].text, /aidenhq-wait-notice/);
   // Another module's key may not report it (the same guard as the outcome route).
   assert.equal((await wait(r.id, "not mine", "other-key")).status, 403);
   // The executor that owns it clears the reason when its wait ends (the review passed): `""` clears, and nobody is told.

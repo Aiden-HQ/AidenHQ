@@ -26,13 +26,18 @@ test("security_prs defaults off and parses as a boolean", () => {
 
 test("the chain decides: security work reaches only allowed repos; an explicit entry beats the fleet org; other work is untouched", async () => {
   const gate = createSecurityPrs({ issue: async (id) => issues[id], agents: () => agents, listed: () => listed, agentsOrgs: () => ["acme-agents"] });
-  assert.match(String(await gate.refusal("TASK-ENG", ["acme-co/off"])), /acme-co\/off doesn't take security fix PRs/);
-  assert.match(String(await gate.refusal("TASK-ENG", ["acme-co/unlisted"])), /doesn't take security fix PRs/);
+  assert.match(String(await gate.refusal("TASK-ENG", ["acme-co/off"])), /Security fix PRs are off for acme-co\/off/);
+  assert.match(String(await gate.refusal("TASK-ENG", ["acme-co/unlisted"])), /Security fix PRs are off for acme-co\/unlisted/);
   assert.equal(await gate.refusal("TASK-ENG", ["Acme-Co/On"]), undefined);
   assert.equal(await gate.refusal("TASK-ENG", ["acme-agents/app"]), undefined, "the fleet's own repos take them");
   assert.match(String(await gate.refusal("TASK-ENG", ["acme-agents/held"])), /acme-agents\/held/, "the Maintainer entry wins over the org");
+  // A task naming an allowed repo beside a refused one is told only the refused one is off, so the allowed fix still goes ahead.
+  const mixed = String(await gate.refusal("TASK-ENG", ["acme-co/on", "acme-co/off"]));
+  assert.match(mixed, /Security fix PRs are off for acme-co\/off \(/);
+  assert.doesNotMatch(mixed, /acme-co\/on/);
+  assert.match(mixed, /work in any other repository named by the task goes ahead as usual$/);
   assert.equal(await gate.refusal("TASK-OTHER", ["acme-co/off"]), undefined);
-  assert.match(String(await gate.refusal("TASK-PLACED", ["acme-co/off"])), /doesn't take security fix PRs/);
+  assert.match(String(await gate.refusal("TASK-PLACED", ["acme-co/off"])), /Security fix PRs are off for acme-co\/off/);
   // An unreadable task never lets security work through: the filing is refused retryably.
   const down = createSecurityPrs({ issue: async () => { throw new Error("502"); }, agents: () => agents, listed: () => listed, agentsOrgs: () => [] });
   await assert.rejects(down.refusal("TASK-ENG", ["acme-co/off"]), { status: 503 });

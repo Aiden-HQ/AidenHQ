@@ -26,6 +26,10 @@ import { CONTINUITY_MS, decisionText, pickMember, weightsOf, type Candidate, typ
 
 /** A comment the kernel posted for a job (outcomes.ts): it never wakes anyone. */
 export const SELF_TAG = /<!-- aidenhq:job=/;
+/** Marks a "Still running" notice (writes.ts waitOf): informational, so it wakes its agent only when no wait of its own is armed. */
+export const WAIT_NOTICE = "<!-- aidenhq-wait-notice -->";
+/** The notice's own footer: the marker ends the comment (before the sender's tag), so quoted or fenced text never matches. */
+const WAIT_FOOTER = new RegExp(`${WAIT_NOTICE}\\s*(<!-- aidenhq-kernel-notice:\\w+ -->\\s*)?$`);
 const OPEN = "todo,in_progress,in_review";
 const LIVE = "('admitted','running')";
 /** A task unchanged since its comments were last read whole has them read again at least this often anyway. */
@@ -506,8 +510,14 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     // the unblock path never releases (`unblock` returns for a task that is not blocked), so holding it would strand it.
     const held = status === "blocked" && (issue.blockedBy ?? []).some((b) => b.status !== "done" && b.status !== "cancelled");
     let commentFiled = false;
+    // An armed wait of the agent's brings it back on its own, and a comment wake would only end it for the agent to arm it again
+    // (nearly every "Still running" wake did just that); the notice stays in the thread for the run the wait starts.
+    const waiting = () => Boolean(q("SELECT 1 FROM wakes WHERE task = ? AND agent = ? AND (state = 'open' OR (state = 'claimed' AND job IS NULL)) AND key LIKE 'wait:%'").get(issue.id, agent));
     for (const c of all) {
       if (c.deletedAt || c.authorAgentId === agent || SELF_TAG.test(c.body ?? "")) continue;
+      // A live job of the agent's (a session, or a run still going) reads only its input, never the thread again: the progress
+      // notice is passed to it as input. With no live job the due wait's run re-reads the thread, so the notice can wait there.
+      if (WAIT_FOOTER.test(String(c.body ?? "")) && waiting() && !liveJob(issue.id)) continue;
       if (stillClosed && !ownerWord(c)) continue;
       if (held && ownerWord(c)) continue;
       if (ms(c.createdAt) <= boundary && !(reopenedHere && ownerWord(c) && ms(c.createdAt) > finishedAt)) continue;
