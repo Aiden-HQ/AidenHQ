@@ -55,7 +55,7 @@ COMMENT ON VIEW src_docs.changes IS 'Document changes after the baseline: entity
 GRANT SELECT ON src_docs.docs, src_docs.changes TO agents_open;`;
 
 export interface Drive {
-  modifiedSince(since: string, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string }>;
+  modifiedSince(since: string, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean }>;
   startPageToken(): Promise<string>;
   changes(pageToken: string): Promise<{ changes: DriveChange[]; nextPageToken?: string; newStartPageToken?: string }>;
   readFile(id: string, maxChars?: number): Promise<{ text: string; truncated: boolean }>;
@@ -92,6 +92,7 @@ export async function syncDrive(store: SourceStore, drive: Drive, log?: Logger, 
     let page: string | undefined;
     do {
       const r = await drive.modifiedSince(new Date(now - BASELINE_DAYS * DAY).toISOString(), page);
+      if (r.incompleteSearch) log?.warn("src_docs drive: Drive said the baseline listing is incomplete; files that never change again may be missing");
       for (const f of r.files) await write(f);
       page = r.nextPageToken;
     } while (page);

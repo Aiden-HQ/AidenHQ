@@ -451,17 +451,17 @@ export class Workspace {
   }
 
   /** One page of files modified at or after `since` (src_docs' baseline listing; later passes follow the Changes feed). Folders excluded. */
-  async modifiedSince(since: string, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string }> {
-    const res = await this.g.get<{ files?: DriveFile[]; nextPageToken?: string }>(`${DRIVE}/files`, {
+  async modifiedSince(since: string, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean }> {
+    const res = await this.g.get<{ files?: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean }>(`${DRIVE}/files`, {
       q: `modifiedTime >= '${new Date(since).toISOString()}' and mimeType != 'application/vnd.google-apps.folder'`,
       pageSize: 100,
       pageToken,
-      fields: `nextPageToken,files(${SYNC_FILE_FIELDS})`,
+      fields: `nextPageToken,incompleteSearch,files(${SYNC_FILE_FIELDS})`,
       supportsAllDrives: true,
       includeItemsFromAllDrives: true,
       corpora: "allDrives",
     });
-    return { files: res.files ?? [], ...(res.nextPageToken ? { nextPageToken: res.nextPageToken } : {}) };
+    return { files: res.files ?? [], ...(res.nextPageToken ? { nextPageToken: res.nextPageToken } : {}), ...(res.incompleteSearch ? { incompleteSearch: true } : {}) };
   }
 
   /** The Changes feed's position now: taken before a baseline listing, so everything after it is replayed by `changes`. */
