@@ -204,7 +204,7 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
     // match whole — and sit after the comment that was newest before this post, which the first try recorded with its pending key.
     // That is what tells this message from an identical one the owner sent earlier. Without the anchor (the thread could not be read
     // before the post) the retry still posts: never a silent drop of a distinct message.
-    type Comment = { id?: unknown; body?: unknown; deletedAt?: unknown };
+    type Comment = { id?: unknown; body?: unknown; deletedAt?: unknown; createdAt?: unknown };
     const readThread = async (issue: any, beforePost: boolean): Promise<Comment[] | null> => {
       // Before the first post the read only finds an anchor for the retry: its failure is recorded as unknown (`unread`) and the owner's
       // message still goes out, so a thread listing that is down never holds back the words. On a retry the read is the reconciliation
@@ -226,44 +226,98 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
       }
       return (Array.isArray(got.json) ? got.json : got.json?.comments ?? []) as Comment[];
     };
-    // A retry whose first answer was lost: the thread is read first, and only a message that is not there is posted — and only then
-    // is its task reopened, so a replay that already landed leaves the task exactly as the agent left it.
-    const alreadyThere = async (issue: any, pending: unknown): Promise<boolean> => {
-      if (!retried) return false;
+    // A retry whose first answer was lost: the thread is read first, and only a message that is not there is posted. The retry then
+    // makes the task runnable unless the agent finished it after this message landed, so a replay never restarts work already done.
+    const alreadyThere = async (issue: any, pending: unknown): Promise<Comment | null> => {
+      if (!retried) return null;
       const p = pending as { seen?: unknown; unread?: unknown } | null;
-      if (!p || !("seen" in p)) return false;
+      if (!p || !("seen" in p)) return null;
       // The thread could not be read before the first post, so there is no anchor to tell this message from an identical older one: the
       // retry posts rather than risk dropping the owner's words.
-      if (p.unread) return false;
+      if (p.unread) return null;
       const anchor = p.seen;
       const seen = (await readThread(issue, false)) ?? [];
       // Newest first: the first comment at or older than the anchor is one the first try could have posted, so anything above it came
       // after. This message's own comment is above the anchor and matches whole. A null anchor is a thread that was empty before the
       // post, so every comment on it came after. An anchor no longer there (a comment deleted) matches nothing: the retry posts.
       const after = typeof anchor === "string" ? seen.slice(0, Math.max(0, seen.findIndex((c) => c.id === anchor))) : seen;
-      return after.some((c) => !c.deletedAt && c.body === body);
+      return after.find((c) => !c.deletedAt && c.body === body) ?? null;
     };
-    // The file goes on before the words, so the agent the comment wakes finds it. A retry whose first try may have attached it skips it.
-    const attachTo = async (issue: any) => {
-      if (!file) return;
+    // What this attempt has learned, recorded with the pending key as it goes: the task, the thread's newest comment before the post,
+    // and the files the task held before this delivery's upload. Each write keeps what an earlier step recorded.
+    let state: Record<string, unknown> = { ...((pending as object | null) ?? {}) };
+    const remember = (p: Record<string, unknown>) => { state = { ...state, ...p }; mark(state); };
+    /** The task's files as the control plane lists them. A failure is unknown, not empty: a retry reconciles against this list. */
+    const listFiles = async (issue: any): Promise<any[]> => {
+      const have = await owner("GET", `/api/issues/${encodeURIComponent(issue.id)}/attachments`).catch((e: Error) => {
+        throw Object.assign(fail(502, "unknown", `listing the task's files: ${e.message}`), { code: "unknown" } as const);
+      });
+      if (have.status >= 300) throw Object.assign(fail(502, "unknown", `listing the task's files: the control plane answered ${have.status}`), { code: "unknown" } as const);
+      if (!Array.isArray(have.json)) throw Object.assign(fail(502, "unknown", "listing the task's files: the control plane answered without a list"), { code: "unknown" } as const);
+      return have.json;
+    };
+    // The file goes on before the words, and before the task is made runnable, so the agent the wake starts finds it. A retry reconciles
+    // against the files the task held before this delivery's upload: only one that was not there is proof the first try stored this
+    // file (a task may already hold a same-named, same-sized one, which is not this delivery's).
+    let attached = false;
+    /** `fresh`: the chat this attempt just made, which holds no files yet, so the pre-upload list is empty without a read. */
+    const attachTo = async (issue: any, fresh = false) => {
+      if (!file || attached) return;
+      const before = state.files;
       if (retried) {
-        const have = await now5xx(owner("GET", `/api/issues/${encodeURIComponent(issue.id)}/attachments`), "listing the task's files");
-        if (Array.isArray(have.json) && have.json.some((a: any) => a.byteSize === size && a.originalFilename === file.name)) return;
-      }
+        const have = await listFiles(issue);
+        const known = new Set(Array.isArray(before) ? before.map(String) : []);
+        // Without the pre-upload ids (a first try that died before it could record them) a match is not proof, so the file goes again.
+        const name = storedName(file.name);
+        if (Array.isArray(before) && have.some((a: any) => a.byteSize === size && a.originalFilename === name && !known.has(String(a.id)))) { attached = true; return; }
+      } else remember({ files: fresh ? [] : (await listFiles(issue)).map((a: any) => String(a.id)) });
       // The board's own upload (its name and type rules, a PDF's text for the agents): a refusal (4xx) is final, anything else is retried.
       const r = await board("POST", `/internal/issues/${encodeURIComponent(String(issue.id))}/owner-files`, file).catch((e: Error) => { throw Object.assign(fail(502, "unknown", `attaching ${file.name}: ${e.message}`), { code: "unknown" } as const); });
       // A 5xx may have stored it: the key stays pending, and the retry looks for the file first.
       if (r.status >= 500) throw Object.assign(fail(502, "unknown", `attaching ${file.name}: the board answered ${r.status}`), { code: "unknown" } as const);
       if (r.status >= 300) throw fail(422, "upstream", `attaching ${file.name}: ${String(r.json?.error ?? r.status).slice(0, 200)}`);
+      attached = true;
     };
-    const post = async (issue: any, pending: unknown, mark: (p: unknown) => void) => {
-      await attachTo(issue);
+    /** A status write that may have landed when it failed: a 5xx or a timeout is unknown, so the key stays pending and the retry reads the task. */
+    const promote = async (p: Promise<{ status: number; json: any }>, what: string) => {
+      const r = await p.catch((e: Error) => { throw Object.assign(fail(502, "unknown", `${what}: ${e.message}`), { code: "unknown" } as const); });
+      if (r.status >= 500) throw Object.assign(fail(502, "unknown", `${what}: the control plane answered ${r.status}`), { code: "unknown" } as const);
+      return r;
+    };
+    const at = (v: unknown) => { const t = Date.parse(String(v ?? "")); return Number.isFinite(t) ? t : 0; };
+    // A file's name as the board stores it (its files.ts safeName): the retry reconciles against that, not the raw name a leading dot
+    // or a path mark changes.
+    const storedName = (n: string) => {
+      const base = n.split(/[\\/]/).pop() ?? "";
+      const clean = base.replace(/[\u0000-\u001f\u007f<>"`|*?:]/g, "").replace(/\s+/g, " ").replace(/^\.+/, "").trim();
+      return (clean || "file").slice(0, 200);
+    };
+    // Makes a task the owner has written to runnable, only once its file and words are on it: an unassigned or finished one goes to
+    // todo. A retry reads the task again, because the first try's post may have woken it: one the agent finished after this message
+    // landed is the agent's answer, never restarted.
+    const makeRunnable = async (issue: any, landed: Comment | null) => {
+      const task = { id: String(issue.id), identifier: String(issue.identifier ?? "") };
+      // A retry reads the task again: the first try's post may have woken it, and the agent may have finished it since.
+      const fresh = landed ? ((await readTask(issue.id)) ?? issue) : issue;
+      const closed = fresh.status === "done" || fresh.status === "cancelled";
+      // A landed retry reopens a task only when the close is provably older than its comment: a task the agent finished after this
+      // message is its answer, and a close with no recorded time is left alone rather than risk restarting finished work.
+      if (landed && closed && !(at(fresh.completedAt ?? fresh.cancelledAt) && at(fresh.completedAt ?? fresh.cancelledAt) <= at(landed.createdAt))) return task;
+      // Open and held by an agent: its comment wake is the run (a landed retry's was filed by the first try).
+      if (!closed && fresh.assigneeAgentId) return task;
+      const r = await promote(owner("PATCH", `/api/issues/${encodeURIComponent(issue.id)}`, { status: "todo", ...(!fresh.assigneeAgentId && agent ? { assigneeAgentId: agent, assigneeUserId: null } : {}) }), "reopening the task");
+      if (r.status >= 300) log("owner message: the control plane refused to reopen the task", { task: issue.id, status: r.status });
+      return task;
+    };
+    const post = async (issue: any, fresh = false) => {
+      await attachTo(issue, fresh);
       // Before posting: the task and the thread's newest comment, recorded with the pending key. A retry then knows which thread, and
-      // which comments came after. A read that fails is not fatal to the post (the task is still bound).
-      if (!retried) {
+      // which comments came after. A read that fails is not fatal to the post (the task is still bound). A retry whose first attempt
+      // never got as far as this (its file upload failed) records the anchor now, so a second lost answer still finds its comment.
+      if (!("seen" in state)) {
         const seen = await readThread(issue, true);
         const newest = seen?.[0];
-        mark({ ...((pending as object | null) ?? {}), task: issue.id, seen: newest && typeof newest.id === "string" ? newest.id : null, ...(seen ? {} : { unread: true }) });
+        remember({ task: issue.id, seen: newest && typeof newest.id === "string" ? newest.id : null, ...(seen ? {} : { unread: true }) });
       }
       // A 5xx or a timeout may have written the comment anyway: its outcome is unknown, so the key stays pending and the retry reads
       // the thread above. A refusal (4xx) is the answer, and the contract sends none of the owner's words anywhere else.
@@ -280,11 +334,11 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
     if (typeof b.task === "string" && b.task) {
       const issue = await readTask(b.task);
       if (issue) {
-        // Reconcile first: a retry whose comment already landed leaves the task as the agent left it (never reopens a done one).
-        if (await alreadyThere(issue, pending)) return { task: { id: String(issue.id), identifier: String(issue.identifier ?? "") } };
-        if (!issue.assigneeAgentId || issue.status === "done" || issue.status === "cancelled")
-          await now5xx(owner("PATCH", `/api/issues/${encodeURIComponent(issue.id)}`, { status: "todo", ...(!issue.assigneeAgentId && agent ? { assigneeAgentId: agent, assigneeUserId: null } : {}) }), "reopening the task");
-        return { task: await post(issue, pending, mark) };
+        // Reconcile first: a retry whose comment already landed does not post it again. The status move below still happens, so a reply
+        // to a finished chat wakes its agent (the board's own composer reopens it too).
+        const landed = await alreadyThere(issue, pending);
+        if (!landed) await post(issue);
+        return { task: await makeRunnable(issue, landed) };
       }
     }
     const chief = cos();
@@ -303,11 +357,17 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
       // Also on a deduplicated answer: the retry of a chat whose first answer was lost gets the task it opened, and the owner is still
       // the one who filed it (otherwise the owner's follow-up there would not read as an authorized asker).
       db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(String(issue.id));
-      // With a file, the chat starts in the backlog (no wake) and is made runnable once the file is on it.
+      // With a file, the chat starts in the backlog (no wake) and is made runnable once the file is on it. A retry whose start landed
+      // (its answer was lost) finds the chat moved on: it is never patched back to todo, which would restart work the agent finished.
       if (file) {
-        await attachTo(issue);
-        const started = await now5xx(owner("PATCH", `/api/issues/${encodeURIComponent(issue.id)}`, { status: "todo" }), "starting the chat");
-        if (started.status >= 300) throw fail(422, "upstream", `starting the chat: the control plane answered ${started.status}`);
+        // A retry of a chat whose creation answer was lost gets the same chat back: only a chat still in the backlog is started.
+        await attachTo(issue, !retried);
+        const fresh = (await readTask(issue.id)) ?? issue;
+        if (!fresh.status || fresh.status === "backlog") {
+          const started = await promote(owner("PATCH", `/api/issues/${encodeURIComponent(issue.id)}`, { status: "todo" }), "starting the chat");
+          // A refusal (4xx) leaves the chat in the backlog: the channel retries the update, and a chat already started is not restarted.
+          if (started.status >= 300) throw fail(422, "upstream", `starting the chat: the control plane answered ${started.status}`);
+        }
       }
       return { task: { id: String(issue.id), identifier: String(issue.identifier ?? "") } };
     }
@@ -318,24 +378,35 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
     const day = new Date(now()).toLocaleDateString("en-CA", { timeZone: zone(o.timezone) });
     const key = `chat_issue:${day}`;
     let issue = bound ? await readTask(bound) : kv.get(key) ? await readTask(kv.get(key)!) : null;
-    if (issue) {
-      if (await alreadyThere(issue, pending)) return { task: { id: String(issue.id), identifier: String(issue.identifier ?? "") } };
-      if (issue.assigneeAgentId !== chief || issue.status !== "todo") await now5xx(owner("PATCH", `/api/issues/${encodeURIComponent(issue.id)}`, { status: "todo", assigneeAgentId: chief, assigneeUserId: null }), "reopening today's chat");
-    } else {
+    let landed: Comment | null = null;
+    let made = false;
+    if (issue) landed = await alreadyThere(issue, pending);
+    else {
       // One creation per day at a time: a second message that arrives while the first is making the chat waits for that one.
       let making = opening.get(key);
       if (!making) {
         // The day's chat is keyed by its day: a retry whose first answer was lost (or a restart before the kv write) gets the same one.
-        making = ok(owner("POST", `/api/companies/${company}/issues`, { title: `Chat with ${o.name || "the owner"} — ${day}`, description: `${ROLLING_CHAT} Each comment is a message from ${o.name || "the owner"}; reply with notify.`, status: "todo", assigneeAgentId: chief, labelIds: [chat.id], allowDuplicate: true, idempotencyKey: `channel-chat-day:${day}` }), "today's chat")
+        // A day's chat with a file starts in the backlog, like a new agent chat: it is made runnable once the file is on it.
+        making = ok(owner("POST", `/api/companies/${company}/issues`, { title: `Chat with ${o.name || "the owner"} — ${day}`, description: `${ROLLING_CHAT} Each comment is a message from ${o.name || "the owner"}; reply with notify.`, status: file ? "backlog" : "todo", assigneeAgentId: chief, labelIds: [chat.id], allowDuplicate: true, idempotencyKey: `channel-chat-day:${day}` }), "today's chat")
           .then((made) => (kv.set(key, String(made.id)), made))
           .finally(() => opening.delete(key));
         opening.set(key, making);
       }
       issue = await making;
+      made = true;
     }
     // Bind this attempt to the task before its comment goes on, so a retry checks the thread that received the original attempt.
-    if (!retried) mark({ ...((pending as object | null) ?? {}), task: issue.id });
-    return { task: await post(issue, pending, mark) };
+    if (!retried) remember({ task: issue.id });
+    // The words and any file go on before the chat is made runnable, so the chief finds them when the status wake starts it.
+    if (!landed) await post(issue, made);
+    const fresh = (await readTask(issue.id)) ?? issue;
+    // A retry whose comment already landed and whose chat the chief then finished is the chief's answer, never restarted.
+    const answered = landed && (fresh.status === "done" || fresh.status === "cancelled") && at(fresh.completedAt ?? fresh.cancelledAt) > at(landed.createdAt);
+    if (!answered && (fresh.assigneeAgentId !== chief || fresh.status !== "todo")) {
+      const r = await promote(owner("PATCH", `/api/issues/${encodeURIComponent(issue.id)}`, { status: "todo", assigneeAgentId: chief, assigneeUserId: null }), "reopening today's chat");
+      if (r.status >= 300) log("owner message: the control plane refused to reopen today's chat", { task: issue.id, status: r.status });
+    }
+    return { task: { id: String(issue.id), identifier: String(issue.identifier ?? "") } };
   };
 
   /**

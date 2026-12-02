@@ -91,6 +91,25 @@ describe("a photo or document in the owner chat", () => {
     const { delivered } = await run({ updates: [doc], answer: served });
     expect(delivered).toMatchObject([{ text: "", forward: { from: "Bo" }, file: { name: "plan .pdf", type: "application/pdf", data: "AQID" } }]);
   });
+  it("an image over the agent's 5 MB view limit is told to the owner, not attached unreadably", async () => {
+    const big = { update_id: 12, message: { message_id: 6, chat: { id: 42 }, document: { file_id: "d", file_name: "photo.jpg", mime_type: "image/jpeg", file_size: 6 * 1024 * 1024 } } };
+    const { delivered, replies } = await run({ updates: [big], answer: served });
+    expect(delivered).toEqual([]);
+    expect(replies.join()).toMatch(/image is over 5 MB/);
+  });
+  it("a document that is not an image keeps the task's 10 MB limit", async () => {
+    const six = { update_id: 13, message: { message_id: 7, chat: { id: 42 }, document: { file_id: "d", file_name: "notes.pdf", mime_type: "application/pdf", file_size: 6 * 1024 * 1024 } } };
+    const bytes = new Uint8Array(6 * 1024 * 1024);
+    const { delivered, replies } = await run({ updates: [six], answer: (m) => (m === "getFile" ? { ok: true, result: { file_path: "d/p.pdf", file_size: bytes.length } } : m === "p.pdf" ? bytes : { ok: true, result: true }) });
+    expect(replies).toEqual([]);
+    expect(delivered).toMatchObject([{ file: { name: "notes.pdf", type: "application/pdf" } }]);
+  });
+  it("an image format the reader can't show (HEIC) is told to the owner, not delivered unreadable", async () => {
+    const heic = { update_id: 14, message: { message_id: 8, chat: { id: 42 }, document: { file_id: "d", file_name: "IMG.HEIC", mime_type: "image/heic", file_size: 3 } } };
+    const { delivered, replies } = await run({ updates: [heic], answer: served });
+    expect(delivered).toEqual([]);
+    expect(replies.join()).toMatch(/JPEG, PNG, GIF and WebP/);
+  });
   it("too big for a bot is told to the owner, not dropped silently", async () => {
     const big = { update_id: 11, message: { message_id: 5, chat: { id: 42 }, document: { file_id: "d", file_name: "movie.mp4", file_size: 12 * 1024 * 1024 } } };
     const { delivered, replies } = await run({ updates: [big], answer: served });

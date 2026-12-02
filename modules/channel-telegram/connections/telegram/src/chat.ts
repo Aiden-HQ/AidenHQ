@@ -190,20 +190,33 @@ export async function pressAnswer(a: AnswerPress, kernel: Pick<Kernel, "claimAns
 }
 
 export const FILE_MAX = 10 * 1024 * 1024; // what a task can hold (the kernel and the board refuse more); the Bot API itself stops at 20 MB
+/** What the agent can view of an image: tasks-mcp's task_file_read refuses a bigger one, and the model API caps an image near here. */
+export const IMAGE_MAX = 5 * 1024 * 1024;
 export const FILE_TOO_BIG = "That file is over 10 MB, the most a task can hold, so it didn't reach Aiden. Send a smaller one.";
+export const IMAGE_TOO_BIG = "That image is over 5 MB, the most Aiden can view, so it didn't reach Aiden. Send a smaller one.";
+export const IMAGE_FORMAT = "I can't view that image format (Aiden reads JPEG, PNG, GIF and WebP). Send it as a JPEG or PNG.";
 export const FILE_FAILED = "I couldn't download that file from Telegram, so it didn't reach Aiden. Please send it again.";
+const isImage = (type: string) => type.startsWith("image/");
+/** The image types the agent can view (tasks-mcp's task_file_read): anything else is refused rather than delivered unreadable. */
+const VIEWABLE_IMAGE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const viewable = (type: string) => !isImage(type) || VIEWABLE_IMAGE.has(type.toLowerCase());
+/** The size past which this file is refused, with the notice for the owner: an image has the reader's smaller limit. */
+const tooBig = (type: string, size: number) => (isImage(type) && size > IMAGE_MAX ? IMAGE_TOO_BIG : size > FILE_MAX ? FILE_TOO_BIG : null);
 
 /** A photo or document from the owner's chat: its bytes (base64) for the kernel to attach, or the notice to give the owner when it can't be had. */
 export async function downloadFile(token: string, a: NonNullable<ChatMessage["attach"]>): Promise<{ name: string; type: string; data: string } | { notice: string }> {
-  if ((a.size ?? 0) > FILE_MAX) return { notice: FILE_TOO_BIG };
+  if (!viewable(a.type)) return { notice: IMAGE_FORMAT };
+  const known = tooBig(a.type, a.size ?? 0);
+  if (known) return { notice: known };
   try {
     const got = (await (await fetch(`https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(a.fileId)}`, { signal: AbortSignal.timeout(15_000) })).json()) as { ok?: boolean; description?: string; result?: { file_path?: string; file_size?: number } };
     if (!got.ok || !got.result?.file_path) return { notice: /too big/i.test(got.description ?? "") ? FILE_TOO_BIG : FILE_FAILED };
-    if ((got.result.file_size ?? 0) > FILE_MAX) return { notice: FILE_TOO_BIG };
+    const listed = tooBig(a.type, got.result.file_size ?? 0);
+    if (listed) return { notice: listed };
     const res = await fetch(`https://api.telegram.org/file/bot${token}/${got.result.file_path}`, { signal: AbortSignal.timeout(60_000) });
     if (!res.ok) return { notice: FILE_FAILED };
     const bytes = Buffer.from(await res.arrayBuffer());
-    return bytes.length && bytes.length <= FILE_MAX ? { name: a.name, type: a.type, data: bytes.toString("base64") } : { notice: bytes.length ? FILE_TOO_BIG : FILE_FAILED };
+    return bytes.length && !tooBig(a.type, bytes.length) ? { name: a.name, type: a.type, data: bytes.toString("base64") } : { notice: bytes.length ? tooBig(a.type, bytes.length)! : FILE_FAILED };
   } catch {
     return { notice: FILE_FAILED };
   }
