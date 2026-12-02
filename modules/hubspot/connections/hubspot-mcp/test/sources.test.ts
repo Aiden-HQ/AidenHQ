@@ -46,6 +46,23 @@ it("deals: the first pass is baseline from history_days, later passes from the c
   expect(writes[0]).toMatchObject({ row: { deal_id: "2" }, baseline: false });
 });
 
+it("deals: a record HubSpot indexes late, older than the newest seen but inside the late-item window, is still written; an old batch is not read again", async () => {
+  const { store, writes, scopes } = fakeStore();
+  let since = "";
+  let page = [deal("1", "2026-11-10T10:00:00.000Z")];
+  const call = async (_tool: string, args: Record<string, any>) => (since = args.filterGroups[0].filters[0].value, answer(page));
+  const at = (iso: string) => opts({ now: Date.parse(iso) });
+  await syncObject(store, call, "deals", at("2026-11-10T10:30:00Z"));
+  expect(scopes.get("deals")?.cursor).toBe("2026-11-10T08:30:00.000Z"); // two hours behind now
+  page = [deal("1", "2026-11-10T10:00:00.000Z"), deal("2", "2026-11-10T09:00:00.000Z")]; // #2 is listed only now
+  writes.length = 0;
+  await syncObject(store, call, "deals", at("2026-11-10T11:00:00Z"));
+  expect(Number(since)).toBe(Date.parse("2026-11-10T08:30:00.000Z"));
+  expect(writes.some((w) => w.row.deal_id === "2")).toBe(true);
+  await syncObject(store, call, "deals", at("2026-11-11T11:00:00Z")); // a day later: nothing new, and the cursor stops at the newest record
+  expect(scopes.get("deals")?.cursor).toBe("2026-11-10T10:00:00.000Z");
+});
+
 it("odd data never fails a pass (a junk amount, no timestamp); a search error leaves the cursor and the type un-baselined", async () => {
   const { store, writes, scopes } = fakeStore();
   const odd = { id: "2", properties: { dealname: "x", amount: "n/a" } };
@@ -281,7 +298,7 @@ it("a short page that fills out on retry is read whole in the same pass", async 
   expect(calls).toBe(2);
   expect(new Set(writes.map((w) => w.row.contact_id)).size).toBe(150);
   expect(pass.complete).toEqual({ total: 150, fetched: 150 });
-  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: new Date(Date.parse(T) - 10 * 60_000).toISOString() }); // caught up, with the overlap
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: new Date(NOW - 2 * 3_600_000).toISOString() }); // caught up, with the late-item window
 });
 
 it("deals: pipelines and their stages land with names, win probability and closed/won flags (won = closed at probability 1)", async () => {

@@ -31,7 +31,7 @@ it("src_jira confluence: the first pass is a 30-day baseline (paged), later pass
   };
   const now = Date.parse("2026-11-11T00:00:00Z");
   await syncConfluence(store, call, "https://acme.atlassian.net", now);
-  expect(cqls[0]).toBe(`type = page AND lastmodified >= now("-${30 * 24 * 60 + 5}m") ORDER BY lastmodified ASC`);
+  expect(cqls[0]).toBe(`type = page AND lastmodified >= now("-${30 * 24 * 60 + 120}m") ORDER BY lastmodified ASC`);
   const pages = writes.filter((w) => w.table === "confluence_page");
   expect(pages.map((w) => [w.row.page_id, w.baseline])).toEqual([["1", true], ["2", true]]);
   expect(pages[0]!.row).toMatchObject({ space: "ENG", version: "4", owner_id: "a1", body_excerpt: "Atlas plan", url: "https://acme.atlassian.net/wiki/spaces/ENG/pages/1/Page" });
@@ -100,4 +100,20 @@ it("403 Forbidden still stamps the page: a per-page denial is not retried until 
   const call = async () => ({ isError: true, content: [{ type: "text", text: "403 Forbidden" }] });
   expect(await summarisePages(store, call, async () => "unused", "m1")).toBe(0);
   expect(writes[0]!.row).toMatchObject({ page_id: "1", summary: null, summary_error: expect.stringContaining("403") });
+});
+
+it("src_jira confluence: a page listed late is read inside the late-item window; only pages past the cursor count toward the page cap, so a capped pass still moves the cursor on", async () => {
+  const { store, writes, scopes } = fakeStore();
+  const cqls: string[] = [];
+  await syncConfluence(store, async (_t, a) => (cqls.push(String(a.cql)), json({ results: [hit("1", "2026-11-10T10:00:00.000Z")] })), "https://acme.atlassian.net", Date.parse("2026-11-10T10:30:00Z"));
+  writes.length = 0;
+  await syncConfluence(store, async (_t, a) => (cqls.push(String(a.cql)), json({ results: [hit("1", "2026-11-10T10:00:00.000Z"), hit("2", "2026-11-10T09:00:00.000Z")] })), "https://acme.atlassian.net", Date.parse("2026-11-10T11:00:00Z"));
+  expect(cqls[1]).toContain(`now("-180m")`);
+  expect(writes.some((w) => w.row.page_id === "2")).toBe(true);
+  expect(scopes.get("confluence")?.cursor).toBe("2026-11-10T10:00:00.000Z");
+
+  // 10 full pages of 50, with more behind them: capped.
+  let n = 0;
+  await syncConfluence(store, async () => json({ results: Array.from({ length: 50 }, (_, i) => hit(`p${n++}_${i}`, "2026-11-10T10:45:00.000Z")), nextCursor: "more" }), "https://acme.atlassian.net", Date.parse("2026-11-10T11:00:00Z"));
+  expect(scopes.get("confluence")?.cursor).toBe("2026-11-10T10:45:00.000Z"); // the newest page: the next read goes 2 h behind it
 });
