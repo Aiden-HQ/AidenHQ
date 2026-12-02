@@ -844,6 +844,7 @@ boxes = createBoxes({
   clones: {
     text: async (task) => { const i = (await cpJson(`/api/issues/${encodeURIComponent(task)}`)) as { title?: string; description?: string | null }; return `${i.title ?? ""}\n${i.description ?? ""}`; },
     may: (module, repo) => covers(repo, codehostGrants().find((g) => g.module === module)?.clone?.repos, codehostRepos()),
+    refusal: (task, repos) => securityPrs.refusal(task, repos),
   },
 });
 // The computer pool (pool.ts): agent jobs bounded by settings.computers_max, check jobs by the fixed CHECK_COMPUTERS_MAX.
