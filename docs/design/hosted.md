@@ -139,7 +139,7 @@ the same way.
 
 Who holds what: the kernel holds **no cloud credential**. It presents its projected service account token (the chart's
 `builds-token` volume, audience `aidenhq-builds`, read per request because kubelet rotates it) to the broker at
-`builds.brokerUrl`. The broker (on Polygon's clusters, the provisioner in `aiden-system`) verifies it with a TokenReview, takes
+`builds.brokerUrl`. The broker (a platform service outside the instance) verifies it with a TokenReview, takes
 the tenant from the token's namespace, and alone holds the Google rights: it signs the upload URL for `<tenant>/<random>.tgz`,
 submits Cloud Build with fixed steps as the build identity, and answers status only for that tenant's builds. Its API:
 
