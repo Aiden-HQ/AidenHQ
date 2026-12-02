@@ -8,7 +8,7 @@ image:
 images:
   paperclip: ghcr.io/paperclipai/paperclip:2026.1117.0@sha256:bdf38d10544dc6c831e16dc027f23ad586353ef3be1a1b2c6979e63b956aceb1
 # The platform's build broker, which builds instance-built images (the kernel holds no cloud credential; it shows its
-# projected token, audience aidenhq-builds). brokerUrl e.g. `http://aidenhq-builds.aiden-system.svc:8081`, empty: no image builds on
+# projected token, audience aidenhq-builds). brokerUrl e.g. `http://<service>.<namespace>.svc:<port>`, empty: no image builds on
 # this cluster (a build fails saying so). brokerNamespace: the broker's namespace, for the kernel's egress policy, which admits
 # the URL's port on the broker's pods (Cilium matches the pod's port: the broker Service's port must equal its target port).
 builds: { brokerUrl: "", brokerNamespace: "" }
