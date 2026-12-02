@@ -1,5 +1,5 @@
 # The kernel's account, in the instance's one namespace: the module services it applies (and their Cilium policies), its own
-# runtime Secret and the modules' state Secrets (get and patch only: they are made here, so no create by name is needed),
+# runtime Secret and the modules' state Secrets (the apply makes those),
 # the agent and check Jobs and their pods, and `docker exec` (kube/exec.ts) into Paperclip (the run prune) and the claude box.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -31,14 +31,11 @@ rules:
   - apiGroups: [""]
     resources: [pods/exec]
     verbs: [get, create] # a WebSocket exec is a GET
+  # No resourceNames: the kernel creates Deployments here, so it can mount any Secret of the namespace anyway; a name list added no
+  # boundary, only a list to keep in sync. It makes each module's `aidenhq-state-<module>` (create) and writes it and its own (patch).
   - apiGroups: [""]
     resources: [secrets]
-    resourceNames:
-      - {{ .Values.secrets.runtime }}
-      {{- range .Values.secrets.stateModules }}
-      - aidenhq-state-{{ . }}
-      {{- end }}
-    verbs: [get, patch]
+    verbs: [get, create, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
