@@ -364,13 +364,28 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "c
   }
 }
 
-/** Setup's proof that cloudflare exposure answers through the tunnel, via answers only this instance's origin gives (Cloudflare's certificate answers even with the tunnel down): board API 401 without sign-in, admin /healthz ok, My apps and the module door send a visitor to sign in. */
+/** The admin listener's proof through the tunnel. `/healthz` answers before the Host allowlist, so a kernel holding the previous admin host would pass it: /auth/sign-in is a route the allowlist gates (auth none in kernel/src/admin.ts ROUTES). Its CSP `form-action` also names the board origin the kernel was compiled with, so a kernel still holding the previous board origin fails even when the host is accepted. `login: oidc` has no password page there: the kernel redirects to /auth/oidc/start, which still proves the host was accepted (the operator admin_origin check covers its board origin). */
+export function adminProof(board: string, admin: string, get: (url: string) => Promise<Response | undefined>) {
+  return async () => {
+    const r = await get(`https://${admin}/auth/sign-in`);
+    if (!r) return false;
+    // OIDC mode: the sign-in page is a redirect to the provider start on this same host, which the Host allowlist already let through. Another origin (a redirect rule pointing elsewhere) is not this instance's answer.
+    if ([302, 303, 307, 308].includes(r.status)) return (() => { try { const to = new URL(r.headers.get("location") ?? "", `https://${admin}`); return to.origin === `https://${admin}` && to.pathname === "/auth/oidc/start"; } catch { return false; } })();
+    if (r.status !== 200) return false;
+    const body = await r.text().catch(() => "");
+    if (/<title>Refused/.test(body)) return false;
+    const formAction = (r.headers.get("content-security-policy") ?? "").split(";").map((d) => d.trim()).find((d) => d.startsWith("form-action "));
+    return (formAction?.slice("form-action ".length).split(/\s+/) ?? []).includes(`https://${board}`);
+  };
+}
+
+/** Setup's proof that cloudflare exposure answers through the tunnel, via answers only this instance's origin gives (Cloudflare's certificate answers even with the tunnel down): board API 401 without sign-in, the admin sign-in page answers for this board, My apps and the module door send a visitor to sign in. */
 export async function waitForTunnel(o: { board: string; admin: string; myApps: string; door?: string }, seconds = 300) {
   const until = Date.now() + seconds * 1000;
   const get = (url: string) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
   const checks: [string, () => Promise<boolean>][] = [
     [`https://${o.board}/api/board answers 401`, async () => (await get(`https://${o.board}/api/board`))?.status === 401],
-    [`https://${o.admin}/healthz answers ok`, async () => { const r = await get(`https://${o.admin}/healthz`); return r?.status === 200 && (await r.text().catch(() => "")).trim() === "ok"; }],
+    [`https://${o.admin}/auth/sign-in answers as this instance's sign-in`, adminProof(o.board, o.admin, get)],
     [`https://${o.myApps}/ sends you to sign in`, async () => (await get(`https://${o.myApps}/`))?.status === 302],
     ...(o.door ? [[`https://${o.door}/ sends you to ${o.admin}`, async () => { const r = await get(`https://${o.door}/`); return r?.status === 302 && (r.headers.get("location") ?? "").startsWith(`https://${o.admin}/auth/handoff?`); }] as [string, () => Promise<boolean>]] : []),
   ];

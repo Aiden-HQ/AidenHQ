@@ -633,7 +633,9 @@ sudo ops/setup.sh --unattended --exposure cloudflare --domain example.com
 
 Setup prints Cloudflare's sign-in link. Open it in any browser, pick `example.com` and click **Authorize**; setup does the
 rest: the tunnel (its credentials in the vault), DNS for `board`, `signin`, `apps`, `door` and `*` under the domain, the
-settings, the apply, and a check that the board answers at `https://board.example.com` through the tunnel. Nothing to
+settings, the apply, and a check that the board answers at `https://board.example.com` through the tunnel and that
+`https://signin.example.com/auth/sign-in` is this install's sign-in page (a kernel still holding an earlier exposure's
+admin or board address restarts, is checked again, and stops setup if it still disagrees). Nothing to
 paste. The board and its sign-in (`https://signin.example.com`) are behind your password and authenticator with no
 Cloudflare Access in front ([design/access.md](design/access.md#cloudflare-everything-on-the-owners-domain)); apps open for
 admins at `https://<app>.example.com`, the module door (Primer) at `https://door.example.com`.

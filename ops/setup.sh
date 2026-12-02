@@ -184,12 +184,57 @@ set_env_effective() { # KEY VALUE: like set_env, but the line the apply reads wi
   if [ "$DRY" = 1 ]; then echo "  + .env: $1=$( [[ "$1" =~ KEY|SECRET|PASSWORD|TOKEN ]] && echo '…' || echo "$2")"; return 0; fi
   as_user K="$1" V="$2" F="$ENVF" sh -c 'umask 077; awk -v k="$K" -v v="$V" '"'"'BEGIN{d=0} $0 ~ "^#? *" k "=" {last=NR} {l[NR]=$0} END{n=NR; for(i=1;i<=n;i++){if(i==last) print k "=" v; else print l[i]} if(!last) print k "=" v}'"'"' "$F" > "$F.tmp" && mv -f "$F.tmp" "$F"'
 }
+# A .env AIDENHQ_BOARD_ORIGINS replaces the kernel's default (BOARD_LAN_URL plus the two loopback addresses): setup keeps it
+# in step with the address it writes, or a switch leaves the kernel handing sessions to (and naming in form-action) the
+# previous exposure's board, and a local fallback can't sign the owner in over the SSH tunnel it prints. This run's board
+# origin goes first (the kernel's front door and the sign-in page's form-action), the loopback origins follow, and any other
+# origin the owner added stays after them.
+board_origins_keep() {
+  [ "$DRY" = 1 ] && return 0
+  local cur list="$BOARD_URL" o
+  local -a given
+  for o in http://localhost:3121 http://127.0.0.1:3121; do case ",$list," in *",$o,"*) ;; *) list+=",$o" ;; esac; done
+  cur="$(sed -n 's/^AIDENHQ_BOARD_ORIGINS=//p' "$ENVF" 2>/dev/null | tail -1 || true)"
+  cur="${cur%\"}"; cur="${cur#\"}"; cur="${cur%\'}"; cur="${cur#\'}"   # a quoted value, as the kernel reads it
+  [ -n "$cur" ] || return 0
+  IFS=, read -r -a given <<< "$cur"
+  for o in "${given[@]}"; do
+    o="${o//[[:space:]]/}"
+    [ -n "$o" ] || continue
+    case ",$list," in *",$o,"*) ;; *) list+=",$o" ;; esac
+  done
+  # The apply reads the last assignment (a commented example above an active line is not it): write that one.
+  set_env_effective AIDENHQ_BOARD_ORIGINS "$list"
+}
+# login: oidc leaves oidc_redirect_uri in settings. A direct callback is on this instance's own sign-in host, so a switch
+# that moves the host must move it too: the provider would return the browser to the old host, where the new sign-in host's
+# cookie never reaches it (kernel/src/oidc.ts sends redirect_uri to the provider). A shared relay host (a platform's one
+# callback for every instance, docs/design/access.md#oidc-sign-in) forwards to the instance's own origin and stays as it is.
+# Stops before the apply: the provider has to be told the new address first.
+oidc_callback_check() { # URI OLD_SIGNIN_HOST NEW_SIGNIN_HOST
+  local uri="$1" old="$2" new="$3" host
+  # inst_setting keeps a quoted value's quotes (double or single, both valid YAML) and compile strips them: read the URL.
+  uri="${uri%\"}"; uri="${uri#\"}"; uri="${uri%\'}"; uri="${uri#\'}"
+  [ -n "$uri" ] && [ -n "$old" ] && [ "$old" != "$new" ] || return 0
+  host="$(printf '%s' "$uri" | sed -n 's#^[a-z][a-z0-9+.-]*://\([^/:?]*\).*#\1#p')"
+  [ -n "$host" ] && [ "$host" = "$old" ] || return 0
+  die "settings.login is oidc and its direct callback $uri is on $old, which this switch replaces: register https://$new/auth/oidc/callback with your provider, set settings.oidc_redirect_uri to it, then run setup again (a shared relay callback stays as it is)"
+}
 json() { local s="${1//\\/\\\\}"; printf '"%s"' "${s//\"/\\\"}"; }   # a JSON string, without node (a dry run has none)
 read_secret() { [ -s "$SECRETS/$1" ] && cat "$SECRETS/$1" || true; }
 operator() { # OP [JSON]: the kernel's accounts (its backplane, POST /v1/operator/<op>) with the operator's key: setup link, resets.
   # kernel_operator_key is the host's only (root reads the vault here; no container mounts it), so only this host mints links.
   printf 'x-operator-key: %s\n' "$(read_secret kernel_operator_key)" \
     | curl -sS -X POST "http://${AIDENHQ_KERNEL_BACKPLANE:-10.231.0.1:3130}/v1/operator/$1" -H 'content-type: application/json' -H @- ${2:+--data "$2"} "${@:3}"
+}
+# The origins the running kernel holds, as JSON: { admin, board }, or {} when it isn't up. Read from the kernel through the
+# read-only admin_origin op, never from .env: a line that is right while the process still holds the previous exposure is
+# exactly the stale state this catches. A kernel too old to know the op says 404; it still answers healthz.
+kernel_origins() {
+  curl -fsS -o /dev/null --max-time 2 "http://${AIDENHQ_KERNEL_BACKPLANE:-10.231.0.1:3130}/healthz" 2>/dev/null || { echo '{}'; return 0; }
+  local resp
+  resp="$(operator admin_origin '{}' --max-time 5 2>/dev/null || true)"
+  if printf '%s' "$resp" | jq -e 'type == "object"' >/dev/null 2>&1; then printf '%s' "$resp"; else echo '{}'; fi
 }
 
 # ---------------------------------------------------------------- 0. root's verified copy (spec §6.10)
@@ -255,6 +300,14 @@ if [ "$EXPOSURE" = cloudflare ] && [ "$LINK_ONLY" = 0 ] && [ -z "$RESET" ]; then
   # Doors sign in on the admin listener, so the apps' login is the password (a host's Access audience still applies).
   [ "$(inst_setting app_login)" != header-jwt ] || die "this instance's apps sign in through a front door (app_login: header-jwt), which cloudflare exposure doesn't use: change app_login first"
   if grep -q '^  edge:' "$INST/instance.yaml" 2>/dev/null && [ -z "$CF_TUNNEL" ]; then die "settings.edge in $INST/instance.yaml has no tunnel_id: add the instance's tunnel there, or remove settings.edge, then run setup again"; fi
+  # A switch that moves the sign-in host leaves an OIDC install's provider returning to the old host, where the owner can't
+  # sign in: check it whenever the host changes (another exposure, or another --domain), not for a rerun that keeps it.
+  old_admin="$(sed -n 's/^AIDENHQ_ADMIN_URL=//p' "$ENVF" 2>/dev/null | tail -1 || true)"
+  old_admin="${old_admin%\"}"; old_admin="${old_admin#\"}"; old_admin="${old_admin%\'}"; old_admin="${old_admin#\'}"
+  old_admin="$(printf '%s' "$old_admin" | sed -n 's#^[a-z][a-z0-9+.-]*://\([^/:?]*\).*#\1#p')"
+  # inst_setting keeps a quoted value's quotes (login: 'oidc'), which compile strips: compare the unquoted word.
+  login_now="$(inst_setting login)"; login_now="${login_now%\"}"; login_now="${login_now#\"}"; login_now="${login_now%\'}"; login_now="${login_now#\'}"
+  [ "$login_now" != oidc ] || [ "$old_admin" = "$CF_ADMIN" ] || oidc_callback_check "$(inst_setting oidc_redirect_uri)" "$old_admin" "$CF_ADMIN"
 fi
 unset AIDENHQ_DOMAIN
 # The board's address on the tailnet: the link, Google's redirect and the apps all hang off it.
@@ -320,19 +373,33 @@ link_tunnel() { # [URL]
   echo "  $(ssh_tunnel)"
 }
 
-# Public: the origin the live kernel hands out must be the one this run set up (#1749: a service that never got .env says
-# loopback while the file is right). The kernel answers for itself; the board's container is read from Docker. Either one
-# stale stops setup before it reports success.
+# Public and cloudflare: the origin the live kernel hands out must be the one this run set up (#1749: a service that never got
+# .env says loopback while the file is right). The kernel answers for itself through admin_origin; the board's container is
+# read from Docker. Either one stale stops setup before it reports success.
 check_admin_origin() { # KERNEL_ORIGIN
-  local expected="" ip stale="" board
+  local expected="" expected_board="" ip stale="" board running="$1" live_board="" kernel_live=""
   if [ "$LINK_ONLY" = 1 ]; then
     ip="$(sed -n 's/^AIDENHQ_PUBLIC_IP=//p' "$ENVF" 2>/dev/null | tail -1 || true)"
-    [ "$(sed -n 's/^AIDENHQ_EXPOSURE=//p' "$ENVF" 2>/dev/null | tail -1 || true)" = public ] && [ -n "$ip" ] && expected="https://$ip:8446"
+    if [ "$(sed -n 's/^AIDENHQ_EXPOSURE=//p' "$ENVF" 2>/dev/null | tail -1 || true)" = public ] && [ -n "$ip" ]; then
+      expected="https://$ip:8446"
+    elif [ "$(sed -n 's/^AIDENHQ_EXPOSURE=//p' "$ENVF" 2>/dev/null | tail -1 || true)" = cloudflare ]; then
+      expected="$(sed -n 's/^AIDENHQ_ADMIN_URL=//p' "$ENVF" 2>/dev/null | tail -1 || true)"
+      expected_board="$(sed -n 's/^BOARD_LAN_URL=//p' "$ENVF" 2>/dev/null | tail -1 || true)"
+    fi
   elif [ "$PUBLIC" = 1 ]; then expected="https://$PUBLIC_IP:8446"; fi
+  if [ -n "$CF_ADMIN" ]; then expected="https://$CF_ADMIN"; expected_board="$BOARD_URL"; fi
   [ -n "$expected" ] || return 0
+  # Cloudflare: the live kernel's own origins, not the link it minted (or .env): a kernel still holding the previous
+  # exposure answers the setup link with its old admin origin, and accepts a host whose board origin is also old.
+  if [ -n "$expected_board" ]; then
+    kernel_live="$(kernel_origins)"
+    running="$(printf '%s' "$kernel_live" | jq -r '.admin // ""' 2>/dev/null || true)"
+    live_board="$(printf '%s' "$kernel_live" | jq -r '.board // ""' 2>/dev/null || true)"
+  fi
   board="$(as_user bash -c "cd '$REPO' && docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' \$(docker compose ps -q board)" 2>/dev/null | sed -n 's/^AIDENHQ_ADMIN_URL=//p' || true)"
-  [ "$1" = "$expected" ] || stale="the kernel says $1 (systemctl --user restart aidenhq-kernel)"
+  [ "$running" = "$expected" ] || stale="the kernel says ${running:-nothing} (systemctl --user restart aidenhq-kernel)"
   [ "$board" = "$expected" ] || stale="${stale:+$stale; }the board container says ${board:-nothing} (cd $REPO && docker compose up -d --force-recreate board)"
+  [ -z "$expected_board" ] || [ "$live_board" = "$expected_board" ] || stale="${stale:+$stale; }the kernel's board origin is ${live_board:-nothing}, not $expected_board (systemctl --user restart aidenhq-kernel)"
   [ -z "$stale" ] || die "the running services don't have the address $expected that setup wrote to $ENVF: $stale. Setup didn't finish; fix that, then run: sudo ops/setup.sh --unattended --link"
 }
 # Unattended: the kernel's first-run page (/setup). The installer reads the last line: AIDENHQ_SETUP_URL=<url>, the page's
@@ -368,7 +435,15 @@ setup_link() {
     [ "$LINK_ONLY" = 1 ] && link_tunnel "$url"
     loopback_link_note "$url"
     echo "AIDENHQ_SETUP_URL=$url"
-  elif [ "$code" = 409 ]; then echo "(an admin exists, so first-run setup is over: sign in at $ADMIN_URL; a lost owner: sudo ops/setup.sh --reset $OWNER_EMAIL)"
+  elif [ "$code" = 409 ]; then
+    # An admin exists (first-run setup is over), but a cloudflare --link is the diagnostic setup itself prints: still check the
+    # live origins rather than exit clean. --link has no CF_ADMIN, so the name to print is the one .env was just checked against.
+    local signin="$ADMIN_URL"
+    if [ "$EXPOSURE" = cloudflare ]; then
+      check_admin_origin "$ADMIN_URL"
+      [ -n "$CF_ADMIN" ] || signin="$(sed -n 's/^AIDENHQ_ADMIN_URL=//p' "$ENVF" 2>/dev/null | tail -1 || true)"; signin="${signin:-$ADMIN_URL}"
+    fi
+    echo "(an admin exists, so first-run setup is over: sign in at $signin; a lost owner: sudo ops/setup.sh --reset $OWNER_EMAIL)"
   else die "the kernel gave no first-run link (HTTP ${code:-none}; is it up? systemctl --user status aidenhq-kernel)"; fi
 }
 
@@ -477,6 +552,7 @@ back_to_local() {
   set_env BOARD_LAN_HOSTS "127.0.0.1:3121,localhost:3121" || return 1
   set_env BOARD_LAN_URL "$BOARD_URL" || return 1
   set_env AIDENHQ_ADMIN_URL "$ADMIN_URL" || return 1
+  board_origins_keep || return 1
   set_env AIDENHQ_LINK_TTL_HOURS "" || return 1
   as_user PAPERCLIP_EMAIL="$OWNER_EMAIL" PAPERCLIP_PASSWORD="$PW" PAPERCLIP_NAME="$OWNER_NAME" bash "$REPO/ops/apply-config.sh" --force || return 1
   as_user systemctl --user restart aidenhq-kernel || return 1
@@ -550,6 +626,7 @@ restore_after_failed_switch() { # WHY
     set_env BOARD_LAN_HOSTS "$ip,127.0.0.1:3121,localhost:3121"
     set_env BOARD_LAN_URL "$BOARD_URL"
     set_env AIDENHQ_ADMIN_URL "$ADMIN_URL"
+    board_origins_keep
     set_env AIDENHQ_LINK_TTL_HOURS 24
     # The order public's own path uses: the apply compiles Caddy, then the firewall opens 443 and 8446 (never a window with
     # the ports open and nothing behind them), then the kernel restarts on the restored URLs.
@@ -869,10 +946,24 @@ set_env BOARD_LAN_HOSTS "${BOARD_HOST:-${PUBLIC_IP:+$PUBLIC_IP,}${CF_BOARD:+$CF_
 kernel_urls="$(grep -E '^(BOARD_LAN_URL|AIDENHQ_ADMIN_URL|AIDENHQ_LINK_TTL_HOURS)=' "$ENVF" 2>/dev/null || true)"
 set_env BOARD_LAN_URL "$BOARD_URL"
 set_env AIDENHQ_ADMIN_URL "$ADMIN_URL"
+# A .env AIDENHQ_BOARD_ORIGINS override: this board origin first, the loopback addresses next, the owner's others after.
+board_origins_keep
 # Public: Caddy's address (compile writes config/Caddyfile for it), and one-time links last 24 hours (decision D9).
 [ "$PUBLIC" = 0 ] || set_env AIDENHQ_PUBLIC_IP "$PUBLIC_IP"
 set_env AIDENHQ_LINK_TTL_HOURS "$( { [ "$PUBLIC" = 0 ] && [ "$EXPOSURE" != cloudflare ]; } || echo 24)"
 [ "$DRY" = 1 ] || [ "$kernel_urls" = "$(grep -E '^(BOARD_LAN_URL|AIDENHQ_ADMIN_URL|AIDENHQ_LINK_TTL_HOURS)=' "$ENVF" 2>/dev/null || true)" ] || KERNEL_RESTART=1
+# Cloudflare: the kernel holds the origins it was started with, so a switch (or a line only .env changed) needs the restart
+# at `phase units` even when this run rewrote nothing: compare what the live kernel reports, not the file. A fresh install
+# has no lines and no kernel to compare with; it is started after the apply.
+kernel_restart_for_origins() {
+  { [ "$DRY" = 1 ] || [ -z "$kernel_urls" ] || [ -z "$CF_ADMIN" ]; } && return 0
+  local live
+  live="$(kernel_origins)"
+  [ "$(printf '%s' "$live" | jq -r '.admin // ""' 2>/dev/null || true)" = "$ADMIN_URL" ] \
+    && [ "$(printf '%s' "$live" | jq -r '.board // ""' 2>/dev/null || true)" = "$BOARD_URL" ] || KERNEL_RESTART=1
+  return 0
+}
+kernel_restart_for_origins
 # Apps get their own tailnet node and name (compose.yaml apps-edge), never the board's: browsers send a name's cookies
 # to every port of it. Without Tailscale there is no apps node yet.
 if [ -n "$BOARD_HOST" ]; then
@@ -1088,6 +1179,17 @@ say "Kernel, model gateway and run pruning (user units)"
 # aidenhq-apply-recover (in enable_units) finishes an apply that died mid-run at boot (ops/apply-config.sh --recover).
 enable_units
 [ "${KERNEL_RESTART:-0}" = 0 ] || as_user systemctl --user restart aidenhq-kernel
+# The restart is the only thing that moves a live kernel onto this run's addresses, and a cloudflare switch must not report
+# good on a process it didn't move: a fresh kernel answers admin_origin with the lines setup just wrote. By now the apply has
+# dropped Caddy and closed public's ports, so a kernel that still disagrees is a failed switch and goes back to local, like
+# the tunnel wait below (the check's own `die` is in a subshell: its message is the fallback's cause).
+if [ "${KERNEL_RESTART:-0}" = 1 ] && [ "$EXPOSURE" = cloudflare ]; then
+  for _ in $(seq 60); do curl -fsS -o /dev/null --max-time 2 "http://${AIDENHQ_KERNEL_BACKPLANE:-10.231.0.1:3130}/healthz" 2>/dev/null && break; sleep 2; done
+  if ! stale="$( ( check_admin_origin "$ADMIN_URL" ) 2>&1 )"; then
+    fall_back_local "the restarted kernel still doesn't hold the address setup wrote: ${stale:-no answer from the kernel}"
+    back_to_local
+  fi
+fi
 # A release install's first update check now, so the kernel's /updates page has its state from the start (it checks hourly after).
 [ "$DRY" = 1 ] || [ -z "${AIDENHQ_RELEASE:-}" ] || as_user AIDENHQ_INSTANCE_DIR="$INST" node "$REPO/kernel/src/updates.ts" check || echo "  (the first update check failed; the kernel's hourly check retries it)"
 # CI runners (modules/ci): AIDENHQ_CI_RUNNERS units, once github_fleet_org is set and the instance has the ci module (each
