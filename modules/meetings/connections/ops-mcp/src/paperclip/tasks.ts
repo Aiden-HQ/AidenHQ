@@ -97,10 +97,22 @@ export class TaskService {
     return comments.filter((c) => c.author === "user");
   }
 
-  /** Marks a task resolved locally and tries to close it in Paperclip. Agent keys may only update other issues inside a heartbeat run, so a refused direct close hands the task to the agent through pendingCloses(). */
+  /** Marks a task resolved locally and tries to close it in Paperclip. A task already closed (or resolved) is a no-op, so a resolution never depends on the review task still being open. Agent keys may only update other issues inside a heartbeat run, so a refused direct close hands the task to the agent through pendingCloses(). */
   async resolve(marker: string, note: string): Promise<void> {
     const row = this.get(marker);
-    if (!row) return;
+    if (!row || row.status !== "open") return;
+    // A task the user already closed is not an error and gets no further comment.
+    if (this.api && row.issue_id) {
+      try {
+        const issue = await this.api.getIssue(row.issue_id);
+        if (issue?.status === "done" || issue?.status === "cancelled") {
+          this.db.prepare("UPDATE external_tasks SET status = 'closed', updated_at = ? WHERE marker = ?").run(nowIso(), marker);
+          return;
+        }
+      } catch {
+        // Unknown issue state: record the resolution locally and let the close attempt below decide.
+      }
+    }
     const payload = { ...(JSON.parse(row.payload_json) as Record<string, unknown>), resolution_note: note };
     this.db
       .prepare("UPDATE external_tasks SET status = 'resolved', payload_json = ?, updated_at = ? WHERE marker = ?")

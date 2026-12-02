@@ -91,6 +91,9 @@ interface PublishResult {
 
 const UNSCHEDULED_PREFIX = "unscheduled:";
 
+/** `meeting_resolve`'s explicit choice for a meeting the user says was not on the calendar. */
+const OFF_CALENDAR_CHOICE = /^(unscheduled|off[-_ ]?calendar|not[-_ ]on[-_ ](?:the[-_ ])?calendar)$/i;
+
 const UNREAD_REPLY =
   "I couldn't tell which event this transcript belongs to from that reply. Reply `pick 1` (or another number), `ignore`, or say it wasn't on the calendar (for example \"impromptu call with …\") to publish it without an event.";
 
@@ -555,11 +558,14 @@ export class MeetingService {
     return { source_id: s.id, status: "matched", event_id: prev.chosen_event_id, explanation: "New revision of an already matched file; association retained.", next_step: "read the source and call meeting_publish" };
   }
 
-  async resolve(sourceId: string, choice: string): Promise<Record<string, unknown>> {
+  async resolve(sourceId: string, choice: string, note?: string): Promise<Record<string, unknown>> {
     let s = this.requireSource(sourceId);
     // Resolutions always apply to the newest revision of the same file.
     const latest = this.sources.latestRevision(s.source_type, s.external_id);
     if (latest && latest.id !== s.id) s = latest;
+    if (OFF_CALENDAR_CHOICE.test(choice.trim())) {
+      return this.resolveUnscheduled(s.id, note?.trim() || "Not on the calendar (user)");
+    }
     const decision = this.decision(s.id) ?? (s.previous_source_id ? this.decision(s.previous_source_id) : undefined);
     const candidates: StoredCandidate[] = decision ? JSON.parse(decision.candidates_json) : [];
     const marker = this.matchReviewMarker(s);
