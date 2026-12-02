@@ -7,7 +7,9 @@
 // checkout and the app's secret files are subPaths of the instance's one volume (so the pod runs on the kernel's node); the
 // identity keys come from the kernel's runtime Secret. Its CiliumNetworkPolicy (the chart denies everything else) admits the
 // app's own pods, the gate, apps-mcp and the pods sharing one of its networks, and lets it reach those and, with `internet`,
-// the public Internet (never a private address or another namespace).
+// the public Internet (never a private address or another namespace). Its page renders (app_view, the render checks) run in a
+// one-shot render Job of the browser image (render), the one other pod its policy admits.
+import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,8 +35,14 @@ export interface KubeRuntimeOptions {
   route?: { host: string; gateway: string };
   /** apps-mcp's own image: the identity gate's scan container (scan). */
   scanImage?: string;
-  /** The runtime class an `untrusted` app runs under (gVisor). */
+  /** The runtime class an `untrusted` app runs under (gVisor), and every render Job. */
   untrustedClass?: string;
+  /** Where job pods (the kernel's) are scheduled by the chart's `jobs` settings: a render pod is a job pod and needs the same
+   * nodes, or it stays unschedulable on an instance that pins them (a sandboxed ComputeClass). */
+  nodeSelector?: Record<string, string>;
+  tolerations?: unknown[];
+  /** The browser image (computer-browser) render Jobs run. */
+  browserImage?: string;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -42,6 +50,8 @@ export interface KubeRuntimeOptions {
 const PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8", "240.0.0.0/4"];
 // serves: the Deployment's pod only (a Service's endpoints), never a one-shot Job's.
 const LABEL = { managed: "aidenhq.ai/managed", app: "aidenhq.ai/app", sha: "aidenhq.ai/app-sha", oneShot: "aidenhq.ai/app-job", serves: "aidenhq.ai/app-serves" };
+/** A render Job's pod: never the instance's labels or an app's (the chart's aidenhq-renders policy keys on these). */
+const RENDER = { of: "aidenhq.ai/renders-of", kind: "aidenhq.ai/render", app: "aidenhq.ai/render-app", noInternet: "aidenhq.ai/render-no-internet" };
 const SERVICES = "aidenhq.ai/app-services";
 const SCAN = "aidenhq-scan"; // pod annotation: container name → compose service
 /** `docker compose config` doubles each literal `$` for compose's second parse; an exec probe gets no such parse. */
@@ -54,6 +64,10 @@ const netLabel = (network: string) => `aidenhq.ai/net-${dns(network.replace(/^ai
 export const longRunning = (s: { restart?: unknown }) => ["always", "unless-stopped"].includes(String(s.restart ?? ""));
 const deploymentOf = (app: { name: string }) => `app-${app.name}`;
 export const serviceName = (app: { name: string }, service: string) => dns(`app-${app.name}-${service}-1`);
+
+/** Where a render's browser sits: on the public Internet alone, or also next to one app's pod. `internet` (an app's setting)
+ * is false for an app whose own pods reach no public address, so its render is held to the same rule. */
+export type RenderAt = { app?: string; internet?: boolean };
 
 /** `run`: this deploy's own suffix for its one-shot Jobs (a Job's pod template can't change, and a redeploy runs them again). */
 export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit<KubeRuntimeOptions, "kube" | "sleep"> & { namespace: string; appPodIp?: string; run?: string }) {
@@ -152,6 +166,7 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
     out.push({ apiVersion: "batch/v1", kind: "Job", metadata: { name: `${dns(`app-${app.name}-${n}-${sha.slice(0, 8)}`, 62 - (o.run ?? "").length)}-${o.run ?? ""}`.replace(/-$/, ""), namespace: ns, labels: { ...labels, [LABEL.oneShot]: "1" } }, spec: { backoffLimit: 0, ttlSecondsAfterFinished: 86400, template: { metadata: { ...t.metadata, labels: { ...t.metadata.labels, [LABEL.oneShot]: "1" } }, spec: { ...t.spec, restartPolicy: "Never" } } } });
   }
   const peers = [{ matchLabels: { [LABEL.app]: app.name } }, ...["gate", "apps-mcp"].map((c) => ({ matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": c } })), ...nets.map((l) => ({ matchLabels: { [l]: "1" } }))];
+  const renders = { matchLabels: { [RENDER.of]: o.instance, [RENDER.app]: app.name } };
   // The app's door host to the gate (the gate signs people in). "--" parts the handle from the app name, so a name has none.
   if (o.route && long.some(([, s]) => s.ports?.length)) {
     if (app.name.includes("--")) throw new Error(`${app.name}: an app name with "--" has no door host on a hosted instance (the handle and the name part there): rename it`);
@@ -161,14 +176,14 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
   if (o.cilium) out.push({
     apiVersion: "cilium.io/v2", kind: "CiliumNetworkPolicy", metadata: { name: deploymentOf(app), namespace: ns, labels },
     spec: {
-      endpointSelector: { matchLabels: { [LABEL.app]: app.name } }, ingress: [{ fromEndpoints: peers }],
+      endpointSelector: { matchLabels: { [LABEL.app]: app.name } }, ingress: [{ fromEndpoints: [...peers, renders] }],
       egress: [{ toEndpoints: peers }, ...(app.internet ? [{ toCIDRSet: [{ cidr: "0.0.0.0/0", except: PRIVATE }] }] : [])],
     },
   });
   return { objects: out, oneShots: once.length, volumes: Object.keys(compose.volumes ?? {}).map(volumeDir) };
 }
 
-export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App): Promise<string>; scan(app: App, compose: ComposeJson, input: object): Promise<{ service: string; scan: any }> } {
+export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App): Promise<string>; scan(app: App, compose: ComposeJson, input: object): Promise<{ service: string; scan: any }>; render(at: RenderAt, script: string, input: () => Promise<object>, timeoutMs: number): Promise<string> } {
   const { kube } = o;
   const ns = kube.namespace;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -299,6 +314,59 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
       return n ? `${serviceName(app, n)}:${Number(s.ports[0].target)}` : undefined;
     },
     address: async (app) => String((await podOf(app)).status?.podIP ?? ""),
+    /**
+     * One renderer script (view.ts, checks.ts) in a fresh render Job of the browser image, as `docker run --rm` does on a host:
+     * its stdout. `web` reaches only the public Internet; `app` also that app's pod (its policy admits this app's renders
+     * alone). `input` (it may carry a one-time code) is made once the pod runs and goes on stdin, never into the spec.
+     */
+    async render(at, script, input, timeoutMs) {
+      if (!o.browserImage) throw new Error("no browser image (AIDENHQ_BROWSER_IMAGE): the page renderer can't start");
+      const name = `render-${randomBytes(5).toString("hex")}`;
+      const labels = { "app.kubernetes.io/name": "aidenhq", [RENDER.of]: o.instance, [RENDER.kind]: at.app ? "app" : "web", ...(at.app ? { [RENDER.app]: at.app } : {}), ...(at.internet === false ? { [RENDER.noInternet]: "1" } : {}) };
+      const deadline = Math.ceil(timeoutMs / 1000) + 180; // the image pull and the start, then the script's own limit
+      const job: KubeObject = {
+        apiVersion: "batch/v1", kind: "Job", metadata: { name, namespace: ns, labels },
+        spec: {
+          backoffLimit: 0, activeDeadlineSeconds: deadline, ttlSecondsAfterFinished: 60,
+          template: {
+            metadata: { labels, annotations: { "linkerd.io/inject": "disabled" } },
+            spec: {
+              restartPolicy: "Never", automountServiceAccountToken: false, enableServiceLinks: false,
+              ...(o.untrustedClass ? { runtimeClassName: o.untrustedClass } : {}),
+              ...(o.nodeSelector && Object.keys(o.nodeSelector).length ? { nodeSelector: o.nodeSelector } : {}),
+              ...(o.tolerations?.length ? { tolerations: o.tolerations } : {}),
+              securityContext: { runAsUser: 65534, runAsGroup: 65534, runAsNonRoot: true, seccompProfile: { type: "RuntimeDefault" } },
+              containers: [{
+                name: "browser", image: o.browserImage, command: ["sleep", String(deadline)], workingDir: "/tmp",
+                env: [{ name: "HOME", value: "/tmp" }, { name: "RENDER_SCRIPT", value: script }],
+                resources: { requests: { cpu: "100m", memory: "256Mi" }, limits: { cpu: "1", memory: "1536Mi" } },
+                securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
+                volumeMounts: [{ name: "tmp", mountPath: "/tmp" }],
+              }],
+              // On disk, not memory: Chrome's profile and cache would count against the memory limit.
+              volumes: [{ name: "tmp", emptyDir: { sizeLimit: "512Mi" } }],
+            },
+          },
+        },
+      };
+      await kube.apply(job);
+      try {
+        let p: any;
+        for (let i = 0; i < 90; i++) {
+          p = (await list("Pod", { "batch.kubernetes.io/job-name": name })).items[0];
+          if (p?.status?.phase === "Failed" || p?.status?.phase === "Succeeded") throw new Error(`the render pod stopped before it rendered (${p.status.phase}${p.status.reason ? `: ${p.status.reason}` : ""})`);
+          if (p?.status?.containerStatuses?.[0]?.state?.running) break;
+          p = undefined;
+          await sleep(2000);
+        }
+        if (!p) throw new Error("the render pod didn't start within 3 minutes");
+        const r = await kube.exec(p.metadata.name, "browser", ["sh", "-c", 'exec node -e "$RENDER_SCRIPT"'], { input: JSON.stringify(await input()), timeoutMs, stdout: true });
+        if (r.code !== 0) throw new Error(`the renderer failed${r.timedOut ? " (timed out)" : ""} (exit ${r.code}): ${r.out.trim().slice(-300)}`);
+        return r.stdout;
+      } finally {
+        await kube.remove(objectPath(job)).catch(() => undefined); // ttlSecondsAfterFinished and the deadline reap it otherwise
+      }
+    },
     /**
      * The identity gate's scan (checks.ts IDENTITY_SCRIPT) of the app pod, from apps-mcp: the pod's TCP listeners as the
      * platform's own container in that pod reads them (an ephemeral container of apps-mcp's image, sharing the pod's network

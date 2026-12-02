@@ -1,7 +1,7 @@
 
 
 import { describe, expect, it } from "bun:test";
-import type { Resolve } from "../src/api.js";
+import { targetContainer, type Resolve } from "../src/api.js";
 import type { Scope, Sign } from "../src/identity.js";
 import { parseApp } from "../src/registry.js";
 import { isPublicIp, renderArgs, viewApp, viewContent, BROWSER_IMAGE, VIEW_SCRIPT, webView, WEB_NETWORK, type Render, type ViewResult } from "../src/view.js";
@@ -9,10 +9,11 @@ import { isPublicIp, renderArgs, viewApp, viewContent, BROWSER_IMAGE, VIEW_SCRIP
 const app = (o: object = {}) => parseApp({ name: "roadmap-keeper", repo: "example-org/roadmap-keeper", owner: "app-maintainer", description: "d", health: { url: "http://app:8080/api/health" }, ...o });
 const ID = "c".padEnd(64, "0");
 const resolve: Resolve = async () => ({ ids: "cccc", inspect: async () => JSON.stringify([{ Id: ID, Config: { Labels: { "com.docker.compose.project": "app-roadmap-keeper", "com.docker.compose.service": "app" } } }]) });
+const target = async (a: Parameters<typeof targetContainer>[0], service: string) => ({ network: `container:${await targetContainer(a, service, resolve)}`, host: "127.0.0.1" });
 const PAGE: ViewResult = { status: 200, url: "http://127.0.0.1:8080/", title: "Roadmap", timed_out: false, snapshot: '- heading "Roadmap" [level=1]', truncated: false, png: "iVBORw0KGgo=" };
 const fake = () => {
-  const calls: { network: string; req: object }[] = [];
-  const render: Render = async (network, req) => (calls.push({ network, req }), PAGE);
+  const calls: { network: string; req: object; before?: () => Promise<object> }[] = [];
+  const render: Render = async (network, req, before) => (calls.push({ network, req, before }), PAGE);
   return { calls, render };
 };
 const agent = (key: string, roles: string[] = []) => ({ key, roles });
@@ -24,17 +25,19 @@ describe("app_view", () => {
   it("renders an open app inside its verified container's namespace at 127.0.0.1; role-gated apps need the role", async () => {
     const { calls, render } = fake();
     const audit: object[] = [];
-    await viewApp(app(), agent("roadmap-keeper"), { path: "/roadmap?tab=q1", screenshot: true }, { resolve, render, sign, audit: (o) => audit.push(o) });
-    await viewApp(app({ access: { roles: ["finance"] } }), agent("cfo-agent", ["finance"]), { width: 390 }, { resolve, render, sign });
-    expect(calls).toEqual([
-      { network: `container:${ID}`, req: { url: "http://127.0.0.1:8080/roadmap?tab=q1", width: 1280, screenshot: true, web: false, headers: { "x-aidenhq-identity": TOKEN } } },
-      { network: `container:${ID}`, req: { url: "http://127.0.0.1:8080/", width: 390, screenshot: false, web: false, headers: { "x-aidenhq-identity": TOKEN } } },
+    await viewApp(app(), agent("roadmap-keeper"), { path: "/roadmap?tab=q1", screenshot: true }, { target, render, sign, audit: (o) => audit.push(o) });
+    await viewApp(app({ access: { roles: ["finance"] } }), agent("cfo-agent", ["finance"]), { width: 390 }, { target, render, sign });
+    expect(calls.map(({ network, req }) => ({ network, req }))).toEqual([
+      { network: `container:${ID}`, req: { url: "http://127.0.0.1:8080/roadmap?tab=q1", width: 1280, screenshot: true, web: false } },
+      { network: `container:${ID}`, req: { url: "http://127.0.0.1:8080/", width: 390, screenshot: false, web: false } },
     ]);
+    // Signed when the renderer is about to start, not when it was queued.
+    for (const c of calls) expect(await c.before!()).toEqual({ headers: { "x-aidenhq-identity": TOKEN } });
     expect(audit).toEqual([{ caller: "roadmap-keeper", app: "roadmap-keeper", path: "/roadmap?tab=q1", status: 200 }]);
   });
   it("refuses before rendering: no role, traversal, no health.url, a remote host, a bad width", async () => {
     const { calls, render } = fake();
-    const d = { resolve, render, sign };
+    const d = { target, render, sign };
     await expect(viewApp(app({ access: { roles: ["finance"] } }), agent("intruder"), {}, d)).rejects.toThrow(/no access/);
     for (const p of ["/a/../admin", "//evil.example/", "http://evil/", "/a#x", "/%2e%2e/x", "a"]) await expect(viewApp(app(), agent("x"), { path: p }, d), p).rejects.toThrow(/bad/);
     await expect(viewApp(app({ health: {} }), agent("x"), {}, d)).rejects.toThrow(/health.url/);
@@ -47,17 +50,19 @@ describe("app_view", () => {
 describe("app_view identity", () => {
   it("signs a read-only member token for the agent, scoped by the renderer to the app's origin, and never shows it", async () => {
     signed.length = 0;
-    const { render } = fake();
-    await viewApp(app({ port: 8080, share: { host: "r.example.com", aud: "aud-12345678" } }), agent("scout"), {}, { resolve, render, sign });
+    const { calls, render } = fake();
+    await viewApp(app({ port: 8080, share: { host: "r.example.com", aud: "aud-12345678" } }), agent("scout"), {}, { target, render, sign });
+    expect(signed).toEqual([]); // not yet: signing waits for the browser to start
+    await calls[0]!.before!();
     expect(signed).toEqual([{ app: "roadmap-keeper", agent: "scout", scope: { role: "member", methods: ["GET", "HEAD"] } }]);
     expect(VIEW_SCRIPT).toContain("ok = new URL(q.url).origin === own"); // per-request origin check
     expect(VIEW_SCRIPT).toMatch(/q\.method !== "GET" && q\.method !== "HEAD"\) return dt\.send\("Fetch\.failRequest"/); // a POST from the page is failed
     expect(VIEW_SCRIPT.indexOf("await guard(")).toBeLessThan(VIEW_SCRIPT.indexOf("await ab(\"open\", r.url)")); // before the first navigation
-    const echo: Render = async () => ({ ...PAGE, url: `http://127.0.0.1:8080/?k=${TOKEN}`, title: TOKEN, snapshot: `- text "${TOKEN}"` });
-    const r = await viewApp(app(), agent("scout"), {}, { resolve, render: echo, sign });
+    const echo: Render = async (_n, _req, before) => (await before!(), { ...PAGE, url: `http://127.0.0.1:8080/?k=${TOKEN}`, title: TOKEN, snapshot: `- text "${TOKEN}"` });
+    const r = await viewApp(app(), agent("scout"), {}, { target, render: echo, sign });
     expect(JSON.stringify(r)).not.toContain(TOKEN);
-    const boom: Render = async () => { throw new Error(`failed at ${TOKEN}`); };
-    await expect(viewApp(app(), agent("scout"), {}, { resolve, render: boom, sign })).rejects.not.toThrow(TOKEN);
+    const boom: Render = async (_n, _req, before) => { await before!(); throw new Error(`failed at ${TOKEN}`); };
+    await expect(viewApp(app(), agent("scout"), {}, { target, render: boom, sign })).rejects.not.toThrow(TOKEN);
   });
 });
 

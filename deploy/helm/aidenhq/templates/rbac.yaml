@@ -50,7 +50,7 @@ subjects:
   - { kind: ServiceAccount, name: aidenhq-kernel, namespace: {{ .Release.Namespace }} }
 ---
 # apps-mcp's account: the agent-built apps it runs here (modules/apps-platform/apps-mcp/src/kube-runtime.ts): their
-# Deployments, Services, one-shot Jobs and Cilium policies, their pods' logs, `app_run` / the warehouse's psql by exec, and the
+# Deployments, Services, one-shot Jobs (and the page renderer's render Jobs) and Cilium policies, their pods' logs, `app_run` / the warehouse's psql by exec, and the
 # identity gate's scan container (an ephemeral container of its own image).
 # No Secrets: an app's secret files are on the instance volume, its identity keys a projected item of the runtime Secret.
 apiVersion: rbac.authorization.k8s.io/v1

@@ -2,9 +2,10 @@
 // browser image (agent-browser and its pinned Chrome, services/computer/images/browser) per call (GET only: no clicks, forms, cookies or credentials) returns the page's accessibility snapshot and,
 // on request, a viewport screenshot. app_view runs it inside the app's own network namespace (like app_api, with a read-only
 // identity token); web_view runs it on the agent computers' network, whose host firewall (ops/vm/computer-net.sh) keeps it off the
-// LAN, the tailnet, the host and other containers. The address check here is a second, thinner layer.
+// LAN, the tailnet, the host and other containers. The address check here is a second, thinner layer. Hosted, each render is a
+// render Job (kube-runtime.ts render) whose Cilium policy gives it the same reach: the public Internet, plus the one app's pod.
 import { isIP } from "node:net";
-import { apiTarget, plainPath, targetContainer, type Resolve } from "./api.js";
+import { apiTarget, plainPath } from "./api.js";
 import { IDENTITY_HEADER, memberScope, type Sign } from "./identity.js";
 import type { App } from "./registry.js";
 
@@ -22,8 +23,12 @@ const WIDTHS = { min: 320, max: 1920, default: 1280 };
 
 export interface RenderRequest { url: string; width: number; screenshot: boolean; web: boolean; headers?: Record<string, string> }
 export interface ViewResult { error?: string; status: number; url: string; title: string; timed_out: boolean; snapshot: string; truncated: boolean; png?: string }
-/** Runs the renderer on a docker network (`container:<id>` or a named network) and returns its result. */
-export type Render = (network: string, req: RenderRequest) => Promise<ViewResult>;
+/** Runs the renderer on a docker network (`container:<id>` or a named network; hosted `app:<name>` or WEB_NETWORK) and returns its result.
+ * `before` runs once the browser is about to start (hosted: once its pod runs), so an identity token minted there isn't
+ * spent on the queue; what it returns is merged over the request. */
+export type Render = (network: string, req: RenderRequest, before?: () => Promise<object>) => Promise<ViewResult>;
+/** Where an app's page render runs and the host it loads the app at (platform.ts viewTarget). */
+export type ViewTarget = { network: string; host: string };
 
 const width = (w?: number): number => {
   const v = w ?? WIDTHS.default;
@@ -37,7 +42,7 @@ export function canView(app: App, roles: string[]): boolean {
 }
 
 /** app_view: a page of a deployed app, seen as a member that may only read. */
-export async function viewApp(app: App, caller: { key: string; roles: string[] }, req: { path?: string; width?: number; screenshot?: boolean }, d: { resolve: Resolve; render: Render; sign: Sign; audit?: (o: object) => void }, cap?: number): Promise<ViewResult> {
+export async function viewApp(app: App, caller: { key: string; roles: string[] }, req: { path?: string; width?: number; screenshot?: boolean }, d: { target: (app: App, service: string) => Promise<ViewTarget>; render: Render; sign: Sign; audit?: (o: object) => void }, cap?: number): Promise<ViewResult> {
   if (!canView(app, caller.roles)) throw new Error(`no access to ${app.name}`);
   const path = req.path ?? "/";
   plainPath(path);
@@ -45,12 +50,13 @@ export async function viewApp(app: App, caller: { key: string; roles: string[] }
   if (app.host !== "local") throw new Error(`${app.name} runs on docker context ${app.host}; app_view only reaches local apps`);
   const w = width(req.width);
   const t = apiTarget(app);
-  const container = await targetContainer(app, t.service, d.resolve);
-  // An agent looking is a member that may only read; the renderer attaches the token to the app's own origin alone.
-  const secret = d.sign(app.name, caller.key, memberScope());
+  const v = await d.target(app, t.service);
+  // An agent looking is a member that may only read; the renderer attaches the token to the app's own origin alone. Signed
+  // once the browser starts (as the deploy's render check does), so a hosted render that waited in the queue still has it.
+  let secret: string | undefined;
   let r: ViewResult;
   try {
-    r = await d.render(`container:${container}`, { url: `${t.protocol}//127.0.0.1${t.port ? `:${t.port}` : ""}${path}`, width: w, screenshot: !!req.screenshot, web: false, headers: { [IDENTITY_HEADER]: secret } });
+    r = await d.render(v.network, { url: `${t.protocol}//${v.host}${t.port ? `:${t.port}` : ""}${path}`, width: w, screenshot: !!req.screenshot, web: false }, async () => ({ headers: { [IDENTITY_HEADER]: (secret = d.sign(app.name, caller.key, memberScope())) } }));
   } catch (e) {
     throw new Error(redact(String((e as Error).message ?? e), secret));
   }

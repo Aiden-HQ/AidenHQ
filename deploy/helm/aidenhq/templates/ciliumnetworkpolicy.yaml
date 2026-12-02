@@ -7,7 +7,9 @@
 #   - a job pod (label aidenhq.ai/jobs-of) reaches the kernel's box port (8200) and the public Internet, nothing else: no other
 #     pod here, no other namespace, no private address;
 #   - services reach the public Internet and pods in this namespace (each target's own policy decides); the kernel and apps-mcp
-#     also the Kubernetes API, the kernel the GKE metadata server (Workload Identity, for its builds).
+#     also the Kubernetes API, the kernel the GKE metadata server (Workload Identity, for its builds);
+#   - a page render (apps-mcp's one-shot render Job, label aidenhq.ai/renders-of) reaches the public Internet and, for an app's
+#     page, the app pods, whose own policy (kube-runtime.ts) admits only that app's renders; nothing reaches a render.
 {{- with .Values.jobs.namespace }}{{ if ne . $.Release.Namespace }}{{ fail "jobs.namespace is the instance's own namespace (the release's)" }}{{ end }}{{ end }}
 {{- define "aidenhq.internet" -}}
 - toCIDRSet:
@@ -16,6 +18,7 @@
 {{- end }}
 {{- $self := dict "app.kubernetes.io/instance" .Release.Name }}
 {{- $jobs := dict "aidenhq.ai/jobs-of" .Release.Name }}
+{{- $renders := dict "aidenhq.ai/renders-of" .Release.Name }}
 {{- $ingress := dict }}{{ range $k, $v := .Values.ingress.namespaceSelector }}{{ $_ := set $ingress (printf "k8s:io.cilium.k8s.namespace.labels.%s" $k) $v }}{{ end }}
 {{- /* The default-deny below admits nobody inbound, so the platform's route and Slack's callback need their namespace named.
        Empty, the render fails rather than shipping a gate no one can reach: set ingress.namespaceSelector to the platform's
@@ -82,6 +85,30 @@ spec:
     - toEndpoints: [{ matchLabels: {{ merge (dict "app.kubernetes.io/component" "kernel") $self | toJson }} }]
       toPorts: [{ ports: [{ port: "8200", protocol: TCP }] }]
     {{- include "aidenhq.internet" . | nindent 4 }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aidenhq-renders
+  labels: {{- include "aidenhq.labels" (list . "apps-mcp") | nindent 4 }}
+spec:
+  # An app with internet: false reaches no public address, so neither does its page render: those carry
+  # aidenhq.ai/render-no-internet and this policy leaves them out (their app policy admits them to the app's pod alone).
+  endpointSelector:
+    matchLabels: {{ $renders | toJson }}
+    matchExpressions: [{ key: aidenhq.ai/render-no-internet, operator: DoesNotExist }]
+  egress:
+    {{- include "aidenhq.internet" . | nindent 4 }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aidenhq-renders-apps
+  labels: {{- include "aidenhq.labels" (list . "apps-mcp") | nindent 4 }}
+spec:
+  endpointSelector: { matchLabels: {{ merge (dict "aidenhq.ai/render" "app") $renders | toJson }} }
+  egress:
+    - toEndpoints: [{ matchLabels: { "aidenhq.ai/managed": apps } }]
 ---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy

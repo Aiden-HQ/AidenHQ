@@ -33,6 +33,8 @@ import type { Canary } from "./mcp.js";
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "apps-mcp" }, redact: ["authorization", "*.authorization", "token", "*.token"] });
 const need = (n: string): string => process.env[n] || (() => { throw new Error(`${n} is required`); })();
 const file = (n: string): string => (process.env[`${n}_FILE`] ? readFileSync(process.env[`${n}_FILE`]!, "utf8").trim() : "");
+/** The chart's JSON in an env var (its `jobs` settings), or the default when it is unset or empty. */
+const jsonEnv = <T>(n: string, d: T): T => { const v = process.env[n]; if (!v) return d; try { return JSON.parse(v) as T; } catch { throw new Error(`${n} is not JSON: ${v.slice(0, 80)}`); } };
 
 const repoDir = need("REPO_DIR");
 // The instance checkout (the apply's): read for instance.yaml only. apps.yaml (agent-created apps) is read and written in
@@ -57,7 +59,7 @@ const codehost = localRoot(repoDir);
 // Hosted (the chart sets AIDENHQ_RUNTIME=kubernetes): apps run in the instance's namespace (kube-runtime.ts), their images
 // build through the kernel (local-build.ts contextBuilder), and there is no Docker daemon for helper containers.
 const hosted = process.env.AIDENHQ_RUNTIME === "kubernetes";
-const kube = hosted ? kubeRuntime({ kube: kubeClient({ namespace: need("AIDENHQ_NAMESPACE") }), instance: need("AIDENHQ_INSTANCE"), claim: process.env.AIDENHQ_CLAIM ?? "data", root: repoDir, appsData, cilium: Boolean(process.env.AIDENHQ_CILIUM_POLICIES), scanImage: process.env.AIDENHQ_SCAN_IMAGE || undefined, ...(process.env.AIDENHQ_APPS_GATEWAY && process.env.AIDENHQ_APPS_HOST ? { route: { host: process.env.AIDENHQ_APPS_HOST, gateway: process.env.AIDENHQ_APPS_GATEWAY } } : {}), untrustedClass: process.env.AIDENHQ_UNTRUSTED_RUNTIME_CLASS || undefined }) : undefined;
+const kube = hosted ? kubeRuntime({ kube: kubeClient({ namespace: need("AIDENHQ_NAMESPACE") }), instance: need("AIDENHQ_INSTANCE"), claim: process.env.AIDENHQ_CLAIM ?? "data", root: repoDir, appsData, cilium: Boolean(process.env.AIDENHQ_CILIUM_POLICIES), scanImage: process.env.AIDENHQ_SCAN_IMAGE || undefined, ...(process.env.AIDENHQ_APPS_GATEWAY && process.env.AIDENHQ_APPS_HOST ? { route: { host: process.env.AIDENHQ_APPS_HOST, gateway: process.env.AIDENHQ_APPS_GATEWAY } } : {}), untrustedClass: process.env.AIDENHQ_UNTRUSTED_RUNTIME_CLASS || undefined, nodeSelector: jsonEnv("AIDENHQ_JOBS_NODE_SELECTOR", {}), tolerations: jsonEnv("AIDENHQ_JOBS_TOLERATIONS", []), browserImage: process.env.AIDENHQ_BROWSER_IMAGE || undefined }) : undefined;
 // Helper containers (health, app_api, identity probes) run in apps-mcp's own image; refuse to start without it.
 const helperImage = hosted ? "" : await resolveOwnImage((args) => promisify(execFile)("docker", args).then((r) => r.stdout));
 if (!hosted) log.info({ helperImage }, "helper containers run apps-mcp's own image");
