@@ -34,15 +34,15 @@ export interface Store {
   /** The connection's config; `revision` (a request's x-aidenhq-revision) differing from the cached one refetches first. */
   get(name: string, revision?: number): Promise<Served | undefined>;
   count(): number;
-  /** Called with each connection the kernel no longer serves (removed): its sign-in must not outlive it. */
-  onGone(fn: (name: string) => void): void;
+  /** Called with each connection lifetime the kernel no longer serves (removed, or re-added): its sign-in must not outlive it. */
+  onGone(fn: (was: Served) => void): void;
 }
 
 export function createStore(o: { kernelUrl: string; tokenFile: string; log: Logger; ttlMs?: number; fetchImpl?: typeof fetch }): Store {
   let cache = new Map<string, Served>();
   let fetchedAt = 0;
   let inflight: Promise<void> | undefined;
-  let gone: (name: string) => void = () => {};
+  let gone: (was: Served) => void = () => {};
   const refetch = () =>
     (inflight ??= (async () => {
       try {
@@ -50,7 +50,8 @@ export function createStore(o: { kernelUrl: string; tokenFile: string; log: Logg
         if (!r.ok) throw new Error(`status ${r.status}`);
         const { connections } = z.object({ connections: z.array(Served) }).parse(await r.json());
         const next = new Map(connections.map((c) => [c.name, c]));
-        for (const name of cache.keys()) if (!next.has(name)) gone(name);
+        // Only a listed connection's lifetime (`state`) ends here: a shipped one's sign-in is never dropped on a list change.
+        for (const [name, was] of cache) if (was.state && next.get(name)?.state !== was.state) gone(was);
         cache = next;
         fetchedAt = Date.now();
       } catch (err) {

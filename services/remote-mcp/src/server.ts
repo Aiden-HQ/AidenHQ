@@ -61,11 +61,11 @@ export function createConnector(o: Options): HttpServer {
   const { log } = o;
   const instances = new Map<string, Instance>();
   // A removed connection takes its sign-in with it: re-adding the name starts signed out.
-  o.store.onGone((name) => {
-    const have = instances.get(name);
-    have?.proxy.forget();
-    instances.delete(name);
-    if (have) rmSync(have.dir, { recursive: true, force: true });
+  o.store.onGone((was) => {
+    const dir = join(o.stateDir, was.state as string);
+    const have = instances.get(was.name);
+    if (have?.dir === dir) { have.proxy.forget(); instances.delete(was.name); }
+    rmSync(dir, { recursive: true, force: true });
   });
   const revisionOf = (req: IncomingMessage) => {
     const h = req.headers["x-aidenhq-revision"];
