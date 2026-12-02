@@ -646,15 +646,20 @@ test("gateway: openrouter call unchanged: role:default with no provider file goe
   const front = await serve((req, res) => gw.handle(req, res));
   t.after(() => { upstream.s.close(); front.s.close(); gw.close(); });
   const token = mintToken("job-secret", { kind: "reviewer" });
-  const call = (model) => fetch(`${front.url}/api/v1/responses`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ model, stream: true, input: [] }) }).then((r) => r.text().then(() => r.status, () => r.status));
+  const call = (model, provider) => fetch(`${front.url}/api/v1/responses`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ model, stream: true, input: [], ...(provider ? { provider } : {}) }) }).then((r) => r.text().then(() => r.status, () => r.status));
   assert.equal(await call("role:default"), 200);
   assert.equal(seen[0].model, "~deepseek/deepseek-flash-latest");
   assert.equal(seen[0].provider.zdr, true);
+  // A DeepSeek Flash call never reaches the upstream that returns empty tool-call arguments, whatever the caller set.
+  assert.ok(seen[0].provider.ignore.includes("sail-research"));
   assert.equal(seen[0].reasoning, undefined, "no effort is added on OpenRouter");
   assert.equal(seen[0].cache_control, undefined);
   assert.equal(await call("anthropic/claude-haiku-5.5"), 200);
   assert.deepEqual(seen[1].cache_control, { type: "ephemeral" });
   await call("anthropic/claude-haiku-5.5");
+  // A caller's own provider settings survive the merge, its ignore entries included: nothing it names is dropped.
+  assert.equal(await call("role:default", { ignore: ["acme-host"], order: ["acme-order"] }), 200);
+  assert.deepEqual(seen[3].provider, { ignore: ["acme-host", "sail-research"], order: ["acme-order"], zdr: true });
   for (let i = 0; i < 100 && gw.inflight() > 0; i++) await new Promise((ok) => setTimeout(ok, 10));
   assert.equal(gw.db.prepare("SELECT status FROM calls WHERE gen = 'gen-cut-1'").get().status, "unsettled");
   await gw.trueUp();
