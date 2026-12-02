@@ -22,10 +22,14 @@ const RISKY = ["auth", "secur", "token", "session", "permission"].flatMap((w) =>
 export const PROSE = ["docs/**/*.md", "docs/**/*.rst"]; // not mdx: it can run code
 /** Rule files a folder's AGENTS.md links to (`modules/AGENTS.md`): a change to one steers an agent as much as the guide does. */
 export const FOLDER_RULES = ["modules/agent-anatomy.md", "modules/teammates.md"];
-/** The files that steer an agent (a reviewer reads them as guidance): prose, but never demoted. */
-export const INSTRUCTIONS = ["**/AGENTS.md", "**/AGENTS.override.md", "**/CLAUDE.md", "**/REVIEW.md", "docs/conventions-*.md", ...FOLDER_RULES];
+/** Agent handbooks and the review's own rules: what the product's agents do, so any change to one is sensitive. */
+export const AGENT_RULES = ["**/AGENTS.md", "**/AGENTS.override.md", "**/REVIEW.md", ...FOLDER_RULES];
+/** A repo's developer guidance: a change to one is standard (trivial only in a sandbox repo, as everything there), sensitive only through the rest of its PR. */
+export const DEV_GUIDES = ["**/CLAUDE.md", "docs/conventions-*.md"];
+/** The files that steer an agent (a reviewer reads them as guidance): never reviewed as prose. */
+export const INSTRUCTIONS = [...AGENT_RULES, ...DEV_GUIDES];
 export const SENSITIVE = [
-  ".github/**", "**/Dockerfile*", "**/package.json", ...INSTRUCTIONS, "**/.codex/**", "**/codex.toml", ...RISKY,
+  ".github/**", "**/Dockerfile*", "**/package.json", ...AGENT_RULES, "**/.codex/**", "**/codex.toml", ...RISKY,
   ...LOCKS, "**/.eslintrc*", "**/eslint.config.*", "**/.oxlintrc*", "**/oxlint.config.*", "**/oxlint-plugin.*", "**/oxlint-suppressions.json", "**/vitest.config.*", "**/jest.config.*", "**/tsconfig*.json", "**/CODEOWNERS",
   "**/migrations/**", "**/*.tf", "infra/**", "**/.env*", "**/config/**", "**/docker-compose*",
 ];
@@ -71,13 +75,14 @@ export const CONDITIONS = [...COUNTS, ...GLOBS, "author", "repo_class"] as const
 export const DEFAULT_RULES: Rule[] = [
   { when: { repo_class: "critical" }, tier: "sensitive" },
   { when: { author: "bot", only_paths: [...MANIFESTS, ...LOCKS] }, tier: "skip" },
-  { when: { paths: INSTRUCTIONS }, tier: "sensitive" },
-  { when: { author: "member", only_paths: PROSE }, tier: "standard" },
+  { when: { paths: AGENT_RULES }, tier: "sensitive" },
+  { when: { author: "member", only_paths: [...PROSE, ...DEV_GUIDES] }, tier: "standard" },
   { when: { paths: SENSITIVE }, tier: "sensitive" },
   { when: { author: "outsider" }, tier: "sensitive" },
   { when: { repo_class: "sandbox" }, tier: "trivial" },
   { when: { lines_max: 0 }, tier: "sensitive" },
   { when: { lines_min: 600 }, tier: "sensitive" },
+  { when: { paths: DEV_GUIDES }, tier: "standard" },
   { when: { author: "member", lines_max: 10, files_max: 20 }, tier: "trivial" },
   { tier: "standard" },
 ];

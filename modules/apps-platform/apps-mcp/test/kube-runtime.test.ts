@@ -192,3 +192,9 @@ it("takes a platform without Cilium as having no policies to sweep", async () =>
   const rt = kubeRuntime({ kube, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", sleep: async () => {} });
   expect(await rt.sweepPolicies()).toBe(0);
 });
+
+it("labels every pod of an app without Internet", () => {
+  const label = (internet: boolean) => kubeObjects(parseApp({ name: "demo", repo: "example-org/demo", owner: "a", description: "d", internet }), { services: { web: { image: "x", restart: "always" } } } as any, "v1", { cilium: true, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", namespace: "acme" }).objects.find((x) => x.kind === "Deployment")!.spec.template.metadata.labels["aidenhq.ai/app-no-internet"];
+  expect(label(false)).toBe("1");
+  expect(label(true)).toBeUndefined();
+});

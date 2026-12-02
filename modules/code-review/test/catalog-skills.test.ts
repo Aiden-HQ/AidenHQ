@@ -226,7 +226,7 @@ test("a skill stopped at the skills' time limit keeps what it found: the restate
   const t0 = Date.now();
   // The restate is asked only for the skills that started; the runner says the rest never did.
   const f = fakeRun({ restate: ran(true), slow: true });
-  const r = await f.run([{ skill: "/p:one", args: "" }, { skill: "/p:two", args: "" }], 0.01); // 6 turn allowances: 3.6 s
+  const r = await f.run([{ skill: "/p:one", args: "" }, { skill: "/p:two", args: "" }], 0.01); // 3 turn allowances: 1.8 s
   assert.ok(Date.now() - t0 < 20_000, "stopped at the limit, not after the skill's 30 s");
   assert.equal(r.cause, undefined);
   assert.equal(r.read, true);
