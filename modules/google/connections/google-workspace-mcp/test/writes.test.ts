@@ -232,6 +232,26 @@ describe("Gmail writes", () => {
     expect(g.calls.length).toBe(before);
   });
 
+  it("sends an agent signature's markdown link as readable words, and leaves a draft's body as written", async () => {
+    const sig = "Sent by Aria from [AidenHQ](https://aidenhq.ai)";
+    const g = google({ [`POST ${GM}/messages/send`]: { id: "s1", threadId: "t1" }, [`POST ${GM}/drafts`]: { id: "d1", message: { id: "m9", threadId: "t9" } } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    const body = `Here are the notes, in [the doc](https://docs.example.com/notes).\n\n\`[not a link](https://example.com/raw)\`\n\n${sig}`;
+
+    await ws.gmailSend({ to: ["dana@example.com"], subject: "Notes", body });
+    const sent = Buffer.from(mime(String(g.calls.find((c) => c.method === "POST")!.body!.raw)).split("\r\n\r\n")[1]!, "base64").toString("utf8");
+    expect(sent).toContain("Sent by Aria from AidenHQ (https://aidenhq.ai)");
+    expect(sent).not.toContain("[AidenHQ](https://aidenhq.ai)");
+    expect(sent).toContain("in the doc (https://docs.example.com/notes)");
+    // A code span keeps its text exactly.
+    expect(sent).toContain("`[not a link](https://example.com/raw)`");
+
+    await ws.gmailDraft({ to: ["dana@example.com"], subject: "Notes", body });
+    const draft = Buffer.from(mime(String((g.calls.at(-1)!.body!.message as { raw: string }).raw)).split("\r\n\r\n")[1]!, "base64").toString("utf8");
+    expect(draft).toContain("[AidenHQ](https://aidenhq.ai)");
+    expect(draft).not.toContain("AidenHQ (https://aidenhq.ai)");
+  });
+
   it("anchors a reply on the last message that went out, never on a draft left in the thread", async () => {
     const withDraft = { messages: [
       { id: "m1", threadId: "t1", payload: { headers: [{ name: "Subject", value: "Agenda" }, { name: "Message-ID", value: "<a@x>" }] } },

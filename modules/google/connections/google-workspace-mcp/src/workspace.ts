@@ -640,7 +640,8 @@ export class Workspace {
   }
 
 
-  private async outgoing(m: MailInput, token?: string): Promise<{ raw: string; threadId?: string }> {
+  /** `links` renders markdown links the way a mail client shows them (a send, never a draft: a draft keeps the agent's own text). */
+  private async outgoing(m: MailInput, token?: string, links = false): Promise<{ raw: string; threadId?: string }> {
     let reply: { inReplyTo?: string; references?: string; subject?: string } = {};
     if (m.thread_id) {
       const t = await this.g.get<{ messages?: GmailMessage[] }>(`${GMAIL}/threads/${encodeURIComponent(m.thread_id)}`, { format: "metadata" });
@@ -657,7 +658,7 @@ export class Workspace {
     if (m.thread_id && !reply.subject) throw new Error(`thread ${m.thread_id}'s last message has no subject, so a reply can't be kept in it: send a new message instead`);
     const subject = m.thread_id ? (/^re:/i.test(reply.subject!) ? reply.subject! : `Re: ${reply.subject}`) : m.subject;
     if (subject === undefined) throw new Error("a new message needs a subject");
-    return { raw: mimeMessage({ to: m.to, cc: m.cc, bcc: m.bcc, subject, body: m.body, inReplyTo: reply.inReplyTo, references: reply.references, ...(token ? { token } : {}) }), ...(m.thread_id ? { threadId: m.thread_id } : {}) };
+    return { raw: mimeMessage({ to: m.to, cc: m.cc, bcc: m.bcc, subject, body: links ? mailText(m.body) : m.body, inReplyTo: reply.inReplyTo, references: reply.references, ...(token ? { token } : {}) }), ...(m.thread_id ? { threadId: m.thread_id } : {}) };
   }
 
   async gmailDraft(m: MailInput): Promise<{ draft_id: string; message_id: string; thread_id: string }> {
@@ -667,7 +668,7 @@ export class Workspace {
 
   /** `token` stamps the message with SEND_HEADER, the durable provenance of an agent's send (reach.ts SendLedger). */
   async gmailSend(m: MailInput, token?: string): Promise<{ message_id: string; thread_id: string }> {
-    const sent = await this.g.request<{ id: string; threadId: string }>("POST", `${GMAIL}/messages/send`, {}, await this.outgoing(m, token));
+    const sent = await this.g.request<{ id: string; threadId: string }>("POST", `${GMAIL}/messages/send`, {}, await this.outgoing(m, token, true));
     return { message_id: sent.id, thread_id: sent.threadId };
   }
 
@@ -729,7 +730,7 @@ export class Workspace {
 
   /** Sends the frozen reply (reach.ts prepare): exactly these headers and body, `From:` the verified address, in `thread_id`. */
   async sendFrozen(f: FrozenMail, token: string): Promise<{ message_id: string; thread_id: string }> {
-    const raw = mimeMessage({ from: f.from, to: f.to, cc: f.cc, subject: f.subject, body: f.body, inReplyTo: f.in_reply_to, references: f.references, token });
+    const raw = mimeMessage({ from: f.from, to: f.to, cc: f.cc, subject: f.subject, body: mailText(f.body), inReplyTo: f.in_reply_to, references: f.references, token });
     const sent = await this.g.request<{ id: string; threadId: string }>("POST", `${GMAIL}/messages/send`, {}, { raw, threadId: f.thread_id });
     return { message_id: sent.id, thread_id: sent.threadId };
   }
@@ -850,6 +851,14 @@ function encoded(v: string): string {
   }
   words.push(cur);
   return words.map((w) => `=?UTF-8?B?${Buffer.from(w, "utf8").toString("base64")}?=`).join(FOLD);
+}
+
+/** A mail body as a person reads it: `[label](url)` becomes `label (url)`, outside fenced blocks and inline code spans, so a signature link arrives as words plus its address. Bare URLs and everything else stay as written. */
+export function mailText(body: string): string {
+  return body
+    .split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)/)
+    .map((part, i) => (i % 2 ? part : part.replace(/\[([^\]\n]*)\]\(([^)\s]+)\)/g, "$1 ($2)")))
+    .join("");
 }
 
 export function mimeMessage(m: { from?: string; to: string[]; cc?: string[]; bcc?: string[]; subject: string; body: string; inReplyTo?: string; references?: string; token?: string }): string {
