@@ -132,7 +132,12 @@ in and out except DNS, then allows compose's edges back (`templates/ciliumnetwor
   platform's build broker (`builds.brokerNamespace`, the port in `builds.brokerUrl`).
 
 `networkPolicies.enabled: false` leaves isolation to the platform (a clusterwide policy keyed on those labels and the kernel's
-named ports); neither the chart, the kernel nor apps-mcp then writes a Cilium policy.
+named ports); neither the chart, the kernel nor apps-mcp then writes a Cilium policy. On the handover, both roles keep
+`get, list, delete` on `ciliumnetworkpolicies` (rbac.yaml) and nothing more: the apply prunes the module policies by label (a
+generation records the flag, so a release that only flips it still applies) and apps-mcp sweeps the app ones at start, so a
+policy made while the chart owned them cannot outlive the flag and keep admitting traffic the platform's own rules deny.
+Back on, apps-mcp restores the policy of an app that still runs: the chart's default-deny would otherwise close what a
+reconcile skips as already settled.
 
 ## Builds
 
@@ -223,7 +228,7 @@ live input into a running job (comments wait for the next turn), and a clone ref
 | `openrouterBaseUrl` | `AIDENHQ_GATEWAY_UPSTREAM` for the kernel: models-openrouter's base URL, so a gateway that speaks OpenRouter's API can stand in for it. Unset: OpenRouter's own. |
 | `builds.{brokerUrl,brokerNamespace}` | The build broker (`AIDENHQ_BUILDS_BROKER`, e.g. `http://<service>.<namespace>.svc:<port>`; empty: no image builds) and its namespace, which the kernel's egress policy admits on that port. |
 | `jobs.{namespace,runtimeClassName,computeClass,nodeSelector,tolerations,image}` | How job pods run: in the release's namespace (`namespace` empty or that one), gVisor, the sandboxed ComputeClass (node selector `cloud.google.com/compute-class`); `image` is the crew image to preload. Job pods carry `aidenhq.ai/role: job` and `linkerd.io/inject: disabled`. |
-| `networkPolicies.enabled` | The chart's, the kernel's and apps-mcp's Cilium policies (default true); false: the platform owns isolation. |
+| `networkPolicies.enabled` | The chart's, the kernel's and apps-mcp's Cilium policies (default true); false: the platform owns isolation, and the roles keep delete alone to remove the policies made before. |
 | `bootstrap.settings` | The first instance.yaml's settings (owner, provider, `quiet_start`, `exposure`…). |
 | `extraLabels` | Extra labels on every object; `{service}` is the component. |
 | `ingress.namespaceSelector` | The platform ingress's namespace: it alone reaches `gate:http`, `slack-live:http` and `kernel:metrics` from outside. Required with `networkPolicies.enabled` (the render fails when empty). |

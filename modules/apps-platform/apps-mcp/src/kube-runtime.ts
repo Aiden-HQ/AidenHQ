@@ -77,6 +77,21 @@ export type RenderAt = { app?: string; internet?: boolean };
 /** Thrown by kubeObjects when the app's own config is refused before any object is built: `up()` has applied nothing. */
 export class Refused extends Error {}
 
+/** An app's CiliumNetworkPolicy: its own pods, those sharing one of its networks, the gate and apps-mcp, and its page renders;
+ * with `internet`, the public Internet. One builder, so a re-enable can restore it for a running app (`restorePolicies`). */
+function appPolicy(app: App, nets: string[], o: { instance: string; namespace: string }) {
+  const ns = o.namespace;
+  const peers = [{ matchLabels: { [LABEL.app]: app.name } }, ...["gate", "apps-mcp"].map((c) => ({ matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": c } })), ...nets.map((l) => ({ matchLabels: { [l]: "1" } }))];
+  const renders = { matchLabels: { [RENDER.of]: o.instance, [RENDER.app]: app.name } };
+  return {
+    apiVersion: "cilium.io/v2", kind: "CiliumNetworkPolicy", metadata: { name: deploymentOf(app), namespace: ns, labels: { [LABEL.managed]: "apps", [LABEL.app]: app.name } },
+    spec: {
+      endpointSelector: { matchLabels: { [LABEL.app]: app.name } }, ingress: [{ fromEndpoints: [...peers, renders] }],
+      egress: [{ toEndpoints: peers }, ...(app.internet ? [{ toCIDRSet: [{ cidr: "0.0.0.0/0", except: PRIVATE }] }] : [])],
+    },
+  } as KubeObject;
+}
+
 export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit<KubeRuntimeOptions, "kube" | "sleep"> & { namespace: string; appPodIp?: string; run?: string }) {
   const ns = o.namespace;
   const services = Object.entries<any>(compose.services ?? {}).filter(([, s]) => !(Array.isArray(s.profiles) && s.profiles.length));
@@ -181,32 +196,26 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
     const t = pod([[n, s]], o.appPodIp ? [{ ip: o.appPodIp, hostnames }] : []);
     out.push({ apiVersion: "batch/v1", kind: "Job", metadata: { name: `${dns(`app-${app.name}-${n}-${sha.slice(0, 8)}`, 62 - (o.run ?? "").length)}-${o.run ?? ""}`.replace(/-$/, ""), namespace: ns, labels: { ...labels, [LABEL.oneShot]: "1" } }, spec: { backoffLimit: 0, ttlSecondsAfterFinished: 86400, template: { metadata: { ...t.metadata, labels: { ...t.metadata.labels, [LABEL.oneShot]: "1" } }, spec: { ...t.spec, restartPolicy: "Never" } } } });
   }
-  const peers = [{ matchLabels: { [LABEL.app]: app.name } }, ...["gate", "apps-mcp"].map((c) => ({ matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": c } })), ...nets.map((l) => ({ matchLabels: { [l]: "1" } }))];
-  const renders = { matchLabels: { [RENDER.of]: o.instance, [RENDER.app]: app.name } };
   // The app's door host to the gate (the gate signs people in). "--" parts the handle from the app name, so a name has none.
   if (o.route && long.some(([, s]) => s.ports?.length)) {
     if (app.name.includes("--")) throw new Error(`${app.name}: an app name with "--" has no door host on a hosted instance (the handle and the name part there): rename it`);
     const [gwNs = "", gwName = ""] = o.route.gateway.split("/");
     out.push({ apiVersion: "gateway.networking.k8s.io/v1", kind: "HTTPRoute", metadata: { name: deploymentOf(app), namespace: ns, labels }, spec: { parentRefs: [{ kind: "Gateway", name: gwName, namespace: gwNs }], hostnames: [o.route.host.replace("{app}", app.name)], rules: [{ matches: [{ path: { type: "PathPrefix", value: "/" } }], backendRefs: [{ name: "gate", port: 8080 }], timeouts: { request: "1h" } }] } });
   }
-  if (o.cilium) out.push({
-    apiVersion: "cilium.io/v2", kind: "CiliumNetworkPolicy", metadata: { name: deploymentOf(app), namespace: ns, labels },
-    spec: {
-      endpointSelector: { matchLabels: { [LABEL.app]: app.name } }, ingress: [{ fromEndpoints: [...peers, renders] }],
-      egress: [{ toEndpoints: peers }, ...(app.internet ? [{ toCIDRSet: [{ cidr: "0.0.0.0/0", except: PRIVATE }] }] : [])],
-    },
-  });
+  if (o.cilium) out.push(appPolicy(app, nets, o));
   return { objects: out, oneShots: once.length, volumes: Object.keys(compose.volumes ?? {}).map(volumeDir) };
 }
 
-export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App): Promise<string>; scan(app: App, compose: ComposeJson, input: object): Promise<{ service: string; scan: any }>; render(at: RenderAt, script: string, input: () => Promise<object>, timeoutMs: number): Promise<string> } {
+export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App): Promise<string>; scan(app: App, compose: ComposeJson, input: object): Promise<{ service: string; scan: any }>; render(at: RenderAt, script: string, input: () => Promise<object>, timeoutMs: number): Promise<string>; ownsPolicies: boolean; sweepPolicies(): Promise<number>; restorePolicies(deployed: App[]): Promise<number> } {
   const { kube } = o;
   const ns = kube.namespace;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const sel = (l: Record<string, string>) => `labelSelector=${encodeURIComponent(Object.entries(l).map(([k, v]) => `${k}=${v}`).join(","))}`;
-  const list = async (kind: "Deployment" | "Service" | "Job" | "CiliumNetworkPolicy" | "HTTPRoute" | "Pod", l: Record<string, string>) => {
+  const list = async (kind: "Deployment" | "Service" | "Job" | "CiliumNetworkPolicy" | "HTTPRoute" | "Pod", l: Record<string, string>, missing = false) => {
     const api = kind === "Deployment" ? "apps/v1" : kind === "Job" ? "batch/v1" : kind === "CiliumNetworkPolicy" ? "cilium.io/v2" : kind === "HTTPRoute" ? "gateway.networking.k8s.io/v1" : "v1";
     const r = await kube.request<{ items?: any[] }>("GET", `${objectPath({ apiVersion: api, kind, metadata: { namespace: ns } }, false)}?${sel(l)}`);
+    // `missing`: the platform may run no Cilium at all (a cluster without its CRDs), so a listing of our own policies may 404.
+    if (r.status === 404 && missing) return { api, items: [] };
     if (r.status !== 200) throw new Error(`listing ${kind}s: ${r.status}`);
     return { api, items: r.json.items ?? [] };
   };
@@ -227,9 +236,17 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
     if (r.code !== 0) throw Object.assign(new Error(`${argv[0]} in ${c} failed${r.timedOut ? " (timed out)" : ""} (exit ${r.code}): ${r.out.trim().slice(-600)}`), { stdout: r.out, killed: !!r.timedOut, code: r.code });
     return r.out;
   };
+  /** An API call retried twice at 30 s: a transient failure in the security cleanup must not wait for a restart. */
+  async function retry<T>(call: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      try { return await call(); } catch (err) { if (attempt >= 2) throw err; await sleep(30_000); }
+    }
+  }
   async function removeAll(app: { name: string }, keep: Set<string> = new Set()) {
-    for (const kind of ["Job", "Service", ...(o.cilium ? ["CiliumNetworkPolicy" as const] : []), ...(o.route ? ["HTTPRoute" as const] : []), "Deployment"] as const) {
-      const { api, items } = await list(kind, { [LABEL.app]: app.name, [LABEL.managed]: "apps" });
+    // CiliumNetworkPolicy is always swept, even with `cilium` off: the chart's RBAC then grants delete alone, so the handover
+    // removes the policy this app made while the chart owned them; a policy it no longer renders must never keep admitting traffic.
+    for (const kind of ["Job", "Service", "CiliumNetworkPolicy", ...(o.route ? ["HTTPRoute" as const] : []), "Deployment"] as const) {
+      const { api, items } = await list(kind, { [LABEL.app]: app.name, [LABEL.managed]: "apps" }, kind === "CiliumNetworkPolicy");
       for (const x of items) if (!keep.has(`${kind}/${x.metadata.name}`)) await kube.remove(objectPath({ apiVersion: api, kind, metadata: { name: x.metadata.name, namespace: ns } }));
     }
   }
@@ -247,6 +264,7 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
   const opts = { route: o.route, cilium: o.cilium, instance: o.instance, claim: o.claim, root: o.root, appsData: o.appsData, untrustedClass: o.untrustedClass, nodeSelector: o.nodeSelector, tolerations: o.tolerations, core: o.core, namespace: ns };
   return {
     kind: "kubernetes",
+    ownsPolicies: Boolean(o.cilium),
     async up(app, compose, sha) {
       const first = kubeObjects(app, compose, sha, opts); // a Refused here has applied nothing, and deploy.ts keeps the running app
       // A Service name is the compose container's, as Docker's is: another app's of the same name fails loudly, as `up` would.
@@ -320,6 +338,36 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
       return execOrThrow(p, containerFor(p, service), ["env", ...c.env, ...c.argv], { timeoutMs: timeoutMs + 30_000 });
     },
     apps: async () => [...new Set((await list("Deployment", { [LABEL.managed]: "apps" })).items.map((d) => String(d.metadata.labels?.[LABEL.app] ?? "")).filter(Boolean))],
+    /**
+     * The handover to a platform that owns isolation: every Cilium policy this runtime made for an app (a preview's too) is
+     * removed. Only with `cilium` off, where the chart grants delete alone: a leftover policy would keep admitting traffic the
+     * platform's own rules deny, and nothing else ever lists policies then. Answers how many it removed. A failed list or delete
+     * is retried a few times before it throws, so a transient API error doesn't leave a policy to the next restart.
+     */
+    async sweepPolicies() {
+      if (o.cilium) return 0;
+      const doomed = await retry(async () => (await list("CiliumNetworkPolicy", { [LABEL.managed]: "apps" }, true)).items);
+      for (const x of doomed) await retry(() => kube.remove(objectPath({ apiVersion: "cilium.io/v2", kind: "CiliumNetworkPolicy", metadata: { name: x.metadata.name, namespace: ns } })));
+      return doomed.length;
+    },
+    /**
+     * The other direction: with the chart owning the policies again, a running app has the one its next reconcile would make
+     * (that reconcile skips an app already settled at its commit). Services already present are left as they are. `apps` is
+     * the registry's: a deployment no longer declared is reap's to remove, never restored.
+     */
+    async restorePolicies(deployed: App[]) {
+      if (!o.cilium) return 0;
+      const have = new Set((await retry(async () => (await list("CiliumNetworkPolicy", { [LABEL.managed]: "apps" }, true)).items)).map((x) => String(x.metadata.name)));
+      // The app's networks are its running pods' net labels (what its policy admits beside its own pods): read from its Deployment.
+      const nets = new Map((await retry(async () => (await list("Deployment", { [LABEL.managed]: "apps" })).items)).map((d) => [String(d.metadata.labels?.[LABEL.app] ?? ""), Object.keys(d.spec?.template?.metadata?.labels ?? {}).filter((l) => l.startsWith("aidenhq.ai/net-"))]));
+      let made = 0;
+      for (const app of deployed) {
+        if (have.has(deploymentOf(app))) continue;
+        await retry(() => kube.apply(appPolicy(app, nets.get(app.name) ?? [], { instance: o.instance, namespace: ns })));
+        made++;
+      }
+      return made;
+    },
     async execIn(t, argv, opt = {}) {
       const p = await podOf({ name: t.app });
       return execOrThrow(p, containerFor(p, t.service), argv, { ...(opt.input !== undefined ? { input: opt.input } : {}), timeoutMs: opt.timeout ?? 900_000 });

@@ -13,9 +13,18 @@ rules:
   - apiGroups: [""]
     resources: [services, configmaps]
     verbs: [get, list, watch, create, update, patch, delete]
+  {{- if .Values.networkPolicies.enabled }}
+  # Only when the chart owns the policies: otherwise a tenant able to write one could add an allow rule beside the platform's own.
   - apiGroups: ["cilium.io"]
     resources: [ciliumnetworkpolicies]
     verbs: [get, list, watch, create, update, patch, delete]
+  {{- else }}
+  # Off, the chart no longer owns the policies, but the handover still removes the ones it made while it did: delete only, so no
+  # leftover rule keeps admitting traffic the platform's own isolation denies, and no new one can be added.
+  - apiGroups: ["cilium.io"]
+    resources: [ciliumnetworkpolicies]
+    verbs: [get, list, delete]
+  {{- end }}
   - apiGroups: ["batch"]
     resources: [cronjobs]
     verbs: [get, list, watch, create, update, patch, delete]
@@ -65,9 +74,18 @@ rules:
   - apiGroups: ["batch"]
     resources: [jobs]
     verbs: [get, list, watch, create, update, patch, delete]
+  {{- if .Values.networkPolicies.enabled }}
+  # Only when the chart owns the policies: otherwise a tenant able to write one could add an allow rule beside the platform's own.
   - apiGroups: ["cilium.io"]
     resources: [ciliumnetworkpolicies]
     verbs: [get, list, watch, create, update, patch, delete]
+  {{- else }}
+  # Off, the chart no longer owns the policies, but the handover still removes the ones it made while it did: delete only, so no
+  # leftover app policy keeps admitting traffic the platform's own isolation denies, and no new one can be added.
+  - apiGroups: ["cilium.io"]
+    resources: [ciliumnetworkpolicies]
+    verbs: [get, list, delete]
+  {{- end }}
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch]

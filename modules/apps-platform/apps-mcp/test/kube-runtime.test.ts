@@ -24,7 +24,10 @@ function fakeKube(execResult = { code: 0, out: "migrated\n", stdout: "migrated\n
       return { status: 200, json: {} };
     },
     apply: async (o) => (objects.set(`${o.kind}/${o.metadata.name}`, structuredClone(o)), o),
-    async remove(path) { for (const k of objects.keys()) if (k.endsWith(`/${path.split("/").pop()}`) && path.includes(k.split("/")[0]!.toLowerCase())) objects.delete(k); },
+    async remove(path) {
+      const kind = { deployments: "Deployment", services: "Service", jobs: "Job", ciliumnetworkpolicies: "CiliumNetworkPolicy", httproutes: "HTTPRoute" }[/\/(deployments|services|jobs|ciliumnetworkpolicies|httproutes)\//.exec(path)?.[1] ?? ""];
+      objects.delete(`${kind}/${path.split("/").pop()}`);
+    },
     exec: async (pod, container, argv, o) => (execs.push({ pod, container, argv, input: o?.input }), execResult),
     log: async () => "",
   };
@@ -89,6 +92,10 @@ it("renders in a one-shot render Job its app's policy admits, with the input on 
   const { objects: built } = kubeObjects(parseApp({ name: "demo", repo: "example-org/demo", owner: "a", description: "d", port: 8080 }), { services: { web: { image: "x", restart: "always", ports: [{ target: 8080 }] } } } as any, "v1", { cilium: true, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", namespace: "acme" });
   expect(built.find((o) => o.kind === "CiliumNetworkPolicy")!.spec.ingress[0].fromEndpoints).toContainEqual({ matchLabels: { "aidenhq.ai/renders-of": "acme", "aidenhq.ai/render-app": "demo" } });
 
+  // Without the chart's policies (the platform owns isolation) no policy is built, so none is written.
+  const plain = kubeObjects(parseApp({ name: "demo", repo: "example-org/demo", owner: "a", description: "d", port: 8080 }), { services: { web: { image: "x", restart: "always", ports: [{ target: 8080 }] } } } as any, "v1", { instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", namespace: "acme" });
+  expect(plain.objects.some((o) => o.kind === "CiliumNetworkPolicy")).toBe(false);
+
   const failing = fakeKube({ code: 1, out: "boom", stdout: "" });
   const rt2 = kubeRuntime({ kube: failing.kube, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", browserImage: "img", sleep: async () => {} });
   await expect(rt2.render({}, "SCRIPT", async () => ({}), 45_000)).rejects.toThrow(/renderer failed/);
@@ -143,6 +150,47 @@ it("keeps the running app when a preflight refusal applies nothing", async () =>
   const { objects } = fakeKube();
   expect(objects.size).toBe(0);
   await expect(rt.up(app, compose, "v1")).rejects.toThrow(/untrusted and mounts the instance's data/);
+});
+
+it("removes the app policies it made before the platform took over isolation, and none while it owns them", async () => {
+  const policy = (name: string) => ({ apiVersion: "cilium.io/v2", kind: "CiliumNetworkPolicy", metadata: { name, namespace: "acme", labels: { "aidenhq.ai/managed": "apps", "aidenhq.ai/app": name.replace(/^app-/, "") } }, spec: {} });
+  const handover = fakeKube();
+  await handover.kube.apply(policy("app-demo"));
+  await handover.kube.apply(policy("app-preview-x"));
+  const off = kubeRuntime({ kube: handover.kube, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", sleep: async () => {} });
+  expect(off.ownsPolicies).toBe(false);
+  expect(await off.sweepPolicies()).toBe(2);
+  expect([...handover.objects.keys()].filter((k) => k.startsWith("CiliumNetworkPolicy/"))).toEqual([]);
+
+  const owned = fakeKube();
+  await owned.kube.apply(policy("app-demo"));
+  const on = kubeRuntime({ kube: owned.kube, cilium: true, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", sleep: async () => {} });
+  expect(on.ownsPolicies).toBe(true);
+  expect(await on.sweepPolicies()).toBe(0);
+  expect(owned.objects.has("CiliumNetworkPolicy/app-demo")).toBe(true);
+});
+
+it("restores a running app's policy when the chart owns the policies again, and leaves an existing one", async () => {
+  const { kube, objects } = fakeKube();
+  const app = parseApp({ name: "demo", repo: "example-org/demo", owner: "a", description: "d", port: 8080 });
+  objects.set("Deployment/app-demo", { apiVersion: "apps/v1", kind: "Deployment", metadata: { name: "app-demo", namespace: "acme", labels: { "aidenhq.ai/managed": "apps", "aidenhq.ai/app": "demo" } }, spec: { template: { metadata: { labels: { "aidenhq.ai/app": "demo", "aidenhq.ai/net-front": "1" } } } } });
+  const other = parseApp({ name: "kept", repo: "example-org/kept", owner: "a", description: "d", port: 8080 });
+  objects.set("CiliumNetworkPolicy/app-kept", { apiVersion: "cilium.io/v2", kind: "CiliumNetworkPolicy", metadata: { name: "app-kept", namespace: "acme", labels: { "aidenhq.ai/managed": "apps", "aidenhq.ai/app": "kept" } }, spec: { ingress: [{ fromEndpoints: [] }] } });
+  const rt = kubeRuntime({ kube, cilium: true, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", sleep: async () => {} });
+  expect(await rt.restorePolicies([app, other])).toBe(1);
+  const made = objects.get("CiliumNetworkPolicy/app-demo")!;
+  expect(JSON.stringify(made)).toContain('"aidenhq.ai/net-front":"1"');
+  expect(objects.get("CiliumNetworkPolicy/app-kept")).toMatchObject({ spec: { ingress: [{ fromEndpoints: [] }] } });
+  // Off, there is nothing to restore: the platform owns the policies.
+  const off = kubeRuntime({ kube: fakeKube().kube, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", sleep: async () => {} });
+  expect(await off.restorePolicies([app])).toBe(0);
+});
+
+it("takes a platform without Cilium as having no policies to sweep", async () => {
+  const kube = fakeKube().kube;
+  kube.request = (async () => ({ status: 404, json: {} })) as Kube["request"];
+  const rt = kubeRuntime({ kube, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", sleep: async () => {} });
+  expect(await rt.sweepPolicies()).toBe(0);
 });
 
 it("labels every pod of an app without Internet", () => {

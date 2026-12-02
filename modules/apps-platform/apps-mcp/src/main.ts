@@ -305,6 +305,12 @@ if (agentsOrg || codehost)
   startPreviews({ apps: p.apps, store: p.store, engine: p.engine, github: withLocal(codehost, agentsOrg ? githubApi(ops) : undefined), agentsRepo: (r) => inAgentsOrg(p.cfg.git, r) || isLocal(codehost, r), url: p.previewUrl, off: p.previewOff, secretsDir: p.cfg.secretsDir, gitDir: p.cfg.git.gitDir, syncEdge: p.syncEdge, dropDb: p.dropPreviewDb, log });
 // People across sources: identity links proposed on exact email matches (src_meta.person_identity).
 startPeople(p.warehouse, log);
+// The handover either way. Off (networkPolicies.enabled=false): remove the app Cilium policies this runtime wrote while the
+// chart owned them, before a leftover could reopen what the platform's own rules deny. On: restore the policy of an app that
+// still runs (the reconcile skips one settled at its commit), so a handover back doesn't leave it denied by the chart's
+// default-deny. A failure is logged and retried on the next start, never fatal (the apps themselves run without it).
+if (kube && !kube.ownsPolicies) void kube.sweepPolicies().then((n) => (n ? log.warn({ removed: n }, "removed leftover app Cilium policies (the platform owns isolation)") : undefined), (err) => log.warn({ err: String(err) }, "leftover app Cilium policies not removed"));
+if (kube && kube.ownsPolicies) void (async () => { const running = await Promise.all(p.apps().map(async (a) => (p.engine.deployed(a) ? a : undefined))); return kube.restorePolicies(running.filter((a): a is NonNullable<typeof a> => Boolean(a))); })().then((n) => (n ? log.warn({ restored: n }, "restored app Cilium policies (the chart owns them again)") : undefined), (err) => log.warn({ err: String(err) }, "app Cilium policies not restored"));
 
 /** The PRs the kernel's records say the fleet opened in the last 90 days (GET /v1/objects?type=pr), as lowercase repo and number. */
 async function fleetPrs(kernel: string, key: string): Promise<{ repo: string; number: number }[]> {

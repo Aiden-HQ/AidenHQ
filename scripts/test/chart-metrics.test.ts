@@ -61,3 +61,20 @@ test("a release upgraded with --reuse-values (no core or monitoring maps) render
   assert.doesNotMatch(r.stdout, /compute-class/);
   assert.match(r.stdout, /name: aidenhq-metrics/);
 });
+
+test("the kernel and apps-mcp write Cilium policies only when the chart owns them, and delete only off", { skip: !helm }, () => {
+  const base = "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer-browser=cb,ingress.namespaceSelector.team=p";
+  const render = (extra: string) => spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", `${base},${extra}`], { encoding: "utf8" });
+  const on = render("networkPolicies.enabled=true"), off = render("networkPolicies.enabled=false");
+  assert.equal(on.status, 0, on.stderr);
+  assert.equal(off.status, 0, off.stderr);
+  const writable = /- apiGroups: \["cilium\.io"\]\n    resources: \[ciliumnetworkpolicies\]\n    verbs: \[get, list, watch, create, update, patch, delete\]/g;
+  assert.equal((on.stdout.match(writable) ?? []).length, 2, "kernel and apps roles, full write");
+  // Off: delete only, in both, so the handover still removes the policies made while the chart owned them and none can be added.
+  const deletable = /- apiGroups: \["cilium\.io"\]\n    resources: \[ciliumnetworkpolicies\]\n    verbs: \[get, list, delete\]/g;
+  assert.equal((on.stdout.match(deletable) ?? []).length, 0);
+  assert.equal((off.stdout.match(deletable) ?? []).length, 2, "kernel and apps roles, delete only");
+  const rules = [...off.stdout.matchAll(/resources: \[ciliumnetworkpolicies\]\n    verbs: (\[[^\]]*\])/g)].map((m) => m[1]);
+  assert.equal(rules.length, 2);
+  for (const v of rules) assert.equal(v, "[get, list, delete]");
+});
