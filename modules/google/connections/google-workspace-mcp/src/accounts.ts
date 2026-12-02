@@ -607,6 +607,14 @@ export class MultiWorkspace {
     return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailLabel(threadId, add, remove));
   }
 
+  gmailArchive(threadId: string, account?: string) {
+    return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailArchive(threadId));
+  }
+
+  gmailTrash(threadId: string, account?: string) {
+    return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailTrash(threadId));
+  }
+
   async gmailThread(id: string, maxChars?: number, account?: string) {
     const t = await this.firstThat(account, (w) => w.gmailThread(id, maxChars));
     return { ...t, link: gmailLink(String(t.id ?? id), t.account) };

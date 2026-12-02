@@ -758,6 +758,18 @@ export class Workspace {
     return { thread_id: threadId, added: add, removed: remove };
   }
 
+  /** Takes the whole thread out of the inbox (Gmail's archive): removes INBOX only, leaving unread state and every other label as they are. */
+  async gmailArchive(threadId: string): Promise<{ thread_id: string; archived: true }> {
+    await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/modify`, {}, { removeLabelIds: ["INBOX"] });
+    return { thread_id: threadId, archived: true };
+  }
+
+  /** Moves the whole thread to Gmail's Trash (recoverable for 30 days); never a permanent delete. */
+  async gmailTrash(threadId: string): Promise<{ thread_id: string; trashed: true }> {
+    await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/trash`, {}, {});
+    return { thread_id: threadId, trashed: true };
+  }
+
   /**
    * A file's text from `offset` (character offset, 0 for the start): at most `maxChars` characters, `truncated` and
    * `next_offset` while characters remain, so a caller's reply can page a large file without losing its middle.
