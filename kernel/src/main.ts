@@ -757,6 +757,11 @@ listed = createListedConnections({
   stage: (file, text) => secretStore.saveState(CONNECTOR_MODULE, file, text),
   call: (p, body) => { const c = (modulesFile() as { connector?: { url: string; auth_secret: string } }).connector; return c ? forward(resolver, secret, CONNECTOR_MODULE, c, c.url.replace(/\/+$/, ""), "POST", p, "", JSON.stringify(body), 60_000) : Promise.resolve({ status: 503, body: JSON.stringify({ error: "the connections module is off" }) }); },
 });
+// A shipped definition's first confirmed tool list (Glean, Lightdash): taken from the vendor once it answers (signed in),
+// then never again on its own; the owner's Refresh updates it.
+every(() => {
+  for (const [name, c] of Object.entries(compiledConnections())) if (c.remote && !listed!.schemas(name)) void listed!.refresh(name).catch(() => {});
+}, 600_000);
 const firstRun = {
   ownerEmail: () => modulesFile().owner?.email || undefined,
   fields: () => modulesFile().setup ?? [], // the modules' provided secrets with `setup:` (compile)
