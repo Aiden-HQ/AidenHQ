@@ -22,6 +22,6 @@ A task that carries a `Look-first: <choice>` line (outside any quoted owner text
    The form's text gives one plain line per option: what it covers, what it needs connected, and for a third-party listing "from <marketplace>, reviewed when installed". Name teammates and apps by name and job, not key. When the request reached you from another agent, the form is the owner's choice: it goes to the owner as the owner's, and nothing is settled on a match alone.
 4. **The answer.**
    - `Install <id>` or `Use recipe <id>`: the owner installs it themself. Reply once with its link (`#/team/hire?setup=<id>:<key>` for a teammate, `#/fleet/library?entry=<id>` for a recipe or module, the row's `id` and `key` copied exactly) and `task_finish`. You install nothing.
-   - `Extend app <name>`: `task_create` for that app's builder (`app-maintainer`) with the request as a change to the app.
-   - `Extend <key>`: continue as a change to that agent ("Change agent" in your handbook's build step).
+   - `Extend app <name>`: hand that app's builder (`app-maintainer`, via `task_team`) the request as a change to the app.
+   - `Extend <key>`: a change to that agent: the Architect (`architect`) continues it ("Change agent" in its handbook); any other agent hands the Architect the key and the request.
    - `Build new` or their own words: continue with your build steps. When their answer changes the request materially, look again.
