@@ -13,7 +13,7 @@ behaves exactly as before. Code: `kernel/src/kube/`, `scripts/kube-render.ts`, `
   **one volume claim per instance** (`data`).
 - **The kernel applies everything else.** Its apply (`scripts/hosted-apply.ts`, the hosted `ApplyHost` in
   `kernel/src/kube/apply.ts`) compiles the instance as self-hosted does, renders compile's module services
-  (`compose.modules.yaml`) into Deployments, headless Services and the policies of their compose networks (`scripts/kube-render.ts`), applies them
+  (`compose.modules.yaml`) into Deployments, headless Services (declaring the module service's `port`, which an HTTPRoute backendRef needs) and the policies of their compose networks (`scripts/kube-render.ts`), applies them
   server-side, prunes what it no longer renders (label `aidenhq.ai/managed: modules`), waits for them and runs Paperclip
   setup. Generations are written to `generations.jsonl` like self-hosted's; an apply is a no-op only when the running (newest
   good) generation has the same product, instance and images. A failed one restores the last good one's config and objects

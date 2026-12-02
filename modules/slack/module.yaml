@@ -245,6 +245,7 @@ services:
     # The advanced part: the one Socket Mode consumer of the instance's Slack app; idles until its tokens are saved.
     slack-live:
       build: ./connections/slack-live
+      port: 8089 # the hosted Service declares it: the platform's HTTPRoute sends /slack/events here
       tmp: 16m
       egress: true
       data: ["slack-live:/data"]

@@ -38,3 +38,12 @@ test("a local module declaring secrets.state gets its state Secret, and an unlis
   assert.ok(objects.findIndex((o) => o.kind === "Secret") < objects.findIndex((o) => o.kind === "Deployment"), "Secrets come before the pods that mount them");
   assert.throws(() => render(r.compose, { ...opts, built: {}, stateModules: ["glean"] }), /no state Secret for mine/);
 });
+
+test("slack-live's Service declares 8089, which a gateway backendRef needs", () => {
+  const inst = mkdtempSync(join(tmpdir(), "kube-ports-"));
+  writeFileSync(join(inst, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: ["slack"], settings: { timezone: "Europe/London", owner_name: "Sam", owner_email: "me@example.com", product_repo: "Aiden-HQ/AidenHQ" } }));
+  const r = compile(join(import.meta.dirname, "../.."), inst);
+  const objects = render(r.compose, { ns: "ns", instance: "i", images: new Proxy({}, { get: () => `x@sha256:${"a".repeat(64)}` }), built: {}, secrets: { static: "s", staticKeys: [], runtime: "r" }, stateModules: stateModulesOf(r.kernelModules.modules), claim: "data", env: {} });
+  const svc = objects.find((o) => o.kind === "Service" && o.metadata.name === "slack-live") as any;
+  assert.deepEqual(svc.spec.ports, [{ name: "p8089", port: 8089, targetPort: 8089, protocol: "TCP" }]);
+});

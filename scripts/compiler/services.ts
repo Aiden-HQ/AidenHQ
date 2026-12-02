@@ -310,6 +310,7 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; in
     }
     if (volumes.length) o.volumes = volumes;
     if (s.port != null && !(Number.isInteger(s.port) && (s.port as number) > 0 && (s.port as number) < 65536)) fail(`${at("port")} is a port number`);
+    if (s.port != null) o.expose = [String(s.port)]; // the hosted Service declares it (scripts/kube-render.ts): a gateway backendRef needs a declared port
     if (s.ui_port != null) {
       if (!(Number.isInteger(s.ui_port) && (s.ui_port as number) >= 1024 && (s.ui_port as number) < 65536) || s.port == null) fail(`${at("ui_port")} is a host port (1024-65535) for its port`);
       o.ports = [`127.0.0.1:${s.ui_port}:${s.port}`];

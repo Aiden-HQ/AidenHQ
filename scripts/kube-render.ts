@@ -1,5 +1,5 @@
 // Hosted (docs/design/hosted.md): compile's generated module services (compose.modules.yaml) as Kubernetes objects, one
-// Deployment and one headless Service per service, keeping compose's names, networks, probes, users and mounts. Every stateful
+// Deployment and one headless Service per service (declaring the module's `port`), keeping compose's names, networks, probes, users and mounts. Every stateful
 // pod mounts the instance's one volume (claim `data`, the kernel's) at a subPath in the same layout as a self-hosted host
 // (data/modules/<module>/<folder>, state/modules/<module>, config/points/<module>.json), so all of them run on the kernel's
 // node (a required pod affinity) and roll by Recreate. A secret file is a projected item of the chart's static Secret or the
@@ -142,8 +142,9 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
         },
       },
     });
-    // Headless: the declared name resolves to the pod, on whatever port the module serves (compose never lists them).
-    out.push({ apiVersion: "v1", kind: "Service", metadata: { name: svc, namespace: o.ns, labels }, spec: { clusterIP: "None", selector } });
+    // Headless: the declared name resolves to the pod, on any port. The module's `port` (compose `expose`) is also declared, which a gateway's HTTPRoute backendRef requires (slack-live:8089).
+    const ports = ((s.expose ?? []) as (string | number)[]).map((p) => ({ name: `p${p}`, port: Number(p), targetPort: Number(p), protocol: "TCP" }));
+    out.push({ apiVersion: "v1", kind: "Service", metadata: { name: svc, namespace: o.ns, labels }, spec: { clusterIP: "None", selector, ...(ports.length ? { ports } : {}) } });
   }
   // compose's networks (Cilium, the chart's dataplane: deploy/helm/aidenhq/templates/ciliumnetworkpolicy.yaml): members reach
   // each other; the chart already lets the kernel and the gate reach every service.
