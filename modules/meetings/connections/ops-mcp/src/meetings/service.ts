@@ -1,4 +1,5 @@
 import { fence } from "@aidenhq/sdk/fence";
+import { parse } from "yaml";
 import type { Config } from "../config.js";
 import type { Db } from "../db/db.js";
 import { tx } from "../db/db.js";
@@ -55,7 +56,27 @@ interface MeetingRow {
   canonical_note_hash: string | null;
   extraction_hash: string | null;
   extraction_json: string | null;
+  extraction_at: string | null;
   html_link: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+const RECONCILE_PREFIX = "reconcile:merge:";
+const TOMBSTONE_PREFIX = "warehouse:tombstone:";
+
+interface ReconcileJob {
+  survivor: string;
+  /** The survivor's calendar event id, so a fold that absorbs it later can still be followed. */
+  survivor_event_id?: string;
+  old_event_id: string;
+  from: string | null;
+  to: string | null;
+  extra_note?: string;
+  targets: string[];
+  warehouse_tombstone: { meeting: MeetingRow; note: string | null } | null;
+  /** The discarded row's own rendered entry, used to prove a duplicate Meeting Log block is generated text. */
+  generated_entry?: string | null;
 }
 
 interface PublishResult {
@@ -97,6 +118,7 @@ export class MeetingService {
   async scan(): Promise<Record<string, unknown>> {
     const report = this.scanner.scan();
     const organized = this.organizeProcessed();
+    this.flushReconcile();
     this.tagMeetingNotes();
     const retried = await this.tasks.retryPending();
     const reviews = await this.syncReviews();
@@ -412,11 +434,34 @@ export class MeetingService {
 
     const runId = this.startRun("meeting_match", [s.id]);
     let reviewTask: TaskOutcome | undefined;
+    let recorded = decision;
     tx(this.db, () => {
+      const chosen = decision.status === "matched" ? stored.find((c) => c.event_id === decision.chosen!.event_id)! : undefined;
+      // A Drive document is one meeting even when the calendar event id shifts: if another revision of the
+      // same file is already linked to a meeting, this revision belongs there, not to a new meeting row.
+      const documentMeeting = chosen && s.source_type === "google_drive" ? this.meetingForDriveDocument(s) : undefined;
+      if (chosen && documentMeeting && documentMeeting.calendar_event_id !== chosen.event.id) {
+        // A duplicate row left for the shifted event id (before this dedupe existed) becomes part of the
+        // document's meeting: its sources and targets move over, so one note still carries every source.
+        const shifted = this.meetingByEvent(chosen.event.id);
+        const owner = shifted && shifted.id !== documentMeeting.id ? this.ownerOfDriveDocument(s, documentMeeting, shifted) : documentMeeting;
+        this.db
+          .prepare("INSERT OR IGNORE INTO meeting_sources (meeting_id, source_id, linked_at, link_method) VALUES (?, ?, ?, 'auto')")
+          .run(owner.id, s.id, nowIso());
+        recorded = {
+          status: decision.status,
+          score: decision.score,
+          chosen: { ...decision.chosen!, event_id: owner.calendar_event_id },
+          candidates: decision.candidates,
+          explanation: `Same Google Drive document as meeting ${owner.calendar_event_id}; kept that meeting instead of event ${chosen.event.id}. ${decision.explanation}`,
+        };
+        this.saveDecision(s.id, recorded, stored);
+        this.sources.setStatus(s.id, "matched", "same Drive document as an existing meeting");
+        return;
+      }
       this.saveDecision(s.id, decision, stored);
       if (decision.status === "matched") {
-        const chosen = stored.find((c) => c.event_id === decision.chosen!.event_id)!;
-        this.linkMeeting(s.id, chosen, decision.score, "auto");
+        this.linkMeeting(s.id, chosen!, decision.score, "auto");
         this.sources.setStatus(s.id, "matched", noText ? "no usable text; publishes a stub note" : undefined);
       } else if (decision.status === "unmatched" && noText) {
         // An empty source whose document can never match is given one terminal disposition once its
@@ -431,23 +476,23 @@ export class MeetingService {
       }
       this.sources.setMetadata(s.id, { ...this.sources.metadata(s), no_usable_text: noText || undefined });
     });
-    if (decision.status === "needs_review") {
-      reviewTask = await this.requestMatchReview(s, md, decision, stored);
+    if (recorded.status === "needs_review") {
+      reviewTask = await this.requestMatchReview(s, md, recorded, stored);
     }
-    this.finishRun(runId, "ok", { status: decision.status, score: decision.score, candidates: stored.map((c) => c.event_id) });
+    this.finishRun(runId, "ok", { status: recorded.status, score: recorded.score, candidates: stored.map((c) => c.event_id) });
     this.log.info(
-      { run_id: runId, tool: "meeting_match", source_id: s.id, status: decision.status, score: decision.score, candidates: stored.map((c) => [c.event_id, c.score]) },
+      { run_id: runId, tool: "meeting_match", source_id: s.id, status: recorded.status, score: recorded.score, candidates: stored.map((c) => [c.event_id, c.score]) },
       "match decided",
     );
     return {
       source_id: s.id,
-      status: decision.status,
-      score: decision.score,
-      event_id: decision.chosen?.event_id,
-      explanation: decision.explanation,
+      status: recorded.status,
+      score: recorded.score,
+      event_id: recorded.chosen?.event_id,
+      explanation: recorded.explanation,
       candidates: stored.map((c, i) => ({ n: i + 1, event_id: c.event_id, title: c.title, start: c.start, score: c.score, components: c.components })),
       review_task: reviewTask,
-      next_step: decision.status === "matched" ? "read the source and call meeting_publish" : "none (do not write anything for this source)",
+      next_step: recorded.status === "matched" ? "read the source and call meeting_publish" : "none (do not write anything for this source)",
     };
   }
 
@@ -758,6 +803,12 @@ export class MeetingService {
     }
     let meeting = this.meetingByEvent(decision.chosen_event_id);
     if (!meeting) throw new Error("internal: matched decision without meeting row");
+    // A meeting left over for a shifted calendar event id (before the Drive-document dedupe) is folded
+    // into the document's meeting here, so the same document never keeps two rows and two notes.
+    meeting = this.consolidateDriveDocument(s, meeting);
+    if (meeting.calendar_event_id !== decision.chosen_event_id) {
+      this.db.prepare("UPDATE match_decisions SET chosen_event_id = ? WHERE source_id = ?").run(meeting.calendar_event_id, s.id);
+    }
 
     const named = title ? inline(title).slice(0, 120).trim() : "";
     if (named && meeting.calendar_provider === "none" && !meeting.canonical_note_path) {
@@ -789,10 +840,16 @@ export class MeetingService {
       throw new UserFacingError("An extraction is required for the first publish", "bad_request");
     }
     const extractionHash = sha256(JSON.stringify(extraction));
+    const firstExtraction = meeting.extraction_hash === null;
     const extractionChanged = meeting.extraction_hash !== null && meeting.extraction_hash !== extractionHash;
+    // A summary is only applied once a canonical note of ours holds it. After a vault outage (or a
+    // recreated database) the extraction is already stored while no note carries it: a later retry
+    // that lands on an existing note must still report the unapplied summary, not mark it processed.
+    const summaryApplied = meeting.canonical_note_hash !== null;
+    const storedAt = nowIso();
     this.db
-      .prepare("UPDATE meetings SET extraction_json = ?, extraction_hash = ?, updated_at = ? WHERE id = ?")
-      .run(JSON.stringify(extraction), extractionHash, nowIso(), meeting.id);
+      .prepare("UPDATE meetings SET extraction_json = ?, extraction_hash = ?, extraction_at = ?, updated_at = ? WHERE id = ?")
+      .run(JSON.stringify(extraction), extractionHash, storedAt, storedAt, meeting.id);
     meeting = this.meeting(meeting.id);
 
     const runId = this.startRun("meeting_publish", [s.id]);
@@ -811,7 +868,7 @@ export class MeetingService {
     if (vaultUp) {
       try {
         result.canonical_note = this.writeCanonical(meeting, extraction, s);
-        if (result.canonical_note.state === "kept_user_edits" && extractionChanged) {
+        if (result.canonical_note.state === "kept_user_edits" && (extractionChanged || firstExtraction || !summaryApplied)) {
           result.review_tasks.push(await this.conflictTask(meeting, result.canonical_note.path, "The canonical meeting note was edited by you, so the updated summary was not applied."));
         }
       } catch (err) {
@@ -957,7 +1014,10 @@ export class MeetingService {
         topics: x.topics.map(fix),
       };
       const json = JSON.stringify(next);
-      if (json !== JSON.stringify(x)) this.db.prepare("UPDATE meetings SET extraction_json = ?, updated_at = ? WHERE id = ?").run(json, nowIso(), meeting.id);
+      if (json !== JSON.stringify(x)) {
+        const ts = nowIso();
+        this.db.prepare("UPDATE meetings SET extraction_json = ?, extraction_at = ?, updated_at = ? WHERE id = ?").run(json, ts, ts, meeting.id);
+      }
     }
     if (!changed.length) throw new UserFacingError(`"${find}" was not found in the notes AidenHQ wrote for this meeting`, "not_found");
     this.log.info({ tool: "meeting_note_correct", event_id: meeting.calendar_event_id, notes: changed.map((c) => c.path) }, "meeting notes corrected");
@@ -992,7 +1052,11 @@ export class MeetingService {
 
     if (meeting.canonical_note_path && this.vault.exists(path)) {
       const snap = this.vault.read(path);
-      if (snap.content === content) return { path, state: "unchanged" };
+      if (snap.content === content) {
+        // The bytes are exactly what we render: record them as ours, so a later change is applied.
+        if (snap.version !== meeting.canonical_note_hash) this.setCanonical(meeting.id, path, snap.version);
+        return { path, state: "unchanged" };
+      }
       if (snap.version !== meeting.canonical_note_hash) return { path, state: "kept_user_edits" };
       const written = this.vault.replaceIfUnchanged(path, snap.version, content);
       this.setCanonical(meeting.id, path, written.version);
@@ -1007,13 +1071,44 @@ export class MeetingService {
         return { path, state: "created" };
       }
       const existing = this.vault.read(path);
-      if (existing.content.includes(meetingMarker(meeting.calendar_event_id))) {
-        this.setCanonical(meeting.id, path, existing.version);
+      const owner = this.meetingByCanonicalPath(path, meeting.id);
+      // Two meetings a person deliberately kept apart (one chosen event each) must not share a note,
+      // and neither must two rows consolidation deliberately left apart: a note owner that also links
+      // another Drive document has a meeting of its own, not this document's second row. An owner that
+      // links only this document is the duplicate consolidation folds, so its note is this one's.
+      const keptSeparate =
+        owner && (this.hasUserResolution(owner.id) || (s.source_type === "google_drive" && this.linksAnotherDriveDocument(owner.id, s.external_id)));
+      if (existing.content.includes(meetingMarker(meeting.calendar_event_id)) && !keptSeparate) {
+        // Adopt as last written by us, not as it is now: a note differing from the owning meeting's
+        // stored hash is the owner's edit. With no stored hash (the database was recreated) a note that
+        // renders exactly the same is provably ours; otherwise nothing proves it, so it is kept.
+        this.adoptNote(meeting.id, path, owner?.canonical_note_hash ?? (existing.content === content ? existing.version : null));
+        return this.writeCanonical(this.meeting(meeting.id), x, s);
+      }
+      // Backstop for meetings created before the Drive-document dedupe: a note that lists this document
+      // under `sources:` is this document's note, so adopt it rather than writing a `(2)` copy — but only
+      // when no other live meeting still points at it. A note another meeting owns is that meeting's:
+      // adopting it would leave both rows writing one file and this meeting's summary nowhere.
+      if (!keptSeparate && s.source_type === "google_drive" && this.noteDriveSourceIds(existing.content).includes(s.external_id)) {
+        this.adoptNote(meeting.id, path, existing.content === content ? existing.version : null);
         return this.writeCanonical(this.meeting(meeting.id), x, s);
       }
       path = path.replace(/( \(\d+\))?\.md$/, ` (${n + 1}).md`);
     }
     throw new Error("could not find a free canonical note path");
+  }
+
+  /** The Drive document ids a note's frontmatter lists under `sources:`. */
+  private noteDriveSourceIds(content: string): string[] {
+    if (!content.startsWith("---\n")) return [];
+    const end = content.indexOf("\n---", 3);
+    if (end < 0) return [];
+    try {
+      const fm = parse(content.slice(4, end)) as { sources?: { type?: string; id?: string }[] } | null;
+      return (fm?.sources ?? []).filter((r) => r?.type === "google-drive" && typeof r.id === "string").map((r) => r.id!);
+    } catch {
+      return [];
+    }
   }
 
   private writeTarget(meeting: MeetingRow, x: Extraction, t: { path: string; method: string; confidence: number; reason: string }): string {
@@ -1135,6 +1230,253 @@ export class MeetingService {
       .run(sourceId, d.status, d.score, d.chosen?.event_id ?? null, JSON.stringify(d.chosen?.components ?? {}), d.explanation, JSON.stringify(stored), nowIso());
   }
 
+  /** Folds a duplicate meeting for a shifted event id into the meeting the Drive document belongs to. */
+  private consolidateDriveDocument(s: SourceRow, meeting: MeetingRow): MeetingRow {
+    if (s.source_type !== "google_drive") return meeting;
+    const other = this.meetingForDriveDocument(s, meeting.id);
+    if (!other) return meeting;
+    return this.ownerOfDriveDocument(s, meeting, other);
+  }
+
+  /**
+   * The one meeting a Drive document belongs to. A row for a shifted event id is folded into the
+   * preferred meeting only when both link this document and nothing else; a meeting holding a
+   * different Drive document is never merged. An explicit user choice is kept: the row a person chose
+   * outlives one an automatic match created, and two different user choices are left untouched.
+   */
+  private ownerOfDriveDocument(s: SourceRow, meeting: MeetingRow, other: MeetingRow): MeetingRow {
+    if (!this.linksOnlyThisDriveDocument(meeting.id, s.external_id) || !this.linksOnlyThisDriveDocument(other.id, s.external_id)) return meeting;
+    const mine = this.hasUserResolution(meeting.id);
+    const theirs = this.hasUserResolution(other.id);
+    if (mine && theirs) return meeting;
+    // Without a user's choice the row created first is the document's own meeting; the later row for
+    // the shifted event id holds the `(2)` note, never the one earlier revisions point at.
+    const survivor = theirs ? other : mine ? meeting : meeting.created_at <= other.created_at ? meeting : other;
+    const duplicate = survivor.id === meeting.id ? other : meeting;
+    return this.foldMeeting(this.meeting(survivor.id), this.meeting(duplicate.id));
+  }
+
+  /** Whether a source was matched to this meeting by an explicit user choice (which automatic dedupe must not overwrite). */
+  private hasUserResolution(meetingId: string): boolean {
+    return (
+      this.db
+        .prepare(
+          `SELECT 1 FROM match_decisions d JOIN meetings m ON m.calendar_event_id = d.chosen_event_id
+           WHERE d.decided_by = 'user' AND m.id = ? LIMIT 1`,
+        )
+        .get(meetingId) !== undefined
+    );
+  }
+
+  /** Whether this meeting links a Drive document other than the one given (so it has a meeting of its own). */
+  private linksAnotherDriveDocument(meetingId: string, documentId: string): boolean {
+    return (
+      this.db
+        .prepare(
+          `SELECT 1 FROM sources src JOIN meeting_sources ms ON ms.source_id = src.id
+           WHERE ms.meeting_id = ? AND src.source_type = 'google_drive' AND src.external_id != ? LIMIT 1`,
+        )
+        .get(meetingId, documentId) !== undefined
+    );
+  }
+
+  /** Whether this meeting links at least one Drive document and every one of them is the document given. */
+  private linksOnlyThisDriveDocument(meetingId: string, documentId: string): boolean {
+    const ids = this.db
+      .prepare(
+        `SELECT DISTINCT src.external_id FROM sources src JOIN meeting_sources ms ON ms.source_id = src.id
+         WHERE ms.meeting_id = ? AND src.source_type = 'google_drive'`,
+      )
+      .all(meetingId) as { external_id: string }[];
+    return ids.length > 0 && ids.every((r) => r.external_id === documentId);
+  }
+
+  /**
+   * Folds a duplicate row into the survivor (a no-op inside the match transaction). The survivor keeps
+   * the document's existing note; what the discarded row already wrote to the vault is reconciled after
+   * the commit, and a failure there is queued for the next scan rather than lost with the row.
+   */
+  private foldMeeting(survivor: MeetingRow, duplicate: MeetingRow): MeetingRow {
+    const other = duplicate;
+    const finalPath = survivor.canonical_note_path ?? duplicate.canonical_note_path;
+    // Keep the most recently stored extraction: a newer revision may hold a summary the older row's
+    // copy does not, and deleting the row would delete its only copy. `updated_at` moves on any touch
+    // (a link, a note adoption), so compare when the extraction itself was stored.
+    const storedAt = (m: MeetingRow) => m.extraction_at ?? m.updated_at;
+    const latest = [survivor, duplicate].filter((m) => m.extraction_json).sort((a, b) => storedAt(b).localeCompare(storedAt(a)))[0] ?? survivor;
+    const noteOwner = survivor.canonical_note_path ? survivor : duplicate;
+    const extraNote = finalPath && duplicate.canonical_note_path && duplicate.canonical_note_path !== finalPath ? duplicate.canonical_note_path : undefined;
+    const targets = this.db.prepare("SELECT obsidian_path FROM meeting_targets WHERE meeting_id = ?").all(other.id) as { obsidian_path: string }[];
+    // If the discarded row ever reached the warehouse (the sync's own filter), its row must be
+    // tombstoned even when no separate file exists. Its last text is kept in the tombstone.
+    // The old note is optional: if the owner narrowed the read roots after it was written, it is
+    // unreadable now, and that must not stop the fold. The warehouse tombstone keeps its last text.
+    const tombstone =
+      other.canonical_note_path || other.extraction_json
+        ? { meeting: other, note: other.canonical_note_path ? this.readNoteQuietly(other.canonical_note_path) : null }
+        : null;
+    tx(this.db, () => {
+      this.mergeMeeting(this.meeting(survivor.id), this.meeting(other.id), noteOwner, latest, finalPath);
+      // Queue the warehouse deletion in the same transaction that removes the row: a vault edit that
+      // keeps failing must not leave the deleted meeting live in the warehouse.
+      this.queueTombstone(tombstone);
+      this.queueReconcile({
+        survivor: survivor.id,
+        survivor_event_id: survivor.calendar_event_id,
+        old_event_id: other.calendar_event_id,
+        from: noteOwner.id === survivor.id ? other.canonical_note_path : survivor.canonical_note_path,
+        to: noteOwner.canonical_note_path,
+        extra_note: extraNote,
+        targets: targets.map((t) => t.obsidian_path),
+        warehouse_tombstone: tombstone,
+        generated_entry: this.renderedEntry(other, finalPath, [survivor]),
+      });
+    });
+    // Inside a match transaction the rows are as they will be; the reconcile waits for the commit.
+    if (!(this.db as Db & { isTransaction?: boolean }).isTransaction) this.flushReconcile();
+    return this.meeting(survivor.id);
+  }
+
+  /** Folds one meeting row into another: sources, targets, decisions and the document's note move over; the row goes. */
+  private mergeMeeting(into: MeetingRow, duplicate: MeetingRow, noteOwner: MeetingRow, latest: MeetingRow, finalPath: string | null): void {
+    const ts = nowIso();
+    this.db
+      .prepare("INSERT OR IGNORE INTO meeting_sources (meeting_id, source_id, linked_at, link_method) SELECT ?, source_id, linked_at, link_method FROM meeting_sources WHERE meeting_id = ?")
+      .run(into.id, duplicate.id);
+    this.db
+      .prepare("INSERT OR IGNORE INTO meeting_targets (meeting_id, obsidian_path, routing_method, routing_confidence, write_status, written_at) SELECT ?, obsidian_path, routing_method, routing_confidence, write_status, written_at FROM meeting_targets WHERE meeting_id = ?")
+      .run(into.id, duplicate.id);
+    this.db.prepare("UPDATE match_decisions SET chosen_event_id = ? WHERE chosen_event_id = ?").run(into.calendar_event_id, duplicate.calendar_event_id);
+    if (into.canonical_note_path !== finalPath) {
+      this.db
+        .prepare("UPDATE meetings SET canonical_note_path = ?, canonical_note_hash = ?, updated_at = ? WHERE id = ?")
+        .run(finalPath, noteOwner.canonical_note_hash, ts, into.id);
+    }
+    if (latest.id !== into.id && latest.extraction_json && latest.extraction_hash !== into.extraction_hash) {
+      this.db
+        .prepare("UPDATE meetings SET extraction_json = ?, extraction_hash = ?, extraction_at = ?, updated_at = ? WHERE id = ?")
+        .run(latest.extraction_json, latest.extraction_hash, latest.extraction_at ?? ts, ts, into.id);
+    }
+    this.db.prepare("DELETE FROM meeting_sources WHERE meeting_id = ?").run(duplicate.id);
+    this.db.prepare("DELETE FROM meeting_targets WHERE meeting_id = ?").run(duplicate.id);
+    this.db.prepare("DELETE FROM meetings WHERE id = ?").run(duplicate.id);
+  }
+
+  /** Records vault work a merge owes, so a retry after a failed edit does not need the deleted row. */
+  private queueReconcile(job: ReconcileJob): void {
+    this.db
+      .prepare("INSERT INTO sync_cursors (name, cursor, updated_at) VALUES (?, ?, ?) ON CONFLICT (name) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at")
+      .run(RECONCILE_PREFIX + newId("rec"), JSON.stringify(job), nowIso());
+  }
+
+  /** Reconciles a merge's vault writes now; a failure stays queued for the next scan. */
+  private flushReconcile(): void {
+    const jobs = this.db.prepare("SELECT name, cursor FROM sync_cursors WHERE name LIKE ?").all(`${RECONCILE_PREFIX}%`) as { name: string; cursor: string }[];
+    for (const job of jobs) {
+      try {
+        this.reconcileMerge(JSON.parse(job.cursor) as ReconcileJob);
+        this.db.prepare("DELETE FROM sync_cursors WHERE name = ?").run(job.name);
+      } catch (err) {
+        this.log.warn({ job: job.name, err: String(err) }, "could not reconcile a merged meeting in the vault; retried on the next scan");
+      }
+    }
+  }
+
+  /**
+   * What a discarded row already wrote: its Meeting Log entry is relabelled for the survivor (and a
+   * second entry for this document removed) so no duplicate stays; a second canonical note for the same
+   * document is marked as no longer updated, and its warehouse row queued as a tombstone.
+   */
+  private reconcileMerge(job: ReconcileJob): void {
+    if (!this.vault.available()) throw new Error("vault unavailable");
+    // Also queued when the row was deleted (so a vault failure cannot lose it); idempotent by name, and
+    // still here so a job queued before that change finishes its tombstone.
+    this.queueTombstone(job.warehouse_tombstone);
+    // The survivor may itself have been folded into another meeting since this job was queued: follow
+    // the event id it left behind, so the vault edits reach the row that now owns the document.
+    const survivor = (job.survivor_event_id ? this.meetingByEvent(job.survivor_event_id) : undefined) ?? this.meetingOrUndefined(job.survivor);
+    if (!survivor) {
+      // Nothing holds it now: the vault edits have no target, but the tombstone is queued above.
+      this.log.warn({ job: job.survivor, event_id: job.survivor_event_id }, "surviving meeting gone; dropped its vault reconciliation");
+      return;
+    }
+    const oldMarker = meetingMarker(job.old_event_id);
+    const newMarker = meetingMarker(survivor.calendar_event_id);
+    const from = job.from;
+    const to = job.to;
+    for (const path of job.targets) {
+      if (!this.vault.exists(path)) continue;
+      const written = this.vault.editNote(path, (content) => {
+        // Relabel first, so a duplicate entry appended under the survivor's marker is then recognisable
+        // as one of two entries for the same document, and only the earlier one stays.
+        let next = content.split(oldMarker).join(newMarker);
+        if (from && to && from !== to) next = next.split(`[[${wikiTarget(from)}]]`).join(`[[${wikiTarget(to)}]]`);
+        return removeDuplicateEntries(next, newMarker, to, job.generated_entry ? [job.generated_entry] : []);
+      });
+      if (written && path === to) {
+        // The canonical note itself was relabelled: its hash is AidenHQ's again.
+        this.setCanonical(survivor.id, path, written.version);
+      }
+    }
+    if (job.extra_note && this.vault.exists(job.extra_note)) {
+      const pointer = to ? `[[${wikiTarget(to)}]]` : "the meeting note";
+      this.vault.editNote(job.extra_note, (content) =>
+        content.includes("no longer updated by AidenHQ") ? content : `${content.trimEnd()}\n\n> [!note] This note repeats the same Drive document as ${pointer}; it is no longer updated by AidenHQ.\n`,
+      );
+    }
+  }
+
+  /** A note's text, or null when it cannot be read (outside the read roots, too large, gone). */
+  private readNoteQuietly(path: string): string | null {
+    try {
+      return this.vault.available() && this.vault.exists(path) ? this.vault.read(path).content : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The Meeting Log entry a publish of this row wrote, rendered from the first extraction among `sources`
+   * it has. A duplicate that published before the fold is the same Drive document, so the survivor's
+   * extraction (or a later revision's) may be the text it wrote when its own copy is gone.
+   */
+  private renderedEntry(m: MeetingRow, canonicalPath: string | null, sources: MeetingRow[] = [m]): string | null {
+    if (!canonicalPath) return null;
+    for (const row of [m, ...sources]) {
+      if (!row.extraction_json) continue;
+      try {
+        return renderMeetingLogEntry(this.meetingInfo(m), JSON.parse(row.extraction_json) as Extraction, canonicalPath);
+      } catch {
+        continue;
+      }
+    }
+    return null;
+  }
+
+  /** Queues the warehouse row of a merged-away meeting to be marked deleted, keeping its last text. */
+  private queueTombstone(payload: { meeting: MeetingRow; note: string | null } | null): void {
+    if (!payload) return;
+    this.db
+      .prepare("INSERT INTO sync_cursors (name, cursor, updated_at) VALUES (?, ?, ?) ON CONFLICT (name) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at")
+      .run(TOMBSTONE_PREFIX + payload.meeting.id, JSON.stringify(payload), nowIso());
+  }
+
+  /** Another meeting that already owns this canonical note path, if any. */
+  private meetingByCanonicalPath(path: string, exceptMeetingId: string): MeetingRow | undefined {
+    return this.db.prepare("SELECT * FROM meetings WHERE canonical_note_path = ? AND id != ? LIMIT 1").get(path, exceptMeetingId) as MeetingRow | undefined;
+  }
+
+  /** The meeting a Drive document is already linked to (its most recent link), if any. */
+  private meetingForDriveDocument(s: SourceRow, exceptMeetingId?: string): MeetingRow | undefined {
+    return this.db
+      .prepare(
+        `SELECT m.* FROM meetings m JOIN meeting_sources ms ON ms.meeting_id = m.id JOIN sources src ON src.id = ms.source_id
+         WHERE src.source_type = 'google_drive' AND src.external_id = ? AND m.id != ?
+         ORDER BY m.created_at ASC LIMIT 1`,
+      )
+      .get(s.external_id, exceptMeetingId ?? "") as MeetingRow | undefined;
+  }
+
   private linkMeeting(sourceId: string, c: StoredCandidate, score: number, method: "auto" | "manual", provider: "google" | "none" = "google"): void {
     const e = c.event;
     const attendees = e.attendees.map((a) => ({ name: a.name, email: a.email, self: a.self }));
@@ -1172,6 +1514,11 @@ export class MeetingService {
     };
   }
 
+  /** Points a meeting at an existing note with the hash it was last written under (`null`: unknown, so keep it as edited). */
+  private adoptNote(meetingId: string, path: string, version: string | null): void {
+    this.db.prepare("UPDATE meetings SET canonical_note_path = ?, canonical_note_hash = ?, updated_at = ? WHERE id = ?").run(path, version, nowIso(), meetingId);
+  }
+
   private setCanonical(meetingId: string, path: string, version: string): void {
     this.db.prepare("UPDATE meetings SET canonical_note_path = ?, canonical_note_hash = ?, updated_at = ? WHERE id = ?").run(path, version, nowIso(), meetingId);
   }
@@ -1187,6 +1534,10 @@ export class MeetingService {
 
   meetingByEvent(eventId: string): MeetingRow | undefined {
     return this.db.prepare("SELECT * FROM meetings WHERE calendar_event_id = ? ORDER BY calendar_provider = 'google' DESC LIMIT 1").get(eventId) as MeetingRow | undefined;
+  }
+
+  private meetingOrUndefined(id: string): MeetingRow | undefined {
+    return this.db.prepare("SELECT * FROM meetings WHERE id = ?").get(id) as MeetingRow | undefined;
   }
 
   meeting(id: string): MeetingRow {
@@ -1212,6 +1563,55 @@ export class MeetingService {
   private finishRun(id: string, status: "ok" | "error", detail: Record<string, unknown>): void {
     this.db.prepare("UPDATE processing_runs SET finished_at = ?, status = ?, detail_json = ? WHERE id = ?").run(nowIso(), status, JSON.stringify(detail), id);
   }
+}
+
+/**
+ * Removes a second Meeting Log entry for the same document: when `marker` heads two `###` entries, the
+ * later one (the duplicate a merged meeting appended) is dropped. One entry is left untouched, and a
+ * block is only dropped when its text is exactly what a publish rendered (`generated`): an entry the
+ * owner added to — a follow-up under it — is generated text plus theirs, and stays.
+ */
+export function removeDuplicateEntries(content: string, marker: string, canonicalPath: string | null, generated: string[] = []): string {
+  const lines = content.split("\n");
+  const starts = lines.map((l, i) => (l.startsWith("### ") ? i : -1)).filter((i) => i >= 0);
+  const seen: { start: number; end: number; block: string }[] = [];
+  for (let k = 0; k < starts.length; k++) {
+    const start = starts[k]!;
+    // The entry ends at the next `###` entry or at the next `##`/`#` section (e.g. `## Links`), so a
+    // section that follows the log is never part of the dropped range.
+    let end = lines.length;
+    for (let i = start + 1; i < lines.length; i++) {
+      if (/^#{1,3} /.test(lines[i]!)) {
+        end = i;
+        break;
+      }
+    }
+    const block = lines.slice(start, end).join("\n");
+    if (!block.includes(marker)) continue;
+    if (canonicalPath && !block.includes(`[[${wikiTarget(canonicalPath)}]]`) && !block.includes(wikiTarget(canonicalPath))) continue;
+    seen.push({ start, end, block });
+    if (seen.length === 2) break;
+  }
+  if (seen.length < 2) return content;
+  const drop = seen[1]!;
+  // The marker differs between the two rows until the relabel above, and reconcile rewrites the
+  // duplicate's link to the survivor's path: neither is an owner edit. The attendees line is the
+  // calendar event's, which the duplicate row does not keep, so it cannot be reconstructed. Everything
+  // else must match the entry a publish rendered, or the block carries text the owner added and is kept.
+  const normal = (t: string) =>
+    t
+      .replace(/<!-- paperclip-meeting:[^>]*-->/g, "")
+      .replace(/\[\[[^\]]*\]\]/g, "")
+      .split("\n")
+      .filter((l) => !l.startsWith("**Attendees:**"))
+      .join("\n")
+      .trim();
+  const same = (a: string, b: string) => normal(a) === normal(b);
+  if (!generated.some((g) => same(drop.block, g))) return content;
+  // Trim the blank lines that separated the dropped entry from the next one.
+  let from = drop.start;
+  while (from > 0 && lines[from - 1]!.trim() === "") from--;
+  return [...lines.slice(0, from), ...lines.slice(drop.end)].join("\n").replace(/\n{3,}/g, "\n\n");
 }
 
 export function addFrontmatterTags(content: string, tags: string[]): string {

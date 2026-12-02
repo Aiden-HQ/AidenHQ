@@ -27,6 +27,8 @@ function migrate(db: Db): void {
 }
 
 export function tx<T>(db: Db, fn: () => T): T {
+  // Re-entrant: a helper called from inside a transaction joins it rather than opening a nested BEGIN.
+  if ((db as Db & { isTransaction?: boolean }).isTransaction) return fn();
   db.exec("BEGIN IMMEDIATE");
   try {
     const result = fn();
