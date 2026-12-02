@@ -181,7 +181,7 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
     const ehash = embedHash(doc, m.model);
     const keep = Boolean(prev?.has && prev.embed_hash === ehash);
     let embedding: number[] | null = null;
-    if (!keep && embeddings()) embedding = await embedOne(m, embedText(doc), 30_000).catch((e: Error) => (log("search embed failed", { task, err: e.message.slice(0, 200) }), null));
+    if (!keep && embeddings()) embedding = await embedRow(m, embedText(doc)).catch((e: Error) => (log("search embed failed", { task, err: e.message.slice(0, 200) }), null));
     const closed = issue.status === "done" || issue.status === "cancelled";
     const wrote = await write(s, gen, {
       task_id: task, identifier: issue.identifier ?? null, title: issue.title ?? null, status: issue.status ?? null,
@@ -210,10 +210,10 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
     tx(() => { for (const r of ids) markIn(r.task_id, 0, true); setMeta("embeddings", "1"); });
   }
 
-  /** The latest embedding call's failure, cleared by the next success: what the sources' health reports. */
+  /** The latest rebuild embedding's failure, cleared by the next success: what the sources' health reports (a query's own failure answers keyword hits and says so, `semantic: false`). */
   let embedError: string | null = null, recordedAt = 0;
-  async function embedOne(m: Models, text: string, timeoutMs: number): Promise<number[]> {
-    try { const v = (await m.embed([text], timeoutMs))[0]!; embedError = null; return v; } catch (e) { embedError = String((e as Error).message).slice(0, 300); throw e; }
+  async function embedRow(m: Models, text: string): Promise<number[]> {
+    try { const v = (await m.embed([text], 30_000))[0]!; embedError = null; return v; } catch (e) { embedError = String((e as Error).message).slice(0, 300); throw e; }
   }
 
   let working = false, polling = false, unready = "";
@@ -243,10 +243,11 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
     try {
       const flying = new Set<string>();
       const active = new Set<Promise<void>>();
-      let done = 0, tried = 0;
+      let done = 0, tried = 0, retried = 0;
       if (!embeddings()) embedError = null;
       const run = async ({ task, gen, tries }: { task: string; gen: number; tries: number }) => {
         const r = await rebuild(task, gen).catch((e: Error) => (log("search rebuild failed", { task, err: String(e.message).slice(0, 200) }), "retry" as const));
+        if (r === "retry") retried++;
         if (r === "ok") { db.prepare("DELETE FROM search_dirty WHERE task = ? AND gen = ?").run(task, gen); done++; }
         else if (r === "stale") tx(() => db.prepare("UPDATE search_dirty SET gen = ?, due = ? WHERE task = ? AND gen = ?").run(nextGen(), now(), task, gen));
         // Again later at a new generation (the row this one wrote must lose to it), backing off to an hour.
@@ -264,7 +265,10 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
       await Promise.all(active);
       if (record && now() - recordedAt >= (tried ? PASS_MS : HEARTBEAT_MS)) {
         recordedAt = now();
-        await record({ rows: done, error: embedError && `the embedding model fails: ${embedError}` }).catch((e: Error) => log("search pass not recorded", { err: String(e.message).slice(0, 200) }));
+        // Failed: the embedding model, as rows retry past their first backoffs (an idle pass sees it between the backed-off retries); or a pass in which several rebuilds all failed. One failing task never fails a pass.
+        const embedding = embedError && (tried ? retried === tried : Boolean(db.prepare("SELECT 1 FROM search_dirty WHERE tries >= 3 LIMIT 1").get()));
+        const error = embedding ? `the embedding model fails: ${embedError}` : tried >= 3 && retried === tried ? `every one of ${tried} rebuilds failed` : null;
+        await record({ rows: done, error }).catch((e: Error) => log("search pass not recorded", { err: String(e.message).slice(0, 200) }));
       }
       return done;
     } finally {
@@ -320,7 +324,7 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
     const m = models();
     // A later page keeps its first page's mode (`keyword`: keyword only), so a cursor never skips meaning hits: a later page whose embedding fails is refused (the board asks again). Without an embedding model every page is keyword only and none is refused.
     const emb = embeddings();
-    const v = o.keyword || !emb ? null : await embedOne(m, q.slice(0, 2000), QUERY_EMBED_MS).catch((e: Error) => (log("search query embed failed", { err: String(e.message).slice(0, 200) }), null));
+    const v = o.keyword || !emb ? null : await m.embed([q.slice(0, 2000)], QUERY_EMBED_MS).then((x) => x[0]!, (e: Error) => (log("search query embed failed", { err: String(e.message).slice(0, 200) }), null));
     if (o.after && !o.keyword && emb && !v) throw Object.assign(new Error("meaning search failed on a later page; ask again"), { status: 503 });
     const rows = (await s.query(`WITH q AS (
         SELECT (SELECT string_agg(phrase, ' & ' ORDER BY ord)::tsquery FROM (
