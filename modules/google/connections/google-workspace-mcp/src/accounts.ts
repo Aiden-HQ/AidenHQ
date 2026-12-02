@@ -136,10 +136,10 @@ export function loadAccounts(path: string): { primary: string; accounts: Map<str
   return { primary, accounts };
 }
 
-/** Gmail web link that opens in the right account (`u/0` is whichever account signed in first). */
+/** Gmail web link that opens in the right account: `?authuser=<email>` (Gmail answers 400 to an email in the `/mail/u/` path); `u/0` is whichever account signed in first. */
 export function gmailLink(threadId: string, account: string): string {
-  const user = account.includes("@") ? encodeURIComponent(account) : "0";
-  return `https://mail.google.com/mail/u/${user}/#all/${encodeURIComponent(threadId)}`;
+  const thread = encodeURIComponent(threadId);
+  return account.includes("@") ? `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#all/${thread}` : `https://mail.google.com/mail/u/0/#all/${thread}`;
 }
 
 export interface DriveSearchArgs {

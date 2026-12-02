@@ -1291,7 +1291,7 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
         switch (`${hit.method} ${hit.path}`) {
           case "GET /v1/channel/cards": return send(res, 200, await channels.cards(mod, new URLSearchParams(q ?? "").get("card") ?? undefined));
           case "POST /v1/channel/decide": return send(res, 200, await channels.decide(mod, await json(req)));
-          case "POST /v1/channel/owner-message": return send(res, 200, await channels.ownerMessage(mod, await json(req), cos));
+          case "POST /v1/channel/owner-message": return send(res, 200, await channels.ownerMessage(mod, await json(req, 30_000_000), cos));
           case "POST /v1/channel/stop": return send(res, 200, await channels.stop(mod, await json(req)));
           case "POST /v1/channel/exchange": {
             if (!w.roles.includes("kernel.lane")) throw fail(403, "forbidden", `${mod} may not write lane exchanges (role kernel.lane)`);

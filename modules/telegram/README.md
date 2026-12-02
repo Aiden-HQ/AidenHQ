@@ -14,8 +14,10 @@ bulk, and sends are capped (30 an hour across chats, a short gap per chat).
 
 Board, Settings, Telegram (`#/setup/telegram`), about three minutes, needs the Telegram app:
 
-1. Create an app at [my.telegram.org/apps](https://my.telegram.org/apps) (any name) and paste its **api_id** and
-   **api_hash** (`telegram_api_id`, `telegram_api_hash`).
+1. Create an app at [my.telegram.org/apps](https://my.telegram.org/apps): any App title, a Short name of 5 to 32
+   letters and digits, URL blank, **Platform: Desktop** (AidenHQ links as a desktop device). Paste its **api_id** and
+   **api_hash** (`telegram_api_id`, `telegram_api_hash`). If Telegram answers "ERROR" or "Too many attempts", wait an
+   hour, turn off any VPN, proxy or ad blocker, and try another browser.
 2. Press **Connect** and scan the QR code in Telegram: Settings, Devices, Link Desktop Device.
 3. Enter your two-step password if the account has one. The board passes it to the service once and never stores it.
 

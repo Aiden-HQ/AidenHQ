@@ -31,6 +31,8 @@ export interface OwnerMessage {
   text: string;
   voice?: true;
   forward?: { from: string; date: string };
+  /** One file for the task the message lands on (base64 bytes, up to 10 MB): the kernel attaches it before posting the words. */
+  file?: { name: string; type: string; data: string };
   task?: string;
   agent?: string;
   note?: string;

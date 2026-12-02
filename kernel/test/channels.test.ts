@@ -554,3 +554,252 @@ test("a card waiting on the owner names its task, what was asked and why it is h
   assert.deepEqual([other.task_title, other.asked ?? null], ["", null]);
   assert.ok(other.why.length > 0);
 });
+
+test("A11: an owner message with a file puts it on the task through the board before the words (a new agent chat starts only once it is on), a retry doesn't attach it twice, and an oversize or empty one is refused", async (t) => {
+  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
+  const files: { originalFilename: string; byteSize: number }[] = [];
+  const boardPosts: { path: string; body: any }[] = [];
+  let lose = true;
+  const { k } = await setup(t, { issues, board: async (method, path, body) => {
+    boardPosts.push({ path, body });
+    files.push({ originalFilename: body.name, byteSize: 3 });
+    return { status: 200, json: { id: "a-1" } };
+  }, onControl: async (req, body) => {
+    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
+    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
+    if (req.method === "GET" && req.url === "/api/issues/i-1/attachments") return { body: files };
+    if (req.method === "GET" && req.url.startsWith("/api/issues/i-1/comments")) return { body: [] };
+    if (req.method === "GET" && req.url === "/api/agents/ag-cos") return { body: { id: "ag-cos", companyId: "co" } };
+    if (req.method === "GET" && req.url === "/api/companies/co/labels") return { body: [{ id: "l-chat", name: "chat" }] };
+    if (req.method === "POST" && req.url === "/api/companies/co/issues") return { body: { id: "i-new", identifier: "WOR-12" } };
+    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") {
+      // The first comment's answer is lost: the retry attaches nothing a second time.
+      if (lose) { lose = false; return { status: 502, body: {} }; }
+      return { body: { id: "c-1" } };
+    }
+    return undefined;
+  } });
+  const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
+  const file = { name: "photo.jpg", type: "image/jpeg", data: Buffer.from("abc").toString("base64") };
+  const body = { text: "see this\n\nAttached: `photo.jpg`", task: "WOR-1", key: "u-40", file };
+  assert.equal((await say(body)).status, 502);
+  assert.equal((await say(body)).status, 200);
+  assert.deepEqual(boardPosts.map((p) => p.path), ["/internal/issues/i-1/owner-files"]);
+  assert.deepEqual(boardPosts[0].body, file);
+  const order = k.control.filter((c) => c.method === "POST" && c.url.endsWith("/comments")).length;
+  assert.equal(order, 2);
+  // A new chat with an agent is made in the backlog, gets the file, then is started.
+  assert.equal((await say({ text: "@x look", agent: "ag-x", file })).status, 200);
+  const steps = k.control.filter((c) => (c.method === "POST" && c.url === "/api/companies/co/issues") || (c.method === "PATCH" && c.url === "/api/issues/i-new")).map((c) => c.method === "POST" ? JSON.parse(c.body).status : JSON.parse(c.body).status);
+  assert.deepEqual(steps, ["backlog", "todo"]);
+  assert.equal(boardPosts.at(-1).path, "/internal/issues/i-new/owner-files");
+  assert.equal((await say({ text: "x", task: "WOR-1", file: { ...file, data: "" } })).status, 400);
+  assert.equal((await say({ text: "x", task: "WOR-1", file: { ...file, data: Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64") } })).status, 400);
+});
+
+test("A12: a retry reconciles a file against the files the task held before the upload, not any same-named one", async (t) => {
+  // The task already holds `report.pdf`, the same size as the file being sent now: a different document with the same name.
+  const old = { id: "a-old", originalFilename: "report.pdf", byteSize: 3 };
+  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
+  let files = [old];
+  let uploads = 0, stored = 0;
+  const { k } = await setup(t, { issues, board: async (method, path, body) => {
+    uploads++;
+    // The first upload fails before storing anything: its answer is unknown, and nothing of it is on the task.
+    if (uploads === 1) return { status: 502, json: {} };
+    stored++;
+    files = [...files, { id: `a-${stored}`, originalFilename: body.name, byteSize: 3 }];
+    return { status: 200, json: { id: `a-${stored}` } };
+  }, onControl: async (req, body) => {
+    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
+    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
+    if (req.method === "GET" && req.url === "/api/issues/i-1/attachments") return { body: files };
+    if (req.method === "GET" && req.url.startsWith("/api/issues/i-1/comments")) return { body: [] };
+    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") return { body: { id: "c-1" } };
+    return undefined;
+  } });
+  const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
+  const file = { name: "report.pdf", type: "application/pdf", data: Buffer.from("xyz").toString("base64") };
+  const body = { text: "the new report", task: "WOR-1", key: "u-60", file };
+  assert.equal((await say(body)).status, 502, "the upload's answer was lost");
+  assert.equal(uploads, 1);
+  assert.equal(files.length, 1, "nothing was stored");
+  assert.equal((await say(body)).status, 200);
+  // The pre-existing report.pdf (same name and size) was not this delivery's: the retry uploaded the new one instead of settling on it.
+  assert.equal(uploads, 2);
+  assert.deepEqual(files.map((f) => f.id), ["a-old", "a-1"]);
+});
+
+test("A13: a file is on the task and its words posted before a chat is made runnable, and a retry whose start landed never restarts it", async (t) => {
+  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "done", assigneeAgentId: "ag-x", companyId: "co", completedAt: "2026-01-01T00:00:00.000Z" } };
+  const files = [] as { id: string; originalFilename: string; byteSize: number }[];
+  const steps: string[] = [];
+  let lose = true;
+  const { k } = await setup(t, { issues, board: async (method, path, body) => {
+    steps.push("upload");
+    files.push({ id: `a-${files.length + 1}`, originalFilename: body.name, byteSize: 3 });
+    return { status: 200, json: { id: `a-${files.length}` } };
+  }, onControl: async (req, body) => {
+    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
+    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
+    if (req.method === "GET" && req.url === "/api/issues/i-1/attachments") return { body: files };
+    if (req.method === "GET" && req.url.startsWith("/api/issues/i-1/comments")) return { body: [] };
+    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") {
+      if (lose) { lose = false; return { status: 502, body: {} }; }
+      steps.push("comment");
+      return { body: { id: "c-1" } };
+    }
+    if (req.method === "PATCH" && req.url === "/api/issues/i-1") { steps.push("patch"); return { body: {} }; }
+    return undefined;
+  } });
+  const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
+  const file = { name: "photo.jpg", type: "image/jpeg", data: Buffer.from("abc").toString("base64") };
+  const body = { text: "look\n\nAttached: `photo.jpg`", task: "WOR-1", key: "u-70", file };
+  assert.equal((await say(body)).status, 502);
+  assert.equal((await say(body)).status, 200);
+  // The first attempt: the file, then the words, then the status move. The retry uploaded nothing again and posted nothing.
+  assert.deepEqual(steps, ["upload", "comment", "patch"]);
+});
+
+test("A14: a retry whose chat-start landed (its answer lost) never patches a chat the agent has since moved on", async (t) => {
+  let started = false;
+  let uploads = 0;
+  const files = [] as { id: string; originalFilename: string; byteSize: number }[];
+  const { k } = await setup(t, { board: async (method, path, body) => {
+    files.push({ id: `a-${++uploads}`, originalFilename: body.name, byteSize: 3 });
+    return { status: 200, json: { id: `a-${uploads}` } };
+  }, onControl: async (req, body) => {
+    if (req.method === "GET" && req.url === "/api/agents/ag-cos") return { body: { id: "ag-cos", companyId: "co" } };
+    if (req.method === "GET" && req.url === "/api/companies/co/labels") return { body: [{ id: "l-chat", name: "chat" }] };
+    if (req.method === "POST" && req.url === "/api/companies/co/issues") return { body: { id: "i-new", identifier: "WOR-12" } };
+    if (req.method === "GET" && req.url === "/api/issues/i-new") return { body: { id: "i-new", identifier: "WOR-12", status: started ? "in_progress" : "backlog", assigneeAgentId: "ag-x", companyId: "co" } };
+    if (req.method === "GET" && req.url === "/api/issues/i-new/attachments") return { body: files };
+    if (req.method === "PATCH" && req.url === "/api/issues/i-new") {
+      // The move lands, then its answer is lost.
+      started = true;
+      return { status: 502, body: {} };
+    }
+    return undefined;
+  } });
+  const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
+  const file = { name: "photo.jpg", type: "image/jpeg", data: Buffer.from("abc").toString("base64") };
+  const body = { text: "@x look", agent: "ag-x", key: "u-80", file };
+  assert.equal((await say(body)).status, 502, "the start's answer was lost");
+  // The agent has begun (the move landed): the retry reads the chat, finds it runnable, and patches nothing back to todo.
+  assert.equal((await say(body)).status, 200);
+  assert.equal(k.control.filter((c) => c.method === "PATCH" && c.url === "/api/issues/i-new").length, 1);
+});
+
+test("A15: the day's chat with a file is made in the backlog and started only after the file and the words are on it", async (t) => {
+  const steps: string[] = [];
+  const { k } = await setup(t, { board: async () => { steps.push("upload"); return { status: 200, json: { id: "a-1" } }; }, onControl: async (req, body) => {
+    if (req.method === "GET" && req.url === "/api/agents/ag-cos") return { body: { id: "ag-cos", companyId: "co" } };
+    if (req.method === "GET" && req.url === "/api/companies/co/labels") return { body: [{ id: "l-chat", name: "chat" }] };
+    if (req.method === "POST" && req.url === "/api/companies/co/issues") { steps.push(`create:${JSON.parse(body).status}`); return { body: { id: "i-day", identifier: "WOR-9" } }; }
+    if (req.method === "GET" && req.url === "/api/issues/i-day") return { body: { id: "i-day", identifier: "WOR-9", status: "backlog", assigneeAgentId: "ag-cos", companyId: "co" } };
+    if (req.method === "GET" && req.url === "/api/issues/i-day/attachments") return { body: [] };
+    if (req.method === "GET" && req.url.startsWith("/api/issues/i-day/comments")) return { body: [] };
+    if (req.method === "POST" && req.url === "/api/issues/i-day/comments") { steps.push("comment"); return { body: { id: "c-1" } }; }
+    if (req.method === "PATCH" && req.url === "/api/issues/i-day") { steps.push("start"); return { body: {} }; }
+    return undefined;
+  } });
+  const file = { name: "photo.jpg", type: "image/jpeg", data: Buffer.from("abc").toString("base64") };
+  assert.equal((await k.v1("POST", "/v1/channel/owner-message", { text: "look\n\nAttached: `photo.jpg`", key: "u-90", file }, TG)).status, 200);
+  assert.deepEqual(steps, ["create:backlog", "upload", "comment", "start"]);
+});
+
+test("A16: a reply whose comment landed but whose 502 cut it off before the reopen reopens the task on its retry", async (t) => {
+  // The task is done from before this message; the close predates it, so the retry still reopens.
+  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "done", assigneeAgentId: "ag-x", companyId: "co", completedAt: "2026-01-01T00:00:00.000Z" } };
+  const thread: { id: string; body?: string; createdAt?: string }[] = [{ id: "c-0", body: "earlier" }];
+  let lose = true;
+  const { k } = await setup(t, { issues, onControl: async (req, body) => {
+    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
+    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
+    if (req.method === "GET" && req.url === "/api/issues/i-1/comments?order=desc&limit=100") return { body: thread.slice().reverse() };
+    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") {
+      const text = JSON.parse(body).body;
+      thread.push({ id: "c-1", body: text, createdAt: "2026-06-01T00:00:00.000Z" });
+      if (lose) { lose = false; return { status: 502, body: {} }; }
+      return { body: { id: "c-1" } };
+    }
+    if (req.method === "PATCH" && req.url === "/api/issues/i-1") return { body: {} };
+    return undefined;
+  } });
+  const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
+  assert.equal((await say({ text: "one more thing", task: "WOR-1", key: "u-95" })).status, 502, "the comment landed; the answer was lost before the reopen");
+  assert.equal(k.control.filter((c) => c.method === "PATCH" && c.url === "/api/issues/i-1").length, 0);
+  assert.equal((await say({ text: "one more thing", task: "WOR-1", key: "u-95" })).status, 200);
+  assert.equal(k.control.filter((c) => c.method === "PATCH" && c.url === "/api/issues/i-1" && JSON.parse(c.body).status === "todo").length, 1, "the retry finished the reopen the first try never reached");
+  assert.equal(k.control.filter((c) => c.method === "POST" && c.url === "/api/issues/i-1/comments").length, 1, "and posted nothing twice");
+});
+
+test("A17: an assigned, open task gets its reply without a status write, and its task back", async (t) => {
+  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "in_progress", assigneeAgentId: "ag-x", companyId: "co" } };
+  const { k } = await setup(t, { issues, onControl: async (req, body) => {
+    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
+    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
+    if (req.method === "GET" && req.url.startsWith("/api/issues/i-1/comments")) return { body: [] };
+    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") return { body: { id: "c-1" } };
+    return undefined;
+  } });
+  const r = await k.v1("POST", "/v1/channel/owner-message", { text: "status?", task: "WOR-1", key: "u-96" }, TG);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json.task, { id: "i-1", identifier: "WOR-1" }, "the task comes back even with no status move");
+  assert.equal(k.control.filter((c) => c.method === "PATCH").length, 0);
+});
+
+test("A18: a retry finds its upload under the name the board stored (a leading dot is stripped), not the raw one", async (t) => {
+  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
+  let files: { id: string; originalFilename: string; byteSize: number }[] = [];
+  let uploads = 0;
+  const { k } = await setup(t, { issues, board: async (method, path, body) => {
+    uploads++;
+    // The board stores the file under its sanitised name (files.ts safeName): a leading dot goes.
+    files = [...files, { id: `a-${uploads}`, originalFilename: body.name.replace(/^\.+/, ""), byteSize: 3 }];
+    return { status: 200, json: { id: `a-${uploads}` } };
+  }, onControl: async (req, body) => {
+    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
+    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
+    if (req.method === "GET" && req.url === "/api/issues/i-1/attachments") return { body: files };
+    if (req.method === "GET" && req.url.startsWith("/api/issues/i-1/comments")) return { body: [] };
+    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") return { status: 502, body: {} };
+    return undefined;
+  } });
+  const file = { name: ".report.pdf", type: "application/pdf", data: Buffer.from("xyz").toString("base64") };
+  assert.equal((await k.v1("POST", "/v1/channel/owner-message", { text: "x", task: "WOR-1", key: "u-97", file }, TG)).status, 502);
+  // The retry finds the stored `report.pdf` as this delivery's and uploads nothing again (the comment's answer is lost again, which is
+  // this test's way of stopping before the post).
+  assert.equal((await k.v1("POST", "/v1/channel/owner-message", { text: "x", task: "WOR-1", key: "u-97", file }, TG)).status, 502);
+  assert.equal(uploads, 1, "the retry matched the board's stored name");
+});
+
+test("A19: a retry that posts (its first attempt died at the upload) records the anchor, so a second lost answer still finds it", async (t) => {
+  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
+  const thread: { id: string; body?: string }[] = [];
+  let uploads = 0, posts = 0;
+  const { k } = await setup(t, { issues, board: async (method, path, body) => {
+    // The first upload fails before storing anything.
+    if (++uploads === 1) return { status: 502, json: {} };
+    return { status: 200, json: { id: "a-1" } };
+  }, onControl: async (req, body) => {
+    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
+    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
+    if (req.method === "GET" && req.url === "/api/issues/i-1/attachments") return { body: uploads > 1 ? [{ id: "a-1", originalFilename: "photo.jpg", byteSize: 3 }] : [] };
+    if (req.method === "GET" && req.url === "/api/issues/i-1/comments?order=desc&limit=100") return { body: thread.slice().reverse() };
+    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") {
+      posts++;
+      thread.push({ id: `c-${posts}`, body: JSON.parse(body).body });
+      return { status: 502, body: {} }; // the answer is lost, both times
+    }
+    return undefined;
+  } });
+  const file = { name: "photo.jpg", type: "image/jpeg", data: Buffer.from("abc").toString("base64") };
+  const body = { text: "look", task: "WOR-1", key: "u-98", file };
+  assert.equal((await k.v1("POST", "/v1/channel/owner-message", body, TG)).status, 502, "the upload's answer was lost");
+  assert.equal((await k.v1("POST", "/v1/channel/owner-message", body, TG)).status, 502, "the comment's answer was lost");
+  assert.equal(posts, 1);
+  // The third attempt finds the comment the second one posted, above the anchor it recorded, and posts nothing again.
+  assert.equal((await k.v1("POST", "/v1/channel/owner-message", body, TG)).status, 200);
+  assert.equal(posts, 1, "the retry read its own comment back instead of posting a second");
+});

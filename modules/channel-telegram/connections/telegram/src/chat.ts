@@ -23,6 +23,9 @@ export interface ChatMessage {
   source: "telegram" | "slack";
   text: string;
   forward?: { from: string; date: string };
+  /** A photo or document in the message: what to fetch from Telegram (the poll loop downloads it), then the bytes the kernel attaches. */
+  attach?: { fileId: string; name: string; type: string; size?: number };
+  file?: { name: string; type: string; data: string };
   voice?: boolean; // transcribed from a voice note: words may be misheard
   replyTo?: string;
   task?: string; // delivered to exactly this task (an answer bound to its wait), whatever replyTo maps to
@@ -32,18 +35,34 @@ export interface ChatMessage {
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const rec = (v: unknown): Record<string, any> => (v && typeof v === "object" ? (v as Record<string, any>) : {});
 
+/** A file name as one plain line: no control characters, quotes, backticks or path marks (it is shown in the owner's message and stored as the file's name). */
+const plainName = (n: string) => n.replace(/[\u0000-\u001f\u007f<>"`|*?:\\/]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
+
+/** The photo (its largest size) or document the owner sent; null for anything else. */
+export function attachmentOf(update: unknown): ChatMessage["attach"] | null {
+  const msg = rec(rec(update).message);
+  const sizes = Array.isArray(msg.photo) ? (msg.photo as Record<string, any>[]) : [];
+  const photo = sizes.reduce<Record<string, any> | undefined>((big, p) => (!big || (Number(p.file_size) || 0) >= (Number(big.file_size) || 0) ? p : big), undefined);
+  if (photo && str(photo.file_id)) return { fileId: str(photo.file_id), name: `photo-${rec(update).update_id}.jpg`, type: "image/jpeg", ...(photo.file_size ? { size: Number(photo.file_size) } : {}) };
+  const doc = rec(msg.document);
+  if (!str(doc.file_id)) return null;
+  return { fileId: str(doc.file_id), name: plainName(str(doc.file_name)) || `document-${rec(update).update_id}`, type: str(doc.mime_type) || "application/octet-stream", ...(doc.file_size ? { size: Number(doc.file_size) } : {}) };
+}
+
 export function fromTelegram(update: unknown, ownerChatId: string): ChatMessage | null {
   const msg = rec(rec(update).message);
   const text = str(msg.text) || str(msg.caption);
-  if (!ownerChatId || String(rec(msg.chat).id) !== ownerChatId || !text) return null;
+  const attach = attachmentOf(update);
+  if (!ownerChatId || String(rec(msg.chat).id) !== ownerChatId || (!text && !attach)) return null;
   const f = rec(msg.forward_origin);
   const replyTo = rec(msg.reply_to_message).message_id;
-  if (!f.type) return { source: "telegram", text, ...(replyTo ? { replyTo: String(replyTo) } : {}) };
+  const more = attach ? { attach } : {};
+  if (!f.type) return { source: "telegram", text, ...more, ...(replyTo ? { replyTo: String(replyTo) } : {}) };
   const u = rec(f.sender_user);
   const from =
     [u.first_name, u.last_name].filter(Boolean).join(" ") + (u.username ? ` (@${u.username})` : "") ||
     str(f.sender_user_name) || str(rec(f.chat).title) || str(rec(f.sender_chat).title) || "unknown";
-  return { source: "telegram", text, forward: { from, date: f.date ? new Date(f.date * 1000).toISOString() : "unknown" } };
+  return { source: "telegram", text, ...more, forward: { from, date: f.date ? new Date(f.date * 1000).toISOString() : "unknown" } };
 }
 
 export const UNPAIRED_NOTICE_MS = 10 * 60_000;
@@ -123,7 +142,9 @@ export function makeChat(cfg: ChatConfig, store: Store, kernel: Pick<Kernel, "ow
   const deliver = async (m: ChatMessage): Promise<void> => {
     const route = m.task ? ({ kind: "reply", issueId: m.task } as const) : m.source === "telegram" && !m.forward ? routeOwnerMessage(m.text, m.replyTo ? { chatId: cfg.telegramChatId, messageId: m.replyTo } : undefined, store, await agents()) : ({ kind: "aiden" } as const);
     let task: string | undefined;
-    const body = { sender: "owner", text: m.text, ...(m.voice ? { voice: true as const } : {}), ...(m.forward ? { forward: m.forward } : {}), ...(m.key ? { key: m.key } : {}) };
+    // As the board's chat does: the words, then the files named, and the file itself attached to the task.
+    const text = m.file ? `${m.text ? `${m.text}\n\n` : ""}Attached: \`${m.file.name}\`` : m.text;
+    const body = { sender: "owner", text, ...(m.file ? { file: m.file } : {}), ...(m.voice ? { voice: true as const } : {}), ...(m.forward ? { forward: m.forward } : {}), ...(m.key ? { key: m.key } : {}) };
     if (route.kind === "reply") {
       // The chat's recorded agent takes it back if nobody holds it now (the kernel reassigns only an unassigned chat).
       const issue = await kernel.read(`/api/issues/${encodeURIComponent(route.issueId)}`).catch(() => null);
@@ -168,6 +189,39 @@ export async function pressAnswer(a: AnswerPress, kernel: Pick<Kernel, "claimAns
   return claimed === "ok" ? "sent" : claimed;
 }
 
+export const FILE_MAX = 10 * 1024 * 1024; // what a task can hold (the kernel and the board refuse more); the Bot API itself stops at 20 MB
+/** What the agent can view of an image: tasks-mcp's task_file_read refuses a bigger one, and the model API caps an image near here. */
+export const IMAGE_MAX = 5 * 1024 * 1024;
+export const FILE_TOO_BIG = "That file is over 10 MB, the most a task can hold, so it didn't reach Aiden. Send a smaller one.";
+export const IMAGE_TOO_BIG = "That image is over 5 MB, the most Aiden can view, so it didn't reach Aiden. Send a smaller one.";
+export const IMAGE_FORMAT = "I can't view that image format (Aiden reads JPEG, PNG, GIF and WebP). Send it as a JPEG or PNG.";
+export const FILE_FAILED = "I couldn't download that file from Telegram, so it didn't reach Aiden. Please send it again.";
+const isImage = (type: string) => type.startsWith("image/");
+/** The image types the agent can view (tasks-mcp's task_file_read): anything else is refused rather than delivered unreadable. */
+const VIEWABLE_IMAGE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const viewable = (type: string) => !isImage(type) || VIEWABLE_IMAGE.has(type.toLowerCase());
+/** The size past which this file is refused, with the notice for the owner: an image has the reader's smaller limit. */
+const tooBig = (type: string, size: number) => (isImage(type) && size > IMAGE_MAX ? IMAGE_TOO_BIG : size > FILE_MAX ? FILE_TOO_BIG : null);
+
+/** A photo or document from the owner's chat: its bytes (base64) for the kernel to attach, or the notice to give the owner when it can't be had. */
+export async function downloadFile(token: string, a: NonNullable<ChatMessage["attach"]>): Promise<{ name: string; type: string; data: string } | { notice: string }> {
+  if (!viewable(a.type)) return { notice: IMAGE_FORMAT };
+  const known = tooBig(a.type, a.size ?? 0);
+  if (known) return { notice: known };
+  try {
+    const got = (await (await fetch(`https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(a.fileId)}`, { signal: AbortSignal.timeout(15_000) })).json()) as { ok?: boolean; description?: string; result?: { file_path?: string; file_size?: number } };
+    if (!got.ok || !got.result?.file_path) return { notice: /too big/i.test(got.description ?? "") ? FILE_TOO_BIG : FILE_FAILED };
+    const listed = tooBig(a.type, got.result.file_size ?? 0);
+    if (listed) return { notice: listed };
+    const res = await fetch(`https://api.telegram.org/file/bot${token}/${got.result.file_path}`, { signal: AbortSignal.timeout(60_000) });
+    if (!res.ok) return { notice: FILE_FAILED };
+    const bytes = Buffer.from(await res.arrayBuffer());
+    return bytes.length && !tooBig(a.type, bytes.length) ? { name: a.name, type: a.type, data: bytes.toString("base64") } : { notice: bytes.length ? tooBig(a.type, bytes.length)! : FILE_FAILED };
+  } catch {
+    return { notice: FILE_FAILED };
+  }
+}
+
 /** One poll: getUpdates, then each update handled. `signal` stops it: an aborted getUpdates returns instead of retrying. */
 export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: (m: ChatMessage) => Promise<void>, log: Logger, extras?: TelegramExtras, signal?: AbortSignal): Promise<void> {
   const base = `https://api.telegram.org/bot${cfg.telegramToken}`;
@@ -203,7 +257,13 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
         const quick = stopping ? { text: stopping } : decided ? decided : m && !m.forward && extras ? await extras.command(m.text) : null;
         if (quick) await extras!.reply(quick);
         else if (m && !store.getKv(`msg:${u.update_id}`)) {
-          await deliver({ ...m, key });
+          const { attach, ...words } = m;
+          const got = attach ? await downloadFile(cfg.telegramToken, attach) : undefined;
+          if (got && "notice" in got) {
+            // The owner hears why before the update is let go: a notice that didn't send is retried with it.
+            if ((await extras?.reply({ text: got.notice })) === false) throw new Error("the file notice didn't reach Telegram");
+          }
+          else await deliver({ ...words, key, ...(got ? { file: got } : {}) });
           store.setKv(`msg:${u.update_id}`, "1"); // a retry of this update (its voice note failed) doesn't deliver the caption again
         }
         const voice = extras && voiceFileId(u, cfg.telegramChatId);

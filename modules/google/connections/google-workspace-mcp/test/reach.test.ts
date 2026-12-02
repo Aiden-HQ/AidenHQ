@@ -358,3 +358,10 @@ describe("text summons in the owner's own mail", () => {
     expect(a.events.map((e) => [e.id, e.text])).toEqual([[`${ME}:at1`, "Booked for 8."]]);
   });
 });
+
+describe("gmailLink", () => {
+  it("names the account in the query (an email in the /mail/u/ path is a 400) and falls back to u/0 for a non-email account", () => {
+    expect(gmailLink("19a001", "me@work.com")).toBe("https://mail.google.com/mail/?authuser=me%40work.com#all/19a001");
+    expect(gmailLink("19a001", "default")).toBe("https://mail.google.com/mail/u/0/#all/19a001");
+  });
+});
