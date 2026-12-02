@@ -294,11 +294,11 @@ describe("Gmail writes", () => {
     const g = google({ [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {} });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
 
-    expect(await ws.gmailArchive("t1")).toMatchObject({ thread_id: "t1", archived: true });
+    expect(await ws.gmailArchive("t1", "task-1")).toMatchObject({ thread_id: "t1", archived: true });
     expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1/modify`);
     expect(g.calls.at(-1)!.body).toEqual({ removeLabelIds: ["INBOX"] });
 
-    expect(await ws.gmailTrash("t1")).toMatchObject({ thread_id: "t1", trashed: true });
+    expect(await ws.gmailTrash("t1", "task-2")).toMatchObject({ thread_id: "t1", trashed: true });
     expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1/trash`);
     expect(g.calls.at(-1)!.method).toBe("POST");
   });
@@ -835,6 +835,9 @@ describe("the write tools over MCP", () => {
       const tool = tools.find((t) => t.name === name)!;
       expect(tool).toBeDefined();
       expect(tool.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+      // A repeat key is required: the kernel answers an identical call within ten minutes with the record it already ran, which would skip a second archive after the thread came back to the Inbox.
+      expect((tool.inputSchema.properties as Record<string, unknown>).request_key).toBeDefined();
+      expect((tool.inputSchema.required as string[]).sort()).toEqual(["request_key", "thread_id"]);
     }
     expect(tools.find((t) => t.name === "gmail_label")!.annotations).toMatchObject({ destructiveHint: false });
   });

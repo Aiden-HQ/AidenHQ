@@ -758,14 +758,14 @@ export class Workspace {
     return { thread_id: threadId, added: add, removed: remove };
   }
 
-  /** Takes the whole thread out of the inbox (Gmail's archive): removes INBOX only, leaving unread state and every other label as they are. */
-  async gmailArchive(threadId: string): Promise<{ thread_id: string; archived: true }> {
+  /** Takes the whole thread out of the inbox (Gmail's archive): removes INBOX only, leaving unread state and every other label as they are. `requestKey` is the caller's idempotency token: the kernel keeps a repeat of the same call from re-running, so a later archive of the same thread carries a new one. */
+  async gmailArchive(threadId: string, _requestKey: string): Promise<{ thread_id: string; archived: true }> {
     await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/modify`, {}, { removeLabelIds: ["INBOX"] });
     return { thread_id: threadId, archived: true };
   }
 
-  /** Moves the whole thread to Gmail's Trash (recoverable for 30 days); never a permanent delete. */
-  async gmailTrash(threadId: string): Promise<{ thread_id: string; trashed: true }> {
+  /** Moves the whole thread to Gmail's Trash (recoverable for 30 days); never a permanent delete. `requestKey`: the caller's idempotency token, as gmailArchive's. */
+  async gmailTrash(threadId: string, _requestKey: string): Promise<{ thread_id: string; trashed: true }> {
     await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/trash`, {}, {});
     return { thread_id: threadId, trashed: true };
   }

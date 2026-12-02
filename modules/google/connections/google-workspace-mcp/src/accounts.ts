@@ -607,12 +607,12 @@ export class MultiWorkspace {
     return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailLabel(threadId, add, remove));
   }
 
-  gmailArchive(threadId: string, account?: string) {
-    return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailArchive(threadId));
+  gmailArchive(threadId: string, requestKey: string, account?: string) {
+    return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailArchive(threadId, requestKey));
   }
 
-  gmailTrash(threadId: string, account?: string) {
-    return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailTrash(threadId));
+  gmailTrash(threadId: string, requestKey: string, account?: string) {
+    return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailTrash(threadId, requestKey));
   }
 
   async gmailThread(id: string, maxChars?: number, account?: string) {

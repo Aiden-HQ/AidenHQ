@@ -60,7 +60,7 @@ agents:
   assistant:
     name: Rhea
     title: Long research and drafts, your task replies and recurring reports.
-    description: Long research and document drafts from the company's sources and the web, the owner's replies on their own board tasks, recurring reports, and the owner's asked-for calendar changes and emails (create, move or cancel events, answer invites, draft or send email as the owner).
+    description: Long research and document drafts from the company's sources and the web, the owner's replies on their own board tasks, recurring reports, and the owner's asked-for calendar changes and emails (create, move or cancel events, answer invites, draft or send email as the owner, archive or trash a thread).
     reports_to: chief-of-staff
     teammate:
       job: Researcher
