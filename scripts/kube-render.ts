@@ -149,5 +149,5 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
 // `node scripts/kube-render.ts <compose.modules.yaml>`: the objects as JSON (for a look; hosted-apply renders in process).
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   const j = (k: string) => JSON.parse(process.env[k] || "{}");
-  console.log(JSON.stringify(render(YAML.parse(readFileSync(process.argv[2]!, "utf8")), { ns: process.env.AIDENHQ_NAMESPACE ?? "aidenhq", instance: process.env.AIDENHQ_INSTANCE ?? "aidenhq", images: j("AIDENHQ_IMAGES"), labels: j("AIDENHQ_KUBE_LABELS"), claim: "data", secrets: { static: "static", staticKeys: [], runtime: "runtime" }, stateModules: JSON.parse(process.env.AIDENHQ_STATE_MODULES || "[]") }), null, 1));
+  console.log(JSON.stringify(render(YAML.parse(readFileSync(process.argv[2]!, "utf8")), { ns: process.env.AIDENHQ_NAMESPACE ?? "aidenhq", instance: process.env.AIDENHQ_INSTANCE ?? "aidenhq", images: j("AIDENHQ_IMAGES"), labels: j("AIDENHQ_KUBE_LABELS"), claim: "data", secrets: { static: "static", staticKeys: [], runtime: "runtime" }, stateModules: JSON.parse(process.env.AIDENHQ_STATE_MODULES ?? readFileSync(new URL("../deploy/helm/aidenhq/state-modules.json", import.meta.url), "utf8")) }), null, 1));
 }
