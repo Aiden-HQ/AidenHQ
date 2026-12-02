@@ -95,7 +95,7 @@ if (fixturesDir) {
 // warehouse password file is there, and in fixture mode.
 const sources = SourceStore.fromEnv("docs");
 if (sources && !fixturesDir) {
-  startSync(sources, () => (multi ? { changedFiles: (since, page) => multi!.changedFiles(since, page), readFile: (id, max) => multi!.readFile(id, max, undefined, undefined, multi!.primary) } : undefined), log);
+  startSync(sources, () => (multi ? { modifiedSince: (since, page) => multi!.modifiedSince(since, page), startPageToken: () => multi!.startPageToken(), changes: (token) => multi!.changes(token), readFile: (id, max) => multi!.readFile(id, max, undefined, undefined, multi!.primary) } : undefined), log);
 } else log.warn("warehouse not configured; src_docs is off");
 
 // Re-consent from the board, with its own token: the board can start a sign-in and read

@@ -1,5 +1,6 @@
 import { expect, it } from "bun:test";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
+import type { Logger } from "pino";
 import { gatewaySummarise, syncDrive } from "../src/sources.js";
 
 // The writer side against a fake store (the SQL is the shared source-store's): what lands, with which baseline flag.
@@ -22,24 +23,50 @@ const file = (id: string, modifiedTime: string) => ({
   driveId: "drv1", owners: [{ displayName: "Ann", emailAddress: "Ann@X.com" }],
 });
 
-it("src_docs: a pass that hits the file cap resumes the same query at its page token, so one shared timestamp never loops", async () => {
-  const { store, scopes } = fakeStore();
-  const pages: [string, string | undefined][] = [];
-  const same = "2026-11-09T10:00:00.000Z";
+const noChanges = { modifiedSince: async () => ({ files: [] }), startPageToken: async () => "t0", changes: async () => ({ changes: [], newStartPageToken: "t0" }), readFile: async () => ({ text: "", truncated: false }) };
+
+it("src_docs: a file changed with an old modifiedTime (newly shared) is written from the Changes feed, and the token advances only after the writes", async () => {
+  const { store, writes, scopes } = fakeStore();
+  const asked: string[] = [];
   const drive = {
-    changedFiles: async (since: string, page?: string) => {
-      pages.push([since, page]);
-      const n = Number(page ?? 0);
-      return { files: Array.from({ length: 250 }, (_, i) => file(`d${n}-${i}`, same)), nextPageToken: n < 2 ? String(n + 1) : undefined };
+    ...noChanges,
+    modifiedSince: async () => ({ files: [file("a", "2026-11-10T00:00:00.000Z")] }),
+    startPageToken: async () => "t1",
+    changes: async (token: string) => {
+      asked.push(token);
+      return token === "t1"
+        ? { changes: [{ fileId: "late", file: file("late", "2025-01-01T00:00:00.000Z") }, { fileId: "gone", removed: true }], nextPageToken: "p2" }
+        : { changes: [{ fileId: "trashed", file: { ...file("trashed", "2026-11-10T00:00:00.000Z"), trashed: true } }], newStartPageToken: "t2" };
     },
-    readFile: async () => ({ text: "", truncated: false }),
   };
-  const now = Date.parse("2026-11-11T00:00:00Z");
-  await syncDrive(store, drive, now);
-  expect(scopes.get("drive")).toEqual({ baselined: false, cursor: `2026-10-12T00:00:00.000Z#2#${same}` });
-  await syncDrive(store, drive, now);
-  expect(pages.at(-1)).toEqual(["2026-10-12T00:00:00.000Z", "2"]);
-  expect(scopes.get("drive")).toEqual({ baselined: true, cursor: same });
+  await syncDrive(store, drive, undefined, Date.parse("2026-11-11T00:00:00Z"));
+  expect(asked).toEqual(["t1", "p2"]); // the start token was taken before the baseline listing
+  expect(writes.map((w) => [w.row.doc_id, w.row.trashed])).toEqual([["a", false], ["late", false], ["trashed", true]]);
+  expect(scopes.get("drive")).toEqual({ baselined: true, cursor: "t2" });
+});
+
+it("src_docs: a token Drive rejects re-baselines loudly instead of restarting from a timestamp; other failures keep the token", async () => {
+  const { store, writes, scopes } = fakeStore();
+  await store.saveScope("drive", "old", true);
+  const warned: unknown[] = [];
+  const log = { warn: (...a: unknown[]) => warned.push(a) } as unknown as Logger;
+  let listed = 0;
+  const drive = {
+    ...noChanges,
+    modifiedSince: async () => (listed++, { files: [file("a", "2026-11-10T00:00:00.000Z")] }),
+    startPageToken: async () => "fresh",
+    changes: async (token: string) => {
+      if (token === "old") throw new Error("Google API 400: Invalid Value");
+      return { changes: [], newStartPageToken: "t3" };
+    },
+  };
+  await syncDrive(store, drive, log);
+  expect(warned.length).toBe(1);
+  expect(listed).toBe(1);
+  expect(writes.map((w) => w.baseline)).toEqual([false]); // already baselined: a re-baseline logs changes
+  expect(scopes.get("drive")!.cursor).toBe("t3");
+  await expect(syncDrive(store, { ...drive, changes: async () => { throw new Error("Google API 503"); } }, log)).rejects.toThrow(/503/);
+  expect(scopes.get("drive")!.cursor).toBe("t3");
 });
 
 it("summary uses role:default over responses", async () => {
@@ -62,7 +89,7 @@ it("src_docs: a model 400 naming a shared request field is retried, not stamped 
   const { ModelError } = await import("@aidenhq/sdk/responses");
   const due = [{ doc_id: "1", title: "Shared", revision: "5" }, { doc_id: "2", title: "Ours", revision: "6" }, { doc_id: "3", title: "Fine", revision: "7" }];
   const { store, writes } = fakeStore(due);
-  const drive = { changedFiles: async () => ({ files: [] }), readFile: async () => ({ text: "text", truncated: false }) };
+  const drive = { ...noChanges, readFile: async () => ({ text: "text", truncated: false }) };
   const summarise = async (title: string) => {
     if (title === "Shared") throw new ModelError("other", 400, "reasoning.effort not supported", "reasoning.effort");
     if (title === "Ours") throw new ModelError("other", 413, "input too large", "input");
@@ -77,7 +104,7 @@ it("src_docs: the summaries pass stops at its deadline and leaves the rest due",
   const { summariseDocs } = await import("../src/sources.js");
   const due = [{ doc_id: "1", title: "A", revision: "1" }, { doc_id: "2", title: "B", revision: "1" }];
   const { store, writes } = fakeStore(due);
-  const drive = { changedFiles: async () => ({ files: [] }), readFile: async () => ({ text: "t", truncated: false }) };
+  const drive = { ...noChanges, readFile: async () => ({ text: "t", truncated: false }) };
   await expect(summariseDocs(store, drive, async () => "Summary.", "m1", Date.now() - 1)).rejects.toThrow(/deadline/);
   expect(writes).toEqual([]); // nothing read, nothing stamped: both rows stay due
 });

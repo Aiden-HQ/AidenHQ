@@ -1,17 +1,17 @@
 // src_docs writer (shared sources, docs/design/sources.md), inside google-workspace-mcp on the primary account's sign-in. Long documents: metadata, a cheap summary and the link;
 // agents read the full text live (drive_read_file, docs_read) and Glean holds it for search. Every 15 minutes, two passes with their own ingest_run:
-//   drive      code only: files modified since the cursor, oldest first, at most MAX_FILES a pass (the cap delays, never skips); the first pass, the last BASELINE_DAYS days, is the baseline.
+//   drive      code only: the Drive Changes feed from the saved page token (files.list is eventually consistent and never lists a file shared late or uploaded with an old modifiedTime, so no timestamp
+//              cursor); the first pass, files modified in the last BASELINE_DAYS days, is the baseline (the feed's start token is taken before it, so nothing between is missed).
 //   summaries  the default model (through the gateway) summarises Docs and Slides changed since their last summary, once quiet for QUIET_HOURS, at most MAX_SUMMARIES a pass; each summary records
 //              the revision, model and prompt version it was made from. A model failure never fails the drive pass.
 // The doc text is untrusted: the summariser gets it fenced as data, with no tools.
 import type { Logger } from "pino";
 import { ModelError, respond } from "@aidenhq/sdk/responses";
 import { readFileSync } from "node:fs";
-import type { DriveFile } from "./workspace.js";
+import type { DriveChange, DriveFile } from "./workspace.js";
 import { capText, type SourceStore, tableDdl, type Table } from "@aidenhq/sdk/source-store";
 
 const BASELINE_DAYS = 30;
-const MAX_FILES = 500;
 const QUIET_HOURS = 3;
 const MAX_SUMMARIES = 20;
 const MODEL_INPUT_CHARS = 60_000;
@@ -55,7 +55,9 @@ COMMENT ON VIEW src_docs.changes IS 'Document changes after the baseline: entity
 GRANT SELECT ON src_docs.docs, src_docs.changes TO agents_open;`;
 
 export interface Drive {
-  changedFiles(since: string, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string }>;
+  modifiedSince(since: string, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string }>;
+  startPageToken(): Promise<string>;
+  changes(pageToken: string): Promise<{ changes: DriveChange[]; nextPageToken?: string; newStartPageToken?: string }>;
   readFile(id: string, maxChars?: number): Promise<{ text: string; truncated: boolean }>;
 }
 export type Summarise = (title: string, text: string) => Promise<string>;
@@ -71,33 +73,53 @@ function docRow(f: DriveFile) {
   };
 }
 
-export async function syncDrive(store: SourceStore, drive: Drive, now = Date.now()): Promise<number> {
+const FOLDER = "application/vnd.google-apps.folder";
+
+/**
+ * The cursor is the Changes feed's page token, saved only after the pass's rows are written. No token (first pass), or one Drive rejects as invalid or expired (400/404): re-baseline from the last BASELINE_DAYS days, logged.
+ * A removed change carries no file and is skipped: like before, only trashed files (kept as rows with trashed = true) are tombstones.
+ */
+export async function syncDrive(store: SourceStore, drive: Drive, log?: Logger, now = Date.now()): Promise<number> {
   await store.migrate(DDL);
   const st = await store.scope("drive");
   const baseline = !st.baselined;
-  // A pass that hit the cap saves "<since>#<page token>#<newest seen>": the next one resumes that exact query, so any number of files with one timestamp still gets through.
-  let [since, resume, newest] = (st.cursor ?? new Date(now - BASELINE_DAYS * DAY).toISOString()).split("#") as [string, string | undefined, string | undefined];
-  let cursor = newest ?? since;
   let written = 0;
-  let seen = 0;
-  let page = resume;
-  do {
-    // Drive answers 400 to an expired page token: the query restarts from the newest timestamp seen (rows already written are no-ops). Any other failure keeps the token and retries next pass.
-    const r = await drive.changedFiles(since, page).catch((err) => {
-      if (!resume || page !== resume || !/^Google API 400\b/.test(String(err?.message ?? err))) throw err;
-      page = undefined;
-      since = cursor;
-      return drive.changedFiles(since);
-    });
-    for (const f of r.files) {
-      if ((await store.upsert(DOC, docRow(f), { baseline })) !== "same") written++;
-      if (f.modifiedTime && f.modifiedTime > cursor) cursor = f.modifiedTime;
-      seen++;
+  const write = async (f: DriveFile) => {
+    if (f.mimeType !== FOLDER && (await store.upsert(DOC, docRow(f), { baseline })) !== "same") written++;
+  };
+  const rebaseline = async (): Promise<string> => {
+    const token = await drive.startPageToken();
+    let page: string | undefined;
+    do {
+      const r = await drive.modifiedSince(new Date(now - BASELINE_DAYS * DAY).toISOString(), page);
+      for (const f of r.files) await write(f);
+      page = r.nextPageToken;
+    } while (page);
+    return token;
+  };
+  let token = st.cursor ?? (await rebaseline());
+  for (;;) {
+    let next: string | undefined;
+    try {
+      let page: string | undefined = token;
+      do {
+        const r = await drive.changes(page);
+        for (const c of r.changes) if (c.file) await write(c.file);
+        next = r.newStartPageToken;
+        page = r.nextPageToken;
+      } while (page);
+    } catch (err) {
+      if (st.cursor && token === st.cursor && /^Google API (400|404)\b/.test(String((err as Error)?.message ?? err))) {
+        log?.warn({ err: String(err).slice(0, 300) }, "src_docs drive: the changes page token was rejected, re-baselining");
+        token = await rebaseline();
+        st.cursor = null;
+        continue;
+      }
+      throw err;
     }
-    page = r.nextPageToken;
-  } while (page && seen < MAX_FILES);
-  await store.saveScope("drive", page ? `${since}#${page}#${cursor}` : cursor, !page);
-  return written;
+    await store.saveScope("drive", next ?? token, true);
+    return written;
+  }
 }
 
 /** Errors no retry fixes: Drive says 403 (not a rate or quota limit), 404 or 410, or the file type can't be read. Anything else (5xx, timeouts, limits) is retried. */
@@ -193,7 +215,7 @@ export function startSync(store: SourceStore, drive: () => Drive | undefined, lo
     const d = drive();
     if (d) {
       try {
-        const rows = await store.run("docs", "drive", () => syncDrive(store, d));
+        const rows = await store.run("docs", "drive", () => syncDrive(store, d, log));
         log.info({ rows }, "src_docs drive sync done");
         if (summarise) { const model = await defaultModel(key); log.info({ summaries: await store.run("docs", "summaries", () => summariseDocs(store, d, summarise, model)) }, "src_docs summaries done"); }
       } catch (err) {

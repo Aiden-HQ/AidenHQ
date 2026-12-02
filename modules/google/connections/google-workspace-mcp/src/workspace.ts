@@ -450,19 +450,36 @@ export class Workspace {
     }
   }
 
-  /** One page of files modified at or after `since`, oldest first (src_docs' sync: a cap only delays, never skips). Folders excluded. */
-  async changedFiles(since: string, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string }> {
+  /** One page of files modified at or after `since` (src_docs' baseline listing; later passes follow the Changes feed). Folders excluded. */
+  async modifiedSince(since: string, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string }> {
     const res = await this.g.get<{ files?: DriveFile[]; nextPageToken?: string }>(`${DRIVE}/files`, {
       q: `modifiedTime >= '${new Date(since).toISOString()}' and mimeType != 'application/vnd.google-apps.folder'`,
       pageSize: 100,
-      orderBy: "modifiedTime",
       pageToken,
-      fields: "nextPageToken,files(id,name,mimeType,modifiedTime,createdTime,version,webViewLink,driveId,parents,trashed,owners(displayName,emailAddress),lastModifyingUser(displayName,emailAddress))",
+      fields: `nextPageToken,files(${SYNC_FILE_FIELDS})`,
       supportsAllDrives: true,
       includeItemsFromAllDrives: true,
       corpora: "allDrives",
     });
     return { files: res.files ?? [], ...(res.nextPageToken ? { nextPageToken: res.nextPageToken } : {}) };
+  }
+
+  /** The Changes feed's position now: taken before a baseline listing, so everything after it is replayed by `changes`. */
+  async startPageToken(): Promise<string> {
+    return (await this.g.get<{ startPageToken: string }>(`${DRIVE}/changes/startPageToken`, { supportsAllDrives: true })).startPageToken;
+  }
+
+  /** One page of Drive changes from a token (the user's corpus and the shared drives they can see). The last page carries `newStartPageToken`, the token for next time. */
+  async changes(pageToken: string): Promise<{ changes: DriveChange[]; nextPageToken?: string; newStartPageToken?: string }> {
+    const res = await this.g.get<{ changes?: DriveChange[]; nextPageToken?: string; newStartPageToken?: string }>(`${DRIVE}/changes`, {
+      pageToken,
+      pageSize: 100,
+      includeRemoved: true,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
+      fields: `nextPageToken,newStartPageToken,changes(fileId,removed,file(${SYNC_FILE_FIELDS}))`,
+    });
+    return { changes: res.changes ?? [], ...(res.nextPageToken ? { nextPageToken: res.nextPageToken } : {}), ...(res.newStartPageToken ? { newStartPageToken: res.newStartPageToken } : {}) };
   }
 
   async recentFiles(since: string, max = 50, pageToken?: string): Promise<DriveFile[] & { nextPageToken?: string }> {
@@ -1152,6 +1169,15 @@ export interface DriveFile {
   trashed?: boolean;
   lastModifyingUser?: { displayName?: string; emailAddress?: string };
 }
+
+export interface DriveChange {
+  fileId: string;
+  removed?: boolean;
+  /** Absent for a removed file and for a shared-drive change. */
+  file?: DriveFile;
+}
+
+const SYNC_FILE_FIELDS = "id,name,mimeType,modifiedTime,createdTime,version,webViewLink,driveId,parents,trashed,owners(displayName,emailAddress),lastModifyingUser(displayName,emailAddress)";
 
 function escapeQ(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
