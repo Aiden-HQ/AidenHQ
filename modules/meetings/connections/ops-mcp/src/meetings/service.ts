@@ -56,6 +56,7 @@ interface MeetingRow {
   canonical_note_hash: string | null;
   extraction_hash: string | null;
   extraction_json: string | null;
+  extraction_at: string | null;
   html_link: string | null;
   created_at: string;
   updated_at: string;
@@ -72,6 +73,8 @@ interface ReconcileJob {
   extra_note?: string;
   targets: string[];
   warehouse_tombstone: { meeting: MeetingRow; note: string | null } | null;
+  /** The discarded row's own rendered entry, used to prove a duplicate Meeting Log block is generated text. */
+  generated_entry?: string | null;
 }
 
 interface PublishResult {
@@ -841,9 +844,10 @@ export class MeetingService {
     // recreated database) the extraction is already stored while no note carries it: a later retry
     // that lands on an existing note must still report the unapplied summary, not mark it processed.
     const summaryApplied = meeting.canonical_note_hash !== null;
+    const storedAt = nowIso();
     this.db
-      .prepare("UPDATE meetings SET extraction_json = ?, extraction_hash = ?, updated_at = ? WHERE id = ?")
-      .run(JSON.stringify(extraction), extractionHash, nowIso(), meeting.id);
+      .prepare("UPDATE meetings SET extraction_json = ?, extraction_hash = ?, extraction_at = ?, updated_at = ? WHERE id = ?")
+      .run(JSON.stringify(extraction), extractionHash, storedAt, storedAt, meeting.id);
     meeting = this.meeting(meeting.id);
 
     const runId = this.startRun("meeting_publish", [s.id]);
@@ -1008,7 +1012,10 @@ export class MeetingService {
         topics: x.topics.map(fix),
       };
       const json = JSON.stringify(next);
-      if (json !== JSON.stringify(x)) this.db.prepare("UPDATE meetings SET extraction_json = ?, updated_at = ? WHERE id = ?").run(json, nowIso(), meeting.id);
+      if (json !== JSON.stringify(x)) {
+        const ts = nowIso();
+        this.db.prepare("UPDATE meetings SET extraction_json = ?, extraction_at = ?, updated_at = ? WHERE id = ?").run(json, ts, ts, meeting.id);
+      }
     }
     if (!changed.length) throw new UserFacingError(`"${find}" was not found in the notes AidenHQ wrote for this meeting`, "not_found");
     this.log.info({ tool: "meeting_note_correct", event_id: meeting.calendar_event_id, notes: changed.map((c) => c.path) }, "meeting notes corrected");
@@ -1063,9 +1070,12 @@ export class MeetingService {
       }
       const existing = this.vault.read(path);
       const owner = this.meetingByCanonicalPath(path, meeting.id);
-      // Two meetings a person deliberately kept apart (one chosen event each) must not share a note:
-      // never adopt the other's. Otherwise the path is this document's own note to take over.
-      const keptSeparate = owner && this.hasUserResolution(owner.id);
+      // Two meetings a person deliberately kept apart (one chosen event each) must not share a note,
+      // and neither must two rows consolidation deliberately left apart: a note owner that also links
+      // another Drive document has a meeting of its own, not this document's second row. An owner that
+      // links only this document is the duplicate consolidation folds, so its note is this one's.
+      const keptSeparate =
+        owner && (this.hasUserResolution(owner.id) || (s.source_type === "google_drive" && this.linksAnotherDriveDocument(owner.id, s.external_id)));
       if (existing.content.includes(meetingMarker(meeting.calendar_event_id)) && !keptSeparate) {
         // Adopt as last written by us, not as it is now: a note differing from the owning meeting's
         // stored hash is the owner's edit. With no stored hash (the database was recreated) a note that
@@ -1074,7 +1084,9 @@ export class MeetingService {
         return this.writeCanonical(this.meeting(meeting.id), x, s);
       }
       // Backstop for meetings created before the Drive-document dedupe: a note that lists this document
-      // under `sources:` is this document's note, so adopt it rather than writing a `(2)` copy.
+      // under `sources:` is this document's note, so adopt it rather than writing a `(2)` copy — but only
+      // when no other live meeting still points at it. A note another meeting owns is that meeting's:
+      // adopting it would leave both rows writing one file and this meeting's summary nowhere.
       if (!keptSeparate && s.source_type === "google_drive" && this.noteDriveSourceIds(existing.content).includes(s.external_id)) {
         this.adoptNote(meeting.id, path, existing.content === content ? existing.version : null);
         return this.writeCanonical(this.meeting(meeting.id), x, s);
@@ -1254,6 +1266,18 @@ export class MeetingService {
     );
   }
 
+  /** Whether this meeting links a Drive document other than the one given (so it has a meeting of its own). */
+  private linksAnotherDriveDocument(meetingId: string, documentId: string): boolean {
+    return (
+      this.db
+        .prepare(
+          `SELECT 1 FROM sources src JOIN meeting_sources ms ON ms.source_id = src.id
+           WHERE ms.meeting_id = ? AND src.source_type = 'google_drive' AND src.external_id != ? LIMIT 1`,
+        )
+        .get(meetingId, documentId) !== undefined
+    );
+  }
+
   /** Whether this meeting links at least one Drive document and every one of them is the document given. */
   private linksOnlyThisDriveDocument(meetingId: string, documentId: string): boolean {
     const ids = this.db
@@ -1274,22 +1298,26 @@ export class MeetingService {
     const other = duplicate;
     const finalPath = survivor.canonical_note_path ?? duplicate.canonical_note_path;
     // Keep the most recently stored extraction: a newer revision may hold a summary the older row's
-    // copy does not, and deleting the row would delete its only copy.
-    const latest = [survivor, duplicate].filter((m) => m.extraction_json).sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0] ?? survivor;
+    // copy does not, and deleting the row would delete its only copy. `updated_at` moves on any touch
+    // (a link, a note adoption), so compare when the extraction itself was stored.
+    const storedAt = (m: MeetingRow) => m.extraction_at ?? m.updated_at;
+    const latest = [survivor, duplicate].filter((m) => m.extraction_json).sort((a, b) => storedAt(b).localeCompare(storedAt(a)))[0] ?? survivor;
     const noteOwner = survivor.canonical_note_path ? survivor : duplicate;
     const extraNote = finalPath && duplicate.canonical_note_path && duplicate.canonical_note_path !== finalPath ? duplicate.canonical_note_path : undefined;
     const targets = this.db.prepare("SELECT obsidian_path FROM meeting_targets WHERE meeting_id = ?").all(other.id) as { obsidian_path: string }[];
     // If the discarded row ever reached the warehouse (the sync's own filter), its row must be
     // tombstoned even when no separate file exists. Its last text is kept in the tombstone.
+    // The old note is optional: if the owner narrowed the read roots after it was written, it is
+    // unreadable now, and that must not stop the fold. The warehouse tombstone keeps its last text.
     const tombstone =
       other.canonical_note_path || other.extraction_json
-        ? {
-            meeting: other,
-            note: other.canonical_note_path && this.vault.available() && this.vault.exists(other.canonical_note_path) ? this.vault.read(other.canonical_note_path).content : null,
-          }
+        ? { meeting: other, note: other.canonical_note_path ? this.readNoteQuietly(other.canonical_note_path) : null }
         : null;
     tx(this.db, () => {
       this.mergeMeeting(this.meeting(survivor.id), this.meeting(other.id), noteOwner, latest, finalPath);
+      // Queue the warehouse deletion in the same transaction that removes the row: a vault edit that
+      // keeps failing must not leave the deleted meeting live in the warehouse.
+      this.queueTombstone(tombstone);
       this.queueReconcile({
         survivor: survivor.id,
         old_event_id: other.calendar_event_id,
@@ -1298,6 +1326,7 @@ export class MeetingService {
         extra_note: extraNote,
         targets: targets.map((t) => t.obsidian_path),
         warehouse_tombstone: tombstone,
+        generated_entry: this.renderedEntry(other, finalPath, [survivor]),
       });
     });
     // Inside a match transaction the rows are as they will be; the reconcile waits for the commit.
@@ -1322,8 +1351,8 @@ export class MeetingService {
     }
     if (latest.id !== into.id && latest.extraction_json && latest.extraction_hash !== into.extraction_hash) {
       this.db
-        .prepare("UPDATE meetings SET extraction_json = ?, extraction_hash = ?, updated_at = ? WHERE id = ?")
-        .run(latest.extraction_json, latest.extraction_hash, ts, into.id);
+        .prepare("UPDATE meetings SET extraction_json = ?, extraction_hash = ?, extraction_at = ?, updated_at = ? WHERE id = ?")
+        .run(latest.extraction_json, latest.extraction_hash, latest.extraction_at ?? ts, ts, into.id);
     }
     this.db.prepare("DELETE FROM meeting_sources WHERE meeting_id = ?").run(duplicate.id);
     this.db.prepare("DELETE FROM meeting_targets WHERE meeting_id = ?").run(duplicate.id);
@@ -1357,6 +1386,9 @@ export class MeetingService {
    */
   private reconcileMerge(job: ReconcileJob): void {
     if (!this.vault.available()) throw new Error("vault unavailable");
+    // Also queued when the row was deleted (so a vault failure cannot lose it); idempotent by name, and
+    // still here so a job queued before that change finishes its tombstone.
+    this.queueTombstone(job.warehouse_tombstone);
     const survivor = this.meeting(job.survivor);
     const oldMarker = meetingMarker(job.old_event_id);
     const newMarker = meetingMarker(survivor.calendar_event_id);
@@ -1369,7 +1401,7 @@ export class MeetingService {
         // as one of two entries for the same document, and only the earlier one stays.
         let next = content.split(oldMarker).join(newMarker);
         if (from && to && from !== to) next = next.split(`[[${wikiTarget(from)}]]`).join(`[[${wikiTarget(to)}]]`);
-        return removeDuplicateEntries(next, newMarker, to);
+        return removeDuplicateEntries(next, newMarker, to, job.generated_entry ? [job.generated_entry] : []);
       });
       if (written && path === to) {
         // The canonical note itself was relabelled: its hash is AidenHQ's again.
@@ -1382,8 +1414,33 @@ export class MeetingService {
         content.includes("no longer updated by AidenHQ") ? content : `${content.trimEnd()}\n\n> [!note] This note repeats the same Drive document as ${pointer}; it is no longer updated by AidenHQ.\n`,
       );
     }
-    // The discarded row is gone from SQLite: tombstone whatever the warehouse still holds for it.
-    this.queueTombstone(job.warehouse_tombstone);
+  }
+
+  /** A note's text, or null when it cannot be read (outside the read roots, too large, gone). */
+  private readNoteQuietly(path: string): string | null {
+    try {
+      return this.vault.available() && this.vault.exists(path) ? this.vault.read(path).content : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The Meeting Log entry a publish of this row wrote, rendered from the first extraction among `sources`
+   * it has. A duplicate that published before the fold is the same Drive document, so the survivor's
+   * extraction (or a later revision's) may be the text it wrote when its own copy is gone.
+   */
+  private renderedEntry(m: MeetingRow, canonicalPath: string | null, sources: MeetingRow[] = [m]): string | null {
+    if (!canonicalPath) return null;
+    for (const row of [m, ...sources]) {
+      if (!row.extraction_json) continue;
+      try {
+        return renderMeetingLogEntry(this.meetingInfo(m), JSON.parse(row.extraction_json) as Extraction, canonicalPath);
+      } catch {
+        continue;
+      }
+    }
+    return null;
   }
 
   /** Queues the warehouse row of a merged-away meeting to be marked deleted, keeping its last text. */
@@ -1496,12 +1553,14 @@ export class MeetingService {
 
 /**
  * Removes a second Meeting Log entry for the same document: when `marker` heads two `###` entries, the
- * later one (the duplicate a merged meeting appended) is dropped. One entry is left untouched.
+ * later one (the duplicate a merged meeting appended) is dropped. One entry is left untouched, and a
+ * block is only dropped when its text is exactly what a publish rendered (`generated`): an entry the
+ * owner added to — a follow-up under it — is generated text plus theirs, and stays.
  */
-export function removeDuplicateEntries(content: string, marker: string, canonicalPath: string | null): string {
+export function removeDuplicateEntries(content: string, marker: string, canonicalPath: string | null, generated: string[] = []): string {
   const lines = content.split("\n");
   const starts = lines.map((l, i) => (l.startsWith("### ") ? i : -1)).filter((i) => i >= 0);
-  const seen: { start: number; end: number }[] = [];
+  const seen: { start: number; end: number; block: string }[] = [];
   for (let k = 0; k < starts.length; k++) {
     const start = starts[k]!;
     // The entry ends at the next `###` entry or at the next `##`/`#` section (e.g. `## Links`), so a
@@ -1516,11 +1575,25 @@ export function removeDuplicateEntries(content: string, marker: string, canonica
     const block = lines.slice(start, end).join("\n");
     if (!block.includes(marker)) continue;
     if (canonicalPath && !block.includes(`[[${wikiTarget(canonicalPath)}]]`) && !block.includes(wikiTarget(canonicalPath))) continue;
-    seen.push({ start, end });
+    seen.push({ start, end, block });
     if (seen.length === 2) break;
   }
   if (seen.length < 2) return content;
   const drop = seen[1]!;
+  // The marker differs between the two rows until the relabel above, and reconcile rewrites the
+  // duplicate's link to the survivor's path: neither is an owner edit. The attendees line is the
+  // calendar event's, which the duplicate row does not keep, so it cannot be reconstructed. Everything
+  // else must match the entry a publish rendered, or the block carries text the owner added and is kept.
+  const normal = (t: string) =>
+    t
+      .replace(/<!-- paperclip-meeting:[^>]*-->/g, "")
+      .replace(/\[\[[^\]]*\]\]/g, "")
+      .split("\n")
+      .filter((l) => !l.startsWith("**Attendees:**"))
+      .join("\n")
+      .trim();
+  const same = (a: string, b: string) => normal(a) === normal(b);
+  if (!generated.some((g) => same(drop.block, g))) return content;
   // Trim the blank lines that separated the dropped entry from the next one.
   let from = drop.start;
   while (from > 0 && lines[from - 1]!.trim() === "") from--;

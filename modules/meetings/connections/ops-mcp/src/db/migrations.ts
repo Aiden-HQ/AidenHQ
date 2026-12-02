@@ -128,4 +128,13 @@ CREATE TABLE drive_registrations (
 );
 `,
   },
+  {
+    // When the row's extraction was last stored. `updated_at` moves on any touch (a link, a note
+    // adoption), so folding two rows for one document needs the extraction's own time. Nullable, so
+    // existing tables upgrade in place; a null timestamp falls back to `updated_at`.
+    version: 3,
+    sql: `
+ALTER TABLE meetings ADD COLUMN extraction_at TEXT;
+`,
+  },
 ];

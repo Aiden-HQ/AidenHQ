@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
+import { renderMeetingLogEntry } from "../src/render/notes.js";
+import { sha256 } from "../src/util/ids.js";
 import { event, EXTRACTION, makeEnv, people } from "./helpers.js";
 
 const TITLE = "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini";
@@ -268,13 +270,19 @@ describe("one Drive document, one meeting", () => {
     const v1row = env.app.db.prepare("SELECT id FROM sources WHERE external_id = 'drive_2480'").get() as { id: string };
     const v2 = { source_id: v1row.id };
     env.app.db
-      .prepare("INSERT INTO meetings (id, calendar_provider, calendar_event_id, title, start_at, end_at, timezone, attendees_json, match_status, canonical_note_path, created_at, updated_at) VALUES ('mtg_ab', 'google', 'evt_ab', 'Product Weekly', '2026-12-01T13:00:00.000Z', '2026-12-01T13:30:00.000Z', 'Europe/Madrid', '[]', 'matched', 'Meetings/2026/12/2026-12-01 1400 - Product Weekly (2).md', ?, ?)")
-      .run(new Date().toISOString(), new Date().toISOString());
+      .prepare("INSERT INTO meetings (id, calendar_provider, calendar_event_id, title, start_at, end_at, timezone, attendees_json, match_status, canonical_note_path, extraction_json, extraction_hash, created_at, updated_at) VALUES ('mtg_ab', 'google', 'evt_ab', 'Product Weekly', '2026-12-01T13:00:00.000Z', '2026-12-01T13:30:00.000Z', 'Europe/Madrid', '[]', 'matched', 'Meetings/2026/12/2026-12-01 1400 - Product Weekly (2).md', ?, ?, ?, ?)")
+      .run(JSON.stringify(EXTRACTION), sha256(JSON.stringify(EXTRACTION)), new Date().toISOString(), new Date().toISOString());
     env.app.db.prepare("INSERT INTO meeting_sources (meeting_id, source_id, linked_at, link_method) VALUES ('mtg_ab', ?, ?, 'auto')").run(v2.source_id, new Date().toISOString());
     env.app.db.prepare("UPDATE match_decisions SET chosen_event_id = 'evt_ab' WHERE source_id = ?").run(v2.source_id);
     env.app.db.prepare("INSERT INTO meeting_targets (meeting_id, obsidian_path, routing_method, routing_confidence, write_status, written_at) VALUES ('mtg_ab', 'Projects/Product.md', 'rule', 1, 'written', ?)").run(new Date().toISOString());
     const project = join(env.vault, "Projects", "Product.md");
-    writeFileSync(project, `${readFileSync(project, "utf8")}\n### 2026-12-01 — Product Weekly\n<!-- paperclip-meeting:evt_ab -->\n\n**Summary:** old\n\n[[Meetings/2026/12/2026-12-01 1400 - Product Weekly (2)]]\n`);
+    // The duplicate's Meeting Log entry, as the old path rendered it for its own event and `(2)` note.
+    const duplicateEntry = renderMeetingLogEntry(
+      { calendar_event_id: "evt_ab", title: "Product Weekly", start_at: "2026-12-01T13:00:00.000Z", end_at: "2026-12-01T13:30:00.000Z", timezone: "Europe/Madrid", attendees: ["Alice", "Bob", "Alex"], tags: [] },
+      EXTRACTION,
+      "Meetings/2026/12/2026-12-01 1400 - Product Weekly (2).md",
+    );
+    writeFileSync(project, `${readFileSync(project, "utf8")}\n${duplicateEntry}\n`);
     // A leftover duplicate canonical note too.
     writeFileSync(join(env.vault, "Meetings/2026/12/2026-12-01 1400 - Product Weekly (2).md"), "---\ntype: meeting\n---\n\n# Product Weekly\n\n<!-- paperclip-meeting:evt_ab -->\n");
 
