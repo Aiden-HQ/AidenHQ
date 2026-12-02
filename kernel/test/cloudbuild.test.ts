@@ -35,6 +35,8 @@ test("a hosted build goes through the broker, records the pushed digest and neve
     const path = req.url ?? "", body = Buffer.concat(chunks);
     seen.push({ method: req.method!, path, auth: req.headers.authorization, type: req.headers["content-type"], body });
     const json = (j: unknown) => res.end(JSON.stringify(j));
+    // A broker mid-redeploy answers 503 once; the kernel waits it out.
+    if (path === "/v1/builds/uploads" && !seen.some((s, i) => i < seen.length - 1 && s.path === path)) { res.statusCode = 503; return res.end("restarting"); }
     if (path === "/v1/builds/uploads") return json({ object: "aidenhq-alice/abc.tgz", url: `http://127.0.0.1:${port}/upload?sig`, headers: { "content-type": "application/gzip" } });
     if (path === "/upload?sig") return res.end();
     if (path === "/v1/builds") { submitted = JSON.parse(body.toString()); return json({ id: "b1" }); }

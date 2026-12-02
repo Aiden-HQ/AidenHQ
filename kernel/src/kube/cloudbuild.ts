@@ -11,19 +11,30 @@ import type { LocalBuild } from "../../../scripts/compiler/services.ts";
 /** The chart's projected token (audience aidenhq-builds); kubelet rotates the file, so it is read per request. */
 const TOKEN_FILE = "/var/run/secrets/aidenhq-builds/token";
 const BUILD_S = 30 * 60, BROKER_DOWN_MS = 5 * 60_000;
-const fail = (msg: string, extra: { build?: boolean; brokerStatus?: number } = {}): never => { throw Object.assign(new Error(`local image: ${msg}`), extra); };
+const fail = (msg: string, extra: { build?: boolean } = {}): never => { throw Object.assign(new Error(`local image: ${msg}`), extra); };
 
 export type BrokerDeps = { url: string; token?: () => string; fetch?: typeof fetch; pollMs?: number };
 
 export function brokerBuild(d: BrokerDeps) {
   const f = d.fetch ?? fetch, pollMs = d.pollMs ?? 5000;
   const token = d.token ?? (() => readFileSync(TOKEN_FILE, "utf8").trim());
-  const api = async <T>(path: string, init: RequestInit = {}): Promise<T> => {
-    const r = await f(`${d.url}${path}`, { ...init, headers: { ...init.headers, authorization: `Bearer ${token()}` } });
-    if (!r.ok) fail(`the build broker answered ${r.status}: ${(await r.text()).slice(0, 300)}`, { brokerStatus: r.status });
-    return (await r.json()) as T;
-  };
   const sleep = () => new Promise((ok) => setTimeout(ok, pollMs));
+  // Every broker call is bounded, and a broker that is down or restarting (a redeploy: no answer, or 5xx) is waited out for
+  // 5 minutes; a refusal (4xx) is final. A retried submit may start a second identical build, which only costs its minutes.
+  const api = async <T>(path: string, init: RequestInit = {}): Promise<T> => {
+    for (const since = Date.now(); ; await sleep()) {
+      let status: number | undefined;
+      try {
+        const r = await f(`${d.url}${path}`, { ...init, signal: AbortSignal.timeout(60_000), headers: { ...init.headers, authorization: `Bearer ${token()}` } });
+        if (r.ok) return (await r.json()) as T;
+        status = r.status;
+        const msg = `the build broker answered ${r.status}: ${(await r.text()).slice(0, 300)}`;
+        if (status < 500 || Date.now() - since > BROKER_DOWN_MS) fail(msg);
+      } catch (e) {
+        if (status !== undefined || Date.now() - since > BROKER_DOWN_MS) throw e;
+      }
+    }
+  };
   return async (b: LocalBuild, ctxDir: string): Promise<{ image: string; digest: string }> => {
     const up = await api<{ object: string; url: string; headers: Record<string, string> }>("/v1/builds/uploads", { method: "POST" });
     // Staged as a file and streamed from it: a context never sits in the kernel's memory.
@@ -36,24 +47,15 @@ export function brokerBuild(d: BrokerDeps) {
         t.on("error", no);
         t.on("close", (code) => (code === 0 ? done() : no(new Error(`tar exited ${code}: ${err.slice(-200)}`))));
       });
-      const r = await f(up.url, { method: "PUT", headers: { ...up.headers, "content-length": String(statSync(tgz).size) }, body: Readable.toWeb(createReadStream(tgz)) as ReadableStream, duplex: "half" } as RequestInit);
+      const r = await f(up.url, { method: "PUT", signal: AbortSignal.timeout(15 * 60_000), headers: { ...up.headers, "content-length": String(statSync(tgz).size) }, body: Readable.toWeb(createReadStream(tgz)) as ReadableStream, duplex: "half" } as RequestInit);
       if (!r.ok) fail(`${b.service}: the context upload answered ${r.status}: ${(await r.text()).slice(0, 300)}`);
     } finally { rmSync(tmp, { recursive: true, force: true }); }
     const { id } = await api<{ id: string }>("/v1/builds", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ object: up.object, service: b.service }) });
     // The deadline starts when the build does: a queued build waits for a worker, and Cloud Build expires it itself (EXPIRED).
-    let end = 0, down = 0;
+    let end = 0;
     for (;; await sleep()) {
       if (end && Date.now() > end) fail(`${b.service}: the build didn't end in time (build ${id})`);
-      let r: { status: string; detail?: string; image?: string; digest?: string };
-      try {
-        r = await api(`/v1/builds/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(60_000) });
-        down = 0;
-      } catch (e) {
-        // The broker restarting (a deploy) is waited out; a refusal (4xx) is final.
-        const status = (e as { brokerStatus?: number }).brokerStatus;
-        if ((status !== undefined && status < 500) || (down ||= Date.now()) < Date.now() - BROKER_DOWN_MS) throw e;
-        continue;
-      }
+      const r = await api<{ status: string; detail?: string; image?: string; digest?: string }>(`/v1/builds/${encodeURIComponent(id)}`);
       if (r.status === "SUCCESS") {
         if (!/^sha256:[0-9a-f]{64}$/.test(String(r.digest)) || !r.image?.endsWith(`/${b.service}@${r.digest}`)) fail(`${b.service}: the build pushed no image digest (build ${id})`);
         return { image: r.image!, digest: r.digest! };
