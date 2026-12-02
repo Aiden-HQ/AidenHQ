@@ -10,7 +10,7 @@
 //      overwrite any other image's tag, loads it, and checks the loaded image is the digest BuildKit reported;
 //   4. records one artifact per image: where its source came from, the input hash (the cache key) and the verified output
 //      digest. An image is present only while its tag still names that digest.
-// A marketplace image built again (a product release that moved the builder, a new host, a pruned image) is listed in
+// A marketplace image built again (a product release that moved the BuildKit pin (self-hosted: hosted keys by HOSTED_BUILDER), a new host, a pruned image) is listed in
 // `rebuilt`, which the CLI leaves for the board's module page (rebuilt.json beside the generations mirror).
 // Hosted (`remote`, kube/cloudbuild.ts): step 1 is the same, Cloud Build builds the staged context instead of a box, and the
 // record's `image` (repo@digest) is what deploys; no docker, builder pull or launcher.
@@ -22,7 +22,7 @@ import { dirname, join, posix, resolve } from "node:path";
 import { contextHash, dockerfilePins, localInput, localTag, type LocalBuild, type LocalBuilds } from "../../scripts/compiler/services.ts";
 import { cacheRepo, defaultCache } from "../../scripts/compiler/sources.ts";
 import { ensureOptionalSecrets } from "../../scripts/modules.ts";
-import { BUILDER_REF, LOCAL_TAG } from "../../services/computer/builder.ts";
+import { BUILDER_REF, HOSTED_BUILDER, LOCAL_TAG } from "../../services/computer/builder.ts";
 import { launcherClient } from "./boxes.ts";
 
 type Call = (route: string, body: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -93,7 +93,7 @@ async function presentAs(b: LocalBuild, d: LocalImageDeps): Promise<Artifact | n
 export async function ensureLocalImages(plan: LocalBuilds, d: LocalImageDeps): Promise<{ built: string[]; present: string[]; rebuilt: { module: string; service: string; commit: string }[] }> {
   const built: string[] = [], present: string[] = [], rebuilt: { module: string; service: string; commit: string }[] = [];
   if (!plan.builds.length) return { built, present, rebuilt };
-  if (!BUILDER_REF.test(plan.builder)) fail(`the builder ${plan.builder} isn't moby/buildkit by digest`);
+  if (d.remote ? plan.builder !== HOSTED_BUILDER : !BUILDER_REF.test(plan.builder)) fail(`the builder ${plan.builder} isn't ${d.remote ? "this runtime's build recipe" : "moby/buildkit by digest"}`);
   let pulled = false;
   for (const b of plan.builds) {
     // The tag is re-derived here: the record and the compose file must name what the context hashes to.

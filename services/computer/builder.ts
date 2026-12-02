@@ -3,6 +3,15 @@
 
 /** BuildKit v0.35.1, rootless. Moving it changes every instance image's input hash (scripts/compiler/services.ts localTag), so each rebuilds once. */
 export const BUILDER_IMAGE = "docker.io/moby/buildkit:v0.35.1-rootless@sha256:7d02292556e66feea6d2d89b7ec143503b57e4f59a4efc6b7ece8547e4d3e5be";
+/**
+ * What builds a hosted image: the build broker's one fixed docker step (not BuildKit), named here as its recipe. It stands in
+ * BuildKit's pin in a hosted image's cache key, so a release that moves the pin leaves every built image in place; change it
+ * only when the broker's step changes what an image holds, which rebuilds every hosted instance's once. Its value is the pin
+ * hosted records were first keyed with (a frozen string, not a BuildKit to pull), so those records still match.
+ */
+export const HOSTED_BUILDER = "docker.io/moby/buildkit:v0.35.1-rootless@sha256:7d02292556e66feea6d2d89b7ec143503b57e4f59a4efc6b7ece8547e4d3e5be";
+/** The builder a build's cache key names on this runtime. */
+export const builderOf = (env: (k: string) => string | undefined) => (env("AIDENHQ_RUNTIME") === "kubernetes" ? HOSTED_BUILDER : BUILDER_IMAGE);
 export const BUILDER_REF = /^docker\.io\/moby\/buildkit:[\w.-]+@sha256:[0-9a-f]{64}$/;
 export const LOCAL_TAG = /^aidenhq-local\/[a-z0-9][a-z0-9-]{0,127}:[0-9a-f]{16}$/;
 export const BUILD_ID = /^b-[0-9a-f]{16}$/;

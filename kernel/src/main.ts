@@ -87,7 +87,7 @@ import { createCompileCheck } from "./compile-check.ts";
 import { appBuildOf, appService, dockerRun, ensureContextImage, ensureUploadedImage } from "./local-images.ts";
 import { noBox, remoteBuilder } from "./kube/cloudbuild.ts";
 import { linksStayInside, untarCapped } from "./kube/files.ts";
-import { BUILDER_IMAGE } from "../../services/computer/builder.ts";
+import { BUILDER_IMAGE, HOSTED_BUILDER } from "../../services/computer/builder.ts";
 import { createSharing, vaultValues } from "./module-share.ts";
 import { createMemory, fillMemory } from "./memory.ts";
 import { createEvents, routineRun, SWEEP_MS } from "./events.ts";
@@ -954,7 +954,7 @@ const appContext = hostedRuntime(env) ? async (o: { module: string; app: string;
     const service = appService(o.app, o.service, (m) => { throw Object.assign(new Error(m), { status: 400 }); });
     await untarCapped(o.body, dir, 512 * 1024 ** 2);
     linksStayInside(dir);
-    const image = await ensureUploadedImage({ module: o.module, service, dir, builder: BUILDER_IMAGE }, {
+    const image = await ensureUploadedImage({ module: o.module, service, dir, builder: HOSTED_BUILDER }, {
       instanceDir, commit: "", workDir: sandbox.workDir, store: path.join(dataDir, "kernel", "local-images"), call: noBox, docker: noBox, remote: remoteBuilder(env), log,
     });
     return { image };
