@@ -388,7 +388,7 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   const instructions = brief({ root: ws, guides, checks, focus: cap(spec.focus, 2000), readFirst: tree ? readFirst(spec.unseen) : undefined, intent: tree ? "" : cap(spec.intent, 2000), threads: tree ? "" : cap(spec.threads, 2000), excluded, incremental: !full, addressed, reported: previous,
     ...(area ? { area: { name: area.name, files: reviewed.length } } : {}), ...(tree && spec.area_map && spec.area_map !== "{}" ? { areaMap: spec.area_map } : {}) });
   const scratch = mkdtempSync(join(out, "home", "review-"));
-  const minutes = Number(process.env.REVIEW_MINUTES || 20);
+  const minutes = Number(process.env.REVIEW_MINUTES || 40);
   const result: Result = {
     addressed,
     version: 1, repo: spec.repo, pr: Number(spec.pr), base: spec.base, head: spec.head, engine: combo.engine, model: combo.model, effort: combo.effort,

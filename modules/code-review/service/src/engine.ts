@@ -530,8 +530,15 @@ export function createEngine(d: EngineDeps) {
   };
   const sameCombo = (c: Combo, r: { engine: string; model: string; effort: string }) => c.engine === r.engine && c.model === r.model && c.effort === r.effort;
   const named = (cfg: Repo, x: RunRow) => (x.moment === "push" ? cfg.on_push : cfg.on_open).some((c) => c.mandatory && sameCombo(c, x));
-  /** The tier's mandatory opening combos this PR has never had an opening review from (a run done, or failed past its retries, at any head): what opening() queues and the verdict waits on. A settings edit or tier change that adds one asks for that one only. */
-  const unopened = (cfg: Repo, repo: string, n: number) => cfg.on_open.filter((c) => c.mandatory && !one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND kind != 'oneoff' AND mandatory = 1 AND COALESCE(moment, 'open') = 'open' AND engine = ? AND model = ? AND effort = ? AND status IN ('done', 'failed')", repo, n, c.engine, c.model, c.effort));
+  /** The tier's mandatory opening combos this PR has never had an opening review from (a run done, or failed past its retries, at any head; one at an earlier head whose post GitHub refused for good doesn't count, as no later push review rechecks findings nobody saw): what opening() queues and the verdict waits on. A settings edit or tier change that adds one asks for that one only. */
+  const unopened = (cfg: Repo, repo: string, n: number, head: string) => cfg.on_open.filter((c) => c.mandatory && !one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND kind != 'oneoff' AND mandatory = 1 AND COALESCE(moment, 'open') = 'open' AND engine = ? AND model = ? AND effort = ? AND status IN ('done', 'failed') AND NOT (posted = 'refused' AND head != ?)", repo, n, c.engine, c.model, c.effort, head));
+  /** Whether an automatic opening review overtaken by `head` runs on to its end (owner, 2026-12-02): it stands as the PR's opening review, posted at its own head, and `head` then gets the push review (decide()). Only where that push review comes: the newer head's tier opens with this combo and has push rounds left; else the run is stopped and the newer head reviewed whole. Undefined while that head's tier is pending. */
+  function finishes(r: RunRow, head: string): boolean | undefined {
+    if (r.target !== "pr" || r.kind !== "auto" || (r.moment ?? "open") !== "open" || !r.mandatory) return false;
+    const t = current(r.repo, r.number, head);
+    if (!t) return undefined;
+    return !openOnlyPr(t.c, r.number) && t.c.on_open.some((c) => c.mandatory && sameCombo(c, r));
+  }
   const lastPosted = (r: { repo: string; number: number; id: string }) => one<{ json: string }>("SELECT v.json FROM runs r JOIN reviews v ON v.run = r.id WHERE r.repo = ? AND r.number = ? AND r.posted = 'posted' AND r.id != ? ORDER BY r.ended DESC LIMIT 1", r.repo, r.number, r.id);
   type Open = { id: string; severity: string; path: string; line: number; title: string; why: string | null; evidence: string | null; gating: number; run: string };
   /** The PR's findings still open (no outcome yet), whichever combo found them; `gating`: an important one a mandatory run found
@@ -805,7 +812,11 @@ export function createEngine(d: EngineDeps) {
     // Unreadable now: the run stays running and the next tick finishes it again (nothing is applied on a guess).
     const gh = pr ? await d.source.get(r.repo, r.number).catch(() => undefined) : undefined;
     if (pr && !gh) return void log("finished review not applied yet: its PR can't be read now; the next tick asks again", { run: r.id });
-    const stale = !!gh && gh.open && gh.head !== r.head;
+    // An opening review that finishes() is applied and posted at its own head, never discarded (its newer head gets the push review).
+    const moved = !!gh && gh.open && gh.head !== r.head;
+    const stands = moved ? finishes(r, gh.head) : false;
+    if (stands === undefined) { hot.set(r.repo, now() + HOT_MS); return void log("finished opening review not applied yet: its PR's newer head isn't classified; the next tick asks again", { run: r.id }); }
+    const stale = moved && !stands;
     // A claim the mandatory recheck found unsafe opens again and goes in this run's post, saying so (its row links its earlier thread), at the severity it gates at. Only an entry that names why the answer is unsafe and the defect still there reopens a finding: an id alone is silence, and a non-list `unsafe` is no list (never a throw that leaves the run stuck).
     const listed: unknown[] = Array.isArray(review.unsafe) ? review.unsafe : [];
     const named = listed.filter((x): x is Unsafe => !!x && typeof x === "object" && "id" in x && typeof x.id === "string" && "why" in x && typeof x.why === "string" && !!x.why.trim());
@@ -1441,9 +1452,9 @@ export function createEngine(d: EngineDeps) {
     queue(p, list, "auto", { focus: row.focus, moment: which, full });
   }
 
-  /** The tier's mandatory opening combos the PR has never had an opening review from: a PR with none gets the full opening batch, one that had one (a reviewer added later) only the combos it lacks, each over the whole PR. Queued once per head; a push supersedes it with the same runs at the new head, never an on_push run. True while it holds the PR (ordinary triggers wait). */
+  /** The tier's mandatory opening combos the PR has never had an opening review from: a PR with none gets the full opening batch, one that had one (a reviewer added later) only the combos it lacks, each over the whole PR. Queued once per head; a push supersedes it with the same runs at the new head, never an on_push run, unless a running one finishes (held(), decide()). True while it holds the PR (ordinary triggers wait). */
   function opening(c: Repo, p: PullRequest): boolean {
-    const lacking = unopened(c, p.repo, p.number);
+    const lacking = unopened(c, p.repo, p.number, p.head);
     if (!lacking.length) return false;
     if (one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND head = ? AND kind != 'oneoff' AND mandatory = 1 AND COALESCE(moment, 'open') = 'open' AND status IN ('queued', 'running')", p.repo, p.number, p.head)) return true;
     if (!one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND kind != 'oneoff' AND COALESCE(moment, 'open') = 'open' AND status IN ('done', 'failed')", p.repo, p.number)) trigger(c, p, "open", true);
@@ -1549,6 +1560,8 @@ export function createEngine(d: EngineDeps) {
   function decide(cfg: Entry, p: PullRequest, was: PrRow | undefined): void {
     const t = current(p.repo, p.number, p.head);
     if (!t) return;
+    // Held before `handled` moves: once the earlier head's opening review is in and posted, the tick's sweep runs this head's triggers as a push.
+    if (held(p)) return;
     // The head the triggers last ran for: a push seen while its tier was pending is still a push once it is classified.
     const seen = was?.handled ?? was?.head;
     run("UPDATE prs SET handled = ? WHERE repo = ? AND number = ?", p.head, p.repo, p.number);
@@ -1561,6 +1574,10 @@ export function createEngine(d: EngineDeps) {
     else if (!p.draft && !anyRun(p)) trigger(c, p, "open");
     else if (!p.draft && gated(c)) missing(c, p);
   }
+  /** An opening review of an earlier head that runs on (finishes()), until its post settles: its findings are then on GitHub and gate, so the push review rechecks them and posts after it. */
+  const held = (p: { repo: string; number: number; head: string }) => all<RunRow>("SELECT * FROM runs WHERE repo = ? AND number = ? AND head != ? AND kind = 'auto' AND mandatory = 1 AND COALESCE(moment, 'open') = 'open' AND (status = 'running' OR (status = 'done' AND posted IN ('pending', 'retry')))", p.repo, p.number, p.head)
+    .some((r) => finishes(r, p.head) === true);
+  const asPr = (row: PrRow): PullRequest => ({ repo: row.repo, number: row.number, head: row.head, base: row.base, base_ref: "", draft: !!row.draft, fork: !!row.fork, author: row.author, open: !!row.open, url: "", ...(row.title ? { title: row.title } : {}) });
   function closePr(repo: string, n: number, merged: boolean | undefined) {
     if (one("SELECT 1 FROM findings WHERE repo = ? AND number = ? AND outcome IS NULL", repo, n) && merged !== undefined)
       run("UPDATE findings SET outcome = ?, outcome_at = ? WHERE repo = ? AND number = ? AND outcome IS NULL", merged ? "open_at_merge" : "open_at_close", iso(), repo, n);
@@ -1762,11 +1779,14 @@ export function createEngine(d: EngineDeps) {
         await (async () => { if (r.engine === "deepsec") await absorbDeepsec(r); await finish(r, res); })()
           .catch((e) => void log("a finished run couldn't be applied; the next tick asks again", { run: r.id, err: String((e as Error).message).slice(0, 200) }));
       } else {
-        // A review whose PR has a newer head can only be thrown away: stop it now rather than pay for the rest of it. Asked again each tick until it reads ended. The row is the feed's snapshot, which may lag (a watched repo) or never move (an unwatched one): a mismatching head is confirmed with a live read before a review of the head the PR is actually on is killed. Unreadable: nothing is stopped this tick.
+        // A review whose PR has a newer head can only be thrown away (but an opening review that finishes()): stop it now rather than pay for the rest of it. Asked again each tick until it reads ended. The row is the feed's snapshot, which may lag (a watched repo) or never move (an unwatched one): a mismatching head is confirmed with a live read before a review of the head the PR is actually on is killed. Unreadable: nothing is stopped this tick.
+        // One whose newer head's tier is pending is asked about again once it is read.
         if (r.target === "pr") {
           const row = prRow(r.repo, r.number);
-          const now = row?.open && (row.head !== r.head || !repoCfg(r.repo)) ? await d.source.get(r.repo, r.number).catch(() => undefined) : row;
-          if (now?.open && now.head !== r.head) await d.runner.stop(r.check_job!).catch(() => {});
+          const pr = row?.open && (row.head !== r.head || !repoCfg(r.repo)) ? await d.source.get(r.repo, r.number).catch(() => undefined) : row;
+          const goes = pr?.open && pr.head !== r.head ? finishes(r, pr.head) : true;
+          if (goes === undefined) hot.set(r.repo, now() + HOT_MS);
+          if (goes === false) await d.runner.stop(r.check_job!).catch(() => {});
         }
         if (res.waiting && !("err" in res)) waiting.add(r.id);
         if (res.billed_usd !== undefined && !("err" in res)) live.set(r.id, res.billed_usd);
@@ -1778,6 +1798,12 @@ export function createEngine(d: EngineDeps) {
     for (const b of all<{ id: string }>("SELECT id FROM batches WHERE status = 'done' AND report IS NOT NULL AND report_write IS NULL AND report_url IS NULL AND report_why IS NULL")) await publishReport(b.id);
     // A repo review whose last run ended before a restart (or whose report didn't render) gets its report now.
     for (const b of all<{ id: string }>("SELECT id FROM batches WHERE status = 'running'")) await batchEnded(b.id);
+    // A head held for an earlier head's opening review (decide()) gets its triggers once that review is posted, failed or gone; a head
+    // seen while its tier was pending is run here too once classified. decide() is a no-op for every other row.
+    for (const p of all<PrRow>("SELECT * FROM prs WHERE open = 1 AND handled IS NOT NULL AND handled != head")) {
+      const cfg = repos.get(p.repo);
+      if (cfg && !boot.has(p.repo)) decide(cfg, asPr(p), p);
+    }
     for (const r of all<RunRow>("SELECT * FROM runs WHERE status = 'queued' AND due <= ? ORDER BY created, rowid", now())) {
       // An automatic review starts only for the head it was queued for: a newer push supersedes it; a head whose tier is pending waits.
       if (r.target === "pr" && r.kind === "auto" && repoCfg(r.repo)) {
@@ -2018,7 +2044,7 @@ export function createEngine(d: EngineDeps) {
     // Each mandatory reviewer of the head has a run done (whole, partial or carried) or failed past its retries; queued or running ones wait. None yet: the watcher starts it.
     const latest = gateRuns(cfg, repo, n, head);
     // A mandatory opening reviewer the PR has never had (one the owner just added, or the tier's): the watcher queues it (opening()).
-    const lacking = unopened(cfg, repo, n);
+    const lacking = unopened(cfg, repo, n, head);
     const busy = latest.filter((r) => r.status === "queued" || r.status === "running");
     // A review still being posted (first filing, or filed again after a refusal that wasn't a decision): its findings gate once they
     // have threads, so the merge waits for it rather than pass a head whose findings aren't on GitHub yet.
@@ -2030,6 +2056,7 @@ export function createEngine(d: EngineDeps) {
       && !one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND head = ? AND mandatory = 1 AND status = 'done' AND posted IN ('posted', 'carried') AND batch != ? AND created > ?", repo, n, head, r.batch, r.created);
     // Backlog is waited on by nobody: the commit status says how to start it.
     if (!latest.length && backlog({ repo, number: n })) reasons.push({ code: "backlog", text: `the review of ${head.slice(0, 7)} hasn't started: this pull request was already open when the repo was first watched`, unblock: "comment `aiden review` on it to start one" });
+    else if (!latest.length && held({ repo, number: n, head })) reasons.push({ code: "running", text: `the opening review of an earlier head is finishing; ${head.slice(0, 7)} gets its push review once that one is posted`, unblock: "it resumes by itself when both reviews finish" });
     else if (!latest.length) reasons.push({ code: "not_started", text: `the review of ${head.slice(0, 7)} hasn't started`, unblock: "it starts by itself within a minute or two" });
     else if (latest.some((r) => (r.status === "queued" || r.status === "running" || (r.status === "failed" && stands(r))) && SPEND_LIMIT.test(r.why ?? ""))) reasons.push({ code: "spend_limit", text: `install spend limit reached: the mandatory review of ${head.slice(0, 7)} can't run (${String(latest.find((r) => SPEND_LIMIT.test(r.why ?? ""))!.why).slice(0, 200)})`, unblock: "the owner raises spend_day_usd or spend_month_usd in Settings, or the limit resets; a failed review then runs again on `aiden review`" });
     else if (busy.length) reasons.push({ code: "running", text: `the mandatory review of ${head.slice(0, 7)} is ${busy.some((r) => r.status === "running") ? "running" : "queued"}`, unblock: "it resumes by itself when the review finishes" });

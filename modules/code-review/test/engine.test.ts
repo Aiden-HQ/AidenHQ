@@ -315,9 +315,10 @@ test("a one-off only where a review can post; a refused read passes the comment 
 
 test("a watched PR whose feed snapshot lags does not get its current-head review stopped: the head is confirmed live first", async () => {
   const w = gatedWorld();
-  // The PR opens at head 2 and its review runs; a push to head 3 starts that head's review.
+  // The PR opens at head 2 and is reviewed; a push to head 3 starts that head's (push) review.
   await opened(w, 2, sha("2"));
-  w.later(1000); w.pr(2, sha("3")); await w.tick();
+  w.finish(0, NONE); await w.tick();
+  w.later(1000); w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
   const run3 = w.engine.runs({ repo: REPO }).find((r) => r.head === sha("3"));
   assert.ok(run3 && run3.status === "running", "head 3's review is running");
 
@@ -507,13 +508,15 @@ test("single-commit PR: on_open mandatory combos done, nothing open → pass; a 
   assert.equal(w.engine.verdict(REPO, 2, sha("2")).verdict, "pass");
 });
 
-test("push before the first review finished → the newest head gets the first review (on_open), and only it covers", async () => {
+test("push before the first review finished → the opening review finishes at its head, the newest head gets the push review, and that covers it", async () => {
   const w = gatedWorld();
   await opened(w, 2, sha("2"));
   w.pr(2, sha("3"));
   await w.tick();
-  assert.deepEqual(w.started.map((s) => [s.head, s.combo.effort]), [[sha("2"), "medium"], [sha("3"), "medium"]], "on_open at once, no debounce");
-  w.finish(0, NONE); w.finish(1, NONE);
+  assert.deepEqual(w.started.map((s) => [s.head, s.combo.effort]), [[sha("2"), "medium"]], "the opening review runs on");
+  w.finish(0, NONE); await w.tick();
+  assert.deepEqual(w.started.map((s) => [s.head, s.combo.effort, s.incremental_from]), [[sha("2"), "medium", null], [sha("3"), "low", sha("2")]], "the push review starts as soon as the opening one is posted");
+  w.later(1000); w.finish(1, NONE);
   await w.tick();
   assert.equal(w.engine.verdict(REPO, 2, sha("3")).verdict, "pass");
   // The next push is on_push, incremental from the covered head.
@@ -1129,14 +1132,49 @@ test("a gated repo with no mandatory on_push: a push needs no review of its own,
   assert.deepEqual([w.statuses.at(-1).head, w.statuses.at(-1).reason], [sha("4"), "pass"]);
 });
 
-test("a running review whose PR moved to a newer head is stopped, and ends as the superseded skip charged what it spent", async () => {
-  const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST] }] });
+test("a running push review whose PR moved to a newer head is stopped, and ends as the superseded skip charged what it spent", async () => {
+  const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST_PUSH] }] });
+  await opened(w, 2, sha("2"));
+  w.finish(0, NONE); await w.tick();
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
+  assert.equal(w.started[1].head, sha("3"));
+  w.pr(2, sha("4")); await w.tick();
+  assert.ok(w.stops.includes("c-2"), "the push review of the old head is told to stop");
+  w.results.set("c-2", { state: "failed", why: "stopped: its module asked for it to stop", billed_usd: 0.7 }); await w.tick();
+  const old = w.db.prepare("SELECT status, why, cost_usd, attempts FROM runs WHERE head = ?").get(sha("3"));
+  assert.deepEqual({ ...old }, { status: "skipped", why: "superseded: a newer head is being reviewed", cost_usd: 0.7, attempts: 1 });
+});
+
+test("an opening review a push overtakes runs to its end, posts at its own head, and the newest head then gets one push review that rechecks its findings", async () => {
+  const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST_PUSH] }] });
+  await opened(w, 2, sha("2"));
+  // Two pushes while the opening review runs: nothing is stopped and no second opening review starts.
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
+  w.pr(2, sha("4")); await w.tick(); w.later(5_000 + 1); await w.tick();
+  assert.deepEqual([w.stops, w.started.length], [[], 1]);
+  assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("4"))), ["running"], "the newest head waits on the opening review");
+  // It finishes with f1; its post is filed at its own head and is still pending: the push review waits for it.
+  w.posts.pending = true;
+  w.finish(0); await w.tick();
+  assert.deepEqual([w.posted.length, w.posted[0].target.head, w.started.length], [1, sha("2"), 1]);
+  w.outcomes.set("k-1", { state: "posted" }); await w.tick();
+  assert.deepEqual(w.started.slice(1).map((s) => [s.head, label(s), s.incremental_from]), [[sha("4"), "codex/low", sha("2")]], "one push review, of the newest head, from the reviewed head");
+  assert.deepEqual(w.started[1].previous.map((f) => [f.id, !!f.gating]), [["f1", true]], "the opening review's finding gates and is rechecked");
+  assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("4"))), ["running", "findings"]);
+  w.posts.pending = false;
+  w.finish(1, { findings: [], fixed: ["f1"] }); await w.tick();
+  assert.equal(w.engine.verdict(REPO, 2, sha("4")).verdict, "pass");
+  assert.equal(w.posted.length, 2, "each review posted once");
+});
+
+test("an overtaken opening review whose post GitHub refuses for good: the newest head gets the opening review whole", async () => {
+  const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST_PUSH] }] });
   await opened(w, 2, sha("2"));
   w.pr(2, sha("3")); await w.tick();
-  assert.ok(w.stops.includes("c-1"), "the run of the old head is told to stop");
-  w.results.set("c-1", { state: "failed", why: "stopped: its module asked for it to stop", billed_usd: 0.7 }); await w.tick();
-  const old = w.db.prepare("SELECT status, why, cost_usd, attempts FROM runs WHERE head = ?").get(sha("2"));
-  assert.deepEqual({ ...old }, { status: "skipped", why: "superseded: a newer head is being reviewed", cost_usd: 0.7, attempts: 1 });
+  const first = w.db.prepare("SELECT id FROM runs WHERE head = ?").get(sha("2")).id;
+  w.refusals.set(first, { state: "refused", why: "not allowed" });
+  w.finish(0); await w.tick(); await w.tick();
+  assert.deepEqual(w.started.slice(1).map((s) => [s.head, label(s), s.full]), [[sha("3"), "codex/medium", true]]);
 });
 
 test("no mandatory on_push: a mandatory opening run a push superseded is run again at the newest head; `always` adds no gate", async () => {

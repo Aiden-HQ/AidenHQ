@@ -131,8 +131,8 @@ export async function runEngine(engine: string, i: EngineInput): Promise<EngineR
 export interface SkillRef { skill: string; args: string; also?: string[]; uncommitted?: boolean; tree?: string | false }
 /** `cwd`: the run's throwaway checkout of `head` (skillEngine). `idle`: the turns (by index) that called no tool. `cut`: the turn stopped at the skills' time limit (later ones never started). `run`: what the skill's own turns are told on top of the brief (skillRun; never the restate's). */
 export interface Skill { invocations: string[]; uncommitted: boolean[]; skillDirs: string[]; pluginDirs: string[]; cwd?: string; head?: string; idle?: Set<number>; cut?: number; run?: string }
-/** A skill run's turns share this many turn allowances (`minutes`: 120 at the default 20, inside the check's 180): a skill's whole workflow with sub-agents took over 16 minutes on one module, past one turn's 20. A turn stopped at that limit still gets the restate, so what it found is kept (the review is incomplete). */
-const SKILL_TURNS = 6;
+/** A skill run's turns share this many turn allowances (`minutes`: 120 at the default 40, inside the check's 180): a skill's whole workflow with sub-agents took over 16 minutes on one module. A turn stopped at that limit still gets the restate, so what it found is kept (the review is incomplete). */
+const SKILL_TURNS = 3;
 /** Where the engineer image keeps what it installs for these options: skills/<owner>__<repo>/ (a pinned checkout) and plugins/<name>/. */
 const SKILLS_ROOT = "/opt/review";
 
@@ -294,7 +294,7 @@ async function codex({ prompt, instructions, model, effort, root, base, minutes,
   };
   let session: string | undefined;
   if (sk && own) {
-    const until = Date.now() + Number(minutes ?? 20) * SKILL_TURNS * 60_000;
+    const until = Date.now() + Number(minutes ?? 40) * SKILL_TURNS * 60_000;
     configure(`${instructions}\n\n${sk.run}`);
     for (const [n, inv] of sk.invocations.entries()) {
       stage(sk, n, base);
@@ -390,7 +390,7 @@ async function claudeCode({ prompt, instructions, model, effort, root, base, min
   };
   let session: string | undefined;
   if (own) {
-    const until = Date.now() + Number(minutes ?? 20) * SKILL_TURNS * 60_000;
+    const until = Date.now() + Number(minutes ?? 40) * SKILL_TURNS * 60_000;
     for (const [n, task] of (sk ? sk.invocations : [`/code-review ${effort} ${base}..HEAD --max-findings all`]).entries()) {
       if (sk) stage(sk, n, base);
       const t = await turn(task, session, sk ? Math.max((until - Date.now()) / 60_000, 0.1) : minutes, sk ? `${instructions}\n\n${sk.run}` : instructions);
