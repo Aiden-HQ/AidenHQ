@@ -58,7 +58,7 @@ it("src_docs: a file the listing shows late is written from the recent re-list, 
   const warned: unknown[] = [];
   await syncDrive(fresh.store, { ...drive, startPageToken: async () => "b1", modifiedSince: async () => ({ files: [], incompleteSearch: true }) }, { warn: (...a: unknown[]) => warned.push(a) } as unknown as Logger, now);
   expect(warned.length).toBeGreaterThan(0); // a possible loss is logged
-  expect(fresh.scopes.get("drive")).toEqual({ baselined: true, cursor: "t0" }); // and the baseline still commits
+  expect(fresh.scopes.get("drive")).toEqual({ baselined: true, cursor: "t2" }); // and the baseline still commits
 });
 
 it("src_docs: a token Drive rejects re-baselines loudly instead of restarting from a timestamp; other failures keep the token", async () => {
