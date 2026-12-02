@@ -123,6 +123,7 @@ One line per pair: when the left changes, update the right in the same PR (the r
 - The owner MCP's tools (`services/board/src/mcp-tools.ts` `OWNER_TOOLS`, `mcp.ts`; onboarding's `teammates`,
   `set_up_teammate`, `notify_test`, `finish_onboarding`, hiring through `ask`) → `docs/design/guided-setup.md` Part 3 and the
   distro repo's `site/prompt.md` ("After the user authenticates the MCP").
+- The Add connection form's address and prefill parameters (`#/settings/connections/add`: `name`, `kind`, `url`, `header`, `guide`) → the chief-of-staff skill `connect-something` and the owner MCP's `connect` (`add_connection`).
 - Setup flows (`board.setup_flows`) or owner-channel transports → `site/prompt.md`'s connect step (distro repo).
 - `scripts/compiler/capabilities.ts` `CONTROL_PLANE` or `kernel/src/kinds.ts` `KERNEL_ROLES` → `docs/configuration.md`
   "Control-plane capabilities", `docs/modules.md`.

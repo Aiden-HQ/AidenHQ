@@ -20,6 +20,8 @@ export interface Connectable {
   signIn: Pick<SignIn, "state" | "offer" | "fields" | "mode"> | null;
   /** Extra query parameters on its connect path (an account to reconnect, an app to sign a new one in with). */
   params?: Record<string, string>;
+  /** Its connect path where it isn't /<id>/connect (a connection added from the form: /connections/<name>/connect). */
+  connect?: string;
 }
 
 /** The connect path's own query: the Connectable's extra parameters first, then the picker's. */
@@ -75,7 +77,7 @@ export function ConnectButton({ c, variant, size, word, open: startOpen, error, 
   const press = () => {
     if (direct) {
       const w = newTab();
-      if (w) w.location.href = abs(connectPath(`/${c.id}/connect`, c));
+      if (w) w.location.href = abs(connectPath(c.connect ?? `/${c.id}/connect`, c));
       setStarted(w ? "tab" : "link");
     }
     setOpen(true);
@@ -106,7 +108,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
   // "paste": the sign-in is open; waiting for the address it ended on. `link`: where it is, when the browser refused a tab.
   // "wait": the sign-in is open in its tab and returns to the board by itself. "paste": it ends on an address that doesn't load; waiting for it.
   const [phase, setPhase] = useState<"ask" | "wait" | "paste">(started ? "wait" : "ask");
-  const [link, setLink] = useState<string | null>(started === "link" ? abs(connectPath(`/${c.id}/connect`, c)) : null);
+  const [link, setLink] = useState<string | null>(started === "link" ? abs(connectPath(c.connect ?? `/${c.id}/connect`, c)) : null);
   const [pasted, setPasted] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
   const [on, setOn] = useState<Set<string> | null>(null);
