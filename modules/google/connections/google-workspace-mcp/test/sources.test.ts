@@ -30,7 +30,7 @@ it("src_docs: a file changed with an old modifiedTime (newly shared) is written 
   const asked: string[] = [];
   const drive = {
     ...noChanges,
-    modifiedSince: async () => ({ files: [file("a", "2026-11-10T00:00:00.000Z")] }),
+    modifiedSince: async (since: string) => ({ files: since < "2026-11-10T00:00:00.000Z" ? [file("a", "2026-11-10T00:00:00.000Z")] : [] }),
     startPageToken: async () => "t1",
     changes: async (token: string) => {
       asked.push(token);
@@ -43,6 +43,17 @@ it("src_docs: a file changed with an old modifiedTime (newly shared) is written 
   expect(asked).toEqual(["t1", "p2"]); // the start token was taken before the baseline listing
   expect(writes.map((w) => [w.row.doc_id, w.row.trashed])).toEqual([["a", false], ["late", false], ["trashed", true]]);
   expect(scopes.get("drive")).toEqual({ baselined: true, cursor: "t2" });
+});
+
+it("src_docs: a file the listing shows late is written from the recent re-list, and an incomplete listing keeps the old token", async () => {
+  const { store, writes, scopes } = fakeStore();
+  await store.saveScope("drive", "t1", true);
+  const now = Date.parse("2026-11-11T12:00:00Z");
+  const drive = { ...noChanges, changes: async () => ({ changes: [], newStartPageToken: "t2" }), modifiedSince: async (since: string) => ({ files: since === "2026-11-11T10:00:00.000Z" ? [file("late", "2026-11-11T09:59:00.000Z")] : [] }) };
+  await syncDrive(store, drive, undefined, now);
+  expect(writes.map((w) => w.row.doc_id)).toEqual(["late"]);
+  await expect(syncDrive(store, { ...drive, changes: async () => ({ changes: [], newStartPageToken: "t3" }), modifiedSince: async () => ({ files: [], incompleteSearch: true }) }, undefined, now)).rejects.toThrow(/incomplete/);
+  expect(scopes.get("drive")!.cursor).toBe("t2");
 });
 
 it("src_docs: a token Drive rejects re-baselines loudly instead of restarting from a timestamp; other failures keep the token", async () => {
@@ -62,8 +73,8 @@ it("src_docs: a token Drive rejects re-baselines loudly instead of restarting fr
   };
   await syncDrive(store, drive, log);
   expect(warned.length).toBe(1);
-  expect(listed).toBe(1);
-  expect(writes.map((w) => w.baseline)).toEqual([false]); // already baselined: a re-baseline logs changes
+  expect(listed).toBe(2); // the baseline, then the visibility window
+  expect(writes.map((w) => w.baseline)).toEqual([false, false]); // already baselined: a re-baseline logs changes
   expect(scopes.get("drive")!.cursor).toBe("t3");
   await expect(syncDrive(store, { ...drive, changes: async () => { throw new Error("Google API 503"); } }, log)).rejects.toThrow(/503/);
   expect(scopes.get("drive")!.cursor).toBe("t3");

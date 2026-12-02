@@ -12,6 +12,7 @@ import type { DriveChange, DriveFile } from "./workspace.js";
 import { capText, type SourceStore, tableDdl, type Table } from "@aidenhq/sdk/source-store";
 
 const BASELINE_DAYS = 30;
+const VISIBILITY_HOURS = 2;
 const QUIET_HOURS = 3;
 const MAX_SUMMARIES = 20;
 const MODEL_INPUT_CHARS = 60_000;
@@ -77,7 +78,7 @@ const FOLDER = "application/vnd.google-apps.folder";
 
 /**
  * The cursor is the Changes feed's page token, saved only after the pass's rows are written. No token (first pass), or one Drive rejects as invalid or expired (400/404): re-baseline from the last BASELINE_DAYS days, logged.
- * A removed change carries no file and is skipped: like before, only trashed files (kept as rows with trashed = true) are tombstones.
+ * Each pass also re-lists the last VISIBILITY_HOURS hours (see `list`). A removed change carries no file and is skipped: like before, only trashed files (kept as rows with trashed = true) are tombstones.
  */
 export async function syncDrive(store: SourceStore, drive: Drive, log?: Logger, now = Date.now()): Promise<number> {
   await store.migrate(DDL);
@@ -87,15 +88,19 @@ export async function syncDrive(store: SourceStore, drive: Drive, log?: Logger, 
   const write = async (f: DriveFile) => {
     if (f.mimeType !== FOLDER && (await store.upsert(DOC, docRow(f), { baseline })) !== "same") written++;
   };
-  const rebaseline = async (): Promise<string> => {
-    const token = await drive.startPageToken();
+  /** Every file modified since `from`; an incomplete listing (a shared drive Drive could not search) throws, so the token is not saved and the next pass retries. */
+  const list = async (from: number) => {
     let page: string | undefined;
     do {
-      const r = await drive.modifiedSince(new Date(now - BASELINE_DAYS * DAY).toISOString(), page);
-      if (r.incompleteSearch) log?.warn("src_docs drive: Drive said the baseline listing is incomplete; files that never change again may be missing");
+      const r = await drive.modifiedSince(new Date(from).toISOString(), page);
+      if (r.incompleteSearch) throw new Error("Drive said the files listing is incomplete");
       for (const f of r.files) await write(f);
       page = r.nextPageToken;
     } while (page);
+  };
+  const rebaseline = async (): Promise<string> => {
+    const token = await drive.startPageToken();
+    await list(now - BASELINE_DAYS * DAY);
     return token;
   };
   let token = st.cursor ?? (await rebaseline());
@@ -118,6 +123,8 @@ export async function syncDrive(store: SourceStore, drive: Drive, log?: Logger, 
       }
       throw err;
     }
+    // files.list lags behind Drive (a file can be listed hours late), and a late file predates the feed's token: re-list the visibility window each pass; unchanged rows are no-ops.
+    await list(now - VISIBILITY_HOURS * 3_600_000);
     await store.saveScope("drive", next ?? token, true);
     return written;
   }
