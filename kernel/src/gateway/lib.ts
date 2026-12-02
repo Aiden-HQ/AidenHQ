@@ -747,7 +747,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
    * Pauses inference on the active provider (once: a pause already in force stands) and, for a plan limit or a lost sign-in,
    * tells the owner once.
    */
-  function pause(kind: "quota" | "auth" | "switch", until?: string, credential?: string | null, said?: string) {
+  function pause(kind: "quota" | "auth" | "switch", until?: string, credential?: string | null) {
     const s = state();
     const active = adapters.find((x) => x.id === s.provider);
     const nowCred = active?.credential?.() ?? null;
@@ -771,9 +771,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     if (kind === "switch") return;
     const a = adapters.find((x) => x.id === s.provider);
     const when = until ? ` until ${new Date(until).toLocaleString("en-GB", { timeZone: tz(), dateStyle: "medium", timeStyle: "short" })} (${tz()})` : "";
-    const vendor = said ? ` The provider said: "${said.replace(/\s+/g, " ").slice(0, 200)}".` : "";
     const text = kind === "quota" && a?.billing === "metered"
-      ? `Model spend limit reached: the ${s.provider} key has no credit or limit left, so AidenHQ has paused model calls${when}.${vendor} Add credit or raise the key's limit (or ask whoever manages the key); parked work resumes by itself within minutes of calls succeeding again.`
+      ? `Model spend limit reached: the ${s.provider} key has no credit or limit left, so AidenHQ has paused model calls${when}. Add credit or raise the key's limit (or ask whoever manages the key); parked work resumes by itself within minutes of calls succeeding again.`
       : kind === "quota"
       ? `Your ${s.provider} plan's usage limit is reached, so AidenHQ has paused model calls${when}. Parked work resumes by itself once a check passes. Manage usage: ${a?.manageUrl ?? "your plan's settings"}.`
       : `Your ${s.provider} sign-in expired or was revoked, so AidenHQ has paused model calls. Reconnect it on the model step in Settings.`;
@@ -1386,7 +1385,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       // A refusal that still carries what the vendor billed (a repair the plan limit cut off after a billed first attempt) settles
       // at that, so the ledger sees the spend; one with nothing billed stays free.
       settle(up.ok ? "stream_error" : `upstream_${up.status}`, classified.usage && { model: classified.usage.model, input: classified.usage.input, cached: classified.usage.cached, output: classified.usage.output, costUsd: classified.usage.costUsd ?? null }, !classified.usage);
-      if (classified.kind === "quota" || classified.kind === "auth") pause(classified.kind, classified.resetAt, attemptCred, classified.message);
+      if ((classified.kind === "quota" || classified.kind === "auth") && a.id === state().provider) pause(classified.kind, classified.resetAt, attemptCred);
       unreg();
       throw fail(classified.status, classified.kind, classified.message, { ...(classified.resetAt ? { reset_at: classified.resetAt } : {}), ...(classified.param ? { param: classified.param } : {}) });
     }
@@ -1436,7 +1435,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       const failed = sse ? tap.failure() : undefined;
       if (failed) log("upstream stream error", { model: body.model, gen, reason: failed.reason });
       const named = failed?.data ? a.classify(up.status, failed.data) : undefined;
-      if (named?.kind === "quota" || named?.kind === "auth") pause(named.kind, named.resetAt, attemptCred, named.message);
+      if ((named?.kind === "quota" || named?.kind === "auth") && a.id === state().provider) pause(named.kind, named.resetAt, attemptCred);
       if (failed?.inBand && status === "ok") settle("stream_error", u && { ...u, costUsd: 0 }, true);
       else if (failed) settle(status, undefined, false, tap.streamed());
       else settle(status, u, !up.ok && !sse && status !== "upstream_aborted"); // free: a definite error answer, no stream started

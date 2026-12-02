@@ -40,13 +40,15 @@ const ONE_REQUEST = /requires more credits|fewer max_tokens|can only afford/i;
 // The key's own words for being spent (OpenRouter answers a key limit 402 or 403 depending on the limit).
 const KEY_SPENT = /insufficient credits|key limit exceeded|credit limit|out of credits/i;
 
-/** An OpenRouter refusal → `quota` when the key has no credit or limit left, else nothing (a passing error). */
+/** An OpenRouter refusal (an HTTP answer's body, or an in-band error event's data) → `quota` when the key has no credit or limit left, else nothing (a passing error). Only the error's own fields are read. */
 export function classifyError(status: number, text: string): ProviderError | undefined {
-  let e: { message?: unknown; reset_at?: unknown } = {};
-  try { const j = JSON.parse(text) as { error?: typeof e }; e = j.error && typeof j.error === "object" ? j.error : {}; } catch {}
-  const said = (typeof e.message === "string" ? e.message : text).trim();
-  if (ONE_REQUEST.test(said) || !(status === 402 || KEY_SPENT.test(said))) return undefined;
-  return new ProviderError("quota", said.slice(0, 300) || "the key has no credit left", { ...(typeof e.reset_at === "string" ? { resetAt: e.reset_at } : {}) });
+  let e: { message?: unknown; reset_at?: unknown; metadata?: { limit_source?: unknown } } = {};
+  try { const j = JSON.parse(text) as { error?: typeof e; response?: { error?: typeof e } }; e = (j.error && typeof j.error === "object" ? j.error : j.response?.error) ?? {}; } catch {}
+  const said = typeof e.message === "string" ? e.message.trim() : "";
+  // A passing 402: one request asked for more than the credit left buys, or in-flight budget is briefly held (the key is not spent).
+  if (ONE_REQUEST.test(said) || e.metadata?.limit_source === "openrouter_in_flight_budget") return undefined;
+  if (status !== 402 && !KEY_SPENT.test(said)) return undefined;
+  return new ProviderError("quota", said.slice(0, 300) || "the key has no credit left", typeof e.reset_at === "string" ? { resetAt: e.reset_at } : {});
 }
 
 export function createAdapter(deps: Pick<AdapterDeps, "secret" | "log" | "now" | "env">, o: { upstream?: string; modelsUrl?: string; embeddingModelsUrl?: string; priceRetryMs?: number[] } = {}): Adapter {

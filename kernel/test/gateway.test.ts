@@ -743,7 +743,7 @@ test("gateway: a key out of credit: one notice, the provider pauses, nothing mor
   for (let i = 0; i < 5; i++) { const r = await call(); assert.equal(r.status, 429); assert.equal((await r.json()).error.type, "quota"); }
   assert.equal(hits, 1);
   assert.equal(told.length, 1);
-  assert.match(told[0]!, /Model spend limit reached[\s\S]*Insufficient credits/);
+  assert.match(told[0]!, /Model spend limit reached[\s\S]*Add credit/);
   assert.equal(state().kind, "quota");
   assert.equal((await (await fetch(`${front.url}/api/v1/provider`, { headers: { authorization: `Bearer ${token}` } })).json()).state, "quota");
 

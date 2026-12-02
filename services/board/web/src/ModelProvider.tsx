@@ -68,7 +68,7 @@ export function ModelProviderPage({ session, onSignIn }: { session: Session | nu
     <Page title="Model provider" sub="Everything runs on one provider at a time: agents, Aiden's chat, reviewers and graders.">
       {err && <Banner tone="danger">{err}</Banner>}
       {v && !connected && <Banner tone="warn" action={owner && admin.url ? <LinkButton size="sm" variant="primary" href={`${admin.url}/setup/model`}>Connect a model</LinkButton> : undefined}>No model is connected yet. Connect one, then choose the models here.</Banner>}
-      {v?.state === "quota" && <Banner tone="warn">Your plan's usage limit is reached. Model calls are paused and parked work resumes by itself once it resets.</Banner>}
+      {v?.state === "quota" && <Banner tone="warn">Your model usage or credit limit is reached. Model calls are paused; add credit or raise the limit, or wait for it to reset. Parked work resumes by itself.</Banner>}
       {v?.state === "auth" && <Banner tone="danger" action={owner && admin.url ? <LinkButton size="sm" href={`${admin.url}/setup/model?provider=${encodeURIComponent(v.provider)}&again=1`}>Reconnect</LinkButton> : undefined}>The sign-in expired or was revoked. Model calls are paused until you reconnect.</Banner>}
       {v?.switch.state === "failed" && <Banner tone="warn">The last switch to {v.switch.to} didn't finish: {(v.switch.blocked ?? []).join(" ")}</Banner>}
       {v?.embeddings === false && <p className="mp-note">This provider serves no embeddings, so task search is keyword-only.</p>}
