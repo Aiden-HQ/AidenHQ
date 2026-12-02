@@ -88,19 +88,22 @@ export async function syncDrive(store: SourceStore, drive: Drive, log?: Logger, 
   const write = async (f: DriveFile) => {
     if (f.mimeType !== FOLDER && (await store.upsert(DOC, docRow(f), { baseline })) !== "same") written++;
   };
-  /** Every file modified since `from`; an incomplete listing (a shared drive Drive could not search) throws, so the token is not saved and the next pass retries. */
-  const list = async (from: number) => {
+  /** Every file modified since `from`. An incomplete listing (a shared drive Drive could not search) fails a baseline, so no token is saved and the next pass retries; the recent re-list only logs it, so it never blocks the feed. */
+  const list = async (from: number, strict: boolean) => {
     let page: string | undefined;
     do {
       const r = await drive.modifiedSince(new Date(from).toISOString(), page);
-      if (r.incompleteSearch) throw new Error("Drive said the files listing is incomplete");
+      if (r.incompleteSearch) {
+        if (strict) throw new Error("Drive said the files listing is incomplete");
+        log?.warn("src_docs drive: Drive said the recent files listing is incomplete");
+      }
       for (const f of r.files) await write(f);
       page = r.nextPageToken;
     } while (page);
   };
   const rebaseline = async (): Promise<string> => {
     const token = await drive.startPageToken();
-    await list(now - BASELINE_DAYS * DAY);
+    await list(now - BASELINE_DAYS * DAY, true);
     return token;
   };
   let token = st.cursor ?? (await rebaseline());
@@ -124,7 +127,7 @@ export async function syncDrive(store: SourceStore, drive: Drive, log?: Logger, 
       throw err;
     }
     // files.list lags behind Drive (a file can be listed hours late), and a late file predates the feed's token: re-list the visibility window each pass; unchanged rows are no-ops.
-    await list(now - VISIBILITY_HOURS * 3_600_000);
+    await list(now - VISIBILITY_HOURS * 3_600_000, false);
     await store.saveScope("drive", next ?? token, true);
     return written;
   }
