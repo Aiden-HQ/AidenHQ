@@ -211,9 +211,10 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
   }
 
   /** The latest rebuild embedding's failure, cleared by the next success: what the sources' health reports (a query's own failure answers keyword hits and says so, `semantic: false`). */
-  let embedError: string | null = null, recordedAt = 0;
+  let embedError: string | null = null, recordedAt = 0, embedTried = 0, embedFailed = 0;
   async function embedRow(m: Models, text: string): Promise<number[]> {
-    try { const v = (await m.embed([text], 30_000))[0]!; embedError = null; return v; } catch (e) { embedError = String((e as Error).message).slice(0, 300); throw e; }
+    embedTried++;
+    try { const v = (await m.embed([text], 30_000))[0]!; embedError = null; return v; } catch (e) { embedFailed++; embedError = String((e as Error).message).slice(0, 300); throw e; }
   }
 
   let working = false, polling = false, unready = "";
@@ -244,6 +245,7 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
       const flying = new Set<string>();
       const active = new Set<Promise<void>>();
       let done = 0, tried = 0, retried = 0;
+      embedTried = embedFailed = 0;
       if (!embeddings()) embedError = null;
       const run = async ({ task, gen, tries }: { task: string; gen: number; tries: number }) => {
         const r = await rebuild(task, gen).catch((e: Error) => (log("search rebuild failed", { task, err: String(e.message).slice(0, 200) }), "retry" as const));
@@ -265,8 +267,8 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
       await Promise.all(active);
       if (record && now() - recordedAt >= (tried ? PASS_MS : HEARTBEAT_MS)) {
         recordedAt = now();
-        // Failed: the embedding model, as rows retry past their first backoffs (an idle pass sees it between the backed-off retries); or a pass in which several rebuilds all failed. One failing task never fails a pass.
-        const embedding = embedError && (tried ? retried === tried : Boolean(db.prepare("SELECT 1 FROM search_dirty WHERE tries >= 3 LIMIT 1").get()));
+        // Failed: the embedding model, as rows retry past their first backoffs (a pass whose every embedding failed; an idle pass sees it between the backed-off retries); or a pass in which several rebuilds all failed. One failing task never fails a pass.
+        const embedding = embedError && (embedTried ? embedFailed === embedTried : Boolean(db.prepare("SELECT 1 FROM search_dirty WHERE tries >= 3 LIMIT 1").get()));
         const error = embedding ? `the embedding model fails: ${embedError}` : tried >= 3 && retried === tried ? `every one of ${tried} rebuilds failed` : null;
         await record({ rows: done, error }).catch((e: Error) => log("search pass not recorded", { err: String(e.message).slice(0, 200) }));
       }
