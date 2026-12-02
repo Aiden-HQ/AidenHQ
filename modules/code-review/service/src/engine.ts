@@ -817,6 +817,8 @@ export function createEngine(d: EngineDeps) {
     const stands = moved ? finishes(r, gh.head) : false;
     if (stands === undefined) { hot.set(r.repo, now() + HOT_MS); return void log("finished opening review not applied yet: its PR's newer head isn't classified; the next tick asks again", { run: r.id }); }
     const stale = moved && !stands;
+    // Fixed only at the PR's own head: an opening review that finished on an earlier head leaves its fixes to the push review's recheck (stored and posted alike).
+    if (moved) review.fixed = [];
     // A claim the mandatory recheck found unsafe opens again and goes in this run's post, saying so (its row links its earlier thread), at the severity it gates at. Only an entry that names why the answer is unsafe and the defect still there reopens a finding: an id alone is silence, and a non-list `unsafe` is no list (never a throw that leaves the run stuck).
     const listed: unknown[] = Array.isArray(review.unsafe) ? review.unsafe : [];
     const named = listed.filter((x): x is Unsafe => !!x && typeof x === "object" && "id" in x && typeof x.id === "string" && "why" in x && typeof x.why === "string" && !!x.why.trim());
@@ -903,8 +905,7 @@ export function createEngine(d: EngineDeps) {
       // What the recheck confirmed gone at this head is fixed, wherever it was found (and not found again by this run); a gating finding is closed only by a mandatory run's recheck.
       const again = new Set(review.findings.map((f) => f.id));
       const gate = new Set(openGating(r.repo, r.number).map((f) => f.id));
-      // Fixed only at the PR's own head: an opening review that finished on an earlier head leaves its fixes to the push review's recheck.
-      const fixed = moved ? [] : (review.fixed ?? []).filter((x) => typeof x === "string" && !again.has(x) && (r.mandatory || !gate.has(x)));
+      const fixed = (review.fixed ?? []).filter((x) => typeof x === "string" && !again.has(x) && (r.mandatory || !gate.has(x)));
       for (const id of fixed) run("UPDATE findings SET outcome = 'fixed', outcome_at = ?, claim = NULL WHERE repo = ? AND number = ? AND id = ? AND outcome IS NULL", iso(), r.repo, r.number, id);
       dispose(fixed, r, "fixed", "a recheck at this head found it gone", `run:${r.id}`);
     });
