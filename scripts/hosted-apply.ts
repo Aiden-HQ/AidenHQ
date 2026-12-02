@@ -143,7 +143,7 @@ async function main() {
       cilium: Boolean(env("AIDENHQ_CILIUM_POLICIES")),
       stamp: (subPath) => stampOf(join(env("AIDENHQ_VOLUME", "/data"), subPath)),
       ns, instance: env("AIDENHQ_INSTANCE", ns), images: JSON.parse(env("AIDENHQ_IMAGES", "{}")), built, labels: JSON.parse(env("AIDENHQ_KUBE_LABELS", "{}")), reserved: JSON.parse(env("AIDENHQ_RESERVED", "[]")),
-      secrets: { static: env("AIDENHQ_STATIC_SECRET"), staticKeys, runtime: env("AIDENHQ_RUNTIME_SECRET") }, claim: env("AIDENHQ_CLAIM", "data"),
+      secrets: { static: env("AIDENHQ_STATIC_SECRET"), staticKeys, runtime: env("AIDENHQ_RUNTIME_SECRET") }, stateModules: JSON.parse(env("AIDENHQ_STATE_MODULES", "[]")), claim: env("AIDENHQ_CLAIM", "data"),
     });
     // Each folder a service mounts from the volume, made as this user first (the kubelet would make a missing one as root).
     for (const o of objects) for (const c of (o as any).spec?.template?.spec?.containers ?? []) for (const m of c.volumeMounts ?? []) {

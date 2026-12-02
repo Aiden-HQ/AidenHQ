@@ -24,9 +24,8 @@ secrets:
   staticKeys: [oidc_client_secret, relay_key, gateway_key, ops_key, metrics_token, slack_client_id, slack_client_secret, slack_signing_secret, primer_token]
   # Created empty here and never reset by an upgrade; the kernel owns its keys.
   runtime: aidenhq-runtime
-  # Each module's connector state Secret (aidenhq-state-<module>), pre-created empty for the kernel's writes: every module that
-  # declares `secrets.state` (the built-in connectors). A module added to the bundle that saves state through the kernel is added here.
-  stateModules: [clickhouse, github, google, grafana, hubspot, jira, primer, slack]
+  # Each module's connector state Secret (aidenhq-state-<module>) is pre-created empty for the kernel's writes: one per product
+  # module that declares `secrets.state`, listed in the chart's state-modules.json (scripts/release-images.ts state-modules).
 # true: the kernel starts paused (AIDENHQ_PAUSED); the core keeps running.
 paused: false
 # Agent and check Jobs run in this release's namespace, under their own labels (aidenhq.ai/job), held by the network policy

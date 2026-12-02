@@ -43,7 +43,7 @@ test("a module's state is written through to its Secret, answers its resourceVer
   assert.equal(lstatSync(link).isSymbolicLink(), true);
   assert.equal(readlinkSync(link), ".secret/token.json");
   assert.equal(existsSync(join(vault, "modules", "slack", ".secret")), true, "the mountpoint of the Secret exists for a read-only parent");
-  // A module with no state Secret (not in secrets.stateModules) fails loudly and leaves no link.
+  // A module with no state Secret (not in state-modules.json) fails loudly and leaves no link.
   await assert.rejects(store.saveState("other", "token.json", "x"), /writing Secret aidenhq-state-other: 403/);
   assert.equal(existsSync(join(vault, "modules", "other")), false);
   // The state's name is one key, never the mount directory or a parent.

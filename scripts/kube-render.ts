@@ -24,6 +24,8 @@ export type RenderOptions = {
   reserved?: string[];
   /** The chart's Secrets: static (ESO) names its keys; every other secret file is the runtime one's. */
   secrets: { static: string; staticKeys: string[]; runtime: string };
+  /** The modules the chart made a state Secret for (its state-modules.json): a module mounting its state folder must be one of them. */
+  stateModules: string[];
   /** The instance's one volume claim (the kernel's). */
   claim: string;
   /** Host env for compose interpolations compile leaves (`${AIDENHQ_PRODUCT_REPO:-}`). */
@@ -70,6 +72,7 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
       else if ((m = /^\$\{AIDENHQ_SECRETS_DIR\}\/(modules\/[a-z0-9-]+)$/.exec(src))) {
         // A module's state folder: writable, on the volume (its non-secret files), and its saved tokens (kernel/src/kube/secrets.ts
         // `linkState`: a link per file into `.secret`) are the module's own KMS-encrypted Secret mounted inside it, live.
+        if (!o.stateModules.includes(module)) fail(`${at}: mounts its state folder, but the chart made no state Secret for ${module} (secrets.state, deploy/helm/aidenhq/state-modules.json)`);
         claimAt(`state/${m[1]}`, dst, ro);
         volumes.push({ name: "state-secret", secret: { secretName: stateSecretName(module), optional: true } });
         mounts.push({ name: "state-secret", mountPath: `${dst}/${STATE_SECRET_DIR}`, readOnly: true });
@@ -146,5 +149,5 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
 // `node scripts/kube-render.ts <compose.modules.yaml>`: the objects as JSON (for a look; hosted-apply renders in process).
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   const j = (k: string) => JSON.parse(process.env[k] || "{}");
-  console.log(JSON.stringify(render(YAML.parse(readFileSync(process.argv[2]!, "utf8")), { ns: process.env.AIDENHQ_NAMESPACE ?? "aidenhq", instance: process.env.AIDENHQ_INSTANCE ?? "aidenhq", images: j("AIDENHQ_IMAGES"), labels: j("AIDENHQ_KUBE_LABELS"), claim: "data", secrets: { static: "static", staticKeys: [], runtime: "runtime" } }), null, 1));
+  console.log(JSON.stringify(render(YAML.parse(readFileSync(process.argv[2]!, "utf8")), { ns: process.env.AIDENHQ_NAMESPACE ?? "aidenhq", instance: process.env.AIDENHQ_INSTANCE ?? "aidenhq", images: j("AIDENHQ_IMAGES"), labels: j("AIDENHQ_KUBE_LABELS"), claim: "data", secrets: { static: "static", staticKeys: [], runtime: "runtime" }, stateModules: JSON.parse(process.env.AIDENHQ_STATE_MODULES || "[]") }), null, 1));
 }

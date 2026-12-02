@@ -1,11 +1,13 @@
 // Prebuilt release images: a release file may carry `images: { <name>: <registry>/<repo>@sha256:<digest> }` that CI built from exactly that release. <name> is the local image name without `aidenhq/` and `:local` (`board`, `<module>-<service>`, `computer-<image>`). A release without `images`, or a service it doesn't name, builds locally (dev, forks).
 //   node scripts/release-images.ts list [kernelDir] [modulesDir]   the build chains as JSON (the distro's release workflow builds them)
+//   node scripts/release-images.ts state-modules [kernelDir]       the modules with a state Secret, as JSON (deploy/helm/aidenhq/state-modules.json)
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { COMPUTER_CONTEXTS, COMPUTER_IMAGES } from "./computers.ts";
 import { composeKey } from "./compiler/services.ts";
+import { expandUpstreams } from "./compiler/upstream.ts";
 
 const LOCAL = /^aidenhq\/([a-z0-9][a-z0-9._-]*):local$/;
 interface Service { build?: unknown; image?: string }
@@ -40,6 +42,12 @@ export function buildable(kernelDir: string, modulesDir = join(kernelDir, "modul
   return chains;
 }
 
+/** The product's modules that save runtime state through the kernel (`secrets.state`, which an OAuth `upstream` implies, as compile expands it): the chart makes each one's `aidenhq-state-<module>` Secret and names it in the kernel's Role. */
+export function stateModules(modulesDir: string): string[] {
+  const names = existsSync(modulesDir) ? readdirSync(modulesDir).sort() : [];
+  return names.filter((mod) => existsSync(join(modulesDir, mod, "module.yaml")) && expandUpstreams(mod, read(join(modulesDir, mod, "module.yaml"))).secrets?.state === true);
+}
+
 const RESET = Object.assign(new YAML.Scalar(null), { tag: "!reset" });
 
 /** compose.modules.yaml's services after the release's images: a built service the release names gets `image: <digest>` and no build. */
@@ -59,6 +67,9 @@ export function useReleaseImages(generated: Compose, root: Compose, images: Reco
 export const computerPulls = (tags: Record<string, string>, images: Record<string, string> = {}) =>
   Object.fromEntries(Object.entries(tags).filter(([n]) => images[`computer-${n}`]).map(([n, tag]) => [tag, images[`computer-${n}`]]));
 
+if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "state-modules") {
+  console.log(JSON.stringify(stateModules(join(resolve(process.argv[3] ?? join(dirname(fileURLToPath(import.meta.url)), "..")), "modules"))));
+}
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "list") {
   const kernel = resolve(process.argv[3] ?? join(dirname(fileURLToPath(import.meta.url)), ".."));
   console.log(JSON.stringify(buildable(kernel, process.argv[4] ? resolve(process.argv[4]) : undefined)));
