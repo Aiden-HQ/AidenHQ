@@ -726,9 +726,10 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       wakeLane(l);
     }
   };
-  async function modelSlot(model: string, res: ServerResponse): Promise<() => void> {
+  async function modelSlot(model: string, res: ServerResponse): Promise<{ free: () => void; waited: boolean }> {
     const l = lane(model);
-    if (l.busy >= l.limit) {
+    const waited = l.busy >= l.limit;
+    if (waited) {
       const gone = new AbortController();
       const hangUp = () => gone.abort();
       if (res.destroyed || res.writableEnded) gone.abort();
@@ -750,7 +751,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     }
     l.busy++;
     let freed = false;
-    return () => { if (freed) return; freed = true; l.busy--; wakeLane(l); };
+    return { waited, free: () => { if (freed) return; freed = true; l.busy--; wakeLane(l); } };
   }
   async function slot(a: Adapter, who: Caller, res: ServerResponse): Promise<{ release: () => void; waited: boolean }> {
     const c = a.concurrency;
@@ -1177,18 +1178,22 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     const price = await priceOf(a, body, path);
     const unready = a.unready();
     if (unready) throw fail(503, "no_upstream_key", unready);
-    const freeModel = await modelSlot(body.model, res);
-    let release = () => {}, waited = false;
+    const model = await modelSlot(body.model, res);
+    let release = () => {}, waited = model.waited;
     try {
-      ({ release, waited } = await slot(a, who, res));
+      const adapterSlot = await slot(a, who, res);
+      release = adapterSlot.release;
+      waited ||= adapterSlot.waited;
       // A wait for a slot may outlive the credential (a job that ended) or meet a pause another call started: both are checked again.
       if (waited) {
+        // A wait outlives the credential and the owner's day: both are read again, as after a cooldown wait.
+        t0 = now();
         who = await identify(cred, routeKind, ci);
         const now2 = state();
         if (now2.provider === a.id && pauseActive(a, now2.paused)) throw pausedError(a, now2.paused!);
       }
       await call(req, res, { a, who, cred, body: body as Record<string, unknown> & { model: string }, raw, price, path, routeKind, ci, t0 });
-    } finally { release(); freeModel(); }
+    } finally { release(); model.free(); }
   }
 
   async function call(req: IncomingMessage, res: ServerResponse, c: { a: Adapter; who: Caller; cred: string; body: Record<string, unknown> & { model: string }; raw: string; price: Price; path: Route; routeKind: string; ci: boolean; t0: number }) {
