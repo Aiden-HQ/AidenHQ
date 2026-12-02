@@ -301,6 +301,7 @@ describe("Gmail writes", () => {
     expect(await ws.gmailTrash("t1", "task-2")).toMatchObject({ thread_id: "t1", trashed: true });
     expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1/trash`);
     expect(g.calls.at(-1)!.method).toBe("POST");
+    expect(g.calls.at(-1)!.body).toBeUndefined();
   });
 });
 

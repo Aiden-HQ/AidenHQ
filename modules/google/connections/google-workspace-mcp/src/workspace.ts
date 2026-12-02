@@ -766,7 +766,8 @@ export class Workspace {
 
   /** Moves the whole thread to Gmail's Trash (recoverable for 30 days); never a permanent delete. `requestKey`: the caller's idempotency token, as gmailArchive's. */
   async gmailTrash(threadId: string, _requestKey: string): Promise<{ thread_id: string; trashed: true }> {
-    await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/trash`, {}, {});
+    // Gmail's trash takes no body: any JSON body is refused.
+    await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/trash`, {});
     return { thread_id: threadId, trashed: true };
   }
 

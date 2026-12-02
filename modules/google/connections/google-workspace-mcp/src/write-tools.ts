@@ -20,7 +20,7 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
   const rw = { readOnlyHint: false, destructiveHint: true, openWorldHint: true } as const;
   const writeAccount = z.string().max(320).optional().describe("Google account (email) to act as; default: primary");
   // Archive/trash are the same Gmail call every time, so the kernel's ten-minute repeat check (fileTool) would answer a later call with the first record. This makes each intended action its own call: the same key for a pending or uncertain retry, a new one after a confirmed failure or for a new action.
-  const repeatKey = z.string().min(1).max(200).describe("One string per archive/trash you intend (e.g. the task id, the thread and what prompted it); reuse it while the call is still being reviewed or its outcome is unknown, use a new one after a confirmed failure or when the thread is to be archived or trashed again");
+  const repeatKey = z.string().min(1).max(200).describe("One string per archive/trash you intend (e.g. the task id, the thread and what prompted it); reuse it while the call is still being reviewed or its outcome is unknown, use a new one after a confirmed failure or when the thread is to be archived or trashed again. A repeat is only recognised for ten minutes: before retrying later, read the thread and ask the owner again if it has a message since");
   const emails = z.array(z.string().email().max(320)).max(100);
   const guests = z.array(z.union([z.string().email().max(320), z.object({ email: z.string().email().max(320), optional: z.boolean().optional() })])).max(100).describe("Emails, or {email, optional: true} for a guest Google marks optional");
   // Required, so every record the reviewer reads says who Google emails.
