@@ -82,6 +82,7 @@ export function kubeClient({ namespace, base = process.env.AIDENHQ_KUBE_API || `
           clearTimeout(timer);
           if (timedOut) return resolve({ code: 124, out, stdout: Buffer.concat(stdout).toString(), timedOut: true });
           if (!status) return reject(new Error(`exec in ${pod}/${container} ended without a status (${e.code})${out ? `: ${out.slice(-300)}` : ""}`));
+          if (kept > 64 << 20) return reject(new Error(`exec in ${pod}/${container}: stdout passed 64 MB`));
           resolve({ code: status.status === "Success" ? 0 : Number(status.details?.causes?.find((c: any) => c.reason === "ExitCode")?.message ?? 1), out, stdout: Buffer.concat(stdout).toString() });
         };
       });
