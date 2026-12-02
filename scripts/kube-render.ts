@@ -51,7 +51,7 @@ export function render(compose: Dict, o: RenderOptions): KubeObject[] {
   const out: KubeObject[] = [];
   const nets = new Set<string>();
   // A state Secret is made empty (the kernel's saves fill it) and never pruned or reset; applied before the Deployments that mount it.
-  for (const m of o.stateModules) out.push({ apiVersion: "v1", kind: "Secret", metadata: { name: stateSecretName(m), namespace: o.ns, labels: { "app.kubernetes.io/name": "aidenhq", "app.kubernetes.io/instance": o.instance, "aidenhq.ai/module": m, "aidenhq.ai/state": "true" } }, type: "Opaque" });
+  for (const m of o.stateModules) out.push({ apiVersion: "v1", kind: "Secret", metadata: { name: stateSecretName(m), namespace: o.ns, annotations: { "helm.sh/resource-policy": "keep", "argocd.argoproj.io/sync-options": "Prune=false,Delete=false" }, labels: { "app.kubernetes.io/name": "aidenhq", "app.kubernetes.io/instance": o.instance, "aidenhq.ai/module": m, "aidenhq.ai/state": "true" } }, type: "Opaque" });
   const secretFiles = (compose.secrets ?? {}) as Record<string, { file?: string }>;
   for (const [key, s] of Object.entries((compose.services ?? {}) as Record<string, Dict>)) {
     const module = s.labels?.["aidenhq.module"];
