@@ -7,6 +7,10 @@ import { ProviderError, type Picks, type Route } from "../../../kernel/sdk/src/p
 import { createPrices } from "./prices.ts";
 
 export const UPSTREAM = "https://openrouter.ai/api/v1";
+// One upstream answers DeepSeek Flash's tool calls with `arguments: {}` often enough to break every parameterized tool
+// (49 of 60 sampled empty calls came from it; 0 of 60 normal ones): never route a call there. OpenRouter takes the list in
+// the same `provider` object as `zdr`.
+export const IGNORED_UPSTREAMS = ["sail-research"];
 export const PICKS: Picks = {
   default: { model: "~deepseek/deepseek-flash-latest", effort: "" },
   checker: { model: "~openai/gpt-luna-latest", effort: "" },
@@ -49,7 +53,9 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "log" | "now" |
     price: (route, ids) => (route === "embeddings" ? embeddingPrices : prices).lookup(ids),
     suggest: () => PICKS,
     invoke(route, body, { signal, headers }) {
-      const b: Record<string, unknown> = { ...body, provider: { ...(body.provider && typeof body.provider === "object" ? body.provider : {}), zdr: true } };
+      const caller = body.provider && typeof body.provider === "object" ? (body.provider as { ignore?: unknown }) : {};
+      const ignore = [...(Array.isArray(caller.ignore) ? caller.ignore : []), ...IGNORED_UPSTREAMS].filter((u, i, all) => all.indexOf(u) === i);
+      const b: Record<string, unknown> = { ...body, provider: { ...caller, ignore, zdr: true } };
       // Anthropic caches only at explicit breakpoints. OpenRouter's top-level cache_control caches the whole stable prefix on all three routes
       // (a per-block one on a Responses input_text is not carried). A body that marks its own breakpoints (Claude Code sends up to Anthropic's 4)
       // is left alone: one more would pass the limit.
