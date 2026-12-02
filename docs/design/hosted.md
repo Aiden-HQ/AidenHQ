@@ -84,8 +84,15 @@ apps-mcp keeps its app spec, health, rollback, roles, previews and warehouse log
   pod. The identity gate reads the pod's TCP listeners from the platform's own container in it (an ephemeral container of
   apps-mcp's image, `pods/ephemeralcontainers`), never the app's binaries, and probes each on the pod's address; a loopback-only listener is unreachable from outside the pod, so it
   isn't probed. Resource stats aren't read.
-- **Not hosted yet:** the page renderer (`app_view`, `web_view`, the deploy's render checks, which become warnings, and the
-  test-user canary), and the apps' tailnet node.
+- **The page renderer** (`app_view`, `web_view`, the deploy's render checks): each render is a one-shot Job of the release's
+  browser image (`images.computer-browser`), as a host runs a `docker run --rm` per render, and the same view and check
+  scripts run in it. apps-mcp creates it (`render-<id>`, labels `aidenhq.ai/renders-of: <instance>`, `aidenhq.ai/render: app|web`
+  and for an app's page `aidenhq.ai/render-app: <app>`), waits for it to run, execs the script with its input on stdin and
+  deletes the Job. It runs under the untrusted runtime class (gVisor), non-root, read-only with a disk-backed `/tmp`, with a
+  small request and a 1.5 GiB limit. An app's page loads at the app pod's address with the signed read-only identity header,
+  as `app_api` does.
+- **Not hosted:** the test-user canary (it needs a shared app and `settings.edge.test_user`, which exposure gateway refuses),
+  and the apps' tailnet node.
 
 ## Network isolation
 
@@ -107,7 +114,10 @@ in and out except DNS, then allows compose's edges back (`templates/ciliumnetwor
   namespace reaching the gate (a platform that owns isolation sets `networkPolicies.enabled: false` instead);
 - a job pod (labels `aidenhq.ai/role: job`, `aidenhq.ai/jobs-of: <instance>`) reaches only the kernel's box port (8200), DNS
   and the public Internet: no other pod here, no other namespace, no private, cluster or link-local address;
-- an app reaches its own pods and the pods sharing one of its networks, and with `internet` the public Internet;
+- an app reaches its own pods and the pods sharing one of its networks, and with `internet` the public Internet; its policy
+  also admits that app's own page renders;
+- a page render (label `aidenhq.ai/renders-of`) reaches the public Internet, and an app's render also the app pods (each
+  app's policy admits only its own renders); nothing reaches a render;
 - services reach pods here and the public Internet; the kernel and apps-mcp also the Kubernetes API, the kernel the GKE
   metadata server (Workload Identity, for its builds).
 

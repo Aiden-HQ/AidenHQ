@@ -13,7 +13,7 @@ import { apiTarget, SEND_SCRIPT, targetContainer, TIMEOUT_MS, type ApiRequest, t
 import { AGENT_TIMEOUT_MS, CHECK_SCRIPT, CHECK_TIMEOUT_MS, agentProbeScope, identityProbeArgs, identityDoors, mergeScans, noHttpSurface, processUids, identityPorts, identityProbes, unprobedServices, judgeAgent, judgePage, plan, probeResult, type Declared, type Kind, type PageFacts, type PortAnswers, type ProbeResult } from "./checks.js";
 import { MANIFEST_FILE, parseManifest } from "./manifest.js";
 import { lookup as dnsLookup } from "node:dns/promises";
-import { BROWSER_IMAGE, CANARY_NETWORK, RENDER_TIMEOUT_MS, renderArgs, VIEW_SCRIPT, type Lookup, type Render, type ViewResult } from "./view.js";
+import { BROWSER_IMAGE, CANARY_NETWORK, RENDER_TIMEOUT_MS, renderArgs, VIEW_SCRIPT, WEB_NETWORK, type Lookup, type Render, type ViewTarget, type ViewResult } from "./view.js";
 import { checkout, checkoutPr, commitMessage, diffForDeploy, resolveCommit, show, type GitEnv } from "./git.js";
 import { loadRegistry, type App } from "./registry.js";
 import { pickService, scriptCommand } from "./run.js";
@@ -27,8 +27,6 @@ import { previewApp } from "./previews.js";
 import { certificates, doorHost, doorIp, doorUrl, NO_DOOR, RESERVED_NAME, WAITING_FOR_NODE, WAITING_FOR_TUNNEL, NOT_SERVED, readDoor, tlsCheck, WAITING_FOR_CERTIFICATE, type TlsCheck } from "./doors.js";
 
 const run = promisify(execFile);
-/** What a hosted instance (no Docker daemon) says for the browser renders (app_view, web_view, the render checks, the canary). */
-export const HOSTED_NO_BROWSER = "the page renderer isn't available on a hosted instance yet";
 
 /** Writes a file other services read, when it changed; atomic (a reader never sees half of it). */
 function writeAtomic(file: string, text: string): void {
@@ -428,7 +426,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
   };
   /** app_api's target lookup by compose labels (api.ts targetContainer re-checks them on the full id). */
   const resolveApi: Resolve = async (app, service) => {
-    if (cfg.kube) throw new Error(HOSTED_NO_BROWSER);
+    if (cfg.kube) throw new Error("a hosted app has no compose containers: its pod's address is the target");
     return {
     ids: await exec([...(app.host === "local" ? [] : ["--context", app.host]), "ps", "-q", "--filter", `label=com.docker.compose.project=app-${app.name}`, "--filter", `label=com.docker.compose.service=${service}`, "--filter", `network=app-${app.name}`]),
     inspect: (id) => exec([...(app.host === "local" ? [] : ["--context", app.host]), "inspect", id]),
@@ -436,28 +434,41 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
   };
   /** The container app_api and the agent probe send from (compose), or the app pod's address (hosted). */
   const targetApi = (app: App, service: string) => (cfg.kube ? cfg.kube.address(app) : targetContainer(app, service, resolveApi));
+  /** Where a page render of the app runs and the host it loads: in the app's container's namespace on 127.0.0.1 (compose), or
+   * a render pod its policy admits, loading the app pod's address (hosted, as app_api does). */
+  const viewTarget = async (app: App, service: string): Promise<ViewTarget> => {
+    if (!cfg.kube) return { network: `container:${await targetContainer(app, service, resolveApi)}`, host: "127.0.0.1" };
+    const ip = await cfg.kube.address(app);
+    return { network: `app:${app.name}`, host: ip.includes(":") ? `[${ip}]` : ip };
+  };
   const auditApi = (o: object) => log.info(o, "app_api"); // who called which app path, and the status; never bodies or the token
 
-  // app_view / web_view: at most two renders at once, in the browser image the apply builds on this host (never pulled).
+  // app_view / web_view: at most two renders at once, in the browser image the apply builds on this host (never pulled), or
+  // hosted in a render Job of the release's browser image (kube-runtime.ts render).
   let renders = 0;
   const queue: (() => void)[] = [];
-  const haveImage = () => (cfg.kube ? Promise.resolve(false) : exec(["image", "inspect", BROWSER_IMAGE]).then(() => true, () => false));
-  const NO_IMAGE = cfg.kube ? HOSTED_NO_BROWSER : `the browser image (${BROWSER_IMAGE}) isn't built on this host yet: ops/computer-images.sh builds it on every apply`;
-  /** One run of a renderer script (view.ts's image and hardening) on a docker network: its stdout. */
+  const haveImage = () => (cfg.kube ? Promise.resolve(true) : exec(["image", "inspect", BROWSER_IMAGE]).then(() => true, () => false));
+  const NO_IMAGE = `the browser image (${BROWSER_IMAGE}) isn't built on this host yet: ops/computer-images.sh builds it on every apply`;
+  /** One run of a renderer script (view.ts's image and hardening) on a docker network, or hosted its render pod: its stdout. */
   const renderWith = async (network: string, script: string, input: object, timeout: number, before?: () => Promise<object>): Promise<string> => {
     if (!(await haveImage())) throw new Error(NO_IMAGE);
     if (renders >= 2) await new Promise<void>((ok) => queue.push(ok)); // a finishing render hands its slot over
     else renders++;
     const name = `aidenhq-view-${randomBytes(6).toString("hex")}`;
+    // `before` runs once the slot is this render's (hosted: once its pod runs), so a one-time code (the canary's handoff) is
+    // minted as the browser starts rather than when it joined the queue.
+    const full = async () => (before ? { ...input, ...(await before()) } : input);
     try {
-      // `before` runs once the slot is this render's, so a one-time code (the canary's handoff) is minted as the browser
-      // starts rather than when it joined the queue.
-      const full = before ? { ...input, ...(await before()) } : input;
+      if (cfg.kube) {
+        const app = /^app:([a-z0-9-]+)$/.exec(network)?.[1];
+        if (!app && network !== WEB_NETWORK) throw new Error(`bad render network ${network}`);
+        return await cfg.kube.render(app ? { app } : {}, script, full, timeout);
+      }
       const args = renderArgs(network, BROWSER_IMAGE, script);
       args.splice(1, 0, "--name", name);
-      return await exec(args, { input: JSON.stringify(full), timeout });
+      return await exec(args, { input: JSON.stringify(await full()), timeout });
     } catch (e) {
-      await exec(["rm", "-f", name]).catch(() => undefined); // a killed `docker run` leaves its container running
+      if (!cfg.kube) await exec(["rm", "-f", name]).catch(() => undefined); // a killed `docker run` leaves its container running
       throw e;
     } finally {
       const next = queue.shift();
@@ -484,7 +495,8 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     if (!app.health.url) return skip("no health.url names the service and port");
     const t = apiTarget(app);
     const container = await targetApi(app, t.service);
-    const base = `${t.protocol}//127.0.0.1${t.port ? `:${t.port}` : ""}`;
+    const at = (host: string) => `${t.protocol}//${host}${t.port ? `:${t.port}` : ""}`;
+    const base = at("127.0.0.1");
     const out: ProbeResult[] = [];
     // Without the browser image (built by the apply), the render probes are skipped with a warning, never failed.
     const browser = p.render.length ? await haveImage() : false;
@@ -494,7 +506,8 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
       const headers = { [IDENTITY_HEADER]: secret };
       let facts: { pages: PageFacts[]; error?: string } = { pages: [] };
       try {
-        const raw = await renderWith(`container:${container}`, CHECK_SCRIPT, { pages: p.render.map((x) => ({ path: x.path, url: base + x.path })), headers }, CHECK_TIMEOUT_MS + 10_000);
+        const v = await viewTarget(app, t.service);
+        const raw = await renderWith(v.network, CHECK_SCRIPT, { pages: p.render.map((x) => ({ path: x.path, url: at(v.host) + x.path })), headers }, CHECK_TIMEOUT_MS + 10_000);
         facts = JSON.parse(raw.replaceAll(secret, "***"));
       } catch (e) {
         facts = { pages: [], error: String((e as Error).message ?? e) };
@@ -613,7 +626,8 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
   // merely carrying the name, a re-created one the rules do not match) refuses the launch rather than running a signed-in
   // browser on a network the firewall may not guard.
   const canaryRun = async (network: string, script: string, input: object, timeout: number, before?: () => Promise<object>) => {
-    if (cfg.kube) throw new Error(HOSTED_NO_BROWSER);
+    // exposure gateway refuses share.host and settings.edge.test_user, so a hosted instance has no test listener to render.
+    if (cfg.kube) throw new Error("the test-user canary needs a shared app and settings.edge.test_user, which a hosted instance doesn't have");
     if (network === CANARY_NETWORK) {
       const got = (await exec(["network", "inspect", "--format", '{{index .Options "com.docker.network.bridge.name"}}|{{index .Options "com.docker.network.bridge.enable_icc"}}|{{range .IPAM.Config}}{{.Subnet}}|{{.Gateway}}{{end}}', network], { timeout: 15_000 }).catch(() => "")).trim();
       if (got !== "ahq-canary|false|10.231.6.0/24|10.231.6.1") throw new Error(`the canary network isn't the guarded one (want ahq-canary|false|10.231.6.0/24|10.231.6.1, found ${got || "nothing"}): run ops/vm/canary-net.sh on the host, then retry`);
@@ -639,6 +653,6 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     }
     return renderWith(network, script, input, timeout, before);
   };
-  return { provisionSources, previewUrl, previewOff, gateTestUser, dropPreviewDb, healthFailure, appAnswered, noAutoRollback, sign, checkNow, qualityOf, qualityFor, syncEdge, node, nodeState: () => ({ up: nodeUp, ...(nodeLogin ? { login_url: nodeLogin } : {}) }), warehouse, render, canaryRun, lookup, auditView, auditApi, resolveApi, targetApi, sendApi, runPlan, store, engine, probe, apps, find, status, cached, refresh, errors, listing, raise, notifyPending, cfg, commit };
+  return { provisionSources, previewUrl, previewOff, gateTestUser, dropPreviewDb, healthFailure, appAnswered, noAutoRollback, sign, checkNow, qualityOf, qualityFor, syncEdge, node, nodeState: () => ({ up: nodeUp, ...(nodeLogin ? { login_url: nodeLogin } : {}) }), warehouse, render, canaryRun, lookup, auditView, auditApi, viewTarget, targetApi, sendApi, runPlan, store, engine, probe, apps, find, status, cached, refresh, errors, listing, raise, notifyPending, cfg, commit };
 }
 export type Platform = ReturnType<typeof createPlatform>;

@@ -2,16 +2,16 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { expect, it } from "bun:test";
 import { createEngine } from "../src/deploy.js";
-import { kubeRuntime } from "../src/kube-runtime.js";
+import { kubeObjects, kubeRuntime } from "../src/kube-runtime.js";
 import type { Kube, KubeObject } from "../src/kube.js";
 import { parseApp } from "../src/registry.js";
 import { openStore } from "../src/store.js";
 
-// An in-memory API server: applied objects, and one Running pod per Deployment at its template's labels.
-function fakeKube() {
+// An in-memory API server: applied objects, and one Running pod per Deployment (and per render Job) at its template's labels.
+function fakeKube(execResult = { code: 0, out: "migrated\n", stdout: "migrated\n" }) {
   const objects = new Map<string, KubeObject>();
-  const execs: { pod: string; container: string; argv: string[] }[] = [];
-  const pods = () => [...objects.values()].filter((o) => o.kind === "Deployment").map((d) => ({ metadata: { name: `${d.metadata.name}-${d.spec.template.metadata.labels["aidenhq.ai/app-sha"]}`, uid: "u1", labels: d.spec.template.metadata.labels, annotations: d.spec.template.metadata.annotations }, spec: d.spec.template.spec, status: { phase: "Running", podIP: "10.0.0.7", containerStatuses: d.spec.template.spec.containers.map((c: any) => ({ name: c.name, state: { running: {} }, restartCount: 0, ready: true })) } }));
+  const execs: { pod: string; container: string; argv: string[]; input?: string }[] = [];
+  const pods = () => [...objects.values()].filter((o) => o.kind === "Deployment" || o.metadata.name.startsWith("render-")).map((d) => ({ metadata: { name: `${d.metadata.name}-${d.spec.template.metadata.labels["aidenhq.ai/app-sha"] ?? "pod"}`, uid: "u1", labels: { ...d.spec.template.metadata.labels, ...(d.kind === "Job" ? { "batch.kubernetes.io/job-name": d.metadata.name } : {}) }, annotations: d.spec.template.metadata.annotations }, spec: d.spec.template.spec, status: { phase: "Running", podIP: "10.0.0.7", containerStatuses: d.spec.template.spec.containers.map((c: any) => ({ name: c.name, state: { running: {} }, restartCount: 0, ready: true })) } }));
   const matches = (labels: Record<string, string> = {}, sel: string) => sel.split(",").every((kv) => { const [k, v] = kv.split("="); return labels[k!] === v; });
   const kube: Kube = {
     namespace: "acme",
@@ -25,7 +25,7 @@ function fakeKube() {
     },
     apply: async (o) => (objects.set(`${o.kind}/${o.metadata.name}`, structuredClone(o)), o),
     async remove(path) { for (const k of objects.keys()) if (k.endsWith(`/${path.split("/").pop()}`) && path.includes(k.split("/")[0]!.toLowerCase())) objects.delete(k); },
-    exec: async (pod, container, argv) => (execs.push({ pod, container, argv }), { code: 0, out: "migrated\n" }),
+    exec: async (pod, container, argv, o) => (execs.push({ pod, container, argv, input: o?.input }), execResult),
     log: async () => "",
   };
   return { kube, objects, execs };
@@ -62,4 +62,31 @@ it("deploys, runs on the live revision, and rolls a bad deploy back", async () =
 
   expect(await engine.deploy(app, { sha: "v2", by: "t" })).toMatchObject({ status: "rolled_back", previous: "v1" });
   expect(sha()).toBe("v1");
+});
+
+it("renders in a one-shot render Job its app's policy admits, with the input on stdin, and removes the Job", async () => {
+  const { kube, objects, execs } = fakeKube({ code: 0, out: "chrome noise\n{}", stdout: '{"status":200}' });
+  const rt = kubeRuntime({ kube, cilium: true, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", untrustedClass: "gvisor", browserImage: "registry.example/computer-browser@sha256:" + "b".repeat(64), sleep: async () => {} });
+  const applied: KubeObject[] = [];
+  const apply = kube.apply;
+  kube.apply = async (o) => (applied.push(structuredClone(o)), apply(o));
+  expect(await rt.render({ app: "demo" }, "SCRIPT", async () => ({ url: "http://10.0.0.7:8080/", code: "one-time" }), 45_000)).toBe('{"status":200}');
+  const job = applied.find((o) => o.kind === "Job")!;
+  const pod = job.spec.template.spec;
+  expect(job.spec.template.metadata.labels).toEqual({ "app.kubernetes.io/name": "aidenhq", "aidenhq.ai/renders-of": "acme", "aidenhq.ai/render": "app", "aidenhq.ai/render-app": "demo" });
+  expect(pod).toMatchObject({ runtimeClassName: "gvisor", automountServiceAccountToken: false, securityContext: { runAsNonRoot: true } });
+  expect(pod.containers[0]).toMatchObject({ image: "registry.example/computer-browser@sha256:" + "b".repeat(64), securityContext: { readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } } });
+  expect(pod.containers[0].env).toContainEqual({ name: "RENDER_SCRIPT", value: "SCRIPT" });
+  expect(JSON.stringify(job)).not.toContain("one-time");
+  expect(execs[0]).toMatchObject({ container: "browser", argv: ["sh", "-c", 'exec node -e "$RENDER_SCRIPT"'], input: '{"url":"http://10.0.0.7:8080/","code":"one-time"}' });
+  expect([...objects.keys()].some((k) => k.startsWith("Job/render-"))).toBe(false);
+
+  // The app's own policy admits that app's renders, and only those.
+  const { objects: built } = kubeObjects(parseApp({ name: "demo", repo: "example-org/demo", owner: "a", description: "d", port: 8080 }), { services: { web: { image: "x", restart: "always", ports: [{ target: 8080 }] } } } as any, "v1", { cilium: true, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", namespace: "acme" });
+  expect(built.find((o) => o.kind === "CiliumNetworkPolicy")!.spec.ingress[0].fromEndpoints).toContainEqual({ matchLabels: { "aidenhq.ai/renders-of": "acme", "aidenhq.ai/render-app": "demo" } });
+
+  const failing = fakeKube({ code: 1, out: "boom", stdout: "" });
+  const rt2 = kubeRuntime({ kube: failing.kube, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", browserImage: "img", sleep: async () => {} });
+  await expect(rt2.render({}, "SCRIPT", async () => ({}), 45_000)).rejects.toThrow(/renderer failed/);
+  expect([...failing.objects.keys()].some((k) => k.startsWith("Job/render-"))).toBe(false);
 });
