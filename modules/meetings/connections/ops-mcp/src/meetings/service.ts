@@ -67,6 +67,8 @@ const TOMBSTONE_PREFIX = "warehouse:tombstone:";
 
 interface ReconcileJob {
   survivor: string;
+  /** The survivor's calendar event id, so a fold that absorbs it later can still be followed. */
+  survivor_event_id?: string;
   old_event_id: string;
   from: string | null;
   to: string | null;
@@ -1320,6 +1322,7 @@ export class MeetingService {
       this.queueTombstone(tombstone);
       this.queueReconcile({
         survivor: survivor.id,
+        survivor_event_id: survivor.calendar_event_id,
         old_event_id: other.calendar_event_id,
         from: noteOwner.id === survivor.id ? other.canonical_note_path : survivor.canonical_note_path,
         to: noteOwner.canonical_note_path,
@@ -1389,7 +1392,14 @@ export class MeetingService {
     // Also queued when the row was deleted (so a vault failure cannot lose it); idempotent by name, and
     // still here so a job queued before that change finishes its tombstone.
     this.queueTombstone(job.warehouse_tombstone);
-    const survivor = this.meeting(job.survivor);
+    // The survivor may itself have been folded into another meeting since this job was queued: follow
+    // the event id it left behind, so the vault edits reach the row that now owns the document.
+    const survivor = (job.survivor_event_id ? this.meetingByEvent(job.survivor_event_id) : undefined) ?? this.meetingOrUndefined(job.survivor);
+    if (!survivor) {
+      // Nothing holds it now: the vault edits have no target, but the tombstone is queued above.
+      this.log.warn({ job: job.survivor, event_id: job.survivor_event_id }, "surviving meeting gone; dropped its vault reconciliation");
+      return;
+    }
     const oldMarker = meetingMarker(job.old_event_id);
     const newMarker = meetingMarker(survivor.calendar_event_id);
     const from = job.from;
@@ -1524,6 +1534,10 @@ export class MeetingService {
 
   meetingByEvent(eventId: string): MeetingRow | undefined {
     return this.db.prepare("SELECT * FROM meetings WHERE calendar_event_id = ? ORDER BY calendar_provider = 'google' DESC LIMIT 1").get(eventId) as MeetingRow | undefined;
+  }
+
+  private meetingOrUndefined(id: string): MeetingRow | undefined {
+    return this.db.prepare("SELECT * FROM meetings WHERE id = ?").get(id) as MeetingRow | undefined;
   }
 
   meeting(id: string): MeetingRow {

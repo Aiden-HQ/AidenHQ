@@ -138,6 +138,35 @@ describe("consolidation of a duplicate meeting for one Drive document", () => {
     expect(note).toContain("## Links");
   });
 
+  it("clears a queued reconcile job whose survivor was folded into another meeting", async () => {
+    const env = makeEnv({ routing: ROUTING });
+    env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
+    const { meetingId, sourceId } = await published(env);
+    duplicateMeeting(env, sourceId, null, EXTRACTION);
+    // A reconcile job for the duplicate's fold whose survivor (the document's meeting) is gone: a later
+    // fold absorbed it, leaving only its event id in match_decisions.
+    env.app.db
+      .prepare("INSERT INTO sync_cursors (name, cursor, updated_at) VALUES ('reconcile:merge:stale', ?, ?)")
+      .run(
+        JSON.stringify({
+          survivor: "gone",
+          survivor_event_id: "evt_a",
+          old_event_id: "evt_ab",
+          from: null,
+          to: null,
+          targets: [],
+          warehouse_tombstone: { meeting: { id: "mtg_gone" }, note: null },
+        }),
+        new Date().toISOString(),
+      );
+    // The scan flushes queued reconcile work before publishing anything.
+    await env.app.meetings.scan();
+    expect(env.app.db.prepare("SELECT COUNT(*) AS n FROM sync_cursors WHERE name LIKE 'reconcile:merge:%'").get()).toEqual({ n: 0 });
+    const tombstones = env.app.db.prepare("SELECT name FROM sync_cursors WHERE name LIKE 'warehouse:tombstone:%'").all() as { name: string }[];
+    expect(tombstones.map((t) => t.name)).toEqual(["warehouse:tombstone:mtg_gone"]);
+    expect((env.app.db.prepare("SELECT id FROM meetings").all() as { id: string }[]).map((m) => m.id)).toContain(meetingId);
+  });
+
   it("tombstones a folded meeting's warehouse row from the sync, even when its note is gone", async () => {
     const env = makeEnv({ routing: ROUTING });
     env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
