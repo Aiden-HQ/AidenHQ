@@ -66,14 +66,25 @@ const entriesOf = (s: SettingRow, v: unknown): Entry[] =>
   (Array.isArray(v) ? v : []).map((x) => (x && typeof x === "object" && !Array.isArray(x) ? { ...(x as Entry) } : { [s.entry!]: x }));
 /** The entry field's value, as the pattern is checked (the compiler checks it the same way). */
 const entryValue = (s: SettingRow, e: Entry) => e[s.entry!];
-/** A list entry's fields: the entry field must be there and match `pattern`; any other key is kept as it is. */
+/** A list's fields, whether or not it has any entry yet: its entry field, and `agent` unless that is the entry field (an agent's own values). */
+const entryFields = (s: SettingRow) => (s.entry === "agent" ? ["agent"] : [s.entry!, "agent"]);
+/** A list entry's fields: the entry field must be there and match `pattern`, its agent named; any other key is kept as it is, and an address appears once. */
 function entryProblem(s: SettingRow, v: unknown): string | null {
-  const bad = entriesOf(s, v).find((e) => {
+  const entries = entriesOf(s, v);
+  const bad = entries.find((e) => {
     const x = entryValue(s, e);
-    return x === undefined || x === "" || (s.pattern !== undefined && !new RegExp(s.pattern).test(String(x)));
+    return (s.pattern !== undefined && (x === undefined || x === "" || !new RegExp(s.pattern).test(String(x)))) || (entryFields(s).includes("agent") && !e.agent);
   });
-  if (!bad) return null;
-  return s.pattern ? `a value like ${s.pattern} for each entry` : "a value for each entry";
+  if (bad) return s.pattern ? `a value like ${s.pattern} and an agent for each entry` : "a value and an agent for each entry";
+  // The service keeps one entry per value (its first), so a second would look set up and never get its mail.
+  const seen = new Set<string>();
+  const twice = entries.find((e) => {
+    const key = String(entryValue(s, e)).toLowerCase();
+    if (seen.has(key)) return true;
+    seen.add(key);
+    return false;
+  });
+  return twice ? "a different value for each entry" : null;
 }
 
 /** One field of an entry: the agent picker (the board's agents, plus an unlisted key) for `agent`, else text. */
@@ -101,8 +112,7 @@ function EntryField({ field, agents, value, set, disabled }: { field: string; ag
 function EntryListEditor({ s, agents, value, set, disabled }: { s: SettingRow; agents: string[]; value: unknown; set: (v: unknown) => void; disabled: boolean }) {
   const entries = entriesOf(s, value);
   const name = settingTitle(s);
-  const hasAgent = entries.some((e) => "agent" in e);
-  const fields = [s.entry!, ...(hasAgent && s.entry !== "agent" ? ["agent"] : [])];
+  const fields = entryFields(s);
   const fieldsOf = (e: Entry) => [...Object.keys(e), ...fields.filter((f) => !(f in e))];
   const write = (i: number, field: string, v: string) => set(entries.map((e, j) => (j === i ? { ...e, [field]: v } : e)));
   return (

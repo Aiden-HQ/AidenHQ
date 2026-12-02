@@ -119,6 +119,34 @@ describe("a settings card's entry list", () => {
     expect(filed).toHaveLength(1);
     expect(filed[0]!.body.changes).toEqual([{ kind: "setting", key: "google_agent_addresses", value: [{ agent: "aria", address: "team-aria@example.com" }] }]);
   });
+  it("gives a fresh (empty) list an agent picker and its own field when an entry is added", async () => {
+    const { el } = await mount([row({ ...addresses, value: [] })]);
+    expect(el.querySelectorAll(".st-entry")).toHaveLength(0);
+    await act(async () => void button(el, "Add entry", ".st-entries")!.click());
+    expect(el.querySelectorAll(".st-entry input[aria-label='Address']")).toHaveLength(1);
+    expect([...el.querySelectorAll<HTMLOptionElement>(".st-entry select option")].map((o) => o.value)).toEqual(["", "aria", "eli"]);
+  });
+  it("needs an agent on every entry and no address twice", async () => {
+    const { el } = await mount([addresses]);
+    // A second entry for the same address (a reassignment) would look set up and never get its mail: Save stays off.
+    await act(async () => void button(el, "Add entry", ".st-entries")!.click());
+    const addressAt = (i: number) => el.querySelectorAll<HTMLInputElement>(".st-entry input[aria-label='Address']")[i]!;
+    await type(addressAt(1), "team-aria@example.com");
+    // A new entry with no agent holds the save too.
+    expect(el.textContent ?? "").toContain("and an agent for each entry");
+    expect(button(el, "Save")!.disabled).toBe(true);
+    await act(async () => {
+      const select = el.querySelectorAll<HTMLSelectElement>(".st-entry select")[1]!;
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, "eli");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await type(addressAt(1), "ARIA@example.com");
+    expect(el.textContent ?? "").toContain("a different value for each entry");
+    expect(button(el, "Save")!.disabled).toBe(true);
+    // A different address for the second agent saves both.
+    await type(addressAt(1), "team-aria@example.com");
+    expect(button(el, "Save")!.disabled).toBe(false);
+  });
   it("drafts an entry's agent field from the picker, keeps unknown keys, and Remove of the last entry saves []", async () => {
     // A hand-written entry with a key this editor does not define stays whole through an edit of its address.
     const handWritten = { ...addresses, value: [{ agent: "aria", address: "aria@example.com", label: "support" }] };
