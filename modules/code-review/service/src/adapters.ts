@@ -1,5 +1,5 @@
 // The real seams (seams.ts), each with this module's own token:
-// - PRs and comments: github-mcp's internal read (/internal/code-review/*, opened to this module alone), as the owner's GitHub sign-in it holds.
+// - PRs: github-mcp's internal read (/internal/code-review/*, opened to this module alone), as the owner's GitHub sign-in it holds.
 // - Review runs: the kernel's credential-free check job `code-review` (POST /v1/checks), its Review read from the finished check.
 // - Posting: kernel write records (POST /v1/writes) of this module's kinds code-review.post and .reply (Tier 0; the instance-details check refuses leaked
 //   hosts and addresses), .notice and .status (Tier 0, fixed words), executed by this service (executor@1) through github-mcp's /internal/review routes.
@@ -14,7 +14,7 @@ import { Readable } from "node:stream";
 import type { KernelClient } from "@aidenhq/sdk/kernel-client";
 import { withoutInstanceDetails } from "@aidenhq/sdk/instance-details";
 import type { Executor } from "@aidenhq/sdk/executor";
-import type { CodeHost, Permission, Posted, Poster, PrComment, PrSource, PullRequest, Review, ReviewRunner, ReviewSpec, RunResult, Status, Thread } from "./seams.ts";
+import type { CodeHost, Permission, Posted, Poster, PrSource, PullRequest, Review, ReviewRunner, ReviewSpec, RunResult, Status, Thread } from "./seams.ts";
 
 export const POST_KIND = "code-review.post";
 export const ACK_KIND = "code-review.notice";
@@ -38,7 +38,6 @@ export function githubSource(base: string, token: () => string, fetcher: typeof 
     open: async (repo) => ((await get("prs", { repo })) as { prs: PullRequest[] }).prs,
     get: async (repo, number) => ((await get("pr", { repo, number })) as { pr: PullRequest }).pr,
     snapshot: async (repo, number) => (await get("snapshot", { repo, number })) as Awaited<ReturnType<PrSource["snapshot"]>>,
-    comments: async (repo, since) => (await get("comments", { repo, since })) as { comments: PrComment[]; cursor: string },
     permission: async (repo, login) => ((await get("permission", { repo, login })) as { permission: Permission }).permission,
     compare: async (repo, base, head) => (await get("compare", { repo, base, head })) as { merge_base: string; status: "ahead" },
     patchId: async (repo, base, head) => (await get("patch-id", { repo, base, head })) as { id: string | null },

@@ -1,4 +1,4 @@
-// The code-review service's three seams, each a small interface the engine is written against: where PRs and comments come from (github-mcp's
+// The code-review service's three seams, each a small interface the engine is written against: where PRs come from (github-mcp's
 // internal read), what runs a review (the kernel's credential-free check job) and what posts it (the github module's poster). main.ts wires the real ones; tests use fakes.
 export type ComboRef = { engine: string; model: string; effort: string; /** a skill option's, from the catalog */ harness?: string; skills?: { skill: string; args: string; also?: string[]; uncommitted?: boolean; tree?: string | false }[]; tools?: string[]; /** an engine option's own spend cap (deepsec), from the catalog */ max_cost_usd?: number };
 
@@ -48,7 +48,6 @@ export interface PrSource {
   /** One consistent read of a PR and its files (its risk tier's facts): `moved` when the head or base moved during the read. Over 3,000
    * files the list is empty (`changed_files` says how many). */
   snapshot(repo: string, number: number): Promise<{ moved: true } | { pr: PullRequest; changed_files: number; files: PrFile[] }>;
-  comments(repo: string, since: string): Promise<{ comments: PrComment[]; cursor: string }>;
   /** The login's permission on the repo now (never cached: a revoked one counts at once). */
   permission(repo: string, login: string): Promise<Permission>;
   compare(repo: string, base: string, head: string): Promise<{ merge_base: string; status: "ahead" | "behind" | "identical" | "diverged" }>;

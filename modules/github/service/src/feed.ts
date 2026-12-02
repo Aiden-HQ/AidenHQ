@@ -46,13 +46,13 @@ type Pr = { n: number; head: string; base: string; base_ref: string; head_ref: s
 type Run = { id: number; name: string; suite: number; status: string; conclusion: string | null; started: string | null; completed: string | null; node?: string; details?: string; app?: string };
 type Status = { id: number; context: string; state: string; at: string };
 type Review = { id: number; n: number; state: string; commit: string; at: string; author: string; url: string };
-type Page = { etag: string; items: Json[]; full: boolean };
+/** `oldest`: a creation-ordered page's oldest creation (scan), so a page answered 304 still says whether to read on. */
+type Page = { etag: string; items: Json[]; full: boolean; oldest?: string };
 type Head = { first: number; read: number; settled: boolean; started?: boolean; runs: Record<string, Run>; statuses: Record<string, Status>; reviews: Record<string, Review>; pages: Record<string, Page> };
 type RepoState = {
   base: number; every: number; due: number;
   pages: Record<string, Page>; prs: Record<string, Pr>; closed: number[];
-  cursors: { issues: string; comments: string; review_comments: string }; cursorTags: Record<string, string>;
-  sent: Record<string, number>; top: string; branch?: string; tip?: string; heads: Record<string, Head>;
+  sent: Record<string, number>; branch?: string; tip?: string; heads: Record<string, Head>;
   /** The last pass that completed; when the repo's metadata was last read. */
   okAt?: number; metaAt?: number;
 };
@@ -64,6 +64,8 @@ export const QUICK_MS = 15_000, QUIET_MAX_MS = 60_000, SETTLED_MS = 5 * 60_000, 
 const SNAPSHOT_MS = 2 * QUIET_MAX_MS;
 /** A head whose CI is still running keeps its repo read every QUICK_MS, for this long after the head was first seen (a wedged run doesn't). */
 const RUNNING_MS = 30 * 60_000;
+/** How late GitHub may list an item after its creation and the feed still announce it (seen: over an hour for a new issue). */
+const VISIBLE_MS = 2 * 3600_000;
 const KEEP_SENT_MS = 2 * 86_400_000, HEALTH_MS = 5 * 60_000, STALL_MS = 10 * 60_000, BACKGROUND_MS = 15 * 60_000, WATCH_MS = 60_000;
 const TEXT_MAX = 2000;
 const clip = (t: string) => (t.length > TEXT_MAX ? { text: t.slice(0, TEXT_MAX), truncated: true } : { text: t });
@@ -160,26 +162,22 @@ export function createFeed(o: FeedOptions) {
     }
   }
   /**
-   * A cursor list (sort=updated, oldest first) from `since`: at most PAGES_MAX pages; page one conditional (its URL changes only
-   * when the cursor moves). A quiet list's cursor is moved up to a minute before the read once it is a day old, so only a reader
-   * that was down shows a cursor over 2 days old: a loss, since creations older than the window are not announced.
+   * A list in creation order, newest first (no `since`: it filters on update time), from page one down to the first page whose
+   * oldest creation is before `floor`, each page conditional on its own ETag: an item GitHub lists late lands on a deeper page and
+   * leaves page one unchanged. Answers the items of the pages that changed (oldest first; `fresh` dedupes them) and `cut` when
+   * PAGES_MAX pages ended the scan above the floor.
    */
-  async function cursor(repo: string, rs: RepoState, key: keyof RepoState["cursors"], path: string, each: (x: Json) => Promise<void>) {
-    const since = rs.cursors[key], started = now();
-    if (started - Date.parse(since) > KEEP_SENT_MS) loss(repo, `the ${key} cursor is over 2 days old: creations older than that were not announced`);
-    let newest = since;
+  async function scan(rs: RepoState, used: Set<string>, path: string, floor: number): Promise<{ items: Json[]; cut: boolean }> {
+    const items: Json[] = [];
     for (let page = 1; page <= PAGES_MAX; page++) {
-      const r = await get(`${path}&since=${since}&per_page=100&page=${page}`, page === 1 ? rs.cursorTags[key] : undefined);
-      const items: Json[] = !r ? [] : Array.isArray(r.body) ? r.body : [];
-      if (r && page === 1) rs.cursorTags[key] = r.etag;
-      for (const x of items) { await each(x); if (String(x.updated_at) > newest) newest = String(x.updated_at); }
-      if (items.length < 100) {
-        const floor = new Date(started - 60_000).toISOString().replace(/\.\d{3}Z$/, "Z");
-        if (started - Date.parse(newest) > 86_400_000 && floor > newest) newest = floor;
-        break;
-      }
+      const url = `${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`;
+      used.add(url);
+      const r = await get(url, rs.pages[url]?.etag);
+      if (r) { const rows: Json[] = Array.isArray(r.body) ? r.body : []; items.push(...rows); rs.pages[url] = { etag: r.etag, items: [], full: rows.length >= 100, oldest: String(rows.at(-1)?.created_at ?? "") }; }
+      const p = rs.pages[url]!;
+      if (!p.full || Date.parse(p.oldest ?? "") < floor) return { items: items.reverse(), cut: false };
     }
-    if (newest !== since) { rs.cursors[key] = newest; delete rs.cursorTags[key]; }
+    return { items: items.reverse(), cut: true };
   }
   /** Created at or after the repo's baseline second (GitHub's times have no milliseconds), inside the 2-day window, and never sent: a creation to announce (its key remembered). */
   const fresh = (rs: RepoState, key: string, created: string) => {
@@ -226,8 +224,10 @@ export function createFeed(o: FeedOptions) {
     const t = now(), iso = new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z");
     // A working copy: nothing is kept unless the whole pass succeeds.
     const rs: RepoState = first
-      ? { base: t, every: QUICK_MS, due: t, pages: {}, prs: {}, closed: [], cursors: { issues: iso, comments: iso, review_comments: iso }, cursorTags: {}, sent: {}, top: "", heads: {} }
+      ? { base: t, every: QUICK_MS, due: t, pages: {}, prs: {}, closed: [], sent: {}, heads: {} }
       : structuredClone(state.repos[repo]!);
+    // A state from before the creation scans: its cursors go, the repo is not baselined again.
+    for (const k of ["cursors", "cursorTags", "top"]) delete (rs as unknown as Record<string, unknown>)[k];
     const out: { ev: FeedEvent; ctx: FeedContext }[] = [];
     const emit = (ev: Omit<FeedEvent, "resource">, ctx: FeedContext = {}) => { if (!first) out.push({ ev: { ...ev, resource: repo }, ctx }); };
     const used = new Set<string>();
@@ -270,58 +270,50 @@ export function createFeed(o: FeedOptions) {
     }
     rs.prs = now_;
 
-    // 2. Issues opened (the cursor list of issues and PRs updated; PRs come from the snapshot above).
-    await cursor(repo, rs, "issues", `/repos/${repo}/issues?state=all&sort=updated&direction=asc`, async (i) => {
-      if (i.pull_request || !fresh(rs, `issue:${i.id}`, i.created_at)) return;
+    // 2-5. Creations, read back to the last completed pass minus VISIBLE_MS (a baseline: page one only), never past the 2-day window.
+    const lookback = (rs.okAt ?? rs.base) - VISIBLE_MS;
+    if (!first && lookback < t - KEEP_SENT_MS) loss(repo, "no pass completed for over 2 days: creations older than that were not announced");
+    const floor = Math.max(rs.base - (rs.base % 1000), lookback, t - KEEP_SENT_MS);
+    const creations = async (what: string, path: string) => {
+      const r = await scan(rs, used, path, floor);
+      if (r.cut) loss(repo, `over ${PAGES_MAX} pages of ${what} since the last pass: older ones may not have been announced`);
+      return r.items;
+    };
+
+    // 2. Issues opened (the list holds PRs too; they come from the snapshot above). The state is GitHub's now: one closed before it was listed is not new work.
+    for (const i of await creations("issues", `/repos/${repo}/issues?state=all&sort=created&direction=desc`)) {
+      if (i.pull_request || !fresh(rs, `issue:${i.id}`, i.created_at)) continue;
       const author = String(i.user?.login ?? "ghost"), labels = (i.labels ?? []).map((l: Json) => short(l.name)).slice(0, 10);
       const author_kind = await o.kindOf(author, String(i.author_association ?? ""), repo, { number: i.number, body: i.body });
       const member = await o.member(author, String(i.author_association ?? ""), repo);
-      emit({ id: `${repo}#${i.number}:opened`, kind: "issues.opened", author, bot: bot(author), url: String(i.html_url ?? ""), ...clip(`${i.title ?? ""}\n\n${i.body ?? ""}`), ...(labels.length ? { labels } : {}), data: { number: i.number, author_kind, member, created_at: String(i.created_at), labels } });
-    });
-
-    // 3. Issue events (newest first, no `since`): back to the newest one read before.
-    {
-      const read: Json[] = [];
-      // A baseline reads page one only, for where the list stands; nothing in it is announced.
-      let reached = false, top = rs.top;
-      for (let page = 1; page <= (first ? 1 : PAGES_MAX) && !reached; page++) {
-        const r = await get(`/repos/${repo}/issues/events?per_page=100&page=${page}`, page === 1 ? rs.pages[`events:${repo}`]?.etag : undefined);
-        if (!r) { reached = true; break; }
-        if (page === 1) rs.pages[`events:${repo}`] = { etag: r.etag, items: [], full: false };
-        const items: Json[] = Array.isArray(r.body) ? r.body : [];
-        if (page === 1 && items[0]) top = String(items[0].id);
-        for (const e of items) { if (rs.top && BigInt(e.id) <= BigInt(rs.top)) { reached = true; break; } read.push(e); }
-        if (items.length < 100) reached = true;
-      }
-      used.add(`events:${repo}`);
-      if (!reached && !first && rs.top) loss(repo, `over ${PAGES_MAX} pages of issue events in one pass: older ones were not sent`);
-      if (!first) {
-        for (const e of read.reverse()) {
-          const pr = Boolean(e.issue?.pull_request), n = Number(e.issue?.number), actor = String(e.actor?.login ?? "ghost");
-          const base = { id: `ev:${e.id}`, author: actor, bot: bot(actor), url: String(e.issue?.html_url ?? "") };
-          if (e.event === "labeled" || e.event === "unlabeled") emit({ ...base, kind: `${pr ? "pull_request" : "issues"}.${e.event}`, data: { number: n, label: short(e.label?.name), actor } }, { pr: e });
-          else if (e.event === "closed" && pr && !rs.prs[n] && !rs.closed.includes(n)) {
-            // A PR opened and closed between two polls was never in the open list: read it once and announce both.
-            const g = await get(`/repos/${repo}/pulls/${n}`);
-            if (g?.body?.state === "closed" && fresh(rs, `pr:${n}`, String(g.body.created_at))) {
-              const p = prOf(repo)(g.body);
-              p.author_kind = await o.kindOf(p.author, p.association, repo, { number: n, body: p.body });
-              emit(opened(repo, p));
-              emitClosed(p, g.body);
-            }
-          } else if ((e.event === "closed" || e.event === "reopened") && !pr) emit({ ...base, kind: `issues.${e.event}`, data: { number: n, actor, state_reason: e.state_reason ? short(e.state_reason) : null } });
-        }
-      }
-      rs.top = top;
+      emit({ id: `${repo}#${i.number}:opened`, kind: "issues.opened", author, bot: bot(author), url: String(i.html_url ?? ""), ...clip(`${i.title ?? ""}\n\n${i.body ?? ""}`), ...(labels.length ? { labels } : {}), data: { number: i.number, author_kind, member, created_at: String(i.created_at), labels, state: short(i.state) } });
     }
 
-    // 4, 5. Comments: conversation and inline review comments created since the baseline (an edit emits nothing).
-    await cursor(repo, rs, "comments", `/repos/${repo}/issues/comments?sort=updated&direction=asc`, async (c) => {
+    // 3. Issue events (newest first by nature).
+    for (const e of await creations("issue events", `/repos/${repo}/issues/events`)) {
+      if (!fresh(rs, `ev:${e.id}`, String(e.created_at))) continue;
+      const pr = Boolean(e.issue?.pull_request), n = Number(e.issue?.number), actor = String(e.actor?.login ?? "ghost");
+      const base = { id: `ev:${e.id}`, author: actor, bot: bot(actor), url: String(e.issue?.html_url ?? "") };
+      if (e.event === "labeled" || e.event === "unlabeled") emit({ ...base, kind: `${pr ? "pull_request" : "issues"}.${e.event}`, data: { number: n, label: short(e.label?.name), actor } }, { pr: e });
+      else if (e.event === "closed" && pr && !rs.prs[n] && !rs.closed.includes(n)) {
+        // A PR opened and closed between two polls was never in the open list: read it once and announce both.
+        const g = await get(`/repos/${repo}/pulls/${n}`);
+        if (g?.body?.state === "closed" && fresh(rs, `pr:${n}`, String(g.body.created_at))) {
+          const p = prOf(repo)(g.body);
+          p.author_kind = await o.kindOf(p.author, p.association, repo, { number: n, body: p.body });
+          emit(opened(repo, p));
+          emitClosed(p, g.body);
+        }
+      } else if ((e.event === "closed" || e.event === "reopened") && !pr) emit({ ...base, kind: `issues.${e.event}`, data: { number: n, actor, state_reason: e.state_reason ? short(e.state_reason) : null } });
+    }
+
+    // 4, 5. Comments: conversation and inline review comments (an edit emits nothing).
+    for (const c of await creations("comments", `/repos/${repo}/issues/comments?sort=created&direction=desc`)) {
       if (fresh(rs, `comment:${c.id}`, c.created_at)) emit(await commented(repo, c));
-    });
-    await cursor(repo, rs, "review_comments", `/repos/${repo}/pulls/comments?sort=updated&direction=asc`, async (c) => {
+    }
+    for (const c of await creations("review comments", `/repos/${repo}/pulls/comments?sort=created&direction=desc`)) {
       if (fresh(rs, `review_comment:${c.id}`, c.created_at)) emit(await reviewCommented(repo, c));
-    });
+    }
 
     // 6. The default branch.
     // The repo itself (its default branch), conditional, every 5 minutes: a renamed or switched default is followed.
