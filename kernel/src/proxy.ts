@@ -192,6 +192,8 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
   /** The module's socket deadline, in ms (a test's short one): by default the tool timeout plus 30 s. */
   socketTimeoutMs?: (conn: Connection) => number;
 }) {
+  /** The same, for a dispatch: an unreadable address is "moved" (nothing to compare), never the value the record holds. */
+  const upstreamOfSafely = (c: Connection): string | undefined => { try { return upstreamOf(c, secret); } catch { return undefined; } };
   // Session setup is the same for every caller of a deployment: the module's real initialize result (per requested protocol)
   // and its upstream tools/list (per protocol and cursor) are kept, and each hit is answered with the caller's own id and, for a
   // list, filtered by the caller's current grant. A deployment is the connection's manifest entry, its resolved address and its
@@ -222,7 +224,7 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
     if (!conn) throw new Error(`no connection ${connection}`);
     // A compiled (shipped) connection has no revision to bind a write to: its vendor address is the binding, told apart from the
     // one the record was approved at when a redeployed module or an apply moves it (writes.ts files the same value).
-    if (destination !== undefined && destination !== upstreamOf(conn)) throw new Error(`Not run: ${connection} moved since this was filed.`);
+    if (destination !== undefined && destination !== upstreamOfSafely(conn)) throw new Error(`Not run: ${connection} moved since this was filed.`);
     const signed = asserter.signCaller({ agent: q.agent, key: q.key, name: q.name, roles: q.roles, ...(task ? { task } : {}), tool: `${connection}.${tool}`, aud: conn.module, kind: q.kind });
     // The module acts at /v1/cp/agent as the requester (cp.ts: a kernel job's agent on its task, with the kernel-held agent key).
     asserter.begin(signed.jti, { credential: "", aud: conn.module, kind: q.kind }, conn.tool_timeout_s ?? 300);
@@ -257,7 +259,7 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
     // Checked again right before it runs: the connection as it was filed, and the grant as it stands now.
     const conn = connections()[a.connection];
     if (a.revision !== undefined && conn?.revision !== a.revision) return { ok: false, text: `Not run: ${a.connection} changed or was removed since this was filed.` };
-    if (a.destination !== undefined && (!conn || upstreamOf(conn) !== a.destination)) return { ok: false, text: `Not run: ${a.connection} moved or was removed since this was filed.` };
+    if (a.destination !== undefined && (!conn || upstreamOfSafely(conn) !== a.destination)) return { ok: false, text: `Not run: ${a.connection} moved or was removed since this was filed.` };
     const now = live(r.requester.agent, a.connection);
     if (now && !now.has(a.tool)) return { ok: false, text: `Not run: ${a.connection}.${a.tool} is no longer granted to this agent.` };
     // The job's own task (the requester's), never the record's: a card filed on another task must not act as that task.

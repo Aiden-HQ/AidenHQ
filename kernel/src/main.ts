@@ -1030,7 +1030,10 @@ const connectionsApi: ConnectionsApi = {
     const args = listed!.prepare(b, remove);
     const filed = await writes.fileKernel(LISTED_KIND, { args, task: String(b.task), requester: CONNECTION_CHANGE, owner: { account, via: "board" } });
     const r = await writes.wait(filed.id, 30_000);
-    if (!r.outcome?.ok) throw Object.assign(new Error(r.outcome?.text ?? "the change didn't run in time"), { status: 409 });
+    // No outcome yet: the record still runs and the connection may change, so this is not "not saved" (the board says unknown
+    // for a 5xx); a record that ran and refused says why, and nothing changed.
+    if (!r.outcome) throw Object.assign(new Error(`the ${String(args.name)} change is still running; check it in a moment`), { status: 504 });
+    if (!r.outcome.ok) throw Object.assign(new Error(r.outcome.text), { status: 409 });
     if (!remove) listed!.confirmed(String(args.name));
     return { record: filed.id, revision: listed!.def(String(args.name))?.revision ?? 0 };
   },

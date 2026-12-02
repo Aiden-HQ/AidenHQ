@@ -136,6 +136,22 @@ describe("connector", () => {
     expect(missing.status).toBe(400);
   });
 
+  it("checks an MCP server's address as the HTTP API's: a platform address is refused before a connect or a call", async () => {
+    const at = await start();
+    // Discover: refused before the owner's key is sent anywhere.
+    const bad = await fetch(`${at}/discover`, { method: "POST", headers: { authorization: "Bearer svc", "content-type": "application/json" }, body: JSON.stringify({ name: "acme", kind: "mcp", url: "http://169.254.169.254/mcp", auth: { mode: "none" } }) });
+    const out = await bad.json() as { ok: boolean; error?: string };
+    expect(out.ok).toBe(false);
+    expect(out.error).toMatch(/refused the address/);
+    // A saved connection whose address resolves there: its call is refused, and nothing reaches it.
+    list = [{ ...base, name: "meta", kind: "mcp", url: "http://169.254.169.254/mcp", auth: { mode: "none" } }];
+    const before = upstreamCalls;
+    const call = await rpc(at, "/c/meta/mcp", "tools/call", { name: "search", arguments: {} });
+    expect(call.body.result.isError).toBe(true);
+    expect(call.body.result.content[0].text).toMatch(/refused the address/);
+    expect(upstreamCalls).toBe(before);
+  });
+
   it("holds the HTTP destination policy", async () => {
     const policy = createPolicy({ kernelUrl: "http://10.231.0.1:3130" });
     await expect(policy.resolve("169.254.169.254")).rejects.toThrow(/refused/);

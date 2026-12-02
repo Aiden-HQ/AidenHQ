@@ -145,6 +145,16 @@ test("the proxy: confirmed tools listed locally, a read grant reaches no write, 
   for (let i = 0; i < 50 && !kc.records.get(lrec.id).outcome; i++) await new Promise((s) => setTimeout(s, 50));
   assert.match(kc.records.get(lrec.id).outcome.text, /moved since this was filed/);
 
+  // A compiled connection whose address is a vault file binds the value the kernel reads there: the vendor URL, not the path.
+  const byFile = () => ({ glean: { url: "http://connector:8080/c/glean/mcp", auth_secret: "connections_service_key", module: "connections", returns: "untrusted", tools: { read: [], write: ["create_doc"], destructive: [] }, remote: { kind: "mcp", url_file: "/run/secrets/glean_mcp_url" } } });
+  const kf = await kernel(t, {
+    agents: { rw: { id: "ag-rw" } }, grants: { "ag-rw": { key: "rw", tools: { glean: ["create_doc"] } } },
+    secrets: { connections_service_key: "conn-key", glean_mcp_url: "https://glean.example/mcp" }, connections: byFile(), live: () => undefined,
+  });
+  const viaFile = await kf.call("glean", "rw", { method: "tools/call", params: { name: "create_doc", arguments: {} } });
+  const frec = kf.records.get(viaFile.headers.get("x-aidenhq-pending")!);
+  assert.equal(frec.args.destination, "https://glean.example/mcp");
+
   // A grant taken away mid-job holds at once: listed no more, refused on call.
   granted = { "ag-ro": [] };
   r = await json(await k.call("acme", "ro", { method: "tools/list" }));

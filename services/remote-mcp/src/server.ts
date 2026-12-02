@@ -30,6 +30,22 @@ const NAME = /^[a-z][a-z0-9]{1,30}$/;
 const ROUTE = /^[a-z0-9_][a-z0-9_-]*$/;
 const CHANGED = "the connection changed since this call was checked; not sent";
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** An MCP server's address, checked as the HTTP API's is: a name that resolves nowhere public is refused before a connect. */
+const checked = new Map<string, number>();
+const guardAddress = async (policy: Policy, url: string, cacheMs = 0) => {
+  let host: string;
+  try { host = new URL(url).hostname; } catch { throw new Error("the address isn't a URL"); }
+  const at = checked.get(host);
+  if (cacheMs && at && Date.now() - at < cacheMs) return;
+  try { await policy.resolve(host); } catch (e) { throw new Error(`refused the address: ${(e as Error).message.slice(0, 200)}`); }
+  checked.set(host, Date.now());
+};
+/** fetch for a vendor MCP session: each request's address is checked by the destination policy first (a redirected or rebound
+ *  answer is still refused, as the SDK's `redirect: "error"` and the HTTP API's own lookup do), then the request goes out. */
+const guardedFetch = (policy: Policy): typeof fetch => (input, init) => {
+  const url = String(input instanceof Request ? input.url : input);
+  return guardAddress(policy, url).then(() => fetch(input as never, init));
+};
 const json = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
 const refusal = (text: string) => ({ isError: true, content: [{ type: "text", text }] });
 
@@ -80,6 +96,9 @@ export function createConnector(o: Options): HttpServer {
   async function checkCall(req: IncomingMessage, s: Served) {
     const rev = revisionOf(req);
     if (rev !== undefined && rev !== s.revision) throw new Error(CHANGED);
+    // Every call's vendor address is checked first (a DNS answer cached a minute): a connection whose address now resolves to a
+    // platform or private host never sends the owner's credential there, and its tools are not reachable through this route.
+    await guardAddress(o.policy, s.url ?? readFile(s.url_file), 60_000);
     await o.caller(req, s.module);
   }
 
@@ -144,9 +163,12 @@ export function createConnector(o: Options): HttpServer {
         return json(res, 200, { ok: false, error: (err as Error).message.slice(0, 300), tools: httpTools("") });
       }
     }
+    // An MCP server's address is the owner's too, and it is checked like an HTTP API's: a private, loopback or platform address is
+    // refused before the owner's key is sent to it (an answer, not a 500: the form shows why).
     const client = new Client({ name: "aidenhq-discover", version: "0.1.0" });
     try {
-      await client.connect(new StreamableHTTPClientTransport(new URL(b.url), { requestInit: { headers: secret && b.auth?.header ? { [b.auth.header]: secret } : {} }, fetch: (u, init) => fetch(u, { ...init, redirect: "error" }) }));
+      await guardAddress(o.policy, b.url);
+      await client.connect(new StreamableHTTPClientTransport(new URL(b.url), { requestInit: { headers: secret && b.auth?.header ? { [b.auth.header]: secret } : {} }, fetch: (u, init) => guardedFetch(o.policy)(u, { ...init, redirect: "error" }) }));
       const tools = [];
       let cursor: string | undefined;
       do {
@@ -162,10 +184,20 @@ export function createConnector(o: Options): HttpServer {
     }
   }
 
+  /** A refused address as the caller reads a refusal: a JSON-RPC error for a POST message, a plain 403 else. */
+  async function refusedAnswer(req: IncomingMessage, res: ServerResponse, why: string) {
+    if (req.method !== "POST") return void res.writeHead(403).end();
+    const body = await readJson(req).catch(() => undefined);
+    const msgs = (Array.isArray(body) ? body : [body]) as { id?: unknown; method?: string }[];
+    const one = (m?: { id?: unknown }) => ({ jsonrpc: "2.0", id: m?.id ?? null, result: refusal(`Refused: ${why}.`) });
+    return json(res, 200, Array.isArray(body) ? msgs.map(one) : one(msgs[0]));
+  }
+
   /** A fresh tools/list from the vendor over its own session, with each tool's original annotations (proxy.list() caches and re-hints). */
   async function discoverTools(inst: Instance): Promise<Tool[]> {
+    await guardAddress(o.policy, String(inst.upstream));
     const client = new Client({ name: `aidenhq-${inst.cur.name}-refresh`, version: "0.1.0" });
-    await client.connect(new StreamableHTTPClientTransport(inst.upstream!, { requestInit: { headers: await inst.auth.headers() }, fetch: (u, init) => fetch(u, { ...init, redirect: "error" }) }));
+    await client.connect(new StreamableHTTPClientTransport(inst.upstream!, { requestInit: { headers: await inst.auth.headers() }, fetch: (u, init) => guardedFetch(o.policy)(u, { ...init, redirect: "error" }) }));
     const tools: Tool[] = [];
     let cursor: string | undefined;
     try {
@@ -212,6 +244,14 @@ export function createConnector(o: Options): HttpServer {
       return json(res, 200, { tools, live: true });
     }
     if (rest === "/mcp/read" || !(rest === "/mcp" || rest === "/healthz" || rest.startsWith("/auth/"))) return void res.writeHead(404).end();
+    // Everything this route does with the vendor (a connect, a list, a call, a health probe) waits on its address being allowed: a
+    // connection whose address now resolves to a platform or private host never connects with the owner's credential. A sign-in
+    // (/auth/*) still runs, since it needs no vendor session.
+    if (!rest.startsWith("/auth/")) {
+      const refused = await guardAddress(o.policy, s.url ?? readFile(s.url_file), 60_000).then(() => undefined, (e: Error) => e.message);
+      // A health check says so plainly; a call or a list reads it as the refusal it is.
+      if (refused) return rest === "/healthz" ? json(res, 503, { ok: false, detail: refused }) : refusedAnswer(req, res, refused);
+    }
     req.url = rest + (req.url?.includes("?") ? req.url.slice(req.url.indexOf("?")) : "");
     inst.proxy.emit("request", req, res);
   }

@@ -67,10 +67,17 @@ export const CONN_TOOL = "conn.tool";
  * A compiled, connector-served connection's destination: the vendor endpoint its `remote` entry names (a URL, or the address
  * inside its url file), never the connector's internal route, which stays put while a setting or an apply moves the vendor.
  */
-export const upstreamOf = (c: Connection): string => {
+export const upstreamOf = (c: Connection, secret?: (n: string) => string): string => {
   const r = (c.remote ?? {}) as { url?: unknown; url_file?: unknown };
   if (typeof r.url === "string" && r.url) return r.url;
-  if (typeof r.url_file === "string" && r.url_file) { try { return readFileSync(r.url_file, "utf8").trim().slice(0, 400) || r.url_file; } catch { return r.url_file; } }
+  if (typeof r.url_file === "string" && r.url_file) {
+    // A url_file is the connector's mount path (/run/secrets/<name>); the kernel reads the same vault file by its name. A value it
+    // cannot read is refused, never the constant path: two runs of a constant compare equal, which would bind nothing.
+    const name = r.url_file.split("/").pop();
+    const value = name && secret ? secret(name) : "";
+    if (value) return value;
+    throw fail(409, "unavailable", `${c.module} connection's address can't be read (${r.url_file}): it isn't connected`);
+  }
   return c.url;
 };
 // What an agent may be handed back from one tool call (a result with an image block, a screenshot, is exempt): the proxy's
@@ -837,7 +844,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
       const requester = requesterOf(who, task);
       // A listed connection's revision binds the record: a change to the connection before it runs refuses it (proxy.ts replay).
       // A compiled connector-served one has no revision, so its address is the binding: a moved destination refuses it too.
-      const call = { kind: CONN_TOOL, module: c.module, args: { connection, tool, arguments: args ?? {}, ...(c.revision !== undefined ? { revision: c.revision } : connector && c.remote ? { destination: upstreamOf(c) } : {}) }, targets: {}, executor: { module: c.module }, policy: "" };
+      const call = { kind: CONN_TOOL, module: c.module, args: { connection, tool, arguments: args ?? {}, ...(c.revision !== undefined ? { revision: c.revision } : connector && c.remote ? { destination: upstreamOf(c, secret) } : {}) }, targets: {}, executor: { module: c.module }, policy: "" };
       // A repeat of one carded call (same task, arguments and requester), while it waits, runs, or ran in the last 10 minutes, is
       // that record: one call, one card, one run, but never a record of a lower tier than this call needs. Tier 0 runs inline and is never carded, so it files every time.
       if (t.tier > 0) {
