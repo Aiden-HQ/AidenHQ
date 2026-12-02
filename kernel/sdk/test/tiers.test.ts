@@ -27,6 +27,17 @@ test("the default rules: size, author, sensitive paths, repo class", () => {
   assert.equal(tier([f("docs/token/page.mdx", 30)]), "sensitive", "mdx can run code: not prose");
   assert.equal(tier([f("docs/site/package.json", 3)]), "sensitive", "docs/ holds code too: prose is by file type");
   assert.equal(tier([f("docs/plans/session.md", 80)], { author: "outsider" }), "sensitive");
+  // Developer guidance (real PRs' file lists): standard on its own, never trivial, sensitive only through the rest of the change.
+  // An agent's handbook stays sensitive whatever its size, and so does an SDK change through its package.json bump.
+  assert.equal(tier([f("CLAUDE.md", 14)]), "standard");
+  assert.equal(tier([f("docs/conventions-safety-delivery.md", 40), f("docs/design/x.md", 30)]), "standard");
+  assert.equal(tier([f("CLAUDE.md", 2), f("src/a.ts", 3)]), "standard");
+  assert.equal(tier([f("CLAUDE.md", 2), f("kernel/src/auth-api.ts", 3)]), "sensitive");
+  assert.equal(tier([f("CLAUDE.md", 300), f("src/a.ts", 400)]), "sensitive");
+  assert.equal(tier([f("CLAUDE.md", 3)], { author: "outsider" }), "sensitive");
+  assert.equal(tier([f("modules/intake/agents/inbox-agent/AGENTS.md", 31)]), "sensitive");
+  assert.equal(tier([f("modules/agent-anatomy.md", 3)]), "sensitive");
+  assert.equal(tier([f("kernel/sdk/package.json", 2), f("kernel/sdk/src/events.ts", 60), f("kernel/sdk/test/events.test.ts", 34)]), "sensitive");
   // No substantive line (generated or binary only) is sensitive: generated files never count.
   assert.equal(tier([f("dist/app.min.js", 900)]), "sensitive");
   assert.equal(tier([f("src/a.ts", 4), f("dist/app.min.js", 900)]), "trivial");
