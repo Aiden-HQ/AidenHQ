@@ -36,8 +36,9 @@ CREATE INDEX IF NOT EXISTS task_search_tsv ON src_tasks.task_search USING gin (t
 /** The keyword vector, written with the row: the head line at weight A (a task outranks those citing it), the fields without the markers every row carries, and the keyword-only terms. */
 const TSV = (a: string, b: string, c: string) => `setweight(to_tsvector('simple', ${a}), 'A') || to_tsvector('simple', ${b}) || to_tsvector('simple', ${c})`;
 
-export const SEARCH_MODEL = "google/gemini-embedding-001";
-export const SEARCH_THRESHOLD = 0.63;
+// A model OpenRouter serves under ZDR for this account (every call carries provider.zdr): the Google endpoints stopped qualifying 2026-12-01 and every call answered 404. The threshold sits above the highest cosine twelve off-topic queries reached (0.24) over this model's task documents.
+export const SEARCH_MODEL = "openai/text-embedding-3-large";
+export const SEARCH_THRESHOLD = 0.3;
 const QUIET_MS = 20_000;
 /** Rebuilds in flight at once: 8 reaches the whole corpus (~11k tasks) in about an hour at 2-3 s a task. */
 const WORKERS = 8;
@@ -54,6 +55,9 @@ const RECONCILE_TIMEOUT_MS = 20 * 60_000;
 const TICK_MS = 60_000;
 const RECONCILE_MS = 6 * 3600_000;
 const EDITS_MS = 15_000;
+/** Passes with rebuilds are recorded at most this often; an idle service still reports one every HEARTBEAT_MS, so the source never reads as stale. */
+const PASS_MS = 60_000;
+const HEARTBEAT_MS = 10 * 60_000;
 
 export type Models = {
   model: string; threshold: number;
@@ -63,7 +67,7 @@ export type Models = {
 
 export type FactLog = (since?: number) => Promise<{ facts: { seq: number; type: string; task: string | null }[]; tail: number }>;
 
-export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, agentName, projectName, models, log = () => {}, now = Date.now, reconcileTimeoutMs = RECONCILE_TIMEOUT_MS }: {
+export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, agentName, projectName, models, record, log = () => {}, now = Date.now, reconcileTimeoutMs = RECONCILE_TIMEOUT_MS }: {
   db: DatabaseSync;
   /** The warehouse as src_tasks; undefined while it can't be (no warehouse or password): search is then unavailable. */
   sql: () => Sql | undefined;
@@ -77,6 +81,8 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
   agentName: (id: string) => Promise<string | null>;
   projectName: (company: string, id: string) => Promise<string | null>;
   models: () => Models;
+  /** One worker pass for the sources' health (src_meta.ingest_run, read by the Fleet Steward's detector): `error` set while the embedding model fails. */
+  record?: (pass: { rows: number; error: string | null }) => Promise<void>;
   log?: (msg: string, f?: Record<string, unknown>) => void;
   now?: () => number;
   reconcileTimeoutMs?: number;
@@ -175,7 +181,7 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
     const ehash = embedHash(doc, m.model);
     const keep = Boolean(prev?.has && prev.embed_hash === ehash);
     let embedding: number[] | null = null;
-    if (!keep && embeddings()) embedding = await m.embed([embedText(doc)], 30_000).then((v) => v[0]!, (e: Error) => (log("search embed failed", { task, err: e.message.slice(0, 200) }), null));
+    if (!keep && embeddings()) embedding = await embedOne(m, embedText(doc), 30_000).catch((e: Error) => (log("search embed failed", { task, err: e.message.slice(0, 200) }), null));
     const closed = issue.status === "done" || issue.status === "cancelled";
     const wrote = await write(s, gen, {
       task_id: task, identifier: issue.identifier ?? null, title: issue.title ?? null, status: issue.status ?? null,
@@ -202,6 +208,12 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
     if (getMeta("embeddings") === "1") return;
     const ids = (await s.query("SELECT task_id FROM src_tasks.task_search WHERE embedding IS NULL AND NOT deleted")).rows as { task_id: string }[];
     tx(() => { for (const r of ids) markIn(r.task_id, 0, true); setMeta("embeddings", "1"); });
+  }
+
+  /** The latest embedding call's failure, cleared by the next success: what the sources' health reports. */
+  let embedError: string | null = null, recordedAt = 0;
+  async function embedOne(m: Models, text: string, timeoutMs: number): Promise<number[]> {
+    try { const v = (await m.embed([text], timeoutMs))[0]!; embedError = null; return v; } catch (e) { embedError = String((e as Error).message).slice(0, 300); throw e; }
   }
 
   let working = false, polling = false, unready = "";
@@ -231,7 +243,8 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
     try {
       const flying = new Set<string>();
       const active = new Set<Promise<void>>();
-      let done = 0;
+      let done = 0, tried = 0;
+      if (!embeddings()) embedError = null;
       const run = async ({ task, gen, tries }: { task: string; gen: number; tries: number }) => {
         const r = await rebuild(task, gen).catch((e: Error) => (log("search rebuild failed", { task, err: String(e.message).slice(0, 200) }), "retry" as const));
         if (r === "ok") { db.prepare("DELETE FROM search_dirty WHERE task = ? AND gen = ?").run(task, gen); done++; }
@@ -244,10 +257,15 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
         const next = (db.prepare("SELECT task, gen, tries FROM search_dirty WHERE due <= ? ORDER BY backfill, due LIMIT ?").all(now(), WORKERS) as { task: string; gen: number; tries: number }[]).find((r) => !flying.has(r.task));
         if (!next || active.size >= WORKERS || Date.now() >= until) { if (!active.size) break; await Promise.race(active); continue; }
         flying.add(next.task);
+        tried++;
         const p: Promise<void> = run(next).finally(() => { flying.delete(next.task); active.delete(p); });
         active.add(p);
       }
       await Promise.all(active);
+      if (record && now() - recordedAt >= (tried ? PASS_MS : HEARTBEAT_MS)) {
+        recordedAt = now();
+        await record({ rows: done, error: embedError && `the embedding model fails: ${embedError}` }).catch((e: Error) => log("search pass not recorded", { err: String(e.message).slice(0, 200) }));
+      }
       return done;
     } finally {
       working = false;
@@ -302,7 +320,7 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
     const m = models();
     // A later page keeps its first page's mode (`keyword`: keyword only), so a cursor never skips meaning hits: a later page whose embedding fails is refused (the board asks again). Without an embedding model every page is keyword only and none is refused.
     const emb = embeddings();
-    const v = o.keyword || !emb ? null : await m.embed([q.slice(0, 2000)], QUERY_EMBED_MS).then((x) => x[0]!, (e: Error) => (log("search query embed failed", { err: String(e.message).slice(0, 200) }), null));
+    const v = o.keyword || !emb ? null : await embedOne(m, q.slice(0, 2000), QUERY_EMBED_MS).catch((e: Error) => (log("search query embed failed", { err: String(e.message).slice(0, 200) }), null));
     if (o.after && !o.keyword && emb && !v) throw Object.assign(new Error("meaning search failed on a later page; ask again"), { status: 503 });
     const rows = (await s.query(`WITH q AS (
         SELECT (SELECT string_agg(phrase, ' & ' ORDER BY ord)::tsquery FROM (

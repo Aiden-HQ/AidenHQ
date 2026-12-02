@@ -8,7 +8,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { PER_SIDE, createSearch, embeddingsReady, gatewayModels, type Issue, type Models } from "../src/search.ts";
 
-async function setup({ issues, failEmbed = () => false, listFails = () => false, hang = () => false, recent = () => [], summarize, slowEmbed, reconcileTimeoutMs, embeddings = { on: true } }: { embeddings?: { on: boolean }; issues: Map<string, Issue>; failEmbed?: (texts: string[]) => boolean; listFails?: (offset: number) => boolean; hang?: () => boolean; reconcileTimeoutMs?: number; recent?: () => Issue[]; summarize?: () => Models["summarize"]; slowEmbed?: () => Promise<void> }) {
+async function setup({ issues, failEmbed = () => false, listFails = () => false, hang = () => false, recent = () => [], summarize, slowEmbed, reconcileTimeoutMs, embeddings = { on: true }, record }: { record?: (p: { rows: number; error: string | null }) => Promise<void>; embeddings?: { on: boolean }; issues: Map<string, Issue>; failEmbed?: (texts: string[]) => boolean; listFails?: (offset: number) => boolean; hang?: () => boolean; reconcileTimeoutMs?: number; recent?: () => Issue[]; summarize?: () => Models["summarize"]; slowEmbed?: () => Promise<void> }) {
   const pg = new PGlite({ extensions: { vector } });
   await pg.exec("CREATE EXTENSION vector; CREATE SCHEMA src_meta; CREATE SEQUENCE src_meta.seq; CREATE SCHEMA src_tasks;");
   const db = new DatabaseSync(":memory:");
@@ -21,7 +21,7 @@ async function setup({ issues, failEmbed = () => false, listFails = () => false,
     embed: async (texts) => { embeds.push(texts); await slowEmbed?.(); if (failEmbed(texts)) throw new Error("upstream down"); return texts.map(axis); },
   };
   const search = createSearch({
-    db, facts: async () => ({ facts: [], tail: 0 }), sql: () => pg as never, migrate: (ddl) => pg.exec(ddl).then(() => undefined), embeddings: () => embeddings.on, models: () => ({ ...models, ...(summarize?.() ? { summarize: summarize() } : {}) }), now: () => t, reconcileTimeoutMs,
+    db, facts: async () => ({ facts: [], tail: 0 }), sql: () => pg as never, migrate: (ddl) => pg.exec(ddl).then(() => undefined), embeddings: () => embeddings.on, record, models: () => ({ ...models, ...(summarize?.() ? { summarize: summarize() } : {}) }), now: () => t, reconcileTimeoutMs,
     cp: {
       company: async () => "co-1",
       issue: async (id) => issues.get(id) ?? null,
@@ -70,6 +70,20 @@ test("a failed embed still indexes the row for keywords and comes back for its v
   await drain();
   assert.equal(search.pending(), 0);
   assert.deepEqual((await search.search("restart policies of the kernel")).hits.map((h) => h.identifier), ["WOR-02"], "a meaning hit once the vector landed");
+});
+
+test("a failing embedding model is recorded as a failed pass, and a working one clears it", async () => {
+  const issues = new Map([["t-02", issue("t-02", "Kernel scheduler drains on restart")]]);
+  let down = true;
+  const passes: { rows: number; error: string | null }[] = [];
+  const { search, drain, advance } = await setup({ issues, failEmbed: () => down, record: async (p) => void passes.push(p) });
+  search.mark("t-02");
+  await drain();
+  assert.match(passes.at(-1)!.error ?? "", /the embedding model fails: upstream down/);
+  down = false;
+  advance(3600_000);
+  await drain();
+  assert.deepEqual(passes.at(-1), { rows: 1, error: null });
 });
 
 test("deletion needs a complete listing and a 404; a late write can't bring a tombstone back", async () => {

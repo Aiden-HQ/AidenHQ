@@ -36,7 +36,7 @@ warehouse, no search), and one owner keeps the index, the worker, the query and 
   (4 KB), the comments (4 KB, newest kept), the last job's final message (2 KB); then the summary and tags when present. The
   embedding input is the document cut to 8,000 characters. The status is a keyword-only term (so `blocked` finds blocked tasks), never
   embedded: a status change never asks for a new vector.
-- **Embedding model:** `google/gemini-embedding-001`, cosine ≥ 0.63 (the eval below), through the kernel's model
+- **Embedding model:** `openai/text-embedding-3-large`, cosine ≥ 0.30 (the 2026-12-01 re-pick below; the eval table's winner, `google/gemini-embedding-001`, lost its ZDR endpoints), through the kernel's model
   gateway like every other call, with the source writers' key (`gateway_source_key`), so spend lands in the ledger (as
   "Source writers") and under the install's limits. The gateway gains a generic `POST /api/v1/embeddings` (priced from OpenRouter's `/embeddings/models`
   list, a catalog of its own). `provider.zdr` is forced as on every call.
@@ -170,7 +170,9 @@ query returned anything. Every call with `provider.zdr`.
 | qwen/qwen3-embedding-8b, query instruction (≥ 0.55) | 4096 | 0.753 | 0.747 | 0.773 | 0.675 | 1677 / 12833 ms |
 | google/gemini-embedding-2 (≥ 0.65) | 3072 | 0.719 | 0.710 | 0.792 | 0.699 | 431 / 503 ms |
 
-Gemini embedding 001 wins (beats 3-small on 24 queries, loses 6; Gemini embedding 2 trails it on every quality metric, paraphrase MRR 0.415 against 0.585, and under ZDR takes one input per call); about $0.15 per million tokens, under $1 to embed every task once.
+**Re-pick (2026-12-01).** From 13:40 UTC every Google endpoint on the instance's OpenRouter account answered 404 under `provider.zdr` ("No endpoints found matching your data policy", also for Google chat models), and search fell back to keywords. ZDR is not dropped, so the model changed to `openai/text-embedding-3-large` (Azure, 3072 dimensions, query p50 0.48 s / p95 0.70 s from the host). Not re-run against the graded set (it was kept out of the repo): a proxy over 1,500 stored task documents put its top-10 neighbours closest to Gemini's among the ZDR-served models (overlap 0.51, against 0.49 for 3-small and 0.45 for bge-m3), and the threshold is set above the highest cosine twelve off-topic queries reached (0.24). Re-run the eval when the owner wants the exact numbers; the reconcile pass re-embeds every row of another model. A sustained embedding failure now shows as a failing `tasks` source pass (the Fleet Steward's source detector).
+
+Gemini embedding 001 won (beats 3-small on 24 queries, loses 6; Gemini embedding 2 trails it on every quality metric, paraphrase MRR 0.415 against 0.585, and under ZDR takes one input per call); about $0.15 per million tokens, under $1 to embed every task once.
 Reciprocal-rank fusion (k 60) ties the best weighted blend for it and wins clearly for the others; keyword alone scores 0.652
 nDCG@10, meaning alone 0.597. The threshold is calibrated per model: a model change re-runs the evaluation. Keyword ranking
 follows its findings: the head line weighted A (a task's own id ranked fourth behind tasks citing it; MRR on ids 0.33 to
