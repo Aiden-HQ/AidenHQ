@@ -37,7 +37,7 @@ spec:
             - { name: AIDENHQ_JOBS_RUNTIME_CLASS, value: {{ .Values.jobs.runtimeClassName | quote }} }
             - { name: AIDENHQ_JOBS_NODE_SELECTOR, value: {{ include "aidenhq.selector.json" .Values.jobs | quote }} }
             - { name: AIDENHQ_CORE_NODE_SELECTOR, value: {{ include "aidenhq.selector.json" .Values.core | quote }} }
-            - { name: AIDENHQ_CORE_TOLERATIONS, value: {{ .Values.core.tolerations | toJson | quote }} }
+            - { name: AIDENHQ_CORE_TOLERATIONS, value: {{ (.Values.core | default dict).tolerations | toJson | quote }} }
             - { name: AIDENHQ_APPS_HOST, value: {{ include "aidenhq.appsHost" . | quote }} }
             - { name: AIDENHQ_JOBS_TOLERATIONS, value: {{ .Values.jobs.tolerations | toJson | quote }} }
             - { name: AIDENHQ_KUBE_LABELS, value: {{ .Values.extraLabels | toJson | quote }} }

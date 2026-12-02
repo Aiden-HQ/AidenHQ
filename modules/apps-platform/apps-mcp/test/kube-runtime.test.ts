@@ -94,3 +94,13 @@ it("renders in a one-shot render Job its app's policy admits, with the input on 
   await expect(rt2.render({}, "SCRIPT", async () => ({}), 45_000)).rejects.toThrow(/renderer failed/);
   expect([...failing.objects.keys()].some((k) => k.startsWith("Job/render-"))).toBe(false);
 });
+
+it("places trusted apps on the core nodes, untrusted ones on the job nodes, and refuses an untrusted app that needs the data volume", () => {
+  const o = { cilium: true, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", namespace: "acme", untrustedClass: "gvisor", nodeSelector: { pool: "sandbox" }, core: { nodeSelector: { pool: "core" } } };
+  const compose = (volumes?: unknown[]) => ({ services: { web: { image: "x", restart: "always", ports: [{ target: 8080 }], ...(volumes ? { volumes } : {}) } } }) as any;
+  const app = (untrusted: boolean) => parseApp({ name: "demo", repo: "example-org/demo", owner: "a", description: "d", port: 8080, untrusted });
+  const pod = (u: boolean) => kubeObjects(app(u), compose(), "v1", o).objects.find((x) => x.kind === "Deployment")!.spec.template.spec;
+  expect(pod(false).nodeSelector).toEqual({ pool: "core" });
+  expect(pod(true).nodeSelector).toEqual({ pool: "sandbox" });
+  expect(() => kubeObjects(app(true), compose([{ type: "volume", source: "db", target: "/db" }]), "v1", o)).toThrow(/app demo is untrusted and mounts the instance's data/);
+});

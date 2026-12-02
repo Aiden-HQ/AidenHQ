@@ -47,7 +47,8 @@ aidenapp-{{ $handle }}--{app}.{{ regexReplaceAll "^aiden-[a-z0-9-]+\\." .Values.
 {{- if kindIs "bool" $on }}{{ $on }}{{ else }}{{ .Values.networkPolicies.enabled }}{{ end -}}
 {{- end -}}
 {{- define "aidenhq.selector.json" -}}
-{{ merge (dict) .nodeSelector (ternary (dict "cloud.google.com/compute-class" .computeClass) (dict) (ne .computeClass "")) | toJson }}
+{{- $g := . | default dict }}{{- $class := $g.computeClass | default "" }}
+{{ merge (dict) ($g.nodeSelector | default dict) (ternary (dict "cloud.google.com/compute-class" $class) (dict) (ne $class "")) | toJson }}
 {{- end -}}
 {{- /* Where the core and trusted pods run (values `core`): nothing set, the cluster's default. */ -}}
 {{- define "aidenhq.placement" -}}
@@ -55,7 +56,7 @@ aidenapp-{{ $handle }}--{app}.{{ regexReplaceAll "^aiden-[a-z0-9-]+\\." .Values.
 {{- with $sel }}
 nodeSelector: {{ . | toJson }}
 {{- end }}
-{{- with .Values.core.tolerations }}
+{{- with (.Values.core | default dict).tolerations }}
 tolerations: {{ . | toJson }}
 {{- end }}
 {{- end -}}

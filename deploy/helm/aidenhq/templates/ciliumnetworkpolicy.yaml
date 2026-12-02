@@ -165,7 +165,7 @@ spec:
     - fromEndpoints: [{ matchLabels: {{ . | toJson }} }]
       toPorts: [{ ports: [{ port: "8080", protocol: TCP }, { port: "8089", protocol: TCP }] }]
     {{- end }}
-{{- $monitoring := dict }}{{ range $k, $v := (.Values.monitoring.namespaceSelector | default (dict "kubernetes.io/metadata.name" "alloy")) }}{{ $_ := set $monitoring (printf "k8s:io.cilium.k8s.namespace.labels.%s" $k) $v }}{{ end }}
+{{- $monitoring := dict }}{{ range $k, $v := ((.Values.monitoring | default dict).namespaceSelector | default (dict "kubernetes.io/metadata.name" "alloy")) }}{{ $_ := set $monitoring (printf "k8s:io.cilium.k8s.namespace.labels.%s" $k) $v }}{{ end }}
 {{- /* The kernel's metrics port (AIDENHQ_METRICS_LISTEN, docs/operations.md): the platform's Alloy namespace alone. */}}
 ---
 apiVersion: cilium.io/v2

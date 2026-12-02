@@ -140,13 +140,14 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
     claim = false;
     extra.length = 0;
     const containers = list.map(([n, s]) => container(n, s));
+    // The instance volume pins a pod to the kernel's (core) node: an untrusted app needing it is only schedulable where the job and core placements are the same.
+    if (app.untrusted && claim && JSON.stringify([o.nodeSelector ?? {}, o.tolerations ?? []]) !== JSON.stringify([o.core?.nodeSelector ?? {}, o.core?.tolerations ?? []])) throw new Error(`app ${app.name} is untrusted and mounts the instance's data (a named volume, bind mount or file-backed secret): it must run on the sandbox nodes, which the data volume (on the core nodes) cannot reach; remove the mount or run the app trusted`);
     return {
       metadata: { labels: podLabels, annotations: { [SERVICES]: JSON.stringify(Object.fromEntries(list.map(([n]) => [names.get(n), n]))) } },
       spec: {
         automountServiceAccountToken: false, enableServiceLinks: false, hostAliases: aliases,
         ...(app.untrusted && o.untrustedClass ? { runtimeClassName: o.untrustedClass } : {}),
-        // A pod mounting the instance volume runs on the kernel's node (affinity below), so it takes the core placement.
-        ...placed(app.untrusted && !claim ? o : o.core),
+        ...placed(app.untrusted ? o : o.core),
         ...(claim ? { affinity: { podAffinity: { requiredDuringSchedulingIgnoredDuringExecution: [{ topologyKey: "kubernetes.io/hostname", labelSelector: { matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": "kernel" } } }] } } } : {}),
         securityContext: { seccompProfile: { type: "RuntimeDefault" } },
         containers,
