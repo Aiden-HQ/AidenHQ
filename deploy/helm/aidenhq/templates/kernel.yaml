@@ -42,7 +42,6 @@ spec:
             - { name: AIDENHQ_STATIC_SECRET, value: {{ .Values.secrets.static | quote }} }
             - { name: AIDENHQ_STATIC_KEYS, value: {{ .Values.secrets.staticKeys | toJson | quote }} }
             - { name: AIDENHQ_RUNTIME_SECRET, value: {{ .Values.secrets.runtime | quote }} }
-            - { name: AIDENHQ_STATE_MODULES, value: {{ include "aidenhq.stateModules" . | quote }} }
             - { name: AIDENHQ_CLAIM, value: data }
             - { name: AIDENHQ_VOLUME, value: /data }
             - { name: HOME, value: /data/home }

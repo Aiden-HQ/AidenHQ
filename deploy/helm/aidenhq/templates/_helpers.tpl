@@ -9,10 +9,6 @@ aidenhq.ai/service: {{ $component }}
 {{ $k }}: {{ $v | replace "{service}" $component | quote }}
 {{- end }}
 {{- end -}}
-{{- /* The modules with a state Secret: state-modules.json, from compile's `secrets.state` (scripts/release-images.ts state-modules). */ -}}
-{{- define "aidenhq.stateModules" -}}
-{{- .Files.Get "state-modules.json" | trim -}}
-{{- end -}}
 {{- define "aidenhq.selector" -}}
 app.kubernetes.io/instance: {{ index . 0 }}
 app.kubernetes.io/component: {{ index . 1 }}
