@@ -14,7 +14,7 @@ const pr = (n: number, head: string, title = `PR ${n}`) => ({ number: n, title, 
 
 function rig(extra: Record<string, unknown> = {}, seed?: (dir: string) => void) {
   let t = Date.parse("2026-11-24T12:00:00Z");
-  const world: { prs: any[]; closed: Record<number, any>; runs: Record<string, any[]>; statuses: Record<string, any[]>; reviews: Record<number, any[]>; comments: any[]; issues: any[] } = { prs: [pr(1, A)], closed: {}, runs: {}, statuses: {}, reviews: {}, comments: [], issues: [] };
+  const world: { prs: any[]; closed: Record<number, any>; runs: Record<string, any[]>; statuses: Record<string, any[]>; reviews: Record<number, any[]>; comments: any[]; issues: any[]; events: any[] } = { prs: [pr(1, A)], closed: {}, runs: {}, statuses: {}, reviews: {}, comments: [], issues: [], events: [] };
   const calls: string[] = [];
   const body = (path: string): any => {
     const p = path.split("?")[0]!;
@@ -22,8 +22,11 @@ function rig(extra: Record<string, unknown> = {}, seed?: (dir: string) => void) 
     if (p === `/repos/${R}/pulls`) return [];
     const closed = /\/pulls\/(\d+)$/.exec(p);
     if (closed) return world.closed[Number(closed[1])];
-    if (p === `/repos/${R}/issues/comments`) return world.comments.filter((c) => c.updated_at >= new URLSearchParams(path.split("?")[1]).get("since")!);
-    if (p === `/repos/${R}/issues`) return /page=1\b/.test(path) ? world.issues : [];
+    // GitHub's creation-ordered lists, newest first, 100 a page (an item it lists late is simply absent until it is pushed).
+    const page = (xs: any[]) => { const n = Number(/[?&]page=(\d+)/.exec(path)?.[1] ?? 1); return [...xs].sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : b.id - a.id)).slice((n - 1) * 100, n * 100); };
+    if (p === `/repos/${R}/issues/comments`) return page(world.comments);
+    if (p === `/repos/${R}/issues`) return page(world.issues);
+    if (p === `/repos/${R}/issues/events`) return page(world.events);
     if (p === `/repos/${R}`) return { default_branch: "main" };
     if (p === `/repos/${R}/branches/main`) return { commit: { sha: T } };
     const runs = /\/commits\/(\w+)\/check-runs$/.exec(p);
@@ -92,12 +95,8 @@ test("baseline, changes as typed events, 304s when quiet, and an outbox that wai
   assert.equal(r.sent.find((e) => e.kind === "issue_comment.created").data.pr, true);
   assert.equal(r.seen.length, 5, "the in-process hooks saw the resync and the four events");
 
-  // Nothing changed: no events, and every list read answered 304 (the comment cursor's URL moved once, so it reads afresh).
-  r.tick(30_000);
+  // Nothing changed: no events, and every list read answered 304.
   r.sent.length = 0;
-  r.calls.length = 0;
-  await r.feed.pass(R);
-  assert.equal(r.sent.length, 0);
   r.calls.length = 0;
   r.tick(30_000);
   await r.feed.pass(R);
@@ -337,4 +336,55 @@ test("two own moves between passes are two events, and a branch moved back is an
   r.feed.moved(R, "b1", C);
   await r.feed.send();
   assert.deepEqual(r.sent.map((e) => [e.data.before, e.data.head]), [[A, C]]);
+});
+
+test("an item GitHub lists late is still announced: an issue behind a newer one, a comment on page two behind a page-one 304, an older event", async () => {
+  const r = rig();
+  await r.feed.pass(R);
+  await r.feed.send();
+  const at = (ago: number) => new Date(Date.parse(r.at()) - ago).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const issue = (n: number, created: string, state = "open") => ({ number: n, id: 500 + n, title: `Issue ${n}`, body: "", state, user: { login: "u" }, author_association: "NONE", created_at: created, updated_at: created, html_url: `https://github.com/${R}/issues/${n}`, labels: [] });
+  const comment = (id: number, created: string) => ({ id, body: `c${id}`, user: { login: "dev" }, created_at: created, issue_url: `https://api.github.com/repos/${R}/issues/1`, html_url: `https://github.com/${R}/pull/1#c${id}` });
+  const event = (id: number, created: string) => ({ id, event: "labeled", label: { name: `l${id}` }, actor: { login: "dev" }, created_at: created, issue: { number: 9, html_url: `https://github.com/${R}/issues/9` } });
+  r.tick(20 * 60_000);
+  // A pass sees issue 3 (created after 2), 100 comments, and event 20.
+  r.world.issues = [issue(3, at(60_000))];
+  r.world.comments = Array.from({ length: 100 }, (_, k) => comment(1000 + k, at(60_000 - k * 100)));
+  r.world.events = [event(20, at(60_000))];
+  await r.feed.pass(R);
+  await r.feed.send();
+  assert.equal(r.sent.filter((e) => e.kind === "issue_comment.created").length, 100);
+  r.tick(30_000);
+  // GitHub now lists issue 2 (opened before 3, already closed), comment 999 (older than every comment on page one, so it lands on page
+  // two and page one answers 304), and event 19 (older and lower than event 20, the newest one read).
+  r.world.issues.push(issue(2, at(15 * 60_000), "closed"));
+  r.world.comments.push(comment(999, at(10 * 60_000)));
+  r.world.events.push(event(19, at(10 * 60_000)));
+  r.sent.length = 0;
+  r.calls.length = 0;
+  await r.feed.pass(R);
+  await r.feed.send();
+  assert.ok(r.calls.includes(`304 /repos/${R}/issues/comments`), r.calls.join("\n"));
+  const ids = r.sent.map((e) => e.id);
+  assert.deepEqual(ids, [`${R}#2:opened`, "ev:19", "comment:999"]);
+  assert.equal(r.sent[0].data.state, "closed", "an issue closed before it was listed says so");
+  // The next pass announces nothing again.
+  r.tick(30_000);
+  r.sent.length = 0;
+  await r.feed.pass(R);
+  await r.feed.send();
+  assert.deepEqual(r.sent, []);
+});
+
+test("a state from before the creation scans is no baseline: its cursors go, and what it hasn't announced is", async () => {
+  const t0 = Date.parse("2026-11-24T12:00:00Z");
+  const r = rig({}, (dir) => writeFileSync(join(dir, "feed.json"), JSON.stringify({ gen: "g", k: {}, outbox: [], own: {}, repos: { [R]: { base: t0 - 3600_000, every: 15_000, due: 0, pages: {}, prs: {}, closed: [], cursors: { issues: "2026-11-24T11:59:00Z", comments: "2026-11-24T11:59:00Z", review_comments: "2026-11-24T11:59:00Z" }, cursorTags: {}, sent: { "issue:505": t0 - 60_000 }, top: "5", heads: {}, okAt: t0 - 30_000 } } })));
+  const issue = (n: number) => ({ number: n, id: 500 + n, title: `Issue ${n}`, body: "", state: "open", user: { login: "u" }, author_association: "NONE", created_at: "2026-11-24T11:58:00Z", updated_at: "2026-11-24T11:58:00Z", html_url: `https://github.com/${R}/issues/${n}`, labels: [] });
+  r.world.issues = [issue(5), issue(6)];
+  await r.feed.pass(R);
+  await r.feed.send();
+  assert.ok(!r.sent.some((e) => e.kind === "github.resync"));
+  assert.deepEqual(r.sent.filter((e) => e.kind === "issues.opened").map((e) => e.id), [`${R}#6:opened`], "issue 5 was sent before; issue 6, listed late, is announced");
+  const saved = JSON.parse(readFileSync(join(r.dir, "feed.json"), "utf8")).repos[R];
+  assert.deepEqual([saved.cursors, saved.cursorTags, saved.top], [undefined, undefined, undefined]);
 });

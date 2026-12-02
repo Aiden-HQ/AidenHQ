@@ -188,7 +188,10 @@ CREATE TABLE IF NOT EXISTS covered (repo TEXT NOT NULL, number INTEGER NOT NULL,
 CREATE TABLE IF NOT EXISTS dispositions (finding TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL, head TEXT NOT NULL, state TEXT NOT NULL,
   reason TEXT NOT NULL, evidence TEXT, by TEXT NOT NULL, at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS dispositions_pr ON dispositions (repo, number, finding);
+-- A repo's first look (its time in \`comments\`, a name kept from when it was also a comment cursor).
 CREATE TABLE IF NOT EXISTS cursors (repo TEXT PRIMARY KEY, comments TEXT NOT NULL);
+-- Command comments read from the feed's log and not yet handled: the log's cursor (the kernel keeps it) moves past them once queued here.
+CREATE TABLE IF NOT EXISTS due (repo TEXT NOT NULL, comment TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (repo, comment));
 -- The PRs a repo had open at its first look, other than that look's newest (the one it reviews): each is backlog and gets no automatic
 -- review until asked for. The exact set, never a number, so a PR closed at that look and reopened later is an ordinary PR and is reviewed.
 CREATE TABLE IF NOT EXISTS cutoffs (repo TEXT NOT NULL, number INTEGER NOT NULL, PRIMARY KEY (repo, number));
@@ -1625,9 +1628,9 @@ export function createEngine(d: EngineDeps) {
     run("INSERT OR IGNORE INTO seen (repo, comment) VALUES (?, ?)", cfg.repo, c.id);
   }
 
-  /** Reads one watched repo whole (start, a gap in the log, a resync, or a failed event): open PRs (classified first), PRs that left the list, comments since the last bootstrap, answers on PRs with findings. The first look reviews what is open like a new PR. */
+  /** Reads one watched repo whole (start, a gap in the log, a resync, or a failed event): open PRs (classified first), PRs that left the list, answers on PRs with findings. Comments come only from the feed's log. The first look reviews what is open like a new PR. */
   async function bootstrap(cfg: Entry) {
-    const cursor = one<{ comments: string }>("SELECT comments FROM cursors WHERE repo = ?", cfg.repo);
+    const cursor = one("SELECT 1 FROM cursors WHERE repo = ?", cfg.repo);
     const open = await d.source.open(cfg.repo);
     // First look: every open PR but the newest is backlog; a PR opened later (a higher number) is reviewed, and a backlog PR closed and reopened stays backlog until asked for.
     if (!cursor) {
@@ -1637,12 +1640,6 @@ export function createEngine(d: EngineDeps) {
       run("INSERT OR IGNORE INTO cursors (repo, comments) VALUES (?, ?)", cfg.repo, iso());
     }
     await reconcile(cfg, true);
-    if (cursor) {
-      const got = await d.source.comments(cfg.repo, cursor.comments);
-      // A failure stops here: the cursor stays and the repo is re-read from it (handled ones are skipped by id).
-      for (const c of got.comments) await comment(cfg, c);
-      run("UPDATE cursors SET comments = ? WHERE repo = ?", got.cursor, cfg.repo);
-    }
     // An earlier mandatory run's finding may still hold a merge whatever the tiers say now, so every watched repo's answers count.
     for (const p of all<{ number: number }>("SELECT number FROM prs WHERE repo = ? AND open = 1", cfg.repo)) await claims(cfg, p.number);
   }
@@ -1666,7 +1663,7 @@ export function createEngine(d: EngineDeps) {
     }
   }
 
-  /** Reads the kernel's github change-feed log (module.yaml `subscribes:`) after the last seq handled: a PR event makes its repo hot (reconciled every tick for HOT_MS), a comment is a command, a review reply reads that PR's threads, a resync reads the repo whole. A failed handler marks its repo to be read whole next tick (a 4xx is final and logged). The cursor is per process: a start (also after any apply) and a gap in the log read every repo whole. */
+  /** Reads the kernel's github change-feed log (module.yaml `subscribes:`) after the last seq handled: a PR event makes its repo hot (reconciled every tick for HOT_MS), a comment is a command, a review reply reads that PR's threads, a resync reads the repo whole. A failed handler marks its repo to be read whole next tick (a 4xx is final and logged). The kernel keeps the cursor (a read without one answers where the last read left it), and a comment is queued in \`due\` before the next read moves it: a start (also after any apply) and a gap in the log read every repo whole, and a comment lost to a gap (the log keeps 3 days) is not read again. */
   async function feed() {
     const repos = new Map(d.config().repos.map((c) => [c.repo, c]));
     if (after === undefined) {
@@ -1676,9 +1673,8 @@ export function createEngine(d: EngineDeps) {
       for (const r of repos.keys()) boot.add(r);
     }
     const page = await d.feed(after);
-    if (page.gap) for (const r of repos.keys()) boot.add(r);
+    if (page.gap) { log("the feed's log skipped past events (retention): every repo is read whole; comments in the gap are not handled", {}); for (const r of repos.keys()) boot.add(r); }
     const threads = new Map<string, { cfg: Entry; n: number }>();
-    const comments: { cfg: Entry; c: PrComment }[] = [];
     for (const e of page.events) {
       const cfg = repos.get(e.resource.toLowerCase());
       if (!cfg) continue;
@@ -1691,10 +1687,8 @@ export function createEngine(d: EngineDeps) {
       }
       // A clipped comment (over 2,000 characters) is never a command: the rest can't be checked.
       else if (e.kind === "issue_comment.created" && e.data?.pr === true && !e.truncated)
-        comments.push({ cfg, c: { id: e.id.replace(/^comment:/, ""), number: n, author: e.author ?? "", body: e.text ?? "", created_at: String(e.data?.created_at ?? iso()) } });
+        run("INSERT OR IGNORE INTO due (repo, comment, json) VALUES (?, ?, ?)", cfg.repo, e.id.replace(/^comment:/, ""), JSON.stringify({ id: e.id.replace(/^comment:/, ""), number: n, author: e.author ?? "", body: e.text ?? "", created_at: String(e.data?.created_at ?? iso()) }));
     }
-    // Kept until handled: one on a repo still to be read whole, or whose handling failed, is retried each tick (a bootstrap's comment read can't stand in).
-    for (const x of comments) commentsDue.set(`${x.cfg.repo}:${x.c.id}`, x);
     for (const { cfg, n } of threads.values()) claimsDue.add(`${cfg.repo}#${n}`);
     after = page.next;
   }
@@ -1741,7 +1735,7 @@ export function createEngine(d: EngineDeps) {
   const said = (key: string, msg: string, what: string, f: Record<string, unknown>) => { if (errors.get(key) !== msg) log(what, { ...f, err: msg }); errors.set(key, msg); };
   /** Feed cursor: last log seq handled, undefined until this process's first read. */
   let after: number | undefined;
-  const boot = new Set<string>(), claimsDue = new Set<string>(), commentsDue = new Map<string, { cfg: Entry; c: PrComment }>();
+  const boot = new Set<string>(), claimsDue = new Set<string>();
   /** Repos reconciled every tick until the time given (a feed event named them, or a caller asked about a head the rows don't have yet). */
   const hot = new Map<string, number>();
   /** Close events' merged flag by PR, used when the snapshot drops the PR (else it is read once). */
@@ -1766,10 +1760,11 @@ export function createEngine(d: EngineDeps) {
       if (!cfg) { boot.delete(r); continue; }
       try { await bootstrap(cfg); boot.delete(r); errors.delete(r); } catch (e) { said(r, String((e as Error).message).slice(0, 200), "repo not read; the next tick asks again", { repo: r }); }
     }
-    for (const [k, { cfg, c }] of [...commentsDue]) {
-      if (!repos.has(cfg.repo)) { commentsDue.delete(k); continue; }
-      if (boot.has(cfg.repo)) continue;
-      try { await comment(cfg, c); commentsDue.delete(k); } catch (e) { log("review command not handled; tried again next tick", { repo: cfg.repo, pr: c.number, err: String((e as Error).message).slice(0, 200) }); }
+    // Kept until handled: one on a repo still to be read whole, or whose handling failed, is retried each tick.
+    for (const x of all<{ repo: string; comment: string; json: string }>("SELECT * FROM due")) {
+      const cfg = repos.get(x.repo), c = JSON.parse(x.json) as PrComment;
+      if (cfg && boot.has(cfg.repo)) continue;
+      try { if (cfg) await comment(cfg, c); run("DELETE FROM due WHERE repo = ? AND comment = ?", x.repo, x.comment); } catch (e) { log("review command not handled; tried again next tick", { repo: x.repo, pr: c.number, err: String((e as Error).message).slice(0, 200) }); }
     }
     for (const k of [...claimsDue]) {
       const r = k.slice(0, k.lastIndexOf("#")), cfg = repos.get(r);
