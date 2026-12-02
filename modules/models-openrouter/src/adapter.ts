@@ -42,12 +42,21 @@ const KEY_SPENT = /insufficient credits|key limit exceeded|credit limit|out of c
 
 /** An OpenRouter refusal (an HTTP answer's body, or an in-band error event's data) → `quota` when the key has no credit or limit left, else nothing (a passing error). Only the error's own fields are read. */
 export function classifyError(status: number, text: string): ProviderError | undefined {
-  let e: { message?: unknown; reset_at?: unknown; metadata?: { limit_source?: unknown } } = {};
-  try { const j = JSON.parse(text) as { error?: typeof e; response?: { error?: typeof e } }; e = (j.error && typeof j.error === "object" ? j.error : j.response?.error) ?? {}; } catch {}
+  type Fields = { message?: unknown; reset_at?: unknown; metadata?: { limit_source?: unknown }; code?: unknown };
+  let e: Fields = {};
+  try {
+    const j = JSON.parse(text) as { error?: Fields; response?: { error?: Fields }; type?: string } & Fields;
+    // An in-band error event may carry its fields at the top (a Responses `{"type":"error","code":402,...}`) rather than nested.
+    const event = j.type === "error" ? j : undefined;
+    e = (j.error && typeof j.error === "object" ? j.error : j.response?.error) ?? event ?? {};
+  } catch {}
+  // The code an error event carries says as much as an HTTP answer's: an event's own 402 counts even with no nested error.
+  const code = Number(e.code);
+  const status2 = Number.isFinite(code) && code >= 400 ? code : status;
   const said = typeof e.message === "string" ? e.message.trim() : "";
   // A passing 402: one request asked for more than the credit left buys, or in-flight budget is briefly held (the key is not spent).
   if (ONE_REQUEST.test(said) || e.metadata?.limit_source === "openrouter_in_flight_budget") return undefined;
-  if (status !== 402 && !KEY_SPENT.test(said)) return undefined;
+  if (status2 !== 402 && !KEY_SPENT.test(said)) return undefined;
   return new ProviderError("quota", said.slice(0, 300) || "the key has no credit left", typeof e.reset_at === "string" ? { resetAt: e.reset_at } : {});
 }
 

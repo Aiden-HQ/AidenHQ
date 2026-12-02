@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { usageTap } from "../src/gateway/lib.ts";
-import { marksCache } from "../../modules/models-openrouter/src/adapter.ts";
+import { classifyError, marksCache } from "../../modules/models-openrouter/src/adapter.ts";
 import { gateway } from "./gateway-rig.ts";
 import { createGateway } from "../src/gateway/lib.ts";
 import { ProviderError, type ProviderState } from "../sdk/src/provider.ts";
@@ -598,6 +598,17 @@ test("usage tap: an echoed finish_reason is no finish, and completed usage outli
   assert.equal(counted.streamed(), 3 + 7 + 7 + 5 + 8 + 8);
 });
 
+test("openrouter classify: a top-level streaming error event's own code and message are read, not only a nested error", () => {
+  // The in-band event the gateway passes straight to classify (HTTP 200, the error at the top): a spent key pauses.
+  assert.equal(classifyError(200, JSON.stringify({ type: "error", code: 402, message: "Insufficient credits" }))?.kind, "quota");
+  // Without a message, the event's own 402 still names quota.
+  assert.equal(classifyError(200, JSON.stringify({ type: "error", code: 402 }))?.kind, "quota");
+  // A one-request 402 is a passing error, as for a nested error.
+  assert.equal(classifyError(200, JSON.stringify({ type: "error", code: 402, message: "requires more credits, or fewer max_tokens" })), undefined);
+  // An ordinary top-level error event is not a quota.
+  assert.equal(classifyError(200, JSON.stringify({ type: "error", code: 500, message: "server_error" })), undefined);
+});
+
 test("usage tap: a JSON answer without an id (an embedding) still counts its usage, under the call's own key", () => {
   const tap = usageTap(false);
   tap.feed(JSON.stringify({ object: "list", data: [{ embedding: [0.1] }], model: "google/gemini-embedding-001", usage: { prompt_tokens: 12, total_tokens: 12, cost: 0.0002 } }));
@@ -767,26 +778,29 @@ test("gateway: a rate limit caps only that model's calls in flight; a caller que
   const dir = mkdtempSync(join(tmpdir(), "gw-"));
   writeFileSync(join(dir, "grants.json"), "{}");
   writeFileSync(join(dir, "gateway.json"), "{}");
-  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, retryDelaysMs: [0, 0], cooldownMs: [0, 0] });
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, retryDelaysMs: [0, 0], inBandRetry: { baseMs: 50, capMs: 50, max: 2 }, cooldownMs: [0, 0] });
   const front = await serve((req, res) => gw.handle(req, res));
-  t.after(() => { open = true; held.forEach((f) => f()); upstream.s.closeAllConnections?.(); upstream.s.close(); front.s.close(); gw.close(); });
+  t.after(() => { open = true; held.splice(0).forEach((f) => f()); upstream.s.closeAllConnections?.(); upstream.s.close(); front.s.close(); gw.close(); });
   const token = mintToken("job-secret", { kind: "check", component: "review:run7" });
   const call = (model: string) => fetch(`${front.url}/api/v1/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ model, messages: [] }) }).then((r) => r.status);
   const until = async (f: () => boolean) => { for (let i = 0; i < 300 && !f(); i++) await new Promise((r) => setTimeout(r, 10)); assert.ok(f()); };
 
-  // Uncapped: five calls to one model are all in flight at once (the fifth is rate limited, then re-run and held too).
+  // Uncapped: five calls to one model are all in flight at once (the fifth is rate limited).
   const first = [call("m"), call("m"), call("m"), call("m")];
   await until(() => held.length === 4);
   limitNext = true;
   first.push(call("m"));
-  await until(() => held.length === 5);
+  await until(() => hits === 5);
   // Capped at half of the five in flight (the floor, 2): a sixth call queues and sends nothing, a call to another model goes through.
   const hitsBefore = hits;
   const queued = call("m");
   await new Promise((r) => setTimeout(r, 150));
   assert.equal(hits, hitsBefore, "the queued call is not sent");
   assert.equal(await call("breaks"), 200, "another model never waits");
-  // Successes give slots back; at the level the cap was set from it is lifted and the queued call goes up.
+  // A retry gives its slot back while it backs off and takes one again before going up: it does not add a sixth call while the
+  // four held calls fill the reduced lane either.
+  assert.equal(hits, hitsBefore + 1, "the rate-limited call's retry waited for a slot, like the sixth call");
+  // Successes give slots back; at the level the cap was set from it is lifted and the waiting calls go up.
   open = true;
   held.splice(0).forEach((f) => f());
   assert.deepEqual(await Promise.all([...first, queued]), [200, 200, 200, 200, 200, 200]);

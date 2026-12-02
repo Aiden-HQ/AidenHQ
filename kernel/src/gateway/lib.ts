@@ -1158,7 +1158,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     if (st.provider === a.id && pauseActive(a, st.paused)) throw pausedError(a, st.paused!);
     let role;
     try { role = resolveRole(st, body.model); } catch (e) { throw fail(503, "no_pick", (e as Error).message); }
-    body.model = role.model;
+    const model = role.model;
+    body.model = model;
     if (role.effort && (path === "responses" || path === "chat/completions")) {
       const r = body.reasoning && typeof body.reasoning === "object" ? (body.reasoning as Record<string, unknown>) : {};
       if (!r.effort) body.reasoning = { ...r, effort: role.effort };
@@ -1178,8 +1179,15 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     const price = await priceOf(a, body, path);
     const unready = a.unready();
     if (unready) throw fail(503, "no_upstream_key", unready);
-    const model = await modelSlot(body.model, res);
-    let release = () => {}, waited = model.waited;
+    let laneSlot = await modelSlot(model, res);
+    // A retry is a fresh call upstream: it gives its place back while it backs off and takes one again before going up, so a
+    // rate limit's reduced cap governs retries too (not only new callers).
+    const releaseLane = () => laneSlot.free();
+    const reacquireLane = async () => {
+      laneSlot = await modelSlot(model, res);
+      return laneSlot.waited;
+    };
+    let release = () => {}, waited = laneSlot.waited;
     try {
       const adapterSlot = await slot(a, who, res);
       release = adapterSlot.release;
@@ -1192,12 +1200,12 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         const now2 = state();
         if (now2.provider === a.id && pauseActive(a, now2.paused)) throw pausedError(a, now2.paused!);
       }
-      await call(req, res, { a, who, cred, body: body as Record<string, unknown> & { model: string }, raw, price, path, routeKind, ci, t0 });
-    } finally { release(); model.free(); }
+      await call(req, res, { a, who, cred, body: body as Record<string, unknown> & { model: string }, raw, price, path, routeKind, ci, t0, releaseLane, reacquireLane });
+    } finally { release(); laneSlot.free(); }
   }
 
-  async function call(req: IncomingMessage, res: ServerResponse, c: { a: Adapter; who: Caller; cred: string; body: Record<string, unknown> & { model: string }; raw: string; price: Price; path: Route; routeKind: string; ci: boolean; t0: number }) {
-    const { a, cred, body, raw, price, path, routeKind, ci } = c;
+  async function call(req: IncomingMessage, res: ServerResponse, c: { a: Adapter; who: Caller; cred: string; body: Record<string, unknown> & { model: string }; raw: string; price: Price; path: Route; routeKind: string; ci: boolean; t0: number; releaseLane: () => void; reacquireLane: () => Promise<boolean> }) {
+    const { a, cred, body, raw, price, path, routeKind, ci, releaseLane, reacquireLane } = c;
     let { who, t0 } = c;
     // Bounded output: the request's own limit, the model's ceiling, and what the tighter spend limit's room buys (reserve).
     const field = path === "responses" ? "max_output_tokens" : "max_tokens";
@@ -1416,6 +1424,9 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         // A stop before the retry goes up: a real transport error settles as any failure does; otherwise this attempt is free.
         const stopNow = () => { if (err) throw err; throw halted; };
         if (stopped) stopNow();
+        // No model slot is held through the backoff: the retry takes one again once it is about to go up, so a reduced cap
+        // bounds the retries as it does new callers.
+        releaseLane();
         await sleep(wait, undefined, { signal: halt.signal }).catch(() => { if (stopped) stopNow(); });
         if (stopped) stopNow();
         // A deadline another call or kernel extended meanwhile is waited out too (by how far it moved, at most COOLDOWN_MAX_MS in all).
@@ -1429,6 +1440,13 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         // An attempt that may have been billed (a transport error) settles as any failure does, its error rethrown; an answered
         // refusal, or an in-band failure (its own row above), leaves this reservation free.
         if (res.destroyed) { if (err) throw err; throw hungUp; }
+        // A retry that queued behind the reduced cap may have outlived the credential or met a pause: both are read again.
+        if (await reacquireLane()) {
+          t0 = now();
+          who = await identify(cred, routeKind, ci);
+          const now3 = state();
+          if (now3.provider === a.id && pauseActive(a, now3.paused)) throw pausedError(a, now3.paused!);
+        }
       }
     } catch (e) {
       unreg();
