@@ -1688,11 +1688,11 @@ const TOOLS: Record<string, Tool> = {
   },
   task_file_upload: {
     description:
-      "Attach a file to the task assigned to you (your `file` deliverable, a report or screenshots): the board stores it and `task_files` lists it, with a text version for a PDF. Send the bytes as base64 in `data` (`base64 -w0 <file>`, or Node's `readFileSync(file).toString('base64')`), or with `text` for a UTF-8 text file's contents instead. `type` is the MIME type (default: from the file's extension). At most 10 MB. Only your own task can take a file.",
+      "Attach a file to the task this run is working on, or one assigned to you (your `file` deliverable, a report or screenshots): the board stores it and `task_files` lists it, with a text version for a PDF. Send the bytes as base64 in `data` (`base64 -w0 <file>`, or Node's `readFileSync(file).toString('base64')`), or with `text` for a UTF-8 text file's contents instead. `type` is the MIME type (default: from the file's extension). At most 10 MB.",
     inputSchema: {
       type: "object",
       properties: {
-        issue: { type: "string", description: "the task it goes on: your current task or one assigned to you" },
+        issue: { type: "string", description: "the task it goes on: the task this run is working on, or one assigned to you" },
         name: { type: "string", description: "the file name, with its extension" },
         type: { type: "string", description: "the MIME type, e.g. text/markdown or image/png; default from the name" },
         data: { type: "string", description: "the file's bytes as base64" },
@@ -1706,7 +1706,7 @@ const TOOLS: Record<string, Tool> = {
       if ((data === undefined) === (text === undefined)) throw new Error("send the file either as `data` (base64) or as `text`, not both");
       // The board is the authority; refusing here says it plainly and never sends bytes to another task.
       const target = await api("GET", `/api/issues/${issueRef(issue)}`);
-      if (target.assigneeAgentId !== grant().id) throw new Error("Refused: a file can be attached only to the task assigned to you");
+      if (target.assigneeAgentId !== grant().id && target.id !== CURRENT()) throw new Error("Refused: a file can be attached only to the task this run is working on, or one assigned to you");
       const base64 = data === undefined ? Buffer.from(String(text), "utf8").toString("base64") : String(data).replace(/\s+/g, "");
       const body = { name: String(name), type: String(type ?? ""), data: base64 };
       const { file } = await boardApi(`/internal/issues/${issueRef(issue)}/files`, body, 60_000);

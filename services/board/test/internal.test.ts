@@ -415,7 +415,7 @@ describe("internal listener", () => {
     expect((await call("GET", "/", undefined, { host: "board:3122", authorization: `Bearer ${TOKEN}` })).status).toBe(404);
   });
 
-  it("attaches a file to the caller's own task only, and lists it back", async () => {
+  it("attaches a file to the caller's own task or the task its run is on, and lists it back", async () => {
     const mine = { ...issue, id: "33333333-3333-3333-3333-333333333333", identifier: "PEN-3", assigneeUserId: null, assigneeAgentId: "ra" };
     (pc as any).issue = async (ref: string) => (ref === mine.identifier || ref === mine.id ? mine : issue);
     const files: any[] = [];
@@ -430,12 +430,18 @@ describe("internal listener", () => {
       const ok = await post("/internal/issues/PEN-3/files", body, asAgent("ra"));
       expect(ok.status).toBe(200);
       expect(await ok.json()).toMatchObject({ file: { name: "report.md", type: "text/markdown", size: 9, textOf: null } });
-      expect(files.map((f) => f.originalFilename)).toEqual(["report.md"]);
-      // Another agent's task, and one with no agent on it: refused, and no bytes are stored.
+      // The run's own task (an owner task with no agent on it) takes a file too.
+      const onRun = await post("/internal/issues/PEN-1/files", { ...body, name: "run-report.md" }, asAgent("beta", { task: issue.id }));
+      expect(onRun.status).toBe(200);
+      expect(await onRun.json()).toMatchObject({ file: { name: "run-report.md", type: "text/markdown", size: 9, textOf: null } });
+      expect(files.map((f) => f.originalFilename)).toEqual(["report.md", "run-report.md"]);
+      // Another agent's task, and one with no agent on it: refused without the run's task claim, and no bytes are stored.
       expect((await post("/internal/issues/PEN-3/files", body, asAgent("beta"))).status).toBe(403);
       expect((await post("/internal/issues/PEN-1/files", body, asAgent("beta"))).status).toBe(403);
+      // A different task is still refused even with the run's task claim for another task.
+      expect((await post("/internal/issues/PEN-3/files", body, asAgent("beta", { task: issue.id }))).status).toBe(403);
       expect((await post("/internal/issues/PEN-3/files", { ...body, name: "big.bin", data: Buffer.alloc(10 * 1024 * 1024 + 1, 1).toString("base64") }, asAgent("ra"))).status).toBe(400);
-      expect(files).toHaveLength(1);
+      expect(files).toHaveLength(2);
     } finally {
       (pc as any).issue = async () => issue;
       delete (pc as any).attachments;
