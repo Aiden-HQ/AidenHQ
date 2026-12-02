@@ -259,6 +259,34 @@ describe("docs_read", () => {
     expect(urls[1]!.searchParams.has("suggestionsViewMode")).toBe(false);
   });
 
+  it("marks suggested runs in an inline read only, so a proposed term is told apart from the current one", async () => {
+    // The paragraph's current text is "term is 30 days", with "30" suggested for deletion and "60" suggested to insert.
+    const content = [
+      { startIndex: 1, paragraph: { elements: [
+        { textRun: { content: "term is " } },
+        { textRun: { content: "30", suggestedDeletionIds: ["d1"] } },
+        { textRun: { content: " " } },
+        { textRun: { content: "60", suggestedInsertionIds: ["i1"] } },
+        { textRun: { content: " days\n" } },
+      ] } },
+    ];
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      return Response.json({ documentId: "D1", title: "Contract", revisionId: "R3", tabs: [{ tabProperties: { tabId: "t.0", title: "Tab 1" }, documentTab: { body: { content } } }] });
+    }) as typeof fetch;
+    const w = ws(impl);
+
+    const inline = await w.readDoc("D1", undefined, undefined, 0, undefined, "SUGGESTIONS_INLINE");
+    expect(inline.tab.content).toBe("term is [-30-] {+60+} days");
+    expect(inline.tab.paragraphs).toEqual([{ index: 1, text: "term is [-30-] {+60+} days" }]);
+
+    // Without the inline mode the runs are ordinary text: nothing is marked, and the text is as Google renders it.
+    const plain = await w.readDoc("D1");
+    expect(plain.tab.content).toBe("term is 30 60 days");
+    expect(plain.tab.paragraphs).toEqual([{ index: 1, text: "term is 30 60 days" }]);
+  });
+
   it("pages a long tab's text and offsets together, so every offset is reachable within the reply budget", async () => {
     const content = Array.from({ length: 400 }, (_, i) => ({ startIndex: 1 + i * 60, paragraph: { elements: [{ textRun: { content: `${"x".repeat(50)}\n` } }] } }));
     const impl = (async (input: string | URL) => {

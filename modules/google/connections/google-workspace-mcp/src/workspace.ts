@@ -516,7 +516,8 @@ export class Workspace {
     const chosen = (wanted && tabs.find((t) => t.id === wanted || t.title.toLowerCase() === wanted.toLowerCase())) || tabs[0];
     // The revision and the paragraphs belong to the read that shows the text: an insert_section's index is checked against them.
     const revision = doc.revisionId;
-    const blocks = chosen ? docBlocks(chosen.tab.documentTab?.body?.content) : [];
+    // An inline read keeps the suggestion runs marked, so the caller can tell a proposed term from the current one.
+    const blocks = chosen ? docBlocks(chosen.tab.documentTab?.body?.content, suggestionsViewMode === "SUGGESTIONS_INLINE") : [];
     const tab = (content: string, truncated: boolean, paragraphs: { index: number; text: string }[], at: number) => ({
       id: doc.documentId,
       title: doc.title,
@@ -920,32 +921,46 @@ function attachments(part: GmailPart | undefined): string[] {
 }
 
 
-interface DocsTextRun { content?: string }
+interface DocsTextRun { content?: string; suggestedInsertionIds?: string[]; suggestedDeletionIds?: string[] }
 interface DocsElement { textRun?: DocsTextRun }
-interface DocsParagraph { elements?: DocsElement[]; paragraphStyle?: { namedStyleType?: string }; bullet?: { nestingLevel?: number } }
+interface DocsParagraph { elements?: DocsElement[]; paragraphStyle?: { namedStyleType?: string }; bullet?: { nestingLevel?: number }; suggestedInsertionIds?: string[]; suggestedDeletionIds?: string[] }
 interface DocsStructural { startIndex?: number; paragraph?: DocsParagraph; table?: { tableRows?: { tableCells?: { content?: DocsStructural[] }[] }[] } }
 interface DocsTab { tabProperties?: { tabId?: string; title?: string }; documentTab?: { body?: { content?: DocsStructural[] } }; childTabs?: DocsTab[] }
 
-function paragraphText(p: DocsParagraph): string {
-  return (p.elements ?? []).map((e) => e.textRun?.content ?? "").join("").replace(/\n$/, "");
+/**
+ * The paragraph's text. With `markSuggestions` (an inline read) a suggested run is marked `{+inserted+}` or `[-deleted-]`:
+ * Google puts the ids on the text run, or on the paragraph for a whole suggested paragraph. The paragraph's final newline is
+ * dropped either way, so the marker closes around it rather than over a stray blank line.
+ */
+function paragraphText(p: DocsParagraph, markSuggestions = false): string {
+  const marked = (e: DocsElement) => {
+    const c = e.textRun?.content ?? "";
+    if (!markSuggestions || !c) return c;
+    if (e.textRun?.suggestedInsertionIds?.length || p.suggestedInsertionIds?.length) return `{+${c}+}`;
+    if (e.textRun?.suggestedDeletionIds?.length || p.suggestedDeletionIds?.length) return `[-${c}-]`;
+    return c;
+  };
+  const text = (p.elements ?? []).map(marked).join("");
+  // The newline is the last run's content, inside the marker if that run is a suggestion: close the marker before dropping it.
+  return text.replace(/\n([+\-])[}\]]$/, (_, sign) => (sign === "+" ? "+}" : "-]")).replace(/\n$/, "");
 }
 
 /** Every paragraph in document order, table cells included, with its start offset: an insert_section index is one of these. */
-export function docParagraphs(content: DocsStructural[] = []): { index: number; text: string }[] {
-  return content.flatMap((e) => (e.paragraph ? [{ index: e.startIndex ?? 0, text: paragraphText(e.paragraph).slice(0, PARAGRAPH_TEXT_CHARS) }] : (e.table?.tableRows ?? []).flatMap((r) => (r.tableCells ?? []).flatMap((c) => docParagraphs(c.content)))));
+export function docParagraphs(content: DocsStructural[] = [], markSuggestions = false): { index: number; text: string }[] {
+  return content.flatMap((e) => (e.paragraph ? [{ index: e.startIndex ?? 0, text: paragraphText(e.paragraph, markSuggestions).slice(0, PARAGRAPH_TEXT_CHARS) }] : (e.table?.tableRows ?? []).flatMap((r) => (r.tableCells ?? []).flatMap((c) => docParagraphs(c.content, markSuggestions)))));
 }
 
 export const paragraphStarts = (content: DocsStructural[] = []): number[] => docParagraphs(content).map((p) => p.index);
 
 /** A tab split into units a read pages on: a paragraph, or one row of a table, each with its Markdown and the paragraphs (offsets and text) inside it, so text and offsets travel together and one huge table does not come back whole. */
-export function docBlocks(content: DocsStructural[] = []): { markdown: string; paragraphs: { index: number; text: string }[] }[] {
+export function docBlocks(content: DocsStructural[] = [], markSuggestions = false): { markdown: string; paragraphs: { index: number; text: string }[] }[] {
   return content.flatMap((e) =>
     e.table
       ? (e.table.tableRows ?? []).map((row) => {
           const one = { table: { tableRows: [row] } } as DocsStructural;
-          return { markdown: docsBodyToMarkdown([one]), paragraphs: docParagraphs([one]) };
+          return { markdown: docsBodyToMarkdown([one], markSuggestions), paragraphs: docParagraphs([one], markSuggestions) };
         })
-      : [{ markdown: docsBodyToMarkdown([e]), paragraphs: docParagraphs([e]) }],
+      : [{ markdown: docsBodyToMarkdown([e], markSuggestions), paragraphs: docParagraphs([e], markSuggestions) }],
   );
 }
 
@@ -982,11 +997,11 @@ function docsMarkdown(blocks: string[]): string {
   return blocks.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-export function docsBodyToMarkdown(content: DocsStructural[] = []): string {
+export function docsBodyToMarkdown(content: DocsStructural[] = [], markSuggestions = false): string {
   const out: string[] = [];
   for (const s of content) {
     if (s.paragraph) {
-      const text = paragraphText(s.paragraph);
+      const text = paragraphText(s.paragraph, markSuggestions);
       const style = s.paragraph.paragraphStyle?.namedStyleType ?? "";
       const h = /^HEADING_(\d)$/.exec(style)?.[1] ?? (style === "TITLE" ? "1" : undefined);
       if (h && text.trim()) out.push(`${"#".repeat(Math.min(6, Number(h)))} ${text.trim()}`);
@@ -994,7 +1009,7 @@ export function docsBodyToMarkdown(content: DocsStructural[] = []): string {
       else out.push(text);
     } else if (s.table) {
       for (const row of s.table.tableRows ?? []) {
-        out.push(`| ${(row.tableCells ?? []).map((c) => docsBodyToMarkdown(c.content).replace(/\n+/g, " ").trim()).join(" | ")} |`);
+        out.push(`| ${(row.tableCells ?? []).map((c) => docsBodyToMarkdown(c.content, markSuggestions).replace(/\n+/g, " ").trim()).join(" | ")} |`);
       }
     }
   }

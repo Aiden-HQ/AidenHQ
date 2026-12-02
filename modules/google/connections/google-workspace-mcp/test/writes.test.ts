@@ -344,6 +344,24 @@ describe("Docs, Sheets and Slides writes", () => {
     // Without write_mode the body carries no writeControl: Google edits directly.
     await ws.docsWrite({ op: "batch_update", document: "D1", requests });
     expect(g.calls.at(-1)!.body).toEqual({ requests });
+
+    // A revision from docs_read binds the write to it, alongside the write mode.
+    await ws.docsWrite({ op: "batch_update", document: "D1", requests, write_mode: "SUGGEST", revision_id: "R7" });
+    expect(g.calls.at(-1)!.body).toEqual({ requests, writeControl: { writeMode: "SUGGEST", requiredRevisionId: "R7" } });
+  });
+
+  it("docs batch_update keeps the URL's tab: a tabId-less request on a ?tab= URL is refused, a request naming it goes through", async () => {
+    const g = google({ "POST /v1/documents/D2:batchUpdate": { replies: [{}] } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    const url = "https://docs.google.com/document/d/D2/edit?tab=t.1";
+
+    await expect(ws.docsWrite({ op: "batch_update", document: url, requests: [{ deleteContentRange: { range: { startIndex: 1, endIndex: 4 } } }] })).rejects.toThrow(/names tab t\.1, but no request carries it/);
+    expect(g.calls.filter((c) => c.method === "POST")).toEqual([]);
+
+    // A request that names the tab (anywhere in its location/range) is what the URL asked for; it is sent as given.
+    const requests = [{ deleteContentRange: { range: { startIndex: 1, endIndex: 4, tabId: "t.1" } } }];
+    await ws.docsWrite({ op: "batch_update", document: url, requests });
+    expect(g.calls.at(-1)!.body).toEqual({ requests });
   });
 
   it("sheets: creates with values, updates an exact rectangle, appends rows, all RAW", async () => {

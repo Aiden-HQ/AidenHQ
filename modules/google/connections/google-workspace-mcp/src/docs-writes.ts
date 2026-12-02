@@ -7,7 +7,7 @@ export type DocsOp =
   | { op: "append"; document: string; text: string; tab_id?: string }
   | { op: "replace_text"; document: string; find: string; replacement: string; tab_id?: string }
   | { op: "insert_section"; document: string; index: number; blocks: SectionBlock[]; revision_id: string; tab_id?: string }
-  | { op: "batch_update"; document: string; requests: Record<string, unknown>[]; write_mode?: "EDIT" | "SUGGEST" };
+  | { op: "batch_update"; document: string; requests: Record<string, unknown>[]; write_mode?: "EDIT" | "SUGGEST"; revision_id?: string };
 /** Google's batchUpdate reply: created suggestion ids, each request's reply, and the comment state after the call. */
 type BatchUpdateReply = { replies?: unknown[]; suggestionResponses?: Record<string, unknown>; commentUpdateState?: unknown };
 export type SectionBlock = { text: string; namedStyle?: "HEADING_1" | "HEADING_2" | "NORMAL"; bullet?: boolean };
@@ -68,11 +68,23 @@ export async function driveCreateFile(g: GoogleClient, o: DriveCreateOp): Promis
   return { id: f.id, name: f.name ?? name, url };
 }
 
+/** Whether any location, range or tabId in a raw documents.batchUpdate request names `tabId` (Google's own request shapes). */
+function mentionsTab(value: unknown, tabId: string): boolean {
+  if (Array.isArray(value)) return value.some((v) => mentionsTab(v, tabId));
+  if (!value || typeof value !== "object") return false;
+  return Object.entries(value as Record<string, unknown>).some(([k, v]) => (k === "tabId" && v === tabId) || mentionsTab(v, tabId));
+}
+
 export async function docsWrite(g: GoogleClient, o: DocsOp): Promise<Record<string, unknown>> {
   if (o.op === "batch_update") {
     // Google's own documents.batchUpdate requests, untouched: write_mode SUGGEST turns insertions and deletions into suggestions.
-    const { id } = docIdFrom(o.document);
-    const res = await g.request<BatchUpdateReply>("POST", `${DOCS}/${encodeURIComponent(id)}:batchUpdate`, {}, { requests: o.requests, ...(o.write_mode ? { writeControl: { writeMode: o.write_mode } } : {}) });
+    // Index offsets were chosen from a read of one revision: revise the write to it (requiredRevisionId) so a document changed
+    // since is refused rather than having the deletion applied to different text. The URL's ?tab= is kept: a request carries its
+    // own tabId, so a request that omits one must not silently land in the first tab of a tab-scoped URL.
+    const { id, tab: urlTab } = docIdFrom(o.document);
+    if (urlTab && !mentionsTab(o.requests, urlTab)) throw new Error(`the document URL names tab ${urlTab}, but no request carries it: add tabId: "${urlTab}" to each location/range (docs_read lists the tabs), or use a URL without ?tab= if the request means the first tab`);
+    const writeControl = o.write_mode || o.revision_id ? { ...(o.write_mode ? { writeMode: o.write_mode } : {}), ...(o.revision_id ? { requiredRevisionId: o.revision_id } : {}) } : undefined;
+    const res = await g.request<BatchUpdateReply>("POST", `${DOCS}/${encodeURIComponent(id)}:batchUpdate`, {}, { requests: o.requests, ...(writeControl ? { writeControl } : {}) });
     return { id, url: link("document", id), replies: res.replies ?? [], suggestion_responses: res.suggestionResponses ?? {}, comment_update_state: res.commentUpdateState };
   }
   if (o.op === "create") {
