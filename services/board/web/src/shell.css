@@ -56,6 +56,8 @@
 .tn-icon:hover { background: var(--hover); color: var(--text); }
 .tn-icon.on { background: var(--surface); color: var(--accent); box-shadow: var(--shadow), 0 0 0 1px var(--border); }
 .tn-dot { position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 2px var(--bg); }
+.tn-settings { display: inline-flex; width: auto; padding: 0 10px; gap: 7px; font-size: var(--text-md); font-weight: 500; white-space: nowrap; }
+.tn-settings .tn-settings-label { line-height: 1; }
 .tn-settings .tn-dot { top: 4px; right: auto; left: 22px; }
 
 @media (max-width: 1180px) {
@@ -63,7 +65,8 @@
   .tn-search { width: 32px; padding: 0; justify-content: center; }
   .tn-item { padding: 0 9px; }
   .tn-settings > svg { display: none; }
-  .tn-settings .tn-dot { top: 6px; right: 6px; left: auto; }
+  .tn-settings { padding: 0 10px; }
+  .tn-settings .tn-dot { top: 6px; right: 4px; left: auto; }
 }
 
 /* Ask Aiden: the top bar's soft accent button, solid while its panel is open. */
