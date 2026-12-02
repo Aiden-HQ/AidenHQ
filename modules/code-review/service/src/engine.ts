@@ -534,7 +534,7 @@ export function createEngine(d: EngineDeps) {
   const unopened = (cfg: Repo, repo: string, n: number, head: string) => cfg.on_open.filter((c) => c.mandatory && !one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND kind != 'oneoff' AND mandatory = 1 AND COALESCE(moment, 'open') = 'open' AND engine = ? AND model = ? AND effort = ? AND status IN ('done', 'failed') AND NOT (posted = 'refused' AND head != ?)", repo, n, c.engine, c.model, c.effort, head));
   /** Whether an automatic opening review overtaken by `head` runs on to its end (owner, 2026-12-02): it stands as the PR's opening review, posted at its own head, and `head` then gets the push review (decide()). Only where that push review comes: the newer head's tier opens with this combo and has push rounds left; else the run is stopped and the newer head reviewed whole. Undefined while that head's tier is pending. */
   function finishes(r: RunRow, head: string): boolean | undefined {
-    if (r.target !== "pr" || r.kind !== "auto" || (r.moment ?? "open") !== "open" || !r.mandatory) return false;
+    if (r.target !== "pr" || r.kind !== "auto" || (r.moment ?? "open") !== "open" || !r.mandatory || !repoCfg(r.repo)) return false;
     const t = current(r.repo, r.number, head);
     if (!t) return undefined;
     return !openOnlyPr(t.c, r.number) && t.c.on_open.some((c) => c.mandatory && sameCombo(c, r));
@@ -903,7 +903,8 @@ export function createEngine(d: EngineDeps) {
       // What the recheck confirmed gone at this head is fixed, wherever it was found (and not found again by this run); a gating finding is closed only by a mandatory run's recheck.
       const again = new Set(review.findings.map((f) => f.id));
       const gate = new Set(openGating(r.repo, r.number).map((f) => f.id));
-      const fixed = (review.fixed ?? []).filter((x) => typeof x === "string" && !again.has(x) && (r.mandatory || !gate.has(x)));
+      // Fixed only at the PR's own head: an opening review that finished on an earlier head leaves its fixes to the push review's recheck.
+      const fixed = moved ? [] : (review.fixed ?? []).filter((x) => typeof x === "string" && !again.has(x) && (r.mandatory || !gate.has(x)));
       for (const id of fixed) run("UPDATE findings SET outcome = 'fixed', outcome_at = ?, claim = NULL WHERE repo = ? AND number = ? AND id = ? AND outcome IS NULL", iso(), r.repo, r.number, id);
       dispose(fixed, r, "fixed", "a recheck at this head found it gone", `run:${r.id}`);
     });

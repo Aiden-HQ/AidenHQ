@@ -133,6 +133,8 @@ export interface SkillRef { skill: string; args: string; also?: string[]; uncomm
 export interface Skill { invocations: string[]; uncommitted: boolean[]; skillDirs: string[]; pluginDirs: string[]; cwd?: string; head?: string; idle?: Set<number>; cut?: number; run?: string }
 /** A skill run's turns share this many turn allowances (`minutes`: 120 at the default 40, inside the check's 180): a skill's whole workflow with sub-agents took over 16 minutes on one module. A turn stopped at that limit still gets the restate, so what it found is kept (the review is incomplete). */
 const SKILL_TURNS = 3;
+/** The restate after a skill run and its one re-ask each get this long, so the whole skill run (120 + 2 x 20) stays inside the check's 180. */
+const RESTATE_MINUTES = 20;
 /** Where the engineer image keeps what it installs for these options: skills/<owner>__<repo>/ (a pinned checkout) and plugins/<name>/. */
 const SKILLS_ROOT = "/opt/review";
 
@@ -308,11 +310,11 @@ async function codex({ prompt, instructions, model, effort, root, base, minutes,
     configure(instructions);
     prompt = restate(prompt, sk);
   }
-  let last = await turn(prompt, session);
+  let last = await turn(prompt, session, sk && own ? RESTATE_MINUTES : minutes);
   let message = "";
   const read = () => { try { message = readFileSync(out, "utf8"); } catch {} };
   read();
-  if (sk && own && last.done && !skillsSaid(message, sk.invocations.map((v) => v.split(" ")[0]!), sk.cut)) { const first = message; last = await turn(REASK, last.thread ?? session); message = ""; read(); message = withSaid(first, message); }
+  if (sk && own && last.done && !skillsSaid(message, sk.invocations.map((v) => v.split(" ")[0]!), sk.cut)) { const first = message; last = await turn(REASK, last.thread ?? session, RESTATE_MINUTES); message = ""; read(); message = withSaid(first, message); }
   return { message: last.done ? message : "", read: calls.some((c) => c.tool === "diff"), calls, cause: last.done ? undefined : stopped(last.r, last.said) };
 }
 
@@ -407,9 +409,9 @@ async function claudeCode({ prompt, instructions, model, effort, root, base, min
     if (sk) stage(sk, -1, base);
     prompt = restate(prompt, sk);
   }
-  let last = await turn(prompt, session);
+  let last = await turn(prompt, session, sk && own ? RESTATE_MINUTES : minutes);
   let message = String(last.end?.result ?? "");
-  if (sk && own && last.ok && !skillsSaid(message, sk.invocations.map((v) => v.split(" ")[0]!), sk.cut)) { const first = message; last = await turn(REASK, last.id ?? session); message = withSaid(first, last.end?.result); }
+  if (sk && own && last.ok && !skillsSaid(message, sk.invocations.map((v) => v.split(" ")[0]!), sk.cut)) { const first = message; last = await turn(REASK, last.id ?? session, RESTATE_MINUTES); message = withSaid(first, last.end?.result); }
   if (!last.ok) return { message: "", read: calls.some((c) => c.tool === "diff"), calls, cause: stopped(last.r, last.end?.result ?? "") };
   return { message, read: calls.some((c) => c.tool === "diff"), calls };
 }
