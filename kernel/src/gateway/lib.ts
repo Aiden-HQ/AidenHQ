@@ -1216,7 +1216,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     const unreg = () => { if (held) mine.delete(held); if (!mine.size && running.get(who.runKey) === mine) running.delete(who.runKey); };
     const betas = String(req.headers["anthropic-beta"] ?? "").split(",").map((b) => b.trim()).filter((b) => ANTHROPIC_BETAS.has(b));
     const anthropic = path !== "messages" ? {} : { ...(typeof req.headers["anthropic-version"] === "string" ? { "anthropic-version": req.headers["anthropic-version"] } : {}), ...(betas.length ? { "anthropic-beta": betas.join(",") } : {}) };
-    const post = () => (attempt = new AbortController(), track(), a.invoke(path, body, { signal: attempt.signal, headers: { accept: req.headers.accept ?? "*/*", ...anthropic }, affinity: who.agentId ?? who.kind }));
+    const post = () => (attempt = new AbortController(), track(), a.invoke(path, body, { signal: attempt.signal, headers: { accept: req.headers.accept ?? "*/*", ...anthropic }, affinity: who.agentId ? `agent:${who.agentId}` : `check:${who.kind}` }));
     const isSse = (u: Response) => String(u.headers.get("content-type") ?? "").includes("event-stream");
     // OpenRouter's generation id: its header, else the first event's id (a chat chunk's id, a response's response.id).
     const genOf = (u: Response, text: string) => { const h = u.headers.get("x-generation-id") ?? ""; return /^gen-[\w-]{1,190}$/.test(h) ? h : (/"id"\s*:\s*"(gen-[\w-]{1,190})"/.exec(text)?.[1] ?? ""); };

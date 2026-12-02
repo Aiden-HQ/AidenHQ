@@ -656,7 +656,7 @@ test("gateway: openrouter call unchanged: role:default with no provider file goe
   assert.equal(seen[0].reasoning, undefined, "no effort is added on OpenRouter");
   assert.equal(seen[0].cache_control, undefined);
   // The caller's own stable name rides as the sticky-routing session: the same on every call it makes, a new conversation or not.
-  assert.equal(sessions[0], "aidenhq:reviewer");
+  assert.equal(sessions[0], "aidenhq:check:reviewer");
   assert.equal(await call("anthropic/claude-haiku-5.5"), 200);
   assert.deepEqual(seen[1].cache_control, { type: "ephemeral" });
   await call("anthropic/claude-haiku-5.5");

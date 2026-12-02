@@ -62,8 +62,8 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "log" | "now" |
       if (route !== "embeddings" && /^~?anthropic\//.test(String(b.model)) && !marksCache(b)) b.cache_control = { type: "ephemeral" };
       // OpenRouter keeps its prompt cache per upstream host and picks a host at random for a conversation it has not seen; Codex's
       // prompt_cache_key is new for every task, so each run's first call missed. A session id keeps one caller on one host (an hour past
-      // its last call). A caller's own session id wins.
-      const sticky: Record<string, string> = affinity && route !== "embeddings" && b.session_id === undefined && !Object.keys(headers).some((h) => h.toLowerCase() === "x-session-id")
+      // its last call). Not for OpenRouter's router models (a session pins the model one task picked) or a caller's own session id.
+      const sticky: Record<string, string> = affinity && route !== "embeddings" && !String(b.model).startsWith("openrouter/") && b.session_id === undefined && !Object.keys(headers).some((h) => h.toLowerCase() === "x-session-id")
         ? { "x-session-id": `aidenhq:${affinity}`.slice(0, 256) } : {};
       return post(route, b, signal, { ...headers, ...sticky });
     },
