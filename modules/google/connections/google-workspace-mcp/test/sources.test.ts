@@ -45,7 +45,7 @@ it("src_docs: a file changed with an old modifiedTime (newly shared) is written 
   expect(scopes.get("drive")).toEqual({ baselined: true, cursor: "t2" });
 });
 
-it("src_docs: a file the listing shows late is written from the recent re-list, and an incomplete listing blocks only a baseline", async () => {
+it("src_docs: a file the listing shows late is written from the recent re-list, and an incomplete listing is logged, not fatal", async () => {
   const { store, writes, scopes } = fakeStore();
   await store.saveScope("drive", "t1", true);
   const now = Date.parse("2026-11-11T12:00:00Z");
@@ -53,10 +53,12 @@ it("src_docs: a file the listing shows late is written from the recent re-list, 
   await syncDrive(store, drive, undefined, now);
   expect(writes.map((w) => w.row.doc_id)).toEqual(["late"]);
   await syncDrive(store, { ...drive, changes: async () => ({ changes: [], newStartPageToken: "t3" }), modifiedSince: async () => ({ files: [], incompleteSearch: true }) }, undefined, now);
-  expect(scopes.get("drive")!.cursor).toBe("t3"); // the recent re-list never blocks the feed
+  expect(scopes.get("drive")!.cursor).toBe("t3"); // the recent re-list the feed keeps going
   const fresh = fakeStore();
-  await expect(syncDrive(fresh.store, { ...drive, modifiedSince: async () => ({ files: [], incompleteSearch: true }) }, undefined, now)).rejects.toThrow(/incomplete/);
-  expect(fresh.scopes.get("drive")).toBeUndefined(); // an incomplete baseline saves no token
+  const warned: unknown[] = [];
+  await syncDrive(fresh.store, { ...drive, startPageToken: async () => "b1", modifiedSince: async () => ({ files: [], incompleteSearch: true }) }, { warn: (...a: unknown[]) => warned.push(a) } as unknown as Logger, now);
+  expect(warned.length).toBeGreaterThan(0); // a possible loss is logged
+  expect(fresh.scopes.get("drive")).toEqual({ baselined: true, cursor: "t0" }); // and the baseline still commits
 });
 
 it("src_docs: a token Drive rejects re-baselines loudly instead of restarting from a timestamp; other failures keep the token", async () => {
