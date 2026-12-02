@@ -10,7 +10,6 @@ export type PullRequest = {
 };
 export type PrFile = { path: string; previous?: string; additions: number; deletions: number };
 const FILES_MAX = 3000;
-export type PrComment = { id: string; number: number; author: string; body: string; created_at: string };
 export type Permission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
 
 const REPO = /^([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})$/;
@@ -39,10 +38,6 @@ export function shaArg(v: string | null): string {
 }
 export function loginArg(v: string | null): string {
   if (!v || !LOGIN.test(v)) throw new GitHubRefused("login is not a GitHub login");
-  return v;
-}
-export function sinceArg(v: string | null): string {
-  if (!v || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(v) || Number.isNaN(Date.parse(v))) throw new GitHubRefused("since must be an ISO UTC timestamp");
   return v;
 }
 
@@ -126,26 +121,6 @@ export class CodeReviewReader {
     return { pr: (await this.elevate([shape(repo, b, (await this.self()))]))[0]!, changed_files: n, files: n > FILES_MAX ? [] : files };
   }
 
-  /** The cursor is the newest created_at seen (else `since`). */
-  async comments(repo: string, since: string): Promise<{ comments: PrComment[]; cursor: string }> {
-    const out: PrComment[] = [];
-    let cursor = since;
-    for (let page = 1; page <= MAX_PAGES; page++) {
-      const rows = await this.github.request<{ id: number; body?: string | null; created_at: string; html_url?: string; issue_url?: string; user?: { login?: string } | null }[]>(
-        "GET", `/repos/${repo}/issues/comments`, { query: { since, sort: "created", direction: "asc", per_page: 100, page } });
-      for (const c of rows) {
-        if (!/\/pull\/\d+/.test(c.html_url ?? "") || Date.parse(c.created_at) < Date.parse(since)) continue;
-        const number = Number(c.issue_url?.match(/\/issues\/(\d+)$/)?.[1]);
-        if (!number) continue;
-        out.push({ id: String(c.id), number, author: c.user?.login ?? "", body: c.body ?? "", created_at: c.created_at });
-        if (Date.parse(c.created_at) > Date.parse(cursor)) cursor = c.created_at;
-      }
-      if (rows.length < 100) return { comments: out, cursor };
-    }
-    // A flood: return what was read; the cursor is its newest, so the next call continues (the service dedupes by id).
-    return { comments: out, cursor };
-  }
-
   async compare(repo: string, base: string, head: string): Promise<{ merge_base: string; status: "ahead" | "behind" | "identical" | "diverged" }> {
     const r = await this.github.request<{ status?: string; merge_base_commit?: { sha?: string } }>("GET", `/repos/${repo}/compare/${base}...${head}`, { query: { per_page: 1 } });
     if (!["ahead", "behind", "identical", "diverged"].includes(String(r.status)) || !r.merge_base_commit?.sha) throw new Error("GitHub's compare answer has no status or merge base");
@@ -209,7 +184,6 @@ export async function codeReviewRoute(reader: CodeReviewReader, op: string, q: U
     if (op === "prs") return { status: 200, body: { prs: await reader.open(repo) } };
     if (op === "pr") return { status: 200, body: { pr: await reader.get(repo, numberArg(q.get("number"))) } };
     if (op === "snapshot") return { status: 200, body: await reader.snapshot(repo, numberArg(q.get("number"))) };
-    if (op === "comments") return { status: 200, body: await reader.comments(repo, sinceArg(q.get("since"))) };
     if (op === "compare") return { status: 200, body: await reader.compare(repo, shaArg(q.get("base")), shaArg(q.get("head"))) };
     if (op === "patch-id") return { status: 200, body: await reader.patchId(repo, shaArg(q.get("base")), shaArg(q.get("head"))) };
     if (op === "merge-base") return { status: 200, body: await reader.mergeBase(repo, numberArg(q.get("number")), shaArg(q.get("head"))) };

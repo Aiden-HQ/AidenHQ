@@ -266,6 +266,8 @@ async function* pages(api: Api, method: string, params: Record<string, string>, 
 
 export const BASELINE_DAYS = 7;
 const DAY = 86_400_000;
+/** How long a search or list API may take to show an item: a sync re-reads this far behind its newest item (unchanged rows are no-ops). */
+const LATE_WINDOW_MS = 2 * 3_600_000;
 const tsAt = (ms: number) => (ms / 1000).toFixed(6);
 
 const THREAD_WATCH = 2000;
@@ -407,7 +409,8 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     const st = synced.get(scope) ?? { baselined: false, cursor: null };
     const baseline = !st.baselined;
     const weekAgo = tsAt(now - BASELINE_DAYS * DAY);
-    const oldest = st.cursor && !reconcile ? st.cursor : weekAgo;
+    // A message Slack lists late lands behind the cursor: each read starts LATE_WINDOW_MS before it (a row already written is "same", so only a late one is new and replays).
+    const oldest = st.cursor && !reconcile ? tsAt(Number(st.cursor) * 1000 - LATE_WINDOW_MS) : weekAgo;
     let newest = st.cursor ?? oldest;
     const seen = new Set<string>();
     const threads = new Set<string>();

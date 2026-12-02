@@ -46,16 +46,39 @@ it("src_github: an org's first sync is a baseline (issues, PRs, boards); later p
   expect(writes.find((w) => w.table === "issue")).toMatchObject({ row: { repo: "o/r", number: 1, kind: "issue", labels: ["p1"] }, baseline: true });
   expect(writes.find((w) => w.table === "project_item")).toMatchObject({ row: { project: "o/5", item_id: "I1", fields: { Status: "Todo" } }, baseline: true });
   expect(writes.find((w) => w.table === "users")?.row).toEqual({ user_id: "1", handle: "ann", is_bot: false });
-  expect(scopes.get("issues:o")).toEqual({ baselined: true, cursor: "2026-11-10T00:00:00Z" });
+  expect(scopes.get("issues:o")).toEqual({ baselined: true, cursor: "2026-11-09T22:00:00Z" }); // the newest item less the late-item window
 
   writes.length = 0;
   queries.length = 0;
   issues = [issue(2, "2026-11-11T01:00:00Z")];
   items = [];
   await syncOrg(store, gh as any, "o", Date.parse("2026-11-11T02:00:00Z")); // boards are read at most hourly
-  expect(queries[0]).toContain("updated:>=2026-11-10T00:00:00Z");
+  expect(queries[0]).toContain("updated:>=2026-11-09T22:00:00Z");
   expect(writes.find((w) => w.table === "issue")).toMatchObject({ row: { number: 2 }, baseline: false });
   expect(writes.filter((w) => w.table === "project_item")).toEqual([{ table: "project_item", row: { project: "o/5", item_id: "I1", removed: true }, baseline: false }]);
+});
+
+it("src_github: an item the search lists late, older than the newest seen but inside the late-item window, is still written", async () => {
+  const { store, writes } = fakeStore();
+  const issue = (n: number, updated: string) => ({ number: n, title: `t${n}`, state: "open", user: { id: 1, login: "ann" }, assignees: [], labels: [], html_url: `https://github.com/o/r/issues/${n}`, repository_url: "https://api.github.com/repos/o/r", created_at: updated, updated_at: updated });
+  let issues = [issue(1, "2026-11-10T10:00:00Z")];
+  const queries: string[] = [];
+  const gh = {
+    account: async () => ({ user: false, projects: false }),
+    request: async (_o: string, _m: string, path: string) => {
+      if (!path.startsWith("/search/issues")) return {};
+      if (path.includes("pull-request")) return { total_count: 0, items: [] };
+      queries.push(decodeURIComponent(path));
+      return { total_count: issues.length, items: issues };
+    },
+  };
+  await syncOrg(store, gh as any, "o", Date.parse("2026-11-10T11:00:00Z"));
+  issues = [issue(1, "2026-11-10T10:00:00Z"), issue(2, "2026-11-10T09:30:00Z")]; // #2 is listed only now, though it was updated before #1
+  queries.length = 0;
+  writes.length = 0;
+  await syncOrg(store, gh as any, "o", Date.parse("2026-11-10T11:05:00Z"));
+  expect(queries[0]).toContain("updated:>=2026-11-10T08:00:00Z");
+  expect(writes.some((w) => w.table === "issue" && w.row.number === 2)).toBe(true);
 });
 
 it("src_github: a walk that can't account for every item leaves the cursor where it was, so nothing is skipped", async () => {

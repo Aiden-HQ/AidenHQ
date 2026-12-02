@@ -49,10 +49,6 @@ it("only the code-review module may call; PRs, PR comments and permission come b
   const one = (await codeReviewRoute(reader, "pr", new URLSearchParams({ repo: "Acme/App", number: "4" }))).body as { pr: { open: boolean; merged: boolean } };
   expect([one.pr.open, one.pr.merged]).toEqual([false, true]);
 
-  const c = (await codeReviewRoute(reader, "comments", new URLSearchParams({ repo: "Acme/App", since: "2026-01-01T00:00:00Z" }))).body as { comments: { number: number }[]; cursor: string };
-  expect(c.comments.map((x) => x.number)).toEqual([1]);
-  expect(c.cursor).toBe("2026-01-02T00:00:00Z");
-
   const perm = await codeReviewRoute(reader, "permission", new URLSearchParams({ repo: "Acme/App", login: "ghost" }));
   expect(perm).toEqual({ status: 200, body: { permission: "none" } });
   // A login that isn't a GitHub login (a bot's "x[bot]", an empty one) has no permission: an answer, not a 400 to retry.

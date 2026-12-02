@@ -7,6 +7,7 @@ const A = { team: "T1", domain: "acme" };
 // The writer side against a fake store: what lands, and with which baseline flag (the SQL itself was smoke-run on postgres:17).
 function fakeStore() {
   const scopes = new Map<string, { baselined: boolean; cursor: string | null; syncedAt: number }>();
+  const stored = new Set<string>();
   const clock = { t: 0 }; // what a save is stamped with (the real store uses the database's now())
   const writes: { table: string; row: Record<string, any>; baseline: boolean }[] = [];
   const store = {
@@ -14,7 +15,14 @@ function fakeStore() {
     scope: async (s: string) => scopes.get(s) ?? { baselined: false, cursor: null },
     scopesByPrefix: async (p: string) => new Map([...scopes].filter(([k]) => k.startsWith(p))),
     saveScope: async (s: string, cursor: string | null, baselined = false) => void scopes.set(s, { baselined: baselined || !!scopes.get(s)?.baselined, cursor: cursor ?? scopes.get(s)?.cursor ?? null, syncedAt: clock.t }),
-    upsert: async (t: { name: string }, row: Record<string, any>, o: { baseline: boolean }) => (writes.push({ table: t.name, row, baseline: o.baseline }), "new"),
+    // A row already written unchanged is "same", as in the real store (the gap sync re-reads the late-item window).
+    upsert: async (t: { name: string }, row: Record<string, any>, o: { baseline: boolean }) => {
+      const k = `${t.name}:${JSON.stringify(row)}`;
+      if (stored.has(k)) return "same";
+      stored.add(k);
+      writes.push({ table: t.name, row, baseline: o.baseline });
+      return "new";
+    },
     // The stored parents a reconcile's thread sweep reads (a real store answers them from src_slack.message).
     parents: [] as { team_id: string; channel_id: string; ts: string }[],
     pool: { query: async (sql: string, params?: unknown[]) => (String(sql).includes("FROM src_slack.message") && params ? { rows: (store as any).parents.filter((r: any) => r.team_id === params[0] && r.channel_id === params[1]) } : { rows: [] }) },
@@ -77,7 +85,7 @@ describe("src_slack", () => {
     const parent = ts(now - 30 * 86_400_000); // three weeks old: outside any window
     const reply = ts(now - 60_000); // just now, the thread's first reply
     const history: Record<string, any[]> = { C1: [{ ts: parent, text: "old", user: "U1", reply_count: 1, latest_reply: reply }] };
-    const replies = [{ ts: parent, text: "old", user: "U1" }, { ts: reply, text: "the first reply", user: "U2", thread_ts: parent }];
+    const replies: any[] = [{ ts: parent, text: "old", user: "U1" }];
     const api: Api = async (method, p) => {
       if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", name: "general", is_channel: true }] };
       if (method === "conversations.history") return { ok: true, messages: history.C1!.filter((m) => Number(m.ts) > Number(p.oldest)) };
@@ -87,6 +95,7 @@ describe("src_slack", () => {
     // The baseline pass stores the parent; the thread was quiet then, so nothing of the reply existed yet (no threads row for it:
     // the sweep must not wait for one, or a first reply to a quiet parent is never found).
     await gapSync(store, api, A, now - 30 * 86_400_000);
+    replies.push({ ts: reply, text: "the first reply", user: "U2", thread_ts: parent }); // the reply comes after the baseline
     expect(writes.some((w) => w.row.ts === parent)).toBe(true);
     expect(writes.some((w) => w.table === "threads")).toBe(false);
     writes.length = 0;
@@ -97,7 +106,7 @@ describe("src_slack", () => {
     await gapSync(store, api, A, now);
     const found = writes.filter((w) => w.table === "message").map((w) => w.row.ts);
     expect(found).toContain(reply); // the first reply, though nothing in the week's history named its thread
-    expect(found.length).toBe(3); // the reconcile's week (parent + reply, the parent's row written again), nothing more
+    expect(found).toEqual([reply]); // only the reply is new: the parent's row is unchanged
   });
 
   it("gap sync never replays a pairing code to the event router", async () => {
@@ -152,5 +161,28 @@ describe("src_slack", () => {
     history.push({ ts: "150.0", text: "missed while down", user: "U2" });
     await gapSync(store, api, A, 260_000, undefined, undefined, forward);
     expect(sent).toEqual([expect.objectContaining({ connection: "slack", resource: "C1", id: "C1:150.0", kind: "message", author: "U2", text: "missed while down", bot: false })]);
+  });
+
+  it("gap sync: a message Slack lists late, older than the newest seen but inside the late-item window, is written and replayed once", async () => {
+    const { store, writes } = fakeStore();
+    const history: any[] = [{ ts: "100.0", text: "first", user: "U1" }];
+    const api: Api = async (method, p) => {
+      if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", name: "general", is_channel: true }] };
+      if (method === "conversations.history") return { ok: true, messages: history.filter((m) => Number(m.ts) > Number(p.oldest)) };
+      return { ok: true, members: [], messages: [] };
+    };
+    const sent: any[] = [];
+    const forward = async (e: unknown) => void sent.push(e);
+    await gapSync(store, api, A, 200_000, undefined, undefined, forward);
+    history.push({ ts: "150.0", text: "newest", user: "U1" });
+    await gapSync(store, api, A, 260_000, undefined, undefined, forward);
+    history.push({ ts: "120.0", text: "late", user: "U2" }); // indexed after 150.0 was read
+    writes.length = 0;
+    sent.length = 0;
+    await gapSync(store, api, A, 320_000, undefined, undefined, forward);
+    expect(writes.filter((w) => w.table === MESSAGE.name).map((w) => w.row.ts)).toEqual(["120.0"]);
+    expect(sent.map((e) => e.id)).toEqual(["C1:120.0"]);
+    await gapSync(store, api, A, 380_000, undefined, undefined, forward);
+    expect(sent).toHaveLength(1);
   });
 });

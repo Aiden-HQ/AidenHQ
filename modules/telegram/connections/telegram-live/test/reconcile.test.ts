@@ -201,4 +201,19 @@ describe("reconcile", () => {
     expect(checkpoint(db, -200)).toBeUndefined();
     p.crash();
   });
+
+  it("history that stalls before the checkpoint leaves the checkpoint where it was", async () => {
+    const db = tmpDb();
+    const dm = chat(9, "dm", { last: 0 });
+    let p = boot(db, [dm], {});
+    p.td.emit({ _: "updateNewChat", chat: dm });
+    for (const m of range(9, [1, 2, 3])) p.td.emit(newMessage(m));
+    await p.ingest.idle();
+    p.crash();
+    // TDLib's history comes back without anything at or below the checkpoint (3): messages between may still be missing.
+    p = boot(db, [dm], { 9: range(9, [5, 6]) });
+    await p.ingest.reconcile([9]);
+    expect(checkpoint(db, 9)).toBe(3);
+    p.crash();
+  });
 });

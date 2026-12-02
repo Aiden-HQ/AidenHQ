@@ -59,6 +59,8 @@ COMMENT ON VIEW src_github.changes IS 'Field changes after the baseline: entity 
 COMMENT ON TABLE src_github.users IS 'GitHub people seen in issues and pull requests: user_id (GitHub id), handle (login), email (the public profile email, else an address from their commits; never a noreply one; null when GitHub shows none).';
 GRANT SELECT ON src_github.issues, src_github.projects, src_github.project_items, src_github.changes, src_github.users TO agents_open;`;
 
+/** How long a search or list API may take to show an item: a sync re-reads this far behind its newest item (unchanged rows are no-ops). */
+const LATE_WINDOW_MS = 2 * 3_600_000;
 const DAY = 86_400_000;
 const BASELINE_DAYS = 30;
 const logins = (xs: unknown): string[] => (Array.isArray(xs) ? xs.map((u: any) => u?.login).filter(Boolean).sort() : []);
@@ -107,7 +109,6 @@ export function itemRow(project: string, n: any, refused = false): Row {
 
 type Gh = Pick<Projects, "request" | "account">;
 
-const OVERLAP = 100;
 const BOARD_EVERY = 60 * 60_000;
 const CLOSED_EVERY = 7 * 24 * BOARD_EVERY;
 
@@ -124,19 +125,19 @@ export async function syncOrg(store: SourceStore, gh: Gh, org: string, now = Dat
     const st = await store.scope(scope);
     const baseline = !st.baselined;
     let since = st.cursor ?? new Date(now - BASELINE_DAYS * DAY).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const passStart = since;
     // Every window this pass reads completely is baselined; one that couldn't account for every item leaves the scope open,
     // so the next pass backfills the items it missed instead of writing them as live changes.
     let scanned = true;
     for (;;) {
       let last = since;
-      let got = 0;
       let complete = false;
+      let total = 0;
       let ats: string[] = []; // each item's updated_at, in the order read (ascending), each taken once: where the next window starts
       // An item updating mid-walk moves to the end and shifts neighbours up, so a page boundary can skip one: a walk seeing fewer distinct items than the search counted is walked again.
       for (let attempt = 0; attempt < 3; attempt++) {
         const seen = new Set<number>();
         ats = [];
-        let total = 0, raw = 0;
         for (let page = 1; page <= 10; page++) {
           const q = encodeURIComponent(`${acct.user ? "user" : "org"}:${org} is:${kind === "pr" ? "pull-request" : "issue"} updated:>=${since}`);
           const r = await gh.request(org, "GET", `/search/issues?q=${q}&sort=updated&order=asc&per_page=100&page=${page}`);
@@ -147,11 +148,9 @@ export async function syncOrg(store: SourceStore, gh: Gh, org: string, now = Dat
             if (i.updated_at > last) last = i.updated_at;
             if (i.updated_at && (!ats.length || i.updated_at > ats[ats.length - 1]!)) ats.push(i.updated_at);
             seen.add(i.id);
-            raw++;
           }
           if ((r.items ?? []).length < 100) break;
         }
-        got = raw;
         // Complete when every distinct item the search counted was seen (past 1000, every item of the oldest 1000 asked for); a skipped item leaves a duplicate or gap, so the count comes out short and the walk repeats.
         complete = seen.size >= Math.min(total, 1000);
         if (complete) break;
@@ -159,11 +158,18 @@ export async function syncOrg(store: SourceStore, gh: Gh, org: string, now = Dat
       // An item that moved on every attempt would leave the cursor past something never seen, so the cursor stays where it was and
       // the next pass reads the same window again (the upserts are idempotent).
       if (!complete) { scanned = false; break; }
-      // The next window repeats the last 100 items it saw: the 1000 the search allows is a place it stops, not every item, and an
-      // item updated during the walk moves up the order (to a later window); re-reading the boundary keeps the two windows joined.
-      const next = ats.length > OVERLAP ? ats[ats.length - 1 - OVERLAP]! : last;
+      // More than the 1000 the search returns: the next window starts at the last 100 items seen (the 1000 is a place it stops, and an item updated during the walk moves up the order, so the boundary is re-read). The last
+      // window, which reached the end, saves the cursor LATE_WINDOW_MS behind the newest item, so an item the search indexes late still lands inside the next read (never before this pass's start).
+      let next: string;
+      if (total > 1000) {
+        next = ats.length > 100 ? ats[ats.length - 101]! : last;
+        log?.info({ org, kind, since }, "src_github: over 1000 items updated in one window; the next read starts at the last 100 seen");
+      } else {
+        const back = new Date(Date.parse(last) - LATE_WINDOW_MS).toISOString().replace(/\.\d{3}Z$/, "Z");
+        next = back > passStart ? back : passStart;
+      }
       await store.saveScope(scope, next);
-      if (got < 1000 || next === since) break; // a full 1000: query again from the newest seen
+      if (total <= 1000 || next === since) break; // more than the 1000 the search returns: query again from `next`
       since = next;
     }
     await store.saveScope(scope, null, scanned);

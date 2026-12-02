@@ -64,8 +64,7 @@ change", "schedule", "trying it out", "on its own" in place of tasks, threads, g
 
 ### 1. Ask (asking)
 
-- **Look in the team and the marketplaces first**, as your hiring skill says: your first answer to a new request is its form
-  (Extend <key> / Install <id> / Build new). Only `Build new` (or the person's own words) continues below.
+- **Look first**, as skill `look-first` says: your first answer to a new request is its form. Only `Build new` (or the person's own words) continues below.
 - **Get the full picture before designing (more questions are good).** Ask until you understand the job completely: what it
   is for, scope (teams, repos, channels, projects), sources, what counts as done and the domain's key states, how often,
   what it may change on its own vs. draft for approval, who it may contact, how they want to see results, and anything
