@@ -27,7 +27,7 @@ test("the kernel is annotated for the scrape and its metrics port opens to the m
 });
 
 test("core placement reaches every core pod and the data PVC is protected from Argo CD", { skip: !helm }, () => {
-  const base = "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,ingress.namespaceSelector.team=platform";
+  const base = "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer-agent-base=c,ingress.namespaceSelector.team=platform";
   const out = (...a: string[]) => spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", base, ...a], { encoding: "utf8" }).stdout;
   const on = out("--set", "core.computeClass=aiden-core", "--set", "core.tolerations[0].key=dedicated,core.tolerations[0].operator=Exists");
   const pods = on.split(/^---$/m).filter((d) => /^kind: Deployment/m.test(d));
@@ -35,4 +35,11 @@ test("core placement reaches every core pod and the data PVC is protected from A
   for (const d of pods) assert.match(d, /nodeSelector: \{"cloud.google.com\/compute-class":"aiden-core"\}/);
   assert.doesNotMatch(out(), /compute-class/, "unset: the cluster's own scheduling");
   assert.match(on, /argocd\.argoproj\.io\/sync-options: Delete=false,Prune=false/);
+});
+
+test("without the chart's policies the kernel opens no unauthenticated metrics port", { skip: !helm }, () => {
+  const r = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,networkPolicies.enabled=false"], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /AIDENHQ_METRICS_LISTEN, value: ""/);
+  assert.doesNotMatch(r.stdout, /prometheus\.io/);
 });
