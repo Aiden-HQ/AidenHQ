@@ -411,7 +411,8 @@ function ModuleSettings({ m, onSignIn }: { m: ModuleRow; onSignIn: () => void })
   const [all, setAll] = useState<SettingRow[] | null>(null);
   const [agents, setAgents] = useState<string[]>([]);
   const [error, setError] = useState("");
-  const load = useCallback(() => api.settings().then((r) => (setAll(r.settings), setAgents(r.agents.map((a) => a.key))), (e) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message))), [onSignIn]);
+  // A reach entry names a teammate: the kernel summons only those, so hidden staff are not offered.
+  const load = useCallback(() => api.settings().then((r) => (setAll(r.settings), setAgents(r.agents.filter((a) => a.teammate).map((a) => a.key))), (e) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message))), [onSignIn]);
   useEffect(() => void load(), [m.name, load]);
   if (error) return <EmptyState><strong>Couldn't load the settings.</strong> {error}</EmptyState>;
   if (!all) return <SkeletonLines lines={3} />;

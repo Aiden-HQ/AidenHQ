@@ -850,6 +850,8 @@ export interface AgentSettings {
   connections: string[];
   /** A heartbeat may be turned on (not a runner agent, and it has the tools). */
   canHeartbeat: boolean;
+  /** A teammate (its module's `teammate:` block): the owner sees and talks to it by name; only these can take a reach entry. */
+  teammate: boolean;
   /** The reasoning efforts its engine takes (none: no effort setting). */
   efforts: string[];
   department: { id: string; name: string; description?: string; order: number };
