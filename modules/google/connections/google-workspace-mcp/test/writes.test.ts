@@ -6,6 +6,7 @@ import { MultiWorkspace, toolFailure } from "../src/accounts.js";
 import { readNeed } from "../src/aidenhq-sdk/needs.js";
 import { DRIVE_CREATE_MAX_BYTES } from "../src/docs-writes.js";
 import { SCOPES } from "../src/google.js";
+import { mailText } from "../src/workspace.js";
 import { registerWrites } from "../src/write-tools.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -247,6 +248,9 @@ describe("Gmail writes", () => {
     expect(sent).toContain("`[not a link](https://example.com/raw)`");
     expect(sent).toContain("``a [two tick](https://example.com/two)``");
     expect(sent).toContain("```\n[three tick](https://example.com/three)\n```");
+    // An unclosed fence runs to the end and is emitted once, even with a code span after it (no duplicated text).
+    const unclosed = "```\nopen [a](https://example.com/a)\n\nstill `code` here";
+    expect(mailText(unclosed)).toBe(unclosed);
 
     await ws.gmailDraft({ to: ["dana@example.com"], subject: "Notes", body });
     const draft = Buffer.from(mime(String((g.calls.at(-1)!.body!.message as { raw: string }).raw)).split("\r\n\r\n")[1]!, "base64").toString("utf8");

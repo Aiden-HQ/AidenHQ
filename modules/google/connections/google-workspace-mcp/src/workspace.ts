@@ -878,7 +878,11 @@ export function mailText(body: string): string {
         break;
       }
     }
-    if (fence && !closed) spans.push([open.at, body.length]);
+    if (fence && !closed) {
+      // Everything after an unclosed fence is code: stop here, so a span inside it can't overlap and be emitted twice.
+      spans.push([open.at, body.length]);
+      break;
+    }
   }
   let out = "";
   let last = 0;
