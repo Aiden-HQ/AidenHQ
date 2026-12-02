@@ -1119,8 +1119,9 @@ stepRun() {
   if [ "$(cat "$stamp" 2>/dev/null)" = "$($inputs | git hash-object --stdin)" ]; then echo "$name: inputs unchanged since it last succeeded: skipped"; return 0; fi
   rm -f "$stamp"
   # Under `|| return` the ERR trap would see `return`, not this command: record the step here, so the generation's reason
-  # names it.
-  "$@" || { at="$(switchErrOf "$*")"; [ -s "$switchErrFile" ] || printf '%s\n' "$at" > "$switchErrFile" || true; return; }
+  # names it. The command's status is saved first and returned: the diagnostics below can succeed, and a bare `return`
+  # would then read as success and let the switch carry on with the step failed (PR #2485's first review finding).
+  "$@" || { local st="$?" at; at="$(switchErrOf "$*")"; [ -s "$switchErrFile" ] || printf '%s\n' "$at" > "$switchErrFile" || true; return "$st"; }
   mkdir -p "$GEN_DIR/steps" && $inputs | git hash-object --stdin > "$stamp"
 }
 
@@ -1354,10 +1355,14 @@ switchOver() {
       fi
     fi
     if [ -e "$dst" ] && cmp -s <(tr -d '[:space:]' < "$rk") "$dst"; then
-      if shred -u "$rk"; then
+      # `shred` overwrites before it unlinks, so a removal that cannot unlink (a root-owned file, or a directory this user
+      # cannot write) would leave the vault copy corrupted but still named as the key. So it is only handed to `shred` when
+      # the file is writable and its directory is too, which is what an unlink needs: otherwise nothing is touched, and the
+      # vault copy comes out of the failed cleanup byte-identical to how it went in (PR #2485's second review finding).
+      if [ -w "$rk" ] && [ -w "$(dirname "$rk")" ] && shred -u "$rk"; then
         echo "NOTICE: the vault recovery key moved out of the vault to $dst (only you can read it): store it in your password manager, then: sudo mv $dst /root/"
       else
-        echo "NOTICE: the vault recovery key at $rk could not be removed (it is owned by another user, or its directory is read-only); the copy at $dst holds the same key, and the switch carries on. Remove the vault copy by hand once you have stored that copy"
+        echo "NOTICE: the vault recovery key at $rk could not be removed (it is owned by another user, or its file or directory is read-only); it is left untouched, the copy at $dst holds the same key, and the switch carries on. Remove the vault copy by hand once you have stored that copy"
       fi
     elif [ "$copyfail" = 0 ]; then
       echo "apply alert: the vault recovery key at $rk differs from the copy at $dst; both are kept. Check which is current and reconcile them by hand (the vault copy is never removed until the home copy matches it)."

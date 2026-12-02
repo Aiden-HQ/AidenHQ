@@ -90,7 +90,8 @@ if (!stage) fs.appendFileSync(process.env.CALLS, "compile\\n");
   "scripts/edge.ts": "",
   "scripts/host-serve.ts": "",
   "scripts/agent-check.ts": "",
-  "scripts/paperclip-setup.ts": `import fs from "node:fs"; fs.appendFileSync(process.env.CALLS, "setup\\n");\n`,
+  // ctrl/fail-setup: setup exits nonzero while its tracing succeeds, which a bare `return` in stepRun read as success.
+  "scripts/paperclip-setup.ts": `import fs from "node:fs"; fs.appendFileSync(process.env.CALLS, "setup\\n"); if (fs.existsSync(process.env.CTRL + "/fail-setup")) process.exit(1);\n`,
   // The kernel loads the compiler at startup (kernel/src/settings-change.ts imports scripts/modules.ts): the closure the
   // apply restarts on is main.ts and what it imports, so a scripts/-only change reaches the running kernel.
   "kernel/src/main.ts": `import "../../scripts/modules.ts";\n`,
@@ -953,7 +954,7 @@ test("a vault recovery key the apply user cannot remove leaves the generation go
   const secrets = w.d("home/.config/aidenhq");
   mkdirSync(secrets, { recursive: true });
   const key = join(secrets, "vault_recovery_key");
-  const bytes = "rk-0123456789abcdef\n";
+  const bytes = "rk-EXAMPLE-PLACEHOLDER\n";
   writeFileSync(key, bytes);
   // The user owns the file but cannot write it: `shred -u` fails to open it, exactly as a root-owned vault copy does.
   chmodSync(key, 0o400);
@@ -962,7 +963,7 @@ test("a vault recovery key the apply user cannot remove leaves the generation go
   assert.equal(w.gens().at(-1).health, "good", "the cleanup no longer fails the switch");
   assert.ok(existsSync(key), "the vault copy is still there (nothing destroyed)");
   assert.equal(readFileSync(key, "utf8"), bytes, "its bytes are untouched");
-  assert.equal(readFileSync(w.d("home/aidenhq-vault-recovery.txt"), "utf8"), "rk-0123456789abcdef", "the home copy holds the key, without the newline");
+  assert.equal(readFileSync(w.d("home/aidenhq-vault-recovery.txt"), "utf8"), "rk-EXAMPLE-PLACEHOLDER", "the home copy holds the key, without the newline");
   const log = readFileSync(w.d("state/apply-2.log"), "utf8");
   assert.match(log, /NOTICE: the vault recovery key at .*vault_recovery_key could not be removed/, "the failure is a NOTICE");
   assert.match(log, /generation 2 is good: the last known good/);
@@ -991,6 +992,47 @@ test("a failed switch step is named in the generation's reason and the switch lo
   assert.match(log, new RegExp(`generation ${failed.n} failed: the switch failed \\(exit 1\\) at step`), "and the generation line names it");
 });
 
+// The same failure can be a writable file in an unwritable directory: `shred` would overwrite the key and then fail to
+// unlink it, leaving corrupted bytes under the vault key's name for setup.sh's rerun to read as the key. The cleanup only
+// shrinks when the unlink can succeed, so the vault copy must come out byte-identical and the generation still good.
+test("a vault key whose directory is read-only is left byte-identical, and the switch carries on", async () => {
+  const w = world();
+  const secrets = w.d("home/.config/aidenhq");
+  mkdirSync(secrets, { recursive: true });
+  const key = join(secrets, "vault_recovery_key");
+  const bytes = "rk-EXAMPLE-PLACEHOLDER\n";
+  writeFileSync(key, bytes);
+  chmodSync(key, 0o600);
+  // The file itself is writable; only its directory is not, so the unlink `shred -u` ends with cannot happen.
+  chmodSync(secrets, 0o555);
+  const r = await w.run();
+  chmodSync(secrets, 0o755);
+  assert.equal(r.status, 0, r.out);
+  assert.equal(w.gens().at(-1).health, "good", "the cleanup no longer fails the switch");
+  assert.ok(existsSync(key), "the vault copy is still there");
+  assert.equal(readFileSync(key, "utf8"), bytes, "and not one byte was overwritten");
+  assert.equal(readFileSync(w.d("home/aidenhq-vault-recovery.txt"), "utf8"), "rk-EXAMPLE-PLACEHOLDER", "the home copy holds the key");
+  const log = readFileSync(w.d("state/apply-2.log"), "utf8");
+  assert.match(log, /NOTICE: the vault recovery key at .*vault_recovery_key could not be removed/);
+  assert.match(log, /generation 2 is good: the last known good/);
+});
+
+// stepRun records a failed command and returns its status: the recording itself succeeds, so a bare `return` would have
+// read as success and let the switch mark a generation good with setup incomplete (PR #2485's first review finding).
+test("a failed setup step keeps its exit status, so the generation fails and names it", async () => {
+  const w = world();
+  assert.equal((await w.run()).status, 0);
+  writeFileSync(w.d("ctrl/fail-setup"), "");
+  const p2 = w.commitProduct("2");
+  w.commitInstance(p2);
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  const failed = w.gens().find((x: { health?: string }) => x.health === "failed");
+  assert.ok(failed, `a generation failed: ${JSON.stringify(w.gens())}`);
+  assert.match(failed.reason, /the switch failed \(exit 1\) at step `node scripts\/paperclip-setup\.ts`/, failed.reason);
+  assert.match(readFileSync(failed.log, "utf8"), /the switch failed \(exit 1\) at step `node scripts\/paperclip-setup\.ts`/);
+});
+
 // A step that checks a status and exits itself skips an ERR trap: the pg-tune step and the edge check call switchExit so
 // their command still reaches the reason, not only `the switch failed (exit 1)`.
 test("a switch step that exits itself still records its command in the reason", async () => {
@@ -1017,7 +1059,7 @@ test("a home copy that cannot be written is a NOTICE, and the vault key is kept"
   const secrets = w.d("home/.config/aidenhq");
   mkdirSync(secrets, { recursive: true });
   const key = join(secrets, "vault_recovery_key");
-  writeFileSync(key, "rk-fedcba9876543210\n");
+  writeFileSync(key, "rk-NOT-A-REAL-KEY\n");
   // The home dir itself is read-only: the copy's redirect cannot create the file.
   chmodSync(w.d("home"), 0o555);
   const r = await w.run();

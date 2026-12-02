@@ -349,7 +349,10 @@ setup_link() {
   for rk in "$SECRETS/vault_recovery_key" "$H/aidenhq-vault-recovery.txt"; do
     [ -s "$rk" ] || continue
     [ -e /root/aidenhq-vault-recovery.txt ] || (umask 077; tr -d '[:space:]' < "$rk" > /root/aidenhq-vault-recovery.txt)
-    if cmp -s <(tr -d '[:space:]' < "$rk") /root/aidenhq-vault-recovery.txt; then shred -u "$rk"
+    # As the apply's cleanup: `shred` overwrites before it unlinks, so only a file whose removal can succeed is handed to
+    # it; otherwise the source is left byte-identical, since a corrupted file named as the key is worse than one left put.
+    if cmp -s <(tr -d '[:space:]' < "$rk") /root/aidenhq-vault-recovery.txt; then
+      if [ -w "$rk" ] && [ -w "$(dirname "$rk")" ] && shred -u "$rk"; then :; else echo "setup: a vault recovery key at $rk matches /root's copy but could not be removed; it is left untouched, remove it by hand" >&2; fi
     else echo "setup: a vault recovery key at $rk differs from /root/aidenhq-vault-recovery.txt; both are kept — reconcile them by hand" >&2; fi
   done
   local resp code url admin body=""
