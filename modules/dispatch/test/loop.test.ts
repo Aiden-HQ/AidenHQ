@@ -557,3 +557,51 @@ test("a follow after the claim that throws does not abandon the claimed wakes", 
   assert.equal(k.started.length, 1, "the claimed wake still starts its job");
   assert.equal(k.inbox.length, 0, "claimed");
 });
+
+test("an engineer run that ends text-only with no tool step is retried; a crew run of the same shape keeps its words", async () => {
+  const engineering = { id: "t1", identifier: "WOR-1", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
+  const k = fake({ task: engineering, comments: [{ id: "a1", authorType: "agent", authorAgentId: "eng", body: "On it.", createdAt: "2026-11-18T10:00:00Z" }] });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  Object.assign(k.jobs.get("j1"), { state: "done", exit: 0, final: "I'll investigate the dispatch loop and fix it.", session: null, profile: "engineer", progress: { steps: [{ at: new Date().toISOString(), text: "Reading a new comment" }] }, ended: Date.now() });
+  await k.dispatch.tick();
+  assert.deepEqual(k.scheduled.map((s) => [s.id, s.cause]), [["retry.j1", "retry"]], "text-only with only a comment read: retried on the bounded schedule");
+  assert.deepEqual(k.posts, [], "its plan sentence is not posted as a reply");
+  // A crew profile may legitimately answer in words alone: the same shape ends normally.
+  const chat = { id: "t2", identifier: "WOR-2", title: "Answer", description: "Say hi", status: "todo", assigneeAgentId: "cos", createdByUserId: "u1" };
+  const c = fake({ task: chat, comments: [{ id: "c1", authorType: "agent", authorAgentId: "cos", body: "Hello.", createdAt: "2026-11-18T10:00:00Z" }] });
+  c.inbox.push(wake("issue:t2:1", "assigned", { task: "t2", agent: "cos" }));
+  await c.dispatch.tick();
+  Object.assign(c.jobs.get("j1"), { state: "done", exit: 0, final: "The answer is 42.", session: null, profile: "crew", progress: {}, ended: Date.now() });
+  await c.dispatch.tick();
+  assert.deepEqual(c.scheduled, [], "crew: no retry");
+  assert.deepEqual(c.posts, [{ job: "j1", kind: "reply", body: "The answer is 42." }], "crew's words are the reply");
+  // NO_REPLY is deliberate silence, not a plan: an engineer ends on it without a retry.
+  const h = fake({ task: { ...engineering, id: "t3", identifier: "WOR-3", status: "todo" }, comments: [{ id: "h1", authorType: "agent", authorAgentId: "eng", body: "Thanks.", createdAt: "2026-11-18T10:00:00Z" }] });
+  h.inbox.push(wake("issue:t3:1", "assigned", { task: "t3" }));
+  await h.dispatch.tick();
+  Object.assign(h.jobs.get("j1"), { state: "done", exit: 0, final: "NO_REPLY", session: null, profile: "engineer", progress: {}, ended: Date.now() });
+  await h.dispatch.tick();
+  assert.deepEqual(h.scheduled, [], "NO_REPLY is not retried");
+  assert.deepEqual(h.posts, [], "NO_REPLY posts nothing");
+  // A note followed by NO_REPLY is silence with a note: also not a plan to retry.
+  const n = fake({ task: { ...engineering, id: "t4", identifier: "WOR-4", status: "todo" }, comments: [{ id: "n1", authorType: "agent", authorAgentId: "eng", body: "On it.", createdAt: "2026-11-18T10:00:00Z" }] });
+  n.inbox.push(wake("issue:t4:1", "assigned", { task: "t4" }));
+  await n.dispatch.tick();
+  Object.assign(n.jobs.get("j1"), { state: "done", exit: 0, final: "Nothing to add.\n\nNO_REPLY", session: null, profile: "engineer", progress: {}, ended: Date.now() });
+  await n.dispatch.tick();
+  assert.deepEqual(n.scheduled, [], "a note ending in NO_REPLY is not retried");
+});
+
+test("an engineer text-only run past the retry bound posts a notice that it made no tool call", async () => {
+  const task = { id: "t1", identifier: "WOR-1", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
+  const k = fake({ task, comments: [{ id: "a1", authorType: "agent", authorAgentId: "eng", body: "On it.", createdAt: "2026-11-18T10:00:00Z" }] });
+  for (let i = 0; i < 6; i++) k.jobs.set(`j${i + 10}`, { id: `j${i + 10}`, task: "t1", agent: "eng", state: "done", exit: 0, final: "Plan.", session: null, profile: "engineer", progress: { steps: [{ at: "2026-11-18T10:00:00Z", text: "Reading a new comment" }] }, at: i, ended: i, acked: true });
+  k.jobs.set("jm", { id: "jm", task: "t1", agent: "eng", state: "done", exit: 0, final: "I'll look into it.", session: null, profile: "engineer", progress: {}, at: 8, ended: 8, acked: false });
+  await k.dispatch.tick();
+  assert.deepEqual(k.scheduled, [], "past the bound: no further retry");
+  assert.equal(k.posts.length, 1);
+  assert.equal(k.posts[0].kind, "notice");
+  assert.match(k.posts[0].body, /made no tool call/);
+  assert.doesNotMatch(k.posts[0].body, /I'll look into it/);
+});

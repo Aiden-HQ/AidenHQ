@@ -123,7 +123,7 @@ ${REPLY(user)}
 }
 
 /** What a finished job posts: its reply, nothing (NO_REPLY; a run the owner stopped, whose note the kernel wrote), or a notice of how it stopped. */
-export function outcome(v: { state?: string; exit?: number | null; timedOut?: boolean; cancelled?: boolean; stopped?: string; stoppedBy?: string | null; final?: string }): { kind: "reply" | "notice"; body: string } | undefined {
+export function outcome(v: { state?: string; exit?: number | null; timedOut?: boolean; cancelled?: boolean; stopped?: string; stoppedBy?: string | null; final?: string; madeNoCalls?: boolean }): { kind: "reply" | "notice"; body: string } | undefined {
   // The owner's Stop: the kernel already posted its STOPPED_NOTE on the task, so nothing here repeats it.
   if (v.cancelled && v.stoppedBy) return undefined;
   const reply = String(v.final ?? "").trim();
@@ -133,6 +133,8 @@ export function outcome(v: { state?: string; exit?: number | null; timedOut?: bo
   if (v.cancelled) return { kind: "notice", body: v.stopped ? `**Stopped:** ${v.stopped}. Rethink the approach, or ${again.toLowerCase()}` : `**Stopped before finishing:** the run was stopped before it finished. ${again}` };
   // A job that never started (failed with no exit code): its final text is the kernel's error, never the agent's words.
   if (v.state === "failed" && v.exit == null) return { kind: "notice", body: `**Couldn't start:** ${reply.split("\n")[0]!.slice(0, 300) || "the kernel gave no reason"}. Say **continue** to try again.` };
+  // A text-only engineer run has no answer to post: its words are a plan, not work. It is retried first; past the bound this is its end.
+  if (v.madeNoCalls && !v.stopped) return { kind: "notice", body: `**Stopped before finishing:** the run did nothing — it made no tool call, only wrote a message. ${again}` };
   if (!v.exit && !v.timedOut && !v.stopped && reply) return reply === NO_REPLY ? undefined : { kind: "reply", body: reply };
   const body = v.stopped ? `**Stopped:** ${v.stopped}. Rethink the approach, or ${again.toLowerCase()}`
     : v.timedOut ? `**Timed out.** ${again}`

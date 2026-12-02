@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { KernelError, type JobView, type Kernel, type Wake } from "./kernel.ts";
-import { buildPrompt, outcome, type Words } from "./prompt.ts";
+import { buildPrompt, NO_REPLY, outcome, type Words } from "./prompt.ts";
 import { createAsker } from "./asker.ts";
 import { dataBlock as fence } from "@aidenhq/sdk/fence";
 import { createRoutines } from "./routines.ts";
@@ -77,8 +77,22 @@ const liveNotice = (cause: string) => {
 };
 /** A session's run its machinery ended (SIGTERM, exit 143: its box replaced; lost; a machinery stop): never counted against its retries. Any other signal is its own crash and counts. */
 const interrupted = (j: JobView) => j.profile === "session" && (j.state === "lost" || (j.state === "failed" && j.exit === 143) || machineryStop(j));
+/** The engine's step for the comments it took as input (codex.ts read): not a tool call, so not evidence the run did anything. */
+const COMMENT_READ = /^Reading (?:a|\d+) new comments?$/;
+/** A run's tool steps: its progress steps less the engine's comment reads; a retained row keeps only `stepCount`. */
+const toolSteps = (j: JobView) => (j.progress?.steps ?? []).filter((s) => !COMMENT_READ.test(String(s.text ?? "").trim())).length + (j.progress?.stepCount ?? 0);
+/**
+ * An engineer run that ended cleanly on words alone: its work needs a tool call (clone, edit, push), so a text-only end is the
+ * model saying a plan and stopping, never an answer. Tried again like a silent run; a crew or session end on text is its answer,
+ * and so is NO_REPLY (whole or as a final line after its note: deliberate silence, as kernel/sdk/src/model-text.ts reads it).
+ */
+const silentReply = (text: string) => {
+  const t = text.trimEnd();
+  return t.trim() === NO_REPLY || /\n[ \t]*NO_REPLY$/.test(t);
+};
+const textOnly = (j: JobView) => j.profile === "engineer" && j.state === "done" && !j.exit && !j.timedOut && !j.cancelled && String(j.final ?? "").trim() !== "" && !silentReply(String(j.final ?? "")) && toolSteps(j) === 0;
 export const machineryStop = (j: { state: string; stoppedBy?: string | null }) => j.state === "cancelled" && j.stoppedBy === null;
-export const unfinished = (j: { state: string; exit: number | null; final?: string; timedOut?: boolean; cancelled?: boolean; stoppedBy?: string | null }) => neverStarted(j) || j.state === "lost" || (j.state === "failed" && j.exit != null && j.exit > 128) || silent(j) || machineryStop(j);
+export const unfinished = (j: JobView) => neverStarted(j) || j.state === "lost" || (j.state === "failed" && j.exit != null && j.exit > 128) || silent(j) || machineryStop(j) || textOnly(j);
 
 /** The newest comments one read returns (kernel.ts comments). */
 const COMMENT_WINDOW = 200;
@@ -330,7 +344,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
           }
         }
         const task0 = await kernel.task(v.task);
-        const o = outcome({ ...v, stopped });
+        const o = outcome({ ...v, stopped, madeNoCalls: textOnly(v) });
         // A closed task takes no outcome at all: no notice and no reply. A reply posted on a finished task would reopen it (or be
         // refused, and paging him about a task he already closed is #1676). The kernel refuses it at the write anyway, and dispatch
         // swallows that refusal below. Only the batch summary is still said, and that wakes the parent, never the child.
