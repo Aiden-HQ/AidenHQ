@@ -213,6 +213,8 @@ board_origins_keep() {
 # Stops before the apply: the provider has to be told the new address first.
 oidc_callback_check() { # URI OLD_SIGNIN_HOST NEW_SIGNIN_HOST
   local uri="$1" old="$2" new="$3" host
+  # inst_setting keeps a quoted value's quotes (double or single, both valid YAML) and compile strips them: read the URL.
+  uri="${uri%\"}"; uri="${uri#\"}"; uri="${uri%\'}"; uri="${uri#\'}"
   [ -n "$uri" ] && [ -n "$old" ] && [ "$old" != "$new" ] || return 0
   host="$(printf '%s' "$uri" | sed -n 's#^[a-z][a-z0-9+.-]*://\([^/:?]*\).*#\1#p')"
   [ -n "$host" ] && [ "$host" = "$old" ] || return 0

@@ -367,6 +367,9 @@ test("a cloudflare switch from an OIDC install refuses a direct callback on the 
   const direct = run("https://alice.tail1234.ts.net:8446/auth/oidc/callback", "alice.tail1234.ts.net", "signin.example.com");
   assert.equal(direct.status, 3);
   assert.match(direct.out, /register https:\/\/signin\.example\.com\/auth\/oidc\/callback/);
+  // settings files quote by hand: a single- or double-quoted URL is the same URL, not one the check can't read.
+  assert.equal(run("'https://alice.tail1234.ts.net:8446/auth/oidc/callback'", "alice.tail1234.ts.net", "signin.example.com").status, 3);
+  assert.equal(run('"https://alice.tail1234.ts.net:8446/auth/oidc/callback"', "alice.tail1234.ts.net", "signin.example.com").status, 3);
   // Same host (a rerun of a cloudflare install, or a switch that keeps the sign-in host): nothing to move.
   assert.equal(run("https://signin.example.com/auth/oidc/callback", "signin.example.com", "signin.example.com").status, 0);
   // A shared relay's callback is on the relay's own host: the change never touches it.
