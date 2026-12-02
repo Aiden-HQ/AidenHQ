@@ -23,6 +23,8 @@ export const Served = z.object({
   deny: z.array(z.string()).optional(),
   timeout_s: z.number().optional(),
   base_path: z.string().optional(),
+  /** Its sign-in's folder under the state dir (a listed connection's name and the revision it was added at); default its name. */
+  state: z.string().regex(/^[a-z0-9_][a-z0-9_.-]*$/).optional(),
 });
 export type Served = z.infer<typeof Served>;
 

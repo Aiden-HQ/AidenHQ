@@ -55,16 +55,17 @@ function denyRule(s: Served): RegExp | undefined {
   return s.deny?.length ? new RegExp(s.deny.map(escape).join("|"), "i") : undefined;
 }
 
-interface Instance { sig: string; proxy: VendorProxy; auth: Auth; cur: Served }
+interface Instance { sig: string; proxy: VendorProxy; auth: Auth; cur: Served; dir: string }
 
 export function createConnector(o: Options): HttpServer {
   const { log } = o;
   const instances = new Map<string, Instance>();
   // A removed connection takes its sign-in with it: re-adding the name starts signed out.
   o.store.onGone((name) => {
-    instances.get(name)?.proxy.forget();
+    const have = instances.get(name);
+    have?.proxy.forget();
     instances.delete(name);
-    rmSync(join(o.stateDir, name), { recursive: true, force: true });
+    if (have) rmSync(have.dir, { recursive: true, force: true });
   });
   const revisionOf = (req: IncomingMessage) => {
     const h = req.headers["x-aidenhq-revision"];
@@ -85,7 +86,7 @@ export function createConnector(o: Options): HttpServer {
     const have = instances.get(s.name);
     if (have?.sig === sig) { have.cur = s; return have; }
     have?.proxy.forget();
-    const stateDir = join(o.stateDir, s.name);
+    const stateDir = join(o.stateDir, s.state ?? s.name);
     mkdirSync(stateDir, { recursive: true });
     // A credential goes only over https (http on loopback: a local test server).
     const parsed = URL.canParse(url) ? new URL(url) : undefined;
@@ -95,7 +96,7 @@ export function createConnector(o: Options): HttpServer {
       s.auth.mode === "oauth"
         ? oauth({ name: s.name, mcpUrl: url, stateDir, ...(s.auth.client_id ? { client: () => ({ id: s.auth.mode === "oauth" ? (s.auth.client_id as string) : "", ...(secret ? { secret } : {}) }) } : {}) })
         : staticAuth(s.auth.mode === "header" && secret ? { [s.auth.header]: secret } : {});
-    const entry: Instance = { sig, auth, cur: s, proxy: undefined as unknown as VendorProxy };
+    const entry: Instance = { sig, auth, cur: s, dir: stateDir, proxy: undefined as unknown as VendorProxy };
     const lead = s.lead ?? {};
     const deny = denyRule(s);
     entry.proxy = createVendorProxy({
