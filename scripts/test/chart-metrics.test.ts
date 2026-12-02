@@ -37,9 +37,13 @@ test("core placement reaches every core pod and the data PVC is protected from A
   assert.match(on, /argocd\.argoproj\.io\/sync-options: Delete=false,Prune=false/);
 });
 
-test("without the chart's policies the kernel opens no unauthenticated metrics port", { skip: !helm }, () => {
+test("without the chart's policies the kernel opens no unauthenticated metrics port unless metrics.enabled", { skip: !helm }, () => {
   const r = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer-browser=cb,networkPolicies.enabled=false"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
+  const own = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer-browser=cb,networkPolicies.enabled=false,metrics.enabled=true"], { encoding: "utf8" }).stdout;
+  assert.match(own, /AIDENHQ_METRICS_LISTEN, value: "0.0.0.0:9464"/);
+  assert.match(own, /prometheus\.io\/port: "9464"/);
+  assert.doesNotMatch(own, /aidenhq-metrics/, "the platform owns the 9464 rule");
   assert.match(r.stdout, /AIDENHQ_METRICS_LISTEN, value: ""/);
   assert.doesNotMatch(r.stdout, /prometheus\.io/);
 });

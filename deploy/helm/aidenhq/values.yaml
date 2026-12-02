@@ -67,6 +67,11 @@ ingress:
 # Empty: the namespace named alloy; set it to select the scraper's namespace by other labels.
 monitoring:
   namespaceSelector: {}
+# The kernel's metrics port (9464, no auth, content-free): `enabled` null means on exactly when networkPolicies.enabled, whose
+# aidenhq-metrics policy admits the scraper's namespace alone. A platform that brings its own policies (networkPolicies.enabled
+# false) sets `true` and MUST restrict 9464 to its scraper itself: the port serves per-agent activity and spend to anyone who reaches it.
+metrics:
+  enabled: null
 # Agent-built apps' doors: one host per app, `{app}` in it. Empty: aidenapp-<handle>--{app}.<rest> when the domain is
 # aiden-<handle>.<rest>, else no app doors.
 apps:
