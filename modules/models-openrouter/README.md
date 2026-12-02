@@ -9,7 +9,8 @@ is refused.
 It is the default provider (`providers.models`, its adapter `src/adapter.ts`): an install that never chose one on the model
 step runs on it with these picks: default `~deepseek/deepseek-flash-latest`, checker `~openai/gpt-luna-latest`, advisor
 `~openai/gpt-sol-latest` and the chat lane `~z-ai/glm-flash-latest`. Every call goes up with zero data retention, an
-Anthropic model gets a cache breakpoint, and a cut-off call is settled from OpenRouter's record of it. It serves every
+Anthropic model gets a cache breakpoint, every call carries its caller (an agent, else the kind of check) as an `x-session-id`
+so OpenRouter keeps that caller on one upstream host and its prompt cache stays warm across runs, and a cut-off call is settled from OpenRouter's record of it. It serves every
 route (Responses, chat completions, Anthropic messages, embeddings), and it serves embeddings beside a plan provider when
 its key is set.
 
