@@ -91,7 +91,7 @@ export type Route =
   | { kind: "module"; name: string; tab: ModuleTab }
   | { kind: "page"; id: string; sub?: string }
   | { kind: "insight"; tab: "costs" | "flow" | "decisions" }
-  | { kind: "settings"; cat: Category | null }
+  | { kind: "settings"; cat: Category | null; add?: true }
   | { kind: "design" }
   | { kind: "task"; ref: string; focus?: string }
   | { kind: "run"; id: string }
@@ -240,6 +240,8 @@ function parseRoute(): Route {
   const insight = /^insight\/(costs|flow|decisions)(?:\/[a-z]+)?$/.exec(path);
   if (insight) return { kind: "insight", tab: insight[1] as "costs" | "flow" | "decisions" };
   // #/settings/<category> opens Settings there; the old tabs (#/connections, #/accounts) are categories now.
+  // #/settings/connections/add[?name=&kind=&url=&header=&guide=]: the Add connection form, prefilled (Aiden's link); never a secret.
+  if (path === "settings/connections/add") return { kind: "settings", cat: "connections", add: true };
   if (path === "settings" || path.startsWith("settings/")) {
     const cat = path.slice("settings/".length);
     return { kind: "settings", cat: isCategory(cat) ? cat : null };
@@ -1073,7 +1075,7 @@ export function App({ updateIn }: { updateIn?: string | null }) {
       {view === "library" && <Suspense fallback={<PageLoading />}><LibraryView onSignIn={signInNeeded} entry={page.kind === "library" ? page.entry : undefined} /></Suspense>}
       {view === "scheduled" && <Suspense fallback={<PageLoading />}><ScheduledView onSignIn={signInNeeded} /></Suspense>}
       {view === "decisions" && <Suspense fallback={<PageLoading />}><DecisionsView onSignIn={signInNeeded} /></Suspense>}
-      {view === "settings" && <SettingsView cat={page.kind === "settings" ? page.cat : null} mobile={mobile} session={session} go={go} onSignIn={signInNeeded} can={{ signIn: signInConnect }} />}
+      {view === "settings" && <SettingsView cat={page.kind === "settings" ? page.cat : null} add={page.kind === "settings" ? page.add : undefined} mobile={mobile} session={session} go={go} onSignIn={signInNeeded} can={{ signIn: signInConnect }} />}
       {view === "modules" && page.kind !== "module" && <Suspense fallback={<PageLoading />}><ModulesView onSignIn={signInNeeded} can={{ signIn: signInConnect }} /></Suspense>}
       {view === "modules" && page.kind === "module" && <Suspense fallback={<PageLoading />}><ModulePage key={page.name} name={page.name} tab={page.tab} go={go} onSignIn={signInNeeded} can={{ signIn: signInConnect }} /></Suspense>}
       {view === "apps" && <Suspense fallback={<PageLoading />}><AppsView key={page.kind === "apps" ? page.name ?? "" : ""} app={page.kind === "apps" ? page.name : undefined} onSignIn={signInNeeded} /></Suspense>}

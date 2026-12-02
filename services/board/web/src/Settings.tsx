@@ -38,6 +38,8 @@ const GROUPS = [...new Set(CATEGORIES.map((c) => c.group))];
 
 interface Props {
   cat: Category | null;
+  /** #/settings/connections/add: Connections shows the Add connection form. */
+  add?: boolean;
   mobile: boolean;
   session: Session | null;
   go: (hash: string) => void;
@@ -45,7 +47,7 @@ interface Props {
   can: { signIn: boolean };
 }
 
-export function SettingsView({ cat, mobile, session, go, onSignIn, can }: Props) {
+export function SettingsView({ cat, add, mobile, session, go, onSignIn, can }: Props) {
   const [data, setData] = useState<SettingsData | null>(null);
   const [conns, setConns] = useState<ConnectionsData | null>(null);
   const [changes, setChanges] = useState<FiledChange[]>([]);
@@ -158,7 +160,7 @@ export function SettingsView({ cat, mobile, session, go, onSignIn, can }: Props)
             <Banner tone="warn">This board can't read the compiled config yet (config/paperclip.yaml): the next apply on the host mounts it.</Banner>
           )}
           <div className="st-page-in" key={current}>
-            <Pane cat={current} data={data} conns={conns} session={session} onSignIn={onSignIn} can={can} checking={checking} check={check} />
+            <Pane cat={current} add={add} data={data} conns={conns} session={session} onSignIn={onSignIn} can={can} checking={checking} check={check} />
           </div>
           <PoweredBy />
         </div>
@@ -169,10 +171,10 @@ export function SettingsView({ cat, mobile, session, go, onSignIn, can }: Props)
 }
 
 
-function Pane({ cat, data, conns, session, onSignIn, can, checking, check }: { cat: Category; data: SettingsData | null; conns: ConnectionsData | null; session: Session | null; onSignIn: () => void; can: Props["can"]; checking: boolean; check: () => void }) {
+function Pane({ cat, add, data, conns, session, onSignIn, can, checking, check }: { cat: Category; add?: boolean; data: SettingsData | null; conns: ConnectionsData | null; session: Session | null; onSignIn: () => void; can: Props["can"]; checking: boolean; check: () => void }) {
   if (cat === "accounts") return session ? <div className="st-embedded"><AccountsView session={session} onSignIn={onSignIn} /></div> : null;
   if (cat === "model") return <ModelProviderPage session={session} onSignIn={onSignIn} />;
-  if (cat === "connections") return <ConnectionsPage conns={conns} can={can} refresh={checking} onRefresh={check} />;
+  if (cat === "connections") return <ConnectionsPage conns={conns} can={can} refresh={checking} onRefresh={check} add={add} onSignIn={onSignIn} />;
   if (cat === "modules")
     return (
       <div className="st-embedded">

@@ -33,7 +33,7 @@ export function buildable(kernelDir: string, modulesDir = join(kernelDir, "modul
   chains.push([{ name: "kernel", context: kernelDir, dockerfile: "kernel/Dockerfile" }]);
   // The gate (scripts/edge.ts compiles its service; a hosted chart runs it as the instance's ingress target).
   chains.push(one("gate", join(kernelDir, "modules/apps-platform/gate")));
-  // The remote MCP image every module's `upstream` connection runs (scripts/compiler/upstream.ts): the product's, never built from a module.
+  // The connector image the core connections module runs (compose key connections-connector): the product's services/remote-mcp, never built from a module.
   chains.push(one("remote-mcp", join(kernelDir, "services/remote-mcp")));
   const chain = (name: string): Build => ({ name: `computer-${name}`, context: join(kernelDir, "services/computer/images", name), ...(COMPUTER_CONTEXTS[name] ? { contexts: Object.fromEntries(Object.entries(COMPUTER_CONTEXTS[name]!).map(([n, d]) => [n, join(kernelDir, d)])) } : {}), ...(COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES] ? { base: `computer-${COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES]}` } : {}) });
   chains.push(Object.keys(COMPUTER_IMAGES).map(chain));

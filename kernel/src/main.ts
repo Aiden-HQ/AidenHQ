@@ -39,7 +39,7 @@ import { routineWake, webhookWake, type Manifest } from "../../modules/apps-plat
 import { createSignin } from "./signin.ts";
 import { createAsserter, loadKey } from "./assert.ts";
 import { createAnswers } from "./answers.ts";
-import { chiefOfStaff, createBackplane, STOPPED_NOTE } from "./backplane.ts";
+import { chiefOfStaff, createBackplane, STOPPED_NOTE, type ConnectionsApi } from "./backplane.ts";
 import { createSecurityPrs } from "./security-prs.ts";
 import { createProjects } from "./projects.ts";
 import { createOutcomes, createPluginPost, delegateIds, lanePoster } from "./outcomes.ts";
@@ -96,6 +96,7 @@ import { createSummon, httpCall } from "./summon.ts";
 import { signer } from "./signature.ts";
 import { createRouting } from "./routing-tune.ts";
 import { createBoardApi, createSigninApi, forward, type SigninDecl } from "./board-api.ts";
+import { CONNECTION_CHANGE, CONNECTOR_MODULE, createListedConnections, LISTED_KIND, type ListedConnections } from "./listed-connections.ts";
 import { createViews } from "./views.ts";
 import { hostPlanner, providerRemovalRefusal } from "./apply-tier.ts";
 import type { Verdict } from "./tier.ts";
@@ -137,7 +138,15 @@ const controlUrl = env("PAPERCLIP_URL", "http://127.0.0.1:3100");
 const launcherUrl = env("AIDENHQ_LAUNCHER_URL", "http://10.231.0.1:8199"); // the computer launcher: jobs' and checks' boxes
 const grantsFile = path.join(configDir, "grants", "grants.json");
 const grantsTable = watched(grantsFile, (j) => j as { agents?: Record<string, Grant> } & Record<string, unknown>, {});
-const connections = watched(path.join(configDir, "kernel", "connections.json"), (j) => j as Record<string, Connection>, {});
+const compiledConnections = watched(path.join(configDir, "kernel", "connections.json"), (j) => j as Record<string, Connection>, {});
+// Every connection: compile's, and the owner's from the form (listed-connections.ts), one map for the proxy, identity and writes.
+let listed: ListedConnections | undefined;
+let merged: { a: unknown; b: unknown; out: Record<string, Connection> } | undefined;
+const connections = (): Record<string, Connection> => {
+  const a = compiledConnections(), b = listed?.asConnections() ?? {};
+  if (merged?.a !== a || merged.b !== b) merged = { a, b, out: { ...b, ...a } };
+  return merged.out;
+};
 // The control plane with the owner key (paperclip_board_key: only the kernel holds it; the board reaches it through cp.ts createBoardCp): a record's task.
 // One owner-key caller to the control plane, kept under its issue-list cap (cplimit.ts).
 // Every comment it writes is marked as code's unless it carries the owner's typed words (cplimit.ts markCode), and identical
@@ -311,15 +320,17 @@ const writes = createWrites({
   checks: checksRegistry, filedChecks: { "platform.product-gate": productGate, "code-review.instance-details": instanceDetailsCheck },
   autonomy: () => (["off", "tier0", "full"].includes(grantsTable().autonomy as string) ? grantsTable().autonomy : "off") as never,
   // kernel.fleet_op (fleet-ops.ts): its planner and executor are bound once fleetOps exists below (called only after start).
-  native: { "kernel.apply": applies.execute, [FLEET_OP]: (r) => fleetOps.execute(r), [SUMMON_REPLY]: (r) => summon.execute(r) },
-  planners: { "kernel.apply": applyPlanner, [FLEET_OP]: (b) => fleetOps.plan(b), [SUMMON_REPLY]: (b) => summon.plan(b) },
+  native: { [LISTED_KIND]: (r) => listed!.execute(r), "kernel.apply": applies.execute, [FLEET_OP]: (r) => fleetOps.execute(r), [SUMMON_REPLY]: (r) => summon.execute(r) },
+  planners: { [LISTED_KIND]: async (b) => ({ args: b.args, card: listed!.card(b.args as never) }), "kernel.apply": applyPlanner, [FLEET_OP]: (b) => fleetOps.plan(b), [SUMMON_REPLY]: (b) => summon.plan(b) },
   executors: (): Record<string, Executor> => (localHost() ? { "codehost-local": localCode.executor } : {}),
   // A reply carries on idempotently (the record id is the source's key): one claimed when the kernel stopped is posted once.
   resume: ["kernel.apply", SUMMON_REPLY],
 });
 // Connect on first use (connection-state.ts): built below once notify, wakes and idle are; the proxy reads it late-bound.
 let connectionState: ConnectionState | undefined;
-const proxy = createProxy({ whoami, grants: () => grantsTable().agents ?? {}, connections, asserter, resolver, secret, writes, needs: () => connectionState, log });
+const proxy = createProxy({ whoami, grants: () => grantsTable().agents ?? {}, connections, asserter, resolver, secret, writes, needs: () => connectionState, log,
+  live: (agent, c) => listed?.live(agent, c), served: (c) => (listed?.isServed(c, connections()[c]) ? { tools: listed.schemas(c) ?? [] } : undefined),
+  shadows: (c) => Boolean(listed?.def(c) && compiledConnections()[c]) });
 replay = proxy.replay as never;
 const healthProbe = createHealthProbe({ grants: () => grantsTable().agents ?? {}, connections, kindOf: writes.kindOf, callAs: proxy.callAs, log });
 // JSON both ways: the control plane as the owner (only the kernel holds the board key), and the board's internal listener with
@@ -739,6 +750,19 @@ every(() => void checks.releaseHolds(), 60 * 60_000);
 const secretsDir = env("AIDENHQ_SECRETS_DIR", "");
 // Where secrets are persisted (module-secrets.ts SecretStore): the vault view here; a hosted runtime supplies its own.
 const secretStore = hosted ? hosted.store(vaultStore(secretsDir)) : vaultStore(secretsDir);
+listed = createListedConnections({
+  db: records.db, compiled: compiledConnections, log,
+  connector: () => (modulesFile() as { connector?: { url: string; auth_secret: string } }).connector,
+  reserved: () => Object.keys(modulesFile().modules ?? {}),
+  agents: () => grantsTable().agents ?? {},
+  stage: (file, text) => secretStore.saveState(CONNECTOR_MODULE, file, text),
+  call: (p, body) => { const c = (modulesFile() as { connector?: { url: string; auth_secret: string } }).connector; return c ? forward(resolver, secret, CONNECTOR_MODULE, c, c.url.replace(/\/+$/, ""), "POST", p, "", JSON.stringify(body), 60_000) : Promise.resolve({ status: 503, body: JSON.stringify({ error: "the connections module is off" }) }); },
+});
+// A shipped definition's first confirmed tool list (Glean, Lightdash): taken from the vendor once it answers (signed in),
+// then never again on its own; the owner's Refresh updates it.
+every(() => {
+  for (const [name, c] of Object.entries(compiledConnections())) if (c.remote && !listed!.schemas(name)) void listed!.refresh(name).catch(() => {});
+}, 600_000);
 const firstRun = {
   ownerEmail: () => modulesFile().owner?.email || undefined,
   fields: () => modulesFile().setup ?? [], // the modules' provided secrets with `setup:` (compile)
@@ -815,7 +839,7 @@ const codehostRepos = () => ({ instance: baseRepos.instance, product: baseRepos.
 const backplaneAddr = env("AIDENHQ_KERNEL_BACKPLANE", "10.231.0.1:3130");
 boxes = createBoxes({
   db: records.db, cfg: sandbox, jobs, meter, kernelUrl: `http://${backplaneAddr}`, stopping: () => draining, call: launcherCall, secret, whoami, ...(hosted ? { boxExec: hosted.computers.deferredExec } : {}),
-  connections: () => computers().connections ?? {}, declaredServers, handbook: (agent, run) => {
+  connections: () => ({ ...Object.fromEntries(Object.keys(listed?.asConnections() ?? {}).map((n) => [n, {}])), ...(computers().connections ?? {}) }), declaredServers, handbook: (agent, run) => {
     const book = handbookFrom(configDir)(agent, run), key = String(grantsTable().agents?.[agent]?.key ?? "");
     if (book !== undefined && !key) throw new Error(`agent ${agent} has no key in the grants table`);
     return book === undefined ? undefined : fillMemory(book, memory.view(key));
@@ -850,7 +874,8 @@ boxes = createBoxes({
 // The computer pool (pool.ts): agent jobs bounded by settings.computers_max, check jobs by the fixed CHECK_COMPUTERS_MAX.
 const pool = createPool({ capacity: () => Number(computers().max) || 0, checkCapacity: () => Number(computers().checks) || 0, agentLive: () => agentJobsLive(records.db) });
 const admission = createAdmission({
-  pool, db: records.db, facts, grants: () => (grantsTable().agents ?? {}) as never, kinds: registry, capacity: () => Number(computers().max) || 0,
+  // An agent's grants on listed connections join its own here, so its job's frozen tools (and a recipe's scoping of them) hold them.
+  pool, db: records.db, facts, grants: () => (listed?.withGrants(grantsTable().agents ?? {}) ?? grantsTable().agents ?? {}) as never, kinds: registry, capacity: () => Number(computers().max) || 0,
   spend: (agent, task) => gw.exhausted(agent, task), paused: (agent) => (ops.paused() ? { kind: "instance" as const } : ops.agentHeld(agent) ? { kind: "agent" as const } : undefined) ?? gw.paused() ?? (providerSwitch.switching() ? { kind: "switch" as const, at: new Date().toISOString() } : undefined), mayDispatch,
   provider: async () => { const a = gw.adapter(); return { state: gw.provider(), billing: a.billing, engine: a.engine, routes: a.routes, catalog: a.billing === "plan" ? (await a.catalog()).map((m) => m.id) : [] }; }, wakes: wakeInbox(records.db), nextTurn: jobTools,
   routineKey: (id) => (grantsTable().routine_keys as Record<string, string> | undefined)?.[id], routineKnown: (key) => Object.values((grantsTable().routine_keys as Record<string, string> | undefined) ?? {}).includes(key), launch: (job) => boxes!.launch(job), release: (id) => boxes!.release(id), log,
@@ -883,7 +908,20 @@ const lane = createLane({ latency, once: outcomes.once, owner: ownerApi, grantsF
 // The board's reads of module services that declare a board API (providers.board), through the kernel.
 const moduleBoardApi = createBoardApi({ decl: (m) => (modulesFile().modules?.[m] as { board?: { url: string; auth_secret: string } } | undefined)?.board, secret, resolver });
 // The board's Connect and setup pairing for every module (its board.signins, upstream connection or pairing flow), through the kernel.
-const signinApi = createSigninApi({ decl: (m) => (modulesFile().modules?.[m] as { signin?: SigninDecl } | undefined)?.signin, secret, resolver });
+// A listed connection that signs in by OAuth signs in at the connector's /c/<name>/auth/* with its sign-in key.
+const signinVia = createSigninApi({ decl: (m) => {
+  const own = (modulesFile().modules?.[m] as { signin?: SigninDecl } | undefined)?.signin;
+  const c = (modulesFile() as { connector?: { url: string } }).connector;
+  return own ?? (c && listed?.def(m)?.def.auth.mode === "oauth" ? { auth: { url: `${c.url.replace(/\/+$/, "")}/c/${m}`, auth_secret: `${CONNECTOR_MODULE}_auth_token` } } : undefined);
+}, secret, resolver });
+// A listed connection's sign-in or disconnect changes its revision: writes filed under the old account don't run.
+const signinApi: typeof signinVia = async (m, method, path, query, body) => {
+  // A reconnect saves the new token and replaces the connector's session before it answers: bump first, so a write that was
+  // waiting is refused rather than run against the new account under the old revision.
+  // (Bumped even when the switch then fails: an approved write refused is the safe side.)
+  if (method === "POST" && (path === "/auth/finish" || path === "/auth/disconnect")) listed?.signedIn(m);
+  return signinVia(m, method, path, query, body);
+};
 // The platform's kill switch and offboarding (ops.ts), behind `ops_key` on the admin listener; the runtime seam is compose's here.
 const ops = createOps({
   db: records.db, key: () => secret("ops_key"), owner: ownerApi, runtime: hosted?.runtime ?? composeRuntime,
@@ -974,7 +1012,33 @@ const compileCheck = createCompileCheck({
   cache: path.join(process.env.HOME ?? "/root", ".bun/install/cache"), log,
 });
 const answers = createAnswers({ db: records.db, states: taskStates });
-const backplane = createBackplane({ stateSecrets: (m, n, t) => secretStore.saveState(m, n, t), boardOrigin: () => boardOrigins[0] ?? "", delegates: (id) => delegateIds(grantsTable().agents, id, appOwners), switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, appBuild, appContext, idle, memory, sharing, boardApi: moduleBoardApi, signinApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth: createConnectionHealth({ connections, resolver }), connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), repoSnapshot: (module: string, repo: string, ref: string) => codehost.ask(module, "snapshot", { repo, ref }), appToken: codehost.appToken, securityPrs, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), modelReady: () => ({ ...model.status(), provider: model.signin(model.current())?.label ?? model.current() }), modelProvider, modelPicks: (want) => model.setPicks(want), operatorKey: () => secret(OPERATOR_KEY), adminOrigin: () => ({ admin: adminUrl?.origin ?? "", board: urlOf(boardOrigins[0] ?? "")?.origin ?? "" }), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ sawn: (id) => jobs.sawn(id), selfFinished: (id, mark) => jobs.selfFinished(id, mark), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, reopened: (id) => idle.reopened(id), facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
+// The owner's connections from the form: Test, Refresh, and his save or removal as his own record (listed-connections.ts).
+const connectionsApi: ConnectionsApi = {
+  served: () => listed!.served(),
+  list: () => listed!.list(),
+  test: (b) => listed!.test((b ?? {}) as Record<string, unknown>),
+  refresh: (b) => {
+    const name = String((b as { name?: unknown } | undefined)?.name ?? "");
+    // A changed schema (same name) is switched off and the revision bumped once the vendor's list came through: a write filed
+    // under the old one won't run, and the tool dispatches again only when the owner saves it.
+    return listed!.refresh(name, (tools) => listed!.changed(name, tools));
+  },
+  change: async (body, remove) => {
+    const b = (body ?? {}) as Record<string, unknown>;
+    const { account } = await settingsChange.ownerTask(b.task, b.credential);
+    if (!account) throw Object.assign(new Error("a connection change is the owner's own: sign in on the board"), { status: 401 });
+    const args = listed!.prepare(b, remove);
+    const filed = await writes.fileKernel(LISTED_KIND, { args, task: String(b.task), requester: CONNECTION_CHANGE, owner: { account, via: "board" } });
+    const r = await writes.wait(filed.id, 30_000);
+    // No outcome yet: the record still runs and the connection may change, so this is not "not saved" (the board says unknown
+    // for a 5xx); a record that ran and refused says why, and nothing changed.
+    if (!r.outcome) throw Object.assign(new Error(`the ${String(args.name)} change is still running; check it in a moment`), { status: 504 });
+    if (!r.outcome.ok) throw Object.assign(new Error(r.outcome.text), { status: 409 });
+    if (!remove) listed!.confirmed(String(args.name));
+    return { record: filed.id, revision: listed!.def(String(args.name))?.revision ?? 0 };
+  },
+};
+const backplane = createBackplane({ connectionsApi, stateSecrets: (m, n, t) => secretStore.saveState(m, n, t), boardOrigin: () => boardOrigins[0] ?? "", delegates: (id) => delegateIds(grantsTable().agents, id, appOwners), switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, appBuild, appContext, idle, memory, sharing, boardApi: moduleBoardApi, signinApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth: createConnectionHealth({ connections, resolver }), connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), repoSnapshot: (module: string, repo: string, ref: string) => codehost.ask(module, "snapshot", { repo, ref }), appToken: codehost.appToken, securityPrs, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), modelReady: () => ({ ...model.status(), provider: model.signin(model.current())?.label ?? model.current() }), modelProvider, modelPicks: (want) => model.setPicks(want), operatorKey: () => secret(OPERATOR_KEY), adminOrigin: () => ({ admin: adminUrl?.origin ?? "", board: urlOf(boardOrigins[0] ?? "")?.origin ?? "" }), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ sawn: (id) => jobs.sawn(id), selfFinished: (id, mark) => jobs.selfFinished(id, mark), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, reopened: (id) => idle.reopened(id), facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
 // The admin listener's accounts (data/kernel/auth/auth.db) and pages. Accounts not moved yet, or a malformed URL setting: the
 // listener refuses while every other part of the kernel serves.
 const urlOf = (v: string) => { try { return v ? new URL(v) : undefined; } catch { log("ignoring a malformed URL setting", { value: v.slice(0, 100) }); return undefined; } };

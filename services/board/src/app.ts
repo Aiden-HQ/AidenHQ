@@ -63,6 +63,7 @@ import { CLOSED_WINDOW_MS, OPEN, Paperclip, PaperclipError, actingAccount, type 
 import { createMcp, WRITE_TOOLS } from "./mcp.js";
 import { FRAME_CSP, FRAME_TYPE, ViewError, appliedValues, mapKeys, mayPropose, type ViewHost } from "./module-views.js";
 import { createMcpAuth } from "./mcp-auth.js";
+import { KernelRefused, kernelConnections, listedSignIns, type KernelConnections, type SaveBody } from "./listed-connections.js";
 import { accountSession, type BoardSession, type SessionOf } from "./session.js";
 import { createTerminals, isSessionPath, loggedPath, sessionAgent, SessionError, type SessionsKernel } from "./sessions.js";
 import { laneAgents, laneMessages, laneSend, type LaneOptions } from "./lane.js";
@@ -149,6 +150,8 @@ export interface AppOptions {
   google?: GoogleAuth;
   /** The modules' sign-ins through their MCP proxies (board.signins, config.ts): a banner and a Connect each. */
   signIns?: SignIn[];
+  /** The kernel's connection list (listed-connections.ts); default: the kernel at `kernel`. Tests stand one in. */
+  connections?: KernelConnections;
   /** Organisations that run internal apps (organisations.ts): choosing one writes its public client values. */
   organisations?: OrganisationPoint[];
   /** The modules' setup flows (board.setup_flows, setup-flows.ts), with each pair token read from the vault; fetchImpl stands in for fetch to the module's pairing endpoint. */
@@ -363,6 +366,19 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   };
   // Every approval record lives in the kernel (records.ts). A record names its task by id (and its identifier when its filer knew it).
   const records = opts.records ?? kernelRecords(undefined);
+  // Connections the owner added from the form (listed-connections.ts): the kernel keeps them. The listed OAuth ones are sign-ins
+  // beside the compiled board.signins (allSignIns), read live from the kernel and kept five seconds, so a new one connects without a restart.
+  const listed = opts.connections ?? kernelConnections(opts.kernel);
+  const listedAuths = new Map<string, McpAuth>();
+  let liveListed: { at: number; signIns: SignIn[] } = { at: 0, signIns: [] };
+  const allSignIns = (): SignIn[] => [...(opts.signIns ?? []), ...liveListed.signIns];
+  async function liveSignIns(force = false): Promise<void> {
+    if (!opts.kernel || (!force && Date.now() - liveListed.at < 5_000)) return;
+    const taken = new Set((opts.signIns ?? []).map((s) => s.id));
+    const data = await listed.list().catch((e: Error) => { log.warn({ err: e.message.slice(0, 200) }, "couldn't read the listed connections"); return undefined; });
+    // A kernel that doesn't answer keeps the last list: a sign-in in progress isn't lost to one failed read.
+    liveListed = { at: Date.now(), signIns: data ? listedSignIns(data.connections, opts.kernel, taken, listedAuths, log) : liveListed.signIns };
+  }
   /**
    * A sign-in or setup flow for `module` finished: the open tabs refresh, and the kernel clears the module's down state and wakes
    * the tasks waiting on it. A kernel that doesn't answer is logged, not fatal: the next successful tool call clears the state too.
@@ -529,7 +545,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * the page), and handed to the kernel with the owner's sign-in it was made in (the board session of a save, the OAuth bearer
    * of the MCP's change_settings), so the kernel checks it and decides the change as that account.
    */
-  async function fileSettingsChange(changes: (Change | InstallChange)[], onTask?: (task: { id: string; identifier: string }) => void) {
+  /** The owner's sign-in this request is made in: the OAuth bearer of the MCP, or the board session's token. */
+  async function ownerCredential(): Promise<SettingsCredential | undefined> {
     const ctx0 = perRequest.getStore();
     let credential = ctx0?.credential;
     if (!credential && ctx0?.req && opts.accounts) {
@@ -537,6 +554,49 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       if (!board) throw new HttpError(401, "sign in");
       credential = { board };
     }
+    return credential;
+  }
+
+  /** A read or test of the kernel's connection list: its answer, or its own reason as the HTTP error. */
+  async function viaKernel<T>(f: () => Promise<T>): Promise<T> {
+    try {
+      return await f();
+    } catch (e) {
+      if (e instanceof KernelRefused) throw new HttpError(e.status === 0 ? 502 : e.status === 503 ? 503 : e.status >= 500 ? 502 : e.status === 401 || e.status === 403 ? e.status : 422, e.message);
+      throw e;
+    }
+  }
+
+  /**
+   * The owner's save or removal of a listed connection: filed on his own settings task like any settings change (so it has the
+   * same history), handed to the kernel with his sign-in, which decides the record as his account. The task never carries a secret.
+   */
+  async function fileConnection<T>(what: string, name: string, send: (task: string, credential: SettingsCredential | undefined) => Promise<T>): Promise<T & { identifier: string; task: string }> {
+    const credential = await ownerCredential();
+    const ctx = await context();
+    const label = await labelNamed(ctx, SETTINGS_LABEL, "#7048e8");
+    const issue = await pc.createIssue({ title: `${what} the ${name} connection`, description: `The owner's own change on the board: ${what.toLowerCase()} the connection ${name}. The kernel keeps its record.`, status: "todo", priority: "medium", assigneeUserId: ctx.me, labelIds: [label.id] });
+    try {
+      const done = await send(issue.id, credential);
+      await pc.updateIssue(issue.id, { status: "done" }).catch(() => {});
+      log.info({ issue: issue.identifier, connection: name }, "connection change filed");
+      return { ...done, identifier: issue.identifier, task: issue.id };
+    } catch (e) {
+      const status = e instanceof KernelRefused ? e.status : 0;
+      const why = String((e as Error).message).slice(0, 300);
+      // 0 or 5xx: the kernel may have written it, so the task stays open to show whatever it did.
+      if (status === 0 || status >= 500) {
+        await pc.addComment(issue.id, `**Outcome unknown:** ${why}. The kernel may still have recorded this change.`).catch(() => {});
+        throw new HttpError(502, `couldn't tell whether the change was saved (${issue.identifier}): ${why}`);
+      }
+      await pc.addComment(issue.id, `**Not saved:** ${why}`).catch(() => {});
+      await pc.updateIssue(issue.id, { status: "cancelled" }).catch(() => {});
+      throw new HttpError(status === 409 ? 409 : status === 401 || status === 403 ? status : 422, status === 409 ? "this connection changed elsewhere; reload it and save again" : why);
+    }
+  }
+
+  async function fileSettingsChange(changes: (Change | InstallChange)[], onTask?: (task: { id: string; identifier: string }) => void) {
+    const credential = await ownerCredential();
     // A share is the owner's save on the board alone (its preview is a board page), one per task.
     const sharing = changes.find((c) => c.kind === "share");
     if (sharing && (changes.length > 1 || !credential || !("board" in credential))) throw new HttpError(400, "a share is saved on its own, from the module's page on the board");
@@ -1782,7 +1842,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const signIns = await signInStates().catch(() => undefined);
     const flowed = (module: string) => (opts.setupFlows?.flows ?? []).some((f) => f.module === module);
     // A sign-in's id is its module's name (compile): its live state, "none" for one that needs no sign-in.
-    const signedIn = (module: string) => { const x = (opts.signIns ?? []).find((i) => i.id === module); if (!x) return true; return ["ok", "none"].includes(signIns?.find((i) => i.id === module)?.status?.state ?? ""); };
+    const signedIn = (module: string) => { const x = allSignIns().find((i) => i.id === module); if (!x) return true; return ["ok", "none"].includes(signIns?.find((i) => i.id === module)?.status?.state ?? ""); };
     return (module) => Boolean(catalog.find((m) => m.name === module && m.enabled)) && (!flowed(module) || (flows !== undefined && flows.filter((f) => f.module === module).every((f) => f.done))) && signedIn(module);
   }
   const settingsFiles = () => ({ compiled: process.env.BOARD_PAPERCLIP_CONFIG ?? "/config/paperclip.yaml", catalog: process.env.BOARD_MODULES_FILE ?? "/config/modules.json", grants: process.env.AIDENHQ_GRANTS_FILE });
@@ -1917,7 +1977,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * Each module sign-in's state (McpAuth caches it for a minute; `fresh` asks again), undefined where the proxy can't be asked,
    * and whether its Connect offers a choice of scopes.
    */
-  const signInStates = (fresh = false) => Promise.all((opts.signIns ?? []).map(async (x) => {
+  const signInStates = (fresh = false) => Promise.all(allSignIns().map(async (x) => {
     const status = await x.auth.status(fresh ? 0 : undefined);
     return { ...x, status: status?.lines ? { ...status, lines: undismissed(x.id, status.lines) } : status, offer: await x.auth.offers() };
   }));
@@ -1930,7 +1990,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})$/,
       handle: async (m, _b, u, req) => {
         const id = m[1]!;
-        const s = (opts.signIns ?? []).find((x) => x.id === id);
+        const s = allSignIns().find((x) => x.id === id);
         if (!s) throw new HttpError(404, "no such sign-in");
         // The account being reconnected, or the app a new one signs in with: its own offer and what it holds.
         const target = (key: string) => {
@@ -1982,7 +2042,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       method: "POST",
       path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/check$/,
       handle: async (m) => {
-        const s = (opts.signIns ?? []).find((x) => x.id === m[1]);
+        const s = allSignIns().find((x) => x.id === m[1]);
         if (!s) throw new HttpError(404, "no such sign-in");
         const r = await s.auth.check();
         store.events.emit("connections");
@@ -2025,7 +2085,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       method: "POST",
       path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/dismiss$/,
       handle: async (m, body) => {
-        const s = (opts.signIns ?? []).find((x) => x.id === m[1]);
+        const s = allSignIns().find((x) => x.id === m[1]);
         if (!s) throw new HttpError(404, "no such sign-in");
         const { key } = parse(z.object({ key: z.string().regex(/^[\w.:/-]{1,120}$/) }).strict(), body);
         store.setMeta(`dismissed:${s.id}:${key}`, new Date().toISOString());
@@ -2038,7 +2098,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       method: "POST",
       path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/finish$/,
       handle: async (m, body) => {
-        const s = (opts.signIns ?? []).find((x) => x.id === m[1] && x.redirect !== "https");
+        const s = allSignIns().find((x) => x.id === m[1] && x.redirect !== "https");
         if (!s) throw new HttpError(404, "no such sign-in");
         // Which account or app this paste is for: its own client proved it takes loopback, so only that client's memory changes.
         const { url: pasted, ...which } = parse(z.object({ url: z.string().max(8000), account: z.string().regex(/^[\w.-]{1,100}$/).optional(), client_id: z.string().regex(/^[\w.-]{1,100}$/).optional() }).strict(), body);
@@ -2746,6 +2806,49 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // Settings (web/src/Settings.tsx): the compiled config, read-only, with what the board can see live. Edits go through git.
     { method: "GET", path: /^\/api\/settings$/, handle: async () => settingsData() },
     { method: "GET", path: /^\/api\/settings\/connections$/, handle: async (_m, _b, url) => connectionsData(url.searchParams.has("fresh")) },
+    // Connections added from the form (listed-connections.ts), all forwarded to the kernel's /v1/connections/* with the board's key.
+    // The signed-in admin only, like every route here; a save or removal also carries his own sign-in (fileConnection).
+    {
+      method: "GET",
+      path: /^\/api\/connections$/,
+      handle: async () => {
+        const data = await viaKernel(() => listed.list());
+        await liveSignIns(true);
+        const signIns = Object.fromEntries(await Promise.all(data.connections.filter((c) => c.origin === "form" && c.auth.mode === "oauth").map(async (c) => {
+          const auth = allSignIns().find((x) => x.id === c.name)?.auth;
+          const st = await auth?.status(0);
+          // Its scopes on offer: Reconnect opens the picker rather than signing straight in, as a module's does.
+          return [c.name, st ? { state: st.state, configured: st.configured, since: st.since, offer: (await auth!.offers()) || undefined, ...(st.detail ? { detail: st.detail } : {}) } : null] as const;
+        })));
+        return { ...data, signIns };
+      },
+    },
+    { method: "POST", path: /^\/api\/connections\/test$/, handle: async (_m, body) => viaKernel(() => listed.test(parse(TestSchema, body))) },
+    { method: "POST", path: /^\/api\/connections\/refresh$/, handle: async (_m, body) => viaKernel(() => listed.refresh(parse(z.object({ name: RouteName }).strict(), body).name)) },
+    {
+      method: "POST",
+      path: /^\/api\/connections\/save$/,
+      maxBody: 400_000,
+      handle: async (_m, body) => {
+        const b = parse(SaveSchema, body) as SaveBody;
+        const r = await fileConnection("Save", b.name, (task, credential) => listed.save({ ...b, task, credential }));
+        await liveSignIns(true);
+        store.events.emit("connections");
+        return r;
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/api\/connections\/remove$/,
+      handle: async (_m, body) => {
+        const b = parse(z.object({ name: ConnName, revision: z.number().int() }).strict(), body);
+        const r = await fileConnection("Remove", b.name, (task, credential) => listed.remove({ ...b, task, credential }));
+        listedAuths.delete(b.name);
+        await liveSignIns(true);
+        store.events.emit("connections");
+        return r;
+      },
+    },
     {
       // A typed settings change (docs/design/settings-changes.md): checked here, filed as the owner's own task with no
       // assignee, and handed to the kernel (POST /v1/settings/change), which checks it again, has the instance repo's code
@@ -3188,12 +3291,12 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // "none": the connection needs no sign-in (Grafana with grafana_source: local), so its flow is done.
     onSetupChange: () => store.events.emit("setup"),
     signedIn: async (id) => ["ok", "none"].includes((await signInStates()).find((x) => x.id === id)?.status?.state ?? ""),
-    scopeChoice: async (id) => Boolean(await (opts.signIns ?? []).find((x) => x.id === id)?.auth.offers()),
-    signInMode: (id) => (opts.signIns ?? []).find((x) => x.id === id)?.mode ?? "redirect",
+    scopeChoice: async (id) => Boolean(await allSignIns().find((x) => x.id === id)?.auth.offers()),
+    signInMode: (id) => allSignIns().find((x) => x.id === id)?.mode ?? "redirect",
     connected: connectionSignedIn,
     boardUrl: (host) => httpsBoard?.origin ?? `http://${host}`,
     redirectUrl: async (signin, host) => {
-      const s = (opts.signIns ?? []).find((x) => x.id === signin);
+      const s = allSignIns().find((x) => x.id === signin);
       if (!s) return undefined;
       const status = await s.auth.status();
       const route = await routeOf(s, host, false, {}, status);
@@ -3273,7 +3376,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       handle: async (m, body, who) => {
         // A ready admin, as for the setup flows' saves; the kernel then lets only the owner write.
         if (!who.ready || who.account.role !== "admin") throw new HttpError(403, "totp");
-        const s = (opts.signIns ?? []).find((x) => x.id === m[1]);
+        const s = allSignIns().find((x) => x.id === m[1]);
         const { secret, value } = parse(z.object({ secret: z.string().max(64), value: z.string().min(1).max(1000) }).strict(), body);
         if (!s?.fields.some((f) => f.secret === secret)) throw new HttpError(400, "not one of this sign-in's values");
         return opts.accounts!.call("save_secret", who, { module: s.id, secret, value });
@@ -3440,14 +3543,14 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const s = opts.session ? await opts.session(req) : accountSession(await opts.accounts!.sessionOf(req));
     return s?.role === "admin";
   };
-  const isConnect = (path: string) => path === "/google/connect" || /^\/connect\/[a-z0-9-]{1,63}$/.test(path) || (opts.signIns ?? []).some((s) => s.connect === path);
+  const isConnect = (path: string) => path === "/google/connect" || /^\/connect\/[a-z0-9-]{1,63}$/.test(path) || allSignIns().some((s) => s.connect === path);
   /**
    * The one link the kernel gives the owner for a module (kernel connection-state.ts): to its sign-in's Connect, else its setup
    * flow's own connect path, else its setup page. Those handlers word what can't work from this address (an https-only vendor
    * on a plain-http board, a loopback flow away from the tunnel), so the link is the same in every exposure mode.
    */
   function connectLink(res: ServerResponse, module: string) {
-    const to = (opts.signIns ?? []).find((s) => s.id === module)?.connect
+    const to = allSignIns().find((s) => s.id === module)?.connect
       ?? opts.setupFlows?.flows.find((f) => f.module === module && f.connect_url)?.connect_url
       ?? `/#/setup/${module}`;
     res.writeHead(302, { ...SECURITY_HEADERS, location: to, "cache-control": "no-store" }).end();
@@ -3455,7 +3558,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   /** A connect path's connection (a setup flow's connect_url): signed in, or undefined when the board serves no such path. */
   async function connectionSignedIn(path: string): Promise<boolean | undefined> {
     if (path === "/google/connect") return opts.google ? !!(await opts.google.status())?.accounts.some((a) => a.state === "ok") : undefined;
-    const s = (opts.signIns ?? []).find((x) => x.connect === path);
+    const s = allSignIns().find((x) => x.connect === path);
     return s ? (await s.auth.status())?.state === "ok" : undefined;
   }
 
@@ -3510,7 +3613,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * redirect it is given (or the owner's hand-made client lists it: the setup flow shows it). A vendor may permit only the
    * bare /callback shape.
    */
-  const signInFor = (path: string) => (opts.signIns ?? []).find((s) => s.connect === path || s.callback === path);
+  const signInFor = (path: string) => allSignIns().find((s) => s.connect === path || s.callback === path);
   /** The setup flow (board.setup_flows) whose sign-in this is: Connect starts there while its secrets are missing. */
   const flowOf = (s: SignIn) => opts.setupFlows?.flows.find((f) => f.signin === s.id);
   /** The connection's dialog on Settings, Connections: its Connect asks for values, offers scopes, or says what failed. */
@@ -3768,6 +3871,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       return;
     }
     try {
+      // The listed connections' sign-ins are read live (kept five seconds) before a path that may be theirs is routed.
+      if (url.pathname.startsWith("/connections/") || url.pathname.startsWith("/api/sign-ins/") || url.pathname === "/api/settings/connections") await liveSignIns();
       if (terminals && isSessionPath(url.pathname)) await terminals.http(req, res, url);
       else if (url.pathname.startsWith("/api/")) await handleApi(req, res, url);
       // The kernel's handoff (kernel-auth.ts): the board's own session, on its own origin.
@@ -3835,9 +3940,31 @@ function bearerMatches(header: string | undefined, token: string): boolean {
   return given.length === want.length && timingSafeEqual(given, want);
 }
 
+const ConnName = z.string().regex(/^[a-z][a-z0-9]{1,30}$/, "a name is 2 to 31 lower-case letters and digits, starting with a letter");
+/** The kernel's guide limit (parseDef): over it the docs are not dropped, the save is refused, so the form states the same limit. */
+export const GUIDE_MAX = 20_000;
+/** A connection the connector serves: a form's name, or a compiled one's (a local module's `upstream:` may use `_`, or start with a digit). */
+const RouteName = z.string().regex(/^[a-z0-9_][a-z0-9_-]{0,62}$/, "that isn't a connection name");
+const DraftAuthSchema = z.object({ mode: z.enum(["oauth", "header", "none"]), header: z.string().regex(/^[A-Za-z0-9-]{1,100}$/).optional(), value: z.string().max(8000).optional(), client_id: z.string().max(500).optional(), client_secret: z.string().max(2000).optional() }).strict();
+const ConnUrl = z.string().max(2000).refine((u) => { try { return /^https?:$/.test(new URL(u).protocol); } catch { return false; } }, "that isn't a web address");
+const TestSchema = z.object({ name: ConnName, kind: z.enum(["mcp", "http"]), url: ConnUrl, auth: DraftAuthSchema, test_path: z.string().max(500).optional() }).strict();
+const ClassSchema = z.enum(["read", "write", "destructive"]);
+const SaveSchema = z.object({
+  name: ConnName,
+  label: z.string().max(80).optional(),
+  kind: z.enum(["mcp", "http"]),
+  url: ConnUrl,
+  auth: DraftAuthSchema,
+  tools: z.array(z.object({ name: z.string().max(200), class: ClassSchema, on: z.boolean() }).strict()).max(1000),
+  guide: z.string().max(GUIDE_MAX).optional(),
+  review_all: z.boolean().optional(),
+  grants: z.record(z.string().max(100), z.object({ access: z.enum(["read", "write"]), destructive: z.array(z.string().max(200)).max(1000).optional() }).strict()),
+  revision: z.number().int().optional(),
+}).strict();
+
 function parse<T extends z.ZodType>(schema: T, body: unknown): z.infer<T> {
   const r = schema.safeParse(body);
-  if (!r.success) throw new BadRequest(r.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; "));
+  if (!r.success) throw new BadRequest(r.error.issues.map((i) => (i.path.join(".") === "guide" && i.code === "too_big" ? `guide: the pasted docs are over ${GUIDE_MAX.toLocaleString("en-US")} characters; shorten them` : `${i.path.join(".") || "body"}: ${i.message}`)).join("; "));
   return r.data;
 }
 

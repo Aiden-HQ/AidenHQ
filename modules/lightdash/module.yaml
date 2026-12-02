@@ -2,6 +2,7 @@ name: lightdash
 description: "Lightdash's semantic layer through its hosted MCP server, passed through as the owner: projects, explores, governed metrics, saved charts and dashboards, and SQL."
 requires:
   - board
+  - connections
 # Lightdash's own OAuth (dynamic client registration): the scopes picked at sign-in (read, write, mcp:read, mcp:write) are what Lightdash enforces.
 contributes:
   board.signins:

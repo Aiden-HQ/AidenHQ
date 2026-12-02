@@ -112,7 +112,7 @@ const VALID = new Map<string, Valid>(Object.entries({
   action: oneOf("push", "pr", "merge", "apply", "create_repo", "deploy_app", "app_run", ...UPDATES),
   holder: agentish, agent: agentish, assignee: agentish, by: agentish, requestedBy: agentish, decidedBy: agentish, owner: agentish, key: agentish, waits_on: agentish,
   module: (s, c) => Boolean(c.known?.has(s)), signin: (s, c) => Boolean(c.known?.has(s)), connection: (s, c) => Boolean(c.known?.has(s)),
-  link, connect_link: link,
+  link, connect_link: link, add_connection: link,
   ...Object.fromEntries(["wait_since", "scheduled_for", "lastChangeAt", "createdAt", "updatedAt", "activityAt", "decidedAt", "at", "since", "lastUsed", "expires", "nextRunAt", "nextRun", "deployed_at", "deployedAt", "lastRunAt", "checkedAt", "lastOkAt", "startedAt", "finishedAt", "opened_at"].map((k) => [k, time])),
 }));
 /** One line of data: the server instructions say once what the marker means; the closing marker inside the text is neutralised. */
@@ -544,9 +544,9 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "connect",
-      "How to connect a service: each module setup flow and each module sign-in (or just those of one `module`), its state, the board link that does it and, for a connected one, a live check. The owner opens the link in a browser; secrets and vendor sign-ins never pass through a tool.",
+      "How to connect a service: each module setup flow and each module sign-in (or just those of one `module`), its state, the board link that does it and, for a connected one, a live check. The owner opens the link in a browser; secrets and vendor sign-ins never pass through a tool. `add_connection` is the board link for a system no module covers (a remote MCP server or a web API); it takes prefill values `name`, `kind` (mcp or http), `url`, `header` and `guide` as query parameters, never a secret.",
       { module: z.string().regex(/^[a-z0-9-]{1,60}$/).optional() },
-      { flows: rows },
+      { flows: rows, add_connection: z.string() },
       "read",
       async (a) => {
         const [setup, conns] = await Promise.all([d.setupStates(a.module), call("GET", "/api/settings/connections").catch(() => ({ connections: [] }))]);
@@ -558,7 +558,7 @@ export function createMcp(d: McpDeps) {
         const bare = ((conns.connections ?? []) as any[]).filter((c) => c.signIn && !covered.has(c.name) && (!a.module || c.module === a.module));
         const signins = await Promise.all(bare.map((c) => signinState(call, ctx.origin, c.module, c.name)));
         const rowsOut = [...flows, ...signins];
-        return out(rowsOut.length ? `${rowsOut.length} to connect.` : "No setup flow or sign-in for that.", { flows: rowsOut });
+        return out(rowsOut.length ? `${rowsOut.length} to connect.` : "No setup flow or sign-in for that.", { flows: rowsOut, add_connection: `${ctx.origin}/#/settings/connections/add` });
       },
     );
 

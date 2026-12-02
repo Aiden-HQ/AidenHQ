@@ -56,10 +56,9 @@ for c in $containers; do
 {{json .HostConfig.CapDrop}}
 {{index .Config.Labels "com.docker.compose.service"}}
 {{.HostConfig.NetworkMode}}
-{{range .Mounts}}{{.Source}}|{{.Destination}}|{{.RW}};{{end}}
-{{index .Config.Labels "aidenhq.upstream"}}' 2>/dev/null)" || { echo "  skip  $c: exited during the check"; continue; }
+{{range .Mounts}}{{.Source}}|{{.Destination}}|{{.RW}};{{end}}' 2>/dev/null)" || { echo "  skip  $c: exited during the check"; continue; }
   field() { printf '%s\n' "$info" | sed -n "$1p"; }
-  mounts="$(field 6)"; service="$(field 4)"; upstream="$(field 7)"
+  mounts="$(field 6)"; service="$(field 4)"
   # apps-mcp alone holds the Docker socket (matched by compose service, never by name); any other container with it fails.
   if [ "$service" = "apps-mcp" ]; then
     pass "$c: Docker socket allowed (apps-mcp builds and runs the apps)"
@@ -80,12 +79,11 @@ for c in $containers; do
   else
     [ "$(field 5)" != "host" ] && pass "$c: not host networking" || fail "$c uses host networking"
   fi
-  # An upstream connection's service: nothing published, the jobs' read split, only its secrets and its module's vault dir mounted.
-  if [ -n "$upstream" ]; then
-    [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "$upstream-mcp: no published ports" || fail "$upstream-mcp publishes ports"
-    read_split "$upstream" "$(cip "$c"):8080"
+  # The one connector (module connections): nothing published, only its own state dir and its secrets mounted.
+  if [ "$service" = "connections-connector" ]; then
+    [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "connector: no published ports" || fail "the connector publishes ports"
     [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
-      && pass "$upstream-mcp: only its own token directory and secrets mounted" || fail "$upstream-mcp has unexpected mounts: $mounts"
+      && pass "connector: only its own state directory and secrets mounted" || fail "the connector has unexpected mounts: $mounts"
   fi
   case "$c" in
     *paperclip*)
@@ -444,7 +442,7 @@ vendor_tags="$(node --input-type=module -e '
         if (s.env?.MCP_READ_TOKEN_FILE && s.env?.READ_TOOLS !== c.tools.read.join(",")) bad.push(`${k}: READ_TOOLS is not its read tags`);
       }
     }
-    // A connection declared as an `upstream` runs the remote-mcp image (compile writes its READ_TOOLS from the read tags).
+    // A connection declared as an `upstream` is served by the connector (its tags decide what the kernel grants).
     for (const [k, c] of Object.entries(def.connections ?? {})) if (c.upstream) tags(k, c);
   }
   for (const k of ["clickhouse", "glean", "grafana", "jira", "lightdash", "primer", "slack", "hubspot", "github", "github_official"]) if (!seen.includes(k)) bad.push(`vendor connection ${k} was not checked`);

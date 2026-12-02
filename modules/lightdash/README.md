@@ -3,8 +3,8 @@
 ## What it does
 
 Lets agents answer metric questions from your Lightdash semantic layer: Lightdash's hosted MCP server passed through as
-you, with its projects, explores, governed metrics, saved charts and dashboards. It is declared in YAML alone: the product's
-remote MCP service runs it.
+you, with its projects, explores, governed metrics, saved charts and dashboards. It is declared in YAML alone: the connector
+(`modules/connections`) serves it.
 
 ## Connect
 

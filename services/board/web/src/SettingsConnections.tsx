@@ -10,6 +10,9 @@ import { SetupButton, useFlows } from "./SetupButton";
 import { SignInAccounts } from "./SignInAccounts";
 import { SignInLines, linesNeeding } from "./SignInLines";
 import { Banner, Button, Dialog, LinkButton, Section, StatusDot, Tile, TileGrid, type StatusTone } from "./ui";
+import { AddConnection } from "./AddConnection";
+import type { AgentChoice, ListedConnection } from "../../src/listed-connections";
+import { ListedDialog, ListedSection, useListed } from "./ListedConnections";
 import { clockOpts } from "./util";
 
 type Can = { signIn: boolean };
@@ -22,14 +25,31 @@ const asked = () => new URLSearchParams(location.hash.split("?")[1] ?? "");
 /** A failed sign-in's step to redo (`redo=<step>&redolink=<url>`). */
 const redoOf = (q: URLSearchParams): Redo | null => (q.get("redo") && q.get("redolink") ? { step: q.get("redo")!, link: q.get("redolink")! } : null);
 
-export function ConnectionsPage({ conns, can, refresh, onRefresh }: { conns: ConnectionsData | null; can: Can; refresh: boolean; onRefresh: () => void }) {
+export function ConnectionsPage({ conns, can, refresh, onRefresh, add, onSignIn }: { conns: ConnectionsData | null; can: Can; refresh: boolean; onRefresh: () => void; add?: boolean; onSignIn: () => void }) {
   const [q, setQ] = useState(asked);
+  const [listed, reloadListed] = useListed();
+  // The address's query is read again when the address moves (Add connection saves back to this page with `open` or `saved`).
+  useEffect(() => {
+    const on = () => setQ(asked());
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+  const [opened, setOpened] = useState<string | null>(null);
+  // `open=<name>` (just saved) and `connect=<name>` (a sign-in that failed) open that added connection's dialog.
+  const openWanted = q.get("open") ?? (listed?.connections.some((c) => c.origin === "form" && c.name === q.get("connect")) ? q.get("connect") : null);
+  useEffect(() => {
+    if (openWanted) setOpened(openWanted);
+  }, [openWanted]);
   const done = q.get("connected");
   // The tab the board opened for the sign-in closes itself; the one that pressed Connect has turned Connected meanwhile.
   useEffect(() => {
     if (done) window.close();
   }, [done]);
   const clear = () => (history.replaceState(null, "", "#/settings/connections"), setQ(new URLSearchParams()));
+  if (add) {
+    const back = (name?: string, signIn?: boolean) => { location.hash = `#/settings/connections${name ? `?${signIn ? "open" : "saved"}=${name}` : ""}`; };
+    return <AddConnection key={location.hash} prefill={asked()} onDone={(name, signIn) => { reloadListed(); onRefresh(); back(name, signIn); }} onCancel={() => back()} onSignIn={onSignIn} />;
+  }
   if (!conns) return <Page title="Connections" sub="Loading…"><RowsSkeleton /></Page>;
   const rows = conns.connections.map((r) => ({ r, v: connectionStatus(r, can) })).sort((a, b) => NEEDS.indexOf(a.v.status) - NEEDS.indexOf(b.v.status) || displayName(a.r.name).localeCompare(displayName(b.r.name)));
   const needs = rows.filter((x) => NEEDS.includes(x.v.status));
@@ -42,7 +62,7 @@ export function ConnectionsPage({ conns, can, refresh, onRefresh }: { conns: Con
   const tiles = (list: typeof rows) => (
     <TileGrid>
       {list.map(({ r, v }) => (
-        <ConnectionTile key={r.name} r={r} v={v} can={can} connect={target === r.name ? { error: q.get("error"), account: q.get("account"), clientId: q.get("client_id"), redo: redoOf(q) } : undefined} onAsked={clear} onRefresh={onRefresh} />
+        <ConnectionTile key={r.name} r={r} v={v} can={can} shipped={listed?.connections.find((c) => c.origin === "module" && c.name === r.name)} agents={listed?.agents ?? []} connect={target === r.name ? { error: q.get("error"), account: q.get("account"), clientId: q.get("client_id"), redo: redoOf(q) } : undefined} onAsked={clear} onRefresh={onRefresh} />
       ))}
     </TileGrid>
   );
@@ -51,11 +71,15 @@ export function ConnectionsPage({ conns, can, refresh, onRefresh }: { conns: Con
       title="Connections"
       sub={`${ok.length} connected${needs.length ? `, ${needs.length} need${needs.length === 1 ? "s" : ""} you` : ""}. Each system is connected once, and agents get only the tools they're granted.`}
       tools={
-        <Button onClick={onRefresh} disabled={refresh}>
-          {refresh ? "Checking…" : "Check again"}
-        </Button>
+        <>
+          <Button onClick={onRefresh} disabled={refresh}>
+            {refresh ? "Checking…" : "Check again"}
+          </Button>
+          <LinkButton variant="primary" href="#/settings/connections/add">Add connection</LinkButton>
+        </>
       }
     >
+      {q.get("saved") && <Banner action={<Button size="sm" onClick={clear}>Dismiss</Button>}>{displayName(q.get("saved")!)} is saved. Agents get its tools on their next job.</Banner>}
       {done && <Banner>{displayName(done)} is connected. You can close this tab.</Banner>}
       {/* A failed sign-in of a connection without a tile here (Google's): its reason, and the way on. */}
       {q.get("error") && !conns.connections.some((r) => r.name === q.get("connect")) && (
@@ -64,6 +88,7 @@ export function ConnectionsPage({ conns, can, refresh, onRefresh }: { conns: Con
         </Banner>
       )}
       <OrganisationPicker compact onApplied={onRefresh} />
+      {listed && <ListedSection data={listed} can={can} open={opened} onOpen={(n) => (setOpened(n), q.get("open") && clear())} onChanged={() => { reloadListed(); onRefresh(); }} />}
       {needs.length > 0 && <Section title="Needs you" count={needs.length}>{tiles(needs)}</Section>}
       {idle.length > 0 && <Section title="Not connected yet" count={idle.length} hint="Optional: connect one when you want agents to use it.">{tiles(idle)}</Section>}
       {ok.length > 0 && <Section title="Connected" count={ok.length}>{tiles(ok)}</Section>}
@@ -85,8 +110,9 @@ export function ConnectionsPage({ conns, can, refresh, onRefresh }: { conns: Con
 }
 
 /** One connection: a tile with its state and its one action (Connect, Reconnect, Set up); everything else in its dialog. */
-function ConnectionTile({ r, v, can, connect: asked, onAsked, onRefresh }: { r: ConnectionRow; v: Verdict; can: Can; connect?: { error: string | null; account?: string | null; clientId?: string | null; redo?: Redo | null }; onAsked: () => void; onRefresh: () => void }) {
+function ConnectionTile({ r, v, can, shipped, agents, connect: asked, onAsked, onRefresh }: { r: ConnectionRow; v: Verdict; can: Can; shipped?: ListedConnection; agents: AgentChoice[]; connect?: { error: string | null; account?: string | null; clientId?: string | null; redo?: Redo | null }; onAsked: () => void; onRefresh: () => void }) {
   const [open, setOpen] = useState(false);
+  const [seeTools, setSeeTools] = useState(false);
   // A module's optional second setup path (a bot, its own app) is the connection's "Advanced" link, not a choice at first connect.
   const advanced = useFlows()?.find((f) => f.module === r.module)?.advanced;
   const c = { id: r.signIn?.id ?? r.name, label: displayName(r.name), signIn: r.signIn };
@@ -132,6 +158,7 @@ function ConnectionTile({ r, v, can, connect: asked, onAsked, onRefresh }: { r: 
         {v.reason}
       </Tile>
       {asked && (r.google ? <GoogleConnect account={asked.account} error={asked.error} redo={asked.redo} onClose={onAsked} /> : <ConnectDialog c={{ ...c, params: { ...(asked.account ? { account: asked.account } : {}), ...(asked.clientId ? { client_id: asked.clientId } : {}) } }} error={asked.error} onClose={onAsked} />)}
+      {seeTools && shipped && <ListedDialog c={shipped} agents={agents} signIn={undefined} can={can} onClose={() => setSeeTools(false)} onChanged={onRefresh} />}
       {/* A sign-in that lists its accounts acts on each one in its row: no footer action that leaves the account unsaid. */}
       <Dialog open={open} onClose={() => setOpen(false)} title={displayName(r.name)} wide actions={r.signIn?.accounts?.length ? undefined : connect ?? again}>
         <div className="st-conn">
@@ -146,6 +173,7 @@ function ConnectionTile({ r, v, can, connect: asked, onAsked, onRefresh }: { r: 
           {r.google?.accounts.some((a) => a.state === "ok") && <TestSignIn id={r.name} google />}
           {!connect && r.setup && v.status === "not_configured" && <p className="st-hint">{r.setup}</p>}
           <Facts r={r} />
+          {shipped && <div><Button size="sm" onClick={() => setSeeTools(true)}>See its tools</Button></div>}
           {r.google && <GoogleAccounts g={r.google} />}
           {advanced && (
             <p className="st-hint">

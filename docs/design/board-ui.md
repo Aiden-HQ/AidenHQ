@@ -53,6 +53,8 @@ and type, grids that add columns, never a narrow column in the middle of a big s
   browser's own choice in localStorage (`ui/theme.ts`, applied before paint by `public/theme.js`), never a saved change; the
   palette offers the same switch. A module's own settings are never
   here: they are edited on its feature page or its Settings tab, which uses the same card.
+  Connections also has the **Add connection** screen (`#/settings/connections/add`; prefill query `name`, `kind`, `url`, `header`, `guide`, never a
+  secret) and an **Added by you** tile group: docs/design/connections-simple.md "Add connection".
 
 A new board page: add its view to `NavView`/`ITEMS` in `Shell.tsx` and to a section in `SECTIONS` (an existing one
 unless it is daily work), its route in `App.tsx` (`parseRoute`, `viewOf`), and a `VIEW_CHUNKS` entry in `queries.ts` so

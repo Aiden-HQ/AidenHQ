@@ -7,6 +7,8 @@
 import { timingSafeEqual } from "node:crypto";
 import { verifyToken } from "./gateway/token.ts";
 
+/** A connection the connections module's connector serves (an owner-listed one, or a shipped `upstream:` definition): its writes never fail open. */
+export const connectorServed = (c: Connection | undefined) => Boolean(c && (c.remote || c.revision !== undefined));
 export type Grant = { key?: string; roles?: string[]; tools?: Record<string, string[]>; jobcaps?: string[]; [k: string]: unknown };
 export type Connection = { url: string; auth_secret: string; module: string; returns: "trusted" | "untrusted"; tools: { read: string[]; write: string[]; destructive: string[]; named?: string[]; unreviewed?: string[]; owner?: string[];
     /** A sending tool's message-text argument, by tool: an agent's call is signed there (signature.ts). */
@@ -16,7 +18,11 @@ export type Connection = { url: string; auth_secret: string; module: string; ret
   /** The module's health probes (module.yaml `health_probes`): name -> one read tool with fixed arguments (health.ts). */
   health_probes?: Record<string, { tool: string; args?: Record<string, unknown> }>;
   /** Its module's Fleet page views (module.yaml board.pages): view -> the tools it may call, as the owner (views.ts). */
-  views?: Record<string, string[]> };
+  views?: Record<string, string[]>;
+  /** A shipped definition the connector serves (compile's `upstream:`): what GET /v1/connections/served hands it. */
+  remote?: Record<string, unknown>;
+  /** A listed connection's revision (listed-connections.ts): bumped by every owner change, bound into each write's record. */
+  revision?: number };
 /** A read a job may hold on a connection (config/jobcaps.json): its tools. */
 export type Jobcap = { connection: string; tools: string[] };
 export type Identity = {

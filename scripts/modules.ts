@@ -19,7 +19,7 @@ import { generateCompose, ownEndpoint, ownSecrets, subnetFor, type LocalBuild } 
 import { builderOf } from "../services/computer/builder.ts";
 import { capabilityProblems, conflictProblems, danglingBindings } from "./compiler/bindings.ts";
 import { checkCapabilities } from "./compiler/capabilities.ts";
-import { expandUpstreams } from "./compiler/upstream.ts";
+import { CONNECTOR_MODULE, CONNECTOR_SERVICE, expandUpstreams } from "./compiler/upstream.ts";
 import { current, MANIFEST_KEYS, moduleName } from "./compiler/authority.ts";
 import type { Fetch } from "./compiler/sources.ts";
 import { browseMarketplaces, checkout, forkBase, forksOf, hostFetch, marketplaceEntries, marketplacesOf, OFFICIAL, onFork, pinsOf, remoteModules, THIRD_PARTY, withLibrary } from "./compiler/sources.ts";
@@ -314,7 +314,7 @@ export function providerEntries(name: string, def: Obj, root: string, productDir
 }
 
 const JOBCAP_FIELDS = ["id", "connection", "tools", "prompt", "tool_timeout_s", "read_url", "read_secret"];
-/** A module's `jobcaps:` (spec §3.1): what a runner job may read of a connection via kernel /c/<connection>/mcp (kernel/src/proxy.ts). `read_url`/`read_secret` bridge to a module service's MCP endpoint (the kernel resolves the container address and forwards the vault file as bearer). Returns config/jobcaps.json by id. */
+/** A module's `jobcaps:` (spec §3.1): what a runner job may read of a connection via kernel /c/<connection>/mcp (kernel/src/proxy.ts). `read_url`/`read_secret` (optional, never on a connector-served connection) bridge to a module service's MCP endpoint (the kernel resolves the container address and forwards the vault file as bearer). Returns config/jobcaps.json by id. */
 export function jobcapEntries(name: string, def: Obj) {
   const out: Obj = {};
   for (const j of def.jobcaps ?? []) {
@@ -326,10 +326,14 @@ export function jobcapEntries(name: string, def: Obj) {
     if (!Array.isArray(tools) || !tools.length || tools.some((t) => typeof t !== "string" || !t)) fail(`${where}: tools must list its tools (or be read)`);
     const writes = writeTools(def.connections?.[j.connection]).filter((t) => tools.includes(t));
     if (writes.length) fail(`${where}: a jobcap reads only; ${writes.join(", ")} ${writes.length === 1 ? "is a write" : "are writes"}`);
-    ownEndpoint(name, def, j.read_url, `jobcaps.${j.id}.read_url`);
-    if (!/^[a-z0-9_]+_mcp(_read)?_token$/.test(j.read_secret ?? "")) fail(`${where}: read_secret must name a <service>_mcp_token or <service>_mcp_read_token`);
+    // A connector-served connection has no read endpoint: the jobcap only grants its reads through the kernel.
+    if ((j.read_url == null) !== (j.read_secret == null)) fail(`${where}: read_url and read_secret go together`);
+    if (j.read_url != null) {
+      ownEndpoint(name, def, j.read_url, `jobcaps.${j.id}.read_url`);
+      if (!/^[a-z0-9_]+_mcp(_read)?_token$/.test(j.read_secret)) fail(`${where}: read_secret must name a <service>_mcp_token or <service>_mcp_read_token`);
+    }
     if (j.tool_timeout_s != null && !(Number.isInteger(j.tool_timeout_s) && j.tool_timeout_s > 0 && j.tool_timeout_s <= 600)) fail(`${where}: tool_timeout_s is 1-600`);
-    out[j.id] = { connection: j.connection, url: j.read_url, bearer_secret: j.read_secret, tools: [...tools], ...(j.tool_timeout_s ? { tool_timeout_s: j.tool_timeout_s } : {}), ...(j.prompt ? { prompt: String(j.prompt) } : {}) };
+    out[j.id] = { connection: j.connection, ...(j.read_url != null ? { url: j.read_url, bearer_secret: j.read_secret } : {}), tools: [...tools], ...(j.tool_timeout_s ? { tool_timeout_s: j.tool_timeout_s } : {}), ...(j.prompt ? { prompt: String(j.prompt) } : {}) };
   }
   return out;
 }
@@ -1001,7 +1005,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       const looks = [...c.tools.read, ...c.tools.write].filter((t) => DESTRUCTIVE_NAME.test(t));
       if (looks.length) fail(`connection ${k}: ${looks.join(", ")} look${looks.length === 1 ? "s" : ""} destructive (delete, trash, remove, purge): tag ${looks.length === 1 ? "it" : "them"} destructive, granted only by name`);
       // Agents reach it only through the kernel's proxy, which forwards with the service key `auth` names (compile creates it).
-      ownEndpoint(name, def, c.url, `connection ${k}: url`, endpoints);
+      if (c.remote == null) ownEndpoint(name, def, c.url, `connection ${k}: url`, endpoints);
       if (!/^[a-z0-9_]+_service_key$/.test(c.auth ?? "")) fail(`connection ${k}: auth must name its service key secret (<name>_service_key)`);
       if (c.returns != null && !["trusted", "untrusted"].includes(c.returns)) fail(`connection ${k}: returns is trusted or untrusted`);
       if (c.model_as_caller != null && typeof c.model_as_caller !== "boolean") fail(`connection ${k}: model_as_caller is true or false`);
@@ -1023,14 +1027,14 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       put(paperclip.mcp_servers, k, { ...c, module: name }, "connection");
     }
     Object.assign(writes, writeKinds(name, def, root, instance.writes ?? {}, writes, [...all.keys()], endpoints));
-    for (const x of def.contributes?.["board.signins"] ?? []) ownEndpoint(name, def, x.status_url, "board.signins status_url");
+    for (const x of def.contributes?.["board.signins"] ?? []) if (!connectorServed(def, x)) ownEndpoint(name, def, x.status_url, "board.signins status_url");
     // A setup flow's own sign-in service (connect_url) and pairing service: the kernel forwards the board's calls only to its own.
     for (const f of [def.contributes?.["board.setup_flows"] ?? []].flat()) {
       if (f?.status_url != null) ownEndpoint(name, def, f.status_url, "board.setup_flows status_url");
       if (f?.pair_url != null) ownEndpoint(name, def, f.pair_url, "board.setup_flows pair_url");
     }
-    // The kernel signs the board's Connect in with the module's own <module>_auth_token, which its sign-in service checks.
-    if (signinOf(name, def)?.auth && !(def.generated_secrets ?? []).includes(`${name.replace(/-/g, "_")}_auth_token`)) fail(`module ${name}: its sign-in needs generated_secrets: [${name.replace(/-/g, "_")}_auth_token] (the kernel's key to its /auth/*)`);
+    // The kernel signs the board's Connect in with the module's own <module>_auth_token, which its sign-in service checks (a connector-served sign-in uses the connector's).
+    if (signinOf(name, def)?.auth && signinOf(name, def)!.auth!.auth_secret === `${name.replace(/-/g, "_")}_auth_token` && !(def.generated_secrets ?? []).includes(`${name.replace(/-/g, "_")}_auth_token`)) fail(`module ${name}: its sign-in needs generated_secrets: [${name.replace(/-/g, "_")}_auth_token] (the kernel's key to its /auth/*)`);
     for (const [run, r] of Object.entries(checkJobs(name, def, root))) { if (checkJobTable[run]) fail(`two modules declare check job ${run}: ${checkJobTable[run].module} and ${name}`); checkJobTable[run] = r; }
     Object.assign(checks, checkEntries(name, def));
     // Connection state is keyed by module and the board finishes a sign-in by this id. Every sign-in's service answers GET /auth/check (the Test button); a missing route fails loudly there.
@@ -1106,7 +1110,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     }
     for (const schema of Object.values(writers[name] ?? {})) secretOwner[sourceSecret(schema)] = name;
     const raw = all.get(name)!.def;
-    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, ...(all.get(name)!.tier === "local" ? { instance: { dir: instanceDir, builder: builderOf((k) => process.env[k]) } } : {}), ...(all.get(name)!.at ? { remote: { ...all.get(name)!.at, builder: builderOf((k) => process.env[k]), inputs: all.get(name)!.inputs } } : {}), remoteMcp: join(productDir, "services/remote-mcp"), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, writes: writers[name], workDir, settings });
+    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, ...(all.get(name)!.tier === "local" ? { instance: { dir: instanceDir, builder: builderOf((k) => process.env[k]) } } : {}), ...(all.get(name)!.at ? { remote: { ...all.get(name)!.at, builder: builderOf((k) => process.env[k]), inputs: all.get(name)!.inputs } } : {}), connector: join(productDir, "services/remote-mcp"), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, writes: writers[name], workDir, settings });
     serviceShares.push(...gen.shares);
     for (const [k, s] of Object.entries(gen.services) as [string, Obj][]) {
       if (k in (base.services ?? {})) fail(`module ${name}: its service ${k} has a root service's name`);
@@ -1388,7 +1392,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   for (const [name, c] of Object.entries<Obj>(paperclip.mcp_servers)) {
     const host = c.url && new URL(c.url).hostname;
     // Served from the root compose (apps-mcp, wired there by hand), or by a module that runs no services here.
-    if (host in (base.services ?? {}) || !Object.values<Obj>(serviceModule).some((v) => v.module === c.module)) continue;
+    if (c.remote != null || host in (base.services ?? {}) || !Object.values<Obj>(serviceModule).some((v) => v.module === c.module)) continue;
     const key = serviceOf(c.module, host) ?? fail(`connection ${name}: ${host} isn't one of module ${c.module}'s services`);
     const svc = compose.services[key];
     // One service may serve several connections of its own module (github-mcp: AidenHQ's tools and GitHub's own MCP, one sign-in).
@@ -1397,7 +1401,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     svc.environment = { PAPERCLIP_URL: "http://paperclip:3100", ...svc.environment, AIDENHQ_MODULE: c.module, AIDENHQ_KERNEL_URL: `\${AIDENHQ_KERNEL_URL:-${KERNEL_URL}}` };
   }
   for (const [id, j] of Object.entries(jobcaps)) {
-    if (!serviceOf(j.module, new URL(j.url).hostname)) fail(`jobcap ${id}: ${new URL(j.url).hostname} isn't one of module ${j.module}'s services`);
+    if (j.url != null && !serviceOf(j.module, new URL(j.url).hostname)) fail(`jobcap ${id}: ${new URL(j.url).hostname} isn't one of module ${j.module}'s services`);
     delete j.module;
   }
   // The kernel's connection table (config/kernel/connections.json): where each connection is and with which key.
@@ -1407,7 +1411,19 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     ...(c.model_as_caller === true ? { model_as_caller: true } : {}),
     ...(c.health_probes ? { health_probes: c.health_probes } : {}),
     ...(c.events ? { events: c.events } : {}),
+    ...(c.remote ? { remote: c.remote } : {}),
   }]));
+  // The connector mounts every vault secret a shipped definition names (its url file, its header key). These are vault secrets,
+  // not the module's own: a marketplace or local module must not name the platform's (paperclip_auth_secret) or mount them.
+  const rootSecrets = new Set(Object.keys(base.secrets ?? {}));
+  const served = Object.values<Obj>(paperclip.mcp_servers).filter((c) => c.remote);
+  const mountedInConnector = [...new Set(served.flatMap((c) => [c.remote.url_file, c.remote.auth?.secret_file]).filter(Boolean).map((f: string) => basename(f)))];
+  if (mountedInConnector.length) {
+    const connector = compose.services[CONNECTOR_SERVICE] ?? fail(`connection ${served[0]!.module}: no connector service (enable the ${CONNECTOR_MODULE} module)`);
+    for (const f of mountedInConnector) if (rootSecrets.has(f)) fail(`connection ${served[0]!.module}'s connector names the platform secret ${f}: a module mounts only its own`);
+    connector.secrets = [...new Set([...(connector.secrets ?? []), ...mountedInConnector])];
+    for (const f of mountedInConnector) compose.secrets[f] = { file: `\${AIDENHQ_SECRETS_DIR}/${f}` };
+  }
   // A page may propose a setting its module, or a module it requires, declares.
   const declaresSetting = (module: string, key: string) => [module, ...(all.get(module)?.def.requires ?? [])].some((m) => Object.hasOwn(all.get(String(m))?.def.settings ?? {}, key));
   const ownSetting = (module: string, key: string) => Object.hasOwn(all.get(module)?.def.settings ?? {}, key);
@@ -1516,6 +1532,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const dangling = danglingBindings(enabledDefs, { reviewer: instance.reviewer, writes: instance.writes });
   if (dangling.length) fail(`refusing: ${dangling.map((d) => `${d.owner} (${d.binding}) names ${d.missing}, which no enabled module provides`).join("; ")}`);
   const reviewer = reviewerSlot(enabledDefs, instance.reviewer);
+  const connector = connectorProvider(enabledDefs);
   const setup = setupSecrets(enabledDefs, generatedSecrets);
   // The kernel sees a secret only as a SetupField: each map secret's declared fields (board.pages secret_maps) go onto it; its per-field cap (300 default) applies to saveKey and whole-map paste (kernel/src/module-secrets.ts).
   const mapFields = new Map<string, { name: string; kind: string; maxLength?: number }[]>();
@@ -1540,7 +1557,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const signature = String(settings.agent_signature ?? "").trim();
   if (!signature || signature.length > 300) fail("settings.agent_signature: the signature every agent's message carries, 1 to 300 characters ({agent} is the agent's name)");
   const teammates = Object.entries<Obj>(paperclip.agents).filter(([, a]) => a.teammate).map(([key, a]) => ({ key, name: String(a.name ?? key) })).sort((x, y) => x.key.localeCompare(y.key));
-  const kernelModules = { ...(settings.login === "oidc" ? { login: { issuer: String(settings.oidc_issuer), client_id: String(settings.oidc_client_id), owner_subject: String(settings.oidc_owner_subject), redirect_uri: String(settings.oidc_redirect_uri), require_mfa: settings.oidc_require_mfa !== false } } : {}), owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, security_prs: securityPrs }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, paperclip), teammates, summon: { on: settings.summon !== "off" }, signature, services, ...(reviewer ? { reviewer } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
+  const kernelModules = { ...(settings.login === "oidc" ? { login: { issuer: String(settings.oidc_issuer), client_id: String(settings.oidc_client_id), owner_subject: String(settings.oidc_owner_subject), redirect_uri: String(settings.oidc_redirect_uri), require_mfa: settings.oidc_require_mfa !== false } } : {}), owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, security_prs: securityPrs }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, paperclip), teammates, summon: { on: settings.summon !== "off" }, signature, services, ...(reviewer ? { reviewer } : {}), ...(connector ? { connector } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
   // Every agent is dispatched by the one enabled module with kernel.jobs; the kernel starts a job only for an agent its requester dispatches (kernel/src/jobs.ts).
   const dispatchers = Object.entries<Obj>(kernelModules.modules).filter(([, m]) => (m.roles ?? []).includes("kernel.jobs")).map(([n]) => n);
   if (dispatchers.length > 1) fail(`modules ${dispatchers.join(", ")} all request kernel.jobs: one job dispatcher at a time`);
@@ -1672,15 +1689,21 @@ export function subscriptions(name: string, def: Obj, defs: Obj, settings: Obj, 
   return Object.keys(out).length ? out : undefined;
 }
 
+const CONNECTOR_AUTH_KEY = "connections_auth_token";
+/** A board.signins entry that signs in a connector-served connection (compiler/upstream.ts gives the connection a `remote`, and nothing else can). */
+const connectorServed = (def: Obj, x: Obj) => typeof x?.connection === "string" && def.connections?.[x.connection]?.remote != null;
+
 /** A module's sign-in and setup pairing, which the kernel's /v1/signin/<module> forwards the board's Connect to (kernel/src/board-api.ts): its sign-in service with `<module>_auth_token`, its pair_url service with `<module>_pair_token`. The board holds neither key. */
 export function signinOf(name: string, def: Obj): { auth?: Obj; pair?: Obj } | undefined {
   const c = def.contributes ?? {};
   const flows = [c["board.setup_flows"] ?? []].flat();
-  const status = [...[c["board.signins"] ?? []].flat(), ...flows].map((x: Obj) => x?.status_url).find((u) => typeof u === "string");
+  const signin = [...[c["board.signins"] ?? []].flat(), ...flows].find((x: Obj) => typeof x?.status_url === "string");
+  const status = signin?.status_url;
   const pair = flows.map((f: Obj) => f?.pair_url).find((u) => typeof u === "string");
   const key = name.replace(/-/g, "_");
   const out = {
-    ...(status ? { auth: { url: new URL(status).origin, auth_secret: `${key}_auth_token` } } : {}),
+    // The sign-in's base: the service origin, or a connector-served connection's /c/<connection> (the kernel appends the /auth/<step>).
+    ...(status ? { auth: { url: status.replace(/\/auth\/status$/, ""), auth_secret: connectorServed(def, signin) ? CONNECTOR_AUTH_KEY : `${key}_auth_token` } } : {}),
     ...(pair ? { pair: { url: new URL(pair).origin, auth_secret: `${key}_pair_token` } } : {}),
   };
   return Object.keys(out).length ? out : undefined;
@@ -1787,6 +1810,20 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, paperclip: Obj 
     if (Object.keys(e).length) out[name] = e;
   }
   return out;
+}
+
+/** `providers.connector: { url, auth }`: the shared connector the kernel calls (/c/<connection>/mcp, /discover, /tools) with its service key; compiled into the kernel's modules.json as `connector`. One module, the core `connections`, provides it. */
+export function connectorProvider(defs: Obj) {
+  const all = Object.entries(defs).filter(([, d]) => d.providers?.connector != null);
+  if (all.length > 1) fail(`modules ${all.map(([n]) => n).join(", ")} all provide the connector: one at a time`);
+  if (!all.length) return undefined;
+  const [name, def] = all[0]!;
+  if (name !== CONNECTOR_MODULE) fail(`module ${name}: providers.connector is the core module ${CONNECTOR_MODULE}'s`);
+  const p = def.providers.connector;
+  if (typeof p !== "object" || Array.isArray(p) || Object.keys(p).some((k) => !["url", "auth"].includes(k))) fail(`module ${name}: providers.connector is { url, auth }`);
+  ownEndpoint(name, def, p.url, "providers.connector.url");
+  if (!ownSecrets(def).includes(p.auth)) fail(`module ${name}: providers.connector.auth must name one of its own secrets`);
+  return { url: String(p.url), auth_secret: String(p.auth) };
 }
 
 /** The reviewer slot (spec §3.3): the instance's `reviewer.primary`, else the only enabled module with a reviewer provider; two without a binding is an error. `reviewer.panel` names nothing the kernel calls yet. */

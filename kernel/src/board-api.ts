@@ -58,7 +58,8 @@ export function createSigninApi({ decl, secret, resolver }: { decl: (module: str
     const target = SIGNIN_PATH.test(path) ? d?.auth : PAIR_PATH.test(path) ? d?.pair : undefined;
     if (!target) return said(404, `${module} has no sign-in at ${path.slice(0, 60)}`);
     // A setup flow's app call makes a vendor app (up to 45 s on the board); every other call answers within its own 20 s.
-    return forward(resolver, secret, module, target, new URL(target.url).origin, method, path, query, body, 50_000);
+    // The target's own base path is kept: a connector serves each connection's sign-in under /c/<name>.
+    return forward(resolver, secret, module, target, target.url.replace(/\/+$/, ""), method, path, query, body, 50_000);
   };
 }
 export type SigninApi = ReturnType<typeof createSigninApi>;

@@ -4,7 +4,7 @@
 
 Company search for your agents: your organization's Glean, passed through whole as you. One search covers Slack, Drive,
 Confluence, Jira, GitHub, meeting transcripts and people, ranked by relevance and by your permissions. Agents start
-here for anything about the company. It is declared in YAML alone (`upstream`): the product's remote MCP service runs it.
+here for anything about the company. It is declared in YAML alone (`upstream`): the connector (`modules/connections`) serves it.
 
 ## Connect
 

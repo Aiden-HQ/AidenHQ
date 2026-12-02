@@ -2,6 +2,7 @@ name: glean
 description: "The organization's Glean, passed through whole as the owner: search, documents, people and meetings, and its writes (memory, artifacts, images) by name and reviewed."
 requires:
   - board
+  - connections
 # Glean permits only this loopback callback shape.
 contributes:
   board.signins:

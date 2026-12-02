@@ -219,7 +219,7 @@ live input into a running job (comments wait for the next turn), and a clone ref
 | Key / route | Meaning |
 | --- | --- |
 | `image.repository`, `image.tag` | The kernel image (`kernel/Dockerfile`); a `sha256:` tag is used as a digest. |
-| `images` | `name → repository@sha256:…` for every other image (`board`, `gate`, `apps-mcp`, `<module>-<service>`, `remote-mcp`, `computer-*`, `paperclip`). |
+| `images` | `name → repository@sha256:…` for every other image (`board`, `gate`, `apps-mcp`, `<module>-<service>`, `remote-mcp` (the connections module's connector), `computer-*`, `paperclip`). |
 | `domain`, `owner.email`, `owner.oidc.{issuer,subject}`, `oidc.clientId` | The instance's host and its one owner. |
 | `apps.host`, `apps.gateway.{name,namespace}` | Each app's door host, with `{app}` in it (`AIDENHQ_APPS_HOST`; default `aidenapp-<handle>--{app}.<rest>` for a domain `aiden-<handle>.<rest>`), and the Gateway apps-mcp attaches each app's `HTTPRoute` to (empty name: the platform routes them). |
 | `secrets.static`, `secrets.staticKeys` | The externally made Secret and the vault names it holds (`oidc_client_secret`, `relay_key`, `gateway_key`, `ops_key`, the Slack app's, `primer_token`). |

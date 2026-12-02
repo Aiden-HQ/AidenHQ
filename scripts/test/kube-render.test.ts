@@ -29,14 +29,14 @@ test("a local module declaring secrets.state gets its state Secret, and an unlis
   writeFileSync(join(inst, "modules/mine/module.yaml"), YAML.stringify({ name: "mine", description: "A local module that keeps state.", secrets: { state: true }, services: { run: { srv: { image, state: "/state" } } } }));
   const r = compile(join(import.meta.dirname, "../.."), inst);
   const modules = stateModulesOf(r.kernelModules.modules);
-  assert.deepEqual(modules, ["glean", "mine"]); // an OAuth upstream implies it
+  assert.deepEqual(modules, ["connections", "mine"]); // the connector keeps the upstream sign-ins' state
   const opts = { ns: "ns", instance: "i", images: { "remote-mcp": image }, secrets: { static: "s", staticKeys: [], runtime: "r" }, stateModules: modules, claim: "data", env: {} };
   const objects = render(r.compose, { ...opts, built: {} });
   const secrets = objects.filter((o) => o.kind === "Secret");
-  assert.deepEqual(secrets.map((o) => o.metadata.name), ["aidenhq-state-glean", "aidenhq-state-mine"]);
+  assert.deepEqual(secrets.map((o) => o.metadata.name), ["aidenhq-state-connections", "aidenhq-state-mine"]);
   assert.equal(secrets[0]!.metadata.labels!["aidenhq.ai/state"], "true");
   assert.ok(objects.findIndex((o) => o.kind === "Secret") < objects.findIndex((o) => o.kind === "Deployment"), "Secrets come before the pods that mount them");
-  assert.throws(() => render(r.compose, { ...opts, built: {}, stateModules: ["glean"] }), /no state Secret for mine/);
+  assert.throws(() => render(r.compose, { ...opts, built: {}, stateModules: ["connections"] }), /no state Secret for mine/);
 });
 
 test("slack-live's Service declares 8089, which a gateway backendRef needs", () => {

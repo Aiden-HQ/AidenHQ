@@ -3,6 +3,7 @@
 // fleet-ops.ts). Their args schemas are strict.
 import type { Card } from "./records.ts";
 import { FLEET_OP, FLEET_OP_KIND } from "./fleet-ops.ts";
+import { LISTED_KIND, LISTED_KIND_DECL } from "./listed-connections.ts";
 import type { Kind, Schema } from "./writes.ts";
 
 /** The kind of a summoned teammate's reply in the conversation it was summoned into (summon.ts). */
@@ -66,6 +67,7 @@ export const KERNEL_ROLES: Record<string, KernelRole> = {
   "kernel.session": A(true), "kernel.platform-engineer": A(true), "kernel.architect": A(true), "kernel.fleet-admin": A(true),
   "kernel.fleet-audit": A(true), "kernel.fleet-settle": A(true), "kernel.routing-tuner": A(true), "kernel.librarian": A(true),
   "kernel.repo-checkout": A(true), "kernel.app-tester": A(true), "kernel.board-writer": A(), "kernel.fleet-read": A(), "kernel.ops-key": A(), "kernel.security-fixes": A(true),
+  "kernel.researcher": A(true),
 };
 
 /** The kernel's kinds, beside the modules' compiled ones (config/kernel/writes.json). */
@@ -74,6 +76,8 @@ export const KERNEL_KINDS: Record<string, Kind> = {
   "kernel.apply": { module: "kernel", floor: 1, tools: [], args: APPLY_ARGS },
   // The Fleet Steward's operations (fleet-ops.ts): filed through its tool, read by the AI reviewer first.
   [FLEET_OP]: FLEET_OP_KIND,
+  // The owner's own change to a connection added from the form (listed-connections.ts): his save is his approval.
+  [LISTED_KIND]: LISTED_KIND_DECL,
   // A summoned teammate's reply in the owner's chat (summon.ts): planned and posted by the kernel, read by the AI reviewer first.
   [SUMMON_REPLY]: { module: "kernel", floor: 1, tools: ["conversation.conversation_reply"], args: obj({ text: { type: "string", minLength: 1, maxLength: 4000 } }, ["text"]) },
 };
