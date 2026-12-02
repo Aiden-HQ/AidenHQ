@@ -25,8 +25,8 @@ const repo = resolve(import.meta.dirname, "..");
 const env = (k: string, d = "") => process.env[k] ?? d;
 const stateDir = env("AIDENHQ_STATE_DIR"), instanceDir = env("AIDENHQ_INSTANCE_DIR"), ns = env("AIDENHQ_NAMESPACE");
 const genFile = join(stateDir, "generations.jsonl");
-/** `images`: a hash of the release's image map and core placement (the chart's), so new images or a new placement apply even on the same product and instance. */
-type Gen = { n: number; at: string; product: string; instance: string; images?: string; health: string; reason?: string; log?: string; revert_of?: number; lkg?: number };
+/** `images`: a hash of the release's image map and core placement (the chart's), so new images or a new placement apply even on the same product and instance. `policies`: whether the chart owns the Cilium policies, so the handover's prune runs when only that changes too. */
+type Gen = { n: number; at: string; product: string; instance: string; images?: string; policies?: string; health: string; reason?: string; log?: string; revert_of?: number; lkg?: number };
 const gens = (): Gen[] => (existsSync(genFile) ? readFileSync(genFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Gen) : []);
 function mark(n: number, fields: Partial<Gen>) {
   const rows = gens().map((g) => (g.n === n ? { ...g, ...fields } : g));
@@ -82,9 +82,16 @@ const MANAGED_KINDS = [["apps/v1", "Deployment"], ["v1", "Service"], ["cilium.io
 async function applyAll(kube: Kube, objects: KubeObject[]) {
   for (const o of objects) await kube.apply(o);
   const keep = new Set(objects.map((o) => `${o.kind}/${o.metadata.name}`));
-  for (const [apiVersion, kind] of MANAGED_KINDS.filter(([, k]) => k !== "CiliumNetworkPolicy" || env("AIDENHQ_CILIUM_POLICIES"))) {
-    const list = await kube.request<{ items?: KubeObject[] }>("GET", `${objectPath({ apiVersion, kind, metadata: { namespace: ns } }, false)}?labelSelector=${encodeURIComponent("aidenhq.ai/managed=modules")}`);
-    for (const o of list.json.items ?? []) if (!keep.has(`${kind}/${o.metadata.name}`)) await kube.remove(objectPath({ apiVersion, kind, metadata: { name: o.metadata.name, namespace: ns } }), { uid: o.metadata.uid! });
+  // CiliumNetworkPolicy is always pruned, even when the chart no longer owns the policies: with the flag off the kernel renders
+  // none, and the chart then grants delete alone (rbac.yaml), so this removes the ones it made while the flag was on instead of
+  // leaving a module policy admitting traffic the platform's own isolation denies.
+  for (const [apiVersion, kind] of MANAGED_KINDS) {
+    // A platform may run no Cilium at all (no CRDs): its own policies' listing is then a 404, not a failure.
+    const r = await kube.request<{ items?: KubeObject[] }>("GET", `${objectPath({ apiVersion, kind, metadata: { namespace: ns } }, false)}?labelSelector=${encodeURIComponent("aidenhq.ai/managed=modules")}`);
+    if (r.status === 404 && kind === "CiliumNetworkPolicy") continue;
+    // Any other answer is a failure, never an empty list: a transient error here must not mark a generation good with a leftover policy.
+    if (r.status !== 200) throw new Error(`listing ${kind}s: ${r.status} ${String((r.json as { message?: string })?.message ?? "").slice(0, 200)}`);
+    for (const o of r.json.items ?? []) if (!keep.has(`${kind}/${o.metadata.name}`)) await kube.remove(objectPath({ apiVersion, kind, metadata: { name: o.metadata.name, namespace: ns } }), { uid: o.metadata.uid! });
   }
 }
 async function available(kube: Kube, objects: KubeObject[], ms = 10 * 60_000) {
@@ -119,14 +126,17 @@ async function main() {
   const instance = execFileSync("git", ["-C", instanceDir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const product = env("AIDENHQ_PRODUCT_SHA");
   const images = createHash("sha256").update(env("AIDENHQ_IMAGES", "{}")).update(env("AIDENHQ_CORE_NODE_SELECTOR", "{}")).update(env("AIDENHQ_CORE_TOLERATIONS", "[]")).digest("hex").slice(0, 16);
-  const same = (g: Gen) => g.product === product && g.instance === instance && g.images === images;
+  // A generation from before `policies` was recorded ran with the chart's default (on). The handover (on -> off) then never
+  // matches it, so the apply runs once and its prune removes the module policies; a flag-on apply still matches, as before.
+  const policies = env("AIDENHQ_CILIUM_POLICIES") ? "on" : "off";
+  const same = (g: Gen) => g.product === product && g.instance === instance && g.images === images && (g.policies ?? "on") === policies;
   // What runs is the newest good generation (a failed one put it back): only that one makes this a no-op.
   const active = gens().filter((g) => g.health === "good").at(-1);
   if (active && same(active) && !force) { console.log(`generation ${active.n} already runs instance ${instance.slice(0, 9)}`); say("done"); return; }
   const last = gens().filter((g) => !g.revert_of && same(g) && g.health === "failed" && g.n > (active?.n ?? 0)).at(-1);
   if (last && !force) { console.log(`held: generation ${last.n} failed on this pair; it applies again once the instance's main moves (or --force)`); say("failed", { held: last.n }); return; }
   const n = gens().reduce((m, g) => Math.max(m, g.n), 0) + 1;
-  appendFileSync(genFile, JSON.stringify({ n, at: new Date().toISOString(), product, instance, images, health: "pending", ...(unit ? { log: join(stateDir, "units", `${unit}.log`) } : {}) } satisfies Gen) + "\n");
+  appendFileSync(genFile, JSON.stringify({ n, at: new Date().toISOString(), product, instance, images, policies, health: "pending", ...(unit ? { log: join(stateDir, "units", `${unit}.log`) } : {}) } satisfies Gen) + "\n");
   console.log(`generation ${n}: instance ${instance.slice(0, 9)}, product ${product.slice(0, 9)}`);
   let objects: KubeObject[] = [];
   try {
