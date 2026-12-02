@@ -151,6 +151,8 @@ export class EventChanged extends Error {
 }
 
 export type Attendee = string | { email: string; optional?: boolean };
+/** Google's documents.get suggestionsViewMode: how suggestions are shown, and whether SUGGESTIONS_INLINE makes their indexes valid for a following suggestion write. */
+export type SuggestionsViewMode = "DEFAULT_FOR_CURRENT_ACCESS" | "SUGGESTIONS_INLINE" | "PREVIEW_SUGGESTIONS_ACCEPTED" | "PREVIEW_WITHOUT_SUGGESTIONS";
 const guest = (a: Attendee) => (typeof a === "string" ? { email: a } : { email: a.email, ...(a.optional ? { optional: true } : {}) });
 const emailOf = (a: Attendee) => (typeof a === "string" ? a : a.email);
 
@@ -486,12 +488,12 @@ export class Workspace {
     return this.collectFiles(driveSearchQ(query), max, pageToken);
   }
 
-  /** A Google Doc with all its tabs (the Drive text export returns only the first). */
-  async readDoc(input: string, tabId?: string, maxChars = DOCS_REPLY_CHARS, paragraphCursor = 0, expectVersion?: string): Promise<{ id: string; title: string; revision_id?: string; tabs: { id: string; title: string; depth: number }[]; tab: { id: string; title: string; content: string; truncated: boolean; revision_id?: string; paragraphs: { index: number; text: string }[]; next_paragraph_cursor?: number } }> {
+  /** A Google Doc with all its tabs (the Drive text export returns only the first). suggestionsViewMode is Google's documents.get mode: SUGGESTIONS_INLINE keeps suggestions in the text and makes its indexes valid for a following suggestion write. */
+  async readDoc(input: string, tabId?: string, maxChars = DOCS_REPLY_CHARS, paragraphCursor = 0, expectVersion?: string, suggestionsViewMode?: SuggestionsViewMode): Promise<{ id: string; title: string; revision_id?: string; tabs: { id: string; title: string; depth: number }[]; tab: { id: string; title: string; content: string; truncated: boolean; revision_id?: string; paragraphs: { index: number; text: string }[]; next_paragraph_cursor?: number } }> {
     const { id, tab: urlTab } = docIdFrom(input);
     let doc: { documentId: string; title: string; revisionId?: string; tabs?: DocsTab[] };
     try {
-      doc = await this.g.get(`https://docs.googleapis.com/v1/documents/${encodeURIComponent(id)}`, { includeTabsContent: true });
+      doc = await this.g.get(`https://docs.googleapis.com/v1/documents/${encodeURIComponent(id)}`, { includeTabsContent: true, ...(suggestionsViewMode ? { suggestionsViewMode } : {}) });
     } catch (err) {
       // Docs API not enabled in the Cloud project: fall back to Drive's text export (first tab only). It pages like any
       // other document: `paragraph_cursor` is then a character offset, continued by `next_paragraph_cursor` (no paragraphs to index).
@@ -514,7 +516,11 @@ export class Workspace {
     const chosen = (wanted && tabs.find((t) => t.id === wanted || t.title.toLowerCase() === wanted.toLowerCase())) || tabs[0];
     // The revision and the paragraphs belong to the read that shows the text: an insert_section's index is checked against them.
     const revision = doc.revisionId;
-    const blocks = chosen ? docBlocks(chosen.tab.documentTab?.body?.content) : [];
+    // Mark suggestion runs whenever Google left them in the tab: an inline read asked for it, and Google's default for an
+    // editor is inline too, so the ids in the response decide rather than the parameter alone. The offsets stay unmarked.
+    const body = chosen?.tab.documentTab?.body?.content ?? [];
+    const inline = suggestionsViewMode === "SUGGESTIONS_INLINE" || hasSuggestionsDeep(body);
+    const blocks = chosen ? docBlocks(body, inline) : [];
     const tab = (content: string, truncated: boolean, paragraphs: { index: number; text: string }[], at: number) => ({
       id: doc.documentId,
       title: doc.title,
@@ -918,17 +924,45 @@ function attachments(part: GmailPart | undefined): string[] {
 }
 
 
-interface DocsTextRun { content?: string }
+interface DocsTextRun { content?: string; suggestedInsertionIds?: string[]; suggestedDeletionIds?: string[] }
 interface DocsElement { textRun?: DocsTextRun }
-interface DocsParagraph { elements?: DocsElement[]; paragraphStyle?: { namedStyleType?: string }; bullet?: { nestingLevel?: number } }
+interface DocsParagraph { elements?: DocsElement[]; paragraphStyle?: { namedStyleType?: string }; bullet?: { nestingLevel?: number }; suggestedInsertionIds?: string[]; suggestedDeletionIds?: string[] }
 interface DocsStructural { startIndex?: number; paragraph?: DocsParagraph; table?: { tableRows?: { tableCells?: { content?: DocsStructural[] }[] }[] } }
 interface DocsTab { tabProperties?: { tabId?: string; title?: string }; documentTab?: { body?: { content?: DocsStructural[] } }; childTabs?: DocsTab[] }
 
-function paragraphText(p: DocsParagraph): string {
-  return (p.elements ?? []).map((e) => e.textRun?.content ?? "").join("").replace(/\n$/, "");
+/** Whether a paragraph shows any suggestion (ids on its runs or on the paragraph): Google leaves them in inline mode, including its default for editors. */
+export function hasSuggestions(p: DocsParagraph): boolean {
+  return !!(p.suggestedInsertionIds?.length || p.suggestedDeletionIds?.length || (p.elements ?? []).some((e) => e.textRun?.suggestedInsertionIds?.length || e.textRun?.suggestedDeletionIds?.length));
 }
 
-/** Every paragraph in document order, table cells included, with its start offset: an insert_section index is one of these. */
+/** Whether any paragraph in a tab, table cells included, carries a suggestion. */
+function hasSuggestionsDeep(content: DocsStructural[] = []): boolean {
+  return content.some((e) => (!!e.paragraph && hasSuggestions(e.paragraph)) || (e.table?.tableRows ?? []).some((r) => (r.tableCells ?? []).some((c) => hasSuggestionsDeep(c.content))));
+}
+
+/**
+ * The paragraph's text. With `markSuggestions` a suggested run is marked `{+inserted+}` or `[-deleted-]`: Google puts the ids on
+ * the text run, or on the paragraph for a whole suggested paragraph. The paragraph's final newline is dropped either way, so
+ * the marker closes around it rather than over a stray blank line. The offsets (`docParagraphs`) never use these markers: a
+ * marker is not in the document, so an index counted through it would name other text.
+ */
+function paragraphText(p: DocsParagraph, markSuggestions = false): string {
+  const marked = (e: DocsElement) => {
+    const c = e.textRun?.content ?? "";
+    if (!markSuggestions || !c) return c;
+    if (e.textRun?.suggestedInsertionIds?.length || p.suggestedInsertionIds?.length) return `{+${c}+}`;
+    if (e.textRun?.suggestedDeletionIds?.length || p.suggestedDeletionIds?.length) return `[-${c}-]`;
+    return c;
+  };
+  const text = (p.elements ?? []).map(marked).join("");
+  // The newline is the last run's content, inside the marker if that run is a suggestion: close the marker before dropping it.
+  return text.replace(/\n([+\-])[}\]]$/, (_, sign) => (sign === "+" ? "+}" : "-]")).replace(/\n$/, "");
+}
+
+/**
+ * Every paragraph in document order, table cells included, with its start offset: an insert_section index is one of these. The
+ * text is the document's own, unmarked even for an inline read, so a length counted from it matches the text it indexes.
+ */
 export function docParagraphs(content: DocsStructural[] = []): { index: number; text: string }[] {
   return content.flatMap((e) => (e.paragraph ? [{ index: e.startIndex ?? 0, text: paragraphText(e.paragraph).slice(0, PARAGRAPH_TEXT_CHARS) }] : (e.table?.tableRows ?? []).flatMap((r) => (r.tableCells ?? []).flatMap((c) => docParagraphs(c.content)))));
 }
@@ -936,14 +970,14 @@ export function docParagraphs(content: DocsStructural[] = []): { index: number; 
 export const paragraphStarts = (content: DocsStructural[] = []): number[] => docParagraphs(content).map((p) => p.index);
 
 /** A tab split into units a read pages on: a paragraph, or one row of a table, each with its Markdown and the paragraphs (offsets and text) inside it, so text and offsets travel together and one huge table does not come back whole. */
-export function docBlocks(content: DocsStructural[] = []): { markdown: string; paragraphs: { index: number; text: string }[] }[] {
+export function docBlocks(content: DocsStructural[] = [], markSuggestions = false): { markdown: string; paragraphs: { index: number; text: string }[] }[] {
   return content.flatMap((e) =>
     e.table
       ? (e.table.tableRows ?? []).map((row) => {
           const one = { table: { tableRows: [row] } } as DocsStructural;
-          return { markdown: docsBodyToMarkdown([one]), paragraphs: docParagraphs([one]) };
+          return { markdown: docsBodyToMarkdown([one], markSuggestions), paragraphs: docParagraphs([one]) };
         })
-      : [{ markdown: docsBodyToMarkdown([e]), paragraphs: docParagraphs([e]) }],
+      : [{ markdown: docsBodyToMarkdown([e], markSuggestions), paragraphs: docParagraphs([e]) }],
   );
 }
 
@@ -980,11 +1014,11 @@ function docsMarkdown(blocks: string[]): string {
   return blocks.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-export function docsBodyToMarkdown(content: DocsStructural[] = []): string {
+export function docsBodyToMarkdown(content: DocsStructural[] = [], markSuggestions = false): string {
   const out: string[] = [];
   for (const s of content) {
     if (s.paragraph) {
-      const text = paragraphText(s.paragraph);
+      const text = paragraphText(s.paragraph, markSuggestions);
       const style = s.paragraph.paragraphStyle?.namedStyleType ?? "";
       const h = /^HEADING_(\d)$/.exec(style)?.[1] ?? (style === "TITLE" ? "1" : undefined);
       if (h && text.trim()) out.push(`${"#".repeat(Math.min(6, Number(h)))} ${text.trim()}`);
@@ -992,7 +1026,7 @@ export function docsBodyToMarkdown(content: DocsStructural[] = []): string {
       else out.push(text);
     } else if (s.table) {
       for (const row of s.table.tableRows ?? []) {
-        out.push(`| ${(row.tableCells ?? []).map((c) => docsBodyToMarkdown(c.content).replace(/\n+/g, " ").trim()).join(" | ")} |`);
+        out.push(`| ${(row.tableCells ?? []).map((c) => docsBodyToMarkdown(c.content, markSuggestions).replace(/\n+/g, " ").trim()).join(" | ")} |`);
       }
     }
   }
