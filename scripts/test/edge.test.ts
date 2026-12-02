@@ -8,7 +8,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { compile } from "../modules.ts";
-import { checkCompiled, checkIngress, edgeConfig, hasFrontDoor, AUTH_PORT, GATE_PORT, GATE_SOCKET_URL, GATE_URL, TEST_LISTENER_ADDRESS, TEST_LISTENER_PORT } from "../edge.ts";
+import { adminProof, checkCompiled, checkIngress, edgeConfig, hasFrontDoor, AUTH_PORT, GATE_PORT, GATE_SOCKET_URL, GATE_URL, TEST_LISTENER_ADDRESS, TEST_LISTENER_PORT } from "../edge.ts";
 
 const mods = join(dirname(fileURLToPath(import.meta.url)), "fixtures/mods");
 const TUNNEL = "6ff42ae2-765d-4adf-8112-31c55c1551ef";
@@ -59,6 +59,38 @@ test("apply refuses ingress whose target isn't the gate", () => {
   assert.throws(() => checkIngress({ ...ok, ingress: ok.ingress.slice(0, 1) }), /404 catch-all/);
   assert.throws(() => checkIngress({ ...ok, ingress: [{ service: "http://127.0.0.1:3100" }] }), /404 catch-all/);
   assert.throws(() => checkIngress({ ...ok, "warp-routing": { enabled: true } }), /unexpected key warp-routing/);
+});
+
+// Setup's admin proof through the tunnel. /healthz answers before the Host allowlist, so a kernel holding the previous
+// exposure's admin host passed it; /auth/sign-in is a page the allowlist gates (auth none), and its CSP form-action names
+// the board origin the kernel was compiled with. Cloudflare answers every name with a certificate even with the tunnel down,
+// so the answer itself must be this instance's.
+const proofOf = (status: number, body: string, csp = "") => {
+  const calls: string[] = [];
+  const ok = adminProof("board.example.com", "signin.example.com", async (url) => {
+    calls.push(url);
+    return new Response(body, { status, headers: csp ? { "content-security-policy": csp } : {} });
+  });
+  return { ok, calls };
+};
+const cspFor = (board: string) => `default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'self'; form-action 'self' https://${board}; base-uri 'none'; frame-ancestors 'none'`;
+
+test("the tunnel's admin proof is the sign-in page: a 421 Refused fails, as does a page naming another board origin", async () => {
+  const refused = proofOf(421, '<!doctype html><html><head><title>Refused · AidenHQ</title></head><body><h1>That didn\'t work</h1><p>unknown host</p></body></html>');
+  assert.equal(await refused.ok(), false);
+  assert.deepEqual(refused.calls, ["https://signin.example.com/auth/sign-in"]);
+  // A 200 for the host but a kernel still holding the previous board origin: the CSP names it, not this run's board.
+  assert.equal(await proofOf(200, "<title>Sign in · AidenHQ</title>", cspFor("old.example.com")).ok(), false);
+  // The same origin in a multi-source form-action list passes, as does one with the script source beside it.
+  assert.equal(await proofOf(200, "<title>Sign in · AidenHQ</title>", cspFor("board.example.com")).ok(), true);
+  // A 200 whose body is the Refused page is refused even without a 421 (a proxy can rewrite the status).
+  assert.equal(await proofOf(200, "<title>Refused · AidenHQ</title>", cspFor("board.example.com")).ok(), false);
+  // login: oidc has no password page: the kernel redirects /auth/sign-in to its provider start, which the allowlist let through.
+  const redirect = (to: string) => adminProof("board.example.com", "signin.example.com", async () => new Response(null, { status: 303, headers: { location: to } }));
+  assert.equal(await redirect("/auth/oidc/start?next=%2F")(), true);
+  assert.equal(await redirect("https://acme.cloudflareaccess.com/authorize?x=1")(), false);
+  // A 303 to another path is not proof: only the kernel's own provider start counts.
+  assert.equal(await redirect("/auth/totp")(), false);
 });
 
 test("the test user compiles into the gate's test block, with its own listener; absent writes neither", () => {

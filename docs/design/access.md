@@ -226,8 +226,12 @@ and a domain, and every feature (module door, app doors) works there as in the o
   setup naming it; the names cloudflared reports prove the authorised zone is the domain). The login (`cert.pem`, which can
   make tunnels and DNS records) is deleted when that step ends. It writes `domain`, `board_hostname`, `admin_hostname`,
   `app_login: password` and (when the instance has none) `edge: { tunnel_id, my_apps: { host: apps.<domain> } }`, applies,
-  and waits until the board's API refuses without a session (401 on `/api/board`), `signin.<domain>/healthz` says ok and My apps and the
-  module door send a visitor to sign in, all through the tunnel. Until provisioning succeeds nothing is applied, and the
+  and waits until the board's API refuses without a session (401 on `/api/board`), `signin.<domain>/auth/sign-in` answers as this
+  instance's sign-in (200, not the kernel's 421 "Refused" page, and its CSP `form-action` names `https://board.<domain>`, the board
+  origin the running kernel holds) and My apps and the module door send a visitor to sign in, all through the tunnel. Setup also
+  reads the live kernel's origins with the read-only operator `admin_origin` call and restarts it, then checks again, when they
+  differ from `.env`: a kernel still holding the previous exposure's admin or board origin fails the switch rather than passing it.
+  Until provisioning succeeds nothing is applied, and the
   firewall keeps a host that came from `public` open on 443 and 8446, so a provisioning failure stays on its public address
   (the ports close once `cloudflared` is compiled); a failure after the apply, or on any other host, falls back to `local`
   loudly, as public mode does. A lock serialises runs; a rerun resumes from the vault. An instance with Access audiences
