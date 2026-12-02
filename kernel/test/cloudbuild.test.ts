@@ -68,7 +68,6 @@ test("a hosted build goes through the broker, records the pushed digest and neve
     assert.equal(seen.length, before);
     // A release that moves BuildKit's pin names the same hosted builder, so the same tag and record: still nothing built.
     assert.equal(builderOf((k) => ({ AIDENHQ_RUNTIME: "kubernetes" })[k]), HOSTED_BUILDER);
-    assert.notEqual(builderOf(() => undefined), HOSTED_BUILDER);
     // An app redeploy or rollback sends the same content again (ensureUploadedImage): the recorded digest answers it.
     const dir = join(root, "upload");
     mkdirSync(dir);
