@@ -40,3 +40,23 @@ affinity:
 aidenapp-{{ $handle }}--{app}.{{ regexReplaceAll "^aiden-[a-z0-9-]+\\." .Values.domain "" }}
 {{- end -}}
 {{- end -}}
+{{- /* A placement group's node selector as one JSON object: its ComputeClass (GKE) merged under its own nodeSelector. */ -}}
+{{- /* The kernel's unauthenticated metrics port: values `metrics.enabled`, else on exactly when the chart installs its policies. */ -}}
+{{- define "aidenhq.metrics" -}}
+{{- $on := (.Values.metrics | default dict).enabled }}
+{{- if kindIs "bool" $on }}{{ $on }}{{ else }}{{ .Values.networkPolicies.enabled }}{{ end -}}
+{{- end -}}
+{{- define "aidenhq.selector.json" -}}
+{{- $g := . | default dict }}{{- $class := $g.computeClass | default "" }}
+{{ merge (dict) ($g.nodeSelector | default dict) (ternary (dict "cloud.google.com/compute-class" $class) (dict) (ne $class "")) | toJson }}
+{{- end -}}
+{{- /* Where the core and trusted pods run (values `core`): nothing set, the cluster's default. */ -}}
+{{- define "aidenhq.placement" -}}
+{{- $sel := include "aidenhq.selector.json" .Values.core | fromJson }}
+{{- with $sel }}
+nodeSelector: {{ . | toJson }}
+{{- end }}
+{{- with (.Values.core | default dict).tolerations }}
+tolerations: {{ . | toJson }}
+{{- end }}
+{{- end -}}

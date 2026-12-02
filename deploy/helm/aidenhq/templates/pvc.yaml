@@ -7,6 +7,8 @@ metadata:
   labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
   annotations:
     helm.sh/resource-policy: keep
+    # Argo CD never prunes or deletes the instance's data, whatever happens to the Application.
+    argocd.argoproj.io/sync-options: Delete=false,Prune=false
 spec:
   accessModes: [ReadWriteOnce]
   {{- with .Values.storage.className }}

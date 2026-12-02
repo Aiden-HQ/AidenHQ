@@ -41,10 +41,14 @@ export interface KubeRuntimeOptions {
    * nodes, or it stays unschedulable on an instance that pins them (a sandboxed ComputeClass). */
   nodeSelector?: Record<string, string>;
   tolerations?: unknown[];
+  /** Where trusted apps run, with the core pods (the chart's `core`); untrusted apps use the job placement above. */
+  core?: { nodeSelector?: Record<string, string>; tolerations?: unknown[] };
   /** The browser image (computer-browser) render Jobs run. */
   browserImage?: string;
   sleep?: (ms: number) => Promise<void>;
 }
+
+const placed = (p?: { nodeSelector?: Record<string, string>; tolerations?: unknown[] }) => ({ ...(p?.nodeSelector && Object.keys(p.nodeSelector).length ? { nodeSelector: p.nodeSelector } : {}), ...(p?.tolerations?.length ? { tolerations: p.tolerations } : {}) });
 
 /** Never reached from an app: private, cluster and link-local ranges (the chart's policy keeps the same list). */
 const PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8", "240.0.0.0/4"];
@@ -70,6 +74,9 @@ export const serviceName = (app: { name: string }, service: string) => dns(`app-
 export type RenderAt = { app?: string; internet?: boolean };
 
 /** `run`: this deploy's own suffix for its one-shot Jobs (a Job's pod template can't change, and a redeploy runs them again). */
+/** Thrown by kubeObjects when the app's own config is refused before any object is built: `up()` has applied nothing. */
+export class Refused extends Error {}
+
 export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit<KubeRuntimeOptions, "kube" | "sleep"> & { namespace: string; appPodIp?: string; run?: string }) {
   const ns = o.namespace;
   const services = Object.entries<any>(compose.services ?? {}).filter(([, s]) => !(Array.isArray(s.profiles) && s.profiles.length));
@@ -136,11 +143,16 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
     claim = false;
     extra.length = 0;
     const containers = list.map(([n, s]) => container(n, s));
+    // The instance volume pins a pod to the kernel's (core) node: an untrusted app needing it is only schedulable where the job and core placements are the same.
+    // The same set of constraints in another order is the same placement to Kubernetes (a toleration list is a set): compare it sorted.
+    const placementOf = (p: { nodeSelector?: Record<string, string>; tolerations?: unknown[] }) => JSON.stringify([p.nodeSelector ?? {}, [...(p.tolerations ?? [])].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))]);
+    if (app.untrusted && claim && placementOf(o) !== placementOf(o.core ?? {})) throw new Refused(`app ${app.name} is untrusted and mounts the instance's data (a named volume, bind mount or file-backed secret): it must run on the sandbox nodes, which the data volume (on the core nodes) cannot reach; remove the mount or run the app trusted`);
     return {
       metadata: { labels: podLabels, annotations: { [SERVICES]: JSON.stringify(Object.fromEntries(list.map(([n]) => [names.get(n), n]))) } },
       spec: {
         automountServiceAccountToken: false, enableServiceLinks: false, hostAliases: aliases,
         ...(app.untrusted && o.untrustedClass ? { runtimeClassName: o.untrustedClass } : {}),
+        ...placed(app.untrusted ? o : o.core),
         ...(claim ? { affinity: { podAffinity: { requiredDuringSchedulingIgnoredDuringExecution: [{ topologyKey: "kubernetes.io/hostname", labelSelector: { matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": "kernel" } } }] } } } : {}),
         securityContext: { seccompProfile: { type: "RuntimeDefault" } },
         containers,
@@ -153,6 +165,9 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
   const hostnames = [...new Set([...services.map(([n]) => n), `edge-${app.name}`])];
   const long = services.filter(([, s]) => longRunning(s));
   const once = services.filter(([, s]) => !longRunning(s));
+  // A one-shot pod is rendered only once the app's pod has an address; an untrusted app's volume rule is pod()'s, so run it here too:
+  // the refusal has to land before up() applies the Deployment, not after it has left the app half-deployed.
+  if (app.untrusted && o.appPodIp === undefined && long.length) for (const [n, s] of once) pod([[n, s]], []);
   const out: KubeObject[] = [];
   const tpl = pod(long, [{ ip: "127.0.0.1", hostnames }]);
   if (long.length) out.push({ apiVersion: "apps/v1", kind: "Deployment", metadata: { name: deploymentOf(app), namespace: ns, labels }, spec: { replicas: 1, strategy: { type: "Recreate" }, selector: { matchLabels: { [LABEL.app]: app.name } }, template: { ...tpl, metadata: { ...tpl.metadata, labels: { ...tpl.metadata.labels, [LABEL.serves]: "1" } } } } });
@@ -228,11 +243,11 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
       await sleep(2000);
     }
   }
-  const opts = { route: o.route, cilium: o.cilium, instance: o.instance, claim: o.claim, root: o.root, appsData: o.appsData, untrustedClass: o.untrustedClass, namespace: ns };
+  const opts = { route: o.route, cilium: o.cilium, instance: o.instance, claim: o.claim, root: o.root, appsData: o.appsData, untrustedClass: o.untrustedClass, nodeSelector: o.nodeSelector, tolerations: o.tolerations, core: o.core, namespace: ns };
   return {
     kind: "kubernetes",
     async up(app, compose, sha) {
-      const first = kubeObjects(app, compose, sha, opts);
+      const first = kubeObjects(app, compose, sha, opts); // a Refused here has applied nothing, and deploy.ts keeps the running app
       // A Service name is the compose container's, as Docker's is: another app's of the same name fails loudly, as `up` would.
       for (const x of first.objects.filter((y) => y.kind === "Service")) {
         const other = (await kube.request<any>("GET", objectPath(x))).json?.metadata?.labels?.[LABEL.app];

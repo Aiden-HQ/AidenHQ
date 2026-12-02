@@ -18,21 +18,27 @@ owner:
 oidc:
   clientId: ""
 secrets:
-  # Made outside the chart (ESO): oidc_client_secret, relay_key (login: oidc's signed state), gateway_key, ops_key, metrics_token, slack_client_id,
+  # Made outside the chart (ESO): oidc_client_secret, relay_key (login: oidc's signed state), gateway_key, ops_key, slack_client_id,
   # slack_client_secret, slack_signing_secret, primer_token, and any module's provided secret by its vault name.
   static: aidenhq-static
-  staticKeys: [oidc_client_secret, relay_key, gateway_key, ops_key, metrics_token, slack_client_id, slack_client_secret, slack_signing_secret, primer_token]
+  staticKeys: [oidc_client_secret, relay_key, gateway_key, ops_key, slack_client_id, slack_client_secret, slack_signing_secret, primer_token]
   # Created empty here and never reset by an upgrade; the kernel owns its keys.
   runtime: aidenhq-runtime
 # true: the kernel starts paused (AIDENHQ_PAUSED); the core keeps running.
 paused: false
+# Where the core and trusted pods run (kernel, Paperclip, board, gate, apps-mcp, module services incl. Postgres, trusted apps):
+# the platform's dedicated nodes. Same shape as jobs below; empty (the default): the cluster's own scheduling.
+core:
+  computeClass: ""
+  nodeSelector: {}
+  tolerations: []
 # Agent and check Jobs run in this release's namespace, under their own labels (aidenhq.ai/job), held by the network policy
 # to the kernel's box port, DNS and the public Internet.
 jobs:
   # The instance's namespace (one per person): empty or the release's own; any other is refused.
   namespace: ""
   runtimeClassName: gvisor
-  # The sandboxed GKE ComputeClass job pods ask for (node selector cloud.google.com/compute-class); empty: none.
+  # The sandboxed GKE ComputeClass job pods (and untrusted apps) ask for (node selector cloud.google.com/compute-class); empty: none.
   computeClass: ""
   nodeSelector: {}
   tolerations: []
@@ -48,11 +54,21 @@ bootstrap:
 openrouterBaseUrl: ""
 extraLabels: {}
 # The namespace the platform's ingress (an HTTPRoute's gateway) runs in: it alone reaches the gate (8080), slack-live (8089)
-# and the kernel's metrics (9464). Required with networkPolicies.enabled (the default): the render fails, naming this setting,
+# (the kernel's metrics port, 9464, is the scraper's below, not this namespace's). Required with networkPolicies.enabled (the default): the render fails, naming this setting,
 # when it is empty, since the namespace's default-deny then leaves nothing outside reaching the gate. The platform sets it;
 # set networkPolicies.enabled=false instead when the platform owns isolation.
 ingress:
   namespaceSelector: {}
+# The namespace of the platform's Grafana Alloy: it alone reaches the kernel's metrics port (9464, no auth, content-free series),
+# which the kernel pod's prometheus.io/* annotations point it at.
+# Empty: the namespace named alloy; set it to select the scraper's namespace by other labels.
+monitoring:
+  namespaceSelector: {}
+# The kernel's metrics port (9464, no auth, content-free): `enabled` null means on exactly when networkPolicies.enabled, whose
+# aidenhq-metrics policy admits the scraper's namespace alone. A platform that brings its own policies (networkPolicies.enabled
+# false) sets `true` and MUST restrict 9464 to its scraper itself: the port serves per-agent activity and spend to anyone who reaches it.
+metrics:
+  enabled: null
 # Agent-built apps' doors: one host per app, `{app}` in it. Empty: aidenapp-<handle>--{app}.<rest> when the domain is
 # aiden-<handle>.<rest>, else no app doors.
 apps:

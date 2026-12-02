@@ -67,6 +67,14 @@ jobs:
         uses: ./.github/actions/bun
         with:
           cache: packages-${{ matrix.shard }}
+      # The chart tests (scripts/test/chart-metrics.test.ts) render the chart with Helm and fail in CI without it: a pinned release, checked by hash.
+      - name: Helm
+        if: contains(toJSON(matrix.entries), 'scripts/chart-metrics')
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/helm.tgz" https://get.helm.sh/helm-v3.17.3-linux-amd64.tar.gz
+          echo "ee88b3c851ae6466a3de507f7be73fe94d54cbf2987cbaa3d1a3832ea331f2cd  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP" linux-amd64/helm
+          echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
       - name: Git identity (the tests make commits)
         run: git config --global user.name ci && git config --global user.email ci@example.com
       # kernel/contract.lock.json against the PR's base lock (scripts/lean/contract-lock.ts): a stable entry is never

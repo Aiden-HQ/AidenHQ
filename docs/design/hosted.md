@@ -110,10 +110,13 @@ in and out except DNS, then allows compose's edges back (`templates/ciliumnetwor
   with a policy of its own;
 - apps-mcp always reaches the gate (8080), for the deploy's door check (`ops/hosted/check.sh apps`): no pod else in this
   namespace reaches it otherwise;
-- the platform's ingress namespace (`ingress.namespaceSelector`) reaches only the gate (8080), slack-live (8089) and the
-  kernel's metrics port (9464, for the platform's Prometheus scrape with `metrics_token`). With `networkPolicies.enabled` it
-  is required: the render fails, naming the setting, when it is empty, because the default-deny leaves nothing outside the
+- the platform's ingress namespace (`ingress.namespaceSelector`) reaches only the gate (8080) and slack-live (8089). With
+  `networkPolicies.enabled` it is required: the render fails, naming the setting, when it is empty, because the default-deny leaves nothing outside the
   namespace reaching the gate (a platform that owns isolation sets `networkPolicies.enabled: false` instead);
+- the platform's Alloy namespace (`monitoring.namespaceSelector`, default `kubernetes.io/metadata.name: alloy`) reaches only
+  the kernel's metrics port (9464): `GET /metrics`, no token (`AIDENHQ_METRICS_NO_AUTH`; a listener set outside this chart keeps the bearer `metrics_token`), content-free (the kernel pod's `prometheus.io/scrape`, `port`
+  and `path` annotations are what Alloy discovers it by). Nothing else is admitted to it: not the ingress, jobs or renders, and
+  an `ingressDeny` keeps the instance's own services (which `aidenhq-core` otherwise admits to every kernel port) off it. With `networkPolicies.enabled=false` the port and annotations are off unless `metrics.enabled: true`, and then the platform's own policies must restrict 9464 to its scraper (Polygon: shared CiliumClusterwideNetworkPolicies);
 - a job pod (labels `aidenhq.ai/role: job`, `aidenhq.ai/jobs-of: <instance>`) reaches only the kernel's box port (8200), DNS
   and the public Internet: no other pod here, no other namespace, no private, cluster or link-local address;
 - an app reaches its own pods and the pods sharing one of its networks, and with `internet` the public Internet; its policy
@@ -194,7 +197,7 @@ live input into a running job (comments wait for the next turn), and a clone ref
 | `images` | `name → repository@sha256:…` for every other image (`board`, `gate`, `apps-mcp`, `<module>-<service>`, `remote-mcp`, `computer-*`, `paperclip`). |
 | `domain`, `owner.email`, `owner.oidc.{issuer,subject}`, `oidc.clientId` | The instance's host and its one owner. |
 | `apps.host`, `apps.gateway.{name,namespace}` | Each app's door host, with `{app}` in it (`AIDENHQ_APPS_HOST`; default `aidenapp-<handle>--{app}.<rest>` for a domain `aiden-<handle>.<rest>`), and the Gateway apps-mcp attaches each app's `HTTPRoute` to (empty name: the platform routes them). |
-| `secrets.static`, `secrets.staticKeys` | The externally made Secret and the vault names it holds (`oidc_client_secret`, `relay_key`, `gateway_key`, `ops_key`, `metrics_token`, the Slack app's, `primer_token`). |
+| `secrets.static`, `secrets.staticKeys` | The externally made Secret and the vault names it holds (`oidc_client_secret`, `relay_key`, `gateway_key`, `ops_key`, the Slack app's, `primer_token`). |
 | `secrets.runtime` | The kernel's Secret (made empty, kept across upgrades). Module state Secrets (`aidenhq-state-<module>`) are not the chart's: the apply makes one, empty and never pruned, for every installed module (official or local) that compile says declares `secrets.state` (an OAuth `upstream` implies it), before the pods that mount it, and refuses a module that mounts state without one. The kernel's Role gets, creates and patches Secrets in its namespace without a name list (it can mount any of them through a Deployment anyway). |
 | `paused` | `AIDENHQ_PAUSED` for the kernel. |
 | `openrouterBaseUrl` | `AIDENHQ_GATEWAY_UPSTREAM` for the kernel: models-openrouter's base URL, so a gateway that speaks OpenRouter's API can stand in for it. Unset: OpenRouter's own. |
@@ -205,6 +208,9 @@ live input into a running job (comments wait for the next turn), and a clone ref
 | `extraLabels` | Extra labels on every object; `{service}` is the component. |
 | `ingress.namespaceSelector` | The platform ingress's namespace: it alone reaches `gate:http`, `slack-live:http` and `kernel:metrics` from outside. Required with `networkPolicies.enabled` (the render fails when empty). |
 | `storage.{className,size}`, `resources`, `reserved` | The volume, the core's sizes, module services with reserved memory. |
+| `monitoring.namespaceSelector` | The scraper's namespace labels (empty: the namespace named `alloy`): it alone reaches `kernel:metrics`. |
+| `core.computeClass`, `core.nodeSelector`, `core.tolerations` | Where the core and trusted pods run (kernel, Paperclip, board, gate, apps-mcp, claude-box, module services incl. Postgres via kube-render, trusted apps via kube-runtime), as `jobs.*` does for agent jobs; untrusted apps use the `jobs` placement, and one that needs the data volume (a named volume, bind mount or file-backed secret) is refused at deploy, since the volume pins it to the core node. A refusal applies only where the job and core placements differ. Changing core placement on a live instance first needs every pod that mounts the data volume stopped (pause scales module services only: Paperclip, board, gate, apps-mcp, claude-box and volume-backed apps too), the volume detached from the old node, then everything restored on the new placement. Empty: the cluster's own scheduling. |
+| PVC `data` | `helm.sh/resource-policy: keep` and `argocd.argoproj.io/sync-options: Delete=false,Prune=false`: neither Helm nor Argo CD deletes the instance's data. |
 | Service `kernel` | `admin 3120` (`/healthz`, `/readyz`), `signin 3129`, `backplane 3130`, `box 8200`, `gateway 8201`, `metrics 9464` (`AIDENHQ_METRICS_LISTEN`). |
 | Services `paperclip:3100`, `board:3121/3122`, `gate:8080` (`http`), `apps-mcp:8090` | The control plane, the board, the one ingress target and the apps connection. The kernel's pod is labelled `app.kubernetes.io/component: kernel`. |
 

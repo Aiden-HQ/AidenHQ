@@ -25,7 +25,7 @@ const repo = resolve(import.meta.dirname, "..");
 const env = (k: string, d = "") => process.env[k] ?? d;
 const stateDir = env("AIDENHQ_STATE_DIR"), instanceDir = env("AIDENHQ_INSTANCE_DIR"), ns = env("AIDENHQ_NAMESPACE");
 const genFile = join(stateDir, "generations.jsonl");
-/** `images`: a hash of the release's image map (the chart's), so new images apply even on the same product and instance. */
+/** `images`: a hash of the release's image map and core placement (the chart's), so new images or a new placement apply even on the same product and instance. */
 type Gen = { n: number; at: string; product: string; instance: string; images?: string; health: string; reason?: string; log?: string; revert_of?: number; lkg?: number };
 const gens = (): Gen[] => (existsSync(genFile) ? readFileSync(genFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Gen) : []);
 function mark(n: number, fields: Partial<Gen>) {
@@ -116,7 +116,7 @@ async function main() {
   execFileSync("git", ["-C", instanceDir, "checkout", "--quiet", "--detach", "FETCH_HEAD"]);
   const instance = execFileSync("git", ["-C", instanceDir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const product = env("AIDENHQ_PRODUCT_SHA");
-  const images = createHash("sha256").update(env("AIDENHQ_IMAGES", "{}")).digest("hex").slice(0, 16);
+  const images = createHash("sha256").update(env("AIDENHQ_IMAGES", "{}")).update(env("AIDENHQ_CORE_NODE_SELECTOR", "{}")).update(env("AIDENHQ_CORE_TOLERATIONS", "[]")).digest("hex").slice(0, 16);
   const same = (g: Gen) => g.product === product && g.instance === instance && g.images === images;
   // What runs is the newest good generation (a failed one put it back): only that one makes this a no-op.
   const active = gens().filter((g) => g.health === "good").at(-1);
@@ -144,6 +144,7 @@ async function main() {
       stamp: (subPath) => stampOf(join(env("AIDENHQ_VOLUME", "/data"), subPath)),
       ns, instance: env("AIDENHQ_INSTANCE", ns), images: JSON.parse(env("AIDENHQ_IMAGES", "{}")), built, labels: JSON.parse(env("AIDENHQ_KUBE_LABELS", "{}")), reserved: JSON.parse(env("AIDENHQ_RESERVED", "[]")),
       secrets: { static: env("AIDENHQ_STATIC_SECRET"), staticKeys, runtime: env("AIDENHQ_RUNTIME_SECRET") }, stateModules: stateModulesOf(JSON.parse(readFileSync(join(repo, "config", "kernel", "modules.json"), "utf8")).modules), claim: env("AIDENHQ_CLAIM", "data"),
+      placement: { nodeSelector: JSON.parse(env("AIDENHQ_CORE_NODE_SELECTOR", "{}")), tolerations: JSON.parse(env("AIDENHQ_CORE_TOLERATIONS", "[]")) },
     });
     // Each folder a service mounts from the volume, made as this user first (the kubelet would make a missing one as root).
     for (const o of objects) for (const c of (o as any).spec?.template?.spec?.containers ?? []) for (const m of c.volumeMounts ?? []) {
