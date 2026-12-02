@@ -4,6 +4,7 @@ import { describe, expect, it } from "bun:test";
 import { event, EXTRACTION, makeEnv, people } from "./helpers.js";
 
 const TITLE = "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini";
+const ROUTING = 'routes:\n  - calendar_title_regex: "(?i)product weekly"\n    target: "Projects/Product.md"\n';
 const CONTENT = Array.from({ length: 20 }, (_, i) => `Line ${i + 1} of the Product Weekly notes.`).join("\n");
 
 /**
@@ -12,7 +13,7 @@ const CONTENT = Array.from({ length: 20 }, (_, i) => `Line ${i + 1} of the Produ
  */
 describe("one Drive document, one meeting", () => {
   it("keeps a single meeting row and note when the calendar event id shifts and intermediate revisions were never matched", async () => {
-    const env = makeEnv({ routing: "routes: []\n" });
+    const env = makeEnv({ routing: ROUTING });
     env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
 
     const first = event({
@@ -90,7 +91,7 @@ describe("one Drive document, one meeting", () => {
   });
 
   it("adopts an existing note that already lists the Drive document instead of writing a (2) copy", async () => {
-    const env = makeEnv({ routing: "routes: []\n" });
+    const env = makeEnv({ routing: ROUTING });
     env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
     const base = { file_id: "drive_2480", title: TITLE, content: CONTENT };
     const first = event({ id: "evt_a", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
@@ -118,7 +119,7 @@ describe("one Drive document, one meeting", () => {
   });
 
   it("folds a duplicate row the old path created for the same document into one meeting", async () => {
-    const env = makeEnv({ routing: "routes: []\n" });
+    const env = makeEnv({ routing: ROUTING });
     env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
     const first = event({ id: "evt_a", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
     const shifted = event({ id: "evt_ab", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
@@ -154,7 +155,7 @@ describe("one Drive document, one meeting", () => {
   });
 
   it("keeps the owner's edits when adopting an existing note", async () => {
-    const env = makeEnv({ routing: "routes: []\n" });
+    const env = makeEnv({ routing: ROUTING });
     env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
     const first = event({ id: "evt_a", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
     const v1 = env.app.meetings.registerDriveDocument({ file_id: "drive_2480", title: TITLE, modified_time: "2026-12-01T15:05:00+01:00", version: "V1", content: CONTENT }) as { source_id: string };
@@ -180,7 +181,7 @@ describe("one Drive document, one meeting", () => {
     expect(readdirSync(join(env.vault, "Meetings", "2026", "12"))).toEqual(["2026-12-01 1400 - Product Weekly.md"]);
   });
   it("does not fold a meeting that holds a different Drive document into this one", async () => {
-    const env = makeEnv({ routing: "routes: []\n" });
+    const env = makeEnv({ routing: ROUTING });
     env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
     const first = event({ id: "evt_a", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
     const shifted = event({ id: "evt_ab", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T14:30:00+01:00", attendees: people("Alice", "Bob", "Alex") });
@@ -211,7 +212,7 @@ describe("one Drive document, one meeting", () => {
   });
 
   it("keeps a user's explicit choice of the shifted event when consolidating", async () => {
-    const env = makeEnv({ routing: "routes: []\n" });
+    const env = makeEnv({ routing: ROUTING });
     env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
     const path = "Meetings/2026/12/2026-12-01 1400 - Product Weekly.md";
     const first = event({ id: "evt_a", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
@@ -237,7 +238,7 @@ describe("one Drive document, one meeting", () => {
   });
 
   it("reports the unapplied summary when a first extraction lands on an existing note after a retry", async () => {
-    const env = makeEnv({ routing: "routes: []\n" });
+    const env = makeEnv({ routing: ROUTING });
     env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
     const path = "Meetings/2026/12/2026-12-01 1400 - Product Weekly.md";
     const first = event({ id: "evt_a", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
@@ -253,5 +254,37 @@ describe("one Drive document, one meeting", () => {
     const pub = (await env.app.meetings.publish(v1.source_id)) as { canonical_note: { state: string } };
     expect(pub.canonical_note.state).toBe("kept_user_edits");
     expect(env.paperclip.byLabel("needs-review")).toHaveLength(1);
+  });
+  it("moves a duplicate's Meeting Log entry into the one note without leaving two", async () => {
+    const env = makeEnv({ routing: ROUTING });
+    env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
+    writeFileSync(join(env.vault, "Projects", "Product.md"), "# Product\n\n## Meeting Log\n\n## Links\n");
+    const first = event({ id: "evt_a", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
+    const shifted = event({ id: "evt_ab", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T14:30:00+01:00", attendees: people("Alice", "Bob", "Alex") });
+    const v1 = env.app.meetings.registerDriveDocument({ file_id: "drive_2480", title: TITLE, modified_time: "2026-12-01T15:05:00+01:00", version: "V1", content: CONTENT }) as { source_id: string };
+    await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [first], hints: { title_guesses: [], people: [] }, source_text: CONTENT });
+    await env.app.meetings.publish(v1.source_id, EXTRACTION);
+    // The old path published a duplicate for evt_ab, so the project note holds a second entry.
+    const v1row = env.app.db.prepare("SELECT id FROM sources WHERE external_id = 'drive_2480'").get() as { id: string };
+    const v2 = { source_id: v1row.id };
+    env.app.db
+      .prepare("INSERT INTO meetings (id, calendar_provider, calendar_event_id, title, start_at, end_at, timezone, attendees_json, match_status, canonical_note_path, created_at, updated_at) VALUES ('mtg_ab', 'google', 'evt_ab', 'Product Weekly', '2026-12-01T13:00:00.000Z', '2026-12-01T13:30:00.000Z', 'Europe/Madrid', '[]', 'matched', 'Meetings/2026/12/2026-12-01 1400 - Product Weekly (2).md', ?, ?)")
+      .run(new Date().toISOString(), new Date().toISOString());
+    env.app.db.prepare("INSERT INTO meeting_sources (meeting_id, source_id, linked_at, link_method) VALUES ('mtg_ab', ?, ?, 'auto')").run(v2.source_id, new Date().toISOString());
+    env.app.db.prepare("UPDATE match_decisions SET chosen_event_id = 'evt_ab' WHERE source_id = ?").run(v2.source_id);
+    env.app.db.prepare("INSERT INTO meeting_targets (meeting_id, obsidian_path, routing_method, routing_confidence, write_status, written_at) VALUES ('mtg_ab', 'Projects/Product.md', 'rule', 1, 'written', ?)").run(new Date().toISOString());
+    const project = join(env.vault, "Projects", "Product.md");
+    writeFileSync(project, `${readFileSync(project, "utf8")}\n### 2026-12-01 — Product Weekly\n<!-- paperclip-meeting:evt_ab -->\n\n**Summary:** old\n\n[[Meetings/2026/12/2026-12-01 1400 - Product Weekly (2)]]\n`);
+    // A leftover duplicate canonical note too.
+    writeFileSync(join(env.vault, "Meetings/2026/12/2026-12-01 1400 - Product Weekly (2).md"), "---\ntype: meeting\n---\n\n# Product Weekly\n\n<!-- paperclip-meeting:evt_ab -->\n");
+
+    const pub = (await env.app.meetings.publish(v2.source_id, EXTRACTION)) as { canonical_note: { path: string } };
+    const note = readFileSync(project, "utf8");
+    expect(note.split("paperclip-meeting:evt_a").length - 1).toBe(1);
+    expect(note).not.toContain("paperclip-meeting:evt_ab");
+    expect(note).not.toContain("Product Weekly (2)");
+    expect(pub.canonical_note.path).toBe("Meetings/2026/12/2026-12-01 1400 - Product Weekly.md");
+    const copy = readFileSync(join(env.vault, "Meetings/2026/12/2026-12-01 1400 - Product Weekly (2).md"), "utf8");
+    expect(copy).toContain("no longer updated by AidenHQ");
   });
 });

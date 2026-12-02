@@ -50,7 +50,7 @@ interface MeetingRow {
 }
 
 export interface MeetingsSource {
-  db: Pick<DatabaseSync, "prepare">;
+  db: Pick<DatabaseSync, "prepare"> & Pick<DatabaseSync, "exec">;
   vault: Pick<Vault, "exists" | "read">;
 }
 
@@ -101,6 +101,18 @@ export async function syncMeetings(store: SourceStore, src: MeetingsSource, sent
     sent.set(m.id, hash);
   }
   await store.saveScope("meetings", null, true);
+  // Meetings folded into another row left no local row to sync: mark their warehouse rows deleted,
+  // keeping the last note text so the tombstone still explains what the meeting was.
+  const tombstones = src.db.prepare("SELECT name, cursor FROM sync_cursors WHERE name LIKE 'warehouse:tombstone:%'").all() as { name: string; cursor: string }[];
+  for (const t of tombstones) {
+    const payload = JSON.parse(t.cursor) as { meeting: MeetingRow; note: string | null };
+    const r = { ...row(payload.meeting, payload.note), deleted: true };
+    await store.run("meetings", `meeting:${payload.meeting.id}`, async () => {
+      await store.upsert(MEETING, r, { baseline: false });
+      return 1;
+    });
+    src.db.prepare("DELETE FROM sync_cursors WHERE name = ?").run(t.name);
+  }
   return written;
 }
 
