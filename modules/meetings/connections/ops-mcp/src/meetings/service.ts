@@ -633,6 +633,12 @@ export class MeetingService {
     };
     const marker = this.matchReviewMarker(s);
     const decision = this.decision(s.id);
+    // The same off-calendar resolution repeated after publishing must not reset the meeting's title and dates:
+    // keep the published row and only refresh the user's note.
+    if (decision?.status === "matched" && decision.chosen_event_id === event.id) {
+      if (note) this.sources.setMetadata(s.id, { ...md, user_note: note });
+      return { source_id: s.id, status: "matched", event_id: event.id, unscheduled: true, next_step: "read the source and call meeting_publish" };
+    }
     tx(this.db, () => {
       this.db
         .prepare(

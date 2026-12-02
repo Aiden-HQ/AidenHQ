@@ -100,7 +100,8 @@ export class TaskService {
   /** Marks a task resolved locally and tries to close it in Paperclip. A task already closed (or resolved) is a no-op, so a resolution never depends on the review task still being open. Agent keys may only update other issues inside a heartbeat run, so a refused direct close hands the task to the agent through pendingCloses(). */
   async resolve(marker: string, note: string): Promise<void> {
     const row = this.get(marker);
-    if (!row || row.status !== "open") return;
+    // A task still waiting to be created is cancelled here too, so a later retry does not file a review for a decision already made.
+    if (!row || (row.status !== "open" && row.status !== "pending_create")) return;
     // A task the user already closed is not an error and gets no further comment.
     if (this.api && row.issue_id) {
       try {
@@ -117,6 +118,7 @@ export class TaskService {
     this.db
       .prepare("UPDATE external_tasks SET status = 'resolved', payload_json = ?, updated_at = ? WHERE marker = ?")
       .run(JSON.stringify(payload), nowIso(), marker);
+    if (row.status === "pending_create") return;
     if (this.api && row.issue_id) {
       try {
         await this.api.addComment(row.issue_id, note);

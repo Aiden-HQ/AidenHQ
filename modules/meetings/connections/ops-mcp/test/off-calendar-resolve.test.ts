@@ -60,6 +60,47 @@ describe("resolving a meeting as off-calendar without an open review task", () =
     expect(env.app.db.prepare("SELECT calendar_provider, title FROM meetings").get()).toMatchObject({ calendar_provider: "none", title: "Kinexys evidence with JPM" });
   });
 
+  it("keeps the published title and dates when the same resolution is repeated", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    writeAt(join(env.transcripts, "2026-10-04_1501.md"), "[Them] Kinexys...\n", "2026-10-04T15:40:00+02:00");
+    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const sourceId = scan.work[0]!.source_id;
+    const weekly = event({ id: "w", title: "Wallet Weekly", start: "2026-10-04T14:45:00+02:00", end: "2026-10-04T15:15:00+02:00" });
+    const partner = event({ id: "p", title: "Partner Wallet Call", start: "2026-10-04T15:00:00+02:00", end: "2026-10-04T15:30:00+02:00" });
+    await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [weekly, partner], hints: { title_guesses: [], people: [] } });
+    await env.app.meetings.resolve(sourceId, "unscheduled", "Impromptu call.");
+    const first = await env.app.meetings.publish(sourceId, EXTRACTION, "none", "Kinexys call with JPM");
+    const before = env.app.db.prepare("SELECT title, start_at, end_at FROM meetings").get() as { title: string; start_at: string; end_at: string };
+    expect(before.title).toBe("Kinexys call with JPM");
+
+    env.now.ms += 60_000;
+    const again = (await env.app.meetings.resolve(sourceId, "unscheduled", "Still the impromptu call.")) as { status: string; unscheduled?: boolean };
+    expect(again).toMatchObject({ status: "matched", unscheduled: true });
+    const after = env.app.db.prepare("SELECT title, start_at, end_at FROM meetings").get() as { title: string; start_at: string; end_at: string };
+    expect(after).toEqual(before);
+    expect(JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(sourceId) as { metadata_json: string }).metadata_json).user_note).toBe("Still the impromptu call.");
+    expect(first.status).toBe("processed");
+  });
+
+  it("does not create a review task for a decision already made while Paperclip was down", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    writeAt(join(env.transcripts, "2026-10-04_1501.md"), "[Them] wallet...\n", "2026-10-04T15:40:00+02:00");
+    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
+    const weekly = event({ id: "weekly_1", title: "Wallet Weekly", start: "2026-10-04T14:45:00+02:00", end: "2026-10-04T15:15:00+02:00" });
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const sourceId = scan.work[0]!.source_id;
+    env.paperclip.up = false;
+    const m = (await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [weekly], hints: { title_guesses: [], people: [] } })) as { status: string; review_task: { state: string } };
+    expect(m.status).toBe("needs_review");
+    expect(m.review_task.state).toBe("pending_create");
+    await env.app.meetings.resolve(sourceId, "unscheduled", "Impromptu call.");
+    env.paperclip.up = true;
+    const next = (await env.app.meetings.scan()) as { work: { source_id: string; status: string }[] };
+    expect(env.paperclip.issues.size).toBe(0);
+    expect(next.work).toEqual([expect.objectContaining({ source_id: sourceId, status: "matched" })]);
+  });
+
   it("still applies a candidate number and 'ignore'", async () => {
     const env = makeEnv({ routing: "routes: []\n" });
     writeAt(join(env.transcripts, "2026-10-04_1501.md"), "[Them] wallet...\n", "2026-10-04T15:40:00+02:00");
