@@ -287,3 +287,18 @@ button.st-row-hit:hover { background: var(--hover); }
 /* A row's own control (a fieldset, so a save in flight disables its buttons, selects and inputs): no frame of its own. */
 .st-ctl-set { border: 0; padding: 0; margin: 0; min-width: 0; width: 100%; display: grid; gap: 6px; }
 .st-ctl-set > * { min-width: 0; }
+
+/* An entry list (a setting with `entry`): one row per entry, its control and Remove, then Add. Built from the ui parts. */
+.st-card .st-set-list .ui-field-row { grid-template-columns: minmax(0, 1fr); }
+.st-entries { display: grid; gap: 6px; width: 100%; }
+.st-entry { display: flex; align-items: start; gap: 8px; }
+.st-entry-fields { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.st-entry-fields > .ui-select, .st-entry-fields > .ui-input { flex: 1 1 150px; min-width: 0; }
+.st-entry-remove { flex: none; color: var(--muted); }
+.st-entry-remove:hover:not(:disabled) { color: var(--bad-text); }
+.st-entry-add { justify-self: start; margin-top: 2px; }
+/* How an address reaches an agent: a short setup section under the module's rows (the Google Settings tab). */
+.st-set-help { display: grid; gap: 6px; padding: 12px 0 2px; border-top: 1px solid var(--border); font-size: var(--text-base); color: var(--muted); }
+.st-set-help > b { color: var(--text); font-size: var(--text-md); }
+.st-set-help ol { margin: 0; padding-left: 20px; display: grid; gap: 3px; }
+.st-set-help a { color: var(--accent); }

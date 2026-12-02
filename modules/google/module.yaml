@@ -123,13 +123,14 @@ summon:
   url: http://google-workspace-mcp:8081/summon
   auth: google_service_key
 settings:
-  # Agent email addresses: an address landing in your Gmail that you can send as (a Workspace alias or group, or a plus-address) can be an agent's own. Each entry is { agent, address }; the mail feed reads
-  # mail to or cc it every 20 seconds and the agent replies from it (reply-all) after Gmail's send-as check. Empty: no agent has an address.
+  # An address in your connected Gmail that you can send as, so people can email it to reach an agent. Each entry is { agent, address }; empty means off. The mail feed reads mail to or cc it
+  # every 20 seconds and the agent replies from it (reply-all) after Gmail's send-as check; modules/google/README.md has the setup.
   google_agent_addresses:
     title: Agent email addresses
     type: array
     default: []
     entry: address
+    editable: true
     pattern: '^[^\s<>,;:"()\\@]+@[^\s<>,;:"()\\@]+\.[^\s<>,;:"()\\@]+$'
     writers: [ owner ]
   # "on": every gmail_send, an email sent as the owner, waits for the owner's approval card with no AI review first (connections.google_workspace.tools.owner). An agent's own address replies in a conversation (summon) are not gmail_send.

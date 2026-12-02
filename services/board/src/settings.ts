@@ -34,6 +34,10 @@ export interface SettingDef {
   /** An anchored regex a text value must match; `when`: it applies only while these settings hold. */
   pattern?: string;
   when?: Record<string, unknown>;
+  /** The field its list entries are checked by (`{ <field>: value }`), for compile's pattern check. */
+  entry?: string;
+  /** The board edits this list inline (one row per entry); without it the list is read-only (a list of whole configurations). */
+  editable?: boolean;
 }
 interface CatalogEntry {
   name: string;
@@ -234,6 +238,8 @@ export function settingsView(s: Sources) {
         ...(d?.def.whole ? { whole: true } : {}),
         ...(d?.def.exclusiveMin ? { exclusiveMin: true } : {}),
         ...(d?.def.pattern ? { pattern: d.def.pattern } : {}),
+        ...(d?.def.entry ? { entry: d.def.entry } : {}),
+        ...(d?.def.editable ? { editable: true } : {}),
         ...(d?.def.when ? { when: d.def.when } : {}),
         ...(live !== undefined ? { live } : {}),
       };
@@ -260,6 +266,7 @@ export function settingsView(s: Sources) {
       heartbeatHours: a.heartbeat === true ? HEARTBEAT_DEFAULT_HOURS : typeof a.heartbeat === "number" ? a.heartbeat : null,
       /** Whether a heartbeat may be turned on (compile refuses one for an Engineer or a session, or one without the tools). */
       canHeartbeat: a.profile !== "engineer" && a.profile !== "session" && !a.team && !a.member_of && HEARTBEAT_TOOLS.every((t) => a.enabled_tools?.paperclip_tasks?.includes(t)),
+      teammate: Boolean(a.teammate?.job),
       // Only an engine that takes an effort shows the setting; an engine without efforts, none.
       efforts: EFFORTS[compiledEngine(a) ?? "codex"] ?? [],
       department: a.department ?? { id: "general", name: "General", order: 1_000 },

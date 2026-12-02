@@ -409,15 +409,32 @@ function RoutineRow({ r }: { r: NonNullable<ModuleDetail["routines"]>[number] })
 
 function ModuleSettings({ m, onSignIn }: { m: ModuleRow; onSignIn: () => void }) {
   const [all, setAll] = useState<SettingRow[] | null>(null);
+  const [agents, setAgents] = useState<string[]>([]);
   const [error, setError] = useState("");
-  const load = useCallback(() => api.settings().then((r) => setAll(r.settings), (e) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message))), [onSignIn]);
+  // A reach entry names a teammate: the kernel summons only those, so hidden staff are not offered.
+  const load = useCallback(() => api.settings().then((r) => (setAll(r.settings), setAgents(r.agents.filter((a) => a.teammate).map((a) => a.key))), (e) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message))), [onSignIn]);
   useEffect(() => void load(), [m.name, load]);
   if (error) return <EmptyState><strong>Couldn't load the settings.</strong> {error}</EmptyState>;
   if (!all) return <SkeletonLines lines={3} />;
   // A module's own settings, less the ones its Fleet page edits and the few a general Settings page owns.
   const rows = all.filter((s) => s.module === m.name && !s.page && !s.install && !GENERAL_KEYS.has(s.key));
   if (!rows.length) return <EmptyState><strong>Nothing to set.</strong> {m.name} works as it is; it has no settings of its own.</EmptyState>;
-  return <SettingsCard rows={rows} all={all} reload={load} />;
+  return <SettingsCard rows={rows} all={all} agents={agents} reload={load} trail={m.name === "google" ? <GoogleAddressHelp /> : undefined} />;
+}
+
+/** How an email address reaches an agent (setting google_agent_addresses): the steps are the README's "Agent email addresses". */
+function GoogleAddressHelp() {
+  return (
+    <div className="st-set-help">
+      <b>Setting up an agent's email address</b>
+      <ol>
+        <li>Create a Workspace alias or group for it, or use a plus-address of your own (you+agent@your-domain.com).</li>
+        <li>In Gmail, add it under Settings, Accounts, "Send mail as", and verify it. The address must be one you can send as.</li>
+        <li>Add it above with the agent it should reach. Empty means off: no agent has an email address.</li>
+      </ol>
+      <a href="https://github.com/Aiden-HQ/AidenHQ/blob/main/modules/google/README.md#agent-email-addresses" target="_blank" rel="noreferrer noopener">Read more about agent email addresses</a>
+    </div>
+  );
 }
 
 /** A change's stage (the board's settings changes, not a task) as a dot and a word. */

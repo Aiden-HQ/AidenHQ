@@ -817,6 +817,10 @@ export interface SettingRow {
   host?: string;
   /** An anchored regex a text value must match. */
   pattern?: string;
+  /** The field its list entries are checked by (`{ <field>: value }`), for the pattern check. */
+  entry?: string;
+  /** The board edits this list inline (one row per entry); without it the list is read-only (a list of whole configurations). */
+  editable?: boolean;
   /** Shown only while these settings hold (`{ <setting>: <value> }`). */
   when?: Record<string, unknown>;
   /** Its module's Fleet page edits it (board.pages settings): the generic settings screens leave it off. */
@@ -846,6 +850,8 @@ export interface AgentSettings {
   connections: string[];
   /** A heartbeat may be turned on (not a runner agent, and it has the tools). */
   canHeartbeat: boolean;
+  /** A teammate (its module's `teammate:` block): the owner sees and talks to it by name; only these can take a reach entry. */
+  teammate: boolean;
   /** The reasoning efforts its engine takes (none: no effort setting). */
   efforts: string[];
   department: { id: string; name: string; description?: string; order: number };

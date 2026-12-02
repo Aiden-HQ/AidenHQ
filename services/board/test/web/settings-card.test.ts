@@ -4,7 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { SettingsCard } from "../../web/src/SettingsForm";
 import { Changes, ChangesScope } from "../../web/src/settings-ui";
-import type { FiledChange, SettingRow } from "../../web/src/types";
+import type { FiledChange, SettingChange, SettingRow } from "../../web/src/types";
 import { stubGlobal, unstubAllGlobals } from "../stubs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -60,6 +60,126 @@ describe("a settings card", () => {
     await act(async () => void [...el.querySelectorAll<HTMLButtonElement>(".st-bar button")].find((b) => b.textContent === "Save")!.click());
     expect(sent.filter((s) => s.path === "/api/settings/change")).toHaveLength(1);
     expect(sent.find((s) => s.path === "/api/settings/change")!.body).toMatchObject({ changes: [{ kind: "setting", key: "spend_day_usd", value: 75 }, { kind: "setting", key: "time_format", value: "24h" }] });
+  });
+});
+
+describe("a settings card's entry list", () => {
+  const addresses = row({
+    key: "google_agent_addresses",
+    module: "google",
+    title: "Agent email addresses",
+    type: "array",
+    entry: "address",
+    editable: true,
+    pattern: "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",
+    value: [{ agent: "aria", address: "aria@example.com" }],
+    default: [],
+  });
+  const apps = row({ key: "slack_agent_apps", module: "slack", title: "Agents with their own Slack app", type: "array", entry: "agent", editable: true, pattern: "^[a-z][a-z0-9-]{0,63}$", value: [], default: [] });
+  const ships = row({ key: "ship", module: "ship", title: "Ship", value: [{ repo: "acme/api", merge: true }], default: [] });
+  // A list with `entry` but no `editable` (maintainer_repos, servers_machines) is still whole configurations: read-only.
+  const repos = row({ key: "maintainer_repos", module: "github", title: "Maintained repos", type: "array", entry: "repo", pattern: "^[\\w.-]+/[\\w.-]+$", value: [{ repo: "acme/api" }], default: [] });
+  const mount = async (rows: SettingRow[]) => {
+    const sent: { path: string; body: { changes: SettingChange[] } }[] = [];
+    stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") sent.push({ path, body: JSON.parse(String(init.body)) });
+      return { ok: true, status: 200, text: async () => JSON.stringify(path.includes("/changes") ? { changes: [] } : { identifier: "WOR-904" }) };
+    }));
+    const el = document.createElement("div");
+    document.body.append(el);
+    root = createRoot(el);
+    await act(async () => root!.render(createElement(ChangesScope, { onSignIn: () => {}, children: createElement(SettingsCard, { rows, agents: ["aria", "eli"] }) })));
+    return { el, sent };
+  };
+  const button = (el: HTMLElement, text: string, where = ".st-bar") => [...el.querySelectorAll<HTMLButtonElement>(`${where} button`)].find((b) => b.textContent === text);
+  const type = async (input: HTMLInputElement, v: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, v);
+    await act(async () => void input.dispatchEvent(new Event("input", { bubbles: true })));
+  };
+  it("renders one row per entry, adds and removes rows, and Save files one setting item with the edited list", async () => {
+    const { el, sent } = await mount([addresses]);
+    // One row per entry, the address as text and the agent as a picker of the board's agents.
+    expect(el.querySelectorAll(".st-entry")).toHaveLength(1);
+    const address = () => el.querySelector<HTMLInputElement>(".st-entry input[aria-label='Address']")!;
+    expect(address().value).toBe("aria@example.com");
+    expect([...el.querySelectorAll<HTMLOptionElement>(".st-entry select option")].map((o) => o.value)).toEqual(["", "aria", "eli"]);
+    // Add appends an empty row.
+    await act(async () => void button(el, "Add entry", ".st-entries")!.click());
+    expect(el.querySelectorAll(".st-entry")).toHaveLength(2);
+    // Remove drops one.
+    await act(async () => void el.querySelectorAll<HTMLButtonElement>(".st-entry-remove")[1]!.click());
+    expect(el.querySelectorAll(".st-entry")).toHaveLength(1);
+    // An edited entry is a change of its own; a bad address keeps Save off.
+    await type(address(), "not-an-address");
+    expect(el.textContent).toContain("Needs");
+    expect(button(el, "Save")!.disabled).toBe(true);
+    await type(address(), "team-aria@example.com");
+    await act(async () => void button(el, "Save")!.click());
+    const filed = sent.filter((s) => s.path === "/api/settings/change");
+    expect(filed).toHaveLength(1);
+    expect(filed[0]!.body.changes).toEqual([{ kind: "setting", key: "google_agent_addresses", value: [{ agent: "aria", address: "team-aria@example.com" }] }]);
+  });
+  it("gives a fresh (empty) list an agent picker and its own field when an entry is added", async () => {
+    const { el } = await mount([row({ ...addresses, value: [] })]);
+    expect(el.querySelectorAll(".st-entry")).toHaveLength(0);
+    await act(async () => void button(el, "Add entry", ".st-entries")!.click());
+    expect(el.querySelectorAll(".st-entry input[aria-label='Address']")).toHaveLength(1);
+    expect([...el.querySelectorAll<HTMLOptionElement>(".st-entry select option")].map((o) => o.value)).toEqual(["", "aria", "eli"]);
+  });
+  it("needs an agent on every entry and no address twice", async () => {
+    const { el } = await mount([addresses]);
+    // A second entry for the same address (a reassignment) would look set up and never get its mail: Save stays off.
+    await act(async () => void button(el, "Add entry", ".st-entries")!.click());
+    const addressAt = (i: number) => el.querySelectorAll<HTMLInputElement>(".st-entry input[aria-label='Address']")[i]!;
+    await type(addressAt(1), "team-aria@example.com");
+    // A new entry with no agent holds the save too.
+    expect(el.textContent ?? "").toContain("and an agent for each entry");
+    expect(button(el, "Save")!.disabled).toBe(true);
+    await act(async () => {
+      const select = el.querySelectorAll<HTMLSelectElement>(".st-entry select")[1]!;
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, "eli");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await type(addressAt(1), "ARIA@example.com");
+    expect(el.textContent ?? "").toContain("a different value for each entry");
+    expect(button(el, "Save")!.disabled).toBe(true);
+    // An apostrophe matches the setting's pattern but the mail feed drops it: refused here, not silently lost.
+    await type(addressAt(1), "o'connor@example.com");
+    expect(button(el, "Save")!.disabled).toBe(true);
+    // A different address for the second agent saves both.
+    await type(addressAt(1), "team-aria@example.com");
+    expect(button(el, "Save")!.disabled).toBe(false);
+  });
+  it("drafts an entry's agent field from the picker, keeps unknown keys, and Remove of the last entry saves []", async () => {
+    // A hand-written entry with a key this editor does not define stays whole through an edit of its address.
+    const handWritten = { ...addresses, value: [{ agent: "aria", address: "aria@example.com", label: "support" }] };
+    const { el, sent } = await mount([handWritten]);
+    await type(el.querySelector<HTMLInputElement>(".st-entry input[aria-label='Address']")!, "support@example.com");
+    await act(async () => {
+      const select = el.querySelector<HTMLSelectElement>(".st-entry select")!;
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, "eli");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => void button(el, "Save")!.click());
+    expect(sent.at(-1)!.body.changes).toEqual([{ kind: "setting", key: "google_agent_addresses", value: [{ agent: "eli", address: "support@example.com", label: "support" }] }]);
+    act(() => root?.unmount());
+    // Remove of the last entry is a change to an empty list.
+    const fresh = await mount([addresses]);
+    await act(async () => void fresh.el.querySelector<HTMLButtonElement>(".st-entry-remove")!.click());
+    expect(fresh.el.querySelectorAll(".st-entry")).toHaveLength(0);
+    expect(fresh.el.querySelector(".st-bar")!.textContent).toContain("1 change");
+    await act(async () => void button(fresh.el, "Save")!.click());
+    expect(fresh.sent.at(-1)!.body.changes).toEqual([{ kind: "setting", key: "google_agent_addresses", value: [] }]);
+  });
+  it("edits an agent-only entry with the picker, and leaves a whole-configuration list read-only", async () => {
+    const { el } = await mount([apps, ships, repos]);
+    // slack_agent_apps: an entry is `{ agent }`, picked from the board's agents.
+    expect(el.querySelectorAll(".st-entry")).toHaveLength(0);
+    await act(async () => void button(el, "Add entry", ".st-entries")!.click());
+    expect(el.querySelectorAll(".st-entry select")).toHaveLength(1);
+    // ship and maintainer_repos (whole configurations, `entry` or not) keep the read-only structured row.
+    expect([...el.querySelectorAll(".st-readonly")].map((s) => s.textContent)).toEqual(["1 item: acme/api", "1 item: acme/api"]);
+    expect(el.querySelectorAll(".st-entries")).toHaveLength(1);
   });
 });
 
