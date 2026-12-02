@@ -53,7 +53,7 @@ const placed = (p?: { nodeSelector?: Record<string, string>; tolerations?: unkno
 /** Never reached from an app: private, cluster and link-local ranges (the chart's policy keeps the same list). */
 const PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8", "240.0.0.0/4"];
 // serves: the Deployment's pod only (a Service's endpoints), never a one-shot Job's.
-const LABEL = { managed: "aidenhq.ai/managed", app: "aidenhq.ai/app", sha: "aidenhq.ai/app-sha", oneShot: "aidenhq.ai/app-job", serves: "aidenhq.ai/app-serves" };
+const LABEL = { managed: "aidenhq.ai/managed", app: "aidenhq.ai/app", sha: "aidenhq.ai/app-sha", oneShot: "aidenhq.ai/app-job", serves: "aidenhq.ai/app-serves", noInternet: "aidenhq.ai/app-no-internet" };
 /** A render Job's pod: never the instance's labels or an app's (the chart's aidenhq-renders policy keys on these). */
 const RENDER = { of: "aidenhq.ai/renders-of", kind: "aidenhq.ai/render", app: "aidenhq.ai/render-app", noInternet: "aidenhq.ai/render-no-internet" };
 const SERVICES = "aidenhq.ai/app-services";
@@ -82,7 +82,8 @@ export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit
   const services = Object.entries<any>(compose.services ?? {}).filter(([, s]) => !(Array.isArray(s.profiles) && s.profiles.length));
   const nets = Object.values<any>(compose.networks ?? {}).map((n) => netLabel(String(n.name)));
   const labels = { [LABEL.managed]: "apps", [LABEL.app]: app.name };
-  const podLabels = { ...labels, [LABEL.sha]: sha, ...Object.fromEntries(nets.map((l) => [l, "1"])) };
+  // noInternet: on every pod of an app without Internet, so a platform that supplies its own policies (chart policies off) can hold it.
+  const podLabels = { ...labels, [LABEL.sha]: sha, ...(app.internet ? {} : { [LABEL.noInternet]: "1" }), ...Object.fromEntries(nets.map((l) => [l, "1"])) };
   const names = new Map<string, string>();
   for (const [n] of services) {
     const c = dns(n);

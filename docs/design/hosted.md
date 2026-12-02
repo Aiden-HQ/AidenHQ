@@ -124,6 +124,9 @@ in and out except DNS, then allows compose's edges back (`templates/ciliumnetwor
 - a page render (label `aidenhq.ai/renders-of`) reaches the public Internet, and an app's render also the app pods (each
   app's policy admits only its own renders); nothing reaches a render. An app with `internet: false` gets no public Internet
   in its render either: that render pod carries `aidenhq.ai/render-no-internet`, which the public-Internet policy leaves out;
+  likewise every pod of such an app (its Deployment and one-shot Jobs) carries `aidenhq.ai/app-no-internet: "1"`; a platform that
+  disables the chart's policies (`networkPolicies.enabled: false`) and supplies its own must deny public egress to pods with
+  that label, as it must for `aidenhq.ai/render-no-internet`;
 - services reach pods here and the public Internet; the kernel and apps-mcp also the Kubernetes API, the kernel the
   platform's build broker (`builds.brokerNamespace`, the port in `builds.brokerUrl`).
 
