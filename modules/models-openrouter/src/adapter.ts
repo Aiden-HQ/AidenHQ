@@ -54,7 +54,7 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "log" | "now" |
     suggest: () => PICKS,
     invoke(route, body, { signal, headers }) {
       const caller = body.provider && typeof body.provider === "object" ? (body.provider as { ignore?: unknown }) : {};
-      const ignore = [...(Array.isArray(caller.ignore) ? caller.ignore : []), ...IGNORED_UPSTREAMS].filter((u, i, all) => all.indexOf(u) === i);
+      const ignore = [...new Set([...(Array.isArray(caller.ignore) ? caller.ignore : []), ...IGNORED_UPSTREAMS])];
       const b: Record<string, unknown> = { ...body, provider: { ...caller, ignore, zdr: true } };
       // Anthropic caches only at explicit breakpoints. OpenRouter's top-level cache_control caches the whole stable prefix on all three routes
       // (a per-block one on a Responses input_text is not carried). A body that marks its own breakpoints (Claude Code sends up to Anthropic's 4)
