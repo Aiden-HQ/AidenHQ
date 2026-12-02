@@ -7,7 +7,7 @@
 #   - a job pod (label aidenhq.ai/jobs-of) reaches the kernel's box port (8200) and the public Internet, nothing else: no other
 #     pod here, no other namespace, no private address;
 #   - services reach the public Internet and pods in this namespace (each target's own policy decides); the kernel and apps-mcp
-#     also the Kubernetes API, the kernel the GKE metadata server (Workload Identity, for its builds);
+#     also the Kubernetes API, the kernel the platform's build broker (builds.brokerUrl);
 #   - a page render (apps-mcp's one-shot render Job, label aidenhq.ai/renders-of) reaches the public Internet and, for an app's
 #     page, the app pods, whose own policy (kube-runtime.ts) admits only that app's renders; nothing reaches a render.
 {{- with .Values.jobs.namespace }}{{ if ne . $.Release.Namespace }}{{ fail "jobs.namespace is the instance's own namespace (the release's)" }}{{ end }}{{ end }}
@@ -132,19 +132,21 @@ spec:
     matchExpressions: [{ key: app.kubernetes.io/component, operator: In, values: [kernel, apps-mcp] }]
   egress:
     - toEntities: [kube-apiserver]
+{{- with .Values.builds.brokerUrl }}
+{{- $port := regexFind "[0-9]+$" (regexFind ":[0-9]+$" (urlParse .).host) }}
+{{- if not (and $port $.Values.builds.brokerNamespace) }}{{ fail "builds.brokerUrl needs an explicit port and builds.brokerNamespace: the kernel's egress policy admits only that namespace and port" }}{{ end }}
 ---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: aidenhq-metadata
-  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+  name: aidenhq-builds
+  labels: {{- include "aidenhq.labels" (list $ "kernel") | nindent 4 }}
 spec:
   endpointSelector: { matchLabels: {{ merge (dict "app.kubernetes.io/component" "kernel") $self | toJson }} }
   egress:
-    - toCIDR: [169.254.169.254/32]
-      toPorts: [{ ports: [{ port: "80", protocol: TCP }] }]
-    - toCIDR: [169.254.169.252/32]
-      toPorts: [{ ports: [{ port: "988", protocol: TCP }] }]
+    - toEndpoints: [{ matchLabels: { "k8s:io.kubernetes.pod.namespace": {{ $.Values.builds.brokerNamespace | quote }} } }]
+      toPorts: [{ ports: [{ port: {{ $port | quote }}, protocol: TCP }] }]
+{{- end }}
 ---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy

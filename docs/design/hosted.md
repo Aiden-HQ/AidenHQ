@@ -121,21 +121,37 @@ in and out except DNS, then allows compose's edges back (`templates/ciliumnetwor
 - a page render (label `aidenhq.ai/renders-of`) reaches the public Internet, and an app's render also the app pods (each
   app's policy admits only its own renders); nothing reaches a render. An app with `internet: false` gets no public Internet
   in its render either: that render pod carries `aidenhq.ai/render-no-internet`, which the public-Internet policy leaves out;
-- services reach pods here and the public Internet; the kernel and apps-mcp also the Kubernetes API, the kernel the GKE
-  metadata server (Workload Identity, for its builds).
+- services reach pods here and the public Internet; the kernel and apps-mcp also the Kubernetes API, the kernel the
+  platform's build broker (`builds.brokerNamespace`, the port in `builds.brokerUrl`).
 
 `networkPolicies.enabled: false` leaves isolation to the platform (a clusterwide policy keyed on those labels and the kernel's
 named ports); neither the chart, the kernel nor apps-mcp then writes a Cilium policy.
 
 ## Builds
 
-Every image the instance builds (its modules' `build:` services, the marketplace modules', each app's) is built by Cloud Build
-and deployed by digest; no docker daemon or build box exists here. `kernel/src/kube/cloudbuild.ts` is the `remote` builder of
-`kernel/src/local-images.ts`: the staged context (checked against its content hash as on a host) goes to the bucket, one step
-builds its Dockerfile as the build identity, and the pushed `<repo>/<instance>/<service>@<digest>` is kept in the artifact
-record (`data/kernel/local-images`) and rendered into the Deployment. The apply builds before it renders. Apps' contexts arrive
-as `PUT /v1/builds/context` (a gzip tar, unpacked with the box files' checks) and are cached the same way. A missing `builds.*`
-fails the apply, or the request, by name.
+Every image the instance builds (its modules' `build:` services, the marketplace modules', each app's) is built by the
+platform's **build broker** and deployed by digest; no docker daemon or build box exists here. `kernel/src/kube/cloudbuild.ts`
+is the `remote` builder of `kernel/src/local-images.ts`: the staged context (checked against its content hash as on a host)
+is uploaded to the URL the broker signs, the broker builds its Dockerfile, and the pushed `<repo>/<tenant>/<service>@<digest>`
+is kept in the artifact record (`data/kernel/local-images`) and rendered into the Deployment. The apply builds before it
+renders. Apps' contexts arrive as `PUT /v1/builds/context` (a gzip tar, unpacked with the box files' checks) and are cached
+the same way.
+
+Who holds what: the kernel holds **no cloud credential**. It presents its projected service account token (the chart's
+`builds-token` volume, audience `aidenhq-builds`, read per request because kubelet rotates it) to the broker at
+`builds.brokerUrl`. The broker (on Polygon's clusters, the provisioner in `aiden-system`) verifies it with a TokenReview, takes
+the tenant from the token's namespace, and alone holds the Google rights: it signs the upload URL for `<tenant>/<random>.tgz`,
+submits Cloud Build with fixed steps as the build identity, and answers status only for that tenant's builds. Its API:
+
+| Call | Answer |
+| --- | --- |
+| `POST /v1/builds/uploads` | `{ object, url, headers }`: PUT the gzip tar to `url` with exactly `headers`. |
+| `POST /v1/builds` `{ object, service }` | `{ id }` |
+| `GET /v1/builds/<id>` | `{ status, detail, image?, digest? }`: Cloud Build's status; `image` is `repo@digest` on `SUCCESS`. |
+
+The kernel's deadline (30 minutes plus 5) starts when the build leaves `QUEUED`, not at submission: a queued build waits for
+a worker and Cloud Build expires it itself. A broker that stops answering (a redeploy) is waited out for 5 minutes. An empty
+`builds.brokerUrl` means the cluster builds nothing: the build that needs one fails, or the request, saying so.
 
 ## Jobs and checks
 
@@ -198,7 +214,7 @@ live input into a running job (comments wait for the next turn), and a clone ref
 | `secrets.runtime` | The kernel's Secret (made empty, kept across upgrades). Module state Secrets (`aidenhq-state-<module>`) are not the chart's: the apply makes one, empty and never pruned, for every installed module (official or local) that compile says declares `secrets.state` (an OAuth `upstream` implies it), before the pods that mount it, and refuses a module that mounts state without one. The kernel's Role gets, creates and patches Secrets in its namespace without a name list (it can mount any of them through a Deployment anyway). |
 | `paused` | `AIDENHQ_PAUSED` for the kernel. |
 | `openrouterBaseUrl` | `AIDENHQ_GATEWAY_UPSTREAM` for the kernel: models-openrouter's base URL, so a gateway that speaks OpenRouter's API can stand in for it. Unset: OpenRouter's own. |
-| `builds.{project,bucket,repo,serviceAccount}` | Cloud Build for instance-built images (`AIDENHQ_BUILDS`): the project, the context bucket, the Artifact Registry repository (`<region>-docker.pkg.dev/<project>/<repository>`) and the build identity that writes only to it. |
+| `builds.{brokerUrl,brokerNamespace}` | The build broker (`AIDENHQ_BUILDS_BROKER`, `http://<service>.<namespace>.svc:<port>`; empty: no image builds) and its namespace, which the kernel's egress policy admits on that port. |
 | `jobs.{namespace,runtimeClassName,computeClass,nodeSelector,tolerations,image}` | How job pods run: in the release's namespace (`namespace` empty or that one), gVisor, the sandboxed ComputeClass (node selector `cloud.google.com/compute-class`); `image` is the crew image to preload. Job pods carry `aidenhq.ai/role: job` and `linkerd.io/inject: disabled`. |
 | `networkPolicies.enabled` | The chart's, the kernel's and apps-mcp's Cilium policies (default true); false: the platform owns isolation. |
 | `bootstrap.settings` | The first instance.yaml's settings (owner, provider, `quiet_start`, `exposure`…). |
