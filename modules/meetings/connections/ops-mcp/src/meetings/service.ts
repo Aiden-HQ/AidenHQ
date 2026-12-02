@@ -644,11 +644,7 @@ export class MeetingService {
     // changes when publishing renames the transcript, so the earlier off-calendar decision is what identifies it;
     // the id in the new decision follows the existing meeting rather than creating a second one.
     const prior = this.latestDecisionOfFile(s);
-    // A rename that did not rewrite the earlier revision's external id leaves no decision to find; the same bytes
-    // already linked to an off-calendar meeting still identify it, so the recording is never published twice.
-    const priorEventId =
-      (prior?.status === "matched" && prior.chosen_event_id?.startsWith(UNSCHEDULED_PREFIX) ? prior.chosen_event_id : undefined) ??
-      this.unscheduledEventForContent(s);
+    const priorEventId = prior?.status === "matched" && prior.chosen_event_id?.startsWith(UNSCHEDULED_PREFIX) ? prior.chosen_event_id : undefined;
     const priorMeeting = priorEventId ? this.meetingByEvent(priorEventId) : undefined;
     // The same file resolved off-calendar before keeps that meeting even when this revision was never matched: a
     // re-edited transcript must not publish a second meeting for the same recording.
@@ -687,12 +683,10 @@ export class MeetingService {
         .run(s.id, event.id, decision?.candidates_json ?? "[]", decision?.review_issue_id ?? null, nowIso());
       // The user's correction replaces an earlier calendar match: no revision of this file stays linked to both meetings.
       if (correcting) {
+        // Only this file's own revisions: another recording with identical bytes stays a source of the meeting.
         this.db
-          .prepare(
-            `DELETE FROM meeting_sources WHERE meeting_id = ? AND source_id IN
-               (SELECT id FROM sources WHERE source_type = ? AND (external_id = ? OR content_hash = ?))`,
-          )
-          .run(correcting.id, s.source_type, s.external_id, s.content_hash);
+          .prepare("DELETE FROM meeting_sources WHERE meeting_id = ? AND source_id IN (SELECT id FROM sources WHERE source_type = ? AND external_id = ?)")
+          .run(correcting.id, s.source_type, s.external_id);
       }
       this.linkMeeting(s.id, chosen, 0, "manual", "none");
       this.sources.setMetadata(s.id, { ...md, user_note: note });
@@ -716,29 +710,13 @@ export class MeetingService {
   }
 
   /**
-   * The newest decision on this file, this revision or any earlier one. Publishing a recorder transcript renames
-   * it, which changes the external id, so a resolution for the new name must still see the decision the old one
-   * recorded. The `external_id` column is rewritten for every revision on a rename, so the file's rows are found
-   * by the id its meeting was linked under as well as this one.
+   * The newest decision on this file: its own revision first, then earlier ones. A rename rewrites `external_id`
+   * for every revision of the file at once, so the earlier decisions stay reachable under the new id.
    */
   private latestDecisionOfFile(s: SourceRow): DecisionRow | undefined {
     const own = this.decision(s.id);
     if (own) return own;
     return this.priorDecision(s);
-  }
-
-  /** An off-calendar meeting already linked to a source holding these bytes (a rename that left the old id behind). */
-  private unscheduledEventForContent(s: SourceRow): string | undefined {
-    const row = this.db
-      .prepare(
-        `SELECT m.calendar_event_id FROM meetings m
-         JOIN meeting_sources ms ON ms.meeting_id = m.id
-         JOIN sources src ON src.id = ms.source_id
-         WHERE src.source_type = ? AND src.content_hash = ? AND m.calendar_event_id LIKE ?
-         ORDER BY m.created_at LIMIT 1`,
-      )
-      .get(s.source_type, s.content_hash, `${UNSCHEDULED_PREFIX}%`) as { calendar_event_id: string } | undefined;
-    return row?.calendar_event_id;
   }
 
   /** The owner's description of the meeting, stored by whichever revision of the file resolved it off-calendar. */
@@ -749,13 +727,6 @@ export class MeetingService {
       .prepare(`SELECT metadata_json FROM sources WHERE source_type = ? AND external_id = ? AND revision < ? ORDER BY revision DESC`)
       .all(s.source_type, s.external_id, s.revision) as { metadata_json: string }[];
     for (const row of rows) {
-      const note = (JSON.parse(row.metadata_json) as SourceMetadata).user_note;
-      if (note) return note;
-    }
-    const byContent = this.db
-      .prepare(`SELECT metadata_json FROM sources WHERE source_type = ? AND content_hash = ? AND id != ? ORDER BY revision DESC`)
-      .all(s.source_type, s.content_hash, s.id) as { metadata_json: string }[];
-    for (const row of byContent) {
       const note = (JSON.parse(row.metadata_json) as SourceMetadata).user_note;
       if (note) return note;
     }

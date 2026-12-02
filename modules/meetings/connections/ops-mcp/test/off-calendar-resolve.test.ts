@@ -532,22 +532,50 @@ describe("a corrected match's remaining record", () => {
     expect(readFileSync(join(env.vault, pub.canonical_note.path), "utf8")).toContain("no longer reflects a published meeting");
   });
 
-  it("keeps the off-calendar meeting when the rename left the earlier revision's external id behind", async () => {
+  it("keeps two recordings with identical bytes as separate off-calendar meetings", async () => {
     const env = makeEnv({ routing: "routes: []\n" });
-    writeAt(join(env.transcripts, "2026-10-04_1501.md"), "[Them] Kinexys...\n", "2026-10-04T15:40:00+02:00");
     env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
-    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
-    const sourceId = scan.work[0]!.source_id;
-    const weekly = event({ id: "w", title: "Wallet Weekly", start: "2026-10-04T14:45:00+02:00", end: "2026-10-04T15:15:00+02:00" });
-    await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [weekly], hints: { title_guesses: [], people: [] } });
-    await env.app.meetings.resolve(sourceId, "unscheduled", "Impromptu call.");
-    const first = await env.app.meetings.publish(sourceId, EXTRACTION, "none", "Kinexys call with JPM");
-    const meeting = env.app.db.prepare("SELECT id FROM meetings").get() as { id: string };
-    // Simulate a rename that moved the file but left its earlier revision's external id as it was.
-    env.app.db.prepare("UPDATE sources SET external_id = ? WHERE id = ?").run("2026-10-04_1501.md", sourceId);
-    await env.app.meetings.resolve(sourceId, "unscheduled", "Still the impromptu call.");
-    expect(env.app.db.prepare("SELECT id FROM meetings").all()).toEqual([meeting]);
-    const again = await env.app.meetings.publish(sourceId, EXTRACTION, "none", "Kinexys call with JPM");
-    expect(again.canonical_note.path).toBe(first.canonical_note.path);
+    // Two distinct recordings whose transcripts are byte-identical (a short, boilerplate body).
+    writeAt(join(env.transcripts, "2026-10-04_1201.md"), "[Them] Ready when you are.\n", "2026-10-04T11:40:00+02:00");
+    writeAt(join(env.transcripts, "2026-10-04_1501.md"), "[Them] Ready when you are.\n", "2026-10-04T15:40:00+02:00");
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string; label: string }[] };
+    expect(scan.work).toHaveLength(2);
+    const byLabel = (name: string) => scan.work.find((w) => w.label === name)!.source_id;
+    const first = byLabel("2026-10-04_1201.md");
+    const second = byLabel("2026-10-04_1501.md");
+    expect(env.app.db.prepare("SELECT content_hash FROM sources WHERE id = ?").get(first)).toEqual(env.app.db.prepare("SELECT content_hash FROM sources WHERE id = ?").get(second));
+
+    const one = (await env.app.meetings.resolve(first, "unscheduled", "Morning standup with JPM.")) as { event_id: string };
+    const two = (await env.app.meetings.resolve(second, "unscheduled", "Afternoon call with JPM.")) as { event_id: string };
+    expect(two.event_id).not.toBe(one.event_id);
+    expect(env.app.db.prepare("SELECT COUNT(*) AS n FROM meetings").get()).toEqual({ n: 2 });
+    // Each keeps its own note and title.
+    expect(JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(second) as { metadata_json: string }).metadata_json).user_note).toBe("Afternoon call with JPM.");
+    const pubOne = await env.app.meetings.publish(first, EXTRACTION, "none", "Morning standup");
+    const pubTwo = await env.app.meetings.publish(second, EXTRACTION, "none", "Afternoon call");
+    expect(pubTwo.canonical_note.path).not.toBe(pubOne.canonical_note.path);
+    expect(pubTwo.canonical_note.path).toContain("Afternoon call");
+  });
+
+  it("keeps another file with identical bytes linked when only one is corrected", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    writeAt(join(env.transcripts, "2026-10-04_1401.md"), "[Them] Alice here.\n", "2026-10-04T12:05:00+02:00");
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string; label: string }[] };
+    const sourceId = scan.work.find((w) => w.label === "2026-10-04_1401.md")!.source_id;
+    const cal = event({ id: "evt_oms_nimbus_20261004", title: "OMS <> Nimbus Integration", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alice", "Bob", "Alex") });
+    await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [cal], hints: { title_guesses: ["OMS Nimbus"], people: ["Alice"] } });
+    await env.app.meetings.publish(sourceId, EXTRACTION);
+    // A different file with byte-identical content is linked to the same calendar meeting (a duplicate upload).
+    const sibling = join(env.transcripts, "2026-10-04_1402.md");
+    writeAt(sibling, "[Them] Alice here.\n", "2026-10-04T12:05:00+02:00");
+    await env.app.meetings.scan();
+    const siblingId = (env.app.db.prepare("SELECT id FROM sources WHERE external_id = ?").get(sibling) as { id: string }).id;
+    const meeting = env.app.db.prepare("SELECT id FROM meetings WHERE calendar_event_id = ?").get("evt_oms_nimbus_20261004") as { id: string };
+    env.app.db.prepare("INSERT INTO meeting_sources (meeting_id, source_id, linked_at, link_method) VALUES (?, ?, ?, 'auto')").run(meeting.id, siblingId, new Date().toISOString());
+
+    await env.app.meetings.resolve(sourceId, "unscheduled", "Actually an impromptu call.");
+    // The sibling is not this file's revision: the meeting survives with it still linked.
+    expect(env.app.db.prepare("SELECT 1 FROM meetings WHERE id = ?").get(meeting.id)).toBeDefined();
+    expect(env.app.db.prepare("SELECT COUNT(*) AS n FROM meeting_sources WHERE meeting_id = ? AND source_id = ?").get(meeting.id, siblingId)).toEqual({ n: 1 });
   });
 });
