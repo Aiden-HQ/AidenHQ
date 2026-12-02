@@ -1,8 +1,7 @@
 // What the platform may see of an instance, and nothing else (hosted: spec §3, "without message content"): allowlisted `ops`
-// events on stdout and an authenticated Prometheus scrape. An event is a type from OPS_FIELDS with only the keys that type lists;
+// events on stdout and a Prometheus scrape (no auth: the chart admits only the platform's scraper). An event is a type from OPS_FIELDS with only the keys that type lists;
 // a value must be a number, a boolean or a short token (letters, digits and . : @ / _ -), so free text (a task title, an error
 // message, a prompt) cannot pass, and a field that fails is dropped rather than cleaned. Ids and counts, never words.
-import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Fact } from "./facts.ts";
 
@@ -76,14 +75,15 @@ export interface MetricsSource {
   applyHealth(): number | undefined;
 }
 
-const label = (v: string) => v.replace(/[\\"\n]/g, "");
+/** A label value is a short token like an ops-event field, else its row is dropped: a series carries no free text. */
+const clean = <T extends object>(rows: T[], ...keys: (keyof T)[]) => rows.filter((r) => keys.every((k) => { const v = r[k]; return typeof v === "string" && v.length > 0 && v.length <= MAX && TOKEN.test(v); }));
 const series = (name: string, help: string, type: "gauge" | "counter", rows: string[]) => [`# HELP ${name} ${help}`, `# TYPE ${name} ${type}`, ...rows];
 
 export function renderMetrics(src: MetricsSource): string {
   const L: string[] = [];
-  L.push(...series("aidenhq_jobs_running", "Agent jobs running now.", "gauge", src.running().map((r) => `aidenhq_jobs_running{agent="${label(r.agent)}"} ${r.n}`)));
-  L.push(...series("aidenhq_jobs_total", "Agent jobs by state.", "counter", src.jobs().map((r) => `aidenhq_jobs_total{agent="${label(r.agent)}",state="${label(r.state)}"} ${r.n}`)));
-  L.push(...series("aidenhq_spend_usd", "Model spend in USD, by agent and period.", "gauge", src.spend().map((r) => `aidenhq_spend_usd{agent="${label(r.agent)}",period="${r.period}"} ${r.usd}`)));
+  L.push(...series("aidenhq_jobs_running", "Agent jobs running now.", "gauge", clean(src.running(), "agent").map((r) => `aidenhq_jobs_running{agent="${r.agent}"} ${r.n}`)));
+  L.push(...series("aidenhq_jobs_total", "Agent jobs by state.", "counter", clean(src.jobs(), "agent", "state").map((r) => `aidenhq_jobs_total{agent="${r.agent}",state="${r.state}"} ${r.n}`)));
+  L.push(...series("aidenhq_spend_usd", "Model spend in USD, by agent and period.", "gauge", clean(src.spend(), "agent").map((r) => `aidenhq_spend_usd{agent="${r.agent}",period="${r.period}"} ${r.usd}`)));
   L.push("# HELP aidenhq_first_output_seconds Seconds from admission to a job's first output.", "# TYPE aidenhq_first_output_seconds histogram");
   BUCKETS.forEach((b, i) => L.push(`aidenhq_first_output_seconds_bucket{le="${b}"} ${first.counts[i]}`));
   L.push(`aidenhq_first_output_seconds_bucket{le="+Inf"} ${first.n}`, `aidenhq_first_output_seconds_sum ${first.sum}`, `aidenhq_first_output_seconds_count ${first.n}`);
@@ -93,12 +93,10 @@ export function renderMetrics(src: MetricsSource): string {
   return `${L.join("\n")}\n`;
 }
 
-/** GET /metrics, bearer `token()`; an empty token refuses everything. */
-export function metricsHandler(src: MetricsSource, token: () => string) {
+/** GET /metrics, unauthenticated: its own port, which the chart's NetworkPolicy opens to the platform's scraper alone. */
+export function metricsHandler(src: MetricsSource) {
   return (req: IncomingMessage, res: ServerResponse): void => {
-    const want = Buffer.from(token()), got = Buffer.from(String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim());
     if (req.method !== "GET" || req.url?.split("?")[0] !== "/metrics") return void res.writeHead(404).end();
-    if (want.length === 0 || got.length !== want.length || !timingSafeEqual(got, want)) return void res.writeHead(401, { "www-authenticate": "Bearer" }).end();
     res.writeHead(200, { "content-type": "text/plain; version=0.0.4" }).end(renderMetrics(src));
   };
 }

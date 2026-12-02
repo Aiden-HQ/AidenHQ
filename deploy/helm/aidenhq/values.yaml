@@ -18,10 +18,10 @@ owner:
 oidc:
   clientId: ""
 secrets:
-  # Made outside the chart (ESO): oidc_client_secret, relay_key (login: oidc's signed state), gateway_key, ops_key, metrics_token, slack_client_id,
+  # Made outside the chart (ESO): oidc_client_secret, relay_key (login: oidc's signed state), gateway_key, ops_key, slack_client_id,
   # slack_client_secret, slack_signing_secret, primer_token, and any module's provided secret by its vault name.
   static: aidenhq-static
-  staticKeys: [oidc_client_secret, relay_key, gateway_key, ops_key, metrics_token, slack_client_id, slack_client_secret, slack_signing_secret, primer_token]
+  staticKeys: [oidc_client_secret, relay_key, gateway_key, ops_key, slack_client_id, slack_client_secret, slack_signing_secret, primer_token]
   # Created empty here and never reset by an upgrade; the kernel owns its keys.
   runtime: aidenhq-runtime
   # Each module's connector state Secret (aidenhq-state-<module>), pre-created empty for the kernel's writes: every module that
@@ -51,11 +51,15 @@ bootstrap:
 openrouterBaseUrl: ""
 extraLabels: {}
 # The namespace the platform's ingress (an HTTPRoute's gateway) runs in: it alone reaches the gate (8080), slack-live (8089)
-# and the kernel's metrics (9464). Required with networkPolicies.enabled (the default): the render fails, naming this setting,
+# (the kernel's metrics port, 9464, is the scraper's below, not this namespace's). Required with networkPolicies.enabled (the default): the render fails, naming this setting,
 # when it is empty, since the namespace's default-deny then leaves nothing outside reaching the gate. The platform sets it;
 # set networkPolicies.enabled=false instead when the platform owns isolation.
 ingress:
   namespaceSelector: {}
+# The namespace of the platform's Grafana Alloy: it alone reaches the kernel's metrics port (9464, no auth, content-free series),
+# which the kernel pod's prometheus.io/* annotations point it at.
+monitoring:
+  namespaceSelector: { kubernetes.io/metadata.name: alloy }
 # Agent-built apps' doors: one host per app, `{app}` in it. Empty: aidenapp-<handle>--{app}.<rest> when the domain is
 # aiden-<handle>.<rest>, else no app doors.
 apps:

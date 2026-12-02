@@ -110,10 +110,12 @@ in and out except DNS, then allows compose's edges back (`templates/ciliumnetwor
   with a policy of its own;
 - apps-mcp always reaches the gate (8080), for the deploy's door check (`ops/hosted/check.sh apps`): no pod else in this
   namespace reaches it otherwise;
-- the platform's ingress namespace (`ingress.namespaceSelector`) reaches only the gate (8080), slack-live (8089) and the
-  kernel's metrics port (9464, for the platform's Prometheus scrape with `metrics_token`). With `networkPolicies.enabled` it
-  is required: the render fails, naming the setting, when it is empty, because the default-deny leaves nothing outside the
+- the platform's ingress namespace (`ingress.namespaceSelector`) reaches only the gate (8080) and slack-live (8089). With
+  `networkPolicies.enabled` it is required: the render fails, naming the setting, when it is empty, because the default-deny leaves nothing outside the
   namespace reaching the gate (a platform that owns isolation sets `networkPolicies.enabled: false` instead);
+- the platform's Alloy namespace (`monitoring.namespaceSelector`, default `kubernetes.io/metadata.name: alloy`) reaches only
+  the kernel's metrics port (9464): `GET /metrics`, no token, content-free (the kernel pod's `prometheus.io/scrape`, `port`
+  and `path` annotations are what Alloy discovers it by). Nothing else is admitted to it: not the ingress, jobs or renders;
 - a job pod (labels `aidenhq.ai/role: job`, `aidenhq.ai/jobs-of: <instance>`) reaches only the kernel's box port (8200), DNS
   and the public Internet: no other pod here, no other namespace, no private, cluster or link-local address;
 - an app reaches its own pods and the pods sharing one of its networks, and with `internet` the public Internet; its policy
@@ -194,7 +196,7 @@ live input into a running job (comments wait for the next turn), and a clone ref
 | `images` | `name → repository@sha256:…` for every other image (`board`, `gate`, `apps-mcp`, `<module>-<service>`, `remote-mcp`, `computer-*`, `paperclip`). |
 | `domain`, `owner.email`, `owner.oidc.{issuer,subject}`, `oidc.clientId` | The instance's host and its one owner. |
 | `apps.host`, `apps.gateway.{name,namespace}` | Each app's door host, with `{app}` in it (`AIDENHQ_APPS_HOST`; default `aidenapp-<handle>--{app}.<rest>` for a domain `aiden-<handle>.<rest>`), and the Gateway apps-mcp attaches each app's `HTTPRoute` to (empty name: the platform routes them). |
-| `secrets.static`, `secrets.staticKeys` | The externally made Secret and the vault names it holds (`oidc_client_secret`, `relay_key`, `gateway_key`, `ops_key`, `metrics_token`, the Slack app's, `primer_token`). |
+| `secrets.static`, `secrets.staticKeys` | The externally made Secret and the vault names it holds (`oidc_client_secret`, `relay_key`, `gateway_key`, `ops_key`, the Slack app's, `primer_token`). |
 | `secrets.runtime`, `secrets.stateModules` | The kernel's Secret (made empty, kept across upgrades) and the per-module state Secrets (one per module that saves state through the kernel; the kernel may get and patch only these). |
 | `paused` | `AIDENHQ_PAUSED` for the kernel. |
 | `openrouterBaseUrl` | `AIDENHQ_GATEWAY_UPSTREAM` for the kernel: models-openrouter's base URL, so a gateway that speaks OpenRouter's API can stand in for it. Unset: OpenRouter's own. |
@@ -205,6 +207,7 @@ live input into a running job (comments wait for the next turn), and a clone ref
 | `extraLabels` | Extra labels on every object; `{service}` is the component. |
 | `ingress.namespaceSelector` | The platform ingress's namespace: it alone reaches `gate:http`, `slack-live:http` and `kernel:metrics` from outside. Required with `networkPolicies.enabled` (the render fails when empty). |
 | `storage.{className,size}`, `resources`, `reserved` | The volume, the core's sizes, module services with reserved memory. |
+| `monitoring.namespaceSelector` | The platform's Alloy namespace: it alone reaches `kernel:metrics`. |
 | Service `kernel` | `admin 3120` (`/healthz`, `/readyz`), `signin 3129`, `backplane 3130`, `box 8200`, `gateway 8201`, `metrics 9464` (`AIDENHQ_METRICS_LISTEN`). |
 | Services `paperclip:3100`, `board:3121/3122`, `gate:8080` (`http`), `apps-mcp:8090` | The control plane, the board, the one ingress target and the apps connection. The kernel's pod is labelled `app.kubernetes.io/component: kernel`. |
 

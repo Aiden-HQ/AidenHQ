@@ -12,6 +12,11 @@ spec:
   template:
     metadata:
       labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 8 }}
+      # The platform's Alloy scrapes pods annotated so, with no token (the metrics policy admits its namespace alone).
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9464"
+        prometheus.io/path: /metrics
     spec:
       serviceAccountName: aidenhq-kernel
       enableServiceLinks: false
