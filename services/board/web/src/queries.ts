@@ -61,13 +61,8 @@ export const agentProfileQuery = (key: string) => q(`agents.${key}.profile`, () 
 export const agentOpenQuery = (key: string) => q(`agents.${key}.open`, () => api.agentOpenTasks(key), false);
 /** The Activity tab: task titles and error text stay off the device. */
 export const agentTimelineQuery = (key: string) => q(`agents.${key}.timeline`, () => api.agentTimeline(key).then((r) => r.entries), false);
-/** One chat. `peek`: a prefetch (a hovered row), which must not mark the chat read. */
+/** One chat. */
 export const chatQuery = (ref: string) => q(`chats.${ref}`, () => api.chat(ref), false);
-const peeking = new Set<string>();
-export const prefetchChat = (ref: string) =>
-  prefetch(`chats.${ref}`, () => (peeking.add(ref), api.chat(ref, true).finally(() => peeking.delete(ref))), false);
-/** A hover's prefetch is still running: opening the chat shares it, so it must fetch again after to mark the chat read. */
-export const peekingChat = (ref: string) => peeking.has(ref);
 
 export const useQuery = <T,>(query: Query<T>, onSignIn?: () => void) => useCached(query.key, query.fetch, { persist: query.persist, onSignIn });
 

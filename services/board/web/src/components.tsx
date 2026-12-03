@@ -518,13 +518,6 @@ export const PlusIcon = () => (
     <path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
   </svg>
 );
-export const GearIcon = () => (
-  <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden>
-    <circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" strokeWidth="1.5" />
-    <path d="M8 1.8v1.7M8 12.5v1.7M14.2 8h-1.7M3.5 8H1.8M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2M12.4 12.4l-1.2-1.2M4.8 4.8L3.6 3.6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-    <circle cx="8" cy="8" r="4.3" fill="none" stroke="currentColor" strokeWidth="1.5" />
-  </svg>
-);
 
 /** A small "Powered by AidenHQ" credit with a link to the project, shown by default. */
 export const AIDENHQ_REPO = "https://github.com/Aiden-HQ/AidenHQ";
