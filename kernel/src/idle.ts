@@ -38,6 +38,7 @@ import type { TaskStateRead } from "./task-state-read.ts";
 import { fail } from "./proxy.ts";
 import type { Wakes } from "./wakes.ts";
 import type { AskTo, Escalate } from "./escalate.ts";
+import { CODEHOSTS } from "./codehost.ts";
 
 export const IDLE_AFTER_MS = 15 * 60_000;
 export const IDLE_CAP = 3;
@@ -64,11 +65,11 @@ const RESUMED = "in_progress";
 const CLOSED = new Set(["done", "cancelled"]);
 /** What a wait's `on` can name that the kernel sees happen: a task identifier, a PR (org/repo#12, its URL, #12), a commit. */
 const TASK_REF = /\b[A-Z][A-Z0-9]{1,9}-\d{1,7}\b/g;
-const PR_REF = /([\w.-]+)\/([\w.-]+)(?:#|\/pull\/)(\d{1,7})\b/g;
+const PR_REF = /([\w.-]+)\/([\w.-]+)(?:#|\/(?:pull|issues)\/)(\d{1,7})\b/g;
 const BARE_PR = /(?<![\w/#])#(\d{1,7})\b/g;
 const SHA_REF = /\b[0-9a-f]{7,40}\b/g;
 /** A wait that asks for the merge to reach production: its `on` names the deploy, so a merge alone does not end it. */
-const DEPLOY_WORD = /\b(deploy|deployed|deploys|live|generation|generations|production|prod)\b/i;
+const DEPLOY_WORD = /\b(deploy(?:s|ed|ing|ment|ments)?|live|generation|generations|production|prod)\b/i;
 /** How far back a merge named by its commit is looked for (the deploy facts' own window). */
 const MERGE_WINDOW = 30 * DAY;
 
@@ -365,11 +366,16 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     }
     // A wait that asks for the merge to be deployed keeps requiring the deploy (a merge alone is not "live").
     const deploying = DEPLOY_WORD.test(on);
-    // GitHub shares one number space: `owner/repo#N` is a PR and an issue alike, so the first of either recorded after the wait wins.
-    // A bare `#12` with no deploy wording is the PR it names (a deploy fact is the product repo's alone, generations.ts).
+    // GitHub shares one number space: `owner/repo#N` is a PR and an issue alike, so either recorded after the wait counts. The
+    // newest one wins: a PR closed and reopened and merged again ends at the merge, and a close the feed records after a merge it
+    // already recorded (the merge's own close, `pr.closed` never follows a `pr.merged` on one subject) is not read as an unmerged
+    // close — a settled merge is only ever recorded once per subject.
     type Ended = { subject: string; type: string; reason?: unknown };
+    // Only a code host's own fact counts: any module may declare these types, and the kernel stamps the producer into the version
+    // (`github/…`, `codehost-local/…`), as generations.ts reads pr.merged.
+    const host = `(${CODEHOSTS.map((m) => `substr(version, 1, ${m.length + 1}) = '${m}/'`).join(" OR ")})`;
     const ending = (where: string, ...args: (string | number)[]) => q(`SELECT subject, type, json_extract(data, '$.state_reason') AS reason FROM facts
-      WHERE seq > ? AND type IN ('pr.merged', 'pr.closed', 'issue.closed') AND ${where} ORDER BY seq LIMIT 1`).get(since, ...args) as Ended | undefined;
+      WHERE seq > ? AND type IN ('pr.merged', 'pr.closed', 'issue.closed') AND ${host} AND ${where} ORDER BY seq DESC LIMIT 1`).get(since, ...args) as Ended | undefined;
     const say = (r: Ended) => {
       const ref = r.subject.slice(r.subject.indexOf(":") + 1);
       if (r.subject.startsWith("issue:")) return `${ref} closed (${typeof r.reason === "string" && r.reason ? r.reason : "closed"})`;
@@ -377,12 +383,13 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     };
     const prs = [...new Set([...on.matchAll(PR_REF)].map((m) => `${m[1]}/${m[2]}#${m[3]}`.toLowerCase()))];
     for (const ref of prs) {
-      const r = ending("(type <> 'pr.merged' OR ? = 0) AND lower(subject) IN (?, ?)", deploying ? 1 : 0, `pr:${ref}`, `issue:${ref}`);
-      if (r) return say(r);
+      // A close without a merge is a dead end whatever the wording; a merge only ends a deploy-worded wait once it is deployed.
+      const r = ending("lower(subject) IN (?, ?)", `pr:${ref}`, `issue:${ref}`);
+      if (r && !(deploying && r.type === "pr.merged")) return say(r);
     }
     for (const m of [...on.matchAll(BARE_PR)]) {
-      const r = ending("(type <> 'pr.merged' OR ? = 0) AND (subject LIKE ? OR subject LIKE ?)", deploying ? 1 : 0, `pr:%#${m[1]}`, `issue:%#${m[1]}`);
-      if (r) return say(r);
+      const r = ending("(subject LIKE ? OR subject LIKE ?)", `pr:%#${m[1]}`, `issue:%#${m[1]}`);
+      if (r && !(deploying && r.type === "pr.merged")) return say(r);
     }
     // Deploy facts are the product repo's alone (generations.ts): a wait an older kernel armed still ends at its deploy.
     const deployed = (where: string, arg: string) => q(`SELECT subject, json_extract(data, '$.generation') AS g FROM facts WHERE type = 'pr.deployed' AND seq > ? AND ${where} ORDER BY seq LIMIT 1`).get(since, arg) as { subject: string; g: unknown } | undefined;
@@ -393,7 +400,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       // A merge is looked for over the deploy window, not `since`: the commit may have merged before the wait, and a
       // `pr.deployed`/`deploy.applied` after it is what the wait ends at. The state itself is still bounded by `since` below.
       const after = new Date(now() - MERGE_WINDOW).toISOString();
-      const merges = q("SELECT subject FROM facts WHERE type = 'pr.merged' AND at > ? AND json_extract(data, '$.sha') LIKE ? ORDER BY at").all(after, `${sha}%`) as { subject: string }[];
+      const merges = q(`SELECT subject FROM facts WHERE type = 'pr.merged' AND at > ? AND json_extract(data, '$.sha') LIKE ? AND ${host} ORDER BY at`).all(after, `${sha}%`) as { subject: string }[];
       for (const m of merges) {
         const d2 = deployed("lower(subject) = ?", m.subject.toLowerCase());
         if (d2) return `${sha} (${d2.subject.slice(3)}) is deployed (generation ${String(d2.g)})`;
@@ -591,7 +598,9 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
           if (r.status !== 200 || !SWEPT.has(String(task.status)) || !task.assigneeAgentId || team(task.assigneeAgentId) || !wakes.polls(task.assigneeAgentId)) continue;
           // Keyed by when it became idle: a wake the dispatcher drops makes it orphaned again from then, so it is woken again
           // 15 minutes later, up to the daily cap (then the steward raises it).
-          wakes.open({ key: `idle:${i.task}:${i.since}`, task: i.task, agent: task.assigneeAgentId, cause: "idle" });
+          // The count is in the key: a `history_expired` task's `since` is its oldest fact and never moves, so without it a dropped
+          // wake would be filed under the same key again and deduplicated.
+          wakes.open({ key: `idle:${i.task}:${i.since}:${i.idle_wakes}`, task: i.task, agent: task.assigneeAgentId, cause: "idle" });
           opened.push(i.task);
         } catch (e) {
           log("idle sweep: task skipped", { task: i.task, err: (e as Error).message });

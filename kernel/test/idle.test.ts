@@ -816,7 +816,7 @@ test("a wait is due for a task that closed and was reopened between settle passe
 test("a wait naming a PR or its merge commit is due when a good generation carries it", async (t) => {
   const w = world(t);
   const sha = "0123456789abcdef0123456789abcdef01234567";
-  w.add("pr.merged", "pr:acme/product#12", null, { sha, head: "f".repeat(40) });
+  w.add("pr.merged", "pr:acme/product#12", null, { sha, head: "f".repeat(40) }, "module:github");
   w.tick(MIN);
   await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the merge goes live", on: "a good generation carries 0123456789ab" });
   await w.idle.settle();
@@ -833,7 +833,7 @@ test("a wait on a PR closed unmerged is woken with 'closed without merging'", as
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch"), [], "still open: not due");
   w.tick(MIN);
-  w.add("pr.closed", "pr:acme/widgets#12", null, { merged: false });
+  w.add("pr.closed", "pr:acme/widgets#12", null, { merged: false }, "module:github");
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 closed without merging. You waited: the fix lands"]);
 });
@@ -845,7 +845,7 @@ test("a wait on a merged PR in a repo that is not the product ends at the merge"
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch"), []);
   w.tick(MIN);
-  w.add("pr.merged", "pr:acme/widgets#12", null, { sha, head: "f".repeat(40) });
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha, head: "f".repeat(40) }, "module:github");
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: the fix lands"]);
 });
@@ -856,7 +856,7 @@ test("a wait on an issue ref ends when that issue closes, with its state_reason"
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch"), []);
   w.tick(MIN);
-  w.add("issue.closed", "issue:aiden-hq/aidenhq#2533", null, { repo: "aiden-hq/aidenhq", number: 2533, state_reason: "completed" });
+  w.add("issue.closed", "issue:aiden-hq/aidenhq#2533", null, { repo: "aiden-hq/aidenhq", number: 2533, state_reason: "completed" }, "module:github");
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: aiden-hq/aidenhq#2533 closed (completed). You waited: the report is resolved"]);
 });
@@ -866,14 +866,47 @@ test("a wait that names the deploy keeps requiring the deploy when the merge lan
   await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix is live", on: "PR acme/widgets#12 merges to production" });
   await w.idle.settle();
   w.tick(MIN);
-  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) });
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch"), [], "merged is not live for a wait worded that way");
 });
 
+test("a close read before a later merge on the same PR is not its end: the newest terminal fact says how", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "PR acme/widgets#12 merges" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.closed", "pr:acme/widgets#12", null, { merged: false }, "module:github");
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: the fix lands"], "the later merge is the end, not the earlier close");
+});
+
+test("a long work URL naming an issue ends the wait on its close", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the report is resolved", on: "see https://github.com/acme/widgets/issues/2533" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("issue.closed", "issue:acme/widgets#2533", null, { state_reason: "completed" }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#2533 closed (completed). You waited: the report is resolved"]);
+});
+
+test("a wait flushed out by a dropped idle wake is woken again: the sweep's key moves with the wake's drop", async (t) => {
+  const w = world(t);
+  w.db.prepare("DELETE FROM facts WHERE subject = 'task:t1' AND type = 'task.created'").run();
+  w.tick(20 * MIN);
+  assert.deepEqual(await w.idle.sweep(), ["t1"]);
+  // Dispatch gives the wake up: the task reads history_expired again, and the sweep opens a new row 15 minutes later.
+  w.wakes.drop("dispatch", w.wakes.claim("dispatch")[0].key, "test");
+  w.tick(16 * MIN);
+  assert.deepEqual(await w.idle.sweep(), ["t1"]);
+  assert.equal(w.wakes.claim("dispatch").length, 1);
+});
+
 test("an event before the wait never ends it", async (t) => {
   const w = world(t);
-  w.add("pr.closed", "pr:acme/widgets#12", null, { merged: false });
+  w.add("pr.closed", "pr:acme/widgets#12", null, { merged: false }, "module:github");
   w.tick(MIN);
   await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "PR acme/widgets#12 merges" });
   await w.idle.settle();
