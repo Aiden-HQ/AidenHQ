@@ -272,15 +272,18 @@ export function createTeammates(d: TeammatesDeps) {
 
   /** Each routine with `after_setup: true` (module.yaml) run once, now that the owner finished onboarding: Aiden's first brief
    * the same day, not the next weekday morning. Only a routine that never ran (an install from before this finished long ago
-   * gets no extra run), and not one the owner paused. A run Paperclip made no task for is tried again on the next finish. */
+   * gets no extra run), and not one the owner paused. A run Paperclip confirms failed is asked again under the next attempt's
+   * key on the next finish (the same key would answer the failed run again). */
   async function afterSetup(): Promise<void> {
     for (const [key, r] of Object.entries(d.sources().compiled?.routines ?? {})) {
       const id = r.after_setup === true ? liveId(key) : undefined;
       if (!id || d.store.meta(`after-setup:${key}`)) continue;
       const live = await d.pc.request<{ status?: string; lastTriggeredAt?: string | null }>("GET", `/api/routines/${encodeURIComponent(id)}`);
-      const run = live?.lastTriggeredAt || live?.status !== "active" ? undefined : await d.pc.request<{ linkedIssueId?: string }>("POST", `/api/routines/${encodeURIComponent(id)}/run`, { source: "manual", idempotencyKey: `aidenhq-after-setup:${key}` });
+      const n = Number(d.store.meta(`after-setup-attempts:${key}`) ?? 0);
+      const run = live?.lastTriggeredAt || live?.status !== "active" ? undefined : await d.pc.request<{ status?: string; linkedIssueId?: string }>("POST", `/api/routines/${encodeURIComponent(id)}/run`, { source: "manual", idempotencyKey: `aidenhq-after-setup:${key}${n ? `#${n + 1}` : ""}` });
       if (!run) d.store.setMeta(`after-setup:${key}`, "skipped");
       else if (run.linkedIssueId) d.store.setMeta(`after-setup:${key}`, run.linkedIssueId);
+      else if (run.status === "failed") d.store.setMeta(`after-setup-attempts:${key}`, String(n + 1));
     }
   }
 

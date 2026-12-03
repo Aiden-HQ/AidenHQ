@@ -364,11 +364,11 @@ async function ensureRoutines(companyId: string, agents: Record<string, Obj>) {
   setKeys(synced);
   // The removed quiet start (an install whose instance.yaml still sets it): its paused routines resumed once (paperclip-diff.ts).
   const done = join(configDir, "grants", "quiet-start-resumed");
-  if (instanceSettings().quiet_start === "on" && !existsSync(done)) {
+  // The marker is written once the check finished (or had nothing to do); without it every apply runs setup again
+  // (apply-config-work.sh setupInputs).
+  if (!existsSync(done)) {
     const quiet = (key: string) => Boolean(cfg.routines?.[key]?.schedules?.length || cfg.routines?.[key]?.event != null);
-    // Unfinished fails setup, so the apply fails loudly and the next one runs it again.
-    if (!(await resumeQuietStart({ api, plans, live: synced, quiet, step }))) throw new Error("quiet start's paused routines weren't all resumed; the next apply retries");
-    writeFileSync(done, `${new Date().toISOString()}\n`);
+    if (instanceSettings().quiet_start !== "on" || (await resumeQuietStart({ api, plans, live: synced, quiet, step }))) writeFileSync(done, `${new Date().toISOString()}\n`);
   }
 }
 
