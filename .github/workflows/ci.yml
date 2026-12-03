@@ -418,12 +418,12 @@ jobs:
         run: |
           # On a pull request the scanner and its exceptions come from the base commit, on a merge train from main (its tree holds
           # the PRs' own edits), so no PR can run its own code here or loosen its own scan; a base without the scanner fails
-          # closed (image-scan.mjs: a base from before the scripts moved to TypeScript). A push to main runs main's own.
+          # closed. A push to main runs main's own.
           [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1) # the payload's base.sha goes stale as main moves; the merge commit's first parent is main now
           src="$PR_BASE"
           case "$GITHUB_REF" in refs/heads/merge-train/*) src=$(git rev-parse origin/main) ;; refs/heads/main) src="" ;; esac
           if [ -n "$src" ]; then
-            { git show "$src:scripts/supply-chain/image-scan.ts" || git show "$src:scripts/supply-chain/image-scan.mjs"; } > "$RUNNER_TEMP/image-scan.ts" \
+            git show "$src:scripts/supply-chain/image-scan.ts" > "$RUNNER_TEMP/image-scan.ts" \
               || { echo "::error::the base commit has no scripts/supply-chain/image-scan.ts: the PR that adds the scanner can't run it"; exit 1; }
             git show "$src:.github/image-scan-exceptions.yaml" > "$RUNNER_TEMP/exceptions.yaml" 2>/dev/null || : > "$RUNNER_TEMP/exceptions.yaml"
             git show "$src:.github/image-scan-accepted.yaml" > "$RUNNER_TEMP/accepted.yaml" 2>/dev/null || : > "$RUNNER_TEMP/accepted.yaml"
@@ -432,27 +432,11 @@ jobs:
             cp .github/image-scan-exceptions.yaml "$RUNNER_TEMP/exceptions.yaml"
             cp .github/image-scan-accepted.yaml "$RUNNER_TEMP/accepted.yaml"
           fi
-          # A base whose scanner predates --accepted gets no list (its scan is unchanged).
-          grep -q -- '--accepted' "$RUNNER_TEMP/image-scan.ts" && accepted=(--accepted "$RUNNER_TEMP/accepted.yaml") || accepted=()
-          # Likewise a base whose scanner predates --advisory scans without it: its findings still fail the job there, as
-          # they did before this flag, and the first PR after the flag lands gets the advisory behaviour.
-          grep -q -- '--advisory' "$RUNNER_TEMP/image-scan.ts" && advisory=(--advisory) || advisory=()
           # The computer images' named build contexts (scripts/computers.ts COMPUTER_CONTEXTS): files of this checkout, not images.
-          # They are the find step's own mapping (its `contexts` output), so the scan reads the same paths the selection did. A base
-          # whose scanner predates --context can't read a Dockerfile that names one (the first change after the flag lands is scanned).
+          # They are the find step's own mapping (its `contexts` output), so the scan reads the same paths the selection did.
           contexts=()
           set -f # CONTEXTS is split on spaces below, never globbed
-          if grep -q -- '--context' "$RUNNER_TEMP/image-scan.ts"; then
-            for entry in $CONTEXTS; do contexts+=(--context "$entry"); done
-          elif [ -n "$CONTEXTS" ]; then
-            echo "::warning::the base commit's scanner predates --context: its named build contexts are not scanned; the first change after it lands is"
-          fi
-          # Likewise a base whose scanner predates --service-image: its scan is the Dockerfile one, and the service image is
-          # scanned from the first change after the scanner that reads it lands (the same rule as --accepted).
-          if [ -n "$SERVICES" ] && ! grep -q -- '--service-image' "$RUNNER_TEMP/image-scan.ts"; then
-            echo "::warning::the base commit's scanner predates --service-image: $SERVICES not scanned by it; the first change after it lands is"
-            SERVICES=""
-          fi
+          for entry in $CONTEXTS; do contexts+=(--context "$entry"); done
           mkdir -p "$RUNNER_TEMP/grype-db"
           # The computer images build FROM each other (an ARG default: session on engineer, engineer on agent-base, agent-base on the browser
           # image): each scanned through its own Dockerfile, never pulled from a registry image of the same name. DOCKERFILES is split on spaces, never globbed (set -f above); the
@@ -461,7 +445,7 @@ jobs:
           # already grammar-checked; split on spaces like DOCKERFILES and passed one --service-image each, so a ref is one argv word.
           service_args=()
           for ref in $SERVICES; do service_args+=(--service-image "$ref"); done
-          GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db" node "$RUNNER_TEMP/image-scan.ts" "${advisory[@]}" --exceptions "$RUNNER_TEMP/exceptions.yaml" "${accepted[@]}" "${contexts[@]}" \
+          GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db" node "$RUNNER_TEMP/image-scan.ts" --advisory --exceptions "$RUNNER_TEMP/exceptions.yaml" --accepted "$RUNNER_TEMP/accepted.yaml" "${contexts[@]}" \
             "${service_args[@]}" \
             --local aidenhq/computer-engineer=services/computer/images/engineer/Dockerfile \
             --local aidenhq/computer-agent-base=services/computer/images/agent-base/Dockerfile \

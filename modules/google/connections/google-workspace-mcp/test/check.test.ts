@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { checkGoogle, NoGoogleAccounts, toolFailure } from "../src/accounts.js";
-import { readNeed } from "../src/aidenhq-sdk/needs.js";
+import { readNeed } from "@aidenhq/sdk/vendor/needs";
 import { GoogleAuthError } from "../src/google.js";
 
 const reads = (over: Partial<Record<"listEvents" | "gmailSearch" | "recentFiles", () => Promise<unknown>>> = {}) => ({ listEvents: async () => [], gmailSearch: async () => [], recentFiles: async () => [], ...over });
