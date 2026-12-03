@@ -338,8 +338,12 @@ export const SESSION = /^[\w.:-]{1,200}$/;
 export interface CgroupMemorySnapshot {
   /** The cgroup's own path (`/proc/self/cgroup` in the box, or the host's `.../docker-<id>.scope`). */
   path: string;
-  /** `memory.max` in bytes, or `0` for `max` (no limit) and `undefined` when unreadable. */
+  /** The effective `memory.max` in bytes (the box's own and any tighter ancestor's), or `0` for `max` (no limit) and `undefined` when unreadable. */
   max?: number;
+  /** The cgroup whose `memory.max` is the effective limit, when an ancestor is tighter than the box's own cgroup. */
+  maxAt?: string;
+  /** An in-box reading could not walk ancestors: `max` is the box's own limit, not necessarily the one that enforced the kill. */
+  ancestorsUnread?: boolean;
   peak?: number; current?: number;
   /** The box's lifetime `memory.peak`, kept beside a run window (where `peak` is unknown): a high-water mark is not a run's peak. */
   peakSinceStart?: number;

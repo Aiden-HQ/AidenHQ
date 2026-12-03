@@ -157,12 +157,15 @@ const windowOf = (c: CgroupMemorySnapshot) => c.window === "run"
  * that got nothing returns `undefined` instead.
  */
 function cgroupText(c: CgroupMemorySnapshot): string {
+  // The limit is the *effective* one: an ancestor slice's tighter cap kills the box even when its own `memory.max` is larger. A probe
+  // that could only read the box's own files (`ancestorsUnread`) says its cap is the box's own, not the one that enforced the kill.
   const cap = c.max === undefined ? "memory.max unreadable" : c.max === 0 ? "memory.max max (no limit)" : `memory.max ${gigabytes(c.max)}`;
+  const at = c.maxAt && c.maxAt !== c.path ? ` (the tighter limit, from ancestor ${c.maxAt})` : c.ancestorsUnread && c.max !== undefined ? " (the box's own limit; its ancestor slices were not read)" : "";
   const counters = [c.oomKill !== undefined ? `oom_kill ${c.oomKill}` : "oom_kill unreadable", c.oomGroup !== undefined ? `oom_group ${c.oomGroup}` : "oom_group unreadable"].join(", ");
   // A run window's `peak` is unknown (a high-water mark can't be differenced); the box's lifetime peak is said as such.
   const peak = c.peak !== undefined ? `, peak ${gigabytes(c.peak)}` : c.peakSinceStart !== undefined ? `, peak ${gigabytes(c.peakSinceStart)} cumulatively since the container started` : "";
   const shared = c.shared ? `; this is a shared box, so the peak and counters are every session in it${c.pgid ? `, and this run was process group ${c.pgid}` : ""}` : "";
-  return `the sandbox's cgroup ${c.path} (${cap}) recorded ${counters} ${windowOf(c)}${peak}${shared}`;
+  return `the sandbox's cgroup ${c.path} (${cap}${at}) recorded ${counters} ${windowOf(c)}${peak}${shared}`;
 }
 /**
  * Why a failed run's box went, as its container state and the run's own exit say: an OOM kill with the cgroup and counter that
@@ -595,14 +598,19 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
      */
     const endCgroup = async (box: Box): Promise<CgroupMemorySnapshot | undefined> => {
       if (box.kube) return undefined;
-      const inside = await cgroup(box, true).catch(() => undefined);
-      const end = inside ?? await hostCgroupMemory(box.container);
+      // The host's cgroupfs is the enforcing view, and the only one whose ancestors can be walked for the effective limit: a gVisor
+      // box's in-box `/proc/self/cgroup` can name no memory cgroup (a pids-only view). It is asked first, as at the run's start; the
+      // in-box read is the fallback when the host has no directory for this box, and a lease is read for its own process group.
+      const host = await hostCgroupMemory(box.container).catch(() => undefined);
+      const inside = host && !box.lease ? undefined : await cgroup(box, true).catch(() => undefined);
+      const end = host ?? inside;
       const start = box.memAtStart;
       const window = start && end ? runWindow(start, end) : end;
       if (!window || !box.lease) return window;
       // A lease is one session in the standing box shared by several: say so, and name the run's own process group when it still has
       // one (the engine runs `docker exec` in its lease's process group on this box), so the peak doesn't read as this run's alone.
-      return { ...window, shared: true, ...(inside?.pgid ? { pgid: inside.pgid } : {}) };
+      const pgid = inside?.pgid ?? start?.pgid;
+      return { ...window, shared: true, ...(pgid ? { pgid } : {}) };
     };
     const boxState = async (): Promise<BoxState | undefined> => {
       if (!jobBox) return undefined;

@@ -181,15 +181,20 @@ const cgroupFile = (out: string, path: string): string | undefined => {
 /** The first of `paths` the dump holds, so a v2 file that is absent or empty falls through to v1's. */
 const firstFile = (out: string, paths: readonly string[]) => paths.map((p) => cgroupFile(out, p)).find((v) => v !== undefined);
 /**
- * One cgroup memory reading from a marked dump. `path` is the box's own cgroup path: `/proc/self/cgroup`'s line, or `hostPath` when
- * the container exited and the caller derived the host's cgroupfs path. `undefined` when nothing could be read: never a guess.
+ * One cgroup memory reading from a marked dump. `path` is `hostPath` when the caller resolved it on the host's cgroupfs (the
+ * authoritative one), else the path `/proc/self/cgroup` gives for the *memory* hierarchy: v2's `0::<path>`, v1's
+ * `<id>:memory:<path>` under `/sys/fs/cgroup/memory`. A gVisor box's view can list only another controller (`7:pids:/<id>`), which
+ * names no memory cgroup: that line is never turned into a path. `undefined` when nothing could be read: never a guess.
  */
 export function cgroupReading(dump: string, hostPath?: string): CgroupMemorySnapshot | undefined {
   const cgroup = firstFile(dump, CGROUP.self);
   // `/proc/self/cgroup` holds one line per hierarchy: v2's is `0::<path>`, v1's is `<id>:<controllers>:<path>` (the box's own path).
   const lines = cgroup?.split("\n").map((l) => l.trim()).filter(Boolean) ?? [];
-  const rel = lines.find((l) => /^0::/.test(l))?.slice(3) ?? lines[0]?.split(":").slice(2).join(":");
-  const path = (rel ? `/sys/fs/cgroup${rel === "/" ? "" : rel}` : undefined) ?? hostPath;
+  const v2rel = lines.find((l) => /^0::/.test(l))?.slice(3);
+  // Only the memory controller's v1 line names this container's memory cgroup; a pids-only view names none.
+  const v1rel = lines.find((l) => /^\d+:[^:]*\bmemory\b[^:]*:/.test(l))?.split(":").slice(2).join(":");
+  const derived = v2rel !== undefined ? `/sys/fs/cgroup${v2rel === "/" ? "" : v2rel}` : v1rel !== undefined ? `/sys/fs/cgroup/memory${v1rel === "/" ? "" : v1rel}` : undefined;
+  const path = hostPath ?? derived;
   const rawMax = firstFile(dump, CGROUP.max);
   const maxNum = rawMax === "max" ? 0 : rawMax === undefined ? undefined : Number(rawMax);
   const max = maxNum !== undefined && Number.isFinite(maxNum) ? (maxNum >= V1_UNLIMITED ? 0 : maxNum) : undefined;
@@ -216,16 +221,20 @@ export function cgroupReading(dump: string, hostPath?: string): CgroupMemorySnap
  * prints none of its bytes.
  */
 const cgroupDump = (leaseDir?: string) => [...Object.values(CGROUP).flat(), ...(leaseDir ? [`${leaseDir}/pgid`] : [])].map((f) => `echo '# ${f}'; cat ${f} 2>/dev/null || true`).join("; ");
-/** A running (warm/standing) box's own memory facts, read *inside* it while it runs. A hosted kube box, or one that answers nothing,
- * is `undefined`; a file it can't read is named in `unreadable`, never guessed. */
+/** A running (warm/standing) box's own memory facts, read *inside* it while it runs, for a caller with no host cgroupfs (a lease's
+ * process group, a box whose host path can't be resolved). Its `max` is the box's own limit only, never an ancestor's: `ancestorsUnread`
+ * says so unless the caller walks them on the host. A hosted kube box, or one that answers nothing, is `undefined`; a file it can't
+ * read is named in `unreadable`, never guessed. */
 export const cgroupMemory = async (box: Box, exec: BoxExec = dockerExec, now: () => number = Date.now, pgid = false): Promise<CgroupMemorySnapshot | undefined> => {
   if (box.kube) return undefined;
   const { out } = await exec(box, ["sh", "-c", cgroupDump(pgid && box.boxOut ? box.boxOut : undefined)]).catch(() => ({ out: "" }));
   const reading = out.includes("# ") ? cgroupReading(out, box.path) : undefined;
   if (!reading) return undefined;
+  // Only the box's own cgroup was read: an ancestor's tighter limit is unseen, so the cap is not called the effective one.
+  const own = { ...reading, ancestorsUnread: true };
   // A lease's own process group: the engine's, as the launcher recorded it (never this probe shell's own).
   const group = pgid && box.boxOut ? cgroupFile(out, `${box.boxOut}/pgid`)?.trim() : undefined;
-  return { ...reading, takenAt: now(), ...(group && /^\d+$/.test(group) ? { pgid: group } : {}) };
+  return { ...own, takenAt: now(), ...(group && /^\d+$/.test(group) ? { pgid: group } : {}) };
 };
 /**
  * `end` narrowed to the window since `start`. `memory.events`' `oom_kill`/`oom_group` are counters, so the run's own are their
@@ -244,14 +253,45 @@ export function runWindow(start: CgroupMemorySnapshot, end: CgroupMemorySnapshot
   };
 }
 
-/** The same facts from the host's cgroupfs after the container exited, at the path Docker gives a container's cgroup on cgroup v2
- * (`/sys/fs/cgroup/system.slice/docker-<id>.scope`; a runc/cgroupfs host nests `docker/<id>`). It is keyed by the container *id*, not
- * the launcher's container name, so `idOf` resolves `docker inspect`'s `.Id` first. No directory: `undefined`. */
+/** Docker's own cgroup directory for a container name or id: v2's `system.slice/docker-<id>.scope`, or a runc/cgroupfs host's `docker/<id>`. */
+const dockerCgroupDirs = (root: string, name: string) => [`${root}/system.slice/docker-${name}.scope`, `${root}/docker/${name}`];
+/** cgroup v2's ancestor of a cgroup directory, stopping at the root (`root/system.slice` -> `root`). */
+const parentCgroup = (dir: string, root: string) => {
+  const up = dirname(dir);
+  return up.length >= root.length && up.startsWith(root) ? up : undefined;
+};
+/**
+ * The effective memory limit at a container's own cgroup and its ancestors, read from the host's cgroupfs: an ancestor more
+ * restrictive than the box's own `memory.max` (a parent slice's lower cap) is the limit that actually kills it. `undefined` only
+ * when neither this cgroup nor any ancestor has a readable limit. `where` names the cgroup the effective limit came from.
+ */
+function effectiveLimit(dir: string, root: string): { max: number; where: string } | undefined {
+  let best: { max: number; where: string } | undefined;
+  for (let at: string | undefined = dir; at; at = parentCgroup(at, root)) {
+    const read = (f: string) => { try { return readFileSync(join(at!, f), "utf8").trim(); } catch { return ""; } };
+    // v2's `memory.max` first; a v1 host keeps the limit under the memory controller.
+    const raw = read("memory.max") || read("memory/memory.limit_in_bytes");
+    if (!raw) continue;
+    const n = raw === "max" ? 0 : Number(raw);
+    if (!Number.isFinite(n)) continue;
+    const cap = n >= V1_UNLIMITED ? 0 : n;
+    if (cap === 0) continue; // this cgroup is unlimited: an ancestor may still hold it
+    if (!best || cap < best.max) best = { max: cap, where: at };
+  }
+  return best;
+}
+
+/**
+ * A container's memory facts from the host's cgroupfs, which is authoritative: a gVisor box's in-box view can name no memory
+ * cgroup, so this is asked first while the container runs too. At Docker's cgroup directory for the container *id* (the launcher's
+ * name is not what Docker's scope is keyed by, so it is resolved first), with the effective limit walked through its ancestors. No
+ * directory: `undefined`.
+ */
 export async function hostCgroupMemory(container: string, root = "/sys/fs/cgroup", now: () => number = Date.now, idOf: (name: string) => Promise<string | undefined> = dockerId): Promise<CgroupMemorySnapshot | undefined> {
   if (!/^[\w.-]{1,100}$/.test(container)) return undefined;
   const id = await idOf(container).catch(() => undefined);
-  const names = id && id !== container ? [container, id] : [container];
-  for (const name of names) for (const p of [`${root}/system.slice/docker-${name}.scope`, `${root}/docker/${name}`]) {
+  const names = id && id !== container ? [id, container] : [container];
+  for (const name of names) for (const p of dockerCgroupDirs(root, name)) {
     if (!existsSync(p)) continue;
     const read = (f: string) => { try { return readFileSync(join(p, f), "utf8"); } catch { return ""; } };
     // The same v2-then-v1 names, at the container's own directory (v1's files under its `memory` controller), each under its marker.
@@ -262,10 +302,27 @@ export async function hostCgroupMemory(container: string, root = "/sys/fs/cgroup
     const v1 = [...CGROUP.max, ...CGROUP.peak, ...CGROUP.current, ...CGROUP.events]
       .filter((f) => !at(f).startsWith("memory/")).map((f) => `# ${f.replace(/\/sys\/fs\/cgroup\//, "/sys/fs/cgroup/memory/")}\n${read(`memory/${at(f)}`)}`).join("\n");
     const reading = cgroupReading(`${dump}\n${v1}`, p);
-    if (reading) return { ...reading, takenAt: now() };
+    if (!reading) continue;
+    // The box's own `memory.max` is not the effective limit when an ancestor is tighter: say the limit that would kill it.
+    const effective = effectiveLimit(p, root);
+    const limit = effective ? { max: effective.max, ...(effective.where !== p ? { maxAt: effective.where } : {}) } : {};
+    const unreadable = (reading.unreadable ?? []).filter((u) => u !== "memory.max");
+    const rest = { ...reading };
+    delete (rest as { unreadable?: string[] }).unreadable;
+    return { ...rest, ...limit, ...(unreadable.length ? { unreadable } : {}), takenAt: now() };
   }
   return undefined;
 }
+/**
+ * A box's cgroup memory facts while it runs: the host's cgroupfs first (the enforcing view, and the only one whose ancestors can be
+ * read for the effective limit), the in-box `docker exec` read as the fallback where the host has no directory for the box. Both a
+ * run's start and its end use this, so the two readings share a path and `runWindow` can difference them. A kube box: `undefined`.
+ */
+export async function boxCgroupMemory(box: Box, exec?: BoxExec, pgid = false): Promise<CgroupMemorySnapshot | undefined> {
+  if (box.kube) return undefined;
+  return (await hostCgroupMemory(box.container).catch(() => undefined)) ?? await cgroupMemory(box, exec, Date.now, pgid).catch(() => undefined);
+}
+
 /** A container name's Docker id (`docker inspect -f '{{.Id}}'`), for the cgroupfs directory its id names. */
 const dockerId = (name: string) => new Promise<string | undefined>((ok) => {
   execFile("docker", ["inspect", "-f", "{{.Id}}", name], { timeout: 20_000, maxBuffer: 1 << 12 }, (e, stdout) => ok(e ? undefined : String(stdout).trim() || undefined));
@@ -432,7 +489,7 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
       // The box's own cgroup facts as the run starts, before the engine executes: a shared box's counters are lifetime cumulative,
       // and its end reading (jobs.ts) diffs against this one so this run reports its own window, not the box's whole life. Taken
       // before the frozen write below, so no async step separates that write from the start a stop could cancel.
-      const memAtStart = await cgroupMemory(spec as Box).catch(() => undefined);
+      const memAtStart = await boxCgroupMemory(spec as Box, boxExec);
       // A kernel that began draining while the probe awaited (its successor's adopt has run) starts nothing it wouldn't follow.
       if (stopping()) throw new JobError(503, "draining", "the kernel is restarting; the job starts on the next one");
       // Frozen only by a launch about to start its run (still admitted: not one stopped on the way; nothing awaits from here to the

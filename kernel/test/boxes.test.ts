@@ -231,8 +231,9 @@ test("cgroupMemory reads a running box's files through docker exec and takes its
   const dump = ["# /proc/self/cgroup", "0::/system.slice/docker-abc.scope", "# /sys/fs/cgroup/memory.max", "6442450944", "# /sys/fs/cgroup/memory.peak", "1024", "# /sys/fs/cgroup/memory.current", "512", "# /sys/fs/cgroup/memory.events", "oom_kill 2", "# /aidenhq-out/l-abcd1234/pgid", "4242"].join("\n");
   const calls = [];
   const exec = async (_box, argv) => { calls.push(argv); return { code: 0, out: dump }; };
+  // The in-box read cannot walk ancestor cgroups, so its cap is named as the box's own (`ancestorsUnread`), never the effective one.
   assert.deepEqual(await cgroupMemory({ container: "abc", envFile: "", boxOut: "/aidenhq-out/l-abcd1234" }, exec, () => 1700000000000, true),
-    { path: "/sys/fs/cgroup/system.slice/docker-abc.scope", max: 6442450944, peak: 1024, current: 512, oomKill: 2, takenAt: 1700000000000, pgid: "4242" });
+    { path: "/sys/fs/cgroup/system.slice/docker-abc.scope", max: 6442450944, peak: 1024, current: 512, oomKill: 2, ancestorsUnread: true, takenAt: 1700000000000, pgid: "4242" });
   assert.equal(calls[0][0], "sh", "one shell in the box reads every file");
   // The shell runs in /workspace: a bare `memory.max` would read a workspace file, so every cgroup file is read by absolute path.
   assert.match(calls[0][2], /cat \/sys\/fs\/cgroup\/memory\.max/, "memory.max is read from the cgroupfs, not /workspace");
@@ -253,6 +254,7 @@ test("hostCgroupMemory reads an exited container's cgroupfs by its Docker id, an
   writeFileSync(join(dir, "memory.events"), "oom_kill 1\noom_group 1\n");
   const got = await hostCgroupMemory("aidenhq-computer-x", root, () => 1700000000000, async () => "abc123");
   assert.deepEqual(got, { path: dir, max: 6442450944, peak: 1073741824, oomKill: 1, oomGroup: 1, takenAt: 1700000000000 });
+  assert.equal(got?.maxAt, undefined, "the box's own memory.max is the effective one here: no ancestor is named");
   assert.equal(await hostCgroupMemory("nope", root, undefined, async () => undefined), undefined, "no such cgroup directory: nothing");
   assert.equal(await hostCgroupMemory("../../etc", root), undefined, "an id that would traverse a path is refused");
   // A v1 host keeps its files under the container dir's `memory/` controller: read there too.
@@ -262,6 +264,42 @@ test("hostCgroupMemory reads an exited container's cgroupfs by its Docker id, an
   writeFileSync(join(v1, "memory", "memory.oom_control"), "under_oom 0\noom_kill 1\n");
   const v1Got = await hostCgroupMemory("def456", root, () => 1, async () => undefined);
   assert.deepEqual(v1Got && { ...v1Got, takenAt: undefined }, { path: v1, max: 3221225472, oomKill: 1, takenAt: undefined });
+});
+
+test("hostCgroupMemory reports the effective limit from the tightest ancestor, not the box's own larger memory.max", async (t) => {
+  // A box capped at 12 GiB inside a 6 GiB slice is killed at 6 GiB: the ancestor's limit is the one the run hit.
+  const root = mkdtempSync(join(tmpdir(), "kernel-ancestor-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, "system.slice", "docker-abc123.scope");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "memory.max"), "12884901888\n");
+  writeFileSync(join(dir, "memory.events"), "oom_kill 1\noom_group_kill 1\n");
+  writeFileSync(join(root, "system.slice", "memory.max"), "6442450944\n");
+  const got = await hostCgroupMemory("aidenhq-computer-x", root, () => 1, async () => "abc123");
+  assert.equal(got?.max, 6442450944, "the ancestor's 6 GiB, not the box's 12 GiB");
+  assert.equal(got?.maxAt, join(root, "system.slice"));
+  // An unlimited box in a limited slice: the slice's cap is still the effective limit (the box's `max` is no limit at all).
+  writeFileSync(join(dir, "memory.max"), "max\n");
+  assert.equal((await hostCgroupMemory("aidenhq-computer-x", root, () => 1, async () => "abc123"))?.max, 6442450944);
+  // A tighter grandparent still wins over a tighter parent: the walk goes to the root, not just one level up.
+  writeFileSync(join(root, "memory.max"), "3221225472\n");
+  assert.equal((await hostCgroupMemory("aidenhq-computer-x", root, () => 1, async () => "abc123"))?.max, 3221225472);
+  assert.equal((await hostCgroupMemory("aidenhq-computer-x", root, () => 1, async () => "abc123"))?.maxAt, root);
+  rmSync(join(root, "memory.max"));
+  // No limit anywhere in the hierarchy: said as no limit (0), never a guess.
+  rmSync(join(root, "system.slice", "memory.max"));
+  assert.equal((await hostCgroupMemory("aidenhq-computer-x", root, () => 1, async () => "abc123"))?.max, 0);
+});
+
+test("cgroupReading never turns a gVisor pids-only /proc/self/cgroup line into a memory cgroup path", () => {
+  // A gVisor box can show only a pids hierarchy: `7:pids:/<id>` names no memory cgroup, and `/sys/fs/cgroup/<id>` need not exist.
+  const pidsOnly = "# /proc/self/cgroup\n7:pids:/abc\n# /sys/fs/cgroup/memory.max\n6442450944\n# /sys/fs/cgroup/memory.events\noom_kill 1\n";
+  const read = cgroupReading(pidsOnly);
+  assert.equal(read?.path, "an unreadable cgroup path", "no memory path is invented from a pids line");
+  assert.deepEqual(read?.unreadable, ["the cgroup path"]);
+  // A v1 memory line does name the memory hierarchy: it is read under v1's mount.
+  const v1 = "# /proc/self/cgroup\n4:memory:/docker/abc\n7:pids:/docker/abc\n# /sys/fs/cgroup/memory/memory.limit_in_bytes\n3221225472\n";
+  assert.equal(cgroupReading(v1)?.path, "/sys/fs/cgroup/memory/docker/abc");
 });
 
 /** The gateway's ledger rows of a job: its holds, as settled. */

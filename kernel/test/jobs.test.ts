@@ -261,6 +261,14 @@ test("boxFailure with the box's cgroup reading names its path, memory.max and th
     /this is a shared box, so the peak and counters are every session in it, and this run was process group 4242/);
   // `memory.max max` (an unlimited cgroup) is said as no limit, not as 0 bytes.
   assert.match(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 0, cgroup: { ...read, max: 0 } }, 137, true), /memory\.max max \(no limit\)/);
+  // An ancestor slice tighter than the box's own memory.max is named as the effective limit: the cap that killed the run.
+  assert.match(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888,
+    cgroup: { ...read, max: 6442450944, maxAt: "/sys/fs/cgroup/system.slice" } }, 137, true),
+    /memory\.max 6 GB \(the tighter limit, from ancestor \/sys\/fs\/cgroup\/system\.slice\)/);
+  // An in-box reading could not walk ancestors: its cap is said as the box's own, never as the effective limit.
+  assert.match(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 0,
+    cgroup: { ...read, max: 12884901888, ancestorsUnread: true } }, 137, true),
+    /memory\.max 12 GB \(the box's own limit; its ancestor slices were not read\)/);
   // A cgroup whose files can't be read says so; it is not filled from the configured cap.
   const unreadable = boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888, cgroup: { path: "/sys/fs/cgroup/x", unreadable: ["memory.max", "memory.events"] } }, 137, true);
   assert.match(unreadable, /memory\.max unreadable/);
