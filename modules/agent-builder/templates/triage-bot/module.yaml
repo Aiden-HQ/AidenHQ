@@ -1,7 +1,9 @@
 # Role template: a local module (modules/<name>/ in the instance repo) holding one agent that sorts a feed (a channel or
 # label) into act, delegate or ignore and files tasks for the ones that need action. The Agent Architect copies it, renames
 # it and fills in the feed: the routine's `event.resource` (a Slack channel id; for a Gmail label use connection
-# google_workspace, kind message, label <name>, and grant `google_workspace: read` in place of slack).
+# google_workspace, `kind: [ message, label_change ]` (a label added later is a label_change; the handbook ignores removals),
+# label <name>, and grant `google_workspace: read` in place of slack). Slack needs the live feed (Slack with Aiden's bot,
+# the advanced setup): on the basic sign-in no events arrive, so the Architect checks it before configuring this routine.
 name: triage-bot
 description: Sorts a feed into act, delegate or ignore.
 agents:
