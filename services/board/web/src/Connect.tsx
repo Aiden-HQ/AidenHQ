@@ -139,8 +139,9 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
     const t = setInterval(check, 3000);
     return () => clearInterval(t);
   }, [phase]);
-  // Set up already: its address fields, on the saved address, to change a wrong one (unchanged, Connect goes straight on).
-  const fields = view?.asks ? view.fields : (view?.fields.filter((f) => f.address) ?? []);
+  // Set up already: its address fields, on the saved address, to change a wrong one (unchanged, Connect goes straight on). One
+  // whose saved address couldn't be read stays hidden, so an empty field or a guess never replaces it.
+  const fields = view?.asks ? view.fields : (view?.fields.filter((f) => f.address && f.value) ?? []);
   /** The owner's pick of scopes, for the Connect path. */
   const picked = () => {
     const q = new URLSearchParams();
