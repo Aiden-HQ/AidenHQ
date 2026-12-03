@@ -1,6 +1,9 @@
 # Role template: a local module (modules/<name>/ in the instance repo) holding one agent that sorts a feed (a channel or
 # label) into act, delegate or ignore and files tasks for the ones that need action. The Agent Architect copies it, renames
-# it and fills in the feed.
+# it and fills in the feed: the routine's `event.resource` (a Slack channel id; for a Gmail label use connection
+# google_workspace, `kind: [ message, label_change ]` (a label added later is a label_change; the handbook ignores removals),
+# label <name>, and grant `google_workspace: read` in place of slack). Slack needs the live feed (Slack with Aiden's bot,
+# the advanced setup): on the basic sign-in no events arrive, so the Architect checks it before configuring this routine.
 name: triage-bot
 description: Sorts a feed into act, delegate or ignore.
 agents:
@@ -14,7 +17,7 @@ agents:
       face: { hair: bun, accessory: pencil, body: badge, skin: 1, hair_color: 6, palette: 8 }
     skills: [ tasks.delegate-work ]
     connections:
-      slack?: read
+      slack: read
       paperclip_tasks: [ task_current, task_get, task_comments, task_list, task_comment, task_handoff, task_finish, task_block, task_cancel, task_create, task_delegate ]
       apps: [ web_view, app_view ]
 routines:
@@ -24,5 +27,7 @@ routines:
     description: |
       Today is {{date}}. Follow "Each run" in your instructions for the feed named in your handbook.
     concurrency: skip_if_active
+    # The feed's new items since the last run, read from the event log and acknowledged page by page (never a cut-off kept in a comment).
+    event: { connection: slack, resource: "CHANNEL_ID", kind: message }
     schedules:
       - { schedule: "0 9,15 * * 1-5", timezone: "${settings.timezone}", label: "twice a weekday" }

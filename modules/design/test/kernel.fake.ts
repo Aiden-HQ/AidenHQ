@@ -31,7 +31,10 @@ export function fakeKernel() {
   const feed: ScheduleDeps["feed"] = async (connection, after) => {
     if (unsubscribed.has(connection)) throw Object.assign(new Error("not subscribed"), { status: 403 });
     const all = logs[connection];
-    return { events: after === undefined ? [] : all.filter((e) => e.seq > after), next: all.at(-1)?.seq ?? after ?? 0 };
+    // Pages of two, as the kernel pages its log: the scheduler drains them all.
+    if (after === undefined) return { events: [], next: all.at(-1)?.seq ?? 0 };
+    const rest = all.filter((e) => e.seq > after), page = rest.slice(0, 2);
+    return { events: page, next: page.at(-1)?.seq ?? after, more: rest.length > page.length };
   };
   return {
     passes, schedule, feed, filed, byId,

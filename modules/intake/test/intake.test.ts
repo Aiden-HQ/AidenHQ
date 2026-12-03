@@ -235,5 +235,8 @@ test("look-back settles replayed items through the same rules, once per object",
   assert.deepEqual(runs.map((r) => r.connection), ["google_workspace"]);
   await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(asked, [["/v1/events/reconcile", { connection: "google_workspace", since: new Date(T0 - 7 * 864e5).toISOString() }]]);
+  // The source says it posted 12 items: the run is done only once Intake has read all 12 (replayed items already settled count too).
+  assert.deepEqual(lookbackRuns(s).map((r) => [r.connection, r.state, r.posted, r.complete]), [["google_workspace", "running", 12, true]]);
+  settlePage(s, Array.from({ length: 12 }, (_, i) => replay(`n${i}`, "r9")), 20, () => ctx(s), T0);
   assert.deepEqual(lookbackRuns(s).map((r) => [r.connection, r.state, r.posted, r.complete]), [["google_workspace", "done", 12, true]]);
 });

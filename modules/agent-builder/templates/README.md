@@ -9,6 +9,6 @@ gets none and stays hidden staff.
 | Template | Does | Grants |
 |---|---|---|
 | `pr-review-chaser` | Drafts nudges for pull requests waiting on review | github? read, slack? write (drafts) |
-| `digest-writer` | Scheduled digest of named sources, posted to its task | slack?, github? read, `warehouse_query` |
-| `triage-bot` | Sorts a feed into act, delegate or ignore and files tasks | slack? read, `task_create`, `task_delegate` |
+| `digest-writer` | Scheduled digest of named sources, posted to its task | slack?, github? read, `warehouse_query`; reads its sources through an `event:` routine (fill `event.resource`), daily so the 72-hour log is never outrun |
+| `triage-bot` | Sorts a feed into act, delegate or ignore and files tasks | slack read, `task_create`, `task_delegate`; reads its feed through an `event:` routine (fill `event.resource`) |
 | `app-owner` | Owns one app's backlog and files improvements to the Engineer (not the app's health: DevOps Engineer) | apps read, `app_requests`, `task_delegate` |

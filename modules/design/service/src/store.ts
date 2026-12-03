@@ -35,6 +35,11 @@ export interface Store {
   run(run: string): { run: Omit<Row, "report">; report: unknown; files: string[] };
   /** An evidence file as base64, whole or the `length` bytes from `offset` (a box reads a big file in parts: the proxy's answers are 1 MB at most). */
   image(run: string, name: string, part?: { offset: number; length: number }): { data: string; type: string; size: number };
+  /** A deploy event's review, by app and revision (the log's connection and seq): `owed` while a running pass met it, until its own pass starts. Kept past that so a replayed page starts nothing twice. */
+  deploy(app: string, revision: string): { owed: boolean } | undefined;
+  noteDeploy(app: string, revision: string, owed: boolean): void;
+  owedApps(): string[];
+  settleOwed(app: string): void;
   noteIssue(i: IssueRow): IssueRow;
   issues(app: string, repo?: string): IssueRow[];
   sweep(): number;
@@ -54,6 +59,7 @@ export function openStore(dir: string, now: () => number = Date.now): Store {
     UPDATE runs SET slot = 1 WHERE kind = 'pass' AND status = 'running';`);
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS runs_active ON runs(app) WHERE kind = 'pass' AND slot = 1");
   db.exec("CREATE TABLE IF NOT EXISTS issues (app TEXT NOT NULL, repo TEXT NOT NULL, marker TEXT NOT NULL, number INTEGER NOT NULL, PRIMARY KEY (app, repo, marker))");
+  db.exec("CREATE TABLE IF NOT EXISTS deploys (app TEXT NOT NULL, revision TEXT NOT NULL, owed INTEGER NOT NULL, at TEXT NOT NULL, PRIMARY KEY (app, revision))");
   const evidence = (run: string) => join(dir, "evidence", run);
   const get = (run: string): Row => {
     if (!/^[\w-]{1,40}$/.test(run)) throw new Error(`no run ${run}`);
@@ -106,6 +112,15 @@ export function openStore(dir: string, now: () => number = Date.now): Store {
       const r = db.prepare("SELECT * FROM runs WHERE kind = 'pass' AND slot = 1 AND app = ?").get(app) as Row | undefined;
       return r && head(r);
     },
+    deploy(app, revision) {
+      const r = db.prepare("SELECT owed FROM deploys WHERE app = ? AND revision = ?").get(app, revision) as { owed: number } | undefined;
+      return r && { owed: !!r.owed };
+    },
+    noteDeploy(app, revision, owed) {
+      db.prepare("INSERT INTO deploys (app, revision, owed, at) VALUES (?,?,?,?) ON CONFLICT(app, revision) DO UPDATE SET owed = excluded.owed").run(app, revision, owed ? 1 : 0, new Date(now()).toISOString());
+    },
+    owedApps() { return (db.prepare("SELECT DISTINCT app FROM deploys WHERE owed = 1").all() as { app: string }[]).map((r) => r.app); },
+    settleOwed(app) { db.prepare("UPDATE deploys SET owed = 0 WHERE app = ?").run(app); },
     holding() { return (db.prepare("SELECT * FROM runs WHERE kind = 'pass' AND slot = 1 ORDER BY started").all() as Row[]).map(head); },
     passesSince(app, since) { return (db.prepare("SELECT * FROM runs WHERE kind = 'pass' AND app = ? AND (started >= ? OR ended >= ?) ORDER BY started DESC").all(app, since, since) as Row[]).map(head); },
     lastQueue(app) {
@@ -177,6 +192,7 @@ export function openStore(dir: string, now: () => number = Date.now): Store {
       const cut = new Date(now() - RETENTION_DAYS * DAY).toISOString();
       const old = db.prepare(`SELECT id FROM runs WHERE started < ? AND id NOT IN (
         SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY COALESCE(app, target) ORDER BY started DESC) AS n FROM runs WHERE status = 'done') WHERE n = 1)`).all(cut) as { id: string }[];
+      db.prepare("DELETE FROM deploys WHERE owed = 0 AND at < ?").run(cut);
       for (const { id } of old) {
         rmSync(evidence(id), { recursive: true, force: true });
         db.prepare("DELETE FROM runs WHERE id = ?").run(id);

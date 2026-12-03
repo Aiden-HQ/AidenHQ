@@ -1,6 +1,6 @@
 // The scheduler tick (main.ts, every 60 s, one at a time):
 //   1. reconcile the passes holding their app's slot: a closed task or one past PASS_MS frees it once its job has ended (a finished run stays `done`, else `stopped` for a Stop or `failed: <why>`); a live job keeps it busy; a filing whose answer was lost is filed again (one task per source);
-//   2. read the kernel event log (module.yaml `subscribes:`): apps-platform's `app.deployed` and the github feed's `push` (default branch) start a pass of each `after-deploy` app they name;
+//   2. read the kernel event log (module.yaml `subscribes:`) page by page until it is drained: apps-platform's `app.deployed` and the github feed's `push` (default branch) start a pass of each `after-deploy` app they name; a deploy that met a running pass is kept in the store (owed) and gets its pass once that one ends;
 //   3. start the next pass of each `always` app with none running.
 // Every start goes through passes.ts startPass (one pass per app, none past the day cap). A 24/7 app rests for the rest of the owner's day after a Stop or FAILED_MAX failed passes, so a pass that dies at once can't refile every minute.
 import { PASS_MS, ownerDayStart, passSource, type App, type Passes } from "./passes.ts";
@@ -10,7 +10,7 @@ const FILING_MS = 2 * 60_000;
 export const FAILED_MAX = 3;
 
 export type FeedEvent = { seq: number; kind: string; resource: string; data?: Record<string, unknown> };
-export type FeedPage = { events: FeedEvent[]; next: number; gap?: boolean };
+export type FeedPage = { events: FeedEvent[]; next: number; gap?: boolean; more?: boolean };
 
 export interface ScheduleDeps {
   store: Store;
@@ -28,10 +28,9 @@ export interface ScheduleDeps {
 
 export function createScheduler(d: ScheduleDeps) {
   const now = d.now ?? Date.now, log = d.log ?? (() => {});
-  /** Each feed's cursor in this process (code-review's way): the first read takes the watermark, so a restart replays nothing. */
+  /** Each feed's cursor in this process (code-review's way): the first read takes the kernel's acknowledged position, so a restart reads on from there. */
   const cursors: Partial<Record<"apps" | "github", number>> = {};
   const off = new Set<string>();
-  const handled = { apps: new Set<string>(), github: new Set<string>() };
 
   async function reconcile() {
     const runs = d.store.holding();
@@ -77,56 +76,59 @@ export function createScheduler(d: ScheduleDeps) {
     }
   }
 
-  /** One feed's events after this process's cursor, each handled before the cursor moves (a failed read or handler leaves it for the next tick). The first read takes the watermark; a feed this install lacks is skipped. */
-  async function feed(connection: "apps" | "github", handle: (events: FeedEvent[], done: Set<string>) => Promise<void>) {
+  /** One feed drained: each page's events are handled (and any owed review stored) before the cursor moves past it, so a failed read or handler leaves them for the next tick. A feed this install lacks is skipped. */
+  async function feed(connection: "apps" | "github", kind: string, match: (a: App, resource: string) => boolean) {
     if (off.has(connection)) return;
     try {
-      if (cursors[connection] === undefined) { cursors[connection] = (await d.feed(connection)).next; return; }
-      const page = await d.feed(connection, cursors[connection]);
-      if (page.gap) log("WARNING: the event log has a gap; missed deploys start no pass", { connection });
-      await handle(page.events, handled[connection]);
-      cursors[connection] = page.next;
-      handled[connection].clear();
+      let more = true;
+      while (more) {
+        const page = await d.feed(connection, cursors[connection]);
+        more = !!page.more;
+        if (cursors[connection] === undefined) { cursors[connection] = page.next; continue; }
+        if (page.gap) log("WARNING: the event log has a gap; missed deploys start no pass", { connection });
+        await deployed(connection, page.events, kind, match);
+        cursors[connection] = page.next;
+      }
     } catch (e) {
       if ((e as { status?: number }).status === 403) { off.add(connection); return log("no event feed on this install", { connection }); }
       log("WARNING: an event feed wasn't read; the next tick tries again", { connection, err: String((e as Error).message).slice(0, 200) });
     }
   }
 
-  /** Apps whose deploy met a pass already running (it may have captured the old version): each gets its deploy pass once that one
-   *  ends. Kept in memory, so the feed's cursor moves on for every other app; a restart forgets one, which costs one pass. */
-  const owed = new Set<string>();
-
-  async function deployed(events: FeedEvent[], done: Set<string>, kind: string, match: (a: App, resource: string) => boolean) {
-    const names = new Set<string>();
-    for (const e of events) if (e.kind === kind) for (const a of d.apps()) if (a.schedule === "after-deploy" && match(a, e.resource.toLowerCase())) names.add(a.name);
-    // Events read again after a transient failure (the cursor stays) start only the apps not handled yet.
-    for (const name of names) {
-      if (done.has(name)) continue;
-      const r = await d.passes.startPass(name, "deploy");
-      log("deploy pass", { app: name, ...("refused" in r ? { refused: r.refused } : { run: r.run }) });
-      // A transient failure keeps the feed's cursor: the next tick reads this deploy again.
-      if ("retry" in r && r.retry) throw new Error(`${name}'s deploy pass wasn't started: ${r.refused}`);
-      if ("refused" in r && r.refused === "already running") owed.add(name);
-      done.add(name);
+  /** Each deploy event starts its app's pass once, by app and revision (the log's seq): one that met a running pass (it may have captured the old version) is stored as owed, so the cursor moves on and a restart still reviews it. */
+  async function deployed(connection: string, events: FeedEvent[], kind: string, match: (a: App, resource: string) => boolean) {
+    const thisPage = new Map<string, boolean>(); // deploys of one app on one page are one review: they all predate the pass it starts
+    for (const e of events) {
+      if (e.kind !== kind) continue;
+      for (const a of d.apps()) {
+        if (a.schedule !== "after-deploy" || !match(a, e.resource.toLowerCase())) continue;
+        const revision = `${connection}:${e.seq}`;
+        if (d.store.deploy(a.name, revision)) continue;
+        if (thisPage.has(a.name)) { d.store.noteDeploy(a.name, revision, thisPage.get(a.name)!); continue; }
+        const r = await d.passes.startPass(a.name, "deploy");
+        log("deploy pass", { app: a.name, ...("refused" in r ? { refused: r.refused } : { run: r.run }) });
+        // A transient failure keeps the feed's cursor: the next tick reads this deploy again.
+        if ("retry" in r && r.retry) throw new Error(`${a.name}'s deploy pass wasn't started: ${r.refused}`);
+        const owed = "refused" in r && r.refused === "already running";
+        thisPage.set(a.name, owed);
+        d.store.noteDeploy(a.name, revision, owed);
+      }
     }
   }
 
   async function deploys() {
-    for (const name of [...owed]) {
+    for (const name of d.store.owedApps()) {
       if (d.store.active(name)) continue;
+      if (d.apps().find((a) => a.name === name)?.schedule !== "after-deploy") { d.store.settleOwed(name); continue; }
       const r = await d.passes.startPass(name, "deploy");
       log("deploy pass (after the running one)", { app: name, ...("refused" in r ? { refused: r.refused } : { run: r.run }) });
-      if (!("retry" in r && r.retry) && !("refused" in r && r.refused === "already running")) owed.delete(name);
+      if (!("retry" in r && r.retry) && !("refused" in r && r.refused === "already running")) d.store.settleOwed(name);
     }
-    // No after-deploy app: neither feed has anyone to start. The cursors and the handled names reset, so the first read once one
-    // exists takes the watermark then rather than replaying every deploy (and re-reviewing each app) since the last one left, and
-    // a deploy handled for an app that left starts a pass for it once it returns.
-    if (!d.apps().some((a) => a.schedule === "after-deploy")) {
-      delete cursors.apps; delete cursors.github; handled.apps.clear(); handled.github.clear(); return;
-    }
-    await feed("apps", (ev, done) => deployed(ev, done, "app.deployed", (a, res) => a.name === res));
-    await feed("github", (ev, done) => deployed(ev, done, "push", (a, res) => a.repo?.toLowerCase() === res));
+    // No after-deploy app: neither feed has anyone to start. The cursors reset, so the first read once one exists takes the kernel's
+    // position rather than replaying every deploy since the last one left.
+    if (!d.apps().some((a) => a.schedule === "after-deploy")) { delete cursors.apps; delete cursors.github; return; }
+    await feed("apps", "app.deployed", (a, res) => a.name === res);
+    await feed("github", "push", (a, res) => a.repo?.toLowerCase() === res);
   }
 
   async function always() {
