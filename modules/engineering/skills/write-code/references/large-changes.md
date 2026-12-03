@@ -13,7 +13,7 @@ integrated and checked once at the end:
 - Integrate, build and test once yourself.
 - Parts that must deploy together (a contract and its callers) stay in one PR. Split only where each slice is safe on the
   default branch alone, and merge the slices in dependency order.
-- One task has one open PR at a time (a newer one supersedes it), so publish its slices one after another, each once the
+- One task has one open PR at a time (a PR to replace another is published to that PR's own branch, or the old one is closed explicitly), so publish its slices one after another, each once the
   one before has merged; slices meant to land side by side go to separate Engineer tasks.
 
 A task is one PR, under about 1,500 changed lines. A brief that needs more than one PR (the CI code review gate refuses a diff
