@@ -13,12 +13,12 @@ const words = (names: string[]) => (names.length < 2 ? names.join("") : `${names
 export function ReconnectBanner({ can }: { can: Can }) {
   const [conns, setConns] = useState<ConnectionsData | null>(null);
   const [listed, loadListed] = useListed();
-  const load = () => (void api.connections().then(setConns, () => {}), loadListed());
+  const load = () => void api.connections().then(setConns, () => {});
   useEvents(["connections"], load);
   useEffect(() => {
     load();
     // A sign-in can stop while the page is open: look again once a minute.
-    const t = setInterval(() => document.visibilityState === "visible" && load(), 60_000);
+    const t = setInterval(() => document.visibilityState === "visible" && (load(), loadListed()), 60_000);
     return () => clearInterval(t);
   }, []);
   const rows = conns ? lapsedRows(conns, can) : [];

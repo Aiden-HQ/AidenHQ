@@ -47,7 +47,7 @@ function useOp() {
       setBusy(false);
     }
   };
-  return { run, busy, error };
+  return { run, busy, error, resetError: () => setError("") };
 }
 
 const shortDate = (d: string) => (d ? new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short" }) : "an unknown date");
@@ -97,10 +97,11 @@ export const sourceTitle = (m: MarketplaceRow) => `${/^https:\/\/github\.com\/([
 
 function SourceItem({ m }: { m: MarketplaceRow }) {
   const filed = useFiled((c) => c.kind === "marketplace" && c.name === m.name);
-  const { run, busy, error } = useOp();
+  const { run, busy, error, resetError } = useOp();
   const [ask, setAsk] = useState<"update" | "remove" | null>(null);
   const inFlight = Boolean(filed && IN_FLIGHT.includes(filed.stage));
   const title = sourceTitle(m);
+  const start = (what: "update" | "remove") => (resetError(), setAsk(what));
   const act = ask === "update" ? () => run({ kind: "marketplace", op: "update", name: m.name, sha: m.latest!.sha }, () => setAsk(null)) : () => run({ kind: "marketplace", op: "remove", name: m.name }, () => setAsk(null));
   return (
     <>
@@ -124,11 +125,18 @@ function SourceItem({ m }: { m: MarketplaceRow }) {
         meta={m.newer && m.latest ? <Tag tone="needs">Update available</Tag> : undefined}
         action={
           <>
-            {m.newer && m.latest && <button className="btn" disabled={busy || inFlight} onClick={() => setAsk("update")}>Review</button>}
-            <button className="btn" disabled={busy || inFlight} onClick={() => setAsk("remove")}>Remove</button>
+            {m.newer && m.latest && <button className="btn" disabled={busy || inFlight} onClick={() => start("update")}>Review</button>}
+            <button className="btn" disabled={busy || inFlight} onClick={() => start("remove")}>Remove</button>
           </>
         }
-        details={filed ? <ChangeProgress f={filed} /> : undefined}
+        details={
+          filed || (error && !ask) ? (
+            <>
+              {filed && <ChangeProgress f={filed} />}
+              {error && !ask && <p className="st-error" role="alert">{error}</p>}
+            </>
+          ) : undefined
+        }
       />
     </>
   );
