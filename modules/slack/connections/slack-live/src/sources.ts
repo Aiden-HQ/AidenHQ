@@ -530,7 +530,7 @@ export async function gapPass(store: SourceStore, relay: (team: string) => Api, 
       const rows = await store.run("slack", primary ? "gap-sync" : `gap-sync:${w.team_id}`, async () => {
         await ready(store, home);
         // Every connected workspace's new messages reach the log. Only the bot's workspace has a live feed (while the socket runs); the others are polled, so their quiet threads are swept on reconcile.
-        return gapSync(store, relay(w.team_id), teamOf(w), now, log, budgetMs / teams.length, forward, replay.ownerId, replay.route, Boolean(forward) && homeOf(ws, replay.bot) === w.team_id, replay.unverified, extraOf(ws, w, replay.bot));
+        return gapSync(store, relay(w.team_id), teamOf(w), now, log, budgetMs / teams.length, forward, replay.ownerId, replay.route, Boolean(forward) && (replay.bot ?? ws.bot) === w.team_id, replay.unverified, extraOf(ws, w, replay.bot));
       });
       log.info({ team: w.team_id, rows }, "src_slack gap sync done");
     } catch (err) {
