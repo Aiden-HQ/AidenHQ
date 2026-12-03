@@ -568,9 +568,10 @@ export function createEvents(o: {
       if (g && g.reader !== `routine:${job.routine ?? ""}`) throw new EventsError(403, "this run isn't the event routine's");
       const r = key ? routineReader(key, job.tools) : undefined;
       if (!r || r.routine!.agent !== job.agent) throw new EventsError(403, "this run isn't an event routine's");
-      // A run admitted before its recipe's selector changed reads nothing now: refuse it before `row()`, which would otherwise
-      // move the shared reader's cursor to the tail over events the current routine still has to read.
-      if (!r.grants.length) throw new EventsError(403, "this run's admitted tools no longer reach its routine's events");
+      // A run admitted before its recipe changed reads under a reader the current config no longer declares: refuse it before
+      // `row()`, which on a hash mismatch would move the shared cursor to the tail over events the current routine still reads.
+      const current = key ? routineReader(key) : undefined;
+      if (!r.grants.length || (current && current.hash !== r.hash)) throw new EventsError(403, "this run's admitted tools no longer reach its routine's events");
       await stillAssigned(r, job.agent);
       const { row: cur } = await row(r);
       if (!g) {

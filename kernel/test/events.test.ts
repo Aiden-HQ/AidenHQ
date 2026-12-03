@@ -393,6 +393,25 @@ test("revoking the agent's read tool stops a recipe run whose frozen tools still
   } finally { await r.done(); }
 });
 
+test("a stale run whose frozen tools reach another connection is refused before it resets the shared cursor", async () => {
+  const r = await rig();
+  try {
+    // A recipe on connection "*" admitted to read Slack; an update moves its uses to GitHub (the agent holds both read tools).
+    (r.grants.agents as any).a1.tools.github = ["github_read"];
+    (r.grants.agents as any).a1.routines = { "slack-triage": { tools: { github: ["github_read"] } } };
+    r.grants.routine_events![R1]!.selector = { connection: "*", resource: "*", kind: ["message"] };
+    await r.events.sync();
+    await r.post("slack", ev("s1"));
+    await r.post("github", { connection: "github", resource: "o/r", id: "g1", kind: "message" });
+    const frozen = { slack: ["slack_read_channel"] };
+    const reader = await r.store.call<{ acked: number; sel: string }>("reader.get", { reader: "routine:slack-triage" });
+    // Its frozen tools reach Slack, the current routine reads GitHub: the hashes differ, so it is refused, not merely empty.
+    assert.equal(await status(() => r.events.range({ task: "t1", agent: "a1", routine: "slack-triage", tools: frozen })), 403);
+    assert.deepEqual(await r.store.call("reader.get", { reader: "routine:slack-triage" }), reader, "the shared reader is untouched");
+    assert.equal(await r.store.call("range.live", { reader: "routine:slack-triage" }), undefined, "no range bound by the stale run");
+  } finally { await r.done(); }
+});
+
 test("a non-routine job on a fired task's range reads and acknowledges none of it", async () => {
   const r = await rig();
   try {
