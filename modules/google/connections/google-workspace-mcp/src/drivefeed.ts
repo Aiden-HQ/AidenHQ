@@ -81,7 +81,7 @@ export class DriveFeed {
       await docs?.sync([], true);
       return this.o.state.setDriveToken(account, start);
     }
-    if (events.length && this.o.inScope && !this.o.inScope(account)) return; // the token stays: the same changes are read again once the scope has the account
+    if (events.length && this.o.inScope && !this.o.inScope(account)) return void (await docs?.sync(files, false)); // the token stays: the same changes are read again once the scope has the account
     if (events.length) await this.o.post(events);
     await docs?.sync(files, false);
     if (next) this.o.state.setDriveToken(account, next);
