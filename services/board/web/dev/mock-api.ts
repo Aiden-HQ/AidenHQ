@@ -471,9 +471,10 @@ const connections = () => ({
   connections: [
     { name: "google_workspace", module: "google", kind: "connection", transport: "http", tools: { read: 14, write: 6 }, grants: [{ agent: "chief-of-staff", name: "Aiden", access: "write", tools: 20 }], setup: "google", probe: { ok: true, checkedAt: ago(2) }, signIn: null, google: { accounts: [{ email: "alex@example.com", primary: true, state: "ok", since: ago(5000) }] } },
     { name: "slack", module: "open-loops", kind: "connection", transport: "http", tools: { read: 9, write: 3 }, grants: [{ agent: "open-loops", name: "Tess", access: "read", tools: 9 }], setup: null, probe: { ok: true, checkedAt: ago(2), channels: { slack: true, telegram: true, push: false, whatsapp: false } }, signIn: { id: "slack", state: "ok", configured: true, since: ago(9000), accounts: slackAccounts } },
-    { name: "github", module: "engineering", kind: "connection", transport: "http", tools: { read: 22, write: 11 }, grants: [], setup: null, probe: { ok: false, status: 401, detail: "Token expired", checkedAt: ago(2) }, signIn: { state: mock.lapsed === "none" ? "ok" : "expired", configured: true, since: ago(60) } },
+    { name: "github", module: "engineering", kind: "connection", transport: "http", tools: { read: 22, write: 11 }, grants: [], setup: null, probe: { ok: false, status: 401, detail: "Token expired", checkedAt: ago(2) }, signIn: { state: mock.lapsed === "none" || mock.lapsed.startsWith("never") ? "ok" : "expired", configured: true, since: ago(60) } },
     { name: "chatapp", module: "chatapp", kind: "connection", transport: "http", tools: { read: 4, write: 1 }, grants: [], setup: null, probe: null, signIn: { state: mock.qr, configured: true, since: ago(60), mode: "qr", disconnect: true } },
-    { name: "jira", module: "engineering", kind: "connection", transport: "http", tools: { read: 7, write: 2 }, grants: [], setup: null, probe: null, signIn: { state: mock.lapsed === "two" ? "expired" : "missing", configured: mock.lapsed === "two", since: ago(60) } },
+    { name: "jira", module: "engineering", kind: "connection", transport: "http", tools: { read: 7, write: 2 }, grants: [], setup: null, probe: null, signIn: { state: mock.lapsed === "two" ? "expired" : "missing", configured: mock.lapsed === "two" || mock.lapsed === "never2", since: ago(60) } },
+    { name: "lightdash", module: "lightdash", kind: "connection", transport: "http", tools: { read: 15, write: 0 }, grants: [], setup: null, probe: null, signIn: { id: "lightdash", state: mock.lapsed.startsWith("never") ? "missing" : "ok", configured: true, since: ago(60) } },
     { name: "paperclip_tasks", module: "core", kind: "connection", transport: "stdio", tools: { read: 5, write: 5 }, grants: [], setup: null, probe: null, signIn: null },
   ],
   sources: [{ name: "slack", lastOk: ago(3), failing: false, stale: false }, { name: "gmail", lastOk: ago(400), failing: false, stale: true }],
@@ -771,7 +772,7 @@ const listedMock = () => ({
     { name: "billing", label: "Billing", kind: "http", url: "https://api.billing.example/v2", auth: { mode: "header", header: "X-Api-Key" }, origin: "form", revision: 1, listed_at: ago(900), guide: "Our billing system: customers, invoices and refunds.\n\nGET /customers/{id}, GET /invoices?customer=…, POST /refunds {invoice, amount}.", review_all: false, grants: { "a-aiden": { access: "read" } }, tools: [{ name: "get", class: "read", on: true }, { name: "request", class: "write", on: true }] },
     { name: "glean", label: "Glean", kind: "mcp", url: "https://acme-be.glean.com/mcp/default", auth: { mode: "oauth" }, origin: "module", module: "glean", revision: 1, grants: { "a-aiden": { access: "read" } }, tools: [{ name: "search", class: "read", on: true, description: "Search Drive, Confluence, Jira and Slack." }, { name: "read_document", class: "read", on: true, description: "Read a document found by search." }] },
   ],
-  signIns: { notion: { state: "missing", configured: true, since: ago(3000) } },
+  signIns: { notion: { state: mock.lapsed === "never2" || mock.lapsed === "two" ? "missing" : "ok", configured: true, since: ago(3000) } },
 });
 /** Add connection (src/listed-connections.ts): the kernel's connection list. A test of the name "bigvendor" lists 26 tools (the "switch some off" hint). */
 function listedRoute(url: URL): [number, unknown] | null {
