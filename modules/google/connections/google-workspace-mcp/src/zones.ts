@@ -97,17 +97,8 @@ export function instantIn(iso: string, zone: string | undefined): string {
   }
 }
 
-/**
- * The first instant `date` (YYYY-MM-DD) exists on `zone`'s wall clock, in ms: its midnight, or the first minute after it
- * when midnight is skipped (clocks going forward, as Santiago's do at 00:00). Undefined when the whole date is skipped.
- */
-function dayStart(date: string, zone: string): number | undefined {
-  for (let m = 0; m < 24 * 60; m++) {
-    const t = wallOn(date, m, zone);
-    if (t !== undefined) return t;
-  }
-  return undefined;
-}
+/** The first instant `date` exists on `zone`'s wall clock: its midnight, or one hour later when midnight is skipped (Santiago's clocks go forward at 00:00). Undefined when neither exists. */
+const dayStart = (date: string, zone: string): number | undefined => wallOn(date, 0, zone) ?? wallOn(date, 60, zone);
 
 /** `date` (YYYY-MM-DD) when it is a real calendar date, else a throw naming it: `2026-02-30` must not roll to March. */
 export function calendarDate(date: string): string {

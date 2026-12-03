@@ -2,9 +2,9 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { MultiWorkspace } from "./accounts.js";
-import { CANONICAL_BASE64, type DocsOp, DRIVE_CREATE_MAX_BYTES, type SheetsOp, type SlidesOp } from "./docs-writes.js";
+import { CANONICAL_BASE64, type DocsOp, DRIVE_CREATE_MAX_BYTES, MIME_TYPE, type SheetsOp, type SlidesOp } from "./docs-writes.js";
 import type { ShareInput } from "./share-writes.js";
-import { RECURRENCE_LINE_CHARS, RECURRENCE_LINES, type Attendee } from "./workspace.js";
+import { RECURRENCE_LINE, RECURRENCE_LINE_CHARS, RECURRENCE_LINES, type Attendee } from "./workspace.js";
 
 export type Writer = Partial<Pick<MultiWorkspace, "createEvent" | "updateEvent" | "deleteEvent" | "respondToEvent" | "gmailDraft" | "gmailSend" | "gmailLabel" | "gmailMarkRead" | "gmailArchive" | "gmailTrash" | "gmailUntrash" | "docsWrite" | "driveCreateFile" | "sheetsWrite" | "slidesWrite" | "sheetsShare">>;
 type Run<W> = <A extends { account?: string }>(name: string, fn: (ws: W, a: A) => Promise<unknown>) => (a: A) => Promise<CallToolResult>;
@@ -35,7 +35,7 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
     location: z.string().max(500).optional(),
     timezone: z.string().max(64).optional().describe("IANA zone for the times, e.g. Asia/Dubai. A timed recurring event (recurrence with a time) needs it: Google expands the series from the zone"),
     recurrence: z
-      .array(z.string().min(1).max(RECURRENCE_LINE_CHARS))
+      .array(z.string().trim().max(RECURRENCE_LINE_CHARS).regex(RECURRENCE_LINE, "a recurrence line must start with RRULE:, EXRULE:, RDATE: or EXDATE: (an RFC 5545 recurrence line, e.g. RRULE:FREQ=WEEKLY;BYDAY=MO), on one line"))
       .max(RECURRENCE_LINES)
       .optional()
       .describe(
@@ -138,9 +138,9 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
       description:
         "Upload a file's bytes to My Drive (or `parent_id`) as you: `name`, `content` (base64 of the bytes), `mime_type` (the source type). convert (default true) has Google's importer make a native Doc, so revision marks survive only as far as it keeps them; false keeps the source type. Answers id, name, url. Reviewed first.",
       inputSchema: {
-        name: z.string().min(1).max(500),
+        name: z.string().trim().min(1).max(500),
         content: base64.describe(`Base64 of the file's bytes (standard alphabet, padded; at most ${DRIVE_CREATE_MAX_BYTES} bytes decoded)`),
-        mime_type: z.string().min(3).max(255).describe("The source MIME type, e.g. application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        mime_type: z.string().max(255).regex(MIME_TYPE, "mime_type must be a MIME type like application/pdf").describe("The source MIME type, e.g. application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
         convert: z.boolean().default(true).describe("true: Google's importer converts it to a native Google Doc (default); false: keep the source type as a Drive file"),
         parent_id: z.string().min(1).max(200).optional().describe("A Drive folder id to create the file in; default My Drive"),
         account: writeAccount,
@@ -157,7 +157,7 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
         "Write Google Sheets as you; values are stored as typed literals (never run as formulas). create: a new Sheet in My Drive, optionally with `values` (rows) from A1 and `tabs` (named tabs created in the same call; `values` land in the first named tab, and without `tabs` in Google's single default tab). update: write `values` into `range`, an exact rectangle ('Tab'!A1:C3) the size of `values`. append: add `values` as new rows after the table at `range` ('Tab'!A1); answers the range written. Answers the id, link and the created tab titles. Reviewed before it runs. Share the file with sheets_share.",
       inputSchema: {
         change: z.discriminatedUnion("op", [
-          z.object({ op: z.literal("create"), title: z.string().min(1).max(500), values: grid.optional(), tabs: z.array(z.string().min(1).max(100)).min(1).max(50).refine((t) => new Set(t.map((x) => x.trim().toLowerCase())).size === t.length, "tab titles must be distinct").optional().describe("Named tabs, created in the same spreadsheets.create; `values` land in the first") }).strict(),
+          z.object({ op: z.literal("create"), title: z.string().min(1).max(500), values: grid.optional(), tabs: z.array(z.string().trim().min(1).max(100)).min(1).max(50).refine((t) => new Set(t.map((x) => x.trim().toLowerCase())).size === t.length, "tab titles must be distinct").optional().describe("Named tabs, created in the same spreadsheets.create; `values` land in the first") }).strict(),
           z.object({ op: z.literal("update"), spreadsheet: doc, range: z.string().min(3).max(500), values: grid }).strict(),
           z.object({ op: z.literal("append"), spreadsheet: doc, range: z.string().min(3).max(500), values: grid }).strict(),
         ]),

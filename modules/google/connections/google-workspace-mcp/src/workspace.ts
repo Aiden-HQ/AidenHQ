@@ -110,19 +110,8 @@ export function normalizeEvent(e: GEvent): NormalizedEvent {
 export const RECURRENCE_LINES = 10;
 export const RECURRENCE_LINE_CHARS = 1000;
 
-/** Recurrence lines as Google takes them: an RFC 5545 kind (`RRULE:`, `EXRULE:`, `RDATE:`, `EXDATE:`, any case), its parameters exactly as a read returns them, and a value, on one line.
- * An empty list clears a series; anything else is refused, so a rule is never sent half-formed. */
-export function recurrenceLines(lines: string[]): string[] {
-  if (lines.length > RECURRENCE_LINES) throw new Error(`recurrence takes at most ${RECURRENCE_LINES} lines`);
-  return lines.map((l, i) => {
-    const s = l.trim();
-    if (/\r|\n/.test(s)) throw new Error(`recurrence line ${i + 1} holds a line break: pass each recurrence line on its own`);
-    const m = /^(RRULE|EXRULE|RDATE|EXDATE)((?:;[^:]*)?):\s*(\S.*)$/i.exec(s);
-    if (!m) throw new Error(`recurrence line ${i + 1} must start with RRULE:, EXRULE:, RDATE: or EXDATE: (an RFC 5545 recurrence line, e.g. RRULE:FREQ=WEEKLY;BYDAY=MO)`);
-    if (s.length > RECURRENCE_LINE_CHARS) throw new Error(`recurrence line ${i + 1} is over ${RECURRENCE_LINE_CHARS} characters`);
-    return `${m[1]!.toUpperCase()}${m[2]!.trim()}:${m[3]!.trim()}`;
-  });
-}
+/** An RFC 5545 recurrence line Google takes (`RRULE:`, `EXRULE:`, `RDATE:`, `EXDATE:`, any case) on one line; the tool's schema checks it, and an empty list clears a series. */
+export const RECURRENCE_LINE = /^(?:RRULE|EXRULE|RDATE|EXDATE)(?:;[^:\r\n]*)?:[ \t]*\S.*$/i;
 
 export type SendUpdates = "all" | "externalOnly" | "none";
 /** `recurrence` makes the event a series master (start/end the first occurrence); updating it changes the master's rule, not one occurrence. */
@@ -136,7 +125,7 @@ function eventFields(e: EventInput): Record<string, unknown> {
     ...(e.end !== undefined ? { end: when(e.end, e.timezone) } : {}),
     ...(e.description !== undefined ? { description: e.description } : {}),
     ...(e.location !== undefined ? { location: e.location } : {}),
-    ...(e.recurrence !== undefined ? { recurrence: recurrenceLines(e.recurrence) } : {}),
+    ...(e.recurrence !== undefined ? { recurrence: e.recurrence } : {}),
   };
 }
 
@@ -873,11 +862,9 @@ export class Workspace {
           deleted.push(id);
           continue;
         }
-        const done = deleted.length ? deleted.join(", ") : "none";
-        const reason = `permanent delete stopped after deleting ${done}: ${(err as Error).message}; the rest of the thread is unchanged`;
-        // A dead sign-in keeps its own class, so the kernel still answers "reconnect" instead of a plain Google error.
-        if (err instanceof GoogleAuthError) err.message = reason;
-        throw err instanceof GoogleAuthError ? err : new Error(reason);
+        // The error keeps its class (a dead sign-in still answers "reconnect") and names what was already deleted.
+        (err as Error).message = `permanent delete stopped after deleting ${deleted.join(", ") || "none"}: ${(err as Error).message}; the rest of the thread is unchanged`;
+        throw err;
       }
       deleted.push(id);
     }
@@ -979,45 +966,8 @@ function encoded(v: string): string {
   return words.map((w) => `=?UTF-8?B?${Buffer.from(w, "utf8").toString("base64")}?=`).join(FOLD);
 }
 
-/** A mail body as a person reads it: `[label](url)` becomes `label (url)`, outside code spans and fenced blocks, so a signature link arrives as words plus its address. Bare URLs and everything else stay as written. */
-export function mailText(body: string): string {
-  const convert = (plain: string) => plain.replace(/\[([^\]\n]*)\]\(([^)\s]+)\)/g, "$1 ($2)");
-  // A code span is a backtick run closed by a run of the same length on its line; a fence (3+ backticks or tildes opening a line) closes with a line-leading run of its character that long, and one that never closes runs to the end. A backtick run that never closes is plain text.
-  const runs: { at: number; n: number; ch: string; lineStart: boolean }[] = [];
-  for (let m, re = /`+|[ ]*~{3,}/g; (m = re.exec(body)); ) {
-    const at = m.index + m[0].length - m[0].trimStart().length;
-    runs.push({ at, n: body.slice(at).match(/^[`~]+/)![0].length, ch: body[at]!, lineStart: /^[ ]*$/.test(body.slice(body.lastIndexOf("\n", at - 1) + 1, at)) });
-  }
-  const spans: [number, number][] = [];
-  for (let r = 0; r < runs.length; r++) {
-    const open = runs[r]!;
-    if (open.ch === "~" && !open.lineStart) continue;
-    const fence = open.n >= 3 && open.lineStart;
-    let closed = false;
-    for (let q = r + 1; q < runs.length; q++) {
-      const c = runs[q]!;
-      if (c.ch !== open.ch) continue;
-      if (fence ? c.n >= open.n && c.lineStart : c.n === open.n && !body.slice(open.at, c.at).includes("\n")) {
-        spans.push([open.at, c.at + c.n]);
-        r = q;
-        closed = true;
-        break;
-      }
-    }
-    if (fence && !closed) {
-      // Everything after an unclosed fence is code: stop here, so a span inside it can't overlap and be emitted twice.
-      spans.push([open.at, body.length]);
-      break;
-    }
-  }
-  let out = "";
-  let last = 0;
-  for (const [a, b] of spans) {
-    out += convert(body.slice(last, a)) + body.slice(a, b);
-    last = b;
-  }
-  return out + convert(body.slice(last));
-}
+/** A mail body as a person reads it: `[label](url)` becomes `label (url)`, so a signature link arrives as words plus its address. */
+export const mailText = (body: string): string => body.replace(/\[([^\]\n]*)\]\(([^)\s]+)\)/g, "$1 ($2)");
 
 export function mimeMessage(m: { from?: string; to: string[]; cc?: string[]; bcc?: string[]; subject: string; body: string; inReplyTo?: string; references?: string; token?: string }): string {
   // Long headers are folded (a line break then a space) so no line passes the 998-character limit.
