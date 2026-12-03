@@ -44,3 +44,19 @@ test("an unreadable owner login leaves `self` out rather than failing the read",
   assert.equal("self" in j.repository, false);
   assert.equal(j.repository.pullRequest.state, "CLOSED");
 });
+
+test("the feed_prs read answers the change feed's snapshot and reads no GitHub list; a stale snapshot is no answer", async () => {
+  const snap = [{ n: 7, head: "a".repeat(40), base_ref: "main", head_ref: "feat/x", draft: false, fork: false, created_at: "2026-11-01T00:00:00Z" }, { n: 8, head: "b".repeat(40), base_ref: "main", head_ref: "x", draft: true, fork: true, created_at: "2026-11-02T00:00:00Z" }];
+  let fresh = true;
+  const ctx = {
+    access: { rest: async (_m: string, p: string) => { throw new Error(`unexpected GitHub read ${p}`); } },
+    openPrs: () => (fresh ? snap : undefined),
+  } as unknown as OpsContext;
+  const a = await answerOp("read", { repo: "acme/app", kind: "feed_prs" }, ctx);
+  assert.deepEqual(a.json, [
+    { number: 7, sha: "a".repeat(40), base: "main", head_repo: "acme/app", head_ref: "feat/x", draft: false, created_at: "2026-11-01T00:00:00Z" },
+    { number: 8, sha: "b".repeat(40), base: "main", head_repo: null, head_ref: "x", draft: true, created_at: "2026-11-02T00:00:00Z" },
+  ]);
+  fresh = false;
+  await assert.rejects(answerOp("read", { repo: "acme/app", kind: "feed_prs" }, ctx), { status: 503 });
+});

@@ -132,7 +132,7 @@ export interface CodeHostOps {
   fetch: (repo: string, ref: string, gitDir: string) => Promise<void>;
   /** One PR's state (the kernel's `pr` read: `repository.pullRequest` is null when GitHub has no such PR). */
   pr: (repo: string, number: number) => Promise<{ state: string; isDraft: boolean; createdAt: string } | null>;
-  read: (repo: string, body: { kind: "prs" }) => Promise<{ number: number; sha: string; base: string; head_repo: string | null; draft?: boolean; created_at?: string | null }[]>;
+  read: (repo: string, body: { kind: "prs" | "feed_prs" }) => Promise<{ number: number; sha: string; base: string; head_repo: string | null; draft?: boolean; created_at?: string | null }[]>;
   /** Posts a comment, or edits comment `id`; the comment's id. */
   comment: (repo: string, number: number, body: string, id?: number) => Promise<number>;
   /** One file committed to `branch` on top of `parent` (409 when the branch moved); the new commit's sha. */

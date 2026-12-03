@@ -141,6 +141,7 @@ test("a read is a PR or the open PRs, under the read grant", async (t) => {
   assert.equal((await call("sessions", "read", { repo: "acme/x", kind: "pr", number: 7 })).status, 200);
   assert.deepEqual(seen.at(-1).body, { module: "sessions", repo: "acme/x", kind: "pr", number: 7 });
   assert.equal((await call("sessions", "read", { repo: "acme/x", kind: "prs" })).status, 200);
+  assert.equal((await call("sessions", "read", { repo: "acme/x", kind: "feed_prs" })).status, 200, "the feed snapshot is a read kind too");
   assert.equal((await call("sessions", "read", { repo: "acme/x", kind: "file", path: "a.json", ref: "a".repeat(40) })).status, 400, "no other kind is a read");
   assert.equal((await call("reviewer", "read", { repo: "acme/x", kind: "pr", number: 7 })).status, 403, "a module without the read grant");
 });
