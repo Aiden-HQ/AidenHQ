@@ -107,11 +107,12 @@ Hard gates, from day one (no observe mode):
 - **Authority.** Auto-updates on is the owner's standing authority, so the updater's verified move is the AI reviewer's; any other
   release move, and every release with it off, is the owner's tap below full autonomy, the AI panel's at full
   (docs/design/approvals.md, Autonomy). Update now is an admin's tap on the kernel's page. No agent can file a release. New
-  module authority a release brings follows the normal authority diff: under full autonomy only new spend and a non-official
-  module's new authority are the owner's. The AI reviewer asks one question of the updater's move: does this release look
-  like a compromised pipeline (exfiltration, new access for anyone but the owner, widened credentials or secret reads, a
-  hard gate or the write-approval lifecycle bypassed, obfuscated code or a new supply source)? Everything else in an
-  official release approves (owner, 2026-11-20; policy `09-module-changes.md`).
+  module authority a release brings follows the normal authority diff: only a non-official module's new authority is the
+  owner's. A pin moving forward along the product's main (a release move only as the updater's verified one) whose module
+  changes are all official modules' is an official update (`apply-tier.ts` authorityArgs): none of its lines is the owner's, and the reviewer reads code's `Official update` (or the updater's `Release update`)
+  fact and rejects it only for very explicit malice (plain exfiltration, a hardcoded credential or backdoor, code fetched
+  and run from elsewhere, destruction nobody asked for); a changed, relaxed or removed gate in it is product work and approves (owner, 2026-12-03; policy
+  `01-what-malice-is.md`, "An official update").
 
 **Residual risk.** With push access to the distro's `main` and its release workflow, an attacker can publish a release that
 passes every check above. The kernel commit must still be on the official repository's `main`, but the prebuilt images are not

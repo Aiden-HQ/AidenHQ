@@ -32,7 +32,7 @@ export const changedKeys = (a: any = {}, b: any = {}) => [...new Set([...Object.
  * module authority diff, authorityArgs). `s`: the commit's files and both sides' texts, the product pin's move, the module
  * state (moduleTierState), whether it is the routing loop's commit and whether the updater verified its release move.
  */
-export function applyParts(s: any): { refusals: string[]; authority: string[]; ownerOnly: boolean } {
+export function applyParts(s: any): { refusals: string[]; authority: string[]; ownerOnly: boolean; official: boolean } {
   const refusals: string[] = [];
   for (const f of s.files ?? []) {
     let m: any;
@@ -41,9 +41,11 @@ export function applyParts(s: any): { refusals: string[]; authority: string[]; o
     // agents/<key>/AGENTS.md is a module agent's handbook fork only: a new one comes with its fork in instance.yaml.
     else if ((m = /^agents\/([a-z0-9][a-z0-9-]*)\/AGENTS\.md$/.exec(f)) && s.base?.[f] === undefined && s.head?.[f] !== undefined && !forked(s, m[1])) refusals.push(`${f} is a module agent's handbook fork, without overrides.agents.${m[1]}.handbook_fork in instance.yaml`);
   }
-  const release = standingRelease(parse(s.base?.["instance.yaml"]), parse(s.head?.["instance.yaml"]), s.releaseVerified === true, Boolean(s.pin?.back));
-  const a = authorityArgs(s, release, s.local);
-  return { refusals, authority: a.authority ?? [], ownerOnly: a.ownerOnly === true };
+  // A release move runs the release's prebuilt images, so it is official only as the updater's verified move.
+  const [bi, hi] = [parse(s.base?.["instance.yaml"]), parse(s.head?.["instance.yaml"])];
+  const along = Boolean(s.pin?.forward) && hi?.product_fork == null && (eq(bi?.release, hi?.release) || s.releaseVerified === true);
+  const a = authorityArgs(s, along, s.local);
+  return { refusals, authority: a.authority ?? [], ownerOnly: a.ownerOnly === true, official: a.official === true };
 }
 
 /** Whether instance.yaml on either side forks this module agent's handbook (overrides.agents.<key>.handbook_fork). */
@@ -166,13 +168,17 @@ export function moduleTierState(baseText: string | undefined, headText: string |
   }
 }
 
+/** Code's fact for an official update (authorityArgs `official`): the product's own merged code, nothing from elsewhere. */
+export const OFFICIAL_UPDATE = "Official update (computed by code): the product pin moves forward along the product's own main, with no kernel fork, and every module change below is an official module's, read from the product's modules/ at that commit: code already merged through the product's CI and code review.";
+
 /**
- * What code found, after the diff, for the reviewer (policy 09-module-changes.md): the release the owner's auto-updates ask
- * for, and every module authority line. The reason names only the first few; the reviewer judges each line.
+ * What code found, after the diff, for the reviewer (policy 01-what-malice-is.md): the release the owner's auto-updates ask
+ * for, whether the apply is an official update, and every module authority line. The reviewer judges each line.
  */
-export function reviewerFacts(a: { authority?: string[]; release?: string }): string {
+export function reviewerFacts(a: { authority?: string[]; release?: string }, official = false): string {
   return [
     a.release && `Release update (computed by code): the kernel's updater moves this instance to release ${a.release}, which it verified, while the owner's auto-updates are on: the owner's standing request for this release.`,
+    official && OFFICIAL_UPDATE,
     a.authority?.length && `Module changes (the authority diff, computed by code from the module manifests; owner = new authority):\n${a.authority.join("\n")}`,
   ].filter(Boolean).join("\n\n");
 }
@@ -180,19 +186,22 @@ export function reviewerFacts(a: { authority?: string[]; release?: string }): st
 /**
  * The authority lines an apply's args carry (so its card lists them, the reviewer reads every one and its digest covers them),
  * owner changes first, each whole: never cut (a change too large to review is refused by the details cap instead). Each
- * module's `code changes` line folds into one. `release`: the release the owner's auto-updates take (standingRelease): when
- * every change is an official module's, it needs no owner tap. `ownerOnly`: a line brings new authority from foreign code (a
- * marketplace's module, a fork), which the owner decides after the reviewer. `local`: the local modules the commit itself
- * changes, read from both instance trees (settings-change.ts applySides).
+ * module's `code changes` line folds into one. `along`: the product pin moves forward along the product's main with no kernel
+ * fork (and a release move is the updater's verified one). `official`: that move, with every change an official module's: an official update, the product's own reviewed code
+ * (owner, 2026-12-03: official releases are trusted), so no line is the owner's. `ownerOnly`: a line brings new authority from
+ * foreign code (a marketplace's module, a fork), which the owner decides after the reviewer. `local`: the local modules the
+ * commit itself changes, read from both instance trees (settings-change.ts applySides).
  */
-export function authorityArgs(st: { modules?: Record<string, ModuleInput>; marketplaces?: ReturnType<typeof marketplaceChanges> }, release?: string, local: ModuleDiff[] = []): { authority?: string[]; ownerOnly?: true } {
-  const diffs = [...(st.modules ? [...(st.marketplaces ?? []), ...diffAll(st.modules)] : []), ...local];
+export function authorityArgs(st: { modules?: Record<string, ModuleInput>; marketplaces?: ReturnType<typeof marketplaceChanges> }, along = false, local: ModuleDiff[] = []): { authority?: string[]; ownerOnly?: true; official?: true } {
+  const raw = [...(st.modules ? [...(st.marketplaces ?? []), ...diffAll(st.modules)] : []), ...local];
+  const official = along && raw.every((d) => d.official || !d.changes.length);
+  const diffs = official ? raw.map((d) => ({ ...d, changes: d.changes.map((c) => ({ ...c, owner: false })) })) : raw;
   const ownerOnly = diffs.some((d) => d.changes.some((c) => c.ownerOnly));
   const code = diffs.filter((d) => d.changes.some((c) => c.what === "code changes" && !c.owner)).map((d) => d.module);
   const all = authorityLines(diffs.map((d) => ({ ...d, changes: d.changes.filter((c) => !(c.what === "code changes" && !c.owner)) })));
   const isOwner = (l: string) => l.endsWith("(owner)");
   const lines = [...all.filter(isOwner), ...all.filter((l) => !isOwner(l)), ...(code.length ? [`code changes in ${code.join(", ")} (review)`] : [])];
-  return { ...(lines.length ? { authority: lines } : {}), ...(ownerOnly ? { ownerOnly: true as const } : {}) };
+  return { ...(lines.length ? { authority: lines } : {}), ...(ownerOnly ? { ownerOnly: true as const } : {}), ...(official ? { official: true as const } : {}) };
 }
 
 /** The test user as one comparable value: the email trimmed and lower-cased, the apps sorted (compile's own normalisation). */
@@ -467,16 +476,16 @@ export function createApplyPlanner(h: {
     const notes = h.notes?.(a.sha, requester, task);
     // The routing learning loop's commit: only instance.yaml's teams may move (the rules refuse anything else).
     if (notes && (c.files.length !== 1 || c.files[0] !== "instance.yaml" || changedKeys(parse(baseI), parse(headI)).some((k) => k !== "teams"))) throw new Refused("a routing change moves only instance.yaml's teams");
-    const { refusals, authority: modules, ownerOnly } = applyParts({ files: c.files, base: c.texts.base, head: c.texts.head, pin: bump ? { forward: bump.forward, back: bump.back } : null, routingTune: Boolean(notes), releaseVerified, ...st, local: sides?.local ?? [] });
+    const { refusals, authority: modules, ownerOnly, official } = applyParts({ files: c.files, base: c.texts.base, head: c.texts.head, pin: bump ? { forward: bump.forward, back: bump.back } : null, routingTune: Boolean(notes), releaseVerified, ...st, local: sides?.local ?? [] });
     if (refusals.length) throw new Refused(refusals.join("; "));
     const authority = [...modules, ...skills];
     const release = standingRelease(parse(baseI), parse(headI), releaseVerified, Boolean(bump && bump.back));
     const full = { repo, branch: a.branch, sha: a.sha, files: c.files, ...(authority.length ? { authority } : {}), ...(release ? { release } : {}), ...(reapply ? { reapply: true } : {}) };
     const commits = bump ? productCommits(bump, h.productRepo) : "";
-    const details = [notes, shown, commits, reviewerFacts(full), st.remote, enabledText].filter(Boolean).join("\n\n");
+    const details = [notes, shown, commits, reviewerFacts(full, official), st.remote, enabledText].filter(Boolean).join("\n\n");
     // The card shows a lockfile as one line; the reviewer reads the same details with the whole diff, last, so code's facts
     // never page out behind a long lockfile.
-    const reviewed = shown === c.diff ? undefined : [notes, commits, reviewerFacts(full), st.remote, enabledText, c.diff].filter(Boolean).join("\n\n");
+    const reviewed = shown === c.diff ? undefined : [notes, commits, reviewerFacts(full, official), st.remote, enabledText, c.diff].filter(Boolean).join("\n\n");
     if (reviewed && reviewed.length > REVIEW_MAX) throw new Refused(`the change is too large to review (${reviewed.length} characters with its lockfiles whole): split it into smaller ones`);
     if (details.length > DETAILS_MAX) throw new Refused(`the change is too large to review (${details.length} characters with the commits and code it brings): split it into smaller ones`);
     const identity = testUserIdentity(baseI, headI);

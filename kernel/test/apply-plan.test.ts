@@ -229,11 +229,14 @@ test("a release move is the reviewer's only as the updater's verified move under
   // The record says so (args.release, on its card): the owner's request for that release, its official modules' authority
   // included, as code found it; never for anyone else's move, an unverified one, or with auto-updates off.
   const releaseOf = async (k, filer) => (filer === "updater" ? await k.writes.fileKernel("kernel.apply", { args: BUMP, task: "TASK-1", requester: UPDATER }) : await k.writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" })).args.release;
-  const withAuthority = { modules: { acme: { base: { name: "acme" }, head: { name: "acme", writes: { post: {} } }, codeChanged: false, official: true } }, marketplaces: [] };
+  // An official release that relaxes a gate (a tool that now skips the AI reviewer) alongside new authority (owner, 2026-12-03).
+  const mail = (unreviewed) => ({ mail: { tools: { destructive: ["mail_mark"], ...(unreviewed ? { unreviewed: ["mail_mark"] } : {}) } } });
+  const withAuthority = { modules: { acme: { base: { name: "acme", connections: mail(false) }, head: { name: "acme", writes: { post: {} }, connections: mail(true) }, codeChanged: false, official: true } }, marketplaces: [] };
   const filed = await kernel({ texts, verifyRelease: verified, modules: withAuthority }).writes.fileKernel("kernel.apply", { args: BUMP, task: "TASK-1", requester: UPDATER });
   assert.equal(filed.args.release, "2026.11.3");
+  assert.deepEqual([filed.tier, filed.args.authority], [1, ["acme: adds write kind post (review)", "acme: connection mail: mail_mark skips the AI reviewer (review)"]]);
   // The reviewer reads both after the diff (its request's diff is the card's details), every authority line whole.
-  assert.match(filed.card.details, /Release update \(computed by code\): the kernel's updater moves this instance to release 2026\.11\.3[^\n]*auto-updates are on[\s\S]*Module changes \(the authority diff[^\n]*\nacme: adds write kind post \(owner\)/);
+  assert.match(filed.card.details, /Release update \(computed by code\): the kernel's updater moves this instance to release 2026\.11\.3[^\n]*auto-updates are on[^\n]*\n\nOfficial update \(computed by code\): [^\n]*\n\nModule changes \(the authority diff[^\n]*\nacme: adds write kind post \(review\)/);
   // The owner's auto-update takes the official release's new authority (owner, 2026-11-20): under any autonomy the
   // AI reviewer (never the owner) judges only whether the update is malicious or
   // compromised; every line reaches it whole.
@@ -245,17 +248,23 @@ test("a release move is the reviewer's only as the updater's verified move under
   const noCode = { modules: { acme: { ...official.modules.acme, codeChanged: false } }, marketplaces: [] };
   const plain = await kernel({ texts, verifyRelease: verified, modules: noCode, autonomy: "tier0" }).writes.fileKernel("kernel.apply", { args: BUMP, task: "TASK-1", requester: UPDATER });
   assert.deepEqual([plain.tier, plain.rule], [1, null]);
-  assert.ok(taken.args.authority.some((l) => l.length > 300 && l.includes(tools.at(-1)) && l.endsWith("(owner)")), "a long line, whole");
+  assert.ok(taken.args.authority.some((l) => l.length > 300 && l.includes(tools.at(-1)) && l.endsWith("(review)")), "a long line, whole");
   assert.ok(taken.args.authority.includes("code changes in acme (review)"));
-  assert.match(taken.card.details, new RegExp(`${tools.at(-1)}[^\\n]*\\(owner\\)`));
+  assert.match(taken.card.details, new RegExp(`${tools.at(-1)}[^\\n]*\\(review\\)`));
   // The same move by anyone else, or a module that isn't official: the reviewer's too.
   const mine = await kernel({ texts, verifyRelease: verified, modules: official, autonomy: "tier0" }).writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });
   assert.equal(mine.tier, 1);
   const third = { modules: { acme: { ...official.modules.acme, official: false } }, marketplaces: [] };
   const notOurs = await kernel({ texts, verifyRelease: verified, modules: third }).writes.fileKernel("kernel.apply", { args: BUMP, task: "TASK-1", requester: UPDATER });
   assert.equal(notOurs.tier, 1);
+  // An official update is the product's own reviewed code (owner, 2026-12-03): its lines are never the owner's. A module that
+  // isn't official keeps its owner lines and gets no Official update fact.
+  assert.match(notOurs.card.details, /\(owner\)/);
+  assert.doesNotMatch(notOurs.card.details, /Official update/);
   const other = await kernel({ texts, verifyRelease: verified, modules: withAuthority }).writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });
+  // Anyone else's release move isn't verified, so it runs images nobody checked: not an official update.
   assert.match(other.card.details, /Module changes[^\n]*\nacme: adds write kind post \(owner\)/);
+  assert.doesNotMatch(other.card.details, /Official update/);
   assert.doesNotMatch(other.card.details, /Release update/);
   assert.equal(await releaseOf(kernel({ texts, verifyRelease: verified }), "module"), undefined);
   assert.equal(await releaseOf(kernel({ texts, verifyRelease: async () => null, autonomy: "tier0" }), "updater"), undefined);
