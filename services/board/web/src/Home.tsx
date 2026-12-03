@@ -17,7 +17,8 @@ import { chipOf } from "./own-tasks";
 import type { About, Approval, Board, Card, FaceRef, Home, NeedRow, SinceItem, Waiting } from "./types";
 import { Markdown } from "./markdown";
 import { Banner, Button, DigestList, DigestRow, Face, Facts, Kbd, LinkButton, Monogram, Page, RowDrawer, SectionCard, Tag, Tags, TeammateChip, Tile, faceProps, safeHref } from "./ui";
-import { ago, clockOpts, clockText, sourceDate, when } from "./util";
+import { SnoozeMenu } from "./components";
+import { addDays, ago, clockOpts, sourceDate, todayIn, untilLabel, when } from "./util";
 import "./home.css";
 
 type Toast = (text: string, action?: { label: string; run: () => void }) => void;
@@ -25,6 +26,8 @@ type Toast = (text: string, action?: { label: string; run: () => void }) => void
 type Receipt = { text: string; onUndo?: () => void; row: NeedRow };
 /** A receipt's key and a row's snooze key (home.ts): an answer row's task and wait (a follow-up question on the same task is a new row), else the row's id. */
 const rkey = (r: NeedRow) => (r.kind === "answer" ? `${r.id}:${r.waitSince}` : r.id);
+/** What Later's toast says: "Hidden until tomorrow", else "Hidden until Fri" (untilLabel's words). */
+const hiddenUntil = (today: string, date: string) => (date === addDays(today, 1) ? "Hidden until tomorrow" : `Hidden until ${untilLabel(today, date)}`);
 /** What the detail drawer shows: a Needs row, a You're waiting on row (by its task's identifier), or a card that isn't in Needs (#/approvals/<id>). */
 type Pane = { kind: "row"; id: string } | { kind: "waiting"; id: string } | { kind: "card"; id: string } | null;
 
@@ -65,7 +68,7 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
   const data = q.data;
   const reload = q.reload;
   const [pane, setPane] = useState<Pane>(null);
-  const waitingOn = useWaitingOn(data?.world.waiting_on ?? null, reload, pane?.kind === "waiting" ? pane.id : null, (id) => setPane({ kind: "waiting", id }));
+  const waitingOn = useWaitingOn(data?.world.waiting_on ?? null, timezone, toast, reload, pane?.kind === "waiting" ? pane.id : null, (id) => setPane({ kind: "waiting", id }));
   useLive(["home", "approvals"], reload, 15_000);
   // The visit's since window: the first answer's start, sent back by every refetch while Home is open.
   useEffect(() => () => void (homeFrom.value = undefined), []);
@@ -187,19 +190,19 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
     }
   };
   const decided = (row: NeedRow, d: "approve" | "reject") => receipt(row, { text: d === "approve" ? "Approved" : "Rejected" });
-  const snooze = async (row: NeedRow) => {
+  const snooze = async (row: NeedRow, date: string) => {
     const key = rkey(row);
     try {
-      await api.homeSnooze(key, true);
+      await api.homeSnooze(key, date);
       // Off the list at once, without a receipt; Undo lives on the toast. The first read that lands after this is the truth.
       setSnoozed((s) => new Map(s).set(key, Date.now()));
       setSnoozedTasks((s) => new Set(s).add(row.id));
       setPane((p) => (p?.kind === "row" && p.id === row.id ? null : p));
       // #/approvals/<id> is that row's pane: with the row hidden the address would reopen it as a lone card, so clear it.
       if (card === row.id) location.replace("#/");
-      toast(`Hidden until ${clockText(8)}`, {
+      toast(hiddenUntil(todayIn(timezone), date), {
         label: "Undo",
-        run: () => void api.homeSnooze(key, false).then(() => reload(), (e) => fail(e, "undo")),
+        run: () => void api.homeSnooze(key, null).then(() => reload(), (e) => fail(e, "undo")),
       });
       void reload();
     } catch (e) {
@@ -227,7 +230,7 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
       fail(e, "dismiss");
     }
   };
-  const keys = useNeedsKeys(live, { open: (id) => setPane({ kind: "row", id }), done: (r) => void done(r), snooze: (r) => void snooze(r) }, front);
+  const keys = useNeedsKeys(live, { open: (id) => setPane({ kind: "row", id }), done: (r) => void done(r), snooze: (r) => void snooze(r, addDays(todayIn(timezone), 1)) }, front);
 
   // #/approvals/<id>: that row's pane, or the card read alone when it isn't in Needs (decided, or someone else's).
   const cardInNeeds = !!card && rows.some((r) => r.id === card);
@@ -286,9 +289,9 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
   // A row opens in a right drawer over the page (a full-screen sheet on a phone): Home underneath keeps its layout.
   const detail = paneOpen && pane && (
     pane.kind === "row" && paneRow ? (
-      <RowDetail key={`row:${pane.id}`} row={paneRow} projects={projects} onClose={closePane} answer={answer} decided={decided} snooze={snooze} done={done} dismiss={dismiss} receipt={receipts.get(rkey(paneRow))} />
+      <RowDetail key={`row:${pane.id}`} row={paneRow} timezone={timezone} projects={projects} onClose={closePane} answer={answer} decided={decided} snooze={snooze} done={done} dismiss={dismiss} receipt={receipts.get(rkey(paneRow))} />
     ) : pane.kind === "waiting" && paneWaiting ? (
-      <WaitingDetail key={`waiting:${pane.id}`} w={paneWaiting} projects={projects} onClose={closePane} close={waitingOn.close} later={waitingOn.later} />
+      <WaitingDetail key={`waiting:${pane.id}`} w={paneWaiting} timezone={timezone} projects={projects} onClose={closePane} close={waitingOn.close} later={waitingOn.later} />
     ) : pane.kind === "card" ? (
       <RowDrawer key={`card:${pane.id}`} rowId={pane.id} onClose={closePane} head={<span className="home-drawer-who"><b>Card {pane.id}</b></span>}>
         <CardAlone id={pane.id} />
@@ -365,7 +368,7 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
                           active: keys.at === r.id || (pane?.kind === "row" && pane.id === r.id),
                           onOpen: () => (keys.setAt(r.id), setPane({ kind: "row", id: r.id })),
                           receipt: receipts.get(rkey(r)) ?? null,
-                          actions: <RowActions row={r} answer={answer} decided={decided} snooze={snooze} done={done} dismiss={dismiss} />,
+                          actions: <RowActions row={r} timezone={timezone} answer={answer} decided={decided} snooze={snooze} done={done} dismiss={dismiss} />,
                         }}
                       />
                     </div>
@@ -456,10 +459,10 @@ function DayRow({ card, chip, onDone }: { card: Card; chip?: string; onDone: (c:
   );
 }
 
-type Acts = { answer: (r: NeedRow & { kind: "answer" }, t: string) => Promise<void>; decided: (r: NeedRow, d: "approve" | "reject") => void; snooze: (r: NeedRow) => Promise<void>; done: (r: NeedRow) => Promise<void>; dismiss: (r: NeedRow) => Promise<void> };
+type Acts = { answer: (r: NeedRow & { kind: "answer" }, t: string) => Promise<void>; decided: (r: NeedRow, d: "approve" | "reject") => void; snooze: (r: NeedRow, date: string) => Promise<void>; done: (r: NeedRow) => Promise<void>; dismiss: (r: NeedRow) => Promise<void> };
 
 /** A row's buttons: Approve and Reject, the first option (a one-question ask), or Done and Dismiss for a person waiting; Later hides it. Anything else is answered in the drawer the row opens. */
-function RowActions({ row, answer, decided, snooze, done, dismiss }: { row: NeedRow } & Acts) {
+function RowActions({ row, timezone, answer, decided, snooze, done, dismiss }: { row: NeedRow; timezone: string } & Acts) {
   const [busy, setBusy] = useState(false);
   const run = (f: () => Promise<void>) => async () => {
     setBusy(true);
@@ -467,7 +470,7 @@ function RowActions({ row, answer, decided, snooze, done, dismiss }: { row: Need
     await f().catch(() => {});
     setBusy(false);
   };
-  const later = <Button size="sm" variant="quiet" className="press" disabled={busy} onClick={run(() => snooze(row))}>Later</Button>;
+  const later = <SnoozeMenu timezone={timezone} label="Later" head="Hide from Home until" title="Hide it from Home until a day you pick" className="btn quiet sm press" disabled={busy} onPick={(d) => run(() => snooze(row, d))()} />;
   if (row.kind === "approval")
     return (
       <>
@@ -552,7 +555,7 @@ function AboutText({ a, prefix }: { a?: About; prefix: string }) {
 }
 
 /** A Needs row in the drawer: who asks and since when, the ask, every action of its kind, the draft or the card, and the task's details. */
-function RowDetail({ row, projects, onClose, receipt, ...acts }: { row: NeedRow; projects: Map<string, string>; onClose: () => void; receipt?: Receipt } & Acts) {
+function RowDetail({ row, timezone, projects, onClose, receipt, ...acts }: { row: NeedRow; timezone: string; projects: Map<string, string>; onClose: () => void; receipt?: Receipt } & Acts) {
   const person = row.kind === "open" ? row.reply?.person : null;
   const reply = row.kind === "open" && row.reply ? row.reply : null;
   const [busy, setBusy] = useState(false);
@@ -561,7 +564,7 @@ function RowDetail({ row, projects, onClose, receipt, ...acts }: { row: NeedRow;
     await f().catch(() => {});
     setBusy(false);
   };
-  const later = <Button variant="quiet" disabled={busy} title={`Hide it until ${clockText(8)} tomorrow`} onClick={run(() => acts.snooze(row))}>Later</Button>;
+  const later = <SnoozeMenu timezone={timezone} label="Later" head="Hide from Home until" title="Hide it from Home until a day you pick" className="btn quiet" disabled={busy} onPick={(d) => run(() => acts.snooze(row, d))()} />;
   const age = row.kind === "answer" ? `Asked ${waited(row.since)} ago` : row.kind === "approval" ? `Filed ${waited(row.since)} ago` : reply ? `Waiting ${waited(row.since)}` : `Handed back ${waited(row.since)} ago`;
   const head = (
     <>
@@ -646,7 +649,7 @@ function ExplainCard({ id }: { id: string }) {
 }
 
 /** A You're waiting on row in the drawer: what is owed, Done, Later and Dismiss, its task's details. */
-function WaitingDetail({ w, projects, onClose, close, later }: { w: Waiting; projects: Map<string, string>; onClose: () => void; close: (id: string, status: "done" | "cancelled") => void; later: (w: Waiting) => void }) {
+function WaitingDetail({ w, timezone, projects, onClose, close, later }: { w: Waiting; timezone: string; projects: Map<string, string>; onClose: () => void; close: (id: string, status: "done" | "cancelled") => void; later: (w: Waiting, date: string) => void }) {
   const head = (
     <>
       <span className="ui-mate"><Monogram name={w.title} size={32} /><span className="ui-mate-text"><b>You're waiting on</b></span></span>
@@ -662,7 +665,7 @@ function WaitingDetail({ w, projects, onClose, close, later }: { w: Waiting; pro
         actions={
           <>
             <Button variant="primary" title="It arrived: close it" onClick={act(() => close(w.identifier, "done"))}>Done</Button>
-            <Button variant="quiet" title={`Hide it until ${clockText(8)} tomorrow`} onClick={act(() => later(w))}>Later</Button>
+            <SnoozeMenu timezone={timezone} label="Later" head="Hide from Home until" title="Hide it from Home until a day you pick" className="btn quiet" onPick={(d) => act(() => later(w, d))()} />
             <Button variant="quiet" title="No longer waiting on it: cancel the task" onClick={act(() => close(w.identifier, "cancelled"))}>Dismiss</Button>
           </>
         }
@@ -741,7 +744,7 @@ function SinceAll({ items, total, reopen }: { items: SinceItem[]; total: number;
 }
 
 /** You're waiting on: the owner's open waiting-on tasks as a card (null when there are none), closed or snoozed in place. */
-function useWaitingOn(waitingOn: Home["world"]["waiting_on"], reload: () => Promise<void>, opened: string | null, open: (identifier: string) => void) {
+function useWaitingOn(waitingOn: Home["world"]["waiting_on"], timezone: string, toast: Toast, reload: () => Promise<void>, opened: string | null, open: (identifier: string) => void) {
   // Rows the owner closed here: hidden at once, back with the error if the close is refused.
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [error, setError] = useState("");
@@ -756,13 +759,21 @@ function useWaitingOn(waitingOn: Home["world"]["waiting_on"], reload: () => Prom
       (e) => (forget(id), setError(`Couldn't close ${id}: ${(e as Error).message}`)),
     );
   };
-  // Later: off Home until 08:00 tomorrow, the same snooze as Needs you's (keyed by the task's id).
-  const later = (w: Waiting) => {
+  // Later: off Home until 08:00 on the day picked, as Needs you's is (keyed by the task's id); its task keeps its date and bucket.
+  const later = (w: Waiting, date: string) => {
     setError("");
     setClosed((s) => new Set(s).add(w.identifier));
-    api.homeSnooze(w.id, true).then(
-      () => reload().then(() => forget(w.identifier)),
-      (e) => (forget(w.identifier), setError(`Couldn't hide ${w.identifier}: ${(e as Error).message}`)),
+    api.homeSnooze(w.id, date).then(
+      () => {
+        // The same toast as Needs you's: the row is gone at once, and Undo brings it back. A failure goes to the page's
+        // toast, never the card's banner: hiding the last row leaves no card to show a banner in.
+        toast(hiddenUntil(todayIn(timezone), date), {
+          label: "Undo",
+          run: () => void api.homeSnooze(w.id, null).then(() => reload(), (e) => toast(`Couldn't undo hiding ${w.identifier}: ${(e as Error).message}`)),
+        });
+        return reload().then(() => forget(w.identifier));
+      },
+      (e) => (forget(w.identifier), toast(`Couldn't hide ${w.identifier}: ${(e as Error).message}`)),
     );
   };
   const waiting = (waitingOn?.filter((w) => !closed.has(w.identifier)) ?? []).sort((x, y) => x.age_days - y.age_days);
@@ -781,7 +792,7 @@ function useWaitingOn(waitingOn: Home["world"]["waiting_on"], reload: () => Prom
           actions: (
             <>
               <Button size="sm" variant="primary" title="It arrived: close it" onClick={() => close(w.identifier, "done")}>Done</Button>
-              <Button size="sm" variant="quiet" title="Hide it until tomorrow morning" onClick={() => later(w)}>Later</Button>
+              <SnoozeMenu timezone={timezone} label="Later" head="Hide from Home until" title="Hide it from Home until a day you pick" className="btn quiet sm press" onPick={(d) => void later(w, d)} />
               <Button size="sm" variant="quiet" title="No longer waiting on it: cancel the task" onClick={() => close(w.identifier, "cancelled")}>Dismiss</Button>
             </>
           ),

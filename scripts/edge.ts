@@ -89,7 +89,7 @@ export function edgeConfig(settings: Obj, instanceApps: Obj[], moduleApps: Obj[]
     for (const k of ["viewers", "admins"]) if (s[k] !== undefined) fail(`app ${a.name}: share.${k} is gone: app admins are named on the board (Accounts, App admins) and set roles on the app's Access page`);
     const def = s.default_role;
     if (def !== undefined && (!/^[a-z][a-z0-9-]{1,30}$/.test(String(def)) || def === "admin")) fail(`app ${a.name}: share.default_role must be a role name, never admin`);
-    hosts[s.host] = { app: a.name, port: a.port, ...(audOf(s.aud, `app ${a.name}: share.host`) ? { aud: s.aud } : {}), ...(def ? { default_role: def } : {}) };
+    hosts[s.host] = { app: a.name, port: a.port, ...(a.service ? { service: true } : {}), ...(audOf(s.aud, `app ${a.name}: share.host`) ? { aud: s.aud } : {}), ...(def ? { default_role: def } : {}) };
   }
   let myApps: Obj | undefined;
   if (edge.my_apps) {

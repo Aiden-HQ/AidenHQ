@@ -89,7 +89,7 @@ auth.setProgress((): Line | undefined => {
 
 let executor: ReturnType<typeof serveExecutor> | undefined;
 let send: ReturnType<typeof sender> | undefined;
-const senderOnce = () => (send ??= sender({ td: () => auth.td(), store, excluded: settings.exclude, onAgentSend: (c, t, w) => markAgentSend(store, c, t, w) }));
+const senderOnce = () => (send ??= sender({ td: () => auth.td(), store, me: () => auth.me(), excluded: settings.exclude, onAgentSend: (c, t, w) => markAgentSend(store, c, t, w) }));
 const executorFor = () => (executor ??= serveExecutor(senderOnce(), { key: serviceKey, kernelUrl, log: (msg, f) => log.warn(f ?? {}, msg) }));
 const summon = createSummon({ td: () => auth.td(), store, me: auth.me, settings, run: (rec, o) => senderOnce().run(rec, o) });
 const jwks = kernelJwks();

@@ -126,6 +126,34 @@ export const dockerExec: BoxExec = (box, argv) => new Promise((ok) => {
   });
 });
 
+/** A box's `docker inspect` view of how its container ended: what a failed job's message needs to say why it died, and the memory
+ * limit it died against (0 when the container has none, or a hosted box reports no docker state). */
+export type BoxState = { OOMKilled: boolean; ExitCode: number | null; Error: string; Status: string; Memory: number };
+/** A box's container state, or undefined where there is no docker to ask (a hosted kube box): the job-end text then stays as it was. */
+export type BoxInspect = (box: Box) => Promise<BoxState | undefined>;
+const JSON_STATE = "{{json .State}}";
+const MEMORY = "{{.HostConfig.Memory}}";
+/** `docker inspect` in the box's container: its State (OOMKilled, ExitCode, Error, Status) and HostConfig.Memory, in bytes.
+ * A container a release already removed, or an inspect that fails, is no state at all (undefined), never a guess that it died. */
+export const dockerInspect: BoxInspect = (box) => new Promise((ok) => {
+  if (box.kube) return ok(undefined);
+  execFile("docker", ["inspect", "-f", JSON_STATE, box.container], { timeout: 20_000, maxBuffer: 1 << 16 }, (e, stdout) => {
+    if (e) return ok(undefined);
+    let state: Record<string, unknown>;
+    try { state = JSON.parse(String(stdout).trim()) as Record<string, unknown>; } catch { return ok(undefined); }
+    execFile("docker", ["inspect", "-f", MEMORY, box.container], { timeout: 20_000, maxBuffer: 1 << 12 }, (err, limitOut) => {
+      const memory = err ? 0 : Number(String(limitOut).trim());
+      ok({
+        OOMKilled: state.OOMKilled === true,
+        ExitCode: typeof state.ExitCode === "number" ? state.ExitCode : null,
+        Error: typeof state.Error === "string" ? state.Error.slice(0, 500) : "",
+        Status: typeof state.Status === "string" ? state.Status.slice(0, 100) : "",
+        Memory: Number.isFinite(memory) && memory > 0 ? memory : 0,
+      });
+    });
+  });
+});
+
 /** The task's files in the control plane, and a way to attach one (as the owner: the control plane takes an agent key's writes only inside a run). */
 export type Attachments = {
   list: (task: string) => Promise<{ originalFilename?: string; byteSize?: number }[]>;

@@ -34,8 +34,9 @@ test("a job's end rolls back when its fact can't be written", async (t) => {
   fault(db, "job.ended");
   jobs.adopt();
   const state = () => db.prepare("SELECT state FROM jobs WHERE id = 'j-1'").get().state;
+  // The job's end is worked out asynchronously (its box is inspected): the rollback is logged on a later tick.
+  await until("the ended job's rollback to be logged", () => logged.some((m) => /job end not recorded/.test(m)));
   assert.equal(state(), "running", "the end isn't recorded without its fact");
-  assert.ok(logged.some((m) => /job end not recorded/.test(m)), "the failure is logged");
   heal(db);
   await until("the next tick to end it", () => state() !== "running");
   assert.equal(state(), "failed");

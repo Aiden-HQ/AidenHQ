@@ -324,7 +324,8 @@ export const api = {
     call<{ chats: ChatRow[]; agents: ChatAgent[]; more?: boolean; next_offset?: number }>("GET", `/api/chats${agent ? `?${new URLSearchParams({ agent, offset: String(opts.offset ?? 0), state: opts.state ?? "active" })}` : ""}`),
   home: (from?: string) => call<Home>("GET", `/api/home${from ? `?from=${encodeURIComponent(from)}` : ""}`),
   homeSeen: (asOf: string) => call<{ seen: string }>("POST", "/api/home/seen", { as_of: asOf }),
-  homeSnooze: (id: string, on: boolean) => call<{ until?: string }>("POST", "/api/home/snooze", { id, on }),
+  /** Hide a row from Home until 08:00 on `date` (YYYY-MM-DD, after today), or with no date bring a hidden row back. */
+  homeSnooze: (id: string, date: string | null) => call<{ until?: string }>("POST", "/api/home/snooze", date === null ? { id, on: false } : { id, on: true, date }),
   /** `peek`: a prefetch, which leaves the chat unread. */
   chat: (ref: string, peek = false) => call<ChatDetail>("GET", `/api/chats/${encodeURIComponent(ref)}${peek ? "?peek" : ""}`),
   newChat: (text: string, agent?: string) => call<{ identifier: string }>("POST", "/api/chats", { text, ...(agent ? { agent } : {}) }),

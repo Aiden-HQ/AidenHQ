@@ -40,7 +40,7 @@ agents:
       # manage_crm_objects is a kernel record the AI reviewer decides first, and the owner when it touches more than 5 records.
       hubspot?: [ get_user_details, get_organization_details, discover_hubspot_schema, search_crm_objects, get_crm_objects, query_crm_data, search_properties, get_properties, search_owners, tool_guidance, manage_crm_objects ]
       # Telegram: reads, drafts, and reviewed sends and replies only when the owner asks.
-      telegram_account?: [ telegram_list_chats, telegram_read_chat, telegram_search, telegram_get_message, telegram_chat_info, telegram_owner, telegram_save_draft, telegram_send, telegram_reply ]
+      telegram_account?: [ telegram_list_chats, telegram_read_chat, telegram_search, telegram_get_message, telegram_chat_info, telegram_owner, telegram_save_draft, telegram_send, telegram_reply, telegram_delete_incoming, telegram_block_user ]
       owner_channel: [ notify, notify_recent ]
       # Product bugs as issues on the product repo (deduped by fingerprint): report one and read its state. No repo input.
       github?: [ github_product_issue, github_product_issue_status, github_issue_link ]

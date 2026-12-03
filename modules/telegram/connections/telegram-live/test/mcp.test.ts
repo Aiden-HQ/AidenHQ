@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -96,4 +96,104 @@ test("a read completes an incomplete rich message before its text", async () => 
   expect(r.content[0]!.text).toContain("the whole rich message");
   expect(r.content[0]!.text).not.toContain("preview");
   expect(fake.calls.find((c) => c._ === "getFullRichMessage")).toMatchObject({ chat_id: -100123, message_id: 5 });
+});
+
+test("chat_info returns the other party's bio and, only when asked, profile photos as images and paths", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-photo-"));
+  const photoPath = join(dir, "photo_640.jpg");
+  writeFileSync(photoPath, Buffer.from("jpeg-bytes"));
+  const priv = { id: 5, title: "Ravi", type: { _: "chatTypePrivate", user_id: 7 }, unread_count: 0, notification_settings: { mute_for: 0 }, chat_lists: [{ _: "chatListMain" }] };
+  const fake = new FakeTd()
+    .on("getChat", priv)
+    .on("getUser", { id: 7, first_name: "Ravi", last_name: "K", usernames: { active_usernames: ["ravi"] }, type: { _: "userTypeRegular" }, profile_photo: { _: "profilePhoto", id: "p1", big: { _: "file", id: 900, size: 10, expected_size: 10 }, small: { _: "file", id: 901, size: 4, expected_size: 4 } } })
+    // a personal photo (set by the owner for this contact) outranks user.profile_photo: only it is marked visible
+    .on("getUserFullInfo", { bio: { _: "formattedText", text: "short take on life", entities: [] }, personal_photo: { _: "chatPhoto", id: "p2", added_date: 2, sizes: [{ _: "photoSize", type: "x", width: 800, height: 800, photo: { _: "file", id: 910, size: 12, expected_size: 12 } }] } })
+    .on("getScopeNotificationSettings", { mute_for: 0 })
+    // history is empty: the visible photo is the one that matters, and getUserProfilePhotos omits personal/public photos
+    .on("getUserProfilePhotos", { total_count: 0, photos: [] })
+    .on("downloadFile", (r: { file_id: number }) => ({ _: "file", id: r.file_id, local: { _: "localFile", path: photoPath, is_downloading_completed: true } }));
+  const server = buildServer({ td: fake, store: openStore(join(mkdtempSync(join(tmpdir(), "tg-")), "s.sqlite")), me: () => undefined });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "t", version: "0" });
+  await Promise.all([server.connect(a), client.connect(b)]);
+  const call = async (args: Record<string, unknown>) => (await client.callTool({ name: "telegram_chat_info", arguments: args })) as { isError?: boolean; content: { type: string; text?: string; data?: string; mimeType?: string }[] };
+  const info = async (args: Record<string, unknown>) => JSON.parse((await call(args)).content[0]!.text!);
+
+  const plain = await info({ chat_id: "5" });
+  expect(plain.user_id).toBe(7);
+  expect(plain.bio).toContain("short take on life");
+  expect(plain.profile_photos).toBeUndefined();
+  expect(fake.calls.some((c) => c._ === "getUserProfilePhotos" || c._ === "downloadFile")).toBe(false);
+
+  const withphoto = await call({ chat_id: "5", profile_photo: true });
+  const j = JSON.parse(withphoto.content[0]!.text!);
+  // the visible big photo comes first and its path is returned; the same bytes travel as an image, never in the JSON
+  const shown = j.profile_photos.filter((p: { visible?: boolean }) => p.visible);
+  expect(shown).toEqual([{ size: "x", width: 800, height: 800, file: photoPath, visible: true }]);
+  expect(j.profile_photos.every((p: { size: string; visible?: boolean }) => p.size !== "x" || p.visible)).toBe(true);
+  expect(j.photo_error).toBeUndefined();
+  expect(withphoto.content[0]!.text).not.toMatch(/base64|jpeg-bytes/);
+  const image = withphoto.content.find((c) => c.type === "image");
+  expect(image).toMatchObject({ mimeType: "image/jpeg", data: Buffer.from("jpeg-bytes").toString("base64") });
+  expect(fake.calls.find((c) => c._ === "downloadFile")).toMatchObject({ file_id: 910 });
+  expect(fake.calls.filter((c) => READ_STATE_METHODS.has(c._))).toEqual([]);
+});
+
+test("a photo's size variants don't crowd an older photo out of the attached images", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-photo-"));
+  const paths = new Map<number, string>();
+  for (const id of [910, 911, 912, 913, 920]) {
+    const path = join(dir, `photo_${id}.jpg`);
+    writeFileSync(path, Buffer.from(`jpeg-${id}`));
+    paths.set(id, path);
+  }
+  const priv = { id: 5, title: "Ravi", type: { _: "chatTypePrivate", user_id: 7 }, unread_count: 0, notification_settings: { mute_for: 0 }, chat_lists: [{ _: "chatListMain" }] };
+  const fake = new FakeTd()
+    .on("getChat", priv)
+    .on("getUser", { id: 7, first_name: "Ravi", last_name: "K", type: { _: "userTypeRegular" } })
+    // the current photo has four size variants; the history holds an older, distinct photo
+    .on("getUserFullInfo", { bio: { _: "formattedText", text: "", entities: [] }, personal_photo: { _: "chatPhoto", id: "p2", added_date: 2, sizes: [
+      { _: "photoSize", type: "s", width: 160, height: 160, photo: { _: "file", id: 910 } },
+      { _: "photoSize", type: "m", width: 320, height: 320, photo: { _: "file", id: 911 } },
+      { _: "photoSize", type: "x", width: 800, height: 800, photo: { _: "file", id: 912 } },
+      { _: "photoSize", type: "y", width: 1600, height: 1600, photo: { _: "file", id: 913 } },
+    ] } })
+    .on("getScopeNotificationSettings", { mute_for: 0 })
+    .on("getUserProfilePhotos", { total_count: 1, photos: [{ _: "chatPhoto", id: "p1", added_date: 1, sizes: [{ _: "photoSize", type: "x", width: 640, height: 640, photo: { _: "file", id: 920 } }] }] })
+    .on("downloadFile", (r: { file_id: number }) => ({ _: "file", id: r.file_id, local: { _: "localFile", path: paths.get(r.file_id), is_downloading_completed: true } }));
+  const server = buildServer({ td: fake, store: openStore(join(mkdtempSync(join(tmpdir(), "tg-")), "s.sqlite")), me: () => undefined });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "t", version: "0" });
+  await Promise.all([server.connect(a), client.connect(b)]);
+  const r = (await client.callTool({ name: "telegram_chat_info", arguments: { chat_id: "5", profile_photo: true } })) as { isError?: boolean; content: { type: string; text?: string; data?: string }[] };
+  const j = JSON.parse(r.content[0]!.text!);
+  // one usable size per photo: the largest of the current photo, then the history photo
+  expect(j.profile_photos).toEqual([
+    { size: "y", width: 1600, height: 1600, file: paths.get(913), visible: true },
+    { size: "x", width: 640, height: 640, file: paths.get(920) },
+  ]);
+  expect(r.content.filter((c) => c.type === "image")).toHaveLength(2);
+  expect(fake.calls.filter((c) => c._ === "downloadFile").map((c) => c.file_id)).toEqual([913, 920]);
+});
+
+test("a failed photo fetch leaves chat_info standing, with an empty list and an error", async () => {
+  const priv = { id: 5, title: "Ravi", type: { _: "chatTypePrivate", user_id: 7 }, unread_count: 0, notification_settings: { mute_for: 0 }, chat_lists: [{ _: "chatListMain" }] };
+  const fake = new FakeTd()
+    .on("getChat", priv)
+    .on("getUser", (r: { user_id: number }) => ({ id: r.user_id, first_name: "Ravi", last_name: "K", type: { _: "userTypeRegular" }, profile_photo: { _: "profilePhoto", id: "p1", big: { _: "file", id: 900 }, small: { _: "file", id: 901 } } }))
+    .on("getUserFullInfo", { bio: { _: "formattedText", text: "", entities: [] } })
+    .on("getScopeNotificationSettings", { mute_for: 0 })
+    .on("downloadFile", () => {
+      throw new Error("download failed");
+    });
+  const server = buildServer({ td: fake, store: openStore(join(mkdtempSync(join(tmpdir(), "tg-")), "s.sqlite")), me: () => undefined });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "t", version: "0" });
+  await Promise.all([server.connect(a), client.connect(b)]);
+  const r = (await client.callTool({ name: "telegram_chat_info", arguments: { chat_id: "5", profile_photo: true } })) as { isError?: boolean; content: { text: string }[] };
+  expect(r.isError).toBeFalsy();
+  const j = JSON.parse(r.content[0]!.text);
+  expect(j.user_id).toBe(7);
+  expect(j.profile_photos).toEqual([]);
+  expect(j.photo_error).toContain("download failed");
 });

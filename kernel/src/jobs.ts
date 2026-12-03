@@ -17,6 +17,7 @@ import { REFUSALS_DDL, busyError, refusalColumns, refusalOf, type Refusal } from
 import type { Facts } from "./facts.ts";
 import { quietRun } from "./quiet.ts";
 import { SESSION, buildJob, ensureStateDirs, observes, readEngines, type Box, type Engine, type SandboxConfig } from "./sandbox.ts";
+import type { BoxInspect, BoxState } from "./boxes.ts";
 
 /** A final message's sentinels are stripped by the shared model-text policy (sdk/src/model-text.ts), beside the reply body's. */
 export { stripSentinels };
@@ -135,6 +136,28 @@ export function firstError(logPath: string): string {
   const line = [head, logTail(logPath)].flatMap((t) => diagnostics(t)).find((l) => !WARNING.test(l) && ERRORISH.test(l));
   return line ? clip(redact(line), 300) : "";
 }
+/** The exec client's own wait failure (`urpc method "containerManager.WaitPID" failed: EOF`): a symptom, never a cause to quote. */
+const WAIT_EOF = /containerManager\.WaitPID|waiting on PID/i;
+/** A memory limit in bytes as the owner reads it: whole gigabytes where it is one (12 GB), else one decimal. */
+const gigabytes = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(bytes % 1024 ** 3 === 0 ? 0 : 1)} GB`;
+/**
+ * Why a failed run's box went, as its container state and the run's own exit say: an OOM kill with the limit it died against (the
+ * message this exists for, instead of the exec's `WaitPID … EOF`), the container's own error, or `killed`'s signal kill with no
+ * other word. `code` is the run's exec exit, never the container's: a long-lived box whose exec was killed keeps running with
+ * ExitCode 0. An OOM flag on a container still running is a stale flag from an earlier run in a warm box, so it is not this run's
+ * cause; `killed` comes only from the run's exit plus the exec's own wait EOF, so an engine that returns 128 itself is no kill. An
+ * empty string when the box says nothing useful: the caller then quotes the run's log.
+ */
+export function boxFailure(state: BoxState, code: number | null, killed: boolean): string {
+  const limit = state.Memory > 0 ? ` (limit ${gigabytes(state.Memory)})` : "";
+  if (state.OOMKilled && state.Status !== "running") return `the sandbox (OOM-killed) ran out of memory${limit} and killed the run's process; the run's work is not a verdict on the task`;
+  const error = clip(redact(state.Error), 300);
+  if (error) return `the sandbox's container reported: ${error}`;
+  // 128 and 137 with the exec's wait EOF: its process was killed. Say so, and against which limit.
+  if (killed) return `the sandbox killed the run's process (exit ${code})${limit}; the run's work is not a verdict on the task`;
+  return "";
+}
+
 /**
  * An engine's refusal to resume a session its home has no record of (one made before the box, or by a home since rebuilt): Codex's
  * words, and Claude Code's. A replaced standing box leaves the session home under /engine-state but not the engine's shell: the
@@ -261,7 +284,11 @@ const DDL = `CREATE TABLE IF NOT EXISTS jobs (
   box TEXT, session TEXT, offset INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, exit INTEGER, final TEXT NOT NULL DEFAULT '',
   why TEXT NOT NULL DEFAULT '{}', usage TEXT, progress TEXT NOT NULL DEFAULT '{}', ended INTEGER, full_prompt TEXT, resumed INTEGER, self_finished INTEGER)`;
 
-export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, onDue = () => "taken" as const, beforeEnd = () => {}, kube }: {
+export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, onDue = () => "taken" as const, beforeEnd = () => {}, kube, inspect = async () => undefined }: {
+  /** How a failed run's box ended (`docker inspect`: OOMKilled, ExitCode, Error, the container's memory limit), so its last message
+   * says why it died instead of only quoting the exec's `WaitPID … EOF`. Undefined where there is no docker (a hosted kube box), which
+   * leaves the run's log text as its message. Defaults to a no-op, so a job layer without boxes keeps the old text. */
+  inspect?: BoxInspect;
   /** Hosted (kube/computers.ts): a kube box's run is follow.ts on its own Job; after a restart it is followed again by its Job's UID. */
   kube?: { jobArgv(box: Box, run: { jobDir: string; log: string; inBox: string[]; workdir: string }): string[]; reattach(log: string): number | undefined };
   /** A run is over, before its job.ended fact reads the ledger: a metered job's hold settles (meter.ts end). */
@@ -519,8 +546,20 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     let dirWatch: FSWatcher | undefined, offExit = () => {};
     /** Every way this follow is woken stops: the poll, the deadline, the file watchers. */
     const quiet = () => { clearInterval(timer); clearTimeout(deadlineTimer); clearTimeout(soon); dirWatch?.close(); offExit(); };
-    let ending: { state: string; exit: number | null; lastMessage: string } | undefined;
-    const done = () => {
+    let ending: Promise<{ state: string; exit: number | null; lastMessage: string }> | undefined;
+    /** The run's box (its row's), and what `docker inspect` says of how it ended: nothing where the box is gone or hosted. */
+    const jobBox = r.box ? (JSON.parse(r.box) as Box) : undefined;
+    const boxState = async (): Promise<BoxState | undefined> => {
+      if (!jobBox) return undefined;
+      try { return await inspect(jobBox); } catch (e) { log("couldn't inspect the job's box", { job: id, task: r.task, err: (e as Error).message.slice(0, 300) }); return undefined; }
+    };
+    let finishing = false;
+    // A detached watcher's in-flight end never records: detach() stops the follow while the box is inspected, and the next kernel
+    // adopts (or marks lost) the run, so only that one may end it.
+    let detached = false;
+    const done = async () => {
+      if (finishing) return;
+      finishing = true;
       read();
       over = true;
       // A resumed session the engine can't find (one made before its own home, or by a home since rebuilt): the task's session
@@ -546,9 +585,10 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         }
       }
       ending ??= end();
+      const { state, exit, lastMessage } = await ending;
+      if (detached) return;
       // A metered job's hold settles first, so its job.ended fact counts what it spent.
       try { beforeEnd(id); } catch (e) { log("couldn't settle a job's hold at its end", { job: id, err: (e as Error).message }); }
-      const { state, exit, lastMessage } = ending;
       // The end and its fact in one transaction: if the fact can't be written the run stays running and the next tick tries again.
       try {
         inTx(db, "job_end", () => {
@@ -560,6 +600,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         });
       } catch (e) {
         log("job end not recorded; tried again next tick", { job: id, task: r.task, state, err: (e as Error).message });
+        finishing = false; // the next tick tries the same end again
         return;
       }
       quiet();
@@ -569,7 +610,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       onEnd(id);
     };
     /** How the run ended, worked out once (its log notes are written once). */
-    const end = () => {
+    const end = async () => {
       const status = exitStatus(exitFile);
       const code = status === "" ? null : Number(status);
       let lastMessage = stripSentinels(String(final ?? "")).trim();
@@ -580,8 +621,20 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       }
       // A failed run that said nothing: its first error line is its last message, so the ledger, the Steward and the task's
       // failure notice carry the cause.
-      // SIGTERM (143) is a stop, a restart or a box replaced: not a failure, so no log line is quoted as its reason.
-      const error = !lastMessage && code !== 0 && code !== 143 && !timedOut && !cancelled ? firstError(logPath) : "";
+      // SIGTERM (143) is a stop, a restart or a box replaced: not a failure, so no log line is quoted as its reason, and nothing
+      // is asked of the box either.
+      const failed = code !== 0 && code !== 143 && !timedOut && !cancelled;
+      // An engine's own last words are never replaced by the box's diagnosis: the final is the run's reply.
+      const logError = !lastMessage && failed ? firstError(logPath) : "";
+      // The exec's bare wait EOF is a symptom. Only with its own 128/137 does it say the process was killed, and only then is the
+      // line replaced; an engine that simply returned 128 keeps its log's error.
+      const killed = (code === 137 || code === 128) && WAIT_EOF.test(logError);
+      const box = !lastMessage && failed ? await boxState() : undefined;
+      const stateText = box ? boxFailure(box, code, killed) : "";
+      const error = stateText || (killed ? "" : logError);
+      if (!error && !lastMessage && killed) {
+        lastMessage = `The job failed: the sandbox killed the run's process (exit ${code}); the run's work is not a verdict on the task`;
+      }
       if (error) lastMessage = `The job failed: ${error}`;
       if (lastMessage) writeLastMessage(logPath, lastMessage, log);
       // No status: the run died without its shell, by its own stop or timeout (killed), else by hand (a failure).
@@ -592,7 +645,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     };
     const tick = () => {
       read();
-      if (exitStatus(exitFile) || !alive(pid)) return done();
+      if (exitStatus(exitFile) || !alive(pid)) return void done().catch((e: Error) => log("job end errored", { job: id, task: r.task, err: e.message.slice(0, 300) }));
       // A queued turn's hold a transient refusal kept from being taken (meter.ts turn): retried here, cheaper than every event,
       // through begin(), which takes it from the settled turn's base (turn() has no hold left to settle, so it would take nothing).
       // begin()'s hold (a comment that arrived meanwhile) covers the same queued turn, so the flag is already cleared then.
@@ -638,7 +691,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     // The turn state a provider switch drains on: the engine's own boundaries where it reports them (`seen`, an idle session adopted
     // across a restart included), else asked-since-answered on an engine that reports each result's cost (main.ts decides which
     // engines that fallback applies to).
-    watchers.set(id, { stop: () => (quiet(), save()), send, cancel: (by) => { cancelled = true; if (by) stoppedBy = by; db.prepare("UPDATE jobs SET why = ? WHERE id = ?").run(JSON.stringify({ cancelled, ...(stoppedBy ? { by: stoppedBy } : {}) }), id); kill(); }, turnState: () => ({ seen: turnSeen, busy: turnSeen ? turnBusy : asked > answered }) });
+    watchers.set(id, { stop: () => { detached = true; quiet(); save(); }, send, cancel: (by) => { cancelled = true; if (by) stoppedBy = by; db.prepare("UPDATE jobs SET why = ? WHERE id = ?").run(JSON.stringify({ cancelled, ...(stoppedBy ? { by: stoppedBy } : {}) }), id); kill(); }, turnState: () => ({ seen: turnSeen, busy: turnSeen ? turnBusy : asked > answered }) });
     timer = setInterval(tick, POLL_MS);
     // The deadline on its own timer, so a run is stopped when it runs out, not up to a poll later.
     if (deadline !== Infinity) deadlineTimer = setTimeout(tick, Math.max(0, deadline - Date.now()) + 5);

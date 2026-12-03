@@ -10,7 +10,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createJobs, firstError, stripSentinels, writeLastMessage } from "../src/jobs.ts";
+import { boxFailure, createJobs, firstError, stripSentinels, writeLastMessage } from "../src/jobs.ts";
 import { hasToolMarkup, sanitizeReply } from "../sdk/src/model-text.ts";
 import { openFacts } from "../src/facts.ts";
 import { admitAndRun } from "./fixtures/admitted.ts";
@@ -51,6 +51,10 @@ function sandbox() {
   const quoted = engine("quoted.mjs", `emit({ t: "final", text: "The marker is " + String.fromCharCode(96) + "<|im_end|>" + String.fromCharCode(96) + "." });`);
   // An engine that dies at start on stderr, as Codex does resuming a session its home doesn't have.
   const dies = engine("dies.mjs", `console.log(JSON.stringify({ type: "noise" }));\nconsole.error("Error: thread/resume failed: no rollout found for thread id s-gone; OPENROUTER_API_KEY=sk-or-v1-abc123 Bearer sk-or-v1-def456 run ahqj_body.sig");\nprocess.exit(1);`);
+  // An engine that answers and is then killed by its box: a final is recorded before the non-zero exit.
+  const killed = engine("killed.mjs", `emit({ t: "final", text: "the answer was said" });\nprocess.exit(137);`);
+  // A run whose docker exec died with 128 and the bare WaitPID EOF in its log, as the sandbox's OOM kill surfaced (#2525).
+  const oom = engine("oom.mjs", `console.error('Failed (exit code 128): waiting on pid 19: waiting on PID 19 in sandbox "box-1": urpc method "containerManager.WaitPID" failed: EOF');\nprocess.exit(128);`);
   // A session's three turns, once released: each a reply with its turn's bounds (epoch ms from 1.7e12, a second apart).
   const turns = engine("turns.mjs", `while (!existsSync(join(dir, "..", "..", "..", "state", "logs", "release"))) await new Promise((r) => setTimeout(r, 50));\nfor (const i of [0, 1, 2]) emit({ t: "reply", id: "prt_" + i, text: "turn " + i, start: 1.7e12 + i * 1000, end: 1.7e12 + (i + 1) * 1000, reads: i === 1 ? ["c-1", "not a comment id!"] : [] });\nemit({ t: "final", text: "" });`);
   // A session engine that reports its own turn boundary: not busy while it waits, busy while it answers.
@@ -59,6 +63,8 @@ function sandbox() {
     boundary: { module: "test", dir: join(dir, "engines"), bin: boundary, kind: "boundary", box: true },
     turns: { module: "test", dir: join(dir, "engines"), bin: turns, kind: "turns", box: true },
     dies: { module: "test", dir: join(dir, "engines"), bin: dies, kind: "dies", box: true },
+    oom: { module: "test", dir: join(dir, "engines"), bin: oom, kind: "oom", box: true },
+    killed: { module: "test", dir: join(dir, "engines"), bin: killed, kind: "killed", box: true },
     echo: { module: "engine-echo", dir: "fixtures/engine-echo", bin: "fixtures/engine-echo/bin/engine", kind: "echo", live_input: true, box: true },
     slow: { module: "test", dir: join(dir, "engines"), bin: slow, kind: "slow", box: true },
     env: { module: "test", dir: join(dir, "engines"), bin: envdump, kind: "env", box: true },
@@ -86,11 +92,11 @@ function sandbox() {
   };
   return { dir, cfg, box };
 }
-const inProcess = (cfg, cp = {}, mayDispatch = (module, agent) => module === "acme-dispatch" && agent === "agent-1") => {
+const inProcess = (cfg, cp = {}, mayDispatch = (module, agent) => module === "acme-dispatch" && agent === "agent-1", inspect = async () => undefined) => {
   const db = new DatabaseSync(":memory:");
   const facts = openFacts(db);
   const jobs = createJobs({
-    db, cfg, boxWrap: 'exec "$@"', log: () => {}, mayDispatch, facts, agentKey: () => "acme-crew",
+    db, cfg, boxWrap: 'exec "$@"', log: () => {}, mayDispatch, facts, agentKey: () => "acme-crew", inspect,
     cp: { task: async (id) => ({ id, identifier: id === "task-2" ? "PEN-2" : "PEN-1", assigneeAgentId: "agent-1", status: "todo" }), ...cp },
   });
   /** An admitted job of `kind` for task-1, started in a box made for it. */
@@ -118,6 +124,73 @@ test("a job runs for its task, in its workspace, and reports its end: final word
   assert.equal(j.dir, join(cfg.boxDir, j.dir.split("/").at(-2), "job"), "its job dir is in the box's out folder");
   assert.ok(readFileSync(j.log, "utf8").includes(join(cfg.workDir, "tasks/PEN-1")));
   assert.equal((await jobs.get("other-module", j.id).catch((e) => e)).status, 404, "another module never sees it");
+});
+
+// #2525: a failed run's box is inspected, so its message names the OOM kill and the limit instead of only the exec's WaitPID EOF.
+test("a job whose box was OOM-killed says so with its memory limit, not just the exec's WaitPID EOF", async () => {
+  const sb = sandbox();
+  const inspected = [];
+  const jobs = inProcess(sb.cfg, {}, undefined, async (box) => {
+    inspected.push(box.container);
+    return { OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 };
+  });
+  const v = await finished(jobs, jobs.run(sb, "oom").id);
+  assert.equal(v.state, "failed");
+  assert.equal(v.exit, 128);
+  assert.equal(inspected.length, 1, "the failed job's box is inspected once");
+  assert.match(v.final, /out of memory/);
+  assert.match(v.final, /12 GB/, "the container's memory limit is named");
+  assert.match(v.final, /OOM/);
+  assert.doesNotMatch(v.final, /WaitPID/, "the exec's bare EOF is not the failure text");
+  assert.match(readFileSync(`${v.log}.last.md`, "utf8"), /out of memory/);
+});
+
+test("a job whose box is healthy quotes its log's own error", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, ExitCode: 1, Error: "", Status: "exited", Memory: 6442450944 }));
+  const v = await finished(jobs, jobs.run(sb, "dies").id);
+  assert.equal(v.state, "failed");
+  assert.equal(v.exit, 1);
+  assert.match(v.final, /^The job failed: Error: thread\/resume failed/);
+  assert.doesNotMatch(v.final, /out of memory/);
+});
+
+// A warm box whose container is still running (a stale OOM flag, ExitCode 0) and whose exec was killed: the bare WaitPID EOF is
+// never the message; the run's own 137 and the limit are.
+test("a killed run on a live healthy box names the kill and its limit, not the exec's WaitPID EOF", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: true, ExitCode: 0, Error: "", Status: "running", Memory: 12884901888 }));
+  const v = await finished(jobs, jobs.run(sb, "oom").id);
+  assert.equal(v.state, "failed");
+  assert.equal(v.exit, 128, "the run's own exit, not the container's");
+  assert.match(v.final, /killed the run's process \(exit 128\)/);
+  assert.match(v.final, /12 GB/);
+  assert.doesNotMatch(v.final, /WaitPID/);
+  assert.doesNotMatch(v.final, /out of memory/, "a stale OOM flag on a running box is not this run's OOM");
+});
+
+// An engine's own final words stay its reply; the box's diagnosis only fills a failure that said nothing.
+test("an engine's final message survives its box's OOM diagnosis", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }));
+  const v = await finished(jobs, jobs.run(sb, "killed").id);
+  assert.equal(v.state, "failed");
+  assert.equal(v.exit, 137);
+  assert.equal(v.final, "the answer was said", "the engine's reply is kept, never replaced by the box's diagnosis");
+});
+
+test("an OOM-killed run's message names the kill and the limit (boxFailure)", () => {
+  assert.equal(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }, 137, true),
+    "the sandbox (OOM-killed) ran out of memory (limit 12 GB) and killed the run's process; the run's work is not a verdict on the task");
+  assert.equal(boxFailure({ OOMKilled: false, ExitCode: 1, Error: "", Status: "exited", Memory: 6442450944 }, 1, false), "", "a healthy box says nothing");
+  assert.match(boxFailure({ OOMKilled: false, ExitCode: 137, Error: "", Status: "exited", Memory: 6442450944 }, 137, true), /killed the run's process \(exit 137\) \(limit 6 GB\)/);
+  assert.equal(boxFailure({ OOMKilled: false, ExitCode: 1, Error: "exit status 2", Status: "exited", Memory: 0 }, 1, false), "the sandbox's container reported: exit status 2");
+  // A warm box's OOM flag survives its earlier run: a container still running is not this run's OOM kill.
+  assert.equal(boxFailure({ OOMKilled: true, ExitCode: 0, Error: "", Status: "running", Memory: 6442450944 }, 1, false), "", "a stale flag on a live box is not this run's cause");
+  // A long-lived box whose exec was killed keeps running with ExitCode 0: the run's own 137 says the kill, not the container. An
+  // engine that returned 128 itself (no exec wait EOF) is no kill: the log's own error stands.
+  assert.match(boxFailure({ OOMKilled: false, ExitCode: 0, Error: "", Status: "running", Memory: 6442450944 }, 137, true), /killed the run's process \(exit 137\)/);
+  assert.equal(boxFailure({ OOMKilled: false, ExitCode: 0, Error: "", Status: "running", Memory: 6442450944 }, 128, false), "", "a plain 128 is not a sandbox kill");
 });
 
 test("a job's own finish is recorded on its row and read back on JobView", async () => {
@@ -256,8 +329,8 @@ test("a job's env in its box: the launcher's env file, nothing of the kernel's o
 });
 
 /** A kernel's job half in its own process (fixtures/jobs-host.ts) over `dir`'s kernel.db. */
-async function host(t, dir) {
-  const p = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", HOST], { env: { ...process.env, JOBS_DIR: dir }, stdio: ["ignore", "pipe", "pipe"] });
+async function host(t, dir, env = {}) {
+  const p = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", HOST], { env: { ...process.env, JOBS_DIR: dir, ...env }, stdio: ["ignore", "pipe", "pipe"] });
   // Registered at spawn, so a failed wait still stops the host and the detached jobs it (or a killed predecessor) started.
   t.after(() => {
     p.kill("SIGKILL");
@@ -277,6 +350,41 @@ async function host(t, dir) {
   return { p, call, run, exited, log: () => err };
 }
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+// A kernel that detaches while a failed run's box is being inspected must not record that end: the next kernel adopts the ended
+// run and is the one that ends it, once (the inspection is held open across the detach to make the race certain).
+test("a detach during a failed run's box inspection leaves the end to the next kernel, recorded once", async () => {
+  const sb = sandbox();
+  const db = new DatabaseSync(":memory:");
+  const facts = openFacts(db);
+  let release;
+  const held = new Promise((r) => (release = r));
+  let inspected;
+  const started = new Promise((r) => (inspected = r));
+  let id;
+  const make = (inspect) => createJobs({
+    db, cfg: sb.cfg, boxWrap: 'exec "$@"', log: () => {}, mayDispatch: (m, a) => m === "acme-dispatch" && a === "agent-1", facts, agentKey: () => "acme-crew", inspect,
+    cp: { task: async (id) => ({ id, identifier: "PEN-1", assigneeAgentId: "agent-1", status: "todo" }) },
+  });
+  const first = Object.assign(make(async () => { inspected(); await held; return { OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }; }),
+    { run: (kind) => admitAndRun(db, first, sb.cfg, sb.box(kind), kind) });
+  id = first.run("oom").id;
+  await started;
+  first.detach();
+  release();
+  await wait(150);
+  const row = db.prepare("SELECT state FROM jobs WHERE id = ?").get(id);
+  assert.equal(row.state, "running", "the detached kernel records nothing");
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM facts WHERE type = 'job.ended' AND subject = ?").get(`job:${id}`).n, 0, "no end fact from it");
+  // The next kernel adopts the ended run and ends it, once.
+  const second = make(async () => ({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }));
+  second.adopt();
+  const v = await until("the adopted job's end", async () => { const x = db.prepare("SELECT state FROM jobs WHERE id = ?").get(id); return x.state !== "running" && x; });
+  assert.equal(v.state, "failed");
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM facts WHERE type = 'job.ended' AND subject = ?").get(`job:${id}`).n, 1, "one end fact");
+  second.detach();
+  await wait(50);
+});
 
 for (const signal of ["SIGUSR2", "SIGKILL"]) {
   test(`a kernel restart (${signal}) leaves the job running and the next kernel adopts it: one finish, from where the last left off`, async (t) => {

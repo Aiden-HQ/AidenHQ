@@ -470,7 +470,7 @@ const connections = () => ({
   compiled: true, sourcesError: false,
   connections: [
     { name: "google_workspace", module: "google", kind: "connection", transport: "http", tools: { read: 14, write: 6 }, grants: [{ agent: "chief-of-staff", name: "Aiden", access: "write", tools: 20 }], setup: "google", probe: { ok: true, checkedAt: ago(2) }, signIn: null, google: { accounts: [{ email: "alex@example.com", primary: true, state: "ok", since: ago(5000) }] } },
-    { name: "slack", module: "open-loops", kind: "connection", transport: "http", tools: { read: 9, write: 3 }, grants: [{ agent: "open-loops", name: "Tess", access: "read", tools: 9 }], setup: null, probe: { ok: true, checkedAt: ago(2) }, signIn: { id: "slack", state: "ok", configured: true, since: ago(9000), accounts: slackAccounts } },
+    { name: "slack", module: "open-loops", kind: "connection", transport: "http", tools: { read: 9, write: 3 }, grants: [{ agent: "open-loops", name: "Tess", access: "read", tools: 9 }], setup: null, probe: { ok: true, checkedAt: ago(2), channels: { slack: true, telegram: true, push: false, whatsapp: false } }, signIn: { id: "slack", state: "ok", configured: true, since: ago(9000), accounts: slackAccounts } },
     { name: "github", module: "engineering", kind: "connection", transport: "http", tools: { read: 22, write: 11 }, grants: [], setup: null, probe: { ok: false, status: 401, detail: "Token expired", checkedAt: ago(2) }, signIn: { state: "expired", configured: true, since: ago(60) } },
     { name: "chatapp", module: "chatapp", kind: "connection", transport: "http", tools: { read: 4, write: 1 }, grants: [], setup: null, probe: null, signIn: { state: mock.qr, configured: true, since: ago(60), mode: "qr", disconnect: true } },
     { name: "jira", module: "engineering", kind: "connection", transport: "http", tools: { read: 7, write: 2 }, grants: [], setup: null, probe: null, signIn: { state: "missing", configured: false, since: ago(60) } },
@@ -800,7 +800,12 @@ function route(method: string, url: URL): [number, unknown] {
   const opened = method === "POST" ? /^\/api\/sessions\/(id-93\d)\/open$/.exec(p) : null;
   if (opened) { const tok = `${"mock".repeat(6)}.${"sig".repeat(15)}`; return [200, { term: `/sessions/${opened[1]}/${tok}/term/` }]; }
   if (method === "POST" && p === "/api/home/seen") return [200, { seen: lastBody.as_of }];
-  if (method === "POST" && p === "/api/home/snooze") { if (lastBody.on) homeMock.snoozed.add(lastBody.id); else homeMock.snoozed.delete(lastBody.id); return [200, lastBody.on ? { until: TOMORROW_8 } : {}]; }
+  if (method === "POST" && p === "/api/home/snooze") {
+    // `date` is the day it comes back: 08:00 there, in the board's zone (Asia/Dubai, UTC+4).
+    if (lastBody.on) { homeMock.snoozed.add(lastBody.id); return [200, { until: new Date(`${lastBody.date}T04:00:00.000Z`).toISOString() }]; }
+    homeMock.snoozed.delete(lastBody.id);
+    return [200, {}];
+  }
   // A teammate's "How to reach" card (src/reach.ts): ?reach=full (Nora has her own app and two addresses, Tess waits for tokens, the bot is on) or basic (nothing set up, no bot).
   const rc = /^\/api\/teammates\/([^/]+)\/reach$/.exec(p);
   if (rc) {

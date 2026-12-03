@@ -3,10 +3,13 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { act } from "react";
 import { answer, card, home, key, mountApp, settle, unmountApp } from "./app-fixture";
+import { addDays, todayIn, untilLabel } from "../../web/src/util";
 
 afterEach(unmountApp);
 
 const SNOOZE_KEY = "id-815:2026-11-26T07:00:00Z";
+/** Tomorrow in the board's zone (the fixture's UTC): S's own date, and the menu's first preset. */
+const TOMORROW = () => addDays(todayIn("UTC"), 1);
 /** Home whose GET leaves out rows snoozed through POST /api/home/snooze; `expire` makes the next read return them. */
 function snoozeRoutes() {
   const key = (r: { id: string; waitSince?: string }) => (r.waitSince ? `${r.id}:${r.waitSince}` : r.id);
@@ -14,7 +17,7 @@ function snoozeRoutes() {
   let expired = false;
   const route = (path: string, method: string, body: unknown) => {
     if (path === "/api/home/snooze" && method === "POST") {
-      const b = body as { id: string; on: boolean };
+      const b = body as { id: string; on: boolean; date?: string };
       if (b.on) snoozed.add(b.id);
       else snoozed.delete(b.id);
       return answer({ until: "2026-11-27T08:00:00Z" });
@@ -52,9 +55,9 @@ describe("Home", () => {
     await key("j");
     await key("s");
     await settle();
-    expect(sent.find((s) => s.path === "/api/home/snooze")?.body).toEqual({ id: SNOOZE_KEY, on: true });
+    expect(sent.find((s) => s.path === "/api/home/snooze")?.body).toEqual({ id: SNOOZE_KEY, on: true, date: TOMORROW() });
     expect(el.querySelector("#need-id-815")).toBeNull();
-    expect(el.querySelector(".home-needs")?.textContent).not.toContain("Hidden until");
+    expect(el.querySelector(".toast")?.textContent).toContain("Hidden until tomorrow");
     const undo = [...el.querySelectorAll<HTMLButtonElement>(".toast button")].find((b) => b.textContent === "Undo")!;
     expect(undo).toBeTruthy();
     await act(async () => undo.click());
@@ -226,9 +229,98 @@ describe("Home", () => {
     expect(drawer.textContent).toContain("Deploy the invoices app?");
     const later = [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Later")!;
     await act(async () => later.click());
+    // The shared menu opens from the drawer, with Home's own words and no date today.
+    expect(document.querySelector(".menu-head")?.textContent).toBe("Hide from Home until");
+    expect(later.title).toBe("Hide it from Home until a day you pick");
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((b) => b.textContent?.startsWith("Tomorrow"))!.click());
     await settle();
     expect(location.hash).toBe("#/");
     expect(el.querySelector(".home-drawer")).toBeNull();
     expect(el.querySelector(`#need-${card.id}`)).toBeNull();
+  });
+
+  it("puts Later on all four Home sites as the Tasks page's menu, and a preset hides the row with Undo", async () => {
+    const waiting = { id: "w-843", identifier: "WOR-843", title: "Jonas Weber · signed contract", age_days: 9, quiet_days: 5 };
+    const s = snoozeRoutes();
+    const hidden = new Set<string>();
+    const { el, sent } = await mountApp("#/", (path, method, body) => {
+      const own = s.route(path, method, body);
+      if (own && path === "/api/home/snooze") {
+        const b = body as { id: string; on: boolean };
+        if (b.on) hidden.add(b.id);
+        else hidden.delete(b.id);
+      }
+      if (path.startsWith("/api/home") && method === "GET" && !path.startsWith("/api/home/"))
+        return answer({ ...home, needs: home.needs.filter((r) => !hidden.has(r.waitSince ? `${r.id}:${r.waitSince}` : r.id)), world: { waiting_on: hidden.has(waiting.id) ? null : [waiting], today: null } });
+      return own;
+    });
+    await settle();
+    const later = (scope: ParentNode) => [...scope.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Later")!;
+    // A Needs you row's Later: the menu opens in place, and its click does not open the row's drawer.
+    const needRow = el.querySelector<HTMLElement>("#need-id-815")!;
+    await act(async () => later(needRow).click());
+    expect(el.querySelector(".home-drawer")).toBeNull();
+    expect(document.querySelector(".menu-head")?.textContent).toBe("Hide from Home until");
+    expect(later(needRow).title).toBe("Hide it from Home until a day you pick");
+    expect(later(needRow).className).toContain("btn quiet sm press");
+    await act(async () => document.querySelector<HTMLElement>('[role="menu"]')!.click());
+    expect(el.querySelector(".home-drawer")).toBeNull();
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((b) => b.textContent?.startsWith("In 2 days"))!.click());
+    await settle();
+    const picked = sent.find((x) => x.path === "/api/home/snooze")!.body as { id: string; date: string };
+    expect(sent.find((x) => x.path === "/api/home/snooze")!.body).toEqual({ id: SNOOZE_KEY, on: true, date: addDays(todayIn("UTC"), 2) });
+    expect(el.querySelector("#need-id-815")).toBeNull();
+    expect(el.querySelector(".toast")?.textContent).toContain(`Hidden until ${untilLabel(todayIn("UTC"), picked.date)}`);
+    // A You're waiting on row: the same menu, and its own toast (it showed none before).
+    const waitRow = el.querySelector<HTMLElement>('[data-row="WOR-843"]')!;
+    await act(async () => later(waitRow).click());
+    expect(document.querySelector(".menu-head")?.textContent).toBe("Hide from Home until");
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((b) => b.textContent?.startsWith("Tomorrow"))!.click());
+    await settle();
+    expect(sent.filter((x) => x.path === "/api/home/snooze").map((x) => x.body)).toContainEqual({ id: "w-843", on: true, date: TOMORROW() });
+    expect(el.querySelector('[data-row="WOR-843"]')).toBeNull();
+    const toast = [...el.querySelectorAll(".toast")].at(-1)!;
+    expect(toast.textContent).toContain("Hidden until tomorrow");
+    await act(async () => [...toast.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Undo")!.click());
+    await settle();
+    expect(sent.filter((x) => x.path === "/api/home/snooze").map((x) => x.body)).toContainEqual({ id: "w-843", on: false });
+  });
+
+  it("opens the same Later menu in a Needs you drawer, with the drawer's quiet button look", async () => {
+    const { el } = await mountApp("#/");
+    await act(async () => el.querySelector<HTMLElement>("#need-id-815 .ui-digest-open")!.click());
+    const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
+    const later = [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Later")!;
+    expect(later.className).toBe("btn quiet");
+    await act(async () => later.click());
+    expect(document.querySelector(".menu-head")?.textContent).toBe("Hide from Home until");
+    expect(document.querySelector(".home-drawer")).not.toBeNull();
+  });
+
+  it("keeps Home's keys with the open Later menu, not the row picked behind it", async () => {
+    const { el, sent } = await mountApp("#/");
+    await key("j"); // pick the first row for J/K/E/S
+    const later = [...el.querySelectorAll<HTMLButtonElement>("#need-id-841 .ui-digest-actions .menu-wrap button")].find((b) => b.textContent === "Later")!;
+    await act(async () => later.click());
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    await key("e"); // would answer the picked row with its first option, behind the menu
+    await settle();
+    expect(sent.some((s) => /\/answer$/.test(s.path))).toBe(false);
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+  });
+
+  it("keeps Home's keys off while a menu is open even after focus leaves it", async () => {
+    const { el, sent } = await mountApp("#/");
+    await key("j"); // pick the first row
+    // A row's Later: no drawer, so only the menu itself stands between Home's keys and the row behind it.
+    await act(async () => [...el.querySelectorAll<HTMLButtonElement>("#need-id-841 .ui-digest-actions .menu-wrap button")].find((b) => b.textContent === "Later")!.click());
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    // A click on the menu's heading or blank space can put focus on the page with the menu still open.
+    await act(async () => (document.activeElement as HTMLElement | null)?.blur());
+    expect(document.activeElement).toBe(document.body);
+    await key("e");
+    await settle();
+    expect(sent.some((s) => /\/answer$/.test(s.path))).toBe(false);
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
   });
 });
