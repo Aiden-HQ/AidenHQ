@@ -301,6 +301,44 @@ it("a short page that fills out on retry is read whole in the same pass", async 
   expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: new Date(NOW - 2 * 3_600_000).toISOString() }); // caught up, with the late-item window
 });
 
+it("a bulk-edit tie larger than one page keeps the ids it read when a pass gives up, and later pages become visible over several passes and complete", async () => {
+  const TIE = "2026-09-01T04:00:00.000Z";
+  const TOTAL = 450;
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  // Every record is at TIE, so every query after the time is one id-ordered tie. HubSpot's index publishes the bulk edit over
+  // passes: `visible` ids now, the rest cases: GTE by time, or EQ time above the id boundary (`total` counts the ids it has not served yet).
+  let visible = 200;
+  const all = Array.from({ length: TOTAL }, (_, i) => i + 1);
+  const call = async (_tool: string, args: Record<string, any>) => {
+    const [mod, idf] = args.filterGroups[0].filters;
+    const eq = mod.operator === "EQ";
+    const after = eq ? Number(idf.value) : -1;
+    const total = eq ? TOTAL - after : Date.parse(TIE) >= Number(mod.value) ? TOTAL : 0;
+    const hit = all.filter((id) => id > after && (eq || Date.parse(TIE) >= Number(mod.value)) && id <= visible).sort((a, b) => a - b);
+    return answer(hit.slice(0, args.limit).map((id) => contact(id, TIE)), args.limit, total);
+  };
+  const { store, writes, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: TIE });
+  const pass = {} as any;
+  await withRetries(() => syncObject(store, call, "contacts", opts({ pass })));
+  expect(new Set(writes.map((w) => w.row.contact_id)).size).toBe(200);
+  expect(pass.complete).toBeDefined(); // the shortfall stays visible to the detector
+  expect(pass.complete.fetched).toBeLessThan(pass.complete.total);
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: `${TIE}#200` }); // not the pass start: the ids read are kept
+
+  visible = 400; // the next page of the tie becomes visible
+  writes.length = 0;
+  await withRetries(() => syncObject(store, call, "contacts", opts()));
+  expect(new Set(writes.map((w) => w.row.contact_id))).toEqual(new Set(Array.from({ length: 200 }, (_, i) => String(201 + i)))); // resumes above 200
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: `${TIE}#400` }); // advances inside the tie, not back to TIE
+
+  visible = TOTAL; // the rest lands
+  writes.length = 0;
+  await withRetries(() => syncObject(store, call, "contacts", opts()));
+  expect(writes.map((w) => Number(w.row.contact_id))).toEqual(Array.from({ length: 50 }, (_, i) => 401 + i)); // only the ids not yet written
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: new Date(Date.parse(TIE) + 1).toISOString() }); // read whole, past the tie
+});
+
 it("deals: pipelines and their stages land with names, win probability and closed/won flags (won = closed at probability 1)", async () => {
   const { store, writes } = fakeStore();
   const stage = (id: string, label: string, displayOrder: number, probability: string, extra = {}) => ({ id, label, displayOrder, metadata: { probability, ...extra } });

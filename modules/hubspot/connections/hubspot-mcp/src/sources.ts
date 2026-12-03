@@ -304,9 +304,13 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
           for (const r of last.records) {
             state.seen.add(r.id);
             yield r;
+            id = r.id;
+            state.tieId = id;
           }
           if (last.total !== null) state.partial = { total: last.total, fetched: new Set(last.records.map((r) => r.id)).size };
         }
+        // The ids written so far are progress an id-ordered tie can resume above; the unread rest of the range has its own count next pass.
+        if (id) state.tieId = id;
         return void (state.ended = false);
       }
       const { records: page, total, returned } = answer;
@@ -329,6 +333,9 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
         for (const r of page) {
           state.seen.add(r.id);
           yield r;
+          // An id-ordered page has no gap below the last id it returned, so the ids written are safe progress even when the next page gives up; the unread rest is above this boundary.
+          id = r.id;
+          state.tieId = id;
         }
         if (attempt + 1 >= SHORT_PAGE_ATTEMPTS) state.partialOnly = true;
         return void (state.ended = attempt + 1 >= SHORT_PAGE_ATTEMPTS);
@@ -422,7 +429,9 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
     // The next read starts LATE_WINDOW_MS behind now, no later than the newest record: a batch older than the window is not read again every pass.
     const back = state.ended && !tieId ? new Date(Math.max(Math.min(Date.parse(newest), now - LATE_WINDOW_MS), Date.parse(from))).toISOString() : newest;
     const start = cursorId ? `${from}#${cursorId}` : from;
-    await store.saveScope(scope, short ? start : tieId ? `${newest}#${tieId}` : back, state.ended && !short);
+    // A short time window keeps the pass start: rows at its time may be unindexed. An id-ordered tie page has no gap below the last id it returned, so the id read last is safe progress even when the next page gives up; holding the pass start would re-read the same page every pass and never advance past a bulk edit larger than one pass.
+    const held = tieId ? `${newest}#${tieId}` : short ? start : back;
+    await store.saveScope(scope, held, state.ended && !short);
   }
   if (skipped) o.log?.warn({ kind, skipped }, "src_hubspot: records skipped");
   // Only a search that began at its start and ran to its end is comparable with HubSpot's whole-pass total. A gap a query measured is always reported so the alert doesn't go quiet; a pass that stopped early without measuring one reports nothing.
