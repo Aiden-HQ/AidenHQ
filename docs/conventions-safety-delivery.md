@@ -48,7 +48,7 @@ Part 2 of 2; [conventions-design.md](conventions-design.md) comes first.
   - Assert behaviour and structure, never the wording of a handbook, prompt, README, comment, shell script, unit file, workflow or CSS: run a script against a stub, or leave it untested.
   - Skip tests of test machinery (CI-config evaluators, file-to-suite maps).
   - Use an injected clock or fake timers, never a real sleep.
-  - A flaky test is deleted with the reason in the commit; deleting tests is welcome.
+  - A flaky test gets its root cause fixed, or is deleted with the reason in the commit; deleting tests is welcome.
 - **Board UI follows [docs/design/board-ui.md](design/board-ui.md)**: Home first, the frame and kit in
   `services/board/web/src`, tokens only, both themes, motion tokens; board and app UI meet the design-system floors in
   [guidelines.md](../modules/apps-platform/design-system/guidelines.md#clarity) (plain words, high contrast, one visible primary action, low noise). Modules declare what the board and the owner's Claude draw and drive: [modules/AGENTS.md](../modules/AGENTS.md).

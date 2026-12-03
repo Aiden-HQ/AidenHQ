@@ -1,6 +1,0 @@
-(fail) aidenhq: writes, task reads and next-turn requests go to the kernel with the job token 
-(fail) bugs writes candidates citing the page's own captures into candidates.json, never the report 
-(fail) fix-check needs AFTER in 2 of 3 in each order 
-(fail) review ranks concrete improvements and drops bad citations 
-(fail) ship checkout fetches the PR's head by its sha; ship push files the fix onto the adopted PR 
-(fail) ui-review put and get move a run's files through the box's tool client, a big one in parts 
