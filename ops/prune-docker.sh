@@ -35,10 +35,12 @@ aidenhq_stopped_for() {
 # A container started with `docker run` and no --rm keeps its writable layer forever (two syft scans left 140 GB). Only one
 # labelled aidenhq.oneoff=1 that has been stopped over a day goes, re-checked just before `docker rm`; no volume is touched.
 aidenhq_prune_oneoffs() {
-  local docker="${DOCKER:-docker}" ids id s rc=0
+  local docker="${DOCKER:-docker}" ids id s rc=0 end=$((SECONDS + 300))
   ids="$(timeout -k 5s 60s "$docker" ps -aq --filter label=aidenhq.oneoff=1)" || { echo "prune-docker: could not list the one-off containers" >&2; return 1; }
   # shellcheck disable=SC2086 # container ids, one word each
   for id in $ids; do
+    # The whole sweep is bounded (the apply holds its lock here), not only each docker call.
+    [ "$SECONDS" -lt "$end" ] || { echo "prune-docker: the one-off sweep ran out of time" >&2; return 1; }
     s="$(aidenhq_stopped_for "$id")" && [ "$s" -ge 86400 ] || continue
     s="$(aidenhq_stopped_for "$id")" && [ "$s" -ge 86400 ] || { echo "prune-docker: container $id changed state since it was inspected, kept"; continue; }
     if timeout -k 5s 60s "$docker" rm "$id" >/dev/null 2>&1; then echo "prune-docker: container $id removed, stopped $(( s / 3600 )) h ago"
@@ -50,7 +52,8 @@ aidenhq_prune_oneoffs() {
 
 aidenhq_prune_docker() {
   local docker="${DOCKER:-docker}" rc=0
-  timeout -k 5s 15s "$docker" info >/dev/null 2>&1 || { echo "prune-docker: the Docker daemon does not answer" >&2; return 1; }
+  # A daemon that does not answer fails the run, but the steps below still try: it may be up again by then.
+  timeout -k 5s 15s "$docker" info >/dev/null 2>&1 || { echo "prune-docker: the Docker daemon does not answer" >&2; rc=1; }
   cache_gb="$(aidenhq_build_cache_ceiling_gb)"
   # Least recently used first (`-a` counts the shared and internal records `docker system df` counts). buildx and the classic
   # builder each know one flag form, so the first failing is expected on an older CLI; both failing capped nothing.
