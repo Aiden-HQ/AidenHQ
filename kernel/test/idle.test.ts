@@ -1177,3 +1177,13 @@ test("a history_expired task with a scheduled wake open is not woken idle too", 
   w.wakes.open({ key: `comment:c1`, task: "t1", agent: AGENT, cause: "comment" });
   assert.deepEqual(await w.idle.sweep(), [], "a wake is already scheduled for it: no second starter");
 });
+
+test("a merge 'then I deploy it' ends the wait: the deploy is the follow-up, not a condition", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "acme/tools#3 merges, then I deploy it" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/tools#3", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/tools#3 merged. You waited: the fix lands"]);
+});
