@@ -91,7 +91,7 @@ A tool's description and replies land in the agent's context, every turn. Keep t
 - **A repeat read answers what changed**: "unchanged since <time>", or only the items after a cursor. The kernel SDK's
   `repeat.ts` (#2075) does this for the tasks tools.
 - **Descriptions stay short**, under about 600 characters: what the tool does and when to call it. Detail goes in the
-  reply or a skill. `node scripts/tool-budget.ts` lists every description over that.
+  reply or a skill.
 - **An agent is granted the tools its job uses**, named in its `connections:`.
 - **A tool that sends into a chat** (a message, reply or draft, in any channel) joins the `tools_any` list of the tasks
   module's `chat-writing` prompt, so every agent holding it writes for a phone. Its connector renders that markdown

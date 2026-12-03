@@ -158,17 +158,13 @@ main() {
   export AIDENHQ_OLD_BUNDLE; AIDENHQ_OLD_BUNDLE="$(git show "$before:modules/marketplace.json" 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.stringify(JSON.parse(s).bundle))}catch{}})' || true)"
   git checkout --quiet --detach "$product"
   lap product
-  # bash runs the script it started with: if the new product changes the apply's scripts, hand over to the new ones once
-  # (the new script sees AIDENHQ_APPLY_BEFORE, so it never hands over again), so one apply is enough. The hand-over goes
-  # through the entry point, which re-takes the lock on fd 9 for the new process; the lock is held across the exec, so
-  # no other apply can slip in between. Pinned to the instance commit just checked. A script that predates the hand-over
-  # (a rollback) can't take `before`, so this one carries on instead.
-  # A product that predates ops/lib/ci-runner-enabled.sh cannot gate the runner template (its gate reads list-unit-files,
-  # never true on a live host), so hand over only when the target has the helper. Hammering its scripts while it is the
-  # running product leaves the newer template in place; the next apply from a product that has the helper fixes it, and
-  # because this script itself differs the direct upgrade still hands over (the helper is in the list too).
-  # The kernel marker needs the same guard: a target whose script predates it restarts the kernel by its old roots, which
-  # miss a compiler-only move, so this script keeps the switch (and restarts on the closure) rather than hand over to it.
+  # bash runs the script it started with: if the new product changes the apply's scripts, hand over to the new ones once (the new
+  # script sees AIDENHQ_APPLY_BEFORE, so it never hands over again). The hand-over goes through the entry point, which re-takes
+  # the lock on fd 9, held across the exec. Pinned to the instance commit just checked. A script that predates the hand-over (a
+  # rollback) can't take `before`, so this one carries on instead.
+  # Hand over only when the target has ops/lib/ci-runner-enabled.sh (an older product gates the runner template with
+  # list-unit-files, never true on a live host) and the kernel marker (an older script restarts the kernel by roots that miss a
+  # compiler-only move); otherwise this script keeps the switch.
   if [ -z "${AIDENHQ_APPLY_BEFORE:-}" ] && git cat-file -e "$product:ops/lib/ci-runner-enabled.sh" 2>/dev/null \
      && git grep -q kernel-code "$product" -- ops/apply-config-work.sh \
      && ! git diff --quiet "$before" "$product" -- ops/apply-config.sh ops/apply-config-work.sh ops/lib/apply-lock.sh ops/lib/generations.sh ops/lib/ci-runner-enabled.sh ops/lib/bun.sh \
@@ -323,16 +319,12 @@ retireUnits() {
   [ -z "$ended" ] || { systemctl --user stop $ended && echo "ended apply units removed: $(echo $ended | wc -w)"; } || true
 }
 
-# Put the runner template the re-applied generation carries back in place. The child that re-applies a generation is the
-# generation's own product (`bash ops/apply-config-work.sh --generation`), so when that product predates the runner helper it
-# gates with list-unit-files (never true on a live host) and leaves the failed generation's template installed: a newer
-# ExecStartPre naming a script the older product may not have, on the very units it is bringing back. The switch that failed
-# did the same copy, so the template is not reloaded on the way back unless the file changed (the unload-reload window
-# auto-revert exists to avoid). Returns 1 when the template is this generation's but systemd never read it.
-# Put the product's runner template in the user unit dir, atomically, unless the template itself is masked (`/dev/null`, by
-# the operator or a product): a mask is their decision, and writing over it would start runners they stopped. A rename into
-# place means a kill never leaves the unit dir with no template at all, which would make the instances `not-found` and hide
-# them from the next apply's own gate. The one installer both the switch and the auto-revert use.
+# Put the runner template the re-applied generation carries back in place: a generation's own product that predates the runner
+# helper gates with list-unit-files (never true on a live host) and would leave the failed generation's newer template
+# installed. Not reloaded unless the file changed. Returns 1 when the template is this generation's but systemd never read it.
+# Put the product's runner template in the user unit dir, atomically, unless the template itself is masked (`/dev/null`):
+# a mask is the operator's decision. A rename means a kill never leaves the unit dir without a template, which would hide the
+# instances from the next apply's own gate. The one installer both the switch and the auto-revert use.
 installRunnerTemplate() {
   local src="$1" units="$HOME/.config/systemd/user" tmp
   local stamp="${AIDENHQ_STATE_DIR:-$HOME/.local/state/aidenhq}/ci-runner-template.reloaded"
@@ -508,22 +500,15 @@ revertTo() {
 }
 
 # The instance the auto-revert of generation <n> runs on, as "<sha> <what it did>": only the failed move is undone, never
-# anything else on the instance (an app apps-mcp registered after the last known good stays). Re-applying the last known
-# good's own instance commit would drop every such commit. Worked out from the recorded shas alone, so a dead auto-revert
-# computes it again the same way:
+# anything else on the instance (an app apps-mcp registered after the last known good stays). Worked out from the recorded
+# shas alone, so a dead auto-revert computes it again the same way:
 #   the instance did not move past the last known good's  that instance, as it is;
 #   the product moved                                     generation n's instance with the last known good's pins
 #                                                         (product:, product_fork:, release:) put back;
-#   else                                                  generation n's instance commit (the one its apply landed) reverted,
-#                                                         then what the last known good's own local revert commits undid
-#                                                         (a failed commit still on main) undone again, theirs winning.
-# Any step that fails leaves the checkout clean at generation n's instance, and nothing is reverted. A new commit is local and detached, anchored by refs/aidenhq/revert-of-<n>: apply never pushes the instance (its main is
-# fast-forward only), so the instance's main stays as it is and the alert says what was undone.
-#
-# The host's .env says which mode it is set up for, and compile refuses when settings.exposure disagrees (scripts/compile.ts):
-# a revert that puts an earlier settings.exposure back therefore rewrites the .env lines that mode needs in the same step,
-# before the returning generation compiles. The two are compared as compile compares them (.env's AIDENHQ_EXPOSURE against
-# the reverted settings), so a revert that leaves the mode where it was writes nothing to .env.
+#   else                                                  generation n's instance commit reverted, then the last known
+#                                                         good's own local revert commits undone again, theirs winning.
+# A failed step leaves the checkout clean at generation n's instance and reverts nothing. A new commit is local and detached
+# (refs/aidenhq/revert-of-<n>): apply never pushes the instance, and the alert says what was undone.
 revertInstance() {
   local n="$1" lkg="$2" i="$AIDENHQ_INSTANCE_DIR" head good m=() id=(-c user.name=aidenhq-apply -c user.email=apply@aidenhq.invalid)
   head="$(genGet "$n" instance)" && good="$(genGet "$lkg" instance)" || return 1

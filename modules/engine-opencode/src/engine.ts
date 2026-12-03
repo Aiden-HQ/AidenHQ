@@ -60,7 +60,7 @@ async function run() {
   process.off("SIGTERM", onTerm);
   writeFileSync(join(state, "opencode.json"), JSON.stringify(opencodeConfig(spec, { plugins, stateDir: state, limits })), { mode: 0o600 });
   // A server that never comes up fails through fail(), so comments already in the inbox are kept for the next job.
-  const server = await serve({ bin: env.AIDENHQ_OPENCODE_BIN, port, password, env: serverEnv, readyMs: Number(env.AIDENHQ_OPENCODE_READY_MS) || undefined }).catch((e) => { fail(e); throw e; });
+  const server = await serve({ bin: env.AIDENHQ_OPENCODE_BIN, port, password, env: serverEnv }).catch((e) => { fail(e); throw e; });
 
   process.on("exit", () => server.child.kill("SIGKILL"));   // a failure past this point never leaves the server behind
   let session = spec.session ?? "";

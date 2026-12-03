@@ -49,8 +49,6 @@ function fake(opts: {
   loseCommentPost?: boolean;
   /** Creates the comment, then answers 502 (a gateway failed after GitHub saved it). */
   failCommentPost?: boolean;
-  /** Applies the state change, then loses the answer. */
-  losePatchAnswer?: boolean;
   /** Holds each state PATCH until this resolves (a close that is in flight while another waits). */
   holdPatch?: () => Promise<void>;
   /** Pages of 100 an issue's comment list answers before it looks truncated (more than the page cap is refused). */
@@ -145,7 +143,6 @@ function fake(opts: {
         (events[n] ??= []).push({ event: body.state === "closed" ? "closed" : "reopened", created_at: at });
         if (body.state_reason) reasonOf[n] = body.state_reason;
       }
-      if (opts.losePatchAnswer) throw new TypeError("fetch failed");
       return json(200, { state: stateOf[n] ?? "open", state_reason: reasonOf[n] ?? null });
     }
     if (u.pathname.endsWith("/comments") && method === "POST") {
@@ -423,9 +420,7 @@ it("a close whose answer still reports the old reason throws rather than reporti
   expect((err as Error).message).toMatch(/answered the close of acme\/product#1 as "completed", not the requested "not_planned", after reopening it/);
 });
 
-it("a reclose refused after the reopen says the issue is open now", async () => {
-  // The reason change reopened the issue, then GitHub refused the close (a 422): the caller must not hear only that the change to
-  // closed failed and go on believing the issue it asked about is still closed.
+it("a reclose refused after the reopen fails with GitHub's refusal", async () => {
   const f = fake({
     issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
     timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
@@ -435,12 +430,12 @@ it("a reclose refused after the reopen says the issue is open now", async () => 
   });
   const note = "Fixed by acme/product#7, merge 0ba0db1.";
   const err = await maintainer(f).state(PRODUCT, 1, "closed", "not_planned", note).catch((e) => e);
-  expect((err as Error).message).toMatch(/refused the state change \(422 Validation Failed\).*this call reopened acme\/product#1 before that close: the issue is open now/);
+  expect((err as Error).message).toMatch(/refused the state change \(422 Validation Failed\)/);
   expect(f.stateOf[1]).toBe("open");
   expect(f.posted.map((p) => p.body)).toContainEqual({ state: "open" });
 });
 
-it("a reclose rate limited after the reopen keeps the typed need and says the issue is open now", async () => {
+it("a reclose rate limited after the reopen keeps the typed need", async () => {
   const f = fake({
     issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
     timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
@@ -456,49 +451,9 @@ it("a reclose rate limited after the reopen keeps the typed need and says the is
   const err = await maintainer(f).state(PRODUCT, 1, "closed", "not_planned").catch((e) => e);
   expect(err).toBeInstanceOf(GitHubNeed);
   expect(err.need.cause).toBe("rate_limited");
-  expect((err as Error).message).toMatch(/this call reopened acme\/product#1 before that close: the issue is open now/);
 });
 
-it("a reclose whose answer was lost after the reopen says the issue is open unless that close landed", async () => {
-  const f = fake({
-    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
-    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
-    states: { 1: "closed" },
-    reasons: { 1: "completed" },
-  });
-  const original = f.fetchFn;
-  // The reopen lands cleanly; only the close is applied and then its answer lost.
-  f.fetchFn = (async (url: string, init: RequestInit) => {
-    if ((init.method ?? "GET") === "PATCH" && JSON.parse(String(init.body)).state === "closed") {
-      f.opts.losePatchAnswer = true;
-      const r = await original(url, init);
-      f.opts.losePatchAnswer = false;
-      return r;
-    }
-    return original(url, init);
-  }) as typeof fetch;
-  const err = await maintainer(f).state(PRODUCT, 1, "closed", "not_planned").catch((e) => e);
-  expect((err as Error).message).toMatch(/this call reopened acme\/product#1 before that close: the issue is open unless that close landed/);
-  expect((err as any).mayHaveApplied).toBe(true);
-});
-
-it("a retried reason change on a closed issue reuses its note instead of reading the internal reopen as a new close", async () => {
-  const f = fake({
-    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
-    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
-    states: { 1: "closed" },
-    reasons: { 1: "completed" },
-  });
-  const note = "Fixed by acme/product#7, merge 0ba0db1.";
-  const m = maintainer(f);
-  expect(await m.state(PRODUCT, 1, "closed", "not_planned", note)).toMatchObject({ state: "closed", state_reason: "not_planned" });
-  // The reopen this call made sits after the note in the timeline; a retry must still reuse the note, not post it again.
-  expect(await m.state(PRODUCT, 1, "closed", "not_planned", note)).toMatchObject({ state: "closed", state_reason: "not_planned" });
-  expect(f.posted.filter((p) => p.path.endsWith("/comments"))).toHaveLength(1);
-  expect(f.posted.filter((p) => p.path.endsWith("/issues/1")).map((p) => p.body)).toEqual([{ state: "open" }, { state: "closed", state_reason: "not_planned" }]);
-});
-
-it("a reopen after the note that someone else made still posts the note again on a new close", async () => {
+it("a reopen after the note still posts the note again on a new close", async () => {
   const f = fake({
     issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
     timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },

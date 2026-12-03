@@ -18,7 +18,7 @@ export type Grant = { connection: string; resources: string[] | "*" };
  */
 export type PageArgs = { reader?: string; after: number; through?: number; grants: Grant[]; kinds?: string[]; sel: Selector; code: boolean; scan: number; events: number; bytes: number };
 export type PageOut = { rows: Row[]; next: number; more: boolean; tail: number; scanned: number; matched_bytes: number };
-export type ReaderRow = { reader: string; sel: string | null; acked: number; at: number; gap_at: number | null; gap_why: string | null; skipped: number };
+export type ReaderRow = { reader: string; sel: string | null; acked: number; at: number; gap_at: number | null; gap_why: string | null; skipped: number; read_at: number | null };
 export type RangeRow = { id: string; reader: string; from_seq: number; to_seq: number; acked: number; served: number; task: string | null; tries: number; state: string; at: number; why: string | null };
 export type DispatchRow = { key: string; range: string; attempt: number; state: string; issue: string | null; at: number };
 
@@ -33,13 +33,35 @@ const db = new DatabaseSync(file);
 db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;
   CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, connection TEXT NOT NULL, resource TEXT NOT NULL, id TEXT NOT NULL, object TEXT NOT NULL, kind TEXT NOT NULL, author TEXT, bot INTEGER NOT NULL, held INTEGER NOT NULL, release TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE (connection, id, release));
   CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);
-  CREATE TABLE IF NOT EXISTS readers (reader TEXT PRIMARY KEY, sel TEXT, acked INTEGER NOT NULL, at INTEGER NOT NULL, gap_at INTEGER, gap_why TEXT, skipped INTEGER NOT NULL DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS readers (reader TEXT PRIMARY KEY, sel TEXT, acked INTEGER NOT NULL, at INTEGER NOT NULL, gap_at INTEGER, gap_why TEXT, skipped INTEGER NOT NULL DEFAULT 0, read_at INTEGER);
   CREATE TABLE IF NOT EXISTS ranges (id TEXT PRIMARY KEY, reader TEXT NOT NULL, from_seq INTEGER NOT NULL, to_seq INTEGER NOT NULL, acked INTEGER NOT NULL, served INTEGER NOT NULL, task TEXT, tries INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, at INTEGER NOT NULL, why TEXT);
   CREATE UNIQUE INDEX IF NOT EXISTS ranges_live ON ranges (reader) WHERE state IN ('open', 'dispatching', 'fired');
   CREATE INDEX IF NOT EXISTS ranges_task ON ranges (task);
   CREATE INDEX IF NOT EXISTS ranges_state ON ranges (state);
   CREATE TABLE IF NOT EXISTS dispatches (key TEXT PRIMARY KEY, range TEXT NOT NULL, attempt INTEGER NOT NULL, state TEXT NOT NULL, issue TEXT, at INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS dispatches_range ON dispatches (range);`);
+
+// An existing readers table gains `read_at` (a table an earlier release created lacks it). The column is additive, so older code
+// ignores it and a rollback keeps working. Three states in `read_at`:
+//   NULL  — never read: a row this code created (at the tail, or on reset) whose page was never acknowledged. A retention pass over it
+//           lost nothing, so it is silent.
+//   > 0   — it read, as of that instant.
+//   0     — unknown: a row the upgrade found. The old schema could not tell "created at the tail" from "read, then fell behind", and a
+//           missing `ranges` row proves nothing for a module reader (a code service reads through `GET /v1/events/log`, cutting none).
+//           A row is backfilled to a time only where a skipped range or a range it acknowledged is evidence of a read. Every other
+//           pre-upgrade row stays unknown: its existing `gap` note is kept and reported (a real legacy gap is not lost), but no new
+//           retention gap is recorded for it, so a false gap an earlier pass recorded clears with the 24-hour tidy instead of
+//           re-filing on every pass. Rows this code creates after the upgrade get NULL (the INSERT names no `read_at`) and are silent.
+const rcols = new Set((db.prepare("PRAGMA table_info(readers)").all() as { name: string }[]).map((c) => c.name));
+if (!rcols.has("read_at")) {
+  db.exec("ALTER TABLE readers ADD COLUMN read_at INTEGER");
+  db.exec(`UPDATE readers SET read_at = COALESCE(
+      (SELECT max(at) FROM ranges WHERE ranges.reader = readers.reader AND (state = 'skipped' OR acked >= from_seq)),
+      CASE WHEN skipped > 0 THEN at END)
+    WHERE skipped > 0 OR EXISTS (SELECT 1 FROM ranges WHERE ranges.reader = readers.reader AND (state = 'skipped' OR acked >= from_seq))`);
+  // Every remaining row predates read tracking and has no evidence of a read: unknown (0), not never-read.
+  db.exec("UPDATE readers SET read_at = 0 WHERE read_at IS NULL");
+}
 
 const meta = (k: string) => (db.prepare("SELECT v FROM meta WHERE k = ?").get(k) as { v: unknown } | undefined)?.v;
 const setMeta = (k: string, v: unknown) => db.prepare("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v").run(k, v as never);
@@ -136,7 +158,7 @@ function prune(): number {
 const reader = (r: string) => db.prepare("SELECT * FROM readers WHERE reader = ?").get(r) as ReaderRow | undefined;
 const range = (id: string) => db.prepare("SELECT * FROM ranges WHERE id = ?").get(id) as RangeRow | undefined;
 const fields = (o: Record<string, unknown>, allowed: string[]) => Object.entries(o).filter(([k]) => allowed.includes(k));
-const READER_FIELDS = ["sel", "acked", "at", "gap_at", "gap_why"], RANGE_FIELDS = ["from_seq", "to_seq", "acked", "served", "task", "tries", "state", "at", "why"];
+const READER_FIELDS = ["sel", "acked", "at", "gap_at", "gap_why", "read_at"], RANGE_FIELDS = ["from_seq", "to_seq", "acked", "served", "task", "tries", "state", "at", "why"];
 
 const ops: Record<string, (a: any) => unknown> = {
   append: (a: { rows: AppendRow[] }) => append(a.rows),
@@ -226,16 +248,16 @@ const ops: Record<string, (a: any) => unknown> = {
   /** The run finished through `through`: the range and its reader's cursor move together. */
   "range.ack": (a: { id: string; through: number }) => tx(() => {
     const r = range(a.id)!;
-    const through = Math.max(r.acked, Math.min(a.through, r.to_seq));
+    const through = Math.max(r.acked, Math.min(a.through, r.to_seq)), t = now();
     db.prepare("UPDATE ranges SET acked = ? WHERE id = ?").run(through, a.id);
-    db.prepare("UPDATE readers SET acked = max(acked, ?), at = ? WHERE reader = ?").run(through, now(), r.reader);
+    db.prepare("UPDATE readers SET acked = max(acked, ?), at = ?, read_at = ? WHERE reader = ?").run(through, t, t, r.reader);
     return range(a.id);
   }),
   /** The range gives up: its reader's cursor moves past it, one skip counted, why kept. */
   "range.skip": (a: { id: string; why: string }) => tx(() => {
-    const r = range(a.id)!;
-    db.prepare("UPDATE ranges SET state = 'skipped', why = ?, at = ? WHERE id = ?").run(a.why, now(), a.id);
-    db.prepare("UPDATE readers SET acked = max(acked, ?), skipped = skipped + 1, at = ? WHERE reader = ?").run(r.to_seq, now(), r.reader);
+    const r = range(a.id)!, t = now();
+    db.prepare("UPDATE ranges SET state = 'skipped', why = ?, at = ? WHERE id = ?").run(a.why, t, a.id);
+    db.prepare("UPDATE readers SET acked = max(acked, ?), skipped = skipped + 1, at = ?, read_at = ? WHERE reader = ?").run(r.to_seq, t, t, r.reader);
     return range(a.id);
   }),
   "dispatch.get": (a: { key: string }) => db.prepare("SELECT * FROM dispatches WHERE key = ?").get(a.key),
