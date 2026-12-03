@@ -203,7 +203,7 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
     const ref = unresolvedRef(out);
     if (ref && !warned.has(`${connection}\0${tool}`)) {
       warned.add(`${connection}\0${tool}`);
-      notice(`The ${connection} tool ${tool} has a schema reference (${ref}) that points at nothing, so the agent harness may drop the tool.`, `tool-schema:${connection}:${tool}`);
+      notice(`The ${connection} tool ${JSON.stringify(tool.slice(0, 80))} has a schema reference ${JSON.stringify(ref.slice(0, 120))} that points at nothing, so the agent harness may drop the tool.`, `tool-schema:${connection}:${tool}`);
     }
     return out;
   };
@@ -490,7 +490,7 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
               // Read before fencing strips structuredContent: the module's own answer, never upstream text inside it.
               if (call && m.id === reqId && !("method" in m)) { need = readNeed(m.result); success = !need && !m.error && servedSignedIn(m.result); account = success ? servedAccount(m.result) : undefined; }
               if (call && m.id === reqId && Array.isArray(m.result?.content) && m.result.content.some((c: { type?: unknown }) => c?.type === "image")) image = true;
-              if (setupKey && m.id === reqId && !("method" in m) && m.result && typeof m.result === "object" && (method === "initialize" || Array.isArray(m.result.tools))) { const c = structuredClone(m.result); if (Array.isArray(c.tools)) c.tools = (c.tools as Record<string, any>[]).map((t) => ({ ...t, inputSchema: schemaOf(connection, String(t.name), t.inputSchema) })); captured = c; }
+              if (setupKey && m.id === reqId && !("method" in m) && m.result && typeof m.result === "object" && (method === "initialize" || Array.isArray(m.result.tools))) { const c = structuredClone(m.result); if (Array.isArray(c.tools)) c.tools = (c.tools as Record<string, any>[]).map((t) => ({ ...t, inputSchema: normaliseToolSchema(t.inputSchema) })); captured = c; }
               if (method === "tools/list" && Array.isArray(m.result?.tools)) m.result.tools = m.result.tools.filter((t: { name?: unknown }) => allowed.has(String(t?.name))).map((t: Record<string, any>) => ({ ...t, inputSchema: schemaOf(connection, String(t.name), t.inputSchema) }));
               if (rec && m.id === reqId && !("method" in m)) { okAnswer = !m.error && m.result?.isError !== true; objects = m.result?.structuredContent?._aidenhq?.objects; }
               if (!fenced) return true;

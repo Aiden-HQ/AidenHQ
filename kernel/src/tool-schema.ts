@@ -5,6 +5,8 @@
 const MAPS = ["properties", "patternProperties", "definitions", "$defs", "dependentSchemas", "dependencies"];
 const LISTS = ["allOf", "anyOf", "oneOf", "prefixItems"];
 const SINGLES = ["additionalProperties", "contains", "propertyNames", "not", "if", "then", "else", "unevaluatedProperties", "unevaluatedItems", "contentSchema"];
+/** Keywords whose values are data, not schemas: a `$ref` field in them is not a reference. */
+const DATA = new Set(["examples", "default", "const", "enum"]);
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 /**
@@ -21,8 +23,9 @@ export function normaliseToolSchema(schema: unknown): unknown {
     const n = members.length;
     const closed = schema.additionalItems === false || (typeof schema.maxItems === "number" && schema.maxItems <= n);
     if (!closed) members.push(isObject(schema.additionalItems) ? normaliseToolSchema(schema.additionalItems) : {});
-    const forms = members.filter((m, i) => members.findIndex((o) => JSON.stringify(o) === JSON.stringify(m)) === i);
-    if (schema.additionalItems === false && typeof schema.maxItems !== "number") out.maxItems = n;
+    const seen = new Set<string>();
+    const forms = members.filter((m) => { const k = JSON.stringify(m); return !seen.has(k) && !!seen.add(k); });
+    if (schema.additionalItems === false) out.maxItems = typeof schema.maxItems === "number" ? Math.min(schema.maxItems, n) : n;
     out.items = forms.length === 1 ? forms[0] : { anyOf: forms };
     delete out.additionalItems;
   } else if (schema.items !== undefined) out.items = normaliseToolSchema(schema.items);
@@ -38,7 +41,9 @@ export function unresolvedRef(schema: unknown): string | undefined {
     let at: unknown = schema;
     for (const seg of ref.slice(1).split("/").slice(1)) {
       if (!at || typeof at !== "object") return false;
-      at = (at as Record<string, unknown>)[decodeURIComponent(seg).replace(/~1/g, "/").replace(/~0/g, "~")];
+      let key = seg;
+      try { key = decodeURIComponent(seg); } catch { return false; }
+      at = (at as Record<string, unknown>)[key.replace(/~1/g, "/").replace(/~0/g, "~")];
     }
     return at !== undefined;
   };
@@ -46,7 +51,7 @@ export function unresolvedRef(schema: unknown): string | undefined {
     if (Array.isArray(v)) return v.map(find).find(Boolean);
     if (!isObject(v)) return undefined;
     if (typeof v.$ref === "string" && v.$ref.startsWith("#") && !resolves(v.$ref)) return v.$ref;
-    return Object.values(v).map(find).find(Boolean);
+    return Object.entries(v).map(([k, x]) => (DATA.has(k) ? undefined : find(x))).find(Boolean);
   };
   return find(schema);
 }

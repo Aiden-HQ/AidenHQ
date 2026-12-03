@@ -282,5 +282,5 @@ test("tools/list: a tool left with a dangling $ref is still listed, and the owne
   for (let i = 0; i < 2; i++) assert.deepEqual((await (await k.call("docs", "run-jwt-ada", { method: "tools/list" })).json()).result.tools.map((x) => x.name), ["dangling"]);
   const told = k.log.filter((l) => l.msg === "notice");
   assert.equal(told.length, 1);
-  assert.match(told[0].text, /docs tool dangling .*#\/properties\/a\/items\/0/);
+  assert.match(told[0].text, /docs tool "dangling" .*"#\/properties\/a\/items\/0/);
 });
