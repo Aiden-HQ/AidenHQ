@@ -170,6 +170,7 @@ export interface Sources {
 export interface UpdatesView {
   current: { name: string; product: string; kernel?: string } | null;
   running?: { name: string | null; product: string; generation: number | null; at?: string | null } | null;
+  differs?: boolean;
   auto: boolean | null;
   timezone: string | null;
   checkedAt: string | null;
