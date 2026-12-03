@@ -20,6 +20,9 @@ description: "Sets how code is changed in any repository: starting the branch, P
 
 ## Build
 
+- Before building anything beyond a small fix, ask the advisor (`aidenhq advise`) for the simplest design that meets the need: give it
+  your plan, the facts you gathered and what the live system already records. Build that design, and ask again before
+  publishing if the diff has grown well past the plan. "Simplest thing that works" in `docs/conventions-design.md` applies.
 - Ship it live: a flag or off switch only when the request asks for one.
 - Under the AI reviewer (Tier 1), list clean-ups you spot in your reply and keep the PR to the ask.
 - Find a symbol with `rg -n`, read that range with `sed -n`, and note what you learned in your plan so you can use it later.
