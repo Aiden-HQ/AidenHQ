@@ -32,6 +32,15 @@ other workspaces are connected. When a workspace's admins approve apps, the sign
 it and press Connect again (the app is kept), or ask them to share the channels you need into the primary with Slack Connect.
 The bot, its live events, summoning and the command channel stay in the primary workspace.
 
+**Events from the other workspaces.** The bot's workspace has the live feed. Every other connected workspace reaches the event log
+from the same 15-minute gap pass that fills `src_slack` (one reader; each pass re-reads the last two hours and the events' ids
+dedupe). What it posts is what needs you: a DM, a group DM, or a message that mentions you (`data.catch_up: true`), not every
+channel's chatter. Its resource is `<team id>:<channel id>` and its event id `<team id>:<channel id>:<ts>` (so no id collides with
+another workspace's or the bot's), with `data.team` and `data.workspace`; its link names the workspace; it is never addressed to a
+bot or `from_owner` (summoning is the bot workspace's). The bot workspace's own DMs and mentions carry `data.catch_up` too, so one
+selector (`connection: slack`, `data: { catch_up: true }`) reads them across all workspaces. Slack states no event scope (it reads
+as `*`), so there is none to extend.
+
 An app made before this page lacks the 📌 reaction events: the page offers "Update your bot app" (`apps.manifest.update`),
 then a reinstall in Slack. The bot is never installed by an OAuth redirect: Slack refuses bot scopes on a PKCE app's
 localhost redirect and takes server redirects over https only (`slack-app-manifest.yml`).

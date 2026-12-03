@@ -489,8 +489,10 @@ const deliver = async (event: SourceEvent) => {
   // Names, never ids, for readers (Intake's rules and page): the sender's and, in a channel, the channel's (each looked up once).
   // Best effort and bounded: a slow lookup never holds the event back from its durable outbox.
   const quick = <T,>(p: Promise<T>) => Promise.race([p.catch(() => undefined), new Promise<undefined>((r) => { setTimeout(r, NAME_MS); })]);
-  const author = await quick(nameOf(botFor(event.entry ?? BOT_ENTRY), event.author));
-  const channel = /^[CG]/.test(event.resource) ? await quick(channelName(event.resource)) : undefined;
+  // An extra workspace's event (data.team) was named by its own pass: the bot and the primary's sign-in know nothing of its ids.
+  const own = !event.data?.team;
+  const author = own ? await quick(nameOf(botFor(event.entry ?? BOT_ENTRY), event.author)) : undefined;
+  const channel = own && /^[CG]/.test(event.resource) ? await quick(channelName(event.resource)) : undefined;
   const named = { ...event, ...(author ? { author_name: author } : {}), ...(channel ? { data: { ...event.data, resource_name: channel } } : {}) };
   retry.keep(await attest(named, agentPosted));
   outbox?.kick();

@@ -145,3 +145,50 @@ it("migrates a pre-workspace store to the primary, keeps two workspaces apart, i
   await ready(new SourceStore("src_slack", pool), undefined);
   expect(await q(`SELECT count(*)::int AS n FROM src_slack.messages`)).toEqual([{ n: 2 }]);
 });
+
+it("events from every workspace: the extra one's DMs and mentions are posted under its team, the primary's keep their ids, overlap dedupes, a failing workspace stops no other", async () => {
+  const db = new PGlite();
+  await db.exec(`CREATE ROLE agents_open; CREATE SCHEMA src_meta; CREATE SEQUENCE src_meta.seq; CREATE SCHEMA src_slack;
+    CREATE TABLE src_meta.ingest_run (source text, scope text, started_at timestamptz, rows int, error text, commit text, total int, fetched int, status text, finished_at timestamptz DEFAULT clock_timestamp());`);
+  const store = new SourceStore("src_slack", poolOf(db) as never);
+  const log = { info: () => undefined, warn: () => undefined, error: () => undefined } as never;
+  // The same channel id C1 in both workspaces; Globex also has a DM and a message that mentions its owner (UB).
+  const history: Record<string, Record<string, any[]>> = { T1: { C1: [] }, T2: { C1: [], D1: [] } };
+  const relay = (team: string): Api => async (method, p) => {
+    if (team === "T3") throw new Error("slack users.conversations: ratelimited");
+    if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", name: "general", is_channel: true }, ...(team === "T2" ? [{ id: "D1", is_im: true, user: "U9" }] : [])] };
+    if (method === "conversations.history") return { ok: true, messages: (history[team]![p.channel!] ?? []).filter((m) => Number(m.ts) > Number(p.oldest)) };
+    return { ok: true, members: [], messages: [] };
+  };
+  const sent: any[] = [];
+  const replay = { forward: async (e: unknown) => void sent.push(e), ownerId: "UA" };
+  const w = ws({ workspaces: [A, { ...B, name: "Globex", user_id: "UB" }, C] });
+  await gapPass(store, relay, w, log, replay, undefined, NOW); // the baseline
+  expect(sent).toEqual([]);
+  history.T1!.C1!.push({ ts: `${S - 300}.0`, text: "acme chatter", user: "U1" });
+  history.T2!.C1!.push({ ts: `${S - 300}.0`, text: "globex chatter", user: "U2" }, { ts: `${S - 290}.0`, text: "ping <@UB> please look", user: "U2" });
+  history.T2!.D1!.push({ ts: `${S - 280}.0`, text: "dm to you", user: "U9" });
+  await gapPass(store, relay, w, log, replay, undefined, NOW + 60_000);
+  expect(sent.map((e) => [e.id, e.resource, e.url, e.from_owner, e.to_agent, e.data])).toEqual([
+    [`C1:${S - 300}.0`, "C1", `https://slack.com/archives/C1/${p(`${S - 300}.0`)}`, false, undefined, undefined],
+    [`T2:C1:${S - 290}.0`, "T2:C1", `https://globex.slack.com/archives/C1/${p(`${S - 290}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex", resource_name: "#general" }],
+    [`T2:D1:${S - 280}.0`, "T2:D1", `https://globex.slack.com/archives/D1/${p(`${S - 280}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex" }],
+  ]);
+  // The next passes re-read the overlap: nothing is posted twice.
+  sent.length = 0;
+  await gapPass(store, relay, w, log, replay, undefined, NOW + 120_000);
+  expect(sent).toEqual([]);
+  // Reconcile namespaces the same way (the same ids, tagged with the run).
+  const { reconcileSince } = await import("../src/sources.js");
+  await reconcileSince(relay, w, (S - 400) * 1000, "run-1", async (e) => void sent.push(e), { ownerId: "UA", log: { warn() {} } });
+  expect(sent.map((e) => e.id)).toEqual([`C1:${S - 300}.0`, `T2:C1:${S - 290}.0`, `T2:D1:${S - 280}.0`]);
+});
+
+it("the primary's own events say when they are a DM or a mention of the owner, except in a bot's conversation", async () => {
+  const { toSourceEvent } = await import("../src/map.js");
+  const ev = (event: Record<string, string>, route?: object) => toSourceEvent({ event: { type: "message", ts: "1.1", user: "U2", ...event }, authorizations: [{ is_bot: false }] }, "UO", route as never)?.data;
+  expect(ev({ channel: "D5", channel_type: "im", text: "hi" })).toEqual({ catch_up: true });
+  expect(ev({ channel: "C5", channel_type: "channel", text: "cc <@UO|mudit>" })).toEqual({ catch_up: true });
+  expect(ev({ channel: "C5", channel_type: "channel", text: "cc <@UO2>" })).toBeUndefined();
+  expect(ev({ channel: "DCMD", channel_type: "im", text: "hi" }, { ownerChannel: "DCMD" })).toBeUndefined();
+});

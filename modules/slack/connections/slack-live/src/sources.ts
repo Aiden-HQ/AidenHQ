@@ -297,8 +297,25 @@ export function replayQueue(kv: Pick<Store, "getKv" | "setKv" | "delKv" | "listK
   };
 }
 
+const homeOf = (ws: Workspaces) => ws.bot ?? ws.primary;
+/** `w` as an extra workspace, or undefined for the bot's (the primary when there is no bot). Throws while slack-mcp doesn't know its domain (no link is guessed). */
+export const extraOf = (ws: Workspaces, w: Workspace): Extra | undefined => (homeOf(ws) === w.team_id ? undefined : { ...teamOf(w), ...(w.name ? { name: w.name } : {}), ...(w.user_id ? { owner: w.user_id } : {}) });
+
+/** A workspace without the live feed (the bot lives elsewhere): the gap pass is its only reader. Its events are namespaced by team (`<team>:<channel>`, `<team>:<channel>:<ts>`), so no id collides with another workspace's or the primary's, and only what needs the owner is posted (a DM, a group DM, a mention of them: `data.catch_up`), not every channel's chatter. `owner`: the owner's user id there, to see mentions. */
+export type Extra = { team: string; domain: string; name?: string; owner?: string };
+
+/** A message as an event: the primary's as the live feed makes it (same id, so a gap replay and a live copy are one); an extra workspace's namespaced, DM-or-mention only, never addressed to a bot, never `from_owner` (summoning is the bot workspace's), the channel named by `name`. */
+export function messageEvent(m: Record<string, any>, channel: string, type: string | undefined, name: string | undefined, o: { ownerId?: string; route?: Route; extra?: Extra }): SourceEvent | null {
+  const x = o.extra;
+  const e = toSourceEvent({ event: { ...m, type: "message", channel, channel_type: type }, authorizations: [{ is_bot: false }] }, x ? x.owner : o.ownerId, x ? undefined : o.route);
+  if (!e || !x) return e;
+  if (!e.data?.catch_up) return null;
+  const { from_owner: _, ...rest } = e;
+  return { ...rest, id: `${x.team}:${e.id}`, resource: `${x.team}:${channel}`, url: permalink(channel, String(m.ts), x.domain), data: { catch_up: true, team: x.team, ...(x.name ? { workspace: x.name } : {}), ...(name && (type === "public" || type === "private") ? { resource_name: `#${name.slice(0, 80)}` } : {}) } };
+}
+
 /** One time-boxed gap-sync pass over the conversations the owner is in in workspace `team`, oldest-synced first, stopping once `budgetMs` is spent (at least one conversation per pass). A channel's first pass is its baseline (last BASELINE_DAYS days); later passes read from its cursor (newest ts seen). A reconcile cycle (weekly, and once for the first baseline) re-reads the last week of each channel and its threads and tombstones messages Slack no longer returns; it spans passes and is recorded done only when every conversation was covered. People (users.list) refresh daily. Every scope it keeps is the workspace's (`<team>:channel:<id>`, `<team>:users`, ...). New messages go to `forward`, late, like live ones (from_owner only where `ownerId` is the author). Returns rows written with a difference; the caller makes the schema ready (gapPass). */
-export async function gapSync(store: SourceStore, api: Api, team: Team, now = Date.now(), log?: Pick<Logger, "warn" | "info">, budgetMs = PASS_BUDGET_MS, forward?: (e: SourceEvent) => Promise<void>, ownerId?: string, route?: Route, live = false, unverified?: (e: SourceEvent) => void): Promise<number> {
+export async function gapSync(store: SourceStore, api: Api, team: Team, now = Date.now(), log?: Pick<Logger, "warn" | "info">, budgetMs = PASS_BUDGET_MS, forward?: (e: SourceEvent) => Promise<void>, ownerId?: string, route?: Route, live = false, unverified?: (e: SourceEvent) => void, extra?: Extra): Promise<number> {
   const T = team.team;
   const started = Date.now();
   let written = 0;
@@ -323,12 +340,12 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   }
   const reconcile = !!rec.baselined && cycleStart !== null;
 
-  const convs: { id: string; type: ReturnType<typeof conversationType> }[] = [];
+  const convs: { id: string; type: ReturnType<typeof conversationType>; name?: string }[] = [];
   for await (const c of pages(api, "users.conversations", { types: "public_channel,private_channel,mpim,im", exclude_archived: "true" }, "channels")) {
     const type = conversationType(c);
     await put(CHANNEL, { team_id: T, channel_id: String(c.id), name: c.name ?? c.user ?? null, channel_type: type }, false);
-    convs.push({ id: String(c.id), type });
-    if (type === "im" && c.user) route?.peers?.set(String(c.id), String(c.user));
+    convs.push({ id: String(c.id), type, ...(c.name ? { name: String(c.name) } : {}) });
+    if (type === "im" && c.user && !extra) route?.peers?.set(String(c.id), String(c.user));
   }
   // users.conversations lists only conversations the owner is in; messages also arrive (events) from public channels they
   // aren't in, which then have no channel row and so no name. Look those up (and backfill existing rows) by channel id.
@@ -358,10 +375,11 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     if (now - Number(m.ts) * 1000 > REPLAY_KEEP_MS) return; // too old to become a task now
     // A pairing code is a live credential: the warehouse row is blanked and the router mustn't see its raw text either; an unknown type may be a DM, so it is skipped too.
     if ((type === "im" || type === "mpim" || type === undefined) && carriesCode(m)) return;
-    const e = toSourceEvent({ event: { ...m, type: "message", channel: id, channel_type: type }, authorizations: [{ is_bot: false }] }, ownerId, route);
+    const e = messageEvent(m, id, type, names.get(id), { ownerId, route, extra });
     if (e) await forward(e).catch((err: unknown) => { unverified?.(e); log?.warn({ err: String(err) }, "gap replay couldn't be attested; kept for the next try"); });
   };
 
+  const names = new Map(convs.flatMap((c) => (c.name ? [[c.id, c.name] as const] : [])));
   const readThread = async (id: string, type: string | undefined, ts: string, oldest: string | undefined, baseline: boolean, seen: Set<string>) => {
     for await (const m of pages(api, "conversations.replies", { channel: id, ts, ...(oldest ? { oldest } : {}) }, "messages")) {
       seen.add(m.ts);
@@ -502,6 +520,8 @@ export async function gapPass(store: SourceStore, relay: (team: string) => Api, 
       log.error({ team, err: String(err).slice(0, 300) }, "src_slack couldn't delete a disconnected workspace's rows; retried next pass");
     }
   }
+  // The bot's workspace has the live feed; every other connected workspace is read here only (extraOf). With no bot and no primary named, nothing is posted.
+  const forward = homeOf(ws) ? replay.forward : undefined;
   const teams = [...ws.workspaces].sort((a, b) => Number(b.team_id === ws.primary) - Number(a.team_id === ws.primary));
   for (const w of teams) {
     const primary = w.team_id === ws.primary;
@@ -509,7 +529,7 @@ export async function gapPass(store: SourceStore, relay: (team: string) => Api, 
       const rows = await store.run("slack", primary ? "gap-sync" : `gap-sync:${w.team_id}`, async () => {
         await ready(store, home);
         // Every connected workspace's new messages reach the log. Only the bot's workspace has a live feed (while the socket runs); the others are polled, so their quiet threads are swept on reconcile.
-        return gapSync(store, relay(w.team_id), teamOf(w), now, log, budgetMs / teams.length, replay.forward, replay.ownerId, replay.route, Boolean(replay.forward) && ws.bot === w.team_id, replay.unverified);
+        return gapSync(store, relay(w.team_id), teamOf(w), now, log, budgetMs / teams.length, forward, replay.ownerId, replay.route, Boolean(forward) && ws.bot === w.team_id, replay.unverified, extraOf(ws, w));
       });
       log.info({ team: w.team_id, rows }, "src_slack gap sync done");
     } catch (err) {
@@ -527,17 +547,21 @@ export async function reconcileSince(relay: (team: string) => Api, ws: Workspace
   const oldest = tsAt(since);
   for (const w of ws.workspaces) {
     const api = relay(w.team_id);
+    let extra: Extra | undefined;
+    const names = new Map<string, string>();
     const send = async (id: string, type: string | undefined, m: Record<string, any>) => {
       if ((type === "im" || type === "mpim" || type === undefined) && carriesCode(m)) return;
-      const e = toSourceEvent({ event: { ...m, type: "message", channel: id, channel_type: type }, authorizations: [{ is_bot: false }] }, o.ownerId, o.route);
+      const e = messageEvent(m, id, type, names.get(id), { ownerId: o.ownerId, route: o.route, ...(extra ? { extra } : {}) });
       if (!e || e.to_agent) return;
       await forward({ ...e, replay: run });
       posted++;
     };
     try {
+      extra = extraOf(ws, w);
       for await (const c of pages(api, "users.conversations", { types: "public_channel,private_channel,mpim,im", exclude_archived: "true" }, "channels")) {
         const type = conversationType(c), id = String(c.id);
-        if (type === "im" && c.user) o.route?.peers?.set(id, String(c.user));
+        if (c.name) names.set(id, String(c.name));
+        if (type === "im" && c.user && !extra) o.route?.peers?.set(id, String(c.user));
         if (Date.now() - started >= budgetMs) { complete = false; break; }
         try {
           const threads = new Set<string>();
