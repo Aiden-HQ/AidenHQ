@@ -46,7 +46,8 @@ Kernel:
 - `wakes.ts`: `task.created`, `task.status_changed`, `task.assignee_changed`, `task.blocked_changed` from the diff against
   `wake_tasks` in both the event path and the poll backstop (same ids from the same fields, so one change counts once; a
   change the poll never saw is lost and shows as `unknown`), and the wake lifecycle (`wake.opened`, `wake.bound`,
-  `wake.dropped`).
+  `wake.dropped`). Also `task.updated`, ID-only, one per update stamp Paperclip reports: no stage reads it; task search follows it
+  to learn of title and description edits.
 - `admission.ts` / `jobs.ts`: `job.queued` (with `wake_at`), `job.held` (`reason`: capacity, max_parallel, spend_cap, paused, no_computer,
   launcher_unavailable), `job.started`, `job.ended` (state, exit, cost and tokens summed from the gateway's calls for the job).
 - `records.ts`: `record.filed`, `record.decided` (decider: reviewer, owner or code), `record.held`, `record.claimed`,

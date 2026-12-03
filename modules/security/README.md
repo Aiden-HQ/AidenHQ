@@ -16,7 +16,7 @@ service token in the vault (`app_auditor_cf_client_id`, `app_auditor_cf_client_s
 - Declares the role `security-verdict` (`finding_verdict` records a verdict on a finding).
 - Security Watch reads apps and the warehouse, files verdicts and tasks, and notifies you. The Red Teamer reads apps and
   may call an app's API (`app_api`) and creates tasks.
-- Routines: `security-scan` (daily 10:00, or by webhook), `security-weekly` (Monday), `red-team-new` (daily) and
+- Routines: `security-scan` (daily 10:00, and live on the scanner's `security.scan_done` event), `security-weekly` (Monday), `red-team-new` (daily) and
   `red-team-weekly` (Wednesday).
 
 ## New installs
@@ -110,8 +110,8 @@ resolved (an immutable id, or the tag itself with a second check after the save)
 rather than another build's packages under the old target.
 `AIDENHQ_SBOM_MIN_FREE_GB` can raise
 the floor for a smaller disk, never lower it: 30 GB is the least a pass runs with, and a value under it (or not a number) is
-ignored. The scanner matches a new batch within the hour (or daily anyway) and fires Security
-Watch's webhook when anything changed. On demand:
+ignored. The scanner matches a new batch within the hour (or daily anyway) and posts a `security.scan_done` event (its
+own `security` connection's one tool, `scan_status`, declares it) that wakes Security Watch when anything changed. On demand:
 `ops/security-sbom.sh`, then `docker compose exec security-scanner node dist/src/main.js once`.
 
 The apply installs and enables the timer while the module is on, and its `AIDENHQ_DIR` follows the checkout the apply applied

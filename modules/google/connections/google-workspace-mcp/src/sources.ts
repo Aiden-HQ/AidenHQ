@@ -1,18 +1,19 @@
 // src_docs writer (shared sources, docs/design/sources.md), inside google-workspace-mcp on the primary account's sign-in. Long documents: metadata, a cheap summary and the link;
-// agents read the full text live (drive_read_file, docs_read) and Glean holds it for search. Every 15 minutes, two passes with their own ingest_run:
-//   drive      code only: the Drive Changes feed from the saved page token (files.list is eventually consistent and never lists a file shared late or uploaded with an old modifiedTime, so no timestamp
-//              cursor); the first pass, files modified in the last BASELINE_DAYS days, is the baseline (the feed's start token is taken before it, so nothing between is missed).
-//   summaries  the default model (through the gateway) summarises Docs and Slides changed since their last summary, once quiet for QUIET_HOURS, at most MAX_SUMMARIES a pass; each summary records
+// agents read the full text live (drive_read_file, docs_read) and Glean holds it for search. Two passes with their own ingest_run:
+//   drive      code only, a minute-by-minute sink of the one Drive Changes reader (drivefeed.ts: files.list is eventually consistent and never lists a file shared late or uploaded with an old modifiedTime, so no
+//              timestamp cursor); the first pass, files modified in the last BASELINE_DAYS days, is the baseline (the feed's start token is taken before it, so nothing between is missed).
+//   summaries  every 15 minutes: the default model (through the gateway) summarises Docs and Slides changed since their last summary, once quiet for QUIET_HOURS, at most MAX_SUMMARIES a pass; each summary records
 //              the revision, model and prompt version it was made from. A model failure never fails the drive pass.
 // The doc text is untrusted: the summariser gets it fenced as data, with no tools.
 import type { Logger } from "pino";
 import { ModelError, respond } from "@aidenhq/sdk/responses";
 import { readFileSync } from "node:fs";
-import type { DriveChange, DriveFile } from "./workspace.js";
+import type { DriveFile } from "./workspace.js";
 import { capText, type SourceStore, tableDdl, type Table } from "@aidenhq/sdk/source-store";
 
 const BASELINE_DAYS = 30;
 const VISIBILITY_HOURS = 2;
+const RELIST_MINUTES = 15;
 const QUIET_HOURS = 3;
 const MAX_SUMMARIES = 20;
 const MODEL_INPUT_CHARS = 60_000;
@@ -57,8 +58,6 @@ GRANT SELECT ON src_docs.docs, src_docs.changes TO agents_open;`;
 
 export interface Drive {
   modifiedSince(since: string, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean }>;
-  startPageToken(): Promise<string>;
-  changes(pageToken: string): Promise<{ changes: DriveChange[]; nextPageToken?: string; newStartPageToken?: string }>;
   readFile(id: string, maxChars?: number): Promise<{ text: string; truncated: boolean }>;
 }
 export type Summarise = (title: string, text: string) => Promise<string>;
@@ -77,57 +76,47 @@ function docRow(f: DriveFile) {
 const FOLDER = "application/vnd.google-apps.folder";
 
 /**
- * The cursor is the Changes feed's page token, saved only after the pass's rows are written. No token (first pass), or one Drive rejects as invalid or expired (400/404): re-baseline from the last BASELINE_DAYS days, logged.
- * Each pass also re-lists the last VISIBILITY_HOURS hours (see `list`). A removed change carries no file and is skipped: like before, only trashed files (kept as rows with trashed = true) are tombstones.
+ * The primary account's side of the one Drive Changes reader (drivefeed.ts, which owns the page token): `docsSink(...).sync(files, rebaseline)` writes the files a poll's changes carry (trashed ones kept as rows with
+ * trashed = true; a removed change carries no file and is skipped). The first pass, and the pass after Drive rejected the token (`rebaseline`), first lists the files modified in the last BASELINE_DAYS days (the reader takes the
+ * feed's token before calling, so nothing between is missed); a pass with no changes does nothing until the visibility window is due. Every RELIST_MINUTES it also re-lists the last VISIBILITY_HOURS hours (see `list`).
  */
-export async function syncDrive(store: SourceStore, drive: Drive, log?: Logger, now = Date.now()): Promise<number> {
-  await store.migrate(DDL);
-  const st = await store.scope("drive");
-  const baseline = !st.baselined;
-  let written = 0;
-  const write = async (f: DriveFile) => {
-    if (f.mimeType !== FOLDER && (await store.upsert(DOC, docRow(f), { baseline })) !== "same") written++;
-  };
-  /** Every file modified since `from`. Drive sets incompleteSearch routinely with corpora=allDrives, so it is logged as a possible loss, never a failure. */
-  const list = async (from: number) => {
-    let page: string | undefined;
-    do {
-      const r = await drive.modifiedSince(new Date(from).toISOString(), page);
-      if (r.incompleteSearch) log?.warn({ account: "primary" }, "src_docs drive: Drive said the files listing is incomplete; unchanged files it skipped may be missing");
-      for (const f of r.files) await write(f);
-      page = r.nextPageToken;
-    } while (page);
-  };
-  const rebaseline = async (): Promise<string> => {
-    const token = await drive.startPageToken();
-    await list(now - BASELINE_DAYS * DAY);
-    return token;
-  };
-  let token = st.cursor ?? (await rebaseline());
-  for (;;) {
-    let next: string | undefined;
-    try {
-      let page: string | undefined = token;
-      do {
-        const r = await drive.changes(page);
-        for (const c of r.changes) if (c.file) await write(c.file);
-        next = r.newStartPageToken;
-        page = r.nextPageToken;
-      } while (page);
-    } catch (err) {
-      if (st.cursor && token === st.cursor && /^Google API (400|404)\b/.test(String((err as Error)?.message ?? err))) {
-        log?.warn({ err: String(err).slice(0, 300) }, "src_docs drive: the changes page token was rejected, re-baselining");
-        token = await rebaseline();
-        st.cursor = null;
-        continue;
+export function docsSink(store: SourceStore, drive: Pick<Drive, "modifiedSince">, log?: Logger) {
+  let relisted = 0, baselined = false;
+  const sink = async (files: DriveFile[], rebaseline: boolean, now = Date.now()): Promise<number> => {
+    if (!files.length && !rebaseline && baselined && now - relisted < RELIST_MINUTES * 60_000) return 0;
+    return store.run("docs", "drive", async () => {
+      await store.migrate(DDL);
+      const st = await store.scope("drive");
+      const baseline = !st.baselined;
+      let written = 0;
+      const write = async (f: DriveFile) => {
+        if (f.mimeType !== FOLDER && (await store.upsert(DOC, docRow(f), { baseline })) !== "same") written++;
+      };
+      /** Every file modified since `from`. Drive sets incompleteSearch routinely with corpora=allDrives, so it is logged as a possible loss, never a failure. */
+      const list = async (from: number) => {
+        let page: string | undefined;
+        do {
+          const r = await drive.modifiedSince(new Date(from).toISOString(), page);
+          if (r.incompleteSearch) log?.warn({ account: "primary" }, "src_docs drive: Drive said the files listing is incomplete; unchanged files it skipped may be missing");
+          for (const f of r.files) await write(f);
+          page = r.nextPageToken;
+        } while (page);
+      };
+      if (baseline || rebaseline) await list(now - BASELINE_DAYS * DAY);
+      for (const f of files) await write(f);
+      // files.list lags behind Drive (a file can be listed hours late), and a late file predates the feed's token: re-list the visibility window; unchanged rows are no-ops.
+      if (now - relisted >= RELIST_MINUTES * 60_000) {
+        await list(now - VISIBILITY_HOURS * 3_600_000);
+        relisted = now;
       }
-      throw err;
-    }
-    // files.list lags behind Drive (a file can be listed hours late), and a late file predates the feed's token: re-list the visibility window each pass; unchanged rows are no-ops.
-    await list(now - VISIBILITY_HOURS * 3_600_000);
-    await store.saveScope("drive", next ?? token, true);
-    return written;
-  }
+      await store.saveScope("drive", null, true);
+      baselined = true;
+      return written;
+    });
+  };
+  /** The page token the warehouse's own sync (before this reader took over) saved: the reader starts from it once, so the changes since the last warehouse pass are not skipped. */
+  const cursor = async (): Promise<string | null> => (await store.migrate(DDL), (await store.scope("drive")).cursor);
+  return { sync: sink, cursor };
 }
 
 /** Errors no retry fixes: Drive says 403 (not a rate or quota limit), 404 or 410, or the file type can't be read. Anything else (5xx, timeouts, limits) is retried. */
@@ -223,8 +212,6 @@ export function startSync(store: SourceStore, drive: () => Drive | undefined, lo
     const d = drive();
     if (d) {
       try {
-        const rows = await store.run("docs", "drive", () => syncDrive(store, d, log));
-        log.info({ rows }, "src_docs drive sync done");
         if (summarise) { const model = await defaultModel(key); log.info({ summaries: await store.run("docs", "summaries", () => summariseDocs(store, d, summarise, model)) }, "src_docs summaries done"); }
       } catch (err) {
         log.warn({ err: String(err).slice(0, 300) }, "src_docs sync failed");

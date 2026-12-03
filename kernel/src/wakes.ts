@@ -274,6 +274,11 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     return Boolean(at && issue.updatedAt && ms(issue.updatedAt) < ms(at));
   };
   const taskFacts = (issue: Issue, source: "live" | "poll", actor: string) => inTx(db, "task_facts", () => { if (!stale(issue)) recordTaskFacts(issue, source, actor); });
+  /** One ID-only fact per update stamp Paperclip reports (a title or description edit makes no other fact): what task search follows to know a task changed. */
+  const touched = (issue: Issue, source: "live" | "poll", actor: string) => {
+    const at = ms(issue.updatedAt);
+    if (at) fact({ type: "task.updated", subject: `task:${issue.id}`, task: issue.id, version: iso(at), at: iso(at), actor, source });
+  };
   function recordTaskFacts(issue: Issue, source: "live" | "poll", actor: string) {
     const last = lastFacts(issue.id);
     const base = { subject: `task:${issue.id}`, task: issue.id, actor, source };
@@ -298,6 +303,7 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     const lastBlocked = last.get("task.blocked_changed")?.data.blocked_by;
     const wasBlocked = Array.isArray(lastBlocked) ? lastBlocked.map(String).sort().join(",") : "";
     if (blocked !== null && blocked !== wasBlocked) fact({ ...base, type: "task.blocked_changed", version: `${blocked}@${issue.updatedAt ?? changed}`, at: iso(changed), data: { blocked_by: blocked ? blocked.split(",") : [] } });
+    touched(issue, source, actor);
     mirror(issue, holder, blocked);
   }
   /** The mirror's row (see above), written with the facts (and alone for an old closed task with no facts: its title only). */
@@ -861,7 +867,7 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
           });
           return true;
         }
-        if (facts && !lastFacts(row.id).has("task.created")) { mirror(row); return true; }
+        if (facts && !lastFacts(row.id).has("task.created")) { inTx(db, "task_mirror", () => { touched(row, "poll", "unknown"); mirror(row); }); return true; }
         taskFacts(row, "poll", "unknown");
         // A closed task is before `blocked`: its blocker history must not outlive the period it was recorded for.
         q("UPDATE wake_tasks SET status = ?, blocked = NULL, blocked_names = NULL, blocked_deleted = NULL, blocked_exists = NULL WHERE task = ? AND status IS NOT ?").run(st, row.id, st);

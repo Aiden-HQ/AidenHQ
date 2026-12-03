@@ -13,11 +13,14 @@ export function settlePage(store: Store, events: Ev[], next: number, ctx: () => 
   return store.tx(() => {
     const c = ctx();
     let n = 0;
+    const replayed = new Map<string, number>();
     for (const ev of events) {
+      if (ev.replay) replayed.set(ev.replay, (replayed.get(ev.replay) ?? 0) + 1);
       if (ev.replay && store.processed(objectOf(ev))) continue;
       apply(store, ev, settle(ev, c), now);
       n++;
     }
+    for (const [run, seen] of replayed) store.set(`replayed:${run}`, String(Number(store.get(`replayed:${run}`) ?? 0) + seen));
     store.set("cursor", String(next));
     return n;
   });
@@ -54,4 +57,6 @@ export function lookback(kernel: Kernel, store: Store, days: number, now: number
   }
   return runs;
 }
-export const lookbackRuns = (store: Store): LookbackRun[] => JSON.parse(store.get("lookback") ?? "[]");
+/** A source's run is done once it handed its items to the log and Intake has read every one it posted (counted as settlePage commits each page): its items are then settled or queued. Until then it is still `running`. */
+export const lookbackRuns = (store: Store): LookbackRun[] =>
+  (JSON.parse(store.get("lookback") ?? "[]") as LookbackRun[]).map((r) => (r.state === "done" && Number(store.get(`replayed:${r.run}`) ?? 0) < (r.posted ?? 0) ? { ...r, state: "running" } : r));

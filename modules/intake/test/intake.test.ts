@@ -30,6 +30,8 @@ test("rules settle in order: owner, signals, module, builtin, judgment", () => {
   assert.deepEqual([label.action, label.target, label.source], ["route", "owner", "gmail:label:t9"]);
   assert.equal(settle(mail({ data: { automated: "list" } }), ctx(s)).action, "drop");
   assert.equal(settle(mail({ kind: "calendar_reply" }), ctx(s)).action, "leave");
+  s.putRule({ origin: "module", match: { connection: "google_workspace", kind: ["drive_file"] }, action: "leave", source: "module:google:0" }, T0);
+  assert.equal(settle(mail({ kind: "drive_file" }), ctx(s)).action, "leave");
   assert.equal(settle(mail(), ctx(s)).action, "judge");
   // A conversation whose task closed gets no second task from code: re-labelling it is judged.
   s.putMarker({ conv: "gmail:t8", task: "task-8" }, T0);
@@ -233,5 +235,8 @@ test("look-back settles replayed items through the same rules, once per object",
   assert.deepEqual(runs.map((r) => r.connection), ["google_workspace"]);
   await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(asked, [["/v1/events/reconcile", { connection: "google_workspace", since: new Date(T0 - 7 * 864e5).toISOString() }]]);
+  // The source says it posted 12 items: the run is done only once Intake has read all 12 (replayed items already settled count too).
+  assert.deepEqual(lookbackRuns(s).map((r) => [r.connection, r.state, r.posted, r.complete]), [["google_workspace", "running", 12, true]]);
+  settlePage(s, Array.from({ length: 12 }, (_, i) => replay(`n${i}`, "r9")), 20, () => ctx(s), T0);
   assert.deepEqual(lookbackRuns(s).map((r) => [r.connection, r.state, r.posted, r.complete]), [["google_workspace", "done", 12, true]]);
 });

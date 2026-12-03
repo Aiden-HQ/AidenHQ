@@ -12,7 +12,7 @@ import { buildServer, refreshRegistry, type Board, type Caller } from "./mcp.js"
 import { appsExecutor } from "./executor.js";
 import { serveExecutor } from "@aidenhq/sdk/executor";
 import { drainLoop, fileStore, flushEvents, kernelEvents } from "@aidenhq/sdk/event-send";
-import { createPlatform } from "./platform.js";
+import { createPlatform, type AppsEvent } from "./platform.js";
 import { kubeRuntime } from "./kube-runtime.js";
 import { kubeClient } from "./kube.js";
 import { resolveOwnImage } from "./self-image.js";
@@ -69,7 +69,7 @@ if (!hosted) log.info({ helperImage }, "helper containers run apps-mcp's own ima
 // (a refusal is logged). The module states no scope: every app is its own to publish.
 const dbPath = process.env.APPS_DB ?? "/data/apps-mcp.sqlite";
 const kernelLog = kernelEvents(kernelUrl, serviceKey, "apps");
-const eventOutbox = fileStore<{ connection: string; resource: string; id: string; kind: string; data: { sha: string } }>(join(dirname(dbPath), "event-outbox.json"));
+const eventOutbox = fileStore<AppsEvent>(join(dirname(dbPath), "event-outbox.json"));
 const eventDrain = drainLoop(() => flushEvents(eventOutbox, kernelLog.post, (r) => log.warn({ id: r.id, why: r.why.slice(0, 200) }, "the kernel's log refused an apps event; dropped")), { log: (m, f) => log.warn(f ?? {}, m) });
 
 const p = createPlatform(
@@ -86,7 +86,6 @@ const p = createPlatform(
     edgeDir: process.env.APPS_EDGE_DIR ?? "/edge",
     healthImage: helperImage,
     git: { appsData, gitDir: "/data/git", productDir: repoDir, instanceDir, orgs, ...(agentsOrg ? { agentsOrg } : {}), ops, ...(codehost ? { localRoot: codehost } : {}), ...(hosted ? { productRemote: true } : {}), sshCommand: "ssh -i /secrets/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts" },
-    webhookDir: process.env.APPS_WEBHOOK_DIR ?? "/run/secrets",
     buildLocalImage: kernelBuilder(kernelUrl, serviceKey),
     ...(kube ? { kube, buildContext: contextBuilder(kernelUrl, serviceKey) } : {}),
     gateFile: `${repoDir}/config/gate.json`,

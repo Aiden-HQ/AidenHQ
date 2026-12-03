@@ -128,7 +128,7 @@ function ownerNeed(answer: string): Need | undefined {
   const need = readNeed({ isError: true, structuredContent: { error: "needs_owner", need: n as Record<string, unknown> } });
   return need && { ...need, detail: typeof j!.error === "string" ? j!.error : need.detail };
 }
-const READ_KINDS = ["pr", "prs"];
+const READ_KINDS = ["pr", "prs", "feed_prs"];
 const int = (v: unknown, what: string) => {
   const n = Number(v);
   if (!Number.isSafeInteger(n) || n < 1) throw fail(400, `${what} must be a positive integer`);
@@ -153,7 +153,7 @@ function shape(op: string, b: Record<string, unknown>, paths: string[] = [], set
   if (op === "read") {
     const kind = String(b.kind ?? "");
     if (!READ_KINDS.includes(kind)) throw fail(400, `kind is one of ${READ_KINDS.join(", ")}`);
-    if (kind === "prs") return { kind };
+    if (kind === "prs" || kind === "feed_prs") return { kind };
     return { kind, number: int(b.number, "number") };
   }
   if (op === "comment") return { number: int(b.number, "number"), body: text(b.body, "body", 65_000), ...(b.id == null ? {} : { id: int(b.id, "id") }), ...(b.marker == null ? {} : { marker: text(b.marker, "marker", 100) }) };

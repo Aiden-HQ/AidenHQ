@@ -13,7 +13,6 @@ type Log = { warn: (o: object, m: string) => void };
  * inside their grace period. `now` is the clock (tests).
  */
 export async function healthTick(p: Platform, log: Log, now: () => number = Date.now): Promise<void> {
-  await p.notifyPending();
   for (const app of p.apps()) {
     const last = p.store.lastDeploy(app.name);
     try {

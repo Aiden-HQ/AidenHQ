@@ -134,7 +134,7 @@ export function createService(o: Options) {
   const remote = (slug: string) => { const url = (o.remoteUrl ?? ((s: string) => `https://github.com/${s}.git`))(slug); remotes.set(url, slug); return url; };
   // The change feed (feed.ts, started by main.ts): the train's product tip comes from its snapshot, and every branch this process
   // moves is announced through it at once.
-  let feed: Pick<Feed, "tip" | "moved" | "merged"> | undefined;
+  let feed: Pick<Feed, "tip" | "moved" | "merged" | "openPrs"> | undefined;
   mkdirSync(o.cacheDir, { recursive: true });
   // The only git config any command here reads: safe.directory for workspaces another uid owns, nothing that runs a program.
   const gitconfig = join(o.cacheDir, "gitconfig");
@@ -1877,7 +1877,7 @@ export function createService(o: Options) {
       if (!o.ops) throw fail(404, "no such operation");
       return o.ops(req, res, {
         access, cacheDir: o.cacheDir, feedWatched, cache: (s) => cache(s), git, fetchRemote: (s, name) => fetchRemote(slugOf(s.slug), name),
-        initBare, ours, app: o.app,
+        initBare, ours, app: o.app, openPrs: (slug) => feed?.openPrs(slug),
       });
     }
     const b = await body(req);
@@ -2132,7 +2132,7 @@ export function createService(o: Options) {
     startReleases: () => train?.start(),
     train, managedRepos: () => (access.connected() ? managedRepos() : Promise.resolve([] as string[])),
     /** The change feed this service's train reads its product tip from. */
-    useFeed: (f: Pick<Feed, "tip" | "moved" | "merged">) => { feed = f; },
+    useFeed: (f: Pick<Feed, "tip" | "moved" | "merged" | "openPrs">) => { feed = f; },
     /** Held writes run once GitHub is connected again: checked every 30 s. */
     startHeld: () => { const t = setInterval(() => void stepHeld(), 30_000); t.unref?.(); return () => clearInterval(t); },
     stepHeld,

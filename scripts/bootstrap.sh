@@ -69,10 +69,6 @@ placeholder modules/google/google_oauth.json "{}"   # the google module's own va
 placeholder slack_live_app_token ""             # xapp- Socket Mode token
 placeholder slack_live_bot_token ""             # xoxb- bot token, posts DMs to the paired owner
 placeholder telegram_notify_bot_token ""       # BotFather token; the owner's Telegram chat with Aiden, and a channel for notify
-placeholder apps_platform_app_incident_webhook_url ""     # the app-incident routine's webhook (paperclip-setup.ts writes it); empty = no wake
-placeholder apps_platform_app_incident_webhook_secret ""
-placeholder apps_platform_app_request_webhook_url ""     # the app-request routine's webhook (the board fires it); empty = no wake
-placeholder apps_platform_app_request_webhook_secret ""
 find "$AIDENHQ_SECRETS_DIR" -maxdepth 1 -type f -exec chmod 0600 {} + # files only: a folder without x (apps/, identity/) can no longer be opened
 for m in slack primer glean grafana clickhouse jira; do mkdir -p "$AIDENHQ_SECRETS_DIR/modules/$m" && chmod 0700 "$AIDENHQ_SECRETS_DIR/modules/$m"; done
 mkdir -p "$AIDENHQ_SECRETS_DIR/apps" && chmod 0700 "$AIDENHQ_SECRETS_DIR/apps"   # <app>.env files for apps-mcp

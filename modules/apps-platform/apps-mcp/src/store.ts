@@ -6,14 +6,14 @@ export interface Deploy {
 }
 /** A pull request's preview (previews.ts): its parent app, PR, host port, the head it runs and the PR comment it keeps. */
 export interface PreviewRow { name: string; app: string; pr: number; port: number; sha: string; status: string; at: number; comment_id: number | null; reason: string | null }
-export interface Incident { id: number; app: string; opened_at: number; closed_at: number | null; kind: string; detail: string; notified: number }
+export interface Incident { id: number; app: string; opened_at: number; closed_at: number | null; kind: string; detail: string }
 
 export function openStore(path: string) {
   const db = new Database(path);
   db.pragma("journal_mode = WAL");
   db.exec(`
     CREATE TABLE IF NOT EXISTS deploys (id INTEGER PRIMARY KEY AUTOINCREMENT, app TEXT, sha TEXT, images_json TEXT, by TEXT, at INTEGER, status TEXT, detail TEXT);
-    CREATE TABLE IF NOT EXISTS incidents (id INTEGER PRIMARY KEY AUTOINCREMENT, app TEXT, opened_at INTEGER, closed_at INTEGER, kind TEXT, detail TEXT, notified INTEGER DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS incidents (id INTEGER PRIMARY KEY AUTOINCREMENT, app TEXT, opened_at INTEGER, closed_at INTEGER, kind TEXT, detail TEXT);
     CREATE INDEX IF NOT EXISTS deploys_app ON deploys (app, id);
     CREATE TABLE IF NOT EXISTS running (app TEXT PRIMARY KEY, sha TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS withheld (app TEXT PRIMARY KEY, why TEXT NOT NULL, at INTEGER NOT NULL);
@@ -32,7 +32,6 @@ export function openStore(path: string) {
   const setWithheld = db.prepare(`INSERT INTO withheld (app, why, at) VALUES (?, ?, ?) ON CONFLICT (app) DO UPDATE SET why = excluded.why, at = excluded.at`);
   const getWithheld = db.prepare(`SELECT why FROM withheld WHERE app = ?`);
   const clearWithheld = db.prepare(`DELETE FROM withheld WHERE app = ? RETURNING why`);
-  if (!(db.prepare(`PRAGMA table_info(incidents)`).all() as { name: string }[]).some((c) => c.name === "notified")) db.exec(`ALTER TABLE incidents ADD COLUMN notified INTEGER DEFAULT 1`);
   if (!(db.prepare(`PRAGMA table_info(deploys)`).all() as { name: string }[]).some((c) => c.name === "disqualified")) db.exec(`ALTER TABLE deploys ADD COLUMN disqualified INTEGER`);
   const addDeploy = db.prepare(`INSERT INTO deploys (app, sha, images_json, by, at, status, detail) VALUES (@app, @sha, @images_json, @by, @at, @status, @detail)`);
   const lastDeploy = db.prepare(`SELECT * FROM deploys WHERE app = ? ORDER BY id DESC LIMIT 1`);
@@ -43,9 +42,7 @@ export function openStore(path: string) {
   const disqualify = db.prepare(`UPDATE deploys SET disqualified = 1, detail = ltrim(detail || '; ' || ?, '; ') WHERE id = ?`);
   const deploysOf = db.prepare(`SELECT * FROM deploys WHERE app = ? AND sha = ? ORDER BY id DESC`);
   const openInc = db.prepare(`SELECT * FROM incidents WHERE app = ? AND closed_at IS NULL ORDER BY id DESC LIMIT 1`);
-  const addInc = db.prepare(`INSERT INTO incidents (app, opened_at, kind, detail, notified) VALUES (?, ?, ?, ?, 0)`);
-  const pending = db.prepare(`SELECT * FROM incidents WHERE closed_at IS NULL AND notified = 0`);
-  const markNotified = db.prepare(`UPDATE incidents SET notified = 1 WHERE id = ?`);
+  const addInc = db.prepare(`INSERT INTO incidents (app, opened_at, kind, detail) VALUES (?, ?, ?, ?)`);
   const closeInc = db.prepare(`UPDATE incidents SET closed_at = ? WHERE app = ? AND closed_at IS NULL AND (? IS NULL OR kind IN (SELECT value FROM json_each(?)))`);
   return {
     /** The new deploy row's id. */
@@ -106,9 +103,6 @@ export function openStore(path: string) {
     dropPreview: (name: string) => void dropPreview.run(name),
     openIncident: (app: string) => openInc.get(app) as Incident | undefined,
     addIncident: (app: string, kind: string, detail: string, at = Date.now()) => addInc.run(app, at, kind, detail).lastInsertRowid as number,
-    /** Open incidents whose webhook hasn't gone through yet. */
-    unnotified: () => pending.all() as Incident[],
-    markNotified: (id: number) => void markNotified.run(id),
     /** Closes the app's open incident (of the given kinds only, when set). */
     closeIncident: (app: string, kinds?: string[], at = Date.now()) => closeInc.run(at, app, kinds ? 1 : null, JSON.stringify(kinds ?? [])).changes > 0,
   };

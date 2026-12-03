@@ -31,7 +31,7 @@ export function parseAddresses(json: string | undefined): Address[] {
 // ------------------------------------------------------------------------------------------------ durable state
 
 type Send = { at: number; account: string; token: string; state: "pending" | "sent"; message_id?: string; thread_id?: string };
-type Data = { cursors: Record<string, number>; history: Record<string, { id: string; at: number }>; starts: Record<string, number>; seen: Record<string, number>; sends: Record<string, Send> };
+type Data = { cursors: Record<string, number>; history: Record<string, { id: string; at: number }>; starts: Record<string, number>; seen: Record<string, number>; sends: Record<string, Send>; drive?: Record<string, string> };
 const SEEN_KEEP_MS = 14 * 86_400_000, SENDS_KEEP_MS = 30 * 86_400_000;
 
 /** The mail feed's checkpoint per account (its Gmail History id and when it was saved), when each agent address was first covered, the
@@ -63,6 +63,9 @@ export class ReachState {
   /** An account's saved Gmail History id and when it was saved. */
   history(account: string): { id: string; at: number } | undefined { return this.d.history[account]; }
   setHistory(account: string, id: string, at: number) { this.d.history[account] = { id, at }; this.save(); }
+  /** An account's Drive Changes page token (drivefeed.ts). */
+  driveToken(account: string): string | undefined { return this.d.drive?.[account]; }
+  setDriveToken(account: string, token: string) { (this.d.drive ??= {})[account] = token; this.save(); }
   /** When an address was first covered: mail from before it is never handed to the agent. */
   start(address: string): number | undefined { return this.d.starts[address]; }
   setStart(address: string, ms: number) { this.d.starts[address] = ms; this.save(); }

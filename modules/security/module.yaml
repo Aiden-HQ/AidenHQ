@@ -1,9 +1,10 @@
 name: security
 description: "Security Watch (CVE scans of everything we run, verified with the web, fix tasks) and the Red Teamer (attacks our own apps and agents, reports with a proof of concept, never patches)."
 roles:
+  # kernel.events: the scanner posts `security.scan_done` after a pass that wrote anything (scanner/src/wake.ts).
   # kernel.app-tester: the Red Teamer's app_page_canary signs in as the test user. kernel.security-fixes: Security Watch's work
   # pushes and opens PRs only where the owner allows security PRs (kernel/src/security-prs.ts).
-  requests: [ kernel.app-tester, kernel.security-fixes ]
+  requests: [ kernel.events, kernel.app-tester, kernel.security-fixes ]
   declares:
     - { id: security-verdict, description: "finding_verdict: apps-mcp records a verdict on a src_security finding." }
 requires:
@@ -26,6 +27,16 @@ settings:
     title: App Auditor address
     default: ""
     type: url
+# One read tool, there to declare the scan_done events Security Watch's routine reads; the findings are src_security's.
+connections:
+  security:
+    setup: "Built in: nothing to connect."
+    url: http://security-scanner:8106/mcp
+    auth: security_service_key
+    tools:
+      read: [ scan_status ]
+      write: []
+    events: { resource: "scan", kinds: [ security.scan_done ], filter: [ kind ], reads: [ scan_status ] }
 agents:
   security-watch:
     name: Vik
@@ -51,8 +62,10 @@ agents:
     connections:
       # src_security (findings) through the warehouse tools; web reads (web search is on for every agent).
       apps: [ app_list, app_status, app_view, web_view, warehouse_query, source_new, source_ack, finding_verdict ]
+      # scan_status: the scanner's last pass; granted so the routine can subscribe to its scan_done events.
+      security: [ scan_status ]
       owner_channel: [ notify ]
-      paperclip_tasks: [ task_current, task_get, task_comments, task_search, task_list, task_create, task_comment, task_block, task_cancel, task_finish, fleet_catalog ]
+      paperclip_tasks: [ routine_events, task_current, task_get, task_comments, task_search, task_list, task_create, task_comment, task_block, task_cancel, task_finish, fleet_catalog ]
       # Whether a maintained repo takes security fix PRs (its entry's security_prs), read before filing a fix task there.
       maintainer?: [ maintainer_config ]
     # Its fix tasks go to the Fleet Steward, which routes them to the owner's chosen engineer (`?`: only when it is installed).
@@ -88,9 +101,9 @@ routines:
       Today is {{date}}. The scanner finished a pass (or this is the daily check). Follow "Each run" in your handbook:
       triage the new src_security rows since your cursor, verify each new high or critical finding, file fix tasks
       (deduplicated by finding), tell the owner only what is theirs — a clean triage sends nothing and logs its posture for the Fleet Ops digest — then close this task with counts.
-    concurrency: coalesce_if_active
-    webhook: true # fired by security-scanner after a pass that wrote anything
-    webhook_base: http://paperclip:3100 # the scanner calls it from inside the compose network
+    concurrency: skip_if_active
+    wake: live # security-scanner's scan_done event, after a pass that wrote anything
+    event: { connection: security, resource: "*", kind: security.scan_done }
     schedules:
       - { schedule: "0 10 * * *", timezone: "${settings.timezone}", label: "daily" }
   security-weekly:
@@ -137,7 +150,7 @@ services:
       build: ./scanner
       tmp: 64m
       egress: true # grype's vulnerability database, Cloudflare's Zero Wire feed, App Auditor
-      links: [ paperclip ] # Paperclip's webhook
+      port: 8106 # the security connection's MCP (scanner/src/mcp.ts)
       data:
         - sbom:/sbom:ro # written by the host timer
         - cache:/cache
@@ -146,9 +159,9 @@ services:
         SBOM_DIR: /sbom
         GRYPE_DB_CACHE_DIR: /cache/grype-db
         TMPDIR: /cache/tmp
-        # The security agent's (`security-watch`) routine's signed webhook (read at fire time; setup writes the files).
-        SCAN_WEBHOOK_URL_FILE: ${secrets.security_security_scan_webhook_url}
-        SCAN_WEBHOOK_SECRET_FILE: ${secrets.security_security_scan_webhook_secret}
+        # The scan_done event (wake.ts): the kernel's log, with the connection's service key.
+        AIDENHQ_KERNEL_URL: http://10.231.0.1:3130
+        SECURITY_SERVICE_KEY_FILE: ${secrets.security_service_key}
         # App Auditor (optional): vibe audits of app repos, off while the token files are empty.
         AUDITOR_URL: "${settings.app_auditor_url}"
         AGENTS_ORG: "${settings.agents_org}"
@@ -156,11 +169,10 @@ services:
         AUDITOR_CF_SECRET_FILE: ${secrets.app_auditor_cf_client_secret}
         # The instance's apps (agent-built, in the agents org); module apps such as the warehouse are product code.
         APPS_REGISTRY_FILES: /registry/apps.yaml
-# Webhook files setup writes after compose is up (created empty first so compose starts), and App Auditor's Cloudflare
-# Access service token (from AppSec; empty = the App Auditor pass is off).
+# App Auditor's Cloudflare Access service token (from AppSec; empty = the App Auditor pass is off).
+generated_secrets:
+  - security_service_key
 optional_secrets:
-  - security_security_scan_webhook_url
-  - security_security_scan_webhook_secret
   - app_auditor_cf_client_id
   - app_auditor_cf_client_secret
 data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)

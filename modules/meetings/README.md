@@ -17,11 +17,11 @@ The `ops_mcp` connection. Nora holds the scan's tools and the `kernel.ops-key` r
 Researcher keeps the reads, `meeting_note_correct` and the voice-note tools.
 
 - Read: `obsidian_search`, `obsidian_read`, `obsidian_read_document_map`, `voice_note_read`, `knowledge_list`,
-  `knowledge_index`, `knowledge_search`, `knowledge_read`, `source_read`, `sync_cursor_get`.
+  `knowledge_index`, `knowledge_search`, `knowledge_read`, `source_read`.
 - Write: `transcripts_scan`, `meeting_match`, `meeting_resolve`, `meeting_publish`, `meeting_note_correct`,
-  `source_register_drive_document`, `source_mark_failed`, `sync_cursor_set`, `voice_note_add`.
+  `source_register_drive_document`, `source_mark_failed`, `voice_note_add`.
 
 ## New installs
 
-In the default bundle. The `meeting-scan` routine (every 15 minutes, weekdays 08:00 to 20:00, or by webhook) and the
+In the default bundle. The `meeting-scan` routine (every 15 minutes, weekdays 08:00 to 20:00, or by webhook, for local transcripts), the `meeting-drive` routine (live: it runs as Drive reports a new or changed Meet transcript or Gemini notes document, on any connected Google account) and the
 `meeting-actions` routine (every 30 minutes, 08:00 to 20:00) wait until Google is connected (`needs`).

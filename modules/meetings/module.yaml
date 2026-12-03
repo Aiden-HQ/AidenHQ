@@ -38,12 +38,12 @@ agents:
     web_search: disabled # reads untrusted transcripts, like Intake: no web out
     connections:
       # The meeting scan (skill meeting-notes): ops-mcp makes every vault write decision; its runs are webhook routines (tier0).
-      ops_mcp: [ obsidian_search, obsidian_read, obsidian_read_document_map, transcripts_scan, source_read, source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, source_mark_failed, sync_cursor_get, sync_cursor_set ]
-      google_workspace: [ calendar_list_events, calendar_get_event, drive_read_file, drive_list_meeting_documents ]
+      ops_mcp: [ obsidian_search, obsidian_read, obsidian_read_document_map, transcripts_scan, source_read, source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, source_mark_failed ]
+      google_workspace: [ calendar_list_events, calendar_get_event, drive_read_file ]
       # app_view: every crew agent; no web_view (web_search off). source_new/ack: published meetings (skill meeting-actions).
       apps: [ app_view, source_new, source_ack ]
       owner_channel: [ notify ]
-      paperclip_tasks: [ task_current, task_get, task_comments, task_search, task_list, task_create, task_comment, task_finish, task_cancel, task_schedule ]
+      paperclip_tasks: [ routine_events, task_current, task_get, task_comments, task_search, task_list, task_create, task_comment, task_finish, task_cancel, task_schedule ]
     # ops-key: ops-mcp acts as it in Paperclip.
     roles: [ kernel.ops-key ]
 routines:
@@ -52,15 +52,29 @@ routines:
     agent: meetings
     description: |
       Meeting artifacts may have changed. Follow your meeting-notes skill: scan with ops-mcp,
-      match new sources against the calendar, publish matched meetings, check Drive
-      meeting documents if the Drive tool is available, then close this task with a
-      short count summary.
+      match new sources against the calendar, publish matched meetings, then close this task
+      with a short count summary.
     concurrency: coalesce_if_active
     webhook: true # fired by the transcript watcher
     # Meetings match transcripts against the calendar: nothing to do until Google is connected.
     needs: [ google_workspace ]
     schedules:
-      # Backstop for missed file events, review decisions and Drive documents.
+      # Backstop for missed file events and review decisions.
+      - { schedule: "*/15 8-20 * * 1-5", timezone: "${settings.timezone}", label: "work hours" }
+  # Google Meet documents, live from the Drive Changes feed (an event routine takes no webhook, so the transcript watcher's stays on meeting-scan).
+  # `contains` and the Docs type are the filter drive_list_meeting_documents applies (google-workspace-mcp main.ts, workspace.ts).
+  meeting-drive:
+    title: Meeting notes from Google Meet documents
+    agent: meetings
+    description: |
+      Runs as soon as a Google Meet transcript or Gemini notes document is created or changed in the Drive of any connected Google account:
+      matches it to the calendar, publishes the meeting note and files the owner's action items. Follow your meeting-notes skill: scan with ops-mcp,
+      read, register and publish the documents your events name (its Drive step), then close this task with a short count summary.
+    event: { connection: google_workspace, resource: "*", kind: drive_file, contains: [ Transcript, "Notes by Gemini" ], data: { mime_type: application/vnd.google-apps.document } }
+    wake: live
+    needs: [ google_workspace ]
+    schedules:
+      # An unacked page (a Drive read that kept failing) is delivered again on the next tick, until the log's 72 hours end.
       - { schedule: "*/15 8-20 * * 1-5", timezone: "${settings.timezone}", label: "work hours" }
   meeting-actions:
     title: Meeting action items
@@ -79,8 +93,8 @@ connections:
     url: http://ops-mcp:8080/mcp
     auth: ops_service_key
     tools:
-      read: [ source_read, sync_cursor_get, obsidian_search, obsidian_read, obsidian_read_document_map, voice_note_read, knowledge_list, knowledge_index, knowledge_search, knowledge_read ]
-      write: [ transcripts_scan, source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed, sync_cursor_set, voice_note_add ]
+      read: [ source_read, obsidian_search, obsidian_read, obsidian_read_document_map, voice_note_read, knowledge_list, knowledge_index, knowledge_search, knowledge_read ]
+      write: [ transcripts_scan, source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed, voice_note_add ]
 labels:
   - { name: meeting-action, color: "#2563eb" }
 secrets:

@@ -1,7 +1,7 @@
 // Shared wiring: registry, engine, health probe, status rows, incident webhook.
 import type { LocalAppBuild } from "./local-build.js";
-import { createHmac, randomBytes } from "node:crypto";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { dropPreviewDatabase, provisionDatabase, WAREHOUSE } from "./database.js";
@@ -37,6 +37,8 @@ function writeAtomic(file: string, text: string): void {
   renameSync(`${file}.tmp`, file);
 }
 
+export type AppsEvent = { connection: "apps"; kind: "app.deployed" | "app.incident"; resource: string; id: string; data: Record<string, string> };
+
 export interface PlatformConfig {
   /** A local module's app service image, built in a build box by the kernel (local-build.ts kernelBuilder). */
   buildLocalImage?: (b: LocalAppBuild) => Promise<string>;
@@ -55,29 +57,18 @@ export interface PlatformConfig {
   edgeDir: string; // the apps node's serve config dir (tailnet.ts)
   healthImage: string; // apps-mcp's own image (self-image.ts): helper containers run in it
   git: GitEnv;
-  webhookDir?: string; // holds apps_platform_app_incident_webhook_url and _secret
   gateFile?: string; // the gate's compiled config (config/gate.json): its `previews` turns on shared apps' previews
   appsNodeFile?: string; // config/apps-node (compile): `tailnet` when the apps' tailnet node is the instance's door (tailnet.ts tailnetNode)
   previewsFile?: string; // which shared apps' previews run, for the gate (scripts/edge.ts PREVIEWS_FILE)
   doorsFile?: string; // which apps the gate's doors serve, on which loopback port (doors.ts), beside the previews file
   /** Tells the owner one thing needs them (a `decision` notice, de-duplicated by `key`): the kernel's /v1/notify. */
   notify?: (text: string, key: string) => Promise<void>;
-  /** One source event on the apps connection, handed to the durable outbox that posts it to the kernel's log: `app.deployed` after a healthy deploy. */
-  event?: (e: { connection: "apps"; kind: "app.deployed"; resource: string; id: string; data: { sha: string } }) => Promise<void>;
+  /** One source event on the apps connection, handed to the durable outbox that posts it to the kernel's log: `app.deployed` after a healthy deploy, `app.incident` when one opens. */
+  event?: (e: AppsEvent) => Promise<void>;
   /** The apps node's `tailscale status --json` (tests stub it). */
   nodeStatus?: () => Promise<{ BackendState?: string; AuthURL?: string }>;
   tlsCheck?: TlsCheck; // a public door's certificate check (doors.ts); tests stub it
 }
-
-/**
- * Whether an incident webhook reached the DevOps Engineer: only a routine run with a task (made, or coalesced into an open one).
- * Paperclip answers 202 even when it made none (a failed run, e.g. "Agent is not invokable in its current state"; an ignored
- * delivery) and 409 while the routine is paused; each is fired again on the next tick until a task carries it.
- */
-export const fireReached = (status: number, run: unknown): boolean => {
-  const r = run as { status?: string; linkedIssueId?: string | null } | undefined;
-  return status === 202 && !!r?.linkedIssueId && r.status !== "failed";
-};
 
 export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: string) => void; info: (o: object, m: string) => void }) {
   const sign = agentSigner(cfg.identityKeyFile);
@@ -351,36 +342,12 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     return apps().map((a) => ({ name: a.name, description: a.description, owner: a.owner, repo: a.repo, url: url(a), access: a.access, stateful: a.stateful, sources: a.sources, connects: a.connects, status: cached(a).state }));
   }
 
-  /**
-   * Wakes the DevOps Engineer: signed like slack-live's triage webhook. No webhook configured here (no secrets folder, or the
-   * routine's files aren't mounted): nothing to send, done. Configured but still empty (compose mounts them empty and setup
-   * fills them after the apply): kept pending, tried next tick.
-   */
-  async function fire(app: string, kind: string, detail: string): Promise<boolean> {
-    const files = ["apps_platform_app_incident_webhook_url", "apps_platform_app_incident_webhook_secret"].map((f) => (cfg.webhookDir ? `${cfg.webhookDir}/${f}` : ""));
-    if (files.some((f) => !f || !existsSync(f))) return true;
-    const [webhook, secret] = files.map((f) => readFileSync(f, "utf8").trim());
-    if (!webhook || !secret) return false;
-    const ts = String(Math.floor(Date.now() / 1000));
-    const body = JSON.stringify({ app, kind, detail: detail.slice(0, 200) });
-    const sig = createHmac("sha256", secret).update(`${ts}.${body}`).digest("hex");
-    const res = await fetch(webhook, { method: "POST", headers: { "content-type": "application/json", "x-paperclip-timestamp": ts, "x-paperclip-signature": `sha256=${sig}` }, body, signal: AbortSignal.timeout(15_000) }).catch((err) => log.warn({ err: String(err) }, "incident webhook failed"));
-    const run = res?.status === 202 ? await res.json().catch(() => undefined) : undefined;
-    const ok = !!res && fireReached(res.status, run);
-    if (res && !ok) log.warn({ status: res.status, run: (run as { failureReason?: string } | undefined)?.failureReason }, "incident webhook failed");
-    return ok;
-  }
-
-  /** Re-fires the webhook of open incidents it hasn't reached yet (each tick, until it succeeds). */
-  async function notifyPending(): Promise<void> {
-    for (const i of store.unnotified()) if (await fire(i.app, i.kind, i.detail)) store.markNotified(i.id);
-  }
-
-  /** Opens an incident unless one is already open (coalesced), and wakes the maintainer. */
+  /** Opens an incident unless one is already open (coalesced), and tells the maintainer's routine through the event log (ids only: it reads the detail with app_list). */
   async function raise(app: string, kind: string, detail: string): Promise<void> {
     if (store.openIncident(app)) return;
     const id = store.addIncident(app, kind, detail.slice(0, 200));
-    if (await fire(app, kind, detail)) store.markNotified(id);
+    await (cfg.event?.({ connection: "apps", kind: "app.incident", resource: app, id: `incident:${id}`, data: { incident: kind } }) ?? Promise.resolve())
+      .catch((err) => log.warn({ app, err: String(err) }, "app.incident event not sent"));
   }
 
   // The commit a deploy card names, and what deploying it changes from the running commit.
@@ -654,6 +621,6 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     }
     return renderWith(network, script, input, timeout, before);
   };
-  return { provisionSources, previewUrl, previewOff, gateTestUser, dropPreviewDb, healthFailure, appAnswered, noAutoRollback, sign, checkNow, qualityOf, qualityFor, syncEdge, node, nodeState: () => ({ up: nodeUp, ...(nodeLogin ? { login_url: nodeLogin } : {}) }), warehouse, render, canaryRun, lookup, auditView, auditApi, viewTarget, targetApi, sendApi, runPlan, store, engine, probe, apps, find, status, cached, refresh, errors, listing, raise, notifyPending, cfg, commit };
+  return { provisionSources, previewUrl, previewOff, gateTestUser, dropPreviewDb, healthFailure, appAnswered, noAutoRollback, sign, checkNow, qualityOf, qualityFor, syncEdge, node, nodeState: () => ({ up: nodeUp, ...(nodeLogin ? { login_url: nodeLogin } : {}) }), warehouse, render, canaryRun, lookup, auditView, auditApi, viewTarget, targetApi, sendApi, runPlan, store, engine, probe, apps, find, status, cached, refresh, errors, listing, raise, cfg, commit };
 }
 export type Platform = ReturnType<typeof createPlatform>;

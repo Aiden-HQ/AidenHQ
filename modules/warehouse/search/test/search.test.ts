@@ -8,7 +8,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { PER_SIDE, createSearch, embeddingsReady, gatewayModels, type Issue, type Models } from "../src/search.ts";
 
-async function setup({ issues, failEmbed = () => false, listFails = () => false, hang = () => false, recent = () => [], summarize, slowEmbed, reconcileTimeoutMs, embeddings = { on: true }, record }: { record?: (p: { rows: number; error: string | null }) => Promise<void>; embeddings?: { on: boolean }; issues: Map<string, Issue>; failEmbed?: (texts: string[]) => boolean; listFails?: (offset: number) => boolean; hang?: () => boolean; reconcileTimeoutMs?: number; recent?: () => Issue[]; summarize?: () => Models["summarize"]; slowEmbed?: () => Promise<void> }) {
+async function setup({ issues, failEmbed = () => false, listFails = () => false, hang = () => false, facts = async () => ({ facts: [], tail: 0 }), summarize, slowEmbed, reconcileTimeoutMs, embeddings = { on: true }, record }: { record?: (p: { rows: number; error: string | null }) => Promise<void>; embeddings?: { on: boolean }; issues: Map<string, Issue>; failEmbed?: (texts: string[]) => boolean; listFails?: (offset: number) => boolean; hang?: () => boolean; reconcileTimeoutMs?: number; facts?: Parameters<typeof createSearch>[0]["facts"]; summarize?: () => Models["summarize"]; slowEmbed?: () => Promise<void> }) {
   const pg = new PGlite({ extensions: { vector } });
   await pg.exec("CREATE EXTENSION vector; CREATE SCHEMA src_meta; CREATE SEQUENCE src_meta.seq; CREATE SCHEMA src_tasks;");
   const db = new DatabaseSync(":memory:");
@@ -21,13 +21,12 @@ async function setup({ issues, failEmbed = () => false, listFails = () => false,
     embed: async (texts) => { embeds.push(texts); await slowEmbed?.(); if (failEmbed(texts)) throw new Error("upstream down"); return texts.map(axis); },
   };
   const search = createSearch({
-    db, facts: async () => ({ facts: [], tail: 0 }), sql: () => pg as never, migrate: (ddl) => pg.exec(ddl).then(() => undefined), embeddings: () => embeddings.on, record, models: () => ({ ...models, ...(summarize?.() ? { summarize: summarize() } : {}) }), now: () => t, reconcileTimeoutMs,
+    db, facts, sql: () => pg as never, migrate: (ddl) => pg.exec(ddl).then(() => undefined), embeddings: () => embeddings.on, record, models: () => ({ ...models, ...(summarize?.() ? { summarize: summarize() } : {}) }), now: () => t, reconcileTimeoutMs,
     cp: {
       company: async () => "co-1",
       issue: async (id) => issues.get(id) ?? null,
       comments: async () => [],
       list: async (_c, offset, limit) => { if (hang()) return new Promise<Issue[]>(() => {}); if (listFails(offset)) throw new Error("control plane 502"); return [...issues.values()].slice(offset, offset + limit); },
-      recent: async () => recent(),
     },
     local: async () => ({ prs: [], paths: [], final: "" }), agentName: async () => null, projectName: async () => null,
   });
@@ -253,14 +252,17 @@ test("an older closed hit carries its crew: the agents on its subtasks", async (
   assert.deepEqual(r.done.map((h) => [h.id, h.crew]), [["t-70", ["a-2"]]]);
 });
 
-test("an edit that makes no fact is found among the recently updated tasks and rebuilt", async () => {
+test("a task.updated fact (a title edit) marks the task and it is rebuilt", async () => {
   const issues = new Map([["t-80", issue("t-80", "Old title")]]);
-  const { pg, search, drain, advance } = await setup({ issues, recent: () => [...issues.values()] });
+  const log: { seq: number; type: string; task: string | null }[] = [];
+  const { pg, search, drain, advance } = await setup({ issues, facts: async (since) => ({ facts: log.filter((f) => f.seq > (since ?? 0)), tail: log.at(-1)?.seq ?? 0 }) });
   search.mark("t-80");
   await drain();
+  await search.tick(); // the fact cursor starts at the tail
   issues.set("t-80", issue("t-80", "New title", { updatedAt: "2026-11-23T11:00:00Z" }));
+  log.push({ seq: 1, type: "task.updated", task: "t-80" });
+  await search.tick(); // follows the fact: marked, due after the quiet window
   advance(20_000);
-  await search.tick(); // the poll marks it
   await drain();
   assert.equal((await pg.query<{ title: string }>("SELECT title FROM src_tasks.task_search WHERE task_id = 't-80'")).rows[0]!.title, "New title");
 });

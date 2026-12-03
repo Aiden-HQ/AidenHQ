@@ -19,13 +19,13 @@ The `apps` connection (apps-mcp). Which agents get which tools is set on each ag
 - Write (kernel records the kernel executes): `app_deploy`, `app_restart`, `app_rollback`, `app_create`,
   `app_run_request`, `app_api`, `source_ack`, `person_identity_decide`, `finding_verdict`, `app_request_reply`,
   `app_role_set`. Destructive: `app_remove`.
-- The `app-maintainer` agent carries a rubric on its deliverables and runs on app incidents and in-app requests (two webhook routines fired by
-  apps-mcp and the kernel).
+- The `app-maintainer` agent carries a rubric on its deliverables and runs on app incidents and in-app requests (two event routines on the apps connection:
+  `app.incident` from apps-mcp, `app.request` from the kernel; each wakes it live and it acks what it read).
 
 Setting `app_login`: `access` (Cloudflare Access on every gate host), `password` (the gate signs people in with their
 AidenHQ account) or `header-jwt` (a front door's signed identity header).
 
 ## New installs
 
-In the default bundle. No apps exist yet. The incident and request routines are webhooks: nothing fires until an app exists.
-Until then apps-mcp's `/healthz` says `state: "empty"`, so routines that need apps (`needs: [apps]`) wait.
+In the default bundle. No apps exist yet. Nothing fires until an app exists. Until then apps-mcp's `/healthz` says
+`state: "empty"`, so routines that need apps (`needs: [apps]`) wait.

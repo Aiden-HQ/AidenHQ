@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, readdirSync, existsSync, copyFileSync, statSync, chmodSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, readdirSync, existsSync, copyFileSync, statSync, chmodSync, rmSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,6 +49,19 @@ test("the role template compiles as a local agent: its designed grants, its rout
   assert.equal(r.paperclip.routines["review-chaser-sweep"].agent, "review-chaser");
   assert.equal(r.paperclip.routines["review-chaser-sweep"].schedules[0].timezone, "Europe/London");
   assert.equal(r.catalog.find((m) => m.name === "review-chaser").enabled, true);
+});
+
+test("the triage and digest templates compile as event routines on a schedule, reading the log", () => {
+  for (const [name, conns] of [["triage-bot", ["slack"]], ["digest-writer", ["slack", "github"]]]) {
+    const dir = mkdtempSync(join(tmpdir(), "inst-"));
+    writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: [...BUNDLE, ...conns], settings: owner }));
+    cpSync(join(product, "modules/agent-builder/templates", name), join(dir, "modules", name), { recursive: true });
+    const r = compile(product, dir);
+    const routine = Object.values(r.paperclip.routines).find((x) => x.agent === name);
+    assert.ok(routine.event, `${name}'s routine reads the event log`);
+    assert.ok(routine.schedules.length && !routine.live, `${name}'s routine reads on its schedule`);
+    assert.match(routine.description, /routine_events/);
+  }
 });
 
 test("a local module has the official schema: only the control plane is the product's own", () => {
@@ -121,7 +134,7 @@ test("local agents are validated like module agents, and can't take a module age
   // A local routine may have a webhook: its secrets are named from its module and routine, never chosen by it.
   const hook = compile(product, withAgents({ x: { routines: { s: { title: "S", agent: "x", description: "Go, then close this task.", webhook: true } } } })).paperclip.routines.s;
   assert.equal(hook.webhook_secrets, "x_s_webhook");
-  assert.throws(() => compile(product, withAgents({ x: { routines: { s: { title: "S", agent: "x", description: "Go.", webhook: true, secrets_prefix: "apps_platform_app_incident_webhook" } } } })), /secrets_prefix is gone/);
+  assert.throws(() => compile(product, withAgents({ x: { routines: { s: { title: "S", agent: "x", description: "Go.", webhook: true, secrets_prefix: "meetings_meeting_scan_webhook" } } } })), /secrets_prefix is gone/);
 });
 
 test("event routines compile and the lints hold", () => {
@@ -272,9 +285,20 @@ test("the in-box `aidenhq task|tasks` reads are the tasks module's default grant
 
 test("a webhook's secrets are named from its module and routine, and owned by that module", async () => {
   const { webhookSecrets } = await import("../modules.ts");
-  assert.equal(webhookSecrets("apps-platform", "app-incident"), "apps_platform_app_incident_webhook");
-  const r = compile(product, withAgents({}, ["apps-platform", "meetings", "security"])).paperclip.routines;
-  assert.deepEqual(["app-incident", "app-request", "meeting-scan", "security-scan"].map((k) => r[k]?.webhook_secrets), ["apps_platform_app_incident_webhook", "apps_platform_app_request_webhook", "meetings_meeting_scan_webhook", "security_security_scan_webhook"]);
+  assert.equal(webhookSecrets("meetings", "meeting-scan"), "meetings_meeting_scan_webhook");
+  const r = compile(product, withAgents({}, ["meetings"])).paperclip.routines;
+  assert.equal(r["meeting-scan"]?.webhook_secrets, "meetings_meeting_scan_webhook");
+});
+
+test("app incidents, app requests and security scans wake their agent through the event log, never a webhook", () => {
+  const { routines, agents } = compile(product, withAgents({}, ["apps-platform", "security"])).paperclip;
+  const want = { "app-incident": ["apps", "app.incident"], "app-request": ["apps", "app.request"], "security-scan": ["security", "security.scan_done"] };
+  for (const [key, [connection, kind]] of Object.entries(want)) {
+    const r = routines[key];
+    assert.deepEqual([r.event.connection, r.event.kind, r.concurrency, r.live, r.webhook, r.webhook_secrets], [connection, [kind], "skip_if_active", true, undefined, undefined], key);
+    assert.ok(agents[r.agent].enabled_tools.paperclip_tasks.includes("routine_events"), `${key}: its agent reads its events`);
+  }
+  assert.ok(routines["security-scan"].schedules?.length, "the daily check stays");
 });
 
 test("intake compiles one live judgment routine and no per-source triage routines; Aria reads calendar replies live and Intake leaves them to her", () => {
@@ -285,7 +309,7 @@ test("intake compiles one live judgment routine and no per-source triage routine
   assert.deepEqual([r.paperclip.routines["intake-judgment"].live, r.paperclip.routines["intake-judgment"].event.connection], [true, "intake"]);
   const aria = r.paperclip.routines["calendar-replies"];
   assert.deepEqual([aria.live, aria.event], [true, { connection: "google_workspace", resource: "*", kind: ["calendar_reply"] }]);
-  assert.deepEqual(r.points.intake.rules, [{ match: { connection: "google_workspace", kind: ["calendar_reply"] }, action: "leave", module: "aria" }]);
+  assert.deepEqual(r.points.intake.rules, [{ match: { connection: "google_workspace", kind: ["calendar_reply"] }, action: "leave", module: "aria" }, { match: { connection: "google_workspace", kind: ["drive_file"] }, action: "leave", module: "google" }]);
   // Intake's code clears the Gmail label with its own token: that one tool, through the kernel's proxy.
   assert.deepEqual(r.kernelModules.modules.intake.tools, { google_workspace: ["gmail_label"] });
 });

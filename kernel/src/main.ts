@@ -35,7 +35,7 @@ import { createOps, composeRuntime, offboardedAllows } from "./ops.ts";
 import { metricsHandler, opsEvent, opsFromFact, type MetricsSource } from "./ops-events.ts";
 import { composeRecreate, createModuleSecrets, secretFits, vaultStore, vaultWriter } from "./module-secrets.ts";
 import { doorSource, readGate } from "./accounts.ts";
-import { routineWake, webhookWake, type Manifest } from "../../modules/apps-platform/src/app-access.ts";
+import { routineWake, type Manifest } from "../../modules/apps-platform/src/app-access.ts";
 import { createSignin } from "./signin.ts";
 import { createAsserter, loadKey } from "./assert.ts";
 import { createAnswers } from "./answers.ts";
@@ -91,7 +91,7 @@ import { linksStayInside, untarCapped } from "./kube/files.ts";
 import { BUILDER_IMAGE, HOSTED_BUILDER } from "../../services/computer/builder.ts";
 import { createSharing, vaultValues } from "./module-share.ts";
 import { createMemory, fillMemory } from "./memory.ts";
-import { createEvents, routineRun, SWEEP_MS } from "./events.ts";
+import { createEvents, EventsError, routineRun, SWEEP_MS } from "./events.ts";
 import { openEventsDb } from "./events-db.ts";
 import { createSummon, httpCall } from "./summon.ts";
 import { signer } from "./signature.ts";
@@ -1095,7 +1095,18 @@ const accounts = await import("./accounts.ts").then((a) => a.openAccounts({
   ownerName: () => modulesFile().owner?.name,
   loginMode: () => (modulesFile().login ? "oidc" : "accounts"),
   notify: toOwner("done"), manifest,
-  wake: webhookWake(path.join(env("AIDENHQ_SECRETS_DIR", ""), "apps_platform_app_request_webhook_url"), path.join(env("AIDENHQ_SECRETS_DIR", ""), "apps_platform_app_request_webhook_secret"), accountLog, controlUrl),
+  // The request's `app.request` event goes straight into the log (apps connection, as its module): it wakes the app-maintainer's routine.
+  // A log still activating (503) or behind (429) is retried for about half a minute; the id makes a retry safe.
+  requested: (app, id) => void (async () => {
+    for (let wait = 1000; ; wait *= 2) {
+      try { await events.ingest("apps-platform", { events: [{ connection: "apps", kind: "app.request", resource: app, id: `request:${id}` }] }); return; }
+      catch (e) {
+        const retry = e instanceof EventsError && (e.status === 429 || e.status === 503) && wait < 16_000;
+        if (!retry) return log("app request event not logged; the maintainer finds the request on its next run", { app, id, err: String((e as Error).message).slice(0, 200) });
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    }
+  })(),
   feedbackWake: routineWake(ownerApi, accountLog),
   // The canary sessions' task read: a task as the control plane has it now, for the mint's and check's own assignment test.
   task: async (id: string) => {
