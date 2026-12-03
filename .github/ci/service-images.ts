@@ -4,10 +4,10 @@ import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-// The same parser policy uses (modules/ci/template/.github/supply-chain/pins.ts, read from this commit): one reading of services.run,
+// The same parser policy uses (scripts/supply-chain/pins.ts, read from this commit): one reading of services.run,
 // so a form one check reads the other cannot miss. The scan step runs the base commit scanner, but this step
 // selects from the head, and a form this parser cannot read is a problem policy reports, never a silent skip.
-const { moduleServices } = await import(pathToFileURL(resolve("modules/ci/template/.github/supply-chain/pins.ts")).href);
+const { moduleServices } = await import(pathToFileURL(resolve("scripts/supply-chain/pins.ts")).href);
 const { BASE: base, HEAD: head, CHANGED } = process.env;
 const git = (...a) => execFileSync("git", a, { encoding: "utf8" });
 const show = (ref, file) => { try { return git("show", `${ref}:${file}`); } catch { return ""; } };
