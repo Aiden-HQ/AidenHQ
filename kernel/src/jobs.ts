@@ -141,7 +141,7 @@ export function firstError(logPath: string): string {
  * `lost` and dispatch resumes it in its session. The Docker client's own lines, from their start: the engine's stdout is JSON, and
  * its stderr would have to open a line with Docker's exact words.
  */
-export const DAEMON_LOST = /^(Error response from daemon: No such exec instance|Cannot connect to the Docker daemon at )/;
+export const DAEMON_LOST = /^(Error response from daemon: No such exec instance|Cannot connect to the Docker daemon at |error during connect: )/;
 /** The exec client's own wait failure (`urpc method "containerManager.WaitPID" failed: EOF`): a symptom, never a cause to quote. */
 const WAIT_EOF = /containerManager\.WaitPID|waiting on PID/i;
 /** A memory limit in bytes as the owner reads it: whole gigabytes where it is one (12 GB), else one decimal. */
