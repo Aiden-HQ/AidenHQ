@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
-const manifests = execFileSync("git", ["ls-files", "--", "*/package.json"], { cwd: root, encoding: "utf8" }).split("\n").filter(Boolean);
+const manifests = execFileSync("git", ["ls-files", "--", "*/package.json"], { cwd: root, encoding: "utf8" }).split("\n").filter((m) => m && existsSync(`${root}/${m}`));
 const packages = manifests.filter((m) => JSON.parse(readFileSync(`${root}/${m}`, "utf8")).scripts?.typecheck).map(dirname);
 
 const failed: string[] = [];
