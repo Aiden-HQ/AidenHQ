@@ -26,7 +26,7 @@ The `paperclip_tasks` connection (22 read, 23 write).
   map, one cursor per cut list, to page its dropped rows; `full: true` reads the whole reply.
 - Write: `task_create`, `task_delegate`, `task_comment`, `task_update`, `task_finish`, `task_wait`, `task_block`,
   `task_cancel`, `task_schedule`, `task_recurring`, `fleet_control` and more.
-- By default crew agents hold `task_wait`, `advisor_ask` (with `model-tools`) and `memory_note` (with `memory`).
+- By default crew agents hold `task_wait` and `memory_note` (with `memory`); every agent but a check job holds `advisor_ask` (with `model-tools`).
 
 ## New installs
 

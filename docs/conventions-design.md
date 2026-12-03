@@ -17,6 +17,10 @@ The rules every change to this repository follows. Part 1 of 2; [conventions-saf
     migration gets finished, not left beside the old path.
   - Variation lives in a module behind one interface, never in a branch in core.
   - Before adding a path, find the existing one (grep the concern) and extend it. If you find two, collapse them first.
+- **Simplest thing that works.** The least code and fewest moving parts that meet the need:
+  - Handle the main path and let rare cases fail loudly; add no speculative hardening or config knobs.
+  - Before building diagnostics or new records, check what the system already records.
+  - An issue's suggested implementation is a hint; the outcome it names is the spec.
 - **One authority per concern.** A new caller uses the owner below; it never adds a second:
   - The kernel: identity, credentials, policy, write records and their tier (`computeTier` in `kernel/src/tier.ts` is the
     only tier function).

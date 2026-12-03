@@ -75,7 +75,8 @@ generated_secrets:
   - tasks_service_key
 data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)
 default_grants:
-  - { tools: [ paperclip_tasks.advisor_ask ], when: { fields: { profile: crew }, modules: [ model-tools ] } }
+  # advisor_ask: every agent that calls tools (crew, Engineer, session); a check job calls none.
+  - { tools: [ paperclip_tasks.advisor_ask ], when: { modules: [ model-tools ] }, unless: { fields: { profile: check } } }
   - { tools: [ paperclip_tasks.memory_note, paperclip_tasks.memory_forget, paperclip_tasks.memory_read, paperclip_tasks.memory_rewrite ], when: { fields: { profile: crew }, modules: [ memory ] } }
   # conversation: every teammate can be summoned from the owner's chats (kernel/src/summon.ts), so each reads and replies there.
   - { tools: [ conversation.conversation_context, conversation.conversation_reply ], when: { fields: { teammate: true } } }
