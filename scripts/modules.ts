@@ -1990,7 +1990,7 @@ export function writeKinds(name: string, def: Obj, root: string, instanceWrites:
     // The owner of the kind consents to other modules filing it; a module file only a kind it names, never a kernel kind.
     if (w.filed_by != null && (!Array.isArray(w.filed_by) || !w.filed_by.length || w.filed_by.some((m: unknown) => typeof m !== "string" || m === name || m === "kernel" || !modules.includes(m)))) fail(`write kind ${id}: filed_by lists other modules by name (${modules.filter((m) => m !== name).slice(0, 4).join(", ")}…), never kernel or itself`);
     const binds = Array.isArray(w.binds) ? [...new Set(w.binds)] as string[] : undefined;
-    if (w.binds != null && (!binds || !binds.length || binds.some((f) => !["repo", "ref", "commit"].includes(f)))) fail(`write kind ${id}: binds is a list of target fields it acts on (repo, ref, commit)`);
+    if (w.binds != null && (!binds || !binds.length || binds.some((f) => !["repo", "ref", "commit", "base_branch", "base_sha"].includes(f)))) fail(`write kind ${id}: binds is a list of target fields it acts on (repo, ref, commit, base_branch, base_sha)`);
     const card = w.card ?? {};
     if (typeof card !== "object" || Object.entries<Obj>(card).some(([f, v]) => !CARD_FIELDS.includes(f) || typeof v !== "string")) fail(`write kind ${id}: card has only ${CARD_FIELDS.join(", ")}, each a template string`);
     for (const [f, v] of Object.entries<string>(card)) {

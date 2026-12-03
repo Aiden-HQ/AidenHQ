@@ -5,7 +5,7 @@ import { latestChecks, namedChecks } from "@aidenhq/sdk/checks";
 import type { Recovery } from "./ci-recover.ts";
 import { UPDATED } from "./report.ts";
 import { closeHeld, handBack, intake, recordTask, tasksOf, type HandoffDeps, type Kept, type PrView, type TriggerEvent } from "./handoff.ts";
-import { report, retryReport, round, tell, type Decision, type RoundDeps } from "./rounds.ts";
+import { current, fileWrite, report, retryReport, round, tell, type Decision, type RoundDeps } from "./rounds.ts";
 import { canApprove, judge, sameChange, riskOf, type ChangedFile, type Judged, type Risk, type Verdict } from "./safe.ts";
 import type { ShipSettings } from "./settings.ts";
 import type { State } from "./state.ts";
@@ -188,20 +188,26 @@ export function adoptedPass(o: AdoptedOptions) {
   /** The PR this one stood on has left the open list: if merged, this PR is retargeted onto the default branch (github's `retarget`, once per head; GitHub does it itself only when the merged branch is deleted). True when asked this pass. */
   const retargeted = async (a: Kept, view: PrView, to: string): Promise<boolean> => {
     if (a.retarget?.head === view.head) {
-      // Filed at this head: a record that ended without it (a refusal, a veto) holds the PR with its reason.
-      const r = await o.kernel.call("GET", `/v1/writes/${a.retarget.record}`).catch(() => undefined);
-      if (!r || !["failed", "rejected", "stale"].includes(String(r.state))) return false;
+      // Filed at this head: a record that ended without it (a refusal, a veto) holds the PR with its reason; a moved head or a stale
+      // record the kernel couldn't file again is filed again below against the PR as read now.
+      const read = await current(o.kernel, a.retarget.record).catch(() => undefined);
+      if (!read) return false;
+      const { id, r } = read;
+      if (id !== a.retarget.record) { a = { ...a, retarget: { ...a.retarget, record: id } }; o.state.put(a); }
+      const again = r.state === "stale" || /^ship-head-moved/.test(String(r.outcome?.text ?? ""));
+      if (!again && !["failed", "rejected"].includes(String(r.state))) return false;
       // round()'s own hold: bound to this head, its owner told (a task's asker, a member's report and assignment).
-      await round(rounds, view, { do: "stall", why: `the retarget onto \`${to}\` ended ${r.state}: ${String(r.outcome?.text ?? r.reason ?? "").slice(0, 200)}` });
-      return true;
+      if (!again) { await round(rounds, view, { do: "stall", why: `the retarget onto \`${to}\` ended ${r.state}: ${String(r.outcome?.text ?? r.reason ?? "").slice(0, 200)}` }); return true; }
     }
     const under = await o.gh("GET", `/repos/${view.repo}/pulls/${a.stack!.number}`);
     // Only a parent merged into the default branch moves its child there; one merged elsewhere leaves the child waiting.
     if (under.status >= 300 || !under.body?.merged_at || under.body?.base?.ref !== to) return false;
     const holder = a.task || a.holder ? undefined : await recordTask(o.kernel, view, a);
     if (holder) a = { ...a, holder };
-    const r = await o.kernel.call("POST", "/v1/writes", { kind: "github.retarget", task: a.task ?? a.holder, args: { repo: view.repo, number: view.number, head: view.head, generation: a.generation, base: view.base, to } });
-    o.state.put({ ...a, retarget: { head: view.head, record: String(r.id) }, did: [...(a.did ?? []), `retargeted onto \`${to}\`: #${a.stack!.number} merged`] } as Kept);
+    const r = await fileWrite(o.kernel, { kind: "github.retarget", task: a.task ?? a.holder, args: { repo: view.repo, number: view.number, head: view.head, generation: a.generation, base: view.base, to } });
+    if ("wait" in r) return false;
+    if ("refused" in r) { await round(rounds, view, { do: "stall", why: `the retarget onto \`${to}\` couldn't be filed: ${r.refused}` }); return true; }
+    o.state.put({ ...a, retarget: { head: view.head, record: r.id }, did: [...(a.did ?? []), `retargeted onto \`${to}\`: #${a.stack!.number} merged`] } as Kept);
     o.log("stacked PR retargeted", { pr: view.url, from: view.base, to });
     return true;
   };

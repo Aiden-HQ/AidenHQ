@@ -6,7 +6,7 @@ import { headChecks, productMergeEligible, type Verdict } from "./merge-gate.ts"
 interface Part { tier: 0 | 1 | 2; rule: string; reason: string; reject?: boolean }
 interface Check { name?: string; kind?: "run" | "status"; rank?: number; ok?: boolean; pending?: boolean; skipped?: boolean }
 interface Branch { repo: string; branch: string; files?: string[]; empty?: boolean; defaultBranch?: string; sha?: string; base?: string; /** A push onto an adopted PR's branch (ship). */ ship?: Ship; /** An explicit handoff: an open PR on this branch whose recorded owner task is no longer open (service.ts reads both facts). */ handoff?: boolean; /** A PR on this branch already recorded to this task (a successor republishing what it adopted): the branch name is the old task's. */ adopted?: boolean; /** The base the change is reviewed against (the PR's own base); `defaultBranch` stays the repo's, so the default-branch guard still holds. */ destination?: string }
-interface Pr { repo: string; number?: number; files?: string[]; headMatches?: boolean; checks: Check[]; ciTemplate?: boolean; sensitive?: boolean; ownHead?: boolean; dependabot?: boolean; head?: string; base?: string; /** Code review's verdict for the head (product merges). */ verdict?: Verdict; /** A merge the ship module filed for an adoption. */ ship?: Ship }
+interface Pr { repo: string; number?: number; files?: string[]; headMatches?: boolean; checks: Check[]; ciTemplate?: boolean; sensitive?: boolean; ownHead?: boolean; dependabot?: boolean; head?: string; base?: string; /** The PR's base branch, as GitHub reads it now. */ baseBranch?: string; /** Code review's verdict for the head (product merges). */ verdict?: Verdict; /** A merge the ship module filed for an adoption. */ ship?: Ship }
 /** A hold ship reports on an adoption: `stalled` (a repair or check stopped it), `handed_back` or `stopped` (a pause reads as `stopped`), with its reason. */
 export type ShipHold = { kind: string; reason?: string };
 /** A write for one adopted PR (ship's), as the code host read it now: the record's `generation` and `expected` head beside GitHub's PR and ship's adoption. Any mismatch refuses it (ship-scope, ship-head-moved, ship-generation, ship-fork), so a contributor's push or a newer hand-off always wins over an older write. */
@@ -300,12 +300,13 @@ function productMergeParts(p: Pr, ref: string, s: State): Part[] {
 export function plan({ kind, args }: { kind: unknown; args?: unknown }, state: State, facts: { diff: string; [k: string]: unknown }) {
   const action = String(kind).replace(/^(codehost|github)\./, "");
   const parts = planParts(action, state).flat();
-  if (!parts.length) throw Object.assign(new Error("nothing recognised in the request"), { rule: "unrecognised" });
+  if (!parts.length) throw Object.assign(new Error("nothing recognised in the request"), { code: "unrecognised" });
   const refused = parts.find((p) => p.reject);
-  if (refused) throw Object.assign(new Error(refused.reason), { rule: refused.rule });
+  // `code`: the rule reaches the filer typed (executor@1 → the kernel's refusal); a ship rule also leads the words, as its outcomes do.
+  if (refused) throw Object.assign(new Error(refused.rule.startsWith("ship-") ? `${refused.rule}: ${refused.reason}` : refused.reason), { code: refused.rule });
   const top = parts.reduce((a, b) => (b.tier > a.tier ? b : a));
   const targets = action === "merge" || action === "close" || action === "approve" || action === "enqueue" || action === "repair" || action === "retarget" || action === "retitle"
-    ? Object.fromEntries((state.prs ?? []).map((p) => [`${p.repo}#${p.number}`, { repo: p.repo, ref: isLocal(p.repo) ? `change/${p.number}` : `pull/${p.number}`, commit: p.head ?? null, base_sha: p.base ?? null }]))
+    ? Object.fromEntries((state.prs ?? []).map((p) => [`${p.repo}#${p.number}`, { repo: p.repo, ref: isLocal(p.repo) ? `change/${p.number}` : `pull/${p.number}`, commit: p.head ?? null, base_sha: p.base ?? null, base_branch: p.baseBranch ?? null }]))
     : action === "create_repo" ? { [String(state.repo)]: { repo: state.repo } }
     : action === "publish_module" ? { [`${state.repo} ${state.ref}`]: { repo: state.repo, ref: state.ref, commit: state.base } }
     // `base_branch` is the destination the plan read: a publish's open-PR lookup and its new PR's base both use it, so a

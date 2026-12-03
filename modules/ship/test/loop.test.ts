@@ -14,6 +14,7 @@ import { ciRecover } from "../service/src/ci-recover.ts";
 import { PRESETS } from "../service/src/settings.ts";
 import { openState } from "../service/src/state.ts";
 import { namedChecks } from "@aidenhq/sdk/checks";
+import { kernelClient } from "@aidenhq/sdk/kernel-client";
 // The merge gate's rule is github's (ship asks it through /internal/ship/decision): the test asks the same function on the list node.
 import { decide } from "../../github/service/src/merge-gate.ts";
 
@@ -43,12 +44,7 @@ const startPrWatch = (o) => {
   // Read from the file on every call, so a test can seed adoptions after the loop started.
   const file = join(o.cacheDir, "state.json");
   const state = { get: (r, n) => openState(file).get(r, n), put: (a) => openState(file).put(a), all: () => openState(file).all() };
-  const kernel = { async call(method, path, body) {
-    const r = await fetch(`${o.kernelUrl}${path}`, { method, headers: { authorization: `Bearer ${o.key}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error(`${path}: ${r.status}`), { status: r.status });
-    return j;
-  } };
+  const kernel = kernelClient(o.kernelUrl, o.key);
   const comments = o.comments ?? [];
   return startLoop({
     sweep: async () => ({ deleted: [], kept: [] }),
@@ -136,7 +132,7 @@ async function rig(t, { taskStatus = "in_progress", behind = 0, steps = [{ name:
     if (req.url === "/v1/wakes" && wakeFails-- > 0) return res.writeHead(503).end("{}");
     if (req.url === "/v1/wakes") woke.push(JSON.parse(body));
     if (req.url === "/v1/writes") { merges.push(JSON.parse(body)); const [status, answer] = merge(); return res.writeHead(status).end(JSON.stringify(answer)); }
-    if (req.url.startsWith("/v1/writes/")) return res.writeHead(200).end(JSON.stringify(record()));
+    if (req.url.startsWith("/v1/writes/")) return res.writeHead(200).end(JSON.stringify(record(req.url.split("/")[3])));
     // A task close is recorded, and its task's status changes, exactly as the kernel's own close would: an assertion that a task
     // was not closed must observe the request, never only a readback the fake would answer from its seed.
     const close = String(req.url).match(/^\/v1\/tasks\/([^/]+)\/close$/);
@@ -662,6 +658,38 @@ test("a green task's PR is adopted on its task and ship files its merge once per
   assert.deepEqual([two.merges.length, two.woke.length], [0, 0], "the superseded PR files and wakes nothing");
 });
 
+
+test("a stale merge is followed to the kernel's re-filing; only a decision holds", async (t) => {
+  const filed = (id) => () => [200, { id, tier: 1, state: "review" }];
+  const merge = (c, n) => openState(join(c.cacheDir, "state.json")).get("acme/app", n).merge;
+  // Stale with its re-filing named: followed, never filed again.
+  const follow = await rig(t, { merge: filed("r1"), record: (id) => (id === "r1" ? { id, state: "stale", next: "r2" } : { id, state: "review" }) });
+  follow.set([follow.agentPr(3)]);
+  await follow.watch.tick(); await follow.watch.tick(); await follow.watch.tick();
+  assert.equal(follow.merges.length, 1, "the kernel's re-filing stands for it");
+  assert.equal(merge(follow, 3).record, "r2");
+  assert.equal(follow.woke.length, 0);
+  // The re-filing vetoed: a veto is final for this head.
+  const veto = await rig(t, { merge: filed("r1"), record: (id) => (id === "r1" ? { id, state: "stale", next: "r2" } : { id, state: "rejected", reason: "no" }) });
+  veto.set([veto.agentPr(3)]);
+  await veto.watch.tick(); await veto.watch.tick(); await veto.watch.tick();
+  assert.equal(veto.merges.length, 1);
+  assert.match(veto.woke[0]?.text ?? "", /Ship stopped on .*pull\/3.*rejected/);
+  // Stale with none (the kernel's re-filing was refused): filed again against the PR as read now, and nothing holds.
+  let ids = 0;
+  const none = await rig(t, { merge: () => [200, { id: `n${++ids}`, tier: 1, state: "review" }], record: (id) => (id === "n1" ? { id, state: "stale", outcome: { ok: false, text: "stale: what it acts on changed since it was approved; not filed again: GitHub GET: 502" } } : { id, state: "review" }) });
+  none.set([none.agentPr(3)]);
+  await none.watch.tick(); await none.watch.tick(); await none.watch.tick();
+  assert.deepEqual(none.merges.map((m) => m.args.attempt), [1, 2]);
+  assert.equal(merge(none, 3).record, "n2");
+  assert.equal(none.woke.length, 0);
+  // A head that moved since Ship read it, refused at filing: read again next pass, never a hold.
+  const moved = await rig(t, { merge: () => [422, { error: { code: 422, type: "refused", message: "ship-head-moved: acme/app#5 moved to `h9` since `h5`: read it again", rule: "ship-head-moved" } }] });
+  moved.set([moved.agentPr(5)]);
+  await moved.watch.tick(); await moved.watch.tick();
+  assert.deepEqual([moved.merges.length, moved.woke.length], [2, 0]);
+  assert.equal(openState(join(moved.cacheDir, "state.json")).get("acme/app", 5).hold, null);
+});
 
 test("a wake the kernel doesn't take (a restart) is sent again on the next tick", async (t) => {
   const c = await rig(t, { wakeFails: 1 });

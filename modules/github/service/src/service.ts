@@ -420,7 +420,7 @@ export function createService(o: Options) {
       const url = `https://github.com/${s.slug}/pull/${n}`;
       const at = `at \`${String(a.head).slice(0, 12)}\``;
       const what = kind.endsWith(".approve") ? (a.dismiss === true ? `Dismiss the GitHub App's approvals of ${url} (made on another commit or under another review policy), as the App` : `Approve ${url} ${at}, as the GitHub App`) : kind.endsWith(".enqueue") ? `Add ${url} to its merge queue ${at}` : kind.endsWith(".retarget") ? `Retarget ${url} ${at} from \`${a.base}\` (its merged base PR's branch) to \`${a.to}\`` : kind.endsWith(".retitle") ? `Retitle ${url} ${at} to \`${String(a.title).replace(/`/g, "")}\` (only the title: the PR's head, base and body stay as they are)` : `Merge its base into ${url} ${at} and regenerate its generated files (ship's repair)`;
-      return { ...(kind.endsWith(".retitle") ? { from: String(pr.title ?? "") } : {}), state: { ...base, prs: [{ repo: s.slug, number: n, head: pr.head?.sha, base: pr.base?.sha, headMatches: pr.head?.sha === a.head, checks: kind.endsWith(".enqueue") ? await checksAt(s, String(pr.head?.sha)) : [], ship, ...(files ? { files } : {}),
+      return { ...(kind.endsWith(".retitle") ? { from: String(pr.title ?? "") } : {}), state: { ...base, prs: [{ repo: s.slug, number: n, head: pr.head?.sha, base: pr.base?.sha, baseBranch: pr.base?.ref, headMatches: pr.head?.sha === a.head, checks: kind.endsWith(".enqueue") ? await checksAt(s, String(pr.head?.sha)) : [], ship, ...(files ? { files } : {}),
         // A product enqueue takes the product merge's eligibility: ci-required green and code review's pass on this head.
         ...(kind.endsWith(".enqueue") && same(s.slug, o.productRepo) ? { verdict: await o.reviewGate(s.slug, n, String(pr.head?.sha), { base: String(pr.base?.ref ?? ""), association: String(pr.author_association ?? "") }) } : {}),
         ownHead: pushedHeads().includes(pushedKey(s.slug, String(pr.head?.sha))) }] }, facts: { target: url, sentence: `${what} (generation ${a.generation}).`, diff }, ...(kind.endsWith(".enqueue") && diff ? { memberText: await memberTextOf(s.slug, n, pr, files ?? []) } : {}) };
@@ -461,7 +461,7 @@ export function createService(o: Options) {
         own.add(`${s.slug.toLowerCase()}#${Number(p.number)}`);
         if (merge && byShip && a.generation === undefined && typeof p.head === "string") noteShipMerge(mergeKey(s.slug, Number(p.number), p.head));
         prs.push({
-          repo: s.slug, number: Number(p.number), head: pr.head?.sha, base: pr.base?.sha, headMatches: !p.head || p.head === pr.head?.sha,
+          repo: s.slug, number: Number(p.number), head: pr.head?.sha, base: pr.base?.sha, baseBranch: pr.base?.ref, headMatches: !p.head || p.head === pr.head?.sha,
           files, checks: await checksAt(s, pr.head?.sha),
           // Code review's verdict for this head on the product repo: with ci-required green, a real pass skips the AI reviewer.
           ...(merge && same(s.slug, o.productRepo) ? { verdict: await o.reviewGate(s.slug, Number(p.number), String(pr.head?.sha), { base: String(pr.base?.ref ?? ""), association: String(pr.author_association ?? "") }) } : {}),
@@ -554,7 +554,10 @@ export function createService(o: Options) {
       const { heads: _asked, from: _from, ...asked } = (req.args ?? {}) as { heads?: unknown; from?: unknown };
       // A retitle also binds the title it read: an author's own correction while the record waits is refused, never overwritten.
       const title = !req.revalidate && from !== undefined ? { from } : {};
-      const bound = req.revalidate ? (req.args ?? {}) : { ...(!heads || !Object.keys(heads).length ? asked : { ...asked, heads }), ...title };
+      const filed: Record<string, any> = { ...(!heads || !Object.keys(heads).length ? asked : { ...asked, heads }), ...title };
+      // A merge carries the base branch each PR had when it was planned (the record binds it), so execution refuses a PR retargeted since.
+      if (req.kind.endsWith(".merge") && Array.isArray(filed.prs)) filed.prs = filed.prs.map((p: Record<string, unknown>, i: number) => ({ ...p, ...(p.base === undefined && state.prs?.[i]?.baseBranch ? { base: state.prs[i].baseBranch } : {}) }));
+      const bound = req.revalidate ? (req.args ?? {}) : filed;
       const planned = planRules({ kind: req.kind, args: bound }, state, facts);
       // Who asked, by the request's exact kind and args (a revalidating plan carries the record's own): a write held while GitHub is disconnected is re-checked as them and its PR signed with their name. The base each branch was reviewed against is kept with the asker, so a PR retargeted meanwhile is stale rather than pushing a diff read against another base.
       const reviewedBases = req.revalidate ? undefined : Object.fromEntries(Object.entries((planned.targets ?? {}) as Record<string, { base_branch?: string | null }>).filter(([, t]) => t && "base_branch" in t).map(([k, t]) => [k, t.base_branch ?? null]));

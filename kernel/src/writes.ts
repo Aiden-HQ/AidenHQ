@@ -208,7 +208,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
   const CONNECT_FAILURES = new Set(["ECONNREFUSED", "EPIPE", "ECONNRESET", "EHOSTUNREACH", "ENOTFOUND"]);
   async function call(k: Kind, op: "plan" | "execute" | "status", body: unknown): Promise<any> {
     const own = inProcess(k);
-    if (own && op === "plan") return own.plan(body as never).catch((e: Error & { status?: number; code?: string }) => { throw e.status && e.status >= 500 ? e : fail(422, "refused", String(e.message).slice(0, 1000), e.code); });
+    if (own && op === "plan") return own.plan(body as never).catch((e: Error & { status?: number; code?: string }) => { throw e.status && (e.status >= 500 || e.status === 429) ? e : fail(422, "refused", String(e.message).slice(0, 1000), e.code); });
     if (own) throw fail(500, "no_executor", `${k.module} runs in process: no ${op} call`);
     if (!k.executor) throw fail(500, "no_executor", `${k.module} declares no executor`);
     const key = secret(k.executor.auth_secret);
@@ -225,6 +225,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
           try { j = JSON.parse(text); } catch { return reject(fail(502, "bad_executor", `${k.module}'s ${op} answered ${res.statusCode} with no JSON`)); }
           // A 4xx is the executor's refusal; a 5xx (a module starting, or failing) is no answer yet.
           if ((res.statusCode ?? 500) >= 500) return reject(fail(502, "bad_executor", String(j?.error ?? `${k.module}'s ${op} answered ${res.statusCode}`).slice(0, 1000)));
+          if (res.statusCode === 429) return reject(fail(429, "rate_limited", String(j?.error ?? `${k.module}'s ${op} is rate limited`).slice(0, 1000)));
           // A refusal carries its rule's stable code beside its words when the executor sends one (the plan's `rule`/`code`).
           if ((res.statusCode ?? 500) >= 300) return reject(fail(422, "refused", String(j?.error ?? `${k.module}'s ${op} answered ${res.statusCode}`).slice(0, 1000), typeof j?.code === "string" && j.code ? j.code.slice(0, 80) : undefined));
           resolve(j);
@@ -381,17 +382,20 @@ export function createWrites({ records, registry, connections, secret, resolver,
   }
 
   /** A record filed for the AI reviewer is reviewed now, not on the review loop's next sweep. */
-  function fileRecord(f: Parameters<Records["file"]>[0]): Rec {
-    const r = records.file(f);
+  function fileRecord(f: Parameters<Records["file"]>[0], stale?: Parameters<Records["file"]>[1]): Rec {
+    const r = records.file(f, stale);
     if (r.state === "review") { try { reviewNow(); } catch (e) { log("review not started at filing", { record: r.id, err: String((e as Error).message ?? e).slice(0, 200) }); } }
     return r;
   }
 
-  /** Plan, tier, card and file. Tier 0 comes back claimed (the caller executes it); `satisfied` comes back done. */
-  async function file(kind: string, k: Kind, requester: Requester, args: unknown, task: string, evidence?: unknown, workspace?: string, ownerSave = false, session = false): Promise<Rec> {
+  /**
+   * Plan, tier, card and file. Tier 0 comes back claimed (the caller executes it); `satisfied` comes back done. `stale`: the claimed
+   * record this re-files, closed stale naming the record that stands for it, together with its filing.
+   */
+  async function file(kind: string, k: Kind, requester: Requester, args: unknown, task: string, evidence?: unknown, workspace?: string, ownerSave = false, session = false, stale?: { id: string; text: string }): Promise<Rec> {
     const { base, satisfied, filed } = await prepare(kind, k, requester, args, task, evidence, workspace, ownerSave, session);
     if (satisfied !== undefined) {
-      const r = records.file({ ...base, tier: 0, state: "claimed" });
+      const r = records.file({ ...base, tier: 0, state: "claimed" }, stale);
       records.finish(r.id, true, `Nothing to do: ${satisfied.slice(0, 1000)}`);
       return records.get(r.id)!;
     }
@@ -407,10 +411,11 @@ export function createWrites({ records, registry, connections, secret, resolver,
       // (or before it could resolve) would otherwise keep `identifier: null`, and the code host's guard stay closed on it.
       if (base.identifier && !same.identifier) records.setIdentifier(same.id, base.identifier);
       else if (base.identifier_checked && !same.identifier_checked) records.markIdentified(same.id);
+      if (stale) records.close(stale.id, "stale", stale.text, same.id);
       return records.get(same.id)!;
     }
     if (same?.state === "review") records.close(same.id, "cancelled", "replaced by the same request at a stricter tier");
-    return fileRecord(t);
+    return fileRecord(t, stale);
   }
 
   // Records this process is executing (a restart's reconcile never calls them unknown; a drain waits for them), and approved
@@ -642,8 +647,9 @@ export function createWrites({ records, registry, connections, secret, resolver,
       // An owner-only kind is never filed again on its own: only the owner's save files one.
       if (stale && (k?.stale === "fail" || k?.filer === "owner")) return void outcomeOf(id, false, "Not run: what it acts on changed since your preview, so nothing was written. Preview again and save that.");
       if (stale) {
-        records.close(id, "stale", "stale: what it acts on changed since it was approved");
-        const next = k ? await file(r.kind, k, r.requester, r.args, r.task, undefined, r.identifier ?? undefined).catch((e: Error) => e) : new Error(`${r.kind} is no longer installed`);
+        const why = "stale: what it acts on changed since it was approved";
+        const next = k ? await file(r.kind, k, r.requester, r.args, r.task, undefined, r.identifier ?? undefined, false, false, { id, text: why }).catch((e: Error) => e) : new Error(`${r.kind} is no longer installed`);
+        if (next instanceof Error) records.close(id, "stale", `${why}; not filed again: ${next.message.slice(0, 500)}`);
         const said = next instanceof Error ? "It was not filed again: ask again for its current state." : `Filed again as approval ${next.id}, for its current state.`;
         if (!(next instanceof Error) && next.state === "claimed") await execute(next, k!);
         return void onTask.notify(r.task, `**Stale** (approval ${id}, ${r.kind}): what it acts on changed after it was approved, so it did not run. ${said}\n\n${MARKER}`);

@@ -59,7 +59,7 @@ async function twin(t, { satisfied, settings, onControl, issues, agents: who = a
   handler = serveExecutor({
     plan: async (req) => {
       fx.plans.push(req);
-      if (fx.refuse) throw Object.assign(new Error(fx.refuse.message), fx.refuse.code ? { code: fx.refuse.code } : {});
+      if (fx.refuse) throw Object.assign(new Error(fx.refuse.message), fx.refuse.code ? { code: fx.refuse.code } : {}, fx.refuse.status ? { status: fx.refuse.status } : {});
       if (fx.satisfied) return { args: { note: String(req.args.note) }, satisfied: { evidence: fx.satisfied } };
       if (req.kind === "twin.ping") return { args: {} };
       if (req.kind === "twin.head") return { args: fx.headArgs, targets: fx.headTargets, card: { target: String(fx.headTargets["acme/x#1"]?.commit ?? "none") } };
@@ -510,6 +510,41 @@ test("a head-bound kind stays valid when its executor revision or base moves; ev
   await until(() => k.records.get(based.approval).state === "stale");
   assert.equal(k.records.get(based.approval).state, "stale");
   assert.equal(fx.executes.filter((e) => e.id === based.approval).length, 0);
+});
+
+test("a stale record names its re-filing in the same move; one that couldn't be filed again names none; a filing's refusal keeps its rule and status", async (t) => {
+  const { k, fx, tool, pending, review } = await twin(t, { binds: ["repo", "ref", "commit"] });
+  const verdict = { decision: "approve", reason: "ok", model: "~acme/model-a" };
+  // A target that moved: closed stale and filed again, the old record naming the new one (its requester reads `next`).
+  const moved = await pending(await tool("post_note", { note: "a" }));
+  fx.target = "c2";
+  await review(moved.approval, verdict);
+  await until(() => k.records.get(moved.approval).state === "stale");
+  const next = k.records.get(moved.approval).next;
+  assert.ok(next, "never stale without its successor once it is filed again");
+  assert.equal(k.records.get(next).targets.commit, "c2");
+  assert.equal((await k.v1("GET", `/v1/writes/${moved.approval}`, undefined, ADA)).json.next, next);
+
+  // A head-bound record whose head moved and whose executor now refuses it (a code host's ship-head-moved): stale, nothing filed.
+  const head = await pending(await tool("head_post"));
+  fx.headTargets["acme/x#1"].commit = "h2";
+  fx.refuse = { message: "ship-head-moved: acme/x#1 moved to h2 since h1: read it again", code: "ship-head-moved" };
+  await review(head.approval, verdict);
+  await until(() => k.records.get(head.approval).state === "stale");
+  assert.equal(k.records.get(head.approval).next ?? null, null);
+  assert.match(k.records.get(head.approval).outcome.text, /not filed again: ship-head-moved/);
+  assert.equal((await k.v1("GET", `/v1/writes/${head.approval}`, undefined, ADA)).json.next, undefined);
+
+  // Filing through the route: the refusal's rule reaches the filer typed; a rate limit and an executor that can't answer keep theirs.
+  const filed = (body) => k.v1("POST", "/v1/writes", body, ADA);
+  const refused = await filed({ kind: "twin.post", args: { note: "b" } });
+  assert.deepEqual([refused.status, refused.json.error.rule], [422, "ship-head-moved"]);
+  assert.match(refused.json.error.message, /^ship-head-moved: /);
+  fx.refuse = { message: "slow down", status: 429 };
+  assert.equal((await filed({ kind: "twin.post", args: { note: "b" } })).status, 429);
+  fx.refuse = { message: "GitHub GET: 503", status: 503 };
+  assert.equal((await filed({ kind: "twin.post", args: { note: "b" } })).status, 502);
+  fx.refuse = undefined;
 });
 
 test("a head-bound kind compares a target keyed __proto__ too: a changed commit under it stales the record", async (t) => {
