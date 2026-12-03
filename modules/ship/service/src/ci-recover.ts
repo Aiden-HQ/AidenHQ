@@ -1,16 +1,13 @@
 // CI recoveries for open same-repo PRs, each re-run once per head: red checks whose Actions jobs never started (billing, no runner), a required job red
 // where a fix wake would otherwise fire (`rerunRed`), and a check run left incomplete while its job finished. Asks live in the loop's state per repo.
 // `envRed`: the red checks are the environment's, being re-run, so no fix wake. `wedgedDue`: a check still pending 20 minutes after its re-run; its owner is told.
-import { CODE_REVIEW_STATUS, GATE_CHECK } from "@aidenhq/sdk/checks";
+import { CODE_REVIEW_STATUS, GATE_CHECK, isRedNode, rollupOf } from "@aidenhq/sdk/checks";
 
 type Json = any;
 /** GitHub through github's /internal/ship/gh; `deadline` bounds a rate-limit wait; `covers`: the check runs (node ids) a list must hold for the change feed's snapshot to answer instead of GitHub (ship-routes.ts). */
 type Gh = (method: string, path: string, body?: unknown, o?: { deadline?: number; covers?: string[] }) => Promise<{ status: number; body: any }>;
-/** The conclusions the merge gate fails a head on (github's FAILING set): a re-run is the recovery for the transient ones. */
-const FAILED_CONCLUSIONS = new Set(["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
 /** A GitHub status the credential can never get past (no permission, the resource is gone): retrying cannot help. */
 const permanentRefusal = (status: number) => [401, 403, 404].includes(status);
-const rollupOf = (pr: Json) => pr.commits?.nodes?.[0]?.commit?.statusCheckRollup;
 /** A not-completed check run's finished job is re-run only once the completion is this old: a fresh job's check run can lag by seconds. */
 const WEDGED_GRACE_MS = 3 * 60_000;
 export const WEDGED_REPORT_MS = 20 * 60_000;
@@ -272,9 +269,8 @@ export function ciRecover(o: { gh: Gh; log(msg: string, f?: Record<string, unkno
     if (rollup?.contexts?.pageInfo?.hasNextPage) return false;
     const nodes: Json[] = rollup?.contexts?.nodes ?? [];
     // A job's red is any conclusion the merge gate fails on (github's FAILING set), not `FAILURE` alone: a timed-out or startup-failed job is exactly the transient a re-run recovers.
-    const failed = (n: Json) => n.__typename === "CheckRun" ? n.status === "COMPLETED" && FAILED_CONCLUSIONS.has(String(n.conclusion ?? "")) : ["FAILURE", "ERROR"].includes(n.state) && n.context !== CODE_REVIEW_STATUS;
     // A status (no job behind it) is the code's to fix, not this rule's, and must not decide the re-run. Red check runs are re-run, optional non-required ones too (one request per run); the aggregate and `policy` are left to the round.
-    const red = nodes.filter((n) => n.__typename === "CheckRun" && failed(n) && (n.name ?? n.context) !== GATE_CHECK && (n.name ?? n.context) !== "policy");
+    const red = nodes.filter((n) => n.__typename === "CheckRun" && isRedNode(n) && (n.name ?? n.context) !== GATE_CHECK && (n.name ?? n.context) !== "policy");
     if (!red.length || red.some((n) => n.__typename !== "CheckRun")) return false;
     const ids = red.map((n) => String(n.id ?? n.databaseId));
     const key = `${repo.toLowerCase()}:${pr.headRefOid}`;
