@@ -6,12 +6,8 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 # With DEBIAN_FRONTEND=noninteractive, Ubuntu's needrestart restarts every service using an upgraded library without asking:
 # on a host whose setup runs under the user's systemd manager, that includes user@<uid>.service, which takes the installer
-# (and every job under it) down mid-run. `l` only lists what it would restart, so setup's apt work never restarts a service.
-export NEEDRESTART_MODE=l
-# Ubuntu 24.04.0 images ship needrestart 3.6-7ubuntu4, whose apt hook (`apt-pinvoke -m u`) sets automatic mode after it has
-# read NEEDRESTART_MODE, so the list mode above is ignored there (LP #2068543, fixed in 3.6-7ubuntu4.1). The hook has
-# honoured NEEDRESTART_SUSPEND since 3.5: non-empty, it does not run needrestart at all for setup's apt work. Setup prints
-# the pending restarts itself at the end (Aiden-HQ/AidenHQ#2574).
+# (and every job under it) down mid-run. SUSPEND stops the apt hook from running needrestart at all (24.04.0's hook ignores
+# list mode, LP #2068543); setup prints the pending restarts itself at the end.
 export NEEDRESTART_SUSPEND=1
 die() { echo "ops/vm/setup.sh: $*" >&2; exit 2; }
 USER_NAME="${AIDENHQ_USER:-${SUDO_USER:-}}"   # the host user AidenHQ runs as (ops/setup.sh sets it; else the sudo caller)

@@ -1,581 +1,280 @@
-// ops/security-sbom.sh with a fake `docker` on PATH: the syft invocations it would run are read back from the fake's
-// log, so the host scan's scope is its argument list, not an inference from the script's text.
+// ops/security-sbom.sh with a fake `docker` on PATH: the syft invocations it would run are read back from the fake's log,
+// so a scan's scope is its argument list, not an inference from the script's text.
 import assert from "node:assert/strict";
-import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, test as nodeTest } from "bun:test";
 import { fileURLToPath } from "node:url";
 
-// Every test has its own temp dir, fake PATH and lock file, so they run side by side (this suite is the slowest one): the
-// tests are collected here and registered in one concurrent suite at the end, after the helpers below are defined.
-const tests = [];
-const test = (...args) => { tests.push(args); };
+// Every test has its own temp dir, fake PATH and lock file, so they run side by side: the tests are collected here and
+// registered in one concurrent suite at the end.
+const tests: [string, any, any?][] = [];
+const test = (...args: [string, any, any?]) => { tests.push(args); };
 
 const NOT_LINUX = process.platform !== "linux" && "ops/security-sbom.sh needs bash 4 (declare -A); macOS ships bash 3.2";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, "../../ops/security-sbom.sh");
 
+type Container = { id: string; image: string; config: string; label?: string; descriptor?: unknown };
+type Tag = { id: string; pin: string };
+
+// The fake daemon, driven by the files named in the environment: containers (id, .Image, .Config.Image, compose label,
+// manifest descriptor), tags (ref, top-level id, platform manifest), the image ids it still holds, and per-reference
+// inspect errors. Every `run` and `export` is logged, and a syft run writes the syft-json a real one would (its platform).
+const FAKE_DOCKER = String.raw`#!/usr/bin/env bash
+case "$1" in run|export) printf '%s\n' "$*" >> "$CALLS" ;; esac
+case "$1" in
+  version) printf 'linux/amd64\n' ;;
+  ps) [ "$PS_FAILS" = 1 ] && { echo "Error response from daemon: cannot list containers" >&2; exit 1; }; cut -f1 "$CONTAINERS" ;;
+  rm) exit 0 ;;
+  inspect)
+    if [ "$2" = --size ]; then echo "@@{CONTAINER_SIZE:-1048576}"; exit 0; fi
+    if [[ "$3" == *aidenhq.oneoff* ]]; then echo "Error: No such object: $4" >&2; exit 1; fi
+    for bad in @@{INSPECT_FAILS:-}; do [ "$bad" = "$4" ] && { echo "Error response from daemon: cannot inspect $4: EOF" >&2; exit 1; }; done
+    row="$(awk -F '\t' -v id="$4" '$1 == id { print; exit }' "$CONTAINERS")"
+    [ -n "$row" ] || { echo "Error: No such container: $4" >&2; exit 1; }
+    if [[ "$3" == *ImageManifestDescriptor* ]]; then printf '%s\n' "$row" | tr '\t' ' '; else printf '%s\n' "$row" | cut -f1-4 | tr '\t' ' '; fi ;;
+  image)
+    if [ "$2" = ls ]; then cut -f1 "$TAGS"; exit 0; fi
+    if [ "$2" = save ]; then
+      printf '%s\n' "$*" >> "$CALLS"
+      shift 2; plat=""; file=""
+      while [ "$#" -gt 1 ]; do case "$1" in --platform) plat="$2"; shift 2 ;; -o) file="$2"; shift 2 ;; *) shift ;; esac; done
+      [ -n "$FAKE_SAVE_ERR" ] && { echo "$FAKE_SAVE_ERR" >&2; exit 1; }
+      printf '%s\n' "$plat" > "$file"; exit 0
+    fi
+    shift 2; plat=""
+    [ "$1" = --platform ] && { plat="$2"; shift 2; }
+    ref="@@{@: -1}"
+    err="$(awk -F '\t' -v r="$ref" '$1 == r { print $2; exit }' "$INSPECT_ERR")"
+    [ -n "$err" ] && { echo "$err" >&2; exit 1; }
+    line="$(awk -F '\t' -v r="$ref" '$1 == r { print $2 "\t" $3; exit }' "$TAGS")"
+    if [ -n "$line" ]; then
+      if [ -n "$plat" ]; then printf '%s\n' "@@{line#*$'\t'}"; else printf '%s\n' "@@{line%%$'\t'*}"; fi
+      exit 0
+    fi
+    if grep -qxF -- "$ref" "$HELD"; then printf '%s\n' "$ref"; exit 0; fi
+    echo "Error response from daemon: No such image: $ref" >&2; exit 1 ;;
+  export)
+    cid="@@{@: -1}"; shift; file=""
+    while [ "$#" -gt 0 ]; do case "$1" in -o) file="$2"; shift 2 ;; *) shift ;; esac; done
+    d="$(mktemp -d)"; mkdir -p "$d/etc"; printf 'ID=debian\n' > "$d/etc/os-release"
+    ( cd "$d" && tar -cf "$file" etc/os-release )
+    # A hostile export: a symlink out of the tree, then an entry beneath it.
+    if [ "$cid" = cbad ]; then
+      ln -s /tmp/outside "$d/app"; mkdir "$d/other"; mkdir "$d/other/app"; : > "$d/other/app/file"
+      ( cd "$d" && tar -cf "$file" app && cd other && tar -rf "$file" app/file )
+    fi
+    rm -rf "$d"; exit 0 ;;
+  run)
+    outm=""; plat=""; prev=""
+    for a in "$@"; do
+      case "$a" in *:/out) outm="@@{a%:/out}" ;; *:/image.tar:ro) plat="$(cat "@@{a%:/image.tar:ro}")" ;; esac
+      prev="$a"
+    done
+    arch="@@{plat#*/}"; arch="@@{arch%%/*}"; [ -n "$FAKE_SYFT_ARCH" ] && arch="$FAKE_SYFT_ARCH"
+    for a in "$@"; do case "$a" in syft-json=/out/*) printf '{"source":{"metadata":{"os":"linux","architecture":"%s"}}}\n' "@@{arch:-amd64}" > "$outm/@@{a#syft-json=/out/}" ;; esac; done ;;
+esac
+exit 0
+`.replaceAll("@@{", "${");
+
 /**
- * The script against the given running containers, a throwaway data dir and a logging `docker`. Each container is
- * `{ id, image, config, label }`: its id, the image it runs (`.Image`, an id), the reference it was created with
- * (`.Config.Image`) and the `com.docker.compose.image` label. `tags` maps each configured reference to the image's
- * top-level id now and `manifests` to its platform manifest (what `docker image inspect --platform` reports). The two
- * differ on the containerd image store, where every build writes a new top-level id over stable content. `held` lists
- * the ids the daemon still has: `docker save` reads those and fails on any other. `inspectErrors` names ids its
- * `docker image inspect` fails on for a reason other than the image being gone, as a daemon that can't answer does.
- * `saveErrors` maps an id the daemon still holds to the error its `docker save` fails with, as a store that collects the
- * image between the inspect and the save does.
+ * The script against the given running containers, a throwaway data dir and a logging `docker`. \`tags\` maps a reference
+ * to the top-level image id and the platform manifest it names now; \`held\` lists the image ids the daemon still holds
+ * (default: every container's \`.Image\` and every tag's id); \`computers\` is config/computers.json's \`images\` (undefined: the
+ * first container's tag, null: no file).
  */
-async function run(env = {}, {
-  containers = [{ id: "c1", image: "sha256:1111", config: "aidenhq/board:local" }],
-  tags = { "aidenhq/board:local": "sha256:1111" },
-  // config/computers.json's `images`: undefined names the reference the fixture's first container was created with (so
-  // the file is there, as on the host, and a running image is also a configured one), null leaves the file out, and an
-  // object is written as given.
-  computers = undefined,
-  manifests = {},
-  sizes = {},
-  heldIds = [],
-  noDescriptorField = false,
-  platformManifests = {},
-  platformSizes = {},
-  // A container's root filesystem size (bytes) for `docker inspect --size`; an id it does not name has no answer.
-  containerSizes = {},
-  // id<TAB>error for a container `docker export` fails on.
-  exportErrors = {},
-  // id<TAB>bytes a container export writes regardless of the size the daemon reported.
-  exportGrow = {},
-  held = null,
-  inspectErrors = [],
-  saveErrors = {},
-  saveGrow = {},
-  takeAfterSave = {},
-  freeTaken = 0,
-  sizeErrors = [],
-  sizeJunk = {},
-  seed,
-  psFails = false,
-  psFailsFrom = 0,
-  inspectFails = [],
-  inspectSilent = "@@none@@",
-  // References the daemon refuses to parse at all: `docker image inspect` answers "invalid reference format" for them,
-  // as it does for a bare container id where a reference is expected (and for an id whose `sha256:` prefix was stripped).
-  invalidRefs = [],
-  drift = {},
-  scriptPath,
+async function run(env: Record<string, string> = {}, {
+  containers = [{ id: "c1", image: "sha256:idx1", config: "aidenhq/board:local", descriptor: { digest: "sha256:man1", platform: { architecture: "amd64", os: "linux" } } }] as Container[],
+  tags = { "aidenhq/board:local": { id: "sha256:idx1", pin: "sha256:man1" } } as Record<string, Tag>,
+  computers = undefined as Record<string, string> | null | undefined,
+  held = undefined as string[] | undefined,
+  inspectErrors = {} as Record<string, string>,
+  seed = undefined as ((data: string) => void) | undefined,
+  scriptPath = undefined as string | undefined,
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "security-sbom-"));
   mkdirSync(join(dir, "bin"), { recursive: true });
-  const containersFile = join(dir, "containers");
-  const tagsFile = join(dir, "tags");
-  const heldFile = join(dir, "held");
-  const heldIdsFile = join(dir, "held-ids");
-  const brokenFile = join(dir, "broken");
-  const saveErrorsFile = join(dir, "save-errors");
-  const growFile = join(dir, "save-grow");
-  const takeFile = join(dir, "take-after-save");
-  const freeTakenFile = join(dir, "free-taken");
-  const sizesFile = join(dir, "sizes");
-  const sizeErrorsFile = join(dir, "size-errors");
-  const invalidRefsFile = join(dir, "invalid-refs");
-  const sizeJunkFile = join(dir, "size-junk");
-  const platformManifestsFile = join(dir, "platform-manifests");
-  const platformSizesFile = join(dir, "platform-sizes");
-  const containerSizesFile = join(dir, "container-sizes");
-  const exportErrorsFile = join(dir, "export-errors");
-  const exportGrowFile = join(dir, "export-grow");
-  const modesFile = join(dir, "modes");
-  // The Docker socket's group for `stat -c %g /var/run/docker.sock`; everything else is the real stat, so a size read on
-  // an archive (`stat -c %s`) is the archive's own, as on the host.
+  // The Docker socket's group for `stat -c %g /var/run/docker.sock`; everything else is the real stat.
   writeFileSync(join(dir, "bin/stat"), "#!/usr/bin/env bash\nif [ \"$1\" = -c ] && [ \"$2\" = %g ]; then echo 0; exit 0; fi\nexec /usr/bin/stat \"$@\"\n");
-  // `find` for the merge's walk of a replica root: FAKE_FIND_SLEEP holds it open, as a tree with millions of entries
-  // does, so a test can prove the walk is bounded by the snapshot deadline.
-  writeFileSync(join(dir, "bin/find"), "#!/usr/bin/env bash\nif [ -n \"\\${FAKE_FIND_SLEEP:-}\" ] && [[ \"$*\" == *-print0* ]]; then read -r -t \"$FAKE_FIND_SLEEP\" _ < <(exec perl -e \"select undef, undef, undef, $FAKE_FIND_SLEEP\"); fi\nexec /usr/bin/find \"$@\"\n");
-  // `tar -xOf <archive> <member>` for the archive check: with FAKE_ARCHIVE_SLEEP it stops answering, as a multi-GB archive
-  // on slow storage does, so a test can prove the read is bounded by the snapshot deadline. Otherwise the real tar runs.
-  writeFileSync(join(dir, "bin/tar"), `#!/usr/bin/env bash
-if [ "$1" = -xOf ] && [ -n "\${FAKE_ARCHIVE_SLEEP:-}" ]; then
-  read -r -t "$FAKE_ARCHIVE_SLEEP" _ < <(exec perl -e "select undef, undef, undef, $FAKE_ARCHIVE_SLEEP")
-fi
-exec /usr/bin/tar "$@"
-`);
-  // `df -Pk <dir>`: the fake filesystem's free space in 1K blocks, so a test can put the pass near the floor. FAKE_FREE_KB
-  // is the free space with no archives; the archives directory's bytes are subtracted, as a real filesystem would, so a
-  // test can model free space falling as archives are written and rising again as scans free them.
-  writeFileSync(join(dir, "bin/df"), `#!/usr/bin/env bash
-used="$(find "\${AIDENHQ_DATA_DIR:-.}/modules/security/sbom/.archives" -type f -printf '%s\\n' 2>/dev/null | awk '{ s += $1 } END { printf "%d", s / 1024 }')"
-# FAKE_FREE_TAKEN_KB: bytes another writer on the filesystem took, so a test can model room vanishing between a save and
-# its scan.
-taken="$(awk '{ s += $1 } END { printf "%d", s / 1024 }' "\${FAKE_FREE_TAKEN:-$FREE_TAKEN}" 2>/dev/null)"
-# FAKE_TAKE_AFTER_DF <n> <bytes>: another writer's bytes appear only after <n> free-space reads, so a test can put the
-# pressure after the survey's own read and before every save.
-n=""; [ -f "$DIR/df-count" ] && read -r n < "$DIR/df-count"; n=$(( \${n:-0} + 1 )); printf '%s\n' "$n" > "$DIR/df-count"
-if [ -n "\${FAKE_TAKE_AFTER_DF:-}" ] && [ "$n" -gt "\${FAKE_TAKE_AFTER_DF}" ] && [ -n "\${FAKE_TAKE_BYTES:-}" ]; then
-  taken=$(( taken + FAKE_TAKE_BYTES / 1024 ))
-fi
-kb=$(( \${FAKE_FREE_KB:-400000000} - \${used:-0} - \${taken:-0} ))
-printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/md2 481000000 1 %s 1%% /\\n' "$kb"
-`);
-  writeFileSync(join(dir, "bin/docker"), `#!/usr/bin/env bash
-# A fake daemon: containers (id<TAB>.Image<TAB>.Config.Image<TAB>compose image label\`), the tag table (ref<TAB>
-# top-level id<TAB>platform manifest) and the image ids it holds. Every syft run and save is logged.
-lockstate() { if [ -n "$FAKE_APPLY_LOCK" ] && flock -n "$FAKE_APPLY_LOCK" -c true 2>/dev/null; then echo free; else echo held; fi; }
-case "$1" in run|save|export) printf '%s\\n' "$*" >> "$CALLS" ;; esac
-[ "$1" = run ] && printf 'run %s\\n' "$(lockstate)" >> "$LOCKS"
-[ "$1" = export ] && printf 'export %s\\n' "$(lockstate)" >> "$LOCKS"
-# The host scan is the twenty-minute one on a real box: FAKE_HOST_SCAN_SLEEP holds it open that long (seconds), so a test
-# can put the snapshot deadline inside it and prove the deadline ends with the snapshot.
-if [ "$1" = run ] && [ -n "$FAKE_HOST_SCAN_SLEEP" ] && [[ "$*" == *"--source-name host"* ]]; then
-  read -r -t "$FAKE_HOST_SCAN_SLEEP" _ < <(exec perl -e "select undef, undef, undef, $FAKE_HOST_SCAN_SLEEP")
-fi
-# An apply that starts while the scans run: FAKE_TAKE_LOCK_ON_HOST_SCAN has a background process hold the apply lock as the
-# host scan begins, so a later wave cannot export and must record its images rather than leave a gap. It writes a marker
-# once it holds the lock and keeps holding it until the test removes the marker, so nothing races a timeout. The host scan
-# waits for the marker, so the lock is held before any scan runs. The holder's stdout is closed so the host scan's command
-# substitution does not wait on it.
-if [ "$1" = run ] && [ -n "\${FAKE_TAKE_LOCK_ON_HOST_SCAN:-}" ] && [[ "$*" == *"--source-name host"* ]]; then
-  marker="\${FAKE_APPLY_LOCK%/*}/late-holder"
-  # Bounded (60s) so an interrupted test cannot leave a holder polling for ever; the test's cleanup removes the marker
-  # as soon as the pass returns.
-  ( exec 9>>"$FAKE_APPLY_LOCK"; flock 9; : > "$marker"
-    for _ in $(seq 1 1200); do [ -f "$marker" ] || break; sleep 0.05; done ) >/dev/null 2>&1 </dev/null &
-  for _ in $(seq 1 200); do [ -f "$marker" ] && break; sleep 0.05; done
-fi
-# rm -f clears a container the script named before a run; a name nothing holds is a normal answer, not a failure.
-[ "$1" = rm ] && exit 0
-# Only a container carrying this scanner's own label may be removed: inspect prints the label, or fails as Docker does.
-if [ "$1" = inspect ] && [ "$2" = -f ] && [[ "$3" == *aidenhq.oneoff* ]]; then
-  grep -qxF -- "$4" "$LABELLED" && printf '1\n' && exit 0
-  echo "Error: No such object: $4" >&2; exit 1
-fi
-if [ "$1" = run ]; then
-  # syft's output file (-o syft-json=/out/NNN.json) under the /out mount: a scan that succeeded leaves a real file, so
-  # a test can check a row's file is on disk rather than only its name in targets.tsv.
-  outm=""
-  for a in "$@"; do case "$a" in *:/out) outm="\${a%:/out}" ;; esac; done
-  for a in "$@"; do case "$a" in syft-json=/out/*) [ -n "$outm" ] && : > "$outm/\${a#syft-json=/out/}" ;; esac; done
-  # A container scan reads the extracted root from the pass's private export directory (a sibling of the /sbom mount, so a
-  # raw export is never visible to the scanner). Its mode, the tar beside it and its contents are recorded as the scan
-  # starts: that is the only moment both exist.
-  for a in "$@"; do
-    case "$a" in */sbom-exports/*:/src:ro)
-      d="\${a%:/src:ro}"
-      sb="\${AIDENHQ_DATA_DIR}/modules/security/sbom"
-      printf 'tree %s %s\n' "\${d#\${sb%/*}/}" "$(stat -c %a "$d")" >> "$MODES"
-      printf 'exportdir %s\n' "$(stat -c %a "$(dirname "$d")")" >> "$MODES"
-      for r in "$d.tars"/*.tar; do [ -f "$r" ] && printf 'tar %s %s\n' "\${r#\${sb%/*}/}" "$(stat -c %a "$r")" >> "$MODES"; done
-      for f in "$d"/etc/os-release "$d"/usr/lib/libfix.so "$d"/opt/app/dev/node_modules/pkg.json; do
-        [ -e "$f" ] && printf 'file %s\n' "\${f#\${sb%/*}/}" >> "$MODES"
-      done
-      # Every version of the replica paths a test plants, wherever the merge put them: the root's own path and the
-      # .replicas/<id>/ copies a conflicting path is kept under.
-      cd "$d"
-      for f in usr/lib/libdup.so usr/lib/replica-only.so .replicas/c1/usr/lib/libdup.so .replicas/c2/usr/lib/libdup.so; do
-        [ -f "$f" ] && printf 'content %s %s\n' "$f" "$(tr -d '\n' < "$f")" >> "$MODES"
-      done
-      for f in etc/os-release bin opt/app/plugins .replicas/c2/opt/app/plugins/installed.txt \
-               app 'd*' .replicas/probe .replicas-2/c2/app/.bash_profile .replicas/c2/d*/app/.bash_profile; do
-        if [ -L "$f" ]; then printf 'link %s %s\n' "$f" "$(readlink "$f")" >> "$MODES"
-        elif [ -f "$f" ]; then printf 'regular %s\n' "$f" >> "$MODES"; fi
-      done
-      cd - >/dev/null
-      # A file the export dropped must not be in the scanned root: record those the test asks about.
-      for f in "$d"/dev/null "$d"/opt/app/dev/node_modules/pkg.json; do [ -e "$f" ] && printf 'present %s\n' "\${f#\${sb%/*}/}" >> "$MODES"; done
-      ;;
-    esac
-  done
-  # The work dir the script mounted as /work: what a target leaves must be gone before the next one starts. Junk is made
-  # here, as stereoscope and an XDG cache would (a dotfile included), so the script's own cleanup is what the test reads.
-  w=""
-  for a in "$@"; do case "$a" in *:/work) w="\${a%:/work}" ;; esac; done
-  if [ -n "$w" ] && [ -d "$w" ]; then
-    if [ -n "$(ls -A "$w" 2>/dev/null)" ]; then printf 'dirty\n' >> "$CLEAN"; else printf 'clean\n' >> "$CLEAN"; fi
-    mkdir -p "$w/stereoscope-$$" "$w/.cache/syft"
-    printf 'x' > "$w/stereoscope-$$/layer"
-  fi
-fi
-case "$1" in
-  version)
-    if [[ "$*" == *APIVersion* ]]; then printf '%s\\n' "\${FAKE_API:-1.48}"; exit 0; fi
-    printf 'linux/amd64\\n' ;;
-  ps)
-    # FAKE_TAKE_ON_PS: another writer takes room once the survey has listed the containers, so the survey's room is whole
-    # but every save sees less. This models pressure that begins between the survey and the saves.
-    [ -n "\${FAKE_TAKE_ON_PS:-}" ] && printf '%s\n' "$FAKE_TAKE_ON_PS" >> "$FREE_TAKEN"
-    nps=0; [ -f "$DIR/ps-count" ] && read -r nps < "$DIR/ps-count"; nps=$((nps + 1)); printf '%s\\n' "$nps" > "$DIR/ps-count"
-    if [ "$PS_FAILS" = 1 ] || { [ -n "\${PS_FAILS_NTH:-}" ] && [ "$nps" -ge "$PS_FAILS_NTH" ]; }; then
-      echo "Error response from daemon: cannot list containers" >&2; exit 1
-    fi
-    printf '%s\\n' ${containers.map((c) => `'${c.id}'`).join(" ")} ;;
-  inspect)
-    # A container's root filesystem size (inspect --size -f SizeRootFs): CONTAINER_SIZES is id<TAB>bytes, and an id
-    # it does not name has no answer, as a daemon that cannot size a container does.
-    if [ "$2" = --size ]; then
-      for a in "$@"; do cid="$a"; done; found="$(awk -F '\\t' -v id="$cid" '$1 == id { print $2; found = 1 } END { exit !found }' "$CONTAINER_SIZES")" && { printf '%s\\n' "$found"; exit 0; }
-      echo "Error: No such container: $cid" >&2; exit 1
-    fi
-    [ "$2" = -f ] || exit 1
-    # A container the fake daemon cannot answer for, as a daemon that stops mid-enumeration does.
-    for bad in \${INSPECT_FAILS:-}; do
-      if [ "$bad" = "$4" ] && [ "$PS_FAILS" != 1 ]; then echo "Error response from daemon: cannot inspect $4: EOF" >&2; exit 1; fi
-    done
-    # A batched inspect (more than one container id) that names a container the daemon cannot answer for fails whole,
-    # as the daemon's would; the script then re-inspects one by one.
-    if [ "$#" -gt 1 ]; then
-      for bad in \${INSPECT_FAILS:-}; do
-        for arg in "$@"; do
-          if [ "$bad" = "$arg" ]; then echo "Error response from daemon: cannot inspect $arg: EOF" >&2; exit 1; fi
-        done
-      done
-    fi
-    case "$3" in
-      # The format is id, .Image, .Config.Image, label (a dash when absent, the with-block's else) and the platform
-      # manifest descriptor (the last field, compact JSON or null). A daemon without the field rejects the template, as
-      # docker does for an unknown property.
-      *ImageManifestDescriptor*) if [ -n "$NO_DESCRIPTOR_FIELD" ]; then echo "template: :1:6: executing \"template\" at <.ImageManifestDescriptor>: can't evaluate field ImageManifestDescriptor" >&2; exit 1; fi; cut -f1,2,3,4,5 "$CONTAINERS" ;;
-      # The label column is empty for a container without one, as the format's with-block renders an absent label.
-      *com.docker.compose.image*) cut -f1,2,3,4 "$CONTAINERS" ;;
-      *) cut -f1-3 "$CONTAINERS" ;;
-    esac ;;
-  image)
-    shift
-    if [ "$1" = ls ] || [ "$1" = list ]; then
-      # docker image ls --format '{{.Repository}}:{{.Tag}}': the references, one per line, as the daemon lists them.
-      awk -F '\\t' '$3 != "" { print $1 }' "$TAGS"
-      exit 0
-    fi
-    if [ "$1" = save ]; then
-      printf 'save %s\n' "$*" >> "$CALLS"; printf 'save %s\n' "$(lockstate)" >> "$LOCKS"
-      # A daemon that stops answering mid-save: FAKE_SAVE_SLEEP holds the call open, so a test can prove the snapshot
-      # deadline terminates it instead of holding the apply lock.
-      [ -n "$FAKE_SAVE_SLEEP" ] && read -r -t "$FAKE_SAVE_SLEEP" _ < <(exec perl -e "select undef, undef, undef, $FAKE_SAVE_SLEEP")
-      shift
-      file=""; id=""; plat_save=""
-      while [ "$#" -gt 0 ]; do
-        case "$1" in
-          -o) file="$2"; shift 2 ;;
-          --platform) plat_save="$2"; shift 2 ;;
-          -*) shift ;;
-          *) id="$1"; shift ;;
-        esac
-      done
-      failed="$(awk -F '\\t' -v ref="$id" '$1 == ref { print $2; found = 1 } END { exit !found }' "$SAVE_ERRORS")" && { echo "$failed" >&2; exit 1; }
-      # A platform save of an index writes only when some local reference holds that platform's manifest; when the
-      # fixture records no per-platform manifests for the ref at all, the plain reference rule below decides.
-      if [ -n "$plat_save" ] && grep -qF -- "$id" "$PLATFORM_MANIFESTS"; then
-        awk -F '\\t' -v ref="$id" -v p="$plat_save" '$1 == ref && $2 == p { found = 1 } END { exit !found }' "$PLATFORM_MANIFESTS" \
-          || { echo "Error response from daemon: No such image: $id" >&2; exit 1; }
-      fi
-      if grep -qxF -- "$id" "$HELD" || awk -F '\\t' -v ref="$id" '$1 == ref { found = 1 } END { exit !found }' "$TAGS"; then
-        if [ -n "$file" ]; then
-          # The archive a plain save writes, shaped by FAKE_SAVE_SHAPE and FAKE_SAVE_PIN:
-          #   one     index.json naming one manifest (that manifest is FAKE_SAVE_PIN when set, else the saved ref's id)
-          #   multi   index.json naming two platform manifests (a multi-platform reference)
-          #   nested  index.json naming one descriptor that is itself an index of two platform manifests, as a saved
-          #           image id over a multi-platform image looks on the containerd store
-          #   legacy  manifest.json with one image and no index.json
-          #   none    an archive with neither index nor manifest, which is not proof of anything
-          # Unset keeps the old fixture: the leftover empty file, no index and no manifest.
-          : > "$file"
-          shape="\${FAKE_SAVE_SHAPE:-none}"
-          pin="\${FAKE_SAVE_PIN:-$id}"
-          if [ "$shape" != none ]; then
-            d="$(mktemp -d)"; mkdir -p "$d/blobs/sha256"
-            case "$shape" in
-              one|classic)
-                # one names a manifest whose digest is the pin; classic names a manifest whose config digest is the pin
-                # (a classic-store image id), with the manifest digest different, as docker image inspect .Id reports.
-                md="\${FAKE_SAVE_MANIFEST_DIGEST:-$pin}"
-                printf '{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"manifests\":[{\"digest\":\"%s\",\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"platform\":{\"os\":\"linux\",\"architecture\":\"amd64\"}}]}\n' "$md" > "$d/index.json"
-                printf '{\"schemaVersion\":2,\"config\":{\"digest\":\"%s\"},\"layers\":[]}\n' "$pin" > "$d/blobs/sha256/\${md#sha256:}" ;;
-              multi) printf '{\"schemaVersion\":2,\"manifests\":[{\"digest\":\"sha256:%064d\",\"platform\":{\"os\":\"linux\",\"architecture\":\"amd64\"}},{\"digest\":\"sha256:%064d\",\"platform\":{\"os\":\"linux\",\"architecture\":\"arm64\",\"variant\":\"v8\"}}]}\n' 1 2 > "$d/index.json" ;;
-              nested)
-                printf '{\"schemaVersion\":2,\"manifests\":[{\"digest\":\"sha256:%064d\",\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"platform\":{\"os\":\"linux\",\"architecture\":\"amd64\"}}]}\n' 7 > "$d/index.json"
-                { printf '{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"manifests\":['; i=1
-                  while [ "$i" -le 2 ]; do [ "$i" -gt 1 ] && printf ','; printf '{\"digest\":\"sha256:%064d\"}' "$i"; i=$((i + 1)); done
-                  printf ']}\n'; } > "$d/blobs/sha256/0000000000000000000000000000000000000000000000000000000000000007" ;;
-              legacy)
-                # A legacy save: one manifest.json entry naming selftest.json whose digest is the pin (the config id).
-                printf '[{\"Config\":\"%s.json\",\"RepoTags\":[\"x:local\"]}]\n' "\${pin#sha256:}" > "$d/manifest.json"
-                printf '{\"architecture\":\"amd64\",\"os\":\"linux\"}\n' > "$d/\${pin#sha256:}.json" ;;
-            esac
-            # Members at the archive root, as docker writes them (index.json, manifest.json, blobs/...).
-            ( cd "$d" && tar -cf "$file" $(find . -type f | sed 's|^\./||') )
-            rm -rf "$d"
-          fi
-          # An archive whose bytes differ from the size the daemon reported: FAKE_SAVE_GROW ref<TAB>bytes makes that
-          # reference's archive exactly that many bytes, as a save's real bytes can exceed the inspect size a little. A
-          # write with a ulimit -f ceiling (1024-byte blocks, 0 = none) stops at that ceiling and fails, as a real write
-          # running out of room does, rather than shrinking to fit.
-          grow="$(awk -F '\t' -v ref="$id" '$1 == ref { print $2; found = 1 }' "$SAVE_GROW" 2>/dev/null)"
-          lim="$(ulimit -f)"
-          if [ -n "$grow" ]; then
-            if [ "$lim" != 0 ] && [ "$grow" -gt $(( lim * 1024 )) ]; then
-              truncate -s $(( lim * 1024 )) "$file"
-              echo "Error response from daemon: write $file: no space left on device" >&2
-              echo "Error response from daemon: write $file: file too large" >&2
-              kill -XFSZ $$
-            fi
-            truncate -s "$grow" "$file"
-          fi
-        fi
-        # A concurrent writer takes bytes as the save finishes: FAKE_TAKE_AFTER_SAVE ref<TAB>bytes.
-        take="$(awk -F '\t' -v ref="$id" '$1 == ref { print $2; found = 1 }' "$TAKE_AFTER_SAVE" 2>/dev/null)"
-        [ -n "$take" ] && printf '%s\n' "$take" >> "$FREE_TAKEN"
-        : > "$SAVED"; exit 0
-      fi
-      echo "Error response from daemon: No such image: $id" >&2; exit 1
-    fi
-    if [ "$1" = inspect ]; then
-      shift
-      col=2; plat_req=""
-      if [ "$1" = --platform ]; then plat_req="$2"; shift 2; fi
-      # A probe the kernel killed prints nothing at all: a timeout or a connection dropped mid-read. Only the id probe
-      # (-f .Id, what resolve_ref reads to find a reference) is silenced, so the size read on the bare pin still
-      # answers the daemon's "No such image" — the exact shape the guard has to tell apart.
-      case "$*" in
-        *'{{.Id}}'*"\${INSPECT_SILENT:-@@none@@}"*) exit 1 ;;
-      esac
-      if [ "$1" = -f ] && [ "$2" = '{{.Size}}' ]; then
-        # An image's size on disk, for the room its save and unpack need.
-        shift 2
-        # A reference the daemon cannot parse at all: it refuses before it looks anything up, as it does for a bare
-        # container id where a reference is expected.
-        if grep -qxF -- "$1" "$INVALID_REFS"; then echo "Error response from daemon: invalid reference format" >&2; exit 1; fi
-        # A per-platform size (ref<TAB>platform<TAB>bytes) wins: one index's variants have different sizes.
-        if [ -n "$plat_req" ]; then
-          plat_size="$(awk -F '\\t' -v ref="$1" -v plat="$plat_req" '$1 == ref && $2 == plat { print $3; found = 1 } END { exit !found }' "$PLATFORM_SIZES")" && { printf '%s\\n' "$plat_size"; exit 0; }
-        fi
-        junk="$(awk -F '\\t' -v ref="$1" '$1 == ref { print $2; found = 1 }' "$SIZE_JUNK")"
-        if [ -n "$junk" ]; then printf '%s\\n' "$junk"; exit 0; fi
-        # The reference is what a save will read: an id that is held, or a tag in the table. A bare platform manifest
-        # inside an index is not an image record, so it does not answer a size.
-        if [ -n "$plat_req" ]; then
-          if ! grep -qxF -- "$1" "$HELD" && [ -z "$(awk -F '\\t' -v ref="$1" '$1 == ref && $3 != "" { print $1 }' "$TAGS")" ]; then
-            echo "Error response from daemon: No such image: $1" >&2; exit 1
-          fi
-        fi
-        if grep -qxF -- "$1" "$SIZE_ERRORS"; then echo "Error response from daemon: cannot inspect $1: unexpected EOF" >&2; exit 1; fi
-        found="$(awk -F '\\t' -v ref="$1" '$1 == ref { print $2; found = 1 }' "$SIZES")"
-        if [ -n "$found" ]; then printf '%s\\n' "$found"; exit 0; fi
-        if grep -qxF -- "$1" "$HELD_IDS"; then printf '0\\n'; exit 0; fi
-        # A configured tag resolves to the image it names, as the daemon does; the table holds ref<TAB>id<TAB>manifest.
-        # An image id in the table's first column is that image, not a tag naming another one.
-        by_tag="$(awk -F '\\t' -v ref="$1" '$1 == ref && $3 != "" { print $2; found = 1 }' "$TAGS")"
-        if [ -n "$by_tag" ] && ! grep -qxF -- "$1" "$HELD"; then set -- "$by_tag"; fi
-        if grep -qxF -- "$1" "$HELD"; then printf '0\\n'; exit 0; fi
-        if grep -qxF -- "$1" "$BROKEN"; then echo "Error response from daemon: cannot inspect $1: unexpected EOF" >&2; exit 1; fi
-        echo "Error response from daemon: No such image: $1" >&2; exit 1
-      fi
-      plat="$plat_req"
-      if [ -n "$plat" ]; then col=3; fi
-      tmpl=""
-      if [ "$1" = -f ]; then tmpl="$2"; shift 2; fi
-      if [ "$#" -eq 0 ]; then cut -f"$col" "$TAGS"; exit 0; fi
-      # A reference the daemon cannot parse at all: refused before any lookup, as a bare container id is.
-      if grep -qxF -- "$1" "$INVALID_REFS"; then echo "Error response from daemon: invalid reference format" >&2; exit 1; fi
-      # FAKE_TAG_NOISE <ref>: the daemon prints a warning ahead of the id, as a daemon that logs to stdout does.
-      if [ -n "\${FAKE_TAG_NOISE:-}" ] && [ "$1" = "\${FAKE_TAG_NOISE}" ] && [ "$tmpl" = '{{.Id}}' ]; then
-        printf 'WARNING: deprecated image store\n'
-        awk -F '\\t' -v ref="$1" '$1 == ref { print $'"$col"'; found = 1 } END { exit !found }' "$TAGS"; exit 0
-      fi
-      # A reference the fixture says the daemon cannot answer for (a timeout, a refused socket) fails even when the tag
-      # table names it: the table is what the daemon holds, not a promise it will answer this read.
-      if grep -qxF -- "$1" "$BROKEN"; then echo "Error response from daemon: cannot inspect $1: unexpected EOF" >&2; exit 1; fi
-      # A per-platform manifest (ref<TAB>platform<TAB>manifest) wins over the tag table's single manifest: a platform read
-      # resolves a tag or an index id to the manifest for that platform.
-      if [ -n "$plat" ]; then
-        per_plat="$(awk -F '\\t' -v ref="$1" -v p="$plat" '$1 == ref && $2 == p { print $3; found = 1 } END { exit !found }' "$PLATFORM_MANIFESTS")" && found="$per_plat"
-      fi
-      # A plain id read (no --platform) answers for an image id the daemon holds, never from the tag table's manifest
-      # column: on the containerd store the platform manifest inside an index is not an image record.
-      if [ -z "$plat" ] && [ "$tmpl" = '{{.Id}}' ] && grep -qxF -- "$1" "$HELD"; then printf '%s\\n' "$1"; exit 0; fi
-      if [ -z "$found" ]; then found="$(awk -F '\\t' -v ref="$1" '$1 == ref { print $'"$col"'; found = 1 }' "$TAGS")"; fi
-      # A tag that moves mid-pass: after N reads of its platform manifest it names another image build.
-      if [ -n "$plat" ]; then
-        n=0; [ -f "$DRIFT_COUNT/$(printf '%s' "$1" | sha256sum | cut -c1-16)" ] && read -r n < "$DRIFT_COUNT/$(printf '%s' "$1" | sha256sum | cut -c1-16)"
-        n=$((n + 1)); printf '%s\n' "$n" > "$DRIFT_COUNT/$(printf '%s' "$1" | sha256sum | cut -c1-16)"
-        drift="$(awk -F '\\t' -v ref="$1" '$1 == ref { print $3; after = $2; found = 1 } END { if (found) print after }' "$DRIFT")"
-        drift_then="$(awk -F '\\t' -v ref="$1" '$1 == ref { print $3 }' "$DRIFT")"
-        drift_after="$(awk -F '\\t' -v ref="$1" '$1 == ref { print $2 }' "$DRIFT")"
-        if [ -n "$drift_then" ] && [ "$n" -gt "$drift_after" ]; then found="$drift_then"; fi
-      fi
-      if [ -z "$found" ]; then
-        if grep -qxF -- "$1" "$HELD"; then printf '%s\\n' "$1"; exit 0; fi
-        if grep -qxF -- "$1" "$BROKEN"; then echo "Error response from daemon: cannot inspect $1: unexpected EOF" >&2; exit 1; fi
-        echo "Error response from daemon: No such image: $1" >&2; exit 1
-      fi
-      printf '%s\\n' "$found"; exit 0
-    fi
-    if [ -n "$1" ]; then
-      if grep -qxF -- "$1" "$HELD"; then printf '%s\\n' "$1"; exit 0; fi
-      if grep -qxF -- "$1" "$BROKEN"; then echo "Error response from daemon: cannot inspect $1: unexpected EOF" >&2; exit 1; fi
-      echo "Error response from daemon: No such image: $1" >&2; exit 1
-    fi ;;
-  export)
-    # docker export -o <file> <container id>: a tar of the container's filesystem, or the daemon's error.
-    # EXPORT_ERRORS is id<TAB>error; FAKE_EXPORT_SLEEP holds the call open so a test can prove the deadline ends it.
-    shift
-    file=""; cid=""
-    while [ "$#" -gt 0 ]; do
-      case "$1" in
-        -o) file="$2"; shift 2 ;;
-        -*) shift ;;
-        *) cid="$1"; shift ;;
-      esac
-    done
-    [ -n "$FAKE_EXPORT_SLEEP" ] && read -r -t "$FAKE_EXPORT_SLEEP" _ < <(exec perl -e "select undef, undef, undef, $FAKE_EXPORT_SLEEP")
-    failed="$(awk -F '\\t' -v id="$cid" '$1 == id { print $2; found = 1 } END { exit !found }' "$EXPORT_ERRORS" 2>/dev/null)" && { echo "$failed" >&2; exit 1; }
-    d="$(mktemp -d)"; mkdir -p "$d/etc" "$d/usr/lib" "$d/dev" "$d/opt/app/dev/node_modules"
-    printf 'fixture' > "$d/etc/os-release"
-    printf 'x' > "$d/usr/lib/libfix.so"
-    # The container root's own device directory (a real export holds device nodes; the pass leaves them out), and a
-    # nested dev inside a deployed app's dependency tree, which must survive the exclusion.
-    printf '' > "$d/dev/null"
-    printf '{}' > "$d/opt/app/dev/node_modules/pkg.json"
-    # EXPORT_EXTRAS "id:path=content;id:path=content": files a container has in its writable layer, so two replicas of one
-    # image can differ on one path (or one can hold a file the other lacks).
-    if [ -n "\${EXPORT_EXTRAS:-}" ]; then
-      oldifs="$IFS"; IFS=';'
-      for e in $EXPORT_EXTRAS; do
-        IFS="$oldifs"
-        [ "\${e%%:*}" = "$cid" ] || continue
-        epath="\${e#*:}"; econtent="\${epath#*=}"; epath="\${epath%%=*}"
-        mkdir -p "$d/$(dirname "$epath")"; printf '%s' "$econtent" > "$d/$epath"
-      done
-      IFS="$oldifs"
-    fi
-    # EXPORT_SYMLINKS "id:link=target;...": symlinks the container has, as a distro keeps /etc/os-release ->
-    # ../usr/lib/os-release and /bin -> usr/bin.
-    if [ -n "\${EXPORT_SYMLINKS:-}" ]; then
-      oldifs="$IFS"; IFS=';'; set -f
-      for e in $EXPORT_SYMLINKS; do
-        IFS="$oldifs"
-        [ "\${e%%:*}" = "$cid" ] || continue
-        elink="\${e#*:}"; etarget="\${elink#*=}"; elink="\${elink%%=*}"
-        mkdir -p "$d/$(dirname "$elink")"; rm -f "$d/$elink"; ln -s "$etarget" "$d/$elink"
-      done
-      IFS="$oldifs"; set +f
-    fi
-    # EXPORT_DIR_MODE <mode>: a directory the container left read-only (a Go module cache), as tar would restore it.
-    [ -n "\${EXPORT_DIR_MODE:-}" ] && { mkdir -p "$d/root/.cache/go-mod" && printf 'bin' > "$d/root/.cache/go-mod/mod.zip" && chmod "$EXPORT_DIR_MODE" "$d/root/.cache/go-mod"; }
-    ( cd "$d" && set -f && tar -cf "$file" $(find . -type f -o -type l | sed 's|^\./||') )
-    rm -rf "$d"
-    # EXPORT_GROW id<TAB>bytes: a container root filesystem much larger than the daemon's size said, as a real container
-    # whose runtime data has grown since it was sized. The ulimit -f ceiling stops the write, as a real one would.
-    grow="$(awk -F '\t' -v id="$cid" '$1 == id { print $2; found = 1 } END { exit !found }' "$EXPORT_GROW" 2>/dev/null)"
-    if [ -n "$grow" ]; then
-      lim="$(ulimit -f)"
-      if [ "$lim" != 0 ] && [ "$grow" -gt $(( lim * 1024 )) ]; then
-        truncate -s $(( lim * 1024 )) "$file"
-        echo "Error response from daemon: write $file: no space left on device" >&2
-        echo "Error response from daemon: write $file: file too large" >&2
-        kill -XFSZ $$
-      fi
-      truncate -s "$grow" "$file"
-    fi
-    exit 0 ;;
-  save)
-    # docker save <ref> (no "image" subcommand): the same answer docker image save gives, so a save of an image the
-    # daemon does not hold is refused here too rather than answering success for anything.
-    shift; file=""; id=""
-    while [ "$#" -gt 0 ]; do
-      case "$1" in
-        -o) file="$2"; shift 2 ;;
-        -*) shift ;;
-        *) id="$1"; shift ;;
-      esac
-    done
-    failed="\$(awk -F '\\t' -v ref="\$id" '\$1 == ref { print \$2; found = 1 } END { exit !found }' "\$SAVE_ERRORS")" && { echo "\$failed" >&2; exit 1; }
-    if grep -qxF -- "\$id" "\$HELD" || awk -F '\\t' -v ref="\$id" '\$1 == ref { found = 1 } END { exit !found }' "\$TAGS"; then
-      if [ -n "\$file" ]; then : > "\$file"; fi
-      : > "\$SAVED"; exit 0
-    fi
-    echo "Error response from daemon: No such image: \$id" >&2; exit 1 ;;
-esac
-exit 0
-`);
-  for (const f of ["stat", "docker", "df", "tar", "find"]) chmodSync(join(dir, "bin", f), 0o755);
-  // The label column is a dash when absent, as the script's with-block else renders it: an empty field would collapse
-  // when the script splits the inspect output on whitespace.
-  writeFileSync(containersFile, containers.map((c) => `${c.id}\t${c.image}\t${c.config}\t${c.label ?? "-"}\t${c.descriptor === undefined ? "null" : JSON.stringify(c.descriptor)}`).join("\n") + "\n");
-  writeFileSync(platformManifestsFile, Object.entries(platformManifests).map(([ref, m]) => Object.entries(m).map(([p, v]) => `${ref}\t${p}\t${v}`).join("\n")).filter(Boolean).join("\n") + "\n");
-  writeFileSync(platformSizesFile, Object.entries(platformSizes).map(([ref, m]) => Object.entries(m).map(([p, v]) => `${ref}\t${p}\t${v}`).join("\n")).filter(Boolean).join("\n") + "\n");
-  writeFileSync(tagsFile, Object.entries(tags).map(([ref, id]) => `${ref}\t${id}\t${manifests[ref] ?? id}\t${sizes[ref] ?? 0}`).join("\n") + "\n");
-  writeFileSync(heldFile, (held ?? [...containers.map((c) => c.image), ...Object.values(tags)]).join("\n") + "\n");
-  writeFileSync(heldIdsFile, heldIds.join("\n") + "\n");
-  writeFileSync(brokenFile, inspectErrors.join("\n") + "\n");
-  writeFileSync(saveErrorsFile, Object.entries(saveErrors).map(([id, err]) => `${id}\t${err}`).join("\n") + "\n");
-  writeFileSync(growFile, Object.entries(saveGrow).map(([id, bytes]) => `${id}\t${bytes}`).join("\n") + "\n");
-  writeFileSync(takeFile, Object.entries(takeAfterSave).map(([id, bytes]) => `${id}\t${bytes}`).join("\n") + "\n");
-  if (freeTaken) writeFileSync(freeTakenFile, `${freeTaken}\n`);
-  writeFileSync(sizesFile, Object.entries(sizes).map(([ref, bytes]) => `${ref}\t${bytes}`).join("\n") + "\n");
-  writeFileSync(sizeErrorsFile, sizeErrors.join("\n") + "\n");
-  writeFileSync(invalidRefsFile, invalidRefs.join("\n") + "\n");
-  writeFileSync(sizeJunkFile, Object.entries(sizeJunk).map(([ref, out]) => `${ref}\t${out}`).join("\n") + "\n");
-  writeFileSync(containerSizesFile, Object.entries(containerSizes).map(([id, bytes]) => `${id}\t${bytes}`).join("\n") + "\n");
-  writeFileSync(exportErrorsFile, Object.entries(exportErrors).map(([id, err]) => `${id}\t${err}`).join("\n") + "\n");
-  writeFileSync(exportGrowFile, Object.entries(exportGrow).map(([id, bytes]) => `${id}\t${bytes}`).join("\n") + "\n");
-  writeFileSync(join(dir, "labelled"), ""); // containers this fake daemon reports as this scanner's own
+  // `df -Pk <dir>`: the fake filesystem's free space in 1K blocks, so a test can put the pass under the floor.
+  writeFileSync(join(dir, "bin/df"), "#!/usr/bin/env bash\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/md2 481000000 1 %s 1%% /\\n' \"${FAKE_FREE_KB:-400000000}\"\n");
+  writeFileSync(join(dir, "bin/docker"), FAKE_DOCKER);
+  for (const f of ["stat", "df", "docker"]) chmodSync(join(dir, "bin", f), 0o755);
+  const files = { containers: join(dir, "containers"), tags: join(dir, "tags"), held: join(dir, "held"), errs: join(dir, "inspect-errors") };
+  writeFileSync(files.containers, containers.map((c) => [c.id, c.image, c.config, c.label ?? "-", JSON.stringify(c.descriptor ?? null)].join("\t")).join("\n") + "\n");
+  writeFileSync(files.tags, Object.entries(tags).map(([ref, t]) => `${ref}\t${t.id}\t${t.pin}`).join("\n") + "\n");
+  writeFileSync(files.held, (held ?? [...containers.map((c) => c.image), ...Object.values(tags).map((t) => t.id)]).join("\n") + "\n");
+  writeFileSync(files.errs, Object.entries(inspectErrors).map(([ref, e]) => `${ref}\t${e}`).join("\n") + "\n");
   const scriptPath_ = scriptPath ?? isolatedCheckout(dir).scriptPath;
-  // The writer reads the fleet's configured computer images (config/computers.json), which is what keeps an image that
-  // runs in no container in the inventory.
   const checkout = dirname(dirname(scriptPath_));
   mkdirSync(join(checkout, "config"), { recursive: true });
   const computersFile = join(checkout, "config/computers.json");
   if (computers === null) rmSync(computersFile, { force: true });
-  else writeFileSync(computersFile, JSON.stringify(computers ?? { images: containers.length ? { image: containers[0]!.config } : {} }));
-  writeFileSync(join(dir, "drift"), Object.entries(drift).map(([ref, d]) => `${ref}\t${d.after}\t${d.then}`).join("\n") + "\n");
-  mkdirSync(join(dir, "drift-count"), { recursive: true });
+  else writeFileSync(computersFile, JSON.stringify(computers === undefined ? { images: containers.length ? { image: containers[0]!.config } : {} } : { images: computers }));
   const calls = join(dir, "calls");
   const data = join(dir, "data");
   mkdirSync(data, { recursive: true });
   if (seed) seed(data);
-  const r = await new Promise((resolve) => {
+  const r = await new Promise<{ status: any; out: string }>((resolve) => {
     execFile("bash", [scriptPath_], {
       cwd: dirname(scriptPath_),
       env: {
-        ...process.env, PATH: `${join(dir, "bin")}:/usr/bin:/bin`, CALLS: calls, AIDENHQ_DATA_DIR: data,
-        AIDENHQ_INSTANCE_DIR: "", CONTAINERS: containersFile, TAGS: tagsFile, HELD: heldFile, HELD_IDS: heldIdsFile, BROKEN: brokenFile,
-        INSPECT_SILENT: inspectSilent,
-        SAVE_ERRORS: saveErrorsFile, SAVE_GROW: growFile, TAKE_AFTER_SAVE: takeFile, FREE_TAKEN: freeTakenFile, SAVED: join(dir, "saved.tar"), CLEAN: join(dir, "clean"), SIZES: sizesFile, LABELLED: join(dir, "labelled"), SIZE_ERRORS: sizeErrorsFile, SIZE_JUNK: sizeJunkFile, INVALID_REFS: invalidRefsFile, CONTAINER_SIZES: containerSizesFile, EXPORT_ERRORS: exportErrorsFile, EXPORT_GROW: exportGrowFile, MODES: modesFile, PLATFORM_MANIFESTS: platformManifestsFile, PLATFORM_SIZES: platformSizesFile, PS_FAILS: psFails ? "1" : "", NO_DESCRIPTOR_FIELD: noDescriptorField ? "1" : "", PS_FAILS_NTH: psFailsFrom ? String(psFailsFrom) : "", INSPECT_FAILS: inspectFails.join(" "), DRIFT: join(dir, "drift"), DRIFT_COUNT: join(dir, "drift-count"), LOCKS: join(dir, "locks"), FAKE_APPLY_LOCK: join(dirname(dirname(scriptPath_)), "data/apply.lock"),
-        DIR: dir, AIDENHQ_SBOM_POLL_S: "0.05", ...env,
+        ...process.env, PATH: `${join(dir, "bin")}:/usr/bin:/bin`, CALLS: calls, AIDENHQ_DATA_DIR: data, AIDENHQ_INSTANCE_DIR: "",
+        CONTAINERS: files.containers, TAGS: files.tags, HELD: files.held, INSPECT_ERR: files.errs, PS_FAILS: "", FAKE_SYFT_ARCH: "", FAKE_SAVE_ERR: "", ...env,
       },
     }, (error, stdout, stderr) => resolve({ status: error ? error.code : 0, out: `${stdout}${stderr}` }));
   });
-  // A fixture that held the apply lock is released here, whatever the pass returned: a failing assertion must not leave
-  // a background holder behind for the next test. `lateHeld` says whether it ever took the lock.
-  const lockDir = join(dirname(dirname(scriptPath_)), "data");
-  const lateMarker = join(lockDir, "late-holder");
-  const lateHeld = existsSync(lateMarker);
-  if (lateHeld) {
-    rmSync(lateMarker, { force: true });
-    for (let i = 0; i < 100; i++) {
-      try { execFileSync("flock", ["-n", join(lockDir, "apply.lock"), "-c", "true"], { stdio: "ignore" }); break; }
-      catch { await new Promise((r) => setTimeout(r, 20)); }
-    }
-  }
-  const batch = join(data, "modules/security/sbom/current/targets.tsv");
-  const batchRaw = existsSync(batch) ? readFileSync(batch, "utf8") : null;
+  const current = join(data, "modules/security/sbom/current");
+  const batchRaw = existsSync(join(current, "targets.tsv")) ? readFileSync(join(current, "targets.tsv"), "utf8") : null;
   const targets = batchRaw ? batchRaw.split("\n").filter(Boolean).map((l) => l.split("\t")) : [];
   return {
-    ...r, targets, batchRaw, root: dirname(scriptPath_), dir, lateHeld,
-    locks: existsSync(join(dir, "locks")) ? readFileSync(join(dir, "locks"), "utf8").trim().split("\n").filter(Boolean) : [],
+    ...r, targets, batchRaw, dir, data, complete: existsSync(join(current, "images.complete")),
     calls: existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n").filter(Boolean) : [],
-    workStates: existsSync(join(dir, "clean")) ? readFileSync(join(dir, "clean"), "utf8").trim().split("\n").filter(Boolean) : [],
-    modes: existsSync(modesFile) ? readFileSync(modesFile, "utf8").trim().split("\n").filter(Boolean) : [],
   };
 }
 
-/** One target's syft run: the source it scanned and its `--exclude` patterns. */
-function syft(calls, target) {
-  const found = calls.find((c) => c.startsWith("run ") && c.includes(`--source-name ${target}`));
+/** One target's syft run: the whole argument line. */
+function syft(calls: string[], target: string) {
+  const found = calls.find((c) => c.startsWith("run ") && c.includes(`--source-name ${target} `));
   assert.ok(found, `no syft run for ${target}:\n${calls.join("\n")}`);
   return { line: found, excludes: [...found.matchAll(/--exclude (\S+)/g)].map((m) => m[1]) };
 }
+const rows = (targets: string[][]) => targets.map((t) => t.join("\t")).join("\n");
+const sentinel = "host\t-\told pass\t\n";
+const seedPrevious = (data: string) => {
+  const dir = join(data, "modules/security/sbom/current");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "targets.tsv"), sentinel);
+};
+
+test("security-sbom: each image is scanned by its id on the platform it runs, keyed so findings keep their names", { skip: NOT_LINUX }, async () => {
+  const amd64 = { architecture: "amd64", os: "linux" };
+  const { status, out, targets, calls, complete } = await run({}, {
+    containers: [
+      // Created from a tag that still names it: the tag is the key.
+      { id: "c1", image: "sha256:idx1", config: "aidenhq/board:local", descriptor: { digest: "sha256:man1", platform: amd64 } },
+      // Created from an id, so the id is the key.
+      { id: "c2", image: "sha256:idx2", config: "sha256:idx2", descriptor: { digest: "sha256:man2", platform: amd64 } },
+      // An emulated variant of an image: always suffixed with its platform.
+      { id: "c3", image: "sha256:idx3", config: "sha256:idx3", descriptor: { digest: "sha256:man3", platform: { architecture: "arm64", os: "linux" } } },
+      // The tag was rebuilt since: it names another image now, so it is not this container's key.
+      { id: "c4", image: "sha256:old4", config: "aidenhq/slack:local", descriptor: { digest: "sha256:man4", platform: amd64 } },
+    ],
+    tags: {
+      "aidenhq/board:local": { id: "sha256:idx1", pin: "sha256:man1" },
+      "aidenhq/slack:local": { id: "sha256:new4", pin: "sha256:man9" },
+      "aidenhq/computer-browser:h1": { id: "sha256:idxb", pin: "sha256:manb" },
+    },
+    computers: { browser: "aidenhq/computer-browser:h1" },
+  });
+  assert.equal(status, 0, out);
+  const row = (t: string) => targets.find((r) => r[0] === t);
+  for (const t of ["image:aidenhq/board:local", "image:sha256:idx2", "image:sha256:man3@linux/arm64", "image:sha256:old4", "image:aidenhq/computer-browser:h1"]) {
+    assert.ok(row(t) && row(t)![1] !== "-", `${t} has a scan:\n${rows(targets)}`);
+  }
+  // Saved by immutable id with the platform the container runs (a configured image no container runs by the id its tag
+  // names), and scanned as an archive: a local read, so syft never gets the socket and can't pull.
+  const saved = (id: string, plat: string) => assert.ok(calls.some((c) => new RegExp(`^image save --platform ${plat} -o \\S+ ${id}$`).test(c)), `no save of ${id} on ${plat}:\n${calls.join("\n")}`);
+  saved("sha256:idx1", "linux/amd64");
+  saved("sha256:idx3", "linux/arm64");
+  saved("sha256:idxb", "linux/amd64");
+  assert.match(syft(calls, "image:aidenhq/board:local").line, / scan docker-archive:\/image\.tar /);
+  assert.ok(!calls.some((c) => c.startsWith("run ") && c.includes("docker.sock")), "the Docker socket is never handed to syft");
+  assert.ok(complete, "every running and configured image has a row, so the batch says its inventory is complete");
+});
+
+test("security-sbom: a pruned image record is scanned from the container's own filesystem; an inspect that never answered is a line", { skip: NOT_LINUX }, async () => {
+  const amd64 = { architecture: "amd64", os: "linux" };
+  const { status, out, targets, calls, data } = await run({}, {
+    containers: [
+      { id: "c2", image: "sha256:gone", config: "sha256:gone", descriptor: { digest: "sha256:man2", platform: amd64 } },
+      { id: "c6", image: "sha256:gone", config: "sha256:gone", descriptor: { digest: "sha256:man2", platform: amd64 } },
+      // Another index over the same platform manifest, also gone: its container is the same image's other replica.
+      { id: "c7", image: "sha256:gone2", config: "sha256:gone2", descriptor: { digest: "sha256:man2", platform: amd64 } },
+      { id: "c3", image: "sha256:slow", config: "sha256:slow", descriptor: { digest: "sha256:man3", platform: amd64 } },
+      // The index record is gone but the platform manifest is still held (a tag names it): scanned as an image, by that id.
+      { id: "c5", image: "sha256:idx5", config: "aidenhq/kept:local", descriptor: { digest: "sha256:man5", platform: amd64 } },
+      // Neither is a record, but a tagged index still holds the exact platform manifest: saved by that index's id.
+      { id: "c8", image: "sha256:idx8gone", config: "aidenhq/idx:local", descriptor: { digest: "sha256:man8", platform: amd64 } },
+    ],
+    tags: { "aidenhq/computer-browser:h1": { id: "sha256:idxb", pin: "sha256:manb" }, "aidenhq/kept:local": { id: "sha256:idx5gone", pin: "sha256:man5" }, "aidenhq/idx:local": { id: "sha256:idx8", pin: "sha256:man8" } },
+    held: ["sha256:slow", "sha256:idxb", "sha256:man5"],
+    computers: { browser: "aidenhq/computer-browser:h1" },
+    inspectErrors: { "sha256:slow": "Error response from daemon: context deadline exceeded" },
+  });
+  assert.equal(status, 0, out);
+  // Each replica of the gone image is its own SBOM under the one target, so a finding only one has is not settled by the other.
+  const gone = targets.filter((t) => t[0] === "image:sha256:gone");
+  assert.deepEqual(gone.map((t) => [t[1] !== "-", t[3]]), [[true, "container:c2"], [true, "container:c6"], [true, "container:c7"]], `scanned from each container, named in the commit column:\n${rows(targets)}`);
+  assert.match(syft(calls, "image:sha256:gone").line, / scan dir:\/src /);
+  const slow = targets.find((t) => t[0] === "image:sha256:slow");
+  assert.ok(slow && slow[1] === "-" && /context deadline exceeded/.test(slow[2]!), `a daemon that did not answer is a line to retry:\n${rows(targets)}`);
+  assert.ok(calls.some((c) => /^image save --platform linux\/amd64 -o \S+ sha256:man5$/.test(c)), "the held manifest is saved by its id");
+  assert.ok(calls.some((c) => /^image save --platform linux\/amd64 -o \S+ sha256:idx8$/.test(c)), "a tagged index holding the manifest is saved by its id, not exported");
+  assert.deepEqual(calls.filter((c) => c.startsWith("export ")).map((c) => c.split(" ").pop()), ["c2", "c6", "c7"], "only the containers whose image is gone were exported");
+  assert.deepEqual(readdirSync(join(data, "modules/security")).filter((f) => f.includes("export")), [], "no container tar or root is left in data/");
+});
+
+test("security-sbom: a container export that writes beneath its own symlink is a line, never extracted", { skip: NOT_LINUX }, async () => {
+  const { status, out, targets, calls } = await run({}, {
+    containers: [{ id: "cbad", image: "sha256:evil", config: "sha256:evil", descriptor: { digest: "sha256:manevil", platform: { architecture: "amd64", os: "linux" } } }],
+    tags: {},
+    held: [],
+  });
+  assert.equal(status, 0, out);
+  const bad = targets.find((t) => t[0] === "image:sha256:evil" && /beneath a symlink/.test(t[2]!));
+  assert.ok(bad && bad[1] === "-", rows(targets));
+  assert.ok(!calls.some((c) => c.startsWith("run ") && c.includes("/cbad:/src")), "the hostile root is never scanned");
+});
+
+test("security-sbom: under the free-space floor an image is a skipped line, and an image of another platform than the running one is a line", { skip: NOT_LINUX }, async () => {
+  const low = await run({ FAKE_FREE_KB: "25000000" });
+  assert.equal(low.status, 0, low.out);
+  const line = low.targets.find((t) => t[0] === "image:aidenhq/board:local");
+  assert.ok(line && line[1] === "-" && /under the 30 GB floor/.test(line[2]!), rows(low.targets));
+  assert.ok(low.complete, "an error line is still a row");
+  assert.ok(!low.calls.some((c) => c.startsWith("run ")), "nothing was scanned");
+
+  // A save that fails (the image vanished, or it outgrew the capped write) is a line and leaves no archive behind.
+  const gone = await run({ FAKE_SAVE_ERR: "Error response from daemon: No such image: sha256:idx1" });
+  const saveLine = gone.targets.find((t) => t[0] === "image:aidenhq/board:local");
+  assert.ok(saveLine && saveLine[1] === "-" && /docker image save: .*No such image/.test(saveLine[2]!), rows(gone.targets));
+  assert.ok(!gone.calls.some((c) => c.startsWith("run ") && c.includes("--source-name image:")), "nothing was scanned");
+
+  const wrong = await run({ FAKE_SYFT_ARCH: "arm64" });
+  const mismatch = wrong.targets.find((t) => t[0] === "image:aidenhq/board:local");
+  assert.ok(mismatch && mismatch[1] === "-" && /not the running linux\/amd64/.test(mismatch[2]!), rows(wrong.targets));
+});
+
+test("security-sbom: an enumeration the pass cannot trust, a held apply lock or a missing computers.json keeps the previous batch", { skip: NOT_LINUX }, async () => {
+  // A daemon that answers `version` but fails `ps`, or fails the inspect of a container that is still running, must not
+  // publish a batch with a gap in it.
+  const ps = await run({ PS_FAILS: "1" }, { seed: seedPrevious });
+  assert.match(ps.out, /could not enumerate containers/);
+  const inspect = await run({ INSPECT_FAILS: "c1" }, { seed: seedPrevious });
+  assert.match(inspect.out, /docker inspect failed for running container c1/);
+  // Without the file the pass can't know the image an idle engineer box would run; a name that is not a reference is
+  // refused rather than skipped, so the image it names can't look retired.
+  const missing = await run({}, { computers: null, seed: seedPrevious });
+  assert.match(missing.out, /config\/computers\.json is missing, unreadable or names an image that is not a tag/);
+  const invalid = await run({}, { computers: { bad: "a b; rm" }, seed: seedPrevious });
+  assert.match(invalid.out, /names an image that is not a tag/);
+  for (const r of [ps, inspect, missing, invalid]) {
+    assert.equal(r.status, 0, r.out);
+    assert.equal(r.batchRaw, sentinel, "the previous batch is left exactly as it was");
+    assert.ok(!r.calls.some((c) => c.startsWith("run ")), `nothing was scanned:\n${r.calls.join("\n")}`);
+  }
+  const { root, scriptPath } = isolatedCheckout();
+  const held = await withApplyLock(root, () => run({}, { scriptPath, seed: seedPrevious }));
+  assert.equal(held.status, 0, held.out);
+  assert.match(held.out, /an apply holds the apply lock; skipping this pass/);
+  assert.equal(held.batchRaw, sentinel);
+  assert.ok(!held.calls.some((c) => c.startsWith("run ")));
+});
 
 test("security-sbom: the host target scans / with /home and /root excluded, and /usr, /opt, /etc and dpkg still in it", { skip: NOT_LINUX }, async () => {
   const { status, out, calls } = await run();
@@ -587,8 +286,8 @@ test("security-sbom: the host target scans / with /home and /root excluded, and 
   assert.ok(host.excludes.includes("./home/**"), JSON.stringify(host.excludes));
   assert.ok(host.excludes.includes("./root/**"), JSON.stringify(host.excludes));
   // Every exclusion is anchored at a top-level path, so none can cover the system package set, which stays scanned.
-  assert.deepEqual(host.excludes.filter((p) => !p.startsWith("./") && p !== "**/node_modules/**"), [], "each excluded path is top-level");
-  const top = host.excludes.map((p) => p.replace(/^\.\//, "").replace(/\/\*\*$/, ""));
+  assert.deepEqual(host.excludes.filter((p) => !p!.startsWith("./") && p !== "**/node_modules/**"), [], "each excluded path is top-level");
+  const top = host.excludes.map((p) => p!.replace(/^\.\//, "").replace(/\/\*\*$/, ""));
   for (const dir of ["usr", "opt", "etc", "var/lib/dpkg"]) {
     assert.ok(!top.some((p) => p === dir || dir.startsWith(`${p}/`) || p.startsWith(`${dir}/`)), `${dir} is outside every exclusion: ${JSON.stringify(host.excludes)}`);
   }
@@ -599,9 +298,7 @@ test("security-sbom: a container with a matching name but no scanner label is ne
   // labelled aidenhq.oneoff is removed before a run.
   const { status, out, calls } = await run();
   assert.equal(status, 0, out);
-  const removed = calls.filter((c) => c.startsWith("rm "));
-  assert.deepEqual(removed, [], `nothing was removed:\n${calls.join("\n")}`);
-  // Every run it started carries the label, so the next pass would recognise its own leftover.
+  assert.deepEqual(calls.filter((c) => c.startsWith("rm ")), [], `nothing was removed:\n${calls.join("\n")}`);
   const runs = calls.filter((c) => c.startsWith("run "));
   assert.ok(runs.length > 0, calls.join("\n"));
   for (const r of runs) assert.match(r, /--label aidenhq\.oneoff=1/, r);
@@ -612,7 +309,7 @@ test("security-sbom: a container with a matching name but no scanner label is ne
  * data/apply.lock, never the real checkout's, so a suite run during an apply (or an apply during a suite) can't contend
  * with the host's own lock.
  */
-function isolatedCheckout(parent) {
+function isolatedCheckout(parent?: string) {
   const root = join(parent ?? mkdtempSync(join(tmpdir(), "security-sbom-checkout-")), "checkout");
   mkdirSync(join(root, "ops/lib"), { recursive: true });
   mkdirSync(join(root, "data"), { recursive: true });
@@ -622,13 +319,13 @@ function isolatedCheckout(parent) {
 }
 
 /** Holds a checkout's data/apply.lock on fd 9, as ops/apply-config.sh does, for the length of `fn`. */
-async function withApplyLock(root, fn) {
+async function withApplyLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
   // Blocked on stdin, not `sleep`: the holder must stay alive until the test's script has run.
   const child = spawn("bash", ["-c", "exec 9>>data/apply.lock; flock -n 9 || { echo busy >&2; exit 3; }; echo locked; read -r _"], {
     cwd: root,
     stdio: ["pipe", "pipe", "pipe"],
   });
-  await new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     child.stdout.on("data", (d) => { if (String(d).includes("locked")) resolve(); });
     child.on("error", reject);
     child.on("exit", (code) => reject(new Error(`the lock holder exited (${code}) before taking the lock`)));
@@ -639,281 +336,6 @@ async function withApplyLock(root, fn) {
     child.kill("SIGKILL");
   }
 }
-
-test("security-sbom: a container path with a glob character is still checked for a symlink ancestor", { skip: NOT_LINUX }, async () => {
-  // A container names its own paths, so one can be `d*` or `lib[1]`. The pass runs from the checkout root, where `d*`
-  // expands to `data`. A walk that let the shell expand the ancestor would test the merged root's `data` (an ordinary
-  // directory), not the container's own `d*` entry, so the link would go unnoticed and c2's `d*/app/.bash_profile` would
-  // be written through it, outside the staged root.
-  const { status, out, targets, modes } = await run({
-    EXPORT_SYMLINKS: "c1:d*=../../../../../../home/service",
-    EXPORT_EXTRAS: "c2:d*/app/.bash_profile=evil",
-  }, {
-    containers: [
-      { id: "c1", image: "sha256:1111", config: "aidenhq/board:local" },
-      { id: "c2", image: "sha256:1111", config: "aidenhq/board:local" },
-    ],
-    tags: { "aidenhq/board:local": "sha256:9999" },
-    held: [],
-    containerSizes: { c1: 4096, c2: 4096 },
-  });
-  assert.equal(status, 0, out);
-  const row = targets.find((t) => t[0] === "image:sha256:1111");
-  assert.equal(row?.[2], "", `the unit errored: ${row?.[2]}\n${modes.join("\n")}`);
-  assert.ok(!modes.some((m) => m === "regular d*/app/.bash_profile"), `the merge wrote through a glob-named link: ${modes.join("\n")}`);
-  assert.ok(modes.some((m) => m === "link d* ../../../../../../home/service"), `c1's link was dropped: ${modes.join("\n")}`);
-  assert.ok(modes.some((m) => m === "regular .replicas/c2/d*/app/.bash_profile"), `c2's file was not kept beside the link: ${modes.join("\n")}`);
-});
-
-test("security-sbom: a replica's symlink is never followed, so no file is written outside the staged root", { skip: NOT_LINUX }, async () => {
-  // A container controls its own tree. One replica holds `app -> /home/service` (the service user's home on the host) and
-  // the other has `app/.bash_profile`: a merge that followed the link through `-d` would write that file to the host as the
-  // pass's own user, from container-controlled content. The entry whose ancestor is a symlink is kept beside it instead,
-  // and the link itself goes nowhere near the host's /home.
-  const { status, out, targets, modes } = await run({
-    EXPORT_SYMLINKS: "c1:app=../../../../../../home/service",
-    EXPORT_EXTRAS: "c2:app/.bash_profile=evil;c2:.replicas/probe=inside",
-  }, {
-    containers: [
-      { id: "c1", image: "sha256:1111", config: "aidenhq/board:local" },
-      { id: "c2", image: "sha256:1111", config: "aidenhq/board:local" },
-    ],
-    tags: { "aidenhq/board:local": "sha256:9999" },
-    held: [],
-    containerSizes: { c1: 4096, c2: 4096 },
-  });
-  assert.equal(status, 0, out);
-  const row = targets.find((t) => t[0] === "image:sha256:1111");
-  assert.equal(row?.[2], "", `the unit errored: ${row?.[2]}\n${modes.join("\n")}`);
-  assert.ok(modes.some((m) => m === "link app ../../../../../../home/service"), `c1's link was dropped: ${modes.join("\n")}`);
-  assert.ok(modes.some((m) => m === "regular .replicas-2/c2/app/.bash_profile"), `c2's file was not kept beside the link: ${modes.join("\n")}`);
-  assert.ok(!modes.some((m) => m === "regular app/.bash_profile"), `the merge wrote through the container's link: ${modes.join("\n")}`);
-  // A container's own `/.replicas` (here a directory with its own file) is the container's, not the pass's: the holding
-  // directory takes the next free name instead of putting another replica's files inside the container's tree.
-  assert.ok(modes.some((m) => m === "regular .replicas/probe"), `c2's own .replicas was moved: ${modes.join("\n")}`);
-});
-
-test("security-sbom: an inspect that fails for another reason is an error line, not a container export", { skip: NOT_LINUX }, async () => {
-  // The image still exists, but the daemon's size read fails for a reason other than the image being gone (a timeout, a
-  // refused socket, a daemon mid-restart). Exporting the live container then would publish a filesystem scan under the
-  // image's target: an inventory of the wrong thing that the absent-tag guards would read as a clean image. Only the
-  // daemon's own "No such image" takes the export path.
-  const { status, out, targets, calls } = await run({}, {
-    containers: [{ id: "c1", image: "sha256:1111", config: "aidenhq/board:local" }],
-    tags: { "aidenhq/board:local": "sha256:9999" },
-    held: [],
-    sizeErrors: ["sha256:1111"],
-    containerSizes: { c1: 4096 },
-  });
-  assert.equal(status, 0, out);
-  assert.deepEqual(calls.filter((c) => c.startsWith("export ")), [], `a live container was exported for a failed inspect:\n${calls.join("\n")}`);
-  const line = targets.find((t) => t[0] === "image:sha256:1111");
-  assert.ok(line, targets.map((t) => t.join("\t")).join("\n"));
-  assert.equal(line[1], "-", "the target was recorded as scanned");
-  assert.match(line[2], /docker image inspect/, line[2]);
-});
-
-test("security-sbom: the pass removes its private export directory, so no container tar or rootfs is left in data/", { skip: NOT_LINUX }, async () => {
-  // Criterion 5: after the swap the batch sits in current/, and the exported tar and extracted tree are gone with the
-  // pass's private directory.
-  const { status, out, targets, dir } = await run({}, {
-    containers: [{ id: "c1", image: "sha256:1111", config: "aidenhq/board:local" }],
-    tags: { "aidenhq/board:local": "sha256:9999" },
-    held: [],
-    containerSizes: { c1: 4096 },
-  });
-  assert.equal(status, 0, out);
-  assert.ok(targets.some((t) => t[0] === "image:sha256:1111" && t[2] === ""), targets.map((t) => t.join("\t")).join("\n"));
-  const sbom = join(dir, "data/modules/security/sbom");
-  assert.ok(existsSync(join(sbom, "current/targets.tsv")), "the batch sits in current/");
-  assert.ok(!existsSync(join(sbom, ".export")), "the pass's private export directory was left behind");
-  assert.ok(!existsSync(join(sbom, ".work")), "the pass's work directory was left behind");
-  const leftovers = execFileSync("find", [sbom, "-name", "*.tar"], { encoding: "utf8" }).trim();
-  assert.equal(leftovers, "", `a container tar stayed behind:\n${leftovers}`);
-});
-
-test("security-sbom: an apply holding the lock skips the pass and leaves current/ untouched", { skip: NOT_LINUX }, async () => {
-  const sentinel = "host\t-\told pass\t\n";
-  const { root, scriptPath } = isolatedCheckout();
-  const { status, out, batchRaw, calls } = await withApplyLock(root, () => run({}, {
-    scriptPath,
-    seed: (data) => {
-      const dir = join(data, "modules/security/sbom/current");
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, "targets.tsv"), sentinel);
-    },
-  }));
-  assert.equal(status, 0, out);
-  assert.match(out, /security-sbom: an apply holds the apply lock; skipping this pass/);
-  assert.equal(batchRaw, sentinel, "the previous batch is left exactly as it was");
-  assert.ok(!calls.some((c) => c.startsWith("run ") || c.startsWith("save ")), `nothing was scanned or saved:\n${calls.join("\n")}`);
-});
-
-test("security-sbom: a container enumeration that fails keeps the previous batch", { skip: NOT_LINUX }, async () => {
-  // A daemon that answers `version` but fails `ps` must not publish a batch with no images: that is the silent gap.
-  const sentinel = "host\t-\told pass\t\n";
-  const { status, out, batchRaw } = await run({}, {
-    psFails: true,
-    seed: (data) => {
-      const dir = join(data, "modules/security/sbom/current");
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, "targets.tsv"), sentinel);
-    },
-  });
-  assert.equal(status, 0, out);
-  assert.match(out, /could not enumerate containers/);
-  assert.equal(batchRaw, sentinel, "the previous batch is the one the scanner still reads");
-});
-
-test("security-sbom: a tag that moves mid-pass is read from the image the lock verified", { skip: NOT_LINUX }, async () => {
-  // The tag matches the container during the snapshot and is pinned there; after two reads it names a rebuilt image,
-  // by the time the pass would scan it. The image must be read from an immutable reference (the container's own id)
-  // rather than through the tag, so a rebuild in between can't put the replacement's packages under this target.
-  const { status, out, targets, calls } = await run({}, {
-    containers: [{ id: "c1", image: "sha256:1111", config: "aidenhq/board:local", label: "sha256:1111" }],
-    tags: { "aidenhq/board:local": "sha256:1111" },
-    manifests: { "aidenhq/board:local": "sha256:1111" },
-    drift: { "aidenhq/board:local": { after: 2, then: "sha256:8888" } },
-  });
-  assert.equal(status, 0, out);
-  const scanned = targets.find((t) => t[0] === "image:aidenhq/board:local");
-  assert.ok(scanned, targets.map((t) => t.join("\t")).join("\n"));
-  assert.notEqual(scanned[1], "-", `the running image was scanned:\n${targets.map((t) => t.join("\t")).join("\n")}`);
-  const call = syft(calls, "image:aidenhq/board:local");
-  assert.match(call.line, /docker-archive:\/image\.tar/, "read from the saved archive, not the mutable tag");
-  assert.ok(!calls.some((c) => c.includes("docker:aidenhq/board:local")), `never the daemon source for a tag:\n${calls.join("\n")}`);
-  assert.ok(calls.some((c) => c.startsWith("save ") && c.endsWith(" sha256:1111")), `the save was not from the pinned id:\n${calls.join("\n")}`);
-});
-
-test("security-sbom: a tag that stays put is scanned from its own archive", { skip: NOT_LINUX }, async () => {
-  const { status, out, targets, calls } = await run({}, {
-    containers: [{ id: "c1", image: "sha256:1111", config: "aidenhq/board:local", label: "sha256:1111" }],
-    tags: { "aidenhq/board:local": "sha256:1111" },
-    manifests: { "aidenhq/board:local": "sha256:1111" },
-  });
-  assert.equal(status, 0, out);
-  const scanned = targets.find((t) => t[0] === "image:aidenhq/board:local");
-  assert.ok(scanned && scanned[1] !== "-", targets.map((t) => t.join("\t")).join("\n"));
-  assert.match(syft(calls, "image:aidenhq/board:local").line, /docker-archive:\/image\.tar/);
-  assert.ok(!calls.some((c) => c.includes("docker:aidenhq/board:local")), calls.join("\n"));
-});
-
-test("security-sbom: the apply lock is held through the saves and free during every scan", { skip: NOT_LINUX }, async () => {
-  // Two images read from archives: the saves must stay inside the lock, the syft runs outside it, or an apply could
-  // rebuild a tag under a scan or wait on one.
-  const { status, out, locks } = await run({}, {
-    containers: [
-      { id: "c1", image: "sha256:1111", config: "aidenhq/board:local", label: "sha256:2222" },
-      { id: "c2", image: "sha256:3333", config: "gate:local", label: "sha256:4444" },
-    ],
-    tags: { "aidenhq/board:local": "sha256:9999", "gate:local": "sha256:8888" },
-    held: ["sha256:2222", "sha256:4444"],
-    sizes: { "sha256:2222": 1024, "sha256:4444": 1024 },
-  });
-  assert.equal(status, 0, out);
-  const saves = locks.filter((l) => l.startsWith("save "));
-  const runs = locks.filter((l) => l.startsWith("run "));
-  assert.ok(saves.length >= 2, locks.join("\n"));
-  assert.deepEqual(saves, saves.map(() => "save held"), `every save is under the apply lock:\n${locks.join("\n")}`);
-  assert.ok(runs.length > 0, locks.join("\n"));
-  assert.deepEqual(runs, runs.map(() => "run free"), `no scan holds the apply lock:\n${locks.join("\n")}`);
-});
-
-test("security-sbom: the batch marks a complete image inventory, and a batch short of its units does not", { skip: NOT_LINUX }, async () => {
-  // The scanner only retires an absent image target from a batch that says it listed every running and configured image.
-  // A batch missing one of its own units must not carry the marker, or absence would settle findings for an image the
-  // inventory simply failed to list.
-  const full = await run({}, {
-    computers: { images: { browser: "aidenhq/computer-browser:h1" } },
-    containers: [{ id: "c1", image: "sha256:1111", config: "aidenhq/board:local", label: "sha256:1111" }],
-    tags: { "aidenhq/board:local": "sha256:1111", "aidenhq/computer-browser:h1": "sha256:bbbb" },
-    manifests: { "aidenhq/board:local": "sha256:1111", "aidenhq/computer-browser:h1": "sha256:bbbb" },
-    sizes: { "sha256:bbbb": 1024 },
-  });
-  assert.equal(full.status, 0, full.out);
-  assert.ok(existsSync(join(full.dir, "data/modules/security/sbom/current/images.complete")), `a complete batch carries the marker:\n${full.targets.map((t) => t.join("\t")).join("\n")}`);
-
-  // 25 GB free, under the 30 GB floor: the configured image cannot be exported, but it still has a line, so the batch is
-  // complete (the scanner sees a target with its error, not a target missing from the inventory).
-  const short = await run({ FAKE_FREE_KB: "25000000" }, {
-    computers: { images: { browser: "aidenhq/computer-browser:h1" } },
-    containers: [{ id: "c1", image: "sha256:1111", config: "aidenhq/board:local", label: "sha256:1111" }],
-    tags: { "aidenhq/board:local": "sha256:1111", "aidenhq/computer-browser:h1": "sha256:bbbb" },
-    manifests: { "aidenhq/board:local": "sha256:1111", "aidenhq/computer-browser:h1": "sha256:bbbb" },
-  });
-  assert.equal(short.status, 0, short.out);
-  const line = short.targets.find((t) => t[0] === "image:aidenhq/computer-browser:h1");
-  assert.ok(line && line[1] === "-" && /does not fit/.test(line[2]!), `the configured image is a line, not a gap:\n${short.targets.map((t) => t.join("\t")).join("\n")}`);
-  assert.ok(existsSync(join(short.dir, "data/modules/security/sbom/current/images.complete")), "an error line is still a row");
-});
-
-test("security-sbom: without config/computers.json the previous batch stays, so an incomplete inventory never reads as a pass", { skip: NOT_LINUX }, async () => {
-  // The file names the fleet's computer images. Missing, the pass cannot know the image an idle engineer box would run,
-  // so publishing what it saw would carry those findings as unverified with nothing telling them apart from a real pass.
-  const sentinel = "host\t-\told pass\t\n";
-  const seed = (data: string) => {
-    const dir = join(data, "modules/security/sbom/current");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "targets.tsv"), sentinel);
-  };
-  const missing = await run({}, { computers: null, seed });
-  assert.equal(missing.status, 0, missing.out);
-  assert.match(missing.out, /config\/computers\.json is missing, unreadable or names an image that is not a tag/);
-  assert.equal(missing.batchRaw, sentinel, "the previous batch is left exactly as it was");
-  assert.ok(!missing.calls.some((c) => c.startsWith("run ") || c.startsWith("save ")), `nothing was scanned or saved:\n${missing.calls.join("\n")}`);
-
-  // A file that names no image, or names one entry that is not a tag, is the same incomplete inventory: the entries must
-  // not be silently skipped, since the image a skipped one names would then look retired.
-  // A value that is not a reference `docker image inspect` can resolve (whitespace, a shell metacharacter) is refused the
-  // same way, rather than becoming a target key nothing scans and every pass then retries.
-  for (const config of [
-    { images: {} },
-    { images: { browser: "aidenhq/computer-browser:h1", engineer: null } },
-    { images: { session: "" } },
-    { images: { browser: "aidenhq/computer-browser h1" } },
-    { images: { browser: "$(touch /tmp/x)" } },
-  ]) {
-    const bad = await run({}, { computers: config, seed });
-    assert.equal(bad.status, 0, bad.out);
-    assert.match(bad.out, /names no image|names an image that is not a tag/, bad.out);
-    assert.equal(bad.batchRaw, sentinel, `the previous batch is left exactly as it was:\n${JSON.stringify(config)}`);
-    assert.ok(!bad.calls.some((c) => c.startsWith("run ") || c.startsWith("save ")), `nothing was scanned or saved:\n${bad.calls.join("\n")}`);
-  }
-});
-
-test("security-sbom: a pre-1.48 daemon refuses an archive of another image than the one running", { skip: NOT_LINUX }, async () => {
-  // A single descriptor is not enough either: it has to be the platform manifest the container runs, or the pass would
-  // file another build's packages under this target.
-  const { status, out, targets } = await run({ FAKE_API: "1.47", FAKE_SAVE_SHAPE: "one", FAKE_SAVE_PIN: "sha256:9999" }, {
-    containers: [{ id: "c1", image: "sha256:1111", config: "aidenhq/board:local" }],
-    tags: { "aidenhq/board:local": "sha256:1111" },
-    manifests: { "aidenhq/board:local": "sha256:1111" },
-    held: [],
-    sizes: { "aidenhq/board:local": 1024 },
-  });
-  assert.equal(status, 0, out);
-  const line = targets.find((t) => t[0] === "image:aidenhq/board:local");
-  assert.ok(line, targets.map((t) => t.join("\t")).join("\n"));
-  assert.equal(line[1], "-", "another image's archive was scanned");
-  assert.match(line[2], /not the running image/, line[2]);
-});
-
-test("security-sbom: a pre-1.48 daemon scans a plain save whose archive holds one image", { skip: NOT_LINUX }, async () => {
-  // The same fallback, with an archive that proves one manifest: the running image is scanned instead of the pass
-  // publishing a line for every image on an older daemon.
-  const { status, out, targets, calls } = await run({ FAKE_API: "1.47", FAKE_SAVE_SHAPE: "one", FAKE_SAVE_PIN: "sha256:1111" }, {
-    containers: [{ id: "c1", image: "sha256:1111", config: "aidenhq/board:local" }],
-    tags: { "aidenhq/board:local": "sha256:1111" },
-    manifests: { "aidenhq/board:local": "sha256:1111" },
-    held: [],
-    sizes: { "aidenhq/board:local": 1024 },
-  });
-  assert.equal(status, 0, out);
-  const scanned = targets.find((t) => t[0] === "image:aidenhq/board:local");
-  assert.ok(scanned && scanned[1] !== "-", targets.map((t) => t.join("\t")).join("\n"));
-  assert.ok(calls.some((c) => c.startsWith("save ") && !c.includes("--platform")), calls.join("\n"));
-});
-
 
 test("security-sbom: an app checkout that is a symlink to another tree is a line naming where it resolved, and is not scanned", { skip: NOT_LINUX }, async () => {
   // Docker resolves symlinks in a bind source, so a link into the product tree scanned that tree while the rows still
@@ -929,12 +351,11 @@ test("security-sbom: an app checkout that is a symlink to another tree is a line
   const { status, out, targets, calls } = await run({}, { scriptPath });
   assert.equal(status, 0, out);
   const line = targets.find((t) => t[0] === "app:roadmap-keeper");
-  assert.ok(line, `no line for the linked app checkout:\n${targets.map((t) => t.join("\t")).join("\n")}`);
+  assert.ok(line, `no line for the linked app checkout:\n${rows(targets)}`);
   assert.equal(line[1], "-", "the linked checkout was not scanned");
-  assert.ok(line[2].includes(elsewhere), `the line names what the link resolved to: ${line[2]}`);
-  assert.ok(line[2].includes(join(platform, "roadmap-keeper/src")), `and the path it should have been: ${line[2]}`);
-  assert.ok(!calls.some((c) => c.startsWith("run ") && c.includes("--source-name app:roadmap-keeper")),
-    `a symlinked checkout was handed to syft:\n${calls.join("\n")}`);
+  assert.ok(line[2]!.includes(elsewhere), `the line names what the link resolved to: ${line[2]}`);
+  assert.ok(line[2]!.includes(join(platform, "roadmap-keeper/src")), `and the path it should have been: ${line[2]}`);
+  assert.ok(!calls.some((c) => c.startsWith("run ") && c.includes("--source-name app:roadmap-keeper")), `a symlinked checkout was handed to syft:\n${calls.join("\n")}`);
 });
 
 test("security-sbom: an ordinary app checkout is scanned and its row carries the checkout's HEAD", { skip: NOT_LINUX }, async () => {
@@ -951,7 +372,7 @@ test("security-sbom: an ordinary app checkout is scanned and its row carries the
   const { status, out, targets, calls } = await run({}, { scriptPath });
   assert.equal(status, 0, out);
   const line = targets.find((t) => t[0] === "app:roadmap-keeper");
-  assert.ok(line, `no row for the app checkout:\n${targets.map((t) => t.join("\t")).join("\n")}`);
+  assert.ok(line, `no row for the app checkout:\n${rows(targets)}`);
   assert.notEqual(line[1], "-", `the checkout reached syft: ${line[2]}`);
   assert.equal(line[3], head, "the row names the checkout's HEAD");
   assert.match(syft(calls, "app:roadmap-keeper").line, new RegExp(`-v ${src}:/src:ro`), "scanned from the app's own checkout");

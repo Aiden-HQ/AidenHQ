@@ -1,6 +1,4 @@
 .mp-prov { display: inline-flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.mp-model { font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--text-base); overflow-wrap: anywhere; }
-.mp-model em { color: var(--muted); font-style: normal; }
 .mp-list { list-style: none; margin: 0; padding: 0; display: grid; }
 .mp-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; }
 .mp-list li + li { border-top: 1px solid var(--border); }

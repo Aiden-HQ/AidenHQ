@@ -100,6 +100,8 @@ export type State = {
   /** The followed pin (not necessarily running). `kernel` is the product it runs (its `product_fork:` sha) when that differs. */
   current?: { name: string; product: string; kernel?: string } | null;
   running?: RunningRelease | null;
+  /** What runs is not the pin (a failed install or a rollback left it behind): the page and the board print this, never recompute it. */
+  differs?: boolean;
   auto?: boolean;
   timezone?: string;
   timeFormat?: string;
@@ -141,6 +143,12 @@ export function runningRelease(file: string | undefined, pin: { name: string; pr
   if (!row?.product) return null;
   const runs = effective ?? pin?.product;
   return { name: pin && runs === row.product ? pin.name : null, product: row.product, generation: row.n, at: row.at };
+}
+/** Sets what runs and whether it is not the followed pin; every writer of `running` goes through it. No ledger reads as not differing. */
+function place(s: State, running: RunningRelease | null): State {
+  s.running = running;
+  s.differs = !!running && !!s.current && running.product !== (s.current.kernel ?? s.current.product);
+  return s;
 }
 function effectiveRun(inst: string | undefined, pin: { product: string; kernel?: string }): string {
   if (pin.kernel) return pin.kernel;
@@ -331,7 +339,7 @@ export async function verifyMain(d: Pick<Deps, "base" | "fetch" | "download" | "
 
 export const readState = (dir: string): State => { try { return JSON.parse(readFileSync(join(dir, "state.json"), "utf8")) as State; } catch { return {}; } };
 const putFile = (f: string, v: unknown) => { mkdirSync(join(f, ".."), { recursive: true }); writeFileSync(`${f}.tmp`, `${JSON.stringify(v, null, 2)}\n`); renameSync(`${f}.tmp`, f); };
-const boardCopy = (s: State) => ({ current: s.current ?? null, running: s.running ?? null, auto: s.auto ?? null, timezone: s.timezone ?? null, timeFormat: s.timeFormat ?? null, checkedAt: s.checkedAt ?? null, available: s.available ? { name: s.available.name, notes: s.available.notes, compare: s.available.compare } : null, error: s.error ?? null, last: s.last ?? null });
+const boardCopy = (s: State) => ({ current: s.current ?? null, running: s.running ?? null, differs: s.differs ?? false, auto: s.auto ?? null, timezone: s.timezone ?? null, timeFormat: s.timeFormat ?? null, checkedAt: s.checkedAt ?? null, available: s.available ? { name: s.available.name, notes: s.available.notes, compare: s.available.compare } : null, error: s.error ?? null, last: s.last ?? null });
 export function writeState(d: Pick<Deps, "dir" | "board">, s: State) {
   putFile(join(d.dir, "state.json"), s);
   if (d.board) putFile(d.board, boardCopy(s));
@@ -378,7 +386,7 @@ async function checkLocked(d: Deps, asked: Asked, candidate: string): Promise<St
   s.checkedAt = now.toISOString();
   const pinProduct = String(instance.product ?? ""), runProduct = effectiveProduct(instance) ?? pinProduct;
   s.current = cur ? { name: cur.name, product: pinProduct, ...(runProduct !== pinProduct ? { kernel: runProduct } : {}) } : null;
-  s.running = s.current ? runningRelease(d.generations, s.current, runProduct) : null;
+  place(s, s.current ? runningRelease(d.generations, s.current, runProduct) : null);
   s.auto = autoOn(instance);
   s.timezone = String((isMap(instance.settings) && instance.settings.timezone) || "UTC");
   s.timeFormat = String((isMap(instance.settings) && instance.settings.time_format) || "12h");
@@ -570,7 +578,7 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       // The pin the apply landed keeps its own fork when it names one: that, not the pin, is what the ledger about to record runs.
       const eff = effectiveNow(inst), kernel = eff && eff !== f.kernel ? eff : undefined;
       s.current = { name: isMain(f.release) ? f.from : f.release, product: f.kernel, ...(kernel ? { kernel } : {}) };
-      s.running = runningRelease(generations, s.current, kernel) ?? { name: s.current.name, product: kernel ?? f.kernel, generation: null, at };
+      place(s, runningRelease(generations, s.current, kernel) ?? { name: s.current.name, product: kernel ?? f.kernel, generation: null, at });
       if (!isMain(f.release)) s.available = null;
       s.failed = (s.failed ?? []).filter((n) => n !== f.release);
       delete s.moved;
@@ -604,6 +612,12 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       // Update now is kept in the state until a check has run it: a restart, or a check that fails, doesn't drop it.
       if (asked) { s.asking = { ...asked, tries: 0, after: 0 }; asked = null; writeState(d, s); }
       if (s.flight) await follow(s);
+      // The ledger moves without a check (a rollback, a failed apply): what runs is re-read every pass, here under the lock, and saved only when it changed.
+      if (s.current && generations) {
+        const before = JSON.stringify([s.running, s.differs]);
+        place(s, runningRelease(generations, s.current, s.current.kernel));
+        if (JSON.stringify([s.running, s.differs]) !== before) writeState(d, s);
+      }
     });
     const waiting = readState(dir).asking;
     const ask = waiting && now() >= waiting.after ? waiting : undefined;
@@ -660,10 +674,7 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       // local checkout's, which a rollback leaves on the older generation.
       if (s.current) {
         if (!generations) return s;
-        const running = runningRelease(generations, s.current, s.current.kernel);
-        // The board's copy follows the ledger too, so a rollback shows at once. The state file itself is written only by the locked passes.
-        if (board && JSON.stringify(running) !== JSON.stringify(s.running)) { try { putFile(board, boardCopy({ ...s, running })); } catch { /* a display copy that can't be written doesn't fail the page */ } }
-        return { ...s, running };
+        return place({ ...s }, runningRelease(generations, s.current, s.current.kernel));
       }
       if (!inst) return s;
       try {
@@ -672,7 +683,7 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
         const cur = followed(text);
         const product = String(instance.product ?? ""), runs = effectiveProduct(instance) ?? product;
         const current = cur ? { name: cur.name, product, ...(runs !== product ? { kernel: runs } : {}) } : null;
-        return cur ? { ...s, current, running: runningRelease(generations, current, runs), auto: autoOn(instance) } : s;
+        return cur ? place({ ...s, current, auto: autoOn(instance) }, runningRelease(generations, current, runs)) : s;
       } catch { return s; }
     },
     requestNow(release: string, by: string): string {
