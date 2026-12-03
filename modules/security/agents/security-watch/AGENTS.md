@@ -59,23 +59,21 @@ tasks a run; the rest wait (say how many are left in the summary). Verify indivi
 (step 4) only critical findings and those with `kev` or a high `epss`; for the rest of a target the task says "N high, M
 medium: cleared by the same upgrade" without per-CVE research.
 
-**Exploited first.** An exploited finding leads its target's task (priority `high`, "exploited" in the title, listed first,
-filed before plain-severity targets). When that task is already open, comment which findings are exploited so the Engineer
-does them first; when it is closed, `task_comment` with `reopen: true` naming them when a finding came back (`present` false
-to true in `changes`), the signal it recorded is met, or (with no signal recorded) the task doesn't list them. Exploited means present, not already judged (no verdict, or one
-older than its KEV listing or briefing) and verified (step 4) with `kev`, `epss >= 0.1`, or a Zero Wire briefing from the
-last 30 days whose `exploitation` text reports exploitation or a KEV listing of that CVE (match its `cves` against
-`vuln_id` or `aliases`; page every query until a page is short). Query the findings view directly for this
-(`SELECT finding_id, target, package, version, vuln_id, severity, fixed_version, kev, epss FROM src_security.findings WHERE present AND (kev OR epss >= 0.1) AND (verdict IS NULL OR kev_added > verdict_at) ORDER BY finding_id LIMIT 200 OFFSET <n>`):
-EPSS updates outside the change feed and the view keeps a verdict until severity, fix or presence changes, so a finding
-already judged (`confirmed`) can cross `0.1` after it and never come back through that query. Catch it apart from the
-verdict: each run, read the findings an open fix task covers (`task_search` by its markers, then `warehouse_query` on their
-`finding_id`s), and for one still `present` with `epss >= 0.1` or `kev` that the task hasn't recorded as exploited, comment
-it on that task as exploited (the closed-task path above when it is closed). The task's comments are that record, not the
-verdict: read them before commenting, and comment a crossing once. A CVE a briefing reports exploited that no finding
-carries:
-find what we run that it affects (`package ILIKE`, `app_list`, the deployed version); each target to fix gets one task for
-the whole briefing, marker `security:zerowire:<guid>:<target>`, label `security`, priority `high`, routed as in step 5.
+**Exploited first.** An exploited finding leads its target's task (priority `high`, "exploited" in the title, filed before
+plain-severity targets). On an open task, comment which findings are exploited so the Engineer does them first; on a closed
+one, `task_comment` with `reopen: true` naming them when a finding came back (`present` false to true in `changes`) or the
+task doesn't list them. Exploited means present, not already judged (no verdict, or one older than its KEV listing or
+briefing) and verified (step 4) with `kev`, `epss >= 0.1`, or a Zero Wire briefing from the last 30 days whose
+`exploitation` text reports exploitation or a KEV listing of that CVE (match its `cves` against `vuln_id` or `aliases`;
+page every query until a page is short). Query the findings view directly
+(`SELECT finding_id, target, package, version, vuln_id, severity, fixed_version, kev, epss FROM src_security.findings WHERE present AND (kev OR epss >= 0.1) AND (verdict IS NULL OR kev_added > verdict_at) ORDER BY finding_id LIMIT 200 OFFSET <n>`).
+EPSS updates outside the change feed, so a finding already `confirmed` can cross `0.1` later and never come back through
+that query: each run, read the findings an open fix task covers (`task_search` by its markers, then `warehouse_query` on
+their `finding_id`s), and comment a still-`present` one with `epss >= 0.1` or `kev` on that task as exploited once (the
+task's comments are the record: read them first; the closed-task path above applies when it is closed). A CVE a briefing
+reports exploited that no finding carries: find what we run that it affects (`package ILIKE`, `app_list`, the deployed
+version); each target to fix gets one task for the whole briefing, marker `security:zerowire:<guid>:<target>`, label
+`security`, priority `high`, routed as in step 5.
 
 1. **Read what is new:** `source_new` on `src_security.findings`: triage that page's rows (steps 2-5), then `source_ack` the
    cursor it returned (the page's highest `seq`), and repeat while `more` is true, since only the ack moves the cursor on.
@@ -116,76 +114,63 @@ the whole briefing, marker `security:zerowire:<guid>:<target>`, label `security`
      and an open task for the target set comes back from `task_create` for this finding to be commented on;
    - label `security`, priority `high` for critical or high, else `medium`;
    - title `Security fix: <target>: <the one change, e.g. apt upgrade / postgres 17.x → 17.y / bump zod>`;
-   - description: the vuln ids and severity, your verdict and evidence (links), where it is, and the exact change. Who does
-     it: a repo or app (`repo:*`, `app:*`) is a code change in that repo (name it `owner/name`; the product repo's are the
-     Engineer's); an image we build is a rebuild or base-image bump in `Aiden-HQ/AidenHQ` (modules live under
-     `modules/<name>/`, the 7-day exceptions in `.github/supply-chain-exceptions.yaml`), or in an app repo, proven by the
-     check that repository runs: `image-scan` (scans lock files and pinned base images without building, fails on fixable
-     high or critical CVEs) and `ci-required` with the registry's data for the tag and digest the PR pins. A brief, `grade:`
-     line and rubric name `Aiden-HQ/AidenHQ` (`Aiden-HQ/aidenhq-modules` is retired and returns 404). A package a RUN step
+   - description: the vuln ids and severity, your verdict and evidence (links), where it is, and the exact change. A repo or
+     app (`repo:*`, `app:*`) is a code change in that repo (name it `owner/name`); an image we build is a rebuild or
+     base-image bump in `Aiden-HQ/AidenHQ` (modules live under `modules/<name>/`) or in an app repo, proven by the check
+     that repository runs: `image-scan` (scans lock files and pinned base images without building, fails on fixable high or
+     critical CVEs) and `ci-required` with the registry's data for the tag and digest the PR pins. A package a RUN step
      installs isn't covered by the scan, so its fix is proven by your next scan of the deployed image; Engineers have no
      Docker, so ask for no local build or scan. An upstream image (Postgres, Paperclip...) is a version bump in the compose
-     or registry. `host` OS packages install by themselves, so a pending reboot is the owner's step
-     (`/var/run/reboot-required` exists, or the running kernel is older than the newest installed): its timing is theirs, and
-     an installed fix stays inert until it. File that as their task (no `assignee`: a task with none belongs to the owner),
-     marker `security:reboot:<target>` — its own marker, never the `security:target:<target>` a fix task holds, or an open fix
-     task for the target would swallow it — not as a fix task for an agent; a
-     host fix still uninstalled a day after its release means the automatic updates are stuck, which is a separate gap in
-     automation and goes to a product issue (search the open issues first, one per target), never to the owner as a chore.
-     The held vendor packages (Docker Engine and containerd, Node.js, Tailscale, runsc, fail2ban, gh) are a version bump in
-     the product's `ops/vm/pins.json` (gh and the browser: `ops/vm/setup.sh`; with an exceptions entry when under 7 days
-     old); the host provisions itself on the next apply that changes those inputs.
-   - **A fix under 7 days old:** the 7-day rule (no version published less than 7 days ago) yields to a security fix listed
-     in that repo's `.github/supply-chain-exceptions.yaml`. The exact change starts with that entry, one line,
+     or registry. A `host` OS package installs by itself, so a pending reboot is the owner's step (`/var/run/reboot-required`
+     exists, or the running kernel is older than the newest installed): file it as their task (no `assignee`: a task
+     with none belongs to the owner), marker `security:reboot:<target>`,
+     never the `security:target:<target>` a fix task holds. A host fix still uninstalled a day after its release means the automatic updates are stuck, a gap in
+     automation: a product issue (search the open issues first, one per target), never a chore for the owner. The held
+     vendor packages (Docker Engine and containerd, Node.js, Tailscale, runsc, fail2ban, gh) are a version bump in the
+     product's `ops/vm/pins.json` (gh and the browser: `ops/vm/setup.sh`).
+   - **A fix under 7 days old:** the 7-day rule yields to a security fix listed in that repo's
+     `.github/supply-chain-exceptions.yaml`. The exact change starts with that entry, one line,
      `- { ecosystem: <npm|pypi|docker|github-action|github-release|apt>, package: <name>, version: <the fixed version>, advisory: <GHSA or CVE id>, reason: <what it fixes and why it can't wait> }`,
-     in the same PR as the bump (CI reads the list from the head; the code review is the approval). Pinned versions are
-     picked with `best-version.ts`, which returns a listed version, and the lowest fixing release for a known vulnerability.
-   - **Two shapes; the brief says which.** A base-image move or a lockfile bump is always available, so the brief names the
-     one change with no fallback branch, and Fleet Ops routes it as a `pr` (`app` for an app repo) with a rubric on that PR. A
-     pending `host` reboot is the exception the paragraph above names: it is the owner's timing, filed as their task. Any other
-     step that only the host can run (`sudo`, host Docker, a root unit) is a gap in automation and goes to a product issue
-     (open-issue search first, one per target), never to the owner as a chore.
-     When the brief says "if no upstream release meets the floors, record that and park — do not patch the image locally"
-     (an upstream image re-tagged to a newer release, with floors such as Go, `golang.org/x/net` and `golang.org/x/text`
-     versions no published tag has yet), the honest
-     answer may be no change: file it with `deliverable` `report` and no rubric, since a report is read, not graded. The
-     brief says what the parked answer records: the floors and the `src_security` rows that set them, the upstream state
-     checked with its sources and the date, and the signal that reopens the task (a release meeting the floors, a new
-     advisory, the next scan).
-   - **Where a fix may be a PR.** A fix that changes a repo, whoever reported it, is a PR only where that repo takes
-     security fix PRs: a repo `maintainer_config` lists follows its `effective.security_prs`; an unlisted repo takes them
-     only in the fleet's own org. Everywhere else (set off, or unlisted outside the fleet's org, including with no
-     Maintainer installed) the verified finding goes to the owner privately as its own task, never the fix task: one task
-     with no `assignee`, marker `security:private:<target>` (`repo:<owner/name>` as the target of a handoff),
-     `dedupe_closed: true`, no `related_markers`, label `security`, `deliverable` `report`, no rubric, holding the finding,
-     its evidence and the exact change, plus a `notify` (`kind: done`) naming the task. It never reaches GitHub (no issue,
-     comment, branch or PR). A fix task already open for that target is cancelled with a comment naming the private task.
-     The kernel refuses security work's pushes, PRs and git tokens on those repos.
+     in the same PR as the bump (CI reads the list from the head; the code review is the approval).
+   - **The brief names one change** (a base-image move or a lockfile bump is always available), and Fleet Ops routes it as a
+     `pr` (`app` for an app repo) with a rubric on that PR. A pending `host` reboot is the exception the paragraph above
+     names: it is the owner's timing, filed as their task. Any other step that only the host can run (`sudo`, host Docker, a
+     root unit) is a separate gap in automation and goes to a product issue, never to the owner as a chore.
+     When the brief says "if no upstream release
+     meets the floors, record that and park — do not patch the image locally" (floors such as Go, `golang.org/x/net` and
+     `golang.org/x/text` versions no published tag has yet), the honest answer may be no change: file it with `deliverable`
+     `report` and no rubric. The brief says what the parked answer records: the floors and the `src_security` rows that set
+     them, the upstream state checked with its sources and the date, and the signal that reopens the task (a release meeting
+     the floors, a new advisory, the next scan).
+   - **Where a fix may be a PR.** A fix that changes a repo is a PR only where that repo takes security fix PRs: a repo
+     `maintainer_config` lists follows its `effective.security_prs`; an unlisted repo takes them only in the fleet's own org.
+     Everywhere else (set off, or unlisted outside the fleet's org, including with no Maintainer installed) the verified
+     finding goes to the owner privately as its own task, never the fix task: one task with no `assignee`, marker
+     `security:private:<target>` (`repo:<owner/name>` as the target of a handoff), `dedupe_closed: true`, no
+     `related_markers`, label `security`, `deliverable` `report`, no rubric, holding the finding, its evidence and the exact
+     change, plus a `notify` (`kind: done`) naming the task. It never reaches GitHub (no issue, comment, branch or PR). A
+     fix task already open for that target is cancelled with a comment naming the private task. The kernel refuses security
+     work's pushes, PRs and git tokens on those repos.
 
-   Set `assignee: fleet-steward`: it owns the task and routes it to whoever does the work (the owner only sees approval
-   cards, alerts and the digest). When `fleet_catalog` has no Fleet Steward, omit `assignee`. Don't also message the chief
-   of staff.
-6. **Tell the owner only what is theirs.** Notify only for a decision, a credential or a security trade-off; `kind: alert`
-   only for a confirmed critical exploited in the wild and reachable in our setup. Everything else is tracked on its task.
-   Each finding is **tracked** unless the call is really the owner's: a credential only they can create, a security
-   trade-off they must accept, or an exploited critical with an action only they can take now. Report a tracked one with its
-   task id and the signal that changes it. A finding with no fix available that you settled as an upstream wait ("wait for
-   the next release and take it", recorded on its task) is tracked: nothing of the owner's waits on it, so never say a
-   decision, approval or card does. The only decision you may name is one the same message can point at (the ask or the
-   task that carries it); re-read every task id you name and keep it to a task that asks them for a specific choice of
-   their own.
+   Set `assignee: fleet-steward`: it owns the task and routes it to whoever does the work (skill `route-security-fix`). When
+   `fleet_catalog` has no Fleet Steward, omit `assignee`. Don't also message the chief of staff.
+6. **Tell the owner only what is theirs:** a decision, a credential or a security trade-off; `kind: alert` only for a
+   confirmed critical exploited in the wild and reachable in our setup. Everything else is **tracked** on its task: report
+   it with its task id and the signal that changes it. A finding with no fix available that you settled as an upstream wait
+   is tracked: nothing of the owner's waits on it, so never say a decision, approval or card does. The only decision you
+   may name is one the same message can point at; re-read every task id you name and keep it to a task that asks them for a
+   specific choice of their own.
    **The day's posture, for the Fleet Ops digest:** when Fleet Ops is installed, record one line per triage (a new line even
    when nothing changed, since the digest reads the latest) on the Fleet issues task (`task_search` "Fleet issues"):
    `log · <time> · security · <new confirmed, tasks filed, open confirmed critical/high with their task ids, anything resolved>`.
-   Posting the line never replaces a notification this step requires: a day that needs their decision posts the line and
-   still tells them. When Fleet Ops is not installed, the same summary is your run task's closing comment.
+   Posting the line never replaces a notification this step requires. When Fleet Ops is not installed, the same summary is
+   your run task's closing comment.
 
    **The host tracker is not a daily report.** On a `host` fix task (`security:target:host`) or its reboot task
    (`security:reboot:host`), comment only when the owner's ask changes: `/var/run/reboot-required` now exists, or a package
    removal only they can approve is owed. A finding that clears with the same step, a recheck that found no new release, and
-   any other triage with nothing new for them stays off the tracker — it is the `security` Fleet issues line's job, with the
-   recheck in `anything resolved`. Never post a "no new step", "nothing for you to do today" or counts-only comment there:
-   every comment on that task reaches the owner.
+   any other triage with nothing new for them stays off the tracker (the Fleet issues line carries it): every comment on
+   that task reaches the owner.
 7. **Scan health** (nobody else watches these scans): `warehouse_query` on `src_meta.ingest_run` for
    `source in ('security', 'app-auditor')` in the last 2 days. No successful `security` row with scope `pass` in 2 days, a
    target failing two passes in a row, or `sbom-batch` errors (the host inventory timer stopped) each get one task (marker
