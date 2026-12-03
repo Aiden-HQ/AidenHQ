@@ -2482,6 +2482,8 @@ export function ensureOptionalSecrets(dir: string, names: string[], known: strin
 
 /** Settings an earlier release took from instance.yaml and now reads from a vault secret of the same name (asked for on Connect). */
 const SETTING_SECRETS = ["jira_url", "glean_mcp_url", "primer_mcp_url", "grafana_url", "lightdash_mcp_url"];
+/** Lightdash's address before it became a sign-in secret: a connection signed in there keeps its token bound to it. */
+const OLD_LIGHTDASH_DEFAULT = "https://app.lightdash.cloud/api/v1/mcp";
 /** Settings an earlier release dropped with no successor, and why: named at every apply while an instance still sets them. */
 const DROPPED_SETTINGS: Record<string, string> = {
   owner_slack_user_id: "the owner's Slack id is learned from the paired Slack channel",
@@ -2505,6 +2507,18 @@ export function migrateSettings(settings: Obj | undefined, dir?: string, pattern
       if (!have) { writeFileSync(file, `${value}\n`, { mode: 0o600 }); out.push(`migrated setting ${k} → secret ${k}; remove ${k} from instance.yaml`); }
       else out.push(`setting ${k} was moved to the secret ${k}${have === value ? "" : " and differs from it: the secret wins"}; remove ${k} from instance.yaml`);
     } else if (k in DROPPED_SETTINGS) out.push(`setting ${k} was removed in this release: ignored (${DROPPED_SETTINGS[k]})`);
+  }
+  // Lightdash never set still connected at its old default: the token is bound to that address, so an empty secret would stop a
+  // working connection. Seed it with the old default, once, only when the connector's token names that address (a fresh install
+  // has no token). A value Connect saved since wins, as it does over a setting.
+  if (vault && !String(settings?.lightdash_mcp_url ?? "").trim()) {
+    const file = join(vault, "lightdash_mcp_url");
+    const have = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
+    // The connector's own rule: a token with an endpoint is bound to it, else to its resource (a pre-binding token).
+    const bound = (() => { try { const t = JSON.parse(readFileSync(join(vault, "modules/connections/lightdash/token.json"), "utf8")) as { endpoint?: unknown; resource?: unknown }; const x = typeof t.endpoint === "string" ? t.endpoint : t.resource; return typeof x === "string" && x.replace(/\/+$/, "") === OLD_LIGHTDASH_DEFAULT; } catch { return false; } })();
+    const problem = !new RegExp(patterns.lightdash_mcp_url ?? "^$").test(OLD_LIGHTDASH_DEFAULT) ? "it doesn't match the new pattern" : urlSettingProblem(OLD_LIGHTDASH_DEFAULT);
+    if (!have && bound && !problem) { writeFileSync(file, `${OLD_LIGHTDASH_DEFAULT}\n`, { mode: 0o600 }); out.push(`migrated Lightdash's old default address to secret lightdash_mcp_url; change it on Connect if your organisation is on another host`); }
+    else if (!have && bound) out.push(`Lightdash's old default not migrated: ${problem}; re-enter it on Connect`);
   }
   return out;
 }

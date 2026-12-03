@@ -33,6 +33,8 @@ export function siteHooks(siteUrl: string, log: Logger): Hooks {
   let cloudId: string | undefined;
   let checked = false;
   return {
+    // The site this session is pinned to: after a saved address, Connect waits until the proxy reports it, not only a moved `since`.
+    status: () => (siteUrl ? { address: siteUrl.replace(/\/+$/, "") } : {}),
     async connected(client: Client) {
       const sites = await client.callTool({ name: "getAccessibleAtlassianResources", arguments: {} });
       // An error answer (a rate limit, a 5xx) says nothing about the account's sites: the connect fails and keeps the cloudId it has.

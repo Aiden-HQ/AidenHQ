@@ -97,6 +97,8 @@ export interface SignInView {
   detail?: string;
   /** Moves when its service restarts or its state changes: a saved address is in use once it differs from before the save. */
   since: string | null;
+  /** The address the proxy's session is for (an upstream MCP's own URL, or Jira's site, Grafana Cloud's stack, Primer's hosted address); null when it has none. */
+  address: string | null;
   /** `address`: a per-company address, shown again (`value`, the saved one) when the vendor refuses it; `suggested`: a guess from the signed-in email. */
   fields: { secret: string; label: string; pattern: string; help?: string; address?: true; value?: string; suggested?: string }[];
   scopes: { supported: string[]; recommended: string[]; granted?: string[] } | null;

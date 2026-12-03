@@ -2048,6 +2048,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           detail: status?.detail,
           // Changes when its service restarts or its state moves: a saved address is in use once it differs from before the save.
           since: status?.since ?? null,
+          // The address the proxy's session is for: a saved address is in use once it reports the one saved.
+          address: status?.address ?? null,
           fields,
           scopes: offer && offer.supported.length > 1 ? { ...offer, ...(granted.length ? { granted } : {}) } : null,
           state: status?.state ?? "unknown",

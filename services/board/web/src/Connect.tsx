@@ -188,21 +188,27 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
     try {
       // Only what changed is saved: an unchanged address goes straight on to the vendor.
       const changed = fields.filter((f) => values[f.secret]!.trim() !== (f.value ?? ""));
+      // A changed address is in use only once the proxy reports it: `since` also moves on auth-state changes (a background call
+      // marking the old token expired), so it could look ready before the restart that reads the saved address.
+      const moved = changed.find((f) => f.address);
+      const want = moved ? values[moved.secret]!.trim().replace(/\/+$/, "") : undefined;
       if (changed.length) {
         setBusy("Saving…");
         for (const f of changed) await api.signInSecret(c.id, f.secret, values[f.secret]!.trim());
-        // The proxy restarts to read it; the sign-in can start once it reports itself set up (a new address: once it restarted).
+        // The proxy restarts to read it; the sign-in can start once it reports itself set up (a new address: once it reports that one).
         setBusy(`Starting ${view.label}…`);
         let ready = false;
         for (let i = 0; i < 60 && !ready; i++) {
           await sleep(2000);
-          ready = await api.signIn(c.id, c.params).then((v) => (!v.asks || Boolean(v.detail)) && (!view.configured || v.since !== view.since), () => false);
+          ready = await api.signIn(c.id, c.params).then((v) => (!v.asks || Boolean(v.detail)) && (want !== undefined ? v.address != null && v.address.replace(/\/+$/, "") === want : !view.configured || v.since !== view.since), () => false);
         }
         if (!ready) throw new Error(`Saved. ${view.label} is still restarting: press Connect again in a minute.`);
         const fresh = await api.signIn(c.id, c.params);
         // A pasted token that Primer accepts is the whole sign-in; one it refused says why, and stays to be pasted again.
         if (fresh.asks) throw new Error(fresh.detail ?? "That value didn't work.");
-        if (fresh.state === "ok") return (w?.close(), onClose());
+        // An address edit isn't a completed sign-in: a token bound to the old one can still read ok, so continue to the vendor
+        // (Jira's token is for the shared Atlassian endpoint, not the site, and reads ok after a new site is saved).
+        if (fresh.state === "ok" && !moved) return (w?.close(), onClose());
         if (inDialog) return (setView(fresh), setBusy(""));
         now = fresh;
         // Its scopes are on offer only once it knows its address: the picker comes now, and Connect again.

@@ -1,7 +1,7 @@
 // A connection's `upstream` (scripts/compiler/upstream.ts) is a git-managed definition served by the one connector (module `connections`):
 // no service of its own, its keys and sign-in are the connector's. Glean and Lightdash are declared that way; hand wiring is refused.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -86,6 +86,36 @@ test("a Lightdash address set as the old setting moves into its vault secret onc
     rmSync(join(vault, "lightdash_mcp_url"));
     assert.match(migrateSettings({ lightdash_mcp_url: "https://evil.example.com/api/v1/mcp" }, vault, r.secretPatterns).join(), /not migrated/);
     assert.match(migrateSettings({ lightdash_mcp_url: "https://app.lightdash.cloud/api/v1/mcp" }, vault, r.secretPatterns).join(), /migrated setting/);
+  } finally {
+    rmSync(vault, { recursive: true, force: true });
+  }
+});
+
+test("a Lightdash connection signed in at the old default keeps it when no address was ever set", () => {
+  const vault = mkdtempSync(join(tmpdir(), "vault-"));
+  try {
+    writeFileSync(join(vault, "paperclip_auth_secret"), "x");
+    const r = compile(product, tmp);
+    // An install from before the address was asked for: no setting, but the connector's token bound to the old default.
+    const bound = (endpoint: string) => { mkdirSync(join(vault, "modules/connections/lightdash"), { recursive: true }); writeFileSync(join(vault, "modules/connections/lightdash/token.json"), JSON.stringify({ access_token: "a", endpoint, resource: "https://app.lightdash.cloud/api/v1/mcp" })); };
+    bound("https://app.lightdash.cloud/api/v1/mcp");
+    assert.match(migrateSettings({}, vault, r.secretPatterns).join(), /migrated Lightdash's old default address/);
+    assert.equal(readFileSync(join(vault, "lightdash_mcp_url"), "utf8"), "https://app.lightdash.cloud/api/v1/mcp\n");
+    // The next apply finds it there and leaves it: never over one Connect saved (or a guess).
+    writeFileSync(join(vault, "lightdash_mcp_url"), "https://other.lightdash.cloud/api/v1/mcp\n");
+    rmSync(join(vault, "modules/connections/lightdash/token.json"));
+    bound("https://app.lightdash.cloud/api/v1/mcp");
+    assert.doesNotMatch(migrateSettings({}, vault, r.secretPatterns).join(), /migrated Lightdash's old default address/);
+    assert.equal(readFileSync(join(vault, "lightdash_mcp_url"), "utf8"), "https://other.lightdash.cloud/api/v1/mcp\n");
+    // A fresh install (no token) seeds nothing: Lightdash stays off until it is connected.
+    rmSync(join(vault, "lightdash_mcp_url"));
+    rmSync(join(vault, "modules/connections/lightdash/token.json"));
+    assert.doesNotMatch(migrateSettings({}, vault, r.secretPatterns).join(), /migrated Lightdash's old default address/);
+    assert.ok(!existsSync(join(vault, "lightdash_mcp_url")));
+    // A token bound to another endpoint (a stack already moved, or nothing Lightdash) seeds nothing.
+    bound("https://acme.lightdash.cloud/api/v1/mcp");
+    assert.doesNotMatch(migrateSettings({}, vault, r.secretPatterns).join(), /migrated Lightdash's old default address/);
+    assert.ok(!existsSync(join(vault, "lightdash_mcp_url")));
   } finally {
     rmSync(vault, { recursive: true, force: true });
   }
