@@ -6,9 +6,8 @@ The rules every change to this repository follows. Part 1 of 2; [conventions-saf
 - **TypeScript.** New code is TypeScript (`.ts`/`.tsx`), run directly by Node 24 with `.ts` import specifiers. The only JavaScript
   left is files something loads by a fixed `.js`/`.mjs` name (Paperclip's plugin entry points, a git credential helper, linter configs, the
   app starter's runtime files).
-  Typechecking is TypeScript 7 (native, pinned in every package; `tsc` runs in about a second). It ships no programmatic API: code
-  that must import `typescript` as a library needs `@typescript/typescript6` (nothing here does; the code-review reviewer's
-  language server runs on its own pinned TypeScript 6 in `modules/ci/template/.github/workflows/ci.yml`).
+  Typechecking is TypeScript 7 (native, pinned in every package). It has no programmatic API: code importing `typescript` as a
+  library uses `@typescript/typescript6`.
 - **Lint is Oxlint** (Stylelint for the board's CSS). Project rules (design-system tokens, the app starter's navigation, header,
   colour, craft, focus, emoji and effect checks) are small JS-plugin rules in `oxlint-plugin.mjs` beside each `.oxlintrc.json`
   (`services/board`, `modules/apps-platform/starter`); a recurring correction becomes a rule there, with the fix in its message.
@@ -73,8 +72,10 @@ The rules every change to this repository follows. Part 1 of 2; [conventions-saf
   delegating in engineering; `load: on_demand` still works on a prompt). The kernel's own sections
   stay in `scripts/prompts/`; `scripts/handbook.ts` assembles a handbook and `node scripts/compile.ts --sizes` prints its
   bytes per section. Fix behaviour at the source; don't suppress it afterwards.
-- **Source writers:** one bad item never fails a pass (skip only permanent errors, rethrow transient ones); passes
-  are time-bounded. Probe a vendor MCP's real tool shapes live before trusting guessed params
+- **New items flow through the event log** (`kernel/src/events.ts`). One source finds what's new and posts it; every
+  reader subscribes (`subscribes:`, a routine's `event:`): never a second poller, nor a hand-kept cursor in a skill.
+  A poller re-reads an overlap behind its position with id dedupe and never jumps a cursor to the newest item seen: lists
+  and search indexes lag. One bad item never fails a pass (skip only permanent errors); passes are time-bounded. Probe a vendor MCP's real tool shapes live before trusting guessed params
   (`docker compose exec jira-mcp node dist/src/probe.js [tool '<json>']`).
 - **Tool replies and agent reading stay small.** A tool reply stays under ~8k characters and pages with a cursor; a repeat
   read answers "unchanged since"; a tool description stays under ~600 characters. A skill, prompt or doc agents must read
