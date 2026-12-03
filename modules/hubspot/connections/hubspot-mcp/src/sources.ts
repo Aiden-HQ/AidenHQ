@@ -423,8 +423,9 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
     // The next read starts LATE_WINDOW_MS behind now, no later than the newest record: a batch older than the window is not read again every pass.
     const back = state.ended && !tieId ? new Date(Math.max(Math.min(Date.parse(newest), now - LATE_WINDOW_MS), Date.parse(from))).toISOString() : newest;
     const start = cursorId ? `${from}#${cursorId}` : from;
-    // An id-ordered tie's complete pages applied every id up to `tieId`, so an id-ordered tie can resume above that id even when a later page gives up; holding the pass start would re-read the same page every pass through a bulk edit larger than one pass. A short time window (no id page completed yet) still keeps the pass start: rows at its time may be unindexed.
-    const held = short && tieId ? `${newest}#${tieId}` : short ? start : tieId ? `${newest}#${tieId}` : back;
+    // An id-ordered tie's complete pages applied every id up to `tieId`, so those ids are safe progress even when the next page gives up; holding the pass start would re-read the same page every pass through a bulk edit larger than one pass. `"0"` is the switch into id paging before any page completed, not an id read (`GT 0` serves no id 0): it is not progress. A short time window (no complete id page) still keeps the pass start, where rows at its time may be unindexed.
+    const tieAt = tieId && tieId !== "0" ? `${newest}#${tieId}` : undefined;
+    const held = tieAt ?? (short ? start : back);
     await store.saveScope(scope, held, state.ended && !short);
   }
   if (skipped) o.log?.warn({ kind, skipped }, "src_hubspot: records skipped");
