@@ -5,7 +5,7 @@ import { expect, it, vi } from "bun:test";
 const handlers: ((msg: unknown) => Promise<void>)[] = [];
 vi.mock("@slack/socket-mode", () => ({ default: { SocketModeClient: class { on(ev: string, fn: (msg: unknown) => Promise<void>) { if (ev === "slack_event") handlers.push(fn); } async start() {} } } }));
 const { startSocket } = await import("../src/socket.js");
-const { openStore } = await import("../src/store.js");
+const { kv, openDb } = await import("@aidenhq/sdk/sqlite");
 
 it("a kept Slack event is forwarded once, after owner routing, with its bot flag", async () => {
   const forwarded: unknown[] = [];
@@ -14,7 +14,7 @@ it("a kept Slack event is forwarded once, after owner routing, with its bot flag
   const delivered: string[] = [];
   const log = { info() {}, warn() {}, error() {} } as never;
   await startSocket({
-    appToken: "xapp-test", store: openStore(":memory:"), forward, log,
+    appToken: "xapp-test", store: kv(openDb(":memory:")), forward, log,
     chat: { owner: () => ({ user: "UOWNER", channel: "DOWNER" }), deliver: async (t) => void delivered.push(t) },
     pair: async () => false,
     bind: { command: async () => "" },

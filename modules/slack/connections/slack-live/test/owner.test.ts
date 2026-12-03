@@ -3,7 +3,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { expect, it } from "bun:test";
 import { buildServer } from "../src/mcp.js";
 import { ownerReader } from "../src/signin.js";
-import { openStore } from "../src/store.js";
+import { kv, openDb } from "@aidenhq/sdk/sqlite";
 
 it("slack_owner returns the sign-in's user id (from slack-mcp) without a bot, the paired account once paired, null before either", async () => {
   let signedIn = false;
@@ -14,7 +14,7 @@ it("slack_owner returns the sign-in's user id (from slack-mcp) without a bot, th
   }) as typeof fetch;
   const [a, b] = InMemoryTransport.createLinkedPair();
   const cfg = { botToken: "", ownerId: "" };
-  await buildServer(openStore(":memory:"), cfg, ownerReader("http://slack-mcp:8082", "k", fakeMcp)).connect(a);
+  await buildServer(kv(openDb(":memory:")), cfg, ownerReader("http://slack-mcp:8082", "k", fakeMcp)).connect(a);
   const client = new Client({ name: "t", version: "0" });
   await client.connect(b);
   const owner = async () => JSON.parse(((await client.callTool({ name: "slack_owner", arguments: {} })).content as { text: string }[])[0]!.text);

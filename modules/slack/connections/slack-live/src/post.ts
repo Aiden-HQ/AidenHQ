@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type { Executor } from "@aidenhq/sdk/executor";
 import { bindings } from "./bind.js";
 import { toSlackMrkdwn } from "./mrkdwn.js";
-import type { Store } from "./store.js";
+import type { Kv } from "@aidenhq/sdk/sqlite";
 
 export interface PostConfig {
   botToken: string;
@@ -54,11 +54,11 @@ async function membershipError(botToken: string, channel: string, error: string)
   return undefined;
 }
 
-export async function slackPost(store: Store, cfg: PostConfig, a: PostArgs, caller: { name: string } | undefined, now = Date.now()): Promise<PostResult> {
+export async function slackPost(store: Kv, cfg: PostConfig, a: PostArgs, caller: { name: string } | undefined, now = Date.now()): Promise<PostResult> {
   if (!caller?.name) throw new Error("slack_post needs a known agent (its run key) to sign the message");
   if (!cfg.botToken) throw new Error("no Slack bot is configured on this instance");
   const key = `post:${createHash("sha256").update(`${a.channel}\n${a.thread_ts ?? ""}\n${a.text}`).digest("hex").slice(0, 32)}`;
-  const prev = store.getKv(key);
+  const prev = store.get(key);
   if (prev) {
     const p = JSON.parse(prev) as { at: number; ts: string };
     if (now - p.at < DUPLICATE_MS) return { ok: true, channel: a.channel, ts: p.ts, duplicate: true };
@@ -76,7 +76,7 @@ export async function slackPost(store: Store, cfg: PostConfig, a: PostArgs, call
     const membership = r.error ? await membershipError(cfg.botToken, a.channel, r.error) : undefined;
     throw new Error(membership ?? `Slack refused the post: ${r.error ?? res.status}`);
   }
-  store.setKv(key, JSON.stringify({ at: now, ts: r.ts }));
+  store.set(key, JSON.stringify({ at: now, ts: r.ts }));
   return { ok: true, channel: a.channel, ts: r.ts };
 }
 
@@ -99,7 +99,7 @@ export function normalise(a: any, agent: string): PostArgs & { agent: string } {
   return { channel: a.channel, text: a.text.slice(0, 3000), ...(typeof a.thread_ts === "string" && a.thread_ts ? { thread_ts: a.thread_ts } : {}), agent };
 }
 
-export function poster(store: Store, cfg: PostConfig): Executor {
+export function poster(store: Kv, cfg: PostConfig): Executor {
   return {
     async plan(req) {
       const args = normalise(req.args, String(req.requester?.name ?? ""));

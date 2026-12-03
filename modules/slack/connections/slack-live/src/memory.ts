@@ -1,20 +1,20 @@
 // Channel memory: a short note per bound channel (`mem:<channel>`), written by the bound agent. One write replaces the note (slack.memory, Tier 1: the AI reviewer reads it for private or secret content); a stale base_revision is refused. The code check is where the write may come from: a task that is a thread of that same channel, by the bound agent. Cleared when the channel is unbound or handed to another agent (bind.ts).
 import type { Executor } from "@aidenhq/sdk/executor";
 import { bindings, CHANNEL } from "./bind.js";
-import type { Store } from "./store.js";
+import type { Kv } from "@aidenhq/sdk/sqlite";
 
 export const NOTE_MAX = 2048; // bytes
 export type Memory = { note: string; revision: number; updated_at: number; provenance: string };
 
-export const channelMemoryOf = (store: Store, channel: string): Memory => {
-  const v = store.getKv(`mem:${channel}`);
+export const channelMemoryOf = (store: Kv, channel: string): Memory => {
+  const v = store.get(`mem:${channel}`);
   return v ? (JSON.parse(v) as Memory) : { note: "", revision: 0, updated_at: 0, provenance: "" };
 };
-export const clearMemory = (store: Store, channel: string) => store.delKv(`mem:${channel}`);
+export const clearMemory = (store: Kv, channel: string) => store.del(`mem:${channel}`);
 
 export type ConversationOf = (task: string) => Promise<{ resource: string; thread: string } | undefined>;
 
-const check = async (store: Store, a: any, requester: { key?: string; task?: string } | undefined, conversationOf: ConversationOf) => {
+const check = async (store: Kv, a: any, requester: { key?: string; task?: string } | undefined, conversationOf: ConversationOf) => {
   const channel = String(a?.channel ?? "");
   if (!CHANNEL.test(channel)) throw new Error("channel must be a channel id, e.g. C0123ABCD");
   if (typeof a?.note !== "string") throw new Error("note must be text (empty clears it)");
@@ -30,7 +30,7 @@ const check = async (store: Store, a: any, requester: { key?: string; task?: str
   return { channel, note: a.note, base_revision: a.base_revision as number, agent: bound.agent, provenance: `slack:${thread}` };
 };
 
-export function memoryWriter(store: Store, conversationOf: ConversationOf): Executor {
+export function memoryWriter(store: Kv, conversationOf: ConversationOf): Executor {
   return {
     async plan(req) {
       const args = await check(store, req.args, { ...req.requester, task: req.requester?.task ?? req.task }, conversationOf);
@@ -44,7 +44,7 @@ export function memoryWriter(store: Store, conversationOf: ConversationOf): Exec
       if (!bound || bound.agent !== a.agent || thread.split(":")[0] !== a.channel) throw new Error("the channel is no longer assigned to that agent");
       const cur = channelMemoryOf(store, a.channel);
       if (a.base_revision !== cur.revision) throw new Error(`stale: the note moved to revision ${cur.revision}`);
-      store.setKv(`mem:${a.channel}`, JSON.stringify({ note: a.note, revision: cur.revision + 1, updated_at: Date.now(), provenance: a.provenance } satisfies Memory));
+      store.set(`mem:${a.channel}`, JSON.stringify({ note: a.note, revision: cur.revision + 1, updated_at: Date.now(), provenance: a.provenance } satisfies Memory));
       return { ok: true, text: `${a.channel} note is now revision ${cur.revision + 1}.` };
     },
   };
