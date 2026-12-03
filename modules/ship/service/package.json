@@ -8,6 +8,6 @@
     "node": ">=24"
   },
   "dependencies": {
-    "@aidenhq/sdk": "0.5.18"
+    "@aidenhq/sdk": "0.5.24"
   }
 }

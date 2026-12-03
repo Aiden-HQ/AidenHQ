@@ -88,7 +88,7 @@ const loop = startLoop({
   }),
 });
 // What changed on GitHub: the change feed's events (module.yaml subscribes:), with this module's token. No GitHub timer.
-followFeed(loop, { feed: (after) => kernel.call("GET", `/v1/events/log?connection=github&limit=200${after === undefined ? "" : `&after=${after}`}`), paused: () => paused() || !token(), log });
+followFeed(loop, { kernel, paused: () => paused() || !token(), log });
 log("ship watch loop", { repos: [...repos].map(([r, v]) => `${r}:${v.duties}:${v.dependabot}`) });
 
 // The quiet-PR pass (contributor.ts): its one state value in data/contributor-prs.json, checked every five minutes (at most

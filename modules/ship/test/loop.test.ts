@@ -1198,7 +1198,7 @@ test("the change feed drives the passes: every repo once at the start, then a re
   const loop = { sweepDaily: async () => {}, repos: ["acme/app", "other/lib"], pass: async (r) => { passed.push(r); if (r === "other/lib" && log.length === 0) { log.push(1); throw new Error("GitHub 502"); } return next[r]; } };
   const queue = [];
   let seq = 0;
-  const feed = followFeed(loop, { now: () => t, paused: () => paused, feed: async (after) => after === undefined ? { events: [], next: seq, gap: false } : { events: queue.splice(0).map((e) => ({ seq: ++seq, ...e })), next: seq, gap: false } });
+  const feed = followFeed(loop, { now: () => t, paused: () => paused, kernel: { call: async (_m, url) => url.includes("&after=") ? { events: queue.splice(0).map((e) => ({ seq: ++seq, ...e })), next: seq, gap: false } : { events: [], next: seq, gap: false } } });
   feed.stop();
   await feed.pump();
   assert.deepEqual(passed.splice(0), ["acme/app", "other/lib"], "the start reads every repo");
@@ -1227,7 +1227,7 @@ test("repos pass side by side: a slow repo's pass never holds another's, and an 
   const loop = { sweepDaily: async () => {}, repos: ["acme/app", "other/lib"], pass: async (r) => { passed.push(r); if (r === "acme/app" && passed.length === 1) await slow; return undefined; } };
   const queue = [];
   let seq = 0;
-  const feed = followFeed(loop, { paused: () => false, feed: async (after) => after === undefined ? { events: [], next: seq, gap: false } : { events: queue.splice(0).map((e) => ({ seq: ++seq, ...e })), next: seq, gap: false } });
+  const feed = followFeed(loop, { paused: () => false, kernel: { call: async (_m, url) => url.includes("&after=") ? { events: queue.splice(0).map((e) => ({ seq: ++seq, ...e })), next: seq, gap: false } : { events: [], next: seq, gap: false } } });
   feed.stop();
   const first = feed.pump();
   await new Promise((done) => setImmediate(done));
