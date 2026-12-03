@@ -347,7 +347,7 @@ exec 8>&-
 # are removed as soon as the scan ends. Each replica of a gone image is its own SBOM under the one target, which the scanner
 # reads together, so a finding only one replica has is not settled by another's scan.
 scan_container() { # <key> <container id>
-  local key="$1" cid="$2" size tolerated rc
+  local key="$1" cid="$2" size tolerated rc bad
   local errf="$exportdir/$cid.err" root="$exportdir/$cid"
   tolerated='Cannot mknod|Cannot create socket|Cannot create fifo|Cannot utime|Cannot change ownership|Operation not permitted|Exiting with failure status|Error exit delayed'
   # The export and the tree it unpacks to are each about the container's size, so both must fit above the floor.
@@ -362,6 +362,22 @@ scan_container() { # <key> <container id>
   # The export holds the container's device nodes, which this unprivileged pass cannot recreate and which are not package
   # evidence; the exclusion is anchored so a nested /opt/app/dev tree stays. `--mode` keeps directories owner-writable, so a
   # read-only dependency tree (a Go module cache) can still be removed. A truncated or unreadable archive is not tolerated.
+  # An entry beneath a symlink the export itself created would be written through it, outside the tree; a real filesystem
+  # never holds one, so any such entry fails the container.
+  if ! timeout 900 tar -tvf "$exportdir/$cid.tar" > "$errf.list" 2>"$errf"; then
+    fail "image:$key" "could not list the container export: $(tr '\t\n' '  ' < "$errf" | tail -c 200)"
+    discard_tree "$exportdir/$cid.tar" "$errf" "$errf.list" "$root"; return 0
+  fi
+  bad="$(awk '
+    { s = $0; for (i = 0; i < 5; i++) sub(/^[^ ]+ +/, "", s); n = s; if (substr($0, 1, 1) == "l") sub(/ -> .*$/, "", n)
+      sub(/^\.\//, "", n); sub(/\/$/, "", n); p = n
+      while (sub(/\/[^\/]*$/, "", p)) if (p in L) { print n; exit }
+      if (substr($0, 1, 1) == "l") L[n] = 1 }' "$errf.list")"
+  if [ -n "$bad" ]; then
+    fail "image:$key" "the container export writes beneath a symlink it created: ${bad:0:200}"
+    discard_tree "$exportdir/$cid.tar" "$errf" "$errf.list" "$root"; return 0
+  fi
+  rm -f "$errf.list"
   rc=0
   timeout 900 tar --anchored --no-same-owner --mode='u+rwX' --exclude='dev' --exclude='./dev' --exclude='dev/*' --exclude='./dev/*' \
     -C "$root" -xf "$exportdir/$cid.tar" 2>"$errf" || rc=$?

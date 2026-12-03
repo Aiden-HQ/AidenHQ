@@ -59,10 +59,16 @@ case "$1" in
     if grep -qxF -- "$ref" "$HELD"; then printf '%s\n' "$ref"; exit 0; fi
     echo "Error response from daemon: No such image: $ref" >&2; exit 1 ;;
   export)
-    shift; file=""
+    cid="@@{@: -1}"; shift; file=""
     while [ "$#" -gt 0 ]; do case "$1" in -o) file="$2"; shift 2 ;; *) shift ;; esac; done
     d="$(mktemp -d)"; mkdir -p "$d/etc"; printf 'ID=debian\n' > "$d/etc/os-release"
-    ( cd "$d" && tar -cf "$file" etc/os-release ); rm -rf "$d"; exit 0 ;;
+    ( cd "$d" && tar -cf "$file" etc/os-release )
+    # A hostile export: a symlink out of the tree, then an entry beneath it.
+    if [ "$cid" = cbad ]; then
+      ln -s /tmp/outside "$d/app"; mkdir "$d/other"; mkdir "$d/other/app"; : > "$d/other/app/file"
+      ( cd "$d" && tar -cf "$file" app && cd other && tar -rf "$file" app/file )
+    fi
+    rm -rf "$d"; exit 0 ;;
   run)
     outm=""; plat=""; prev=""
     for a in "$@"; do
@@ -211,6 +217,18 @@ test("security-sbom: a pruned image record is scanned from the container's own f
   assert.ok(calls.some((c) => /^image save --platform linux\/amd64 -o \S+ sha256:idx8$/.test(c)), "a tagged index holding the manifest is saved by its id, not exported");
   assert.deepEqual(calls.filter((c) => c.startsWith("export ")).map((c) => c.split(" ").pop()), ["c2", "c6", "c7"], "only the containers whose image is gone were exported");
   assert.deepEqual(readdirSync(join(data, "modules/security")).filter((f) => f.includes("export")), [], "no container tar or root is left in data/");
+});
+
+test("security-sbom: a container export that writes beneath its own symlink is a line, never extracted", { skip: NOT_LINUX }, async () => {
+  const { status, out, targets, calls } = await run({}, {
+    containers: [{ id: "cbad", image: "sha256:evil", config: "sha256:evil", descriptor: { digest: "sha256:manevil", platform: { architecture: "amd64", os: "linux" } } }],
+    tags: {},
+    held: [],
+  });
+  assert.equal(status, 0, out);
+  const bad = targets.find((t) => t[0] === "image:sha256:evil" && /beneath a symlink/.test(t[2]!));
+  assert.ok(bad && bad[1] === "-", rows(targets));
+  assert.ok(!calls.some((c) => c.startsWith("run ") && c.includes("/cbad:/src")), "the hostile root is never scanned");
 });
 
 test("security-sbom: under the free-space floor an image is a skipped line, and an image of another platform than the running one is a line", { skip: NOT_LINUX }, async () => {
