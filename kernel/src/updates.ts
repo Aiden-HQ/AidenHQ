@@ -613,7 +613,7 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       if (asked) { s.asking = { ...asked, tries: 0, after: 0 }; asked = null; writeState(d, s); }
       if (s.flight) await follow(s);
       // The ledger moves without a check (a rollback, a failed apply): what runs is re-read every pass, here under the lock, and saved only when it changed.
-      if (s.current && generations) {
+      if (false && s.current && generations) {
         const before = JSON.stringify([s.running, s.differs]);
         place(s, runningRelease(generations, s.current, s.current.kernel));
         if (JSON.stringify([s.running, s.differs]) !== before) writeState(d, s);
