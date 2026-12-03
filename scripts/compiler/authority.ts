@@ -276,7 +276,7 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
     const ev = map(r).event;
     if (isMap(ev) && ev.connection != null && !eq(ev, map(getOwn(map(b.routines), k)).event)) {
       const where = ev.resource == null || ev.resource === "*" ? "" : typeof ev.resource === "string" || Array.isArray(ev.resource) ? ` of ${list(ev.resource).map(id).join(", ")}` : " of the resources its settings name";
-      (base ? owner : review)(`its run reads new ${id(ev.connection)} ${list(ev.kind).map(id).join(" or ") || "event"} events${where}${ev.history === true ? ", from the oldest the log kept," : ""} since its last run${Object.keys(ev).some((x) => !["connection", "resource", "kind", "history"].includes(x)) ? ", filtered" : ""}`);
+      (base ? owner : review)(`its run reads new ${id(ev.connection)} ${list(ev.kind).map(id).join(" or ") || "event"} events${where}${ev.history === true ? ", a first install starting from the oldest the log kept," : ""} since its last run${Object.keys(ev).some((x) => !["connection", "resource", "kind", "history"].includes(x)) ? ", filtered" : ""}`);
     }
   }
   // A recipe's run searching the web (web_search: true): what it searches can leave the instance, so turning it on is the owner's.
