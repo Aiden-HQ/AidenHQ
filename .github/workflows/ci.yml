@@ -340,8 +340,11 @@ jobs:
           case "$GITHUB_REF" in refs/heads/merge-train/*) base= ;; esac
           [ -n "$base" ] || base=$(git merge-base origin/main "$HEAD_SHA" 2>/dev/null || git rev-parse "$HEAD_SHA~1")
           status=0
-          node modules/ci/template/.github/supply-chain/npm-age.ts "$base" "$HEAD_SHA" || status=1
-          node modules/ci/template/.github/supply-chain/pins.ts "$base" "$HEAD_SHA" || status=1
+          # the checks run from the base commit's template copy, so a PR can't change code that runs with the token
+          d="$RUNNER_TEMP/supply-chain"; mkdir -p "$d"
+          for f in best-version npm-age pins; do git show "$base:modules/ci/template/.github/supply-chain/$f.ts" > "$d/$f.ts"; done
+          node "$d/npm-age.ts" "$base" "$HEAD_SHA" || status=1
+          node "$d/pins.ts" "$base" "$HEAD_SHA" || status=1
           exit $status
       # Services install @aidenhq/sdk from npm at an exact pin, so a source change merged without a new version never reaches them.
       # The first parent of the PR's merge commit is main's tip.
