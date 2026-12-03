@@ -21,7 +21,7 @@ export interface Generation {
 function logTail(dir: string, n: number | null): string | null {
   if (n === null || !Number.isInteger(n) || n < 0) return null;
   try {
-    const lines = readFileSync(join(dir, `apply-${n}.log`), "utf8").slice(-8 * 1024).split("\n");
+    const lines = readFileSync(join(dir, `apply-${n}.log`)).subarray(-8 * 1024).toString("utf8").split("\n");
     if (lines.at(-1) === "") lines.pop();
     return lines.slice(-100).join("\n");
   } catch {
