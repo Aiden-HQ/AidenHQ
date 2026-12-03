@@ -76,10 +76,7 @@ An incident is yours until it is resolved live:
    `good` generation carrying it), and the original symptom checked again on the live system.
 3. Resume what you paused once its cause is fixed: you resume only your own pauses (each stays an incident,
    `routine:paused:<target>`, until you do). A pause the owner or the chief of staff made stays theirs.
-4. A hold on a task or an agent (no further run until something is fixed) names what releases it: a GitHub issue or PR
-   whose close or merge ends it, or a date. Say it in the hold's comment; you release the hold, or recheck it and name the
-   next release, when that happens. A hold with no release named is not placed.
-5. Close with one log line: what broke, what restored it, the repair and the live check.
+4. Close with one log line: what broke, what restored it, the repair and the live check.
 
 ## Settling each kind
 

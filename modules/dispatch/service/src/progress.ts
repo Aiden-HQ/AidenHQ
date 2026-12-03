@@ -10,7 +10,7 @@ const READS = 20;
 const COMMAND = /^(?:Running|Bash|bash|shell)\b/;
 const EDIT = /^(?:Editing|Edit|Write|MultiEdit|NotebookEdit|edit|write|multiedit|patch|apply_patch)\b|\bapply_patch\b|\bsed\s+-i|\bgit\s+apply\b|\bperl\s+-pi|\btee\b|<<-?\s*['"]?\w+|(?<![\d&<>=-])>{1,2}\s*(?!&|\/dev\/null)[\w./~-]+/;
 const COMMIT = /\bgit\s+(?:-C\s+\S+\s+)?(?:commit|push)\b/;
-const RUN = /(?:^|[\s;&|(])(?:node|bun|bunx|npx|npm|pnpm|yarn|deno|python3?|pytest|vitest|jest|tsc|make|cargo|go\s+(?:test|build|vet|run))\s|\.sh\b/;
+const RUN = /(?:^|[\s;&|(])(?:node|bun|bunx|npx|npm|pnpm|yarn|deno|python3?|pytest|vitest|jest|tsc|make|cargo|go\s+(?:test|build|vet|run))(?:\s|$)|(?:^|[;&|]\s*|\b(?:bash|sh)\s+)\.?\/?[\w./-]+\.sh\b/;
 const WAIT = /\bsleep\s+\d|--watch\b|\baidenhq[- ]wait\b/;
 const FILE = /[\w@./-]+\.(?:tsx?|mjs|cjs|jsx?|json|md|ya?ml|py|go|rs|sh|css|html)\b/;
 

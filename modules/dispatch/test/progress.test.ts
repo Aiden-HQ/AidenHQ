@@ -22,8 +22,19 @@ test("reads of other ranges and searches, with an eval run between, never stop a
   assert.equal(p.check(T0 + 5 * 60_000), undefined);
 });
 
-test("a code run resets repeated reads; an edit does too", () => {
+test("a code run resets repeated reads", () => {
   const p = progressTracker({ start: T0 });
   p.add(feed([...Array(19).fill("Read kernel/src/a.ts"), "Running bun test kernel/test/a.test.ts", ...Array(19).fill("Read kernel/src/a.ts")]));
   assert.equal(p.check(T0 + 60_000), undefined);
+});
+
+test("a bare test command and a script run reset; reading a script does not", () => {
+  const reset = (cmd: string) => {
+    const p = progressTracker({ start: T0 - 34 * 60_000 });
+    p.add(feed([cmd]));
+    return p.check(T0 + 34 * 60_000) === undefined;
+  };
+  assert.ok(reset("Running tsc"));
+  assert.ok(reset("Running bash ops/check.sh"));
+  assert.ok(!reset("Running cat ops/setup.sh"));
 });
