@@ -140,6 +140,24 @@ function eventRoutine(key: string, r: Obj, paperclip: Obj, settings: Obj) {
 }
 
 /**
+ * A recipe's event read (checked after the overrides, before eventRoutine): the connection is one of its `needs` modules' and its
+ * `uses` already lists a tool that may read it (what the install plan discloses), it runs on its schedule only (a live run shows
+ * the plan no cron), and its run's routine_events comes from this declaration, never from `uses`.
+ */
+function recipeEvent(key: string, r: Obj, paperclip: Obj, needs: string[]) {
+  const at = `routine ${key}: a recipe's event`;
+  const c = r.event?.connection;
+  const conn = typeof c === "string" ? paperclip.mcp_servers[c] : undefined;
+  if (!conn?.events || !needs.some((n: string) => n.replace(/\?$/, "") === conn.module)) fail(`${at} reads a connection of a module in its needs`);
+  if (r.wake !== undefined || r.after_connect !== undefined || r.after_setup !== undefined || !r.schedules?.length) fail(`${at} is read on its schedule: a schedule, and no wake, after_connect or after_setup`);
+  if (!conn.events.reads.some((t: string) => (r.tools[c] ?? []).includes(t))) fail(`${at} reads ${c}, so its uses lists one of ${conn.events.reads.join(", ")}`);
+  const held = paperclip.agents[r.agent].enabled_tools?.paperclip_tasks ?? [];
+  if ((r.tools.paperclip_tasks ?? []).includes("routine_events")) fail(`${at} gives its run routine_events itself: leave paperclip_tasks: read and routine_events out of uses`);
+  if (!held.includes("routine_events")) fail(`${at}: agent ${r.agent} doesn't hold paperclip_tasks.routine_events`);
+  r.tools = { ...r.tools, paperclip_tasks: [...(r.tools.paperclip_tasks ?? []), "routine_events"].sort() };
+}
+
+/**
  * Root-stack reach each module still has until its kernel route lands (compiler/services.ts `Legacy`). Closed: lists only shrink (modules.test.ts pins them); `until` is the unit that removes the entry.
  * links: root services/networks a module shares (backplane: the kernel's listener for services without egress). A source writer's warehouse network is no legacy link (compiler/warehouse.ts).
  */
@@ -955,6 +973,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const dataModules: Obj = {};
   const labelNames = new Set<string>();
   const routineTitles = new Set<string>();
+  const recipeNeeds = new Map<string, string[]>(); // a recipe routine's `needs`, for its event read (recipeEvent)
   const healthProbeOwners: Record<string, string> = {};
   const jobcaps: Obj = {};
   const engines: Obj = {};
@@ -1087,6 +1106,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
         for (const n of [`${w}_url`, `${w}_secret`]) { if (secretOwner[n] && secretOwner[n] !== name) fail(`routine ${key}: its webhook secret ${n} is module ${secretOwner[n]}'s`); secretOwner[n] = name; }
       }
       put(paperclip.routines, key, { ...r, tier, ...(r.webhook ? { webhook_secrets: webhookSecrets(name, key) } : {}), ...(def.kind === "recipe" ? { uses: def.uses, ...(def.web_search ? { web: true } : {}) } : {}) }, "routine");
+      if (def.kind === "recipe") recipeNeeds.set(key, def.needs);
     }
     for (const app of def.apps ?? []) {
       const { isolation: iso, ...rest } = app;
@@ -1308,9 +1328,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // A recipe's routine: its run's tools, from what its agent holds after every grant (overrides included).
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) {
     if (r.uses == null) { if (r.web != null) fail(`routine ${key}: web comes from its recipe's web_search:, never the routine`); continue; }
-    // A crew agent only (Engineer/session powers go by profile, beyond any tool list), on a schedule (an event routine's batch reads need tools the recipe would have to declare).
+    // A crew agent only (Engineer/session powers go by profile, beyond any tool list).
     if ((paperclip.agents[r.agent].profile ?? "crew") !== "crew") fail(`routine ${key}: a recipe runs as a crew agent (${r.agent} is ${paperclip.agents[r.agent].profile})`);
-    if (r.event != null) fail(`routine ${key}: a recipe runs on a schedule, not on events`);
     r.tools = recipeTools(key, r.uses, r.agent, paperclip.agents[r.agent].enabled_tools ?? {}, paperclip.mcp_servers);
     delete r.uses;
   }
@@ -1371,7 +1390,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     // `after_setup: true`: one run once the owner finishes onboarding (the board's Get started), besides any schedule.
     if (r.after_setup !== undefined && (r.after_setup !== true || r.trial !== undefined)) fail(`routine ${key}: after_setup is true, on a routine that is not a trial`);
     if (r.schedules !== undefined) r.schedules = expandSchedules(key, r.schedules, r.tier !== "official" || scheduleOverrides.has(key), settings.timezone, warnings);
-    if (r.event != null) eventRoutine(key, r, paperclip, settings); // else Paperclip runs it in UTC
+    if (r.event != null) { if (r.tools != null) recipeEvent(key, r, paperclip, recipeNeeds.get(key) ?? []); eventRoutine(key, r, paperclip, settings); } // else Paperclip runs it in UTC
     // Status at creation; Paperclip then owns pause/resume. Third-party routines start paused until the Library install resumes them; official ones start paused only if they declare `status: paused`.
     r.status = THIRD_PARTY.includes(r.tier) || (r.tier === "official" && r.status === "paused") ? "paused" : "active";
   }

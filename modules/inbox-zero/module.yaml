@@ -6,7 +6,7 @@ needs: [ google ]
 group: follow-ups
 sample: "**4 emails need a reply**, 11 can be archived. Reply: Dana (contract redline, asks by Friday), Lee (board deck question). Delegate: invoice from Acme to Finance. Open Gmail to archive the rest."
 uses:
-  google_workspace: [ gmail_search, gmail_read_thread ]
+  google_workspace: [ gmail_read_thread ]
   owner_channel: [ notify ]
   paperclip_tasks: [ task_finish ]
 settings:
@@ -19,13 +19,15 @@ routines:
   inbox-zero:
     title: Inbox zero
     agent: assistant
+    # The mail that arrived since the last run, from the event log (read on the schedule, acknowledged page by page).
+    event: { connection: google_workspace, resource: "*", kind: message }
     schedules:
       - schedule: "every weekday at 9:00 and 16:00"
     description: |
       Today is {{date}}, now {{timestamp}}. Triage the owner's unread mail into suggestions. You read only: nothing is replied to, drafted, sent, archived, labelled or deleted.
       Senders and domains that are always an archive suggestion: ${settings.inbox_zero_skip_senders}.
 
-      Read: `gmail_search` with `in:inbox is:unread newer_than:2d -category:promotions -category:social` (at most 30), then `gmail_read_thread` on the ones that look personal (at most 12) to see what is being asked and whether the owner already answered.
+      Read: the mail that arrived since the last run, with `routine_events`, page by page in order: sort each page's mail (skip the owner's own mail (`from_owner`), automated mail (`data.automated`) and Promotions and Social (`data.category`)), then `ack` the page. Use `gmail_read_thread` (the event's thread) on the ones that look personal (at most 12, newest first): a thread counts only while it is still unread in the inbox (its labels) and the owner has not answered it.
 
       Sort each thread into exactly one bucket:
       - Reply: a person asks the owner a question, or waits on a decision. Note the ask and any date in it.

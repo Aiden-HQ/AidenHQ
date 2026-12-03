@@ -271,6 +271,11 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
   // A recipe's `uses` (kind: recipe): the tools its run may call, as the agent it runs as holds them. Reaching a new tool is the owner's.
   const [bu, hu] = [map(b.uses), map(head.uses)];
   for (const c of keys(hu)) if (widerGrant(getOwn(bu, c), hu[c])) owner(`its run uses ${id(c)}: ${Array.isArray(hu[c]) ? list(hu[c]).map(id).join(", ") : id(hu[c])}`);
+  // A recipe's event read (a routine's `event:`): outside text its run reads from the log: a changed selector on an installed recipe is the owner's, a first install shows it as a plain line (its read tools are `uses`, owner's above).
+  if (head.kind === "recipe") for (const [k, r] of Object.entries(map(head.routines))) {
+    const ev = map(r).event;
+    if (isMap(ev) && ev.connection != null && !eq(ev, map(getOwn(map(b.routines), k)).event)) (base ? owner : review)(`its run reads new ${id(ev.connection)} ${list(ev.kind).map(id).join(" or ") || "event"} events since its last run`);
+  }
   // A recipe's run searching the web (web_search: true): what it searches can leave the instance, so turning it on is the owner's.
   if (head.web_search === true && b.web_search !== true) owner("its run searches the web");
 
