@@ -7,7 +7,7 @@ export type LoggedEvent = { seq: number; connection: string; resource: string; i
 export type LogPage<E = LoggedEvent> = { events: E[]; next: number; gap: boolean; more?: boolean };
 
 /**
- * Returns `pump`, which reads every page past the cursor and resolves with the number of events handed over; a pump already
+ * Returns `pump`, which reads the pages past the cursor (up to `maxPages`) and resolves with the number of events handed over; a pump already
  * running is joined, not doubled. With no cursor yet it starts at the log's end and calls `onStart` (read everything once). A page
  * with `gap` (events pruned before they were read) calls `onGap` before its events. `cursor` defaults to this process's memory;
  * a module that commits its cursor with its own writes passes its store (and may commit `next` inside `onEvents`).
@@ -15,6 +15,8 @@ export type LogPage<E = LoggedEvent> = { events: E[]; next: number; gap: boolean
 export function followLog<E = LoggedEvent>(kernel: Pick<KernelClient, "call">, o: {
   connection: string;
   limit?: number;
+  /** Pages one pump reads at most (50 by default): a log that keeps growing never holds the pump; the next one goes on from the cursor. */
+  maxPages?: number;
   cursor?: { get(): number | undefined; set(next: number): void };
   onEvents: (events: E[], next: number) => void | Promise<void>;
   onGap?: () => void | Promise<void>;
@@ -32,14 +34,14 @@ export function followLog<E = LoggedEvent>(kernel: Pick<KernelClient, "call">, o
       cursor.set(start);
     }
     let n = 0;
-    for (;;) {
+    for (let pages = 1; ; pages++) {
       const page = (await kernel.call("GET", url(cursor.get()))) as LogPage<E>;
       if (page.gap) await o.onGap?.();
       await o.onEvents(page.events, page.next);
       cursor.set(page.next);
       n += page.events.length;
       // A short page is not the end of the log: `more` says whether the reader has caught up.
-      if (!page.more) return n;
+      if (!page.more || pages >= (o.maxPages ?? 50)) return n;
     }
   }
   return () => (running ??= read().finally(() => { running = undefined; }));

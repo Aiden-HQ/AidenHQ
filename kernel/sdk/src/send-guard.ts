@@ -1,7 +1,8 @@
 // The persisted guard around a write executor that sends as the owner's own account (a chat message, a reaction): each record id
 // runs at most once (the `writes` table: sending, done, failed, unknown), a send cut off by a restart is never retried blind
 // ("outcome unknown"), and a rate cap (the `send_log` table: so many an hour, one action per chat per gap). The module keeps its
-// transport call and argument checks. Node built-ins only.
+// transport call and argument checks. One process (the module's service) owns the guard for its file: a `sending` row this process
+// isn't sending was cut off by a restart. Node built-ins only.
 import type { DatabaseSync } from "node:sqlite";
 import { tx } from "./sqlite.ts";
 
@@ -44,7 +45,7 @@ export function sendGuard(db: DatabaseSync, o: { chat: string; capPerHour: numbe
      */
     begin(id: string, chat: string | number, body?: string | null, also?: () => void): Result | undefined {
       const t = now();
-      // The caps are read under the write lock, so two processes on one file never both take the last slot.
+      // The caps are read and the slot taken in one transaction.
       const refused = tx(db, (): Result | undefined => {
         const recent = q.recent.all(t - HOUR_MS) as { at: number }[];
         if (recent.length >= o.capPerHour) return { ok: false, text: `Send cap reached (${o.capPerHour} an hour): try again after ${fmt(recent[0]!.at + HOUR_MS)}.` };

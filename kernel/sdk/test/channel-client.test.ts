@@ -17,8 +17,11 @@ test("channel-client: the outbox policy throws a transient answer for its retry;
   assert.ok(warned.includes("the kernel refused an owner message; dropped"));
   await assert.rejects(client(404, "owner").ownerMessage({ sender: "owner", text: "hi" }), /404/);
   await assert.rejects(client(503, "outbox").ownerMessage({ sender: "owner", text: "hi" }), /503/);
-  await client(500, "outbox").releaseAnswer("T-1", "s");
+  // A release the kernel couldn't take now is retried (the claim never stays held); one refused for good is dropped.
+  await assert.rejects(client(503, "outbox").releaseAnswer("T-1", "s"), /503/);
+  await client(404, "outbox").releaseAnswer("T-1", "s");
   await assert.rejects(client(500, "owner").releaseAnswer("T-1", "s"), /500/);
+  await assert.rejects(client(404, "outbox").claimAnswer("T-1", "s"), (e: Error & { status?: number }) => e.status === 404);
   assert.equal(await client(409, "owner", { error: "taken" }).claimAnswer("T-1", "s"), "taken");
   assert.equal(await client(200, "owner", { cards: [{ id: "other" }] }).card("c1"), null, "a token minted for another card is never used");
 });

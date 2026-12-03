@@ -1,4 +1,5 @@
 // A small JSON state file a module keeps (settings, cursors, records): read whole, replaced whole by an atomic rename. Node built-ins only.
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -20,8 +21,10 @@ export function jsonFile<T>(path: string, empty: T, o: { corrupt?: "throw" | "re
   };
   const write = (v: T): void => {
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(`${path}.tmp`, JSON.stringify(v));
-    renameSync(`${path}.tmp`, path);
+    // Its own temporary file per write: two overlapping writers each rename a whole file, never one the other is writing.
+    const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    writeFileSync(tmp, JSON.stringify(v));
+    renameSync(tmp, path);
   };
   return {
     read,

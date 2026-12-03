@@ -22,3 +22,11 @@ test("followLog: starts at the log's end, pages while `more`, reports a gap, and
   assert.equal(await pump(), 0);
   assert.equal(urls.at(-1), "/v1/events/log?connection=github&limit=200&after=12");
 });
+
+test("followLog: one pump reads at most maxPages; the next goes on from the cursor", async () => {
+  let n = 0;
+  const kernel = { call: async () => ({ events: [{ seq: ++n }], next: n, gap: false, more: true }) };
+  const pump = followLog(kernel as never, { connection: "*", maxPages: 3, onEvents: () => {} });
+  assert.equal(await pump(), 3);
+  assert.equal(await pump(), 3);
+});

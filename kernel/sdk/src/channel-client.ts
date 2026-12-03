@@ -34,6 +34,8 @@ export interface OwnerMessage {
 export type RetryPolicy = "outbox" | "owner";
 
 const transient = (status: number) => status === 429 || status >= 500;
+/** A refusal the caller can classify by its `status` (an outbox's `permanent` test: not 429 or 5xx). */
+const refused = (what: string, status: number) => Object.assign(new Error(`${what} -> ${status}`), { status });
 
 export function channelClient(kernel: Pick<KernelClient, "raw">, o: { connection: string; retry: RetryPolicy; warn: (msg: string, f?: Record<string, unknown>) => void }) {
   const { raw } = kernel;
@@ -61,7 +63,7 @@ export function channelClient(kernel: Pick<KernelClient, "raw">, o: { connection
     },
     decide: async (body: { token: string; sender: string; reply?: true; stale?: true }): Promise<Decided> => {
       const r = await raw("POST", "/v1/channel/decide", body);
-      if (outbox && transient(r.status)) throw new Error(`POST /v1/channel/decide -> ${r.status}`);
+      if (outbox && transient(r.status)) throw refused("POST /v1/channel/decide", r.status);
       // A 502 is the kernel's upstream failing after it kept the token: the token stays for a retry.
       if (r.status === 502) return { ok: false, reason: "couldn't reach the approval service (the kernel said 502); try again, or decide it on the board" };
       if (r.status !== 200) return { ok: false, reason: String(r.json?.error?.message ?? `the kernel said ${r.status}`) };
@@ -72,18 +74,21 @@ export function channelClient(kernel: Pick<KernelClient, "raw">, o: { connection
       const r = await raw("POST", "/v1/answers/claim", { task, wait_since: since, ...(delivery ? { delivery } : {}) });
       if (r.status === 200) return "ok";
       if (r.status === 409) return r.json?.error === "taken" ? "taken" : "stale";
-      throw new Error(`POST /v1/answers/claim -> ${r.status}`);
+      throw refused("POST /v1/answers/claim", r.status);
     },
     releaseAnswer: async (task: string, since: string, delivery?: string): Promise<void> => {
-      const r = await raw("POST", "/v1/answers/release", { task, wait_since: since, ...(delivery ? { delivery } : {}) }).catch((e) => { if (outbox) return undefined; throw e; });
-      if (!outbox && r && (r.status < 200 || r.status >= 300)) throw new Error(`POST /v1/answers/release -> ${r.status}`);
+      const r = await raw("POST", "/v1/answers/release", { task, wait_since: since, ...(delivery ? { delivery } : {}) });
+      if (r.status >= 200 && r.status < 300) return;
+      // A release refused for good (the wait is gone) has nothing left to release; a transient one is retried, so the claim never stays held.
+      if (outbox && !transient(r.status)) { o.warn("the kernel refused an answer release; dropped", { status: r.status }); return; }
+      throw refused("POST /v1/answers/release", r.status);
     },
     /** The posted task, or undefined when an outbox channel's message was refused for good (a deleted task, a removed agent) and dropped. */
     ownerMessage: async (m: OwnerMessage): Promise<{ task: { id: string; identifier: string } } | undefined> => {
       const r = await raw("POST", "/v1/channel/owner-message", m);
       if (r.status >= 200 && r.status < 300) return r.json;
       if (outbox && !transient(r.status)) { o.warn("the kernel refused an owner message; dropped", { status: r.status }); return undefined; }
-      throw new Error(`POST /v1/channel/owner-message -> ${r.status}: ${JSON.stringify(r.json).slice(0, 200)}`);
+      throw Object.assign(refused("POST /v1/channel/owner-message", r.status), { body: r.json });
     },
     notify: (text: string, dedupeKey: string) => tell("/v1/notify", { kind: "alert", text, dedupe_key: dedupeKey }, "owner notice not taken"),
     need: (cause: "expired" | "not_connected", detail: string) => tell("/v1/connections/need", { connection: o.connection, need: { cause, detail } }, "connection need not taken"),
