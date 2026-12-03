@@ -863,7 +863,7 @@ test("a wait on an issue ref ends when that issue closes, with its state_reason"
 
 test("a wait that names the deploy keeps requiring the deploy when the merge lands", async (t) => {
   const w = world(t);
-  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix is live", on: "PR acme/widgets#12 merges to production" });
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix is live", on: "acme/widgets#12" });
   await w.idle.settle();
   w.tick(MIN);
   w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
@@ -1064,4 +1064,29 @@ test("a numbered wait's repo survives the sentence's full stop", async (t) => {
   w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: the fix lands"]);
+});
+
+test("a repo named on the wait overrides one named only in its reason", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "then run the integration tests in acme/tools", on: "PR #12 in acme/widgets merges" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/tools#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "the reason's other repo does not widen the lookup");
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: then run the integration tests in acme/tools"]);
+});
+
+test("a merge named as the condition ends the wait even when the reason says what to do after it", async (t) => {
+  const w = world(t);
+  // "merges so I can deploy it": the deploy is the agent's next step, not a condition on a deployment.
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "so I can deploy it", on: "acme/widgets#12 merges" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: so I can deploy it"]);
 });

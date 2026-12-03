@@ -369,14 +369,13 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       if (s) return `${ident} closed (${s.to_})`;
     }
     // A wait that asks for the merge to be deployed keeps requiring the deploy (a merge alone is not "live"). An `on` that names
-    // its own terminal event ("merges", "closes", "lands") is the wait's condition, so its reason is only background: a reason
-    // saying "review the deployment script after the merge" must not override the wait on the merge. Only a wait whose `on` does
-    // not name the event reads its reason too — so a wait armed before this change with `on` naming a bare ref and "wait until the
-    // fix is deployed" in its reason keeps waiting for the deploy. Words are read with the refs taken out: a repo named `deploy` (or
-    // `live`) is where the thing lives, not what the wait asks for.
+    // its own terminal event ("merges", "closes", "lands") is the wait's condition: deploy words there or in its reason are context
+    // ("merges so I can deploy it", "review the deployment script after merge"), and the merge ends it — else a non-product repo
+    // that never deploys would sleep to its timer. Only a wait whose `on` names no event reads the deploy words (of `on`, then of
+    // its reason), so `on: "acme/product#12"` with "wait until it is live" still requires `pr.deployed`. Words are read with the
+    // refs taken out: a repo named `deploy` (or `live`) is where the thing lives, not what the wait asks for.
     const bare = on.replace(PR_REF, " ").replace(REPO_REF, " ");
-    const words = TERMINAL_WORD.test(bare) ? bare : `${bare} ${reason.replace(PR_REF, " ").replace(REPO_REF, " ")}`;
-    const deploying = DEPLOY_WORD.test(words);
+    const deploying = !TERMINAL_WORD.test(bare) && DEPLOY_WORD.test(`${bare} ${reason.replace(PR_REF, " ").replace(REPO_REF, " ")}`);
     // GitHub shares one number space: `owner/repo#N` is a PR and an issue alike, so either recorded after the wait counts. The
     // newest one wins: a PR closed and reopened and merged again ends at the merge, and a close the feed records after a merge it
     // already recorded (the merge's own close, `pr.closed` never follows a `pr.merged` on one subject) is not read as an unmerged
@@ -406,9 +405,11 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     // (a real repo name) keeps its inner dot. Trailing dots are punctuation, never part of a name GitHub allows.
     const trim = (x: string) => x.replace(/\.+$/, "");
     // A repo named only in the wait's reason ("PR #12 merges" with "waiting for acme/widgets") still scopes the `#N`: the wait's own
-    // words then say which repo's number it means, and another repo's `#12` closing does not consume it.
+    // words then say which repo's number it means, and another repo's `#12` closing does not consume it. A repo `on` names wins: a
+    // reason's other repo ("then run the tests in acme/tools") does not widen the lookup.
     const repos = (x: string) => [...x.matchAll(REPO_REF)].map((m) => `${trim(m[1]!)}/${trim(m[2]!)}`.toLowerCase()).filter((r) => !r.startsWith("/") && !r.endsWith("/"));
-    const named = new Set([...repos(on), ...(on.match(BARE_PR) ? repos(reason) : [])]);
+    const onRepos = repos(on);
+    const named = new Set(onRepos.length ? onRepos : on.match(BARE_PR) ? repos(reason) : []);
     for (const m of [...on.matchAll(BARE_PR)]) {
       if (named.size) {
         for (const repo of named) {
@@ -612,14 +613,18 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       // live jobs table covers the window before `queueFacts` writes `job.queued` (an admitted row a comment started, its computer
       // still starting), which the facts alone miss.
       const busy = new Set((q("SELECT DISTINCT task FROM facts WHERE task IS NOT NULL AND type IN ('job.queued', 'job.started', 'job.ended') AND seq IN (SELECT MAX(seq) FROM facts WHERE type IN ('job.queued', 'job.started', 'job.ended') GROUP BY task) AND type <> 'job.ended'").all() as { task: string }[]).map((r) => r.task));
-      try { for (const r of q("SELECT DISTINCT task FROM jobs WHERE state IN ('admitted', 'running') AND task IS NOT NULL").all() as { task: string }[]) busy.add(r.task); } catch { /* no jobs table (a bare idle world): the facts above are all there is */ }
+      const work = (task: string, freshQueued = false) => {
+        if (busy.has(task)) return true;
+        try { if ((q("SELECT 1 AS x FROM jobs WHERE task = ? AND state IN ('admitted', 'running') LIMIT 1").get(task))) return true; } catch { /* no jobs table (a bare idle world) */ }
+        return freshQueued && Boolean(q("SELECT 1 AS x FROM facts WHERE task = ? AND type = 'job.queued' AND seq > (SELECT COALESCE(MAX(seq), 0) FROM facts WHERE task = ? AND type IN ('job.started', 'job.ended')) LIMIT 1").get(task, task));
+      };
       for (const i of state.read({ open: true }).tasks) {
         // A `history_expired` task's own `since` is its oldest fact and never moves, so its retry is measured from the end of its
         // last idle wake (`swept_since`) when that is later: a wake dropped at 10:05 is not re-filed at 10:16 because `since` read
         // 09:00, and the key moves with that end so the dropped wake's retry is a new row.
         const since = Math.max(Date.parse(i.since), i.reason === "history_expired" ? Date.parse(i.swept_since ?? "") || 0 : 0);
         // Idle with nothing pending (or a wake nothing took) and an agent holds it; an owner's or unassigned task is not read.
-        if (!IDLE_REASONS.has(i.reason) || !i.holder || i.holder === "owner" || t - since < IDLE_AFTER_MS || (i.reason === "history_expired" && (pending.has(i.task) || busy.has(i.task)))) continue;
+        if (!IDLE_REASONS.has(i.reason) || !i.holder || i.holder === "owner" || t - since < IDLE_AFTER_MS || (i.reason === "history_expired" && (pending.has(i.task) || work(i.task)))) continue;
         try {
           // Only a task the issue mirror reports in a status this sweep acts on (or one it hasn't seen) is read.
           const seen = wakes.mirror(i.task)?.status;
@@ -643,6 +648,9 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
           if (i.idle_wakes >= IDLE_CAP) continue;
           // An agent no dispatcher runs would never take the wake (the steward's stuck-work rule has it; the state says `unpolled`).
           if (r.status !== 200 || !SWEPT.has(String(task.status)) || !task.assigneeAgentId || team(task.assigneeAgentId) || !wakes.polls(task.assigneeAgentId)) continue;
+          // Re-read the task's live work just before filing (the state read is from this pass's start): a job (or a fresh `job.queued`)
+          // may have started since, and an idle wake over it would outlive the run and start a second one.
+          if (i.reason === "history_expired" && work(i.task, true)) continue;
           // Keyed by when it became idle: a wake the dispatcher drops makes it orphaned again from then, so it is woken again
           // 15 minutes later, up to the daily cap (then the steward raises it).
           // A `history_expired` task's `since` is its oldest fact and never moves, so its key carries the end of its last idle

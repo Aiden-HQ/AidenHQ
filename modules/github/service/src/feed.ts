@@ -240,7 +240,8 @@ export function createFeed(o: FeedOptions) {
     const open = await snapshot(rs.pages, `/repos/${repo}/pulls?state=open`, prOf(repo), undefined, used);
     const was = rs.prs, now_: Record<string, Pr> = {};
     const emitClosed = (p: Pr, g: Json) => {
-      const at = String(g.closed_at ?? iso);
+      const at = closeStamp(g.closed_at, iso);
+      rs.sent[`close:${p.n}:${at}`] = now();
       emit(closed(repo, p, { ...g, closed_at: at }, closedId(repo, p.n, { ...g, closed_at: at })), { pr: g });
       rs.closed = [...rs.closed, p.n].slice(-200);
     };
@@ -298,21 +299,25 @@ export function createFeed(o: FeedOptions) {
       const pr = Boolean(e.issue?.pull_request), n = Number(e.issue?.number), actor = String(e.actor?.login ?? "ghost");
       const base = { id: `ev:${e.id}`, author: actor, bot: bot(actor), url: String(e.issue?.html_url ?? "") };
       if (e.event === "labeled" || e.event === "unlabeled") emit({ ...base, kind: `${pr ? "pull_request" : "issues"}.${e.event}`, data: { number: n, label: short(e.label?.name), actor } }, { pr: e });
-      else if (e.event === "closed" && pr && !rs.prs[n]) {
-        // A PR opened and closed between two polls was never in the open list: read it once and announce both. The same holds of a
-        // PR closed, reopened and closed again between two polls: the open snapshot saw neither change.
+      else if (e.event === "closed" && pr) {
+        // Every close event is its own occurrence, and the event's `created_at` is the close's canonical time: a PR closed,
+        // reopened and closed again between two polls is two closes, and one now open again still closed once. The open-list diff
+        // above announces a close that ended the PR's open stretch; `rs.sent` keyed by that same time is how the two paths agree on
+        // one occurrence without duplicating it. Read the PR once for its head (and the opening, for one opened and closed unseen).
         const g = await get(`/repos/${repo}/pulls/${n}`);
-        // Each close event is its own occurrence, carrying its own `created_at`: the current PR read answers the latest close
-        // (`closed_at`), not which of two events this one is, so two closes read back-to-back would share one snapshot time and the
-        // fact log would keep one. The event's own time is the identity then (the close's canonical time), never the snapshot's.
         const at = closeStamp(e.created_at, String(g?.body?.closed_at ?? iso));
         const seenKey = `close:${n}:${at}`;
-        if (g?.body?.state === "closed" && !rs.sent[seenKey]) {
+        const body = g?.body ?? {};
+        // The snapshot describes the PR now, which may be a later state (reopened, or merged after this close): it answers this
+        // event only when its own close time is this event's. Otherwise this is a historical close, which was not a merge.
+        const same = closeStamp(body.closed_at, "") === at;
+        if (!rs.sent[seenKey] && (g || rs.prs[n])) {
           rs.sent[seenKey] = now();
-          const p = prOf(repo)(g.body);
-          p.author_kind = await o.kindOf(p.author, p.association, repo, { number: n, body: p.body });
-          if (fresh(rs, `pr:${n}`, String(g.body.created_at))) emit(opened(repo, p));
-          emitClosed(p, { ...g.body, closed_at: at });
+          const p = g ? prOf(repo)(body) : rs.prs[n]!;
+          p.author_kind = p.author_kind ?? (await o.kindOf(p.author, p.association, repo, { number: n, body: p.body }));
+          if (g && fresh(rs, `pr:${n}`, String(body.created_at))) emit(opened(repo, p));
+          emit(closed(repo, p, { ...body, ...(same ? {} : { merged_at: null, merge_commit_sha: null }), closed_at: at }, closedId(repo, p.n, { closed_at: at, merged_at: same ? body.merged_at : null, merge_commit_sha: same ? body.merge_commit_sha : null })), { pr: body });
+          rs.closed = [...rs.closed, p.n].slice(-200);
         }
       } else if ((e.event === "closed" || e.event === "reopened") && !pr) emit({ ...base, kind: `issues.${e.event}`, data: { number: n, actor, state_reason: e.state_reason ? short(e.state_reason) : null, ...(e.event === "closed" ? { closed_at: String(e.created_at) } : {}) } });
     }
