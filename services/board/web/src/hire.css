@@ -71,4 +71,4 @@
 .hire-skel { display: grid; gap: 10px; }
 .hire-skel-row { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); }
 .hire-skel-row > span { flex: 1; display: grid; gap: 6px; }
-.hire-pane > .btn, .wl-rec > .wl-actions .btn { justify-self: start; }
+.hire-pane > .btn { justify-self: start; }

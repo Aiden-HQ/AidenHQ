@@ -13,8 +13,7 @@
 .tt-tab:hover { background: var(--hover); color: var(--text); }
 .tt-tab[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .tt-tab:focus-visible, .tt-chip button:focus-visible, .tt-fbtn:focus-visible, .tt-clear:focus-visible, .tt-item:focus-visible { outline: none; box-shadow: var(--ring); }
-.tt-add, .tt-menu { color: var(--faint); }
-.tt-menu { padding: 0 8px; letter-spacing: 1px; }
+.tt-add { color: var(--faint); }
 .tt-dirty { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
 .tt-asof { color: var(--faint); font-size: var(--text-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .tt-asof.stale { color: var(--warn-text); }
@@ -31,7 +30,6 @@
 .tt-fbtn:hover { background: var(--hover); color: var(--text); }
 .tt-clear { border: 0; background: none; color: var(--faint); font-size: var(--text-base); padding: 0 8px; height: 28px; cursor: pointer; }
 .tt-clear:hover { color: var(--text); }
-.tt-group { display: inline-flex; gap: 8px; align-items: center; color: var(--faint); font-size: var(--text-base); white-space: nowrap; }
 .tt-save { font-weight: 600; }
 .tt-add-wrap, .tt-more { position: relative; flex: none; }
 .tt-pop { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; min-width: 220px; max-height: min(60vh, 420px); overflow-y: auto; display: grid; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg); }
