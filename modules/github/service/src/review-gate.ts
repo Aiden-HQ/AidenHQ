@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 
 /** undefined: not gated (may merge); pass; wait: why not yet (or unreachable); `findings`: only open important findings remain, none running or queued: the author's to fix. */
-export type ReviewGate = (repo: string, number: number, head: string, live?: { base?: string; association?: string }) => Promise<undefined | { pass: true; /** the head's risk tier needs no review: it passed without one */ unreviewed?: true } | { wait: string; /** how each reason unblocks, for an agent or the merge card: ship never prints it */ unblock?: string; findings?: string; findingsKey?: string }>;
+export type ReviewGate = (repo: string, number: number, head: string, live?: { base?: string; association?: string }) => Promise<undefined | { pass: true; /** the head's risk tier needs no review: it passed without one */ unreviewed?: true } | { wait: string; /** how each reason unblocks, for an agent or the merge card: ship never prints it */ unblock?: string; findings?: string; findingsKey?: string; /** some reason is an open finding (findings is set only when all are) */ hasFindings?: true }>;
 
 export function createReviewGate(o: { gated: string[]; url: string; key: () => string; fetchFn?: typeof fetch }): ReviewGate {
   const gated = new Set(o.gated.map((r) => r.toLowerCase()));
@@ -29,7 +29,7 @@ export function createReviewGate(o: { gated: string[]; url: string; key: () => s
     const reasons = (v.reasons ?? []).map((x) => String(x.text ?? "").slice(0, 600));
     const unblock = (v.reasons ?? []).flatMap((x) => (x.unblock ? [String(x.unblock).slice(0, 300)] : [])).join("; ");
     const wait = `code review: ${reasons.join("; ") || "not passed yet"}`;
-    const said = { wait, ...(unblock ? { unblock } : {}) };
+    const said = { wait, ...(unblock ? { unblock } : {}), ...((v.reasons ?? []).some((x) => x.code === "findings") ? { hasFindings: true as const } : {}) };
     return reasons.length && (v.reasons ?? []).every((x) => x.code === "findings") ? { ...said, findings: wait, findingsKey: createHash("sha1").update(JSON.stringify(v.reasons)).digest("hex").slice(0, 12) } : said;
   };
 }

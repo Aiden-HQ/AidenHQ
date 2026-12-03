@@ -1102,8 +1102,11 @@ test("ship's decision from its list read: no PR or check read, the branch rules 
   assert.equal((await merges.decision("acme-agents/widget", 3, H, view(status("PENDING")))).do, "wait", "a green taken back while the commit is reviewed again");
   // The mirror lags the answers: findings-red while code review lists none open waits a pass (no wake); the same red with findings open, and a failed review, still repair.
   assert.deepEqual(await merges.decision("acme-agents/widget", 3, H, view(status("FAILURE", "2 important findings open: fix and push"))).then((v) => [v.do, v.why]), ["wait", "waiting for code review's verdict on its head"], "findings red, none open: lag");
-  const open = createMerges({ dir: mkdtempSync(join(tmpdir(), "decision-")), gh, fleetOrg: "acme-agents", reviewGate: async () => ({ wait: "code review: 2 important findings open", findings: "code review: 2 important findings open", findingsKey: "k1" }), report: async () => {} });
+  const open = createMerges({ dir: mkdtempSync(join(tmpdir(), "decision-")), gh, fleetOrg: "acme-agents", reviewGate: async () => ({ wait: "code review: 2 important findings open", findings: "code review: 2 important findings open", findingsKey: "k1", hasFindings: true }), report: async () => {} });
   assert.equal((await open.decision("acme-agents/widget", 3, H, view(status("FAILURE", "2 important findings open: fix and push")))).do, "fix_review", "findings still open: wake");
+  // Findings mixed with another reason (a review that failed) have no findings text of their own but are still open: wake.
+  const mixed = createMerges({ dir: mkdtempSync(join(tmpdir(), "decision-")), gh, fleetOrg: "acme-agents", reviewGate: async () => ({ wait: "code review: 2 important findings open; Not reviewed", hasFindings: true }), report: async () => {} });
+  assert.equal((await mixed.decision("acme-agents/widget", 3, H, view(status("FAILURE", "2 important findings open: fix and push")))).do, "fix_review", "mixed reasons: wake");
   assert.deepEqual(calls.slice(0, 2), ["GET /repos/acme-agents/widget/rules/branches/main", "GET /repos/acme-agents/widget/branches/main/protection/required_status_checks"]);
 });
 
