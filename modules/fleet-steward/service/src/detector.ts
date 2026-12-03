@@ -271,6 +271,9 @@ const JUDGEMENTS: Record<string, string> = { delegator_wait: "waited on its dele
 const REPEAT_FAILS = { n: 3, spanMs: 30 * MIN, freshMs: HOUR_MS }; // same category on one task within spanMs, the newest within freshMs
 const MERGE_WAIT_MS = 6 * HOUR_MS; // a task waiting on a module (a module_wait: CI, a merge queue, a finish check's hold) this long
 const IDLE_MS = 120 * MIN;
+// A task whose last run failed with nothing running, filed or waiting on it since: dispatch retries what its machinery ended at
+// once, so by this age nobody else will move it (the failure notice went to whoever asked, which may be a module).
+const FAILED_MS = 30 * MIN;
 const IDLE_WAKE_CAP = 3; // the kernel's idle sweep stops waking a task's agent after this many a day (kernel/src/idle.ts IDLE_CAP)
 const FLOW_RISE = 1.5; // a stage's p75 or wait share this much over last week's (observe mode)
 const FLOW_MIN_N = 10;
@@ -327,7 +330,7 @@ export function gateActivity(d: { kernel: KernelClient; now?: () => number }): (
 }
 
 type StateRow = { task: string; identifier: string | null; since: string; reason: string; ref?: string; holder: string | null; attention: { who: string; why: string; ref?: string }[]; idle_wakes: number; origin: string | null; wait_since?: string; stage?: string; /** The wait re-asks a question this task already had answered: settled, so not raised again while it stands. */ ask_settled?: true };
-const UNEXPLAINED = ["unpolled", "orphaned", "unknown", "history_expired"];
+const UNEXPLAINED = ["unpolled", "orphaned", "unknown", "history_expired", "failed"];
 type IdleItem = { task: string; identifier: string | null; reason: string; blocked_on?: string };
 
 export function mergeDeadlocks(rows: StateRow[], t: number): { key: string; reason: string }[] {
@@ -659,7 +662,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       return [{ key: "stalled", critical: true, reason: text }];
     },
     // Orphaned work: the kernel's task state (nothing running, filed or waiting on the task: unpolled, orphaned, unknown or
-    // history expired), over 2 hours. The one stuck-work rule.
+    // history expired), over 2 hours; a failed last run, over FAILED_MS. The one stuck-work rule.
     // A task whose holder the kernel's idle sweep already woke 3 times in a day (kernel idle.ts) is critical at once: waking
     // it again won't move it, so Fleet Ops looks at it.
     async stuck() {
@@ -669,7 +672,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       const capped = (x: { idle_wakes?: number }) => (x.idle_wakes ?? 0) >= IDLE_WAKE_CAP;
       // `unpolled`: no dispatcher runs the holder, so no wake is ever taken, and it is raised at once: not critical, since a
       // dispatcher outage makes every idle task unpolled at once and one fix covers them all.
-      const stuck = (x: { reason: string; idle_wakes?: number; since: string }) => capped(x) || x.reason === "unpolled" || age(x.since, t) > IDLE_MS;
+      const stuck = (x: { reason: string; idle_wakes?: number; since: string }) => capped(x) || x.reason === "unpolled" || age(x.since, t) > (x.reason === "failed" ? FAILED_MS : IDLE_MS);
       const keyOf = (x: { task: string; reason: string; idle_wakes?: number }) => (x.reason === "unpolled" ? `${x.task}:unpolled` : capped(x) ? `${x.task}:idle-capped` : x.task);
       for (const i of items.filter((x) => UNEXPLAINED.includes(x.reason) && stuck(x) && !exempt({ identifier: x.identifier, originKind: x.origin }) && !suppressed(x.task, `stuck:${keyOf(x)}`))) {
         // Owned by nobody, or by the owner (a person, not an agent's work): not someone's stuck work (the inbox, review-log and
@@ -677,6 +680,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
         if (!i.holder || i.holder === "owner") continue;
         if (i.reason === "unpolled") out.push({ key: keyOf(i), reason: `task ${i.identifier ?? i.task} is idle for ${mins(age(i.since, t))} and no enabled dispatcher runs its agent ${i.holder}: no wake will ever start it, so its agent's assignment has to be fixed or the task re-routed` });
         else if (capped(i)) out.push({ key: keyOf(i), critical: true, reason: `task ${i.identifier ?? i.task} is still idle after ${i.idle_wakes} idle wakes of its agent today (nothing running, filed or waiting on it, ${mins(age(i.since, t))}): waking it again won't move it` });
+        else if (i.reason === "failed") out.push({ key: keyOf(i), reason: `task ${i.identifier ?? i.task}: its last run failed ${mins(age(i.since, t))} ago and nothing has run, been filed or waited on it since` });
         else out.push({ key: keyOf(i), reason: `task ${i.identifier ?? i.task} idle for ${mins(age(i.since, t))} with nothing running, filed or waiting on it (${slug(i.reason)})` });
       }
       return out;
