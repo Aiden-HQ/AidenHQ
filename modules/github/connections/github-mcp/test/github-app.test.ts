@@ -102,7 +102,66 @@ it("GitHub rate-limiting the App's own JWT still blocks its calls until the rese
   const fetchImpl = (async () => json(403, {}, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 600) })) as unknown as typeof fetch;
   try {
     const app = gitHubApp({ dir, fetchImpl });
-    await expect(app.installed("acme/repo")).rejects.toThrow(/403/);
+    // A quota read as a 429: transient, so the kernel waits the reset out instead of holding the write as a 403 refusal.
+    const first = await app.installed("acme/repo").catch((e) => e);
+    expect(first.message).toMatch(/429/);
+    expect(first.status).toBe(429);
     await expect(app.installed("acme/other")).rejects.toThrow(/rate limited until/);
+    expect((await app.installed("acme/other").catch((e) => e)).status).toBe(429);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it("GitHub's own 5xx (or no answer at all) keeps its transient status on the App error; a 404 stays the gone installation", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ghapp-"));
+  writeFileSync(join(dir, "app_id"), "7");
+  writeFileSync(join(dir, "key.pem"), privateKey);
+  const answer = (status: number) => (async (url: string, init: RequestInit) => (new URL(url).pathname === "/app"
+    ? json(200, { id: 7, slug: "aiden" })
+    : init.method === "POST"
+      ? json(status, { message: "GitHub is sad" })
+      : json(404, { message: "Not Found" }))) as unknown as typeof fetch;
+  try {
+    // A 503 minting the installation token is transient: the AppError carries the status.
+    const down = gitHubApp({ dir, fetchImpl: answer(503) });
+    const e1 = await down.token(5).catch((e) => e);
+    expect(e1.message).toMatch(/GitHub said 503/);
+    expect(e1.status).toBe(503);
+    // No answer at all is transient too (503), never a local, permanent fault.
+    const reset = gitHubApp({ dir, fetchImpl: (async () => { throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" }); }) as unknown as typeof fetch });
+    const e2 = await reset.token(5).catch((e) => e);
+    expect(e2.message).toMatch(/didn't answer/);
+    expect(e2.status).toBe(503);
+    // A gone installation stays its own definite refusal.
+    const gone = gitHubApp({ dir, fetchImpl: answer(404) });
+    const e3 = await gone.token(5).catch((e) => e);
+    expect(e3.message).toMatch(/is gone/);
+    expect(e3.status).toBeUndefined();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it("a rate limit still in effect is transient (429) whether it came as 403 or 429, and a body cut off after 200 headers is 503", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ghapp-"));
+  writeFileSync(join(dir, "app_id"), "7");
+  writeFileSync(join(dir, "key.pem"), privateKey);
+  const reset = String(Math.floor(Date.now() / 1000) + 1800);
+  try {
+    // 403 with the quota spent: the cooldown that follows is a 429, not a refusal.
+    const quota = gitHubApp({ dir, fetchImpl: (async (url: string, init: RequestInit) => (new URL(url).pathname === "/app"
+      ? json(200, { id: 7, slug: "aiden" })
+      : json(403, { message: "API rate limit exceeded" }, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset }))) as unknown as typeof fetch });
+    await quota.token(5).catch(() => undefined);
+    const held = await quota.token(5).catch((e) => e);
+    expect(held.message).toMatch(/rate limited until/);
+    expect(held.status).toBe(429);
+    // 429 from GitHub itself, likewise.
+    const r429 = gitHubApp({ dir, fetchImpl: (async (url: string) => (new URL(url).pathname === "/app" ? json(200, { id: 7, slug: "aiden" }) : json(429, { message: "slow down" }))) as unknown as typeof fetch });
+    expect((await r429.token(5).catch((e) => e)).status).toBe(429);
+    // 200 headers, then the body read resets: transient (503), never an empty installation read as a refusal.
+    const cut = gitHubApp({ dir, fetchImpl: (async (url: string) => (new URL(url).pathname === "/app"
+      ? json(200, { id: 7, slug: "aiden" })
+      : new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode("{\"id\":")); c.error(new TypeError("terminated")); } }), { status: 200 }))) as unknown as typeof fetch });
+    const e = await cut.installed("acme/repo").catch((err) => err);
+    expect(e.message).toMatch(/cut off/);
+    expect(e.status).toBe(503);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

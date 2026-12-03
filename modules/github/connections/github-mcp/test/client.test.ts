@@ -311,7 +311,14 @@ it("the chooser: the App only where installed with every permission the op needs
   const err = await broken.actorFor({ repo: "acme/api" }, "issue").catch((e) => e);
   expect(err).toBeInstanceOf(GitHubNeed);
   expect(err.need.cause).toBe("app_broken");
+  expect(err.status).toBeUndefined(); // a local fault (a key, a suspension) has no GitHub status: never retried as an outage
   expect(sent).toEqual([]);
+  // GitHub's own 5xx on the App lookup is transient: app_broken, but with the status so the kernel retries instead of holding.
+  const outage = createAccess({ auth: auth(), fetchImpl, app: fakeApp({}, { installed: async () => { throw new AppError("the GitHub App: couldn't look up its installation (GitHub said 503)", 503); } }) });
+  const down = await outage.actorFor({ repo: "acme/api" }, "issue").catch((e) => e);
+  expect(down).toBeInstanceOf(GitHubNeed);
+  expect(down.need.cause).toBe("app_broken");
+  expect(down.status).toBe(503);
 });
 
 it("a write names its actor; a mutation outside the registry is refused; a refused App call throws and evicts, never retried as the owner", async () => {
