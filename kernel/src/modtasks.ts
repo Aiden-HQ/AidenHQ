@@ -10,11 +10,12 @@
 // this module's when it carries this module's marker and no other module's and no agent made it, or when one of the module's own
 // agents made it (the control plane's `createdByAgentId`, whose grants row names the module): a module's code works the tasks
 // its agents filed (Intake's service notes on and closes its agent's owner tasks). `owner: true` files the task for the owner.
-import { createHash } from "node:crypto";
+import { sha256 } from "./http.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { neutral, type Api } from "./channels.ts";
 import type { PluginPost } from "./outcomes.ts";
 import { agentPaused } from "../sdk/src/agent-paused.ts";
+import { ensureColumns } from "./schema.ts";
 
 /** The marker of a task a module filed (dispatch thread.ts reads it). */
 export const MODULE_TASK = (module: string) => `<!-- aidenhq-module:${module} -->`;
@@ -71,12 +72,11 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
   // module's row keeps the source it filed under: a module's job tool (jobtools.ts createModuleTool) reads it there, never from
   // the task's text, which its assignee may edit.
   db.exec("CREATE TABLE IF NOT EXISTS task_filers (task TEXT PRIMARY KEY, filer TEXT NOT NULL)");
-  if (!(db.prepare("PRAGMA table_info(task_filers)").all() as { name: string }[]).some((c) => c.name === "source")) db.exec("ALTER TABLE task_filers ADD COLUMN source TEXT");
+  ensureColumns(db, "task_filers", { source: "TEXT" });
   // A task whose jobs run outside code (ship's task for a fork's PR): its jobs get no GitHub token (jobtools.ts gitToken).
   // Ship must say which: an absent flag is untrusted, so a Ship older than the flag (one still running during an apply) files
   // token-free tasks rather than trusted ones (owner, 2026-11-29; the finding on the apply window).
-  if (!(db.prepare("PRAGMA table_info(task_filers)").all() as { name: string }[]).some((c) => c.name === "untrusted")) {
-    db.exec("ALTER TABLE task_filers ADD COLUMN untrusted INTEGER NOT NULL DEFAULT 0");
+  if (ensureColumns(db, "task_filers", { untrusted: "INTEGER NOT NULL DEFAULT 0" }).length) {
     // Ship's tasks filed before the mark can't say which PRs are forks: all of them stay token-free, as every job was before.
     db.exec("UPDATE task_filers SET untrusted = 1 WHERE filer = 'module:ship'");
   }
@@ -223,7 +223,7 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
       title, description: `${description}\n\n<!-- source:${b.source} -->\n${MODULE_TASK(module)}`, status: b.quiet ? "backlog" : "todo", priority: "medium",
       ...holder, allowDuplicate: true, ...(b.parent ? { parentId: b.parent } : {}), ...(labelIds.length ? { labelIds } : {}),
       // A task with a rubric is keyed by its module too, so another module's source can never hit it.
-      idempotencyKey: `pw-${createHash("sha256").update(graded ? `${module}\0${b.source}` : b.source).digest("hex").slice(0, 32)}`,
+      idempotencyKey: `pw-${sha256(graded ? `${module}\0${b.source}` : b.source).slice(0, 32)}`,
     });
     if (r.status >= 300 || !r.json?.id) throw new TaskError(502, `the control plane answered ${r.status}`);
     // A dedup hit records the filing too when this module made the task (its marker, no agent): a filing whose first answer was

@@ -8,7 +8,7 @@
 //   host-only cookie and checks it on every request (POST /v1/auth/session), so a sign-out, a disable or a reset ends it;
 // - account admin (invite, role, disable, links, sessions), setup and reset links, app access (app-access.ts) and the gate's
 //   account map (data/gate/accounts.json).
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
@@ -16,7 +16,8 @@ import { betterAuth } from "better-auth";
 import { getMigrations } from "better-auth/db/migration";
 import { createAppAccess, type Manifest, type SharedApp } from "../../modules/apps-platform/src/app-access.ts";
 import { createTestSessions } from "./test-session.ts";
-import { AccountError, authCore, authSecret, forwardedProto, GATE_HEADER, inboundCookies, openAuthDb, outboundCookie, readBody, secretIs, EDGE_HEADER, type Log } from "./auth-rules.ts";
+import { AccountError, authCore, authSecret, forwardedProto, GATE_HEADER, inboundCookies, openAuthDb, outboundCookie, secretIs, EDGE_HEADER, type Log } from "./auth-rules.ts";
+import { readBody, safeEqual, sha256 } from "./http.ts";
 
 export { AccountError };
 export type Role = "admin" | "user";
@@ -128,11 +129,9 @@ export const doorSource = (g: GateInfo | undefined): string | undefined =>
 const HANDOFF_TTL_MS = 60_000;
 /** The board's MCP endpoint: the resource (RFC 8707) every MCP client's token names. */
 export const mcpResource = (boardUrl = "http://localhost:3121") => `${new URL(boardUrl).origin}/mcp`;
-const same = (a: string, b: string) => {
-  const x = Buffer.from(a), y = Buffer.from(b);
-  return x.length === y.length && timingSafeEqual(x, y);
-};
-const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+// A handoff's state nonce: an empty one matches an empty one, as it always has (mintHandoff itself doesn't refuse "").
+const sameState = (a: string, b: string) => (a === "" && b === "") || safeEqual(a, b);
+const tooLarge = () => new AccountError(413, "too large");
 const dateOf = (v: string | number) => new Date(typeof v === "number" ? v : String(v));
 
 export interface AccountsOptions {
@@ -310,8 +309,7 @@ export async function openAccounts(o: AccountsOptions) {
       const [token, sig] = String(value ?? "").split(".");
       if (!token || !sig) return undefined;
       const want = createHmac("sha256", ctx.secret).update(token).digest("base64");
-      const a = Buffer.from(sig), b = Buffer.from(want);
-      return a.length === b.length && timingSafeEqual(a, b) ? token : undefined;
+      return safeEqual(sig, want) ? token : undefined;
     },
     sessionLive: (id) => liveSession(id),
     testAccount: async (email) => {
@@ -462,7 +460,7 @@ export async function openAccounts(o: AccountsOptions) {
     /** Serves one Better Auth endpoint on the gate's sign-in listener (`sub`, e.g. "/sign-in/email"), if exposed there; `host`: the host Better Auth sees. */
     async handle(req: IncomingMessage, res: ServerResponse, sub: string, search = "", host = String(req.headers.host ?? "").toLowerCase()): Promise<void> {
       const method = String(req.method ?? "GET").toUpperCase();
-      const body = method === "GET" || method === "HEAD" ? undefined : await readBody(req, 64_000);
+      const body = method === "GET" || method === "HEAD" ? undefined : await readBody(req, 64_000, tooLarge);
       const r = await rules.call(auth, req, sub, "signin", { ...(body ? { body } : {}), search, host, trusted: accounts.fromGate(req), cookie: inboundCookies(req.headers.cookie, https(req)) });
       await rules.write(r, res, https(req), "signin");
     },
@@ -494,7 +492,7 @@ export async function openAccounts(o: AccountsOptions) {
     async redeemHandoff(code: string, host: string, state: string): Promise<{ token: string }> {
       const h = handoffs.get(code);
       handoffs.delete(code);
-      if (!h || h.until < Date.now() || h.host !== host.toLowerCase() || !same(h.state, state)) throw new AccountError(400, "invalid or expired handoff");
+      if (!h || h.until < Date.now() || h.host !== host.toLowerCase() || !sameState(h.state, state)) throw new AccountError(400, "invalid or expired handoff");
       if (!(await liveSession(h.parentId))) throw new AccountError(400, "invalid or expired handoff");
       // The admin plugin refuses a session for a banned (disabled or locked) account here.
       const session = await ctx.internalAdapter.createSession(h.userId).catch(() => null);
@@ -587,9 +585,9 @@ export async function openAccounts(o: AccountsOptions) {
     async exchangeUi(module: string, code: string, origin: string, state: string): Promise<{ token: string; admin: Pick<Account, "id" | "email" | "name" | "owner">; expires: string }> {
       const c = uiCodes.get(code);
       uiCodes.delete(code);
-      if (!c || c.until < Date.now() || c.module !== module || c.origin !== origin || !same(c.state, state)) throw new AccountError(400, "invalid or expired handoff");
+      if (!c || c.until < Date.now() || c.module !== module || c.origin !== origin || !sameState(c.state, state)) throw new AccountError(400, "invalid or expired handoff");
       const token = `ahqu_${randomBytes(32).toString("base64url")}`;
-      db.prepare("INSERT INTO ui_session (hash, parent_id, module, origin) VALUES (?, ?, ?, ?)").run(sha(token), c.parentId, module, origin);
+      db.prepare("INSERT INTO ui_session (hash, parent_id, module, origin) VALUES (?, ?, ?, ?)").run(sha256(token), c.parentId, module, origin);
       const who = await accounts.uiSession(module, token);
       if (!who) throw new AccountError(400, "invalid or expired handoff");
       log.info({ account: who.account.id, module, origin }, "module UI session opened");
@@ -599,12 +597,12 @@ export async function openAccounts(o: AccountsOptions) {
     /** A module UI session: its ready admin while the admin listener's session it came from lives, else null (and it ends). */
     async uiSession(module: string, token: string): Promise<AdminSession | null> {
       if (!token.startsWith("ahqu_")) return null;
-      const row = db.prepare("SELECT parent_id, module FROM ui_session WHERE hash = ?").get(sha(token)) as { parent_id: string; module: string } | undefined;
+      const row = db.prepare("SELECT parent_id, module FROM ui_session WHERE hash = ?").get(sha256(token)) as { parent_id: string; module: string } | undefined;
       if (!row || row.module !== module) return null;
       const s = db.prepare("SELECT userId, expiresAt FROM session WHERE id = ?").get(row.parent_id) as { userId: string; expiresAt: string | number } | undefined;
       const expires = s && new Date(typeof s.expiresAt === "number" ? s.expiresAt : String(s.expiresAt));
       if (!s || !expires || expires.getTime() <= Date.now()) {
-        db.prepare("DELETE FROM ui_session WHERE hash = ?").run(sha(token));
+        db.prepare("DELETE FROM ui_session WHERE hash = ?").run(sha256(token));
         return null;
       }
       const account = await find(s.userId).catch(() => null);
@@ -614,7 +612,7 @@ export async function openAccounts(o: AccountsOptions) {
 
     /** A module UI session ends (the module's sign-out); the admin listener's session stays. */
     endUiSession(module: string, token: string): void {
-      db.prepare("DELETE FROM ui_session WHERE hash = ? AND module = ?").run(sha(token), module);
+      db.prepare("DELETE FROM ui_session WHERE hash = ? AND module = ?").run(sha256(token), module);
     },
 
     /** An account's sessions for its Settings page (no tokens leave the kernel). */
@@ -656,7 +654,7 @@ export async function openAccounts(o: AccountsOptions) {
      * own credentials).
      */
     async oauth(req: IncomingMessage, res: ServerResponse, sub: string, search = ""): Promise<void> {
-      const body = req.method === "POST" ? await readBody(req, 64_000) : undefined;
+      const body = req.method === "POST" ? await readBody(req, 64_000, tooLarge) : undefined;
       const r = await rules.call(auth, req, sub, "admin", { ...(body ? { body, type: String(req.headers["content-type"] ?? "application/json") } : {}), search, ...adminAddress(req), trusted: secretIs(req.headers[EDGE_HEADER], o.edgeSecret()), cookie: sub === "/oauth2/authorize" ? cookieOf(req) : "" });
       await rules.write(r, res, https(req), "admin");
     },
@@ -727,7 +725,7 @@ export async function openAccounts(o: AccountsOptions) {
       if (accounts.hasAdmin()) throw new AccountError(409, "an admin exists: first-run setup is over (a lost owner: ops/setup.sh --reset)");
       const token = randomBytes(32).toString("base64url");
       db.exec("DELETE FROM setup_token");
-      db.prepare("INSERT INTO setup_token (hash, expires) VALUES (?, ?)").run(sha(token), Date.now() + LINK_TTL_MS);
+      db.prepare("INSERT INTO setup_token (hash, expires) VALUES (?, ?)").run(sha256(token), Date.now() + LINK_TTL_MS);
       log.info({}, "first-run setup link minted");
       return { url: `${o.adminUrl ?? "http://localhost:3120"}/setup?token=${token}` };
     },
@@ -746,7 +744,7 @@ export async function openAccounts(o: AccountsOptions) {
     setupOpen(token: string): boolean {
       if (accounts.hasAdmin()) return false;
       const row = db.prepare("SELECT hash, expires FROM setup_token").get() as { hash: string; expires: number } | undefined;
-      return Boolean(row && row.expires > Date.now() && same(row.hash, sha(token)));
+      return Boolean(row && row.expires > Date.now() && safeEqual(sha256(token), row.hash));
     },
 
     /**

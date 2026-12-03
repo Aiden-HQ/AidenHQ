@@ -10,9 +10,10 @@ import http from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import type { ModulesFile } from "./channels.ts";
 import type { Target } from "./net.ts";
-import { fail } from "./proxy.ts";
+import { httpError as fail } from "./http.ts";
 import { silentReply } from "../sdk/src/model-text.ts";
 import type { Via } from "./relay.ts";
+import { ensureColumns } from "./schema.ts";
 
 export const KINDS = ["decision", "done", "fyi", "alert", "digest"] as const;
 /**
@@ -66,8 +67,7 @@ export function createNotify({ db, modules, secret, resolver, extra = () => [], 
   now?: () => number;
 }) {
   db.exec(`CREATE TABLE IF NOT EXISTS owner_notify (id INTEGER PRIMARY KEY, msg TEXT NOT NULL);`);
-  const cols = new Set((db.prepare("PRAGMA table_info(owner_notify)").all() as { name: string }[]).map((c) => c.name));
-  for (const c of ["at", "taken"]) if (!cols.has(c)) db.exec(`ALTER TABLE owner_notify ADD COLUMN ${c} INTEGER`);
+  ensureColumns(db, "owner_notify", { at: "INTEGER", taken: "INTEGER" });
   async function post(to: string, message: unknown): Promise<{ sent: boolean; off?: true; reason?: string; note?: string }> {
     // The one send to a transport: a message with no words never goes (answered as sent, so the router doesn't retry it).
     if (blank((message as { text?: unknown } | null)?.text)) {

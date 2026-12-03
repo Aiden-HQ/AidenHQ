@@ -20,14 +20,13 @@
 //              this kernel was started with), each answering a one-time link or the origins. The key is read by the kernel and
 //              by root's ops/setup.sh on the host, and mounted into no container (compose.yaml), so no container, the board
 //              included, can mint a link: a board compromise isn't an account takeover.
-import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { AccountError, type Accounts, type Role } from "./accounts.ts";
 import { AccessError, assertNamesApp } from "../../modules/apps-platform/src/app-access.ts";
 import type { Whoami } from "./identity.ts";
 import { entryMax, type ModuleSecrets } from "./module-secrets.ts";
 import type { ModuleValidate } from "./module-validate.ts";
-import { fail } from "./proxy.ts";
+import { bearer, httpError as fail, readBody, safeEqual, sendJson } from "./http.ts";
 
 /** The vault secret the operator routes check: the host's only (never in compose.yaml). */
 export const OPERATOR_KEY = "kernel_operator_key";
@@ -47,17 +46,13 @@ type Decide = (id: string, digest: string, decision: "approve" | "reject", by: s
 type Update = (to: string, by: string) => Promise<string>;
 
 export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelReady = () => ({ ready: true, model_state: "ready" }), modelProvider = () => ({}), modelPicks, secrets, decide, update, validate, adminOrigin = () => ({}) }: { accounts: () => Accounts | undefined; whoami: Whoami; boardKey: () => string; operatorKey: () => string; modelReady?: () => { ready: boolean; model_state: "ready" | "quota" | "auth"; provider?: string }; modelProvider?: () => Record<string, unknown>; modelPicks?: (want: Record<string, unknown>) => Promise<{ ok: true } | { ok: false; why: string }>; secrets?: ModuleSecrets; decide?: Decide; update?: Update; validate?: ModuleValidate; adminOrigin?: () => { admin?: string; board?: string } }) {
-  const bearer = (req: IncomingMessage) => String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim();
-  const is = (given: string, key: string) => { const a = Buffer.from(given), b = Buffer.from(key); return b.length > 0 && a.length === b.length && timingSafeEqual(a, b); };
-  const send = (res: ServerResponse, status: number, body: unknown): void => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
+  const send = (res: ServerResponse, status: number, body: unknown) => sendJson(res, status, body, { "cache-control": "no-store" });
   async function json(req: IncomingMessage): Promise<Record<string, unknown>> {
-    const chunks: Buffer[] = [];
-    let n = 0;
     // A saved secret can be an entry with every field at its declared ceiling, JSON-escaped (kernel/src/module-secrets.ts
     // entryMax): the body is larger than every other call's.
-    for await (const c of req) { n += c.length; if (n > MAX_BODY) throw fail(413, "too_large", "too large"); chunks.push(c); }
+    const raw = await readBody(req, MAX_BODY);
     let b: unknown;
-    try { b = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); } catch { throw fail(400, "bad_request", "the body must be JSON"); }
+    try { b = JSON.parse(raw.toString("utf8") || "{}"); } catch { throw fail(400, "bad_request", "the body must be JSON"); }
     if (!b || typeof b !== "object" || Array.isArray(b)) throw fail(400, "bad_request", "the body must be an object");
     return b as Record<string, unknown>;
   }
@@ -68,7 +63,7 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelRe
     if (!a) throw fail(503, "unavailable", "accounts are off: see the kernel's log");
     try {
       if (group === "operator") {
-        if (!is(String(req.headers["x-operator-key"] ?? ""), operatorKey())) throw fail(401, "unauthorized", "the operator's key is required");
+        if (!safeEqual(String(req.headers["x-operator-key"] ?? ""), operatorKey())) throw fail(401, "unauthorized", "the operator's key is required");
         const b = await json(req);
         if (op === "setup") return send(res, 200, await a.setup(need(b, "email", EMAIL), typeof b.name === "string" ? b.name.slice(0, 100) : ""));
         if (op === "reset") { const { url } = await a.reset(need(b, "email", EMAIL)); return send(res, 200, { ok: true, url }); }
@@ -91,7 +86,7 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelRe
         throw fail(404, "not_found", "no such apps call");
       }
       // The board's key from here on.
-      if (!is(bearer(req), boardKey())) throw fail(401, "unauthorized", "the board's key is required");
+      if (!safeEqual(bearer(req), boardKey())) throw fail(401, "unauthorized", "the board's key is required");
       const b = await json(req);
       // An MCP client's bearer, for the resource it must name (the board's /mcp): checked afresh on every call.
       const grant = async () => {

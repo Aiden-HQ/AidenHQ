@@ -14,9 +14,9 @@
 //   GET  /v1/ops/agents            per agent: status, running jobs, today's jobs and errors, spend: counts and dollars, no task text.
 // Any other method on a route answers 405; the key is the `Bearer ` credential, nothing else.
 // The runtime (compose here, Kubernetes hosted) is the one seam: `RuntimeOps` stops and restores workloads.
-import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import { readBody, safeEqual, sendJson } from "./http.ts";
 import { agentPaused } from "../sdk/src/agent-paused.ts";
 import type { Api } from "./channels.ts";
 import { opsEvent } from "./ops-events.ts";
@@ -262,11 +262,9 @@ export function createOps(d: {
     log("ops route", { route, agent, result });
   };
 
-  const json = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
-  const authorized = (req: IncomingMessage) => {
-    const want = Buffer.from(d.key()), got = Buffer.from(/^Bearer (\S+)$/i.exec(String(req.headers.authorization ?? ""))?.[1] ?? "");
-    return want.length > 0 && got.length === want.length && timingSafeEqual(got, want);
-  };
+  const json = (res: ServerResponse, status: number, body: unknown) => sendJson(res, status, body, { "cache-control": "no-store" });
+  // Strictly `Bearer <key>`: a bare key without the scheme is refused here, unlike the shared bearer().
+  const authorized = (req: IncomingMessage) => safeEqual(/^Bearer (\S+)$/i.exec(String(req.headers.authorization ?? ""))?.[1] ?? "", d.key());
 
   return {
     paused, offboarded, agentHeld,
@@ -286,11 +284,9 @@ export function createOps(d: {
       if (req.method !== METHOD[route as keyof typeof METHOD]) { json(res, 405, { error: "method not allowed" }); return true; }
       try {
         if (route === "agents") { const out = await agents(); audit(route, undefined, "ok"); return json(res, 200, out), true; }
-        const chunks: Buffer[] = [];
-        let n = 0;
-        for await (const c of req) { n += c.length; if (n > 10_000) throw refuse(413, "too large"); chunks.push(c as Buffer); }
+        const raw = await readBody(req, 10_000, () => refuse(413, "too large"));
         let body: { agent?: unknown } = {};
-        try { body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); } catch { throw refuse(400, "the body must be JSON"); }
+        try { body = JSON.parse(raw.toString("utf8") || "{}"); } catch { throw refuse(400, "the body must be JSON"); }
         const agent = typeof body.agent === "string" && body.agent ? body.agent : undefined;
         if (body.agent !== undefined && !agent) throw refuse(400, "agent is an agent id");
         const out = await serial(async () => (route === "pause" ? (agent ? pauseAgent(agent) : pauseInstance()) : route === "resume" ? (agent ? resumeAgent(agent) : resumeInstance()) : revokeAll()));

@@ -22,7 +22,8 @@
 //   session. The random state in its path names a pending entry the owner's model page made (verifier, account), spent on first
 //   use and gone after 10 minutes. It answers with a page that moves on to /setup/model itself (a same-site navigation, so the
 //   cookie comes back) with the outcome.
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
+import { readBody, safeEqual } from "./http.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Signin, SigninResult } from "./gateway/providers.ts";
 import type { DeviceAttempt, ModelStep } from "./model-step.ts";
@@ -195,12 +196,7 @@ export function createAdmin(d: Deps) {
   const form = (action: string, inner: string, s?: AdminSession | null, cls = "") => `<form method="post" action="${esc(action)}"${cls ? ` class="${cls}"` : ""}>${s ? `<input type="hidden" name="csrf" value="${csrf(s)}">` : ""}${inner}</form>`;
   const safeNext = (n: string | null) => (n && (/^\/(approvals|owner|setup\/model)[\w/?=&.-]*$/.test(n) || /^\/(auth\/handoff|oauth2\/authorize)\?[\w=&.%:~+-]*$/.test(n)) ? n : welcome());
 
-  async function body(req: IncomingMessage): Promise<URLSearchParams> {
-    const chunks: Buffer[] = [];
-    let n = 0;
-    for await (const c of req) { n += c.length; if (n > 64_000) throw new Refusal(413, "too large"); chunks.push(c); }
-    return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
-  }
+  const body = async (req: IncomingMessage) => new URLSearchParams((await readBody(req, 64_000, () => new Refusal(413, "too large"))).toString("utf8"));
   const step = (req: IncomingMessage, sub: string, b: Record<string, unknown>) => d.accounts.step(req, sub, b);
   const err = (m: string) => `<p class="err" role="alert">${esc(m)}</p>`;
   const codeField = `<label class="f"><span class="l">6-digit code</span><input class="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="000000" required autofocus></label>`;
@@ -351,8 +347,7 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
     return s;
   }
   function checkCsrf(s: AdminSession, f: URLSearchParams) {
-    const a = Buffer.from(f.get("csrf") ?? ""), b = Buffer.from(csrf(s));
-    if (a.length !== b.length || !timingSafeEqual(a, b)) throw new Refusal(403, "this form is stale or came from another page: reload and try again");
+    if (!safeEqual(f.get("csrf") ?? "", csrf(s))) throw new Refusal(403, "this form is stale or came from another page: reload and try again");
   }
 
   return async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {

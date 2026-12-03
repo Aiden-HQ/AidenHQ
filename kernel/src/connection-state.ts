@@ -22,6 +22,7 @@ import type { Idle } from "./idle.ts";
 import type { Notice } from "./notify.ts";
 import { ownerVia } from "./relay.ts";
 import type { Wakes } from "./wakes.ts";
+import { ensureColumns } from "./schema.ts";
 
 export type Down = { connection: string; module: string; cause: Cause; account?: string; since: string };
 /** The wake cause ok() opens; dispatch's RESUME words it. */
@@ -112,14 +113,14 @@ export function createConnectionState(o: {
         CREATE TABLE IF NOT EXISTS connection_waits (module TEXT NOT NULL, account TEXT NOT NULL DEFAULT '', task TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, full INTEGER NOT NULL DEFAULT 1, need TEXT, PRIMARY KEY (module, account, task));`);
       const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
       // A table made before accounts keeps its shape under IF NOT EXISTS: add the column ('' = whole module), rebuild the key.
-      if (!cols("connection_state").includes("account")) db.exec("ALTER TABLE connection_state ADD COLUMN account TEXT NOT NULL DEFAULT ''");
+      ensureColumns(db, "connection_state", { account: "TEXT NOT NULL DEFAULT ''" });
       if (!cols("connection_waits").includes("account")) {
         db.exec("ALTER TABLE connection_waits RENAME TO connection_waits_before_accounts");
         db.exec(`CREATE TABLE connection_waits (module TEXT NOT NULL, account TEXT NOT NULL DEFAULT '', task TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, full INTEGER NOT NULL DEFAULT 1, need TEXT, PRIMARY KEY (module, account, task))`);
         db.exec("INSERT INTO connection_waits (module, account, task, agent, at, full) SELECT module, '', task, agent, at, full FROM connection_waits_before_accounts");
         db.exec("DROP TABLE connection_waits_before_accounts");
       }
-      if (!cols("connection_waits").includes("need")) db.exec("ALTER TABLE connection_waits ADD COLUMN need TEXT");
+      ensureColumns(db, "connection_waits", { need: "TEXT" });
       // A wait from before it named its need: the one need of its connection and account, when there is exactly one; otherwise it stays
       // null and counts for any need there (ASKED).
       db.exec(`UPDATE connection_waits SET need = (SELECT key FROM connection_state s WHERE s.module = connection_waits.module AND s.account = connection_waits.account)

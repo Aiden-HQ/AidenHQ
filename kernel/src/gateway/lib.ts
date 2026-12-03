@@ -60,13 +60,15 @@
 // Besides those, one cap per task (config/gateway.json `task_usd`, settings.task_usd): what an agent's calls on one task have
 // spent (a chat or routine task's, by the owner's day). Past it that task's calls are refused and whoever asked for the task is
 // told once per task and value (`tellDelegator`); nothing is filed for the owner.
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { addDays, dayStart, ownerDay, ownerMonth, zone } from "../../sdk/src/owner-day.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { bearer, readBody, safeEqual, sendJson, sha256 } from "../http.ts";
+import { ensureColumns } from "../schema.ts";
 import { requiredOf, toolArgsTap, writeToolArgsDiag } from "./tool-args-diag.ts";
 import { CI_KIND, CI_PREFIX, ciBodyProblem, ciModels, githubKeys, verifyGithubOidc } from "./ci.ts";
 import { CALLS_KEPT_MS, costReports, costRollup, pruneCalls, type CostReport } from "./costs.ts";
@@ -140,11 +142,6 @@ const CI_MAX_BODY = 8 * 1024 * 1024;
 const CI_TOKENS_PER_MIN = 20;
 const CI_REFUSALS_LOGGED = 20;
 
-export const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const same = (a: string, b: string) => {
-  const x = Buffer.from(a), y = Buffer.from(b);
-  return Boolean(a && b) && x.length === y.length && timingSafeEqual(x, y);
-};
 const fail = (status: number, type: string, message: string, extra: Record<string, unknown> = {}): GatewayError => Object.assign(new Error(message), { status, type, extra });
 
 /** A JSON file re-read when it changes; `fallback` when it's missing or unreadable. */
@@ -206,8 +203,7 @@ export function openLedger(file: string, legacy?: string): { db: DatabaseSync; m
     CREATE TABLE IF NOT EXISTS model_cooldown (model TEXT PRIMARY KEY, until INTEGER NOT NULL, step INTEGER NOT NULL);
   `);
   // A call's kernel process (`<boot id>:<pid>`) and OpenRouter's generation id (the true-up's handle on a cut-off call).
-  const have = new Set((db.prepare("PRAGMA table_info(calls)").all() as { name: string }[]).map((c) => c.name));
-  for (const c of ["owner", "gen"]) if (!have.has(c)) db.exec(`ALTER TABLE calls ADD COLUMN ${c} TEXT`);
+  ensureColumns(db, "calls", { owner: "TEXT", gen: "TEXT" });
   // The indexes a query reads: a run key's calls (spentRun, tokensRun, refusedRun), the prune, work.ts's window and the cost
   // rollup's rebuilds (at), a job's calls (jobs.ts at its end, the run page), and the held rows (sweep, inflight, true-ups,
   // holds). Totals come from spend_day and spend_task below, so no index serves a day or a task.
@@ -934,8 +930,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       return { runKey, agentId: null, runId: null, issueId: null, perpetual: false, rev: t.head ?? null, kind: CI_KIND, component: CI_KIND, ci: { repo: t.repo, subject: `${t.repo}#${t.pr}` } } as Caller;
     }
     const as = (row: RunIdentity | null | undefined, kind: string, component: string) => ({ runKey, agentId: row?.agent_id ?? null, runId: row?.run_id ?? null, issueId: row?.issue_id ?? null, perpetual: Boolean(row?.perpetual), rev: row?.rev ?? null, kind, component }) as Caller;
-    if (same(cred, secret("gateway_source_key"))) return as(null, "source", SYSTEM.source);
-    if (same(cred, secret("gateway_board_key"))) {
+    if (safeEqual(cred, secret("gateway_source_key"))) return as(null, "source", SYSTEM.source);
+    if (safeEqual(cred, secret("gateway_board_key"))) {
       // The board's side chat ("ask about this task"): no agent and no task run, so its "run" is the owner's day.
       return { ...as(null, "aside", "Board side chat"), runKey: `board-aside:${day(now())}` as RunKey, interactive: true } as Caller;
     }
@@ -1084,7 +1080,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     const c = ciOn();
     const claims = await verifyGithubOidc(bearer(req), { orgs: Array.isArray(c.orgs) ? c.orgs : [], keyFor, now });
     let body: { head?: unknown } = {};
-    try { body = JSON.parse((await readBody(req, 4096)) || "{}") ?? {}; } catch (e) { if ((e as GatewayError).status) throw e; }
+    try { body = JSON.parse((await readText(req, 4096)) || "{}") ?? {}; } catch (e) { if ((e as GatewayError).status) throw e; }
     // The review model is settled before the token row exists: a slow list never leaves a traded run without its token.
     const { review } = await ciReview(c);
     // No await from here on.
@@ -1104,7 +1100,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     log("ci token issued", { repo: claims.repo, pr: claims.pr, run: claims.runId });
     // The repo's risk tier rules and class (its code review entry; none: the template's default rules) and the instance App's login.
     const entry = (c.tiers ?? {})[claims.repo.toLowerCase()] as { rules?: unknown; repo_class?: unknown } | undefined;
-    send(res, 200, { token, expires_at: exp, review, tiers: { rules: entry?.rules ?? null, repo_class: entry?.repo_class, self: await appLogin().catch(() => undefined) } });
+    sendJson(res, 200, { token, expires_at: exp, review, tiers: { rules: entry?.rules ?? null, repo_class: entry?.repo_class, self: await appLogin().catch(() => undefined) } });
   }
 
   /**
@@ -1133,25 +1129,14 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     q.add.run(r.key ?? `gw:${randomUUID()}`, new Date(now()).toISOString(), day(t), who.runKey, who.runId, who.agentId, who.issueId, who.ci?.subject ?? who.check?.subject ?? taskSubject(who, t), who.rev, who.kind, who.component, String(r.model ?? "").slice(0, 120) || "unknown", r.input ?? 0, r.cached ?? 0, r.output ?? 0, r.costUsd ?? null, r.ms ?? null, r.status, me);
   }
 
-  const send = (res: ServerResponse, status: number, body: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
-  const bearer = (req: IncomingMessage) => String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim();
-  async function readBody(req: IncomingMessage, max = MAX_BODY): Promise<string> {
-    const chunks: Buffer[] = [];
-    let n = 0;
-    for await (const c of req) {
-      n += c.length;
-      if (n > max) throw fail(413, "too_large", "request too large");
-      chunks.push(c);
-    }
-    return Buffer.concat(chunks).toString("utf8");
-  }
+  const readText = async (req: IncomingMessage, max = MAX_BODY) => (await readBody(req, max, () => fail(413, "too_large", "request too large"))).toString("utf8");
 
   async function model(req: IncomingMessage, res: ServerResponse, routeKind: string, path: Route, ci = false) {
     let t0 = now();
     const cred = (!ci && (await asCaller?.(req))) || bearer(req);
     let who = await identify(cred, routeKind, ci);
     let body: Record<string, unknown>, raw = "";
-    try { body = JSON.parse((raw = await readBody(req, ci ? CI_MAX_BODY : MAX_BODY))); } catch (e) { throw (e as GatewayError).status ? e : fail(400, "bad_request", "the body must be JSON"); }
+    try { body = JSON.parse((raw = await readText(req, ci ? CI_MAX_BODY : MAX_BODY))); } catch (e) { throw (e as GatewayError).status ? e : fail(400, "bad_request", "the body must be JSON"); }
     if (!body || typeof body !== "object" || typeof body.model !== "string") throw fail(400, "bad_request", "a model call needs a model");
     const a = serving(path);
     const st = state();
@@ -1531,7 +1516,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
   }
 
   function boardKeyed(req: IncomingMessage) {
-    if (!same(bearer(req), secret("gateway_board_key"))) throw fail(401, "unauthorized", "unauthorized");
+    if (!safeEqual(bearer(req), secret("gateway_board_key"))) throw fail(401, "unauthorized", "unauthorized");
   }
 
   let refusals = { minute: 0, n: 0 };
@@ -1580,12 +1565,12 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
   async function handle(req: IncomingMessage, res: ServerResponse, { ci = false } = {}) {
     try {
       const path = String(req.url ?? "").split("?")[0]!;
-      if (req.method === "GET" && path === "/health") return send(res, 200, ci ? { ok: true } : { ok: true, inflight: (q.inflight.get() as { n: number }).n });
+      if (req.method === "GET" && path === "/health") return sendJson(res, 200, ci ? { ok: true } : { ok: true, inflight: (q.inflight.get() as { n: number }).n });
       if (ci) {
         if (req.method === "POST" && path === "/ci/token") return await ciToken(req, res);
         const m = /^\/api\/v1\/(chat\/completions|responses)$/.exec(path);
         if (req.method === "POST" && m) return await model(req, res, "agent", m[1] as Route, true);
-        return send(res, 404, { error: { code: 404, type: "not_found", message: "no such route" } });
+        return sendJson(res, 404, { error: { code: 404, type: "not_found", message: "no such route" } });
       }
       if (req.method === "GET" && path === "/api/v1/models") {
         // An engine reads each model's real window here (its config's context limit); any credential a model call takes may.
@@ -1599,20 +1584,20 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         let rows = await a.catalog();
         if (rows.length && ids.some((id) => !rows.some((m) => m.id === id))) { await a.price("responses", ids); rows = await a.catalog(); }
         const roles = [...roleOf].flatMap(([role, id]) => rows.filter((m) => m.id === id).map((m) => ({ ...m, id: role })));
-        return send(res, 200, { object: "list", data: [...rows, ...roles].map((m) => ({ id: m.id, object: "model", context_length: m.context, max_completion_tokens: m.output })) });
+        return sendJson(res, 200, { object: "list", data: [...rows, ...roles].map((m) => ({ id: m.id, object: "model", context_length: m.context, max_completion_tokens: m.output })) });
       }
       if (req.method === "GET" && path === "/api/v1/provider") {
         await identify(bearer(req), "agent");
-        return send(res, 200, providerView());
+        return sendJson(res, 200, providerView());
       }
       const m = ROUTE.exec(path);
       if (req.method === "POST" && m) return await model(req, res, m[1] ?? "agent", m[2] as Route);
       const report = /^\/v1\/costs\/(summary|top|runs|issues|daily|calls)$/.exec(path);
       if (req.method === "POST" && report) {
         boardKeyed(req);
-        const body = JSON.parse((await readBody(req)) || "{}") as Record<string, unknown>;
+        const body = JSON.parse((await readText(req)) || "{}") as Record<string, unknown>;
         try {
-          return send(res, 200, reports[report[1] as CostReport](body));
+          return sendJson(res, 200, reports[report[1] as CostReport](body));
         } catch (e) {
           if (e instanceof RangeError) throw fail(400, "bad_request", e.message);
           throw e;
@@ -1630,18 +1615,18 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
           monthSpent: spend.days(`${m}-01`, `${m}-31`, "").spent,
         }));
         const agents = [...new Set([...Object.keys(grants()), ...byAgent.keys()])].map((agent_id) => ({ agent_id, spent: r4(byAgent.get(agent_id) ?? 0) })).sort((a, b) => b.spent - a.spent);
-        return send(res, 200, { day: today, month: m, model_state: (() => { const k = state().paused?.kind; return k === "quota" || k === "auth" ? k : "ready"; })(), billing: (() => { try { return active().billing; } catch { return undefined; } })(), install: { day: { spent: r4(daySpent), cap: set.day }, month: { spent: r4(monthSpent), cap: set.month } }, agents });
+        return sendJson(res, 200, { day: today, month: m, model_state: (() => { const k = state().paused?.kind; return k === "quota" || k === "auth" ? k : "ready"; })(), billing: (() => { try { return active().billing; } catch { return undefined; } })(), install: { day: { spent: r4(daySpent), cap: set.day }, month: { spent: r4(monthSpent), cap: set.month } }, agents });
       }
       if (req.method === "GET" && path === "/v1/models/catalog") {
         boardKeyed(req);
-        return send(res, 200, { provider: active().id, models: await active().catalog() });
+        return sendJson(res, 200, { provider: active().id, models: await active().catalog() });
       }
-      send(res, 404, { error: { code: 404, type: "not_found", message: "no such route" } });
+      sendJson(res, 404, { error: { code: 404, type: "not_found", message: "no such route" } });
     } catch (err) {
       const e = err as GatewayError;
       const status = e.status ?? 500;
       if ((status >= 500 || status === 401) && (!ci || ciRefusalLogged())) log("refused", { url: req.url, status, err: String(e.message).slice(0, 300) });
-      if (!res.headersSent) send(res, status, { error: { code: status, type: e.type ?? "error", message: e.message, ...(e.extra ?? {}) } });
+      if (!res.headersSent) sendJson(res, status, { error: { code: status, type: e.type ?? "error", message: e.message, ...(e.extra ?? {}) } });
       else res.destroy();
     }
   }
