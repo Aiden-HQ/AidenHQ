@@ -98,40 +98,127 @@ export function toolsFor(who: Identity, connection: string, conn: Connection | u
  * member itself when all members are equal, else `anyOf` of them), recursing through nested objects, `properties`,
  * `additionalProperties`, `items`, `allOf`/`anyOf`/`oneOf`; an object-form `items` is left as it is. Its length bounds are the
  * source's: `minItems` stays (a tuple may permit fewer than its members), and `maxItems` is the source's, capped at the member
- * count only when `additionalItems` is `false` (a rest schema, or none, leaves it unbounded). The harness silently drops a tool
- * whose schema it can't convert, so every tools/list answer a job receives (and what the setup cache stores) is normalised here.
- * Anything that isn't a schema object is returned unchanged.
+ * count only when the tuple is closed (a rest schema, or none, leaves it unbounded). A tuple is closed when
+ * `additionalItems: false`, or when its own `maxItems` is no greater than its member count: either way, extras are refused, so
+ * the member types stay. A `$ref` into a tuple's removed `items/<n>` (Zod's `$refStrategy: "root"` reuses one this way) is
+ * moved with the path to where that member's form lands, so no reference dangles. The harness silently drops a tool whose schema
+ * it can't convert, so every tools/list answer a job receives (and what the setup cache stores) is normalised here. Anything
+ * that isn't a schema object is returned unchanged.
  */
 export function normaliseToolSchema(schema: unknown): unknown {
+  const moves = new Map<string, string>();
+  return moveRefs(normaliseAt(schema, "", moves, refsIn(schema)), moves);
+}
+
+/**
+ * A schema with its tuples converted: `at` is its JSON pointer in the source, and `moves` maps each removed tuple position to
+ * the one its form lands at, so a `$ref` into it can follow. `refs` is every `$ref` in the document: one into a tuple's
+ * members or rest schema, from anywhere, needs those kept reachable.
+ */
+function normaliseAt(schema: unknown, at: string, moves: Map<string, string>, refs: Set<string>): unknown {
   if (!schema || typeof schema !== "object" || Array.isArray(schema)) return schema;
   const s = schema as Record<string, unknown>;
-  // A tuple (`items` an array): one schema. Each member keeps its own keys; the length bounds are the source's, never an
-  // assumed exact length (a tuple may permit fewer than its members). `additionalItems: false` refuses extras, so it caps
-  // `maxItems` at the member count; a rest schema joins what an item may be; with extras open, anything may follow (draft-07's
-  // default), so the item form is the permissive one.
+  const out: Record<string, unknown> = { ...s };
   if (Array.isArray(s.items) && s.items.length) {
     const members = s.items as unknown[];
-    const first = members[0];
-    const same = members.every((m) => JSON.stringify(m) === JSON.stringify(first));
-    const form = same ? normaliseToolSchema(first) : { anyOf: members.map(normaliseToolSchema) };
-    const { items: _items, additionalItems, ...out } = s;
+    const same = members.every((m) => JSON.stringify(m) === JSON.stringify(members[0]));
+    const forms = members.map((m, k) => normaliseAt(m, `${at}/items/${k}`, moves, refs));
+    const additionalItems = s.additionalItems;
+    const refer = (p: string) => [...refs].some((r) => r === `#${p}` || r.startsWith(`#${p}/`));
+    delete out.items;
+    delete out.additionalItems;
+    if (typeof s.maxItems === "number" && s.maxItems <= members.length) {
+      // The source's own `maxItems` at or below the member count refuses extras already: the members' forms stay, and a referenced
+      // rest schema joins them so its `$ref` still resolves (the bound, not the rest schema, is what refuses the extra).
+      moveMembers(at, members.length, same ? `${at}/items/anyOf/0` : `${at}/items`, same, moves);
+      if (additionalItems && typeof additionalItems === "object" && refer(`${at}/additionalItems`)) {
+        const rest = normaliseAt(additionalItems, `${at}/additionalItems`, moves, refs);
+        moves.set(`${at}/additionalItems`, `${at}/items/anyOf/${members.length}`);
+        out.items = { anyOf: [...(same ? [forms[0]] : forms), rest] };
+      } else out.items = same ? forms[0] : { anyOf: forms };
+      return otherKeywords(out, at, moves, refs);
+    }
     if (additionalItems === false) {
       if (typeof out.maxItems !== "number" || out.maxItems > members.length) out.maxItems = members.length;
-      return { ...out, items: form };
+      moveMembers(at, members.length, `${at}/items`, same, moves);
+      out.items = same ? forms[0] : { anyOf: forms };
+      return otherKeywords(out, at, moves, refs);
     }
     if (additionalItems && typeof additionalItems === "object") {
-      const rest = normaliseToolSchema(additionalItems);
-      return { ...out, items: JSON.stringify(form) === JSON.stringify(rest) ? form : { anyOf: [form, rest] } };
+      const rest = normaliseAt(additionalItems, `${at}/additionalItems`, moves, refs);
+      const joined = same && JSON.stringify(forms[0]) === JSON.stringify(rest);
+      const formAt = joined ? `${at}/items` : `${at}/items/anyOf/0`;
+      moveMembers(at, members.length, formAt, same, moves);
+      moves.set(`${at}/additionalItems`, joined ? `${at}/items` : `${at}/items/anyOf/1`);
+      out.items = joined ? forms[0] : { anyOf: [forms[0], rest] };
+      return otherKeywords(out, at, moves, refs);
     }
-    return { ...out, items: {} };
+    // An open tuple (`additionalItems` absent) permits anything after its members, so its item form is `{}`. A `$ref` into a
+    // member (from a sibling property, say) would then dangle: keep the members as `{}`-joined forms, the same permissive
+    // meaning, and move the refs with them.
+    if (refer(`${at}/items`)) {
+      moveMembers(at, members.length, `${at}/items`, false, moves);
+      out.items = { anyOf: [...forms, {}] };
+      return otherKeywords(out, at, moves, refs);
+    }
+    moveMembers(at, members.length, `${at}/items`, false, moves);
+    moves.set(`${at}/additionalItems`, `${at}/items`);
+    out.items = {};
+    return otherKeywords(out, at, moves, refs);
   }
   // An object-form `items` is a single schema: normalise it, never drop it. Everything a schema nests is normalised too.
-  const out: Record<string, unknown> = { ...s };
-  if (out.items !== undefined) out.items = normaliseToolSchema(out.items);
-  if (out.properties && typeof out.properties === "object" && !Array.isArray(out.properties)) out.properties = Object.fromEntries(Object.entries(out.properties as Record<string, unknown>).map(([k, v]) => [k, normaliseToolSchema(v)]));
-  if (out.additionalProperties && typeof out.additionalProperties === "object" && !Array.isArray(out.additionalProperties)) out.additionalProperties = normaliseToolSchema(out.additionalProperties);
-  for (const k of ["allOf", "anyOf", "oneOf"]) if (Array.isArray(out[k])) out[k] = (out[k] as unknown[]).map(normaliseToolSchema);
+  if (out.items !== undefined) out.items = normaliseAt(out.items, `${at}/items`, moves, refs);
+  return otherKeywords(out, at, moves, refs);
+}
+
+/** The schema's other schema-bearing keywords normalised: maps of schemas, arrays of schemas, and single schemas, tuples included. */
+function otherKeywords(out: Record<string, unknown>, at: string, moves: Map<string, string>, refs: Set<string>): Record<string, unknown> {
+  for (const k of ["properties", "patternProperties", "definitions", "$defs", "dependentSchemas", "dependencies"]) if (out[k] && typeof out[k] === "object" && !Array.isArray(out[k])) out[k] = Object.fromEntries(Object.entries(out[k] as Record<string, unknown>).map(([n, v]) => [n, normaliseAt(v, `${at}/${k}/${pointer(n)}`, moves, refs)]));
+  for (const k of ["allOf", "anyOf", "oneOf", "prefixItems"]) if (Array.isArray(out[k])) out[k] = (out[k] as unknown[]).map((v, i) => normaliseAt(v, `${at}/${k}/${i}`, moves, refs));
+  for (const k of ["additionalProperties", "contains", "propertyNames", "not", "if", "then", "else", "unevaluatedProperties", "unevaluatedItems", "contentSchema"]) if (out[k] && typeof out[k] === "object" && !Array.isArray(out[k])) out[k] = normaliseAt(out[k], `${at}/${k}`, moves, refs);
   return out;
+}
+
+/** Every `$ref` a schema carries. */
+function refsIn(value: unknown, refs = new Set<string>()): Set<string> {
+  if (Array.isArray(value)) for (const v of value) refsIn(v, refs);
+  else if (value && typeof value === "object") {
+    const o = value as Record<string, unknown>;
+    if (typeof o.$ref === "string") refs.add(o.$ref);
+    for (const v of Object.values(o)) refsIn(v, refs);
+  }
+  return refs;
+}
+
+/** Each member of the tuple at `at` moved from `items/<n>` to `target`: the form itself when the members are equal, else `target/anyOf/<n>`. */
+function moveMembers(at: string, count: number, target: string, same: boolean, moves: Map<string, string>): void {
+  for (let k = 0; k < count; k++) moves.set(`${at}/items/${k}`, same ? target : `${target}/anyOf/${k}`);
+}
+
+/** A schema's `$ref`s moved from each tuple position to where that member's form lands. */
+function moveRefs(value: unknown, moves: Map<string, string>): unknown {
+  if (Array.isArray(value)) return value.map((v) => moveRefs(v, moves));
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = k === "$ref" && typeof v === "string" ? movedRef(v, moves) : moveRefs(v, moves);
+  return out;
+}
+
+function movedRef(ref: string, moves: Map<string, string>): string {
+  if (!ref.startsWith("#")) return ref;
+  let p = ref.slice(1);
+  for (let i = 0; i < 16; i++) {
+    let from = "";
+    for (const f of moves.keys()) if ((p === f || p.startsWith(`${f}/`)) && f.length > from.length) from = f;
+    if (!from) break;
+    p = `${moves.get(from)}${p.slice(from.length)}`;
+  }
+  return `#${p}`;
+}
+
+/** A property name as a JSON Pointer segment. */
+function pointer(key: string): string {
+  return key.replace(/~/g, "~0").replace(/\//g, "~1");
 }
 
 /** An untrusted tools/call answer as the agent may see it: every string in it fenced, anything it can't fence dropped. */
