@@ -35,7 +35,7 @@ import { createOps, composeRuntime, offboardedAllows } from "./ops.ts";
 import { metricsHandler, opsEvent, opsFromFact, type MetricsSource } from "./ops-events.ts";
 import { composeRecreate, createModuleSecrets, secretFits, vaultStore, vaultWriter } from "./module-secrets.ts";
 import { doorSource, readGate } from "./accounts.ts";
-import { routineWake, webhookWake, type Manifest } from "../../modules/apps-platform/src/app-access.ts";
+import { routineWake, type Manifest } from "../../modules/apps-platform/src/app-access.ts";
 import { createSignin } from "./signin.ts";
 import { createAsserter, loadKey } from "./assert.ts";
 import { createAnswers } from "./answers.ts";
@@ -90,7 +90,8 @@ import { linksStayInside, untarCapped } from "./kube/files.ts";
 import { BUILDER_IMAGE, HOSTED_BUILDER } from "../../services/computer/builder.ts";
 import { createSharing, vaultValues } from "./module-share.ts";
 import { createMemory, fillMemory } from "./memory.ts";
-import { createEvents, routineRun, SWEEP_MS } from "./events.ts";
+import { createEvents, EventsError, routineRun, SWEEP_MS } from "./events.ts";
+import { drainLoop, fileStore, flushEvents, type SourceEventLike } from "../sdk/src/event-send.ts";
 import { openEventsDb } from "./events-db.ts";
 import { createSummon, httpCall } from "./summon.ts";
 import { signer } from "./signature.ts";
@@ -1071,6 +1072,13 @@ const boardOrigins = env("AIDENHQ_BOARD_ORIGINS", [boardUrl?.origin, "http://loc
 const ttl = Number(env("AIDENHQ_LINK_TTL_HOURS", ""));
 // compile's config/exposure (settings.exposure): cloudflare makes the admin listener believe CF-Connecting-IP from cloudflared on loopback.
 const exposureNow = () => { try { return readFileSync(path.join(configDir, "exposure"), "utf8").trim(); } catch { return ""; } };
+// In-app requests wake the app-maintainer's routine through the log's `app.request` events (apps connection, posted as its module):
+// a durable file first, then the log's own ingest, removed once the log answered (a log not yet open, or an apps-platform that is off, keeps it).
+const requestOutbox = fileStore<SourceEventLike>(path.join(dataDir, "kernel", "app-request-events.json"));
+const requestDrain = drainLoop(() => flushEvents(requestOutbox, async (body) => {
+  try { return { status: 200, json: await events.ingest("apps-platform", body) }; }
+  catch (e) { if (e instanceof EventsError) return { status: e.status, ...(e.retry_after_s !== undefined ? { retryAfterS: e.retry_after_s } : {}) }; throw e; }
+}, (r) => log("the event log refused an app request event; dropped", { id: r.id, why: r.why.slice(0, 200) })), { log: (m, f) => log(m, f) });
 const accounts = await import("./accounts.ts").then((a) => a.openAccounts({
   dataDir, hosts: [...adminHosts, ...signinHosts], origins: adminUrl ? [adminUrl.origin] : [], ...(adminUrl ? { adminUrl: adminUrl.origin } : {}), boardUrl: boardOrigins[0],
   edgeSecret: () => secret("edge_board_secret"), cloudflare: exposureNow() === "cloudflare", gateSecret: () => secret("gate_board_secret"), gate: gateInfo,
@@ -1081,7 +1089,11 @@ const accounts = await import("./accounts.ts").then((a) => a.openAccounts({
   ownerName: () => modulesFile().owner?.name,
   loginMode: () => (modulesFile().login ? "oidc" : "accounts"),
   notify: toOwner("done"), manifest,
-  wake: webhookWake(path.join(env("AIDENHQ_SECRETS_DIR", ""), "apps_platform_app_request_webhook_url"), path.join(env("AIDENHQ_SECRETS_DIR", ""), "apps_platform_app_request_webhook_secret"), accountLog, controlUrl),
+  requested: (app, id) => {
+    const held = requestOutbox.load();
+    if (!held.some((e) => e.id === `request:${id}`)) requestOutbox.save([...held, { connection: "apps", kind: "app.request", resource: app, id: `request:${id}` }]);
+    requestDrain.kick();
+  },
   feedbackWake: routineWake(ownerApi, accountLog),
   // The canary sessions' task read: a task as the control plane has it now, for the mint's and check's own assignment test.
   task: async (id: string) => {

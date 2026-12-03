@@ -2,8 +2,7 @@
 // access listener on 127.0.0.1:3129 calls it): per-app roles by email, each app's default,
 // the change log, and in-app requests, in the accounts DB (data/kernel/auth/auth.db; lean 3g: the kernel is its one opener). Keyed by app name: an app that leaves
 // gate.json takes every row with it. The gate enforces only `blocked`; the app decides what other roles may do.
-import { createHmac, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 /** The kernel's pino-style log (kernel/src/auth-rules.ts Log). */
 type Log = { info: (o: object, m: string) => void; warn: (o: object, m: string) => void; error: (o: object, m: string) => void };
@@ -51,8 +50,8 @@ export interface AppAccessDeps {
   manifest?: (app: string) => Promise<Manifest>;
   /** Writes accounts.json and resolves once the gate's file has every change made before the call; throws if it can't. */
   exported: () => Promise<void>;
-  /** Wakes the app's maintaining agent (the app-request routine's webhook); true once it went through. */
-  wake?: (app: string, count: number) => Promise<boolean>;
+  /** Hands the request's `app.request` event to the kernel's durable event outbox, which wakes the app-request routine (main.ts). */
+  requested?: (app: string, id: string) => void;
   /** Runs the app's "App feedback: <app>" routine (its registry's agent) with the count; true once it went through. */
   feedbackWake?: (app: string, count: number) => Promise<boolean>;
   log: Log;
@@ -75,7 +74,7 @@ export function createAppAccess(d: AppAccessDeps) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS app_roles (app TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, set_by TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (app, email));
     CREATE TABLE IF NOT EXISTS app_defaults (app TEXT PRIMARY KEY, role TEXT NOT NULL CHECK (role != 'admin'), set_by TEXT NOT NULL, at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS app_requests (id TEXT PRIMARY KEY, app TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, context TEXT, at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', reply TEXT, notified INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS app_requests (id TEXT PRIMARY KEY, app TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, context TEXT, at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', reply TEXT);
     CREATE TABLE IF NOT EXISTS app_access_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, app TEXT NOT NULL, subject TEXT NOT NULL, before TEXT, after TEXT, by TEXT NOT NULL, asked_by TEXT, request_id TEXT);
     CREATE INDEX IF NOT EXISTS app_requests_app ON app_requests (app, status);
     DROP TABLE IF EXISTS app_access;`);
@@ -185,22 +184,10 @@ export function createAppAccess(d: AppAccessDeps) {
   const insertRequest = (app: string, email: string, role: string, text: string, context: string | null) => {
     const id = `req_${randomBytes(6).toString("hex")}`;
     db.prepare("INSERT INTO app_requests (id, app, email, role, text, context, at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(id, app, email, role, text, context, now());
-    void wakeApp(app);
+    d.requested?.(app, id);
     return { id, status: "open" as const };
   };
   const openCount = (app: string) => (db.prepare("SELECT count(*) AS n FROM app_requests WHERE app = ? AND status = 'open'").get(app) as { n: number }).n;
-
-  /** Fires the app's wake for its unsent requests; marks them sent once it went through. */
-  async function wakeApp(app: string) {
-    if (!d.wake) return;
-    const pending = (db.prepare("SELECT count(*) AS n FROM app_requests WHERE app = ? AND status = 'open' AND notified = 0").get(app) as { n: number }).n;
-    if (!pending) return;
-    try {
-      if (await d.wake(app, openCount(app))) db.prepare("UPDATE app_requests SET notified = 1 WHERE app = ? AND status = 'open'").run(app);
-    } catch (err) {
-      log.warn({ app, err: String(err) }, "app-request wake failed; retried within a minute");
-    }
-  }
 
   /** Feedback notices per app since its last wake (memory: a restart drops them; the agent's scheduled run is the backstop). */
   const feedback = new Map<string, { pending: number; last: number }>();
@@ -373,9 +360,8 @@ export function createAppAccess(d: AppAccessDeps) {
       return { ok: true };
     },
 
-    /** Each minute: wakes not yet delivered, and feedback held back by the gap. */
+    /** Each minute: feedback held back by the gap. */
     async wakePending() {
-      for (const r of db.prepare("SELECT DISTINCT app FROM app_requests WHERE status = 'open' AND notified = 0").all() as { app: string }[]) await wakeApp(r.app);
       for (const app of feedback.keys()) await wakeFeedback(app);
     },
   };
@@ -389,23 +375,6 @@ export type AppAccess = ReturnType<typeof createAppAccess>;
 export function assertNamesApp(words: string, app: string, host: string): void {
   const named = (s: string) => new RegExp(`(^|[^a-z0-9.-])${s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^a-z0-9-])`, "i").test(words);
   if (!named(app) && !named(host)) throw new AccessError(403, `refused: the owner's words don't name ${app}; ask them to say which app (e.g. "${app}: make ann@example.com an editor")`);
-}
-
-/** The app-request routine's webhook (signed like apps-mcp's incident webhook); without its files, wakes are off. */
-export function webhookWake(urlFile: string, secretFile: string, log: Log, controlUrl?: string) {
-  const read = (f: string) => (existsSync(f) ? readFileSync(f, "utf8").trim() : "");
-  return async (app: string, count: number): Promise<boolean> => {
-    const [saved, secret] = [read(urlFile), read(secretFile)];
-    // Saved before 3g for a caller inside the compose network (http://paperclip:3100/…): the kernel calls from the host.
-    const url = saved && controlUrl && new URL(saved).host === "paperclip:3100" ? new URL(new URL(saved).pathname, controlUrl).toString() : saved;
-    if (!url || !secret) return true; // not wired: nothing to retry
-    const ts = String(Math.floor(Date.now() / 1000));
-    const body = JSON.stringify({ app, count });
-    const sig = createHmac("sha256", secret).update(`${ts}.${body}`).digest("hex");
-    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-paperclip-timestamp": ts, "x-paperclip-signature": `sha256=${sig}` }, body, signal: AbortSignal.timeout(15_000) });
-    if (![202, 409].includes(res.status)) log.warn({ status: res.status, app }, "app-request webhook refused");
-    return [202, 409].includes(res.status);
-  };
 }
 
 /**

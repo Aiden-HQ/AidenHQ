@@ -168,8 +168,8 @@ export interface AccountsOptions {
   notify: (line: string) => void;
   /** apps-mcp's manifest of one shared app at its running commit (custom roles, default). */
   manifest?: (app: string) => Promise<Manifest>;
-  /** Wakes an app's maintaining agent when in-app requests wait (the app-request routine's webhook). */
-  wake?: (app: string, count: number) => Promise<boolean>;
+  /** An in-app request arrived: handed to the event outbox that wakes the app-request routine (main.ts). */
+  requested?: (app: string, id: string) => void;
   /** Runs an app's "App feedback: <app>" routine (app-access.ts notify). */
   feedbackWake?: (app: string, count: number) => Promise<boolean>;
   /** A task as the control plane has it now (the test user's own task check). */
@@ -273,7 +273,7 @@ export async function openAccounts(o: AccountsOptions) {
     testAccount: (email) => testSessions.isTestAccount(email),
     ...(o.manifest ? { manifest: o.manifest } : {}),
     exported: changed,
-    ...(o.wake ? { wake: o.wake } : {}),
+    ...(o.requested ? { requested: o.requested } : {}),
     ...(o.feedbackWake ? { feedbackWake: o.feedbackWake } : {}),
     log,
   });
@@ -705,7 +705,7 @@ export async function openAccounts(o: AccountsOptions) {
     apps,
 
     /**
-     * Every minute and at start: each shared app's manifest from apps-mcp, waiting wakes, then the gate's accounts.json
+     * Every minute and at start: each shared app's manifest from apps-mcp, held-back feedback wakes, then the gate's accounts.json
      * (also how a removed app's rows leave and a failed write is retried). Never throws.
      */
     async syncGate(): Promise<void> {

@@ -10,7 +10,7 @@ const APP = "roadmap-keeper";
 const ADMIN = "admin@example.com";
 const TEST_USER = "canary@example.test";
 
-function access(o: { otherDefault?: string } = {}) {
+function access(o: { otherDefault?: string; requested?: (app: string, id: string) => void } = {}) {
   const db = new DatabaseSync(":memory:");
   return createAppAccess({
     db,
@@ -22,6 +22,7 @@ function access(o: { otherDefault?: string } = {}) {
     testMember: (app, email) => email === TEST_USER && app === APP,
     testAccount: (email) => email === TEST_USER,
     exported: async () => {},
+    ...(o.requested ? { requested: o.requested } : {}),
     log: { info: () => {}, warn: () => {} },
   });
 }
@@ -49,4 +50,12 @@ test("the test account is blocked on an app the setting does not name, whatever 
   assert.throws(() => a.notify("other-app", TEST_USER), (e: AccessError) => e.status === 403);
   // An ordinary account on the same app still gets its default.
   assert.equal(a.effectiveRole("other-app", "person@example.com"), "member");
+});
+
+// A request is handed to the kernel's event outbox with its id (the `app.request` event that wakes the maintainer's routine).
+test("an in-app request hands its id to the event outbox", () => {
+  const got: string[][] = [];
+  const a = access({ requested: (app, id) => void got.push([app, id]) });
+  const r = a.request(APP, ADMIN, "make me an editor");
+  assert.deepEqual(got, [[APP, r.id]]);
 });
