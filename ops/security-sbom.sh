@@ -280,8 +280,14 @@ declare -A unit_done=()
 for unit in "${units[@]}"; do
   plat="${u_plat[$unit]}"; pin="${u_pin[$unit]}"; image="${u_image[$unit]}"
   if [ -n "$pin" ]; then
-    [ -z "${unit_done["$plat|$pin"]:-}" ] || continue
-    unit_done["$plat|$pin"]=1
+    if [ -n "${unit_done["$plat|$pin"]:-}" ]; then
+      # Another index over the same platform manifest: its containers run that image too, so if the first unit fell back to
+      # the containers' filesystems, these are scanned with them.
+      qi="${unit_done["$plat|$pin"]}"
+      [ "$qi" = x ] || [ "${q_mode[$qi]}" != container ] || q_ref[$qi]+=" ${u_cid[$unit]}"
+      continue
+    fi
+    unit_done["$plat|$pin"]=x
   fi
   # The key is a function of the variant alone, never of which other variants run: the daemon's own platform keeps the plain
   # key (the tag, or the image id) and any other platform is always suffixed, so a target's name does not move when a
@@ -309,7 +315,10 @@ for unit in "${units[@]}"; do
       # answer that never came leaves the image in place, and a scan of the container's filesystem under its target would
       # be the wrong inventory, so that stays an error line and the next pass retries.
       if [ -n "$unsure" ]; then fail "image:$key" "docker image inspect: $unsure"
-      else q_key+=("$key"); q_mode+=(container); q_ref+=("${u_cid[$unit]}"); q_plat+=("$plat"); fi
+      else
+        q_key+=("$key"); q_mode+=(container); q_ref+=("${u_cid[$unit]}"); q_plat+=("$plat")
+        [ -z "$pin" ] || unit_done["$plat|$pin"]=$(( ${#q_key[@]} - 1 ))
+      fi
       continue
     fi
   fi
@@ -358,8 +367,8 @@ for i in "${!q_key[@]}"; do
     continue
   fi
   # The id was read under the lock; syft would try to pull an id the daemon no longer holds, so it is read again here.
-  if ! docker image inspect -f '{{.Id}}' "${q_ref[$i]}" >/dev/null 2>&1; then
-    fail "image:${q_key[$i]}" "the image was removed after the survey; the next pass retries"; continue
+  if ! raw="$(timeout 30 docker image inspect -f '{{.Id}}' "${q_ref[$i]}" 2>&1)"; then
+    fail "image:${q_key[$i]}" "docker image inspect before the scan: ${raw:-no answer}"; continue
   fi
   # The image by id, on the platform the container runs. syft reads it through the daemon (the socket is mounted for image
   # scans only), and what it read is checked against that platform after the scan.

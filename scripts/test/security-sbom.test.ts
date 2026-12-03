@@ -179,6 +179,8 @@ test("security-sbom: a pruned image record is scanned from the container's own f
     containers: [
       { id: "c2", image: "sha256:gone", config: "sha256:gone", descriptor: { digest: "sha256:man2", platform: amd64 } },
       { id: "c6", image: "sha256:gone", config: "sha256:gone", descriptor: { digest: "sha256:man2", platform: amd64 } },
+      // Another index over the same platform manifest, also gone: its container is the same image's other replica.
+      { id: "c7", image: "sha256:gone2", config: "sha256:gone2", descriptor: { digest: "sha256:man2", platform: amd64 } },
       { id: "c3", image: "sha256:slow", config: "sha256:slow", descriptor: { digest: "sha256:man3", platform: amd64 } },
       // The index record is gone but the platform manifest is still held (a tag names it): scanned as an image, by that id.
       { id: "c5", image: "sha256:idx5", config: "aidenhq/kept:local", descriptor: { digest: "sha256:man5", platform: amd64 } },
@@ -191,12 +193,12 @@ test("security-sbom: a pruned image record is scanned from the container's own f
   assert.equal(status, 0, out);
   // Each replica of the gone image is its own SBOM under the one target, so a finding only one has is not settled by the other.
   const gone = targets.filter((t) => t[0] === "image:sha256:gone");
-  assert.deepEqual(gone.map((t) => [t[1] !== "-", t[3]]), [[true, "container:c2"], [true, "container:c6"]], `scanned from each container, named in the commit column:\n${rows(targets)}`);
+  assert.deepEqual(gone.map((t) => [t[1] !== "-", t[3]]), [[true, "container:c2"], [true, "container:c6"], [true, "container:c7"]], `scanned from each container, named in the commit column:\n${rows(targets)}`);
   assert.match(syft(calls, "image:sha256:gone").line, / scan dir:\/src /);
   const slow = targets.find((t) => t[0] === "image:sha256:slow");
   assert.ok(slow && slow[1] === "-" && /context deadline exceeded/.test(slow[2]!), `a daemon that did not answer is a line to retry:\n${rows(targets)}`);
   assert.match(syft(calls, "image:aidenhq/kept:local").line, / scan docker:sha256:man5 --platform linux\/amd64 /);
-  assert.deepEqual(calls.filter((c) => c.startsWith("export ")).map((c) => c.split(" ").pop()), ["c2", "c6"], "only the containers whose image is gone were exported");
+  assert.deepEqual(calls.filter((c) => c.startsWith("export ")).map((c) => c.split(" ").pop()), ["c2", "c6", "c7"], "only the containers whose image is gone were exported");
   assert.deepEqual(readdirSync(join(data, "modules/security")).filter((f) => f.includes("export")), [], "no container tar or root is left in data/");
 });
 
