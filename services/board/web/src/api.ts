@@ -329,8 +329,7 @@ export const api = {
   homeSeen: (asOf: string) => call<{ seen: string }>("POST", "/api/home/seen", { as_of: asOf }),
   /** Hide a row from Home until 08:00 on `date` (YYYY-MM-DD, after today), or with no date bring a hidden row back. */
   homeSnooze: (id: string, date: string | null) => call<{ until?: string }>("POST", "/api/home/snooze", date === null ? { id, on: false } : { id, on: true, date }),
-  /** `peek`: a prefetch, which leaves the chat unread. */
-  chat: (ref: string, peek = false) => call<ChatDetail>("GET", `/api/chats/${encodeURIComponent(ref)}${peek ? "?peek" : ""}`),
+  chat: (ref: string) => call<ChatDetail>("GET", `/api/chats/${encodeURIComponent(ref)}`),
   newChat: (text: string, agent?: string) => call<{ identifier: string }>("POST", "/api/chats", { text, ...(agent ? { agent } : {}) }),
   /** The fast chat lane (LaneChat.tsx): its agents (empty without a lane), and one agent's conversation after message `after`. */
   lane: () => call<{ agents: LaneAgent[] }>("GET", "/api/lane"),
