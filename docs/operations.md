@@ -159,12 +159,14 @@ It is idempotent. The Engineer runs it for you after you approve a change.
   (never the instance user's checkout). The runner refuses a commit product `main` does not carry (or one this host has not
   already provisioned, root's own record), and reads the marker as the instance user for a bounded hash only — so a locally
   picked commit, a symlinked marker, or its contents cannot make root run or log anything of the user's. Its public interface
-  comes from root's own record (or the default route), never the user's `.env`; and a Docker pin upgrade it installs keeps
-  running containers up (Docker's live-restore is in `daemon.json`), so an agent's job survives the daemon restart. A failed
-  run leaves its done hash behind the marker, so the next trigger or boot retries it (the unit starts after the network is
-  up, so that retry can reach product main and the package mirrors), and a request written while a run was installing is
-  picked up by one more run. The installer (https://get.aidenhq.ai) is only needed for the first install, or for the one rerun that adds
-  this unit.
+  comes from root's own record (or the default route), never the user's `.env` (a pre-upgrade value there is migrated into
+  root's record once, `none` included); and a Docker pin upgrade it installs keeps running containers up: `live-restore` is
+  written into `daemon.json` before Docker's first start and before the upgrade, a changed file is applied with
+  `systemctl reload docker` (docker reloads `live-restore` and `runtimes` without stopping a container), so an agent's job
+  survives the daemon restart. A failed run leaves its done hash behind the marker, so the next trigger or boot retries it
+  (the unit starts after the network is up, so that retry can reach product main and the package mirrors), and a request
+  written while a run was installing is picked up by one more run. The installer (https://get.aidenhq.ai) is only needed for
+  the first install, or for the one rerun that adds this unit.
 - **The public firewall** (root-owned `aidenhq-public-fw` and `aidenhq-public-fw.path`, from `ops/vm/setup.sh`): apply never reinstalls root units. A public host that predates the module-door flag keeps 8447 open until the installer is rerun (https://get.aidenhq.ai, as for any upgrade) or `sudo bash ops/vm/setup.sh` runs; apply prints a notice while the path unit is missing.
 - **After changing kernel code:** apply-config restarts `aidenhq-kernel` (SIGTERM; `KillMode=process`): the kernel stops following its jobs (offsets saved in `data/kernel/kernel.db`) and exits; the next kernel adopts every job whose shell is still that run (pid and its `.exit` file name) and reports one that died while no kernel ran as lost, which the kernel resumes in the same session.
 

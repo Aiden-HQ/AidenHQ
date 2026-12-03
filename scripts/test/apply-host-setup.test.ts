@@ -216,22 +216,99 @@ test("the runner verifies the commit against product main before any of its code
   assert.doesNotMatch(runner, /printf 'user=%s\\nexposure=%s/, "one hash implementation, in host-setup-hash.sh");
 });
 
-test("an automatic host run never takes the public interface from the user's .env, and root records the one it used", () => {
+test("an automatic host run reads root's recorded interface, migrates a pre-upgrade .env value once, and records `none`", () => {
   const setup = readFileSync(join(repo, "ops/vm/setup.sh"), "utf8");
   const runner = readFileSync(join(repo, "ops/vm/host-setup-run.sh"), "utf8");
-  // The root unit's run is AIDENHQ_AUTOMATIC=1: .env is the instance user's to write, so it must not name the interface the
-  // public firewall filters on. Root's own record, or the default route, decides; setup then records the resolved value.
+  // The root unit's run is AIDENHQ_AUTOMATIC=1: a live .env value must not name the interface the public firewall filters on.
   assert.match(runner, /AIDENHQ_AUTOMATIC=1/);
-  assert.match(setup, /elif \[ "\$\{AIDENHQ_AUTOMATIC:-0\}" = 1 \]; then public_if=""/);
-  assert.match(setup, /printf 'AIDENHQ_PUBLIC_IF=%s\\n' "\$public_if"/);
-  // A recorded `none` (the owner's explicit opt-out) is kept, not dropped by the record step.
-  assert.match(setup, /if \[ "\$public_if" != none \] \|\| \[ -n "\$\{AIDENHQ_PUBLIC_IF:-\}" \]/);
+  // Root's own record decides first; only when root has none (a host set up before root recorded it) does setup migrate the
+  // owner's .env value once, read as the instance user so root never follows a symlink in their tree.
+  assert.match(setup, /elif \[ "\$\{AIDENHQ_AUTOMATIC:-0\}" = 1 \]; then\n  public_if="\$\(recorded_if\)"\n  if \[ -z "\$public_if" \]; then public_if="\$\(env_if_as_user\)"; fi/);
+  assert.match(setup, /runuser -u "\$USER_NAME" -- sed -n .*AIDENHQ_PUBLIC_IF/);
+  // The record is written whenever the resolved interface is set, `none` included, whatever its source: a pre-upgrade `none`
+  // must survive the upgrade, not be dropped and let the default route install the firewall.
+  assert.match(setup, /if \[ -n "\$public_if" \]; then\n  printf 'AIDENHQ_PUBLIC_IF=%s\\n' "\$public_if" >>"\$unit_env"/);
+  assert.doesNotMatch(setup, /if \[ "\$public_if" != none \] \|\|/, "no record step that drops a `none` read from .env");
 });
 
-test("a Docker daemon restart from an automatic run does not stop running job containers", () => {
+// The interface resolution and record, sliced verbatim out of setup.sh so the test exercises the real code (not a copy).
+const interfaceSource = (() => {
   const setup = readFileSync(join(repo, "ops/vm/setup.sh"), "utf8");
-  // This PR makes a Docker pin upgrade run mid-apply, automatically; the daemon restart it causes must not kill agent boxes.
-  assert.match(setup, /\.\["live-restore"\] = true/);
+  const fnStart = setup.indexOf("env_setting() {");
+  const fnEnd = setup.indexOf("\n", setup.indexOf("# no .env yet on a fresh host", fnStart)) + 1;
+  const readStart = setup.indexOf("# AIDENHQ_PUBLIC_IF is read from the environment");
+  const resolveEnd = setup.indexOf('[ -n "$public_if" ] || public_if="$(default_route_if)"', readStart);
+  const recStart = setup.indexOf("# AIDENHQ_PUBLIC_IF is an explicit interface choice");
+  const recIf = setup.indexOf('if [ -n "$public_if" ]; then', recStart);
+  const recEnd = setup.indexOf("fi\n", recIf) + 3;
+  assert.ok(fnStart >= 0 && fnEnd > fnStart && readStart > fnEnd && resolveEnd > readStart && recIf > recStart && recEnd > recIf);
+  return { fns: setup.slice(fnStart, fnEnd), resolve: setup.slice(readStart, resolveEnd), record: setup.slice(recIf, recEnd) };
+})();
+
+// Run the real resolution + record over a temp record file and .env. `runuser` is shimmed to run its command as the test's
+// own user (no root here); default_route_if returns the test's route.
+function resolveInterface(dir: string, env: Record<string, string>, opts: { recorded?: string; dotenv?: string; route?: string }) {
+  const record = join(dir, "unit_env");
+  writeFileSync(record, opts.recorded === undefined ? "AIDENHQ_USER=aiden\n" : `AIDENHQ_USER=aiden\nAIDENHQ_PUBLIC_IF=${opts.recorded}\n`);
+  if (opts.dotenv !== undefined) writeFileSync(join(dir, ".env"), opts.dotenv);
+  const script = `set -euo pipefail
+USER_NAME=aiden
+checkout=${dir}
+unit_env=${record}
+runuser() { shift 3; "$@"; }
+default_route_if() { printf '%s' "${opts.route ?? ""}"; }
+${interfaceSource.fns}
+${interfaceSource.resolve}
+printf 'RESOLVED=%s' "$public_if"
+${interfaceSource.record}
+`;
+  const r = spawnSync("bash", ["-c", script], { cwd: dir, encoding: "utf8", env: { ...process.env, ...env } });
+  return { status: r.status, out: r.stdout.replace(/^RESOLVED=/, ""), err: r.stderr, record: readFileSync(record, "utf8") };
+}
+
+test("a pre-upgrade .env interface survives the first automatic run, `none` included, and a recorded value wins", () => {
+  const dir = mkdtempSync(join(tmpdir(), "host-if-"));
+  // Old host: .env names the real public door, root has recorded nothing yet. The automatic run migrates it once.
+  const migrated = resolveInterface(dir, { AIDENHQ_AUTOMATIC: "1" }, { dotenv: "AIDENHQ_PUBLIC_IF=eth1\n", route: "eth0" });
+  assert.equal(migrated.status, 0, migrated.err);
+  assert.equal(migrated.out, "eth1", "an .env interface is migrated before the default route is used");
+  assert.match(migrated.record, /^AIDENHQ_PUBLIC_IF=eth1$/m, "and recorded for every run after");
+
+  // Old LAN-only host: `.env` holds the explicit `none` opt-out. It must be carried across and recorded, not dropped so the
+  // default route firewalls the LAN interface.
+  const optOut = resolveInterface(dir, { AIDENHQ_AUTOMATIC: "1" }, { dotenv: "AIDENHQ_PUBLIC_IF=none\n", route: "eth0" });
+  assert.equal(optOut.status, 0, optOut.err);
+  assert.equal(optOut.out, "none");
+  assert.match(optOut.record, /^AIDENHQ_PUBLIC_IF=none$/m, "the opt-out is recorded, whatever its source");
+
+  // Once root records the interface, a later .env value is ignored on the automatic run: the record wins.
+  const recorded = resolveInterface(dir, { AIDENHQ_AUTOMATIC: "1" }, { recorded: "eth2", dotenv: "AIDENHQ_PUBLIC_IF=eth1\n", route: "eth0" });
+  assert.equal(recorded.status, 0, recorded.err);
+  assert.equal(recorded.out, "eth2");
+
+  // A run by hand (no AIDENHQ_AUTOMATIC) still takes the owner's .env, and an explicit environment value beats both.
+  const byHand = resolveInterface(dir, {}, { dotenv: "AIDENHQ_PUBLIC_IF=eth1\n", route: "eth0" });
+  assert.equal(byHand.out, "eth1");
+  const fromEnv = resolveInterface(dir, { AIDENHQ_PUBLIC_IF: "eth9" }, { recorded: "eth2", dotenv: "AIDENHQ_PUBLIC_IF=eth1\n" });
+  assert.equal(fromEnv.out, "eth9");
+});
+
+test("live-restore is in daemon.json before Docker first starts and before the apt upgrade, and a changed file reloads, not restarts", () => {
+  const setup = readFileSync(join(repo, "ops/vm/setup.sh"), "utf8");
+  const write = setup.indexOf('.\["live-restore"\] = true');
+  const upgrade = setup.indexOf("apt-get -y upgrade");
+  const start = setup.indexOf("systemctl enable --now docker");
+  // On a host's first run the daemon.json write must come before BOTH the first docker start and the apt upgrade: either one
+  // can restart the daemon, and a live-restore written after that restart cannot bring back what it already stopped.
+  assert.ok(write >= 0, "live-restore is written");
+  assert.ok(write < upgrade, "written before the distro upgrade that may upgrade docker-ce");
+  assert.ok(write < start, "written before Docker is first started");
+  // Applying the keys does not stop a container: a running daemon is reloaded (docker's Reload table carries live-restore and
+  // runtimes), and a restart is only the fallback for a unit whose reload is not wired.
+  const tail = setup.slice(write);
+  const block = tail.slice(0, tail.indexOf("\n\n"));
+  assert.match(block, /systemctl reload docker \|\| systemctl restart docker/);
+  assert.match(block, /systemctl is-active --quiet docker/);
 });
 
 test("setup uses one snapshot of the mode and the door for the firewall and the done hash", () => {

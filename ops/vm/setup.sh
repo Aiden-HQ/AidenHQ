@@ -8,6 +8,9 @@ die() { echo "ops/vm/setup.sh: $*" >&2; exit 2; }
 USER_NAME="${AIDENHQ_USER:-${SUDO_USER:-}}"   # the host user AidenHQ runs as (ops/setup.sh sets it; else the sudo caller)
 [ -n "$USER_NAME" ] && [ "$USER_NAME" != root ] || die "set AIDENHQ_USER to the user AidenHQ runs as"
 NO_TS="${AIDENHQ_NO_TAILSCALE:-0}"
+# Root's EnvironmentFile and provisioning record (the unit's inputs, the resolved public interface, the done hash). One
+# path, so the interface read below and the record write further down can never disagree; a test points it at a temp file.
+unit_env="${AIDENHQ_HOST_SETUP_ENV:-/etc/default/aidenhq-host-setup}"
 # The host pins (vendor key fingerprints, repositories, package versions per release) are data in pins.json beside this
 # script, shared with the installer; a run piped over ssh has none, so it runs from the checkout.
 src="$(cd "$(dirname "${BASH_SOURCE[0]:-/nonexistent}")" 2>/dev/null && pwd || true)"
@@ -140,6 +143,25 @@ if [ "$(/opt/aidenhq/gitleaks/gitleaks version 2>/dev/null)" != 8.30.1 ]; then
   chown root:root /opt/aidenhq/gitleaks/gitleaks && chmod 0755 /opt/aidenhq/gitleaks/gitleaks
   rm -f /tmp/gitleaks.tgz
 fi
+# Register runsc with Docker by merging into daemon.json, keeping any existing keys. This runs BEFORE Docker is first
+# started and before the distro upgrade below, so on a host's very first run live-restore is already in the config of both
+# the daemon started here and the one an upgraded docker-ce restarts: either restart leaves running containers — an agent
+# job's box among them — running instead of stopping them. Writing it after the upgrade would let that restart stop them,
+# and the reload that follows the write cannot bring them back. A changed file is reloaded (not restarted) below, and a
+# converged host is left alone.
+daemon=/etc/docker/daemon.json
+install -d -m 0755 "$(dirname "$daemon")"
+[ -s "$daemon" ] || echo '{}' >"$daemon"
+jq --arg p "$(command -v runsc)" '.runtimes.runsc.path = $p | .["live-restore"] = true' "$daemon" >"$daemon.new"
+if cmp -s "$daemon" "$daemon.new"; then rm "$daemon.new"; else
+  mv "$daemon.new" "$daemon"
+  # Apply both keys without stopping a container: SIGHUP reloads `live-restore` and `runtimes` (docker's Reload table), and
+  # the docs' own advice for enabling live-restore is `systemctl reload docker`, not a restart. A stopped daemon (first
+  # install) needs nothing here: the first start below reads the file. A reload the unit doesn't support falls back to a
+  # restart, which only a host with no container alive can take harmlessly.
+  if systemctl is-active --quiet docker; then systemctl reload docker || systemctl restart docker; fi
+fi
+
 # Distro updates, after the holds so they never move a pinned package.
 apt-get -y upgrade
 
@@ -165,15 +187,6 @@ if [ -n "$vm" ]; then systemctl enable --now qemu-guest-agent; fi
 
 # The owner runs `tailscale serve` for Paperclip and the board without sudo (apps have their own node, apps-edge).
 if [ "$NO_TS" != 1 ]; then tailscale set --operator="$USER_NAME"; fi
-
-# Register runsc with Docker by merging into daemon.json, keeping any existing keys; Docker restarts only when the
-# file changes. live-restore is set in the same file, so a daemon restart (this one, or the one a Docker pin upgrade in
-# apt-get above causes) leaves running containers — an agent job's box among them — running instead of stopping them. The
-# restart below only happens when the file changes, so a host already converged is not restarted on every apply.
-daemon=/etc/docker/daemon.json
-[ -s "$daemon" ] || echo '{}' >"$daemon"
-jq --arg p "$(command -v runsc)" '.runtimes.runsc.path = $p | .["live-restore"] = true' "$daemon" >"$daemon.new"
-if cmp -s "$daemon" "$daemon.new"; then rm "$daemon.new"; else mv "$daemon.new" "$daemon"; systemctl restart docker; fi
 
 # Journald: cap the journals (the system journal reached 3.2 GB, the user journal 1.3 GB). A drop-in, so the distro file stays.
 mkdir -p /etc/systemd/journald.conf.d
@@ -237,12 +250,23 @@ default_route_if() {
     [ -n "$dev" ] && { echo "$dev"; return 0; }
   done
 }
-# AIDENHQ_PUBLIC_IF is read from the environment (ops/setup.sh passes it, and setup records it in root's
-# /etc/default/aidenhq-host-setup for the unit), else, on a run by hand, from the checkout's .env. An automatic run
-# (AIDENHQ_AUTOMATIC=1, the root unit) never reads the user's .env: that file is theirs to write, and a name in it would move
-# the public firewall to another interface. With neither, it uses the root record, else the default route (set up below).
+# AIDENHQ_PUBLIC_IF is read from the environment — the owner's shell on a run by hand, or root's EnvironmentFile
+# (/etc/default/aidenhq-host-setup) on an automatic run — else, on a run by hand, from the checkout's .env. An automatic run
+# (AIDENHQ_AUTOMATIC=1, the root unit) does not take a live .env value: that file is the instance user's to write, and a name
+# in it could move the public firewall to another interface. But a host set up before root recorded the interface has no
+# AIDENHQ_PUBLIC_IF in root's file, so its first automatic run after this upgrade migrates the owner's value once (including
+# `none`, the opt-out) into root's record; every run after reads the record, never .env again. With none of these, it uses the
+# default-route interface (set up below).
+recorded_if() { sed -n 's/^AIDENHQ_PUBLIC_IF=//p' "$unit_env" 2>/dev/null | tail -1 | tr -d '[:space:]' || true; }
+# The .env read as the instance user, bounded to an interface name: root never follows a symlink in that tree or runs it.
+env_if_as_user() {
+  runuser -u "$USER_NAME" -- sed -n 's/^[[:space:]]*AIDENHQ_PUBLIC_IF[[:space:]]*=[[:space:]]*["'"'"']\{0,1\}\([A-Za-z0-9_.@-]*\).*/\1/p' \
+    "$checkout/.env" 2>/dev/null | tail -1 || true
+}
 if [ -n "${AIDENHQ_PUBLIC_IF:-}" ]; then public_if="$AIDENHQ_PUBLIC_IF"
-elif [ "${AIDENHQ_AUTOMATIC:-0}" = 1 ]; then public_if=""
+elif [ "${AIDENHQ_AUTOMATIC:-0}" = 1 ]; then
+  public_if="$(recorded_if)"
+  if [ -z "$public_if" ]; then public_if="$(env_if_as_user)"; fi
 else public_if="$(env_setting AIDENHQ_PUBLIC_IF)"; fi
 [ -n "$public_if" ] || public_if="$(default_route_if)"
 if [ -z "$public_if" ]; then
@@ -337,7 +361,6 @@ hash="$(bash "$src/host-setup-hash.sh" "$USER_NAME" "$exposure" "$NO_TS" "$caddy
 # The unit runs a root-owned runner (installed just below) that exports the applied commit into root's copy and runs setup
 # from there, never the user's checkout; AIDENHQ_CHECKOUT names the user's checkout for the generated files only.
 install -m 0755 "$src/host-setup-run.sh" /usr/local/sbin/aidenhq-host-setup
-unit_env=/etc/default/aidenhq-host-setup
 # The done line is what the service compares the user's marker against, so the apply that added the unit does not
 # reprovision for inputs this run just installed. The applied line is the commit this run provisioned: the runner trusts it
 # as a known-good apply record, so a rollback to a commit this host already provisioned converges after a reboot.
@@ -351,8 +374,9 @@ printf 'AIDENHQ_USER=%s\nAIDENHQ_NO_TAILSCALE=%s\nAIDENHQ_EXPOSURE=%s\nAIDENHQ_C
 # AIDENHQ_PUBLIC_IF is an explicit interface choice the owner made on a multi-interface host; an automatic run must keep it,
 # or it would move the firewall to the default-route interface. Only root's file carries it (setup's EnvironmentFile).
 # Root records the resolved interface too (not just an explicit name), so every automatic run keeps filtering the same
-# interface even if the default route later points elsewhere. `none` is the owner's explicit opt-out, kept as it is.
-if [ "$public_if" != none ] || [ -n "${AIDENHQ_PUBLIC_IF:-}" ]; then
+# interface even if the default route later points elsewhere. `none` is the owner's explicit opt-out, kept as it is: record
+# it whatever its source, so an automatic run after this upgrade cannot drop the opt-out and firewall the LAN interface.
+if [ -n "$public_if" ]; then
   printf 'AIDENHQ_PUBLIC_IF=%s\n' "$public_if" >>"$unit_env"
 fi
 sed -e "s|@MARKER_FILE@|$marker|g" "$src/../units/aidenhq-host-setup.service" >/etc/systemd/system/aidenhq-host-setup.service
