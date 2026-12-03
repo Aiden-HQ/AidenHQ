@@ -232,7 +232,7 @@ export type Attachments = {
 /** A launcher that can't answer now (a 5xx, a timeout, unreachable): the launch is deferred to the next tick, never failed. */
 const unavailable = (e: Error): never => { throw new JobError(503, "launcher-unavailable", `the computer launcher can't answer now (${String(e.message).slice(0, 200)})`); };
 
-export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, declaredServers, handbook, cleanup, clones, identity, attachments, once, published, log, boxExec = dockerExec, now = Date.now, stopping = () => false, stateNeed, kernelUrl, toolsClient, meter }: {
+export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, declaredServers, handbook, cleanup, clones, identity, attachments, once, published, log, boxExec = dockerExec, now = Date.now, stopping = () => false, kernelUrl, toolsClient, meter }: {
   /** Metering at admission (meter.ts): a job on an engine that calls its vendor itself holds its spend before it starts. */
   meter?: Meter;
   /** The kernel's own backplane (its tool proxy at /c/<connection>/mcp): where a code-mode engine's tools are listed at launch. */
@@ -254,7 +254,6 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
   /** The kernel is draining (main.ts): a launch that got its box gives it back instead of starting the run. */
   stopping?: () => boolean;
   /** The state root can't be made (a removed or foreign-owned directory): the owner hears it once per episode, not per job. */
-  stateNeed?: (e: Error, episode: string) => void;
 }) {
 
   /** admission.ts `launch`: a job on an engine that calls its vendor itself waits while METERED_JOBS_MAX others run (a 503: the next tick), then holds its spend; a launch that never starts gives the hold back. */
@@ -279,7 +278,7 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     const session = a.profile === "session";
     const root = workRoot(cfg, a.profile);
     const workspace = join(root, job.identifier);
-    const state = engineState(cfg, a.engine, `${job.agent}/${job.task}`, a.skills, stateNeed);
+    const state = engineState(cfg, a.engine, `${job.agent}/${job.task}`, a.skills);
     if (!state) throw new JobError(400, "no-engine-home", `the ${a.engine} engine keeps no state folder, so the job can't have its own home`);
     // The session to resume, or none. A session's handbook is frozen in kernel-only storage (the engine's reset clears AGENTS.md every launch)
     // and placed again byte for byte for each resumed job, because Codex re-appends a changed instructions file to the history whole.
