@@ -279,6 +279,16 @@ button.st-row-hit:hover { background: var(--hover); }
   .st-order-send { grid-column: 2 / -1; grid-row: 2; justify-self: start; }
   .st-order-test { grid-row: 3; }
 }
+/* Very narrow card: the status sits under the name so the name keeps its room. */
+@container (max-width: 400px) {
+  .st-order li { grid-template-columns: 1.25rem minmax(0, 1fr) repeat(3, 26px); }
+  .st-order li > .ui-status { grid-column: 2; grid-row: 2; }
+  .st-order-btn:nth-of-type(1) { grid-column: 3; }
+  .st-order-btn:nth-of-type(2) { grid-column: 4; }
+  .st-order-btn:nth-of-type(3) { grid-column: 5; }
+  .st-order-send { grid-row: 3; }
+  .st-order-test { grid-row: 4; }
+}
 .st-order-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .st-bar { position: sticky; bottom: 12px; z-index: 5; display: flex; align-items: center; gap: 16px; padding: 10px 12px 10px 16px; border-radius: var(--st-radius); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); box-shadow: var(--shadow-lg); animation: st-in var(--st-dur) var(--st-ease); }
