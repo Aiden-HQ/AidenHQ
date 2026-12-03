@@ -282,29 +282,6 @@ function skillCopyFailure(s: Skill, err: unknown) {
 
 export const SESSION = /^[\w.:-]{1,200}$/;
 
-/** A box cgroup's memory counters as one reading. A warm/shared box's peak and events are lifetime cumulative, so `window` says which scope this is. */
-export interface CgroupMemorySnapshot {
-  path: string;
-  /** Effective `memory.max` in bytes (own or tighter ancestor), `0` for `max` (no limit), `undefined` when unreadable. */
-  max?: number;
-  maxAt?: string;
-  /** An in-box reading could not walk ancestors: `max` is the box's own limit, not necessarily the one that enforced the kill. */
-  ancestorsUnread?: boolean;
-  peak?: number; current?: number;
-  /** Lifetime `memory.peak`, kept beside a run window (where `peak` is unknown): a high-water mark is not a run's peak. */
-  peakSinceStart?: number;
-  oomKill?: number; oomGroup?: number;
-  /** `start`: the shared box's whole lifetime; `run`: a delta since the snapshot the job began with. */
-  window?: "start" | "run";
-  /** Earliest reading either side of a `run` window was taken (epoch ms); both must share a cgroup generation. */
-  since?: number;
-  /** What the probe could not read: the text says so rather than guessing. */
-  unreadable?: string[];
-  takenAt?: number;
-  /** A warm/shared box holds more than this run: the text says so. */
-  shared?: boolean;
-  pgid?: string;
-}
 export interface JobClaims { agentId?: string | null; issueId?: string | null; at?: number }
 
 /** One connection a job's engine reaches: the box gateway's proxy, the run token as X-Agent-Key. */
@@ -315,11 +292,7 @@ export interface Box { container: string; envFile: string; outDir: string; lease
   /** A hosted box (AIDENHQ_RUNTIME=kubernetes): `container` is its Job-name prefix, each run one Job. */
   kube?: true;
   /** A code-mode engine's tool files, as the box sees them. */
-  tools?: { dir: string; index: string };
-  /** A warm/shared box's memory counters at the run's start, so its end diffs the run's own window, not a lifetime total. */
-  memAtStart?: CgroupMemorySnapshot;
-  /** The cgroup path as the start reading saw it, for an end probe reading the host cgroupfs after the box exited. */
-  path?: string }
+  tools?: { dir: string; index: string } }
 
 /** One engine@1 run in the job's agent computer: job.json in its out folder, then `docker exec` of the module's bin under `boxWrap` (the
  * launcher's scrub), the module mounted read-only. The model comes through the box gateway with the run token. Only `box: true` engines run. */
