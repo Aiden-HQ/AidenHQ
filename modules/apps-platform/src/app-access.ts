@@ -50,7 +50,7 @@ export interface AppAccessDeps {
   manifest?: (app: string) => Promise<Manifest>;
   /** Writes accounts.json and resolves once the gate's file has every change made before the call; throws if it can't. */
   exported: () => Promise<void>;
-  /** Hands the request's `app.request` event to the kernel's durable event outbox, which wakes the app-request routine (main.ts). */
+  /** Logs the request's `app.request` event, which wakes the app-request routine (main.ts). */
   requested?: (app: string, id: string) => void;
   /** Runs the app's "App feedback: <app>" routine (its registry's agent) with the count; true once it went through. */
   feedbackWake?: (app: string, count: number) => Promise<boolean>;

@@ -168,7 +168,7 @@ export interface AccountsOptions {
   notify: (line: string) => void;
   /** apps-mcp's manifest of one shared app at its running commit (custom roles, default). */
   manifest?: (app: string) => Promise<Manifest>;
-  /** An in-app request arrived: handed to the event outbox that wakes the app-request routine (main.ts). */
+  /** An in-app request arrived: logged as the event that wakes the app-request routine (main.ts). */
   requested?: (app: string, id: string) => void;
   /** Runs an app's "App feedback: <app>" routine (app-access.ts notify). */
   feedbackWake?: (app: string, count: number) => Promise<boolean>;

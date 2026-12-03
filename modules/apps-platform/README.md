@@ -27,5 +27,4 @@ AidenHQ account) or `header-jwt` (a front door's signed identity header).
 
 ## New installs
 
-In the default bundle. No apps exist yet. The incident and request routines are event routines, so quiet start
-pauses them like any scheduled one; nothing fires until an app exists. The `app-maintainer` heartbeat is off under quiet start.
+In the default bundle. No apps exist yet. Nothing fires until an app exists. The `app-maintainer` heartbeat is off under quiet start.

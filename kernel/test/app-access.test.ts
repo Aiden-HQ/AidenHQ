@@ -52,8 +52,8 @@ test("the test account is blocked on an app the setting does not name, whatever 
   assert.equal(a.effectiveRole("other-app", "person@example.com"), "member");
 });
 
-// A request is handed to the kernel's event outbox with its id (the `app.request` event that wakes the maintainer's routine).
-test("an in-app request hands its id to the event outbox", () => {
+// A request is handed to the kernel's event hook with its id (the `app.request` event that wakes the maintainer's routine).
+test("an in-app request hands its id to the event log hook", () => {
   const got: string[][] = [];
   const a = access({ requested: (app, id) => void got.push([app, id]) });
   const r = a.request(APP, ADMIN, "make me an editor");
