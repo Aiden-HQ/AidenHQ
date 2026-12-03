@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { alertIncidents, parseAlerts, receiveAlerts } from "../service/src/alerts.ts";
 import { coachReads, dueList } from "../service/src/coach.ts";
-import { checks, detectorState, failingScopes, gateActivity, ownerRecheck, reviewStalls, shortScopes, spendSpike, staleSources, stewardOn, tick, unresumedWaits, feedLag } from "../service/src/detector.ts";
+import { checks, detectorState, failingScopes, gateActivity, ownerRecheck, reviewStalls, shortScopes, spendSpike, staleSources, tick, unresumedWaits, feedLag } from "../service/src/detector.ts";
 import { createMcp, fleetTools } from "../service/src/mcp.ts";
 import { scorecard } from "../service/src/scorecard.ts";
 
@@ -281,22 +281,6 @@ test("notices (the Steward's checks, and the owner's two lines) are marked told 
   assert.equal(msgs.length, 1);
 });
 
-test("quiet start: the detector still checks but files and notifies nothing until the Steward's digest routine is on", async () => {
-  const routine = (status) => ({ read: async (p) => (p === "/api/companies" ? [{ id: "co" }] : [{ title: "Fleet Ops: daily digest", status }]) });
-  assert.equal(await stewardOn(routine("paused"), "on"), false);
-  assert.equal(await stewardOn(routine("active"), "on"), true);
-  assert.equal(await stewardOn(routine("paused"), "off"), true);
-  const kv = kvOf(), filed = [], told = [];
-  const down = { app: async () => [{ key: "web", reason: "app web is down" }] };
-  const run = (on, at) => tick(kv, down, async (b) => (filed.push(b), true), async (t) => void told.push(t), new Date(at), 0, on);
-  await run(await stewardOn(routine("paused"), "on"), NOW);
-  await run(false, NOW + 2 * 86_400_000);
-  assert.deepEqual([filed.length, told.length], [0, 0]);
-  assert.ok(detectorState(kv).open["app:web"]);
-  await run(await stewardOn(routine("active"), "on"), NOW + 2 * 86_400_000);
-  assert.equal(filed.length, 1);
-});
-
 // A gate's two-hour escalation (tick's `jam`): the flag is raised two hours before NOW, and `acting` is the activity lookup.
 const gateFlag = (at) => JSON.stringify({ open: { "gate:t1": { reason: "r", at: at.toISOString(), fired: true } }, recovered: [] });
 const jamRun = async (kv, at, acting) => {
@@ -306,7 +290,7 @@ const jamRun = async (kv, at, acting) => {
   const keep = Object.fromEntries([...new Set(Object.keys(open).map((k) => k.split(":")[0]))].map((g) => [
     g, async () => Object.keys(open).filter((k) => k.startsWith(`${g}:`)).map((k) => ({ key: k.slice(g.length + 1), reason: open[k].reason })),
   ]));
-  await tick(kv, keep, async () => true, async () => {}, new Date(at), 0, true, acting, async (ks) => void keys.push(...ks));
+  await tick(kv, keep, async () => true, async () => {}, new Date(at), 0, acting, async (ks) => void keys.push(...ks));
   return keys;
 };
 

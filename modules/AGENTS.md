@@ -5,9 +5,9 @@ purpose: each line links the rule's home, and [conventions-design.md](../docs/co
 
 ## The owner's experience
 
-- **Quiet until the owner turns it on.** A module installs with nothing scheduled and no spend. Unconnected, it is an empty state
-  that says how to connect, never an error or a failing check
-  ([quiet-start.md](../docs/design/quiet-start.md), conventions-design.md "Every owner, every new install").
+- **Working from day one, nothing empty.** A module's routines run as it declares; one that needs a connection declares
+  `needs:` and waits until it is connected. Unconnected, it is an empty state that says how to connect, never an error or a
+  failing check ([featureful-start.md](../docs/design/featureful-start.md), conventions-design.md "Every owner, every new install").
 - **Fewest steps to connected.** One Connect (a `board.signins` entry), module defaults for every fixed or discoverable
   value, and one inline field only for a genuinely per-install value (conventions-design.md "A connection connects in one click").
 - **A setup flow only when the owner must act elsewhere.** Use a `board.setup_flows` entry for something the owner makes

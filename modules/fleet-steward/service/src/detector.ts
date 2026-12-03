@@ -161,21 +161,12 @@ export function detectorState(kv: Pick<Kv, "get">): State {
   }
 }
 
-const STEWARD_SWITCH = "Fleet Ops: daily digest";
-/** Whether the detector may file for the Steward: always, unless quiet start is on and the owner has not turned the Steward's digest routine on. */
-export async function stewardOn(kernel: KernelClient, quiet: string | undefined): Promise<boolean> {
-  if (quiet !== "on") return true;
-  const companies = (await kernel.read("/api/companies")) as Company[];
-  const rows = (await Promise.all(companies.map(async (c) => (await kernel.read(`/api/companies/${c.id}/routines`)) as RoutineRow[]))).flat();
-  return rows.some((r) => r.title === STEWARD_SWITCH && r.status === "active");
-}
-
 type Check = () => Promise<Incident[] | undefined>;
 /** The last filing, and the gap before a filing with nothing critical in it (60 check runs a day, most one line). */
 export const QUIET_MS = 30 * MIN;
 
 /** One tick: run the checks, open what tripped, close what recovered, file once for whatever is new. Marked filed only when the kernel took it. Within `quietMs` of the last filing only a new critical incident files. `jam`: a task for the Steward naming the jammed gates' keys, never the owner. */
-export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: { incidents: { key: string }[]; recovered: { key: string }[] }) => Promise<boolean>, notify: (text: string) => Promise<void>, now = new Date(), quietMs = 0, stewardOn = true, acting?: (task: string) => Promise<string | undefined>, jam?: (keys: string[]) => Promise<void>): Promise<void> {
+export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: { incidents: { key: string }[]; recovered: { key: string }[] }) => Promise<boolean>, notify: (text: string) => Promise<void>, now = new Date(), quietMs = 0, acting?: (task: string) => Promise<string | undefined>, jam?: (keys: string[]) => Promise<void>): Promise<void> {
   const s = detectorState(kv);
   const at = now.toISOString();
   // A retired check group (one this detector no longer runs, e.g. the old Tier 2 `card` reminders) leaves nothing open behind it.
@@ -202,7 +193,7 @@ export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: {
   }
   // The owner hears only that the Steward itself can't be reached: a flag no task has carried for a day (one fixed line, never
   // a flag's own text), since that is the case where nobody else would act.
-  const unheard = !stewardOn ? [] : Object.values(s.open).filter((o) => !o.fired && !o.told && Date.parse(at) - Date.parse(o.at) > DAY_MS);
+  const unheard = Object.values(s.open).filter((o) => !o.fired && !o.told && Date.parse(at) - Date.parse(o.at) > DAY_MS);
   if (unheard.length) {
     // Marked told only once the notice went out (a kernel blip is retried on the next tick).
     if (await notify("The Fleet Steward is unreachable: its health flags have not reached it for a day. Ask Aiden to check the fleet-steward module.").then(() => true, () => false)) for (const o of unheard) o.told = true;
@@ -212,7 +203,7 @@ export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: {
   // it), whether or not a check task carried it. The owner is not told: an agent settles it.
   // A gate someone is acting on is not jammed: its two hours restart from the last job or agent comment (`acting`).
   const jammed: [string, Open][] = [];
-  if (stewardOn) for (const [key, o] of Object.entries(s.open)) {
+  for (const [key, o] of Object.entries(s.open)) {
     if (!JAMMED.test(key) || o.jammed || Date.parse(at) - Date.parse(o.at) <= GATE_ESCALATE_MS) continue;
     // A review-stall's key is a card id; its task came with the flag. The other keys name their task.
     const task = o.task ?? /^(?:gate|unresumed):(.+)$/.exec(key)?.[1];
@@ -240,7 +231,7 @@ export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: {
   const incidents = Object.entries(s.open).filter(([, o]) => !o.fired).map(([key, o]) => ({ key, ...(o.critical ? { critical: true } : {}) }));
   const recovered = s.recovered.filter((r) => !r.fired).map(({ key }) => ({ key }));
   const due = incidents.some((i) => i.critical) || !(Date.parse(at) - Date.parse(kv.get("last_filed") ?? "") < quietMs);
-  if (stewardOn && (incidents.length || recovered.length) && due && (await file({ incidents, recovered }).catch(() => false))) {
+  if ((incidents.length || recovered.length) && due && (await file({ incidents, recovered }).catch(() => false))) {
     for (const i of incidents) s.open[i.key]!.fired = true;
     for (const r of s.recovered) r.fired = true;
     kv.set("last_filed", at);

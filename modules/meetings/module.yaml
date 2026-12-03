@@ -56,6 +56,8 @@ routines:
       with a short count summary.
     concurrency: coalesce_if_active
     webhook: true # fired by the transcript watcher
+    # Meetings match transcripts against the calendar: nothing to do until Google is connected.
+    needs: [ google_workspace ]
     schedules:
       # Backstop for missed file events and review decisions.
       - { schedule: "*/15 8-20 * * 1-5", timezone: "${settings.timezone}", label: "work hours" }
@@ -70,6 +72,7 @@ routines:
       read, register and publish the documents your events name (its Drive step), then close this task with a short count summary.
     event: { connection: google_workspace, resource: "*", kind: drive_file, contains: [ Transcript, "Notes by Gemini" ], data: { mime_type: application/vnd.google-apps.document } }
     wake: live
+    needs: [ google_workspace ]
     schedules:
       # An unacked page (a Drive read that kept failing) is delivered again on the next tick, until the log's 72 hours end.
       - { schedule: "*/15 8-20 * * 1-5", timezone: "${settings.timezone}", label: "work hours" }
@@ -80,6 +83,7 @@ routines:
       Today is {{date}}. The owner is ${settings.owner_name}. Follow your meeting-actions skill: file the owner's action items from newly published
       meetings, then close this task with a count summary.
     concurrency: skip_if_active
+    needs: [ google_workspace ]
     schedules:
       - { schedule: "*/30 8-20 * * *", timezone: "${settings.timezone}", label: "every day" }
 connections:

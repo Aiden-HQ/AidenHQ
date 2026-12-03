@@ -83,6 +83,7 @@ routines:
       something in it, send the owner one notify (kind digest). Then close this task with one line.
     concurrency: skip_if_active
     when: { module: primer }
+    needs: [ primer ]
     schedules:
       - { schedule: "0 8 * * *", timezone: "${settings.timezone}", label: "every morning" }
 labels:

@@ -46,7 +46,7 @@
 #                                                      the server only)
 #   ops/setup.sh --config person.env --dry-run         print what it would do; changes nothing
 # person.env (KEY=value, read here, never printed): OWNER_NAME, OWNER_EMAIL, TIMEZONE (required); AIDENHQ_USER (default
-# the sudo user), COMPANY_NAME (work), MODULES (google), OPENROUTER_MANAGEMENT_KEY + OPENROUTER_LIMIT_USD (100) or
+# the sudo user), COMPANY_NAME (work), MODULES (google), OPENROUTER_MANAGEMENT_KEY or
 # OPENROUTER_KEY (neither is required: without one the setup page asks for the provider), GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET (optional: a Desktop-app OAuth client you already have; otherwise the board's Google setup asks), TS_AUTHKEY (tailnet join key),
 # TS_APPS_AUTHKEY (the apps' own tailnet node: a reusable, tagged, pre-authorized key; docs/setup.md),
 # BOARD_HOST (default: this VM's tailnet name), PAPERCLIP_PASSWORD
@@ -147,7 +147,7 @@ in_range() { [ -z "$2" ] || { [[ "$2" =~ ^(0|[1-9][0-9]{0,3})$ ]] && [ "$2" -ge 
 in_range TIMEOUT_MINUTES "$TIMEOUT_MINUTES" 5 1440
 in_range CI_RUNNERS "$CI_RUNNERS" 0 32
 [[ -z "$FLEET_ORG" || "$FLEET_ORG" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] || die "--fleet-org must be a GitHub organization name"
-COMPANY="$(cfg COMPANY_NAME work)"; MODULES="$(cfg MODULES google)"; LIMIT="$(cfg OPENROUTER_LIMIT_USD 100)"
+COMPANY="$(cfg COMPANY_NAME work)"; MODULES="$(cfg MODULES google)"
 SECRETS="$H/.config/aidenhq"; INST="$H/aidenhq-instance"; REMOTE="$H/aidenhq-instance.git"; ENVF="$REPO/.env"
 
 if [ "$DRY" = 1 ]; then
@@ -1052,8 +1052,6 @@ settings:
   company_name: $(json "$COMPANY")
   channels: [web]
   exposure: $EXPOSURE
-  # Quiet start (docs/design/quiet-start.md): schedules and heartbeats wait until you turn them on.
-  quiet_start: "on"
   # The AI reviewer decides writes; your taps are for authority (vetoes, autonomy, spend limits, following a release).
   autonomy: full
 $AUTO_UPDATE
@@ -1085,8 +1083,8 @@ if [ -z "$(read_secret openrouter_key)" ]; then
     say "OpenRouter key (given)"
     cfg OPENROUTER_KEY | write_user_file "$SECRETS/openrouter_key" 600
   elif [ -n "$(cfg OPENROUTER_MANAGEMENT_KEY)" ]; then
-    say "OpenRouter key: a new one for $U, limit \$$LIMIT a month"
-    as_user OPENROUTER_MANAGEMENT_KEY="$(cfg OPENROUTER_MANAGEMENT_KEY)" AIDENHQ_SECRETS_DIR="$SECRETS" node "$REPO/scripts/openrouter-key.ts" create "aidenhq-$U" "$LIMIT"
+    say "OpenRouter key: a new one for $U (the install's spend limits apply)"
+    as_user OPENROUTER_MANAGEMENT_KEY="$(cfg OPENROUTER_MANAGEMENT_KEY)" AIDENHQ_SECRETS_DIR="$SECRETS" node "$REPO/scripts/openrouter-key.ts" create "aidenhq-$U"
   else say "Model: none given (the setup page asks for the provider)"; fi
 fi
 # The one provider chosen here is an OpenRouter key; ChatGPT and Claude sign in on the setup page. Fail now on a rejected key, not

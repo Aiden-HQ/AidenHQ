@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { compile } from "../modules.ts";
-import { markedKey, routinePlan, syncRoutines } from "../paperclip-diff.ts";
+import { markedKey, resumeQuietStart, routinePlan, syncRoutines } from "../paperclip-diff.ts";
 import { moveMemory } from "../../ops/memory-move.ts";
 import { createMemory } from "../../kernel/src/memory.ts";
 import { BUNDLE } from "./bundle.ts";
@@ -74,9 +74,8 @@ test("V1: an instance upgrades onto local modules: memory once, compile, and rou
   assert.throws(() => compile(product, dir), /agent review-chaser: its AGENTS.md has no frontmatter: identity is in module.yaml/);
   write("modules/review-chaser/agents/review-chaser/AGENTS.md", "# Review Chaser\n\nYou chase reviews.\n");
   const c = compile(product, dir).paperclip;
-  // Under quiet start a local routine starts active, a library routine too even when it runs as a product agent; a product
-  // module's schedule starts paused.
-  assert.deepEqual([c.routines["review-chaser-sweep"].status, c.routines["lib-brief"].status, c.routines["daily-brief"].status], ["active", "active", "paused"]);
+  // The removed quiet_start the instance still sets is ignored: every routine starts active as declared.
+  assert.deepEqual([c.routines["review-chaser-sweep"].status, c.routines["lib-brief"].status, c.routines["daily-brief"].status], ["active", "active", "active"]);
 
   // Setup: Paperclip already holds the instance's routine (unmarked, paused by the owner, with a trigger no longer configured)
   // and a board-made routine; the last grants table maps the first.
@@ -99,7 +98,7 @@ test("V1: an instance upgrades onto local modules: memory once, compile, and rou
   assert.equal(markedKey(pc.rows.find((r) => r.id === "r-old")), "review-chaser-sweep");
   assert.equal(pc.rows.find((r) => r.id === "r-old").status, "paused");
   assert.equal(old.triggers[0]!.enabled, false);
-  assert.deepEqual(pc.rows.filter((r) => [brief.title, "Prepare daily brief"].includes(r.title)).map((r) => r.status).sort(), ["active", "paused"]);
+  assert.deepEqual(pc.rows.filter((r) => [brief.title, "Prepare daily brief"].includes(r.title)).map((r) => r.status).sort(), ["active", "active"]);
 
   // A trigger the compiled form doesn't name is disabled on a pass where nothing else changed, and the routine's fields aren't written.
   const lib = pc.rows.find((r) => r.title === brief.title);
@@ -141,4 +140,43 @@ test("V1: an instance upgrades onto local modules: memory once, compile, and rou
   write("modules/library/module.yaml", YAML.stringify({ name: "library", description: "x" }));
   write("agents/y/agent.yaml", "name: Y\n");
   assert.throws(() => compile(product, dir), /agents\/y\/agent\.yaml: an owner-built agent is a local module now/);
+});
+
+test("a routine with needs gets its schedules off (the kernel turns them on); quiet start's pauses are lifted once, an owner's never", async () => {
+  const sched = [{ cron: "0 9 * * *", timezone: "UTC", label: "daily" }];
+  const plan = (key: string, needs?: string[]) => routinePlan(key, { title: key, agent: "a", description: "Run, then close this task.", schedules: sched, ...(needs ? { needs } : {}) }, "ag-a", () => true);
+  const rows: any[] = [], calls: string[] = [];
+  const revisions: Record<string, string[]> = {};
+  const api = async (method: string, path: string, body?: any) => {
+    calls.push(`${method} ${path}${body?.enabled !== undefined ? ` enabled=${body.enabled}` : ""}`);
+    if (method === "GET" && path.endsWith("/routines")) return { status: 200, json: rows };
+    if (method === "POST" && path.endsWith("/routines")) { const r = { id: `r${rows.length}`, ...body, triggers: [] }; rows.push(r); revisions[r.id] = [r.status]; return { status: 201, json: r }; }
+    const t = /^\/api\/routines\/([^/]+)\/triggers$/.exec(path);
+    if (method === "POST" && t) { rows.find((r) => r.id === t[1]).triggers.push({ id: `t-${t[1]}`, kind: body.kind, label: body.label, cronExpression: body.cronExpression, timezone: body.timezone, enabled: body.enabled ?? true }); return { status: 201, json: {} }; }
+    const rev = /^\/api\/routines\/([^/]+)\/revisions$/.exec(path);
+    if (rev) return { status: 200, json: revisions[rev[1]!]!.map((status) => ({ snapshot: { routine: { status } } })) };
+    const one = /^\/api\/routines\/([^/]+)$/.exec(path);
+    if (one && method === "GET") return { status: 200, json: rows.find((r) => r.id === one[1]) };
+    if (one && method === "PATCH") { const r = rows.find((x) => x.id === one[1]); Object.assign(r, body); if (body.status) revisions[r.id]!.push(body.status); return { status: 200, json: r }; }
+    const tr = /^\/api\/routine-triggers\/([^/]+)$/.exec(path);
+    if (tr) { Object.assign(rows.flatMap((r) => r.triggers).find((x: any) => x.id === tr[1]), body); return { status: 200, json: {} }; }
+    throw new Error(`unexpected ${method} ${path}`);
+  };
+  // An install that ran quiet start: every routine created paused; the owner resumed then paused "mine" again.
+  const plans = [plan("gated", ["google_workspace"]), plan("plain"), plan("mine")];
+  for (const p of plans) p.status = "paused";
+  const live = await syncRoutines({ api: api as any, companyId: "co", plans, keys: {}, step: () => {}, onKeys: () => {} });
+  const by = (title: string) => rows.find((r) => r.title === title);
+  assert.deepEqual(rows.map((r) => r.triggers[0].enabled), [false, true, true], "a gated routine's schedule is created off");
+  revisions[by("mine").id]!.push("active", "paused");
+  // A later pass never turns a gated schedule back on (only the kernel does).
+  calls.length = 0;
+  await syncRoutines({ api: api as any, companyId: "co", plans, keys: live, step: () => {}, onKeys: () => {} });
+  assert.ok(!calls.some((c) => c.includes("routine-triggers")), calls.join("\n"));
+  // The upgrade: compile now says active; quiet start's untouched pauses are lifted, the owner's stands.
+  for (const p of plans) p.status = "active";
+  by("gated").triggers[0].enabled = true; // as an install from before needs had it
+  assert.equal(await resumeQuietStart({ api: api as any, plans, live, quiet: () => true, step: () => {} }), true);
+  assert.deepEqual(["gated", "plain", "mine"].map((t) => by(t).status), ["active", "active", "paused"]);
+  assert.deepEqual([by("gated").triggers[0].enabled, by("plain").triggers[0].enabled], [false, true], "a gated schedule waits for the kernel; another is re-saved on");
 });

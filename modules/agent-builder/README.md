@@ -23,5 +23,4 @@ Nothing to connect. It tells you through the owner channel, so it needs a channe
 
 ## New installs
 
-In the default bundle. The Architect's heartbeat is off while quiet start is on. It does nothing until you ask Aiden for an
-agent.
+In the default bundle. Its heartbeat only looks; it builds nothing until you ask Aiden for an agent.

@@ -1,5 +1,5 @@
 name: pausedrt
-description: "declares a scheduled routine paused, which stays paused whether or not quiet start is on"
+description: "declares a scheduled routine paused, which stays paused"
 agents:
   p: { name: R, title: T, description: A fixture agent. }
 routines:

@@ -75,7 +75,7 @@ export interface GetStartedDeps {
   store: Store;
   /** The marker file an install that finished the old onboarding carries (data/board/welcome-sent). */
   marker: string;
-  teammates: { recommended: (prefer?: string) => Promise<HireRow | null>; startedOf: (ref: string) => boolean; lookOf: (row: HireRow) => Promise<TrialState>; runStart: (row: HireRow) => Promise<unknown> };
+  teammates: { recommended: (prefer?: string) => Promise<HireRow | null>; startedOf: (ref: string) => boolean; lookOf: (row: HireRow) => Promise<TrialState>; runStart: (row: HireRow) => Promise<unknown>; afterSetup: () => Promise<void> };
   /** The compiled `notify_transports` setting. */
   reach: () => { value: unknown; set: boolean } | undefined;
 }
@@ -115,11 +115,16 @@ export function getStartedRoutes(d: GetStartedDeps): { routes: SetupRoute[]; dis
     return derive(facts, saved, legacy());
   }
 
-  /** The starts the owner asked for, run once everything they wait on is ready: the module on, its connections done, a model connected.
+  /** The starts the owner asked for, run once everything they wait on is ready: the module on, its connections done, a model connected;
+   * and once the owner finished onboarding, the routines that run after setup.
    * Needs no session (the board's key reads the model), so it runs from a timer, whether or not Home is open. */
   async function dispatch(): Promise<void> {
-    const wanted = d.store.metaWithPrefix("get-started:").flatMap(([, v]) => { try { return [(JSON.parse(v) as Partial<Saved>).wanted].filter((x): x is string => Boolean(x)); } catch { return []; } });
-    if (!wanted.length || !(await d.accounts.modelReady()).ready) return;
+    const saved = d.store.metaWithPrefix("get-started:").flatMap(([, v]) => { try { return [JSON.parse(v) as Partial<Saved>]; } catch { return []; } });
+    const wanted = saved.map((s) => s.wanted).filter((x): x is string => Boolean(x));
+    const finished = saved.some((s) => s.dismissed);
+    if ((!wanted.length && !finished) || !(await d.accounts.modelReady()).ready) return;
+    // Onboarding finished: the routines that run once after setup (Aiden's first brief).
+    if (finished) await d.teammates.afterSetup();
     for (const ref of new Set(wanted)) {
       const row = await d.teammates.recommended(ref);
       if (row && row.ref === ref && row.onTeam && !row.connections.length && !d.teammates.startedOf(ref)) await d.teammates.runStart(row);

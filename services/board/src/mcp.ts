@@ -521,15 +521,15 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "set_up_teammate",
-      "After its module is on (change_settings `{kind: module, name: <id>, on: true}`, applied) and its setup flows are done or skipped: resume the teammate's routines and run its first look at the owner's data once (`trial: false` resumes only, when a connection was skipped). Safe to call again: it never runs the first look twice unless it failed. Returns what it resumed and ran; read the result later with the same call's `trial` state.",
+      "After its module is on (change_settings `{kind: module, name: <id>, on: true}`, applied) and its setup flows are done or skipped: run the teammate's first look at the owner's data once (`trial: false` skips it, when a connection was skipped). Its routines already run as their module declares, each once the connections it needs are ready. Safe to call again: it never runs the first look twice unless it failed. Returns what it ran; read the result later with the same call's `trial` state.",
       { teammate_ref: z.string().regex(new RegExp(`^${TEAMMATE_REF}$`)).describe("From `teammates`"), trial: z.boolean().default(true) },
-      { resumed: z.array(z.string()), trials: z.array(z.string()), trial: z.object({ state: z.string(), found: rows }) },
+      { trials: z.array(z.string()), trial: z.object({ state: z.string(), found: rows }) },
       "write",
       async (a) => {
         const at = `/api/teammates/${encodeURIComponent(a.teammate_ref)}`;
-        const r = (await d.accountRoute("POST", `${at}/start`, { trial: a.trial }, req)) as { resumed: string[]; trials: string[] };
+        const r = (await d.accountRoute("POST", `${at}/start`, { trial: a.trial }, req)) as { trials: string[] };
         const trial = (await d.accountRoute("GET", `${at}/trial`, undefined, req)) as { state: string; found: unknown[] };
-        return out(`Resumed ${r.resumed.length}, ran ${r.trials.length}; first look ${trial.state}.`, { ...r, trial });
+        return out(`Ran ${r.trials.length}; first look ${trial.state}.`, { ...r, trial });
       },
     );
 

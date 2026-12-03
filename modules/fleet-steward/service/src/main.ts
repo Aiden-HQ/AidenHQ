@@ -9,7 +9,7 @@ import { kernelClient } from "@aidenhq/sdk/kernel-client";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { alertIncidents, firing, parseAlerts, receiveAlerts } from "./alerts.ts";
 import { coachReads } from "./coach.ts";
-import { checks, detectorState, gateActivity, ownerRecheck, QUIET_MS, snoozeFollowup, staleFollowups, stewardOn, tick, type Kv } from "./detector.ts";
+import { checks, detectorState, gateActivity, ownerRecheck, QUIET_MS, snoozeFollowup, staleFollowups, tick, type Kv } from "./detector.ts";
 import { createMcp, fleetTools } from "./mcp.ts";
 import { ownerDay, ownerZone } from "@aidenhq/sdk/owner-day";
 import { isModule } from "./module-caller.ts";
@@ -51,11 +51,9 @@ const ownerNotice = async (text: string) => void (await kernel.call("POST", "/v1
 /**
  * Every other fleet notice (a component down, a critical alert, a jammed gate) is a check task for the Steward itself, which
  * owns it to its live resolution: fixed text from code, one per notice and day. The owner and the chief of staff hear nothing
- * of them. Under quiet start, until the owner turns the Steward on, nothing is filed: the call fails, so the notice is tried
- * again once it is on.
+ * of them.
  */
 const toSteward = async (text: string, key = hashOf(text), at = new Date()) => {
-  if (!(await stewardOn(kernel, env.FLEET_STEWARD_QUIET_START))) throw new Error("quiet start: the Steward is off");
   await kernel.call("POST", "/v1/tasks", {
     title: `Fleet Ops: check: ${text.split(/\.\s/)[0]!.slice(0, 100)}`,
     description: `${text}\n\nFollow your fleet-check skill: own it until it is resolved live and its cause is fixed at the source. Close this task with one line.`,
@@ -87,7 +85,7 @@ const run = async () => {
       const ok = await fileCheck(b).then(() => true, (e) => (log("check task not filed", { err: String(e.message ?? e) }), false));
       log("fleet check", { ok, incidents: b.incidents.map((i) => i.key), recovered: b.recovered.map((r) => r.key) });
       return ok;
-    }, ownerNotice, new Date(), QUIET_MS, await stewardOn(kernel, env.FLEET_STEWARD_QUIET_START).catch(() => false), gateActivity({ kernel }), (keys) => fileJam(keys));
+    }, ownerNotice, new Date(), QUIET_MS, gateActivity({ kernel }), (keys) => fileJam(keys));
   } catch (err) {
     log("detector failed", { err: String(err) });
   } finally {

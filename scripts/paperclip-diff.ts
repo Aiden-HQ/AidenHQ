@@ -17,15 +17,15 @@ export function agentDrift(body: Obj, row: Obj) {
   return Object.keys(want).filter((k) => (k === "adapterConfig" ? Object.entries<unknown>(want.adapterConfig).some(([c, v]) => canon(row.adapterConfig?.[c]) !== canon(v)) : canon(row[k]) !== canon(want[k])));
 }
 
-/** Differing routine fields and triggers: a configured schedule missing, disabled or off in cron/timezone, or any enabled trigger the compiled form no longer names (schedule by label, the one webhook by `webhookLabel`). Variables compare only the fields setup writes. */
-export function routineDrift(body: Obj, row: Obj, schedules: Obj[], webhookLabel?: string) {
+/** Differing routine fields and triggers: a configured schedule missing, disabled (unless `gated`: the kernel switches a routine with `needs`, kernel/src/routine-needs.ts) or off in cron/timezone, or any enabled trigger the compiled form no longer names (schedule by label, the one webhook by `webhookLabel`). Variables compare only the fields setup writes. */
+export function routineDrift(body: Obj, row: Obj, schedules: Obj[], webhookLabel?: string, gated = false) {
   const pick = (v: Obj) => ({ name: v.name, type: v.type, required: v.required, defaultValue: v.defaultValue });
   const fields = Object.keys(body).filter((k) => (k === "variables" ? canon((row.variables ?? []).map(pick)) !== canon(body.variables.map(pick)) : canon(row[k]) !== canon(body[k])));
   const triggers: string[] = [];
   const all: Obj[] = row.triggers ?? [];
   for (const s of schedules) {
     const t = all.find((t) => t.kind === "schedule" && t.label === s.label);
-    if (!t || !t.enabled || t.cronExpression !== s.cron || (s.timezone ?? t.timezone) !== t.timezone) triggers.push(`schedule "${s.label}"`);
+    if (!t || (!t.enabled && !gated) || t.cronExpression !== s.cron || (s.timezone ?? t.timezone) !== t.timezone) triggers.push(`schedule "${s.label}"`);
   }
   for (const t of obsoleteTriggers(all, schedules, webhookLabel)) triggers.push(`${t.kind} "${t.label}" (no longer configured)`);
   return { fields, triggers };
@@ -41,7 +41,8 @@ const MARKER = /(?:^|\n)<!-- aidenhq:routine:([a-z0-9][a-z0-9_-]*) -->$/;
 export const markedKey = (row: Obj) => MARKER.exec(String(row.description ?? ""))?.[1];
 export const markedDescription = (description: unknown, key: string) => [String(description ?? "").trimEnd(), routineMarker(key)].filter(Boolean).join("\n\n");
 
-export interface RoutinePlan { key: string; title: string; body: Obj; status: string; schedules: Obj[]; webhook?: { label: string; secret: boolean } }
+/** `gated`: the routine has `needs`, so the kernel alone turns its schedules on and off; setup creates them off. */
+export interface RoutinePlan { key: string; title: string; body: Obj; status: string; schedules: Obj[]; gated: boolean; webhook?: { label: string; secret: boolean } }
 
 /** A compiled routine (config/paperclip.yaml `routines.<key>`) run as agent `agentId`. `hasSecret(name)`: whether this host holds a webhook trigger's secret, else it is rotated; secret names are compiled per module and routine (webhookSecrets), so no routine can take another's. */
 export function routinePlan(key: string, r: Obj, agentId: string, hasSecret: (name: string) => boolean): RoutinePlan {
@@ -67,7 +68,7 @@ export function routinePlan(key: string, r: Obj, agentId: string, hasSecret: (na
     env: null,
   };
   // Its status at create, which compile sets from the module that defines it; Paperclip owns pause and resume after that.
-  return { key, title: r.title, body, status: r.status ?? "active", schedules: r.schedules ?? [], ...(webhook ? { webhook } : {}) };
+  return { key, title: r.title, body, status: r.status ?? "active", schedules: r.schedules ?? [], gated: Boolean(r.needs?.length), ...(webhook ? { webhook } : {}) };
 }
 
 /** Brings managed routines to the compiled ones by identity (`keys`, else the marker, else once an unmarked older-setup routine); status is written only on create/unarchive, fields and triggers every pass; no-longer-compiled managed routines are archived; unmarked board routines are never touched. `onKeys` gets the live id → key map as it grows; `onWebhook` the secret material of a made or rotated webhook trigger. */
@@ -99,7 +100,7 @@ export async function syncRoutines({ api, companyId, plans, keys, step, onKeys, 
   for (const plan of plans) {
     const row = rows.find((r) => r.id === idOf[plan.key]);
     const restore = row?.status === "archived";
-    const d = row ? routineDrift(plan.body, row, plan.schedules, plan.webhook?.label) : { fields: [], triggers: [] };
+    const d = row ? routineDrift(plan.body, row, plan.schedules, plan.webhook?.label, plan.gated) : { fields: [], triggers: [] };
     const hook = row && plan.webhook && webhookOf(row, plan.webhook.label);
     if (row && plan.webhook && (!hook || !hook.enabled || !plan.webhook.secret)) d.triggers.push(`webhook "${plan.webhook.label}"`);
     if (!row || restore || d.fields.length || d.triggers.length) {
@@ -120,9 +121,9 @@ export async function syncRoutines({ api, companyId, plans, keys, step, onKeys, 
     for (const s of plan.schedules) {
       const existing = triggers.find((t: Obj) => t.kind === "schedule" && t.label === s.label);
       if (existing) {
-        if (!existing.enabled || existing.cronExpression !== s.cron || (s.timezone ?? existing.timezone) !== existing.timezone) await api("PATCH", `/api/routine-triggers/${existing.id}`, { cronExpression: s.cron, timezone: s.timezone, enabled: true });
+        if ((!existing.enabled && !plan.gated) || existing.cronExpression !== s.cron || (s.timezone ?? existing.timezone) !== existing.timezone) await api("PATCH", `/api/routine-triggers/${existing.id}`, { cronExpression: s.cron, timezone: s.timezone, ...(plan.gated ? {} : { enabled: true }) });
       } else {
-        await api("POST", `/api/routines/${row.id}/triggers`, { kind: "schedule", label: s.label, cronExpression: s.cron, timezone: s.timezone });
+        await api("POST", `/api/routines/${row.id}/triggers`, { kind: "schedule", label: s.label, cronExpression: s.cron, timezone: s.timezone, ...(plan.gated ? { enabled: false } : {}) });
         step(`Added schedule "${s.label}" (${s.cron} ${s.timezone}) to ${plan.title}`);
       }
     }
@@ -150,6 +151,36 @@ export async function syncRoutines({ api, companyId, plans, keys, step, onKeys, 
     step(`Archived routine ${r.title}: no longer configured`);
   }
   return live;
+}
+
+/**
+ * One time, on an install that ran with the removed `quiet_start: on`: resumes each routine it created paused that nobody
+ * resumed since: compiled active now, scheduled or event-driven, paused, and every revision Paperclip keeps of it (fewer than
+ * its cap of 100) paused. Anything else stays as it is: a routine the owner or an agent paused was active in some revision.
+ * A routine with `needs` has its schedules switched off first (the kernel turns them on once what it needs is ready); any other
+ * has its schedules updated first (Paperclip moves each to its next tick from now), so it starts at its next tick instead of catching up every tick it missed. True once every
+ * routine was settled (the caller then records that it ran); a failure leaves it to the next apply.
+ */
+export async function resumeQuietStart({ api, plans, live, quiet, step }: { api: Api; plans: RoutinePlan[]; live: Record<string, string>; quiet: (key: string) => boolean; step: Step }): Promise<boolean> {
+  let settled = true;
+  for (const [id, key] of Object.entries(live)) {
+    const plan = plans.find((p) => p.key === key);
+    if (!plan || plan.status !== "active" || !quiet(key)) continue;
+    try {
+      const row = (await api("GET", `/api/routines/${id}`)).json as Obj;
+      if (row.status !== "paused") continue;
+      const revisions = (await api("GET", `/api/routines/${id}/revisions`)).json as Obj[];
+      if (!Array.isArray(revisions) || !revisions.length || revisions.length >= 100 || revisions.some((r) => r.snapshot?.routine?.status !== "paused")) continue;
+      for (const t of (row.triggers ?? []).filter((t: Obj) => t.kind === "schedule" && t.enabled && t.id))
+        await api("PATCH", `/api/routine-triggers/${t.id}`, { enabled: !plan.gated }); // any update moves its next run to the next tick from now
+      await api("PATCH", `/api/routines/${id}`, { status: "active" });
+      step(`Resumed routine ${plan.title}: quiet start paused it and nobody changed it since`);
+    } catch (e) {
+      settled = false;
+      step(`Routine ${plan.title} not resumed yet (${(e as Error).message}); the next apply tries again`);
+    }
+  }
+  return settled;
 }
 
 export interface AgentPlan { key: string; name: string; agent?: Row; body: Obj; instructions: string }

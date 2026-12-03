@@ -32,4 +32,4 @@ The `primer` connection (22 read tools, 13 of them `named`; 17 writes; 2 destruc
 
 In the default bundle and required by `agent-builder` (the Agent Architect's design reviews are Primer documents).
 Self-hosted and connected with no setup: every install builds Primer from source (the commit `server/Dockerfile` pins) and
-runs its Postgres. The `primer-digest` routine (every morning, 08:00) starts paused under quiet start.
+runs its Postgres. Intake's `primer-digest` routine (every morning, 08:00) runs once Primer is connected.

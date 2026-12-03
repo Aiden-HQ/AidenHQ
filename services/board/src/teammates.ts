@@ -43,7 +43,7 @@ export function teammateFor(key: string, keys: Map<string, Teammate>): string {
 }
 
 // ---------------------------------------------------------------------------------------------------------------- hiring
-// The hiring list and a teammate's setup (its routines resumed, its module's trial run once). Read from the compiled catalog
+// The hiring list and a teammate's setup (its third-party routines resumed, its module's trial run once). Read from the compiled catalog
 // (config/modules.json `teammates`, browse rows included) and config; a selection is always a `ref`, `<id>:<key>`.
 
 /** A teammate's face as the roster draws it: a shipped file, a kit spec, or null (features hashed from the key). */
@@ -78,7 +78,7 @@ export type TeammatesDeps = {
   sources: () => { compiled: Compiled | null; catalog: HireCatalogRow[]; grants: HireGrants };
   /** The setup flows' done states (setup-flows.ts `states`). */
   flowStates: () => Promise<{ module: string; done: boolean }[]>;
-  /** Whether a model is connected for this admin: a teammate's routines resume (its schedules start) only once one is. Unset: always. */
+  /** Whether a model is connected for this admin: a teammate's first look runs only once one is. Unset: always. */
   modelReady?: (who: AccountSession) => Promise<boolean>;
   now?: () => number;
 };
@@ -147,8 +147,8 @@ export function createTeammates(d: TeammatesDeps) {
     if (!row) throw new AccountError(404, "no such teammate");
     return row;
   };
-  /** D9 and D8: the routines a teammate's setup resumes (scheduled or event ones of it, or of a hidden agent of its module or one
-   * it requires) and the trial routines of those modules, by compiled key. */
+  /** D9 and D8: the third-party routines a teammate's setup resumes (compile creates them paused: scheduled or event ones of it,
+   * or of a hidden agent of its module or one it requires) and the trial routines of those modules, by compiled key. */
   const plan = (row: HireRow) => {
     const { compiled, catalog } = d.sources();
     const m = catalog.find((x) => x.name === row.module && moduleId(x) === row.id)!;
@@ -156,7 +156,7 @@ export function createTeammates(d: TeammatesDeps) {
     const hidden = new Set(closure.flatMap((x) => (x.agents ?? []).filter((k) => compiled?.agents?.[k] && !(compiled.agents[k] as { teammate?: unknown }).teammate)));
     const all = Object.entries(compiled?.routines ?? {});
     return {
-      resume: all.filter(([, r]) => (r.agent === row.key || hidden.has(r.agent ?? "")) && (r.schedules?.length || r.event != null)).map(([k]) => k),
+      resume: all.filter(([, r]) => r.tier !== "official" && r.status === "paused" && (r.agent === row.key || hidden.has(r.agent ?? "")) && (r.schedules?.length || r.event != null)).map(([k]) => k),
       trials: all.filter(([k, r]) => r.trial === true && closure.some((x) => x.routines?.includes(k))).map(([k, r]) => ({ key: k, agent: r.agent ?? "" })),
     };
   };
@@ -176,21 +176,19 @@ export function createTeammates(d: TeammatesDeps) {
 
   const owner = (who: AccountSession) => { if (!who.account.owner) throw new AccountError(403, "only the owner sets up a teammate"); };
 
-  /** Resume the teammate's routines and run its trial once (idempotent). The route and Get started's queued start both run it. */
+  /** Resume the teammate's third-party routines and run its trial once (idempotent). The route and Get started's queued start both run it. */
   async function runStart(row: HireRow, trial?: boolean) {
     const p = plan(row);
     // The module can read as on while apply is still creating its routines in Paperclip: not started until they all exist.
     if ([...p.resume, ...p.trials.map((t) => t.key)].some((k) => !liveId(k))) throw new AccountError(409, `${row.name} is still being set up: try again in a moment.`);
-    const resumed: string[] = [];
     for (const key of p.resume) {
-      const id = liveId(key);
-      const r = id ? await d.pc.routine(id) : undefined;
-      if (r?.status === "paused") { await setRoutinePaused(d.pc, r, false); resumed.push(key); }
+      const r = await d.pc.routine(liveId(key)!);
+      if (r?.status === "paused") await setRoutinePaused(d.pc, r, false);
     }
     // Started once everything below ran: a trial launch that fails leaves it open, so the start can be retried.
     const started = <T,>(r: T): T => (d.store.setMeta(`${STARTED}${row.ref}`, new Date(now()).toISOString()), r);
     const runnable = p.trials.filter((t) => liveId(t.key));
-    if (trial === false || !runnable.length) return started({ resumed, trials: [] });
+    if (trial === false || !runnable.length) return started({ trials: [] });
     // One trial per teammate: the reservation is set once (of two calls only one wins); a rerun only when it failed.
     const mkey = `trial:${row.ref}`;
     let t: Trial = { at: new Date(now()).toISOString(), attempt: 1, runs: {} };
@@ -199,7 +197,7 @@ export function createTeammates(d: TeammatesDeps) {
       if ((await stateOf(was, runnable.length)) !== "failed") {
         // A reservation whose launch never recorded its runs is still pending (or being retried): not started yet.
         const launched = Object.keys(was.runs).length >= runnable.length;
-        return launched ? started({ resumed, trials: [] }) : { resumed, trials: [] };
+        return launched ? started({ trials: [] }) : { trials: [] };
       }
       // Only routines whose run failed (or never recorded one) go again: a run that succeeded or still runs is kept, so the
       // owner's data is never read twice. A failed run means a new attempt (a new idempotency key); with none, the same
@@ -219,7 +217,7 @@ export function createTeammates(d: TeammatesDeps) {
       trials.push(r.key);
     }
     // Done only once every expected trial has its task: a run answered without one is launched again.
-    return runnable.every((r) => t.runs[r.key]) ? started({ resumed, trials }) : { resumed, trials };
+    return runnable.every((r) => t.runs[r.key]) ? started({ trials }) : { trials };
   }
 
   const routes: SetupRoute[] = [
@@ -229,7 +227,7 @@ export function createTeammates(d: TeammatesDeps) {
       handle: async () => { const list = await rows(); return { rows: list.map(({ first: _f, ...r }: HireRow & { first?: number }) => r), first: firstOf(list), builder: builder() }; },
     },
     {
-      // Set up a teammate whose module is on: its routines resumed (only paused ones), then its trial run once per reservation.
+      // Set up a teammate whose module is on: its third-party routines resumed (only paused ones), then its trial run once per reservation.
       method: "POST",
       path: /^\/api\/teammates\/([^/]{1,400})\/start$/,
       handle: async (m, body, who) => {
@@ -237,7 +235,7 @@ export function createTeammates(d: TeammatesDeps) {
         const row = await resolve(m[1]!);
         const { trial } = z.object({ trial: z.boolean().optional() }).strict().parse(body ?? {});
         if (!row.onTeam) throw new AccountError(409, `${row.name} isn't on the team yet: turn on ${row.id} first`);
-        // Its schedules and first look are model-backed: they stay paused until a model is connected.
+        // Its first look is model-backed: it waits until a model is connected.
         if (d.modelReady && !(await d.modelReady(who))) { d.store.setMeta(`${PENDING}${row.ref}`, new Date(now()).toISOString()); throw new AccountError(409, MODEL_FIRST_TEXT); }
         return runStart(row, trial);
       },
@@ -273,7 +271,7 @@ export function createTeammates(d: TeammatesDeps) {
     const row = chosen ?? ranked[0] ?? list.filter((r) => !r.onTeam).sort((a, b) => a.job.localeCompare(b.job))[0];
     return row ? (({ first: _f, ...r }) => r)(row) : null;
   }
-  /** Whether the teammate's start ran to the end (routines resumed, its trial launched or none to run): Get started's item is done then;
+  /** Whether the teammate's start ran to the end (its trial launched or none to run): Get started's item is done then;
    * a launch that failed leaves it open, with the start to retry. */
   const startedOf = (ref: string) => Boolean(d.store.meta(`${STARTED}${ref}`));
   /** Where the teammate's first look stands: none until its start ran, then its trial's state. */
@@ -283,5 +281,23 @@ export function createTeammates(d: TeammatesDeps) {
     return t && runnable.length ? stateOf(t, runnable.length) : "none";
   }
 
-  return { routes, rows, recommended, startedOf, lookOf, runStart };
+  /** Each routine with `after_setup: true` (module.yaml) run once, now that the owner finished onboarding: Aiden's first brief
+   * the same day, not the next weekday morning. Only a routine that never ran (an install from before this finished long ago
+   * gets no extra run), and not one the owner paused. A run Paperclip confirms failed is asked again under the next attempt's
+   * key on the next finish (the same key would answer the failed run again). */
+  async function afterSetup(): Promise<void> {
+    for (const [key, r] of Object.entries(d.sources().compiled?.routines ?? {})) {
+      const id = r.after_setup === true ? liveId(key) : undefined;
+      if (!id || d.store.meta(`after-setup:${key}`)) continue;
+      const live = await d.pc.request<{ status?: string; lastTriggeredAt?: string | null }>("GET", `/api/routines/${encodeURIComponent(id)}`);
+      const n = Number(d.store.meta(`after-setup-attempts:${key}`) ?? 0);
+      // Paperclip stamps lastTriggeredAt on a failed run too: after a failed attempt of ours, it no longer means "it ran".
+      const run = (live?.lastTriggeredAt && !n) || live?.status !== "active" ? undefined : await d.pc.request<{ status?: string; linkedIssueId?: string }>("POST", `/api/routines/${encodeURIComponent(id)}/run`, { source: "manual", idempotencyKey: `aidenhq-after-setup:${key}${n ? `#${n + 1}` : ""}` });
+      if (!run) d.store.setMeta(`after-setup:${key}`, "skipped");
+      else if (run.linkedIssueId) d.store.setMeta(`after-setup:${key}`, run.linkedIssueId);
+      else if (run.status === "failed") d.store.setMeta(`after-setup-attempts:${key}`, String(n + 1));
+    }
+  }
+
+  return { routes, rows, recommended, startedOf, lookOf, runStart, afterSetup };
 }

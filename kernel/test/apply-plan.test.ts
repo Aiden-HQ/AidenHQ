@@ -131,7 +131,7 @@ test("new module authority, loosened autonomy or raised spend is the AI reviewer
   const tierOf = async (o) => { const r = await kernel(o).writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" }); return [r.tier, r.merit, r.state]; };
   // Settings move without the pin (a pin move lands alone).
   const settings = (b, h) => ({ base: `${yaml(OLD)}settings: ${b}\n`, head: `${yaml(OLD)}settings: ${h}\n` });
-  for (const o of [{ modules: NEW_AUTHORITY }, { modules: role(true) }, { modules: role(false) }, { texts: settings("{ autonomy: tier0 }", "{ autonomy: full }") }, { texts: settings("{ spend_day_usd: 10 }", "{ spend_day_usd: 20 }") }, { texts: settings("{ quiet_start: on }", "{ quiet_start: off }") }]) {
+  for (const o of [{ modules: NEW_AUTHORITY }, { modules: role(true) }, { modules: role(false) }, { texts: settings("{ autonomy: tier0 }", "{ autonomy: full }") }, { texts: settings("{ spend_day_usd: 10 }", "{ spend_day_usd: 20 }") }]) {
     const [tier, , state] = await tierOf(o);
     assert.deepEqual([tier, state], [1, "review"], JSON.stringify(o).slice(0, 80));
   }
