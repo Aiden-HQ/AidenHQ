@@ -120,7 +120,7 @@ function ConnectionTile({ r, v, can, shipped, agents, connect: asked, onAsked, o
   // (a setup flow) says Set up.
   const connect = v.action ? (
     r.signIn ? (
-      <ConnectButton c={c} variant={v.status === "error" ? undefined : "primary"} size="sm" word={v.action.label} />
+      <ConnectButton c={c} variant={v.status === "connected" || v.status === "error" ? undefined : "primary"} size="sm" word={v.action.label} />
     ) : r.google ? (
       <GoogleButton account={new URL(v.action.href, location.href).searchParams.get("account") ?? undefined} variant={v.status === "signed_out" ? "primary" : undefined} size="sm" word={v.action.label} />
     ) : (

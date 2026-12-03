@@ -74,10 +74,10 @@ function ModuleBody({ name, tab, go, onSignIn, can }: { name: string; tab: Modul
   return <Loaded d={d} ids={ids} tab={tab} go={go} onSignIn={onSignIn} setup={!!live && needsSetup.has(live)} pairing={!!live && needsPairing.has(live)} connect={live ? needsConnect.get(live) : undefined} can={can} advisory={advisory} />;
 }
 
-function Loaded({ d, ids, tab, onSignIn, setup, pairing, connect, can, advisory }: { d: ModuleDetail; ids: Map<string, string>; tab: ModuleTab; go: (hash: string) => void; onSignIn: () => void; setup: boolean; pairing: boolean; connect?: { c: Connectable; word: string }; can: Can; advisory?: Advisory }) {
+function Loaded({ d, ids, tab, onSignIn, setup, pairing, connect, can, advisory }: { d: ModuleDetail; ids: Map<string, string>; tab: ModuleTab; go: (hash: string) => void; onSignIn: () => void; setup: boolean; pairing: boolean; connect?: { c: Connectable; word: string; connected?: true }; can: Can; advisory?: Advisory }) {
   const m = d.module;
   const t = useModuleToggle(m);
-  const s = moduleState(m, { filed: t.filed, setup, pairing, connect: Boolean(connect), advisory });
+  const s = moduleState(m, { filed: t.filed, setup, pairing, connect: Boolean(connect && !connect.connected), advisory });
   const locked = lockedWhy(m);
   return (
     <main className={`mods ${hueClass(m.name)}`}>
@@ -98,7 +98,8 @@ function Loaded({ d, ids, tab, onSignIn, setup, pairing, connect, can, advisory 
         actions={
           <>
             {!m.browse && <SetupButton module={m.name} primary={setup} word={s.action} />}
-            {connect && !setup && <ConnectButton c={connect.c} word={connect.word} variant="primary" />}
+            {/* A connected sign-in's Reconnect is ordinary; one still owing a Connect is the primary action. */}
+            {connect && !setup && <ConnectButton c={connect.c} word={connect.word} variant={connect.connected ? undefined : "primary"} size="sm" />}
             {m.state === "off" && !t.busy && <a className="btn primary" href={`#/fleet/library?entry=${encodeURIComponent(m.id)}`}>Turn on</a>}
             {m.state !== "off" && t.switchEl && (
               <span className="mod-switch">

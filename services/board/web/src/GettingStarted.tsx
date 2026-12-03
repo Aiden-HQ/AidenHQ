@@ -174,10 +174,11 @@ function TeammateItem({ t, modelReady, reload, act, onSignIn, run }: { t: Team; 
             <ul className="gs-needs" aria-label={`What ${row.name} reads`}>
               {flows.map((m) => {
                 const c = needed.get(m);
+                // This list is what the teammate reads: only a sign-in still owed; a connected one is not a setup step here.
                 return (
                   <li key={m}>
                     <span>{moduleTitle(m)}</span>
-                    {c ? <ConnectButton c={c.c} size="sm" word={c.word} /> : <LinkButton size="sm" href={`#/setup/${m}`}>Set up</LinkButton>}
+                    {c && !c.connected ? <ConnectButton c={c.c} size="sm" word={c.word} /> : <LinkButton size="sm" href={`#/setup/${m}`}>Set up</LinkButton>}
                   </li>
                 );
               })}
