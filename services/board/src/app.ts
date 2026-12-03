@@ -68,11 +68,11 @@ import { accountSession, type BoardSession, type SessionOf } from "./session.js"
 import { createTerminals, isSessionPath, loggedPath, sessionAgent, SessionError, type SessionsKernel } from "./sessions.js";
 import { laneAgents, laneMessages, laneSend, type LaneOptions } from "./lane.js";
 import { createTeammates, type HireCatalogRow, type HireGrants, grantsKeyOf, isTeammate, teammateFor, teammateKeys } from "./teammates.js";
-import { aboutTask, buildHome, nextEight, type HomeDeps } from "./home.js";
+import { aboutTask, buildHome, eightOn, type HomeDeps } from "./home.js";
 import { NOTICE_MARKER, askedQuestions, boundQuestions, chatAgent, chatAgentMarker, conversation, foldOutcomeLines, lastWord, pickAgent, replyQuestions, type Message, type Question } from "./chats.js";
 import { isActive, issuesOf, needsOwner, noStates, shown, statesOf, waitsForAnswer, type ShownState, type TaskStates } from "./task-state.js";
 import type { StateRow } from "@aidenhq/sdk/task-state-types";
-import { addDays, nextWorkday, type Weekday } from "./dates.js";
+import { DATE, addDays, nextWorkday, type Weekday } from "./dates.js";
 import { BUCKETS, isBucket, localDate, type Store } from "./store.js";
 import { CreateViewSchema, UpdateViewSchema, ViewSpecSchema, type View } from "./views.js";
 import { AsideSchema, askGateway, asideMessages, lineageTotal, modelOf, stillSettled, type LineageRow } from "./lineage.js";
@@ -2510,18 +2510,22 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       },
     },
     {
-      // Not now: a needs row is hidden for this account until the next 08:00 in the board's timezone; `on: false` brings it back.
+      // Not now: a needs row is hidden from this account's Home until 08:00 on `date` in the board's timezone; `on: false` brings it back.
+      // Home's own hide never moves the task: its date and bucket stay as they are.
       method: "POST",
       path: /^\/api\/home\/snooze$/,
       handle: async (_m, body) => {
-        // `id`: a row's snooze key (an answer row's is its task and wait, home.ts).
-        const { id, on } = parse(z.object({ id: z.string().min(1).max(120), on: z.boolean() }).strict(), body);
-        const until = nextEight(Date.now(), opts.timezone);
-        if (on) store.snooze(viewer(), id, until);
+        // `id`: a row's snooze key (an answer row's is its task and wait, home.ts). `date`: the day it comes back, after today.
+        const { id, on, date } = parse(z.object({ id: z.string().min(1).max(120), on: z.boolean(), date: z.string().regex(DATE, "date must be YYYY-MM-DD").optional() }).strict(), body);
+        if (on && date === undefined) throw new HttpError(400, "date: the day it comes back (YYYY-MM-DD) is required");
+        const today = localDate(opts.timezone);
+        if (on && date! <= today) throw new HttpError(400, `${date} is not after today (${today})`);
+        const until = on ? eightOn(date!, opts.timezone) : undefined;
+        if (on) store.snooze(viewer(), id, until!);
         else store.unsnooze(viewer(), id);
         swr.forget("home:");
         store.events.emit("home");
-        return { until };
+        return until ? { until } : {};
       },
     },
     // Approvals: the cards, open ones first, then the newest decided ones with their outcome, and the newest Tier 0 runs (made

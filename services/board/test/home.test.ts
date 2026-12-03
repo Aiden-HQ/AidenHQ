@@ -9,6 +9,7 @@ import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createApp } from "../src/app.js";
 import { aboutTask } from "../src/home.js";
+import { addDays } from "../src/dates.js";
 import { mergedDescription } from "../src/merge.js";
 import { ViewError, type ViewHost } from "../src/module-views.js";
 import type { Issue, Paperclip } from "../src/paperclip.js";
@@ -146,13 +147,41 @@ describe("home", () => {
     expect((await call("GET", "/api/home")).since).toBeNull();
   });
 
-  it("a snoozed row is gone until the next 08:00, and Undo brings it back", async () => {
+  it("a snoozed row is gone until 08:00 on the day picked, and Undo brings it back", async () => {
     // An answer row is snoozed by its task and wait (a new question on the task is a new row).
-    const { until } = await call("POST", "/api/home/snooze", { id: `${asking.id}:${first.needs[2].waitSince}`, on: true });
-    expect(new Date(until).getUTCHours()).toBe(8);
+    const date = addDays(new Date().toISOString().slice(0, 10), 1);
+    const { until } = await call("POST", "/api/home/snooze", { id: `${asking.id}:${first.needs[2].waitSince}`, on: true, date });
+    expect(until).toBe(`${date}T08:00:00.000Z`);
     expect((await call("GET", "/api/home")).needs.map((n: { id: string }) => n.id)).toEqual(["k-b2", "k-a1", reply.id]);
     await call("POST", "/api/home/snooze", { id: `${asking.id}:${first.needs[2].waitSince}`, on: false });
     expect((await call("GET", "/api/home")).needs.map((n: { id: string }) => n.id)).toEqual(["k-b2", "k-a1", asking.id, reply.id]);
+  });
+  it("a date three days out hides the row until 08:00 that day, and a past or today's date is refused", async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const date = addDays(today, 3);
+    const until = `${date}T08:00:00.000Z`;
+    const key = reply.id;
+    expect(await call("POST", "/api/home/snooze", { id: key, on: true, date })).toEqual({ until });
+    // Home's Later only hides the row from Home: the task keeps the date and bucket it had (it never touches a scheduled move).
+    expect(store.schedules().has(reply.id)).toBe(false);
+    // Before 08:00 that day the row is still hidden; at 08:00 (and after) it is back.
+    expect(store.snoozed("owner", new Date(Date.parse(until) - 86_400_000).toISOString())).toContain(key);
+    expect(store.snoozed("owner", new Date(Date.parse(until) - 1).toISOString())).toContain(key);
+    expect(store.snoozed("owner", until)).not.toContain(key);
+    // A task the Tasks page parked keeps its own move while Home hides it too (a row of its own, so the parked row is left
+    // for the test below).
+    const other = asking.id;
+    const parked = addDays(today, 5);
+    await call("POST", `/api/issues/${asking.identifier}/schedule`, { date: parked, bucket: "today", park: "backlog" });
+    expect(store.schedules().get(other)).toMatchObject({ date: parked, bucket: "today" });
+    await call("POST", "/api/home/snooze", { id: other, on: true, date });
+    expect(store.schedules().get(other)).toMatchObject({ date: parked, bucket: "today" });
+    await call("POST", "/api/home/snooze", { id: other, on: false });
+    await call("POST", "/api/home/snooze", { id: key, on: false });
+    // A past day and today both fail; `on: true` without a date fails too.
+    await expect(call("POST", "/api/home/snooze", { id: key, on: true, date: addDays(today, -1) })).rejects.toThrow(/^400 /);
+    await expect(call("POST", "/api/home/snooze", { id: key, on: true, date: today })).rejects.toThrow(/^400 /);
+    await expect(call("POST", "/api/home/snooze", { id: key, on: true })).rejects.toThrow(/^400 /);
   });
   // Bug #2143: the task page's Snooze (api.schedule with `park`) parks the task in a scheduled move, which Home never reads, so a
   // snoozed task stays in Needs you. Home's own snooze (home_snoozes, the control) hides it.
@@ -160,7 +189,7 @@ describe("home", () => {
     const ids = async () => (await call("GET", "/api/home")).needs.map((n: { id: string }) => n.id);
     expect(await ids()).toContain(reply.id);
     // Control: Home's own snooze hides it.
-    await call("POST", "/api/home/snooze", { id: reply.id, on: true });
+    await call("POST", "/api/home/snooze", { id: reply.id, on: true, date: addDays(new Date().toISOString().slice(0, 10), 1) });
     expect(await ids()).not.toContain(reply.id);
     await call("POST", "/api/home/snooze", { id: reply.id, on: false });
     expect(await ids()).toContain(reply.id);
