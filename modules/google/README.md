@@ -49,6 +49,10 @@ the tool cannot see (an external person) is skipped, never an error; `attendees_
 to reconnect it once, and a write on it asks for that reconnect too. Turn on the Sheets and Slides APIs in the Cloud project as well
 (the setup flow's enable link now lists all six); an existing project needs that once.
 
+## Drive events
+
+Every connected account's Drive Changes feed is an event source too (`google_workspace`, kind `drive_file`, resource: the account's address), polled every minute from a saved page token per account and sent through the same outbox. One event per new or changed file (folders and trashed files excluded): `text` the file name, `url` its link, `author` the last editor, `data`: `file_id`, `account`, `mime_type`, `modified_time`; its id carries the revision, so each edit is its own event. An account's first poll, and a token Drive rejects, post nothing (the second records a gap); the kernel's reconcile replays the files modified since its `since`. A routine reads them with `drive_read_file`: the Meetings agent's `meeting-drive` routine, on `contains` "Transcript" or "Notes by Gemini". The `src_docs` warehouse sync keeps its own token on the primary account alone.
+
 ## Gmail events
 
 Every connected mailbox is an event source for the kernel's log (`google_workspace`, resource: the mailbox's address); there is no inbox

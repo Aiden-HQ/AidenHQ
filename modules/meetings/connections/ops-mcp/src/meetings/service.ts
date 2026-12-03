@@ -1089,15 +1089,6 @@ export class MeetingService {
     return { name, cursor: row?.cursor ?? null, updated_at: row?.updated_at ?? null };
   }
 
-  setCursor(name: string, cursor: string): { name: string; cursor: string; moved: boolean } {
-    const current = this.getCursor(name).cursor;
-    if (current && cursor <= current) return { name, cursor: current, moved: false };
-    this.db
-      .prepare("INSERT INTO sync_cursors (name, cursor, updated_at) VALUES (?, ?, ?) ON CONFLICT (name) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at")
-      .run(name, cursor, nowIso());
-    return { name, cursor, moved: true };
-  }
-
   /** Corrects a short text (e.g. a misspelled name) in AidenHQ-written content for one meeting: the canonical note and its Meeting Log entries; nothing else in the user's notes. */
   correctMeeting(input: { calendar_event_id: string; find: string; replace: string }): Record<string, unknown> {
     const { find, replace } = input;

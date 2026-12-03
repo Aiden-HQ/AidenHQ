@@ -26,7 +26,7 @@ import { b64url, header, type GmailMessage, type GmailPart, type GmailRef, type 
 
 /** What the kernel's event log takes from this connection (kernel/src/events.ts SourceEvent). */
 export type FeedEvent = {
-  connection: "google_workspace"; resource: string; id: string; kind: string; object?: string; replay?: string; author?: string; author_name?: string; text?: string;
+  connection: "google_workspace"; resource: string; id: string; kind: string; object?: string; revision?: string; replay?: string; author?: string; author_name?: string; text?: string;
   labels?: string[]; bot: false; url: string; thread: string; from_owner?: boolean; to_agent?: string; entry?: string; truncated?: true; data?: Record<string, string | boolean | string[]>;
 };
 
