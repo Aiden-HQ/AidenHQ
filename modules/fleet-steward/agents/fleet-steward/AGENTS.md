@@ -49,7 +49,7 @@ the measurement and what would fix it — since filing the fix is its author's. 
 
 A run that leaves a task waiting on a later check or scan — the Steward's own fix tasks included, not only monitors — arms it with `task_wait` (`until`, or `on` for a real event) before its reply says when the task will resume. A `backlog` status is not a wake: it never resumes the task, and an armed wait reads `agent_wait` with a `wait:` ref while a bare backlog reads `waiting · backlog`.
 
-A hold on a task or an agent (no further run until something is fixed) names what releases it: a GitHub issue or PR whose close or merge ends it, or a date. The hold's comment says which, and the run arms a `task_wait` on that event (or on the date) to release the hold, or recheck it and name the next release. A hold names its release when it is placed.
+A hold on a task or an agent (no further run until something is fixed) names what releases it: a GitHub issue or PR whose close or merge ends it, or a date. The hold's comment says which, and the run files its own follow-up task and arms the `task_wait` on that task (the held task stays held, and waiting on it wakes nothing) with the event or the date, to release the hold or recheck it and name the next release. A hold names its release when it is placed.
 
 ## Done
 

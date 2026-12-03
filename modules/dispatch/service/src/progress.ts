@@ -10,9 +10,9 @@ const READS = 20;
 const COMMAND = /^(?:Running|Bash|bash|shell)\b/;
 const EDIT = /^(?:Editing|Edit|Write|MultiEdit|NotebookEdit|edit|write|multiedit|patch|apply_patch)\b|\bapply_patch\b|\bsed\s+-i|\bgit\s+apply\b|\bperl\s+-pi|\btee\b|<<-?\s*['"]?\w+|(?<![\d&<>=-])>{1,2}\s*(?!&|\/dev\/null)[\w./~-]+/;
 const COMMIT = /\bgit\s+(?:-C\s+\S+\s+)?(?:commit|push)\b/;
-const RUN = /(?:^|[\s;&|(])(?:node|bun|bunx|npx|npm|pnpm|yarn|deno|python3?|pytest|vitest|jest|tsc|make|cargo|go\s+(?:test|build|vet|run))(?:\s|$)|(?:^|[;&|]\s*|\b(?:bash|sh)\s+)\.?\/?[\w./-]+\.sh\b/;
+const START = String.raw`(?:^(?:Running|Bash|bash|shell)\s+|[;&|(]\s*)(?:\w+=\S+\s+)*`; // a command's first word: after the step's verb or a shell separator
+const RUN = new RegExp(START + String.raw`(?:(?:node|bun|bunx|npx|npm|pnpm|yarn|deno|python3?|pytest|vitest|jest|tsc|make|cargo|go\s+(?:test|build|vet|run)|(?:bash|sh)\s+\S+\.sh|\.{0,2}\/[\w./-]+\.sh)(?:\s|$))`);
 const WAIT = /\bsleep\s+\d|--watch\b|\baidenhq[- ]wait\b/;
-const FILE = /[\w@./-]+\.(?:tsx?|mjs|cjs|jsx?|json|md|ya?ml|py|go|rs|sh|css|html)\b/;
 
 export interface Step { at: string; text: string }
 
@@ -52,7 +52,7 @@ export function progressTracker({ start = Date.now(), windowMs = WINDOW_MS }: { 
           last = t;
           waited = 0;
           reads.clear();
-        } else if (FILE.test(text)) reads.set(text, (reads.get(text) ?? 0) + 1);
+        } else reads.set(text, (reads.get(text) ?? 0) + 1);
       }
     },
     /** Why the job should stop, or undefined. */
