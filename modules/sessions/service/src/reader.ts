@@ -1,7 +1,7 @@
 // The cursor is committed once a page was handled, so a crash resends notices the kernel dedupes (one id per watch). A gap (rows
 // pruned past the cursor) or a repo's resync marks the armed watches for a live check; a check that can't be read is retried on later passes and never holds the cursor.
 import { KernelError } from "@aidenhq/sdk/kernel-client";
-import { closes, fire, noticeText, reconcile, send, type Kernel } from "./reconcile.ts";
+import { fire, noticeText, reconcile, send, type Kernel } from "./reconcile.ts";
 import type { Watch, Watches } from "./watches.ts";
 
 type Logged = { id: string; kind: string; resource: string; url?: string; data?: Record<string, unknown> };
@@ -12,7 +12,10 @@ type Log = (msg: string, f?: Record<string, unknown>) => void;
 export function matches(w: Watch, e: { kind: string; resource: string; data?: Record<string, unknown> }): boolean {
   // A close from before the watch was armed belongs to an earlier life of the PR (closed, then reopened): the live check at arm decided.
   // GitHub's own closing time is compared, not when the log took the event; a little slack covers the clocks' difference.
-  return Date.parse(String(e.data?.closed_at)) >= w.at - CLOCK_SLACK_MS && e.kind === w.kind && e.resource.toLowerCase() === w.resource && Number(e.data?.number) === w.match.number && closes(w, e.data?.merged === true);
+  // A `merged: true` watch ends on either kind of close (a close without merging is the end it must be told of); `false` only on
+  // an unmerged one; absent: either.
+  return Date.parse(String(e.data?.closed_at)) >= w.at - CLOCK_SLACK_MS && e.kind === w.kind && e.resource.toLowerCase() === w.resource && Number(e.data?.number) === w.match.number
+    && (w.match.merged !== false || e.data?.merged !== true);
 }
 
 export function createReader({ kernel, watches, log }: { kernel: Kernel; watches: Watches; log: Log }) {

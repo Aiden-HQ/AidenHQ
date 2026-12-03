@@ -1654,9 +1654,13 @@ export function createEngine(d: EngineDeps) {
       if (all_ || !was || !was.open || was.head !== p.head || was.base !== p.base || !!was.draft !== p.draft || was.cls !== JSON.stringify(inputsOf(p, cfg))) await observe(cfg, p);
     }
     const listed = new Set(open.map((p) => p.number));
+    // A PR the live snapshot lists as open is open now, whatever close event the feed carried before (a close and reopen between
+    // polls): its cached close is history, not the PR's outcome. Dropping it here keeps a later disappearance from being read at
+    // that stale unmerged close instead of the merge that followed.
+    for (const n of listed) closes.delete(`${cfg.repo}#${n}`);
     for (const gone of all<{ number: number }>("SELECT number FROM prs WHERE repo = ? AND open = 1", cfg.repo)) {
       if (listed.has(gone.number)) continue;
-      const merged = closes.get(`${cfg.repo}#${gone.number}`);
+      const merged = closes.get(`${cfg.repo}#${gone.number}`)?.merged;
       if (merged !== undefined) closePr(cfg.repo, gone.number, merged);
       else await prEvent(cfg, gone.number).catch((e) => { if (!permanent(e)) throw e; closePr(cfg.repo, gone.number, undefined); });
       closes.delete(`${cfg.repo}#${gone.number}`);
@@ -1683,7 +1687,16 @@ export function createEngine(d: EngineDeps) {
       else if (e.kind === "pull_request_review_comment.created") threads.set(`${cfg.repo}#${n}`, { cfg, n });
       else if (e.kind.startsWith("pull_request.")) {
         hot.set(cfg.repo, now() + HOT_MS);
-        if (e.kind === "pull_request.closed" && typeof e.data?.merged === "boolean") closes.set(`${cfg.repo}#${n}`, e.data.merged);
+        // Each close occurrence keeps its own time: a close and a later merge in one pass are two events in either arrival order, and
+        // the newest occurrence's outcome is the PR's. An older close never replaces a merge learnt with it.
+        if (e.kind === "pull_request.closed" && typeof e.data?.merged === "boolean") {
+          const at = typeof e.data?.closed_at === "string" ? e.data.closed_at : undefined;
+          const key = `${cfg.repo}#${n}`, before = closes.get(key);
+          // The newest occurrence is the PR's outcome; one with no time never replaces one that has it. A merge beats an unmerged
+          // close recorded at the same second (GitHub's resolution).
+          const newer = !before || !before.at || (at !== undefined && (at > before.at || (at === before.at && e.data.merged)));
+          if (newer) closes.set(key, { merged: e.data.merged, at: at ?? before?.at });
+        }
       }
       // A clipped comment (over 2,000 characters) is never a command: the rest can't be checked.
       else if (e.kind === "issue_comment.created" && e.data?.pr === true && !e.truncated)
@@ -1738,8 +1751,9 @@ export function createEngine(d: EngineDeps) {
   const boot = new Set<string>(), claimsDue = new Set<string>();
   /** Repos reconciled every tick until the time given (a feed event named them, or a caller asked about a head the rows don't have yet). */
   const hot = new Map<string, number>();
-  /** Close events' merged flag by PR, used when the snapshot drops the PR (else it is read once). */
-  const closes = new Map<string, boolean>();
+  /** Close events' merged flag by PR, used when the snapshot drops the PR (else it is read once). Keyed with the close's own time
+   *  (to the second, GitHub's), so a close and a merge learnt in one pass are two occurrences rather than one overwriting the other. */
+  const closes = new Map<string, { merged: boolean; at?: string }>();
   /** The last classification that failed per PR, by its inputs: the same inputs are tried again after AGAIN_MS. */
   const tried = new Map<string, { key: string; at: number }>();
   /** Last full reconcile of every repo. */

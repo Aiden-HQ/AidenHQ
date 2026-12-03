@@ -388,3 +388,118 @@ test("a state from before the creation scans is no baseline: its cursors go, and
   const saved = JSON.parse(readFileSync(join(r.dir, "feed.json"), "utf8")).repos[R];
   assert.deepEqual([saved.cursors, saved.cursorTags, saved.top], [undefined, undefined, undefined]);
 });
+
+test("a PR closed, reopened and closed again between two polls: both closes are announced, the opening once", async () => {
+  const r = rig();
+  await r.feed.pass(R); // baseline: PR 1 open
+  await r.feed.watch();
+  // The first close is seen (the PR leaves the open list; one close event), so the feed records the number as closed.
+  r.sent.length = 0;
+  r.tick(30_000);
+  r.world.prs = [];
+  r.world.closed[1] = { ...pr(1, A), state: "closed", closed_at: "2026-11-24T12:00:30Z" };
+  // GitHub stamps the event a second after the PR's own close time: one close, not two.
+  r.world.events = [{ id: 1, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:00:31Z" }];
+  await r.feed.pass(R);
+  await r.feed.send();
+  assert.equal(r.sent.filter((e) => e.kind === "pull_request.closed").length, 1, "the first close is announced, once, though the event is a second later");
+
+  // Reopened and closed again on the same head between polls: the open snapshot never sees it open, so only the events loop can
+  // tell the second close. It must not be skipped because the number was closed before, and the second close's own time (minutes
+  // after the first) is not that first occurrence's tolerance match.
+  r.sent.length = 0;
+  r.tick(30_000);
+  r.world.closed[1] = { ...pr(1, A), state: "closed", closed_at: "2026-11-24T12:05:00Z" };
+  r.world.events = [
+    { id: 3, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:05:00Z" },
+    { id: 2, event: "reopened", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:04:00Z" },
+    { id: 1, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:00:31Z" },
+  ];
+  await r.feed.pass(R);
+  await r.feed.send();
+  const closes = r.sent.filter((e) => e.kind === "pull_request.closed");
+  assert.equal(closes.length, 1, "the second close is announced");
+  assert.equal(closes[0].data.closed_at, "2026-11-24T12:05:00Z", "with the second close's own time");
+  assert.equal(r.sent.filter((e) => e.kind === "pull_request.opened").length, 0, "the PR was already announced open: no second opening");
+});
+
+test("a PR closed and reopened before the poll is still announced closed, once", async () => {
+  const r = rig();
+  await r.feed.pass(R); // baseline: PR 1 open
+  await r.feed.watch();
+  r.sent.length = 0;
+  r.tick(30_000);
+  // Closed at 12:00:40 and reopened at 12:00:50, both before the pass: the open snapshot has it open again.
+  r.world.prs = [pr(1, A)];
+  r.world.closed[1] = { ...pr(1, A), state: "open", closed_at: "2026-11-24T12:00:40Z" };
+  r.world.events = [
+    { id: 2, event: "reopened", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:00:50Z" },
+    { id: 1, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:00:40Z" },
+  ];
+  await r.feed.pass(R);
+  await r.feed.send();
+  const closes = r.sent.filter((e) => e.kind === "pull_request.closed");
+  assert.equal(closes.length, 1, "the close is announced even though the PR is open again");
+  assert.equal(closes[0].data.closed_at, "2026-11-24T12:00:40Z");
+  assert.equal(closes[0].data.merged, false);
+});
+
+test("a PR closed before and merged after, read from the open snapshot: the old close is not the merge", async () => {
+  const r = rig();
+  await r.feed.pass(R); // baseline: PR 1 open
+  await r.feed.watch();
+  r.sent.length = 0;
+  r.tick(30_000);
+  // Gone from the open list and merged now, with an older unmerged close still in the events scan: the close event must not take
+  // the merge's sha and time.
+  r.world.prs = [];
+  r.world.closed[1] = { ...pr(1, A), state: "closed", merged_at: "2026-11-24T12:01:00Z", merge_commit_sha: "9".repeat(40), closed_at: "2026-11-24T12:01:00Z" };
+  r.world.events = [{ id: 1, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:00:30Z" }];
+  await r.feed.pass(R);
+  await r.feed.send();
+  const closes = r.sent.filter((e) => e.kind === "pull_request.closed");
+  const merged = closes.find((e) => e.data.merged);
+  const unmerged = closes.find((e) => !e.data.merged);
+  assert.ok(merged, "the merge is announced");
+  assert.equal(merged!.data.closed_at, "2026-11-24T12:01:00Z");
+  if (unmerged) assert.equal(unmerged.data.closed_at, "2026-11-24T12:00:30Z", "the older close keeps its own time and is not a merge");
+});
+
+test("a close, reopen and merge between polls: the historical close is not reported as the merge", async () => {
+  const r = rig();
+  await r.feed.pass(R); // baseline: PR 1 open
+  await r.feed.watch();
+  r.sent.length = 0;
+  r.tick(30_000);
+  r.world.prs = [];
+  r.world.closed[1] = { ...pr(1, A), state: "closed", merged_at: "2026-11-24T12:01:00Z", merge_commit_sha: "9".repeat(40), closed_at: "2026-11-24T12:01:00Z" };
+  r.world.events = [
+    { id: 2, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:01:00Z" },
+    { id: 1, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:00:30Z" },
+  ];
+  await r.feed.pass(R);
+  await r.feed.send();
+  const closes = r.sent.filter((e) => e.kind === "pull_request.closed").map((e) => [e.data.closed_at, e.data.merged]);
+  assert.ok(closes.some(([at, m]) => at === "2026-11-24T12:00:30Z" && m === false), "the earlier close is reported unmerged, at its own time");
+  assert.ok(closes.some(([at, m]) => at === "2026-11-24T12:01:00Z" && m === true), "the merge is reported as the merge");
+  assert.equal(new Set(closes.map(([at]) => at)).size, closes.length, "one identity per occurrence: no duplicate");
+});
+
+test("a PR opened and merged between two polls with the issue event a second after closed_at records the merge", async () => {
+  const r = rig();
+  await r.feed.pass(R); // baseline: no PR yet
+  await r.feed.watch();
+  r.sent.length = 0;
+  r.tick(30_000);
+  // Opened and merged unseen; only the issue-events scan sees it close, and GitHub stamps the event a second after the PR's own
+  // closed_at. The event is this close (within the skew), so it carries the merge rather than being read as a historical close.
+  r.world.prs = [];
+  r.world.closed[2] = { ...pr(2, B), state: "closed", merged_at: "2026-11-24T12:03:00Z", merge_commit_sha: "9".repeat(40), closed_at: "2026-11-24T12:03:00Z" };
+  r.world.events = [{ id: 9, event: "closed", issue: { number: 2, pull_request: {} }, created_at: "2026-11-24T12:03:01Z" }];
+  await r.feed.pass(R);
+  await r.feed.send();
+  const closes = r.sent.filter((e) => e.kind === "pull_request.closed" && e.data.number === 2);
+  assert.equal(closes.length, 1, "one close is announced");
+  assert.equal(closes[0].data.merged, true, "with the merge the event and the PR's own close time agree on");
+  assert.equal(closes[0].data.merge_sha, "9".repeat(40));
+});

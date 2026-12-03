@@ -1,5 +1,7 @@
 // What a watch learns from the live state instead of the event: on arm, at service start and when the log reports a gap
-// (events older than its 3-day retention, or from before a repo's first feed pass). A watch whose PR already closed fires at once.
+// (events older than its 3-day retention, or from before a repo's first feed pass). A watch whose PR already closed fires at once,
+// whichever way it closed: the notice says what happened, and a merged:true watch on a PR closed unmerged still ends rather than
+// sitting armed until its task ends.
 import { KernelError, type KernelClient } from "@aidenhq/sdk/kernel-client";
 import type { Watch, Watches } from "./watches.ts";
 
@@ -10,8 +12,6 @@ export const noticeId = (w: Watch) => `watch-${w.id}`;
 
 export const noticeText = (w: Watch, o: { url?: string; merged: boolean; sha?: string | null }) =>
   `${w.note}\n\n${o.url ? `${o.url}: ` : ""}${w.resource}#${w.match.number} ${o.merged ? `merged${o.sha ? ` at ${o.sha}` : ""}` : "closed without merging"}`;
-
-export const closes = (w: Watch, merged: boolean) => w.match.merged === undefined || w.match.merged === merged;
 
 const sending = new Map<string, Promise<void>>();
 // Once at a time per watch (arm and the retry pass share one delivery). A task the kernel reports closed or gone has nobody to wake: its watches are cancelled.
@@ -47,7 +47,9 @@ export async function readPr(kernel: Kernel, repo: string, number: number) {
 export async function reconcile(kernel: Kernel, watches: Watches, w: Watch): Promise<"fired" | "armed"> {
   const pr = await readPr(kernel, w.resource, w.match.number);
   if (!pr) throw new Error(`${w.resource}#${w.match.number} isn't a pull request the code host can read`);
-  if (!pr.closed || !closes(w, pr.merged)) return "armed";
+  if (!pr.closed) return "armed";
+  // A `merged: false` watch follows only a close without merging: the PR merging is not the event it asked for.
+  if (w.match.merged === false && pr.merged) return "armed";
   await fire(kernel, watches, w, "live", noticeText(w, pr));
   return watches.get(w.id)?.state === "fired" ? "fired" : "armed";
 }

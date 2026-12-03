@@ -1576,3 +1576,34 @@ test("a non-review command at a stale head reads it only for the push review; a 
   w.finish(1, NONE); await w.tick({ github: false });
   assert.equal(w.posted.filter((p) => p.review.head === sha("3")).length, 0, "a review of a closed PR posts nothing");
 });
+
+test("a close cached for a PR the live snapshot lists open is dropped: its later disappearance closes at the merge, never the stale close", async () => {
+  const w = gatedWorld();
+  await opened(w, 2, sha("2"));
+  w.finish(0); await w.tick(); // f1 open
+  // The feed carries a close (unmerged), then the PR reopens before the poll: the snapshot still lists it open.
+  w.events.push({ resource: REPO, id: "pull_request.closed:2:cl", kind: "pull_request.closed", data: { number: 2, merged: false, closed_at: "2026-11-19T10:04:00Z" } });
+  await w.tick({ github: false });
+  assert.equal(w.db.prepare("SELECT open FROM prs WHERE repo = ? AND number = 2").get(REPO).open, 1, "still open");
+  // It merges later, and the next snapshot drops it before any merge event reaches the feed: the stale close must not decide it.
+  w.prs.set(2, { ...w.prs.get(2), open: false, merged: true });
+  await w.tick();
+  const rows = w.db.prepare("SELECT outcome FROM findings WHERE repo = ? AND number = 2 AND id = 'f1'").all(REPO).map((r) => r.outcome);
+  assert.deepEqual(rows, ["open_at_merge"], "the merge is the PR's outcome, never the close it had before reopening");
+});
+
+test("a close and a merge of one PR in one feed pass: the newer occurrence's outcome is kept, whatever order they arrive in", async () => {
+  // A PR closes, reopens and merges between two polls: the feed may announce the merge first and the historical unmerged close
+  // second. The close's own time (GitHub's) decides which occurrence is newer, so an older close never replaces the merge.
+  for (const order of [["merge", "close"], ["close", "merge"]]) {
+    const w = gatedWorld();
+    await opened(w, 2, sha("2"));
+    w.finish(0); await w.tick();
+    const ev = (merged, at) => w.events.push({ resource: REPO, id: `pull_request.closed:2:${at}:${merged}`, kind: "pull_request.closed", data: { number: 2, merged, closed_at: at } });
+    w.prs.delete(2); // the snapshot no longer lists it: the close events decide, not a read
+    for (const kind of order) kind === "merge" ? ev(true, "2026-11-19T10:05:00Z") : ev(false, "2026-11-19T10:04:00Z");
+    await w.tick({ github: false });
+    const rows = w.db.prepare("SELECT outcome FROM findings WHERE repo = ? AND number = 2 AND id = 'f1'").all(REPO).map((r) => r.outcome);
+    assert.deepEqual(rows, ["open_at_merge"], `${order.join(" then ")}: the merge is the PR's outcome`);
+  }
+});

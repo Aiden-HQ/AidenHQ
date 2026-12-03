@@ -24,7 +24,7 @@ export function watchTools({ watches, kernel }: { watches: Watches; kernel: Kern
           connection: { type: "string", enum: Object.keys(SUPPORTED) },
           kind: { type: "string", enum: SUPPORTED.github, description: "The event: pull_request.closed (a merge or a close)." },
           resource: { type: "string", description: "owner/repo" },
-          match: { type: "object", additionalProperties: false, required: ["number"], properties: { number: { type: "integer", minimum: 1 }, merged: { type: "boolean", description: "true: only a merge; false: only a close without merging; absent: either." } } },
+          match: { type: "object", additionalProperties: false, required: ["number"], properties: { number: { type: "integer", minimum: 1 }, merged: { type: "boolean", description: "true: the PR's close whichever way it ended, so a close unmerged wakes too; false: only a close without merging; absent: either." } } },
           note: { type: "string", maxLength: 1000, description: "What to do when it happens: the line you are woken with." },
         },
       },

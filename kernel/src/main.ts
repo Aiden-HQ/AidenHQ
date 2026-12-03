@@ -645,7 +645,7 @@ every(() => {
   void wakes.poll(drainSignal.signal).catch((e: Error) => log("wake poll failed", { err: String(e.message ?? e).slice(0, 300) })).finally(() => { polling = false; });
 }, (Number(env("AIDENHQ_WAKE_POLL_SECONDS", "")) || 60) * 1000);
 // No idle agent-held task (idle.ts): agents' own waits (POST /v1/wait), and the idle sweep every 5 minutes.
-const idle = createIdle({ db: records.db, facts, state: taskStates, wakes, owner: ownerApi, team: (id) => Boolean(grantsTable().agents?.[id]?.team), escalate, log });
+const idle = createIdle({ db: records.db, facts, state: taskStates, wakes, owner: ownerApi, team: (id) => Boolean(grantsTable().agents?.[id]?.team), escalate, product: baseRepos.product ?? "", log });
 // A connection only the owner can fix: the owner hears in their own conversation, background work gets the digest (connection-state.ts).
 connectionState = createConnectionState({
   db: records.db, idle, wakes, queue: notify.queue, log,

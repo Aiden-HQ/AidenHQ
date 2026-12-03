@@ -286,7 +286,9 @@ export function localHost({ root, sources = {}, tasksDir, scratchDir, instanceRe
             const c = await readChange(p.repo, Number(p.number));
             if (c.state === "open") {
               await refs(p.repo, [`create refs/changes/${c.n}/closed ${c.head}`]);
-              fact({ type: "pr.closed", subject: subject(p.repo, c.n), version: c.head, at: new Date().toISOString(), task: (c.meta.task as string | undefined) ?? null, data: { merged: false } });
+              // Versioned by the close's own time: a close, a reopen without a new commit and another close are two closes; keying both on the head drops the second.
+              const at = new Date().toISOString();
+              fact({ type: "pr.closed", subject: subject(p.repo, c.n), version: at, at, task: (c.meta.task as string | undefined) ?? null, data: { merged: false, head: c.head } });
             }
           });
           done.push(changeUrl(p.repo, Number(p.number)));

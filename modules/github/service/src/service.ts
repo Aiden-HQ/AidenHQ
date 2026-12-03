@@ -764,7 +764,9 @@ export function createService(o: Options) {
         for (const p of a.prs) {
           const s = slugOf(p.repo);
           const closed = await apiAs(await actorOn(s.slug, "pr"), "PATCH", `/repos/${s.slug}/pulls/${Number(p.number)}`, { state: "closed" });
-          if (closed?.head?.sha) flow.closed(s.slug, Number(p.number), String(closed.head.sha));
+          // Versioned by the close's own time, as the feed's close is: GitHub's `closed_at` in the answer, so the two producers record
+          // one occurrence under one identity.
+          if (closed?.head?.sha) flow.closed(s.slug, Number(p.number), String(closed.head.sha), String(closed.closed_at ?? new Date().toISOString()));
           done.push(`${s.slug}#${p.number}`);
         }
         return { ok: true, text: `Closed: ${done.join(", ")}`, objects };
