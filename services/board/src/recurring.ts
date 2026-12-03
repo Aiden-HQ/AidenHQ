@@ -29,6 +29,11 @@ export const RecurringSchema = z.discriminatedUnion("action", [
       action: z.literal("set"),
       /** When it runs: the structured schedule the agent read from the owner's words (kernel/sdk/src/schedule.ts). */
       schedule: SCHEDULE_SPEC,
+      /**
+       * Display only: the phrase the owner typed in the drawer, kept so a saved repeat still reads in plain words instead of a cron
+       * line. The board stores it only when it parses to exactly the spec's crons, so it can never disagree with the triggers.
+       */
+      words: z.string().trim().min(1).max(200).optional(),
       /** Left out: the task keeps the repositories it has (Scheduled's Change time sends only the schedule). */
       repos: z.array(z.string().trim().regex(REPO, "repos are owner/name or GitHub URLs")).max(30).optional(),
     })
@@ -171,10 +176,18 @@ export async function change(pc: Paperclip, store: Store, ctx: Ctx, issue: Issue
     // repeat's own zone (changing "8am" to "9am" must not move a New York repeat onto the instance's Dubai clock).
     const zone = timezone ?? existing?.zone ?? tz;
     const keptZone = timezone ?? existing?.zone;
-    // Stored as the canonical English that reads back to these crons, so the drawer shows it and the owner can edit it again. The same
-    // crons keep the words already stored: saving only the repositories, or a schedule the drawer sent back unchanged, must not turn a
-    // readable phrase into a cron line.
-    const stored = existing && sameCrons(existing.crons, crons) ? existing.schedule : english;
+    // Stored as the phrase that reads back to these crons, so the drawer shows it and the owner can edit it again. The same crons keep
+    // the words already stored: saving only the repositories, or a schedule the drawer sent back unchanged, must not turn a readable
+    // phrase into a cron line. A cron-only spec's canonical English is the raw line (a repeat with a step, like "0 9-15/2 * * 1-5", has
+    // no phrase in the parser's grammar), so the drawer sends the owner's own phrase beside it. That phrase is display only and kept
+    // only when it parses to these very crons, so the words can never disagree with the triggers the board validated.
+    const want = [...crons].sort().join("|");
+    const readsBack = (text: string) => {
+      const p = parseSchedule(text, fmt, { defaultTime: DEFAULT_TIME });
+      return isRefusal(p) || [...p.crons].sort().join("|") !== want ? null : text.trim();
+    };
+    const readable = (input.words !== undefined ? readsBack(input.words) : null) ?? english;
+    const stored = existing && sameCrons(existing.crons, crons) ? existing.schedule : readable;
     const repos = [...new Set((input.repos ?? existing?.repos ?? []).map(normalizeRepo))];
     const description = brief(issue, scheduleOf(input.schedule, "24h").words, repos, zone);
     let routineId = existing?.routineId;

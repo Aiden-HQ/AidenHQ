@@ -8,13 +8,16 @@ import { runTime } from "./util";
 export const SCHEDULE_EXAMPLES = ["every weekday at 8am", "every Monday at 9:00", "every 2 hours"];
 
 /**
- * The owner's typed schedule as the structured spec the board saves: the parser here is the same one the preview uses, and the
- * board is handed cron lines (structure), never the prose. Null when the text can't be read (the preview shows why).
+ * The owner's typed schedule as the structured spec the board saves, plus their own phrase. The parser here is the same one the
+ * preview uses, and the board is handed cron lines (structure), never the prose: `words` goes beside them for display only, and the
+ * board keeps it only when it parses to the same crons, so a saved repeat still reads "every 2 hours … between 09:00 and 17:00"
+ * instead of the raw step cron. Null when the text can't be read (the preview shows why).
  */
-export function specFromWords(text: string, zone: string, defaultTime?: number): ScheduleSpec | null {
+export type TypedSchedule = ScheduleSpec & { words: string };
+export function specFromWords(text: string, zone: string, defaultTime?: number): TypedSchedule | null {
   const p = parseSchedule(text, clockFormat(), { defaultTime });
   if (isRefusal(p) || !knownZone(zone)) return null;
-  return { crons: p.crons, timezone: zone };
+  return { crons: p.crons, timezone: zone, words: text.trim() };
 }
 
 /** Whether the browser knows the zone (a half-typed "Europe/" throws in Intl). */

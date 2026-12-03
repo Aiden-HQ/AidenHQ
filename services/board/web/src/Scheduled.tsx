@@ -84,9 +84,10 @@ function Row({ r, reload, onSignIn }: { r: ScheduledRow; reload: () => Promise<v
       if (r.kind === "repeat") {
         // The board validates structure only: the parser here turns the owner's words into the spec, in their zone.
         // A day-only schedule ("every Monday") runs at the same default time the server applies on save.
-        const spec = specFromWords(schedule, r.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, DEFAULT_TIME);
-        if (!spec) throw new Error("That schedule can't be read: see the preview under the field.");
-        await recurring({ action: "set", schedule: spec });
+        const typed = specFromWords(schedule, r.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, DEFAULT_TIME);
+        if (!typed) throw new Error("That schedule can't be read: see the preview under the field.");
+        const { words, ...spec } = typed;
+        await recurring({ action: "set", schedule: spec, words });
       } else {
         // A recipe's time is the instance's setting: it goes through the same reviewed change as any other.
         const { identifier } = await api.changeSettings([{ kind: "routine", routine: r.ref, field: "schedules", value: [{ schedule }] }]);

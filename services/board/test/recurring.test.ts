@@ -193,6 +193,22 @@ it("saving only the repositories keeps the readable phrase, not a cron line", as
   expect([...routines.values()][0]!.triggers.map((t) => t.cronExpression)).toEqual(["0 8 * * 1-5"]);
 });
 
+it("a cron-only save keeps the owner's own phrase, so the window still reads in words after the save", async () => {
+  const { pc, routines } = fake();
+  const store = new Store(":memory:");
+  // What the drawer sends for "every 2 hours on weekdays between 09:00 and 17:00": the crons, and the phrase the owner typed.
+  const typed = { crons: ["0 9-15/2 * * 1-5"], timezone: "Asia/Dubai", words: "every 2 hours on weekdays between 09:00 and 17:00" };
+  const v = await changeRecurring(pc, store, ctx, issue, RecurringSchema.parse({ action: "set", schedule: { crons: typed.crons, timezone: typed.timezone }, words: typed.words }), "Asia/Dubai", "12h", log);
+  expect([...routines.values()][0]!.triggers.map((t) => t.cronExpression)).toEqual(["0 9-15/2 * * 1-5"]);
+  expect(store.recurring("i1")!.schedule).toBe("every 2 hours on weekdays between 09:00 and 17:00");
+  expect(v).toMatchObject({ summary: "Every 2 hours, Mon–Fri, 9:00 AM to 5:00 PM" });
+  // The phrase is display only: one that reads to different triggers is dropped, never shown beside crons it doesn't describe.
+  const off = await changeRecurring(pc, store, ctx, issue, RecurringSchema.parse({ action: "set", schedule: { crons: ["0 9 * * 1-5"] }, words: "every 2 hours on weekdays between 09:00 and 17:00" }), "Asia/Dubai", "12h", log);
+  expect(store.recurring("i1")!.schedule).toBe("0 9 * * 1-5");
+  expect(off).toMatchObject({ summary: "weekdays 9:00 AM" });
+  expect([...routines.values()][0]!.triggers.map((t) => t.cronExpression)).toEqual(["0 9 * * 1-5"]);
+});
+
 it("a misspelled schedule field is refused, never dropped in favour of the instance's zone", () => {
   const spec = { at: "09:00", days: ["weekdays"], timeZone: "America/New_York" };
   expect(RecurringSchema.safeParse({ action: "set", schedule: spec }).success).toBe(false);

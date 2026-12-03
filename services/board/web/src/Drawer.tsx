@@ -1288,9 +1288,10 @@ function Repeats({ issue, board, done, toast }: AutoProps) {
   const when = (iso: string) => `${runTime(iso, viewer)}${zone !== viewer ? ` ${viewer} (the repeat runs in ${zone})` : ""}`;
   const save = () => {
     // The board validates structure only: this parser turns the owner's words into the spec, in the repeat's zone.
-    const spec = specFromWords(schedule, zone, DEFAULT_TIME);
-    if (!spec) return toast("That schedule can't be read: see the preview under the field.");
-    return act({ action: "set", schedule: spec, repos: repos.split(/[\s,]+/).filter(Boolean) }, (v) => `${v?.summary} (${zone}). Next: ${v?.nextRunAt ? when(v.nextRunAt) : "—"}`);
+    const typed = specFromWords(schedule, zone, DEFAULT_TIME);
+    if (!typed) return toast("That schedule can't be read: see the preview under the field.");
+    const { words, ...spec } = typed;
+    return act({ action: "set", schedule: spec, words, repos: repos.split(/[\s,]+/).filter(Boolean) }, (v) => `${v?.summary} (${zone}). Next: ${v?.nextRunAt ? when(v.nextRunAt) : "—"}`);
   };
 
   if (!r && !editing)
