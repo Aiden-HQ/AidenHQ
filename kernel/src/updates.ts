@@ -429,10 +429,9 @@ async function checkLocked(d: Deps, asked: Asked, candidate: string): Promise<St
         delete s.error;
       } catch (e) {
         // A host refusal is an answer too, not a failed pass.
-        if (e instanceof Refused) delete s.checkFailed;
-        else s.checkFailed = true;
         s.error = plain((e as Error).message);
-        why(plain((e as Error).message, 200));
+        // A refusal is final, so the owner hears it now; an operational failure is retried by the parent, which reports it when retries run out.
+        if (e instanceof Refused) { delete s.checkFailed; why(plain((e as Error).message, 200)); } else s.checkFailed = true;
       }
     }
     writeState(d, s);

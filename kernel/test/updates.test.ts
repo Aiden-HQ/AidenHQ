@@ -481,4 +481,9 @@ test("a refused main move is the answer for that pass: a release-lookup failure 
   // The same discovery failure with no main move asked for is still operational: it must page.
   const r = await check({ ...w.d, now: () => NIGHT, download: async (u) => { if (/\/releases(\?|\/tags)/.test(u)) throw new Error("api.github.com answered 503"); return dl(u); } });
   assert.equal(r.checkFailed, true);
+  // A transient failure verifying the asked main commit is retried: no "didn't start" notice yet.
+  const w2 = world();
+  const x = await check({ ...w2.d, now: () => NIGHT, fetch: () => { throw new Error("network down"); } }, { release: "0".repeat(40), by: "owner" });
+  assert.equal(x.checkFailed, true);
+  assert.ok(!JSON.stringify(x).includes("didn't start"), JSON.stringify(x));
 });
