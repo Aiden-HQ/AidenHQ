@@ -5,6 +5,7 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { DatabaseSync } from "node:sqlite";
 import { matches, type Selector } from "../sdk/src/selector.ts";
+import { ensureColumns } from "./schema.ts";
 
 export type AppendRow = { connection: string; resource: string; id: string; object: string; kind: string; author: string | null; bot: boolean; held: boolean; release: string; body: string; at: number };
 export type AppendResult = { seq: number } | { duplicate: true };
@@ -52,9 +53,7 @@ db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeo
 //           pre-upgrade row stays unknown: its existing `gap` note is kept and reported (a real legacy gap is not lost), but no new
 //           retention gap is recorded for it, so a false gap an earlier pass recorded clears with the 24-hour tidy instead of
 //           re-filing on every pass. Rows this code creates after the upgrade get NULL (the INSERT names no `read_at`) and are silent.
-const rcols = new Set((db.prepare("PRAGMA table_info(readers)").all() as { name: string }[]).map((c) => c.name));
-if (!rcols.has("read_at")) {
-  db.exec("ALTER TABLE readers ADD COLUMN read_at INTEGER");
+if (ensureColumns(db, "readers", { read_at: "INTEGER" }).length) {
   db.exec(`UPDATE readers SET read_at = COALESCE(
       (SELECT max(at) FROM ranges WHERE ranges.reader = readers.reader AND (state = 'skipped' OR acked >= from_seq)),
       CASE WHEN skipped > 0 THEN at END)
