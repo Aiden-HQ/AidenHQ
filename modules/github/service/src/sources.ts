@@ -1,23 +1,8 @@
 // The owner-approved source exceptions a change's review reads (reviewer@1's `sources`): `.github/supply-chain-source-exceptions.yaml`
 // at each base the change targets, never at the change itself, so a change can never record its own approval.
+import { readExceptions } from "./best-version.ts";
 
 export const SOURCE_EXCEPTIONS_FILE = ".github/supply-chain-source-exceptions.yaml";
-
-/** Flow-style exception lines (`- { k: v, k: v }`); other shapes are not read, so an unread entry clears nothing. */
-function readExceptions(text: string): Record<string, string>[] {
-  const out: Record<string, string>[] = [];
-  for (const line of String(text || "").split("\n")) {
-    const m = /^\s*-\s*\{(.*)\}\s*$/.exec(line);
-    if (!m) continue;
-    const e: Record<string, string> = {};
-    for (const kv of m[1]!.split(/,\s*(?=\w+:\s)/)) {
-      const i = kv.indexOf(":");
-      if (i > 0) e[kv.slice(0, i).trim()] = kv.slice(i + 1).trim().replace(/^(["'])(.*)\1$/, "$2");
-    }
-    out.push(e);
-  }
-  return out;
-}
 
 /** Owner-approved records only: `approved_by: owner` naming a package and its new source, one per line in the version exceptions' flow style; an absent file is no records. */
 export const readSourceExceptions = (text: string) =>

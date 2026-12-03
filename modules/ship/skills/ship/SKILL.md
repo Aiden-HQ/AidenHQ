@@ -23,7 +23,8 @@ come from `github_job_log`. Replies ship counts go through the tools below (`cod
 side of generated paths and regenerating them. Its wake says what it left.
 - Check out the PR with the wake's `aidenhq ship checkout …` line, then `aidenhq clone <org/repo>` (it refreshes `origin/<base>`)
   and `git merge origin/<base>` right away: a push merges only the base's current tip, once, on the PR's head. If `ship push` is
-  refused because the base moved on, merge the new tip once more, rebuilt from the PR's head; if it is refused again, say what both
+  refused because the base moved on, refresh `origin/<base>` and merge the new tip once more, rebuilt from the PR's head (never
+  stacked on the first merge), replaying any commit made after it; if it is refused again, say what both
   refusals named on the task and end the wake.
 - Resolve each real conflict, keeping both sides' intent. For generated paths, take the base side and run the repo's generate
   command (its AGENTS.md or CI says which), unless the wake says the repo's CI regenerates them: then take the base side only.

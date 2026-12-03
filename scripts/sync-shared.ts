@@ -72,7 +72,7 @@ export function sharedCopies(root = repo) {
   // and the code review module's recipe run the same code (canonical in the CI template, MIT, copied as is into app repos).
   ...Object.fromEntries(["code-review.ts", "review-tools.ts"].map((f) => [`modules/ci/template/.github/${f}`, [`modules/code-review/recipe/${f}`]])),
   // The supply-chain checks, version picker and image scan, for app repos (the app CI template is copied into each as it is).
-  "scripts/supply-chain/best-version.ts": ["modules/ci/template/.github/supply-chain/best-version.ts", "modules/engineering/skills/supply-chain/best-version.ts"],
+  "scripts/supply-chain/best-version.ts": ["modules/ci/template/.github/supply-chain/best-version.ts", "modules/engineering/skills/supply-chain/best-version.ts", "modules/github/service/src/best-version.ts"],
   "scripts/supply-chain/pins.ts": ["modules/ci/template/.github/supply-chain/pins.ts"],
   "scripts/supply-chain/npm-age.ts": ["modules/ci/template/.github/supply-chain/npm-age.ts"],
   "scripts/supply-chain/image-scan.ts": ["modules/ci/template/.github/supply-chain/image-scan.ts"],

@@ -228,7 +228,8 @@ The wait's question is stored and forwarded as written, so it carries only the r
 the issue as `owner/name#number`), never the live token, key or password; the public issue carries no detail. The task stays
 open until the Steward's answer says Security Watch has the report. A run that judges several issues (the daily `new+backlog`
 pass) files each security report as its own task first (`task_create`, `assignee` yourself, marker
-`triage:<owner>/<repo>-<number>`, the redacted summary), names it in the verdict line, and carries on.
+`triage:<owner>/<repo>-<number>`, the redacted summary), names it in the verdict line, and carries on; that task's run makes the
+`task_wait` `for: delegator` with the redacted summary.
 
 ## Getting better
 
