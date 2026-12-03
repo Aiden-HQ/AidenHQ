@@ -29,6 +29,8 @@ for tag in $local_tags; do
   id="$(docker image inspect --format '{{.Id}}' "$tag" 2>/dev/null)" && keep+="$id"$'\n'
 done
 
+# `-a`: the listing must include untagged images. Without it an image that lost its tag (a build whose tag now points at a
+# newer ID, a dropped release tag) is listed nowhere, and every other prune skips it as keep-labelled: it would stay forever.
 for _ in 1 2 3; do
-  docker image ls --no-trunc --filter label=aidenhq.keep=true --format '{{.ID}}' | sort -u | { grep -vxF "$keep" || true; } | xargs -r -n1 docker image rm -f >/dev/null 2>&1 || true
+  docker image ls -a --no-trunc --filter label=aidenhq.keep=true --format '{{.ID}}' | sort -u | { grep -vxF "$keep" || true; } | xargs -r -n1 docker image rm -f >/dev/null 2>&1 || true
 done

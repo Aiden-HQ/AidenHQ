@@ -404,17 +404,29 @@ test("both image prunes skip the computer images, which the browser Dockerfile l
   assert.doesNotMatch(service, /prune-computer-images/);
 });
 
-test("the superseded-image sweep removes labelled images the config no longer names and keeps the current ones, by ID (digest-referenced and dangling ones included)", () => {
+test("the superseded-image sweep lists untagged images too (-a), removes the labelled ones the config no longer names, and keeps every config-named one by ID", () => {
   const dir = mkdtempSync(join(tmpdir(), "prune-computer-images-"));
   mkdirSync(join(dir, "ops"));
   mkdirSync(join(dir, "config"));
   mkdirSync(join(dir, "bin"));
   writeFileSync(join(dir, "ops/prune-computer-images.sh"), readFileSync(join(repo, "ops/prune-computer-images.sh")));
   writeFileSync(join(dir, "config/computers.json"), JSON.stringify({ images: { browser: "aidenhq/computer-browser:new", "agent-base": "aidenhq/computer-agent-base:new" } }));
+  // Each tag resolves to its own ID; `browser:current` is a separate keep tag the sweep adds on its own.
   writeFileSync(join(dir, "bin/docker"), `#!/bin/sh
 case "$1 $2" in
-  "image inspect") case "$5" in *:new|*:current) echo sha256:cur ;; *) exit 1 ;; esac ;;
-  "image ls") case "$*" in *until*) echo "invalid filter 'until'" >&2; exit 1 ;; *label=aidenhq.keep=true*) printf '%s\\n' sha256:cur sha256:old sha256:old sha256:dangling ;; esac ;;
+  "image inspect") case "$5" in
+      *computer-browser:new) echo sha256:browser-new ;;
+      *computer-browser:current) echo sha256:browser-current ;;
+      *computer-agent-base:new) echo sha256:agent-new ;;
+      *) exit 1 ;;
+    esac ;;
+  "image ls")
+    # The fix is -a: without it an untagged image is never listed, so the stub fails the run rather than hiding it.
+    case " $* " in *" -a "*) ;; *) echo "image ls without -a" >&2; exit 3 ;; esac
+    case "$*" in *until*) echo "invalid filter 'until'" >&2; exit 1 ;; *label=aidenhq.keep=true*)
+      # sha256:untagged has NO tag (a build whose tag now points at a newer ID): only the -a listing shows it, and no keep entry names it.
+      printf '%s\\n' sha256:browser-new sha256:browser-current sha256:agent-new sha256:old sha256:untagged sha256:untagged ;;
+    esac ;;
   "image rm") echo "rm $4" >> "$CALLS" ;;
 esac
 `);
@@ -423,5 +435,28 @@ esac
   writeFileSync(calls, "");
   const r = spawnSync("bash", [join(dir, "ops/prune-computer-images.sh")], { env: { PATH: `${join(dir, "bin")}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`, CALLS: calls }, encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(readFileSync(calls, "utf8"), "rm sha256:dangling\nrm sha256:old\n".repeat(3));
+  // Every config-named ID (and browser:current), tagged or not, is kept: only the superseded and the untagged leftovers go.
+  assert.equal(readFileSync(calls, "utf8"), "rm sha256:old\nrm sha256:untagged\n".repeat(3));
+});
+
+test("an unresolvable keep tag aborts the sweep before anything is removed", () => {
+  const dir = mkdtempSync(join(tmpdir(), "prune-computer-images-"));
+  mkdirSync(join(dir, "ops"));
+  mkdirSync(join(dir, "config"));
+  mkdirSync(join(dir, "bin"));
+  writeFileSync(join(dir, "ops/prune-computer-images.sh"), readFileSync(join(repo, "ops/prune-computer-images.sh")));
+  writeFileSync(join(dir, "config/computers.json"), JSON.stringify({ images: { browser: "aidenhq/computer-browser:new" } }));
+  writeFileSync(join(dir, "bin/docker"), `#!/bin/sh
+case "$1 $2" in
+  "image inspect") t="$5"; [ "$t" = aidenhq/computer-browser:new ] && { echo sha256:new; exit 0; }; echo "No such image: $t" >&2; exit 1 ;;
+  "image ls") echo "sha256:old" ;;
+  "image rm") echo "rm $4" >> "$CALLS" ;;
+esac
+`);
+  chmodSync(join(dir, "bin/docker"), 0o755);
+  const calls = join(dir, "calls");
+  writeFileSync(calls, "");
+  const r = spawnSync("bash", [join(dir, "ops/prune-computer-images.sh")], { env: { PATH: `${join(dir, "bin")}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`, CALLS: calls }, encoding: "utf8" });
+  assert.notEqual(r.status, 0, "a keep tag that does not resolve must fail the sweep");
+  assert.equal(readFileSync(calls, "utf8"), "", "nothing is removed against an incomplete keep list");
 });

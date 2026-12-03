@@ -23,6 +23,36 @@ test("the chief of staff's chat and brief sections stay out of a heartbeat, the 
   assert.ok(![task, routine, heartbeat, all].some((t) => t.includes("<!-- runs:")), "the tag never reaches an agent");
 });
 
+// A host-only step (host Docker, sudo, a root unit) is a gap in automation: it is reported as a product defect, with the
+// open issues searched first, never filed as a task for the owner or another agent. The rule lives once, in the shared
+// approvals section every crew agent's handbook carries; asking.md links to it for the chief of staff, and security-watch
+// points a host step there instead of handing it to the owner. Those sentences that assigned the step are gone.
+test("the host-only-step rule lives once in the shared approvals section, and the manual-step wording is gone from the others", () => {
+  const approvals = read("scripts/prompts/approvals.md");
+  const asking = read("modules/chief-of-staff/prompts/asking.md");
+  const watch = read("modules/security/agents/security-watch/AGENTS.md");
+  assert.match(approvals, /A step only AidenHQ's host can run/);
+  assert.match(approvals, /\(host Docker, `sudo`, a root unit\) is a gap in automation/);
+  assert.match(approvals, /search\s+the open issues first/, "a recurring gap attaches to the issue already there");
+  assert.match(approvals, /Never file a task\s+for another agent or for the/);
+  assert.match(approvals, /Fleet issues/, "the route for an agent with no GitHub write tool");
+  // One source: the full rule is stated in the shared section; asking.md points to it, and security-watch names the same
+  // product-issue route where it used to hand the step to the owner (never a second copy of the instructions).
+  assert.match(asking, /the product defect the approvals section describes/, "asking.md links to the approvals section");
+  assert.match(watch, /separate gap in\s+automation and goes to a product issue/);
+  // A pending reboot is still the owner's own step (its timing is theirs); only the automation gap goes to an issue.
+  assert.match(watch, /so a pending reboot is the owner's step/);
+  assert.match(watch, /goes to a product issue/);
+  for (const [name, text] of [["asking.md", asking], ["security-watch", watch]] as const) {
+    assert.doesNotMatch(text, /Never file a task for another agent/, name);
+  }
+  // The contradicting text is gone: a host step as the owner's command, or handed to the owner as a chore.
+  assert.doesNotMatch(watch, /its step is the operator's/);
+  assert.doesNotMatch(watch, /sudo apt-get update && sudo apt-get upgrade/);
+  assert.doesNotMatch(watch, /hands a `host` step to the owner/);
+  assert.doesNotMatch(asking, /file it as a task for the agent that can take it/);
+});
+
 // The files a kernel job's engine home gets (config/handbooks/<paperclip id>.<run>.md), written by compile before an apply restarts
 // the kernel and by setup once Paperclip has each agent's id: a job admitted in the window between must not fail `no-handbook`.
 test("publishHandbooks writes each crew agent's handbook per kind of run under the id it is given, and skips one it cannot build", () => {

@@ -149,6 +149,15 @@ It is idempotent. The Engineer runs it for you after you approve a change.
   is picked up the same way on the next apply. Force-recreate (`docker compose up -d --force-recreate <svc>`) only after
   changing a file a service reads once at start that is not a compose secret (a bind-mounted config, for example):
   running it after every apply restarts those services a second time for nothing.
+- **Host provisioning** (root-owned, from `ops/vm/setup.sh`: the pinned apt packages in `ops/vm/pins.json`, the network
+  and firewall units, `/etc/default/aidenhq-public-fw`): setup runs itself on the next apply that changes its inputs (the
+  script, the pins, the instance user or the exposure mode), and does nothing when they have not. Apply runs as the instance
+  user, so it hands a root unit the job: on a good generation, and only when the hash changed, it writes
+  `~/.config/aidenhq-host-setup.hash`; `aidenhq-host-setup.path` watches that file and starts `aidenhq-host-setup.service`,
+  whose root-owned runner exports the applied commit into `/opt/aidenhq/kernel/<sha>` and runs `ops/vm/setup.sh` from there
+  (never the instance user's checkout). A failed run leaves its done hash behind the marker, so the next trigger or boot
+  retries it. The installer (https://get.aidenhq.ai) is only needed for the first install, or for the one rerun that adds
+  this unit.
 - **The public firewall** (root-owned `aidenhq-public-fw` and `aidenhq-public-fw.path`, from `ops/vm/setup.sh`): apply never reinstalls root units. A public host that predates the module-door flag keeps 8447 open until the installer is rerun (https://get.aidenhq.ai, as for any upgrade) or `sudo bash ops/vm/setup.sh` runs; apply prints a notice while the path unit is missing.
 - **After changing kernel code:** apply-config restarts `aidenhq-kernel` (SIGTERM; `KillMode=process`): the kernel stops following its jobs (offsets saved in `data/kernel/kernel.db`) and exits; the next kernel adopts every job whose shell is still that run (pid and its `.exit` file name) and reports one that died while no kernel ran as lost, which the kernel resumes in the same session.
 

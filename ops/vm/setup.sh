@@ -309,4 +309,35 @@ EOF
   echo "sshd: keys only; fail2ban watching sshd"
 fi
 
+# The host-setup trigger (ops/units/aidenhq-host-setup.*): apply runs as the instance user and cannot reprovision root-owned
+# state, so on a good generation whose provisioning inputs changed it replaces a marker this path unit watches, and this
+# script runs again, as root, from root's copy of that generation. Installed here, after the last root-only step and the last
+# place the script can die: a run that failed above must not leave a unit claiming these inputs are provisioned.
+# The marker and the request hash are the instance user's to write (apply does); everything the root run reads is root's, in
+# /etc/default, so a trigger never feeds an argument to a root command. The checkout is the verified copy below, never the
+# user's: setup refuses to run code from a tree the instance user can write.
+marker="$(getent passwd "$USER_NAME" | cut -d: -f6)/.config/aidenhq-host-setup.hash"
+hash="$(bash "$src/host-setup-hash.sh" "$USER_NAME" "$fw_mode" "$NO_TS")"
+# The unit runs a root-owned runner (installed just below) that exports the applied commit into root's copy and runs setup
+# from there, never the user's checkout; AIDENHQ_CHECKOUT names the user's checkout for the generated files only.
+install -m 0755 "$src/host-setup-run.sh" /usr/local/sbin/aidenhq-host-setup
+unit_env=/etc/default/aidenhq-host-setup
+# The done line is what the service compares the user's marker against, so the apply that added the unit does not
+# reprovision for inputs this run just installed.
+printf 'AIDENHQ_USER=%s\nAIDENHQ_NO_TAILSCALE=%s\nAIDENHQ_EXPOSURE=%s\nAIDENHQ_CHECKOUT=%s\nAIDENHQ_HOST_SETUP_DONE=%s\n' \
+  "$USER_NAME" "$NO_TS" "$fw_mode" "$checkout" "$hash" >"$unit_env"
+# AIDENHQ_PUBLIC_IF is an explicit interface choice the owner made on a multi-interface host; an automatic run must keep it,
+# or it would move the firewall to the default-route interface. Only root's file carries it (setup's EnvironmentFile).
+if [ -n "${AIDENHQ_PUBLIC_IF:-}" ]; then printf 'AIDENHQ_PUBLIC_IF=%s\n' "$AIDENHQ_PUBLIC_IF" >>"$unit_env"; fi
+sed -e "s|@MARKER_FILE@|$marker|g" "$src/../units/aidenhq-host-setup.service" >/etc/systemd/system/aidenhq-host-setup.service
+sed -e "s|@MARKER_FILE@|$marker|g" "$src/../units/aidenhq-host-setup.path" >/etc/systemd/system/aidenhq-host-setup.path
+systemctl daemon-reload
+# The service as well as the path unit: enable starts the service once, so a request an earlier run left unfinished is
+# retried at boot (a path unit does not fire for a file that already exists when its watch starts).
+systemctl enable aidenhq-host-setup.path aidenhq-host-setup.service
+systemctl restart aidenhq-host-setup.path
+# This run provisioned exactly these inputs: AIDENHQ_HOST_SETUP_DONE above is what the service compares the user's marker
+# against, so the apply that added the unit does not reprovision for inputs this run just installed. A run that fails
+# earlier leaves an older DONE, and the next trigger (or boot) retries. The user's marker is never written here.
+
 echo "setup done"

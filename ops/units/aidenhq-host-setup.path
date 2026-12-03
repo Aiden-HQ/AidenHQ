@@ -1,0 +1,12 @@
+[Unit]
+Description=AidenHQ: run the host provisioning when a generation changes its inputs (the marker apply writes)
+
+[Path]
+# Apply replaces this file with the new hash, only on a good generation and only when the inputs changed: PathChanged= fires
+# on that rename, so a failed or reverted generation never reprovisions the host. The file is the instance user's; the unit
+# reads its own inputs from /etc/default (root's), never from this one.
+PathChanged=@MARKER_FILE@
+Unit=aidenhq-host-setup.service
+
+[Install]
+WantedBy=multi-user.target
