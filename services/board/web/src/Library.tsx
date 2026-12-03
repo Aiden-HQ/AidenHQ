@@ -79,6 +79,8 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
   // installing from that press, not only once `onFiled` has an identifier (a dialog closed mid-POST would otherwise
   // leave an enabled Install behind for the whole request).
   const [filing, setFiling] = useState<Record<string, boolean>>({});
+  // Why the last filing failed, kept here so a dialog reopened after the request settles still says it.
+  const [filingNote, setFilingNote] = useState<Record<string, { problem?: string; moved?: boolean } | undefined>>({});
   const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)), [onSignIn]);
   const load = useCallback(() => void api.browse("", "").then((r) => (setRows(r.modules), setError("")), fail), [fail]);
   useEffect(load, [load]);
@@ -174,8 +176,9 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
           stage={stages.get(target.id)}
           onClose={() => (setOpen(null), location.hash.includes("entry=") && history.replaceState(null, "", "#/fleet/library"))}
           filing={Boolean(filing[target.id])}
+          note={filingNote[target.id]}
           onFiled={(identifier) => (setLocal((l) => ({ ...l, [target.id]: { state: "review", identifier } })), load())}
-          onFiling={(on) => setFiling((f) => ({ ...f, [target.id]: on }))}
+          onFiling={(on, note) => (setFiling((f) => ({ ...f, [target.id]: on })), setFilingNote((n) => ({ ...n, [target.id]: note })))}
           onSignIn={onSignIn}
         />
       )}
@@ -201,10 +204,11 @@ function NeedChips({ m }: { m: BrowseModule }) {
 function LibraryCard({ m, stage, filing, onOpen }: { m: BrowseModule; stage?: Install; filing: boolean; onOpen: () => void }) {
   const title = useNeedTitle();
   const missing = unmet(m);
-  const action = stage ? (
-    <button className={`btn lib-stage ${STAGE_TONE[stage.state]}`} onClick={onOpen}>{STAGE_WORD[stage.state]}</button>
-  ) : filing ? (
+  // Filing wins over an earlier attempt's failed stage: a retry under way must not read as an enabled "Install failed".
+  const action = filing ? (
     <button className="btn lib-stage working" disabled>Installing…</button>
+  ) : stage ? (
+    <button className={`btn lib-stage ${STAGE_TONE[stage.state]}`} onClick={onOpen}>{STAGE_WORD[stage.state]}</button>
   ) : m.installed ? (
     <a className="btn" href={m.kind === "recipe" ? "#/tasks/scheduled" : `#/team/modules/${m.id}`}>{m.kind === "recipe" ? "Scheduled" : "Open"}</a>
   ) : missing.length ? (
@@ -252,23 +256,26 @@ type Ready = Exclude<LibraryPlan, { needsSettings: true }>;
 /** `asked`: the kernel needs the entry's settings before it can plan; `sent`: the settings the shown plan was read with. */
 type PlanState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "asked"; settings: LibraryPlan["settingsNeeded"] } | { kind: "ready"; plan: Ready; sent: string };
 
-function InstallDialog({ m, stage: shown, filing, onClose, onFiled, onFiling, onSignIn }: { m: BrowseModule; stage?: Install; filing: boolean; onClose: () => void; onFiled: (identifier: string) => void; onFiling: (filing: boolean) => void; onSignIn: () => void }) {
+function InstallDialog({ m, stage: shown, filing, note, onClose, onFiled, onFiling, onSignIn }: { m: BrowseModule; stage?: Install; filing: boolean; note?: { problem?: string; moved?: boolean }; onClose: () => void; onFiled: (identifier: string) => void; onFiling: (filing: boolean, note?: { problem?: string; moved?: boolean }) => void; onSignIn: () => void }) {
   const title = useNeedTitle();
   // After a failed install the owner can try again: a fresh plan, read and confirmed again.
   const [retrying, setRetrying] = useState(false);
   // An installed marketplace module whose services build from its source is planned again: an update to the source its
   // marketplace lists now. Its finished install is over; an update under way shows where it stands.
   const resave = m.installed && Boolean(m.builds?.length);
-  const stage = retrying || (resave && shown?.state === "active") ? undefined : shown;
-  // Filing under way with no answer yet: the dialog says so and cannot press Install again (a second press would only
-  // be deduped by the server).
-  const installing = filing && !stage;
+  // A filing under way wins over an earlier attempt's failed stage: the dialog says it is installing, not that an
+  // attempt failed, and cannot press Install again (a second press would only be deduped by the server).
+  const stage = filing ? undefined : retrying || (resave && shown?.state === "active") ? undefined : shown;
+  const installing = filing;
   const [state, setState] = useState<PlanState>({ kind: "loading" });
   const [ticked, setTicked] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [moved, setMoved] = useState(false);
+  // A failed filing's note outlives this dialog (LibraryView keeps it), so reopening after the request answers still shows it.
+  const shownProblem = problem || note?.problem || "";
+  const shownMoved = moved || Boolean(note?.moved);
   const plan = useRef(0);
   // Each value as its setting declares it: a list from comma-separated text, a number, or the text.
   const kinds = useRef<Record<string, LibrarySetting["type"]>>({});
@@ -308,22 +315,25 @@ function InstallDialog({ m, stage: shown, filing, onClose, onFiled, onFiling, on
     if (state.kind !== "ready") return;
     setBusy(true);
     setProblem("");
+    setMoved(false);
     // The card behind the dialog reads as installing from this press: closing the dialog must not leave an enabled Install
     // for the whole request.
-    onFiling(true);
+    onFiling(true, undefined);
+    let failed = false;
     try {
       const sent = JSON.parse(state.sent) as Record<string, unknown>;
       const { change } = await api.libraryInstall(m.id, state.plan.digest, Object.keys(sent).length ? sent : undefined);
       (onFiled(change.identifier), setRetrying(false));
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
+      failed = true;
+      if (e instanceof SignInRequired) (onSignIn(), onFiling(false, undefined));
       // 409: the plan or the pinned commit moved after the owner looked, so what they approved is no longer what installs.
-      else if (e instanceof HttpStatusError && e.status === 409) (setMoved(true), setTicked(false), read(values));
-      else setProblem((e as Error).message);
+      else if (e instanceof HttpStatusError && e.status === 409) (setMoved(true), setTicked(false), read(values), onFiling(false, { moved: true }));
+      else (setProblem((e as Error).message), onFiling(false, { problem: (e as Error).message }));
     } finally {
       setBusy(false);
-      // Settled: a filed change is the entry's stage now (the card prefers it), a failed filing hands Install back.
-      onFiling(false);
+      // Settled: a filed change is the entry's stage now (the card prefers it); a failure handed Install back with its note.
+      if (!failed) onFiling(false, undefined);
     }
   };
   const when = whenOf(m);
@@ -340,7 +350,7 @@ function InstallDialog({ m, stage: shown, filing, onClose, onFiled, onFiling, on
             <b>Not checked by a person at AidenHQ{m.tier === "community" ? " (Community: AI-audited)" : ""}.</b> It can do everything listed below with your accounts. Install only if you trust {m.author ?? "its author"}.
           </Banner>
         )}
-        {moved && <Banner tone="warn">This changed while you were reading. The plan below is the new one; read it again before you install.</Banner>}
+        {shownMoved && <Banner tone="warn">This changed while you were reading. The plan below is the new one; read it again before you install.</Banner>}
         <p className="lib-dialog-desc">{m.description}</p>
         {m.sample && <blockquote className="lib-sample">{m.sample}</blockquote>}
         {m.kind === "recipe" && <div className="lib-dialog-needs"><b>Needs</b><NeedChips m={m} /></div>}
@@ -393,7 +403,7 @@ function InstallDialog({ m, stage: shown, filing, onClose, onFiled, onFiling, on
                 <span>I understand this {m.kind} {firstSerious.text.charAt(0).toLowerCase()}{firstSerious.text.slice(1).replace(/\.$/, "")}.</span>
               </label>
             )}
-            {problem && <p className="st-error" role="alert">{problem}</p>}
+            {shownProblem && <p className="st-error" role="alert">{shownProblem}</p>}
           </>
         )}
       </div>

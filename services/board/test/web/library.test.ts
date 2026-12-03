@@ -165,4 +165,38 @@ describe("the Library", () => {
     expect(action().textContent).toBe("Install");
     expect(action().disabled).toBe(false);
   });
+
+  it("a retry filed over a failed install reads as installing, and a reopened dialog keeps the failure it did not see", async () => {
+    let attempt = 0;
+    let release!: (r: unknown) => void;
+    const held = new Promise((r) => (release = r));
+    const { el, sent } = await mount(undefined, () => (++attempt === 1 ? json({ error: "the marketplace is unreachable" }, 502) : held));
+    const card = () => [...el.querySelectorAll("article")].find((a) => a.textContent?.includes("PR digest"))!;
+    const action = () => card().querySelector(".ui-tile-action button") as HTMLButtonElement;
+    const closeDialog = async () => act(async () => (dialog().querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
+    await act(async () => action().click());
+    await settle();
+    await act(async () => installButton().click());
+    await settle();
+    expect(action().textContent).toBe("Install");
+    // Again: the plan is read afresh, then the retry is held while the owner closes the dialog.
+    await act(async () => action().click());
+    await settle();
+    await act(async () => installButton().click());
+    await settle();
+    expect(sent.filter((s) => s.path === "/api/library/install")).toHaveLength(2);
+    await closeDialog();
+    expect(action().textContent).toBe("Installing…");
+    expect(action().disabled).toBe(true);
+    // Reopened while the retry is out: it says installing, not the previous failure with another Try again.
+    await act(async () => (card().querySelector(".ui-tile-title button") as HTMLButtonElement).click());
+    await settle();
+    expect(dialog().textContent).toContain("Installing…");
+    expect(dialog().textContent).not.toContain("Try again");
+    // The retry fails while the reopened dialog watches: its error is shown here, not lost with the first dialog.
+    await act(async () => { release(json({ error: "the marketplace is still unreachable" }, 502)); });
+    await settle();
+    expect(dialog().textContent).toContain("the marketplace is still unreachable");
+    expect(action().textContent).toBe("Install");
+  });
 });
