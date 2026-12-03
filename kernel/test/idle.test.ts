@@ -15,7 +15,7 @@ import { CONVERSING_MS, createEscalate, ownerChat, ownerWroteAt } from "../src/e
 const AGENT = "a-1", MIN = 60_000;
 
 /** t1 (agent-held) and t2 (the owner's) each ran one job that stopped at 10:01 with a plain reply, then nothing. */
-function world(t, { polls = true } = {}) {
+function world(t, { polls = true, product = "" } = {}) {
   let clock = Date.parse("2026-11-19T10:00:00Z");
   const iso = (ms) => new Date(ms).toISOString();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "idle-"));
@@ -100,7 +100,7 @@ function world(t, { polls = true } = {}) {
     return f ? { at: f.at, ...(typeof f.data.question === "string" ? { question: f.data.question } : {}), ...(typeof f.data.detail === "string" ? { detail: f.data.detail } : {}) } : undefined;
   };
   const escalate = createEscalate({ db, issue: async (id) => issues[id], state: (id) => row(id), asker: async (id) => ({ name: "Kai", key: "kai", roles: who.rolesById?.[id] ?? who.roles }), notice: (task, body) => asked.notices.push({ task, body }), owner: (n) => asked.owner.push(n), chief: async (b) => { asked.chief.push(b); }, settle: async (b) => { asked.steward.push(b); }, settleAgent: () => "steward-id", conversing: async () => who.conversing, lastAsk, now: () => clock });
-  const idle = createIdle({ db, facts, state, wakes, owner, escalate, now: () => clock });
+  const idle = createIdle({ db, facts, state, wakes, owner, escalate, product, now: () => clock });
   const rows = () => db.prepare("SELECT key, cause, state FROM wakes ORDER BY at, key").all().map((r) => `${r.key.replace(/:[0-9TZ:.-]+$/, "")} ${r.cause} ${r.state}`);
   /** A job on t1 from its wake to its end. */
   const job = (id) => { add("job.queued", `job:${id}`, "t1"); add("job.started", `job:${id}`, "t1"); clock += MIN; add("job.ended", `job:${id}`, "t1", { state: "done" }); };
@@ -1154,10 +1154,7 @@ test("a merge 'so I can deploy it' ends the wait: the deploy is the agent's next
 });
 
 test("a bare deploy wait is scoped to the product repo: another repo's #N close does not end it", async (t) => {
-  const had = process.env["AIDENHQ_PRODUCT_REPO"];
-  process.env["AIDENHQ_PRODUCT_REPO"] = "acme/product";
-  t.after(() => { if (had === undefined) delete process.env["AIDENHQ_PRODUCT_REPO"]; else process.env["AIDENHQ_PRODUCT_REPO"] = had; });
-  const w = world(t);
+  const w = world(t, { product: "acme/product" });
   await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "x", on: "PR #12 goes live" });
   await w.idle.settle();
   w.tick(MIN);
@@ -1186,4 +1183,27 @@ test("a merge 'then I deploy it' ends the wait: the deploy is the follow-up, not
   w.add("pr.merged", "pr:acme/tools#3", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/tools#3 merged. You waited: the fix lands"]);
+});
+
+test("an on naming the deploy itself ('deploy of acme/product#12') waits for the deploy", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "verify the fix", on: "deploy of acme/product#12" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/product#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "a merge is not the deploy the wait names");
+});
+
+test("a close from before the wait does not end a wait armed after it", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "PR acme/widgets#12 merges" });
+  await w.idle.settle();
+  w.tick(MIN);
+  // The feed's historical close for a PR that closed and reopened before the poll, recorded (delayed) after the wait.
+  w.tick(-2 * MIN);
+  w.add("pr.closed", "pr:acme/widgets#12", null, { merged: false }, "module:github");
+  w.tick(3 * MIN);
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "the close predates the wait: it is not its outcome");
 });

@@ -76,7 +76,7 @@ const DEPLOY_WORD = /\b(deploy(?:s|ed|ing|ment|ments)?|live|generation|generatio
 const TERMINAL_WORD = /\b(merg(?:e|es|ed|ing)|clos(?:e|es|ed|ing)|land(?:s|ed)?)\b/i;
 /** Deploy wording that makes the deploy a condition, not a follow-up: "merges and is deployed", "to production", "goes live", "a
  *  generation carries", "is deployed". */
-const DEPLOY_CONDITION = /\b(?:is|be|gets?|goes?|once|when|until|after)\s+(?:deployed|live)\b|\b(?:to|in|into|on)\s+(?:production|prod)\b|\bdeploy(?:ed|ment)\b|\bgenerations?\b/i;
+const DEPLOY_CONDITION = /\b(?:is|be|gets?|goes?|once|when|until|after)\s+(?:deployed|live)\b|\b(?:to|in|into|on)\s+(?:production|prod)\b|\bdeploy(?:ed|ment|s)?\b|\bgenerations?\b/i;
 /** "so I can deploy it", "then deploy": the agent's own next step after the merge, not a condition on a deployment. */
 const DEPLOY_FOLLOWUP = /\b(?:so|then|before|afterwards?)\b[\s\S]*\bdeploy/i;
 /** Whether the wait's own words make the deploy a condition. A follow-up clause is cut first ("merges so I can deploy it"); what
@@ -99,7 +99,7 @@ type ParkedIssue = { id: string; status?: string; assigneeAgentId?: string | nul
  */
 const reviewParkable = (i: ParkedIssue) => String(i.status) === "in_review" && i.executionState?.status === "pending" && i.executionState?.currentParticipant?.type === "agent" && Boolean(i.executionState?.currentParticipant?.agentId) && !i.monitorNextCheckAt;
 
-export function createIdle({ db, facts, state, wakes, owner, team = () => false, escalate, now = Date.now, log = () => {} }: {
+export function createIdle({ db, facts, state, wakes, owner, team = () => false, escalate, product = "", now = Date.now, log = () => {} }: {
   /** kernel.db: a wait's fact, its wake and its park row are one transaction (the status PATCH is the one write outside). */
   db: DatabaseSync;
   facts?: Facts; state: Pick<TaskStateRead, "read">; wakes: Pick<Wakes, "open" | "polls" | "settleOn" | "settleEach" | "mirror">;
@@ -109,6 +109,8 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
   escalate?: Pick<Escalate, "ask" | "record" | "delegator">;
   /** Whether an agent id is a team record (its tasks go to a member; it never runs). */
   team?: (agent: string) => boolean;
+  /** The product repository (owner/name): the only repo a deploy wait can mean (generations.ts writes pr.deployed for it alone). */
+  product?: string;
   now?: () => number; log?: Log;
 }) {
   db.exec(PARK_DDL);
@@ -344,11 +346,11 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
   /** A task's wait still to come (open, not yet due) and the fact that recorded it, or nothing. */
   const waitOf = (task: string) => {
     const w = q("SELECT key, task, agent, cause FROM wakes WHERE task = ? AND state = 'open' AND key LIKE 'wait:%' AND until IS NOT NULL ORDER BY at DESC LIMIT 1").get(task) as OpenWait | undefined;
-    const f = w && (q("SELECT seq, data FROM facts WHERE subject = ? AND type = 'work.waiting' ORDER BY seq DESC LIMIT 1").get(`wait:${task}`) as { seq: number; data: string } | undefined);
+    const f = w && (q("SELECT seq, at, data FROM facts WHERE subject = ? AND type = 'work.waiting' ORDER BY seq DESC LIMIT 1").get(`wait:${task}`) as { seq: number; at: string; data: string } | undefined);
     if (!w || !f) return undefined;
     let data: { reason?: unknown; note?: unknown; on?: unknown } = {};
     try { data = JSON.parse(f.data) as typeof data; } catch { /* a wait with no readable words: its time still stands */ }
-    return { w, seq: f.seq, reason: String(data.reason ?? ""), note: String(data.note ?? ""), on: typeof data.on === "string" ? data.on : "" };
+    return { w, seq: f.seq, at: f.at, reason: String(data.reason ?? ""), note: String(data.note ?? ""), on: typeof data.on === "string" ? data.on : "" };
   };
   /** Whether the task has a recorded wait (a `work.waiting` on `wait:<task>`) that no `work.resumed` has ended yet: the wait its
    *  facts carry, whether or not its wake is still open (dispatch may have claimed it). */
@@ -368,7 +370,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
    * A PR's or an issue's terminal state ends the wait: a close without a merge, a merge, an issue closing (with its reason), or
    * the deploy of a merge. `on` naming the deploy ("goes live", "a generation carries") keeps requiring `pr.deployed`.
    */
-  function happened(task: string, on: string, since: number, reason = ""): string | undefined {
+  function happened(task: string, on: string, since: number, reason = "", armed = ""): string | undefined {
     for (const ident of new Set(on.match(TASK_REF) ?? [])) {
       const id = (q("SELECT task FROM task_facts_seen WHERE identifier = ?").get(ident) as { task: string } | undefined)?.task;
       if (!id || id === task) continue;
@@ -397,8 +399,11 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     // `seq > since` still bounds it to what the kernel learnt after the wait, but the newest *occurrence* wins (`at`, then `seq` for
     // two recorded in the same second): a close and a merge learnt in one pass (a PR closed, reopened and merged between polls) end
     // the wait at the merge whatever order the two facts were recorded in.
+    // `at > armed` too (the wait's own fact time): a delayed close from before the wait (the feed now emits a historical close when
+    // the PR is already open again) must not end a wait armed after it. `seq > since` keeps it to what the kernel learnt after the
+    // wait; `at DESC, seq DESC` makes the newest *occurrence* win for two learnt in one pass (a close then a merge between polls).
     const ending = (where: string, ...args: (string | number)[]) => q(`SELECT subject, type, json_extract(data, '$.state_reason') AS reason FROM facts
-      WHERE seq > ? AND type IN ('pr.merged', 'pr.closed', 'issue.closed') AND ${host} AND ${where} ORDER BY at DESC, seq DESC LIMIT 1`).get(since, ...args) as Ended | undefined;
+      WHERE seq > ? AND at > ? AND type IN ('pr.merged', 'pr.closed', 'issue.closed') AND ${host} AND ${where} ORDER BY at DESC, seq DESC LIMIT 1`).get(since, armed, ...args) as Ended | undefined;
     const say = (r: Ended) => {
       const ref = r.subject.slice(r.subject.indexOf(":") + 1);
       if (r.subject.startsWith("issue:")) return `${ref} closed (${typeof r.reason === "string" && r.reason ? r.reason : "closed"})`;
@@ -406,7 +411,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     };
     // A bare deploy wait (`PR #12 goes live`, no repo) can only mean the product repo: it is the only repo that deploys, and another
     // repo's #12 closing is not that PR. With no product repo known (a bare kernel world), the old any-repo lookup stands.
-    const product = (process.env["AIDENHQ_PRODUCT_REPO"] ?? "").toLowerCase();
+    const slug = product.toLowerCase();
     const prs = [...new Set([...on.matchAll(PR_REF)].map((m) => `${m[1]}/${m[2]}#${m[3]}`.toLowerCase()))];
     for (const ref of prs) {
       // A close without a merge is a dead end whatever the wording; a merge only ends a deploy-worded wait once it is deployed.
@@ -435,15 +440,15 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
         continue;
       }
       // A bare deploy wait is the product repo's alone (the only repo that deploys); another repo's close is not it.
-      const r = product && deploying
-        ? ending("lower(subject) = ?", `pr:${product}#${m[1]}`)
+      const r = slug && deploying
+        ? ending("lower(subject) = ?", `pr:${slug}#${m[1]}`)
         : ending("type <> 'issue.closed' AND subject LIKE ?", `pr:%#${m[1]}`);
       if (r && !(deploying && r.type === "pr.merged")) return say(r);
     }
     // Deploy facts are the product repo's alone (generations.ts): a wait an older kernel armed still ends at its deploy.
     // The kernel writes pr.deployed (generations.ts, actor kernel): no module may claim a deploy.
     const deployed = (where: string, arg: string) => q(`SELECT subject, json_extract(data, '$.generation') AS g FROM facts WHERE type = 'pr.deployed' AND actor = 'kernel' AND seq > ? AND ${where} ORDER BY seq LIMIT 1`).get(since, arg) as { subject: string; g: unknown } | undefined;
-    const deployNamed = named.size ? [...named] : product ? [product] : [];
+    const deployNamed = named.size ? [...named] : slug ? [slug] : [];
     const bareDeploys = [...on.matchAll(BARE_PR)].flatMap((m) => deployNamed.length ? deployNamed.map((repo) => deployed("lower(subject) = ?", `pr:${repo}#${m[1]}`)) : [deployed("subject LIKE ?", `pr:%#${m[1]}`)]);
     const deploys = [...prs.map((ref) => deployed("lower(subject) = ?", `pr:${ref}`)), ...bareDeploys];
     const d = deploys.find(Boolean);
@@ -470,7 +475,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     for (const { task } of q("SELECT DISTINCT task FROM wakes WHERE state = 'open' AND key LIKE 'wait:%' AND until IS NOT NULL").all() as { task: string }[]) {
       try {
         const x = waitOf(task);
-        const why = x?.reason === "agent_wait" && x.on ? happened(task, x.on, x.seq, x.note) : undefined;
+        const why = x?.reason === "agent_wait" && x.on ? happened(task, x.on, x.seq, x.note, x.at) : undefined;
         if (x && why) due(x.w, why);
       } catch (e) { log("task wait early end failed", { task, err: (e as Error).message }); }
     }
@@ -642,6 +647,8 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
         try { if ((q("SELECT 1 AS x FROM jobs WHERE task = ? AND state IN ('admitted', 'running') LIMIT 1").get(task))) return true; } catch { /* no jobs table (a bare idle world) */ }
         return freshQueued && Boolean(q("SELECT 1 AS x FROM facts WHERE task = ? AND type = 'job.queued' AND seq > (SELECT COALESCE(MAX(seq), 0) FROM facts WHERE task = ? AND type IN ('job.started', 'job.ended')) LIMIT 1").get(task, task));
       };
+      /** Any wake (idle or not) open or claimed for the task right now: a second wake would race the starter it already has. */
+      const openWake = (task: string) => Boolean(q("SELECT 1 AS x FROM wakes WHERE task = ? AND state IN ('open', 'claimed') LIMIT 1").get(task));
       for (const i of state.read({ open: true }).tasks) {
         // A `history_expired` task's own `since` is its oldest fact and never moves, so its retry is measured from the end of its
         // last idle wake (`swept_since`) when that is later: a wake dropped at 10:05 is not re-filed at 10:16 because `since` read
@@ -674,7 +681,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
           if (r.status !== 200 || !SWEPT.has(String(task.status)) || !task.assigneeAgentId || team(task.assigneeAgentId) || !wakes.polls(task.assigneeAgentId)) continue;
           // Re-read the task's live work just before filing (the state read is from this pass's start): a job (or a fresh `job.queued`)
           // may have started since, and an idle wake over it would outlive the run and start a second one.
-          if (i.reason === "history_expired" && (other.has(i.task) || work(i.task, true))) continue;
+          if (i.reason === "history_expired" && (openWake(i.task) || work(i.task, true))) continue;
           // Keyed by when it became idle: a wake the dispatcher drops makes it orphaned again from then, so it is woken again
           // 15 minutes later, up to the daily cap (then the steward raises it).
           // A `history_expired` task's `since` is its oldest fact and never moves, so its key carries the end of its last idle
