@@ -592,6 +592,17 @@ test("a task whose agent no enabled dispatcher polls reads unpolled, and the swe
   assert.deepEqual(w.rows().filter((r) => r.startsWith("idle:")), [], "no idle row was opened");
 });
 
+test("a task whose task.created fact is gone (idle · history_expired) is swept like any other idle task", async (t) => {
+  const w = world(t);
+  // The fact log lost the task's creation (pruned, or first read before the log had one): task state can only say history_expired,
+  // and the poll's closed branch records such a task's mirror only, so nothing else would ever wake it.
+  w.db.prepare("DELETE FROM facts WHERE subject = 'task:t1' AND type = 'task.created'").run();
+  w.tick(20 * MIN);
+  assert.deepEqual([w.row("t1").kind, w.row("t1").reason, w.row("t1").holder], ["idle", "history_expired", AGENT]);
+  assert.deepEqual(await w.idle.sweep(), ["t1"]);
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => [r.task, r.cause]), [["t1", "idle"]]);
+});
+
 test("a task idle in review is sent once to whoever delegated it, never woken for its holder", async (t) => {
   const w = world(t);
   w.issues.t1 = { ...w.issues.t1, status: "in_review" };
@@ -814,6 +825,59 @@ test("a wait naming a PR or its merge commit is due when a good generation carri
   w.add("pr.deployed", "pr:acme/product#12", null, { pr: "acme/product#12", generation: 7 });
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: 0123456789ab (acme/product#12) is deployed (generation 7). You waited: the merge goes live"]);
+});
+
+test("a wait on a PR closed unmerged is woken with 'closed without merging'", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "PR acme/widgets#12 merges" });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "still open: not due");
+  w.tick(MIN);
+  w.add("pr.closed", "pr:acme/widgets#12", null, { merged: false });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 closed without merging. You waited: the fix lands"]);
+});
+
+test("a wait on a merged PR in a repo that is not the product ends at the merge", async (t) => {
+  const w = world(t);
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "PR acme/widgets#12 merges" });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), []);
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha, head: "f".repeat(40) });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: the fix lands"]);
+});
+
+test("a wait on an issue ref ends when that issue closes, with its state_reason", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the report is resolved", on: "Aiden-HQ/AidenHQ#2533 closes" });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), []);
+  w.tick(MIN);
+  w.add("issue.closed", "issue:aiden-hq/aidenhq#2533", null, { repo: "aiden-hq/aidenhq", number: 2533, state_reason: "completed" });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: aiden-hq/aidenhq#2533 closed (completed). You waited: the report is resolved"]);
+});
+
+test("a wait that names the deploy keeps requiring the deploy when the merge lands", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix is live", on: "PR acme/widgets#12 merges to production" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "merged is not live for a wait worded that way");
+});
+
+test("an event before the wait never ends it", async (t) => {
+  const w = world(t);
+  w.add("pr.closed", "pr:acme/widgets#12", null, { merged: false });
+  w.tick(MIN);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "PR acme/widgets#12 merges" });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "the close came before the wait: it keeps its time");
 });
 
 test("the owner moving a task to todo makes its agent's wait due, a wait on the owner's answer included", async (t) => {

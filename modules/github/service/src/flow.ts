@@ -118,6 +118,8 @@ export function createFlow(d: FlowDeps) {
     },
     issueOpened: (repo: string, i: { number: number; created_at: string; labels: string[]; state: string; author: string; author_kind: Kind }, source?: "backfill") =>
       emit({ type: "issue.opened", subject: issueSubject(repo, i.number), version: OPENED_VERSION, at: i.created_at, task: null, data: { repo: repo.toLowerCase(), number: i.number, labels: i.labels, state: i.state, author: i.author, author_kind: i.author_kind }, ...(source ? { source } : {}) }),
+    issueClosed: (repo: string, n: number, at: string, stateReason: string | null, merged = false, source?: "backfill") =>
+      emit({ type: "issue.closed", subject: issueSubject(repo, n), version: String(at), at, task: null, data: { repo: repo.toLowerCase(), number: n, state_reason: stateReason, merged }, ...(source ? { source } : {}) }),
     issueLabeled: (repo: string, n: number, eventId: string | number, label: string, by: string, at: string, source?: "backfill") =>
       emit({ type: "issue.labeled", subject: issueSubject(repo, n), version: `${OPENED_VERSION}:${eventId}`, at, task: null, data: { label, by }, ...(source ? { source } : {}) }),
     waiting: (repo: string, n: number, reason: string, since: string) => emit({ type: "work.waiting", subject: prSubject(repo, n), version: since, at: since, task: taskOf(repo, n), data: { reason } }),
@@ -330,7 +332,11 @@ export function createFlow(d: FlowDeps) {
     const t = now().toISOString();
     if (e.kind === "issues.opened") f.issueOpened(repo, { number: n, created_at: String(x.created_at ?? t), labels: (x.labels as string[]) ?? [], state: String(x.state ?? "open"), author: e.author ?? "ghost", author_kind: x.author_kind as Kind });
     else if (e.kind === "issues.labeled") f.issueLabeled(repo, n, e.id.replace(/^ev:/, ""), String(x.label ?? ""), String(x.actor ?? "ghost"), String(ctx.pr?.created_at ?? t));
-    else if (e.kind === "pull_request.opened") f.opened(repo, n, head, String(x.head_ref ?? ""), t, taskOf(repo, n), undefined, { title: String(e.text ?? "").split("\n")[0], author: e.author ?? "ghost", author_kind: x.author_kind });
+    else if (e.kind === "issues.closed") {
+      // GitHub emits issues.closed for a pull request too; the feed already turns a PR's close into pr.closed/pr.merged, so this
+      // fires for an issue only — the object an `on` naming an issue is looked up as.
+      if (!ctx.pr) f.issueClosed(repo, n, String(x.closed_at ?? t), typeof x.state_reason === "string" && x.state_reason ? x.state_reason : null);
+    } else if (e.kind === "pull_request.opened") f.opened(repo, n, head, String(x.head_ref ?? ""), t, taskOf(repo, n), undefined, { title: String(e.text ?? "").split("\n")[0], author: e.author ?? "ghost", author_kind: x.author_kind });
     else if (e.kind === "pull_request.synchronize") {
       // The feed waits on this hook: a comparison held up by the rate-limit reserve is given 10 s, then the push counts as not forced.
       const cmp = d.gh ? await Promise.race([d.gh("GET", `/repos/${repo}/compare/${x.before}...${head}`).catch(() => undefined), new Promise<undefined>((r) => setTimeout(r, 10_000, undefined).unref())]) : undefined;

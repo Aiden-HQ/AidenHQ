@@ -31,3 +31,4 @@ export function fakeKernel() {
   return k;
 }
 export const merged = (seq: number, repo: string, number: number, sha = "abc1234"): Ev => ({ seq, id: `${repo}#${number}:closed:2026-11-25T10:00:00Z`, kind: "pull_request.closed", resource: repo, url: `https://github.com/${repo}/pull/${number}`, data: { number, merged: true, merge_sha: sha, closed_at: new Date(Date.now() + 60_000).toISOString() } });
+export const closed = (seq: number, repo: string, number: number): Ev => ({ seq, id: `${repo}#${number}:closed:2026-11-25T11:00:00Z`, kind: "pull_request.closed", resource: repo, url: `https://github.com/${repo}/pull/${number}`, data: { number, merged: false, closed_at: new Date(Date.now() + 60_000).toISOString() } });

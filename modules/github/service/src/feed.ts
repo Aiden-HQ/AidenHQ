@@ -304,7 +304,7 @@ export function createFeed(o: FeedOptions) {
           emit(opened(repo, p));
           emitClosed(p, g.body);
         }
-      } else if ((e.event === "closed" || e.event === "reopened") && !pr) emit({ ...base, kind: `issues.${e.event}`, data: { number: n, actor, state_reason: e.state_reason ? short(e.state_reason) : null } });
+      } else if ((e.event === "closed" || e.event === "reopened") && !pr) emit({ ...base, kind: `issues.${e.event}`, data: { number: n, actor, state_reason: e.state_reason ? short(e.state_reason) : null, ...(e.event === "closed" ? { closed_at: String(e.created_at) } : {}) } });
     }
 
     // 4, 5. Comments: conversation and inline review comments (an edit emits nothing).

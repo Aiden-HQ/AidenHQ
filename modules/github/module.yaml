@@ -121,7 +121,7 @@ codehost:
 roles:
   # kernel.checks: ship's repair check job (the `repair` write).
   requests: [ kernel.tasks, kernel.apply, kernel.work-read, kernel.facts, kernel.owner-notice, kernel.events, kernel.checks ]
-# Flow (docs/design/flow.md): facts the code host emits through the kernel (service/src/flow.ts), each carrying the task that opened the PR (pr-tasks.json). pr.opened and issue.opened carry the author (author_kind: agent, owner or outside); pr.pushed is a head change after opening (version = the head); pr.closed a close without merge. CI is one interval per head (subject pr:<repo>#<n>@<head>); a merge-queue wait and its end are work.waiting and work.resumed with the reason. `code.*` come from the churn pass and the owner's backfill (service/src/churn.ts).
+# Flow (docs/design/flow.md): facts the code host emits through the kernel (service/src/flow.ts), each carrying the task that opened the PR (pr-tasks.json). pr.opened and issue.opened carry the author (author_kind: agent, owner or outside); pr.pushed is a head change after opening (version = the head); pr.closed a close without merge; issue.closed an issue's close with its state_reason (never a pull request's: the feed gives those pr.closed/pr.merged). CI is one interval per head (subject pr:<repo>#<n>@<head>); a merge-queue wait and its end are work.waiting and work.resumed with the reason. `code.*` come from the churn pass and the owner's backfill (service/src/churn.ts).
 facts:
   pr.opened: { subject: pr }
   pr.pushed: { subject: pr }
@@ -136,6 +136,7 @@ facts:
   code.rewritten: { subject: pr }
   issue.opened: { subject: issue }
   issue.labeled: { subject: issue }
+  issue.closed: { subject: issue }
 stages:
   - { name: ci, label: CI, from: pr.checks_started, to: pr.checks_completed }
   - { name: merge_queue, label: Merge queue, from: work.waiting, to: work.resumed }

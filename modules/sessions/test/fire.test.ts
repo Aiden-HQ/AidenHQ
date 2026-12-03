@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fakeKernel, merged } from "./fake.ts";
+import { closed, fakeKernel, merged } from "./fake.ts";
 import { createReader } from "../service/src/reader.ts";
 import { watchTools } from "../service/src/tools.ts";
 import { openWatches } from "../service/src/watches.ts";
@@ -67,4 +67,25 @@ test("unwatched repo is refused", async () => {
   kernel.unwatched.add("acme/widgets");
   await assert.rejects(armWatch(), /acme\/widgets isn't watched: the owner adds it to the Maintainer's or Ship's list/);
   assert.deepEqual(watches.list("T1"), []);
+});
+
+test("a merged:true watch on a PR closed unmerged fires with what happened, not staying armed", async () => {
+  const { kernel, watches, armWatch, reader } = setup();
+  const { id } = await armWatch();
+  await reader.tick();
+  kernel.log.push(closed(1, "acme/widgets", 1));
+  await reader.tick();
+  assert.equal(kernel.wakes.length, 1);
+  assert.match(kernel.wakes[0]!.text, /^PR 1 merged: merge #2\n\nhttps:\/\/github.com\/acme\/widgets\/pull\/1: acme\/widgets#1 closed without merging$/);
+  assert.equal(watches.get(id)!.state, "fired");
+});
+
+test("arming a merged:true watch on a PR already closed unmerged fires at once, saying so", async () => {
+  const { kernel, watches, armWatch } = setup();
+  kernel.prs.set("acme/widgets#1", { state: "CLOSED" });
+  const r = await armWatch();
+  assert.equal(r.state, "fired");
+  assert.equal(kernel.wakes.length, 1);
+  assert.match(kernel.wakes[0]!.text, /acme\/widgets#1 closed without merging$/);
+  assert.equal(watches.get(r.id)!.state, "fired");
 });
