@@ -563,7 +563,7 @@ function TaskDrawer({ item, board, mergeTargets, onClose, onDone, onDismiss, onM
             <div>
               <section className="tk-area tk-act">
                 <h3>Activity</h3>
-                <ol>
+                <ol className="tk-events">
                   {events.map((e) => (
                     <li key={e.id}>
                       {e.who && <Monogram name={e.who} size={20} />}

@@ -1,6 +1,9 @@
 // The Tasks sidebar drawer's Activity list and comment box (web/src/Tasks.tsx): a comment renders as Markdown, so its URLs are
-// links, while a milestone stays plain text; the comment box starts a few rows tall and grows with its text.
+// links, while a milestone stays plain text; the comment box starts a few rows tall and grows with its text. The Activity
+// list's own styling is scoped to its items, so a comment's Markdown lists keep their markers.
 import { afterEach, describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act } from "react";
 import { answer, board, mountApp, settle, unmountApp } from "./app-fixture";
 
@@ -13,7 +16,7 @@ const task = {
 const issue = {
   ...task, bucket: "today", editable: true, description: "", replyTarget: "me", scheduled: null, recurring: null, files: [], parent: null,
   crew: [], grade: { state: "none", rubric: [] }, about: {}, movedTo: null, working: null,
-  comments: [{ id: "c1", body: "See https://example.com/a/very/long/path/that/keeps/going for the plan", author: { kind: "me", name: "Alex" }, createdAt: "2026-11-26T08:00:00Z" }],
+  comments: [{ id: "c1", body: "See https://example.com/a/very/long/path/that/keeps/going for the plan\n\n1. Restart\n2. Deploy", author: { kind: "me", name: "Alex" }, createdAt: "2026-11-26T08:00:00Z" }],
   milestones: [{ at: "2026-11-25T09:00:00Z", kind: "created", text: "Created" }],
 };
 const routes = (path: string) =>
@@ -38,6 +41,8 @@ describe("the sidebar task drawer", () => {
     // Only the comment went through Markdown: the milestone's line is still its plain text.
     expect(activity.querySelector(".tk-etext")!.textContent).toContain("Created");
     expect(activity.querySelector(".tk-etext .tk-emd")).toBeTruthy();
+    // The comment's own list is inside the entry, not the Activity list itself.
+    expect(activity.querySelectorAll(".tk-emd ol > li")).toHaveLength(2);
   });
 
   it("starts the comment box a few rows tall, grows it with the text and shrinks it back", async () => {
@@ -57,5 +62,16 @@ describe("the sidebar task drawer", () => {
     // Empty again after sending: back to the rows the box started with.
     await type(box, "");
     expect(box.style.height).toBe("");
+  });
+});
+
+// A comment's Markdown lists would lose their markers if the Activity list's `ol`/`li` rules reached them: those stay on
+// the list's own direct items, and the Markdown wrapper only passes text through.
+const css = readFileSync(join(import.meta.dirname, "../../web/src/tasks.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+describe("the Activity list's styling", () => {
+  it("scopes its list rules to its own items", () => {
+    expect(css).not.toMatch(/\.tk-act (ol|li)\b/);
+    expect(css).toMatch(/\.tk-events > li\b/);
+    expect(css).toMatch(/\.tk-etext \.tk-emd \{ display: contents;/);
   });
 });
