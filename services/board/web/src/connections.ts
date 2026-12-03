@@ -123,8 +123,10 @@ const day = (iso: string) => new Date(iso).toLocaleString(undefined, { weekday: 
 export function connectionStatus(row: ConnectionRow, canConnect: { signIn: boolean }): Verdict {
   const connect = (label: string, href: string, can = true): Pick<Verdict, "action"> => (can ? { action: { label, href } } : {});
   // A connected sign-in the owner can run again: Reconnect, or Change access where its service offers scopes (the picker first).
+  // A device or QR sign-in is a setup of its own (`DeviceSignIn` shows its code): it keeps today's behaviour, so no action here.
   // This is the entry point alone: `connect` stays unset, so the banner (connectRows) never asks for a working sign-in.
-  const again = (s: SignIn): Pick<Verdict, "action"> => connect(s.offer ? "Change access" : "Reconnect", `/${s.id ?? row.name}/connect`, canConnect.signIn);
+  const again = (s: SignIn): Pick<Verdict, "action"> =>
+    s.mode === "device" || s.mode === "qr" ? {} : connect(s.offer ? "Change access" : "Reconnect", `/${s.id ?? row.name}/connect`, canConnect.signIn);
 
   // Google: each account's own sign-in comes first; the service's health after.
   if (row.google) {

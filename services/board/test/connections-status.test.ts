@@ -107,6 +107,9 @@ describe("the reconnect banner's rule", () => {
     expect(connectionStatus(ok, { signIn: false }).action).toBeUndefined();
     // Never connected is a Connect with its banner prompt, not Reconnect.
     expect(connectionStatus(row("lightdash", { state: "missing", configured: true, since }), can)).toMatchObject({ status: "not_connected", action: { label: "Connect" }, connect: "Connect" });
+    // A device or QR sign-in keeps today's behaviour: no Reconnect control on its tile or page.
+    expect(connectionStatus({ ...ok, signIn: { ...ok.signIn!, mode: "device" } }, can).action).toBeUndefined();
+    expect(connectionStatus({ ...ok, signIn: { ...ok.signIn!, mode: "qr", offer: true } }, can).action).toBeUndefined();
     // Its reason still says it answers its health check: the action is added, nothing else changes.
     expect(connectionStatus(ok, can).reason).toBe("Answering its health check.");
   });
