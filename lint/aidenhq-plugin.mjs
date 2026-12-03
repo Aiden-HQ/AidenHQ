@@ -17,7 +17,7 @@ const suiteRule = (check) => ({ meta: { type: "problem", schema: [] }, create: (
 
 const testEnvName = "/^(NODE_ENV|BUN_TEST|VITEST|JEST_WORKER_ID|NODE_TEST_CONTEXT)$/"
 // process.env.X, Bun.env.X, import.meta.env.X and a local `env` object, read by member or by destructuring.
-const envObject = "[object.property.name='env'], [object.name='env']"
+const envObject = "[object.property.name='env'], [object.property.value='env'], [object.name='env']"
 const legacyName = "/(^|_)(legacy|compat|fallback|until)|(Legacy|Compat|Fallback|Until)/i"
 
 const rules = {
@@ -30,9 +30,9 @@ const rules = {
     if (isSuiteCall(node)) for (const p of optionKeys(node, new Set(["skip", "only", "todo"]))) if (p.value.type === "Literal" && p.value.value !== false) report("Run the test or delete it: a skipped, todo or focused test proves nothing.", p)
   }),
   "no-test-retries": suiteRule((node, report) => {
-    if (!isSuiteCall(node)) return
-    for (const p of optionKeys(node, new Set(["retry", "retries", "repeats"]))) report("Fix the flaky test or delete it: a retry hides the failure, and CI never re-runs a test.", p)
-    if (/^(jest|vi)$/.test(node.callee.object?.name) && node.callee.property?.name === "retryTimes") report("Fix the flaky test or delete it: a retry hides the failure, and CI never re-runs a test.")
+    const message = "Fix the flaky test or delete it: a retry hides the failure, and CI never re-runs a test."
+    if (/^(jest|vi)$/.test(node.callee.object?.name) && node.callee.property?.name === "retryTimes") report(message)
+    if (isSuiteCall(node)) for (const p of optionKeys(node, new Set(["retry", "retries", "repeats"]))) report(message, p)
   }),
   "no-test-env": restricted([
     { selector: `MemberExpression:matches(${envObject})[computed=false][property.name=${testEnvName}]`, message: "Production code does not ask whether it runs under a test: inject the dependency or take a setting, and let the test pass its own." },

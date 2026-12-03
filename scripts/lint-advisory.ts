@@ -25,6 +25,6 @@ for (const r of rows.sort((a, b) => b.ratio - a.ratio).slice(0, 10)) console.log
 let base = "";
 try { base = git("merge-base", "origin/main", "HEAD").trim(); } catch { /* no origin/main here (a shallow CI checkout): nothing to compare */ }
 if (base) {
-  const added = git("diff", base, "--unified=0", "--", "*.ts", "*.tsx").split("\n").filter((l) => /^\+\s*(import|export)\b[^"']*from\s+["']node:test["']/.test(l));
+  const added = git("diff", base, "--unified=0", "--", "*.ts", "*.tsx").split("\n").filter((l) => /^\+\s*(import\b[^;]*|\})\s*from\s+["']node:test["']/.test(l));
   for (const l of added) console.log(`::warning::new node:test import (tests use bun:test): ${l.slice(1).trim()}`);
 }
