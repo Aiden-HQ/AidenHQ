@@ -2,7 +2,6 @@ import { expect, it } from "bun:test";
 import { CodeReviewReader, codeReviewRoute } from "../src/code-review-read.js";
 import { GitHub } from "../src/github.js";
 import { accessFor } from "./fake-access.js";
-import { isModule } from "../src/module-caller.js";
 
 const pr = (number: number, headRepo: string | null) => ({
   number, state: "open", draft: false, html_url: `https://github.com/Acme/App/pull/${number}`, user: { login: "dev" },
@@ -35,11 +34,7 @@ const snap = (n: number, fork: boolean) => ({ n, head: "h".repeat(40), base: "b"
 const feed = (repo: string) => (repo === "acme/app" ? [snap(1, false), snap(2, true), snap(3, true)] : undefined);
 reader.useFeed(feed);
 
-it("only the code-review module may call; PRs, PR comments and permission come back in the seam's shape", async () => {
-  const kernel = (module: string) => (async () => Response.json({ kind: "module", module })) as typeof fetch;
-  expect(await isModule("http://k", "Bearer x", "code-review", kernel("code-review"))).toBe(true);
-  expect(await isModule("http://k", "Bearer x", "code-review", kernel("maintainer"))).toBe(false);
-
+it("PRs, PR comments and permission come back in the seam's shape", async () => {
   const prs = (await codeReviewRoute(reader, "prs", new URLSearchParams({ repo: "Acme/App" }))).body as { prs: { repo: string; fork: boolean; base_ref: string }[] };
   expect(prs.prs.map((p) => [p.repo, p.fork, p.base_ref])).toEqual([["acme/app", false, "main"], ["acme/app", true, "main"], ["acme/app", true, "main"]]);
   // A repo the feed hasn't read recently: no GitHub read, an error the caller asks again after.

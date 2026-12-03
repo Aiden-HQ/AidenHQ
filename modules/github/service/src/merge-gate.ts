@@ -8,7 +8,7 @@
 // for a new merge at its new head. Missing evidence (no checks, a truncated page of checks, the base's aggregate gate
 // check not yet on the head) never counts as passing.
 
-import { CODE_REVIEW_STATUS, GATE_CHECK, POLICY_CHECK, contextChecks, contextStatus, gateJudgedNothing, judgedOnHead, judgedSomething, latestChecks, namedChecks, newestGateSkipped, skippedImageScan } from "./aidenhq-sdk/checks.ts";
+import { CODE_REVIEW_STATUS, GATE_CHECK, ROLLUP_FIELDS, rollupOf, POLICY_CHECK, contextChecks, contextStatus, gateJudgedNothing, judgedOnHead, judgedSomething, latestChecks, namedChecks, newestGateSkipped, skippedImageScan } from "./aidenhq-sdk/checks.ts";
 import type { ReviewGate } from "./review-gate.ts";
 
 /** A check on a head, by name (service.ts checksAt, checks.ts namedChecks): `kind` and `rank` are what pick the newest of a name. */
@@ -40,6 +40,9 @@ export const REVIEW_WAIT = "waiting for code review's verdict on its head";
 /** The label that holds a PR from every automatic merge (ship's default stop label; `aidenhq publish --hold` puts it on). */
 export const HOLD_LABEL = "ship:stop";
 
+/** The reviews selection every PR read shares (the merge gate, the queue read, ship's open-PR list). */
+export const REVIEWS_FIELDS = "latestOpinionatedReviews(first: 30) { nodes { fullDatabaseId state authorCanPushToRepository author { __typename login } commit { oid } } }";
+
 export const PR_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     defaultBranchRef { name }
@@ -48,11 +51,11 @@ export const PR_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
       id number title body url state isDraft labels(first: 30) { nodes { name } } reviewDecision mergeStateStatus headRefOid headRefName baseRefOid isCrossRepository baseRefName authorAssociation
       mergedAt mergedBy { login } mergeCommit { oid message }
       files(first: 100) { pageInfo { hasNextPage endCursor } nodes { path changeType } }
-      latestOpinionatedReviews(first: 30) { nodes { fullDatabaseId state authorCanPushToRepository author { __typename login } commit { oid } } }
+      ${REVIEWS_FIELDS}
       reviewRequests(first: 30) { nodes { asCodeOwner requestedReviewer { __typename ... on Team { combinedSlug } ... on User { login } } } }
       isInMergeQueue mergeQueueEntry { headCommit { oid } }
-      commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { databaseId name status conclusion startedAt completedAt } ... on StatusContext { context state description createdAt } } } } } } }
-      baseRef { target { ... on Commit { statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { databaseId name status conclusion startedAt completedAt } ... on StatusContext { context state createdAt } } } } } } }
+      commits(last: 1) { nodes { commit { ${ROLLUP_FIELDS} } } }
+      baseRef { target { ... on Commit { ${ROLLUP_FIELDS} } } }
     }
   }
 }`;
@@ -83,14 +86,12 @@ export async function allPrFiles<T extends { pageInfo?: Json; nodes?: Json[] }>(
   return { pageInfo: { hasNextPage: false }, nodes };
 }
 
-const FAILING = new Set(["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
-
 /** The aggregate gate check a repo's CI may end with (the product's `ci-required`): it appears only once its jobs finish, so a head can look green before it. When the base's rollup has it, a head without it is pending. */
 const hasGate = (rollup: Json) => (rollup?.contexts?.nodes ?? []).some((n: Json) => (n.name ?? n.context) === GATE_CHECK);
 export function withGate(data: Json) {
   const pr = data?.repository?.pullRequest;
   if (pr?.state && pr.state !== "OPEN") return data;
-  const head = pr?.commits?.nodes?.[0]?.commit?.statusCheckRollup;
+  const head = rollupOf(pr);
   if (!head || !hasGate(pr?.baseRef?.target?.statusCheckRollup) || hasGate(head)) return data;
   head.contexts = { ...(head.contexts ?? {}), nodes: [...(head.contexts?.nodes ?? []), { __typename: "CheckRun", name: GATE_CHECK, status: "QUEUED", conclusion: null }] };
   return data;
@@ -147,7 +148,7 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
   // Code review's status, where it gates (`gated`, or ship's required list naming it): its own report on the head, never a check run a
   // repo's job named the same.
   const reviewed = (checks: NamedCheck[]) => headChecks(checks.filter((c) => c.name === CODE_REVIEW_STATUS && c.kind === "status"));
-  const review = ship ? (ship.required.includes(CODE_REVIEW_STATUS) ? reviewed(ship.checks) : undefined) : gated ? reviewed(contextChecks(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup)) : undefined;
+  const review = ship ? (ship.required.includes(CODE_REVIEW_STATUS) ? reviewed(ship.checks) : undefined) : gated ? reviewed(contextChecks(rollupOf(pr))) : undefined;
   if (ship) {
     // Only required checks: an optional red check doesn't hold the PR, a required one not reported yet is running. Each name is judged by its newest run (headChecks): a name whose only runs were cancelled stays red rather than looking still running; a check run and a status sharing a name are separate judgements, the worst counts. An edit's run plans no suite, so its `ci-required` and every job check are skips newer than the run that tested the head: judgedOnHead drops those and keeps the reports that judged the head (the edit's `policy` run included), so an invalid title edited after a green head is still a required red and a real failure still fails.
     const onHead = judgedOnHead(ship.checks);
@@ -169,7 +170,7 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
   } else {
     // A red review is said first: on a repo with no CI, "no checks yet" would hide what to do.
     if (review?.some((c) => !c.pending && !(c.ok ?? c.success))) return { do: "fail", why: `code review: ${reviewWords(pr) ?? "its status is red on its head"}` };
-    const rollup = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup;
+    const rollup = rollupOf(pr);
     if (rollup?.contexts?.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its head, so not all of them can be read" };
     // Each name by its newest run (headChecks), as GitHub's branch protection does: a superseded run's check stays on the head forever. A name whose only runs were cancelled passes nothing and doesn't wait: it is red.
     const all = namedChecks(rollup);
@@ -211,7 +212,7 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
     case "BLOCKED": {
       if (!ship) {
         // GitHub reads BLOCKED for a few seconds after the head's last check lands (see below): a merge filed then waits, judged again.
-        const landed = Math.max(0, ...(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? []).map((c: Json) => Date.parse(c.completedAt ?? c.createdAt ?? "") || 0));
+        const landed = Math.max(0, ...(rollupOf(pr)?.contexts?.nodes ?? []).map((c: Json) => Date.parse(c.completedAt ?? c.createdAt ?? "") || 0));
         if (Date.now() - landed < SETTLE_MS) return { do: "wait", why: "GitHub is still working out whether it can merge" };
         return { do: "fail", why: "GitHub won't merge it (blocked by a branch rule)" };
       }
@@ -238,7 +239,7 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
 
 /** Code review's own words on its status at the head (what unblocks it), from the PR's rollup where it lists them. */
 function reviewWords(pr: Json): string | undefined {
-  const s = (pr?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? []).filter((n: Json) => n?.__typename === "StatusContext" && n.context === CODE_REVIEW_STATUS);
+  const s = (rollupOf(pr)?.contexts?.nodes ?? []).filter((n: Json) => n?.__typename === "StatusContext" && n.context === CODE_REVIEW_STATUS);
   const d = s.sort((a: Json, b: Json) => (Date.parse(b.createdAt ?? "") || 0) - (Date.parse(a.createdAt ?? "") || 0))[0]?.description;
   return d ? String(d).replace(/`/g, "'").slice(0, 200) : undefined;
 }

@@ -3,20 +3,6 @@ import { dirname } from "node:path";
 import { GitHubNeed } from "./client.js";
 import { inOrgOrder } from "./org-observations.js";
 
-// Whether a bearer is the named module's own token, via the kernel (GET /v1/whoami): the Maintainer watcher's issue read is opened to that module alone, sharing no secret. undefined: the kernel couldn't answer (restart, timeout, 5xx); callers answer 503, never the 401 of a refused token.
-export async function isModule(kernelUrl: string, authorization: string, module: string, fetcher: typeof fetch = fetch): Promise<boolean | undefined> {
-  const bearer = authorization.replace(/^Bearer\s+/i, "").trim();
-  if (!bearer) return false;
-  try {
-    const r = await fetcher(new URL("/v1/whoami", kernelUrl), { headers: { authorization: `Bearer ${bearer}` }, signal: AbortSignal.timeout(5_000) });
-    if (!r.ok) return r.status === 401 || r.status === 403 ? false : undefined;
-    const who = (await r.json()) as { kind?: string; module?: string };
-    return who.kind === "module" && who.module === module;
-  } catch {
-    return undefined;
-  }
-}
-
 type NeedBody = { connection: "github"; need: { cause: string; detail: string; scope?: string; org?: string; url?: string } };
 /** `retry`: the kernel couldn't take it now (network, timeout, 5xx), keep it. `refused`: a 4xx, which a retry can never fix. */
 export type NeedReport = "taken" | "retry" | "refused";
