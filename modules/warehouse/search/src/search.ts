@@ -1,6 +1,6 @@
 // Task search (docs/design/task-search.md): one src_tasks.task_search row per Paperclip task kept by one rebuild function, and one search over it: keyword (Postgres full text) and meaning (exact cosine over embeddings) fused by rank. This service is the only writer and reader; agents never read the rows.
 // mark(task) queues the task (the service's SQLite) with the next generation; a worker rebuild()s due rows from inputs read through the kernel. The row is written by one statement only a newer generation wins, so a late answer never overwrites a newer edit or revives a tombstone; a row leaves the queue only when its generation is the one rebuilt.
-// Marks come from the kernel's fact log (a cursor), the control plane's recently updated tasks (title/description edits make no fact) and reconcile(), which also backfills.
+// Marks come from the kernel's fact log (a cursor; every Paperclip update stamp the kernel observes is a task.updated fact, so title and description edits too) and reconcile(), which also backfills and confirms deletions.
 import type { DatabaseSync } from "node:sqlite";
 import { tableDdl, type Table } from "@aidenhq/sdk/source-store";
 import { buildDoc, contentHash, embedHash, embedText, headLine, keywordTerms, keywordText, type DocInput } from "./search-doc.ts";
@@ -56,7 +56,6 @@ const RECONCILE_TIMEOUT_MS = 20 * 60_000;
 /** How long one pass keeps starting rebuilds, so a pass always ends (change polling is independent). */
 const TICK_MS = 60_000;
 const RECONCILE_MS = 6 * 3600_000;
-const EDITS_MS = 15_000;
 /** Passes with rebuilds are recorded at most this often; an idle service still reports one every HEARTBEAT_MS, so the source never reads as stale. */
 const PASS_MS = 60_000;
 const HEARTBEAT_MS = 10 * 60_000;
@@ -79,8 +78,8 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
   /** Whether an embedding model is reachable (the gateway's GET /api/v1/provider); false: keyword search only. */
   embeddings: () => boolean;
   facts: FactLog;
-  /** The control plane as the owner. `issue`: null on 404 (gone), throws on any other failure. `recent`: the company's most recently updated issues, newest first. */
-  cp: { company: () => Promise<string>; issue(id: string): Promise<Issue | null>; comments(id: string): Promise<string[]>; list(company: string, offset: number, limit: number): Promise<Issue[]>; recent(company: string): Promise<Issue[]> };
+  /** The control plane as the owner. `issue`: null on 404 (gone), throws on any other failure. */
+  cp: { company: () => Promise<string>; issue(id: string): Promise<Issue | null>; comments(id: string): Promise<string[]>; list(company: string, offset: number, limit: number): Promise<Issue[]> };
   local: (task: string) => Promise<{ prs: DocInput["prs"]; paths: string[]; final: string }>;
   agentName: (id: string) => Promise<string | null>;
   projectName: (company: string, id: string) => Promise<string | null>;
@@ -129,17 +128,6 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
         setMeta("facts", String((cursor = r.tail)));
       });
     }
-  }
-
-  let polled = -Infinity;
-  async function edits(s: Sql) {
-    if (now() - polled < EDITS_MS) return;
-    polled = now();
-    const page = await cp.recent(await companyId());
-    if (!page.length) return;
-    const rows = new Map(((await s.query("SELECT task_id, updated_at FROM src_tasks.task_search WHERE task_id = ANY($1::text[])", [page.map((i) => i.id)])).rows as { task_id: string; updated_at: Date | null }[]).map((r) => [r.task_id, r.updated_at]));
-    const stale = page.filter((i) => i.updatedAt && !(rows.get(i.id) && new Date(rows.get(i.id)!).getTime() >= Date.parse(i.updatedAt)));
-    if (stale.length) tx(() => { for (const i of stale) markIn(i.id); });
   }
 
   const iso = (v: unknown) => (v ? new Date(String(v)).toISOString() : null);
@@ -236,7 +224,7 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
   }
 
   let working = false, polling = false, unready = "";
-  /** Change discovery: follow the fact log and recently updated issues each tick, never held up by rebuilds in flight. Undefined when the warehouse can't hold the rows: the queue waits untouched, so nothing backs off. */
+  /** Change discovery: follow the fact log each tick, never held up by rebuilds in flight. Undefined when the warehouse can't hold the rows: the queue waits untouched, so nothing backs off. */
   async function poll(): Promise<Sql | undefined> {
     if (polling) return undefined;
     polling = true;
@@ -250,7 +238,6 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
         return undefined;
       }
       await requeueVectors(s);
-      await edits(s);
       return s;
     } finally {
       polling = false;
