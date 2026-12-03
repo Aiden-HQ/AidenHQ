@@ -228,9 +228,7 @@ const http = createServer(async (req, res) => {
     const manifestPath = /^\/internal\/apps\/([a-z][a-z0-9-]{1,30})\/manifest$/.exec(url.pathname);
     if (manifestPath && req.method === "GET") {
       if (!internalAuthorized(req)) return send(res, 401, { error: "unauthorized" });
-      // A shared module service (Primer's own server) is a gate host without being one of this registry's apps: no manifest.
-      const a = p.apps().find((x) => x.name === manifestPath[1]);
-      if (!a) return send(res, 404, { error: "no such app" });
+      const a = p.find(manifestPath[1]!);
       const sha = p.store.running(a.name);
       if (!sha) return send(res, 200, { sha: null, roles: [] });
       return send(res, 200, { sha, ...parseManifest(await show(p.cfg.git, a, sha, posix.join(a.path, MANIFEST_FILE))) });

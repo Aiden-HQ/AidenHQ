@@ -1077,7 +1077,6 @@ const appOwners = async (): Promise<string[]> => {
 const manifest = async (app: string): Promise<Manifest> => {
   const t = await resolver.resolve(`${env("AIDENHQ_APPS_INTERNAL_URL", "http://apps-mcp:8090")}/internal/apps/${encodeURIComponent(app)}/manifest`);
   const r = await fetch(`http://${t.host}:${t.port}${t.path}`, { headers: { authorization: `Bearer ${secret("apps_internal_token")}` }, signal: AbortSignal.timeout(15_000) });
-  if (r.status === 404) return { roles: [] }; // a shared module service, not an app of apps-mcp's: no custom roles
   if (!r.ok) throw new Error(`apps-mcp answered ${r.status}`);
   return (await r.json()) as Manifest;
 };
