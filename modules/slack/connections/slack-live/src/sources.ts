@@ -297,9 +297,10 @@ export function replayQueue(kv: Pick<Store, "getKv" | "setKv" | "delKv" | "listK
   };
 }
 
-const homeOf = (ws: Workspaces) => ws.bot ?? ws.primary;
+/** The workspace with the live feed: the one slack-live's own bot token verified (`bot`), else what slack-mcp holds for it, else the primary. */
+const homeOf = (ws: Workspaces, bot?: string) => bot ?? ws.bot ?? ws.primary;
 /** `w` as an extra workspace, or undefined for the bot's (the primary when there is no bot). Throws while slack-mcp doesn't know its domain (no link is guessed). */
-export const extraOf = (ws: Workspaces, w: Workspace): Extra | undefined => (homeOf(ws) === w.team_id ? undefined : { ...teamOf(w), ...(w.name ? { name: w.name } : {}), ...(w.user_id ? { owner: w.user_id } : {}) });
+export const extraOf = (ws: Workspaces, w: Workspace, bot?: string): Extra | undefined => (homeOf(ws, bot) === w.team_id ? undefined : { ...teamOf(w), ...(w.name ? { name: w.name } : {}), ...(w.user_id ? { owner: w.user_id } : {}) });
 
 /** A workspace without the live feed (the bot lives elsewhere): the gap pass is its only reader. Its events are namespaced by team (`<team>:<channel>`, `<team>:<channel>:<ts>`), so no id collides with another workspace's or the primary's, and only what needs the owner is posted (a DM, a group DM, a mention of them: `data.catch_up`), not every channel's chatter. `owner`: the owner's user id there, to see mentions. */
 export type Extra = { team: string; domain: string; name?: string; owner?: string };
@@ -493,7 +494,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   return written;
 }
 
-export type Replay = { forward?: (e: SourceEvent) => Promise<void>; ownerId?: string; route?: Route; unverified?: (e: SourceEvent) => void };
+export type Replay = { bot?: string; forward?: (e: SourceEvent) => Promise<void>; ownerId?: string; route?: Route; unverified?: (e: SourceEvent) => void };
 
 /** One gap pass over every connected workspace: first rows of workspaces slack-mcp lists as removed are deleted (and reported purged); then each workspace's gapSync, the primary first, each with its share of the time budget and its own src_meta.ingest_run record (scope gap-sync, or gap-sync:<team>), so one failing workspace never stops the others. New messages are replayed (`replay`). */
 export async function gapPass(store: SourceStore, relay: (team: string) => Api, ws: Workspaces, log: Pick<Logger, "warn" | "info" | "error">, replay: Replay = {}, purged?: (team: string) => Promise<void>, now = Date.now(), budgetMs = PASS_BUDGET_MS): Promise<void> {
@@ -521,7 +522,7 @@ export async function gapPass(store: SourceStore, relay: (team: string) => Api, 
     }
   }
   // The bot's workspace has the live feed; every other connected workspace is read here only (extraOf). With no bot and no primary named, nothing is posted.
-  const forward = homeOf(ws) ? replay.forward : undefined;
+  const forward = homeOf(ws, replay.bot) ? replay.forward : undefined;
   const teams = [...ws.workspaces].sort((a, b) => Number(b.team_id === ws.primary) - Number(a.team_id === ws.primary));
   for (const w of teams) {
     const primary = w.team_id === ws.primary;
@@ -529,7 +530,7 @@ export async function gapPass(store: SourceStore, relay: (team: string) => Api, 
       const rows = await store.run("slack", primary ? "gap-sync" : `gap-sync:${w.team_id}`, async () => {
         await ready(store, home);
         // Every connected workspace's new messages reach the log. Only the bot's workspace has a live feed (while the socket runs); the others are polled, so their quiet threads are swept on reconcile.
-        return gapSync(store, relay(w.team_id), teamOf(w), now, log, budgetMs / teams.length, forward, replay.ownerId, replay.route, Boolean(forward) && ws.bot === w.team_id, replay.unverified, extraOf(ws, w));
+        return gapSync(store, relay(w.team_id), teamOf(w), now, log, budgetMs / teams.length, forward, replay.ownerId, replay.route, Boolean(forward) && homeOf(ws, replay.bot) === w.team_id, replay.unverified, extraOf(ws, w, replay.bot));
       });
       log.info({ team: w.team_id, rows }, "src_slack gap sync done");
     } catch (err) {
@@ -539,7 +540,7 @@ export async function gapPass(store: SourceStore, relay: (team: string) => Api, 
 }
 
 /** One reconcile (the kernel's gap replay, `POST /reconcile { since, run }`): the gap pass's read from `since` (ms) instead of each channel's cursor, over every connected workspace; every message found is forwarded as an event of run `run` (original id, so a consumer settles each once). Read-only: no warehouse row, cursor, tombstone or cycle is touched, so it runs beside the 15-minute pass. Messages addressed to our bots and pairing codes are not replayed. `complete` is false when the budget ran out or a workspace or conversation couldn't be read for a reason that may pass; one Slack will never let us read (left, archived) is skipped as the gap pass skips it. */
-export async function reconcileSince(relay: (team: string) => Api, ws: Workspaces, since: number, run: string, forward: (e: SourceEvent) => Promise<void>, o: { ownerId?: string; route?: Route; budgetMs?: number; log?: Pick<Logger, "warn">; active?: (team: string, channel: string, since: number) => Promise<string[]> } = {}): Promise<{ posted: number; complete: boolean }> {
+export async function reconcileSince(relay: (team: string) => Api, ws: Workspaces, since: number, run: string, forward: (e: SourceEvent) => Promise<void>, o: { bot?: string; ownerId?: string; route?: Route; budgetMs?: number; log?: Pick<Logger, "warn">; active?: (team: string, channel: string, since: number) => Promise<string[]> } = {}): Promise<{ posted: number; complete: boolean }> {
   // Without the warehouse (`active`), a reply under a parent older than the window can't be found: the replay says so.
   let complete = Boolean(o.active);
   const started = Date.now(), budgetMs = o.budgetMs ?? PASS_BUDGET_MS;
@@ -557,7 +558,7 @@ export async function reconcileSince(relay: (team: string) => Api, ws: Workspace
       posted++;
     };
     try {
-      extra = extraOf(ws, w);
+      extra = extraOf(ws, w, o.bot);
       for await (const c of pages(api, "users.conversations", { types: "public_channel,private_channel,mpim,im", exclude_archived: "true" }, "channels")) {
         const type = conversationType(c), id = String(c.id);
         if (c.name) names.set(id, String(c.name));
