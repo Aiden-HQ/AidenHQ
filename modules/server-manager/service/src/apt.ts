@@ -100,10 +100,6 @@ export function parseSecurityStatus(text: string): { esm_apps: string[]; total: 
   }
 }
 
-export function parseRebootRequired(exists: boolean, pkgsText?: string): boolean {
-  return exists || !!pkgsText?.trim();
-}
-
 export function parseUnits(text: string): string[] {
   const out = new Set<string>();
   for (const line of text.split("\n")) {
@@ -199,7 +195,7 @@ export function readoutFrom(i: { os: OsRelease; policy: string; simulated?: stri
     upgradable,
     security,
     security_known: true,
-    reboot_needed: parseRebootRequired(i.rebootRequired),
+    reboot_needed: i.rebootRequired,
     services: parseUnits(i.units),
     holds,
     disk: { root_free_gb: i.freeRootGb, boot_free_gb: i.freeBootGb },
@@ -265,8 +261,6 @@ export const estimateCommand = (list: string[]) => ["sudo", "-n", "env", "LC_ALL
 
 /** `apt-get update`, the same two lock guards as the install so a concurrent unattended-upgrades run is waited out (§11.9). */
 export const UPDATE_ARGV = ["sudo", "-n", ...LOCKED, "apt-get", "update", "-o", "DPkg::Lock::Timeout=600"];
-
-export const SIMULATE_UPGRADE = ["apt-get", "-s", "upgrade", "-o", "DPkg::Lock::Timeout=600"];
 
 export interface SimLine {
   action: "install" | "upgrade" | "downgrade" | "remove";

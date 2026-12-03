@@ -1,14 +1,10 @@
 // A patch inside its record (spec §6, §11): revalidate into an exact `name=version` list, prove it with a simulation, then install it non-interactively with services and boot ID read around it.
 // Every §11 rule is here in order; every argument list is a constant of this module (apt.ts), so nothing a request wrote reaches a host. The rules are pure functions (fixture-tested); `runPatch` opens the connection.
 import {
-  classify, detect, parseAptConfig, parseHolds, parseOsRelease, parsePolicy, parseSecurityStatus, parseSimulatedUpgrade, parseUnits, unattendedUpgrades,
-  type Family, type Readout,
-} from "./apt.ts";
-import {
-  downloadEstimate, exactList, diskVerdict, estimateCommand, installCommand, listHash, parseSimulation, releaseJumps, SIMULATE_UPGRADE,
+  downloadEstimate, exactList, diskVerdict, estimateCommand, installCommand, listHash, neededGb, parsePolicy, parseSimulation, parseUnits, releaseJumps,
   simulationProblems, UPDATE_ARGV, word, type Planned,
 } from "./apt.ts";
-import { parseDf, READ, stateOfError } from "./status.ts";
+import { READ, readFacts, readoutOf, stateOfError } from "./status.ts";
 import { TIMEOUTS, type Connection } from "./ssh.ts";
 import type { Machine } from "./config.ts";
 
@@ -35,15 +31,6 @@ export class StalePatch extends Error {
     this.expected = expected;
     this.actual = actual;
     this.packages = packages;
-  }
-}
-
-export class PatchRefused extends Error {
-  readonly code: string;
-  constructor(code: string, message: string) {
-    super(message);
-    this.name = "PatchRefused";
-    this.code = code;
   }
 }
 
@@ -92,10 +79,6 @@ export interface PatchOutcome {
   refused?: string;
 }
 
-export function planFrom(readout: Readout, mode: "security" | "full"): Planned[] {
-  return exactList(readout.upgradable, readout.security, mode);
-}
-
 export const hashOf = (list: Planned[]) => listHash(list.map(word));
 
 /** §11.4: a broken dpkg state is not patched over. `dpkg --audit` names half-configured packages; non-empty stops the run for the owner to decide (this run never repairs). It runs as the SSH user: a host whose sudo covers only APT is not refused for a privilege the audit never needed. */
@@ -105,30 +88,8 @@ export function installedFrom(policy: Map<string, { installed?: string; candidat
   return new Map([...policy].map(([name, p]) => [name, p.installed]));
 }
 
-/** The revalidation (§11.1) as one read: `apt-get update`, then the upgradable set again with versions and the security subset. Pure over its inputs so fixtures assert the list and its hash. */
-export function revalidate(i: { os: string; policy: string; simulated: string; holds?: string; units?: string; bootId?: string; rebootRequired?: boolean; freeRootGb?: number | null; freeBootGb?: number | null; unattendedUpgrades?: boolean; securityStatus?: string }, mode: "security" | "full"): { family: Family } | { unsupported: string } | { readout: Readout; list: Planned[]; hash: string } {
-  const d = detect(parseOsRelease(i.os));
-  if ("unsupported" in d) return d;
-  const holds = parseHolds(i.holds ?? "");
-  const sim = i.simulated ?? "";
-  // The set is what the simulation says apt would upgrade, read against the policy table for the candidate version. The space is a separate read: the simulation prints no `Need to get` line.
-  const planned = new Map(parseSimulatedUpgrade(sim).map((p) => [p.name, p.version]));
-  // `ubuntu-security-status` names ESM-apps packages not on a `-security` suite; the read path counts them, so revalidation must too or a security plan would omit a package the page showed (§5, §11.1).
-  const esm = i.securityStatus ? (parseSecurityStatus(i.securityStatus)?.esm_apps ?? []) : [];
-  const { upgradable, security } = classify(parsePolicy(i.policy), holds, esm, planned);
-  const list = exactList(upgradable, security, mode);
-  return {
-    readout: { family: d.family, distro: "", upgradable, security, security_known: true, reboot_needed: !!i.rebootRequired, services: parseUnits(i.units ?? ""), holds, disk: { root_free_gb: i.freeRootGb ?? null, boot_free_gb: i.freeBootGb ?? null }, boot_id: i.bootId ?? "", unattended_upgrades: i.unattendedUpgrades ?? false, security_note: "" },
-    list,
-    hash: hashOf(list),
-  };
-}
-
-/** Every §11 gate in order as one verdict (hash, simulated plan, release guard, disk, broken state); `list` is the recomputed set. */
-export function verifyPatch(rec: PatchArgs, fresh: { list: Planned[]; hash: string; downloaded_bytes: number | null; disk: { root_free_gb: number | null; boot_free_gb: number | null }; simulation: string; installed: Map<string, string | undefined>; audit: { code: number; stdout: string; stderr?: string }; holds: string[]; unattended_upgrades: boolean | null; reboot_needed: boolean }): { ok: true } | { ok: false; code: string; reason: string } | { stale: true } {
-  // §11.1: what gets installed is what this last read showed; a different set is not the approved one.
-  if (fresh.hash !== rec.hash) return { stale: true };
-  if (fresh.list.length !== rec.packages.length || fresh.list.some((p, i) => word(p) !== rec.packages[i])) return { stale: true };
+/** Every §11 gate after the hash check, as one verdict (dpkg state, simulated plan, disk, release guard); `list` is the recomputed set, already equal to the record's. */
+export function verifyPatch(rec: PatchArgs, fresh: { list: Planned[]; downloaded_bytes: number | null; disk: { root_free_gb: number | null; boot_free_gb: number | null }; simulation: string; installed: Map<string, string | undefined>; audit: { code: number; stdout: string; stderr?: string } }): { ok: true } | { ok: false; code: string; reason: string } {
   // §11.4: the audit must have completed before its silence means clean: a failed read exits non-zero with empty stdout, and reading that as clean would patch over an interrupted state.
   if (fresh.audit.code !== 0) return { ok: false, code: "dpkg_audit_failed", reason: `dpkg --audit did not complete (exit ${fresh.audit.code}${fresh.audit.stderr?.trim() ? `: ${fresh.audit.stderr.trim().split("\n").slice(0, 3).join("; ")}` : ""}), so the package database's state is unknown: nothing was installed. Fix the host's dpkg state, then run again.` };
   const outside = simulationProblems(parseSimulation(fresh.simulation), rec.packages);
@@ -143,7 +104,7 @@ export function verifyPatch(rec: PatchArgs, fresh: { list: Planned[]; hash: stri
   return { ok: true };
 }
 
-export function describe(o: { installed: Planned[]; held: string[]; stopped: string[]; restarted: string[]; unattended_upgrades: boolean | null; disk: { root_free_gb: number | null; boot_free_gb: number | null } }): string {
+export function describe(o: { installed: Planned[]; held: string[]; stopped: string[]; restarted: string[]; unattended_upgrades: boolean | null }): string {
   const parts = [`${o.installed.length} package${o.installed.length === 1 ? "" : "s"} installed`];
   if (o.stopped.length) parts.push(`STOPPED and not restarted: ${o.stopped.join(", ")}`);
   if (o.restarted.length) parts.push(`restarted by its maintainer script: ${o.restarted.join(", ")}`);
@@ -160,65 +121,45 @@ export async function runPatch(c: Connection, machine: Machine, rec: PatchArgs):
   try {
     // §11.9: the lock's own wait (600 s), then the refresh — the SSH deadline outlasts both.
     await c.exec([...UPDATE_ARGV], TIMEOUTS.lock);
-    const os = await c.exec([...READ.osRelease]);
-    const simulated = await c.exec([...SIMULATE_UPGRADE]);
-    const names = [...new Set(parseSimulatedUpgrade(simulated.stdout).map((p) => p.name))].sort();
-    const policy = names.length ? await c.exec(["apt-cache", "policy", ...names]) : { code: 0, stdout: "", stderr: "" };
-    const holds = await c.probe([...READ.holds]);
-    const unitsBefore = await c.exec([...READ.units]);
-    const dfRoot = await c.probe([...READ.diskRoot]);
-    const dfBoot = await c.probe([...READ.diskBoot]);
-    const bootBefore = (await c.exec([...READ.bootId])).stdout.trim();
-    const aptConfig = await c.exec([...READ.aptConfig]);
-    const ua = await c.probe(["systemctl", "is-enabled", "unattended-upgrades"]);
+    const facts = await readFacts(c, { state: true });
+    if ("unsupported" in facts) return { ...base, detail: facts.unsupported, refused: "unsupported" };
     // The probe's exit status and words together decide; an unexpected failure is a refusal, never an "on" skip.
-    const uaState = unattendedUpgrades(parseAptConfig(aptConfig.stdout), ua);
-    if (uaState === "unknown") return { ...base, detail: `systemctl could not say whether unattended-upgrades is on (exit ${ua.code}${ua.stderr.trim() ? `: ${ua.stderr.trim().split("\n")[0]}` : ""}), so this run did not patch and did not skip: fix the host's systemd state, then run again.`, refused: "unattended_upgrades_unknown" };
-    const rebootBefore = await c.probe(["test", "-f", "/var/run/reboot-required"]);
+    const ua = facts.state!.unattendedProbe;
+    if (facts.state!.unattended === "unknown") return { ...base, detail: `systemctl could not say whether unattended-upgrades is on (exit ${ua.code}${ua.stderr.trim() ? `: ${ua.stderr.trim().split("\n")[0]}` : ""}), so this run did not patch and did not skip: fix the host's systemd state, then run again.`, refused: "unattended_upgrades_unknown" };
     // Read-only, and readable by the SSH user on a normal apt host: no sudo requirement for a check that changes nothing.
     const audit = await c.probe([...DPKG_AUDIT]);
-    const secStatus = await c.probe([...READ.securityStatus]);
-    const fresh = revalidate({
-      os: os.stdout, policy: policy.stdout, simulated: simulated.stdout, holds: holds.code === 0 ? holds.stdout : "",
-      units: unitsBefore.stdout, bootId: bootBefore, rebootRequired: rebootBefore.code === 0,
-      freeRootGb: parseDf(dfRoot.stdout).root_free_gb, freeBootGb: parseDf(dfBoot.stdout).boot_free_gb,
-      unattendedUpgrades: uaState === "on",
-      securityStatus: secStatus.code === 0 ? secStatus.stdout : undefined,
-    }, rec.mode);
-    if ("unsupported" in fresh) return { ...base, detail: fresh.unsupported, refused: "unsupported" };
+    const readout = readoutOf(facts);
+    const list = exactList(readout.upgradable, readout.security, rec.mode);
+    const hash = hashOf(list);
     // §11.1: the hash is compared before anything runs; a set that moved since filing stops here and a new record is filed for what this read showed, never the approved one.
-    if (fresh.hash !== rec.hash || fresh.list.length !== rec.packages.length || fresh.list.some((p, i) => word(p) !== rec.packages[i])) {
-      throw new StalePatch(machine.name, rec.hash, fresh.hash, fresh.list.map(word));
+    if (hash !== rec.hash || list.length !== rec.packages.length || list.some((p, i) => word(p) !== rec.packages[i])) {
+      throw new StalePatch(machine.name, rec.hash, hash, list.map(word));
     }
-    if (!fresh.list.length) return { ...base, ok: true, detail: "nothing to install: the last read found no upgrade left for this mode", held: fresh.readout.holds };
+    if (!list.length) return { ...base, ok: true, detail: "nothing to install: the last read found no upgrade left for this mode", held: readout.holds };
     // The simulation runs the record's exact list (§11.1): its own summary proves the plan is exactly the change. The inventory simulation covers every upgradable package, a wider set than a security-only record, and would refuse every security patch.
     const exact = await c.exec(installCommand(rec.packages, true), TIMEOUTS.lock);
-    // The space comes from the same words with `--print-uris` (§11.3): a simulation prints no `Need to get` line (reading it refused every patch as `disk_unknown`). It takes no lock and isn't waited out (plain 120 s read bound), so it never queues behind the install it is proving.
+    // The space is its own `--print-uris` read (§11.3): a simulation prints no `Need to get` line.
     const estimate = await c.exec(estimateCommand(rec.packages));
     const downloaded = downloadEstimate(estimate.stdout);
     const verdict = verifyPatch(rec, {
-      list: fresh.list, hash: fresh.hash, downloaded_bytes: downloaded, disk: fresh.readout.disk, simulation: exact.stdout,
-      installed: installedFrom(parsePolicy(policy.stdout)), audit, holds: fresh.readout.holds,
-      unattended_upgrades: fresh.readout.unattended_upgrades, reboot_needed: fresh.readout.reboot_needed,
+      list, downloaded_bytes: downloaded, disk: readout.disk, simulation: exact.stdout, installed: installedFrom(parsePolicy(facts.policy)), audit,
     });
-    Object.assign(base, { held: fresh.readout.holds, before: fresh.readout.services, boot_id_before: bootBefore, unattended_upgrades: fresh.readout.unattended_upgrades, disk: fresh.readout.disk, needed_gb: diskNeeded(downloaded ?? 0) });
-    if ("stale" in verdict) throw new StalePatch(machine.name, rec.hash, fresh.hash, fresh.list.map(word));
+    Object.assign(base, { held: readout.holds, before: readout.services, boot_id_before: facts.bootId, unattended_upgrades: readout.unattended_upgrades, disk: readout.disk, needed_gb: neededGb(downloaded ?? 0) });
     if (!verdict.ok) return { ...base, detail: verdict.reason, refused: verdict.code };
     // §11.10: when unattended-upgrades patches this host, the module stays out of its way: refreshing and reading is harmless but installing would race it. A clean outcome, not a failure: waking the agent hourly to say the host looks after itself would be noise.
-    if (fresh.readout.unattended_upgrades) return { ...base, ok: true, unattended_upgrades: true, held: fresh.readout.holds, detail: `unattended-upgrades is on for this host, and it was left to do the work: this run installed nothing, so the two never race. Turn it off on the host if this module should patch it instead.` };
+    if (readout.unattended_upgrades) return { ...base, ok: true, unattended_upgrades: true, held: readout.holds, detail: `unattended-upgrades is on for this host, and it was left to do the work: this run installed nothing, so the two never race. Turn it off on the host if this module should patch it instead.` };
     // §11.7-8: units are read with start times *before* the install, so a maintainer script's restart shows as a moved start; reading both sides afterwards would report no change.
-    const beforeUnits = fresh.readout.services;
+    const beforeUnits = readout.services;
     const beforeStarts = await startTimes(c, beforeUnits);
     await c.exec(installCommand(rec.packages), TIMEOUTS.install);
-    const unitsAfter = await c.exec([...READ.units]);
+    const unitsAfter = parseUnits((await c.exec([...READ.units])).stdout);
     const bootAfter = (await c.exec([...READ.bootId])).stdout.trim();
-    const rebootAfter = await c.probe(["test", "-f", "/var/run/reboot-required"]);
-    const before = serviceChange({ units: beforeUnits, starts: beforeStarts }, { units: parseUnits(unitsAfter.stdout), starts: await startTimes(c, parseUnits(unitsAfter.stdout)) });
-    const installed = fresh.list.filter((p) => p.name);
+    const rebootAfter = await c.probe([...READ.rebootFlag]);
+    const change = serviceChange({ units: beforeUnits, starts: beforeStarts }, { units: unitsAfter, starts: await startTimes(c, unitsAfter) });
     return {
-      ...base, ok: true, installed, held: fresh.readout.holds, after: parseUnits(unitsAfter.stdout),
-      stopped: before.stopped, restarted: before.restarted, boot_id_after: bootAfter, reboot_needed: rebootAfter.code === 0,
-      detail: describe({ installed, held: fresh.readout.holds, stopped: before.stopped, restarted: before.restarted, unattended_upgrades: fresh.readout.unattended_upgrades, disk: fresh.readout.disk }),
+      ...base, ok: true, installed: list, held: readout.holds, after: unitsAfter,
+      stopped: change.stopped, restarted: change.restarted, boot_id_after: bootAfter, reboot_needed: rebootAfter.code === 0,
+      detail: describe({ installed: list, held: readout.holds, stopped: change.stopped, restarted: change.restarted, unattended_upgrades: readout.unattended_upgrades }),
     };
   } catch (e) {
     // §11.1: a set that moved is not a failed patch — the caller files a replacement record for what this last read showed, and only
@@ -238,6 +179,3 @@ async function startTimes(c: Connection, units: string[]): Promise<Map<string, n
   }
   return out;
 }
-
-const diskNeeded = (bytes: number) => Math.max(1, (bytes / 1024 ** 3) * 2);
-

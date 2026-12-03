@@ -1,7 +1,7 @@
 // The schedule (spec §12): per-machine due slots in the instance's timezone (DST read by the wall clock), missed runs coalesced, a weekly pass and an hourly check in one slot run once as the larger (a full patch),
 // and one durable record per slot so a restart can't start a slot twice. Nothing here touches a host: the service records the slot before the run and marks it done after.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { jsonFile, type JsonFile } from "@aidenhq/sdk/json-file";
 import type { Machine } from "./config.ts";
 
 export interface Slot { machine: string; kind: "security" | "full"; slot: string }
@@ -74,27 +74,15 @@ export function dueFor(m: Machine, at: Date, timeZone: string, store: SlotStore)
 
 /** The durable slot records (§12), `<machine>:<kind>:<slot>`, written before the run and marked done after: a restart neither repeats a done slot nor forgets a started one (resolved from the host's state before a retry: `dpkg --audit`, the boot ID). */
 export class SlotStore {
-  private readonly file: string;
-  private rows: Record<string, SlotRow>;
-  private readonly first: Record<string, string> = {};
-  private readonly seenFile: string;
+  private readonly rows: Record<string, SlotRow>;
+  private readonly first: Record<string, string>;
+  private readonly rowsFile: JsonFile<Record<string, SlotRow>>;
+  private readonly seenFile: JsonFile<Record<string, string>>;
   constructor(dir: string) {
-    this.file = join(dir, "due-slots.json");
-    this.seenFile = join(dir, "machines-seen.json");
-    mkdirSync(dirname(this.file), { recursive: true });
-    try {
-      const v = JSON.parse(readFileSync(this.file, "utf8"));
-      this.rows = v && typeof v === "object" && !Array.isArray(v) ? v : {};
-    } catch { this.rows = {}; }
-    try {
-      const v = JSON.parse(readFileSync(this.seenFile, "utf8"));
-      if (v && typeof v === "object" && !Array.isArray(v)) Object.assign(this.first, v);
-    } catch { /* no machine has been seen yet */ }
-  }
-  private saveSeen(): void {
-    const tmp = `${this.seenFile}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(this.first, null, 2)}\n`, { mode: 0o600 });
-    renameSync(tmp, this.seenFile);
+    this.rowsFile = jsonFile(join(dir, "due-slots.json"), {}, { corrupt: "reset" });
+    this.seenFile = jsonFile(join(dir, "machines-seen.json"), {}, { corrupt: "reset" });
+    this.rows = this.rowsFile.read();
+    this.first = this.seenFile.read();
   }
   private key(machine: string, kind: string, slot: string) { return `${machine}:${kind}:${slot}`; }
   /** When the machine was first listed, written once and durably, so a weekly pass that predates it is not read as missed. */
@@ -104,7 +92,7 @@ export class SlotStore {
   }
   markSeen(machine: string, at = new Date()): Date {
     const k = this.key(machine, "", "");
-    if (!this.first[k]) { this.first[k] = at.toISOString(); this.saveSeen(); }
+    if (!this.first[k]) { this.first[k] = at.toISOString(); this.seenFile.write(this.first); }
     return new Date(this.first[k]!);
   }
   has(machine: string, kind: string, slot: string): boolean { return this.key(machine, kind, slot) in this.rows; }
@@ -147,9 +135,6 @@ export class SlotStore {
     if (changed) this.save();
   }
   private save(): void {
-    const tmp = `${this.file}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(this.rows, null, 2)}\n`, { mode: 0o600 });
-    renameSync(tmp, this.file);
+    this.rowsFile.write(this.rows);
   }
 }
-
