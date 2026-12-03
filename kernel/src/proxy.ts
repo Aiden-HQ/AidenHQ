@@ -95,22 +95,35 @@ export function toolsFor(who: Identity, connection: string, conn: Connection | u
 
 /**
  * A tool's input schema as the Codex harness can convert it: a draft-07 tuple's array-form `items` becomes one schema (the
- * member itself when all members are equal, else `anyOf` of them), with `minItems`/`maxItems` the tuple's length (N members
- * means exactly N items, whichever bounds the source set), recursing through nested objects, `properties`,
- * `additionalProperties`, `items`, `allOf`/`anyOf`/`oneOf`; an object-form `items` is left as it is. The harness silently
- * drops a tool whose schema it can't convert, so every tools/list answer a job receives (and what the setup cache stores) is
- * normalised here. Anything that isn't a schema object is returned unchanged.
+ * member itself when all members are equal, else `anyOf` of them), recursing through nested objects, `properties`,
+ * `additionalProperties`, `items`, `allOf`/`anyOf`/`oneOf`; an object-form `items` is left as it is. Its length bounds are the
+ * source's: `minItems` stays (a tuple may permit fewer than its members), and `maxItems` is the source's, capped at the member
+ * count only when `additionalItems` is `false` (a rest schema, or none, leaves it unbounded). The harness silently drops a tool
+ * whose schema it can't convert, so every tools/list answer a job receives (and what the setup cache stores) is normalised here.
+ * Anything that isn't a schema object is returned unchanged.
  */
 export function normaliseToolSchema(schema: unknown): unknown {
   if (!schema || typeof schema !== "object" || Array.isArray(schema)) return schema;
   const s = schema as Record<string, unknown>;
-  // A tuple (`items` an array): one schema, and its length as the bounds. Each member keeps its own keys.
+  // A tuple (`items` an array): one schema. Each member keeps its own keys; the length bounds are the source's, never an
+  // assumed exact length (a tuple may permit fewer than its members). `additionalItems: false` refuses extras, so it caps
+  // `maxItems` at the member count; a rest schema joins what an item may be; with extras open, anything may follow (draft-07's
+  // default), so the item form is the permissive one.
   if (Array.isArray(s.items) && s.items.length) {
     const members = s.items as unknown[];
     const first = members[0];
     const same = members.every((m) => JSON.stringify(m) === JSON.stringify(first));
-    const { items: _items, ...out } = s;
-    return { ...out, minItems: members.length, maxItems: members.length, items: same ? normaliseToolSchema(first) : { anyOf: members.map(normaliseToolSchema) } };
+    const form = same ? normaliseToolSchema(first) : { anyOf: members.map(normaliseToolSchema) };
+    const { items: _items, additionalItems, ...out } = s;
+    if (additionalItems === false) {
+      if (typeof out.maxItems !== "number" || out.maxItems > members.length) out.maxItems = members.length;
+      return { ...out, items: form };
+    }
+    if (additionalItems && typeof additionalItems === "object") {
+      const rest = normaliseToolSchema(additionalItems);
+      return { ...out, items: JSON.stringify(form) === JSON.stringify(rest) ? form : { anyOf: [form, rest] } };
+    }
+    return { ...out, items: {} };
   }
   // An object-form `items` is a single schema: normalise it, never drop it. Everything a schema nests is normalised too.
   const out: Record<string, unknown> = { ...s };
