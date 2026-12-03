@@ -81,6 +81,12 @@ const BEHIND = /^ship-head-moved|^ship-generation|^ship-scope: .*base changed/;
 const unanswered = new Map<string, { began: string; seen: number }>();
 const UNANSWERED_MS = 120_000;
 
+/** Rule-less 422 refusals, by what they asked: how many consecutive passes each has waited. A plan that failed without a rule reads
+ * the same every pass (a closed PR, an in-process throw), so after UNRULED_MAX the next is held as a deterministic refusal rather than
+ * retried forever; a success, a ruled refusal or a PR that moved resets it. */
+const unruledWaits = new Map<string, number>();
+const UNRULED_MAX = 5;
+
 /** The task's record of `body` filed since `since`, or an open one the kernel would answer the same request with; null when the
  * task's records can't be read now (nothing is known). */
 async function filedSince(kernel: Kernel, body: { kind: string; task?: string; args: Record<string, unknown> }, since: string): Promise<string | undefined | null> {
@@ -115,12 +121,19 @@ export async function fileWrite(kernel: Kernel, body: { kind: string; task?: str
   let said: string;
   try {
     const { status, json } = await kernel.raw("POST", "/v1/writes", body);
-    if (status >= 200 && status < 300 && typeof json?.id === "string" && json.id) return { id: json.id };
+    if (status >= 200 && status < 300 && typeof json?.id === "string" && json.id) { unruledWaits.delete(key); return { id: json.id }; }
     const err = json?.error as { type?: string; message?: string; rule?: string } | undefined;
     said = String(err?.message ?? `the kernel answered ${status}`);
     if (status < 200 || status >= 300) {
       const unruled = status === 422 && err?.type === "refused" && !err.rule;
-      return status === 429 || status >= 500 || unruled || BEHIND.test(said) ? { wait: said.slice(0, 300) } : { refused: said.slice(0, 300) };
+      if (unruled) {
+        const n = (unruledWaits.get(key) ?? 0) + 1;
+        if (n > UNRULED_MAX) { unruledWaits.delete(key); return { refused: `the plan has refused this ${n} times with no rule: ${said.slice(0, 200)}` }; }
+        unruledWaits.set(key, n);
+        return { wait: said.slice(0, 300) };
+      }
+      unruledWaits.delete(key);
+      return status === 429 || status >= 500 || BEHIND.test(said) ? { wait: said.slice(0, 300) } : { refused: said.slice(0, 300) };
     }
   } catch (e) {
     said = String((e as Error).message);

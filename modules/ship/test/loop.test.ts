@@ -690,6 +690,14 @@ test("a stale merge is followed to the kernel's re-filing; only a decision holds
   await unread.watch.tick(); await unread.watch.tick();
   assert.deepEqual([unread.merges.length, unread.woke.length], [2, 0]);
   assert.equal(openState(join(unread.cacheDir, "state.json")).get("acme/app", 6).hold, null);
+  // A plan that keeps failing without a rule (a closed PR, an in-process throw): bounded, so it holds instead of retrying forever.
+  const wedged = await rig(t, { merge: () => [422, { error: { code: 422, type: "refused", message: "GitHub GET /repos/acme/app/pulls/8: 502 Bad Gateway" } }] });
+  wedged.set([wedged.agentPr(8)]);
+  for (let i = 0; i < 8; i++) await wedged.watch.tick();
+  assert.equal(openState(join(wedged.cacheDir, "state.json")).get("acme/app", 8).hold?.kind, "stalled");
+  assert.equal(wedged.merges.length, 6, "the limit bounds the re-filings");
+  assert.deepEqual([wedged.woke.length, wedged.woke[0]?.to], [1, "asker"]);
+  assert.match(wedged.woke[0].text, /Ship stopped on .*pull\/8/);
   // One with a rule is a decision: it holds.
   const ruled = await rig(t, { merge: () => [422, { error: { code: 422, type: "refused", message: "the owner said no to merges on this task", rule: "owner_veto" } }] });
   ruled.set([ruled.agentPr(7)]);
