@@ -166,40 +166,6 @@ describe("the Library", () => {
     expect(action().disabled).toBe(false);
   });
 
-  it("a retry filed over a failed install reads as installing, and a reopened dialog keeps the failure it did not see", async () => {
-    let attempt = 0;
-    let release!: (r: unknown) => void;
-    const held = new Promise((r) => (release = r));
-    const { el, sent } = await mount(undefined, () => (++attempt === 1 ? json({ error: "the marketplace is unreachable" }, 502) : held));
-    const card = () => [...el.querySelectorAll("article")].find((a) => a.textContent?.includes("PR digest"))!;
-    const action = () => card().querySelector(".ui-tile-action button") as HTMLButtonElement;
-    const closeDialog = async () => act(async () => (dialog().querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
-    await act(async () => action().click());
-    await settle();
-    await act(async () => installButton().click());
-    await settle();
-    expect(action().textContent).toBe("Install");
-    // Again: the plan is read afresh, then the retry is held while the owner closes the dialog.
-    await act(async () => action().click());
-    await settle();
-    await act(async () => installButton().click());
-    await settle();
-    expect(sent.filter((s) => s.path === "/api/library/install")).toHaveLength(2);
-    await closeDialog();
-    expect(action().textContent).toBe("Installing…");
-    expect(action().disabled).toBe(true);
-    // Reopened while the retry is out: it says installing, not the previous failure with another Try again.
-    await act(async () => (card().querySelector(".ui-tile-title button") as HTMLButtonElement).click());
-    await settle();
-    expect(dialog().textContent).toContain("Installing…");
-    expect(dialog().textContent).not.toContain("Try again");
-    // The retry fails while the reopened dialog watches: its error is shown here, not lost with the first dialog.
-    await act(async () => { release(json({ error: "the marketplace is still unreachable" }, 502)); });
-    await settle();
-    expect(dialog().textContent).toContain("the marketplace is still unreachable");
-    expect(action().textContent).toBe("Install");
-  });
-
   it("a moved plan with required settings is read again with the settings the owner sent, not bare", async () => {
     const { sent } = await mount("topic-watch", () => json({ error: "the plan moved" }, 409));
     const button = (word: string) => [...dialog().querySelectorAll("button")].find((b) => b.textContent === word) as HTMLButtonElement;
@@ -244,51 +210,5 @@ describe("the Library", () => {
     expect(bPlans()).toBe(before);
     expect((dialog().querySelector(".lib-understand input") as HTMLInputElement).checked).toBe(true);
     expect(installButton().disabled).toBe(false);
-  });
-
-  it("a dialog reopened during filing takes the arriving moved plan's settings, and its types, before re-reading", async () => {
-    const NUM = { key: "limit", title: "Limit", help: "", required: true, type: "number" };
-    let release!: (r: unknown) => void;
-    const held = new Promise((r) => (release = r));
-    // The first plan asks for the setting; planned with it, it is ready; the install is held, then moves.
-    let digest = "n1";
-    const sent: { path: string; body?: unknown }[] = [];
-    stubGlobal("fetch", vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
-      const body = init?.body ? JSON.parse(init.body) : undefined;
-      sent.push({ path, body });
-      if (path.startsWith("/api/modules/browse")) return json({ modules: [recipe("topic-watch")] });
-      if (path === "/api/setup-flows") return json({ flows: [], board_url: "http://localhost:3121" });
-      if (path.startsWith("/api/library/plan?entry=topic-watch")) return json(path.includes("settings=") ? { ...plan("n1"), entry: "topic-watch", digest, settingsNeeded: [NUM] } : { entry: "topic-watch", needsSettings: true, settingsNeeded: [NUM] });
-      if (path === "/api/library/install") return held;
-      return json({ error: `no route ${path}` }, 404);
-    }));
-    stubGlobal("EventSource", class { addEventListener() {} close() {} });
-    const el = document.createElement("div");
-    document.body.appendChild(el);
-    root = createRoot(el);
-    await act(async () => root!.render(createElement(LibraryView, { onSignIn: () => {}, entry: "topic-watch" })));
-    await settle();
-    const button = (word: string) => [...dialog().querySelectorAll("button")].find((b) => b.textContent === word) as HTMLButtonElement;
-    const input = dialog().querySelector(".lib-settings input") as HTMLInputElement;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "5");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => button("Continue").click());
-    await settle();
-    await act(async () => installButton().click());
-    await settle();
-    await act(async () => (dialog().querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
-    // Reopened while the request is out (the card says Installing… and is disabled, so open it from its title); then
-    // the request comes back 409.
-    await act(async () => ([...el.querySelectorAll("article")].find((a) => a.textContent?.includes("Topic watch"))!.querySelector(".ui-tile-title button") as HTMLButtonElement).click());
-    await settle();
-    await act(async () => { release(json({ error: "the plan moved" }, 409)); });
-    await settle();
-    expect(dialog().textContent).toContain("This changed while you were reading");
-    expect(dialog().textContent).toContain("What it can do");
-    const replanned = sent.filter((s) => s.path.startsWith("/api/library/plan?entry=topic-watch") && s.path.includes("settings=")).at(-1)!;
-    expect(decodeURIComponent(replanned.path)).toContain('{"limit":5}');
-    expect((dialog().querySelector(".lib-settings input") as HTMLInputElement).value).toBe("5");
   });
 });

@@ -9,9 +9,9 @@ import { useLive } from "./events";
 import { Markdown } from "./markdown";
 import type { AsideMessage, Assignee, Lineage, LineageRow } from "./types";
 import { TaskState, needsOwner, stateWords } from "./ui/TaskState";
+import { usd } from "./format";
 
 const tokens = (n: number | null) => (n === null ? "—" : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
-const usd = (n: number | null) => (n === null ? "—" : `$${n.toFixed(2)}`);
 function span(ms: number): string {
   const m = Math.round(ms / 60_000);
   if (m < 60) return `${Math.max(m, 0)}m`;

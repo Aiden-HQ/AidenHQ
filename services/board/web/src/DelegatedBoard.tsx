@@ -12,6 +12,7 @@ import { hueClass } from "./ui/hue";
 import { stateWords } from "./ui/TaskState";
 import { ago, elapsed, shortName } from "./util";
 import { Icon } from "./ui/icons";
+import { cap } from "./format";
 
 export type LayoutMode = "list" | "board";
 
@@ -33,7 +34,6 @@ export const LayoutSwitch = ({ mode, onChange }: { mode: LayoutMode; onChange: (
 );
 
 const STUCK: Record<string, string> = { stalled_wait: "Stalled", unpolled: "No dispatcher", orphaned: "Nothing will wake it", unknown: "Stuck", history_expired: "History expired" };
-const cap = (s: string) => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
 const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 const jobOf = (ref: string | undefined) => (ref?.startsWith("job:") ? ref.slice(4) : undefined);
 const taskOf = (ref: string | undefined) => (ref?.startsWith("task:") ? ref.slice(5) : undefined);

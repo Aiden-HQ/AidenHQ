@@ -3,6 +3,7 @@ import { SignInRequired, api } from "./api";
 import { duration } from "./FeatureCost";
 import type { FeatureCost, CostLedger, CostTop, LedgerMetrics, LedgerPeriod } from "./types";
 import { clockOpts } from "./util";
+import { usdTotal as usd } from "./format";
 
 // The Costs tab: billed spend from the model gateway's ledger (src/cost-ledger.ts), aggregated on the board.
 //  1. Overview: today / 7 / 30 days against the period before, the install's spend limits.
@@ -13,7 +14,6 @@ import { clockOpts } from "./util";
 /* ----------------------------------------------------------------------------- formatting */
 const DAY = 864e5;
 const compact = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k` : String(Math.round(n)));
-const usd = (n: number | null | undefined) => (n == null ? "—" : n === 0 ? "$0" : n < 0.01 ? "<$0.01" : `$${n >= 1000 ? Math.round(n).toLocaleString("en-US") : n.toFixed(n >= 100 ? 0 : 2)}`);
 const pct = (x: number) => (x > 0 && x < 0.005 ? "<1%" : `${Math.round(x * 100)}%`);
 const secs = (ms: number | null) => (ms == null ? "—" : ms >= 1000 ? `${(ms / 1000).toFixed(ms >= 1e4 ? 0 : 1)} s` : `${ms} ms`);
 const short = (model: string) => model.replace(/^openrouter\//, "").split("/").pop()!.replace(/^~/, "");

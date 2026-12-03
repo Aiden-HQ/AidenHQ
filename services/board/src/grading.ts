@@ -1,6 +1,7 @@
 // The grading module's HTTP API, read by the board (modules/grading owns the rubric rows and the one check after close).
 // Types mirror the module's Row. An unreachable or erroring module throws: each caller decides how to fail.
 import { readFileSync } from "node:fs";
+import { kernelCall } from "./kernel-client.js";
 
 export type GradeState = "open" | "met" | "unmet" | "failed";
 export interface Deliverable {
@@ -29,15 +30,10 @@ export interface Grading {
   grades(ids: string[]): Promise<GradesView>;
 }
 
-export function createGrading({ url = process.env.GRADING_URL ?? "http://grading:8096", keyFile = process.env.GRADING_BOARD_KEY_FILE, fetchFn = fetch }: { url?: string; keyFile?: string; fetchFn?: typeof fetch } = {}): Grading {
+export function createGrading({ url = process.env.GRADING_URL ?? "http://grading:8096", keyFile = process.env.GRADING_BOARD_KEY_FILE }: { url?: string; keyFile?: string } = {}): Grading {
   async function call<T>(path: string, body: unknown): Promise<T> {
     if (!keyFile) throw new Error("GRADING_BOARD_KEY_FILE is not set");
-    const res = await fetchFn(`${url.replace(/\/+$/, "")}${path}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${readFileSync(keyFile, "utf8").trim()}`, "content-type": "application/json" },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(10_000),
-    });
+    const res = await kernelCall({ url: url.replace(/\/+$/, ""), token: readFileSync(keyFile, "utf8").trim() }, path, { body, ms: 10_000 });
     if (!res.ok) throw new Error(`grading POST ${path}: ${res.status}`);
     return (await res.json()) as T;
   }

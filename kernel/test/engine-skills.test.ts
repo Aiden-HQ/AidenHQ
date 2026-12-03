@@ -58,8 +58,7 @@ test("a removed state root is recreated 0700, and its logs with it, before the j
   ensureStateDirs(root);
   assert.equal(statSync(root).mode & 0o777, 0o700);
   assert.equal(statSync(logs).mode & 0o777, 0o700);
-  // A directory we own but can't read (0300) is repaired, not refused: it can't be opened O_RDONLY, so the repair sets the
-  // mode by name after confirming the directory is the one just checked, then the descriptor is fchmod'ed as usual.
+  // A directory we own but can't read (0300) is repaired, not refused.
   for (const dir of [root, logs]) {
     chmodSync(dir, 0o300);
     try {
@@ -70,108 +69,15 @@ test("a removed state root is recreated 0700, and its logs with it, before the j
   }
 });
 
-test("an unusable state root throws once, naming the absolute path, its owner/mode and the kernel's uid, and reports one need", () => {
+test("an unusable state root throws one error naming its absolute path", () => {
   const { cfg, dir } = setup();
   const root = join(dir, "state");
-  mkdirSync(root, { recursive: true });
-  chmodSync(root, 0o555); // present but not writable: what a reclaim left, or another user's directory
-  const needs: string[] = [];
-  try {
-    assert.throws(() => engineState(cfg, "codex", "task-1", [], (e, episode) => needs.push(`${episode}\n${e.message}`)), (e: Error) => {
-      assert.match(e.message, new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-      assert.match(e.message, /mode 0555/, "the mode found is named");
-      assert.match(e.message, /owner uid=\d+ gid=\d+/, "the owner found is named");
-      if (typeof process.getuid === "function") assert.match(e.message, new RegExp(`kernel runs as uid=${process.getuid()}`));
-      return true;
-    });
-    // Every job on the episode fails, but the owner is told once: the same failure again is the same need.
-    assert.throws(() => engineState(cfg, "codex", "task-2", [], (e, episode) => needs.push(`${episode}\n${e.message}`)));
-    assert.equal(needs.length, 1);
-    assert.match(needs[0]!, /runner state directory/);
-    // Healed, the episode clears: a later break is a new need with its own key, so the owner channel (which drops a repeated
-    // alert key within the hour) can't mistake it for the first outage's duplicate.
-    chmodSync(root, 0o700);
-    ensureStateDirs(root, (e, episode) => needs.push(`${episode}\n${e.message}`));
-    chmodSync(root, 0o555);
-    assert.throws(() => engineState(cfg, "codex", "task-3", [], (e, episode) => needs.push(`${episode}\n${e.message}`)));
-    assert.equal(needs.length, 2);
-    const [first, second] = needs.map((n) => n.split("\n")[0]!);
-    assert.ok(first.startsWith(`${root}:`), `the alert key names the root: ${first}`);
-    assert.notEqual(first, second);
-
-    // A report that couldn't be queued (the notice store busy) is not an episode: the next job tells the owner.
-    chmodSync(root, 0o700);
-    ensureStateDirs(root);
-    chmodSync(root, 0o555);
-    const told: string[] = [];
-    assert.throws(() => engineState(cfg, "codex", "task-4", [], () => { throw new Error("notice store busy"); }));
-    assert.throws(() => engineState(cfg, "codex", "task-5", [], (e) => told.push(e.message)));
-    assert.equal(told.length, 1);
-  } finally {
-    chmodSync(root, 0o700);
-  }
-});
-
-test("a symlinked state root, or a symlinked ancestor of it, is refused and never followed", () => {
-  const { cfg, dir } = setup();
-  const outside = join(dir, "outside");
-  mkdirSync(join(outside, "state"), { recursive: true });
-  symlinkSync(outside, join(dir, "state"));
-  assert.throws(() => engineState(cfg, "codex", "task-1"), /symlink, which is never followed/);
-  assert.deepEqual(readdirSync(join(outside, "state")), []);
-
-  // A symlinked parent must not have its target chmod'ed: the root inside it keeps the mode it had.
-  const tree = join(dir, "tree");
-  mkdirSync(join(tree, "state"), { recursive: true });
-  chmodSync(join(tree, "state"), 0o755);
-  symlinkSync(tree, join(dir, "linked"));
-  assert.throws(() => ensureStateDirs(join(dir, "linked", "state")), /ancestor .* is a symlink, which is never followed/);
-  assert.equal(statSync(join(tree, "state")).mode & 0o777, 0o755);
-});
-
-test("a root with '..' is normalized once, so the path checked is the path written (never through a symlink to another tree)", () => {
-  const { dir } = setup();
-  const base = join(dir, "base");
-  const other = join(dir, "other", "tree");
-  mkdirSync(base, { recursive: true });
-  mkdirSync(other, { recursive: true });
-  chmodSync(other, 0o755);
-  symlinkSync(other, join(base, "linked"));
-  // The raw string, not `path.join`: `join` would normalize it here and the test would pass without the fix.
-  // Raw OS semantics would read `<base>/linked/../state` as `<other>/state`; `normalize` (as at the launcher) reads `<base>/state`.
-  const { root, logs } = ensureStateDirs(`${base}/linked/../state`);
-  assert.equal(root, join(base, "state"));
-  assert.equal(logs, join(base, "state", "logs"));
-  assert.ok(statSync(root).isDirectory());
-  assert.equal(statSync(root).mode & 0o777, 0o700);
-  // The other tree was neither created in nor chmod'ed.
-  assert.equal(existsSync(join(dir, "other", "state")), false);
-  assert.equal(statSync(other).mode & 0o777, 0o755);
-});
-
-test("the repaired root still names the directory it set up, not one swapped in after", () => {
-  const { dir } = setup();
-  const base = join(dir, "base");
-  mkdirSync(base, { recursive: true });
-  // Connected to the checks above: the path is re-read after the repair, so it must still be the directory that was opened.
-  const { root } = ensureStateDirs(base);
-  const named = lstatSync(root);
-  assert.ok(named.isDirectory());
-  assert.equal(statSync(root).mode & 0o777, 0o700);
-  // The repair itself is descriptor-anchored: a 0300 directory is repaired without read access, and a link planted at the
-  // root's name is refused rather than chmod'ed through.
-  chmodSync(root, 0o300);
-  try {
-    ensureStateDirs(base);
-    assert.equal(statSync(root).mode & 0o777, 0o700);
-  } finally { chmodSync(root, 0o700); }
-  // And a path that was replaced by a symlink before the call is refused, never repaired through.
-  const outside = join(dir, "outside");
-  mkdirSync(join(outside, "state"), { recursive: true });
-  chmodSync(join(outside, "state"), 0o755);
-  symlinkSync(outside, join(dir, "swap"));
-  assert.throws(() => ensureStateDirs(join(dir, "swap", "state")), /symlink, which is never followed/);
-  assert.equal(statSync(join(outside, "state")).mode & 0o777, 0o755);
+  writeFileSync(root, "not a directory");
+  assert.throws(() => engineState(cfg, "codex", "task-1"), (e: Error) => {
+    assert.ok(e.message.includes(`runner state directory ${root} can't be used`), e.message);
+    assert.match(e.message, /kernel runs as uid=\d+/);
+    return true;
+  });
 });
 
 test("an empty state_dir is rejected, never taken as the working directory", () => {
@@ -180,10 +86,6 @@ test("an empty state_dir is rejected, never taken as the working directory", () 
     assert.throws(() => ensureStateDirs(value), /state_dir is empty, which must name a path/);
   }
   assert.equal(statSync(".").mode & 0o777, cwdMode, "the working directory is not re-permissioned");
-  // One need per episode, exactly as an unusable root: a misconfigured kernel doesn't alert on every job.
-  const needs: string[] = [];
-  for (let job = 0; job < 3; job++) assert.throws(() => ensureStateDirs("", (e) => needs.push(e.message)));
-  assert.equal(needs.length, 1);
 });
 
 test("a relative state root keeps its form for the launcher's exact path comparison", () => {

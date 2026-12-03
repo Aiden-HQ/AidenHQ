@@ -10,6 +10,7 @@ import type { RunTrace } from "./types";
 import { EmptyState, Section, StatusDot, Tag, type StatusTone, type TagTone } from "./ui";
 import type { TimelineEntry, TimelineWrite } from "../../src/timeline";
 import { clockOpts, stampOpts } from "./util";
+import { usdMin as usd } from "./format";
 
 const TONE: Record<TimelineEntry["outcome"], { tone: StatusTone; word: string }> = {
   running: { tone: "working", word: "Running" },
@@ -21,7 +22,6 @@ const ENDED: Record<string, string> = { timeout: "Timed out", lost: "Lost" };
 const WRITE_TONE: Record<TimelineWrite["state"], TagTone> = { pending: "needs", approved: "accent", ran: "ok", failed: "failed", rejected: "failed", closed: "neutral" };
 const WRITE_WORD: Record<TimelineWrite["state"], string> = { pending: "pending", approved: "approved", ran: "ran", failed: "failed", rejected: "rejected", closed: "closed" };
 
-export const usd = (n: number | null) => (n == null ? "—" : n > 0 && n < 0.01 ? "<$0.01" : `$${n.toFixed(2)}`);
 const dur = (a: string | null, b: string | null) => {
   const ms = a ? Date.parse(b ?? new Date().toISOString()) - Date.parse(a) : NaN;
   if (!Number.isFinite(ms) || ms < 0) return "";

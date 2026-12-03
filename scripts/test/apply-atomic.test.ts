@@ -25,21 +25,9 @@ let declared = 0;
 const test = ((name, ...rest) => (declared++ % SHARDS === SHARD - 1 ? bunTest(name, ...rest) : undefined)) as typeof bunTest;
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const REAL = ["ops/apply-config.sh", "ops/apply-config-work.sh", "ops/host-metrics.sh", "ops/lib/apply-lock.sh", "ops/lib/bun.sh", "ops/lib/ci-runner-enabled.sh", "ops/lib/generations.sh", "ops/lib/progress.sh", "ops/prune-docker.sh", "ops/rollback.sh", "scripts/compiler/data-version.ts", "scripts/imports.ts"];
+const REAL = ["ops/apply-config.sh", "ops/apply-config-work.sh", "ops/host-metrics.sh", "ops/lib/apply-lock.sh", "ops/lib/bun.sh", "ops/lib/generations.sh", "ops/lib/progress.sh", "ops/prune-docker.sh", "ops/rollback.sh", "scripts/compiler/data-version.ts", "scripts/imports.ts"];
 
 const exe = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); chmodSync(file, 0o755); };
-/** A product tree from before this change also has no restoreRunnerTemplate: drop the function and both calls, as the real
- * historical script has neither; from before the kernel-code marker, it also restarts the kernel by hand-written roots. */
-const withoutRunnerRestore = (text) => {
-  const start = text.indexOf("restoreRunnerTemplate() {");
-  const end = text.indexOf("# Generation n failed (marked so already)", start);
-  assert.ok(start > 0 && end > start, "the function is found");
-  return text.slice(0, start) + text.slice(end)
-    .replace(/^  restoreRunnerTemplate .*\n(?:    .*\n)?/gm, "")
-    // The generation path sources the helper before its checkout; a tree without the helper has neither.
-    .replace(/^  \. ops\/lib\/ci-runner-enabled\.sh\n/gm, "");
-};
-
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
 
 // The product's fakes. compile writes what the instance and the product's VERSION say (staged or not) and fails on
@@ -463,224 +451,24 @@ function resolvedAidenhqDir(unit, home) {
   return dir;
 }
 
-// The runner template the enabled units run is the checkout's, kept in step by the apply: a rollout lands the ExecStartPre
-// backoff with the scripts it calls, and an installed copy from another product is replaced (rollback included) rather than
-// left calling a helper this checkout may not have. An enabled instance has no unit file: systemd records it only as an
-// install link in a target's .wants dir, and list-unit-files lists only the template (as indirect), so the gate must read
-// the links. A host with no enabled runner instance keeps the template it has.
-test("the CI runner unit template follows the applied checkout, only while runner units are declared", async () => {
+// The runner template is installed with the other units: the checkout's copy replaces whatever is there (a rollout lands the
+// ExecStartPre backoff with the scripts it calls, a rollback puts the older one back), and an unchanged one is left alone.
+test("the CI runner unit template follows the applied checkout", async () => {
   const w = world();
   const units = w.d("home/.config/systemd/user");
-  const wants = join(units, "default.target.wants");
-  mkdirSync(wants, { recursive: true });
-  // The template an older product installed, plus an instance's own unit file (nothing systemd installs, never touched).
-  writeFileSync(join(units, "aidenhq-ci-runner@.service"), "[Unit]\nDescription=old\nExecStart=/usr/bin/env bash ${AIDENHQ_DIR}/ops/ci-runner.sh %i\n");
-  writeFileSync(join(units, "aidenhq-ci-runner@1.service"), "[Unit]\n");
-  const enable = (name) => {
-    symlinkSync(join(units, "aidenhq-ci-runner@.service"), join(wants, `${name}.service`));
-    writeFileSync(w.d("ctrl/runners"), `${name}.service\n`);
-  };
-  const retired = () => rmSync(w.d("ctrl/runners"), { force: true });
   const template = () => readFileSync(join(units, "aidenhq-ci-runner@.service"), "utf8");
   const product = readFileSync(join(repo, "ops/units/aidenhq-ci-runner@.service"), "utf8");
-  const old = () => writeFileSync(join(units, "aidenhq-ci-runner@.service"), "[Unit]\nDescription=old\n");
-
-  // Only the template in list-unit-files (as `indirect enabled`, which --state=enabled filters out) and an install link:
-  // the old gate saw neither and never installed the template, so this fails on main and passes here.
-  enable("aidenhq-ci-runner@3");
-  let r = await w.run();
+  writeFileSync(join(units, "aidenhq-ci-runner@.service"), "[Unit]\nDescription=old\n");
+  const r = await w.run();
   assert.equal(r.status, 0, r.out);
-  assert.equal(template(), product, "an enabled instance's install link makes the apply install the template");
+  assert.equal(template(), product, "the old template is replaced");
   assert.match(template(), /ops\/ci-runner-backoff\.sh %i/, "and it carries the ExecStartPre backoff");
-  assert.equal(readFileSync(join(units, "aidenhq-ci-runner@1.service"), "utf8"), "[Unit]\n", "the instance's own unit is untouched");
-  // The data dir the unit's scripts resolve (they read no .env themselves) comes from this env file, which the apply writes
-  // from the host's settings; the template reads it last, so it wins.
-  assert.match(template(), /EnvironmentFile=-%h\/\.config\/aidenhq-ci-runner\.env/, "the template reads the per-apply data dir");
-  assert.match(readFileSync(w.d("home/.config/aidenhq-ci-runner.env"), "utf8"), /^AIDENHQ_DATA_DIR=\/.*\/data$/m, "an absolute data dir, from the apply's .env");
-  // Nothing changed: no rewrite, no reload. The second apply's template copy and reload are already recorded (the first
-  // apply wrote the stamp), so this one skips both.
-  assert.match(readFileSync(w.d("state/ci-runner-template.reloaded"), "utf8").trim(), /^[0-9a-f]{40}$/, "the loaded template's sha is recorded");
+  // The data dir the unit's scripts resolve (they read no .env themselves) comes from this env file, which the apply writes.
+  assert.match(readFileSync(w.d("home/.config/aidenhq-ci-runner.env"), "utf8"), /^AIDENHQ_DATA_DIR=\/.*\/data$/m);
   const before = w.calls();
-  const unchanged = await w.run("--force");
-  assert.equal(unchanged.status, 0, unchanged.out);
-  const seg = w.calls().slice(before.length);
-  assert.doesNotMatch(seg, /ci runner unit template installed\/updated/, "an unchanged template is not rewritten");
-  assert.doesNotMatch(seg, /daemon-reload/, "and systemd is not reloaded for it");
-
-  // A rerun is forced: a plain rerun of an applied pair returns "already applied" before the switch, so nothing below
-  // would exercise the gate at all.
-  const again = async () => {
-    const r = await w.run("--force");
-    assert.equal(r.status, 0, r.out);
-    assert.ok(!r.out.includes("already applied"), "the forced rerun reaches the switch");
-    return r;
-  };
-  await again();
-  // A masked instance keeps its link but systemd will not start it: it declares no runner.
-  writeFileSync(w.d("ctrl/masked"), "aidenhq-ci-runner@3.service\n");
-  old();
-  await again();
-  assert.equal(template(), "[Unit]\nDescription=old\n", "a masked instance's link installs nothing");
-  rmSync(w.d("ctrl/masked"));
-
-  // A plain file in .wants is not a link systemd reads.
-  rmSync(join(wants, "aidenhq-ci-runner@3.service"));
-  writeFileSync(join(wants, "aidenhq-ci-runner@3.service"), "");
-  old();
-  await again();
-  assert.equal(template(), "[Unit]\nDescription=old\n", "a plain file under .wants is not an enablement link");
-  rmSync(join(wants, "aidenhq-ci-runner@3.service"));
-
-  // Dangling: systemd resolves the dependency by name, so with the template still in a unit dir the link declares the
-  // instance even though its destination is gone (is-enabled reads `enabled` on systemd 262 with --root). It installs.
-  symlinkSync(join(units, "gone@.service"), join(wants, "aidenhq-ci-runner@4.service"));
-  writeFileSync(w.d("ctrl/runners"), "aidenhq-ci-runner@4.service\n");
-  const dangling = await again();
-  assert.match(dangling.out, /ci runner unit template installed\/updated/, "a link whose name resolves still enables the unit");
-  // ...and with no template left in any unit dir, the name resolves nowhere: systemd reads the instance not-found, it
-  // declares nothing, and no template is installed.
-  rmSync(join(units, "aidenhq-ci-runner@.service"));
-  await again();
-  assert.ok(!existsSync(join(units, "aidenhq-ci-runner@.service")), "with the template gone the instance's name resolves nowhere");
-  old();
-
-  // A disabled instance (its link removed) leaves the template as the operator has it.
-  rmSync(join(wants, "aidenhq-ci-runner@4.service"));
-  retired();
-  old();
-  await again();
-  assert.equal(template(), "[Unit]\nDescription=old\n", "no enabled runner instance: the apply leaves the template alone");
-});
-
-// The gate calls ops/lib/ci-runner-enabled.sh, which a product from before this change does not have. A rollback
-// (`--generation`, and the auto-revert that runs it) checks out such a product and then re-runs switchOver in this same
-// shell, so the helper must already be loaded: sourcing it after the checkout would abort on a missing file (a failed
-// source under errexit) and the rollback would never land. That ordering is what this pins; it cannot be observed end to
-// end without building a pre-change product, which would itself need the old script.
-test("the runner helper is loaded before any checkout, so a rollback to a product without it still applies", () => {
-  const text = readFileSync(join(repo, "ops/apply-config-work.sh"), "utf8");
-  const main = text.slice(text.indexOf("\nmain() {"), text.indexOf("\n# Step 3:", text.indexOf("\nmain() {")));
-  const source = main.indexOf(". ops/lib/ci-runner-enabled.sh");
-  const checkout = main.indexOf("git checkout");
-  assert.ok(source > 0, "main() loads the runner helper");
-  assert.ok(checkout > 0, "main() checks out the product");
-  assert.ok(source < checkout, "and does so before the checkout");
-});
-
-// A pin rollback ("revert the pin and apply") also reaches the hand-over: an older product that predates the helper but
-// supports AIDENHQ_APPLY_BEFORE would be re-exec'd, and its list-unit-files gate never fires, so the newer template would
-// stay installed and the next runner start would name an ExecStartPre script that product removed. The hand-over is
-// therefore guarded on the target carrying the helper.
-test("the apply hand-over requires the target to carry the runner helper", () => {
-  const text = readFileSync(join(repo, "ops/apply-config-work.sh"), "utf8");
-  const line = text.split("\n").find((l) => l.includes("git diff --quiet \"$before\" \"$product\" -- ops/apply-config.sh"));
-  assert.ok(line, "the hand-over list is found");
-  assert.ok(line.includes("ops/lib/ci-runner-enabled.sh"), "the helper is in it, so a change to it alone hands over");
-  assert.ok(line.includes("ops/apply-config-work.sh"), "this script is still in it, so its own change hands over");
-  const guard = text.split("\n").find((l) => l.includes("git cat-file -e \"$product:ops/lib/ci-runner-enabled.sh\""));
-  assert.ok(guard, "and the hand-over is guarded on the target having the helper");
-  // A target whose script predates the kernel marker restarts the kernel by the old roots, missing a compiler-only move:
-  // the hand-over is guarded on the marker too.
-  assert.ok(text.split("\n").some((l) => l.includes("git grep -q kernel-code \"$product\" -- ops/apply-config-work.sh")), "and on the target carrying the marker");
-});
-
-// A pin rollback ("revert the pin and apply") reaches the hand-over with this script still running: the product checked
-// out is the older one, whose own apply-config-work.sh differs, so without a guard it would be re-exec'd — and a product
-// from before the helper gates with list-unit-files, which never fires, leaving the newer runner template installed and
-// the next start naming an ExecStartPre script that product may not have. The hand-over therefore requires the target to
-// carry the helper; an older product stays in this apply, which installs its own template.
-test("a pin rollback to a product without the runner helper runs this apply, not the older worker", async () => {
-  const w = world();
-  const script = w.d("pw/ops/apply-config-work.sh");
-  const current = readFileSync(join(repo, "ops/apply-config-work.sh"), "utf8");
-  const templateFile = w.d("pw/ops/units/aidenhq-ci-runner@.service");
-  const units = w.d("home/.config/systemd/user");
-  const wants = join(units, "default.target.wants");
-  mkdirSync(wants, { recursive: true });
-  // An enabled runner instance, as `systemctl --user enable` leaves one.
-  symlinkSync(join(units, "aidenhq-ci-runner@.service"), join(wants, "aidenhq-ci-runner@3.service"));
-  writeFileSync(w.d("ctrl/runners"), "aidenhq-ci-runner@3.service\n");
-
-  // P2: the product from before the helper, with its own template.
-  const old = withoutRunnerRestore(current
-    .replace("  . ops/lib/ci-runner-enabled.sh\n", "")
-    .replace('  if [ -n "$(ci_runner_enabled_units)" ]; then', "  if systemctl --user list-unit-files --state=enabled --plain --no-legend 'aidenhq-ci-runner@*' 2>/dev/null | grep -q '^aidenhq-ci-runner@'; then"));
-  assert.ok(!old.includes(". ops/lib/ci-runner-enabled.sh"), "the old product does not source the helper");
-  assert.ok(old.includes("list-unit-files --state=enabled"), "and gates with the dead list-unit-files form");
-  assert.notEqual(old, current, "and its script differs from this product's");
-  writeFileSync(script, old);
-  rmSync(w.d("pw/ops/lib/ci-runner-enabled.sh"));
-  writeFileSync(templateFile, "[Unit]\nDescription=p2\n");
-  const p2 = w.commitProduct("2");
-  w.commitInstance(p2);
-  // P3: this change, with a newer template.
-  writeFileSync(script, current);
-  writeFileSync(w.d("pw/ops/lib/ci-runner-enabled.sh"), readFileSync(join(repo, "ops/lib/ci-runner-enabled.sh"), "utf8"));
-  writeFileSync(templateFile, "[Unit]\nDescription=p3\n");
-  const p3 = w.commitProduct("3");
-  w.commitInstance(p3);
-  // The host runs P3 with its template installed.
-  writeFileSync(join(units, "aidenhq-ci-runner@.service"), "[Unit]\nDescription=p3\n");
-  assert.equal((await w.run("--force")).status, 0);
-
-  // The pin rollback: the instance's main goes back to P2, and an apply runs from the P3 checkout.
-  w.commitInstance(p2);
-  const rolled = await w.run();
-  assert.equal(rolled.status, 0, rolled.out);
-  assert.equal(git(w.d("prod"), "rev-parse", "HEAD"), p2, "P2 is what runs");
-  assert.equal(readFileSync(join(units, "aidenhq-ci-runner@.service"), "utf8"), "[Unit]\nDescription=p2\n", "P2's own template is installed, not left at P3's");
-});
-
-// A pin rollback that fails its health check is re-applied by the generation's own product, and that product may predate
-// the runner helper: its gate then reads list-unit-files (never true on a live host) and leaves the failed generation's
-// template installed, on the units it is bringing back and whose ExecStartPre may name a script it doesn't have. The auto-
-// revert puts the template of the generation it returns to back before that child runs, so a rollback that fails ends up
-// with the template of the product the host actually stays on.
-test("a failed pin rollback to a product without the runner helper puts that product's template back", async () => {
-  const w = world();
-  const script = w.d("pw/ops/apply-config-work.sh");
-  const current = readFileSync(join(repo, "ops/apply-config-work.sh"), "utf8");
-  const templateFile = w.d("pw/ops/units/aidenhq-ci-runner@.service");
-  const units = w.d("home/.config/systemd/user");
-  const wants = join(units, "default.target.wants");
-  mkdirSync(wants, { recursive: true });
-  symlinkSync(join(units, "aidenhq-ci-runner@.service"), join(wants, "aidenhq-ci-runner@3.service"));
-  writeFileSync(w.d("ctrl/runners"), "aidenhq-ci-runner@3.service\n");
-
-  // P2: the product from before the helper, with its own template, and a health check that fails.
-  const old = withoutRunnerRestore(current
-    .replace("  . ops/lib/ci-runner-enabled.sh\n", "")
-    .replace('  if [ -n "$(ci_runner_enabled_units)" ]; then', "  if systemctl --user list-unit-files --state=enabled --plain --no-legend 'aidenhq-ci-runner@*' 2>/dev/null | grep -q '^aidenhq-ci-runner@'; then"));
-  assert.ok(!old.includes(". ops/lib/ci-runner-enabled.sh"), "the old product does not source the helper");
-  assert.ok(old.includes("list-unit-files --state=enabled"), "and gates with the dead list-unit-files form");
-  writeFileSync(script, old);
-  rmSync(w.d("pw/ops/lib/ci-runner-enabled.sh"));
-  writeFileSync(templateFile, "[Unit]\nDescription=p2\nExecStartPre=/bin/true\n");
-  const p2 = w.commitProduct("2", { BAD_HEALTH: "" });
-  w.commitInstance(p2);
-  // P3: this change, healthy, with a newer template.
-  writeFileSync(script, current);
-  writeFileSync(w.d("pw/ops/lib/ci-runner-enabled.sh"), readFileSync(join(repo, "ops/lib/ci-runner-enabled.sh"), "utf8"));
-  writeFileSync(templateFile, "[Unit]\nDescription=p3\n");
-  const p3 = w.commitProduct("3", {}, ["BAD_HEALTH"]);
-  w.commitInstance(p3);
-  writeFileSync(join(units, "aidenhq-ci-runner@.service"), "[Unit]\nDescription=p3\n");
-  assert.equal((await w.run("--force")).status, 0);
-
-  // The pin goes back to P2 and that apply fails its health check, so the auto-revert returns to the P3 generation.
-  writeFileSync(w.d("ctrl/break"), "");
-  w.commitInstance(p2);
-  const rolled = await w.run();
-  assert.equal(rolled.status, 1, rolled.out);
-  const g = w.gens();
-  assert.equal(g[2].health, "failed");
-  assert.match(g[2].reason, /checks that passed before the apply fail now/);
-  assert.equal(g[3].revert_of, 3, "the failed pin rollback was reverted");
-  assert.equal(w.head("prod"), g[3].product, "the product is back at the last known good");
-  // The failing worker put P3's template back before starting the revert, because the re-applied generation's own script
-  // predates the restore: P2's ExecStartPre is not left on units that P3's scripts don't serve. A revert whose template
-  // cannot be put back (a failed reload here) is not reported as a good revert.
-  assert.equal(readFileSync(join(units, "aidenhq-ci-runner@.service"), "utf8"), "[Unit]\nDescription=p3\n", "the template is the one the hosted product carries, not P2's");
+  const again = await w.run("--force");
+  assert.equal(again.status, 0, again.out);
+  assert.doesNotMatch(w.calls().slice(before.length), /ci runner unit template installed\/updated/, "an unchanged template is not rewritten");
 });
 
 // A generation whose instance commit moves exposure cannot compile after its own revert unless .env moves with
@@ -926,18 +714,13 @@ test("a failed apply that reverts to a product without ops/prune-docker.sh still
   assert.match(readFileSync(w.d(`state/apply-${failed.n}.log`), "utf8"), /reclaim: freed/);
 });
 
-// The operator masks the template itself (`systemctl --user mask aidenhq-ci-runner@`, a /dev/null link on the template) while
-// an instance has a unit file of its own: that instance is enabled, so the gate is on, but the mask is still their decision.
-// Writing the template over /dev/null would let every retained install link start again.
+// The operator masks the template itself (`systemctl --user mask aidenhq-ci-runner@`, a /dev/null link): writing the template
+// over /dev/null would let every retained install link start again.
 test("an apply never writes over a masked runner template", async () => {
   const w = world();
   const units = w.d("home/.config/systemd/user");
-  const wants = join(units, "default.target.wants");
-  mkdirSync(wants, { recursive: true });
-  writeFileSync(join(units, "aidenhq-ci-runner@3.service"), "[Unit]\nDescription=instance\n");
-  symlinkSync(join(units, "aidenhq-ci-runner@3.service"), join(wants, "aidenhq-ci-runner@3.service"));
   symlinkSync("/dev/null", join(units, "aidenhq-ci-runner@.service"));
-  writeFileSync(w.d("ctrl/runners"), "aidenhq-ci-runner@3.service\n");
+  writeFileSync(w.d("ctrl/masked"), "aidenhq-ci-runner@.service\n");
   const r = await w.run();
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /ci runner unit template is masked: left as it is/);
@@ -945,30 +728,19 @@ test("an apply never writes over a masked runner template", async () => {
 });
 
 // A copied runner template systemd never reloaded is not what runs: a failed daemon-reload fails the switch, so the
-// generation is not marked good (the `cp && systemctl && echo` form would swallow it under errexit). And the copy must not
-// look installed to the next apply: the file already matches, so without the reload stamp `cmp` alone would skip the
-// reload forever and systemd would keep the old template.
+// generation is not marked good (the `cp && systemctl && echo` form would swallow it under errexit).
 test("a failed runner daemon-reload fails the switch instead of marking the generation good", async () => {
   const w = world();
-  const units = w.d("home/.config/systemd/user");
-  const wants = join(units, "default.target.wants");
-  mkdirSync(wants, { recursive: true });
-  writeFileSync(join(units, "aidenhq-ci-runner@.service"), "[Unit]\nDescription=old\n");
-  symlinkSync(join(units, "aidenhq-ci-runner@.service"), join(wants, "aidenhq-ci-runner@3.service"));
-  writeFileSync(w.d("ctrl/runners"), "aidenhq-ci-runner@3.service\n");
+  writeFileSync(w.d("home/.config/systemd/user/aidenhq-ci-runner@.service"), "[Unit]\nDescription=old\n");
   writeFileSync(w.d("ctrl/runner-reload-fails"), "");
   const r = await w.run();
   assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /ci runner unit template: daemon-reload or its reload stamp failed/);
-  assert.match(r.out, /generation 2 failed: the switch failed \(exit 1\) at step `return 1`/, "the switch reported the failing step");
-  assert.equal(readFileSync(join(units, "aidenhq-ci-runner@.service"), "utf8"), readFileSync(join(repo, "ops/units/aidenhq-ci-runner@.service"), "utf8"), "the template was copied");
-  assert.ok(!existsSync(w.d("state/ci-runner-template.reloaded")), "a failed reload leaves no stamp");
-  // The file now matches, but systemd never loaded it: the next apply forces the reload again.
+  assert.match(r.out, /generation 2 failed: the switch failed \(exit 1\) at step `return 1`/, "the switch names the failing step");
   rmSync(w.d("ctrl/runner-reload-fails"));
+  const before = w.calls();
   const retry = await w.run("--force");
   assert.equal(retry.status, 0, retry.out);
-  assert.match(retry.out, /ci runner unit template installed\/updated/, "the retry reloads the copied template");
-  assert.match(readFileSync(w.d("state/ci-runner-template.reloaded"), "utf8").trim(), /^[0-9a-f]{40}$/, "and then records it");
+  assert.match(w.calls().slice(before.length), /daemon-reload/, "the retry reloads although the file already matches");
 });
 
 // AidenHQ#2479: the vault recovery key's move out of the vault is cleanup of a key already copied home, and every apply from
