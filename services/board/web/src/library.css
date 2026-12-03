@@ -13,6 +13,13 @@
 .lib-stage.failed { color: var(--bad-text); }
 .lib .ui-tile-action .btn.lib-stage.failed { border-color: color-mix(in srgb, var(--urgent) 40%, var(--border)); }
 
+/* Sources: where modules come from, at the foot of the page. */
+.lib-sources { display: grid; gap: 10px; margin-top: 12px; padding-top: 20px; border-top: 1px solid var(--border); scroll-margin-top: 16px; }
+.lib-sources h2 { margin: 0; font-size: var(--text-lg); font-weight: 650; letter-spacing: -0.01em; }
+.lib-sources-built { margin: 0; font-size: var(--text-base); color: var(--muted); }
+.lib-sources .br-add { margin: 4px 0 0; }
+.lib-sources .st-rows { max-width: 760px; }
+
 /* The install dialog */
 .lib-dialog { display: grid; gap: 14px; min-width: 0; }
 .lib-dialog-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: var(--text-base); color: var(--muted); }

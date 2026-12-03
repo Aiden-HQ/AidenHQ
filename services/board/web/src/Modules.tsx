@@ -1,8 +1,8 @@
 // The Modules page (#/team/modules, and the same list on Settings > Modules): the installed modules as tiles, one search over
-// them, and Marketplaces (where modules come from) one click away. What else can be added is the Library's (Library.tsx).
+// them. What else can be added, and where modules come from, is the Library's (Library.tsx).
 import { useEffect, useMemo, useState } from "react";
 import { SignInRequired, api } from "./api";
-import { Marketplaces } from "./Marketplaces";
+import { sourceTitle } from "./Sources";
 import { LockIcon, ModuleFacts, ModuleStatus, lockedWhy, moduleState, publisher, useModuleToggle, useSetupNeeded, useSetupPairing } from "./ModuleParts";
 import { ConnectButton, useConnectNeeded, type Can, type Connectable } from "./Connect";
 import { ChangesScope } from "./settings-ui";
@@ -28,22 +28,12 @@ export function ModulesView({ onSignIn, can }: { onSignIn: () => void; can: Can 
   );
 }
 
-/** The installed modules, or their Marketplaces: Team > Modules and Settings > Modules (inside its own changes scope) show this one panel. */
+/** The installed modules: Team > Modules and Settings > Modules (inside its own changes scope) show this one panel. */
 export function ModulesPanel({ onSignIn, can }: { onSignIn: () => void; can: Can }) {
-  const [markets, setMarkets] = useState(false);
-  return markets ? (
-    <>
-      <PageHeader crumb={<><a href="#/team/modules" onClick={(e) => (e.preventDefault(), setMarkets(false))}>Modules</a> / Marketplaces</>} title="Marketplaces" sub="Where modules come from, each held at a commit at least 7 days old. Updating one moves every module it holds." />
-      <div className="mods-markets">
-        <Marketplaces onSignIn={onSignIn} />
-      </div>
-    </>
-  ) : (
-    <ModulesList onSignIn={onSignIn} onMarkets={() => setMarkets(true)} can={can} />
-  );
+  return <ModulesList onSignIn={onSignIn} can={can} />;
 }
 
-function ModulesList({ onSignIn, onMarkets, can }: { onSignIn: () => void; onMarkets: () => void; can: Can }) {
+function ModulesList({ onSignIn, can }: { onSignIn: () => void; can: Can }) {
   const [mods, setMods] = useState<ModuleRow[] | null>(null);
   const [advisories, setAdvisories] = useState<Advisory[]>([]);
   const [newer, setNewer] = useState<MarketplaceRow[]>([]);
@@ -57,7 +47,7 @@ function ModulesList({ onSignIn, onMarkets, can }: { onSignIn: () => void; onMar
       (r) => (setMods(r.modules), setAdvisories(r.advisories ?? [])),
       (e) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)),
     );
-    // Newer marketplace commits: an optional extra.
+    // Sources you added whose folder changed: an optional extra.
     api.marketplaces().then((r) => setNewer(r.marketplaces.filter((m) => m.newer)), () => {});
   }, [onSignIn]);
 
@@ -73,14 +63,7 @@ function ModulesList({ onSignIn, onMarkets, can }: { onSignIn: () => void; onMar
     <PageHeader
       title="Modules"
       sub="Each module brings agents, connections and apps. Turning one on or off is a change you approve."
-      actions={
-        <>
-          <a className="btn" href="#/fleet/library">Browse the library</a>
-          <button className="btn" onClick={onMarkets}>
-            Marketplaces
-          </button>
-        </>
-      }
+      actions={<a className="btn" href="#/fleet/library">Browse the library</a>}
     />
   );
   if (!mods)
@@ -131,10 +114,10 @@ function ModulesList({ onSignIn, onMarkets, can }: { onSignIn: () => void; onMar
       ))}
       {newer.length > 0 && advisories.length === 0 && (
         <div className="ui-banner">
-          <span className="ui-banner-text">A newer version of {newer.map((m) => m.name).join(", ")} is available.</span>
-          <button className="btn" onClick={onMarkets}>
+          <span className="ui-banner-text">A newer version of {newer.map(sourceTitle).join(", ")} is available.</span>
+          <a className="btn" href="#/fleet/library?at=sources">
             Review update
-          </button>
+          </a>
         </div>
       )}
       <div className="mods-bar">

@@ -7,14 +7,12 @@
 .mods-search:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 
 .mods-banner-full { flex-basis: 100%; color: var(--text); }
-.mods-markets .br-add { margin: 0 0 16px; }
 
 .mods-skeleton { min-height: 150px; }
 .mods-locked { display: inline-flex; align-items: center; gap: 5px; }
 .mods-foot-link { color: var(--bad-text); position: relative; z-index: 1; text-decoration: none; }
 .mods-foot-link:hover { text-decoration: underline; }
 .mods-foot-link.busy { color: var(--accent); }
-.mods-markets > .st-page { max-width: none; padding: 0; }
 
 .mods-dialog p { margin: 0; line-height: 1.5; }
 .mods-dialog-actions { display: flex; align-items: center; gap: 8px; }

@@ -31,7 +31,9 @@ const wordOf = (c: ListedConnection, s: SignInState | undefined): { tone: Status
   if (s.state === "expired") return { tone: "needs", word: "Signed out" };
   return { tone: "idle", word: "Checking" };
 };
-const connectable = (c: ListedConnection, s: SignInState | undefined) => ({ id: c.name, label: c.label || displayName(c.name), signIn: s ? { state: s.state, offer: Boolean(s.offer) } : { state: "missing", offer: false }, connect: `/connections/${c.name}/connect` });
+export const connectable = (c: ListedConnection, s: SignInState | undefined) => ({ id: c.name, label: c.label || displayName(c.name), signIn: s ? { state: s.state, offer: Boolean(s.offer) } : { state: "missing", offer: false }, connect: `/connections/${c.name}/connect` });
+/** The connections added from a form whose sign-in worked and stopped: the board's banner asks to reconnect them. */
+export const lapsedListed = (d: ListedView) => d.connections.filter((c) => c.origin === "form" && c.auth.mode === "oauth" && d.signIns[c.name]?.state === "expired");
 const toolWords = (c: ListedConnection) => {
   const on = c.tools.filter((t) => t.on).length;
   return c.kind === "http" ? "Web API" : `${on} tool${on === 1 ? "" : "s"} on`;

@@ -929,6 +929,8 @@ export type LibraryPlan =
 export interface MarketplaceRow {
   name: string;
   source: string;
+  /** The folder it reads in its repository ("" for the whole repository). */
+  path: string;
   sha: string;
   modules: number;
   newer: boolean;

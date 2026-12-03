@@ -93,6 +93,8 @@ export interface Verdict {
   action?: { label: string; href: string };
   /** Why the button isn't offered here (sign-ins return to the host's loopback address). */
   hint?: string;
+  /** It worked and stopped: the board's banner asks for a Reconnect. Never set for one that was never connected. */
+  lapsed?: true;
 }
 
 /** What a built-in connection is for, in the owner's words (it runs inside each agent run: nothing to check). */
@@ -128,7 +130,7 @@ export function connectionStatus(row: ConnectionRow, canConnect: { signIn: boole
     if (!g.accounts.length && g.client === false) return { status: "not_configured", reason: "Google needs an app first: one per Workspace." };
     if (!g.accounts.length) return { status: "signed_out", reason: g.error ? `No Google account connected (${g.error}).` : "No Google account connected.", ...connect("Connect Google", "/google/connect") };
     const expired = g.accounts.filter((a) => a.state === "expired" || a.state === "error");
-    if (expired.length) return { status: "signed_out", reason: `${expired.map((a) => a.email).join(", ")} stopped working (since ${day(expired[0]!.since)}).`, ...connect("Reconnect", `/google/connect?account=${encodeURIComponent(expired[0]!.email)}`) };
+    if (expired.length) return { status: "signed_out", reason: `${expired.map((a) => a.email).join(", ")} stopped working (since ${day(expired[0]!.since)}).`, lapsed: true, ...connect("Reconnect", `/google/connect?account=${encodeURIComponent(expired[0]!.email)}`) };
     // Connected before some Google writes: reads work; one reconnect grants what the account's missing scopes name.
     const short = g.accounts.filter((a) => a.missing?.length);
     if (short.length) {
@@ -144,7 +146,7 @@ export function connectionStatus(row: ConnectionRow, canConnect: { signIn: boole
   const s = row.signIn;
   if (s && !s.configured) return s.fields?.length ? { status: "not_connected", reason: notConnectedReason(row.name, "Not connected yet."), ...connect("Connect", `/${s.id ?? row.name}/connect`, canConnect.signIn) } : { status: "not_configured", reason: notConnectedReason(row.name, s.detail ?? "Not set up yet.") };
   if (s?.state === "missing") return { status: "not_connected", reason: notConnectedReason(row.name, "Not connected yet."), ...connect("Connect", `/${s.id ?? row.name}/connect`, canConnect.signIn) };
-  if (s?.state === "expired") return { status: "signed_out", reason: `Sign-in stopped working (since ${day(s.since)})${s.detail ? `: ${s.detail}` : "."}`, ...connect("Reconnect", `/${s.id ?? row.name}/connect`, canConnect.signIn) };
+  if (s?.state === "expired") return { status: "signed_out", reason: `Sign-in stopped working (since ${day(s.since)})${s.detail ? `: ${s.detail}` : "."}`, lapsed: true, ...connect("Reconnect", `/${s.id ?? row.name}/connect`, canConnect.signIn) };
 
   const p = row.probe;
   if (!p) {
@@ -168,3 +170,8 @@ export function sourceStatus(s: SourceRow): Verdict {
 /** Whether anything on the Connections page needs the owner (the gear's dot). */
 export const needsAttention = (d: ConnectionsData, can: { signIn: boolean }) =>
   d.connections.some((r) => ["signed_out", "error"].includes(connectionStatus(r, can).status)) || d.sources.some((s) => sourceStatus(s).status === "error");
+
+/** What the board's banner asks to reconnect: each connection that worked and stopped (the verdict's `lapsed`), by the same rule Settings > Connections uses. */
+export function lapsedRows(d: ConnectionsData, can: { signIn: boolean }): { row: ConnectionRow; verdict: Verdict }[] {
+  return d.connections.map((row) => ({ row, verdict: connectionStatus(row, can) })).filter((x) => x.verdict.lapsed);
+}

@@ -40,9 +40,7 @@ it("renders the Settings label in the link, after the gear", () => {
   expect(link).toContain('<span className="tn-settings-label">Settings</span>');
   expect(link.indexOf("<Icon")).toBeGreaterThanOrEqual(0);
   expect(link.indexOf("<Icon")).toBeLessThan(link.indexOf("tn-settings-label"));
-  // The alert dot and the accessible name stay as they were.
   expect(link).toContain("aria-label=\"Settings\"");
-  expect(link).toContain("tn-dot");
 });
 
 it("shows the label beside the gear above 1180px", () => {
@@ -62,11 +60,4 @@ it("hides only the gear at ≤1180px and keeps the label", () => {
   const base = wideRules.find((r) => r.selector === ".tn-settings");
   expect(base?.body).toContain("font-size: var(--text-md)");
   expect(base?.body).toContain("font-weight: 500");
-});
-
-it("keeps the alert dot visible in both forms, clearing the width", () => {
-  const dot = rules.filter((r) => r.selector === ".tn-settings .tn-dot");
-  expect(dot.length).toBeGreaterThan(0);
-  for (const rule of dot) expect(rule.body).not.toContain("display: none");
-  expect(narrowRules.find((r) => r.selector === ".tn-settings .tn-dot")?.body).toContain("right: 4px");
 });

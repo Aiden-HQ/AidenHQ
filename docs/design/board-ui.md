@@ -24,7 +24,10 @@ and type, grids that add columns, never a narrow column in the middle of a big s
 
 - **Top bar** (`TopNav`): Home (the Needs-you count) · Tasks · Apps · Team (a live dot while agents work) · Insight (today's
   spend, small), then Search ⌘K, **Ask Aiden** ⌘J and Settings. Brief and help live on their keys (`b`, `?`) and in ⌘K.
-  No sidebar frame (owner rule).
+  No sidebar frame (owner rule). There is no dot on the gear: a connection that worked and stopped is the **reconnect banner**
+  (`ReconnectBanner.tsx`, above every page): "Glean and Lightdash need reconnecting. Agents can't use them until you do." with
+  Reconnect (the connection's own Connect when it is one, else Settings > Connections). It reads the Connections page's rule
+  (`connections.ts` `lapsed`), so a connection never set up never shows there.
 - **A section of several pages lists them on its left** (`SubNav`): Tasks is Tasks, Scheduled and Sessions (only with the
   sessions module, [sessions.md](sessions.md)); Team is Teammates, All agents, Modules, Library, then the modules' pages; Insight is Costs,
   Flow, Decisions; Apps lists its pinned app panels when there are some. A teammate's own page has no list.
@@ -378,8 +381,10 @@ install dialog (Aiden's suggestions and aidenhq.ai link there). Tiers read Offic
 Unlisted (red). The dialog renders the kernel's plan (`GET /api/library/plan`: serious lines first in red rows, nothing computed
 here), a banner for an entry no person at AidenHQ checked, a ticked box before an unchecked entry with a serious line installs,
 the settings the recipe can't default, and the install's progress (In review, Applying, Active). A missing connection reads
-"Connect <tool> first" and returns to the dialog (`#/setup/<module>?return=library:<entry>`). Fleet, Modules lists installed
-modules only. **Scheduled** (`#/tasks/scheduled`, `Scheduled.tsx`, `GET /api/scheduled`) lists installed recipes and the owner's
+"Connect <tool> first" and returns to the dialog (`#/setup/<module>?return=library:<entry>`). The foot of the page is **Sources**
+(`Sources.tsx`; `?at=sources` scrolls to it): built-in sources are one plain line, each added source a row with "Update
+available" and Review (only when its own folder changed), and Remove; Add keeps the check, AI review and owner tap. Fleet,
+Modules lists installed modules only. **Scheduled** (`#/tasks/scheduled`, `Scheduled.tsx`, `GET /api/scheduled`) lists installed recipes and the owner's
 repeating tasks with the next run, the last result (a failed run offers Reconnect <tool> from the recipe's needs), Run now,
 Change time (one English field) and Pause. The mock API's `?library=` flags (`web/dev/library-mock.ts`) show every state.
 

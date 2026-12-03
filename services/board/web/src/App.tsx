@@ -30,7 +30,8 @@ import type { ModuleTab } from "./ModulePage";
 import { QUERIES, VIEW_CHUNKS, hashPath, landsOnBoard, useQuery } from "./queries";
 import { HomeView } from "./Home";
 import { AskAiden, closeAsk, openAsk, toggleAsk } from "./AskAiden";
-import { CardView, GoogleBanner, NewBuildBanner, PlusIcon, PoweredBy, SignInBanners, SortableCard } from "./components";
+import { CardView, NewBuildBanner, PlusIcon, PoweredBy, SortableCard } from "./components";
+import { ReconnectBanner } from "./ReconnectBanner";
 import { CrewPicker, Drawer } from "./Drawer";
 import { SetupFlow } from "./SetupFlow";
 import { Markdown, setSlackTeams } from "./markdown";
@@ -920,7 +921,6 @@ export function App({ updateIn }: { updateIn?: string | null }) {
   const fullPhone = mobile && view === "settings" && route.kind === "settings" && route.cat !== null;
   const local = ["localhost", "127.0.0.1"].includes(location.hostname); // a tunnel to 3121: the loopback sign-ins work
   const signInConnect = local || !!session?.signInConnect;
-  const connectionsOk = !board.google?.error && !board.google?.accounts.some((a) => a.state === "expired") && (board.signIns ?? []).map((s) => s.status).every((c) => !c || !c.configured || c.state !== "expired");
   const openCard = (c: Card) => {
     setSelected(c.id);
     go(`#/t/${c.identifier}`);
@@ -956,7 +956,6 @@ export function App({ updateIn }: { updateIn?: string | null }) {
           working={board.agentsActive}
           onNav={nav}
           spend={board.spend}
-          settingsAlert={!connectionsOk}
           onPalette={() => setPalette(true)}
           sessions={sessions}
         />
@@ -1051,8 +1050,7 @@ export function App({ updateIn }: { updateIn?: string | null }) {
       {onBoard && <ConflictBanner tb={tb} onSaveNew={() => setSaveOpen((n) => n + 1)} />}
 
       {error && <div className="offline">Offline: {error}. Retrying…</div>}
-      <GoogleBanner google={board.google} />
-      <SignInBanners board={board} canConnect={signInConnect} />
+      <ReconnectBanner can={{ signIn: signInConnect }} />
 
       {onBoard && work && board.incomplete && <Banner tone="warn">Showing the newest 2,000 tasks.</Banner>}
       {updateIn && <NewBuildBanner />}
