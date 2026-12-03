@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, readdirSync, existsSync, copyFileSync, statSync, chmodSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, readdirSync, existsSync, copyFileSync, statSync, chmodSync, rmSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,6 +49,28 @@ test("the role template compiles as a local agent: its designed grants, its rout
   assert.equal(r.paperclip.routines["review-chaser-sweep"].agent, "review-chaser");
   assert.equal(r.paperclip.routines["review-chaser-sweep"].schedules[0].timezone, "Europe/London");
   assert.equal(r.catalog.find((m) => m.name === "review-chaser").enabled, true);
+});
+
+test("the triage and digest templates compile as event routines on a schedule, reading the log", () => {
+  for (const [name, conns] of [["triage-bot", ["slack"]], ["digest-writer", ["slack", "github"]]]) {
+    const dir = mkdtempSync(join(tmpdir(), "inst-"));
+    writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: [...BUNDLE, ...conns], settings: owner }));
+    cpSync(join(product, "modules/agent-builder/templates", name), join(dir, "modules", name), { recursive: true });
+    const r = compile(product, dir);
+    const routine = Object.values(r.paperclip.routines).find((x) => x.agent === name);
+    assert.ok(routine.event, `${name}'s routine reads the event log`);
+    assert.ok(routine.schedules.length && !routine.live, `${name}'s routine reads on its schedule`);
+    assert.match(routine.description, /routine_events/);
+  }
+});
+
+test("Inbox Zero is a scheduled event routine: it reads the mail log since its acknowledged cursor", () => {
+  const dir = mkdtempSync(join(tmpdir(), "inst-"));
+  writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: [...BUNDLE, "google", "inbox-zero"], settings: owner }));
+  const r = compile(product, dir).paperclip.routines["inbox-zero"];
+  assert.equal(r.event.connection, "google_workspace");
+  assert.ok(r.schedules.length && !r.live);
+  assert.ok(r.tools.paperclip_tasks.includes("routine_events"));
 });
 
 test("a local module has the official schema: only the control plane is the product's own", () => {

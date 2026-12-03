@@ -38,7 +38,7 @@ export function createReader({ kernel, store, ctx, now, log }: { kernel: Kernel;
   };
 }
 
-export type LookbackRun = { connection: string; state: "running" | "done" | "failed"; run?: string; posted?: number; complete?: boolean; error?: string; at: string };
+export type LookbackRun = { connection: string; state: "running" | "done" | "failed"; run?: string; posted?: number; complete?: boolean; tail?: number; error?: string; at: string };
 
 /** The look-back: asks every replay-capable source Intake reads to replay `days` days (POST /v1/events/reconcile, which can take minutes, so it runs in the background); replayed items reach the log reader with `replay` set and settle through the same rules. */
 export function lookback(kernel: Kernel, store: Store, days: number, now: number, log: Log, sources: string[]): LookbackRun[] {
@@ -48,10 +48,14 @@ export function lookback(kernel: Kernel, store: Store, days: number, now: number
   save();
   for (const r of runs) {
     void kernel.call("POST", "/v1/events/reconcile", { connection: r.connection, since }).then(
-      (a: { run?: string; posted?: number; complete?: boolean }) => { Object.assign(r, { state: "done", run: a.run, posted: a.posted ?? 0, complete: a.complete === true }); save(); },
+      (a: { run?: string; posted?: number; complete?: boolean; tail?: number }) => { Object.assign(r, { state: "done", run: a.run, posted: a.posted ?? 0, complete: a.complete === true, tail: a.tail ?? 0 }); save(); },
       (e: Error & { status?: number }) => { Object.assign(r, { state: "failed", error: e.status === 403 || e.status === 404 ? "this source can't replay" : String(e.message).slice(0, 200) }); save(); log("look-back not run", { connection: r.connection, err: String(e.message).slice(0, 200) }); },
     );
   }
   return runs;
 }
-export const lookbackRuns = (store: Store): LookbackRun[] => JSON.parse(store.get("lookback") ?? "[]");
+/** A source's run is done once it handed its items to the log (`tail` is the log's position then) and Intake's own committed cursor has passed that position: its items are settled or queued. Until then it is still `running`. */
+export const lookbackRuns = (store: Store): LookbackRun[] => {
+  const cursor = Number(store.get("cursor") ?? 0);
+  return (JSON.parse(store.get("lookback") ?? "[]") as LookbackRun[]).map((r) => (r.state === "done" && cursor < (r.tail ?? 0) ? { ...r, state: "running" } : r));
+};

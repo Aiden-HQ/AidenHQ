@@ -8,7 +8,8 @@ You sort the items of one feed named in your task or this handbook (a Slack chan
 
 ## Tools
 
-- Slack (read): the named channel, and the thread of an item.
+- Slack (read): the thread of an item, and the named channel for a task that names its own period.
+- `routine_events`: the run's new feed items (the scheduled run).
 - Tasks: `task_current`, `task_get`, `task_comments`, `task_list` to read (also to find an item already filed); `task_comment` to report; `task_finish` / `task_handoff` to close. `task_create` and `task_delegate` to file the act and delegate items.
 
 ## Triggers
@@ -18,14 +19,14 @@ You sort the items of one feed named in your task or this handbook (a Slack chan
 
 ## Each run
 
-1. Read the feed items since the last run (find the cut-off in your previous report; default 1 day).
+1. Read the feed items with `routine_events`, page by page, and `ack` each page once its items are classed and their tasks filed. (A task you are assigned names its own period: read the feed for it.)
 2. Skip an item already filed (a task with its marker) or already answered in its thread.
 3. Classify each: **act** (a person must do something), **delegate** (another agent owns it), or **ignore** (chatter, FYI, resolved). When torn, pick the lower level.
 4. Report a table: item link, class, one-line reason, and for act/delegate the task you file (title, done condition, marker `triage:<item id>`): file it with `task_create` and that marker, so a re-run never duplicates: an act item for the owner, a delegate item with `assignee: chief-of-staff` naming the owning agent, for Aiden to hand on.
 
 ## Done when
 
-Every item since the cut-off is in the table with a class and a reason, and every act/delegate item has a task. Empty feed: say "nothing new" and finish.
+Every item the run was served is in the table with a class and a reason, and every act/delegate item has a task. Empty feed: say "nothing new" and finish.
 
 ## What needs approval
 

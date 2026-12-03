@@ -58,6 +58,26 @@ test("triggers follow each app's schedule: a deploy or a default-branch push sta
   assert.equal(k.filed.length, 3, "the deploy that met a running pass is reviewed after it");
 });
 
+test("a deploy that met a running pass survives a restart, and a feed longer than a page is drained in one tick", async () => {
+  const { tick, k, settings, store, passes, finish, clock } = setup();
+  settings({ apps: [{ name: "acme", url: U, schedule: "after-deploy" }, { name: "gamma", url: U, repo: "Acme/Gamma", schedule: "after-deploy" }] });
+  await tick();
+  await passes.startPass("acme", "request");
+  k.event("apps", "app.deployed", "acme"); k.event("apps", "app.deployed", "beta"); k.event("apps", "app.deployed", "beta"); k.event("github", "push", "acme/gamma");
+  await tick();
+  assert.deepEqual(k.filed.map((t) => t.source.split(":")[2]), ["acme", "gamma"], "acme's deploy met its running pass; gamma's push came behind it, past the first page");
+  assert.deepEqual(store.owedApps(), ["acme"]);
+  // The service restarts: a new scheduler over the same store still owes acme's review.
+  const apps = () => [{ name: "acme", url: U, aidenhq_app: false, live_mode: "read", schedule: "after-deploy", day_cap_usd: 5, spend: "standard", models: {}, recording: false }] as App[];
+  const again = createScheduler({ store, passes, apps, kernel: k.schedule, feed: k.feed, now: () => clock.t });
+  await again.tick();
+  assert.equal(k.filed.length, 2, "acme's first pass still runs");
+  finish(k.filed[0]!); k.close(k.filed[0]!.id, "done");
+  await again.tick();
+  assert.equal(k.filed.length, 3, "the owed review starts once it ends");
+  assert.deepEqual(store.owedApps(), []);
+});
+
 test("with no after-deploy app the feeds aren't read, and re-adding one takes the watermark then instead of replaying old deploys", async () => {
   const { tick, k, settings } = setup([{ name: "acme", url: U, schedule: "after-deploy" }]);
   await tick(); // an after-deploy app exists: the first read takes each feed's watermark

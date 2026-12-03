@@ -1,5 +1,7 @@
 # Role template: a local module (modules/<name>/ in the instance repo) holding one agent that writes a scheduled digest of
-# named sources and posts it to its own task. The Agent Architect copies it, renames it and fills in the sources.
+# named sources and posts it to its own task. The Agent Architect copies it, renames it and fills in the sources: the routine's
+# `event.resource` lists them (Slack channel ids, GitHub owner/repo names). The event log keeps 72 hours, so the digest runs at
+# least every 2 days (compile refuses a schedule that leaves more than 3); never a weekday-only schedule.
 name: digest-writer
 description: A scheduled digest of named sources.
 agents:
@@ -24,5 +26,7 @@ routines:
     description: |
       Today is {{date}}. Follow "Each run" in your instructions and post the digest to this task.
     concurrency: skip_if_active
+    # What happened in the named sources since the last digest, from the event log, acknowledged once the digest is posted.
+    event: { connection: "*", resource: [ "CHANNEL_ID", "owner/repo" ] }
     schedules:
-      - { schedule: "0 8 * * 1-5", timezone: "${settings.timezone}", label: "weekday morning" }
+      - { schedule: "0 8 * * *", timezone: "${settings.timezone}", label: "every morning" }
