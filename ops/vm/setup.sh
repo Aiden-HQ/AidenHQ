@@ -4,6 +4,15 @@
 # host reached over an SSH tunnel instead). Idempotent. Does NOT run `tailscale up` (interactive login, done by the owner).
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+# With DEBIAN_FRONTEND=noninteractive, Ubuntu's needrestart restarts every service using an upgraded library without asking:
+# on a host whose setup runs under the user's systemd manager, that includes user@<uid>.service, which takes the installer
+# (and every job under it) down mid-run. `l` only lists what it would restart, so setup's apt work never restarts a service.
+export NEEDRESTART_MODE=l
+# Ubuntu 24.04.0 images ship needrestart 3.6-7ubuntu4, whose apt hook (`apt-pinvoke -m u`) sets automatic mode after it has
+# read NEEDRESTART_MODE, so the list mode above is ignored there (LP #2068543, fixed in 3.6-7ubuntu4.1). The hook has
+# honoured NEEDRESTART_SUSPEND since 3.5: non-empty, it does not run needrestart at all for setup's apt work. Setup prints
+# the pending restarts itself at the end (Aiden-HQ/AidenHQ#2574).
+export NEEDRESTART_SUSPEND=1
 die() { echo "ops/vm/setup.sh: $*" >&2; exit 2; }
 USER_NAME="${AIDENHQ_USER:-${SUDO_USER:-}}"   # the host user AidenHQ runs as (ops/setup.sh sets it; else the sudo caller)
 [ -n "$USER_NAME" ] && [ "$USER_NAME" != root ] || die "set AIDENHQ_USER to the user AidenHQ runs as"
@@ -41,9 +50,15 @@ esac
 echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-aidenhq-retries
 # needrestart (Ubuntu) restarts services after a library upgrade. The vault's gocryptfs links OpenSSL, and Docker Requires the
 # vault (ops/vault/docker-requires-vault.conf), so an OpenSSL update would restart Docker and end every running agent job.
-# Docker itself is already on needrestart's own skip list. Written before the first apt call.
+# Docker itself is already on needrestart's own skip list. Written before the first apt call. The user manager (user@<uid>,
+# the systemd instance the installer itself runs under) is never restarted either: a needrestart run outside setup's apt
+# work (an unattended-upgrades run, a later apt) must not take it down (Aiden-HQ/AidenHQ#2574).
 install -d -m 0755 /etc/needrestart/conf.d
-echo '$nrconf{override_rc}{qr(^aidenhq-vault)} = 0;' > /etc/needrestart/conf.d/50-aidenhq.conf
+cat >/etc/needrestart/conf.d/50-aidenhq.conf <<'CONF'
+$nrconf{override_rc}{qr(^aidenhq-vault)} = 0;
+# Never restart a user's systemd manager (Aiden-HQ/AidenHQ#2574): it takes the installer and every job under it down.
+$nrconf{override_rc}{qr(^user@)} = 0;
+CONF
 # A fresh cloud VM's first boot runs cloud-init's own apt for a few minutes: wait for its lock instead of failing.
 apt-get() { command apt-get -o DPkg::Lock::Timeout=600 "$@"; }
 apt-get update
@@ -149,6 +164,7 @@ apt-get -y install --allow-downgrades --allow-change-held-packages "${apt_pins[@
 # runsc is installed now (the `runsc` pin above): register it with Docker. live-restore was already written, before the
 # pinned install restarted the daemon. A missing binary is refused rather than registered as an empty path.
 runsc_bin="$(command -v runsc)" || die "runsc is missing after the pinned install; Docker's sandbox runtime cannot be registered"
+# shellcheck disable=SC2016 # jq's $p, not the shell's
 daemon_merge --arg p "$runsc_bin" '.runtimes.runsc.path = $p'
 # GitHub CLI: its apt repo keeps only the newest build, so the release .deb for this architecture (v2.105.0, released
 # 2026-11-18; sha256s from the release's gh_2.105.0_checksums.txt), checksummed.
@@ -342,6 +358,7 @@ elif ! grep -qE '(ssh|ecdsa|sk)-[a-z0-9@.-]+ AAAA' "$home_dir/.ssh/authorized_ke
   echo "warning: $USER_NAME has no key in $home_dir/.ssh/authorized_keys; password logins stay on until one is added and setup reruns" >&2
 else
   # Ubuntu 24.04 starts sshd on demand (ssh.socket), so /run/sshd, which sshd -t needs, exists only after a first login.
+  # shellcheck disable=SC2174 # 0755 for the new leaf; the parents' modes are not this script's
   mkdir -p -m 0755 /run/sshd
   printf '%s\n' "# AidenHQ (ops/vm/setup.sh): keys only." "PasswordAuthentication no" "KbdInteractiveAuthentication no" >"$dropin"
   sshd -t || { rm -f "$dropin"; echo "sshd -t failed; SSH hardening not applied" >&2; exit 1; }
@@ -417,5 +434,14 @@ newer="$(runuser -u "$USER_NAME" -- head -c 65 "$marker" 2>/dev/null | tr -d '[:
 # This run provisioned exactly these inputs: AIDENHQ_HOST_SETUP_DONE above is what the service compares the user's marker
 # against, so the apply that added the unit does not reprovision for inputs this run just installed. A run that fails
 # earlier leaves an older DONE, and the next trigger (or boot) retries. The user's marker is never written here.
+
+# needrestart restarted nothing during setup's apt work (NEEDRESTART_SUSPEND), so say what is still using an upgraded
+# library: the operator decides what to restart, or whether to reboot for a kernel. Setup's own deliberate restarts (docker,
+# journald, the networks, fail2ban, its path unit) are not this list. Read-only, and a host without needrestart (or one
+# whose needrestart exits non-zero) still finishes.
+if command -v needrestart >/dev/null; then
+  echo "services still using upgraded libraries (needrestart restarted none; user@ managers are never restarted):"
+  needrestart -b || true
+fi
 
 echo "setup done"
