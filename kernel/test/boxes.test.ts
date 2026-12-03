@@ -210,11 +210,12 @@ test("cgroupReading takes the host cgroupfs path (an exited container) and a v1 
   assert.equal(cgroupReading("# memory.limit_in_bytes\n9223372036854771712\n", "/x")?.max, 0);
 });
 
-test("runWindow diffs a shared box's cumulative peak and oom counters to this run's window", () => {
+test("runWindow diffs a shared box's oom counters to this run's window and leaves a high-water peak unknown", () => {
   const start = { path: "/c", max: 6442450944, peak: 2 * 1024 ** 3, current: 1024 ** 3, oomKill: 0, oomGroup: 0, takenAt: Date.parse("2026-12-03T13:00:00Z") };
   const end = { path: "/c", max: 6442450944, peak: 5 * 1024 ** 3, current: 2 * 1024 ** 3, oomKill: 1, oomGroup: 1, takenAt: Date.parse("2026-12-03T13:22:49Z") };
-  const at = (p: CgroupMemorySnapshot) => ({ ...p, takenAt: p.takenAt });
-  assert.deepEqual(at(runWindow(start, end)), { path: end.path, max: end.max, peak: 3 * 1024 ** 3, current: end.current, oomKill: 1, oomGroup: 1, takenAt: end.takenAt, window: "run", since: start.takenAt }, "the run's own peak, not the box's lifetime 5 GB");
+  // `memory.events` are counters; `memory.peak` is a high-water mark, so the run's peak is not a subtraction (a box that peaked at
+  // 5 GB earlier reads 5 again when a later run reaches 4): it is left unknown rather than printed as a 0 GB delta.
+  assert.deepEqual(runWindow(start, end), { ...end, window: "run", since: start.takenAt, peak: undefined, oomKill: 1, oomGroup: 1 });
   // The box was replaced under the run (a new cgroup path or cap): no window, and the lifetime reading says why.
   const moved = runWindow(start, { ...end, path: "/other" });
   assert.equal(moved.window, undefined);
@@ -231,13 +232,16 @@ test("cgroupMemory reads a running box's files through docker exec and takes its
   assert.deepEqual(await cgroupMemory({ container: "abc", envFile: "" }, exec, () => 1700000000000, true),
     { path: "/sys/fs/cgroup/system.slice/docker-abc.scope", max: 6442450944, peak: 1024, current: 512, oomKill: 2, takenAt: 1700000000000, pgid: "4242" });
   assert.equal(calls[0][0], "sh", "one shell in the box reads every file");
+  // The shell runs in /workspace: a bare `memory.max` would read a workspace file, so every cgroup file is read by absolute path.
+  assert.match(calls[0][2], /cat \/sys\/fs\/cgroup\/memory\.max/, "memory.max is read from the cgroupfs, not /workspace");
+  assert.match(calls[0][2], /cat \/proc\/self\/cgroup/);
   // A kube box has no docker to exec into: nothing, never a guess.
   assert.equal(await cgroupMemory({ container: "abc", envFile: "", kube: true }, exec), undefined);
   // A box that answers with no marker at all read nothing.
   assert.equal(await cgroupMemory({ container: "abc", envFile: "" }, async () => ({ code: 1, out: "Error response from daemon: no such container" })), undefined);
 });
 
-test("hostCgroupMemory reads an exited container's cgroupfs by its id, and refuses a path-shaped id", (t) => {
+test("hostCgroupMemory reads an exited container's cgroupfs by its Docker id, and refuses a path-shaped id", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "kernel-hostcgroup-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const dir = join(root, "system.slice", "docker-abc123.scope");
@@ -245,10 +249,10 @@ test("hostCgroupMemory reads an exited container's cgroupfs by its id, and refus
   writeFileSync(join(dir, "memory.max"), "6442450944\n");
   writeFileSync(join(dir, "memory.peak"), "1073741824\n");
   writeFileSync(join(dir, "memory.events"), "oom_kill 1\noom_group 1\n");
-  const got = hostCgroupMemory("abc123", root, () => 1700000000000);
+  const got = await hostCgroupMemory("aidenhq-computer-x", root, () => 1700000000000, async () => "abc123");
   assert.deepEqual(got, { path: dir, max: 6442450944, peak: 1073741824, oomKill: 1, oomGroup: 1, takenAt: 1700000000000 });
-  assert.equal(hostCgroupMemory("nope", root), undefined, "no such cgroup directory: nothing");
-  assert.equal(hostCgroupMemory("../../etc", root), undefined, "an id that would traverse a path is refused");
+  assert.equal(await hostCgroupMemory("nope", root, undefined, async () => undefined), undefined, "no such cgroup directory: nothing");
+  assert.equal(await hostCgroupMemory("../../etc", root), undefined, "an id that would traverse a path is refused");
 });
 
 /** The gateway's ledger rows of a job: its holds, as settled. */

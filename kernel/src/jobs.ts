@@ -595,7 +595,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     const endCgroup = async (box: Box): Promise<CgroupMemorySnapshot | undefined> => {
       if (box.kube) return undefined;
       const inside = await cgroup(box, true).catch(() => undefined);
-      const end = inside ?? hostCgroupMemory(box.container);
+      const end = inside ?? await hostCgroupMemory(box.container);
       const start = box.memAtStart;
       const window = start && end ? runWindow(start, end) : end;
       if (!window || !box.lease) return window;
