@@ -170,17 +170,22 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
     };
     /** A routine run: a task a routine wakes on its own timetable, with no agent as its creator (wakes.ts, admission.ts). */
     const isRoutineRun = (t: Issue) => t.originKind === "routine_execution";
-    /** A module's task: `task_filers` records `module:<m>` for it (modtasks.ts), and never `owner` (a person's own task). */
+    /**
+     * A module's task an agent holds: `task_filers` records `module:<m>` for it (modtasks.ts), and never `owner` (a person's
+     * own task). A module also files for the owner (`owner: true`, held by the owner and nobody else): that task stays the
+     * owner's, so the settler's path needs an agent holder.
+     */
     const moduleFiled = (t: Issue) => {
-      if (!db) return false;
+      if (!db || !t.assigneeAgentId) return false;
       const row = db.prepare("SELECT filer FROM task_filers WHERE task = ?").get(t.id) as { filer: string } | undefined;
       return typeof row?.filer === "string" && row.filer.startsWith("module:");
     };
     /**
      * A task a fleet settler may change: one an agent made, a routine run with a holder agent (a routine run has no creator
      * agent), an agent's part of the owner's task once the owner closed that task (nobody waits on the part any more), or a
-     * module's task (modtasks.ts files it through the owner's client, so it carries `createdByUserId`; its `task_filers` row
-     * records `module:<m>`); never a person's own task or chat, and never a log task.
+     * module's task an agent holds (modtasks.ts files it through the owner's client, so it carries `createdByUserId`; its
+     * `task_filers` row records `module:<m>`); never a person's own task or chat, never a module's task filed for the owner,
+     * and never a log task.
      */
     const settleScope = async (t: Issue) => {
       if (!roles.includes(SETTLE) || isLogTask(t, logs)) return undefined;
