@@ -10,7 +10,8 @@ import { AUTH_PORT, checkPorts, edgeConfig, GATE_PORT, TEST_LISTENER_PORT } from
 import { urlSettingProblem } from "../kernel/sdk/src/url-setting.ts";
 import { numberProblem } from "../kernel/sdk/src/number-setting.ts";
 import { isRefusal, MIN_GAP_MINUTES, maxGapMinutes, minGapOf, parseSchedule, refusalText } from "../kernel/sdk/src/schedule.ts";
-import { resolveResource, SELECTOR_KEYS, type Selector } from "../kernel/sdk/src/selector.ts";
+import { SELECTOR_KEYS, type Selector } from "../kernel/sdk/src/selector.ts";
+import { resolveResource } from "./compiler/authority.ts";
 import { teammateNameProblem } from "../kernel/sdk/src/teammate-name.ts";
 import { faceKitProblem, type FaceKit } from "../kernel/sdk/src/face-kit.ts";
 import { MAX_CHECK_MIN, ROUTABLE_CONNECTION } from "../services/computer/lib.ts";

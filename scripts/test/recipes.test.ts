@@ -94,7 +94,13 @@ test("a settings-driven resource that widens is an owner line on an installed re
   const sel = (d: string[]) => ({ ...inboxZero, settings: { ...inboxZero.settings, mailboxes: { title: "Mailboxes", type: "array", default: d } }, routines: { "inbox-zero": { ...inboxZero.routines["inbox-zero"], event: { connection: "google_workspace", resource: { setting: "mailboxes" }, kind: "message" } } } });
   const one = sel(["a@x"]), two = sel(["a@x", "b@x"]);
   const lines = authorityDiff("inbox-zero", one, two, false).changes.filter((c) => c.owner).map((c) => c.what);
-  assert.ok(lines.some((l) => /reads new google_workspace message events of a@x, b@x/.test(l)), lines.join("\n"));
+  assert.ok(lines.some((l) => /reads new google_workspace message events of the resources mailboxes names \(a@x, b@x\)/.test(l)), lines.join("\n"));
+  // A switch to another setting (even one with the same default) is a change: the declaration is kept, not only its values.
+  const ref = (d: string[]) => { const x = sel(d); return { ...x, routines: { "inbox-zero": { ...x.routines["inbox-zero"], event: { connection: "google_workspace", resource: { setting: "other" }, kind: "message" } } } }; };
+  assert.ok(authorityDiff("inbox-zero", one, ref(["a@x"]), false).changes.some((c) => c.owner && /resources other names/.test(c.what)));
+  // A setting with no default (the instance supplies it) is not resolved to [] and lost; its declaration compares.
+  const blank = (setting: string) => ({ ...inboxZero, routines: { "inbox-zero": { ...inboxZero.routines["inbox-zero"], event: { connection: "google_workspace", resource: { setting }, kind: "message" } } } });
+  assert.ok(authorityDiff("inbox-zero", blank("mailboxes"), blank("other"), false).changes.some((c) => c.owner && /resources other names/.test(c.what)));
 });
 
 test("a recipe's event read stays inside its needs and its uses, and on its schedule", () => {

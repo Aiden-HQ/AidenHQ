@@ -1148,7 +1148,8 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
           if (!live || job?.kind !== "run" || !job.task || !job.job || job.agent !== live.caller.agent) throw fail(401, "unauthorized", "only a kernel job's tool call in flight reads its routine's events");
           if (String(live.caller.tool ?? "") !== "paperclip_tasks.routine_events") throw fail(403, "forbidden", "a routine's events are routine_events's only");
           const row = records?.db.prepare("SELECT routine FROM jobs WHERE id = ?").get(job.job) as { routine: string | null } | undefined;
-          const run = { task: job.task, agent: job.agent!, routine: row?.routine };
+          // The job's own admitted tools (`tools` frozen at admission): a config update since never widens what it reads.
+          const run = { task: job.task, agent: job.agent!, routine: row?.routine, tools: job.tools };
           if (hit.path === "/v1/events/range/ack") {
             const b = await json(req, 10_000);
             if (!Number.isInteger(b.through) || b.through < 0) throw fail(400, "bad_request", "through is a log seq");
