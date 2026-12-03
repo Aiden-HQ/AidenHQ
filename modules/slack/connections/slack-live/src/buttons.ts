@@ -43,7 +43,7 @@ export interface PressDeps {
 const settled = (message: { blocks?: Record<string, unknown>[]; text?: string } | undefined, line: string) => ({
   replace_original: true,
   text: message?.text ?? line,
-  blocks: [...(message?.blocks ?? []).filter((b) => b.type !== "actions"), { type: "context", elements: [{ type: "mrkdwn", text: line }] }],
+  blocks: [...(message?.blocks ?? []).filter((b) => b.type !== "actions"), { type: "context", elements: [{ type: "plain_text", text: line }] }],
 });
 
 /** Handles one `block_actions` payload (Socket Mode or HTTP): ignores anyone but the owner and any button that isn't ours. A repeat press shares the first's outcome. */
@@ -61,22 +61,25 @@ export function pressHandler(d: PressDeps) {
     const ts = String(body.container?.message_ts ?? body.message?.ts ?? "");
     if (!ts) return;
     const key = `slack_tap:${body.container?.channel_id ?? body.channel?.id ?? ""}:${ts}`;
-    const say = (line: string) => d.respond(url, settled(body.message, line));
+    const done = `slack_tap_done:${key}`;
     try {
-      let outcome: "sent" | "stale" = "sent";
       await first(key, async () => {
         const message = { text: tap.l, ...(tap.t ? { task: tap.t } : {}), key };
+        let line = `✓ You chose: ${tap.l}`;
         if (tap.t && tap.s) {
           const claimed = await d.claim(tap.t, tap.s, key);
           if (claimed === "taken") throw new Taken();
-          if (claimed === "stale") { outcome = "stale"; return; }
-          await d.deliver(message).catch(async (err) => { await d.release(tap.t!, tap.s!, key).catch(() => {}); throw err; });
+          if (claimed === "stale") line = "Already answered, or the question changed.";
+          else await d.deliver(message).catch(async (err) => { await d.release(tap.t!, tap.s!, key).catch(() => {}); throw err; });
         } else await d.deliver(message);
+        d.store.setKv(done, line);
       });
-      await say(outcome === "sent" ? `✓ You chose: ${tap.l}` : "Already answered, or the question changed.");
     } catch (err) {
       const text = err instanceof Taken ? "Another answer is being sent; try again in a moment." : "That didn't go through. Press the button again.";
       await d.respond(url, { response_type: "ephemeral", replace_original: false, text }).catch(() => undefined);
+      return;
     }
+    // Every press on the message shows the first one's result; a failed edit leaves the buttons, and the repeat press only redraws.
+    await d.respond(url, settled(body.message, d.store.getKv(done) ?? "✓ Done")).catch(() => undefined);
   };
 }

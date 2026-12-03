@@ -406,7 +406,7 @@ const press = pressHandler({
   },
   release: async (task, since, delivery) => void (await answerCall("/v1/answers/release", task, since, delivery)),
   deliver: async (m) => void (await kernel("/v1/channel/owner-message", { sender: "owner", ...m }, channelToken)),
-  respond: async (url, body) => void (await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) })),
+  respond: async (url, body) => { const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) }); if (!r.ok) throw new Error(`response_url -> ${r.status}`); },
 });
 const pair = (body: unknown, ack?: () => Promise<void>) =>
   handlePairingDm(pairing, body, (channel, text) => postMessage(cfg, { channel, text }), (o) => void (cfg.ownerId = o.user), { botToken: cfg.botToken, onRejected: () => { if (pairWatch) pairWatch.rejected++; }, ...(ack ? { ack } : {}) });

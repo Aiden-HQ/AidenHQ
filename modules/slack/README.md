@@ -5,7 +5,7 @@
 Slack in two parts. Basic: agents read Slack as you (search, channel and thread history, canvases) through Slack's MCP
 server, in every Slack workspace you connect, save drafts, and send after review. Advanced, with your own Slack app: the instance's bot and live listener
 (Socket Mode) that feeds triage and the warehouse (`src_slack`), a command channel to chat with Aiden, Slack DMs as a
-transport for owner-channel's notify (a question's options and one-tap answers show as buttons; a press is your own message, or your answer to that question, and the buttons then disappear; typed replies work too; approval cards stay off Slack), and reviewed posting.
+transport for owner-channel's notify (a question's options and one-tap answers show as buttons; a press is your own message, or your answer to that question, and the buttons then disappear; a typed reply is ordinary chat with Aiden; approval cards stay off Slack), and reviewed posting.
 
 ## Connect
 
