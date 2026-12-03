@@ -99,6 +99,22 @@ test("delete_incoming refuses the owner's own message and deletes someone else's
   expect(fake.calls.find((c) => c._ === "deleteMessages")).toMatchObject({ chat_id: -1, message_ids: [3], revoke: true });
 });
 
+test("delete_incoming refuses the owner's forwarded copy in Saved Messages", async () => {
+  const s = store();
+  const fake = new FakeTd()
+    .on("getChat", { id: 777, title: "Saved Messages", type: { _: "chatTypePrivate", user_id: 1 } })
+    // TDLib reports a saved copy as incoming, and forward_info is set: the sender id still names the owner.
+    .on("getMessage", { id: 4, is_outgoing: false, forward_info: { _: "messageForwardInfo", origin: { _: "messageOriginUser", sender_user_id: 9 } }, sender_id: { _: "messageSenderUser", user_id: 1 }, content: { _: "messageText", text: { _: "formattedText", text: "saved", entities: [] } } })
+    .on("deleteMessages", {});
+  const ex = sender({ td: () => fake, store: s, me: () => ({ user_id: 1, usernames: ["me"], name: "Me" }), onAgentSend: () => {} });
+  const req = { kind: "telegram.delete_incoming", args: { chat_id: "777", message_id: "4", agent: "Aiden" }, requester: { name: "Aiden" } as any, task: "t" };
+  await expect(ex.plan(req)).rejects.toThrow("that is your own message: use telegram_delete_own");
+  expect(fake.calls.filter((c) => c._ === "deleteMessages")).toEqual([]);
+  // someone else's copy is still deletable
+  fake.on("getMessage", { id: 5, is_outgoing: false, sender_id: { _: "messageSenderUser", user_id: 9 }, content: { _: "messageText", text: { _: "formattedText", text: "theirs", entities: [] } } });
+  await expect(ex.plan({ ...req, args: { chat_id: "777", message_id: "5", agent: "Aiden" } })).resolves.toBeTruthy();
+});
+
 test("the same record id sends once", async () => {
   const { ex, fake } = setup();
   const a = await ex.execute(rec(1, "-1"));

@@ -238,7 +238,7 @@ The rules:
 
 | Tag | Tools |
 |---|---|
-| `read` | `telegram_list_chats` (by folder, unread, muted), `telegram_read_chat`, `telegram_search` (one tool, global or per chat), `telegram_get_message` (with reply context), `telegram_chat_info` (a private chat's other party: id, name, handles, bio, and with `profile_photo: true` each current profile photo's file path), `telegram_owner` |
+| `read` | `telegram_list_chats` (by folder, unread, muted), `telegram_read_chat`, `telegram_search` (one tool, global or per chat), `telegram_get_message` (with reply context), `telegram_chat_info` (a private chat's other party: id, name, handles, bio, and with `profile_photo: true` one usable size of each distinct profile photo as a file path), `telegram_owner` |
 | `write` | `telegram_save_draft`: it shows up as an unsent draft in the user's Telegram |
 | `destructive` | `telegram_send`, `telegram_reply`, `telegram_react`, `telegram_forward`, `telegram_edit_own`, `telegram_delete_own`, `telegram_delete_incoming`, `telegram_block_user` |
 
@@ -255,8 +255,9 @@ The rules:
   card. Blocking uses the pinned TDLib's `setMessageSenderBlockList` with `blockListMain`; 0.1008070.0 has no `blockUser`.
 - `telegram_chat_info`'s photo read is opt-in (`profile_photo: true`, default false, so an ordinary call downloads nothing):
   it downloads the photo the owner sees by TDLib's precedence (`userFullInfo`'s `personal_photo`, then `photo`, then
-  `public_photo`, else `user.profile_photo`) and up to two `getUserProfilePhotos` history entries, and returns each as
-  `{ size, width, height, file }`. `file` is the service's path, and since an agent's computer can't open that folder the
+  `public_photo`, else `user.profile_photo`) and up to two `getUserProfilePhotos` history entries, and returns one usable
+  size (the largest) of each distinct photo as `{ size, width, height, file }`, so a photo's size variants never crowd
+  another photo out of the attachment limit. `file` is the service's path, and since an agent's computer can't open that folder the
   bytes travel beside the JSON as MCP image content (as `apps-mcp`'s screenshot does), never in the JSON. A failed fetch returns
   `profile_photos: []` with a short `photo_error` instead of failing the call. It is not a read-state method.
 - **The executor:**
@@ -267,7 +268,8 @@ The rules:
   - never marks anything read.
 - All returned text is fenced.
 - **Default grants:**
-  - The chief of staff gets `read`, `write`, `telegram_send` and `telegram_reply`, named explicitly.
+  - The chief of staff gets `read`, `write`, `telegram_send`, `telegram_reply`, `telegram_delete_incoming` and
+    `telegram_block_user`, named explicitly: its workflow is "block the sender and delete the message".
   - Intake gets `read`.
   - Anyone else needs a grant.
 - Warehouse reads of `src_telegram` follow the warehouse's own grants, as `src_slack` does. A Telegram MCP grant

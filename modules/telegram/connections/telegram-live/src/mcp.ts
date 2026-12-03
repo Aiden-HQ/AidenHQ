@@ -58,36 +58,49 @@ const visiblePhoto = (u: any, full: any): any[] => {
   return [chosen ?? u?.profile_photo].filter(Boolean);
 };
 
+/** One usable size per photo: the biggest by area, so a photo's variants never crowd out another photo before the attachment limit. */
+const photoSize = (p: any): any | undefined => {
+  const sizes = (Array.isArray(p?.sizes) && p.sizes.length
+    ? p.sizes
+    : [
+        { photo: p?.big, type: "y", width: 640, height: 640 },
+        { photo: p?.small, type: "m", width: 160, height: 160 },
+      ]) as any[];
+  return sizes
+    .filter((s: any) => s?.photo)
+    .sort((a: any, b: any) => Number(b.width ?? 0) * Number(b.height ?? 0) - Number(a.width ?? 0) * Number(a.height ?? 0))[0];
+};
+
 /** The other party's current profile photos: the service's file paths and the images themselves, bounded, for the MCP result. A failed fetch never fails the chat info. */
 async function profilePhotos(td: TdClient, userId: number, visible: any[], src: string): Promise<{ photos: { size: string; width: number; height: number; file: string; visible?: true }[]; images: { data: string; mimeType: string }[]; error?: string }> {
   const photos: { size: string; width: number; height: number; file: string; visible?: true }[] = [];
   const images: { data: string; mimeType: string }[] = [];
   let bytes = 0;
+  let attached = 0;
   try {
-    const now = visible.flatMap((p: any) =>
-      (p?.sizes ?? []).length
-        ? (p.sizes as any[])
-        : [
-            { photo: p?.big, type: "y", width: 640, height: 640 },
-            { photo: p?.small, type: "m", width: 160, height: 160 },
-          ],
-    ).filter((s: any) => s?.photo);
     const history = await td.invoke<any>({ _: "getUserProfilePhotos", user_id: userId, offset: 0, limit: 2 }).catch(() => undefined);
-    const older = ((history?.photos ?? []) as any[]).flatMap((p) => p?.sizes ?? []);
-    for (const [i, s] of [...now.map((x) => ({ ...x, visible: true })), ...older].slice(0, 8).entries()) {
+    // The visible photo first, then up to two history entries; one size each, and a photo already seen is not downloaded twice.
+    const chosen: { p: any; visible?: true }[] = [...visible.filter(Boolean).map((p: any) => ({ p, visible: true as const })), ...((history?.photos ?? []) as any[]).filter(Boolean).map((p: any) => ({ p }))];
+    const seen = new Set<unknown>();
+    for (const { p, visible: isVisible } of chosen) {
+      if (seen.has(p.id)) continue;
+      seen.add(p.id);
+      const s = photoSize(p);
       const id = s?.photo?.id;
       if (typeof id !== "number") continue;
       const f = await td.invoke<any>({ _: "downloadFile", file_id: id, priority: 8, offset: 0, limit: 0, synchronous: true });
       const path = f?.local?.path;
       if (typeof path !== "string" || !path) continue;
-      photos.push({ size: String(s.type ?? ""), width: Number(s.width ?? 0), height: Number(s.height ?? 0), file: path, ...(s.visible ? { visible: true as const } : {}) });
+      photos.push({ size: String(s.type ?? ""), width: Number(s.width ?? 0), height: Number(s.height ?? 0), file: path, ...(isVisible ? { visible: true as const } : {}) });
       // A photo is a JPEG on disk the service can read; the agent's computer can't see the service's data dir, so the bytes
       // travel as MCP image content (as apps-mcp's screenshot and tasks-mcp's task_file_read do), never in the JSON text.
-      if (i < 4) {
+      // One image per distinct photo, so an older photo is still attached when the current one has many sizes.
+      if (attached < 4) {
         try {
           const data = readFileSync(path);
           if (data.length && bytes + data.length <= 5 * 1024 * 1024) {
             bytes += data.length;
+            attached += 1;
             images.push({ data: data.toString("base64"), mimeType: "image/jpeg" });
           }
         } catch {

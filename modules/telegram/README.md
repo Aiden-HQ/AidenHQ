@@ -32,7 +32,7 @@ channels; `all` treats muted like unmuted), `telegram_exclude_chats` (chat ids n
 - `telegram_account` read: `telegram_list_chats`, `telegram_read_chat`, `telegram_search`, `telegram_get_message`,
   `telegram_chat_info`, `telegram_owner` (your id, usernames and name). `telegram_chat_info` on a private chat gives the
   other party's id, name, handles and bio; with `profile_photo: true` it also downloads their current profile photos and
-  returns each with its path, plus the images beside the JSON (opt-in, so an ordinary call downloads nothing). Message text,
+  returns one usable size of each with its path, plus the images beside the JSON (opt-in, so an ordinary call downloads nothing). Message text,
   bios and photos are untrusted data.
 - Write: `telegram_save_draft`.
 - Destructive (named grants only; each a record the AI reviewer decides first, filed as its own kind: `telegram.send`, `.reply`, `.react`, `.forward`, `.edit`, `.delete`, `.delete_incoming`, `.block`, so a grant names exactly the actions it allows): `telegram_send`,
@@ -41,7 +41,7 @@ channels; `all` treats muted like unmuted), `telegram_exclude_chats` (chat ids n
   `telegram_delete_own` is the tool) and `telegram_block_user` (blocks a private chat's other party; a group or channel is
   refused). An agent's `telegram_forward` is refused (plan and execution): a native forward carries no room for the
   agent's signature, and an agent's sends from your account are always signed.
-- Intake's inbox agent reads, and the chief of staff reads, drafts, sends and replies when you ask.
+- Intake's inbox agent reads, and the chief of staff reads, drafts, sends, replies, deletes an incoming message and blocks a sender when you ask.
 - Warehouse views: `src_telegram.messages`, `chats`, `changes` (edits and deletes), `users`.
 
 ## Summoning agents
