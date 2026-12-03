@@ -359,6 +359,11 @@ test("a final's sentinels are stripped from its edges only, in time linear in it
   const sample = `Here is the call:\n\`\`\`\n<invoke name="x">\n\`\`\`\nThat is all.`;
   assert.equal(sanitizeReply(sample), sample, "a fenced sample followed by prose is unchanged");
   assert.equal(sanitizeReply("Quoted:\n> <invoke name=\"x\">\nDone."), "Quoted:\n> <invoke name=\"x\">\nDone.", "a blockquoted tag is unchanged");
+  assert.equal(sanitizeReply('The <invoke> tag:\n```xml\n<a>x</a>\n```\n</invoke>'), 'The <invoke> tag:\n```xml\n<a>x</a>\n```', "a stray closer never pairs with an opener across a fence");
+  assert.equal(sanitizeReply('Done.\n<invoke name="DSML">v</invoke>'), "Done.", "a block is named by its element, not its attributes");
+  assert.equal(sanitizeReply("Send this syntax: <invoke myFunction"), "Send this syntax: <invoke myFunction", "prose after a bare name is not a cut attribute");
+  assert.equal(sanitizeReply("Done.\n<invoke/>"), "Done.", "a self-closing tool tag goes");
+  assert.equal(sanitizeReply("<invoke a\nsee x>"), "<invoke a\nsee x>", "a tag never spans a line");
   assert.ok(hasToolMarkup(`<${bar}DSML${bar}invoke name="y">`), "a DSML element tag is markup, and the task tools refuse it");
   assert.ok(!hasToolMarkup("plain <b>bold</b> prose"), "ordinary HTML is prose");
 
