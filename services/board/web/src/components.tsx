@@ -1,6 +1,6 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ConnectButton } from "./Connect";
 import { BUCKETS, BUCKET_NAMES, type Assignee, type Board, type Bucket, type Card, type CrewMember, type CrewState, type PlanItem, type SignInStatus, type Working } from "./types";
@@ -236,7 +236,7 @@ export function SortableCard(props: CardProps & { disabled?: boolean }) {
  * column's scroll box used to cut it off. Clicks inside still reach the button's own handlers (a portal
  * keeps React's event tree), so a card doesn't open when you pick something.
  */
-export function Popover({ anchor, onClose, className, align = "end", children }: { anchor: HTMLElement | null; onClose: () => void; className?: string; /** Which edge of the button the menu lines up with (it stays inside the window either way). */ align?: "start" | "end"; children: ReactNode }) {
+export function Popover({ anchor, onClose, className, align = "end", stop, children }: { anchor: HTMLElement | null; onClose: () => void; className?: string; /** Which edge of the button the menu lines up with (it stays inside the window either way). */ align?: "start" | "end"; /** Keep clicks inside from reaching the clickable row behind (a portal keeps React's event tree). */ stop?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const close = useRef(onClose);
@@ -317,8 +317,11 @@ export function Popover({ anchor, onClose, className, align = "end", children }:
       document.removeEventListener("keydown", keys, true);
     };
   }, [anchor]);
+  // A row that opens a drawer on click must not see a click that landed in its menu: the menu is portaled, so its
+  // clicks still travel the React tree to the row.
+  const inside = stop ? { onClick: (e: ReactMouseEvent) => e.stopPropagation(), onPointerDown: (e: ReactPointerEvent) => e.stopPropagation() } : {};
   return createPortal(
-    <div ref={ref} className={`menu popover${className ? ` ${className}` : ""}`} role="menu" style={pos ? { left: pos.left, top: pos.top } : { left: 0, top: 0, visibility: "hidden" }}>
+    <div ref={ref} className={`menu popover${className ? ` ${className}` : ""}`} role="menu" style={pos ? { left: pos.left, top: pos.top } : { left: 0, top: 0, visibility: "hidden" }} {...inside}>
       {children}
     </div>,
     document.body,
@@ -372,7 +375,7 @@ export function DateForm({ today, action, primary, min, onPick }: { today: strin
 }
 
 /** Snooze: park the task by its date (Tomorrow, Later or Backlog) and bring it back on top of Today on a date. */
-export function SnoozeMenu({ timezone, onPick, label }: { timezone: string; onPick: (date: string) => void; label?: ReactNode }) {
+export function SnoozeMenu({ timezone, onPick, label, head, title, className, disabled }: { timezone: string; onPick: (date: string) => void; label?: ReactNode; /** What the menu says it does (the Tasks page's copy by default). */ head?: ReactNode; /** The trigger's tooltip. */ title?: string; /** The trigger's own class, when it must look like a button beside it. */ className?: string; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
   const [picking, setPicking] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
@@ -385,16 +388,17 @@ export function SnoozeMenu({ timezone, onPick, label }: { timezone: string; onPi
     <div className={`menu-wrap${open ? " open" : ""}`}>
       <button
         ref={ref}
-        className={label ? "btn" : "icon-btn"}
-        title="Snooze: back on top of Today on…"
+        className={className ?? (label ? "btn" : "icon-btn")}
+        title={title ?? "Snooze: back on top of Today on…"}
         aria-label="Snooze"
-        onClick={() => (setOpen(!open), setPicking(false))}
+        disabled={disabled}
+        onClick={(e) => (e.stopPropagation(), setOpen(!open), setPicking(false))}
       >
         {label ?? <ClockIcon />}
       </button>
       {open && (
-        <Popover anchor={ref.current} onClose={() => setOpen(false)}>
-          <div className="menu-head">Back on top of Today</div>
+        <Popover anchor={ref.current} onClose={() => setOpen(false)} stop>
+          <div className="menu-head">{head ?? "Back on top of Today"}</div>
           {snoozeOptions(today).map((o) => (
             <button key={o.label} role="menuitem" onClick={() => pick(o.date)}>
               <span>{o.label}</span>
