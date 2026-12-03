@@ -66,6 +66,7 @@ export function proxyUpgrade(
   const leave = () => {
     gone = true;
     up.destroy();
+    socket.destroy(); // a FIN leaves the half-open socket up: nothing else would close it
   };
   socket.on("close", leave);
   socket.on("end", leave); // a FIN while the handshake is pending: no `close` follows until the socket is written to
