@@ -1282,11 +1282,14 @@ function Repeats({ issue, board, done, toast }: AutoProps) {
   }
   // A repeat the owner gave a zone keeps it (the drawer is where they see and edit that zone), not the board's.
   const zone = r?.zone ?? board.timezone;
+  // A run time is an instant, shown in the viewer's zone; the schedule's own zone is named beside it (docs/conventions-safety-delivery.md).
+  const viewer = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const when = (iso: string) => `${runTime(iso, viewer)}${r?.zone && r.zone !== viewer ? ` ${viewer}` : ""}`;
   const save = () => {
     // The board validates structure only: this parser turns the owner's words into the spec, in the repeat's zone.
     const spec = specFromWords(schedule, zone, DEFAULT_TIME);
     if (!spec) return toast("That schedule can't be read: see the preview under the field.");
-    return act({ action: "set", schedule: spec, repos: repos.split(/[\s,]+/).filter(Boolean) }, (v) => `${v?.summary}. Next: ${v?.nextRunAt ? runTime(v.nextRunAt, zone) : "—"}`);
+    return act({ action: "set", schedule: spec, repos: repos.split(/[\s,]+/).filter(Boolean) }, (v) => `${v?.summary} (${zone}). Next: ${v?.nextRunAt ? when(v.nextRunAt) : "—"}`);
   };
 
   if (!r && !editing)
@@ -1304,7 +1307,7 @@ function Repeats({ issue, board, done, toast }: AutoProps) {
             <b>{r.summary}</b>
             {r.paused && <span className="muted"> · paused</span>}
           </div>
-          {!r.paused && r.nextRunAt && <div className="muted small">Next: {runTime(r.nextRunAt, r.zone ?? board.timezone)}</div>}
+          {!r.paused && r.nextRunAt && <div className="muted small">Next: {when(r.nextRunAt)}</div>}
           {r.repos.length > 0 && <div className="muted small">GitHub: {r.repos.join(", ")}</div>}
         </div>
         <div className="auto-row">

@@ -150,6 +150,19 @@ it("a row stored before the change still renders its schedule: its short words f
   expect(cron.summary).toBe("every 3 months, on the 5th, 9:30 AM");
 });
 
+it("the first Monday of every month at several times saves and reads back as one editable schedule", async () => {
+  const { pc, routines } = fake();
+  const store = new Store(":memory:");
+  // The English parser's own lines for "the first Monday of every month at 9:30 and 16:00": the structured save takes them back.
+  const v = await set(pc, store, { crons: ["0 9 1-7 * 1", "30 16 1-7 * 1"] });
+  expect([...routines.values()][0]!.triggers.map((t) => t.cronExpression)).toEqual(["0 9 1-7 * 1", "30 16 1-7 * 1"]);
+  expect(v).toMatchObject({ summary: "First Monday of each month at 9:00 AM and 4:30 PM" });
+  // What the drawer shows is what a save sends back: the stored phrase parses to the same two lines.
+  const again = await set(pc, store, { crons: [...store.recurring("i1")!.crons] });
+  expect(again).toMatchObject({ summary: "First Monday of each month at 9:00 AM and 4:30 PM" });
+  expect([...routines.values()][0]!.triggers.filter((t) => t.enabled).map((t) => t.cronExpression)).toEqual(["0 9 1-7 * 1", "30 16 1-7 * 1"]);
+});
+
 it("a schedule with its own zone is set in that zone, and a resume keeps it", async () => {
   const { pc, routines } = fake();
   const store = new Store(":memory:");
