@@ -32,3 +32,12 @@ test("a test job gets the fewest shards whose heaviest fits the target: one when
   assert.equal(shard(t(...Array(20).fill(30))).length, 5);
   assert.deepEqual(shard([]), []);
 });
+
+test("a suite with noClaim runs for its paths but does not make a stray file known", () => {
+  const map = { markdown: [], everything: [], suites: [
+    { name: "a", paths: ["a"] },
+    { name: "lint", paths: ["a", "b"], noClaim: true },
+  ] };
+  assert.deepEqual(suitesFor(map, ["b/x.ts"]), { all: true, why: "b/x.ts is under no suite", names: ["a", "lint"] });
+  assert.deepEqual(suitesFor(map, ["a/x.ts"]).names, ["a", "lint"]);
+});

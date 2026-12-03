@@ -7,7 +7,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-export interface Suite { name: string; dir?: string; paths: string[]; ignore?: string[]; main?: boolean; secs?: number; run?: string; job?: string }
+export interface Suite { name: string; dir?: string; paths: string[]; ignore?: string[]; noClaim?: boolean; main?: boolean; secs?: number; run?: string; job?: string }
 export interface AreaMap { markdown: string[]; everything: string[]; suites: Suite[] }
 export interface Selection { all: boolean; why?: string; names: string[] }
 
@@ -20,7 +20,7 @@ export function suitesFor(map: AreaMap, files: string[]): Selection {
   const code = files.filter((f) => counted(map, f));
   const ci = code.find((f) => map.everything.some((p) => under(f, p)));
   if (ci) return every(`${ci} changes CI or shared code`);
-  const known = map.suites.flatMap((s) => s.paths).concat(map.markdown);
+  const known = map.suites.filter((s) => !s.noClaim).flatMap((s) => s.paths).concat(map.markdown);
   const stray = code.find((f) => !known.some((p) => under(f, p)));
   if (stray) return every(`${stray} is under no suite`);
   const names = map.suites
