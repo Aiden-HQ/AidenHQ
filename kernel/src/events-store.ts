@@ -42,10 +42,14 @@ db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeo
   CREATE INDEX IF NOT EXISTS dispatches_range ON dispatches (range);`);
 
 // An existing readers table gains `read_at` (a table an earlier release created lacks it). The column is additive, so older code
-// ignores it and a rollback keeps working. The old row could not tell "created at the tail" from "read, then fell behind", so only a
-// row with evidence of a read is backfilled: a skipped range (a scanned page) or a range it acknowledged. Every other existing row
-// stays null and is treated as never read. That ends the reported false retention gaps; the cost is that a module reader which fell
-// behind retention before the upgrade is silent until its next read (and its cursor is at the prune boundary, so it resumes there).
+// ignores it and a rollback keeps working. The old row could not tell "created at the tail" from "read, then fell behind", and the
+// absence of `ranges` proves nothing for a module reader (a code service reads through `GET /v1/events/log`, cutting no ranges), so
+// only a row with evidence of a read is backfilled: a skipped range (a scanned page) or a range it acknowledged. Every other existing
+// row stays null. Its `gap_why` note, if any, is kept as the migration left it: a pre-upgrade `retention` gap is neither retracted
+// (`row()` leaves it, so the Steward still reports it that day) nor assumed read (`read` stays false, so a further retention pass is
+// silent). Its first read clears the stale note (`log()`). The cost is that a module reader which fell behind before the upgrade and
+// carried no gap is silent until its next read; its cursor is at the prune boundary, and its live backlog still trips `feedLag`'s
+// `waiting > 0` rule, so no loss goes unreported for long.
 const rcols = new Set((db.prepare("PRAGMA table_info(readers)").all() as { name: string }[]).map((c) => c.name));
 if (!rcols.has("read_at")) {
   db.exec("ALTER TABLE readers ADD COLUMN read_at INTEGER");

@@ -33,20 +33,22 @@ export function failingScopes(rows: FailingScope[]): { key: string; reason: stri
   return rows.filter((x) => !PER_TARGET_ERRORS.has(x.source)).map((x) => ({ key: `${x.source}:${x.scope}`, reason: `source src_${x.source}, scope ${x.scope}: every pass has failed since ${x.since ? `its last good pass at ${x.since}` : "it started"}; the latest error:\n${fence(x.error, "ingest.error")}` }));
 }
 
-type Reader = { reader: string; connection: string; seen_at?: string; after: number | null; read_at: string | null; read?: boolean; waiting: number; oldest: string | null; skipped?: number; gap?: { at: string; why: string } };
+type Reader = { reader: string; connection: string; routine?: string; seen_at?: string; after: number | null; read_at: string | null; read?: boolean; waiting: number; oldest: string | null; skipped?: number; gap?: { at: string; why: string } };
 const LAG_MS = 10 * MIN;
 /**
  * A reader of the kernel's event log that is behind (events waiting over 10 minutes), skipped a range after its tries, or met a gap in
  * the last day (events pruned before it read them). Two gaps lost nothing and are not findings: one on a connection that never
- * delivered an event, and a `retention` pass over a reader that never acknowledged a page (its row was only ever created at the log's
- * tail, so there was nothing for retention to take from it). A reader that read and then fell behind retention still files.
+ * delivered an event, and a `retention` pass over a *module* reader that never acknowledged a page (its row was only ever created at
+ * the log's tail, so there was nothing for retention to take from it). A reader that read and then fell behind retention still
+ * files, and so does a routine that never ran and fell past retention: its selector is declared work, so its first run would have
+ * consumed the backlog it lost.
  */
 export function feedLag(readers: Reader[], t: number): { key: string; reason: string }[] {
   return readers.flatMap((r) => [
     ...(r.waiting > 0 && age(r.oldest, t) > LAG_MS ? [{ key: r.reader, reason: `${r.reader} hasn't acknowledged ${r.connection} events for ${mins(age(r.oldest, t))} (${r.waiting} waiting${r.read_at ? `; last read ${mins(age(r.read_at, t))} ago` : ""})` }] : []),
     // Keyed by the count, so each further skipped range is its own finding (the count only grows).
     ...((r.skipped ?? 0) > 0 ? [{ key: `${r.reader}:skipped:${r.skipped}`, reason: `${r.reader} skipped ${r.skipped} ${r.connection} event range${r.skipped === 1 ? "" : "s"} after its tries: those events were never acknowledged` }] : []),
-    ...(r.gap && r.seen_at && age(r.gap.at, t) < DAY_MS && !(r.gap.why === "retention" && r.read === false) ? [{ key: `${r.reader}:gap`, reason: `${r.reader} missed ${r.connection} events: ${r.gap.why} (${r.gap.at})` }] : []),
+    ...(r.gap && r.seen_at && age(r.gap.at, t) < DAY_MS && !(r.gap.why === "retention" && r.read === false && !r.routine) ? [{ key: `${r.reader}:gap`, reason: `${r.reader} missed ${r.connection} events: ${r.gap.why} (${r.gap.at})` }] : []),
   ]);
 }
 

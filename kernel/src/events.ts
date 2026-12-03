@@ -221,12 +221,16 @@ export function createEvents(o: {
     const cur = await store.call<ReaderRow | undefined>("reader.get", { reader: r.id });
     const { tail, pruned } = await store.call<{ tail: number; pruned: number }>("tail");
     if (!cur) return { row: await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: r.sel.history ? pruned : tail, at: now() } }), reset: false };
-    // Retention passed the cursor (a reader paused or offline for days): the gap is recorded before it reads on. A row that only
-    // ever existed (created at the tail by `sync()`/`readers()`, never acknowledged a page) had nothing to lose: its cursor moves
-    // past retention silently, no gap, and a bogus `retention` note it already carried is cleared (a reset's gap stays: that one is real).
+    // Retention passed the cursor (a reader paused or offline for days): the gap is recorded before it reads on. A module row that
+    // only ever existed (created at the tail by `sync()`/`readers()`, never acknowledged a page) had nothing of its own to lose: its
+    // cursor moves past retention silently. A `retention` note it already carried is left as it is, not retracted: an upgrade cannot
+    // tell a module that really read before it (and lost events) from one that never did, so a reported gap stays visible until the
+    // 24-hour tidy clears it (a first read clears it too, `log()` below). A routine's selector is declared work, not an optional feed:
+    // its first run consumes the backlog, so a routine that never read and fell past retention did lose it and its gap is recorded
+    // (`read_at` stays null: it still never acknowledged a page, and the detector tells it from a quiet module by `routine`).
     if (cur.sel === r.hash && cur.acked < pruned) {
-      const read = cur.read_at !== null;
-      return { row: await store.call<ReaderRow>("reader.put", { reader: r.id, set: { acked: pruned, at: now(), ...(read ? { gap_at: now(), gap_why: "retention" } : cur.gap_why === "retention" ? { gap_at: null, gap_why: null } : {}) } }), reset: false };
+      const lost = cur.read_at !== null || r.routine !== undefined;
+      return { row: await store.call<ReaderRow>("reader.put", { reader: r.id, set: { acked: pruned, at: now(), ...(lost ? { gap_at: now(), gap_why: "retention" } : {}) } }), reset: false };
     }
     if (cur.sel === r.hash) return { row: cur, reset: false };
     log("events: a reader's selector or grants changed; it starts at the tail", { reader: r.id });
@@ -508,7 +512,10 @@ export function createEvents(o: {
         await store.call("reader.put", { reader: r.id, set: { acked: pruned, gap_at: now(), gap_why: "the cursor was past the log's tail (a legacy cursor); it was reset to the retained start", at: now(), read_at: now() } });
         after = pruned;
       } else {
-        await store.call("reader.put", { reader: r.id, set: { acked: after, at: now(), read_at: now(), ...(gap ? { gap_at: now(), gap_why: "retention" } : {}) } });
+        // The first read of a row that never read clears a stale `retention` note (one an earlier poll or the pre-`read_at` code left
+        // at the prune boundary, which would otherwise file now that the row counts as read). A real gap this read finds is the note.
+        const stale = cur.read_at === null && !gap && cur.gap_why === "retention";
+        await store.call("reader.put", { reader: r.id, set: { acked: after, at: now(), read_at: now(), ...(gap ? { gap_at: now(), gap_why: "retention" } : stale ? { gap_at: null, gap_why: null } : {}) } });
       }
       if (typeof fence === "number" && Math.max(after, pruned) >= fence) await store.call("meta.set", { k: resetKey(r.id), v: null });
       const p = await read(r, Math.max(after, pruned), undefined, { events: Math.min(Math.max(1, limit), PAGE_EVENTS), bytes: PAGE_BYTES, scan: WINDOWS * PAGE_SCAN });
