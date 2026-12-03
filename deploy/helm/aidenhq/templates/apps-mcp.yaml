@@ -100,8 +100,6 @@ spec:
                   items:
                     - { key: apps_internal_token, path: apps_internal_token }
                     - { key: apps_service_key, path: apps_service_key }
-                    - { key: apps_platform_app_incident_webhook_url, path: apps_platform_app_incident_webhook_url }
-                    - { key: apps_platform_app_incident_webhook_secret, path: apps_platform_app_incident_webhook_secret }
                     - { key: identity__apps.pem, path: identity_key }
 ---
 apiVersion: v1

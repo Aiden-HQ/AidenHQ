@@ -169,8 +169,6 @@ services:
     secrets:
       - apps_internal_token
       - apps_service_key # the kernel proxy's key: agents' calls reach /mcp only through it
-      - apps_platform_app_incident_webhook_url
-      - apps_platform_app_incident_webhook_secret
     dns: [ 1.1.1.1, 8.8.8.8 ] # see paperclip
     networks:
       - backplane
@@ -338,10 +336,6 @@ secrets:
     file: ${AIDENHQ_SECRETS_DIR}/apps_internal_token
   edge_board_secret:
     file: ${AIDENHQ_SECRETS_DIR}/edge_board_secret
-  apps_platform_app_incident_webhook_url:
-    file: ${AIDENHQ_SECRETS_DIR}/apps_platform_app_incident_webhook_url
-  apps_platform_app_incident_webhook_secret:
-    file: ${AIDENHQ_SECRETS_DIR}/apps_platform_app_incident_webhook_secret
   # The apps node's join key (optional: compile creates it empty; until it's filled the node waits, unjoined).
   tailscale_apps_authkey:
     file: ${AIDENHQ_SECRETS_DIR}/tailscale_apps_authkey

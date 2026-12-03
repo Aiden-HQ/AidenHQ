@@ -56,7 +56,6 @@ function setup(o: { message?: string } = {}) {
     healthFailure: () => st.failure,
     appAnswered: () => Boolean(st.failure?.startsWith("health answered HTTP")),
     noAutoRollback: async () => /^no-auto-rollback:/im.test(o.message ?? ""),
-    notifyPending: async () => {},
     refresh: async () => {},
     syncEdge: async () => {},
     raise: async (name: string, kind: string, detail: string) => {
