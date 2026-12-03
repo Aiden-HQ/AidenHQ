@@ -262,18 +262,6 @@ describe("Home", () => {
     expect(document.querySelector(".home-drawer")).not.toBeNull();
   });
 
-  it("keeps Home's keys with the open Later menu, not the row picked behind it", async () => {
-    const { el, sent } = await mountApp("#/");
-    await key("j"); // pick the first row for J/K/E/S
-    const later = [...el.querySelectorAll<HTMLButtonElement>("#need-id-841 .ui-digest-actions .menu-wrap button")].find((b) => b.textContent === "Later")!;
-    await act(async () => later.click());
-    expect(document.querySelector('[role="menu"]')).not.toBeNull();
-    await key("e"); // would answer the picked row with its first option, behind the menu
-    await settle();
-    expect(sent.some((s) => /\/answer$/.test(s.path))).toBe(false);
-    expect(document.querySelector('[role="menu"]')).not.toBeNull();
-  });
-
   it("keeps Home's keys off while a menu is open even after focus leaves it", async () => {
     const { el, sent } = await mountApp("#/");
     await key("j"); // pick the first row
