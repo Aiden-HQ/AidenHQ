@@ -79,10 +79,12 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
   // installing from that press, not only once `onFiled` has an identifier (a dialog closed mid-POST would otherwise
   // leave an enabled Install behind for the whole request).
   const [filing, setFiling] = useState<Record<string, boolean>>({});
-  // Why the last filing failed, kept here so a dialog reopened after the request settles still says it.
-  const [filingNote, setFilingNote] = useState<Record<string, { problem?: string; moved?: boolean } | undefined>>({});
-  // A moved plan (409) asks every open dialog to read it again, including one reopened while the request was out.
-  const [planEpoch, setPlanEpoch] = useState(0);
+  // Why the last filing failed, kept here so a dialog reopened after the request settles still says it. `settings` are the
+  // values that were sent: a moved plan (409) is read again with them, not bare.
+  const [filingNote, setFilingNote] = useState<Record<string, FilingNote | undefined>>({});
+  // A moved plan (409) asks that entry's open dialog to read it again, including one reopened while the request was out.
+  // Per entry: another entry's acknowledgment must not be refreshed, or a changed plan could slip past a ticked box.
+  const [planEpoch, setPlanEpoch] = useState<Record<string, number>>({});
   const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)), [onSignIn]);
   const load = useCallback(() => void api.browse("", "").then((r) => (setRows(r.modules), setError("")), fail), [fail]);
   useEffect(load, [load]);
@@ -179,9 +181,9 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
           onClose={() => (setOpen(null), location.hash.includes("entry=") && history.replaceState(null, "", "#/fleet/library"))}
           filing={Boolean(filing[target.id])}
           note={filingNote[target.id]}
-          epoch={planEpoch}
+          epoch={planEpoch[target.id] ?? 0}
           onFiled={(identifier) => (setLocal((l) => ({ ...l, [target.id]: { state: "review", identifier } })), load())}
-          onFiling={(on, note) => (setFiling((f) => ({ ...f, [target.id]: on })), setFilingNote((n) => ({ ...n, [target.id]: note })), note?.moved && setPlanEpoch((e) => e + 1))}
+          onFiling={(on, note) => (setFiling((f) => ({ ...f, [target.id]: on })), setFilingNote((n) => ({ ...n, [target.id]: note })), note?.moved && setPlanEpoch((e) => ({ ...e, [target.id]: (e[target.id] ?? 0) + 1 })))}
           onSignIn={onSignIn}
         />
       )}
@@ -256,10 +258,12 @@ export function sourceLink(t: Ready["tuple"]): string | undefined {
 }
 
 type Ready = Exclude<LibraryPlan, { needsSettings: true }>;
+/** A failed filing's note, kept in LibraryView: its error, or that the plan moved and with which settings it was read again. */
+type FilingNote = { problem?: string; moved?: boolean; settings?: Record<string, string>; kinds?: Record<string, LibrarySetting["type"]> };
 /** `asked`: the kernel needs the entry's settings before it can plan; `sent`: the settings the shown plan was read with. */
 type PlanState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "asked"; settings: LibraryPlan["settingsNeeded"] } | { kind: "ready"; plan: Ready; sent: string };
 
-function InstallDialog({ m, stage: shown, filing, note, epoch, onClose, onFiled, onFiling, onSignIn }: { m: BrowseModule; stage?: Install; filing: boolean; note?: { problem?: string; moved?: boolean }; epoch: number; onClose: () => void; onFiled: (identifier: string) => void; onFiling: (filing: boolean, note?: { problem?: string; moved?: boolean }) => void; onSignIn: () => void }) {
+function InstallDialog({ m, stage: shown, filing, note, epoch, onClose, onFiled, onFiling, onSignIn }: { m: BrowseModule; stage?: Install; filing: boolean; note?: FilingNote; epoch: number; onClose: () => void; onFiled: (identifier: string) => void; onFiling: (filing: boolean, note?: FilingNote) => void; onSignIn: () => void }) {
   const title = useNeedTitle();
   // After a failed install the owner can try again: a fresh plan, read and confirmed again.
   const [retrying, setRetrying] = useState(false);
@@ -272,7 +276,11 @@ function InstallDialog({ m, stage: shown, filing, note, epoch, onClose, onFiled,
   const installing = filing;
   const [state, setState] = useState<PlanState>({ kind: "loading" });
   const [ticked, setTicked] = useState(false);
-  const [values, setValues] = useState<Record<string, string>>({});
+  // A dialog reopened after a moved plan starts from the settings that plan was sent, and their types, so the refresh
+  // keeps them and sends a number as a number. `note` arrives after mount when the request was still out at reopen.
+  const [values, setValues] = useState<Record<string, string>>(note?.settings ?? {});
+  const reseed = useRef(note?.settings ?? {});
+  const seenNote = useRef(note);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [moved, setMoved] = useState(false);
@@ -281,7 +289,7 @@ function InstallDialog({ m, stage: shown, filing, note, epoch, onClose, onFiled,
   const shownMoved = moved || Boolean(note?.moved);
   const plan = useRef(0);
   // Each value as its setting declares it: a list from comma-separated text, a number, or the text.
-  const kinds = useRef<Record<string, LibrarySetting["type"]>>({});
+  const kinds = useRef<Record<string, LibrarySetting["type"]>>(note?.kinds ?? {});
   const typed = (v: Record<string, string>): Record<string, string | number | string[]> =>
     Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x.trim()] as const).filter(([, x]) => x).map(([k, x]) => [k, kinds.current[k] === "list" ? x.split(",").map((s) => s.trim()).filter(Boolean) : kinds.current[k] === "number" && Number.isFinite(Number(x)) ? Number(x) : x]));
   // The plan is read with the settings typed so far; the install sends exactly those (the kernel plans again with them).
@@ -299,7 +307,16 @@ function InstallDialog({ m, stage: shown, filing, note, epoch, onClose, onFiled,
     );
   }, [m.id, onSignIn]);
   // An install under way or done needs no plan: the dialog shows where it stands.
-  useEffect(() => (stage || (m.installed && !resave) ? void 0 : read()), [read, stage, m.installed, resave, epoch]);
+  // The moved plan's note reaching a dialog already open: adopt its settings and types before the epoch's read.
+  useEffect(() => {
+    if (note === seenNote.current) return;
+    seenNote.current = note;
+    if (!note?.moved) return;
+    Object.assign(kinds.current, note.kinds ?? {});
+    reseed.current = note.settings ?? {};
+    setValues(note.settings ?? {});
+  }, [note]);
+  useEffect(() => (stage || (m.installed && !resave) ? void 0 : read(reseed.current)), [read, stage, m.installed, resave, epoch]);
 
   const lines = state.kind === "ready" ? state.plan.authority.lines : [];
   const firstSerious = lines.find((l) => l.class === "serious");
@@ -331,7 +348,8 @@ function InstallDialog({ m, stage: shown, filing, note, epoch, onClose, onFiled,
       failed = true;
       if (e instanceof SignInRequired) (onSignIn(), onFiling(false, undefined));
       // 409: the plan or the pinned commit moved after the owner looked, so what they approved is no longer what installs.
-      else if (e instanceof HttpStatusError && e.status === 409) (setMoved(true), setTicked(false), onFiling(false, { moved: true }));
+      // 409: the plan or the pinned commit moved. Keep the settings the owner sent for the read-again plan (the epoch).
+      else if (e instanceof HttpStatusError && e.status === 409) (setMoved(true), setTicked(false), (reseed.current = values), onFiling(false, { moved: true, settings: values, kinds: { ...kinds.current } }));
       else (setProblem((e as Error).message), onFiling(false, { problem: (e as Error).message }));
     } finally {
       setBusy(false);
