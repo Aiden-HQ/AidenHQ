@@ -367,7 +367,7 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
   // The `policy` job's title step (and `ci-required`, the aggregate rolling it up) is the PR's metadata, not code: no commit turns it green (ci.yml re-runs `policy` on `edited`), so the wake asks for the title. The test uses this head's own required reds: a check also failing on the base is pre-existing and must not hide the metadata case. Branch protection may require only `ci-required`, so `policy`'s own red is read from every named check (`redChecks`), and `policy` failing on the base too is not this PR's. A queue run is the merge tree's: there the commit instruction stays.
   const baseRed = new Set(f.onBase ?? []);
   const headRed = [...new Set([...(f.failing ?? []), ...(f.redChecks ?? [])])];
-  const metadata = (n: string) => n === "policy" || n === GATE_CHECK;
+  const metadata = (n: string) => n === "policy" || n === "title" || n === GATE_CHECK;
   // `policy` is judged by its own job's steps, never by its base-red name alone.
   const ownHead = headRed.filter((n) => n !== "policy" && !baseRed.has(n));
   const candidate = v.do === "fix_ci" && !viaQueue && headRed.includes("policy") && ownHead.every(metadata);

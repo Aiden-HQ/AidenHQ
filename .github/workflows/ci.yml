@@ -589,7 +589,7 @@ jobs:
             const skipOf = (r) => ["skipped", "cancelled"].includes(String(r.conclusion ?? "").toLowerCase());
             const newest = new Map();
             for (const r of runs) {
-              if (r.name === "ci-required") continue;
+              if (r.name === "ci-required" || r.name === "title") continue; // `title` (title.yml) is its own check; `policy` is the verdict here
               // Only a skip newer than the run that judged the head belongs to the edit: with no such run (a head whose only
               // gate is this edit) nothing is dropped, so a first run own skips still count as the pass they are.
               const skip = cut > 0 && skipOf(r) && r.id > cut;
@@ -632,7 +632,7 @@ jobs:
               await new Promise((r) => setTimeout(r, poll));
               const again = new Map();
               for (const r of await read()) {
-                if (r.name === "ci-required") continue;
+                if (r.name === "ci-required" || r.name === "title") continue; // `title` (title.yml) is its own check; `policy` is the verdict here
                 const skip = cut > 0 && ["skipped", "cancelled"].includes(String(r.conclusion ?? "").toLowerCase()) && r.id > cut;
                 if (skip) continue;
                 const kept = again.get(r.name);
