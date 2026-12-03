@@ -31,6 +31,7 @@ agents:
       # Explicit lists: the research reads, not the plumbing (source cursors, sprints, board config).
       apps: [ app_list, app_status, app_logs, app_view, web_view, warehouse_query ]
       glean?: read
+      lightdash?: read
       jira?: [ searchJiraIssuesUsingJql, getJiraIssue, listJiraIssueComments, listJiraProjects, listJiraBoards, lookupJiraAccountId, searchConfluence, getConfluenceContent ]
       slack?: [ slack_search_public_and_private, slack_search_channels, slack_search_users, slack_read_channel, slack_read_thread, slack_read_user_profile ]
       github?: read
