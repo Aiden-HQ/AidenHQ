@@ -37,6 +37,7 @@ description: "Sets how code is changed in any repository: starting the branch, P
 
 ## Checks and reviews
 
+- Before each commit, run the repo's lint and typecheck (the commands its AGENTS.md or CLAUDE.md names; in the product, `bun run lint` and `bun run typecheck` at the root) and fix what they report.
 - The `code-review` check fails on critical and high findings: fix them. List its others in your reply under
   "Non-blocking code-review findings" with the PR link.
 - A refused check or a `Not reviewed` notice (code's refusal): fix the cause it names and publish the changed branch.
