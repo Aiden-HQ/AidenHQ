@@ -65,8 +65,8 @@ warehouse, no search), and one owner keeps the index, the worker, the query and 
 **Dirty queue** (`search_dirty` in the service's own SQLite, `/data/search.db`: task, gen, due, tries, backfill). `mark(task)` takes the next `gen` from one
 counter and sets `due` 20 s out, keeping an earlier one, so a burst of events costs one rebuild and an edit pulls a backed-off
 retry forward. Marks come from: every fact with a task (a cursor over
-`GET /v1/facts`, kept beside the queue), the company's 50 most recently updated issues read every 15 s, each newer than its
-row (title and description edits make no fact), and reconcile. A worker keeps 8 rebuilds in flight (a free slot takes the next due row at once, so one slow rebuild holds back only itself), live changes before reconcile's backfill (a task changed
+`GET /v1/facts`, kept beside the queue; the kernel records a `task.updated` fact for each update stamp it observes, so title and
+description edits mark too) and reconcile. A worker keeps 8 rebuilds in flight (a free slot takes the next due row at once, so one slow rebuild holds back only itself), live changes before reconcile's backfill (a task changed
 meanwhile turns live); a row is removed only if its `gen` is still the one it rebuilt (`DELETE … WHERE task = ? AND gen = ?`).
 While the warehouse can't hold the rows (down, or no pgvector yet) the queue waits untouched.
 

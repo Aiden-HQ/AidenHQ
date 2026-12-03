@@ -343,6 +343,20 @@ test("a routine run whose dropped wake is re-armed on the next poll starts once,
   assert.deepEqual(w.rows("r1"), [], "a started run is not filed again");
 });
 
+test("task.updated: a title edit (no other fact) is one fact per update stamp, from the event and the poll alike", async () => {
+  const w = world();
+  w.issue("t1", { status: "todo", title: "Before" });
+  await w.wakes.event({ issueId: "t1" });
+  const updated = () => w.facts.forTask("t1").filter((f) => f.type === "task.updated").map((f) => f.version);
+  assert.equal(updated().length, 1);
+  w.tick();
+  Object.assign(w.issues.t1, { title: "After", updatedAt: iso(Date.now()) });
+  await w.wakes.event({ issueId: "t1" });
+  await w.wakes.poll();
+  assert.equal(updated().length, 2, "the edit is one new fact, seen twice");
+  assert.deepEqual(w.facts.forTask("t1").filter((f) => f.type === "task.status_changed").length, 1, "and no status fact");
+});
+
 test("task facts: one change seen by the event and the poll is one fact; an unassigned task's change is recorded; a reassignment says from and to", async () => {
   const w = world();
   w.issue("t1", { status: "todo" });
@@ -1167,7 +1181,7 @@ test("the first pass mirrors old closed tasks without inventing their history, a
   await w.wakes.poll();
   assert.equal(w.issues["old-chat"].status, "done", "an old chat is not reopened");
   assert.deepEqual(w.rows("old-chat"), []);
-  assert.deepEqual(w.facts.forTask("old"), [], "no history invented for an old closed task");
+  assert.deepEqual(w.facts.forTask("old").map((f) => [f.type, f.version]), [["task.updated", "2026-10-02T10:00:00.000Z"]], "no history invented for an old closed task: only the update stamp search follows");
   const m = w.db.prepare("SELECT identifier, title, status FROM task_facts_seen WHERE task = 'old'").get();
   assert.deepEqual({ ...m }, { identifier: "WOR-7", title: "An old task", status: "cancelled" }, "its mirror row serves its title");
   assert.equal(w.wakes.mirror("t1").issue.title, "Live work");

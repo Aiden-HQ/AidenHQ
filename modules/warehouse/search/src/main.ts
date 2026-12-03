@@ -79,7 +79,6 @@ const search = createSearch({
     comments: async (id) => ((await cpRead(`/api/issues/${encodeURIComponent(id)}/comments?order=desc&limit=100`)) as { body?: string; deletedAt?: string | null; createdAt?: string }[])
       .filter((c) => !c?.deletedAt).sort((a, b) => String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? ""))).map((c) => String(c?.body ?? "")),
     list: (company, offset, limit) => cpRead(`/api/companies/${encodeURIComponent(company)}/issues?${new URLSearchParams({ status: STATUSES, limit: String(limit), offset: String(offset), excludeRoutineExecutions: "false", sortField: "id", sortDir: "asc" })}`) as Promise<Issue[]>,
-    recent: (company) => cpRead(`/api/companies/${encodeURIComponent(company)}/issues?${new URLSearchParams({ status: STATUSES, limit: "50", excludeRoutineExecutions: "false", sortField: "updated", sortDir: "desc" })}`) as Promise<Issue[]>,
   },
   local: async (task) => {
     const w = (await kernel(`/v1/work?task=${encodeURIComponent(task)}`)) as { prs?: { repo: string; number: number; title: string }[]; paths?: string[]; final?: string };
