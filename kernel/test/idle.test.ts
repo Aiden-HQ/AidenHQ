@@ -1207,6 +1207,16 @@ test("a merge 'then I deploy it' ends the wait: the deploy is the follow-up, not
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/tools#3 merged. You waited: the fix lands"]);
 });
 
+test("a merge 'then deploy it' ends the wait: the bare imperative is the follow-up too", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "acme/tools#3 merges, then deploy it" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/tools#3", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/tools#3 merged. You waited: the fix lands"]);
+});
+
 test("an on naming the deploy itself ('deploy of acme/product#12') waits for the deploy", async (t) => {
   const w = world(t);
   await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "verify the fix", on: "deploy of acme/product#12" });
