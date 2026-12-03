@@ -290,11 +290,14 @@ export const REPLAY_KEEP_MS = 6 * 3_600_000;
  */
 export function kernelQueue(db: DatabaseSync, kv: Kv, attest: (e: SourceEvent) => Promise<SourceEvent>, now = () => Date.now()) {
   const box = outbox(db, "kernel", now);
+  // One pending row per event id, as before: a Slack redelivery while the first is still queued adds nothing.
+  const queued = db.prepare(`SELECT 1 FROM outbox WHERE target = 'kernel' AND dead = 0 AND json_extract(payload, '$.id') = ? LIMIT 1`);
+  const push = (e: SourceEvent) => { if (!queued.get(e.id)) box.push(e); };
   const list = (prefix: string) => kv.list(prefix).map(([k, v]) => ({ k, ...(JSON.parse(v) as { e: SourceEvent; at?: number }) })).sort((x, y) => (x.at ?? 0) - (y.at ?? 0));
   // Releases before the SDK outbox kept attested events as `outbox:<event id>` kv rows: they move over once, in their order.
-  tx(db, () => { for (const r of list("outbox:")) { box.push(r.e); kv.del(r.k); } });
+  tx(db, () => { for (const r of list("outbox:")) { push(r.e); kv.del(r.k); } });
   return {
-    keep: (e: SourceEvent): void => box.push(e),
+    keep: push,
     keepUnverified: (e: SourceEvent): void => { if (!kv.get(`replay:${e.id}`)) kv.set(`replay:${e.id}`, JSON.stringify({ e, at: now() })); },
     pass: (post: EventPost, onRefused: (r: { id: string; why: string }) => void) => {
       const send = box.events(post, onRefused);
@@ -302,7 +305,7 @@ export function kernelQueue(db: DatabaseSync, kv: Kv, attest: (e: SourceEvent) =
         for (const r of list("replay:")) {
           // One whose attest fails again waits for the next pass.
           const a = await attest(r.e).catch(() => undefined);
-          if (a) tx(db, () => { box.push(a); kv.del(r.k); });
+          if (a) tx(db, () => { push(a); kv.del(r.k); });
         }
         return send();
       };

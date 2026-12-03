@@ -50,6 +50,7 @@ it("the kernel outbox posts every event once: the earlier release's queue, a liv
   const queue = kernelQueue(db, store, async (e) => (attested.push(e.id), { ...e, attested: true }));
   expect(store.list("outbox:")).toEqual([]);
   queue.keep({ connection: "slack", resource: "C1", id: "C1:1800000000.000300", kind: "message", text: "live" } as SourceEvent);
+  queue.keep({ connection: "slack", resource: "C1", id: "C1:1800000000.000300", kind: "message", text: "live, redelivered" } as SourceEvent);
 
   const posted: string[] = [];
   let fail = true;
