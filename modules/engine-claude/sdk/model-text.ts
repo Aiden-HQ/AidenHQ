@@ -182,7 +182,7 @@ const tagAt = (text: string, at: number) => {
   return tag ? { end: at + tag[0].length, closing: tag[0][1] === "/", selfClosing: tag[0].endsWith("/>"), name: /^<\/?[\uff5c|]*([^\s<>/]*)/.exec(tag[0])![1]!.toLowerCase() } : undefined;
 };
 /** An opening tag cut off at the end of a completion: DSML's name cut short, or a bare name with unfinished attributes. */
-const CUT_TAG = /^<\/?(?:[\uff5c|]+D(?:S(?:M(?:L[^<>\n]*)?)?)?|(?:invoke|parameter|function_calls)(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[^\s=<>]*)?|\s*))$/i;
+const CUT_TAG = /^<\/?(?:[\uff5c|]+D(?:S(?:M(?:L[^<>\n]*)?)?)?|(?:invoke|parameter|function_calls)(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[\w:-]*)?|\s*))$/i;
 /** A bare name cut short ("<invok"): four characters or more, so a comparison like "x<d" stays prose. */
 const CUT_NAME = /^<\/?([a-z_]{4,})$/i;
 /** A call element's payload is a few tags and never a blank line, so a block is read at most this far back. */
@@ -211,7 +211,7 @@ const toolMarkupEndingAt = (text: string, from: number, end: number, fenced: boo
     // Another kind of tag, or a fence, is the reply's own content: the block never reaches across it.
     if (fenced[lineOf(starts, p)]) return at;
     // A literal "<" in the payload ("1 < 2") is not a tag; any other tag is.
-    if (!t) { if (/[a-z/\uff5c|!?]/i.test(text[p + 1] ?? "")) return at; continue; }
+    if (!t) { if (!/[\s\d=<]/.test(text[p + 1] ?? " ")) return at; continue; }
     if (t.selfClosing) continue;
     // A call element nests a few tags deep: a longer run of closing tags is a run of tags, stripped one by one.
     if (t.closing) { if (open.push(t.name) > 4) return at; }
