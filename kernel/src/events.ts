@@ -177,9 +177,11 @@ export function createEvents(o: {
    * a run already admitted under the old recipe. Every other routine reads by its agent's grants.
    */
   const held = (agent: string, routine: string | undefined, connection: string, frozen?: Record<string, string[]>) => {
-    // `frozen` is the job's own admitted tools (whoami): the run reads what it was admitted with, never a later update's grants.
+    // A run reads only what it was admitted with (`frozen`: the job's own tools, else the recipe's frozen `uses`) and what the
+    // agent still holds: revoking its read tool stops it even when the frozen list still names it. Non-recipe routines use `reads`.
     const declared: Record<string, string[]> | undefined = frozen ?? (routine ? (o.grants().agents?.[agent]?.routines as Record<string, { tools?: Record<string, string[]> }> | undefined)?.[routine]?.tools : undefined);
     if (!declared) return reads(agent, connection);
+    if (!reads(agent, connection)) return false;
     return (o.connections()[connection]?.events?.reads ?? []).some((t) => (declared[connection] ?? []).includes(t));
   };
   const routines = () => o.grants().routine_events ?? {};
@@ -561,8 +563,9 @@ export function createEvents(o: {
       let g = await store.call<RangeRow | undefined>("range.byTask", { task: job.task });
       if (g && !["fired", "dispatching"].includes(g.state)) g = undefined;
       const key = g ? g.reader.replace(/^routine:/, "") : job.routine ?? "";
-      // A range is read only under the routine it was bound to: this run's own (`job.routine`), never one an update rebound.
-      if (g && job.routine && g.reader !== `routine:${job.routine}`) throw new EventsError(403, "this run isn't the event routine's");
+      // A range is read only under the routine it was bound to: this run's own (`job.routine`), never one an update rebound,
+      // and never by a job that isn't a routine's (its routine is null).
+      if (g && g.reader !== `routine:${job.routine ?? ""}`) throw new EventsError(403, "this run isn't the event routine's");
       const r = key ? routineReader(key, job.tools) : undefined;
       if (!r || r.routine!.agent !== job.agent) throw new EventsError(403, "this run isn't an event routine's");
       // A run admitted before its recipe's selector changed reads nothing now: refuse it before `row()`, which would otherwise
@@ -598,9 +601,9 @@ export function createEvents(o: {
       if (!active) throw inactive();
       const g = await store.call<RangeRow | undefined>("range.byTask", { task: job.task });
       if (!g || g.state !== "fired") throw new EventsError(409, "this run holds no events to acknowledge");
-      // The range must be this run's routine's: a later job on the task (its routine since changed) acknowledges nothing that
-      // isn't its own.
-      if (job.routine && g.reader !== `routine:${job.routine}`) throw new EventsError(403, "this run isn't the event routine's");
+      // The range must be this run's routine's: a later job on the task (its routine since changed, or a non-routine job whose
+      // routine is null) acknowledges nothing that isn't its own.
+      if (g.reader !== `routine:${job.routine ?? ""}`) throw new EventsError(403, "this run isn't the event routine's");
       const r = routineReader(g.reader.replace(/^routine:/, ""), job.tools);
       // No live check here: work a run finished is recorded even if its routine was paused or reassigned meanwhile (reads are
       // what that check guards), so it isn't delivered again.
