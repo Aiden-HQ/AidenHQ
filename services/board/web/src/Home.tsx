@@ -20,7 +20,7 @@ import { ago, clockOpts, clockText, sourceDate, when } from "./util";
 import "./home.css";
 
 type Toast = (text: string, action?: { label: string; run: () => void }) => void;
-/** A row answered, decided or snoozed on this visit: its receipt, and the row itself (kept on screen after a refetch drops it). */
+/** A row answered or decided on this visit: its receipt, and the row itself (kept on screen after a refetch drops it). */
 type Receipt = { text: string; onUndo?: () => void; row: NeedRow };
 /** A receipt's key and a row's snooze key (home.ts): an answer row's task and wait (a follow-up question on the same task is a new row), else the row's id. */
 const rkey = (r: NeedRow) => (r.kind === "answer" ? `${r.id}:${r.waitSince}` : r.id);
@@ -89,14 +89,18 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
   const [picked, setPicked] = useState<string[]>([]);
   const [batching, setBatching] = useState<"approve" | "reject" | null>(null);
   const [unbatched, setUnbatched] = useState<string[]>([]);
-  // A row with a receipt stays for the visit after a refetch leaves it out (answered, decided, snoozed), with its receipt; one
+  // Rows snoozed on this visit: off the list at once (the POST succeeded), and kept off until the read after it lands, so the
+  // refetched list is the truth (an expired snooze brings the row back as a normal, actionable one). Keyed as the server's
+  // snooze is (rkey).
+  const [snoozed, setSnoozed] = useState<Set<string>>(new Set());
+  // A row with a receipt stays for the visit after a refetch leaves it out (answered, decided), with its receipt; one
   // row per task (its newest receipt), as rows are picked and opened by id.
   const rows = useMemo(() => {
-    const needs = data?.needs ?? [];
+    const needs = (data?.needs ?? []).filter((r) => !snoozed.has(rkey(r)));
     const kept = new Map<string, NeedRow>();
-    for (const { row } of receipts.values()) if (!needs.some((n) => n.id === row.id)) kept.set(row.id, row);
+    for (const { row } of receipts.values()) if (!needs.some((n) => n.id === row.id) && !snoozed.has(rkey(row))) kept.set(row.id, row);
     return [...needs, ...kept.values()];
-  }, [data?.needs, receipts]);
+  }, [data?.needs, receipts, snoozed]);
   const everyLive = rows.filter((r) => !receipts.has(rkey(r)));
   // "View all N" expands the card in place (as Since's "All N" does), so every row the count includes is on this page: the
   // Tasks page filters tasks by lane or label, and an approval card has no task to filter to.
@@ -160,10 +164,17 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
   };
   const decided = (row: NeedRow, d: "approve" | "reject") => receipt(row, { text: d === "approve" ? "Approved" : "Rejected" });
   const snooze = async (row: NeedRow) => {
+    const key = rkey(row);
     try {
-      await api.homeSnooze(rkey(row), true);
-      const undo = () => void api.homeSnooze(rkey(row), false).then(() => (receipt(row, null), reload()), (e) => fail(e, "undo"));
-      receipt(row, { text: `Hidden until ${clockText(8)}`, onUndo: undo });
+      await api.homeSnooze(key, true);
+      // Off the list at once, without a receipt; Undo lives on the toast. The read after the POST is the truth: the local
+      // entry is dropped once it lands, so an expired snooze shows the row again as a normal, actionable one.
+      setSnoozed((s) => new Set(s).add(key));
+      toast(`Hidden until ${clockText(8)}`, {
+        label: "Undo",
+        run: () => void api.homeSnooze(key, false).then(() => reload(), (e) => fail(e, "undo")),
+      });
+      void reload().then(() => setSnoozed((s) => (s.delete(key), new Set(s))));
     } catch (e) {
       fail(e, "snooze");
     }
