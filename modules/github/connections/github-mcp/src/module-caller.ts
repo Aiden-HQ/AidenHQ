@@ -1,3 +1,5 @@
+// The code host service imports this one from the built connection (service/src/main.ts).
+export { isModuleToken } from "@aidenhq/sdk/module-mcp";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { GitHubNeed } from "./client.js";
