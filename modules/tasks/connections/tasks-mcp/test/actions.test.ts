@@ -121,6 +121,18 @@ test("task_comment reopen refuses when a close wins the race, with the comment p
   }
 });
 
+test("task_comment reopen does not call an open task a lost reopen when it has moved past todo", async () => {
+  // The move lands and the assignee picks the task up (or it is blocked) before the read-back. It is open work, so the
+  // reopen landed: reporting a failed move would make the caller retry and read a successful reopen as a lost one.
+  for (const status of ["in_progress", "blocked", "backlog"]) {
+    const { call } = world({ race: status });
+    const r = parse(await call("task_comment", { issue: "WOR-5", body: "Please pick this up again.", reopen: true }));
+    assert.equal(r.error, undefined, `${status} is open, not a lost reopen`);
+    assert.equal(r.out.reopened, true);
+    assert.equal(r.out.status, status);
+  }
+});
+
 test("task_comment reopen says the comment is posted when the read-back fails", async () => {
   // The write happened; only the verification read is unavailable. A bare read error would hide that and invite a retry that posts again.
   const { call, writes } = world({ readFails: true });

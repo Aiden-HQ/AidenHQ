@@ -1862,6 +1862,10 @@ const TOOLS: Record<string, Tool> = {
             throw new Error(`Refused: the comment is posted, but the reopen could not be verified: ${why}. Check the task's status before assuming it is open; retrying posts the comment again.`);
           });
           const status = String(after.status ?? "");
+          // The move can land and the task move on from todo before this read: its assignee wakes and picks it up
+          // (in_progress, in_review, blocked), or it goes back to backlog. It is open work, so the reopen landed;
+          // reporting a failed move there would make the caller mistake a successful reopen for a lost one.
+          if (status !== "todo" && OPEN_STATUSES.split(",").includes(status)) return { reopened: true, status, ...(await brief(after)) };
           if (status !== "todo") {
             const why = moveWhy ? ` (${moveWhy})` : "";
             throw new Error(`Refused: the comment is posted, but ${after.identifier ?? issue} reads ${status}, not todo: the reopen did not land${why}${["done", "cancelled"].includes(status) ? ", so the task stayed closed. File a new task for anything still wanted" : ""}.`);
