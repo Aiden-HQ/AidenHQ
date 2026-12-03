@@ -91,7 +91,6 @@
 .setup-admin { font-size: var(--text-xs); font-weight: 600; color: var(--warn-text); background: color-mix(in srgb, var(--warn) 14%, var(--surface)); padding: 3px 8px; border-radius: var(--radius-sm); }
 
 /* A flow with two options (SetupPaths.tsx): the options side by side as cards, then the chosen one's numbered steps. */
-.paths-pick { text-align: center; }
 .paths-steps { display: grid; gap: var(--stack); align-items: start; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); }
 .paths-steps .setup-step.open { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); }
 .paths-make { display: grid; gap: 12px; }
