@@ -50,11 +50,11 @@ connections:
     guide: "Your Telegram as you: chats, history, search, a message with its reply context; drafts; reviewed sends. Search src_telegram in the warehouse for older or cross-chat questions."
     url: http://telegram-live:8090/mcp
     auth: telegram_live_service_key
-    # Reads touch no read state. telegram_save_draft is the one plain write; every send, reply, reaction, forward, edit and delete acts as the owner: `destructive` (only a named grant reaches it) and a record the AI reviewer decides first. An agent's forward is refused at plan and at execution: Telegram's native forward carries the source's message and can carry no signature, and an agent's send from the owner's account is always signed (setting `agent_signature`).
+    # Reads touch no read state (telegram_chat_info's opt-in profile photo downloads files, nothing else). telegram_save_draft is the one plain write; every send, reply, reaction, forward, edit, delete, incoming delete and block acts as the owner: `destructive` (only a named grant reaches it) and a record the AI reviewer decides first. An agent's forward is refused at plan and at execution: Telegram's native forward carries the source's message and can carry no signature, and an agent's send from the owner's account is always signed (setting `agent_signature`).
     tools:
       read: [ telegram_list_chats, telegram_read_chat, telegram_search, telegram_get_message, telegram_chat_info, telegram_owner ]
       write: [ telegram_save_draft ]
-      destructive: [ telegram_send, telegram_reply, telegram_react, telegram_forward, telegram_edit_own, telegram_delete_own ]
+      destructive: [ telegram_send, telegram_reply, telegram_react, telegram_forward, telegram_edit_own, telegram_delete_own, telegram_delete_incoming, telegram_block_user ]
     events: { resource: "chat id", kinds: [ message ], filter: [ kind, author, label, bot ], reads: [ telegram_read_chat ] }
 # Every agent send is a kernel record the AI reviewer reads first (floor 1); a send, reply or edit (`signs: text`) ends with the agent's signature, appended by the kernel. One kind per action, each routing one tool: the kernel authorises a kind by the tools a caller holds, so a send grant can never file a delete, and the executor's plan refuses a record whose args are another action's.
 writes:
@@ -121,6 +121,26 @@ writes:
       reads: "Nothing new: the text below."
       cost: "No model cost."
       details: "{{details}}" # the planner fills it: the text, or the message a forward, edit or delete acts on
+  delete_incoming:
+    args: schemas/delete_incoming.json
+    floor: 1
+    tools: [ telegram_delete_incoming ]
+    card:
+      sentence: "Telegram, as you: delete someone's message in {{chat}}."
+      changes: "{{changes}}"
+      reads: "Nothing new: the text below."
+      cost: "No model cost."
+      details: "{{details}}" # the planner fills it: the message for everyone
+  block:
+    args: schemas/block.json
+    floor: 1
+    tools: [ telegram_block_user ]
+    card:
+      sentence: "Telegram, as you: block a sender in {{chat}}."
+      changes: "{{changes}}"
+      reads: "Nothing new: the text below."
+      cost: "No model cost."
+      details: "{{details}}" # the planner fills it: the other party's name
 settings:
   # Muted groups and channels: `tagged` stores muted groups but triages only messages that tag or reply to you, and skips
   # muted channels; `all` treats muted like unmuted.

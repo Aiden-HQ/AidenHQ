@@ -1,4 +1,4 @@
-// The telegram.<action> write kinds (module.yaml writes), executor side: an agent's telegram_* send/reply/react/forward/edit_own/delete_own call is a kernel record; plan resolves the chat and checks ownership, the AI reviewer reads every call first (floor 1).
+// The telegram.<action> write kinds (module.yaml writes), executor side: an agent's telegram_* send/reply/react/forward/edit_own/delete_own/delete_incoming/block_user call is a kernel record; plan resolves the chat and checks ownership, the AI reviewer reads every call first (floor 1).
 // execute runs it as the owner's account with a persisted idempotency guard (writes table, keyed by record id) and a persisted rate cap (send_log). An ambiguous outcome (restart mid-send, no TDLib answer in 60 s) is never retried blind: "outcome unknown".
 import type { ExecuteRequest, Executor } from "@aidenhq/sdk/executor";
 import { fence } from "@aidenhq/sdk/fence";
@@ -13,7 +13,7 @@ const POLL_MS = 100;
 const POLL_TIMEOUT_MS = 60_000;
 
 export type SendArgs = {
-  action: "send" | "reply" | "react" | "forward" | "edit" | "delete";
+  action: "send" | "reply" | "react" | "forward" | "edit" | "delete" | "delete_incoming" | "block";
   chat_id: string;
   agent: string;
   text?: string;
@@ -30,7 +30,7 @@ const UNKNOWN_TIMEOUT = "Outcome unknown: Telegram didn't confirm the message in
 
 const bodyOf = (m: any): string => m?.content?.text?.text || m?.content?.caption?.text || `[${String(m?.content?._ ?? "message").replace(/^message/, "").toLowerCase()}]`;
 
-export const KIND_ACTION: Record<string, SendArgs["action"]> = { "telegram.send": "send", "telegram.reply": "reply", "telegram.react": "react", "telegram.forward": "forward", "telegram.edit": "edit", "telegram.delete": "delete" };
+export const KIND_ACTION: Record<string, SendArgs["action"]> = { "telegram.send": "send", "telegram.reply": "reply", "telegram.react": "react", "telegram.forward": "forward", "telegram.edit": "edit", "telegram.delete": "delete", "telegram.delete_incoming": "delete_incoming", "telegram.block": "block" };
 /** An agent's forward is refused: Telegram's native forward carries the source's message, with no room for a signature. */
 export const FORWARD_UNSIGNED = "An agent can't forward on Telegram: a native forward carries the source's message, not the agent's signature, and an agent's send from your account must be signed. Send it as a new message with a note instead.";
 
@@ -39,12 +39,12 @@ const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
 export function normalise(a: any, agent: string, kind: string): SendArgs {
   const want = KIND_ACTION[kind];
   if (!want) throw new Error(`${kind} is not a telegram write kind`);
-  const got = infer(a, agent);
+  const got = infer(a, agent, want);
   if (got.action !== want) throw new Error(`a ${kind} record can only ${want}; these args ${got.action}`);
   return got;
 }
 
-function infer(a: any, agent: string): SendArgs {
+function infer(a: any, agent: string, want: SendArgs["action"]): SendArgs {
   if (!agent) throw new Error("telegram sends need a known agent (its run key) to sign the card");
   const chat_id = str(a?.chat_id);
   if (!chat_id || !ID.test(chat_id)) throw new Error("chat_id must be a chat id, e.g. -1001234567890");
@@ -67,9 +67,12 @@ function infer(a: any, agent: string): SendArgs {
   }
   if (reply && text) return { ...base, action: "reply", reply_to_message_id: reply, text };
   if (message_id && text) return { ...base, action: "edit", message_id, text };
-  if (message_id) return { ...base, action: "delete", message_id };
+  // Own and incoming deletes carry the same args: the record's kind picks which one, and normalise rejects a mismatch.
+  if (message_id) return { ...base, action: want === "delete_incoming" ? "delete_incoming" : "delete", message_id };
   if (text) return { ...base, action: "send", text };
-  throw new Error("not a telegram send: expected text, a reply, a reaction, a forward, an edit or a delete");
+  if (want === "block") return { ...base, action: "block" };
+  if (want === "delete_incoming") throw new Error("delete_incoming needs message_id");
+  throw new Error("not a telegram send: expected text, a reply, a reaction, a forward, an edit, a delete, an incoming delete or a block");
 }
 
 /** Runs a write record's execute; `o` is the summon path's own (the forum topic of the replied-to message), never part of a record's args. */
@@ -123,14 +126,26 @@ export function sender(d: {
         const m = await td.invoke<any>({ _: "getMessage", chat_id: Number(a.from_chat_id), message_id: Number(a.message_id) });
         const from = await td.invoke<any>({ _: "getChat", chat_id: Number(a.from_chat_id) });
         details = `Forwards from ${fence(String(from.title ?? a.from_chat_id).slice(0, 200), `telegram:${a.from_chat_id}`)}: ${fence(bodyOf(m), `telegram:${a.from_chat_id}`)}`;
+      } else if (a.action === "delete_incoming") {
+        const m = await td.invoke<any>({ _: "getMessage", chat_id: Number(a.chat_id), message_id: Number(a.message_id) });
+        if (m.is_outgoing) throw new Error("that is your own message: use telegram_delete_own");
+        details = `Deletes for everyone: ${fence(bodyOf(m), `telegram:${a.chat_id}`)}`;
+      } else if (a.action === "block") {
+        // Blocking is per user, so only a private chat names one.
+        if (chat.type?._ !== "chatTypePrivate") throw new Error("only a private chat can be blocked here: blocking is per person, not per group or channel");
+        const u = await td.invoke<any>({ _: "getUser", user_id: chat.type.user_id });
+        details = `Blocks ${fence(`${u.first_name ?? ""} ${u.last_name ?? ""}`.trim() || String(u.id), `telegram:${a.chat_id}`)}.`;
       } else if (a.action === "react") details = a.emoji ?? "";
       const title = String(chat.title ?? a.chat_id).slice(0, 200);
-      const what = { send: "send a message", reply: "reply to a message", react: `react ${a.emoji ?? ""} to a message`, forward: "forward a message", edit: "edit your message", delete: "delete your message" }[a.action];
-      const who = chat.type?._ === "chatTypePrivate" ? `${title} sees it` : `Everyone in ${title} sees it`;
+      const what = { send: "send a message", reply: "reply to a message", react: `react ${a.emoji ?? ""} to a message`, forward: "forward a message", edit: "edit your message", delete: "delete your message", delete_incoming: "delete someone's message", block: "block a sender" }[a.action];
+      const who =
+        a.action === "block"
+          ? "From your own Telegram account. They can no longer message you or see your status."
+          : `${a.action === "delete_incoming" || chat.type?._ !== "chatTypePrivate" ? `Everyone in ${title} sees it` : `${title} sees it`}, from your own Telegram account.`;
       return {
         args: { ...a, chat_title: title },
         targets: { chat_id: a.chat_id },
-        card: { what, chat: fence(title, `telegram:${a.chat_id}`), changes: `${who}, from your own Telegram account.`, details },
+        card: { what, chat: fence(title, `telegram:${a.chat_id}`), changes: who, details },
       };
     },
 
@@ -181,6 +196,18 @@ export function sender(d: {
         if (a.action === "delete") {
           await td.invoke({ _: "deleteMessages", chat_id: chatId, message_ids: [Number(a.message_id)], revoke: true });
           return finish(rec.id, "done", `Deleted message ${a.message_id} in ${title}.`, Number(a.message_id));
+        }
+        if (a.action === "delete_incoming") {
+          await td.invoke({ _: "deleteMessages", chat_id: chatId, message_ids: [Number(a.message_id)], revoke: true });
+          return finish(rec.id, "done", `Deleted someone's message ${a.message_id} in ${title}.`, Number(a.message_id));
+        }
+        if (a.action === "block") {
+          // The pinned TDLib (0.1008070.0) has no blockUser: its method is setMessageSenderBlockList, the main block list.
+          const c = await td.invoke<any>({ _: "getChat", chat_id: chatId });
+          const userId = c.type?.user_id;
+          if (c.type?._ !== "chatTypePrivate" || typeof userId !== "number") return finish(rec.id, "failed", "Blocking needs a private chat with a user.");
+          await td.invoke({ _: "setMessageSenderBlockList", sender_id: { _: "messageSenderUser", user_id: userId }, block_list: { _: "blockListMain" } });
+          return finish(rec.id, "done", `Blocked a sender in ${title}.`);
         }
         let temp: any;
         if (a.action === "forward") {

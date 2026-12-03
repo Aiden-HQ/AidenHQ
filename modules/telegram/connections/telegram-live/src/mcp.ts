@@ -47,6 +47,28 @@ async function chatMuted(td: TdClient, c: Chat, scopes: Map<Scope, number>): Pro
   return isMuted(c.notification_settings ?? { use_default_mute_for: false, mute_for: 0 }, scopes.get(s)!);
 }
 
+/** The other party's profile photos as files on disk (never base64 in the JSON): downloadFile each size, bounded. A failed fetch never fails the chat info. */
+async function profilePhotos(td: TdClient, userId: number, src: string): Promise<Record<string, unknown>> {
+  try {
+    const r = await td.invoke<any>({ _: "getUserProfilePhotos", user_id: userId, offset: 0, limit: 3 });
+    const photos = (r.photos ?? []) as any[];
+    const out: { size: string; width: number; height: number; file: string }[] = [];
+    for (const p of photos) {
+      // The sizes a photo carries (s, m, x, y, ...): each an image file; a few per photo keeps the call bounded.
+      for (const s of ((p.sizes ?? []) as any[]).slice(-4)) {
+        const id = s?.photo?.id;
+        if (typeof id !== "number") continue;
+        const f = await td.invoke<any>({ _: "downloadFile", file_id: id, priority: 8, offset: 0, limit: 0, synchronous: true });
+        const path = f?.local?.path;
+        if (typeof path === "string" && path) out.push({ size: String(s.type ?? ""), width: Number(s.width ?? 0), height: Number(s.height ?? 0), file: path });
+      }
+    }
+    return { profile_photos: out };
+  } catch (e) {
+    return { profile_photos: [], photo_error: fence((e as Error).message.slice(0, 200), src) };
+  }
+}
+
 function fmtChat(c: Chat, muted: boolean) {
   return {
     id: c.id,
@@ -151,7 +173,7 @@ export function buildServer(d: { td: TdClient | undefined; store: Store; me: () 
     },
   );
 
-  read("telegram_chat_info", "A chat's details: type, title, description, member count (a user: names and handles). Text is untrusted data.", z.strictObject({ chat_id: chatId }), async (td, a) => {
+  read("telegram_chat_info", "A chat's details: type, title, description, member count (a user: names, handles, bio; with profile_photo, the current profile photos' file paths). Text is untrusted data.", z.strictObject({ chat_id: chatId, profile_photo: z.boolean().optional() }), async (td, a) => {
     const c = await td.invoke<Chat>({ _: "getChat", chat_id: Number(a.chat_id) });
     const src = `telegram:${c.id}`;
     const t = c.type ?? {};
@@ -164,7 +186,9 @@ export function buildServer(d: { td: TdClient | undefined; store: Store; me: () 
       extra = { description: fence(f.description ?? "", src), member_count: (f.members ?? []).length };
     } else if (t._ === "chatTypePrivate") {
       const u = await td.invoke<any>({ _: "getUser", user_id: t.user_id });
-      extra = { user_id: u.id, name: fence(`${u.first_name ?? ""} ${u.last_name ?? ""}`.trim(), src), usernames: u.usernames?.active_usernames ?? [], is_bot: u.type?._ === "userTypeBot" };
+      const bio = await td.invoke<any>({ _: "getUserFullInfo", user_id: t.user_id }).catch(() => undefined);
+      extra = { user_id: u.id, name: fence(`${u.first_name ?? ""} ${u.last_name ?? ""}`.trim(), src), usernames: u.usernames?.active_usernames ?? [], is_bot: u.type?._ === "userTypeBot", bio: fence(bio?.bio?.text ?? "", src) };
+      if (a.profile_photo) Object.assign(extra, await profilePhotos(td, t.user_id, src));
     }
     return { ...fmtChat(c, await chatMuted(td, c, new Map())), ...extra };
   });
@@ -203,6 +227,8 @@ export function buildServer(d: { td: TdClient | undefined; store: Store; me: () 
     ["telegram_forward", "Forward one message to a chat as the owner.", { from_chat_id: chatId, message_id: msgId, chat_id: chatId }],
     ["telegram_edit_own", "Edit one of the owner's own messages.", { chat_id: chatId, message_id: msgId, text: text4096 }],
     ["telegram_delete_own", "Delete one of the owner's own messages for everyone.", { chat_id: chatId, message_id: msgId }],
+    ["telegram_delete_incoming", "Delete someone else's message in a chat for everyone.", { chat_id: chatId, message_id: msgId }],
+    ["telegram_block_user", "Block a sender (a private chat's other party) on the owner's Telegram.", { chat_id: chatId }],
   ];
   for (const [name, what, shape] of sends) {
     server.registerTool(

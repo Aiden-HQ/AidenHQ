@@ -97,3 +97,51 @@ test("a read completes an incomplete rich message before its text", async () => 
   expect(r.content[0]!.text).not.toContain("preview");
   expect(fake.calls.find((c) => c._ === "getFullRichMessage")).toMatchObject({ chat_id: -100123, message_id: 5 });
 });
+
+test("chat_info returns the other party's bio and, only when asked, profile photo files", async () => {
+  const priv = { id: 5, title: "Ravi", type: { _: "chatTypePrivate", user_id: 7 }, unread_count: 0, notification_settings: { mute_for: 0 }, chat_lists: [{ _: "chatListMain" }] };
+  const fake = new FakeTd()
+    .on("getChat", priv)
+    .on("getUser", { id: 7, first_name: "Ravi", last_name: "K", usernames: { active_usernames: ["ravi"] }, type: { _: "userTypeRegular" } })
+    .on("getUserFullInfo", { bio: { _: "formattedText", text: "short take on life", entities: [] } })
+    .on("getScopeNotificationSettings", { mute_for: 0 })
+    .on("getUserProfilePhotos", { total_count: 1, photos: [{ _: "chatPhoto", id: "p1", added_date: 1, sizes: [{ _: "photoSize", type: "m", width: 320, height: 320, photo: { _: "file", id: 900, size: 1, expected_size: 1 } }] }] })
+    .on("downloadFile", (r: { file_id: number }) => ({ _: "file", id: r.file_id, local: { _: "localFile", path: `/data/tdlib/files/photo_${r.file_id}.jpg`, is_downloading_completed: true } }));
+  const server = buildServer({ td: fake, store: openStore(join(mkdtempSync(join(tmpdir(), "tg-")), "s.sqlite")), me: () => undefined });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "t", version: "0" });
+  await Promise.all([server.connect(a), client.connect(b)]);
+  const info = async (args: Record<string, unknown>) => JSON.parse(((await client.callTool({ name: "telegram_chat_info", arguments: args })) as { content: { text: string }[] }).content[0]!.text);
+
+  const plain = await info({ chat_id: "5" });
+  expect(plain.user_id).toBe(7);
+  expect(plain.bio).toContain("short take on life");
+  expect(plain.profile_photos).toBeUndefined();
+  expect(fake.calls.some((c) => c._ === "getUserProfilePhotos" || c._ === "downloadFile")).toBe(false);
+
+  const withphoto = await info({ chat_id: "5", profile_photo: true });
+  expect(withphoto.profile_photos).toEqual([{ size: "m", width: 320, height: 320, file: "/data/tdlib/files/photo_900.jpg" }]);
+  expect(withphoto.photo_error).toBeUndefined();
+  // paths, never base64 bytes
+  expect(JSON.stringify(withphoto)).not.toMatch(/base64|iVBOR/);
+  expect(fake.calls.filter((c) => READ_STATE_METHODS.has(c._))).toEqual([]);
+});
+
+test("a failed photo fetch leaves chat_info standing, with an empty list and an error", async () => {
+  const priv = { id: 5, title: "Ravi", type: { _: "chatTypePrivate", user_id: 7 }, unread_count: 0, notification_settings: { mute_for: 0 }, chat_lists: [{ _: "chatListMain" }] };
+  const fake = new FakeTd()
+    .on("getChat", priv)
+    .on("getUser", { id: 7, first_name: "Ravi", last_name: "K", type: { _: "userTypeRegular" } })
+    .on("getUserFullInfo", { bio: { _: "formattedText", text: "", entities: [] } })
+    .on("getScopeNotificationSettings", { mute_for: 0 });
+  const server = buildServer({ td: fake, store: openStore(join(mkdtempSync(join(tmpdir(), "tg-")), "s.sqlite")), me: () => undefined });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "t", version: "0" });
+  await Promise.all([server.connect(a), client.connect(b)]);
+  const r = (await client.callTool({ name: "telegram_chat_info", arguments: { chat_id: "5", profile_photo: true } })) as { isError?: boolean; content: { text: string }[] };
+  expect(r.isError).toBeFalsy();
+  const j = JSON.parse(r.content[0]!.text);
+  expect(j.user_id).toBe(7);
+  expect(j.profile_photos).toEqual([]);
+  expect(j.photo_error).toContain("getUserProfilePhotos");
+});

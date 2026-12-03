@@ -32,7 +32,9 @@ every AidenHQ user, not only our instance.
   wants the full account.
 - **A second "basic" mode.** There is one way to connect.
 - **Secret chats.** They are bound to a device.
-- **Media storage.** Media is kept as metadata only: kind, size, file name and caption.
+- **Media storage.** Media is kept as metadata only: kind, size, file name and caption. The one exception is an
+  opted-in profile-photo read (`telegram_chat_info` with `profile_photo: true`), which downloads the other party's
+  current photos into TDLib's files folder and returns their paths, so an agent can judge a first-contact photo.
 - **Replacing `channel-telegram`.** The bot stays the owner's chat with Aiden.
 - **In v1:**
   - voice-note transcription: an issue is filed, because `voice` joins only channel-telegram's network today;
@@ -236,16 +238,24 @@ The rules:
 
 | Tag | Tools |
 |---|---|
-| `read` | `telegram_list_chats` (by folder, unread, muted), `telegram_read_chat`, `telegram_search` (one tool, global or per chat), `telegram_get_message` (with reply context), `telegram_chat_info`, `telegram_owner` |
+| `read` | `telegram_list_chats` (by folder, unread, muted), `telegram_read_chat`, `telegram_search` (one tool, global or per chat), `telegram_get_message` (with reply context), `telegram_chat_info` (a private chat's other party: id, name, handles, bio, and with `profile_photo: true` each current profile photo's file path), `telegram_owner` |
 | `write` | `telegram_save_draft`: it shows up as an unsent draft in the user's Telegram |
-| `destructive` | `telegram_send`, `telegram_reply`, `telegram_react`, `telegram_forward`, `telegram_edit_own`, `telegram_delete_own` |
+| `destructive` | `telegram_send`, `telegram_reply`, `telegram_react`, `telegram_forward`, `telegram_edit_own`, `telegram_delete_own`, `telegram_delete_incoming`, `telegram_block_user` |
 
 **Writes**
-- There is one write kind per action (`telegram.send`, `.reply`, `.react`, `.forward`, `.edit`, `.delete`), each routing
+- There is one write kind per action (`telegram.send`, `.reply`, `.react`, `.forward`, `.edit`, `.delete`,
+  `.delete_incoming`, `.block`), each routing
   exactly one tool, so a grant to `telegram_send` can never file a delete (the kernel authorises a kind by the tools a caller
   holds). The record's args carry the `action`, and the executor's plan refuses args that aren't the kind's action. Each card
   names the action, the chat and the text. It is floor 1, so the AI reviewer decides every call first. The
   floor is set by the executor, as `slack.post`'s is.
+- `telegram.delete_incoming` deletes someone else's message for everyone; its plan reads the message and refuses one with
+  `is_outgoing`, pointing the agent at `telegram_delete_own`, whose behaviour is unchanged. `telegram.block` is per person,
+  so its plan resolves the private chat's `user_id` (a group or channel is refused) and puts the other party's name in the
+  card. Blocking uses the pinned TDLib's `setMessageSenderBlockList` with `blockListMain`; 0.1008070.0 has no `blockUser`.
+- `telegram_chat_info`'s photo read is opt-in (`profile_photo: true`, default false, so an ordinary call downloads nothing):
+  it calls `getUserProfilePhotos` and `downloadFile` and returns file paths — never bytes in the JSON — and a failed fetch
+  returns `profile_photos: []` with a short `photo_error` instead of failing the call. It is not a read-state method.
 - **The executor:**
   - persists the write id, the rate-limit state and TDLib's send outcome;
   - is idempotent on the write id;
