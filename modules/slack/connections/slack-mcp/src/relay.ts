@@ -9,8 +9,8 @@
 //   GET /internal/posted?channel=&ts=  whether this service posted that message for an agent (by ts, or by its words): { posted: boolean }
 //   POST /internal/add-reaction  one reaction added as the owner (reactions.add): {channel, timestamp, name}      (summoning's 👀)
 // All need slack-live's own key (slack_relay_key); only those read methods pass and the two writes have a fixed shape, so slack-live can't send anything else as the owner.
-import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { bearer } from "@aidenhq/sdk/service-kit";
 import type { Posted } from "./posted.js";
 
 export const RELAYED = new Set(["users.list", "users.info", "users.conversations", "conversations.history", "conversations.replies", "conversations.info"]);
@@ -54,9 +54,7 @@ export function relay(o: RelayDeps) {
     if (!url.pathname.startsWith("/internal/")) return false;
     const send = (status: number, body: unknown, extra: Record<string, string> = {}) =>
       void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...extra }).end(typeof body === "string" ? body : JSON.stringify(body));
-    const presented = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
-    const expected = Buffer.from(o.key ?? "");
-    if (!o.key || presented.length !== expected.length || !timingSafeEqual(presented, expected)) return (send(401, { error: "unauthorized" }), true);
+    if (!bearer(req, o.key ?? "")) return (send(401, { error: "unauthorized" }), true);
     const team = url.searchParams.get("team") || undefined;
     url.searchParams.delete("team");
     if (team && !TEAM.test(team)) return (send(400, { error: "team is a Slack team id" }), true);

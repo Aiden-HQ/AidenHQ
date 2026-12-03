@@ -1,7 +1,7 @@
 // A filters-only `hasmy::<emoji>:` search, answered from Slack's `reactions.list` instead of the search tool. Slack's search has no term clause to pair a reaction modifier with, so a filters-only reaction search is empty and uncursored however it is spelled (`hasmy::pushpin:` alone, hoisted into `query`, or with `has:reaction`). `reactions.list` with the sign-in's own user token is exactly the set `hasmy::<emoji>:` names: this module plans that call, scans every page and answers in the search tool's result shape. Anything it can't answer is an explicit error that says the set is unknown, never an empty successful page.
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { timingSafeEqual } from "node:crypto";
 import { CallToolRequestSchema, JSONRPCRequestSchema, SUPPORTED_PROTOCOL_VERSIONS, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { bearer, json } from "@aidenhq/sdk/service-kit";
 import { needsOwner, signedIn } from "@aidenhq/sdk/vendor/needs";
 
 export const SEARCH_TOOLS = new Set(["slack_search_public", "slack_search_public_and_private"]);
@@ -362,12 +362,6 @@ export function reactionError(error: string, detail: string, extra: Record<strin
   return { isError: true, content: [{ type: "text", text: JSON.stringify({ error, set: "unknown", detail, ...extra }) }] };
 }
 
-const bearer = (req: IncomingMessage, token: string): boolean => {
-  const presented = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
-  const expected = Buffer.from(token);
-  return presented.length === expected.length && timingSafeEqual(presented, expected);
-};
-
 /** The JSON-RPC message once its body is complete, bytes handed back to the stream for the proxy. `pass` hands the request on untouched; `invalid` is a body the proxy would itself fail to parse (it answers 500). Settles the moment a complete JSON value parses (a stream that has ended can't be replayed). */
 type Peeked = { kind: "message"; message: Record<string, any> } | { kind: "pass" } | { kind: "invalid" };
 
@@ -464,7 +458,6 @@ export interface InterceptOptions {
   log?: (event: Record<string, unknown>, msg: string) => void;
 }
 
-const send = (res: ServerResponse, status: number, body: unknown): void => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
 const answer = (id: unknown, result: CallToolResult) => ({ jsonrpc: "2.0", id: id ?? null, result });
 
 /** Answers one filters-only `hasmy::<emoji>:` search from `reactions.list` before the proxy sends it upstream; false hands the untouched request to the proxy. On the proxy's `routes` hook, so it repeats that hook's admission (the endpoint's bearer, `/mcp/read`'s allowlist, the kernel's caller assertion on /mcp). */
@@ -482,7 +475,7 @@ export async function interceptReactionSearch(req: IncomingMessage, res: ServerR
   if (!key || !bearer(req, key)) return false; // the proxy answers 404/401 itself
 
   const peeked = await peekJson(req, BODY_LIMIT);
-  if (peeked.kind === "invalid") return (send(res, 500, { error: "bad request" }), true);
+  if (peeked.kind === "invalid") return (json(res, 500, { error: "bad request" }), true);
   // Only a single tools/call is intercepted. A batch goes to the proxy; the argument hook (src/slack.ts) refuses its reaction searches, so a batch can't get the empty page either.
   if (peeked.kind === "pass" || peeked.message.method !== "tools/call") return false;
   const message = peeked.message;
@@ -510,31 +503,31 @@ export async function interceptReactionSearch(req: IncomingMessage, res: ServerR
     } catch (err) {
       const reason = (err as Error).message;
       o.log?.({ tool: name, reason }, "tool call refused");
-      send(res, 200, answer(message.id, reactionError("refused", `Refused: ${reason}.`)));
+      json(res, 200, answer(message.id, reactionError("refused", `Refused: ${reason}.`)));
       return true;
     }
   }
   // reactions.list reads one workspace: with several, an answer for the primary alone would pass for "none" in the others.
-  if (!workspace && o.several?.()) return (send(res, 200, answer(message.id, reactionError("workspace_required", "Several Slack workspaces are connected: a reaction search reads one, so call it once per workspace with `workspace` (a team id)."))), true);
-  if (!signIn && workspace) return (send(res, 200, answer(message.id, reactionError("refused", `No connected Slack workspace is ${String(workspace)}.`))), true);
+  if (!workspace && o.several?.()) return (json(res, 200, answer(message.id, reactionError("workspace_required", "Several Slack workspaces are connected: a reaction search reads one, so call it once per workspace with `workspace` (a team id)."))), true);
+  if (!signIn && workspace) return (json(res, 200, answer(message.id, reactionError("refused", `No connected Slack workspace is ${String(workspace)}.`))), true);
   const admission = o.served ? (await o.served(readOnly, name, typeof workspace === "string" && workspace ? workspace : undefined).catch(() => undefined)) ?? { served: false, confirmed: false } : { served: true, confirmed: true };
   if (!admission.served) {
     // Signed out, the proxy lists nothing: a sign-in to fix, not an unserved tool. An `unknown` state falls through to the retryable admission error rather than telling the owner to reconnect over a transient problem.
     const state = signIn?.state ?? "missing";
-    if (state === "missing" || state === "expired" || state === "none") return (send(res, 200, answer(message.id, needsOwner({ cause: "not_connected", detail: "The reaction set is unknown: Slack isn't signed in, so reactions.list can't be read." }))), true);
+    if (state === "missing" || state === "expired" || state === "none") return (json(res, 200, answer(message.id, needsOwner({ cause: "not_connected", detail: "The reaction set is unknown: Slack isn't signed in, so reactions.list can't be read." }))), true);
     if (!admission.confirmed) {
       o.log?.({ tool: name }, "couldn't confirm tool admission");
-      send(res, 200, answer(message.id, reactionError("admission_unknown", `The reaction set is unknown: the Slack connection couldn't confirm that ${name} is available right now; retry shortly.`)));
+      json(res, 200, answer(message.id, reactionError("admission_unknown", `The reaction set is unknown: the Slack connection couldn't confirm that ${name} is available right now; retry shortly.`)));
       return true;
     }
     const detail = readOnly ? `Tool ${name} is not a read: the read endpoint serves reads only.` : `The reaction set is unknown: Slack doesn't offer ${name} right now.`;
     o.log?.({ tool: name }, "refused a tool the proxy would not serve");
-    send(res, 200, answer(message.id, reactionError("refused", detail)));
+    json(res, 200, answer(message.id, reactionError("refused", detail)));
     return true;
   }
 
-  if (!signIn) return (send(res, 200, answer(message.id, needsOwner({ cause: "not_connected", detail: "The reaction set is unknown: Slack isn't signed in, so reactions.list can't be read." }))), true);
-  send(res, 200, answer(message.id, await serveReaction(name, plan, signIn, o)));
+  if (!signIn) return (json(res, 200, answer(message.id, needsOwner({ cause: "not_connected", detail: "The reaction set is unknown: Slack isn't signed in, so reactions.list can't be read." }))), true);
+  json(res, 200, answer(message.id, await serveReaction(name, plan, signIn, o)));
   return true;
 }
 
