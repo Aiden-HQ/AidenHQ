@@ -371,6 +371,18 @@ describe("Gmail writes", () => {
     expect(retry.calls.filter((c) => c.method === "DELETE").map((c) => c.url.pathname)).toEqual([`${GM}/messages/m1`, `${GM}/messages/m2`, `${GM}/messages/m3`]);
   });
 
+  it("keeps a dead sign-in's reconnect answer when it stops a partial permanent delete", async () => {
+    const g = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] }, [`DELETE ${GM}/messages/m1`]: null });
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      if (init?.method === "DELETE" && new URL(String(input)).pathname === `${GM}/messages/m2`) return new Response("unauthorized", { status: 401 });
+      return g.impl(input as string, init);
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+    const err = await ws.gmailTrash("t1", ["m1", "m2"], "permanent").catch((e) => e);
+    expect(readNeed(toolFailure(err))).toMatchObject({ cause: "expired" });
+    expect(String(err.message)).toContain("stopped after deleting m1");
+  });
+
   it("refuses a permanent delete naming a message outside the thread before deleting anything", async () => {
     const g = google({
       [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] },

@@ -867,7 +867,10 @@ export class Workspace {
           continue;
         }
         const done = deleted.length ? deleted.join(", ") : "none";
-        throw new Error(`permanent delete stopped after deleting ${done}: ${(err as Error).message}; the rest of the thread is unchanged`);
+        const reason = `permanent delete stopped after deleting ${done}: ${(err as Error).message}; the rest of the thread is unchanged`;
+        // A dead sign-in keeps its own class, so the kernel still answers "reconnect" instead of a plain Google error.
+        if (err instanceof GoogleAuthError) err.message = reason;
+        throw err instanceof GoogleAuthError ? err : new Error(reason);
       }
       deleted.push(id);
     }
