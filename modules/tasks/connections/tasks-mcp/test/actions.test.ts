@@ -101,7 +101,10 @@ test("task_comment reopen reports reopened:true only once the task reads todo", 
   const r = parse(await call("task_comment", { issue: "WOR-5", body: "Please pick this up again.", reopen: true }));
   assert.equal(r.out.reopened, true);
   assert.equal(r.out.identifier, "WOR-5");
-  assert.deepEqual(writes, [["PATCH", "old", { status: "todo", comment: "Please pick this up again." }]]);
+  assert.deepEqual(writes, [
+    ["POST comment", "WOR-5", { body: "Please pick this up again." }],
+    ["PATCH", "old", { status: "todo" }],
+  ], "the comment is posted first, then the task moves");
 });
 
 test("task_comment reopen refuses when a close wins the race, with the comment posted", async () => {
@@ -113,10 +116,8 @@ test("task_comment reopen refuses when a close wins the race, with the comment p
     assert.equal(r.out, undefined, "no success payload");
     assert.match(r.error, new RegExp(`the comment is posted, but WOR-5 reads ${status}, not todo`));
     assert.match(r.error, /the reopen did not land, so the task stayed closed/);
-    assert.equal(writes.filter(([k]) => k === "POST comment").length, 2, "the leading parts are posted");
-    const [, , last] = writes.at(-1);
-    assert.equal(last.status, "todo");
-    assert.match(last.comment, /please rerun this work/, "the last part still rides the PATCH, so the whole comment is on the task");
+    assert.equal(writes.filter(([k]) => k === "POST comment").length, 3, "both leading parts and the last are posted");
+    assert.deepEqual(writes.at(-1), ["PATCH", "old", { status: "todo" }], "the move was sent and answered todo; only the read shows the close");
   }
 });
 
@@ -127,7 +128,35 @@ test("task_comment reopen says the comment is posted when the read-back fails", 
   assert.equal(r.out, undefined);
   assert.match(r.error, /the comment is posted, but the reopen could not be verified/);
   assert.match(r.error, /retrying posts the comment again/);
-  assert.deepEqual(writes.at(-1), ["PATCH", "old", { status: "todo", comment: "Please pick this up again." }], "the move and the comment landed before the read failed");
+  assert.deepEqual(writes, [
+    ["POST comment", "WOR-5", { body: "Please pick this up again." }],
+    ["PATCH", "old", { status: "todo" }],
+  ], "the comment and the move were sent before the read failed");
+});
+
+test("task_comment reopen keeps the comment posted when the move itself fails", async () => {
+  const failMove = (req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      const url = req.url ?? "";
+      const send = (x, status = 200) => (res.writeHead(status, { "content-type": "application/json" }), res.end(JSON.stringify(x)));
+      const task = { id: "old", identifier: "WOR-5", title: "My done child", status: "done", assigneeAgentId: "eng", parentId: "cur", createdByAgentId: "me" };
+      if (url === "/api/agents/me") return send({ id: "me", name: "Aiden" });
+      if (url.endsWith("/agents")) return send([{ id: "eng", name: "Kai", metadata: { setupKey: "aidenhq:engineer-openrouter" }, status: "idle", reportsTo: "me" }]);
+      const m = /^\/api\/issues\/([^/?]+)(\/comments)?$/.exec(url);
+      if (m && m[2] && req.method === "POST") return send({ id: "c1" }, 201);
+      if (m && m[2]) return send([]);
+      if (m && req.method === "PATCH") return send({ error: "upstream" }, 502);
+      if (m) return send(task);
+      send([]);
+    });
+  };
+  const { call } = bridge({ handler: failMove, agents: { me: { key: "cos" }, eng: { key: "engineer-openrouter" } }, agent: "me", task: "cur" });
+  const r = parse(await call("task_comment", { issue: "WOR-5", body: "Please pick this up again.", reopen: true }));
+  assert.equal(r.out, undefined);
+  assert.match(r.error, /the comment is posted, but WOR-5 reads done, not todo/);
+  assert.match(r.error, /the todo move failed \(.*upstream/);
 });
 
 test("task_finish with issue closes a task the caller holds, refuses another's", async () => {

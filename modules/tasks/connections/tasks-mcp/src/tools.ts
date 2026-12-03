@@ -1848,16 +1848,23 @@ const TOOLS: Record<string, Tool> = {
       if (reopen) {
         const t = await requireDelegated(issue);
         if (["done", "cancelled"].includes(t.status)) {
+          // The comment goes first, on its own, so it stays posted whether or not the reopen lands.
           const last = await postLeadingParts(issue, `${feedbackMark()}${body}`);
-          await patchIssue(issue, { status: "todo", comment: last });
+          await api("POST", `/api/issues/${issueRef(issue)}/comments`, { body: last });
+          const moveError = await patchIssue(issue, { status: "todo" }).then(() => undefined, (err: Error) => err);
           // The control plane's PATCH takes no expected status or version, so a close landing around this write is not refused
           // where it is applied (the kernel's chat reopen reads the task back for the same reason). Report what it reads as after.
+          // Its own answer is a read too: when that read fails the write may have landed, so this read decides, and a failure
+          // here is reported as unverified rather than as a failed write.
+          const moveWhy = moveError ? `the todo move failed (${String(moveError.message ?? moveError).slice(0, 200)})` : "";
           const after = await api("GET", `/api/issues/${issueRef(issue)}`).catch((err) => {
-            throw new Error(`Refused: the comment is posted, but the reopen could not be verified: reading ${t.identifier ?? issue} failed (${String((err as Error).message ?? err).slice(0, 200)}). Check the task's status before assuming it is open; retrying posts the comment again.`);
+            const why = [moveWhy, `reading ${t.identifier ?? issue} failed (${String((err as Error).message ?? err).slice(0, 200)})`].filter(Boolean).join("; ");
+            throw new Error(`Refused: the comment is posted, but the reopen could not be verified: ${why}. Check the task's status before assuming it is open; retrying posts the comment again.`);
           });
           const status = String(after.status ?? "");
           if (status !== "todo") {
-            throw new Error(`Refused: the comment is posted, but ${after.identifier ?? issue} reads ${status}, not todo: the reopen did not land${["done", "cancelled"].includes(status) ? ", so the task stayed closed. File a new task for anything still wanted" : ""}.`);
+            const why = moveWhy ? ` (${moveWhy})` : "";
+            throw new Error(`Refused: the comment is posted, but ${after.identifier ?? issue} reads ${status}, not todo: the reopen did not land${why}${["done", "cancelled"].includes(status) ? ", so the task stayed closed. File a new task for anything still wanted" : ""}.`);
           }
           return { reopened: true, ...(await brief(after)) };
         }
