@@ -382,7 +382,8 @@ export function createAccess(o: {
     try { return await go(); } catch (e) {
       // A gone installation is a definite refusal (app_refused); any other App failure may pass (app_broken).
       if (e instanceof AppGone) throw Object.assign(new GitHubNeed({ cause: "app_refused", target: "installation", message: e.message }), { status: 404 });
-      if (e instanceof AppError) fail({ cause: "app_broken", detail: e.message });
+      // The App's own error keeps GitHub's status when it carried one (a 5xx, a 429): the kernel retries those, never a refusal.
+      if (e instanceof AppError) { const n = new GitHubNeed({ cause: "app_broken", detail: e.message }); throw e.status !== undefined ? Object.assign(n, { status: e.status }) : n; }
       throw e;
     }
   };
@@ -761,4 +762,21 @@ function statusLines(have: string[], problems: GitHubStatus["problems"], rate: G
     lines.push({ label: "Rate limit", value: `${rate.remaining.toLocaleString("en-US")} of ${rate.limit.toLocaleString("en-US")} left, resets`, time: new Date(rate.reset).toISOString(), state: rate.remaining < rate.limit * 0.2 ? "warn" : "ok" });
   }
   return lines;
+}
+
+/**
+ * A REST list read page by page (100 a page) until a short page or `max` pages. `complete` is false when `max` pages were all full: the
+ * caller decides whether a part read is an answer or a refusal. A non-200 page throws `couldn't ${what} (GitHub said N)` (what: "read x's comments"); `items`
+ * picks a page's rows from its body (and may throw on a shape GitHub doesn't send).
+ */
+export async function pagedList<T = any>(gh: Pick<GitHubAccess, "rest">, path: string, o: { max: number; what: string; items?: (body: any) => T[] }): Promise<{ items: T[]; complete: boolean }> {
+  const out: T[] = [];
+  for (let page = 1; page <= o.max; page++) {
+    const res = await gh.rest("GET", `${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
+    if (res.status !== 200) throw new Error(`couldn't ${o.what} (GitHub said ${res.status})`);
+    const rows = o.items ? o.items(res.body) : ((Array.isArray(res.body) ? res.body : []) as T[]);
+    out.push(...rows);
+    if (rows.length < 100) return { items: out, complete: true };
+  }
+  return { items: out, complete: false };
 }

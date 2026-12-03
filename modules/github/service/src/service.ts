@@ -15,7 +15,7 @@ import { promisify } from "node:util";
 import { serveExecutor, type Executor, type PlanRequest } from "@aidenhq/sdk/executor";
 import { CREDENTIAL_ARGS, disconnected, hasTrailer, identityEnv, inOrg, needOf, ownRepo, withFooter, withTrailer, type Gh } from "./git-auth.ts";
 import type { Actor, GitHubAccess, Op } from "../../connections/github-mcp/src/client.ts";
-import { approvedAt, HOLD_LABEL } from "./merge-gate.ts";
+import { approvedAt, HOLD_LABEL, REVIEWS_FIELDS } from "./merge-gate.ts";
 import { approvals } from "./approvals.ts";
 import { contextRank } from "./aidenhq-sdk/checks.ts";
 import { ASYNC_POLLS, ASYNC_POLL_MS, asyncPath, readAsync, requestKey, requestStore } from "./async-merge.ts";
@@ -107,6 +107,16 @@ const BRANCH = /^(?!-)(?!.*\.\.)[\w./-]{1,200}$/;
 const same = (a?: string, b?: string) => Boolean(a && b) && a!.toLowerCase() === b!.toLowerCase();
 const SHIP = "ship";
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
+/** A call that got no answer at all (github-mcp's own lostAnswer): a dropped connection or a fetch timeout, not GitHub's status. */
+const transportFailure = (e: unknown) => {
+  const name = (e as { name?: unknown })?.name;
+  if (name === "AbortError" || name === "TimeoutError") return true;
+  if (e instanceof TypeError) return true;
+  return /fetch failed|socket hang up|ECONNRESET|ETIMEDOUT|other side closed/i.test(String((e as Error)?.message ?? ""));
+};
+/** A git child whose fetch GitHub refused with its own 5xx (or a dropped connection): transient to the kernel, so a plan is retried
+ *  rather than marked stale. A missing ref or an authentication refusal is not this. */
+export const transientGit = (e: unknown) => transportFailure(e) || /returned error: 5\d\d|remote error: 5\d\d|internal server error|bad gateway|service unavailable|gateway time ?out|connection reset by peer|recv failure|ssl_?connect|early eof|rpc failed|unexpected disconnect/i.test(String((e as Error)?.message ?? e));
 /** GitHub refuses any push creating or updating a workflow file when the sign-in's OAuth grant lacks `workflow`. It's asked for at sign-in, but a grant made before it keeps its old scopes: the owner's one fix is to reconnect. Same typed need the client names (github-mcp client.ts needText), so a push reports the cause rather than a bare git failure. */
 const WORKFLOW_SCOPE = "workflow";
 const WORKFLOW_MESSAGE = "GitHub needs the `workflow` permission: reconnect GitHub on the board (Settings, Connections)";
@@ -121,7 +131,7 @@ const slugOf = (repo: unknown) => {
   return { slug: `${m[1]}/${m[2]}`, org: m[1]!, name: m[2]! };
 };
 
-const QUEUE_READ = `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { id state headRefOid baseRefName authorAssociation labels(first: 100) { nodes { name } } isInMergeQueue reviewDecision latestOpinionatedReviews(first: 30) { nodes { fullDatabaseId state authorCanPushToRepository author { __typename login } commit { oid } } } } } }`;
+const QUEUE_READ = `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { id state headRefOid baseRefName authorAssociation labels(first: 100) { nodes { name } } isInMergeQueue reviewDecision ${REVIEWS_FIELDS} } } }`;
 
 const IN_QUEUE = `query($id: ID!) { node(id: $id) { ... on PullRequest { isInMergeQueue } } }`;
 /** An accepted async merge request still being processed: nothing is wrong (ship asks again next round) and nothing is queued yet, so neither a hold nor done. */
@@ -178,9 +188,19 @@ export function createService(o: Options) {
   /** The owner's login, or undefined: a Flow fact never fails the write it describes. */
   const ownerLogin = () => access.identity().then((i) => i.login, () => undefined);
   const gh: Gh = (method, path, body, opts) => access.rest(method, path, body, opts);
+  /** GitHub's answer, or a throw that keeps its status: a 410 (confirmed removed) is a coded, permanent refusal (`code` reaches the filer, executor@1); a 404 stays a plain refusal, since GitHub answers 404 for a private resource a credential lost access to as well as for a deleted one, so the next read decides; a 429 or 5xx, the client's typed rate limit, and a transport failure with no answer (a reset, a dropped socket, a fetch timeout) are transient to the kernel; any other 4xx stays a plain refusal. */
   async function api(method: string, path: string, body?: unknown) {
-    const r = await gh(method, path, body);
-    if (r.status >= 300) throw fail(502, `GitHub ${method} ${path.split("?")[0]}: ${r.status} ${r.body?.message ?? ""}`.trim());
+    const r = await gh(method, path, body).catch((e: Error & { status?: number; need?: { cause?: string } }) => {
+      if (e?.need?.cause === "rate_limited") throw Object.assign(e, { status: 429 });
+      // No answer at all (a reset, a dropped socket, a fetch timeout): GitHub may answer a fresh read, so never a refusal. A typed
+      // need (signed out, a permission) keeps its own handling, and a bare bug is not retried as an outage.
+      if (e?.status === undefined && !e?.need && transportFailure(e)) throw Object.assign(new Error(String(e.message ?? e).slice(0, 300)), { status: 503 });
+      throw e;
+    });
+    if (r.status >= 300) {
+      const err = fail(r.status, `GitHub ${method} ${path.split("?")[0]}: ${r.status} ${r.body?.message ?? ""}`.trim());
+      throw r.status === 410 ? Object.assign(err, { code: "github-gone" }) : err;
+    }
     return r.body;
   }
   const defaultBranch = async (slug: string) => String((await api("GET", `/repos/${slug}`)).default_branch ?? "main");
@@ -207,6 +227,9 @@ export function createService(o: Options) {
     // restriction or SSO, a stale sign-in) as a typed need, and tells the owner.
     await git(dir, ["fetch", "--quiet", "--no-tags", remote(s.slug), `+${/^[0-9a-f]{40}$/.test(name) ? name : `refs/heads/${name}`}:${ref}`], await token())
       .catch(async (e) => {
+        // Orthogonal to any access question: GitHub's git endpoint 5xx'd or the connection dropped, so a fresh read may work. Decided
+        // before the REST probe, whose own failure would otherwise be thrown in the fetch's place and lost as a refusal.
+        if (transientGit(e)) throw fail(503, `${s.slug}: ${String((e as Error)?.message ?? e).slice(0, 300)}`);
         // As the owner (never the App): the probe is of the owner's own access, which the App's answer would hide.
         await gh("GET", `/repos/${s.slug}`, undefined, { owner: true });
         // The repo answers, so the ref is what is missing (a deleted branch): a 404 the caller can tell from a failed fetch.
@@ -222,6 +245,8 @@ export function createService(o: Options) {
       await git(dir, ["fetch", "--quiet", "--no-tags", remote(slug), `+refs/heads/${branch}:${ref}`], await token());
     } catch (e) {
       if (/couldn't find remote ref/i.test(String((e as Error)?.message ?? e))) return undefined;
+      // A 5xx or a dropped connection is transient: a plan that reads the head and failed here is retried, never held as a refusal.
+      if (transientGit(e)) throw fail(503, `${slug}: ${String((e as Error)?.message ?? e).slice(0, 300)}`);
       throw e;
     }
     return await git(dir, ["rev-parse", "--verify", `${ref}^{commit}`]);

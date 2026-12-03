@@ -127,7 +127,7 @@ test("ci-required posts nothing for a cancelled run, and a verdict for a title/b
 
 test("a title/body edit runs only policy; a retarget and every real run plan the suites in full", () => {
   const { jobs } = workflow();
-  // `checks` plans every suite; without it packages, modules, board, image-scan and reviewer-eval skip on `needs.checks`.
+  // `checks` plans every suite; without it suites, image-scan and reviewer-eval skip on `needs.checks`.
   // It is the only job an edit guards off: policy has no `needs`, so it runs for the title.
   assert.equal(runs(jobs.checks!, ctx({ action: "edited" })), false, "an edit changes no code: nothing to plan");
   assert.equal(runs(jobs.checks!, ctx({ action: "synchronize" })), true, "a push to the PR plans its suites");
@@ -165,8 +165,8 @@ test("ci-required's gate still fails a genuinely failed suite and still passes s
   // That is why a cancelled run is kept off it by the `if` above, never by relaxing the gate.
   const run = workflow().jobs["ci-required"]!.steps!.find((step) => step.run?.includes(".checks.result"))!.run!;
   const results = (over: Record<string, { result: string }>) => ({
-    checks: { result: "success" }, policy: { result: "success" }, promtool: { result: "skipped" }, packages: { result: "skipped" },
-    modules: { result: "skipped" }, board: { result: "skipped" }, "reviewer-eval": { result: "skipped" }, "image-scan": { result: "skipped" }, ...over,
+    checks: { result: "success" }, policy: { result: "success" }, promtool: { result: "skipped" }, suites: { result: "skipped" },
+    "reviewer-eval": { result: "skipped" }, "image-scan": { result: "skipped" }, ...over,
   });
   const gate = (needs: unknown) => {
     try { execFileSync("bash", ["-c", run], { env: { ...process.env, RESULTS: JSON.stringify(needs) }, stdio: "pipe" }); return 0; }

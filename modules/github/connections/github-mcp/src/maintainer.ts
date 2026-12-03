@@ -5,7 +5,7 @@ import { GitHubRefused } from "./github.js";
 import { GitHubNeed, writeBudgetDeadline, writeBudgetSpent } from "./client.js";
 import { publicText } from "./scrub.js";
 import { hasFooter, withFooter } from "@aidenhq/sdk/attribution";
-import type { GitHubAccess } from "./client.js";
+import { pagedList, type GitHubAccess } from "./client.js";
 import { BUILD_LABEL, DECISION_LABEL, VERDICT_LABELS, type MaintainedRepo } from "@aidenhq/sdk/maintained-repos";
 
 const PAGE_CAP = 10;
@@ -291,15 +291,7 @@ export class Maintainer {
   }
 
   private async readAll(r: MaintainedRepo, path: string): Promise<any[]> {
-    const out: any[] = [];
-    for (let page = 1; page <= PAGE_CAP; page++) {
-      const res = await this.gh.rest("GET", `/repos/${r.owner}/${r.name}${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
-      if (res.status !== 200) throw new Error(`couldn't read ${r.repo}${path.split("?")[0]} (GitHub said ${res.status})`);
-      const items = (Array.isArray(res.body) ? res.body : Array.isArray(res.body?.check_runs) ? res.body.check_runs : []) as any[];
-      out.push(...items);
-      if (items.length < 100) break;
-    }
-    return out;
+    return (await pagedList(this.gh, `/repos/${r.owner}/${r.name}${path}`, { max: PAGE_CAP, what: `read ${r.repo}${path.split("?")[0]}`, items: (b) => (Array.isArray(b) ? b : Array.isArray(b?.check_runs) ? b.check_runs : []) })).items;
   }
 
   /** A repo's open PRs (all: PAGE_CAP pages of them is an error, never a partial list), each with its writer (bot, fleet or human) and, for a human's, the author's latest activity and what waits on them. Titles and bodies (a stranger's words) are not returned. Only Ship's quiet-PR read (prRepos) calls it; `slug` is already checked. */
@@ -554,17 +546,9 @@ export class Maintainer {
 
   /** Every page of the timeline, refusing one past the page cap: a part read could hide a reopen after the note and reuse it for a new close. */
   private async timeline(r: MaintainedRepo, number: number): Promise<any[]> {
-    const events: any[] = [];
-    let page = 1;
-    for (; page <= PAGE_CAP; page++) {
-      const res = await this.gh.rest("GET", `/repos/${r.owner}/${r.name}/issues/${number}/timeline?per_page=100&page=${page}`);
-      if (res.status !== 200) throw new Error(`couldn't read ${r.repo}#${number}'s timeline (GitHub said ${res.status})`);
-      const items = (Array.isArray(res.body) ? res.body : []) as any[];
-      events.push(...items);
-      if (items.length < 100) break;
-    }
-    if (page > PAGE_CAP) throw new GitHubRefused(`#${number}'s timeline is longer than ${PAGE_CAP * 100} events, so whether it was reopened since the note can't be read; refusing to guess`);
-    return events;
+    const { items, complete } = await pagedList(this.gh, `/repos/${r.owner}/${r.name}/issues/${number}/timeline`, { max: PAGE_CAP, what: `read ${r.repo}#${number}'s timeline` });
+    if (!complete) throw new GitHubRefused(`#${number}'s timeline is longer than ${PAGE_CAP * 100} events, so whether it was reopened since the note can't be read; refusing to guess`);
+    return items;
   }
 
   /**
@@ -651,19 +635,13 @@ export class Maintainer {
 
   /** Every comment on the issue, refusing one past the page cap: a part read can't prove a marker absent. */
   private async allComments(r: MaintainedRepo, number: number): Promise<any[]> {
-    const out: any[] = [];
-    let page = 1;
-    for (; page <= PAGE_CAP; page++) {
-      const res = await this.gh.rest("GET", `/repos/${r.owner}/${r.name}/issues/${number}/comments?per_page=100&page=${page}`);
-      if (res.status !== 200) throw new Error(`couldn't read ${r.repo}#${number}'s comments (GitHub said ${res.status})`);
-      // A non-array body is not "no comments": a gateway's 200 would prove the note absent and post it twice, so it throws.
-      if (!Array.isArray(res.body)) throw new Error(`${r.repo}#${number}'s comments came back in a shape GitHub doesn't send, so whether the note is on the issue can't be read`);
-      const items = res.body as any[];
-      out.push(...items);
-      if (items.length < 100) break;
-    }
-    if (page > PAGE_CAP) throw new GitHubRefused(`#${number} has more than ${PAGE_CAP * 100} comments, so whether the note is on it can't be read; refusing to post it again`);
-    return out;
+    // A non-array body is not "no comments": a gateway's 200 would prove the note absent and post it twice, so it throws.
+    const { items, complete } = await pagedList(this.gh, `/repos/${r.owner}/${r.name}/issues/${number}/comments`, { max: PAGE_CAP, what: `read ${r.repo}#${number}'s comments`, items: (b) => {
+      if (!Array.isArray(b)) throw new Error(`${r.repo}#${number}'s comments came back in a shape GitHub doesn't send, so whether the note is on the issue can't be read`);
+      return b;
+    } });
+    if (!complete) throw new GitHubRefused(`#${number} has more than ${PAGE_CAP * 100} comments, so whether the note is on it can't be read; refusing to post it again`);
+    return items;
   }
 
   /** The comment a marker names, if on the issue: a lost POST answer is reconciled through it. A failed or page-capped read throws (can't prove absence). */
@@ -915,16 +893,8 @@ export class Maintainer {
     const r = this.target(repo);
     const asked = label ?? r.fix_label;
     const { owner, name } = r;
-    const listed: GhIssue[] = [];
-    let page = 1;
-    for (; page <= PAGE_CAP; page++) {
-      const res = await this.gh.rest("GET", `/repos/${owner}/${name}/issues?state=open&labels=${encodeURIComponent(asked)}&per_page=100&page=${page}`);
-      if (res.status !== 200) throw new Error(`couldn't list ${owner}/${name}'s issues (GitHub said ${res.status})`);
-      const pageIssues = (Array.isArray(res.body) ? res.body : []) as GhIssue[];
-      listed.push(...pageIssues);
-      if (pageIssues.length < 100) break;
-    }
-    if (page > PAGE_CAP) throw new GitHubRefused(`${owner}/${name} has more than ${PAGE_CAP * 100} open ${asked} issues; refusing to read only part of them`);
+    const { items: listed, complete } = await pagedList<GhIssue>(this.gh, `/repos/${owner}/${name}/issues?state=open&labels=${encodeURIComponent(asked)}`, { max: PAGE_CAP, what: `list ${owner}/${name}'s issues` });
+    if (!complete) throw new GitHubRefused(`${owner}/${name} has more than ${PAGE_CAP * 100} open ${asked} issues; refusing to read only part of them`);
     const issues: { number: number; trusted: boolean; labeled_at: string; actor: string | null; created_at?: string; labels: string[] }[] = [];
     const skipped: { number: number; reason: string; unread?: true }[] = [];
     const seen = new Set<number>();

@@ -1,25 +1,10 @@
-// The accounts' backplane routes (lean 3g): what modules ask of the one opener of the accounts file.
-//   POST /v1/auth/{exchange,session,sign_out}  (the board's key) a module UI's one-time code → its session token; that
-//              token → its ready admin (or 401); that session ends. The board checks its session here on every request.
-//   POST /v1/auth/mcp, /v1/auth/mcp/{grants,revoke}  (the board's key) an MCP client's bearer for {resource} (the board's
-//              /mcp) → its ready admin, client and expiry (or 401); with {token} (a live board session's ready admin) that
-//              admin's own MCP clients, and revoking one of them.
-//   POST /v1/owner/decide    (the board's key + an MCP client's bearer, or {board}: a signed-in admin's board session) cards
-//              decided as that account, via "mcp" or "board", each against the digest that was read, each on its own.
-//   POST /v1/owner/update    (the board's key + an MCP client's bearer) {to: "main" | sha}: the release updater moves this
-//              release install to that main commit once it verified it (updates.ts requestMain), as the bearer's account.
-//   POST /v1/accounts/<op>   (the board's key + {token}: a live module UI session's admin acts) account admin: list, sessions,
-//              revoke_session, invite, role, disable, enable, link, app_admins, app_admin_set, model_provider (Settings: the active provider, its state, picks and the others a switch could go to), model_picks (the owner's: {default?, checker?, advisor?} model ids for the active provider, checked against its list; answers model_provider's view, or 400 with why), save_secret (with `key`: one key of a JSON-map secret), secret_keys
-//              (the owner's), setup_status (a module's declared `setup:` secrets: module-secrets.ts) and setup_addresses (the saved values of its `address` fields, and, per secret of `secrets`, when the services its save restarts last read it); `names` and `owner_request` (the
-//              owner's chat words Aiden relays as his in-app request) and model_ready ({ready, model_state, provider?}: the chosen
-//              provider was signed in and its probe passed; apart from it "ready", "quota" or "auth"; provider: its label) with the key alone.
-//   POST /v1/apps/<op>       (the apps-platform module's own token) in-app requests and roles for agents: requests, reply,
-//              roles, role_set (apps-mcp checked the calling agent may, and names it).
-//   POST /v1/operator/<op>   (x-operator-key: kernel_operator_key) ops/setup.sh's owner setup link, first-run
-//              /setup link (setup_token), account resets and the live origins (admin_origin: the admin and board addresses
-//              this kernel was started with), each answering a one-time link or the origins. The key is read by the kernel and
-//              by root's ops/setup.sh on the host, and mounted into no container (compose.yaml), so no container, the board
-//              included, can mint a link: a board compromise isn't an account takeover.
+// The accounts' backplane routes: what modules ask of the one opener of the accounts file.
+//   /v1/auth/*      (board key) module UI sessions and MCP client bearers: exchange, session, sign_out, mcp, grants, revoke.
+//   /v1/owner/*     (board key + an MCP bearer or board session) decide cards, request a release update.
+//   /v1/accounts/*  (board key + a module UI session's admin) account admin, model and module-secret settings.
+//   /v1/apps/*      (the apps-platform module's token) in-app requests and roles for agents.
+//   /v1/operator/*  (kernel_operator_key) setup links, account resets, live origins. The key is mounted into no container,
+//                   so a board compromise can't mint a link and isn't an account takeover.
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { AccountError, type Accounts, type Role } from "./accounts.ts";
@@ -53,8 +38,7 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelRe
   async function json(req: IncomingMessage): Promise<Record<string, unknown>> {
     const chunks: Buffer[] = [];
     let n = 0;
-    // A saved secret can be an entry with every field at its declared ceiling, JSON-escaped (kernel/src/module-secrets.ts
-    // entryMax): the body is larger than every other call's.
+    // A saved secret entry can be at its fields' ceilings, JSON-escaped: larger than every other call's body.
     for await (const c of req) { n += c.length; if (n > MAX_BODY) throw fail(413, "too_large", "too large"); chunks.push(c); }
     let b: unknown;
     try { b = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); } catch { throw fail(400, "bad_request", "the body must be JSON"); }
@@ -114,7 +98,7 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelRe
       }
       if (group === "owner" && op === "decide") {
         if (!decide) throw fail(503, "unavailable", "deciding cards is off");
-        // The board's own Approve and Reject forward the admin's board session (as a settings save does); an MCP client its bearer.
+        // The board forwards the admin's board session; an MCP client its bearer.
         const session = b.board !== undefined ? await a.uiSession("board", need(b, "board", (v) => typeof v === "string" && v.length >= 16 && v.length <= 200)) : undefined;
         if (b.board !== undefined && !(session?.ready && session.account.role === "admin")) throw fail(401, "unauthorized", "that sign-in has ended: sign in again");
         const g = session ? { account: session.account } : await grant();
@@ -156,8 +140,7 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelRe
         throw fail(404, "not_found", "no such auth call");
       }
       if (group === "accounts") {
-        // Whether a model is connected (the board refuses model-backed work before any is created, and starts queued work once
-        // it is): read with the board's key alone, no session.
+        // Whether a model is connected: read with the board's key alone, no session.
         if (op === "model_ready") { const r = modelReady(); return send(res, 200, { ready: r.ready, model_state: r.model_state, ...(r.ready && r.provider ? { provider: r.provider } : {}) }); }
         if (op === "names") return send(res, 200, { accounts: (await a.list()).map(({ id, name, email, owner }) => ({ id, name, email, owner })) });
         // The owner's own chat words, relayed by Aiden (the board checked the comment is his), filed as his in-app request.
@@ -189,8 +172,7 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelRe
           }
           case "app_admins": return send(res, 200, { apps: a.apps.adminsByApp() });
           case "app_admin_set": return send(res, 200, await a.apps.assign(by.email, need(b, "app", APP), need(b, "email", EMAIL), need(b, "admin", (v) => typeof v === "boolean") ? "admin" : null));
-          // A module's declared secrets: any ready admin sees which are set; only the owner replaces one (a channel's token
-          // decides approvals). The kernel picks the file and the services.
+          // A module's declared secrets: any ready admin sees which are set; only the owner replaces one.
           case "save_secret": case "setup_status": case "setup_addresses": case "secret_keys": {
             if (!secrets) throw fail(503, "unavailable", "module secrets are off");
             const module = need(b, "module", MODULE);
@@ -199,14 +181,11 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelRe
             if (op === "secret_keys") return send(res, 200, { keys: secrets.keys(module, need(b, "secret", SECRET)) });
             if (!by.owner) throw fail(403, "forbidden", "only the owner");
             const name = need(b, "secret", SECRET);
-            // A whole-map paste is capped at 1000, 4000 with a key. A secret whose page declares its fields takes its own bound
-            // (kernel/src/module-secrets.ts): an entry at its fields' ceilings, JSON-escaped; a whole map, 64 KB, so a 4 KB SSH
-            // key fits where 1000 never could.
+            // Bounds: whole-map paste 1000 (4000 with a key); a secret whose page declares fields takes its own bound, so a 4 KB SSH key fits.
             const declared = secrets.fields(module, name);
             const cap = declared ? (b.key !== undefined ? entryMax(declared) : secrets.cap(module, name)) : b.key !== undefined ? 4000 : 1000;
             const value = need(b, "value", (v) => typeof v === "string" && v.length <= cap);
-            // One key of a JSON-map secret (a module page's secret_maps): `value` is that key's entry as JSON, or "" to clear it.
-            // The module's own check sees the entry alone, never the other keys.
+            // One key of a JSON-map secret: `value` is that key's entry as JSON, or "" to clear it. The module's check sees only that entry.
             if (b.key !== undefined) {
               let entry: Record<string, string> | null = null;
               if (value !== "") {
@@ -214,8 +193,7 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelRe
                 if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw fail(400, "bad_request", "an entry is a JSON object of texts");
               }
               let unchecked: unknown;
-              // A clear (entry null) is checked too, as { secret: { name }, key } with no value (module-validate.ts forwards the
-              // key beside the value): the module may refuse it.
+              // A clear (entry null) is validated too, with no value; the module may refuse it.
               const key = need(b, "key", (v) => typeof v === "string");
               await secrets.saveKey(module, name, key, entry, async (only, sent) => {
                 const checked = await validate?.(module, sent ? { secret: { name, value: JSON.stringify({ [only]: sent }) } } : { secret: { name }, key });

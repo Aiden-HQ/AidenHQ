@@ -16,7 +16,6 @@
 
 .mods-dialog p { margin: 0; line-height: 1.5; }
 .mods-dialog-actions { display: flex; align-items: center; gap: 8px; }
-.mods-adds { margin: 0; padding-left: 18px; font-size: var(--text-base); display: grid; gap: 2px; }
 
 /* ------------------------------------------------------------ a module's page */
 /* The page header (ui/PageHeader): a module's face is a rounded square, and its description may wrap. */

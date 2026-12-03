@@ -4,6 +4,7 @@
 import { open, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { activityFromSession, type SessionActivity } from "./codex-activity.js";
+import { kernelCall } from "./kernel-client.js";
 
 export interface SessionSources {
   /** Host `data/paperclip/instances/default/companies`, mounted read-only (never Paperclip's db or secrets). */
@@ -62,7 +63,7 @@ async function tailLines(file: string): Promise<string[]> {
 }
 
 async function fromLauncher(l: NonNullable<SessionSources["launcher"]>, agentId: string): Promise<string[]> {
-  const r = await fetch(`${l.url}/progress`, { method: "POST", headers: { authorization: `Bearer ${l.token}`, "content-type": "application/json" }, body: JSON.stringify({ agentId }), signal: AbortSignal.timeout(4000) });
+  const r = await kernelCall(l, "/progress", { body: { agentId }, ms: 4000 });
   const j = (await r.json()) as { lines?: string[] };
   return r.ok && Array.isArray(j.lines) ? j.lines : [];
 }

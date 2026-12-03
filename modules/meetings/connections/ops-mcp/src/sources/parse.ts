@@ -1,5 +1,5 @@
 import { basename, extname } from "node:path";
-import { zonedToEpoch } from "../util/time.js";
+import { localParts, zonedToEpoch } from "../util/time.js";
 
 export interface FilenameHints {
   title?: string;
@@ -58,10 +58,10 @@ export function transcriptToText(raw: string, ext: string): string {
  *   "OMS <> Nimbus Integration (2026-10-04 14:00 GMT+02:00) - Transcript"
  *   "OMS <> Nimbus Integration - 2026/10/04 14:00 CEST - Notes by Gemini"
  */
-/** UTC offsets (minutes) for timezone abbreviations Google uses in Meet/Gemini titles. */
+/** UTC offsets (minutes) for unambiguous timezone abbreviations in Meet/Gemini titles; IST and CST mean different zones, so they read in the calendar's zone. */
 const TZ_ABBREVIATIONS: Record<string, number> = {
-  UTC: 0, GMT: 0, WET: 0, WEST: 60, BST: 60, IST: 330, CET: 60, CEST: 120, EET: 120, EEST: 180, MSK: 180,
-  EST: -300, EDT: -240, CST: -360, CDT: -300, MST: -420, MDT: -360, PST: -480, PDT: -420, AKST: -540, AKDT: -480, HST: -600,
+  UTC: 0, GMT: 0, WET: 0, WEST: 60, BST: 60, CET: 60, CEST: 120, EET: 120, EEST: 180, MSK: 180,
+  EST: -300, EDT: -240, CDT: -300, MST: -420, MDT: -360, PST: -480, PDT: -420, AKST: -540, AKDT: -480, HST: -600,
   SGT: 480, HKT: 480, JST: 540, KST: 540, AEST: 600, AEDT: 660, NZST: 720, NZDT: 780,
 };
 
@@ -82,5 +82,5 @@ export function parseMeetDocTitle(title: string, tz: string): FilenameHints {
   } else {
     startMs = zonedToEpoch({ year: y, month: mo, day: d, hour: h, minute: mi, second: 0 }, tz);
   }
-  return { title: m.groups.title!.trim() || undefined, date, startMs };
+  return { title: m.groups.title!.trim() || undefined, date: localParts(startMs, tz).date, startMs };
 }

@@ -1,16 +1,9 @@
-// The owner's typed settings changes (docs/design/settings-changes.md). The owner files one from a board page: the board
-// checks it, files it as the owner's own task (label settings-change, held by the owner) and hands the typed change to the kernel
-// (POST /v1/settings/change, the board's key). Here it is checked again (the gate: known kinds, schema-checked values, what
-// it names exists, no free-form YAML), written as exactly the files its kind allows (instance.yaml through the yaml Document
-// API, so comments stay; handbook texts verbatim) by the instance repo's code host (apply.ts hostApply: codehost-local for a
-// `local/…` instance, codehost-github otherwise), and filed as a kernel.apply on the task. A change saved in the owner's
-// signed-in board session, or through his MCP client's own sign-in (the board forwards the credential; the kernel checks it
-// here), is his own approval: the record is decided as his account at filing (via "save") and its outcome notice closes the
-// task (writes.ts outcomeOf). Any other filing (an agent's asAgent) is tiered on its merits by the kernel's planner like any
-// instance change. No model writes the commit.
-// An agent's change to itself (self_change: its handbook, a library skill, its skill list, its library routines, the owner's
-// profile for fleet-admin) takes the same path: checked against the instance tree at the main it fetched, compiled there before
-// and after (a compile error is the refusal), written on that base and filed as the one kernel.apply with the agent as requester.
+// The owner's typed settings changes. The board checks a change and hands it to the kernel (POST /v1/settings/change, the board's key);
+// here it is checked again (the gate: known kinds, schema-checked values, what it names exists, no free-form YAML), written as exactly
+// the files its kind allows (instance.yaml through the yaml Document API, so comments stay) by the instance repo's code host, and filed as a kernel.apply.
+// A change saved in the owner's signed-in board session or through his MCP client's sign-in is his own approval (decided as his account at filing);
+// any other filing (an agent's asAgent) is tiered on its merits by the planner. No model writes the commit.
+// An agent's change to itself (self_change) takes the same path, checked and compiled at the main it fetched, filed with the agent as requester.
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -44,7 +37,6 @@ const isCredential = (c: unknown): c is Credential => {
 export class Refused extends Error { status = 422; }
 /** The plan an install was saved from moved (its digest or tuple): the dialog shows the new one. */
 export class Moved extends Error { status = 409; }
-/** The label the board files a settings task with (services/board/src/board.ts SETTINGS_LABEL). */
 const SETTINGS_LABEL = "settings-change";
 const refuse = (msg: string): never => {
   throw new Refused(msg);
@@ -57,12 +49,9 @@ type Sources = {
   compiled: Dict;
   catalog: Dict[];
   self?: { key: string; roles: string[] };
-  /** The module other than library that ships a skill named `name` in the instance tree (a disabled module counts). */
   skillModule?: (name: string) => string | undefined;
 };
-/** The kinds an agent files about itself (self_change). */
 export const SELF_KINDS = ["rules", "skill", "skills", "routine_def", "profile"];
-/** The agents' own local module: their skills and routines. */
 const LIBRARY = "modules/library/module.yaml";
 const LIBRARY_TEXT = "name: library\ndescription: The agents' own skills and routines.\n";
 const PROFILE_MAX = 20_000;
@@ -78,22 +67,14 @@ const plain = (s: unknown) => typeof s === "string" && !/[\x00-\x1f\x7f$]/.test(
 const isMap = (v: unknown): v is Dict => !!v && typeof v === "object" && !Array.isArray(v);
 /** An own key of a map (never `constructor` or another prototype key). */
 const has = (o: unknown, k: string) => isMap(o) && Object.hasOwn(o, k);
-/**
- * A decision line normalised for comparison: lowercased, the leading "- " and trailing `(date, ticket)` tag dropped,
- * whitespace collapsed and punctuation trimmed from each word's edges (punctuation inside a word, as in an address, stays).
- */
+/** A decision line normalised for comparison: lowercased, the leading "- " and trailing `(date, ticket)` tag dropped, whitespace collapsed, word-edge punctuation trimmed. */
 const normalise = (line: string) => line.trim().replace(/^-\s+/, "").replace(/\(\s*\d{4}-\d{1,2}-\d{1,2}\s*,\s*[A-Za-z][A-Za-z0-9]*-\d+\s*\)\s*$/, "").toLowerCase().split(/\s+/)
   .map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean).join(" ");
-/** The existing "Owner decisions" line equal to this decision once normalised, if any. */
 const duplicateOf = (decision: string, lines: string[], head: number, end: number) => {
   const key = normalise(decision);
   return lines.find((l, i) => i > head && i < end && /^-\s/.test(l.trim()) && normalise(l) === key);
 };
-/**
- * The profile with one standing decision under its "Owner decisions" heading (made when missing): `replaces` names the line
- * it supersedes, replaced in place (with or without its "- "), else the decision is added at the end of that section, unless
- * that same decision is already there (then it is refused, naming the line, rather than recorded twice).
- */
+/** The profile with one standing decision under its "Owner decisions" heading (made when missing): `replaces` names the line it supersedes, else it is added at the end; an already-present decision is refused, naming the line. */
 export function withDecision(profile: string, decision: string, replaces?: string): string {
   const lines = profile.replace(/\n+$/, "").split("\n");
   const entry = `- ${decision.trim().replace(/^-\s+/, "")}`;
@@ -118,20 +99,14 @@ export function withDecision(profile: string, decision: string, replaces?: strin
   if (head < 0) { if (lines.length && lines.at(-1)!.trim()) lines.push(""); lines.push("## Owner decisions"); head = lines.length - 1; }
   let end = sectionEnd();
   while (end > head + 1 && !lines[end - 1]!.trim()) end--;
-  // An empty section gets a blank line under its heading first.
   lines.splice(end, 0, ...(end === head + 1 ? ["", entry] : [entry]));
   return done();
 }
 const only = (ch: Dict, keys: string[]) => Object.keys(ch).every((k) => keys.includes(k)) || refuse(`${ch.kind}: unknown fields (${Object.keys(ch).filter((k) => !keys.includes(k)).join(", ")})`);
-/** Handbook texts: Markdown, no NUL or other control characters but tab and newlines. */
 const text = (t: unknown, max: number) => (typeof t === "string" && t.length <= max && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(t)) || refuse(`text must be at most ${max.toLocaleString("en-US")} characters, without control characters`);
 const HANDBOOK_MAX = 120_000;
 /** A structured setting's value: at most 8 levels (code_review: the object, repos, a repo, by_tier, a tier, on_open, a reviewer, its fields) and 2000 values, keys of letters, digits, _ . - / or *, plain strings (no $). */
-/**
- * A plain setting value against its declaration: plain values, allowed values, a URL's host, a number's declared range (the
- * rule compile applies: a declared number sent as text is refused, never skipped) and `pattern` (anchored; empty clears a single
- * value, a list's entries each checked). One check for a board save and a Library install's settings.
- */
+/** A plain setting value against its declaration, by the rule compile applies (a declared number sent as text is refused, never skipped). One check for a board save and a Library install's settings. */
 function checkSettingValue(key: string, value: unknown, def: Dict | undefined): void {
   const each = [value].flat();
   if ((Array.isArray(value) && value.length > 50) || each.some((v) => !["string", "number", "boolean"].includes(typeof v) || (typeof v === "string" && (v.length > 500 || !plain(v))))) refuse(`${key}: plain values only`);
@@ -159,14 +134,10 @@ function boundedValue(key: string, v: unknown): void {
 }
 const RULES_MAX = 20_000;
 
-/**
- * One typed change, checked against the compiled config (config/paperclip.yaml: agents, routines, mcp_servers, settings) and
- * the module catalog (config/modules.json): the shape, the values, and that what it names exists. Throws Refused.
- */
+/** One typed change, checked against the compiled config and the module catalog: the shape, the values, and that what it names exists. Throws Refused. */
 export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }: Sources): void {
   if (!isMap(ch) || typeof ch.kind !== "string") refuse("a change is { kind, ... }");
   const c = ch as Change;
-  // A self kind names only its filer; the board files none but `rules`.
   const me = (key: unknown) => self && key !== self.key && refuse(`${self.key} changes only itself`);
   // A self kind names its filer: a missing or empty `agent` is a bad field, not a cross-agent change.
   const ownAgent = () => (typeof c.agent !== "string" || !c.agent.trim()) && refuse(`${c.kind}: \`agent\` is your own key`);
@@ -199,7 +170,6 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       if (!def && !has(compiled?.settings, c.key)) refuse(`there is no setting ${c.key}`);
       // A setting its module declares `type: object` (settings.code_review) takes a whole map, bounded here; its module checks the shape.
       if (def?.type === "object") return void (isMap(c.value) || refuse(`${c.key} is a map`), boundedValue(c.key, c.value));
-      // A setting its module declares `entry:` (maintainer_repos) is a list of names or maps carrying that field: bounded like a map's value.
       if (def?.entry) {
         const name = (v: unknown) => (isMap(v) ? v[def.entry] : v);
         const list = Array.isArray(c.value) ? c.value : refuse(`${c.key} is a list of entries`);
@@ -215,7 +185,6 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       const ok = Object.hasOwn(okFor, c.field) ? okFor[c.field] : undefined;
       if (!ok) refuse(`${c.field} isn't an agent field the board may change`);
       if (c.field === "heartbeat" && (a.team || a.member_of)) refuse(`${c.agent} is on a team: a team's agents have no heartbeat of their own`);
-      // A rename (overrides.agents.<key>.name) is the owner's alone, of a teammate, by the one name rule compile checks too.
       if (c.field === "name") {
         if (self) refuse("an agent never renames a teammate: the owner does");
         if (!a.teammate || a.team || a.member_of) refuse(`${c.agent} isn't a teammate: only a teammate is renamed`);
@@ -227,14 +196,11 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
     }
     case "module": {
       only(c, ["kind", "name", "on", "sha", "source", "inputs"]);
-      // The source each of its services builds from: only the Library's plan writes it, from the module's tree (libraryPlan).
       if (c.inputs !== undefined && !(c.sha !== undefined && isMap(c.inputs) && Object.values(c.inputs).every((v) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v)))) refuse("inputs are a pinned third-party module's saved build inputs");
       if (c.name === "kernel" || typeof c.on !== "boolean") refuse("a module is turned on or off");
-      // An install from the Library: a third-party module on, pinned at the commit its plan read (the per-module pin).
       if (c.sha !== undefined && !(c.on && String(c.name).includes("@") && SHA.test(String(c.sha)))) refuse("sha pins a third-party module (name@marketplace) as it is turned on");
       const m = qualified(c.name, c.on);
       if (Boolean(m.chosen) === c.on) refuse(`${c.name} is already ${c.on ? "on" : "off"}`);
-      // With the pin, the folder it is installed from, exactly as the catalog lists it now (so installed code stays put).
       if (c.source !== undefined) {
         const at = isMap(m.at) ? m.at : {};
         if (c.sha === undefined || !isMap(c.source) || Object.keys(c.source).sort().join() !== "path,url" || c.source.url !== at.url || c.source.path !== (at.path ?? "")) refuse(`source is where the catalog lists ${c.name}, with its sha`);
@@ -245,7 +211,6 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       only(c, ["kind", "routine", "field", "value"]);
       if (!KEY.test(String(c.routine).replace(/-/g, "_")) || !has(compiled?.routines, c.routine)) refuse(`there is no routine ${c.routine}`);
       const v = c.value;
-      // `{ schedule, timezone?, label? }`: the schedule is plain English or a cron line (kernel/sdk/src/schedule.ts); a refusal names why.
       const schedule = (s: unknown) => isMap(s) && Object.keys(s).every((k) => ["schedule", "timezone", "label"].includes(k)) && typeof s.schedule === "string" && s.schedule.length <= 200 && !isRefusal(parseSchedule(s.schedule)) && (s.timezone == null || (typeof s.timezone === "string" && /^[A-Za-z_]+(\/[A-Za-z0-9_+\-]+){0,2}$|^UTC$/.test(s.timezone))) && (s.label == null || (plain(s.label) && s.label.length <= 60));
       const okFor = ({ schedules: () => Array.isArray(v) && v.length <= 10 && v.every(schedule), model: () => v === null || (typeof v === "string" && MODEL.test(v)) } as Record<string, () => boolean>);
       const ok = Object.hasOwn(okFor, c.field) ? okFor[c.field] : undefined;
@@ -267,10 +232,7 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       agentsOwn();
       only(c, ["kind", "name", "text"]);
       if (!NAME.test(String(c.name))) refuse(`${c.name} isn't a skill name (a-z, 0-9 and -)`);
-      // This writes the library's skills only (modules/library/skills/<name>/SKILL.md). A name a module other than library
-      // ships would be a second, unused skill: an agent's /codex-home/skills/<name>/ is copied from each skill's own module
-      // folder (sandbox.ts copySkills), so the library write never reaches it. The compiled catalog covers the enabled modules
-      // of any marketplace; skillModule reads the product's and the instance's module trees, so a disabled module refuses too.
+      // Library skills only: a name another module ships would be a second, unused skill, since an agent's skills are copied from each skill's own module folder.
       const name = String(c.name);
       const owners = Object.keys(compiled?.skills ?? {}).map((id) => id.split(".")).filter(([m, n]) => m !== "library" && n === name).map(([m]) => m!);
       const module = owners.sort()[0] ?? skillModule?.(name);
@@ -303,8 +265,7 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       agentsOwn();
       only(c, ["kind", "text", "decision", "replaces"]);
       if (!self!.roles.includes("kernel.fleet-admin")) refuse("only kernel.fleet-admin (Aiden) changes the owner profile: ask Aiden");
-      // The whole profile, or one standing decision written into the profile as it is at the base (so a decision recorded
-      // meanwhile is never overwritten by a stale copy).
+      // The whole profile, or one decision written into the profile as it is at the base, so a decision recorded meanwhile is never overwritten.
       if ((c.text === undefined) === (c.decision === undefined)) refuse("profile: the whole `text`, or one `decision` (with `replaces`, the line it supersedes)");
       if (c.text !== undefined) {
         text(c.text, PROFILE_MAX);
@@ -356,31 +317,23 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
   }
 }
 
-/** A git blob id of a text (what `git hash-object` gives): the module handbook a fork was copied from. */
 export const blobSha = (t: string) => createHash("sha1").update(`blob ${Buffer.byteLength(t)}\0`).update(t).digest("hex");
 
-/**
- * An edited instance.yaml as text: no re-folding of long lines, and a line that differs from one in the file only by its flow
- * spacing ({ a } or {a}) is written as the file had it, so the diff is only the lines the change makes.
- */
+/** An edited instance.yaml as text: no re-folding of long lines, and flow spacing ({ a } or {a}) kept as the file had it, so the diff is only the changed lines. */
 export function yamlText(doc: YAML.Document, docText: string): string {
   const flat = (l: string) => l.replace(/([[{]) +/g, "$1").replace(/ +([\]}])/g, "$1");
   const had = new Map(docText.split("\n").map((l) => [flat(l), l]));
   return doc.toString({ lineWidth: 0 }).split("\n").map((l) => had.get(flat(l)) ?? l).join("\n");
 }
 
-/** A local agent's module (its handbook is modules/<module>/agents/<key>/AGENTS.md), or undefined for a module agent. */
 type LocalOf = (key: string) => string | undefined;
-/** An agent on a team: the team's name and whether it is the record (else a member). */
 type TeamOf = (key: string) => { team: string; record: boolean } | undefined;
-/** Kind → the instance repo files it may write (and nothing else). */
 const PATHS: Record<string, (ch: Change, localOf: LocalOf) => string[]> = {
   setting: () => ["instance.yaml"],
   agent: () => ["instance.yaml"],
   module: () => ["instance.yaml"],
   routine: () => ["instance.yaml"],
   pin: () => ["instance.yaml"],
-  // Only the Library's own plan writes it (libraryPlan); checkTyped has no case for it, so no typed change files it.
   inputs: () => ["instance.yaml"],
   marketplace: () => ["instance.yaml"],
   grants: () => ["instance.yaml"],
@@ -397,18 +350,11 @@ export const allowedPaths = (changes: Change[], localOf: LocalOf) => [...new Set
 const entryId = (item: unknown) => String(YAML.isMap(item) ? item.get("id") : YAML.isScalar(item) ? item.value : item);
 const entryName = (item: unknown) => entryId(item).split("@")[0];
 
-/**
- * The files these changes write, from the files as they are (`read(path)`: text, or undefined when absent): path → new text,
- * or null to delete. instance.yaml is edited through the yaml Document API, so its comments and layout stay; emptied maps
- * and lists are dropped, so a change and its undo leave it as it was. `localOf(key)`: a local agent's module;
- * `moduleHandbook(key)`: the module's handbook text the host runs (a new fork records its blob); `bundle`: the default
- * module set (modules/marketplace.json), whose members a turn-off also lists in `modules_removed` so an upgrade never
- * adds them back.
- */
+/** The files these changes write, from the files as they are (`read(path)`): path → new text, or null to delete. instance.yaml is edited through the yaml Document API, so its comments stay; emptied maps and lists are dropped, so a change and its undo leave it as it was.
+ * `bundle`: the default module set, whose members a turn-off also lists in `modules_removed` so an upgrade never adds them back. */
 export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHandbook, bundle }: { read: (p: string) => string | undefined; localOf: LocalOf; teamOf: TeamOf; moduleHandbook: (key: string) => string | undefined; bundle: string[] }): Map<string, string | null> {
   const out = new Map<string, string | null>();
   const current = (p: string) => (out.has(p) ? (out.get(p) ?? undefined) : read(p));
-  // instance.yaml is read only when a change writes it (an agent's own handbook, skill or routine doesn't).
   const docText = changes.some((ch) => PATHS[ch.kind]?.(ch, localOf).includes("instance.yaml")) ? (current("instance.yaml") ?? refuse("the instance repo has no instance.yaml")) : "{}\n";
   const doc = YAML.parseDocument(docText);
   if (doc.errors.length) refuse(`instance.yaml doesn't parse (${doc.errors[0]!.message.split("\n")[0]})`);
@@ -429,9 +375,7 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
     return YAML.isSeq(n) ? n : refuse(`instance.yaml ${key}: must be a list`);
   };
   const dropEmpty = (key: string) => { const n = doc.get(key, true); if (YAML.isSeq(n) && !n.items.length) doc.delete(key); };
-  // Where an agent's own fields live: a team record's agent-level settings are its team's `defaults` (every member takes
-  // them), a member's are its entry under the team, and any other agent's are its override (compile refuses overrides
-  // on a team record).
+  // A team record's agent-level settings are its team's `defaults`, a member's its entry under the team, any other agent's its override (compile refuses overrides on a team record).
   const fieldsOf = (key: string) => {
     const t = teamOf(key);
     return t ? (t.record ? ["teams", t.team, "defaults"] : ["teams", t.team, "members", key]) : ["overrides", "agents", key];
@@ -446,7 +390,6 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         set([...fieldsOf(ch.agent), ch.field], ch.value);
         break;
       case "routine":
-        // A model of null puts the routine back on its agent's model (the override goes).
         if (ch.value === null) drop(["overrides", "routines", ch.routine, ch.field]);
         else set(["overrides", "routines", ch.routine, ch.field], ch.value);
         break;
@@ -455,7 +398,6 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         else set(["overrides", "agents", ch.agent, "connections", ch.connection], ch.tools);
         break;
       case "module": {
-        // `name@marketplace` is written as given; an entry is matched by its bare name (one module per name).
         const bare = ch.name.split("@")[0]!;
         const s = seq("modules");
         const i = s.items.findIndex((x) => entryName(x) === bare);
@@ -471,8 +413,6 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         break;
       }
       case "inputs": {
-        // The Library's update of an installed marketplace module that builds services: its tuple (the listing's now) and the
-        // source each service builds from.
         const s = seq("modules");
         const i = s.items.findIndex((x) => entryName(x) === ch.name.split("@")[0]);
         if (i < 0) refuse(`${ch.name} isn't listed in instance.yaml modules:`);
@@ -486,7 +426,6 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         if (i < 0) refuse(`${ch.name} isn't listed in instance.yaml modules: (turn it on first)`);
         if (YAML.isMap(s.items[i]) && (s.items[i] as YAML.YAMLMap).get("fork") != null) refuse(`${ch.name} runs a fork: drop the fork before pinning it`);
         const id = entryId(s.items[i]);
-        // A pin keeps the source its install saved (sources.ts pinsOf); following the marketplace again drops both.
         const source = YAML.isMap(s.items[i]) ? (s.items[i] as YAML.YAMLMap).toJSON().source : undefined;
         s.items[i] = doc.createNode(ch.sha ? { id, sha: ch.sha, ...(source ? { source } : {}) } : id);
         yamlTouched = true;
@@ -514,7 +453,6 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         break;
       }
       case "handbook": {
-        // A fork keeps the blob it was first copied from; a new one records the module's handbook as the host runs it.
         if (forkOf(ch.agent) == null) {
           const t = moduleHandbook(ch.agent) ?? refuse(`can't read ${ch.agent}'s module handbook to fork it`);
           set(["overrides", "agents", ch.agent, "handbook_fork"], blobSha(t));
@@ -525,13 +463,11 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
       case "skill": {
         const path = `modules/library/skills/${ch.name}/SKILL.md`;
         const next = ch.text.endsWith("\n") ? ch.text : `${ch.text}\n`;
-        // The same text as the file already holds writes nothing (so the change is refused as changing nothing).
         if (current(path) !== next) out.set(path, next);
         if (current(LIBRARY) === undefined) out.set(LIBRARY, LIBRARY_TEXT);
         break;
       }
       case "skills": {
-        // The one override shape (overrides.agents.<k>.skills): an add takes the id off remove, and a remove takes it off add.
         const at = ["overrides", "agents", ch.agent, "skills"];
         const was = (doc.getIn(at) as YAML.YAMLMap | undefined)?.toJSON?.() ?? {};
         const [add, remove] = [new Set<string>(ch.add ?? []), new Set<string>(ch.remove ?? [])];
@@ -572,27 +508,19 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
     if (YAML.isMap(o) && !o.items.length) doc.delete("overrides");
     out.set("instance.yaml", yamlText(doc, docText));
   }
-  // Only real changes: a file written as it already is, or deleted when absent, is no change.
   for (const [p, t] of out) if (t === (read(p) ?? null)) out.delete(p);
   return out;
 }
 
 export type SettingsDeps = {
-  /** The product checkout (module handbooks, the default bundle) and the compiled config dir (paperclip.yaml, modules.json). */
   product: string; configDir: string;
-  /** The instance repo (owner/name or local/name) and its files on main: { base: main's commit, read(path) }. */
   instanceRepo: () => string | undefined;
   main: (paths: string[]) => Promise<{ base: string; texts: Map<string, string> }>;
-  /** The instance's config files at commit `base`, written into the empty folder `to` (checkoutTree). */
   tree: (base: string, to: string) => Promise<void>;
-  /** The control plane's task, as the owner reads it, and the owner's Paperclip user (the board's key, which files the task). */
   task: (id: string) => Promise<Dict | undefined>;
   owner: () => Promise<string>;
-  /** Whether a settings change was already filed on this task (a kernel.apply with requester SETTINGS). */
   filed: (task: string) => boolean;
-  /** The code host's write (apply.ts hostApply): the commit, on `branch`. */
   write: (w: Write) => Promise<{ sha: string }>;
-  /** Files the kernel.apply on the task (writes.fileKernel with SETTINGS, or the agent that asked); `owner`: decided as that account at filing. */
   file: (args: { repo: string; branch: string; sha: string }, task: string, requester?: Requester, owner?: { account: string; via: string }) => Promise<{ id: string; tier: number; state: string }>;
   /** The ready admin account (every admin is an owner) behind a credential, or undefined: an ended, revoked, unknown or non-admin one. */
   credentialAccount: (c: Credential) => Promise<string | undefined>;
@@ -606,12 +534,8 @@ export type SettingsDeps = {
 /** An instance tree compiled as this host compiles it (the staged compiler's own inputs, scripts/compiler/inputs.ts), without the marketplace browse listing: validating a change needs none of its remote reads. */
 export const compileTree = (product: string, dir: string) => compile(product, dir, loadInputs(product));
 
-/**
- * POST /v1/settings/change: the owner's typed change on their settings task, written and filed as one kernel.apply. `asAgent`
- * (POST /v1/settings/agent): an agent's typed change on its own task. Through `self_change` (the signed tool), one of the self
- * kinds about the agent itself; through any other tool, a `setting` whose module lets one of the agent's roles write it
- * (module.yaml settings.<key>.writers). Either is filed with the agent as requester and tiered like any instance change.
- */
+/** POST /v1/settings/change: the owner's typed change on their settings task, written and filed as one kernel.apply. `asAgent` (POST /v1/settings/agent): an agent's typed change on its own task, filed with the agent as requester and tiered like any instance change:
+ * through `self_change`, a self kind about the agent itself; through any other tool, a `setting` whose module lets one of the agent's roles write it (settings.<key>.writers). */
 export function createSettingsChanges(d: SettingsDeps) {
   const sources = (): Sources => ({ compiled: YAML.parse(readFileSync(join(d.configDir, "paperclip.yaml"), "utf8")) ?? {}, catalog: JSON.parse(readFileSync(join(d.configDir, "modules.json"), "utf8")) });
   const count = (changes: unknown) => ((Array.isArray(changes) && changes.length && changes.length <= 10) || refuse("changes: one to ten typed changes"));
@@ -621,11 +545,7 @@ export function createSettingsChanges(d: SettingsDeps) {
     const a = has(compiled.agents, key) ? compiled.agents[key] : undefined;
     return a?.team ? { team: a.team.name, record: true } : a?.member_of ? { team: compiled.agents[a.member_of]?.team?.name, record: false } : undefined;
   };
-  /**
-   * The owner's own open settings task (the board filed it a moment ago with the owner's key, held by no agent) and the account
-   * behind his sign-in (board session or MCP client), checked here: that account decides the record. A credential that doesn't
-   * check out is refused, never quietly put to the reviewer instead.
-   */
+  /** The owner's open settings task and the account behind his sign-in (board session or MCP client), checked here: that account decides the record. A credential that doesn't check out is refused, never quietly put to the reviewer. */
   async function ownerTask(taskId: unknown, credential?: unknown): Promise<{ issue: Dict; account?: string }> {
     if (typeof taskId !== "string" || !/^[0-9a-f-]{36}$/.test(taskId)) refuse("task is the settings task's id");
     const account = credential === undefined ? undefined : (isCredential(credential) && (await d.credentialAccount(credential))) || refuse("that sign-in has ended: sign in again");
@@ -657,12 +577,7 @@ export function createSettingsChanges(d: SettingsDeps) {
     const issue = (await d.task(taskId)) ?? refuse("no such task");
     return write(taskId, issue, changes as unknown[], src, requester);
   }
-  /**
-   * An agent's change to itself, validated at the instance main it fetched (`base`), never on the live config: the instance's
-   * config files at base go into a scratch folder, compile there (paths, ownership and roles come from that compile), the
-   * changes are written into it and it compiles again; any refusal or compile error comes before a branch is written. The
-   * commit is written on that same base, so a main that moved since is the code host's "file again".
-   */
+  /** An agent's change to itself, validated at the instance main it fetched (`base`), never the live config: compiled in a scratch folder before and after the changes; any refusal comes before a branch is written. The commit is on that same base, so a main that moved since is the code host's "file again". */
   async function self(requester: Requester, taskId: string, changes: unknown[], why: unknown) {
     const key = requester.key || refuse("the job's agent has no key");
     for (const ch of changes) if (!isMap(ch) || !SELF_KINDS.includes(String(ch.kind))) refuse(`self_change takes ${SELF_KINDS.join(", ")} changes`);
@@ -701,8 +616,7 @@ export function createSettingsChanges(d: SettingsDeps) {
     // One module per name across the batch: two listings of one bare name would both pass the check above, and only the first is written.
     const turnedOn = (changes as Dict[]).filter((c) => c.kind === "module" && c.on === true).map((c) => String(c.name).split("@")[0]!);
     if (new Set(turnedOn).size < turnedOn.length) refuse("a change turns on two modules with the same name: one module per name");
-    // Turning off the active model provider's module would leave every model call without an adapter (503 no_provider). The
-    // same rule is read again at the apply (apply.ts: providerRemovalRefusal), since the owner may switch providers before it lands.
+    // Turning off the active model provider's module would leave every model call without an adapter; re-read at the apply (providerRemovalRefusal), since the owner may switch before it lands.
     const active = d.provider?.();
     const activeModule = d.providerModule?.(active ?? "");
     if (activeModule && (changes as Dict[]).some((c) => c.kind === "module" && c.on === false && String(c.name).split("@")[0] === activeModule))
@@ -721,7 +635,6 @@ export function createSettingsChanges(d: SettingsDeps) {
     if (!files.size) refuse("it changes nothing: the instance is already like this");
     return commit(repo, base, taskId, issue, typed, files, requester, owner);
   }
-  /** The commit on `base` (the code host's write) and its one kernel.apply on the task. */
   async function commit(repo: string, base: string, taskId: string, issue: Dict, typed: Change[], files: Map<string, string | null>, requester?: Requester, owner?: { account: string; via: string }, why?: string) {
     const ident = String(issue.identifier ?? taskId).toLowerCase();
     // An agent may change settings more than once on its task: each change its own branch.
@@ -732,15 +645,8 @@ export function createSettingsChanges(d: SettingsDeps) {
     d.log?.("settings change filed", { task: issue.identifier, kinds: typed.map((c) => c.kind), record: r.id, tier: r.tier, ...(requester ? { agent: requester.key } : {}) });
     return { record: r.id, tier: r.tier, state: r.state, sha };
   }
-  /**
-   * The Library's install plan of a catalog entry (`name`, or `name@marketplace`): the instance at main with the install written
-   * in (the module on, a third-party one pinned at the commit the catalog lists), compiled as this host compiles it, and what it
-   * hands out (library-plan.ts), bound by a digest. `settings`: values for its settings with no default, asked in the dialog.
-   * A marketplace module whose services build from its source: the plan names the exact source each one builds from (its
-   * build folder's content hash at that commit), which the install saves; any build of exactly that source runs, so a new
-   * builder or a new host rebuilds it with no save. An installed one is planned again (an update) at the commit its
-   * marketplace lists now.
-   */
+  /** The Library's install plan of a catalog entry: the instance at main with the install written in, compiled as this host compiles it, and what it hands out, bound by a digest. `settings`: values for its settings with no default.
+   * A marketplace module whose services build from its source: the plan names the exact source each builds from (its build folder's content hash at that commit), so a new builder or host rebuilds it with no save. */
   async function libraryPlan(entry: unknown, settings: unknown = {}) {
     if (!NAME_Q.test(String(entry))) refuse("entry is name or name@marketplace");
     const [name, mkt = "aidenhq"] = String(entry).split("@") as [string, string?];
@@ -758,10 +664,8 @@ export function createSettingsChanges(d: SettingsDeps) {
       // Settings are one namespace (instance.yaml settings:): a key the kernel or another module declares is never the entry's to set.
       const owner = src.catalog.find((m) => m !== row && has(m.settings, k));
       if (owner) refuse(`${entry} can't set ${k}: it is ${owner.name}'s setting`);
-      // Checked against the entry's own declaration as a board save is (a listing's carries its shape: sources.ts), before filing.
       checkSettingValue(k, v, row.settings[k]);
     }
-    // Its settings with no default, asked in the dialog; a required one the instance doesn't set yet must be given first.
     const needed = resave ? [] : Object.entries<Dict>(row.settings ?? {}).filter(([k, x]) => !has(x, "default") && !/token|secret|password/i.test(k) && !src.catalog.some((m) => m !== row && has(m.settings, k))).map(([key, x]) => ({ key, title: String(x.title ?? key), help: String(x.doc ?? ""), required: x.required === true, type: x.type === "array" ? ("list" as const) : hasBounds(numberBounds(x)) ? ("number" as const) : ("text" as const) }));
     // A third-party install saves the tuple it installs (source and sha), so a later index change never moves or breaks it.
     const changes: Change[] = resave ? [] : [{ kind: "module", name: String(entry), on: true, ...(listed && isMap(row.at) ? { sha: listed, source: { url: String(row.at.url), path: String(row.at.path ?? "") } } : {}) }];
@@ -772,7 +676,6 @@ export function createSettingsChanges(d: SettingsDeps) {
       await d.tree(base, dir);
       const read = (p: string) => (existsSync(join(dir, p)) ? readFileSync(join(dir, p), "utf8") : undefined);
       const instance: Dict = YAML.parse(read("instance.yaml") ?? "{}") ?? {};
-      // A setting instance.yaml already gives a value counts as given: the dialog asks only for the rest.
       const set = instance.settings ?? {};
       const blank = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
       const settingsNeeded = needed.filter((x) => blank(set[x.key]));
@@ -782,11 +685,8 @@ export function createSettingsChanges(d: SettingsDeps) {
       const remoteOf = (inst: Dict) => remote(inst).find((r) => r.name === name && r.marketplace === mkt);
       const listOf = (inst: Dict) => (Array.isArray(inst.modules) ? (inst.modules as unknown[]) : []);
       const nameOf = (m: unknown) => String(isMap(m) ? m.id : m).split("@")[0];
-      // What it runs: an install's pinned tuple, or (an update) the tuple its marketplace lists now, as a fresh install reads it.
       const current = resave ? remoteOf(instance) ?? refuse(`${entry} can't be read`) : undefined;
       const target = official ? undefined : remoteOf({ ...instance, modules: [...listOf(instance).filter((m) => nameOf(m) !== name), resave ? String(entry) : { id: String(entry), sha: listed, source: changes[0]!.source }] }) ?? refuse(resave ? `${entry} isn't listed by ${mkt} any more: it keeps running what you saved` : `${entry} can't be read`);
-      // The source each service builds from, every one it declares (one a setting turns on later too): its build folder's
-      // content hash at that commit. Any build of exactly that source runs; the save binds it.
       const inputs: Record<string, string> = Object.fromEntries(Object.entries<Dict>((target?.def as Dict | undefined)?.services?.run ?? {}).filter(([, x]) => typeof x?.build === "string" && !String(x.build).includes("$")).map(([svc, x]) => [svc, remoteBuild(name, svc, x.build, target!.root, target!.at, BUILDER_IMAGE).hash]));
       const pinned = listOf(instance).find((m) => nameOf(m) === name) as Dict | undefined;
       if (resave && isMap(pinned) && pinned.sha === target!.at.sha && JSON.stringify(pinned.inputs ?? {}) === JSON.stringify(inputs)) refuse(`${entry} already runs the source its marketplace lists`);
@@ -801,15 +701,11 @@ export function createSettingsChanges(d: SettingsDeps) {
       if (listed && tuple.sha !== listed) refuse(`${entry} compiled at ${tuple.sha.slice(0, 12)}, not the listed ${listed.slice(0, 12)}`);
       const origin = (sha: string) => `${mkt} at ${sha.slice(0, 12)} (tier ${headRow.tier})`;
       const inputLines = Object.entries(inputs).map(([svc, hash]) => ({ text: inputLine(svc, hash, tuple.sha), class: "serious" as const }));
-      // Each manifest from where it compiled: the product's own modules/ (official), or its marketplace. A fork's isn't planned here.
       const defOf = (m: Dict): Dict => (m.tier === "official" ? (YAML.parse(readFileSync(join(d.product, "modules", m.name, "module.yaml"), "utf8")) ?? {}) : m.marketplace !== "aidenhq" ? remote(YAML.parse(read("instance.yaml") ?? "{}") ?? {}).find((r) => r.name === m.name && r.marketplace === m.marketplace)?.def ?? refuse(`${m.name}@${m.marketplace} can't be read`) : refuse(`${m.name} runs a fork: turn it on on its own first`));
-      // Everything it turns on: the entry, and each module its requires turn on with it (an update's new requires too).
       const was = new Set(src.catalog.filter((m) => m.enabled).map((m) => m.name));
       const deps = head.catalog.filter((m: Dict) => m.enabled && m.name !== name && m.name !== "kernel" && !was.has(m.name)).map((m: Dict) => ({ name: String(m.name), def: defOf(m), row: m }));
       let authority: LibraryAuthority;
       if (resave) {
-        // What changes from what runs now: the module's authority diff between the two commits, the source it saves, and each
-        // module it now turns on, with everything that one hands out.
         const diff = authorityDiff(name, current!.def, target!.def, current!.at.sha !== target!.at.sha, [], { base: origin(current!.at.sha), head: origin(tuple.sha) }).changes.filter((c) => c.what !== "code changes");
         const depLines = deps.flatMap((x) => [{ text: `Also turns on ${x.name}`, class: "serious" as const }, ...authorityDiff(x.name, undefined, x.def, true).changes.filter((c) => c.what !== "code changes").map((c) => ({ text: `${x.name}: ${c.what}`, class: c.owner ? ("serious" as const) : ("plain" as const) }))]);
         authority = { lines: [...inputLines, ...depLines, ...diff.map((c) => ({ text: c.what, class: c.owner ? ("serious" as const) : ("plain" as const) }))], agents: [], services: Object.keys(inputs), secrets: [], writes: [], routines: [] };
@@ -822,10 +718,7 @@ export function createSettingsChanges(d: SettingsDeps) {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-  /**
-   * The owner's install from the Library, on his own settings task: planned again at main, refused (409) unless it is exactly
-   * what his dialog showed (digest, which binds the tuple), then written on that same base and filed as his own save.
-   */
+  /** The owner's install from the Library: planned again at main, refused (409) unless it is exactly what his dialog showed (digest), then written on that same base and filed as his own save. */
   async function install(taskId: unknown, b: Dict, credential?: unknown) {
     const { issue, account } = await ownerTask(taskId, credential);
     if (d.filed(taskId as string)) refuse("a settings change was already written on that task: file a new one");
@@ -840,7 +733,6 @@ export function createSettingsChanges(d: SettingsDeps) {
   return Object.assign(apply, { asAgent, ownerTask, libraryPlan: async (entry: unknown, settings?: unknown) => { const p = await libraryPlan(entry, settings); if ("needsSettings" in p) return p; const { base: _b, typed: _t, files: _f, ...plan } = p; return plan; }, install });
 }
 
-/** The module other than library whose tree ships `name` as a skill (`modules/<module>/skills/<name>/SKILL.md`), if any. */
 function moduleSkillOwner(roots: string[]): (name: string) => string | undefined {
   return (name) => roots.flatMap((root) => (existsSync(root) ? readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory() && e.name !== "library" && existsSync(join(root, e.name, "skills", name, "SKILL.md"))).map((e) => e.name) : [])).sort()[0];
 }
@@ -848,13 +740,7 @@ function moduleSkillOwner(roots: string[]): (name: string) => string | undefined
 /** A local module's files that steer its agents (its manifest, handbooks, and skills' SKILL.md and references/*.md): any other file of it is code, a script in a skill folder too. */
 const STEERING = /^modules\/[^/]+\/(module\.yaml|agents\/[^/]+\/AGENTS\.md|skills\/[^/]+\/(SKILL\.md|references\/[^/]+\.md))$/;
 
-/**
- * Both sides of an apply as the planner reads them (apply-tier.ts): the compiled effective skill lists (agent key → skill ids)
- * of the instance at the base and with the commit's files on top, the commit's files with every file of each skill folder it
- * touches (skill lines), and the authority diff of each local module the commit touches, its manifest read from both trees
- * (`local`: a code file it changes is `code changes`). `fetch` brings the kernel's instance checkout up to main first (the base
- * is on it); `tree` is checkoutTree.
- */
+/** Both sides of an apply as the planner reads them: compiled skill lists and skill files at the base and with the commit on top, and the authority diff of each touched local module. `fetch` brings the instance checkout up to main first (the base is on it). */
 export function applySides({ product, fetch, tree }: { product: string; fetch: () => Promise<unknown>; tree: (base: string, to: string) => Promise<void> }) {
   return async (c: { base?: string; files: string[]; texts: { head: Record<string, string> } }) => {
     if (!c.base) throw new Error("the commit's base isn't known");
@@ -867,7 +753,6 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
       // A base manifest that doesn't parse counts as none: an apply may repair it (the head must parse and compile).
       const baseDefs = Object.fromEntries(touched.map((m) => [m, (() => { try { return manifest(m); } catch { return undefined; } })()]));
       const lists = (): Record<string, string[]> => Object.fromEntries(Object.entries<Dict>(compileTree(product, dir).paperclip.agents).map(([k, a]) => [k, a.skills ?? []]));
-      // A base that doesn't compile counts as no skills: an apply may repair it (the head must compile).
       const before = (() => { try { return lists(); } catch { return {}; } })();
       for (const f of c.files) {
         const t = Object.hasOwn(c.texts.head, f) ? c.texts.head[f] : undefined;
@@ -880,8 +765,7 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
       const after = lists();
       const folders = new Set(c.files.map((f) => /^modules\/[^/]+\/skills\/[^/]+(?=\/)/.exec(f)?.[0]).filter((d): d is string => !!d && existsSync(join(dir, d))));
       const inFolders = [...folders].flatMap((d) => readdirSync(join(dir, d), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => `${join(e.parentPath, e.name).slice(dir.length + 1)}`));
-      // Each local skill an agent starts using, with its text and its references' (the reviewer reads what it newly steers:
-      // a reference directs the agent as its SKILL.md does, and the diff carries only the ones this commit changes).
+      // Each local skill an agent starts using, with its text and references (a reference directs the agent as SKILL.md does).
       const newly = new Set(Object.entries(after).flatMap(([k, ids]) => ids.filter((id) => !(before[k] ?? []).includes(id))));
       const enabledTexts = Object.fromEntries([...newly].flatMap((id) => {
         const [m, n] = [id.slice(0, id.indexOf(".")), id.slice(id.indexOf(".") + 1)];
@@ -892,7 +776,6 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
         const refs = existsSync(refDir) ? readdirSync(refDir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".md")).sort((x, y) => x.name.localeCompare(y.name)).map((e) => `references/${e.name}:\n${readFileSync(join(refDir, e.name), "utf8")}`) : [];
         return [[id, [readFileSync(f, "utf8"), ...refs].join("\n\n")]];
       }));
-      // Text alone (a handbook or a skill) is the diff and the skill lines' to show: only authority and code are listed.
       const local = touched.filter((m) => baseDefs[m] || manifest(m)).map((m) => authorityDiff(m, baseDefs[m], manifest(m), c.files.some((f) => f.startsWith(`modules/${m}/`) && !STEERING.test(f))))
         .filter((d) => d.changes.some((x) => x.what !== "text only"));
       return { before, after, files: [...new Set([...c.files, ...inFolders])], enabledTexts, local };
@@ -904,20 +787,14 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
 
 /** The largest instance config the kernel reads (checkoutTree; everything but a local module's code): an apply that would make it bigger can't be read as the next apply's base. */
 export const CONFIG_MAX_BYTES = 2 * 1024 * 1024;
-/** checkoutTree's bounds on a tree's files: the config at most CONFIG_MAX_BYTES, everything at most TREE_MAX. */
 function treeSize(files: { path: string; size: number }[], verb: "is" | "would be") {
   const sum = (l: typeof files) => l.reduce((n, e) => n + e.size, 0);
   if (sum(files.filter((e) => !MODULE_FILE.test(e.path) || SETTINGS_PATHS.test(e.path))) > CONFIG_MAX_BYTES) refuse(`the instance's config ${verb} over 2 MB: remove or shorten a file first`);
   if (sum(files) > TREE_MAX) refuse(`the instance's config and module files ${verb} over ${TREE_MAX >> 20} MB`);
 }
 
-/**
- * The instance tree a compile reads (instance.yaml, apps.yaml, owner/, agents/, and each local module's files an apply may land:
- * instance-paths.ts APPLY_PATHS) at a commit of the kernel's instance checkout, written into an empty folder: regular files
- * only, the config (all but module code) at most 2 MB and everything at most TREE_MAX (checked before anything is written).
- * A local module's code is staged whole: compile hashes it (a write module's revision, a build context's tag) and checks the
- * files its manifest names (an engine's bin, an app's path).
- */
+/** The instance tree a compile reads, written into an empty folder: regular files only, bounded (checked before anything is written).
+ * A local module's code is staged whole: compile hashes it and checks the files its manifest names. */
 /** The most a staged instance tree holds: its config and its local modules' code. */
 export const TREE_MAX = 32 * 1024 * 1024;
 export function checkoutTree(dir: string) {
@@ -937,7 +814,6 @@ export function checkoutTree(dir: string) {
   };
 }
 
-/** The instance repo's main, read from the kernel's instance checkout (fetched first): its commit and the regular files asked for. */
 export function checkoutMain(dir: string) {
   const git = (args: string[]) => new Promise<string>((ok, no) => execFile("git", ["-C", dir, ...args], { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 }, (e, out) => (e ? no(e) : ok(String(out)))));
   return async (paths: string[]) => {

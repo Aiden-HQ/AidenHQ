@@ -68,9 +68,6 @@ const entriesOf = (s: SettingRow, v: unknown): Entry[] =>
   (Array.isArray(v) ? v : []).map((x) => (x && typeof x === "object" && !Array.isArray(x) ? { ...(x as Entry) } : { [s.entry!]: x }));
 /** The entry field's value, as the pattern is checked (the compiler checks it the same way). */
 const entryValue = (s: SettingRow, e: Entry) => e[s.entry!];
-/** Whether a value is an address the mail feed keeps (modules/google .../reach.ts isEmail): the setting's pattern is looser, so an
- *  apostrophe here would look saved and be dropped, and mail would never reach the agent. */
-const feedAddress = (v: unknown, s: SettingRow) => s.entry !== "address" || (typeof v === "string" && v.length <= 320 && !/[']/.test(v));
 /** A list's fields, whether or not it has any entry yet: its entry field, and `agent` unless that is the entry field (an agent's own values). */
 const entryFields = (s: SettingRow) => (s.entry === "agent" ? ["agent"] : [s.entry!, "agent"]);
 /** A list entry's fields: the entry field must be there and match `pattern`, its agent named; any other key is kept as it is, and an address appears once. */
@@ -78,7 +75,7 @@ function entryProblem(s: SettingRow, v: unknown): string | null {
   const entries = entriesOf(s, v);
   const bad = entries.find((e) => {
     const x = entryValue(s, e);
-    return (s.pattern !== undefined && (x === undefined || x === "" || !new RegExp(s.pattern).test(String(x)))) || !feedAddress(x, s) || (entryFields(s).includes("agent") && !e.agent);
+    return (s.pattern !== undefined && (x === undefined || x === "" || !new RegExp(s.pattern).test(String(x)))) || (entryFields(s).includes("agent") && !e.agent);
   });
   if (bad) return s.pattern ? `a value like ${s.pattern} and an agent for each entry` : "a value and an agent for each entry";
   // The service keeps one entry per value (its first), so a second would look set up and never get its mail.

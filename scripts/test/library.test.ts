@@ -3,7 +3,6 @@
 // repository through git's insteadOf, so nothing reaches the network.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,10 +10,10 @@ import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { compile } from "../modules.ts";
 import { LIBRARY_URL } from "../compiler/sources.ts";
+import { testGit as git } from "../../kernel/test/git.ts";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
 const mods = join(repo, "scripts/test/fixtures/mods");
-const git = (dir: string, ...a: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8" }).trim();
 
 // The canonical index URL, answered by a local repository: library/marketplace.json listing the twin at ./twin.
 const index = mkdtempSync(join(tmpdir(), "library-"));

@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CostReport } from "./costs.js";
 import type { AgentJob } from "./timeline.js";
+import { clip } from "./text.js";
 
 /** A kernel job as GET /v1/work?job= gives it (a task's jobs carry the first eight fields). */
 export interface KernelJob {
@@ -195,7 +196,6 @@ export interface RunCall {
 }
 export type LedgerRow = Pick<RunCall, "at" | "kind" | "model" | "input" | "cached" | "output" | "costUsd" | "ms" | "status" | "component"> & { runKey: string | null };
 
-const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s);
 
 /** The rev an agent had at `at`: the last revs.jsonl line at or before it (jsonl text, oldest first). */
 function revAt(revsJsonl: string, agentId: string, at: string | null): RevLine | null {

@@ -17,11 +17,11 @@ import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { checkoutTree } from "../src/settings-change.ts";
 import { createCompileCheck, dotenvOf, firstDiagnostic, installEnv, run, stagedEnv } from "../src/compile-check.ts";
+import { testGit as git } from "./git.ts";
 
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 const product = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", ...a], { cwd, encoding: "utf8" }).trim();
 
 /** A product repo with the compiler's own files at `HEAD`, and one commit behind it whose compiler accepts any settings. */
 function productRepo() {

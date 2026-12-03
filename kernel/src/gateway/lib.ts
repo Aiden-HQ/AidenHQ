@@ -67,7 +67,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { addDays, dayStart, ownerDay, ownerMonth, zone } from "../../sdk/src/owner-day.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
-import { requiredOf, toolArgsTap, writeToolArgsDiag } from "./tool-args-diag.ts";
 import { CI_KIND, CI_PREFIX, ciBodyProblem, ciModels, githubKeys, verifyGithubOidc } from "./ci.ts";
 import { CALLS_KEPT_MS, costReports, costRollup, pruneCalls, type CostReport } from "./costs.ts";
 import { defaultState, providerFile, resolveRole, type Adapter, type ProviderState, type Route } from "./providers.ts";
@@ -1480,9 +1479,6 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     const sse = isSse(up);
     if ((gen = genOf(up, peeked?.text ?? "")) && sse) q.gen.run(gen, id);
     const tap = usageTap(sse);
-    // Temporary (#2415): see tool-args-diag.ts.
-    const required = sse && path === "responses" && who.agentId ? requiredOf(body.tools) : undefined;
-    const argsTap = required && toolArgsTap(required);
     const text = new TextDecoder();
     const rd = reader, head = peeked?.chunks ?? [], pending = peeked?.pending;
     // The answer's chunks: the peeked ones, then the rest. Leaving early (a throw below) cancels the upstream body.
@@ -1506,7 +1502,6 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         if (!res.destroyed) res.write(c);
         const s = text.decode(c, { stream: true });
         tap.feed(s);
-        argsTap?.feed(s);
         if (!gen && (gen = /"id"\s*:\s*"(gen-[\w-]{1,190})"/.exec(s)?.[1] ?? "") && sse) q.gen.run(gen, id);
       }
       status = up.ok ? "ok" : `upstream_${up.status}`;
@@ -1514,7 +1509,6 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       unreg();
       clearTimeout(idle);
       const u = tap.done();
-      if (argsTap) writeToolArgsDiag(join(dirname(dbFile), "diag", "tool-args.jsonl"), { agent: who.agentId, model: body.model, gen: gen || null }, argsTap.finish());
       // A stream without final usage: free when it failed in-band (an error event), else at the reservation (its partial
       // usage, such as message_start's input alone, would under-bill it).
       const failed = sse ? tap.failure() : undefined;

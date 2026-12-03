@@ -16,8 +16,6 @@
 //   kernel/sdk/src/judge.ts          the judges' models and model call, in the reviewer's service
 //   kernel/sdk/src/{responses,provider}.ts  the Responses reader and the provider's words, in the reviewer's service and the code-review recipe
 //   services/shared/review-files.ts  the changed files as the reviewer reads them, in the reviewer module's service
-//   modules/apps-platform/design-system/{tokens,shadcn}.css and presets/  the design system's theme, in the app starter
-//                                       (the agent computers' image reads the design system, the starter and design/eval as build contexts: scripts/computers.ts)
 //   kernel/sdk/src/{types,engine-io,progress,model-text}.ts  the SDK's engine side, in every module with an sdk/ folder
 //   modules/engine-opencode/{plugins.json,package.json,bun.lock,bunfig.toml}  opencode's curated, locked plugin set, in the session image
 //   modules/github/checks/{tests,history}.sh  a change's tests, in codehost-local's `change` check job
@@ -64,8 +62,8 @@ export function sharedCopies(root = repo) {
     // A check recipe's folder is flat (compile reads regular files only) and its job runs with no node_modules, so the planner's copies sit beside plan.ts.
     "modules/code-review/recipe/" + f,
   ]])),
-  // Where a named_host sign-in returns on a board at an IP: the proxies that check that redirect and the Slack app that lists it (the board's own, and Caddy's site, import it).
-  "kernel/sdk/src/vendor/signin-host.ts": ["services/board/src/signin-host.ts", "modules/hubspot/connections/hubspot-mcp/src/signin-host.ts", "modules/slack/connections/slack-mcp/src/signin-host.ts", "modules/slack/connections/slack-live/src/signin-host.ts"],
+  // Where a named_host sign-in returns on a board at an IP: the proxies that check that redirect and the Slack app that lists it (the board imports it from the SDK; so does Caddy's site).
+  "kernel/sdk/src/vendor/signin-host.ts": ["modules/hubspot/connections/hubspot-mcp/src/signin-host.ts", "modules/slack/connections/slack-mcp/src/signin-host.ts", "modules/slack/connections/slack-live/src/signin-host.ts"],
   // The changed files' shaping: the code host's plan shapes them for the reviewer, which (and its eval) reads this copy.
   "services/shared/review-files.ts": ["modules/ai-reviewer/service/src/review-files.ts", "modules/github/service/src/review-files.ts"],
   // The reliability checklist's matcher: the CI template's (MIT), used by its code review and by the AI reviewer.
@@ -81,15 +79,6 @@ export function sharedCopies(root = repo) {
   // An Engineer's review of its own change before it publishes (self-review.ts) runs the check's codex-native engine and brief from the
   // engineer image: its context is its own folder, so it holds the copy (/opt/aidenhq/code-review).
   ...Object.fromEntries(["brief.ts", "engines.ts", "deepsec.ts", "proc.ts", "review-checklist.ts", "scope.ts", "self-review.ts"].map((f) => [`modules/code-review/recipe/${f}`, [`services/computer/images/engineer/code-review/${f}`]])),
-  // The design system: the app starter vendors its theme (tokens.css, shadcn.css), since it is copied out into users' repos.
-  ...Object.fromEntries(["tokens.css", "shadcn.css"].map((f) => [`modules/apps-platform/design-system/${f}`, [`modules/apps-platform/starter/src/styles/${f}`]])),
-  // The theme presets (one file each): an app imports the one it picks; the starter's catalog imports them all.
-  ...Object.fromEntries(
-    readdirSync(join(root, "modules/apps-platform/design-system/presets")).map((f) => [
-      `modules/apps-platform/design-system/presets/${f}`,
-      [`modules/apps-platform/starter/src/styles/presets/${f}`],
-    ]),
-  ),
   // opencode's curated plugin set: the session image installs exactly this list (its build context is the image folder).
   // Its package.json and bun.lock pin the plugins' whole tree: the image runs `bun install --frozen-lockfile` on them.
   "modules/engine-opencode/plugins.json": ["services/computer/images/session/plugins.json"],
