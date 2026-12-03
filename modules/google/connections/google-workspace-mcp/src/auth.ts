@@ -15,6 +15,7 @@ const SCOPES = [
   "https://www.googleapis.com/auth/spreadsheets",
   "https://www.googleapis.com/auth/presentations",
   "https://www.googleapis.com/auth/drive.file",
+  "https://mail.google.com/",
 ];
 
 const args = process.argv.slice(2);
@@ -94,7 +95,7 @@ const server = createServer(async (req, res) => {
   writeFileSync(outFile, JSON.stringify(creds, null, 2), { mode: 0o600 });
   chmodSync(outFile, 0o600);
   res.writeHead(200, { "content-type": "text/plain" }).end(`AidenHQ: access granted for ${email}. You can close this tab.`);
-  console.log(`Connected ${email} (read-only). Accounts: ${Object.keys(creds.accounts).join(", ")}; primary (Calendar, meeting docs): ${creds.primary}`);
+  console.log(`Connected ${email}. Accounts: ${Object.keys(creds.accounts).join(", ")}; primary (Calendar, meeting docs): ${creds.primary}`);
   server.close();
 });
 
@@ -115,6 +116,6 @@ server.listen(0, "127.0.0.1", () => {
     state,
     ...(loginHint ? { login_hint: loginHint } : {}),
   }).toString();
-  console.log("Open this URL in your browser and approve read-only access:\n");
+  console.log("Open this URL in your browser and approve the access it lists (calendar, Drive read, Gmail including permanent delete, Docs, Sheets, Slides):\n");
   console.log(auth.toString());
 });

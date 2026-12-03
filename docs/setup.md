@@ -42,8 +42,9 @@ other connections, board account recovery and shared access for colleagues.
 (it needs no redirect address, so it works on any board address). In the Google Cloud console, create a project, enable the
 Google Calendar, Drive, Gmail, Docs, Sheets and Slides APIs, set up the consent screen (*Internal* on a Workspace organization skips
 Google's app review; a personal Gmail needs *External*, then **Publish app** so sign-in does not expire every 7 days),
-then Clients, *Create client*, *Desktop app*. AidenHQ asks for `calendar.events`, `drive.readonly`, `gmail.modify`, `documents`, `spreadsheets`, `presentations` and `drive.file` (agents'
-calendar changes, email sends and Docs, Sheets and Slides edits are each reviewed first). Colleagues then reuse that client by entering its Client ID and Client secret on the
+then Clients, *Create client*, *Desktop app*. AidenHQ asks for `calendar.events`, `drive.readonly`, `gmail.modify`, `documents`, `spreadsheets`, `presentations`, `drive.file` and `https://mail.google.com/` (agents'
+calendar changes, email sends and Docs, Sheets and Slides edits are each reviewed first; full mailbox access is only for an agent's permanent Gmail
+delete, and an account connected before it keeps working until one asks for that). Colleagues then reuse that client by entering its Client ID and Client secret on the
 board. The board's `#/setup/google` shows these steps with the exact links.
 
 **Zero data retention:** OpenRouter privacy settings are per account, and a key made with the management key belongs

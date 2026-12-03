@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { needsOwner } from "./aidenhq-sdk/needs.js";
-import { type AuthStatus, FREEBUSY, GoogleAuthError, GoogleClient, type StoredCredentials, WRITE_SCOPE } from "./google.js";
+import { type AuthStatus, FREEBUSY, GoogleAuthError, GoogleClient, MAIL_FULL, type StoredCredentials, WRITE_SCOPE } from "./google.js";
 import { blocksOf, checkTimes, DEFAULT_HOURS, DEFAULT_STRETCH, DEFAULT_STRETCH_HOURS, HISTORY_DAYS, hhmm, inferHours, locationsOf, minutes, type AttendeeFreebusy, type AttendeeStatus, findTimes, type FindTimesArgs, type FoundTimes, LOOKBACK_MS, type LocationDay, type PersonInput, type PersonView, windowOf } from "./find-times.js";
 import type { DocsOp, DriveCreateOp, SheetsOp, SlidesOp } from "./docs-writes.js";
 import { type ShareInput, type ShareOp, shareOpOf } from "./share-writes.js";
@@ -50,6 +50,7 @@ const SCOPE_WORDS: Record<string, string> = {
   [WRITE_SCOPE.docs]: "writing Google Docs",
   [WRITE_SCOPE.sheets]: "writing Google Sheets",
   [WRITE_SCOPE.slides]: "writing Google Slides",
+  [MAIL_FULL]: "permanent Gmail deletion",
 };
 
 export class ScopeMissing extends Error {
@@ -234,7 +235,11 @@ export class MultiWorkspace {
   }
 
   private granted(account: string, scope: string): boolean {
-    return (this.scopes.get(account) ?? []).includes(`https://www.googleapis.com/auth/${scope}`);
+    // Every scope but Gmail's full access lives under Google's /auth/ prefix; `https://mail.google.com/` has no path.
+    const have = this.scopes.get(account) ?? [];
+    if (scope === MAIL_FULL) return have.includes("https://mail.google.com/");
+    // Google's granular consent can grant full mailbox access without gmail.modify; it covers every Gmail write gmail.modify does.
+    return have.includes(`https://www.googleapis.com/auth/${scope}`) || (scope === WRITE_SCOPE.gmail && have.includes("https://mail.google.com/"));
   }
 
   async checkAuth() {
@@ -615,12 +620,17 @@ export class MultiWorkspace {
     return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailLabel(threadId, add, remove));
   }
 
+  gmailMarkRead(threadId: string, messageIds: string[], read: boolean, account?: string) {
+    return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailMarkRead(threadId, messageIds, read));
+  }
+
   gmailArchive(threadId: string, messageIds: string[], account?: string) {
     return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailArchive(threadId, messageIds));
   }
 
-  gmailTrash(threadId: string, messageIds: string[], account?: string) {
-    return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailTrash(threadId, messageIds));
+  gmailTrash(threadId: string, messageIds: string[], mode: "trash" | "permanent" = "trash", account?: string) {
+    // Permanent delete needs Gmail's full-access scope; trash works on gmail.modify alone, so an older sign-in keeps trashing.
+    return this.write(account, mode === "permanent" ? MAIL_FULL : WRITE_SCOPE.gmail, (w) => w.gmailTrash(threadId, messageIds, mode));
   }
 
   async gmailThread(id: string, maxChars?: number, account?: string) {

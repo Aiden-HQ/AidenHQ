@@ -788,6 +788,24 @@ export class Workspace {
     }
   }
 
+  /**
+   * Marks the thread read or unread (removes or adds UNREAD on each message it holds), leaving every other label as it is.
+   * The change goes to the messages the caller read, never a `threads.modify` that would also catch a reply arriving after the
+   * check. `messageIds` binds the action as gmailArchive's does; a message already gone (404) is skipped.
+   */
+  async gmailMarkRead(threadId: string, messageIds: string[], read: boolean): Promise<{ thread_id: string; read: boolean }> {
+    await this.assertSameMessages(threadId, messageIds);
+    const change = read ? { removeLabelIds: ["UNREAD"] } : { addLabelIds: ["UNREAD"] };
+    for (const id of messageIds) {
+      try {
+        await this.g.request("POST", `${GMAIL}/messages/${encodeURIComponent(id)}/modify`, {}, change);
+      } catch (err) {
+        if (!(err instanceof GoogleApiError && err.status === 404)) throw err;
+      }
+    }
+    return { thread_id: threadId, read };
+  }
+
   /** Takes the whole thread out of the inbox (Gmail's archive): removes INBOX only, leaving unread state and every other label as they are. `messageIds` binds the action to the messages the caller read; a thread that gained or lost one is refused. */
   async gmailArchive(threadId: string, messageIds: string[]): Promise<{ thread_id: string; archived: true }> {
     await this.assertSameMessages(threadId, messageIds);
@@ -795,12 +813,68 @@ export class Workspace {
     return { thread_id: threadId, archived: true };
   }
 
-  /** Moves the whole thread to Gmail's Trash (recoverable for 30 days); never a permanent delete. `messageIds`: binds it as gmailArchive's does. */
-  async gmailTrash(threadId: string, messageIds: string[]): Promise<{ thread_id: string; trashed: true }> {
-    await this.assertSameMessages(threadId, messageIds);
-    // Gmail's trash takes no body: any JSON body is refused.
-    await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/trash`, {});
-    return { thread_id: threadId, trashed: true };
+  /**
+   * Before a permanent delete: every message the thread holds now must be one the caller read, and every id the caller names
+   * must be this thread's (or already deleted, which is how a retry after a partial failure sees its own work). Nothing outside
+   * the reviewed thread and ids can be reached, even by a mistyped `messageIds`.
+   */
+  private async assertDeletableMessages(threadId: string, messageIds: string[]): Promise<void> {
+    const { messages = [] } = await this.g
+      .get<{ messages?: { id: string }[] }>(`${GMAIL}/threads/${encodeURIComponent(threadId)}`, { format: "minimal" })
+      .catch((err) => {
+        // Every message the caller read already deleted leaves no thread to read; that is the peaceful end of a permanent delete.
+        if (err instanceof GoogleApiError && err.status === 404) return { messages: [] };
+        return Promise.reject(err);
+      });
+    const read = new Set(messageIds);
+    const added = messages.map((m) => m.id).filter((id) => !read.has(id));
+    if (added.length) throw new Error("the thread gained a message since you read it: re-read it and ask the owner again");
+    const current = new Set(messages.map((m) => m.id));
+    for (const id of messageIds) {
+      if (current.has(id)) continue;
+      const held = await this.g
+        .get<{ id?: string; threadId?: string }>(`${GMAIL}/messages/${encodeURIComponent(id)}`, { format: "minimal" })
+        .catch((err) => {
+          if (err instanceof GoogleApiError && err.status === 404) return undefined;
+          return Promise.reject(err);
+        });
+      if (held && held.threadId !== threadId) throw new Error(`message ${id} is not in thread ${threadId}: nothing was deleted`);
+    }
+  }
+
+  /**
+   * `mode: "trash"` moves the whole thread to Gmail's Trash (recoverable for 30 days). `mode: "permanent"` deletes each message
+   * the caller read, for good (messages.delete, irreversible): never the thread, so a message that arrives after the check stays in
+   * the thread and is never deleted unseen. `messageIds` binds both modes; permanent tolerates ids it already removed, so a retry
+   * after a partial failure finishes the job.
+   */
+  async gmailTrash(threadId: string, messageIds: string[], mode: "trash" | "permanent" = "trash"): Promise<{ thread_id: string; trashed: true; mode: "trash" | "permanent"; deleted?: string[] }> {
+    if (mode === "trash") await this.assertSameMessages(threadId, messageIds);
+    else await this.assertDeletableMessages(threadId, messageIds);
+    if (mode === "trash") {
+      // Gmail's trash takes no body: any JSON body is refused.
+      await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/trash`, {});
+      return { thread_id: threadId, trashed: true, mode };
+    }
+    const deleted: string[] = [];
+    for (const id of messageIds) {
+      try {
+        await this.g.request("DELETE", `${GMAIL}/messages/${encodeURIComponent(id)}`, {});
+      } catch (err) {
+        // A message already gone (the owner deleted it, or an earlier attempt did) counts as deleted: the intent is met.
+        if (err instanceof GoogleApiError && err.status === 404) {
+          deleted.push(id);
+          continue;
+        }
+        const done = deleted.length ? deleted.join(", ") : "none";
+        const reason = `permanent delete stopped after deleting ${done}: ${(err as Error).message}; the rest of the thread is unchanged`;
+        // A dead sign-in keeps its own class, so the kernel still answers "reconnect" instead of a plain Google error.
+        if (err instanceof GoogleAuthError) err.message = reason;
+        throw err instanceof GoogleAuthError ? err : new Error(reason);
+      }
+      deleted.push(id);
+    }
+    return { thread_id: threadId, trashed: true, mode, deleted };
   }
 
   /**
