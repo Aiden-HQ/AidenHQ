@@ -352,6 +352,13 @@ test("a final's sentinels are stripped from its edges only, in time linear in it
   const fencedCall = `Example:\n\`\`\`\n${tag("invoke")}${tag("parameter")}London${tag("parameter", true)}${tag("invoke", true)}\n\`\`\``;
   assert.equal(sanitizeReply(fencedCall), fencedCall, "a whole call block inside a fence stays, its payload included");
   assert.equal(sanitizeReply(`Example:\n\`\`\`\n<invoke><parameter>London</parameter></invoke>`), "Example:\n\`\`\`\n<invoke><parameter>London</parameter></invoke>", "a fence to the end protects the call block before it");
+  const prose = 'The fix strips a trailing `<invoke name="x">` tag. Deployed in gen 845; nothing else changed.';
+  assert.equal(sanitizeReply(`<assistant>\n${prose}\n${tag("invoke", true)}\n${tag("function_calls", true)}`), prose, "a role tag first and a DSML tail: only the markup goes");
+  assert.equal(sanitizeReply(`${tag("invoke")}${tag("parameter")}London${tag("parameter", true)}${tag("invoke", true)}`), "", "a tool-only reply is no reply");
+  assert.equal(sanitizeReply(prose.replace("`<invoke name=\"x\">`", '<invoke name="x">')), prose.replace("`<invoke name=\"x\">`", '<invoke name="x">'), "a tag mid-reply leaves the prose after it");
+  const sample = `Here is the call:\n\`\`\`\n<invoke name="x">\n\`\`\`\nThat is all.`;
+  assert.equal(sanitizeReply(sample), sample, "a fenced sample followed by prose is unchanged");
+  assert.equal(sanitizeReply("Quoted:\n> <invoke name=\"x\">\nDone."), "Quoted:\n> <invoke name=\"x\">\nDone.", "a blockquoted tag is unchanged");
   assert.ok(hasToolMarkup(`<${bar}DSML${bar}invoke name="y">`), "a DSML element tag is markup, and the task tools refuse it");
   assert.ok(!hasToolMarkup("plain <b>bold</b> prose"), "ordinary HTML is prose");
 
