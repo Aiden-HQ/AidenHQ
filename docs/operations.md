@@ -159,11 +159,12 @@ It is idempotent. The Engineer runs it for you after you approve a change.
   (never the instance user's checkout). The runner refuses a commit product `main` does not carry (or one this host has not
   already provisioned, root's own record), and reads the marker as the instance user for a bounded hash only — so a locally
   picked commit, a symlinked marker, or its contents cannot make root run or log anything of the user's. Its public interface
-  comes from root's own record (or the default route), never the user's `.env` (a pre-upgrade value there is migrated into
-  root's record once, `none` included); and a Docker pin upgrade it installs keeps running containers up: `live-restore` is
-  written into `daemon.json` before Docker's first start and before the upgrade, a changed file is applied with
-  `systemctl reload docker` (docker reloads `live-restore` and `runtimes` without stopping a container), so an agent's job
-  survives the daemon restart. A failed run leaves its done hash behind the marker, so the next trigger or boot retries it
+  comes from root's own record (or the default route); the owner's `.env` is read once, until root's record carries the
+  migration flag, so a host whose record was only the guessed route still picks up an owner-set interface or opt-out
+  (`none` included); and a Docker pin upgrade it installs keeps running containers up: `live-restore` is written into
+  `daemon.json` before the pinned install whose postinst can restart dockerd, and before Docker's first start and the
+  upgrade; a changed file is applied with `systemctl reload docker` (docker reloads `live-restore` and `runtimes` without
+  stopping a container), so an agent's job survives the daemon restart. A failed run leaves its done hash behind the marker, so the next trigger or boot retries it
   (the unit starts after the network is up, so that retry can reach product main and the package mirrors), and a request
   written while a run was installing is picked up by one more run. The installer (https://get.aidenhq.ai) is only needed for
   the first install, or for the one rerun that adds this unit.

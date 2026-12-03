@@ -133,7 +133,7 @@ test("the root unit runs setup from the applied checkout, and the path unit watc
   assert.match(service, /^After=network-online\.target$/m);
   // The checkout is root's: the run setup records is the tree it came from (root's verified copy), never the user's
   // checkout, which is passed separately as AIDENHQ_CHECKOUT for the generated files only.
-  assert.ok(setup.includes("'AIDENHQ_USER=%s\\nAIDENHQ_NO_TAILSCALE=%s\\nAIDENHQ_EXPOSURE=%s\\nAIDENHQ_CHECKOUT=%s\\nAIDENHQ_HOST_SETUP_DONE=%s\\nAIDENHQ_HOST_SETUP_APPLIED=%s\\n'"), "root inputs");
+  assert.ok(setup.includes("'AIDENHQ_USER=%s\\nAIDENHQ_NO_TAILSCALE=%s\\nAIDENHQ_EXPOSURE=%s\\nAIDENHQ_CHECKOUT=%s\\nAIDENHQ_HOST_SETUP_DONE=%s\\nAIDENHQ_HOST_SETUP_APPLIED=%s\\nAIDENHQ_PUBLIC_IF_MIGRATED=1\\n'"), "root inputs");
   assert.ok(setup.includes('"$USER_NAME" "$NO_TS" "$exposure" "$checkout" "$hash" "$applied" >"$unit_env"'), "the user's checkout is data for setup, its code comes from root's copy");
   assert.match(path, /^PathChanged=@MARKER_FILE@$/m);
   assert.match(path, /^Unit=aidenhq-host-setup\.service$/m);
@@ -223,7 +223,7 @@ test("an automatic host run reads root's recorded interface, migrates a pre-upgr
   assert.match(runner, /AIDENHQ_AUTOMATIC=1/);
   // Root's own record decides first; only when root has none (a host set up before root recorded it) does setup migrate the
   // owner's .env value once, read as the instance user so root never follows a symlink in their tree.
-  assert.match(setup, /elif \[ "\$\{AIDENHQ_AUTOMATIC:-0\}" = 1 \]; then\n  public_if="\$\(recorded_if\)"\n  if \[ -z "\$public_if" \]; then public_if="\$\(env_if_as_user\)"; fi/);
+  assert.match(setup, /if \[ "\$\{AIDENHQ_AUTOMATIC:-0\}" = 1 \]; then\n  # Automatic runs decide from root's record first\.[\s\S]*?public_if="\$\(recorded_if\)"\n  \[ -n "\$public_if" \] \|\| public_if="\$\{AIDENHQ_PUBLIC_IF:-\}"\n  if \[ "\$\(migrated_if\)" != 1 \]; then/);
   assert.match(setup, /runuser -u "\$USER_NAME" -- sed -n .*AIDENHQ_PUBLIC_IF/);
   // The record is written whenever the resolved interface is set, `none` included, whatever its source: a pre-upgrade `none`
   // must survive the upgrade, not be dropped and let the default route install the firewall.
@@ -236,23 +236,42 @@ const interfaceSource = (() => {
   const setup = readFileSync(join(repo, "ops/vm/setup.sh"), "utf8");
   const fnStart = setup.indexOf("env_setting() {");
   const fnEnd = setup.indexOf("\n", setup.indexOf("# no .env yet on a fresh host", fnStart)) + 1;
-  const readStart = setup.indexOf("# AIDENHQ_PUBLIC_IF is read from the environment");
-  const resolveEnd = setup.indexOf('[ -n "$public_if" ] || public_if="$(default_route_if)"', readStart);
+  const readStart = setup.indexOf("# AIDENHQ_PUBLIC_IF comes from the environment");
+  // The resolution's last line: a line of its own, so the `[ -n "$public_if" ] ||` inside the automatic branch does not match.
+  const resolveEnd = setup.indexOf('\n[ -n "$public_if" ] || public_if="$(default_route_if)"', readStart) + 1;
   const recStart = setup.indexOf("# AIDENHQ_PUBLIC_IF is an explicit interface choice");
   const recIf = setup.indexOf('if [ -n "$public_if" ]; then', recStart);
   const recEnd = setup.indexOf("fi\n", recIf) + 3;
+  // The root's input file as setup writes it, so the record half also carries AIDENHQ_PUBLIC_IF_MIGRATED.
+  const writeStart = setup.indexOf("printf 'AIDENHQ_USER=%s");
+  const writeEnd = setup.indexOf(">\"$unit_env\"\n", writeStart) + '>"$unit_env"\n'.length;
   assert.ok(fnStart >= 0 && fnEnd > fnStart && readStart > fnEnd && resolveEnd > readStart && recIf > recStart && recEnd > recIf);
-  return { fns: setup.slice(fnStart, fnEnd), resolve: setup.slice(readStart, resolveEnd), record: setup.slice(recIf, recEnd) };
+  assert.ok(writeStart >= 0 && writeEnd > writeStart, "the root input write");
+  return {
+    fns: setup.slice(fnStart, fnEnd),
+    resolve: setup.slice(readStart, resolveEnd),
+    record: setup.slice(recIf, recEnd),
+    write: setup.slice(writeStart, writeEnd),
+  };
 })();
 
 // Run the real resolution + record over a temp record file and .env. `runuser` is shimmed to run its command as the test's
 // own user (no root here); default_route_if returns the test's route.
-function resolveInterface(dir: string, env: Record<string, string>, opts: { recorded?: string; dotenv?: string; route?: string }) {
+function resolveInterface(
+  dir: string,
+  env: Record<string, string>,
+  opts: { recorded?: string; dotenv?: string; route?: string; migrated?: boolean },
+) {
   const record = join(dir, "unit_env");
-  writeFileSync(record, opts.recorded === undefined ? "AIDENHQ_USER=aiden\n" : `AIDENHQ_USER=aiden\nAIDENHQ_PUBLIC_IF=${opts.recorded}\n`);
+  const lines = ["AIDENHQ_USER=aiden"];
+  if (opts.recorded !== undefined) lines.push(`AIDENHQ_PUBLIC_IF=${opts.recorded}`);
+  // A record written by this version carries the migration flag; one without it is a host that predates the flag (its
+  // interface is whatever setup recorded, or nothing).
+  if (opts.migrated) lines.push("AIDENHQ_PUBLIC_IF_MIGRATED=1");
+  writeFileSync(record, lines.join("\n") + "\n");
   if (opts.dotenv !== undefined) writeFileSync(join(dir, ".env"), opts.dotenv);
   const script = `set -euo pipefail
-USER_NAME=aiden
+USER_NAME=aiden NO_TS=0 exposure=public hash=abc applied=
 checkout=${dir}
 unit_env=${record}
 runuser() { shift 3; "$@"; }
@@ -260,10 +279,26 @@ default_route_if() { printf '%s' "${opts.route ?? ""}"; }
 ${interfaceSource.fns}
 ${interfaceSource.resolve}
 printf 'RESOLVED=%s' "$public_if"
+${interfaceSource.write}
 ${interfaceSource.record}
 `;
   const r = spawnSync("bash", ["-c", script], { cwd: dir, encoding: "utf8", env: { ...process.env, ...env } });
   return { status: r.status, out: r.stdout.replace(/^RESOLVED=/, ""), err: r.stderr, record: readFileSync(record, "utf8") };
+}
+
+// The record write alone, over a temp file: what a successful run leaves for the next automatic run to read.
+function writeRecord(dir: string, interfaceName: string) {
+  const record = join(dir, "unit_env");
+  writeFileSync(record, "AIDENHQ_USER=aiden\n");
+  const script = `set -euo pipefail
+USER_NAME=aiden NO_TS=0 exposure=public checkout=${dir} hash=abc applied= unit_env=${record}
+public_if=${interfaceName}
+${interfaceSource.write}
+${interfaceSource.record}
+`;
+  const r = spawnSync("bash", ["-c", script], { cwd: dir, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr.toString());
+  return readFileSync(record, "utf8");
 }
 
 test("a pre-upgrade .env interface survives the first automatic run, `none` included, and a recorded value wins", () => {
@@ -273,6 +308,7 @@ test("a pre-upgrade .env interface survives the first automatic run, `none` incl
   assert.equal(migrated.status, 0, migrated.err);
   assert.equal(migrated.out, "eth1", "an .env interface is migrated before the default route is used");
   assert.match(migrated.record, /^AIDENHQ_PUBLIC_IF=eth1$/m, "and recorded for every run after");
+  assert.match(migrated.record, /^AIDENHQ_PUBLIC_IF_MIGRATED=1$/m, "and the migration is marked done");
 
   // Old LAN-only host: `.env` holds the explicit `none` opt-out. It must be carried across and recorded, not dropped so the
   // default route firewalls the LAN interface.
@@ -281,10 +317,36 @@ test("a pre-upgrade .env interface survives the first automatic run, `none` incl
   assert.equal(optOut.out, "none");
   assert.match(optOut.record, /^AIDENHQ_PUBLIC_IF=none$/m, "the opt-out is recorded, whatever its source");
 
-  // Once root records the interface, a later .env value is ignored on the automatic run: the record wins.
-  const recorded = resolveInterface(dir, { AIDENHQ_AUTOMATIC: "1" }, { recorded: "eth2", dotenv: "AIDENHQ_PUBLIC_IF=eth1\n", route: "eth0" });
+  // The finding's case: a record that already holds the default route (written before the owner's value was migrated). The
+  // un-migrated record must NOT win over the owner's .env, or `none` stays ignored and the LAN interface is firewalled.
+  const staleRecord = resolveInterface(dir, { AIDENHQ_AUTOMATIC: "1" },
+    { recorded: "eth0", dotenv: "AIDENHQ_PUBLIC_IF=none\n", route: "eth0" });
+  assert.equal(staleRecord.status, 0, staleRecord.err);
+  assert.equal(staleRecord.out, "none", "the owner's opt-out replaces a guessed record before migration");
+  assert.match(staleRecord.record, /^AIDENHQ_PUBLIC_IF_MIGRATED=1$/m);
+
+  // A multi-interface host too: a guessed eth0 record yields to the owner's eth1.
+  const staleMulti = resolveInterface(dir, { AIDENHQ_AUTOMATIC: "1" },
+    { recorded: "eth0", dotenv: "AIDENHQ_PUBLIC_IF=eth1\n", route: "eth0" });
+  assert.equal(staleMulti.out, "eth1");
+
+  // The unit's EnvironmentFile puts root's record into the environment as well: the record (eth0) arrives the same way, so an
+  // un-migrated host resolves the owner's `.env` over it rather than being short-circuited by the environment variable.
+  const viaFile = resolveInterface(dir, { AIDENHQ_AUTOMATIC: "1", AIDENHQ_PUBLIC_IF: "eth0" },
+    { recorded: "eth0", dotenv: "AIDENHQ_PUBLIC_IF=none\n", route: "eth0" });
+  assert.equal(viaFile.status, 0, viaFile.err);
+  assert.equal(viaFile.out, "none", "the EnvironmentFile value is the record, not a value that beats .env before migration");
+  assert.match(viaFile.record, /^AIDENHQ_PUBLIC_IF=none$/m);
+
+  // Once migrated, a later .env value is ignored on the automatic run: the record alone decides.
+  const recorded = resolveInterface(dir, { AIDENHQ_AUTOMATIC: "1" },
+    { recorded: "eth2", dotenv: "AIDENHQ_PUBLIC_IF=eth1\n", route: "eth0", migrated: true });
   assert.equal(recorded.status, 0, recorded.err);
   assert.equal(recorded.out, "eth2");
+
+  // .env gone after migration: the record still holds.
+  const noDotenv = resolveInterface(dir, { AIDENHQ_AUTOMATIC: "1" }, { recorded: "eth2", route: "eth0", migrated: true });
+  assert.equal(noDotenv.out, "eth2");
 
   // A run by hand (no AIDENHQ_AUTOMATIC) still takes the owner's .env, and an explicit environment value beats both.
   const byHand = resolveInterface(dir, {}, { dotenv: "AIDENHQ_PUBLIC_IF=eth1\n", route: "eth0" });
@@ -293,22 +355,43 @@ test("a pre-upgrade .env interface survives the first automatic run, `none` incl
   assert.equal(fromEnv.out, "eth9");
 });
 
-test("live-restore is in daemon.json before Docker first starts and before the apt upgrade, and a changed file reloads, not restarts", () => {
+test("the root record marks the interface migration done, so .env is read once and never again", () => {
   const setup = readFileSync(join(repo, "ops/vm/setup.sh"), "utf8");
-  const write = setup.indexOf('.\["live-restore"\] = true');
+  // The flag is written on every successful run (beside the resolved interface), so a host with an old, guessed record
+  // migrates exactly once.
+  assert.match(setup, /AIDENHQ_PUBLIC_IF_MIGRATED=1/);
+  assert.match(setup, /migrated_if\(\) \{ sed -n 's\/\^AIDENHQ_PUBLIC_IF_MIGRATED=\/\/p'/);
+  // The write itself, run over a temp file.
+  const dir = mkdtempSync(join(tmpdir(), "host-record-"));
+  const record = writeRecord(dir, "eth1");
+  assert.match(record, /^AIDENHQ_PUBLIC_IF=eth1$/m);
+  assert.match(record, /^AIDENHQ_PUBLIC_IF_MIGRATED=1$/m);
+  assert.match(record, /^AIDENHQ_HOST_SETUP_DONE=abc$/m);
+});
+
+test("live-restore is in daemon.json before the pinned Docker install, Docker's first start and the apt upgrade", () => {
+  const setup = readFileSync(join(repo, "ops/vm/setup.sh"), "utf8");
+  const write = setup.indexOf(`daemon_merge '.["live-restore"] = true'`);
+  // The pinned install is the one that can restart dockerd: pins.json lists docker-ce, and its postinst restarts the daemon.
+  const pins = setup.indexOf('apt-get -y install --allow-downgrades --allow-change-held-packages "${apt_pins[@]}"');
+  const runsc = setup.indexOf(`daemon_merge --arg p "$runsc_bin" '.runtimes.runsc.path = $p'`);
   const upgrade = setup.indexOf("apt-get -y upgrade");
   const start = setup.indexOf("systemctl enable --now docker");
   // On a host's first run the daemon.json write must come before BOTH the first docker start and the apt upgrade: either one
   // can restart the daemon, and a live-restore written after that restart cannot bring back what it already stopped.
   assert.ok(write >= 0, "live-restore is written");
+  assert.ok(pins >= 0, "the pinned install is present");
+  assert.ok(write < pins, "written before the pinned docker-ce install whose postinst restarts dockerd");
   assert.ok(write < upgrade, "written before the distro upgrade that may upgrade docker-ce");
   assert.ok(write < start, "written before Docker is first started");
+  // runsc does not exist until that install: its runtime entry comes after it, never pointing at a missing binary.
+  assert.ok(runsc > pins, "the runsc runtime entry is written after runsc is installed");
   // Applying the keys does not stop a container: a running daemon is reloaded (docker's Reload table carries live-restore and
-  // runtimes), and a restart is only the fallback for a unit whose reload is not wired.
-  const tail = setup.slice(write);
-  const block = tail.slice(0, tail.indexOf("\n\n"));
-  assert.match(block, /systemctl reload docker \|\| systemctl restart docker/);
-  assert.match(block, /systemctl is-active --quiet docker/);
+  // runtimes), and a restart is only the fallback for a unit whose reload is not wired. That is inside the merge helper the
+  // call above runs.
+  const helper = setup.slice(setup.indexOf("daemon_merge() {"), setup.indexOf("}", setup.indexOf("systemctl reload docker")));
+  assert.match(helper, /systemctl reload docker \|\| systemctl restart docker/);
+  assert.match(helper, /systemctl is-active --quiet docker/);
 });
 
 test("setup uses one snapshot of the mode and the door for the firewall and the done hash", () => {

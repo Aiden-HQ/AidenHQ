@@ -114,7 +114,31 @@ apt-get update
 pinned='.apt + .releases[$c].apt | to_entries[] | select(.key != "tailscale" or $ts != "1")'
 mapfile -t held < <(jq -r --arg c "$codename" --arg ts "$NO_TS" "$pinned | .key" "$pins")
 mapfile -t apt_pins < <(jq -r --arg c "$codename" --arg ts "$NO_TS" "$pinned"' | "\(.key)=\(.value)"' "$pins")
+# Docker's daemon.json, merged key by key and applied without stopping a container. `live-restore` is written HERE, before
+# the pinned install that follows: that install includes docker-ce, so its postinst can restart dockerd, and a live-restore
+# written after that restart cannot bring back what it already stopped. The runsc runtime entry is written right after that
+# install, once /usr/bin/runsc exists. A changed file is reloaded (docker's Reload table carries both keys), a restart only
+# as the fallback a host with no container alive can take, and a converged host is left alone.
+daemon_merge() { # jq args (filter last), the merge into /etc/docker/daemon.json
+  local f=/etc/docker/daemon.json
+  install -d -m 0755 "$(dirname "$f")"
+  [ -s "$f" ] || echo '{}' >"$f"
+  if ! jq "$@" "$f" >"$f.new"; then rm -f "$f.new"; return 1; fi
+  if cmp -s "$f" "$f.new"; then rm -f "$f.new"; return 0; fi
+  mv "$f.new" "$f"
+  if systemctl is-active --quiet docker; then
+    # SIGHUP reloads `live-restore` and `runtimes` (docker's Reload table); the docs' own advice for enabling live-restore is
+    # `systemctl reload docker`, not a restart. A stopped daemon (first install) needs nothing: its first start below reads
+    # the file.
+    systemctl reload docker || systemctl restart docker
+  fi
+}
+daemon_merge '.["live-restore"] = true'
 apt-get -y install --allow-downgrades --allow-change-held-packages "${apt_pins[@]}"
+# runsc is installed now (the `runsc` pin above): register it with Docker. live-restore was already written, before the
+# pinned install restarted the daemon. A missing binary is refused rather than registered as an empty path.
+runsc_bin="$(command -v runsc)" || die "runsc is missing after the pinned install; Docker's sandbox runtime cannot be registered"
+daemon_merge --arg p "$runsc_bin" '.runtimes.runsc.path = $p'
 # GitHub CLI: its apt repo keeps only the newest build, so the release .deb for this architecture (v2.105.0, released
 # 2026-11-18; sha256s from the release's gh_2.105.0_checksums.txt), checksummed.
 case "$arch" in
@@ -142,24 +166,6 @@ if [ "$(/opt/aidenhq/gitleaks/gitleaks version 2>/dev/null)" != 8.30.1 ]; then
   tar -xzf /tmp/gitleaks.tgz -C /opt/aidenhq/gitleaks gitleaks
   chown root:root /opt/aidenhq/gitleaks/gitleaks && chmod 0755 /opt/aidenhq/gitleaks/gitleaks
   rm -f /tmp/gitleaks.tgz
-fi
-# Register runsc with Docker by merging into daemon.json, keeping any existing keys. This runs BEFORE Docker is first
-# started and before the distro upgrade below, so on a host's very first run live-restore is already in the config of both
-# the daemon started here and the one an upgraded docker-ce restarts: either restart leaves running containers — an agent
-# job's box among them — running instead of stopping them. Writing it after the upgrade would let that restart stop them,
-# and the reload that follows the write cannot bring them back. A changed file is reloaded (not restarted) below, and a
-# converged host is left alone.
-daemon=/etc/docker/daemon.json
-install -d -m 0755 "$(dirname "$daemon")"
-[ -s "$daemon" ] || echo '{}' >"$daemon"
-jq --arg p "$(command -v runsc)" '.runtimes.runsc.path = $p | .["live-restore"] = true' "$daemon" >"$daemon.new"
-if cmp -s "$daemon" "$daemon.new"; then rm "$daemon.new"; else
-  mv "$daemon.new" "$daemon"
-  # Apply both keys without stopping a container: SIGHUP reloads `live-restore` and `runtimes` (docker's Reload table), and
-  # the docs' own advice for enabling live-restore is `systemctl reload docker`, not a restart. A stopped daemon (first
-  # install) needs nothing here: the first start below reads the file. A reload the unit doesn't support falls back to a
-  # restart, which only a host with no container alive can take harmlessly.
-  if systemctl is-active --quiet docker; then systemctl reload docker || systemctl restart docker; fi
 fi
 
 # Distro updates, after the holds so they never move a pinned package.
@@ -250,23 +256,30 @@ default_route_if() {
     [ -n "$dev" ] && { echo "$dev"; return 0; }
   done
 }
-# AIDENHQ_PUBLIC_IF is read from the environment — the owner's shell on a run by hand, or root's EnvironmentFile
-# (/etc/default/aidenhq-host-setup) on an automatic run — else, on a run by hand, from the checkout's .env. An automatic run
-# (AIDENHQ_AUTOMATIC=1, the root unit) does not take a live .env value: that file is the instance user's to write, and a name
-# in it could move the public firewall to another interface. But a host set up before root recorded the interface has no
-# AIDENHQ_PUBLIC_IF in root's file, so its first automatic run after this upgrade migrates the owner's value once (including
-# `none`, the opt-out) into root's record; every run after reads the record, never .env again. With none of these, it uses the
-# default-route interface (set up below).
+# AIDENHQ_PUBLIC_IF comes from the environment: the owner's shell on a run by hand, or (on the root unit's automatic run,
+# AIDENHQ_AUTOMATIC=1) root's EnvironmentFile /etc/default/aidenhq-host-setup, which is root's own record. The owner's .env
+# in the user's checkout is read once per host, not on every automatic run: it is the instance user's to write, and a name in
+# it could move the public firewall to another interface. Until the record carries AIDENHQ_PUBLIC_IF_MIGRATED=1, the owner's
+# .env value — `none`, the opt-out, included — replaces the record, because a record written before the migration is only the
+# route setup guessed; after the flag, the record alone decides. With none of these, it uses the default-route interface.
 recorded_if() { sed -n 's/^AIDENHQ_PUBLIC_IF=//p' "$unit_env" 2>/dev/null | tail -1 | tr -d '[:space:]' || true; }
+migrated_if() { sed -n 's/^AIDENHQ_PUBLIC_IF_MIGRATED=//p' "$unit_env" 2>/dev/null | tail -1 | tr -d '[:space:]' || true; }
 # The .env read as the instance user, bounded to an interface name: root never follows a symlink in that tree or runs it.
 env_if_as_user() {
   runuser -u "$USER_NAME" -- sed -n 's/^[[:space:]]*AIDENHQ_PUBLIC_IF[[:space:]]*=[[:space:]]*["'"'"']\{0,1\}\([A-Za-z0-9_.@-]*\).*/\1/p' \
     "$checkout/.env" 2>/dev/null | tail -1 || true
 }
-if [ -n "${AIDENHQ_PUBLIC_IF:-}" ]; then public_if="$AIDENHQ_PUBLIC_IF"
-elif [ "${AIDENHQ_AUTOMATIC:-0}" = 1 ]; then
+if [ "${AIDENHQ_AUTOMATIC:-0}" = 1 ]; then
+  # Automatic runs decide from root's record first. The unit's EnvironmentFile puts that record into the environment too, so
+  # reading the file here (and the environment as its fallback) is the same value, never a second source.
   public_if="$(recorded_if)"
-  if [ -z "$public_if" ]; then public_if="$(env_if_as_user)"; fi
+  [ -n "$public_if" ] || public_if="${AIDENHQ_PUBLIC_IF:-}"
+  if [ "$(migrated_if)" != 1 ]; then
+    # Never migrated: the owner's .env value, if one is set, replaces a record that was only the route (or nothing).
+    from_env="$(env_if_as_user)"
+    [ -z "$from_env" ] || public_if="$from_env"
+  fi
+elif [ -n "${AIDENHQ_PUBLIC_IF:-}" ]; then public_if="$AIDENHQ_PUBLIC_IF"
 else public_if="$(env_setting AIDENHQ_PUBLIC_IF)"; fi
 [ -n "$public_if" ] || public_if="$(default_route_if)"
 if [ -z "$public_if" ]; then
@@ -369,13 +382,14 @@ install -m 0755 "$src/host-setup-run.sh" /usr/local/sbin/aidenhq-host-setup
 # from the installer has no runner to vouch for a sha, so the record is left empty (the runner then checks product main).
 applied="${AIDENHQ_HOST_SETUP_SHA:-}"
 [[ "$applied" =~ ^[0-9a-f]{40}$ ]] || applied=""
-printf 'AIDENHQ_USER=%s\nAIDENHQ_NO_TAILSCALE=%s\nAIDENHQ_EXPOSURE=%s\nAIDENHQ_CHECKOUT=%s\nAIDENHQ_HOST_SETUP_DONE=%s\nAIDENHQ_HOST_SETUP_APPLIED=%s\n' \
+printf 'AIDENHQ_USER=%s\nAIDENHQ_NO_TAILSCALE=%s\nAIDENHQ_EXPOSURE=%s\nAIDENHQ_CHECKOUT=%s\nAIDENHQ_HOST_SETUP_DONE=%s\nAIDENHQ_HOST_SETUP_APPLIED=%s\nAIDENHQ_PUBLIC_IF_MIGRATED=1\n' \
   "$USER_NAME" "$NO_TS" "$exposure" "$checkout" "$hash" "$applied" >"$unit_env"
 # AIDENHQ_PUBLIC_IF is an explicit interface choice the owner made on a multi-interface host; an automatic run must keep it,
 # or it would move the firewall to the default-route interface. Only root's file carries it (setup's EnvironmentFile).
 # Root records the resolved interface too (not just an explicit name), so every automatic run keeps filtering the same
 # interface even if the default route later points elsewhere. `none` is the owner's explicit opt-out, kept as it is: record
-# it whatever its source, so an automatic run after this upgrade cannot drop the opt-out and firewall the LAN interface.
+# it whatever its source, so an automatic run after this upgrade cannot drop the opt-out and firewall the LAN interface. The
+# MIGRATED flag written above says the owner's .env was read once: from then on the record alone decides.
 if [ -n "$public_if" ]; then
   printf 'AIDENHQ_PUBLIC_IF=%s\n' "$public_if" >>"$unit_env"
 fi
