@@ -25,7 +25,7 @@ const compiled = {
     "inbox-scan": { title: "Inbox scan", agent: "inbox-agent", schedules: [{ cron: "*/30 * * * *" }] },
     "inbox-lookback": { title: "Inbox look-back", agent: "inbox-agent", trial: true },
     "notes-scan": { title: "Notes scan", agent: "notes", schedules: [{ cron: "0 * * * *" }] },
-    "daily-brief": { title: "Daily brief", agent: "chief-of-staff", schedules: [{ cron: "0 7 * * *" }] },
+    "daily-brief": { title: "Daily brief", agent: "chief-of-staff", schedules: [{ cron: "0 7 * * *" }], after_setup: true },
   },
 };
 const t = (key: string, name: string, job: string, first: number | null = null) => ({ key, name, job, sample: "s", description: "d", department: "General", face: null, first });
@@ -138,8 +138,12 @@ describe("teammates", () => {
     expect(gs.steps.map((s: { state: string }) => s.state)).toEqual(["done", "done", "done"]);
     expect([gs.phase, gs.teammate.wanted, gs.teammate.started]).toEqual(["done", false, true]);
 
-    // Dismissed, then hidden; tips are the owner's own.
+    // Dismissed, then hidden; tips are the owner's own. Finishing runs Aiden's first brief once (`after_setup`).
     await act({ action: "dismiss" });
+    calls.length = 0;
+    await dispatch();
+    await dispatch();
+    expect(calls.filter((c) => c.endsWith("/run"))).toEqual(["POST /api/routines/r5/run"]);
     await act({ action: "tip", id: "cc" });
     gs = await read();
     expect([gs.phase, gs.tips.dismissed]).toEqual(["hidden", ["cc"]]);
