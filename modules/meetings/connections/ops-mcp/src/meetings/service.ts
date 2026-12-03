@@ -450,7 +450,9 @@ export class MeetingService {
       // A Drive document is one meeting even when the calendar event id shifts: if another revision of the
       // same file is already linked to a meeting, this revision belongs there, not to a new meeting row.
       const documentMeeting = chosen && s.source_type === "google_drive" ? this.meetingForDriveDocument(s) : undefined;
-      if (chosen && documentMeeting && documentMeeting.calendar_event_id !== chosen.event.id) {
+      // Only a revision whose own date evidence still falls in the linked meeting's window belongs to
+      // it; the next occurrence of a series scores to its own event instead of being folded back.
+      if (chosen && documentMeeting && documentMeeting.calendar_event_id !== chosen.event.id && this.revisionFitsMeeting(s, documentMeeting)) {
         // A duplicate row left for the shifted event id (before this dedupe existed) becomes part of the
         // document's meeting: its sources and targets move over, so one note still carries every source.
         const shifted = this.meetingByEvent(chosen.event.id);
@@ -544,12 +546,45 @@ export class MeetingService {
     };
   }
 
+  /**
+   * Whether a revision's own date evidence places it in a meeting's occurrence window: its start hint,
+   * else its date hint (the occurrence's local date), else its end hint, with the scorer's
+   * candidate-window tolerance and date-mismatch rule. A revision of a recurring series' document must
+   * never inherit — or be folded onto — an earlier occurrence. With no usable date evidence at all, the
+   * association is kept only when the occurrence starts on the revision's own modified date.
+   */
+  private revisionFitsMeeting(s: SourceRow, m: MeetingRow): boolean {
+    const ev = this.evidence(s, this.sources.metadata(s), { title_guesses: [], people: [] });
+    const cfg = this.cfg.meeting_matching;
+    const tz = this.cfg.timezone;
+    const startMs = Date.parse(m.start_at);
+    const endMs = Date.parse(m.end_at);
+    if (Number.isNaN(startMs) || Number.isNaN(endMs)) return false;
+    const meetingDate = localParts(startMs, tz).date;
+    // Same rule as matching/score.ts temporalScore: a date that disagrees with the occurrence's
+    // local date rules the occurrence out.
+    if (ev.dateHint && ev.dateHint !== meetingDate) return false;
+    const windowStart = startMs - cfg.candidate_window_before_minutes * MINUTE;
+    const windowEnd = endMs + cfg.candidate_window_after_minutes * MINUTE;
+    const fits = (at?: number) => at !== undefined && !Number.isNaN(at) && at >= windowStart && at <= windowEnd;
+    if (ev.startMs !== undefined) return fits(ev.startMs);
+    if (ev.dateHint) return true;
+    if (ev.endMs !== undefined) return fits(ev.endMs);
+    // Nothing usable to place the revision in time: keep the association only when the occurrence is
+    // on the revision's own date; a silent wrong write is worse than a review task.
+    const own = s.modified_at ? Date.parse(s.modified_at) : undefined;
+    if (own === undefined || Number.isNaN(own)) return true;
+    return localParts(own, tz).date === meetingDate;
+  }
+
   private carryForward(s: SourceRow): Record<string, unknown> | undefined {
     if (!s.previous_source_id) return undefined;
     const prev = this.decision(s.previous_source_id);
     if (!prev || prev.status !== "matched" || !prev.chosen_event_id) return undefined;
     const meeting = this.meetingByEvent(prev.chosen_event_id);
     if (!meeting) return undefined;
+    // A new occurrence is a different meeting even though it shares the document and series.
+    if (!this.revisionFitsMeeting(s, meeting)) return undefined;
     tx(this.db, () => {
       this.db
         .prepare(
@@ -1384,6 +1419,9 @@ export class MeetingService {
     if (s.source_type !== "google_drive") return meeting;
     const other = this.meetingForDriveDocument(s, meeting.id);
     if (!other) return meeting;
+    // Rows are duplicates only when this revision's date evidence fits both; a new occurrence keeps
+    // its own meeting rather than being merged into the series' earlier one.
+    if (!this.revisionFitsMeeting(s, meeting) || !this.revisionFitsMeeting(s, other)) return meeting;
     return this.ownerOfDriveDocument(s, meeting, other);
   }
 
