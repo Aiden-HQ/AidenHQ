@@ -892,6 +892,28 @@ test("a long work URL naming an issue ends the wait on its close", async (t) => 
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#2533 closed (completed). You waited: the report is resolved"]);
 });
 
+test("a history_expired task whose idle wake bound a job is measured from that job's end, not the wake's bind", async (t) => {
+  const w = world(t);
+  w.db.prepare("DELETE FROM facts WHERE subject = 'task:t1' AND type = 'task.created'").run();
+  w.db.exec("CREATE TABLE IF NOT EXISTS task_facts_seen (task TEXT PRIMARY KEY, holder TEXT, status TEXT, blocked TEXT, at INTEGER NOT NULL DEFAULT 0, identifier TEXT, issue TEXT)");
+  w.db.prepare("INSERT OR REPLACE INTO task_facts_seen (task, holder, status, issue, at) VALUES ('t1', 'agent:a-1', 'todo', '{}', ?)").run(w.now());
+  w.tick(20 * MIN);
+  assert.deepEqual(await w.idle.sweep(), ["t1"]);
+  // Dispatch takes the wake into a 20-minute job: the wake is bound to it, and the task is still open when the job ends.
+  const key = w.wakes.claim("dispatch")[0].key;
+  w.add("wake.bound", `wake:${key}`, "t1", { job: "j-long" }, "kernel");
+  w.db.prepare("UPDATE wakes SET state = 'done' WHERE key = ?").run(key);
+  w.add("job.queued", "job:j-long", "t1");
+  w.add("job.started", "job:j-long", "t1");
+  w.tick(20 * MIN);
+  w.add("job.ended", "job:j-long", "t1", { state: "done" });
+  // The bind was 20 minutes ago; the job ended just now. The retry is 15 minutes from the job's end, not immediate.
+  w.tick(2 * MIN);
+  assert.deepEqual(await w.idle.sweep(), [], "idle only since the job ended");
+  w.tick(14 * MIN);
+  assert.deepEqual(await w.idle.sweep(), ["t1"], "15 minutes after the job that woke it ended");
+});
+
 test("a wait flushed out by a dropped idle wake is woken again: the sweep's key moves with the wake's drop", async (t) => {
   const w = world(t);
   w.db.prepare("DELETE FROM facts WHERE subject = 'task:t1' AND type = 'task.created'").run();
@@ -1206,4 +1228,58 @@ test("a close from before the wait does not end a wait armed after it", async (t
   w.tick(3 * MIN);
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch"), [], "the close predates the wait: it is not its outcome");
+});
+
+test("a merge 'and then is deployed' keeps the deploy as its condition, not a follow-up", async (t) => {
+  const w = world(t);
+  // "then" introduces a passive deployment ("is deployed to production"), not the agent's own next step ("then I deploy it").
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "verify the fix", on: "acme/product#12 merges and then is deployed to production" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/product#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "the merge alone is not the deploy the wait names");
+  w.tick(MIN);
+  w.add("pr.deployed", "pr:acme/product#12", null, { pr: "acme/product#12", generation: 8 }, "kernel");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/product#12 is deployed (generation 8). You waited: verify the fix"], "the deploy ends it");
+});
+
+test("a merge learnt after the wait that happened before it does not end a sha wait", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "commit 0123456789ab merges" });
+  await w.idle.settle();
+  // The merge happened at 10:00, the wait was armed at 10:01, and the poll learns of the merge at 10:02: the fact's seq is after the
+  // wait but its occurrence is not, so the wait keeps its time (an older merge may still link the sha to a later deploy).
+  w.tick(-2 * MIN);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  w.tick(3 * MIN);
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "the merge predates the wait: it is not its outcome");
+});
+
+test("a history_expired task with an open approval card is not woken: it waits on the decision", async (t) => {
+  const w = world(t);
+  w.db.exec("CREATE TABLE records (id TEXT PRIMARY KEY, task TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, decided_at TEXT, identifier TEXT)");
+  w.db.prepare("DELETE FROM facts WHERE subject = 'task:t1' AND type = 'task.created'").run();
+  w.db.prepare("INSERT INTO records (id, task, state, created_at) VALUES ('k-1', 't1', 'owner', ?)").run(new Date(w.now() - 2 * MIN).toISOString());
+  w.tick(20 * MIN);
+  assert.deepEqual(await w.idle.sweep(), [], "the card is still undecided: no idle wake restarts work already put to a decision");
+  w.db.prepare("UPDATE records SET state = 'done', decided_at = ? WHERE id = 'k-1'").run(new Date(w.now()).toISOString());
+  assert.deepEqual(await w.idle.sweep(), ["t1"], "once the card is decided, it is woken");
+});
+
+test("a bare #N whose reason names it as acme/widgets#12 is scoped to acme/widgets, not any repo's #12", async (t) => {
+  const w = world(t);
+  // A qualified ref in the reason names the repo too (REPO_REF alone excludes a slug before `#`): another repo's #12 is not it.
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "waiting on acme/widgets#12 before running tests", on: "PR #12 merges" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:other/repo#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "another repo's #12 is not the one the reason names");
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: waiting on acme/widgets#12 before running tests"]);
 });

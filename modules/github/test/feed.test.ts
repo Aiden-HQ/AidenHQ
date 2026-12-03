@@ -398,20 +398,22 @@ test("a PR closed, reopened and closed again between two polls: both closes are 
   r.tick(30_000);
   r.world.prs = [];
   r.world.closed[1] = { ...pr(1, A), state: "closed", closed_at: "2026-11-24T12:00:30Z" };
-  r.world.events = [{ id: 1, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:00:30Z" }];
+  // GitHub stamps the event a second after the PR's own close time: one close, not two.
+  r.world.events = [{ id: 1, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:00:31Z" }];
   await r.feed.pass(R);
   await r.feed.send();
-  assert.equal(r.sent.filter((e) => e.kind === "pull_request.closed").length, 1, "the first close is announced");
+  assert.equal(r.sent.filter((e) => e.kind === "pull_request.closed").length, 1, "the first close is announced, once, though the event is a second later");
 
   // Reopened and closed again on the same head between polls: the open snapshot never sees it open, so only the events loop can
-  // tell the second close. It must not be skipped because the number was closed before.
+  // tell the second close. It must not be skipped because the number was closed before, and the second close's own time (minutes
+  // after the first) is not that first occurrence's tolerance match.
   r.sent.length = 0;
   r.tick(30_000);
   r.world.closed[1] = { ...pr(1, A), state: "closed", closed_at: "2026-11-24T12:05:00Z" };
   r.world.events = [
     { id: 3, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:05:00Z" },
     { id: 2, event: "reopened", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:04:00Z" },
-    { id: 1, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:00:30Z" },
+    { id: 1, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:00:31Z" },
   ];
   await r.feed.pass(R);
   await r.feed.send();
@@ -481,4 +483,23 @@ test("a close, reopen and merge between polls: the historical close is not repor
   assert.ok(closes.some(([at, m]) => at === "2026-11-24T12:00:30Z" && m === false), "the earlier close is reported unmerged, at its own time");
   assert.ok(closes.some(([at, m]) => at === "2026-11-24T12:01:00Z" && m === true), "the merge is reported as the merge");
   assert.equal(new Set(closes.map(([at]) => at)).size, closes.length, "one identity per occurrence: no duplicate");
+});
+
+test("a PR opened and merged between two polls with the issue event a second after closed_at records the merge", async () => {
+  const r = rig();
+  await r.feed.pass(R); // baseline: no PR yet
+  await r.feed.watch();
+  r.sent.length = 0;
+  r.tick(30_000);
+  // Opened and merged unseen; only the issue-events scan sees it close, and GitHub stamps the event a second after the PR's own
+  // closed_at. The event is this close (within the skew), so it carries the merge rather than being read as a historical close.
+  r.world.prs = [];
+  r.world.closed[2] = { ...pr(2, B), state: "closed", merged_at: "2026-11-24T12:03:00Z", merge_commit_sha: "9".repeat(40), closed_at: "2026-11-24T12:03:00Z" };
+  r.world.events = [{ id: 9, event: "closed", issue: { number: 2, pull_request: {} }, created_at: "2026-11-24T12:03:01Z" }];
+  await r.feed.pass(R);
+  await r.feed.send();
+  const closes = r.sent.filter((e) => e.kind === "pull_request.closed" && e.data.number === 2);
+  assert.equal(closes.length, 1, "one close is announced");
+  assert.equal(closes[0].data.merged, true, "with the merge the event and the PR's own close time agree on");
+  assert.equal(closes[0].data.merge_sha, "9".repeat(40));
 });

@@ -139,6 +139,19 @@ export function createFeed(o: FeedOptions) {
   /** GitHub's canonical close time, to the second: a `PATCH …/pulls/N` answers its own `closed_at`, and the issue-events scan has the
    *  event's time. Both paths record a close under this same string, so one occurrence has one fact identity. */
   const closeStamp = (at: unknown, fallback: string) => { const s = String(at ?? ""); return /^\d{4}-\d\d-\d\dT/.test(s) ? new Date(s).toISOString().replace(/\.\d{3}Z$/, "Z") : fallback; };
+  /** GitHub stamps one close twice, a second or so apart: a PR's `closed_at` and the issue event that reports it. They are one
+   *  occurrence, so a close within CLOSE_SLACK of one already announced for that number is the same close, not a second one. */
+  const CLOSE_SLACK = 5_000;
+  const closeSeen = (rs: RepoState, n: number, at: string) => {
+    const t = Date.parse(at);
+    for (const k of Object.keys(rs.sent)) {
+      const m = /^close:(\d+):(.+)$/.exec(k);
+      if (!m || Number(m[1]) !== n) continue;
+      const seen = Date.parse(m[2]!);
+      if (Number.isFinite(seen) && Math.abs(seen - t) <= CLOSE_SLACK) return true;
+    }
+    return false;
+  };
 
   /** One conditional GET: a 304 answers undefined. Never sleeps on a limit: a rate-limited refusal throws (the scheduler pauses). */
   async function get(path: string, etag?: string): Promise<{ body: any; etag: string } | undefined> {
@@ -309,9 +322,11 @@ export function createFeed(o: FeedOptions) {
         const seenKey = `close:${n}:${at}`;
         const body = g?.body ?? {};
         // The snapshot describes the PR now, which may be a later state (reopened, or merged after this close): it answers this
-        // event only when its own close time is this event's. Otherwise this is a historical close, which was not a merge.
-        const same = closeStamp(body.closed_at, "") === at;
-        if (!rs.sent[seenKey] && (g || rs.prs[n])) {
+        // event only when its own close time is this event's, within GitHub's own few-second skew between the PR's `closed_at` and
+        // the issue event's `created_at`. Otherwise this is a historical close, which was not a merge.
+        const body_at = closeStamp(body.closed_at, "");
+        const same = !!body_at && Math.abs(Date.parse(body_at) - Date.parse(at)) <= CLOSE_SLACK;
+        if (!rs.sent[seenKey] && !closeSeen(rs, n, at) && (g || rs.prs[n])) {
           rs.sent[seenKey] = now();
           const p = g ? prOf(repo)(body) : rs.prs[n]!;
           p.author_kind = p.author_kind ?? (await o.kindOf(p.author, p.association, repo, { number: n, body: p.body }));

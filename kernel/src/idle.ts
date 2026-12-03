@@ -39,6 +39,7 @@ import { fail } from "./proxy.ts";
 import type { Wakes } from "./wakes.ts";
 import type { AskTo, Escalate } from "./escalate.ts";
 import { CODEHOSTS } from "./codehost.ts";
+import { TTL_MS } from "./records.ts";
 
 export const IDLE_AFTER_MS = 15 * 60_000;
 export const IDLE_CAP = 3;
@@ -77,10 +78,12 @@ const TERMINAL_WORD = /\b(merg(?:e|es|ed|ing)|clos(?:e|es|ed|ing)|land(?:s|ed)?)
 /** Deploy wording that makes the deploy a condition, not a follow-up: "merges and is deployed", "to production", "goes live", "a
  *  generation carries", "is deployed". */
 const DEPLOY_CONDITION = /\b(?:is|be|gets?|goes?|once|when|until|after)\s+(?:deployed|live)\b|\b(?:to|in|into|on)\s+(?:production|prod)\b|\bdeploy(?:ed|ment|s)?\b|\bgenerations?\b/i;
-/** "so I can deploy it", "then deploy": the agent's own next step after the merge, not a condition on a deployment. */
-const DEPLOY_FOLLOWUP = /\b(?:so|then|before|afterwards?)\b[\s\S]*\bdeploy/i;
+/** "so I can deploy it", "then I deploy it": the agent's own next step after the merge, not a condition on a deployment. Only a
+ *  clause with the agent as its subject ("I", "we") is that follow-up; "and then is deployed" / "then deploys" is the PR's own
+ *  condition and stays. */
+const DEPLOY_FOLLOWUP = /\b(?:so|then|before|afterwards?)\b[\s\S]{0,40}?\b(?:I|we)\b[\s\S]*\bdeploy/i;
 /** Whether the wait's own words make the deploy a condition. A follow-up clause is cut first ("merges so I can deploy it"); what
- *  remains ("merges to production", "merges and is deployed") still names it the condition. */
+ *  remains ("merges to production", "merges and is deployed", "then deploys") still names it the condition. */
 const conditionDeploy = (x: string) => DEPLOY_CONDITION.test(x.replace(DEPLOY_FOLLOWUP, ""));
 
 /** How far back a merge named by its commit is looked for (the deploy facts' own window). */
@@ -428,12 +431,19 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     // A repo named only in the wait's reason ("PR #12 merges" with "waiting for acme/widgets") still scopes the `#N`: the wait's own
     // words then say which repo's number it means, and another repo's `#12` closing does not consume it. A repo `on` names wins: a
     // reason's other repo ("then run the tests in acme/tools") does not widen the lookup.
-    const repos = (x: string) => [...x.matchAll(REPO_REF)].map((m) => `${trim(m[1]!)}/${trim(m[2]!)}`.toLowerCase()).filter((r) => !r.startsWith("/") && !r.endsWith("/"));
+    // A qualified ref (`acme/widgets#12`, or its `/pull/` URL) also names its repo, which REPO_REF excludes at the `#`: a bare `#12`
+    // whose reason says "waiting on acme/widgets#12" is scoped to acme/widgets, not left to any repo's number.
+    const repos = (x: string) => [...x.matchAll(PR_REF), ...x.matchAll(REPO_REF)].map((m) => `${trim(m[1]!)}/${trim(m[2]!)}`.toLowerCase()).filter((r) => !r.startsWith("/") && !r.endsWith("/"));
     const onRepos = repos(on);
+    const reasonRefs = [...reason.matchAll(PR_REF)].map((m) => ({ repo: `${trim(m[1]!)}/${trim(m[2]!)}`.toLowerCase(), n: m[3]! }));
     const named = new Set(onRepos.length ? onRepos : on.match(BARE_PR) ? repos(reason) : []);
     for (const m of [...on.matchAll(BARE_PR)]) {
-      if (named.size) {
-        for (const repo of named) {
+      // A qualified ref in the reason with this same number names the repo it belongs to; only when the reason has none is every
+      // repo a reason names looked in (an incidental mention of another repo is not this `#N`'s).
+      const bound = reasonRefs.filter((r) => r.n === m[1]).map((r) => r.repo);
+      const scope = bound.length ? [...new Set(bound)] : named.size ? [...named] : [];
+      if (scope.length) {
+        for (const repo of scope) {
           const r = ending("lower(subject) IN (?, ?)", `pr:${repo}#${m[1]}`, `issue:${repo}#${m[1]}`);
           if (r && !(deploying && r.type === "pr.merged")) return say(r);
         }
@@ -458,12 +468,14 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       // `pr.deployed`/`deploy.applied` after it is what the wait ends at. The merge itself still has to come after the wait
       // (`seq > since`): an older one can only link the sha to a later deploy, never satisfy the merge wait.
       const after = new Date(now() - MERGE_WINDOW).toISOString();
-      const merges = q(`SELECT subject, seq FROM facts WHERE type = 'pr.merged' AND at > ? AND json_extract(data, '$.sha') LIKE ? AND ${host} ORDER BY at`).all(after, `${sha}%`) as { subject: string; seq: number }[];
+      const merges = q(`SELECT subject, seq, at FROM facts WHERE type = 'pr.merged' AND at > ? AND json_extract(data, '$.sha') LIKE ? AND ${host} ORDER BY at`).all(after, `${sha}%`) as { subject: string; seq: number; at: string }[];
       for (const m of merges) {
         const d2 = deployed("lower(subject) = ?", m.subject.toLowerCase());
         if (d2) return `${sha} (${d2.subject.slice(3)}) is deployed (generation ${String(d2.g)})`;
         // A merge is the terminal state when the wait did not name the deploy (the merge that is not live is the stall this ends).
-        if (!deploying && m.seq > since) return `${sha} (${m.subject.slice(3)}) merged`;
+        // Its occurrence must be after the wait too: a merge at 10:00 learnt by a poll at 10:02 (after a wait armed at 10:01) is not
+        // the wait's outcome, while it may still link an older sha to a later deploy above.
+        if (!deploying && m.seq > since && m.at > armed) return `${sha} (${m.subject.slice(3)}) merged`;
       }
       const g = q("SELECT json_extract(data, '$.generation') AS g FROM facts WHERE type = 'deploy.applied' AND version = 'good' AND seq > ? AND json_extract(data, '$.product') LIKE ? ORDER BY seq LIMIT 1").get(since, `${sha}%`) as { g: unknown } | undefined;
       if (g) return `generation ${String(g.g)} is deployed at ${sha}`;
@@ -647,13 +659,28 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
         try { if ((q("SELECT 1 AS x FROM jobs WHERE task = ? AND state IN ('admitted', 'running') LIMIT 1").get(task))) return true; } catch { /* no jobs table (a bare idle world) */ }
         return freshQueued && Boolean(q("SELECT 1 AS x FROM facts WHERE task = ? AND type = 'job.queued' AND seq > (SELECT COALESCE(MAX(seq), 0) FROM facts WHERE task = ? AND type IN ('job.started', 'job.ended')) LIMIT 1").get(task, task));
       };
+      /** A card this task filed that is still open (filed, waiting on the reviewer or the owner): its decision is the task's next step. */
+      const undecided = (task: string) => {
+        try { return Boolean(q("SELECT 1 AS x FROM records WHERE task = ? AND state IN ('review', 'owner', 'approved') AND COALESCE(decided_at, created_at) > ? LIMIT 1").get(task, new Date(t - TTL_MS).toISOString())); } catch { return false; }
+      };
       /** Any wake (idle or not) open or claimed for the task right now: a second wake would race the starter it already has. */
       const openWake = (task: string) => Boolean(q("SELECT 1 AS x FROM wakes WHERE task = ? AND state IN ('open', 'claimed') LIMIT 1").get(task));
+      // When the idle wake that bound this task ended: its job's `job.ended`, when it bound a job (the bound fact names the job), else
+      // the bound or dropped fact's own time (a drop says when the dispatcher gave it up).
+      const idleEnd = (task: string, at: string) => {
+        const f = q("SELECT json_extract(data, '$.job') AS job FROM facts WHERE task = ? AND type = 'wake.bound' AND at = ? AND subject LIKE 'wake:idle:' || ? || ':%' ORDER BY seq DESC LIMIT 1").get(task, at, task) as { job?: string } | undefined;
+        if (!f?.job) return Date.parse(at);
+        const end = q("SELECT at FROM facts WHERE type = 'job.ended' AND subject = ? ORDER BY seq DESC LIMIT 1").get(`job:${f.job}`) as { at: string } | undefined;
+        return end ? Math.max(Date.parse(at), Date.parse(end.at)) : Date.parse(at);
+      };
       for (const i of state.read({ open: true }).tasks) {
         // A `history_expired` task's own `since` is its oldest fact and never moves, so its retry is measured from the end of its
         // last idle wake (`swept_since`) when that is later: a wake dropped at 10:05 is not re-filed at 10:16 because `since` read
-        // 09:00, and the key moves with that end so the dropped wake's retry is a new row.
-        const since = Math.max(Date.parse(i.since), i.reason === "history_expired" ? Date.parse(i.swept_since ?? "") || 0 : 0);
+        // 09:00, and the key moves with that end so the dropped wake's retry is a new row. A wake bound to a job is measured from the
+        // job's own end: a 20-minute run that leaves the task open must not be read as idle from the wake's bind time, which the
+        // running-job guard had only been hiding, and start a second run the moment that job ends.
+        const swept = i.reason === "history_expired" && i.swept_since ? idleEnd(i.task, i.swept_since) : 0;
+        const since = Math.max(Date.parse(i.since), swept);
         // Idle with nothing pending (or a wake nothing took) and an agent holds it; an owner's or unassigned task is not read.
         if (!IDLE_REASONS.has(i.reason) || !i.holder || i.holder === "owner" || t - since < IDLE_AFTER_MS || (i.reason === "history_expired" && (pending.has(i.task) || other.has(i.task) || work(i.task)))) continue;
         try {
@@ -680,8 +707,10 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
           // An agent no dispatcher runs would never take the wake (the steward's stuck-work rule has it; the state says `unpolled`).
           if (r.status !== 200 || !SWEPT.has(String(task.status)) || !task.assigneeAgentId || team(task.assigneeAgentId) || !wakes.polls(task.assigneeAgentId)) continue;
           // Re-read the task's live work just before filing (the state read is from this pass's start): a job (or a fresh `job.queued`)
-          // may have started since, and an idle wake over it would outlive the run and start a second one.
-          if (i.reason === "history_expired" && (openWake(i.task) || work(i.task, true))) continue;
+          // may have started since, and an idle wake over it would outlive the run and start a second one. An undecided card is the
+          // same: its agent filed it and ended its job, so the task waits on a decision (task-state reads an open record as not idle),
+          // and waking it would restart work already put to the owner or the reviewer.
+          if (i.reason === "history_expired" && (openWake(i.task) || work(i.task, true) || undecided(i.task))) continue;
           // Keyed by when it became idle: a wake the dispatcher drops makes it orphaned again from then, so it is woken again
           // 15 minutes later, up to the daily cap (then the steward raises it).
           // A `history_expired` task's `since` is its oldest fact and never moves, so its key carries the end of its last idle
