@@ -414,9 +414,9 @@ const binding = cfg.botToken ? {
 } : undefined;
 
 // Routines' events, and every message addressed to an agent (`to_agent`, whichever entry it came through: the instance bot, a bound
-// channel, an agent's own app): each kept event is stored in the outbox (retry, in this module's sqlite) first, which is what lets
+// channel, an agent's own app): each kept event is stored in the outbox (`queue`, in this module's sqlite) first, which is what lets
 // Slack's envelope be acked or a gap replay move on; the drain posts the outbox to the kernel's event log in batches with this
-// module's own token (role kernel.events), and removes an event only once the kernel answered for it (a refusal is logged).
+// module's own token (role kernel.events), and removes an event only once the kernel answered for it (a refusal is logged and set aside).
 // An addressed message is one event: its `message` and `app_mention` envelopes, and a gap replay, share the id and the seen mark.
 const agentPosted = postedByAgent(slackMcp, relayKey);
 const nameOf = namer();
