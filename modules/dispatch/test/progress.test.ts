@@ -1,0 +1,29 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { progressTracker } from "../service/src/progress.ts";
+
+const T0 = Date.parse("2026-12-03T10:00:00Z");
+const feed = (texts: string[]) => texts.map((text, i) => ({ at: new Date(T0 + i * 1000).toISOString(), text }));
+
+test("the same read repeated with no edit stops the run", () => {
+  const p = progressTracker({ start: T0 });
+  p.add(feed(Array(20).fill("Running sed -n '1,40p' kernel/src/apply-tier.ts")));
+  assert.match(p.check(T0 + 60_000) ?? "", /same read repeated 20 times/);
+});
+
+test("reads of other ranges and searches, with an eval run between, never stop a run", () => {
+  const p = progressTracker({ start: T0 });
+  const steps: string[] = [];
+  for (let i = 0; i < 60; i++) {
+    steps.push(`Running sed -n '${i * 40},${i * 40 + 40}p' kernel/src/apply-tier.ts`, `Running rg 'tier${i}' kernel/src/apply-tier.ts`);
+    if (i % 10 === 9) steps.push("Running node scripts/reviewer-eval.mjs");
+  }
+  p.add(feed(steps));
+  assert.equal(p.check(T0 + 5 * 60_000), undefined);
+});
+
+test("a code run resets repeated reads; an edit does too", () => {
+  const p = progressTracker({ start: T0 });
+  p.add(feed([...Array(19).fill("Read kernel/src/a.ts"), "Running bun test kernel/test/a.test.ts", ...Array(19).fill("Read kernel/src/a.ts")]));
+  assert.equal(p.check(T0 + 60_000), undefined);
+});

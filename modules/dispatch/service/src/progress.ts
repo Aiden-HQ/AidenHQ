@@ -1,7 +1,8 @@
 // A job that stops making progress is stopped, one that waits on CI is not (dispatch's follow loop, loop.ts). Read from the
 // kernel's view of the job (`progress.steps`: every tool call, the engine's own words for it), so every engine is judged
-// alike: no edit, commit or test run for the window, or one file read READS times with no edit between, stops the job; time
-// spent sleeping or watching CI doesn't count toward the window. The kernel keeps only the job's hard deadline.
+// alike: no edit, commit or code run (tests, evals, scripts, builds) for the window, or the same read of a file READS times
+// with no edit or run between, stops the job; a read of another range or another search shows something new and doesn't
+// count. Time spent sleeping or watching CI doesn't count toward the window. The kernel keeps only the job's hard deadline.
 
 export const WINDOW_MS = 35 * 60_000;
 const READS = 20;
@@ -9,9 +10,9 @@ const READS = 20;
 const COMMAND = /^(?:Running|Bash|bash|shell)\b/;
 const EDIT = /^(?:Editing|Edit|Write|MultiEdit|NotebookEdit|edit|write|multiedit|patch|apply_patch)\b|\bapply_patch\b|\bsed\s+-i|\bgit\s+apply\b|\bperl\s+-pi|\btee\b|<<-?\s*['"]?\w+|(?<![\d&<>=-])>{1,2}\s*(?!&|\/dev\/null)[\w./~-]+/;
 const COMMIT = /\bgit\s+(?:-C\s+\S+\s+)?(?:commit|push)\b/;
-const TEST = /\b(?:npm|pnpm|yarn)\s+(?:run\s+)?(?:test|build|typecheck|lint)\b|\btsc\b|\bvitest\b|\bjest\b|\bbun\s+(?:run\s+)?(?:test|build|typecheck|lint)\b|\bnode\s+(?:--\S+\s+)*--test\b|\bpytest\b|\bgo\s+(?:test|build|vet)\b|\bcargo\s+(?:test|build|check)\b|\bmake\s+(?:test|build|check)\b/;
+const RUN = /(?:^|[\s;&|(])(?:node|bun|bunx|npx|npm|pnpm|yarn|deno|python3?|pytest|vitest|jest|tsc|make|cargo|go\s+(?:test|build|vet|run))\s|\.sh\b/;
 const WAIT = /\bsleep\s+\d|--watch\b|\baidenhq[- ]wait\b/;
-const FILE = /[\w@./-]+\.(?:tsx?|mjs|cjs|jsx?|json|md|ya?ml|py|go|rs|sh|css|html)\b/g;
+const FILE = /[\w@./-]+\.(?:tsx?|mjs|cjs|jsx?|json|md|ya?ml|py|go|rs|sh|css|html)\b/;
 
 export interface Step { at: string; text: string }
 
@@ -22,7 +23,7 @@ export function progressTracker({ start = Date.now(), windowMs = WINDOW_MS }: { 
   let activity = "";
   let seenAt = 0;
   const seenSame = new Set<string>();
-  const reads = new Map<string, number>();
+  const reads = new Map<string, number>(); // how often each identical read step repeated
 
   const endWait = (t: number) => {
     if (waitFrom === undefined) return;
@@ -47,12 +48,11 @@ export function progressTracker({ start = Date.now(), windowMs = WINDOW_MS }: { 
           continue;
         }
         const edit = EDIT.test(cmd ? text : text.split(/[:\s]/)[0] ?? "");
-        if (edit || (cmd && (COMMIT.test(text) || TEST.test(text)))) {
+        if (edit || (cmd && (COMMIT.test(text) || RUN.test(text)))) {
           last = t;
           waited = 0;
-        }
-        if (edit) reads.clear();
-        else for (const f of new Set(text.match(FILE) ?? [])) reads.set(f, (reads.get(f) ?? 0) + 1);
+          reads.clear();
+        } else if (FILE.test(text)) reads.set(text, (reads.get(text) ?? 0) + 1);
       }
     },
     /** Why the job should stop, or undefined. */
@@ -60,7 +60,7 @@ export function progressTracker({ start = Date.now(), windowMs = WINDOW_MS }: { 
       const idle = now - last - waited - (waitFrom === undefined ? 0 : now - waitFrom);
       const lastly = `last activity: ${activity || "none"}`;
       if (idle > windowMs) return `no progress for ${Math.round(windowMs / 60_000)} min; ${lastly}`;
-      for (const [file, n] of reads) if (n >= READS) return `${file} read ${n} times with no edit; ${lastly}`;
+      for (const [read, n] of reads) if (n >= READS) return `the same read repeated ${n} times with no edit or run (${read.slice(0, 120)}); ${lastly}`;
     },
   };
 }
