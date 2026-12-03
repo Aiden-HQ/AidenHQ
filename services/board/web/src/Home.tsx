@@ -93,14 +93,26 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
   // refetched list is the truth (an expired snooze brings the row back as a normal, actionable one). Keyed as the server's
   // snooze is (rkey).
   const [snoozed, setSnoozed] = useState<Set<string>>(new Set());
-  // A row with a receipt stays for the visit after a refetch leaves it out (answered, decided), with its receipt; one
-  // row per task (its newest receipt), as rows are picked and opened by id.
+  // A task whose row was snoozed this visit: a follow-up on it is a new row, but the earlier answer's receipt must not stand
+  // in for it while the task is snoozed.
+  const snoozedTasks = useMemo(() => new Set([...snoozed].map((k) => k.split(":")[0])), [snoozed]);
+  // A row with a receipt stays for the visit after a refetch leaves it out (answered, decided), with its receipt; one row per
+  // task (its newest receipt), as rows are picked and opened by id.
   const rows = useMemo(() => {
     const needs = (data?.needs ?? []).filter((r) => !snoozed.has(rkey(r)));
     const kept = new Map<string, NeedRow>();
-    for (const { row } of receipts.values()) if (!needs.some((n) => n.id === row.id) && !snoozed.has(rkey(row))) kept.set(row.id, row);
+    for (const { row } of receipts.values())
+      if (!needs.some((n) => n.id === row.id) && !snoozed.has(rkey(row)) && !snoozedTasks.has(row.id)) kept.set(row.id, row);
     return [...needs, ...kept.values()];
-  }, [data?.needs, receipts, snoozed]);
+  }, [data?.needs, receipts, snoozed, snoozedTasks]);
+  // The read after a snooze is the truth: entries drop when a new snapshot lands (a failed read leaves the cached data, and
+  // the row stays hidden). An expired snooze then shows the row again as a normal, actionable one.
+  const seenSnoozeData = useRef<Home | undefined>(undefined);
+  useEffect(() => {
+    if (seenSnoozeData.current === data) return;
+    seenSnoozeData.current = data;
+    setSnoozed((s) => (s.size ? new Set() : s));
+  }, [data]);
   const everyLive = rows.filter((r) => !receipts.has(rkey(r)));
   // "View all N" expands the card in place (as Since's "All N" does), so every row the count includes is on this page: the
   // Tasks page filters tasks by lane or label, and an approval card has no task to filter to.
@@ -167,14 +179,15 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
     const key = rkey(row);
     try {
       await api.homeSnooze(key, true);
-      // Off the list at once, without a receipt; Undo lives on the toast. The read after the POST is the truth: the local
-      // entry is dropped once it lands, so an expired snooze shows the row again as a normal, actionable one.
+      // Off the list at once, without a receipt; Undo lives on the toast. The local entry drops when the read after the POST
+      // lands (the effect above), so a failed read keeps it hidden and an expired snooze shows the row again.
       setSnoozed((s) => new Set(s).add(key));
+      setPane((p) => (p?.kind === "row" && p.id === row.id ? null : p));
       toast(`Hidden until ${clockText(8)}`, {
         label: "Undo",
         run: () => void api.homeSnooze(key, false).then(() => reload(), (e) => fail(e, "undo")),
       });
-      void reload().then(() => setSnoozed((s) => (s.delete(key), new Set(s))));
+      void reload();
     } catch (e) {
       fail(e, "snooze");
     }
