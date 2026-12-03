@@ -308,7 +308,8 @@ jobs:
           PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
         run: |
           base=$(bash .github/ci/base.sh)
-          # a new branch or a force push has no usable before: compare with the default branch
+          # a merge train compares with its merge base (main may have moved on since it branched), as does a push with no usable before
+          case "$GITHUB_REF" in refs/heads/merge-train/*) base= ;; esac
           [ -n "$base" ] || base=$(git merge-base origin/main "$HEAD_SHA" 2>/dev/null || git rev-parse "$HEAD_SHA~1")
           status=0
           node scripts/supply-chain/npm-age.ts "$base" "$HEAD_SHA" || status=1

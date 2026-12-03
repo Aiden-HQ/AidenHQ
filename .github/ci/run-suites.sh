@@ -8,7 +8,7 @@
 # installed for it whatever the suites).
 set -uo pipefail
 list=$(mktemp)
-jq -r '.[] | [.name, .dir, .run, .secs] | @tsv' <<< "$ENTRIES" > "$list"
+jq -r '.[] | [.name, .dir, .run, .secs] | @tsv' <<< "$ENTRIES" > "$list" || exit 1
 echo "Suites: $(cut -f1 "$list" | tr '\n' ' ')"
 # The packages these suites share, installed once, here, side by side; no suite's run installs them, since two installs in one
 # directory delete each other's files under the suites reading them: scripts/node_modules (the scripts suites, the kernel's

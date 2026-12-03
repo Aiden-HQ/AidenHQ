@@ -15,7 +15,7 @@ import { bases, ignored, main, meets, plan, readAccepted, readExceptions } from 
 const root = join(import.meta.dirname, "../..");
 // The product's CI: its `find` step (.github/ci/find-images.sh) selects the service images a module.yaml-only change re-pins (an app
 // repo's template has no modules/, so it is unchanged there). It runs in the scratch repository, from this checkout's script.
-const findStep = () => `bash ${join(root, ".github/ci/find-images.sh")}`;
+const findStep = () => `bash "${join(root, ".github/ci/find-images.sh")}"`;
 // The app CI template's selection step (the same discovery bug bit it: a starter `Dockerfile.dockerignore` selected as a Dockerfile).
 const templateFindStep = () => { const { jobs } = parse(readFileSync(join(root, "modules/ci/template/.github/workflows/ci.yml"), "utf8")); return jobs["image-changes"].steps.find((s: { id: string }) => s.id === "find").run; };
 // A scratch repository of its own, with a git and a put bound to it.
