@@ -872,7 +872,8 @@ export class MeetingService {
       this.sources.setStatus(s.id, "matched", "not on the calendar (user)");
     });
     if (correcting) this.reconcileCorrectedMatch(correcting, s, event.id);
-    await this.tasks.resolve(marker, "Resolved: published as a meeting that was not on the calendar, using your note. The next meeting scan publishes it. (applied by ops-mcp)");
+    // A repeat resolution already closed its review task the first time.
+    if (!priorMeeting) await this.tasks.resolve(marker, "Resolved: published as a meeting that was not on the calendar, using your note. The next meeting scan publishes it. (applied by ops-mcp)");
     return { source_id: s.id, status: "matched", event_id: event.id, unscheduled: true, next_step: "read the source and call meeting_publish" };
   }
 
