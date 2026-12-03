@@ -1,31 +1,27 @@
 import type { Lane } from "@aidenhq/sdk/task-state-types";
-import type { ShownState } from "../../src/task-state";
-import type { FaceKit } from "@aidenhq/sdk/face-kit";
 import type { IconName } from "./ui/icons";
+import type { ShownState } from "../../src/task-state";
+import type { LibraryNeed } from "../../src/library";
+import type { Finished, PlanItem, RosterAgent, RosterFace, Session, TaskRef, Working } from "../../src/activity";
+import type { AgentProfile, TaskRow } from "../../src/agent-page";
+import type { Assignee } from "../../src/board";
+import type { Question } from "../../src/chats";
+import type { CrewMember } from "../../src/crew";
+import type { FeatureCost } from "../../src/feature-cost";
+import type { FileView } from "../../src/files";
+import type { About, FaceRef, SinceItem, Waiting } from "../../src/home";
+import type { ModuleRow } from "../../src/modules";
+import type { Label } from "../../src/paperclip";
+import type { ReachRow } from "../../src/reach";
+import type { RecurringView } from "../../src/recurring";
+import type { GradeShown, Milestone } from "../../src/task-truth";
+import type { HireRow } from "../../src/teammates";
+import type { ViewSpec } from "../../src/views";
 export type Bucket = "triage" | "today" | "tomorrow" | "later" | "backlog";
 export const BUCKETS: Bucket[] = ["triage", "today", "tomorrow", "later", "backlog"];
 export const BUCKET_NAMES: Record<Bucket, string> = { triage: "New", today: "Today", tomorrow: "Tomorrow", later: "Upcoming", backlog: "Later" };
 
-export interface Label {
-  id: string;
-  name: string;
-  color: string;
-}
 
-export interface Assignee {
-  key: string;
-  kind: "me" | "assistant" | "engineer" | "agent";
-  name: string;
-  engine?: "codex" | "codex-openrouter" | "claude" | "openrouter";
-  defaultModel?: string;
-  efforts?: string[];
-  /** Its face's seed: the definition key (stable across renames), else the Paperclip id ("me" for the owner). */
-  seed: string;
-  /** A teammate's face; none for "me" and hidden agents. */
-  face?: RosterFace;
-  /** Its one-line routing description. */
-  role?: string;
-}
 
 export interface Card {
   id: string;
@@ -85,11 +81,6 @@ export interface Filters {
   updated?: "today" | "7d" | "30d" | null;
   text?: string;
 }
-export interface ViewSpec {
-  layout: Layout;
-  groupBy: "none" | "agent";
-  filters: Filters;
-}
 export interface SavedView {
   id: string;
   name: string;
@@ -97,62 +88,12 @@ export interface SavedView {
   rev: number;
 }
 
-export type CrewState = "needs" | "failed" | "working" | "queued" | "waiting" | "done";
 
-export interface CrewMember {
-  agent: string;
-  state: CrewState;
-  issues: { id: string; identifier: string; title: string; state: CrewState }[];
-  finished?: number;
-  since?: string | null;
-}
 
-export interface PlanItem {
-  text: string;
-  state: "todo" | "doing" | "done";
-}
 
-export interface Working {
-  agent: string;
-  since: string | null;
-  queued: boolean;
-  /** What the agent last said while working, and its own task list (runner jobs). */
-  said?: string;
-  saidAt?: string;
-  plan?: PlanItem[];
-  /** What a Codex agent has done so far, oldest first (from its session log). */
-  steps?: { at: string; kind: "tool" | "thought" | "message"; text: string }[];
-}
 
-export interface TaskRef {
-  identifier: string;
-  title?: string;
-}
 
-export interface Session {
-  id: string;
-  agent: string;
-  agentId: string | null;
-  state: "working" | "queued";
-  startedAt: string | null;
-  said?: string;
-  saidAt?: string;
-  plan?: PlanItem[];
-  run: TaskRef | null;
-  tasks: TaskRef[];
-}
 
-export interface Finished {
-  id: string;
-  agent: string;
-  agentId: string | null;
-  status: string;
-  startedAt: string | null;
-  finishedAt: string | null;
-  detail?: string;
-  run: TaskRef | null;
-  tasks: TaskRef[];
-}
 
 export interface Agents {
   sessions: Session[];
@@ -169,80 +110,11 @@ export interface Scorecard {
   daily: { day: string; done: number; costUsd: number }[];
 }
 
-/** GET /api/agents/by-key/:key (agent-page.ts). */
-/** From the kernel's jobs; paused is the owner's setting (activity.ts agentState). */
-export type AgentState = "working" | "queued" | "waiting" | "idle" | "failing" | "paused";
 
-/** A teammate's face (activity.ts): its shipped file the board serves, its module's kit spec, or none (drawn from the seed). */
-export type RosterFace = { src: string } | { kit: FaceKit } | null;
-/** An agent the owner sees by name (its module's `teammate:` block); without one an agent is hidden staff. */
-export interface RosterTeammate {
-  job: string;
-  sample: string;
-  staff: string[];
-  controls: string[];
-  face: RosterFace;
-}
 
-export interface AgentProfile {
-  id: string;
-  key: string;
-  name: string;
-  teammate?: RosterTeammate;
-  title: string | null;
-  state: AgentState;
-  stateNote?: string;
-  model: string | null;
-  effort: string | null;
-  reportsTo: string | null;
-  source: { module: string; marketplace: string | null; tier: string | null; revision: string | null } | null;
-  schedules: { title: string; paused: boolean; nextRunAt: string | null }[];
-}
 
-/** One task on an agent's page. `state` is a chat state ("working", "waiting for you", "failed", "done"…). */
-export interface TaskRow {
-  identifier: string;
-  title: string;
-  state: ShownState | null;
-  updatedAt: string;
-  from: string | null;
-}
 
-export interface RosterAgent {
-  id: string;
-  name: string;
-  title: string | null;
-  system: boolean;
-  department: { id: string; name: string; description?: string; order: number };
-  key?: string;
-  teammate?: RosterTeammate;
-  model: string | null;
-  reportsTo: string | null;
-  team?: { name: string; members: { key: string; name: string }[] };
-  memberOf?: string;
-  maxParallel?: number;
-  state: AgentState;
-  stateNote?: string;
-  waitUntil?: string;
-  running: number;
-  queued: number;
-  workingSince: string | null;
-  schedules: { title: string; paused: boolean; nextRunAt: string | null }[];
-  lastRunAt: string | null;
-  lastRunStatus: string | null;
-}
 
-export interface RecurringView {
-  /** The schedule in words. */
-  summary: string;
-  /** The schedule in words (a row from before the structured schedule: as the owner wrote it). */
-  schedule: string;
-  repos: string[];
-  paused: boolean;
-  /** The zone the owner named for this task's triggers; null: the board's zone. */
-  zone: string | null;
-  nextRunAt: string | null;
-}
 
 /** The install's spend against its two limits (the owner's day and month: midnight in the owner's timezone). */
 export type SpendNow = { day: { spent: number; cap: number }; month: { spent: number; cap: number } };
@@ -311,20 +183,6 @@ export interface CommentView {
   createdAt: string;
 }
 
-export interface GradeShown {
-  state: "none" | "unavailable" | "open" | "met" | "unmet" | "failed";
-  rubric: { text: string; met?: "yes" | "no"; reason?: string }[];
-  reason?: string;
-  checkedAt?: string;
-  deliverable?: { kind: "pr" | "app" | "apply" | "file" | "report" | "issue"; ref: string; href?: string };
-}
-export interface Milestone {
-  at: string;
-  kind: "created" | "run_started" | "run_ended" | "asked_you" | "approved" | "applied" | "deployed";
-  text: string;
-  href?: string;
-  runId?: string;
-}
 
 export interface IssueView extends Omit<Card, "scheduled" | "recurring" | "working" | "crew"> {
   working: Working | null;
@@ -398,17 +256,6 @@ export interface Approval {
   replaced: boolean;
 }
 
-/** A file on a task. */
-export interface FileView {
-  id: string;
-  name: string;
-  type: string;
-  size: number;
-  createdAt: string;
-  by: "me" | "agent";
-  /** Set on a PDF's text version, which isn't listed separately. */
-  textOf: string | null;
-}
 
 export interface Models {
   default: string | null;
@@ -416,39 +263,8 @@ export interface Models {
   efforts: string[];
 }
 
-export interface Update {
-  title?: string;
-  description?: string;
-  status?: "todo" | "in_progress" | "done" | "cancelled";
-  priority?: "critical" | "high" | "medium" | "low";
-  assignee?: string;
-  model?: string;
-  effort?: string;
-  labelIds?: string[];
-}
 
-/** One module from the compiled catalog, with how it is on (src/modules.ts). */
-/** A marketplace advisory open against an installed module (the kernel's advisories.ts); `summary` is fenced text. */
-export interface Advisory {
-  id: string;
-  module: string;
-  severity: "low" | "medium" | "high" | "critical";
-  fixed: string;
-  summary: string;
-  url: string;
-}
 
-/** A module's Fleet page (board.pages): its view is the module's, shown in a sandboxed frame (ModuleView.tsx). */
-/** A teammate's "How to reach" card (src/reach.ts): each way a channel module declares, with its real state. */
-export interface ReachRow {
-  id: string;
-  label: string;
-  kind: "app" | "address";
-  state: "on" | "needs" | "off";
-  detail: string;
-  address?: string[];
-  manage: { module: string; page?: string };
-}
 export interface TeammateReach {
   rows: ReachRow[];
   /** The owner has an address to cc for this teammate. */
@@ -473,35 +289,6 @@ export interface SecretMapView {
   keys: { key: string; set: boolean; listed: boolean }[];
 }
 
-export interface ModuleRow {
-  name: string;
-  /** How a module change names it: `name`, or `name@marketplace` for a third-party module (the key for a row). */
-  id: string;
-  /** A third-party listing the instance doesn't install: Available, turned on by `id`. */
-  browse: boolean;
-  description: string;
-  agents: string[];
-  requires: string[];
-  /** Where it comes from and its computed tier: official, verified, community, unlisted or local (never claimed by the module). */
-  marketplace: string;
-  tier: string;
-  state: "core" | "on" | "dependency" | "off";
-  /** Enabled modules that require this one (why a dependency is on). */
-  neededBy: string[];
-  connections: string[];
-  routines: string[];
-  apps: string[];
-  settings: Record<string, unknown>;
-  revision: string | null;
-  /** The short sha instance.yaml pins this module at; null: it follows its marketplace. */
-  pinned: string | null;
-  /** An installed marketplace module's services that build from its source: updated from the Library. */
-  builds: string[];
-  /** When this host last built them again from the same saved source (a builder update, a new host), or null. */
-  rebuilt: string | null;
-  source: { url: string; path: string } | null;
-  setup: string | null;
-}
 
 /** GET /api/modules/:name (services/board/src/app.ts). */
 export interface ModuleDetail {
@@ -649,21 +436,6 @@ export interface Lineage {
   children: LineageRow[];
   total: { tasks: number; running: number; needs: number; failed: number; tokens: number; usd: number; ms: number };
 }
-/** What a feature (a task and everything delegated under it) cost and how long it took. */
-export interface FeatureCost {
-  identifier: string;
-  title: string;
-  createdAt: string;
-  tasks: number;
-  usd: number;
-  calls: number;
-  jobs: number;
-  jobMs: number;
-  elapsedMs: number;
-  running: boolean;
-  prs: number;
-  truncated: boolean;
-}
 export interface Features {
   features: FeatureCost[];
   unattributed: { usd: number; calls: number };
@@ -679,12 +451,6 @@ export interface ChatAgent {
   front?: boolean;
 }
 
-/** A fast-lane agent (slack-live-mcp /lane) and a message in its conversation (`at`: ms). */
-export interface LaneAgent {
-  key: string;
-  id: string;
-  name: string;
-}
 export interface LaneMessage {
   id: string;
   role: "owner" | "agent";
@@ -750,8 +516,6 @@ export interface NeedsYou {
   items: { identifier: string; title: string; agent: string; state: ShownState; /** The open owner question, answered in place: its options and the wait it belongs to. */ ask?: { question: string; /** What the question is about (e.g. the draft to send), shown beside it. */ detail?: string; questions: Question[]; waitSince: string } }[];
 }
 
-/** A multiple-choice question an agent asks (recommended option first); the owner may answer in his own words. */
-export type Question = { question: string; options: string[]; multi?: boolean };
 
 /** A change the Settings pages file (services/board/src/settings-change.ts): it becomes an apply card, never applied here. */
 export type SettingChange =
@@ -889,7 +653,24 @@ export interface UpdatesData {
 /** Official: AidenHQ's own; verified: listed and checked by a person; community: listed, AI-audited; unlisted: a pin outside the index; local: the instance's own. */
 export type LibraryTier = "official" | "verified" | "community" | "unlisted" | "local";
 export type { LibraryNeed, ScheduledRow } from "../../src/library";
-import type { LibraryNeed } from "../../src/library";
+export type { AgentState, Finished, PlanItem, RosterAgent, RosterFace, RosterTeammate, Session, TaskRef, Working } from "../../src/activity";
+export type { AgentProfile, TaskRow } from "../../src/agent-page";
+export type { Assignee, Update } from "../../src/board";
+export type { Question } from "../../src/chats";
+export type { CrewMember, CrewState } from "../../src/crew";
+export type { FeatureCost } from "../../src/feature-cost";
+export type { FileView } from "../../src/files";
+export type { About, FaceRef, SinceItem, Waiting } from "../../src/home";
+export type { LaneAgent } from "../../src/lane";
+export type { ModuleRow } from "../../src/modules";
+export type { Label } from "../../src/paperclip";
+export type { ReachRow } from "../../src/reach";
+export type { Advisory } from "../../src/records";
+export type { RecurringView } from "../../src/recurring";
+export type { SessionRow } from "../../src/sessions";
+export type { GradeShown, Milestone } from "../../src/task-truth";
+export type { HireRow, TrialView } from "../../src/teammates";
+export type { ViewSpec } from "../../src/views";
 export interface BrowseModule {
   name: string;
   /** `name` for AidenHQ's own, `name@library` for the library's, `name@<marketplace>` for any other. */
@@ -948,43 +729,11 @@ export interface GrantConnection {
 
 /** A session (src/sessions.ts SessionRow): a long-lived harness on the always-on computer, held by one task. */
 export type SessionState = "starting" | "running" | "waiting" | "stopped" | "error";
-export interface SessionRow {
-  task: string;
-  identifier: string;
-  title: string;
-  state: SessionState;
-  error: string | null;
-  started_at: string;
-  ended_at: string | null;
-  last_activity: { at: string; text: string } | null;
-  cost_usd: number;
-  creator: { name: string; kind: "person" | "agent" };
-  /** Whether this account may open its terminal and phone UI (only its creator). */
-  mine: boolean;
-}
 
-// Home (GET /api/home): the server's shapes, services/board/src/home.ts.
-/** A teammate as Home shows it; `face` is the roster's own value. */
-export type FaceRef = { key: string; name: string; job: string; face: RosterFace; state: "idle" | "working" | "needs" };
-/** A row's task as the detail drawer shows it (home.ts aboutTask): `project` is an id, `source` the description's Source block. */
-export type About = {
-  created: string;
-  labels: string[];
-  project: string | null;
-  parent: { identifier: string; title: string } | null;
-  holder: string | null;
-  source: { type: string | null; url: string | null; fields: [string, string][] } | null;
-  reason?: string;
-  suggested?: string;
-  body?: string;
-};
 export type NeedRow =
   | { id: string; kind: "answer"; teammate: FaceRef; since: string; task: { identifier: string; title: string }; question: string; detail?: string; options: string[]; questions: Question[]; waitSince: string; about?: About }
   | { id: string; kind: "approval"; teammate: FaceRef; since: string; task: { identifier: string; title: string } | null; question: string; card: Approval; about?: About }
   | { id: string; kind: "open"; teammate: FaceRef; since: string; task: { identifier: string; title: string }; question: string; reply?: { person: string | null; source: "slack" | "gmail" | null }; about?: About };
-export type Waiting = { id: string; identifier: string; title: string; age_days: number; quiet_days: number; about?: About };
-/** `reopen`: an owner task its filing agent closed on evidence (skill owner-triage): the row offers one-tap Reopen. */
-export type SinceItem = { teammate: FaceRef; text: string; at: string; task: string | null; kind: "done" | "fyi" | "digest" | "report" | "closed"; reopen?: true };
 export type WorldBlock = {
   waiting_on: Waiting[] | null;
   today: { timezone: string; events: { id: string; start: string; title: string; all_day: boolean; url?: string; prep?: string }[] } | null;
@@ -1002,26 +751,7 @@ export type Home = {
   team: TeamNews[];
 };
 
-// ------------------------------------------------------------ hiring and onboarding (services/board/src/teammates.ts)
-/** GET /api/teammates: one row per catalog teammate, browse listings included. A selection is always its `ref`. */
-export interface HireRow {
-  key: string; name: string; job: string; sample: string; description: string; department: string;
-  /** Its module, and how a module change names it: `name`, or `name@marketplace` for a third-party one. */
-  module: string; id: string;
-  /** `<id>:<key>`. */
-  ref: string;
-  marketplace: string; browse: boolean; onTeam: boolean;
-  /** Its start was asked for while no model was connected: setup is still to finish. */
-  pending: boolean;
-  /** A browse row's face is only ever a checked kit spec, never a file. */
-  face: RosterFace;
-  requires: string[];
-  /** Setup flows (module names) its module and what it requires still need. */
-  connections: string[];
-}
 export interface TeammatesList { rows: HireRow[]; first: string | null; builder: { key: string; name: string; face: RosterFace } | null }
-/** GET /api/teammates/<ref>/trial. */
-export interface TrialView { state: "none" | "running" | "done" | "failed"; found: { identifier: string; title: string; labels: string[] }[] }
 /** POST /api/teammates/<ref>/start {trial?}: the trial routines run. */
 export interface TeammateStart { trials: string[] }
 /** GET /api/get-started (src/get-started.ts): Home's Get started card and tips, derived by the server; its teammate row is the hiring list's. */

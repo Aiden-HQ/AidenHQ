@@ -1245,11 +1245,9 @@ a.cost-top-name:focus-visible { outline: 2px solid var(--accent); outline-offset
 .sk-card { height: 112px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); padding: 14px 18px; display: grid; gap: 10px; align-content: start; }
 .fleet-main.sk-row { cursor: default; }
 .fleet-main.sk-row:hover { background: none; }
-.sk-chats { display: grid; gap: 6px; padding: 8px 10px; }
 /* Shown only if the chat takes a moment (under ~250ms nothing flashes); full width so its lines have a size. */
 .sk-conv { width: 100%; box-sizing: border-box; max-width: var(--conv-w); margin: 32px auto; padding: 0 var(--gutter); display: grid; gap: 28px; animation: sk-conv-in 0.15s 0.25s both; }
 @keyframes sk-conv-in { from { opacity: 0; } }
-.sk-chat { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
 /* "Updating": shown beside a page's subtitle while cached figures are on screen and fresh ones load. */
 .updating { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; font-size: var(--text-xs); color: var(--faint); }
 .updating::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: updating 1.2s ease-in-out infinite; }

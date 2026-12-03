@@ -8,11 +8,8 @@ description: "Covers working in the AidenHQ product repository (modules/, servic
 Read `docs/conventions-design.md` and `docs/conventions-safety-delivery.md` whole with `cat` (each fits one output). Read `CLAUDE.md` by section
 (layout, deploy flow; "Build and test" with `sed -n` on its line range): it is longer than one output shows.
 
-- **One way, generic core.** New behaviour is an agent definition, handbook text, a module `prompts:` entry (cross-agent) or a
-  module skill (`modules/<m>/skills/<name>/SKILL.md`), never a special case. Extend the existing path (grep the concern
-  first) and delete the one it replaces; variation lives in a module behind one interface. One authority per concern: kernel
-  for identity, credentials, policy and write tiers; `notify` for the owner; the wake inbox for starting jobs. A rule lives
-  once and is linked, never copied into handbooks. A new path gets a security review before it switches on.
+- **One way, generic core, one authority per concern, rules in one place:** `docs/conventions-design.md` is the text; a rule lives
+  there and is linked, never copied into handbooks.
 - **Gates in code.** Writes are approval records tiered in the kernel (`kernel/src/tier.ts`). Changes to
   `modules/ai-reviewer` or other `REVIEWER_CODE` paths run CI's reviewer eval: nothing to run by hand.
 - **Neutral examples** in tests and docs (`acme`, `example.com`, documentation IP ranges).
