@@ -788,6 +788,14 @@ export class Workspace {
     }
   }
 
+  /** Marks the whole thread read or unread (removes or adds UNREAD), leaving every other label as it is. `messageIds` binds the action as gmailArchive's does. */
+  async gmailMarkRead(threadId: string, messageIds: string[], read: boolean): Promise<{ thread_id: string; read: boolean }> {
+    await this.assertSameMessages(threadId, messageIds);
+    const change = read ? { removeLabelIds: ["UNREAD"] } : { addLabelIds: ["UNREAD"] };
+    await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/modify`, {}, change);
+    return { thread_id: threadId, read };
+  }
+
   /** Takes the whole thread out of the inbox (Gmail's archive): removes INBOX only, leaving unread state and every other label as they are. `messageIds` binds the action to the messages the caller read; a thread that gained or lost one is refused. */
   async gmailArchive(threadId: string, messageIds: string[]): Promise<{ thread_id: string; archived: true }> {
     await this.assertSameMessages(threadId, messageIds);
@@ -795,12 +803,16 @@ export class Workspace {
     return { thread_id: threadId, archived: true };
   }
 
-  /** Moves the whole thread to Gmail's Trash (recoverable for 30 days); never a permanent delete. `messageIds`: binds it as gmailArchive's does. */
-  async gmailTrash(threadId: string, messageIds: string[]): Promise<{ thread_id: string; trashed: true }> {
+  /**
+   * `mode: "trash"` moves the whole thread to Gmail's Trash (recoverable for 30 days). `mode: "permanent"` deletes it for good
+   * (threads.delete, irreversible). `messageIds`: binds it as gmailArchive's does.
+   */
+  async gmailTrash(threadId: string, messageIds: string[], mode: "trash" | "permanent" = "trash"): Promise<{ thread_id: string; trashed: true; mode: "trash" | "permanent" }> {
     await this.assertSameMessages(threadId, messageIds);
+    if (mode === "permanent") await this.g.request("DELETE", `${GMAIL}/threads/${encodeURIComponent(threadId)}`, {});
     // Gmail's trash takes no body: any JSON body is refused.
-    await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/trash`, {});
-    return { thread_id: threadId, trashed: true };
+    else await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/trash`, {});
+    return { thread_id: threadId, trashed: true, mode };
   }
 
   /**

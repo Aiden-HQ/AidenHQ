@@ -51,13 +51,13 @@ const GM = "/gmail/v1/users/me";
 const mime = (raw: string) => Buffer.from(raw, "base64url").toString("utf8");
 
 // Each write tool is tagged destructive, so the kernel files every call as a write record at floor 1 (the AI reviewer decides
-// before it runs; kernel/src/writes.ts fileTool), and is granted only by name. gmail_label alone is unreviewed (Tier 0).
+// before it runs; kernel/src/writes.ts fileTool), and is granted only by name. gmail_label and gmail_mark_read are unreviewed (Tier 0).
 describe("module.yaml: the write tools are reviewed records", () => {
   const yaml = readFileSync(join(import.meta.dirname, "../../../module.yaml"), "utf8");
   const list = (tag: string) => (new RegExp(`^\\s+${tag}: \\[([^\\]]*)\\]`, "m").exec(yaml)?.[1] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  it("tags every calendar, Gmail, Docs, Sheets and Slides write destructive, and only gmail_label unreviewed", () => {
-    expect(list("destructive").sort()).toEqual(["calendar_create_event", "calendar_delete_event", "calendar_respond", "calendar_update_event", "docs_write", "drive_create_file", "gmail_archive", "gmail_draft", "gmail_label", "gmail_send", "gmail_trash", "sheets_share", "sheets_write", "slides_write"]);
-    expect(list("unreviewed")).toEqual(["gmail_label"]);
+  it("tags every calendar, Gmail, Docs, Sheets and Slides write destructive, and only gmail_label and gmail_mark_read unreviewed", () => {
+    expect(list("destructive").sort()).toEqual(["calendar_create_event", "calendar_delete_event", "calendar_respond", "calendar_update_event", "docs_write", "drive_create_file", "gmail_archive", "gmail_draft", "gmail_label", "gmail_mark_read", "gmail_send", "gmail_trash", "sheets_share", "sheets_write", "slides_write"]);
+    expect(list("unreviewed")).toEqual(["gmail_label", "gmail_mark_read"]);
     expect(list("write")).toEqual([]);
   });
 });
@@ -290,6 +290,19 @@ describe("Gmail writes", () => {
     expect(g.calls.slice(before).some((c) => c.method === "POST")).toBe(false);
   });
 
+  it("marks a thread read by removing UNREAD and unread by adding it, leaving other labels alone", async () => {
+    const g = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] }, [`POST ${GM}/threads/t1/modify`]: {} });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    expect(await ws.gmailMarkRead("t1", ["m1", "m2"], true)).toMatchObject({ thread_id: "t1", read: true });
+    expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1/modify`);
+    expect(g.calls.at(-1)!.body).toEqual({ removeLabelIds: ["UNREAD"] });
+
+    expect(await ws.gmailMarkRead("t1", ["m2", "m1"], false)).toMatchObject({ thread_id: "t1", read: false });
+    expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1/modify`);
+    expect(g.calls.at(-1)!.body).toEqual({ addLabelIds: ["UNREAD"] });
+  });
+
   it("archives a thread by removing INBOX and trashes it via threads.trash, leaving other labels alone", async () => {
     const g = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] }, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {} });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
@@ -298,20 +311,38 @@ describe("Gmail writes", () => {
     expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1/modify`);
     expect(g.calls.at(-1)!.body).toEqual({ removeLabelIds: ["INBOX"] });
 
-    expect(await ws.gmailTrash("t1", ["m2", "m1"])).toMatchObject({ thread_id: "t1", trashed: true });
+    expect(await ws.gmailTrash("t1", ["m2", "m1"], "trash")).toMatchObject({ thread_id: "t1", trashed: true, mode: "trash" });
     expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1/trash`);
     expect(g.calls.at(-1)!.method).toBe("POST");
     expect(g.calls.at(-1)!.body).toBeUndefined();
   });
 
-  it("refuses an archive or trash when the thread gained a message after it was read", async () => {
-    const grown = { messages: [{ id: "m1" }, { id: "m2" }] };
-    const g = google({ [`GET ${GM}/threads/t1`]: grown, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {} });
+  it("permanently deletes a thread only for mode permanent, and trash stays the default", async () => {
+    const routes = { [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] }, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/threads/t1`]: null };
+    const g = google(routes);
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
 
+    expect(await ws.gmailTrash("t1", ["m1"], "permanent")).toMatchObject({ thread_id: "t1", trashed: true, mode: "permanent" });
+    expect(g.calls.at(-1)!.method).toBe("DELETE");
+    expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1`);
+    expect(g.calls.some((c) => c.url.pathname.endsWith("/trash"))).toBe(false);
+
+    expect(await ws.gmailTrash("t1", ["m1"])).toMatchObject({ thread_id: "t1", mode: "trash" });
+    expect(g.calls.at(-1)!.method).toBe("POST");
+    expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1/trash`);
+    expect(g.calls.some((c) => c.method === "DELETE")).toBe(true);
+  });
+
+  it("refuses a mark-read, archive or trash when the thread gained a message after it was read", async () => {
+    const grown = { messages: [{ id: "m1" }, { id: "m2" }] };
+    const g = google({ [`GET ${GM}/threads/t1`]: grown, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/threads/t1`]: null });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    await expect(ws.gmailMarkRead("t1", ["m1"], true)).rejects.toThrow(/thread changed since you read it/);
     await expect(ws.gmailArchive("t1", ["m1"])).rejects.toThrow(/thread changed since you read it/);
-    await expect(ws.gmailTrash("t1", ["m1"])).rejects.toThrow(/thread changed since you read it/);
-    expect(g.calls.some((c) => c.method === "POST")).toBe(false);
+    await expect(ws.gmailTrash("t1", ["m1"], "trash")).rejects.toThrow(/thread changed since you read it/);
+    await expect(ws.gmailTrash("t1", ["m1"], "permanent")).rejects.toThrow(/thread changed since you read it/);
+    expect(g.calls.some((c) => c.method === "POST" || c.method === "DELETE")).toBe(false);
   });
 });
 
@@ -832,7 +863,7 @@ describe("the write tools over MCP", () => {
     for (const t of tools) expect((t.inputSchema.properties as Record<string, unknown>).recurrence).toBeDefined();
   });
 
-  it("lists gmail_archive and gmail_trash as destructive writes, gmail_label as not", async () => {
+  it("lists gmail_archive and gmail_trash as destructive writes, gmail_label and gmail_mark_read as not", async () => {
     const ws = new MultiWorkspace(creds(), "primary", google({}).impl);
     const server = new McpServer({ name: "t", version: "0" });
     registerWrites(server, <A,>(_name: string, fn: (w: MultiWorkspace, a: A) => Promise<unknown>) => async (a: A) => ({ content: [{ type: "text" as const, text: JSON.stringify(await fn(ws, a)) }] }));
@@ -853,6 +884,19 @@ describe("the write tools over MCP", () => {
       expect((tool.inputSchema.required as string[]).sort()).toEqual(["message_ids", "thread_id"]);
     }
     expect(tools.find((t) => t.name === "gmail_label")!.annotations).toMatchObject({ destructiveHint: false });
+
+    const mark = tools.find((t) => t.name === "gmail_mark_read")!;
+    expect(mark).toBeDefined();
+    expect(mark.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true });
+    expect((mark.inputSchema.properties as Record<string, unknown>).read).toBeDefined();
+    expect((mark.inputSchema.properties as Record<string, unknown>).message_ids).toBeDefined();
+    expect((mark.inputSchema.required as string[]).sort()).toEqual(["message_ids", "read", "thread_id"]);
+
+    const trash = tools.find((t) => t.name === "gmail_trash")!;
+    const mode = (trash.inputSchema.properties as Record<string, { default?: unknown; enum?: string[] }>).mode;
+    expect(mode?.enum).toEqual(["trash", "permanent"]);
+    expect(mode?.default).toBe("trash");
+    expect((trash.inputSchema.required as string[]).sort()).toEqual(["message_ids", "thread_id"]);
   });
 
   it("docs_write accepts batch_update at the tool boundary and reaches documents.batchUpdate with write_mode as writeControl", async () => {
