@@ -1128,3 +1128,52 @@ test("a merge 'that lands in production' is a wait on the deploy", async (t) => 
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch"), [], "the deploy is the condition");
 });
+
+test("a close and a merge learnt in one pass end the wait at the merge, whatever order they were recorded", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "PR acme/widgets#12 merges" });
+  await w.idle.settle();
+  w.tick(5 * MIN);
+  // The merge happened at 10:03, the close at 10:02, but the close was recorded (ingested) last.
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  w.tick(-60_000);
+  w.add("pr.closed", "pr:acme/widgets#12", null, { merged: false }, "module:github");
+  w.tick(MIN);
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: the fix lands"], "the merge is the outcome, not the earlier close");
+});
+
+test("a merge 'so I can deploy it' ends the wait: the deploy is the agent's next step", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "x", on: "acme/widgets#12 merges so I can deploy it" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: x"]);
+});
+
+test("a bare deploy wait is scoped to the product repo: another repo's #N close does not end it", async (t) => {
+  const had = process.env["AIDENHQ_PRODUCT_REPO"];
+  process.env["AIDENHQ_PRODUCT_REPO"] = "acme/product";
+  t.after(() => { if (had === undefined) delete process.env["AIDENHQ_PRODUCT_REPO"]; else process.env["AIDENHQ_PRODUCT_REPO"] = had; });
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "x", on: "PR #12 goes live" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.closed", "pr:other/repo#12", null, { merged: false }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "another repo's #12 closing is not the product PR the wait means");
+  w.tick(MIN);
+  w.add("pr.deployed", "pr:acme/product#12", null, { pr: "acme/product#12", generation: 7 }, "kernel");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/product#12 is deployed (generation 7). You waited: x"], "the product PR's deploy ends it");
+});
+
+test("a history_expired task with a scheduled wake open is not woken idle too", async (t) => {
+  const w = world(t);
+  w.db.prepare("DELETE FROM facts WHERE subject = 'task:t1' AND type = 'task.created'").run();
+  w.tick(20 * MIN);
+  w.wakes.open({ key: `comment:c1`, task: "t1", agent: AGENT, cause: "comment" });
+  assert.deepEqual(await w.idle.sweep(), [], "a wake is already scheduled for it: no second starter");
+});
