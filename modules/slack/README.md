@@ -37,7 +37,8 @@ from the same 15-minute gap pass that fills `src_slack` (one reader; each pass r
 dedupe). What it posts is what needs you: a DM, a group DM, or a message that mentions you (`data.catch_up: true`), not every
 channel's chatter. Its resource is `<team id>:<channel id>` and its event id `<team id>:<channel id>:<ts>` (so no id collides with
 another workspace's or the bot's), with `data.team` and `data.workspace`; its link names the workspace; it is never addressed to a
-bot or `from_owner` (summoning is the bot workspace's). The bot workspace's own DMs and mentions carry `data.catch_up` too, so one
+bot, and never carries the summon path's `from_owner` (summoning is the bot workspace's). The owner's own message there does carry
+`data.from_owner: true`, so triage can see that it answers an open task. The bot workspace's own DMs and mentions carry `data.catch_up` too, so one
 selector (`connection: slack`, `data: { catch_up: true }`) reads them across all workspaces. Slack states no event scope (it reads
 as `*`), so there is none to extend.
 

@@ -305,14 +305,15 @@ export const extraOf = (ws: Workspaces, w: Workspace, bot?: string): Extra | und
 /** A workspace without the live feed (the bot lives elsewhere): the gap pass is its only reader. Its events are namespaced by team (`<team>:<channel>`, `<team>:<channel>:<ts>`), so no id collides with another workspace's or the primary's, and only what needs the owner is posted (a DM, a group DM, a mention of them: `data.catch_up`), not every channel's chatter. `owner`: the owner's user id there, to see mentions. */
 export type Extra = { team: string; domain: string; name?: string; owner?: string };
 
-/** A message as an event: the primary's as the live feed makes it (same id, so a gap replay and a live copy are one); an extra workspace's namespaced, DM-or-mention only, never addressed to a bot, never `from_owner` (summoning is the bot workspace's), the channel named by `name`. */
+/** A message as an event: the primary's as the live feed makes it (same id, so a gap replay and a live copy are one); an extra workspace's namespaced, DM-or-mention only, never addressed to a bot, never top-level `from_owner` (summoning is the bot workspace's), the owner's own message marked `data.from_owner` so triage can see it answers an open task, the channel named by `name`. */
 export function messageEvent(m: Record<string, any>, channel: string, type: string | undefined, name: string | undefined, o: { ownerId?: string; route?: Route; extra?: Extra }): SourceEvent | null {
   const x = o.extra;
   const e = toSourceEvent({ event: { ...m, type: "message", channel, channel_type: type }, authorizations: [{ is_bot: false }] }, x ? x.owner : o.ownerId, x ? undefined : o.route);
   if (!e || !x) return e;
   if (!e.data?.catch_up) return null;
-  const { from_owner: _, ...rest } = e;
-  return { ...rest, id: `${x.team}:${e.id}`, resource: `${x.team}:${channel}`, url: permalink(channel, String(m.ts), x.domain), data: { catch_up: true, team: x.team, ...(x.name ? { workspace: x.name } : {}), ...(name && (type === "public" || type === "private") ? { resource_name: `#${name.slice(0, 80)}` } : {}) } };
+  // The owner's authorship stays a signal for triage (data.from_owner, which its rules read), never the top-level flag the summon path claims.
+  const { from_owner: owner, ...rest } = e;
+  return { ...rest, id: `${x.team}:${e.id}`, resource: `${x.team}:${channel}`, url: permalink(channel, String(m.ts), x.domain), data: { catch_up: true, team: x.team, ...(owner ? { from_owner: true } : {}), ...(x.name ? { workspace: x.name } : {}), ...(name && (type === "public" || type === "private") ? { resource_name: `#${name.slice(0, 80)}` } : {}) } };
 }
 
 /** One time-boxed gap-sync pass over the conversations the owner is in in workspace `team`, oldest-synced first, stopping once `budgetMs` is spent (at least one conversation per pass). A channel's first pass is its baseline (last BASELINE_DAYS days); later passes read from its cursor (newest ts seen). A reconcile cycle (weekly, and once for the first baseline) re-reads the last week of each channel and its threads and tombstones messages Slack no longer returns; it spans passes and is recorded done only when every conversation was covered. People (users.list) refresh daily. Every scope it keeps is the workspace's (`<team>:channel:<id>`, `<team>:users`, ...). New messages go to `forward`, late, like live ones (from_owner only where `ownerId` is the author). Returns rows written with a difference; the caller makes the schema ready (gapPass). */
@@ -388,7 +389,8 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
       const w = messageWrite(team, id, m, type);
       const r = await writeMessage(store, w.table, w.row, baseline, true);
       if (r !== "same") written++;
-      await replay(id, type, m, r, baseline, !reconcile);
+      // A reconcile re-read of a stored reply is "same"; a newly inserted one is new wherever it was found, so it is forwarded like a late message (and replay keeps it to the last few hours). An extra workspace has no live feed to post it later.
+      await replay(id, type, m, r, baseline, true);
     }
   };
 

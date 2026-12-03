@@ -168,11 +168,15 @@ it("events from every workspace: the extra one's DMs and mentions are posted und
   history.T1!.C1!.push({ ts: `${S - 300}.0`, text: "acme chatter", user: "U1" });
   history.T2!.C1!.push({ ts: `${S - 300}.0`, text: "globex chatter", user: "U2" }, { ts: `${S - 290}.0`, text: "ping <@UB> please look", user: "U2" });
   history.T2!.D1!.push({ ts: `${S - 280}.0`, text: "dm to you", user: "U9" });
+  // The owner's own reply in Globex: triage must still see it as theirs (data.from_owner), though the summon
+  // path's top-level flag stays off (summoning is the bot workspace's).
+  history.T2!.D1!.push({ ts: `${S - 270}.0`, text: "my answer", user: "UB", thread_ts: `${S - 280}.0` });
   await gapPass(store, relay, w, log, replay, undefined, NOW + 60_000);
   expect(sent.map((e) => [e.id, e.resource, e.url, e.from_owner, e.to_agent, e.data])).toEqual([
     [`C1:${S - 300}.0`, "C1", `https://slack.com/archives/C1/${p(`${S - 300}.0`)}`, false, undefined, undefined],
     [`T2:C1:${S - 290}.0`, "T2:C1", `https://globex.slack.com/archives/C1/${p(`${S - 290}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex", resource_name: "#general" }],
     [`T2:D1:${S - 280}.0`, "T2:D1", `https://globex.slack.com/archives/D1/${p(`${S - 280}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex" }],
+    [`T2:D1:${S - 270}.0`, "T2:D1", `https://globex.slack.com/archives/D1/${p(`${S - 270}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex", from_owner: true }],
   ]);
   // The next passes re-read the overlap: nothing is posted twice.
   sent.length = 0;
@@ -181,7 +185,7 @@ it("events from every workspace: the extra one's DMs and mentions are posted und
   // Reconcile namespaces the same way (the same ids, tagged with the run).
   const { reconcileSince } = await import("../src/sources.js");
   await reconcileSince(relay, w, (S - 400) * 1000, "run-1", async (e) => void sent.push(e), { ownerId: "UA", log: { warn() {} } });
-  expect(sent.map((e) => e.id)).toEqual([`C1:${S - 300}.0`, `T2:C1:${S - 290}.0`, `T2:D1:${S - 280}.0`]);
+  expect(sent.map((e) => e.id)).toEqual([`C1:${S - 300}.0`, `T2:C1:${S - 290}.0`, `T2:D1:${S - 280}.0`, `T2:D1:${S - 270}.0`]);
 });
 
 it("the primary's own events say when they are a DM or a mention of the owner, except in a bot's conversation", async () => {

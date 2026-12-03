@@ -83,7 +83,7 @@ describe("src_slack", () => {
     const now = Date.now();
     const ts = (ms: number) => (ms / 1_000).toFixed(6);
     const parent = ts(now - 30 * 86_400_000); // three weeks old: outside any window
-    const reply = ts(now - 60_000); // just now, the thread's first reply
+    const reply = ts(now - 60_000); // just now, the thread's first reply, mentioning the owner
     const history: Record<string, any[]> = { C1: [{ ts: parent, text: "old", user: "U1", reply_count: 1, latest_reply: reply }] };
     const replies: any[] = [{ ts: parent, text: "old", user: "U1" }];
     const api: Api = async (method, p) => {
@@ -94,8 +94,10 @@ describe("src_slack", () => {
     };
     // The baseline pass stores the parent; the thread was quiet then, so nothing of the reply existed yet (no threads row for it:
     // the sweep must not wait for one, or a first reply to a quiet parent is never found).
-    await gapSync(store, api, A, now - 30 * 86_400_000);
-    replies.push({ ts: reply, text: "the first reply", user: "U2", thread_ts: parent }); // the reply comes after the baseline
+    const sent: any[] = [];
+    const forward = async (e: unknown) => void sent.push(e);
+    await gapSync(store, api, A, now - 30 * 86_400_000, undefined, undefined, forward, "UO");
+    replies.push({ ts: reply, text: "the first reply <@UO>", user: "U2", thread_ts: parent }); // the reply comes after the baseline
     expect(writes.some((w) => w.row.ts === parent)).toBe(true);
     expect(writes.some((w) => w.table === "threads")).toBe(false);
     writes.length = 0;
@@ -103,10 +105,15 @@ describe("src_slack", () => {
     // A later polled pass (no `forward`: no live feed) reads the week again on the reconcile and lists the stored parent's thread.
     (store as any).parents.push({ team_id: "T1", channel_id: "C1", ts: parent });
     await store.saveScope("T1:reconcile", String(now - 8 * 86_400_000), true);
-    await gapSync(store, api, A, now);
+    await gapSync(store, api, A, now, undefined, undefined, forward, "UO");
     const found = writes.filter((w) => w.table === "message").map((w) => w.row.ts);
     expect(found).toContain(reply); // the first reply, though nothing in the week's history named its thread
     expect(found).toEqual([reply]); // only the reply is new: the parent's row is unchanged
+    // A new reply read by the reconcile is forwarded (a polled workspace has no live feed to post it later); a re-read one is not.
+    expect(sent.map((e) => e.id)).toEqual([`C1:${reply}`]);
+    sent.length = 0;
+    await gapSync(store, api, A, now + 60_000, undefined, undefined, forward, "UO");
+    expect(sent).toEqual([]);
   });
 
   it("gap sync never replays a pairing code to the event router", async () => {
