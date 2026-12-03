@@ -2,7 +2,7 @@
 // and the Fleet Steward's `fleet_generation_status`: the current product pin and the last generations, so a fix that rolled back is
 // visible without the host. Read-only, and never a guess: a missing or unreadable file is an explicit error, not an empty list.
 import { execFile, execFileSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { hostOf } from "./codehost.ts";
@@ -20,12 +20,19 @@ export interface Generation {
  * path is never followed): the last 100 lines or 8 KiB. Null for a missing file or a row without a usable `n`. */
 function logTail(dir: string, n: number | null): string | null {
   if (n === null || !Number.isInteger(n) || n < 0) return null;
+  let fd: number | undefined;
   try {
-    const lines = readFileSync(join(dir, `apply-${n}.log`)).subarray(-8 * 1024).toString("utf8").split("\n");
+    fd = openSync(join(dir, `apply-${n}.log`), "r");
+    const size = fstatSync(fd).size, start = Math.max(0, size - 8 * 1024);
+    const buf = Buffer.alloc(size - start);
+    const got = readSync(fd, buf, 0, buf.length, start);
+    const lines = buf.subarray(0, got).toString("utf8").split("\n");
     if (lines.at(-1) === "") lines.pop();
     return lines.slice(-100).join("\n");
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* already closed */ } }
   }
 }
 

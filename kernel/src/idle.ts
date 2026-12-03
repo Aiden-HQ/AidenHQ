@@ -318,9 +318,9 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     const reasonRefs = [...reason.matchAll(PR_REF)].map((m) => ({ repo: `${trim(m[1]!)}/${trim(m[2]!)}`.toLowerCase(), n: m[3]! }));
     const named = new Set(onRepos.length ? onRepos : on.match(BARE_PR) ? repos(reason) : []);
     for (const m of [...on.matchAll(BARE_PR)]) {
-      // A qualified ref in the reason with this number names its repo; only without one is every repo the reason names looked in.
+      // A repo `on` names wins; else a qualified ref in the reason with this number names its repo; only without one is every repo the reason names looked in.
       const bound = reasonRefs.filter((r) => r.n === m[1]).map((r) => r.repo);
-      const scope = bound.length ? [...new Set(bound)] : named.size ? [...named] : [];
+      const scope = onRepos.length ? [...named] : bound.length ? [...new Set(bound)] : named.size ? [...named] : [];
       if (scope.length) {
         for (const repo of scope) {
           const r = ending("lower(subject) IN (?, ?)", `pr:${repo}#${m[1]}`, `issue:${repo}#${m[1]}`);
