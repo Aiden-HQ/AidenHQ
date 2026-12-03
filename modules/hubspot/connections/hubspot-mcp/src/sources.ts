@@ -304,13 +304,9 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
           for (const r of last.records) {
             state.seen.add(r.id);
             yield r;
-            id = r.id;
-            state.tieId = id;
           }
           if (last.total !== null) state.partial = { total: last.total, fetched: new Set(last.records.map((r) => r.id)).size };
         }
-        // The ids written so far are progress an id-ordered tie can resume above; the unread rest of the range has its own count next pass.
-        if (id) state.tieId = id;
         return void (state.ended = false);
       }
       const { records: page, total, returned } = answer;
@@ -330,12 +326,10 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
         state.shortfall = true;
         if (idTotal !== null) state.partial = { total: idTotal, fetched: new Set(page.map((r) => r.id)).size };
         if (Date.now() >= deadline) return void (state.ended = false);
+        // A short page's own ids are written but are not a safe boundary: its total counted rows it did not serve. The last complete page's id (state.tieId) is kept as the checkpoint, so no id below it is skipped and later passes resume there rather than at the pass start.
         for (const r of page) {
           state.seen.add(r.id);
           yield r;
-          // An id-ordered page has no gap below the last id it returned, so the ids written are safe progress even when the next page gives up; the unread rest is above this boundary.
-          id = r.id;
-          state.tieId = id;
         }
         if (attempt + 1 >= SHORT_PAGE_ATTEMPTS) state.partialOnly = true;
         return void (state.ended = attempt + 1 >= SHORT_PAGE_ATTEMPTS);
