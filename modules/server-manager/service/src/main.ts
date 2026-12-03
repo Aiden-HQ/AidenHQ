@@ -20,6 +20,8 @@ import { KernelWrites } from "./kernel-writes.ts";
 import { dueFor, SlotStore } from "./schedule.ts";
 import { ConsentStore, inWindow, rebootDue } from "./reboot.ts";
 
+// State files (status, consent, slots, pins) are the service user's alone, whatever the umask it was started under.
+process.umask(0o077);
 const env = process.env;
 const log = (msg: string, f?: Record<string, unknown>) => console.log(new Date().toISOString(), msg, JSON.stringify(f ?? {}));
 const file = (p: string | undefined) => { try { return p ? readFileSync(p, "utf8").trim() : ""; } catch { return ""; } };

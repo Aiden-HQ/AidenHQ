@@ -217,7 +217,8 @@ export class Connection {
       if (HOST_KEY_CHANGED.test(msg)) throw new HostKeyChanged(this.machine.name, before.join(", "), presented.join(", "));
       throw new Error(`${this.machine.name}: ${this.reason(msg)}`);
     }
-    const after = await this.pinned();
+    // Read from the frozen copy the commands use, so the reported fingerprint is the one this run verifies against.
+    const after = await fingerprintsOf(this.t, this.runPin!);
     return { fingerprint: (after.length ? after : presented).join(", "), firstPinned: first };
   }
 
