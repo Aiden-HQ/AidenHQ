@@ -36,7 +36,7 @@ function checkout() {
   copyFileSync(genLib, join(dir, "ops/lib/generations.sh"));
   copyFileSync(join(here, "../../ops/lib/progress.sh"), join(dir, "ops/lib/progress.sh"));
   copyFileSync(join(here, "../../ops/lib/ci-runner-enabled.sh"), join(dir, "ops/lib/ci-runner-enabled.sh"));
-  copyFileSync(join(here, "../../ops/lib/build-cache.sh"), join(dir, "ops/lib/build-cache.sh"));
+  copyFileSync(join(here, "../../ops/prune-docker.sh"), join(dir, "ops/prune-docker.sh"));
   copyFileSync(join(here, "../../ops/lib/bun.sh"), join(dir, "ops/lib/bun.sh"));
   for (const f of ["ops/apply-config.sh", "ops/apply-config-work.sh"]) chmodSync(join(dir, f), 0o755);
   writeFileSync(join(dir, "bin/docker"), "#!/usr/bin/env bash\nprintf 'docker %s\\n' \"$*\" >> \"$DOCKER_LOG\"\nexit 0\n");

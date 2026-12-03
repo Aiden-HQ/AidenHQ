@@ -33,7 +33,7 @@ main() {
   . ops/lib/generations.sh
   . ops/lib/progress.sh
   . ops/lib/ci-runner-enabled.sh
-  . ops/lib/build-cache.sh
+  . ops/prune-docker.sh
   . ops/lib/bun.sh
   local want="" force=0 gen="" recover=0
   while [ $# -gt 0 ]; do
@@ -1119,28 +1119,22 @@ reclaimDfBytes() {
 }
 
 # The one end-of-apply reclaim, after EVERY apply: good, refused, or failed/reverted. Under the apply lock (every caller holds
-# it), it runs what the end of the switch ran (and what prune-docker.timer runs): both builder flag forms at the shared ceiling,
-# the 48 h image prune (rollback images kept), and the one-off container sweep. A refused or failed generation never ran, so its
-# cache and dangling layers go too, but it still uses the same, already-safe filters (AidenHQ#2295: three failed builds sat
-# above the timer's ceiling with nothing at apply time to take them). Each docker call is independent (`|| true`) and bounded
-# (`timeout -k`), so a daemon that stops answering never holds the apply or changes its exit status. Measures what it freed
-# from `docker system df` before/after (0 when unreadable; the field reports the report's disk, not the trivial log bytes) and
-# prunes the older generations' logs/baselines/local-builds copies it no longer needs, keeping the current pin, the LKG and the
-# GENS_ARTIFACT_KEEP generations before it. $1 is the generation this apply is writing (its own log is never pruned).
+# it), it runs ops/prune-docker.sh's prune (sourced before any checkout, so a revert's older checkout still has it: the same
+# steps prune-docker.timer runs; a failing one never changes the apply's status). A refused or failed generation never ran, so
+# its cache and dangling layers go too (AidenHQ#2295). Measures what it freed from `docker system df` before/after (0 when
+# unreadable) and prunes the older generations' logs/baselines/local-builds copies it no longer needs, keeping the current pin,
+# the LKG and the GENS_ARTIFACT_KEEP generations before it. $1 is the generation this apply is writing (its own log is never
+# pruned).
 reclaimAfterApply() {
   local gen="${1:-}" before after
   before="$(reclaimDfBytes)" || before=""
-  cache_gb="$(aidenhq_build_cache_ceiling_gb)"
-  timeout -k 30s 15m docker builder prune -f --max-used-space "${cache_gb}GB" >/dev/null 2>&1 || true
-  timeout -k 30s 15m docker builder prune -f --keep-storage "${cache_gb}GB" >/dev/null 2>&1 || true
-  timeout -k 30s 10m docker image prune -af --filter until=48h --filter label!=aidenhq.keep=true >/dev/null 2>&1 || true
-  timeout -k 30s 5m bash ops/prune-docker-containers.sh || true
+  aidenhq_prune_docker || true
   genPruneArtifacts "$gen" || true
   after="$(reclaimDfBytes)" || after=""
   reclaim_bytes=0
   if [[ "$before" =~ ^[0-9]+$ ]] && [[ "$after" =~ ^[0-9]+$ ]] && [ "$before" -ge "$after" ]; then reclaim_bytes=$(( before - after )); fi
   # The echo is what the log shows (and a caller can read); the value itself is genRecordReclaim's.
-  echo "reclaim: freed $(reclaim_human "$reclaim_bytes"); build cache capped at ${cache_gb} GB; generations older than the window pruned"
+  echo "reclaim: freed $(reclaim_human "$reclaim_bytes"); build cache capped at ${cache_gb:-?} GB; generations older than the window pruned"
 }
 # Bytes as the log says them (GB to one decimal, else MB), for reclaim's one line.
 reclaim_human() { awk -v b="${1:-0}" 'BEGIN { if (b >= 1000000000) printf "%.1f GB", b / 1000000000; else printf "%.1f MB", b / 1000000 }'; }
@@ -1413,7 +1407,7 @@ switchOver() {
 
   # The Docker prune (prune-docker.timer, every four hours): setup installed it once, so a changed unit reaches the host
   # here. Its last EnvironmentFile= names the checkout this apply applied, written every apply like the host-metrics
-  # unit's: the scripts it runs (ops/prune-docker-containers.sh, ops/prune-docker-verify.sh) must be the ones the applied
+  # unit's: the scripts it runs (ops/prune-docker.sh) must be the one the applied
   # checkout has, not the ones setup recorded.
   local u
   local prune_env="$HOME/.config/aidenhq-prune-docker.env"
