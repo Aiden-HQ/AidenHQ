@@ -2,23 +2,13 @@
 Description=AidenHQ Docker cleanup (build cache capped at the disk-sized ceiling, images unused for two days, one-off containers stopped over a day)
 
 [Service]
-# Every deploy rebuilds images; old ones and the build cache filled the VM disk. Keep two days of images for rollbacks;
-# images a container still uses are never removed. The build cache is capped by size, least recently used first: an
-# `until` filter freed nothing on the containerd image store (104 GB of cache on the EX44, 2026-11-18), so the size cap
-# is the thing that has to hold.
+# Every deploy rebuilds images; old ones and the build cache filled the disk. Keep two days of images for rollbacks (images a
+# container still uses are never removed). The build cache is held at the shared ceiling (ops/lib/build-cache.sh), least
+# recently used first, through ops/prune-docker-builder.sh: an `until` filter freed nothing on the containerd image store.
 #
-# Each prune is independent: the `-` prefix makes systemd ignore that command's exit status, so a failed builder prune
-# (a buildx flag or plugin problem, a 20 s status timeout) never skips the image or container prune below. Each command
-# also has its own `timeout`, well under TimeoutStartSec, so a daemon that hangs one prune cannot stop systemd from
-# reaching the later steps and the verification.
-#
-# The prune keeps the cache at the shared ceiling (ops/lib/build-cache.sh: 15% of the Docker disk, 20-60 GB), least
-# recently used first, through ops/prune-docker-builder.sh. An unbounded `-a` prune emptied the cache every four hours and
-# made every deploy rebuild the module images from scratch.
-#
-# Each records its status through the same wrapper as the other steps: one failing is expected (`unknown flag` on a CLI
-# that lacks that form), but both failing means no form capped the cache, and the verification must see that even when a
-# cache under its ceiling would otherwise read clean.
+# Each prune is independent (the `-` prefix ignores its exit status) and has its own `timeout`, so one hung or failed prune
+# never skips the later steps or the verification. One of the two cache-cap forms failing is expected on an older CLI; both
+# failing means no form capped the cache, and the verification must see that.
 ExecStart=-/usr/bin/env bash ${AIDENHQ_DIR}/ops/prune-docker-step.sh builder-buildx /usr/bin/timeout 15m /usr/bin/env bash ${AIDENHQ_DIR}/ops/prune-docker-builder.sh --max-used-space
 ExecStart=-/usr/bin/env bash ${AIDENHQ_DIR}/ops/prune-docker-step.sh builder-classic /usr/bin/timeout 15m /usr/bin/env bash ${AIDENHQ_DIR}/ops/prune-docker-builder.sh --keep-storage
 # The cache as it is once the two builder prunes have finished, read here — before the image and container prunes, which
