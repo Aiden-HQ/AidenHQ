@@ -226,12 +226,13 @@ export function createModuleSecrets(deps: {
         return bareAddress(v) && new RegExp(f.pattern).test(v) ? [[f.secret, v]] : [];
       }));
     },
-    /** When every service a save of these secrets restarts last read them ("" while one never has): compare with save's `saved`. */
-    restarted(module: string, secrets: string[]): string {
+    /** Per secret, when every service a save of it restarts last read it ("" while one never has): compare with its save's `saved`. */
+    restarted(module: string, secrets: string[]): Record<string, string> {
       const own = on(module);
-      const services = new Set([...own, ...secrets.flatMap((x) => deps.mounts(x))]);
-      const times = [...services].map((x) => restartedAt.get(x) ?? "");
-      return times.length && !times.includes("") ? times.sort()[0]! : "";
+      return Object.fromEntries(secrets.map((secret) => {
+        const times = [...new Set([...own, ...deps.mounts(secret)])].map((x) => restartedAt.get(x) ?? "");
+        return [secret, times.length && !times.includes("") ? times.sort()[0]! : ""];
+      }));
     },
   };
 }

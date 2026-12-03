@@ -2034,7 +2034,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const granted = (which.account || status?.state === "ok") && offer ? held.split(/[\s,]+/).filter((x) => x && x !== "offline_access" && offer.supported.includes(x)) : [];
         // Each address field with the one saved (shown again when the vendor refuses it) and a guess from the signed-in email.
         const who = s.fields.length && opts.accounts ? await opts.accounts.sessionOf(req) : null;
-        const none = { values: {} as Record<string, string>, restarted: "" };
+        const none = { values: {} as Record<string, string>, restarted: {} as Record<string, string> };
         const setup = who ? await opts.accounts!.call<typeof none>("setup_addresses", who, { module: s.id, secrets: s.fields.map((f) => f.secret) }).catch(() => none) : none;
         const fields = s.fields.map(({ suggest, ...f }) => {
           const guess = suggestAddress(suggest, f.pattern, who?.account.email);
@@ -2047,8 +2047,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           configured: Boolean(status?.configured),
           asks: asksValues(status),
           detail: status?.detail,
-          // When its services last restarted to read its values: one saved before then is in use.
-          restarted: setup.restarted || null,
+          // Per field, when the services its save restarts last read it: a value saved before then is in use.
+          restarted: setup.restarted,
           fields,
           scopes: offer && offer.supported.length > 1 ? { ...offer, ...(granted.length ? { granted } : {}) } : null,
           state: status?.state ?? "unknown",

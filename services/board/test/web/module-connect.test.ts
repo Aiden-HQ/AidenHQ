@@ -25,9 +25,9 @@ const flush = async () => {
 
 const saved = "https://acme-old.lightdash.cloud/api/v1/mcp";
 const pattern = "^https://[a-z0-9-]+(\\.[a-z0-9-]+)*\\.lightdash\\.cloud/api/v1/mcp/?$";
-// Its view: `restarted` is when its services last restarted to read its values (the save answers `saved`, below).
+// Its view: `restarted` is, per field, when the services its save restarts last read it (the save answers `saved`, below).
 const SAVED = "2026-12-03T00:00:30.000Z";
-const view = (restarted: string, asks: boolean) => ({ id: "lightdash", label: "Lightdash", connect: "/lightdash/connect", configured: true, asks, restarted, state: asks ? "missing" : "ok", fields: [{ secret: "lightdash_mcp_url", label: "Lightdash MCP address", pattern, address: true as const, ...(asks ? {} : { value: saved }) }], scopes: null, via: "callback" as const, canPaste: false, redirect: null, landed: null, preflight: null, mode: "redirect" as const });
+const view = (restarted: string, asks: boolean) => ({ id: "lightdash", label: "Lightdash", connect: "/lightdash/connect", configured: true, asks, restarted: { lightdash_mcp_url: restarted }, state: asks ? "missing" : "ok", fields: [{ secret: "lightdash_mcp_url", label: "Lightdash MCP address", pattern, address: true as const, ...(asks ? {} : { value: saved }) }], scopes: null, via: "callback" as const, canPaste: false, redirect: null, landed: null, preflight: null, mode: "redirect" as const });
 let calls = 0;
 const signIn = (first: ReturnType<typeof view>, then: () => ReturnType<typeof view>) => {
   calls++;

@@ -10,7 +10,7 @@
 //              release install to that main commit once it verified it (updates.ts requestMain), as the bearer's account.
 //   POST /v1/accounts/<op>   (the board's key + {token}: a live module UI session's admin acts) account admin: list, sessions,
 //              revoke_session, invite, role, disable, enable, link, app_admins, app_admin_set, model_provider (Settings: the active provider, its state, picks and the others a switch could go to), model_picks (the owner's: {default?, checker?, advisor?} model ids for the active provider, checked against its list; answers model_provider's view, or 400 with why), save_secret (with `key`: one key of a JSON-map secret), secret_keys
-//              (the owner's), setup_status (a module's declared `setup:` secrets: module-secrets.ts) and setup_addresses (the saved values of its `address` fields, and when the services a save of `secrets` restarts last read them); `names` and `owner_request` (the
+//              (the owner's), setup_status (a module's declared `setup:` secrets: module-secrets.ts) and setup_addresses (the saved values of its `address` fields, and, per secret of `secrets`, when the services its save restarts last read it); `names` and `owner_request` (the
 //              owner's chat words Aiden relays as his in-app request) and model_ready ({ready, model_state, provider?}: the chosen
 //              provider was signed in and its probe passed; apart from it "ready", "quota" or "auth"; provider: its label) with the key alone.
 //   POST /v1/apps/<op>       (the apps-platform module's own token) in-app requests and roles for agents: requests, reply,

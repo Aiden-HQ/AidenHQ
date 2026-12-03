@@ -95,8 +95,8 @@ export interface SignInView {
   asks: boolean;
   /** Why it stopped working, when the service said. */
   detail?: string;
-  /** When its services last restarted to read its values: one saved before then (signInSecret's `saved`) is in use. */
-  restarted: string | null;
+  /** Per field's secret, when the services its save restarts last read it: a value saved before then (signInSecret's `saved`) is in use. */
+  restarted: Record<string, string>;
   /** `address`: a per-company address, shown again (`value`, the saved one) when the vendor refuses it; `suggested`: a guess from the signed-in email. */
   fields: { secret: string; label: string; pattern: string; help?: string; address?: true; value?: string; suggested?: string }[];
   scopes: { supported: string[]; recommended: string[]; granted?: string[] } | null;

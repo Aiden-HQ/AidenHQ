@@ -192,15 +192,15 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
       const moved = changed.find((f) => f.address);
       if (changed.length) {
         setBusy("Saving…");
-        let saved = "";
-        for (const f of changed) ({ saved } = await api.signInSecret(c.id, f.secret, values[f.secret]!.trim()));
+        const saved: Record<string, string> = {};
+        for (const f of changed) saved[f.secret] = (await api.signInSecret(c.id, f.secret, values[f.secret]!.trim())).saved;
         // Its services restart to read it. The sign-in starts once they restarted after the save (before that, an old one may
         // already serve the new value, and the restart would wipe a sign-in it began) and it reports itself set up.
         setBusy(`Starting ${view.label}…`);
         let ready = false;
         for (let i = 0; i < 60 && !ready; i++) {
           await sleep(2000);
-          ready = await api.signIn(c.id, c.params).then((v) => (!v.asks || Boolean(v.detail)) && (v.restarted ?? "") > saved, () => false);
+          ready = await api.signIn(c.id, c.params).then((v) => (!v.asks || Boolean(v.detail)) && changed.every((f) => (v.restarted[f.secret] ?? "") > saved[f.secret]!), () => false);
         }
         if (!ready) throw new Error(`Saved. ${view.label} is still restarting: press Connect again in a minute.`);
         const fresh = await api.signIn(c.id, c.params);
