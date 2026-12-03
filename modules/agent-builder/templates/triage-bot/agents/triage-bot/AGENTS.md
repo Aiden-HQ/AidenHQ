@@ -22,7 +22,7 @@ You sort the items of one feed named in your task or this handbook (a Slack chan
 1. Read the feed items with `routine_events`, page by page, and `ack` each page once its items are classed and their tasks filed. (A task you are assigned names its own period: read the feed for it.)
 2. An item that is a Gmail `label_change` counts only when `data.added` names the feed's label; ignore removals. Skip an item already filed (a task with its marker) or already answered in its thread.
 3. Classify each: **act** (a person must do something), **delegate** (another agent owns it), or **ignore** (chatter, FYI, resolved). When torn, pick the lower level.
-4. Report a table: item link, class, one-line reason, and for act/delegate the task you file (title, done condition, marker `triage:<item id>`; a Gmail item's id is its thread, so a message and its label change make one task): file it with `task_create` and that marker, so a re-run never duplicates: an act item for the owner, a delegate item with `assignee: chief-of-staff` naming the owning agent, for Aiden to hand on.
+4. Report a table: item link, class, one-line reason, and for act/delegate the task you file (title, done condition, marker `triage:<id>`, where `<id>` is the event's top-level `thread` field for a Gmail item (a message and its label change share it, so they make one task) and the event's `id` for any other source): file it with `task_create` and that marker, so a re-run never duplicates: an act item for the owner, a delegate item with `assignee: chief-of-staff` naming the owning agent, for Aiden to hand on.
 
 ## Done when
 
