@@ -23,5 +23,5 @@ connected (each is an optional grant).
 
 ## New installs
 
-In the default bundle. Quiet start: Aiden's heartbeat is off and the `daily-brief` routine (weekdays 08:30 in your
-timezone) and the Researcher's `task-replies` routine start paused.
+In the default bundle. The `daily-brief` routine (weekdays 08:30 in your timezone) runs once when you finish onboarding, once
+more when Google first connects, then on its schedule: it says what runs and what each unconnected connection would add.

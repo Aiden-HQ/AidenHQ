@@ -22,5 +22,5 @@ Every setting is per repo, a field of its `maintainer_repos` entry (`fixes`, `se
 
 ## New installs
 
-Not in the default bundle. Once added, its heartbeat (4 hours) and two routines, the daily triage and the Monday
-improvement pass, start off under quiet start. With no repos listed it watches nothing.
+Not in the default bundle. Once added, its heartbeat runs every 4 hours, and its two routines, the daily triage and the
+Monday improvement pass, wait for GitHub (`needs`). With no repos listed it watches nothing.

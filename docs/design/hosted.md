@@ -229,7 +229,7 @@ live input into a running job (comments wait for the next turn), and a clone ref
 | `builds.{brokerUrl,brokerNamespace}` | The build broker (`AIDENHQ_BUILDS_BROKER`, e.g. `http://<service>.<namespace>.svc:<port>`; empty: no image builds) and its namespace, which the kernel's egress policy admits on that port. |
 | `jobs.{namespace,runtimeClassName,computeClass,nodeSelector,tolerations,image}` | How job pods run: in the release's namespace (`namespace` empty or that one), gVisor, the sandboxed ComputeClass (node selector `cloud.google.com/compute-class`); `image` is the crew image to preload. Job pods carry `aidenhq.ai/role: job` and `linkerd.io/inject: disabled`. |
 | `networkPolicies.enabled` | The chart's, the kernel's and apps-mcp's Cilium policies (default true); false: the platform owns isolation, and the roles keep delete alone to remove the policies made before. |
-| `bootstrap.settings` | The first instance.yaml's settings (owner, provider, `quiet_start`, `exposure`…). |
+| `bootstrap.settings` | The first instance.yaml's settings (owner, provider, `exposure`…). |
 | `extraLabels` | Extra labels on every object; `{service}` is the component. |
 | `ingress.namespaceSelector` | The platform ingress's namespace: it alone reaches `gate:http`, `slack-live:http` and `kernel:metrics` from outside. Required with `networkPolicies.enabled` (the render fails when empty). |
 | `storage.{className,size}`, `resources`, `reserved` | The volume, the core's sizes, module services with reserved memory. |
@@ -251,7 +251,7 @@ in-memory APIs.
 ## New installs
 
 A new hosted instance starts from the chart's values alone: bootstrap seeds its instance from the default bundle minus the
-host-only modules, with quiet start on, so nothing is scheduled until the owner turns it on. Optional modules (GitHub, the
+host-only modules; its routines run as declared, each that needs a connection once it is connected (featureful-start.md). Optional modules (GitHub, the
 model providers) start unconnected, exactly as on a fresh self-hosted install, and are connected from the board. Another
 owner's own modules plug in through their instance repo as on any install; a module that needs the host (`host_mounts`, the
 Docker socket) is refused by name at render. Agent-built apps open at `apps.host` once the platform routes it; with it empty

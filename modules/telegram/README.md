@@ -51,6 +51,5 @@ even when muted, so follow-ups to an open task arrive. Message ids on the contra
 ## New installs
 
 In the default bundle, idle until you connect. Until then Settings, Connections shows Telegram as not connected with a
-Connect button that asks for the app's api_id and api_hash first; nothing is read, stored or triaged. Under quiet start
-the Telegram triage routine stays off until you turn schedules on. Your Telegram data stays in your instance's warehouse
+Connect button that asks for the app's api_id and api_hash first; nothing is read, stored or triaged. Your Telegram data stays in your instance's warehouse
 and TDLib's encrypted database on the server.

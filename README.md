@@ -5,7 +5,7 @@
 AidenHQ is the open-source Agent OS for building the most powerful agents. Describe who you need in a sentence and the
 Agent Architect builds an AI teammate that works 24/7, or install agents someone else built, just like apps. Start with
 Aiden, your chief of staff, who cuts the noise in your Slack, email and meetings and hands work to the rest of the team
-(connect your accounts first; a new install [starts quiet](docs/design/quiet-start.md), so routines wait until you resume them, see [docs/setup.md](docs/setup.md#slack)). The OS gives every agent its own computer, memory, only the
+(connect your accounts first; a new install [starts working](docs/design/featureful-start.md): each routine runs once the connections it needs are connected, see [docs/setup.md](docs/setup.md#slack)). The OS gives every agent its own computer, memory, only the
 tools you grant, and a team to hand work to; every write an agent makes (a push, a deploy, a message, a config change)
 passes an approval gate enforced in code.
 
@@ -71,9 +71,9 @@ OpenRouter the defaults are (an instance can override them):
 | Engineers (coding jobs in agent computers) | `~deepseek/deepseek-flash-latest`, with a picker of others in `modules/engineering/module.yaml` |
 | AI reviewer (Tier 1 approvals) and grader | `~openai/gpt-luna-latest` (medium effort), or `~deepseek/deepseek-flash-latest` (high) for an OpenAI-family requester: never the requesting model's family |
 
-`ops/setup.sh` creates one OpenRouter key per instance with a monthly limit (`OPENROUTER_LIMIT_USD`, default 100 USD) when given a management key; with none, the setup page asks which provider to use.
-A new install also starts quiet (`docs/design/quiet-start.md`): scheduled routines and heartbeats wait until the owner
-turns them on, and every model call stops at the install's spend limit (`spend_day_usd` 50 USD a day, `spend_month_usd` 1000 USD a month; one task at `task_usd`, 20 USD) until the owner raises it. Typical daily
+`ops/setup.sh` creates one OpenRouter key per instance (no limit of its own) when given a management key; with none, the setup page asks which provider to use.
+A new install starts working (`docs/design/featureful-start.md`): routines and heartbeats run as their modules declare, each
+routine that needs a connection once it is connected, and every model call stops at the install's spend limit (`spend_day_usd` 50 USD a day, `spend_month_usd` 1000 USD a month; one task at `task_usd`, 20 USD) until the owner raises it. Typical daily
 spend: one owner's full fleet ran about $30-50 a day before cost tuning. Most agents run on DeepSeek Flash; the expensive
 part is GPT Sol advisor calls. Raise the limits accordingly for a full fleet.
 The board's Costs page shows the real figures. Paperclip shows OpenRouter runs as unpriced, so Paperclip budgets stay at 0 (any budget pauses the agent at

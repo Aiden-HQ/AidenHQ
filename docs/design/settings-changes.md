@@ -60,7 +60,7 @@ number setting that declares none is any finite number (and, as before, not belo
    an owner; a credential that doesn't check out is refused) and the
    record is the owner's (computeTier `ownerSave`: Tier 2, no reviewer), decided at filing as `account:<id>` via `save`. The
    planner still reads it (`kernel/src/apply-tier.ts`), so its refusals hold and its merit tier stays on the record. An agent's own
-   change (`asAgent`) carries none and is tiered on its merits like any instance change: a setting is the panel's; raising a spend limit, quiet start and any loosening of `autonomy` are the owner's; an agent's
+   change (`asAgent`) carries none and is tiered on its merits like any instance change: a setting is the panel's; raising a spend limit and any loosening of `autonomy` are the owner's; an agent's
    `model` / `reasoning_effort` / `heartbeat` override is Tier 1; a module turned on or off or a grants override is judged by
    the module authority diff. On approval the code host lands exactly that commit and the apply runs `ops/apply-config.sh`.
 6. An owner-decided change's task closes with its apply's outcome notice (one delivery, `notices.ts` `close`: done when it
