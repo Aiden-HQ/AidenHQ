@@ -53,9 +53,9 @@ it("a secondary account's change is posted under its own address, and a rejected
 it("the primary's changes also reach the warehouse sink once, before the token is saved; a secondary account's do not", async () => {
   const { feed, state } = setup({ "me@x.com": { t0: { changes: [{ fileId: "a", file: file("a", "Doc") }, { fileId: "t", file: file("t", "Gone", { trashed: true }) }], newStartPageToken: "t1" } }, "other@y.com": { t0: { changes: [{ fileId: "b", file: file("b", "Other") }], newStartPageToken: "t1" } } });
   const sunk: [string[], boolean, string | undefined][] = [];
-  (feed as unknown as { o: { docs: unknown } }).o.docs = (a: string) => (a === "me@x.com" ? async (f: DriveFile[], re: boolean) => void sunk.push([f.map((x) => x.id), re, state.driveToken(a)]) : undefined);
+  (feed as unknown as { o: { docs: unknown } }).o.docs = (a: string) => (a === "me@x.com" ? { sync: async (f: DriveFile[], re: boolean) => void sunk.push([f.map((x) => x.id), re, state.driveToken(a)]), cursor: async () => null } : undefined);
   await feed.poll();
-  expect(sunk).toEqual([[[], true, "t0"]]); // the first poll baselines the warehouse after taking the token
+  expect(sunk).toEqual([[[], true, undefined]]); // the first poll baselines the warehouse before saving the token it took
   state.setDriveToken("me@x.com", "t0");
   state.setDriveToken("other@y.com", "t0");
   await feed.poll();

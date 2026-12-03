@@ -76,13 +76,13 @@ function docRow(f: DriveFile) {
 const FOLDER = "application/vnd.google-apps.folder";
 
 /**
- * The primary account's side of the one Drive Changes reader (drivefeed.ts, which owns the page token): `docsSink(...)(files, rebaseline)` writes the files a poll's changes carry (trashed ones kept as rows with
+ * The primary account's side of the one Drive Changes reader (drivefeed.ts, which owns the page token): `docsSink(...).sync(files, rebaseline)` writes the files a poll's changes carry (trashed ones kept as rows with
  * trashed = true; a removed change carries no file and is skipped). The first pass, and the pass after Drive rejected the token (`rebaseline`), first lists the files modified in the last BASELINE_DAYS days (the reader takes the
  * feed's token before calling, so nothing between is missed); a pass with no changes does nothing until the visibility window is due. Every RELIST_MINUTES it also re-lists the last VISIBILITY_HOURS hours (see `list`).
  */
 export function docsSink(store: SourceStore, drive: Pick<Drive, "modifiedSince">, log?: Logger) {
   let relisted = 0, baselined = false;
-  return async (files: DriveFile[], rebaseline: boolean, now = Date.now()): Promise<number> => {
+  const sink = async (files: DriveFile[], rebaseline: boolean, now = Date.now()): Promise<number> => {
     if (!files.length && !rebaseline && baselined && now - relisted < RELIST_MINUTES * 60_000) return 0;
     return store.run("docs", "drive", async () => {
       await store.migrate(DDL);
@@ -105,13 +105,18 @@ export function docsSink(store: SourceStore, drive: Pick<Drive, "modifiedSince">
       if (baseline || rebaseline) await list(now - BASELINE_DAYS * DAY);
       for (const f of files) await write(f);
       // files.list lags behind Drive (a file can be listed hours late), and a late file predates the feed's token: re-list the visibility window; unchanged rows are no-ops.
-      if (now - relisted >= RELIST_MINUTES * 60_000) await list(now - VISIBILITY_HOURS * 3_600_000);
+      if (now - relisted >= RELIST_MINUTES * 60_000) {
+        await list(now - VISIBILITY_HOURS * 3_600_000);
+        relisted = now;
+      }
       await store.saveScope("drive", null, true);
-      relisted = now;
       baselined = true;
       return written;
     });
   };
+  /** The page token the warehouse's own sync (before this reader took over) saved: the reader starts from it once, so the changes since the last warehouse pass are not skipped. */
+  const cursor = async (): Promise<string | null> => (await store.migrate(DDL), (await store.scope("drive")).cursor);
+  return { sync: sink, cursor };
 }
 
 /** Errors no retry fixes: Drive says 403 (not a rate or quota limit), 404 or 410, or the file type can't be read. Anything else (5xx, timeouts, limits) is retried. */

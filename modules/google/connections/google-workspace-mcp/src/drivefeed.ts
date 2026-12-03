@@ -34,7 +34,7 @@ export class DriveFeed {
   private running = false;
   constructor(private readonly o: { drive: () => Drive | undefined; state: ReachState; post: (events: FeedEvent[]) => Promise<void>; gap: (account: string, why: string) => Promise<void>; log: Log;
     /** The warehouse writer for an account that feeds it (the primary), else undefined: the files a poll's changes carry (trashed and folders included), and whether the account was just (re)baselined. */
-    docs?: (account: string) => ((files: DriveFile[], rebaseline: boolean) => Promise<unknown>) | undefined }) {}
+    docs?: (account: string) => { sync(files: DriveFile[], rebaseline: boolean): Promise<unknown>; cursor(): Promise<string | null> } | undefined }) {}
 
   start(everyMs = 60_000) {
     const run = () => void this.poll().catch((err) => this.o.log.warn({ err: String((err as Error).message).slice(0, 200) }, "drive feed poll failed; retried next poll"));
@@ -56,10 +56,12 @@ export class DriveFeed {
   }
 
   private async account(ws: Drive, account: string): Promise<void> {
-    const saved = this.o.state.driveToken(account), docs = this.o.docs?.(account);
+    const docs = this.o.docs?.(account);
+    const saved = this.o.state.driveToken(account) ?? (await docs?.cursor()) ?? undefined;
     if (!saved) {
-      this.o.state.setDriveToken(account, await ws.startPageToken(account));
-      return void (await docs?.([], true));
+      const start = await ws.startPageToken(account);
+      await docs?.sync([], true);
+      return this.o.state.setDriveToken(account, start);
     }
     const events: FeedEvent[] = [], files: DriveFile[] = [];
     let page: string | undefined = saved, next: string | undefined;
@@ -73,11 +75,12 @@ export class DriveFeed {
     } catch (err) {
       if (!(err instanceof GoogleApiError) || ![400, 404].includes(err.status)) throw err;
       await this.o.gap(account, `Drive rejected ${account}'s changes page token (${err.status}); files changed since are not events`);
-      this.o.state.setDriveToken(account, await ws.startPageToken(account));
-      return void (await docs?.([], true));
+      const start = await ws.startPageToken(account);
+      await docs?.sync([], true);
+      return this.o.state.setDriveToken(account, start);
     }
     if (events.length) await this.o.post(events);
-    await docs?.(files, false);
+    await docs?.sync(files, false);
     if (next) this.o.state.setDriveToken(account, next);
   }
 

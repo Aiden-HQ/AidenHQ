@@ -29,7 +29,7 @@ const none = { modifiedSince: async () => ({ files: [] as ReturnType<typeof file
 it("src_docs: the first pass lists the baseline, then a change's files (trashed kept, folders skipped) are written", async () => {
   const { store, writes, scopes } = fakeStore();
   const drive = { modifiedSince: async (since: string) => ({ files: since < "2026-11-10T00:00:00.000Z" ? [file("a", "2026-11-10T00:00:00.000Z")] : [] }) };
-  const sink = docsSink(store, drive);
+  const sink = docsSink(store, drive).sync;
   const now = Date.parse("2026-11-11T00:00:00Z");
   await sink([], true, now);
   expect(writes.map((w) => [w.row.doc_id, w.baseline])).toEqual([["a", true]]);
@@ -43,13 +43,13 @@ it("src_docs: a quiet pass does nothing until the visibility window is due; a la
   await store.saveScope("drive", null, true);
   const now = Date.parse("2026-11-11T12:00:00Z");
   let listed = 0;
-  const sink = docsSink(store, { modifiedSince: async (since: string) => (listed++, { files: since === "2026-11-11T10:00:00.000Z" ? [file("late", "2026-11-11T09:59:00.000Z")] : [] }) });
+  const sink = docsSink(store, { modifiedSince: async (since: string) => (listed++, { files: since === "2026-11-11T10:00:00.000Z" ? [file("late", "2026-11-11T09:59:00.000Z")] : [] }) }).sync;
   await sink([], false, now);
   expect(writes.map((w) => w.row.doc_id)).toEqual(["late"]);
   await sink([], false, now + 60_000);
   expect(listed).toBe(1); // nothing to write and the window was read a minute ago
   const warned: unknown[] = [];
-  await docsSink(store, { modifiedSince: async () => ({ files: [], incompleteSearch: true }) }, { warn: (...a: unknown[]) => warned.push(a) } as unknown as Logger)([], false, now);
+  await docsSink(store, { modifiedSince: async () => ({ files: [], incompleteSearch: true }) }, { warn: (...a: unknown[]) => warned.push(a) } as unknown as Logger).sync([], false, now);
   expect(warned.length).toBeGreaterThan(0); // a possible loss is logged
 });
 
@@ -57,7 +57,7 @@ it("src_docs: a rebaseline of an already baselined table lists the baseline wind
   const { store, writes } = fakeStore();
   await store.saveScope("drive", null, true);
   let listed = 0;
-  await docsSink(store, { modifiedSince: async () => (listed++, { files: [file("a", "2026-11-10T00:00:00.000Z")] }) })([], true, Date.parse("2026-11-11T00:00:00Z"));
+  await docsSink(store, { modifiedSince: async () => (listed++, { files: [file("a", "2026-11-10T00:00:00.000Z")] }) }).sync([], true, Date.parse("2026-11-11T00:00:00Z"));
   expect(listed).toBe(2); // the baseline, then the visibility window
   expect(writes.map((w) => w.baseline)).toEqual([false, false]);
 });
@@ -100,4 +100,13 @@ it("src_docs: the summaries pass stops at its deadline and leaves the rest due",
   const drive = { ...none, readFile: async () => ({ text: "t", truncated: false }) };
   await expect(summariseDocs(store, drive, async () => "Summary.", "m1", Date.now() - 1)).rejects.toThrow(/deadline/);
   expect(writes).toEqual([]); // nothing read, nothing stamped: both rows stay due
+});
+
+it("src_docs: the warehouse's old page token is the reader's first position, once", async () => {
+  const { store } = fakeStore();
+  await store.saveScope("drive", "old-token", true);
+  const docs = docsSink(store, none);
+  expect(await docs.cursor()).toBe("old-token");
+  await docs.sync([], false, Date.parse("2026-11-11T00:00:00Z"));
+  expect(await docs.cursor()).toBeNull();
 });
