@@ -11,7 +11,8 @@
 #                   longer holds (untagged and collected while it kept running) is inventoried from the container's own
 #                   filesystem instead: `docker export`, extracted privately, scanned as a directory under the same
 #                   target; its commit column names the container (a scan of the container, not proof about the image).
-#                   An image nothing can read is a line saying so, never a silent gap. Without a readable
+#                   A target starts only with 30 GB free (AIDENHQ_SBOM_MIN_FREE_GB can raise that, never lower it); below it
+#                   it is a skipped line. An image nothing can read is a line saying so, never a silent gap. Without a readable
 #                   config/computers.json the pass publishes no batch: a missing configured image must not read as complete
 #   repo:product    this checkout (lockfiles; not data/, node_modules or .git)
 #   repo:instance   the instance checkout
