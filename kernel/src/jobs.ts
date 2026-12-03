@@ -257,7 +257,7 @@ const DDL = `CREATE TABLE IF NOT EXISTS jobs (
   box TEXT, session TEXT, offset INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, exit INTEGER, final TEXT NOT NULL DEFAULT '',
   why TEXT NOT NULL DEFAULT '{}', usage TEXT, progress TEXT NOT NULL DEFAULT '{}', ended INTEGER, full_prompt TEXT, resumed INTEGER, self_finished INTEGER)`;
 
-export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, onDue = () => "taken" as const, beforeEnd = () => {}, kube, inspect = async () => undefined, boxExec = dockerExec }: {
+export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, onDue = () => "taken" as const, beforeEnd = () => {}, kube, inspect = async () => undefined, boxExec = dockerExec }: {
   /** How a failed run's box ended (`docker inspect`), so its last message says why it died instead of quoting `WaitPID … EOF`. Undefined where there is no docker (a hosted kube box). Defaults to a no-op. */
   inspect?: BoxInspect;
   boxExec?: BoxExec;
@@ -274,7 +274,6 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
   agentKey?: (agent: string) => string;
   onEnd?: (id: string) => void;
   db: DatabaseSync; cfg: SandboxConfig; cp: ControlPlane;
-  stateNeed?: (e: Error, episode: string) => void;
   mayDispatch: (module: string, agent: string) => boolean;
   log: (msg: string, fields?: Record<string, unknown>) => void;
   boxWrap: string;
@@ -721,7 +720,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     const resumed = Boolean(session && SESSION.test(session));
     const firstTurn = fullPrompt ?? r.full_prompt ?? prompt;
     const at = Date.now();
-    const { logs } = ensureStateDirs(cfg.stateDir, stateNeed);
+    const { logs } = ensureStateDirs(cfg.stateDir);
     // A retry is another run of the same job in the same box: its log (and its .exit beside it) must not be the last run's.
     const stem = join(logs, `${String(label).replace(/[^\w.-]/g, "_").slice(0, 60)}-${at}`);
     let logPath = `${stem}.log`;

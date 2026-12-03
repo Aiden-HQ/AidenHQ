@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readConfig } from "../service/src/config.ts";
 import { createEngine } from "../service/src/engine.ts";
-import { evictTrees, TREE_TTL_MS } from "../service/src/tree-cache.ts";
+const TREE_TTL_MS = 120_000;
 import { display, render, verdict, REPORT_MAX } from "../service/src/report.ts";
 import { loadCatalog, toolSpec } from "../service/src/catalog.ts";
 import { primerPublisher } from "../service/src/primer-client.ts";
@@ -416,12 +416,6 @@ test("a one-off review's options are fitted to the active provider: a plan greys
 });
 
 test("expired settled tree snapshots are evicted while an in-flight read is kept", async () => {
-  // The cache sweep: a settled entry past the TTL goes; one still under way (its promise not resolved, `at` Infinity) always stays.
-  const reads = new Map([["acme/app@old", { at: 0 }], ["acme/app@fresh", { at: TREE_TTL_MS }], ["acme/app@loading", { at: Infinity }]]);
-  evictTrees(reads, TREE_TTL_MS + 1);
-  assert.deepEqual([...reads.keys()].sort(), ["acme/app@fresh", "acme/app@loading"]);
-  evictTrees(reads, 10 * TREE_TTL_MS);
-  assert.deepEqual([...reads.keys()], ["acme/app@loading"], "an in-flight read is never dropped, however old the sweep");
   // End to end: a commit's listing is served from the cache while fresh and re-read once it has aged past the TTL, and a read still
   // under way when a sweep runs is joined (kept, never dropped) until it settles.
   const w = world();
