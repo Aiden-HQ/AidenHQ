@@ -330,6 +330,7 @@ const writes = createWrites({
 // Connect on first use (connection-state.ts): built below once notify, wakes and idle are; the proxy reads it late-bound.
 let connectionState: ConnectionState | undefined;
 const proxy = createProxy({ whoami, grants: () => grantsTable().agents ?? {}, connections, asserter, resolver, secret, writes, needs: () => connectionState, log,
+  notice: (text, key) => notify.queue({ kind: "alert", text, dedupe_key: key }),
   live: (agent, c) => listed?.live(agent, c), served: (c) => (listed?.isServed(c, connections()[c]) ? { tools: listed.schemas(c) ?? [] } : undefined),
   shadows: (c) => Boolean(listed?.def(c) && compiledConnections()[c]) });
 replay = proxy.replay as never;
