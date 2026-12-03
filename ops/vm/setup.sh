@@ -234,7 +234,9 @@ systemctl restart aidenhq-computer-net aidenhq-ci-net aidenhq-canary-net
 # Generated files are read from the user's checkout (AIDENHQ_CHECKOUT, ops/setup.sh): this script itself may run from root's
 # verified copy of the kernel (/opt/aidenhq/kernel/<sha>), which has none of them. Data only: nothing there runs.
 # Normalized: systemd refuses a path unit whose path holds `..` (aidenhq-public-fw.path, aidenhq-host-setup.path).
-checkout="$(cd "${AIDENHQ_CHECKOUT:-$src/../..}" && pwd -P)"
+checkout="$(cd -P "${AIDENHQ_CHECKOUT:-$src/../..}" && pwd -P)"
+# It lands in root's unit files, so a symlinked checkout may not resolve to a name carrying config syntax.
+[[ "$checkout" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "the checkout resolves to $checkout: use a path of letters, digits, . _ - and /"
 exposure="${AIDENHQ_EXPOSURE:-}"
 [ -n "$exposure" ] || exposure="$(head -c 32 "$checkout/config/exposure" 2>/dev/null | tr -d '[:space:]' || true)"
 if [ -z "$exposure" ]; then if [ "$NO_TS" = 1 ]; then exposure=local; else exposure=tailscale; fi; fi
