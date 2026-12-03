@@ -51,6 +51,8 @@ function sandbox() {
   const quoted = engine("quoted.mjs", `emit({ t: "final", text: "The marker is " + String.fromCharCode(96) + "<|im_end|>" + String.fromCharCode(96) + "." });`);
   // An engine that dies at start on stderr, as Codex does resuming a session its home doesn't have.
   const dies = engine("dies.mjs", `console.log(JSON.stringify({ type: "noise" }));\nconsole.error("Error: thread/resume failed: no rollout found for thread id s-gone; OPENROUTER_API_KEY=sk-or-v1-abc123 Bearer sk-or-v1-def456 run ahqj_body.sig");\nprocess.exit(1);`);
+  // An engine that answers and is then killed by its box: a final is recorded before the non-zero exit.
+  const killed = engine("killed.mjs", `emit({ t: "final", text: "the answer was said" });\nprocess.exit(137);`);
   // A run whose docker exec died with 128 and the bare WaitPID EOF in its log, as the sandbox's OOM kill surfaced (#2525).
   const oom = engine("oom.mjs", `console.error('Failed (exit code 128): waiting on pid 19: waiting on PID 19 in sandbox "box-1": urpc method "containerManager.WaitPID" failed: EOF');\nprocess.exit(128);`);
   // A session's three turns, once released: each a reply with its turn's bounds (epoch ms from 1.7e12, a second apart).
@@ -62,6 +64,7 @@ function sandbox() {
     turns: { module: "test", dir: join(dir, "engines"), bin: turns, kind: "turns", box: true },
     dies: { module: "test", dir: join(dir, "engines"), bin: dies, kind: "dies", box: true },
     oom: { module: "test", dir: join(dir, "engines"), bin: oom, kind: "oom", box: true },
+    killed: { module: "test", dir: join(dir, "engines"), bin: killed, kind: "killed", box: true },
     echo: { module: "engine-echo", dir: "fixtures/engine-echo", bin: "fixtures/engine-echo/bin/engine", kind: "echo", live_input: true, box: true },
     slow: { module: "test", dir: join(dir, "engines"), bin: slow, kind: "slow", box: true },
     env: { module: "test", dir: join(dir, "engines"), bin: envdump, kind: "env", box: true },
@@ -166,16 +169,28 @@ test("a killed run on a live healthy box names the kill and its limit, not the e
   assert.doesNotMatch(v.final, /out of memory/, "a stale OOM flag on a running box is not this run's OOM");
 });
 
+// An engine's own final words stay its reply; the box's diagnosis only fills a failure that said nothing.
+test("an engine's final message survives its box's OOM diagnosis", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }));
+  const v = await finished(jobs, jobs.run(sb, "killed").id);
+  assert.equal(v.state, "failed");
+  assert.equal(v.exit, 137);
+  assert.equal(v.final, "the answer was said", "the engine's reply is kept, never replaced by the box's diagnosis");
+});
+
 test("an OOM-killed run's message names the kill and the limit (boxFailure)", () => {
-  assert.equal(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }, 137),
+  assert.equal(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }, 137, true),
     "the sandbox (OOM-killed) ran out of memory (limit 12 GB) and killed the run's process; the run's work is not a verdict on the task");
-  assert.equal(boxFailure({ OOMKilled: false, ExitCode: 1, Error: "", Status: "exited", Memory: 6442450944 }, 1), "", "a healthy box says nothing");
-  assert.match(boxFailure({ OOMKilled: false, ExitCode: 137, Error: "", Status: "exited", Memory: 6442450944 }, 137), /killed the run's process \(exit 137\) \(limit 6 GB\)/);
-  assert.equal(boxFailure({ OOMKilled: false, ExitCode: 1, Error: "exit status 2", Status: "exited", Memory: 0 }, 1), "the sandbox's container reported: exit status 2");
+  assert.equal(boxFailure({ OOMKilled: false, ExitCode: 1, Error: "", Status: "exited", Memory: 6442450944 }, 1, false), "", "a healthy box says nothing");
+  assert.match(boxFailure({ OOMKilled: false, ExitCode: 137, Error: "", Status: "exited", Memory: 6442450944 }, 137, true), /killed the run's process \(exit 137\) \(limit 6 GB\)/);
+  assert.equal(boxFailure({ OOMKilled: false, ExitCode: 1, Error: "exit status 2", Status: "exited", Memory: 0 }, 1, false), "the sandbox's container reported: exit status 2");
   // A warm box's OOM flag survives its earlier run: a container still running is not this run's OOM kill.
-  assert.equal(boxFailure({ OOMKilled: true, ExitCode: 0, Error: "", Status: "running", Memory: 6442450944 }, 1), "", "a stale flag on a live box is not this run's cause");
-  // A long-lived box whose exec was killed keeps running with ExitCode 0: the run's own 137 says the kill, not the container.
-  assert.match(boxFailure({ OOMKilled: false, ExitCode: 0, Error: "", Status: "running", Memory: 6442450944 }, 137), /killed the run's process \(exit 137\)/);
+  assert.equal(boxFailure({ OOMKilled: true, ExitCode: 0, Error: "", Status: "running", Memory: 6442450944 }, 1, false), "", "a stale flag on a live box is not this run's cause");
+  // A long-lived box whose exec was killed keeps running with ExitCode 0: the run's own 137 says the kill, not the container. An
+  // engine that returned 128 itself (no exec wait EOF) is no kill: the log's own error stands.
+  assert.match(boxFailure({ OOMKilled: false, ExitCode: 0, Error: "", Status: "running", Memory: 6442450944 }, 137, true), /killed the run's process \(exit 137\)/);
+  assert.equal(boxFailure({ OOMKilled: false, ExitCode: 0, Error: "", Status: "running", Memory: 6442450944 }, 128, false), "", "a plain 128 is not a sandbox kill");
 });
 
 test("a job's own finish is recorded on its row and read back on JobView", async () => {

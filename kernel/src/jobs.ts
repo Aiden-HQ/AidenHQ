@@ -142,19 +142,19 @@ const WAIT_EOF = /containerManager\.WaitPID|waiting on PID/i;
 const gigabytes = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(bytes % 1024 ** 3 === 0 ? 0 : 1)} GB`;
 /**
  * Why a failed run's box went, as its container state and the run's own exit say: an OOM kill with the limit it died against (the
- * message this exists for, instead of the exec's `WaitPID … EOF`), the container's own error, or a signal kill with no other word.
- * `code` is the run's exec exit, never the container's: a long-lived box whose exec was killed keeps running with ExitCode 0. An
- * OOM flag on a container still running is a stale flag from an earlier run in a warm box, so it is not this run's cause. An
+ * message this exists for, instead of the exec's `WaitPID … EOF`), the container's own error, or `killed`'s signal kill with no
+ * other word. `code` is the run's exec exit, never the container's: a long-lived box whose exec was killed keeps running with
+ * ExitCode 0. An OOM flag on a container still running is a stale flag from an earlier run in a warm box, so it is not this run's
+ * cause; `killed` comes only from the run's exit plus the exec's own wait EOF, so an engine that returns 128 itself is no kill. An
  * empty string when the box says nothing useful: the caller then quotes the run's log.
  */
-export function boxFailure(state: BoxState, code: number | null): string {
+export function boxFailure(state: BoxState, code: number | null, killed: boolean): string {
   const limit = state.Memory > 0 ? ` (limit ${gigabytes(state.Memory)})` : "";
   if (state.OOMKilled && state.Status !== "running") return `the sandbox (OOM-killed) ran out of memory${limit} and killed the run's process; the run's work is not a verdict on the task`;
   const error = clip(redact(state.Error), 300);
   if (error) return `the sandbox's container reported: ${error}`;
-  // 128 and 137 are the run's seen exit when its process was killed (SIGTERM 128+15 is a stop the caller excludes; 137 is SIGKILL):
-  // with nothing else to quote, say the process was killed and against which limit.
-  if (code === 137 || code === 128) return `the sandbox killed the run's process (exit ${code})${limit}; the run's work is not a verdict on the task`;
+  // 128 and 137 with the exec's wait EOF: its process was killed. Say so, and against which limit.
+  if (killed) return `the sandbox killed the run's process (exit ${code})${limit}; the run's work is not a verdict on the task`;
   return "";
 }
 
@@ -624,14 +624,15 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       // SIGTERM (143) is a stop, a restart or a box replaced: not a failure, so no log line is quoted as its reason, and nothing
       // is asked of the box either.
       const failed = code !== 0 && code !== 143 && !timedOut && !cancelled;
-      const box = failed ? await boxState() : undefined;
-      // The box says why it went (an OOM kill, or the container's own exit error): that is the failure, not the exec's
-      // `WaitPID … EOF` as it reached the log. A box that reports nothing useful leaves the log's own line as the quote, unless
-      // that line is itself the exec's wait EOF: a killed process (128/137) says so instead, naming its limit.
-      const stateText = box ? boxFailure(box, code) : "";
+      // An engine's own last words are never replaced by the box's diagnosis: the final is the run's reply.
       const logError = !lastMessage && failed ? firstError(logPath) : "";
-      const error = stateText || (WAIT_EOF.test(logError) ? "" : logError);
-      if (!error && !lastMessage && failed && WAIT_EOF.test(logError) && (code === 137 || code === 128)) {
+      // The exec's bare wait EOF is a symptom. Only with its own 128/137 does it say the process was killed, and only then is the
+      // line replaced; an engine that simply returned 128 keeps its log's error.
+      const killed = (code === 137 || code === 128) && WAIT_EOF.test(logError);
+      const box = !lastMessage && failed ? await boxState() : undefined;
+      const stateText = box ? boxFailure(box, code, killed) : "";
+      const error = stateText || (killed ? "" : logError);
+      if (!error && !lastMessage && killed) {
         lastMessage = `The job failed: the sandbox killed the run's process (exit ${code}); the run's work is not a verdict on the task`;
       }
       if (error) lastMessage = `The job failed: ${error}`;
