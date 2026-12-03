@@ -113,11 +113,19 @@ async function read(ctx: OpsContext, s: ReturnType<typeof slugOf>, b: Body): Pro
     const self = await ctx.access.identity().then((i) => i.login, () => undefined);
     return { status: 200, json: { ...data, repository: { ...repo, feedWatched: ctx.feedWatched(s.slug, repo), ...(self ? { self } : {}) } } };
   }
-  // The open list is the change feed's snapshot, never a GitHub read: a repo the feed hasn't read recently (or doesn't watch) is no answer.
-  const snap = ctx.openPrs(s.slug);
-  if (!snap) throw fail(503, `the change feed hasn't read ${s.slug} recently: its open pull requests are asked for again`);
-  // The head repo's name is known only for a same-repo PR (the feed records whether it is a fork).
-  const prs = snap.map((p) => ({ number: p.n, sha: p.head, base: p.base_ref, head_repo: p.fork ? null : s.slug, head_ref: p.head_ref, draft: p.draft, created_at: p.created_at }));
+  if (b.kind === "feed_prs") {
+    // The change feed's snapshot, never a GitHub read: a repo the feed doesn't watch, or hasn't read recently, is no answer (503).
+    const snap = ctx.openPrs(s.slug);
+    if (!snap) throw fail(503, `the change feed hasn't read ${s.slug} recently: its open pull requests are asked for again`);
+    // The head repo's name is known only for a same-repo PR (the feed records whether it is a fork).
+    return { status: 200, json: snap.map((p) => ({ number: p.n, sha: p.head, base: p.base_ref, head_repo: p.fork ? null : s.slug, head_ref: p.head_ref, draft: p.draft, created_at: p.created_at })) };
+  }
+  const prs: { number: number; sha: string; base: string; head_repo: string | null; head_ref: string | null; draft: boolean; created_at: string | null }[] = [];
+  for (let page = 1; page <= 5; page++) {
+    const r = (await ok(ctx, "GET", `/repos/${s.slug}/pulls?state=open&per_page=100&page=${page}`)).body as any[];
+    for (const p of r) prs.push({ number: p.number, sha: p.head?.sha, base: p.base?.ref, head_repo: p.head?.repo?.full_name ?? null, head_ref: p.head?.ref ?? null, draft: !!p.draft, created_at: p.created_at ?? null });
+    if (r.length < 100) break;
+  }
   return { status: 200, json: prs };
 }
 

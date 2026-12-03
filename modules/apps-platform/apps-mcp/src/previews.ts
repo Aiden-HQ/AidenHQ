@@ -50,11 +50,11 @@ export interface GitHub {
   comment: (repo: string, pr: number, body: string, id?: number | null) => Promise<number>;
 }
 
-/** The open PRs (the change feed's snapshot, served by the code host's read op: no GitHub list call here) and the preview comments of a repo. */
+/** The open PRs (the change feed's snapshot, the code host's `feed_prs` read: no GitHub list call here; a repo the feed doesn't watch, e.g. a fork, has none and keeps its previews) and the preview comments of a repo. */
 export function githubApi(ops: CodeHostOps): GitHub {
   return {
     openPrs: async (repo) => {
-      const list = await ops.read(repo, { kind: "prs" });
+      const list = await ops.read(repo, { kind: "feed_prs" });
       if (!Array.isArray(list)) throw new Error(`the code host listed no pulls for ${repo}`);
       return list.map((p) => ({ number: Number(p.number), sha: String(p.sha ?? ""), base: String(p.base ?? ""), head_repo: String(p.head_repo ?? "") }));
     },
