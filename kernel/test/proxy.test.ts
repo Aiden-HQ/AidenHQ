@@ -347,3 +347,22 @@ test("tools/list: a tuple's own maxItems at its member count keeps the member ty
   assert.doesNotMatch(text, /"#\/properties\/reused\/items\/\d/, "no ref points at the replaced reused tuple's member");
   assert.doesNotMatch(text, /"#\/properties\/closed\/items\/\d/, "no ref points at the replaced closed tuple's member");
 });
+
+test("tools/list: an open tuple whose members differ and whose rest schema is referenced keeps every member and the rest", async (t) => {
+  // Differing members become `anyOf` of all of them, not only the first; a referenced rest schema follows as one more branch.
+  const differing = { name: "differing_rest", inputSchema: { type: "object", properties: {
+    a: { type: "array", items: [{ type: "string" }, { type: "number" }], additionalItems: { type: "boolean" }, minItems: 2 },
+    other: { type: "array", items: { $ref: "#/properties/a/items/0" } },
+    rest: { type: "array", items: { $ref: "#/properties/a/additionalItems" } } } } };
+  const docs = await moduleServer(t, { key: "docs-key", tools: [differing] });
+  const k = await kernel(t, {
+    agents: { "run-jwt-ada": { id: "ag-ada", name: "Ada" } },
+    grants: { "ag-ada": { key: "ada", roles: [], tools: { docs: ["differing_rest"] } } },
+    secrets, connections: { docs: conn(docs.url, "docs", { read: ["differing_rest"] }) },
+  });
+  const answer = await (await k.call("docs", "run-jwt-ada", { method: "tools/list" })).json();
+  const byName = new Map(answer.result.tools.map((x) => [x.name, x.inputSchema ?? {}])).get("differing_rest");
+  assert.deepEqual(byName?.properties?.a, { type: "array", minItems: 2, items: { anyOf: [{ type: "string" }, { type: "number" }, { type: "boolean" }] } }, "differing members all stay, with a referenced rest schema as one more branch");
+  assert.deepEqual(byName?.properties?.other, { type: "array", items: { $ref: "#/properties/a/items/anyOf/0" } }, "a ref into the first differing member moves once, without a doubled branch");
+  assert.deepEqual(byName?.properties?.rest, { type: "array", items: { $ref: "#/properties/a/items/anyOf/2" } }, "a ref into the rest schema moves to its branch after the members");
+});

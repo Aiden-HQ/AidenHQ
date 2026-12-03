@@ -147,10 +147,12 @@ function normaliseAt(schema: unknown, at: string, moves: Map<string, string>, re
     if (additionalItems && typeof additionalItems === "object") {
       const rest = normaliseAt(additionalItems, `${at}/additionalItems`, moves, refs);
       const joined = same && JSON.stringify(forms[0]) === JSON.stringify(rest);
-      const formAt = joined ? `${at}/items` : `${at}/items/anyOf/0`;
+      // Differing members become `anyOf` of all of them, a rest schema a branch after: each member's ref moves to `items/anyOf/<n>`,
+      // and the rest schema's to a branch after them. Equal members stay the form itself, or its branch before the rest.
+      const formAt = joined ? `${at}/items` : same ? `${at}/items/anyOf/0` : `${at}/items`;
       moveMembers(at, members.length, formAt, same, moves);
-      moves.set(`${at}/additionalItems`, joined ? `${at}/items` : `${at}/items/anyOf/1`);
-      out.items = joined ? forms[0] : { anyOf: [forms[0], rest] };
+      moves.set(`${at}/additionalItems`, joined ? `${at}/items` : same ? `${at}/items/anyOf/1` : `${at}/items/anyOf/${members.length}`);
+      out.items = joined ? forms[0] : same ? { anyOf: [forms[0], rest] } : { anyOf: [...forms, rest] };
       return otherKeywords(out, at, moves, refs);
     }
     // An open tuple (`additionalItems` absent) permits anything after its members, so its item form is `{}`. A `$ref` into a
