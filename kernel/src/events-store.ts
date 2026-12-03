@@ -42,14 +42,16 @@ db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeo
   CREATE INDEX IF NOT EXISTS dispatches_range ON dispatches (range);`);
 
 // An existing readers table gains `read_at` (a table an earlier release created lacks it). The column is additive, so older code
-// ignores it and a rollback keeps working. The old row could not tell "created at the tail" from "read, then fell behind", and the
-// absence of `ranges` proves nothing for a module reader (a code service reads through `GET /v1/events/log`, cutting no ranges), so
-// only a row with evidence of a read is backfilled: a skipped range (a scanned page) or a range it acknowledged. Every other existing
-// row stays null. Its `gap_why` note, if any, is kept as the migration left it: a pre-upgrade `retention` gap is neither retracted
-// (`row()` leaves it, so the Steward still reports it that day) nor assumed read (`read` stays false, so a further retention pass is
-// silent). Its first read clears the stale note (`log()`). The cost is that a module reader which fell behind before the upgrade and
-// carried no gap is silent until its next read; its cursor is at the prune boundary, and its live backlog still trips `feedLag`'s
-// `waiting > 0` rule, so no loss goes unreported for long.
+// ignores it and a rollback keeps working. Three states in `read_at`:
+//   NULL  — never read: a row this code created (at the tail, or on reset) whose page was never acknowledged. A retention pass over it
+//           lost nothing, so it is silent.
+//   > 0   — it read, as of that instant.
+//   0     — unknown: a row the upgrade found. The old schema could not tell "created at the tail" from "read, then fell behind", and a
+//           missing `ranges` row proves nothing for a module reader (a code service reads through `GET /v1/events/log`, cutting none).
+//           A row is backfilled to a time only where a skipped range or a range it acknowledged is evidence of a read. Every other
+//           pre-upgrade row stays unknown: its existing `gap` note is kept and reported (a real legacy gap is not lost), but no new
+//           retention gap is recorded for it, so a false gap an earlier pass recorded clears with the 24-hour tidy instead of
+//           re-filing on every pass. Rows this code creates after the upgrade get NULL (the INSERT names no `read_at`) and are silent.
 const rcols = new Set((db.prepare("PRAGMA table_info(readers)").all() as { name: string }[]).map((c) => c.name));
 if (!rcols.has("read_at")) {
   db.exec("ALTER TABLE readers ADD COLUMN read_at INTEGER");
@@ -57,6 +59,8 @@ if (!rcols.has("read_at")) {
       (SELECT max(at) FROM ranges WHERE ranges.reader = readers.reader AND (state = 'skipped' OR acked >= from_seq)),
       CASE WHEN skipped > 0 THEN at END)
     WHERE skipped > 0 OR EXISTS (SELECT 1 FROM ranges WHERE ranges.reader = readers.reader AND (state = 'skipped' OR acked >= from_seq))`);
+  // Every remaining row predates read tracking and has no evidence of a read: unknown (0), not never-read.
+  db.exec("UPDATE readers SET read_at = 0 WHERE read_at IS NULL");
 }
 
 const meta = (k: string) => (db.prepare("SELECT v FROM meta WHERE k = ?").get(k) as { v: unknown } | undefined)?.v;

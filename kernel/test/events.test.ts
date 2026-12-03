@@ -248,28 +248,30 @@ test("a reader whose row only ever existed loses nothing when retention passes i
   } finally { await r.done(); }
 });
 
-test("a never-read module row keeps a retention note an upgrade cannot disprove, and its first read clears it", async () => {
+test("an upgraded module row is unknown: its existing retention note is kept, and no new one is recorded after the tidy clears it", async () => {
   const r = await rig();
   try {
-    // An upgraded row: the poll creates it, then an earlier release recorded a retention gap. It never read (null read_at). The upgrade
-    // cannot tell it from a module that did read and lost events, so the note is not retracted: it stays until the first read or the
-    // 24-hour tidy clears it.
+    // An upgraded row: `read_at` is 0 (the migration could not tell whether it ever read). An earlier release recorded a retention gap.
     await r.events.readers();
     await r.post("slack", ev("e1"), ev("e2"));
-    await r.store.call("reader.put", { reader: "module:watcher:slack", set: { gap_at: Date.parse("2026-12-01T00:00:00Z"), gap_why: "retention" } });
+    await r.store.call("reader.put", { reader: "module:watcher:slack", set: { read_at: 0, gap_at: Date.parse("2026-12-01T00:00:00Z"), gap_why: "retention" } });
     r.tick(4 * 24 * 3600_000);
     await r.store.call("prune");
     const kept = (await r.events.readers()).find((x) => x.reader === "module:watcher:slack")!;
     assert.equal(kept.read, false);
+    assert.equal(kept.unknown, true, "the migration marks it unknown");
     assert.equal(kept.gap?.why, "retention", "a pre-upgrade note is preserved, not retracted");
     assert.equal(kept.after, 2);
-    // Its first read is from the prune boundary onward (no real gap), and it clears the stale note rather than re-reporting it now that
-    // the row counts as read.
+    // Once the 24-hour tidy clears that note, a further retention pass does not re-record it: only a row known to have read gets a new
+    // retention gap. (No new evidence of loss is invented for a row the upgrade cannot classify.)
+    await r.store.call("reader.tidy", { keep: ["module:watcher:slack"], gapsBefore: Date.parse("2026-12-02T00:00:00Z") });
+    r.tick(1000);
+    const cleared = (await r.events.readers()).find((x) => x.reader === "module:watcher:slack")!;
+    assert.equal(cleared.gap, undefined, "the cleared note does not re-file");
+    // Its first read from the prune boundary sets read_at and finds no gap.
     const page = await r.events.log("watcher", "slack", 2);
     assert.deepEqual([page.events.map((e) => e.id), page.gap], [[], false]);
-    const after = await r.store.call<{ gap_why: string | null; read_at: number | null }>("reader.get", { reader: "module:watcher:slack" });
-    assert.equal(after.read_at !== null, true, "the read set read_at");
-    assert.equal(after.gap_why, null, "the stale note is cleared once the row has read");
+    assert.equal((await r.store.call<{ read_at: number | null }>("reader.get", { reader: "module:watcher:slack" })).read_at, Date.parse("2026-11-30T10:00:00Z") + 4 * 24 * 3600_000 + 1000, "the read set read_at");
   } finally { await r.done(); }
 });
 

@@ -468,6 +468,9 @@ test("feedLag is silent for a never-read reader a retention pass reached, and st
   assert.deepEqual(feedLag([{ reader: "module:design:github", connection: "github", seen_at: old, waiting: 0, oldest: null, read_at: old, read: true, after: 9, gap: { at: minAgo(60), why: "retention" } }], NOW).map((x) => x.key), ["module:design:github:gap"]);
   // A gap with another `why` keeps filing even on a never-read reader (a selector or grants change moved its cursor).
   assert.deepEqual(feedLag([{ reader: "module:design:apps", connection: "apps", seen_at: old, waiting: 0, oldest: null, read_at: old, read: false, after: 0, gap: { at: minAgo(60), why: "selector or grants changed" } }], NOW).map((x) => x.key), ["module:design:apps:gap"]);
+  // An upgraded row the migration could not classify (`unknown`) still files a retention gap: it may have read and lost events before
+  // the upgrade, so the never-read suppression does not apply to it.
+  assert.deepEqual(feedLag([{ reader: "module:ship:issues", connection: "github", seen_at: old, waiting: 0, oldest: null, read_at: old, read: false, unknown: true, after: 9, gap: { at: minAgo(60), why: "retention" } }], NOW).map((x) => x.key), ["module:ship:issues:gap"]);
   // A routine that never ran and fell past retention still files: its selector is declared work, so its first run would have consumed
   // the backlog it lost. The engine marks it `routine`, not `module`, so the never-read suppression above does not apply.
   assert.deepEqual(feedLag([{ reader: "routine:digest", routine: "digest", connection: "slack", seen_at: old, waiting: 0, oldest: null, read_at: old, read: false, after: 0, gap: { at: minAgo(60), why: "retention" } }], NOW).map((x) => x.key), ["routine:digest:gap"]);

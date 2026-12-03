@@ -113,7 +113,9 @@ writes by subscribers, runs two delivery paths, and drops under bursts.
   days). A reader that has acknowledged a page and then falls past retention, or whose selector or grants change, shows as a
   gap in `GET /v1/events/readers` and fleet status; recovery beyond 3 days is the source's reconciliation (below), not a longer
   log. A reader row that only ever existed (created at the tail, never acknowledged a page) loses nothing when retention
-  passes it: no gap, and `read: false` in `GET /v1/events/readers`.
+  passes it: no gap, and `read: false` in `GET /v1/events/readers`. A row an upgrade found but could not classify (the old
+  schema could not tell "never read" from "read, then fell behind") keeps its existing gap report — `unknown: true`, not
+  `read: false` — until its first read or the 24-hour gap tidy, so a real legacy loss is not silenced.
 - **Batch ingest and push-back.** `POST /v1/events` takes an array, committed together. When the writer is behind it answers
   `429` with `Retry-After` and commits nothing; a source keeps its checkpoint. One small source helper (shared code) does
   outbox, batching, retry, `429` and quarantine-and-report for permanently refused events; GitHub's feed already does this and

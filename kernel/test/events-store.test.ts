@@ -49,15 +49,16 @@ test("an existing readers table gains read_at without losing its cursors; only a
     const db = openEventsDb({ file: join(dir, "old.db") });
     try {
       const get = (reader: string) => db.call<{ acked: number; read_at: number | null }>("reader.get", { reader });
-      // Both cursors survive the ALTER; the row that never read stays null, the skipped one is read as of its skip.
-      assert.deepEqual(await get("module:design:apps"), { reader: "module:design:apps", sel: "h1", acked: 40, at: 1000, gap_at: null, gap_why: null, skipped: 0, read_at: null });
+      // Both cursors survive the ALTER. A row with evidence of a read is backfilled to that time; every other pre-upgrade row is
+      // `0` (unknown: the upgrade cannot tell "never read" from "read, then fell behind"), never NULL (which means provably never read).
+      assert.deepEqual(await get("module:design:apps"), { reader: "module:design:apps", sel: "h1", acked: 40, at: 1000, gap_at: null, gap_why: null, skipped: 0, read_at: 0 });
       assert.deepEqual(await get("module:ship:github"), { reader: "module:ship:github", sel: "h2", acked: 12, at: 2000, gap_at: null, gap_why: null, skipped: 1, read_at: 2100 });
       assert.equal((await get("module:intake:star")).read_at, 3100, "a range it acknowledged proves a read");
-      assert.equal((await get("module:design:github")).read_at, null, "a range that never advanced its cursor does not");
-      // A pre-upgrade gap is preserved and the row stays unread: the note is not retracted (the Steward still reports it that day), and
-      // a further retention pass is silent, so the reported false gaps end. A module row with no gap and no evidence stays unread too.
-      assert.deepEqual(await get("module:ship:issues"), { reader: "module:ship:issues", sel: "h5", acked: 20, at: 5000, gap_at: 5500, gap_why: "retention", skipped: 0, read_at: null });
-      assert.equal((await get("module:ship:prs")).read_at, null);
+      assert.equal((await get("module:design:github")).read_at, 0, "a range that never advanced its cursor is unknown, not a read");
+      // A pre-upgrade gap is preserved with the row still unknown: its note is not retracted (the Steward reports it that day), and no
+      // new retention gap is recorded for it, so a false gap an earlier pass wrote clears with the tidy instead of re-filing forever.
+      assert.deepEqual(await get("module:ship:issues"), { reader: "module:ship:issues", sel: "h5", acked: 20, at: 5000, gap_at: 5500, gap_why: "retention", skipped: 0, read_at: 0 });
+      assert.equal((await get("module:ship:prs")).read_at, 0);
       // An ack after the upgrade marks the row read too.
       await db.call("range.ack", { id: "r1", through: 5 });
       assert.notEqual((await get("module:ship:github")).read_at, null);
