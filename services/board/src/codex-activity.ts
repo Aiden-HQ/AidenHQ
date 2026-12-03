@@ -1,6 +1,7 @@
 // What a Codex agent is doing, read from its session log (a "rollout" JSONL, one event per line). Paperclip has no
 // live-log API; Codex writes this file as it works. Pure: the caller finds and reads the file.
 import type { PlanItem } from "./activity.js";
+import { clip, oneLine } from "./text.js";
 
 export interface Step {
   at: string;
@@ -15,8 +16,6 @@ export interface SessionActivity {
 }
 
 const MAX_STEPS = 60;
-const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s);
-const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
 // The argument that says what the call is about, in order of how well it reads.
 const ARG_KEYS = ["query", "q", "jql", "question", "url", "path", "channel", "command", "cmd", "text", "name"];
 

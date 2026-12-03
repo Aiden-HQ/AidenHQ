@@ -14,6 +14,7 @@ import { Banner, Dialog, EmptyState, Field, Input, PageHeader, Section, Segmente
 import { Monogram } from "./ui/Tile";
 import { ChangesScope, usePoll } from "./settings-ui";
 import { SOURCES_ID, Sources } from "./Sources";
+import { cap } from "./format";
 import "./settings.css";
 import "./modules.css";
 import "./library.css";
@@ -37,7 +38,6 @@ const TIER_WORD: Record<LibraryTier, string> = { official: "Official", verified:
 /** Not checked by a person at AidenHQ: the dialog warns first. */
 const UNCHECKED: LibraryTier[] = ["community", "unlisted"];
 
-const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 /** What the owner calls a connection: its setup flow's title, else the module's name. */
 function useNeedTitle() {
   const flows = useFlows();
