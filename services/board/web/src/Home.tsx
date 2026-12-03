@@ -91,16 +91,16 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
   const [batching, setBatching] = useState<"approve" | "reject" | null>(null);
   const [unbatched, setUnbatched] = useState<string[]>([]);
   // Rows snoozed on this visit: off the list at once (the POST succeeded), keyed as the server's snooze is (rkey), with when
-  // it was asked. A read of Home fetched after that is the truth, so the entry drops when one lands (a failed read, or one
-  // already in flight, keeps the row hidden; an expired snooze shows it again). A task's older receipts stay suppressed until
-  // a row of it comes back.
+  // it was asked. A read of Home that started after that is the truth, so the entry drops when one lands: a read already in
+  // flight (or one that fails) keeps the row hidden; an expired snooze shows it again. A task's older receipts stay
+  // suppressed until a row of it comes back.
   const [snoozed, setSnoozed] = useState<Map<string, number>>(new Map());
   useEffect(
     () =>
       subscribe(QUERIES.home.key, () =>
         setSnoozed((s) => {
-          const at = peek<Home>(QUERIES.home.key)?.at ?? 0;
-          const n = new Map([...s].filter(([, asked]) => asked >= at));
+          const since = peek<Home>(QUERIES.home.key)?.since;
+          const n = new Map([...s].filter(([, asked]) => since === undefined || asked >= since));
           return n.size === s.size ? s : n;
         }),
       ),
@@ -195,6 +195,8 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
       setSnoozed((s) => new Map(s).set(key, Date.now()));
       setSnoozedTasks((s) => new Set(s).add(row.id));
       setPane((p) => (p?.kind === "row" && p.id === row.id ? null : p));
+      // #/approvals/<id> is that row's pane: with the row hidden the address would reopen it as a lone card, so clear it.
+      if (card === row.id) location.replace("#/");
       toast(`Hidden until ${clockText(8)}`, {
         label: "Undo",
         run: () => void api.homeSnooze(key, false).then(() => reload(), (e) => fail(e, "undo")),

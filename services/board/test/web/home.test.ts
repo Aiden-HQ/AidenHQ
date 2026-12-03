@@ -81,6 +81,41 @@ describe("Home", () => {
     expect([...row!.querySelectorAll("button")].some((b) => b.textContent === "Last week")).toBe(true);
   });
 
+  it("keeps a snoozed row hidden when a read started before the snooze lands after it", async () => {
+    // A Home read in flight when S is pressed: it returns the old row after the POST, and the read queued behind it fails.
+    // The cache must compare when a read started, not when its response arrived.
+    let release!: (v: unknown) => void;
+    let hang = false;
+    let snoozed = false;
+    const s = snoozeRoutes();
+    const { el } = await mountApp("#/", (path, method, body) => {
+      if (path.startsWith("/api/home") && method === "GET" && hang) {
+        hang = false;
+        return new Promise((r) => (release = r));
+      }
+      if (path.startsWith("/api/home") && method === "GET" && snoozed) return answer({ error: "gone" }, 500);
+      const own = s.route(path, method, body);
+      if (own && (body as { on?: boolean } | undefined)?.on === true) snoozed = true;
+      return own;
+    });
+    await settle();
+    // Start a read, and press S while it is in flight: it lands with the old row after the POST, and the reload fails.
+    const { load } = await import("../../web/src/cache");
+    const { QUERIES } = await import("../../web/src/queries");
+    hang = true;
+    const slow = load(QUERIES.home.key, QUERIES.home.fetch, false);
+    await act(async () => void (await Promise.resolve()));
+    await key("j");
+    await key("s");
+    await settle();
+    expect(el.querySelector("#need-id-815")).toBeNull();
+    // The older read (with the row) lands after the snooze: the row must stay hidden.
+    await act(async () => release(answer(home)));
+    await act(async () => void (await slow));
+    await settle();
+    expect(el.querySelector("#need-id-815")).toBeNull();
+  });
+
   it("marks the snapshot seen once, and refetches keep the visit's window", async () => {
     const { sent } = await mountApp("#/");
     await settle();
@@ -181,5 +216,19 @@ describe("Home", () => {
     const { el } = await mountApp(`#/approvals/${id}`, (path) => (path === `/api/approvals/${id}` ? answer({ approval: { ...card, id, state: "rejected", decidedBy: "account:u1" } }) : undefined));
     await settle();
     expect(el.querySelector(".home-drawer")?.textContent).toMatch(/Rejected/);
+  });
+
+  it("closes #/approvals/<id> when its card is snoozed from the drawer, rather than reopening it alone", async () => {
+    const s = snoozeRoutes();
+    const { el } = await mountApp(`#/approvals/${card.id}`, s.route);
+    await settle();
+    const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
+    expect(drawer.textContent).toContain("Deploy the invoices app?");
+    const later = [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Later")!;
+    await act(async () => later.click());
+    await settle();
+    expect(location.hash).toBe("#/");
+    expect(el.querySelector(".home-drawer")).toBeNull();
+    expect(el.querySelector(`#need-${card.id}`)).toBeNull();
   });
 });
