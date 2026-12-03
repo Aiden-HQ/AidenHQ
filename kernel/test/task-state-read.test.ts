@@ -104,3 +104,11 @@ test("a read whose facts per chunk exceed V8's spread limit returns every state 
   assert.equal(r.tasks.length, 400, "every open task is read");
   assert.equal(new Set(r.tasks.map((x) => x.task)).size, 400, "once each");
 });
+
+test("a task.updated fact (a title edit) changes nothing about a task's state", (t) => {
+  const { add, task, reader } = setup(t, 60);
+  task("t1", "WOR-1");
+  const before = JSON.stringify(reader.read({ ids: ["t1"] }).tasks);
+  add("task.updated", "t1", 50);
+  assert.equal(JSON.stringify(reader.read({ ids: ["t1"] }).tasks), before);
+});

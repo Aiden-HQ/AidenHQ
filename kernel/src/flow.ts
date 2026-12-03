@@ -15,7 +15,7 @@
 // idle read at 50,000 (`truncated` when cut); a summary is reused for 60 s.
 // Reasons are evaluated at every fact inside a gap, so a gap splits where its cause changes. Durations are seconds, ratios 0..1.
 import { DatabaseSync } from "node:sqlite";
-import type { FactRow } from "./facts.ts";
+import { NOT_UPDATED, type FactRow } from "./facts.ts";
 import type { Stage } from "./flow-stages.ts";
 import { link, type Change, type Text } from "../sdk/src/quality.ts";
 import { buildItems, insights, listItems, type AuthorKind, type Built, type Dora, type Journey, type Sort } from "./journeys.ts";
@@ -310,14 +310,14 @@ export function createFlow({ db, file, stages, journeys = () => [], now = () => 
   function load(tasks: string[]) {
     const main = new Map<number, FactRow>(), add = (m: Map<number, FactRow>, rs: FactRow[]) => rs.forEach((r) => m.set(r.seq, r));
     const newest = ` ORDER BY seq DESC LIMIT ${TASK_ROWS + 1}`;
-    add(main, chunked((m) => `SELECT * FROM facts WHERE task IN (${m})${newest}`, tasks));
-    add(main, chunked((m) => `SELECT * FROM facts WHERE subject IN (${m})${newest}`, tasks.map((t) => `task:${t}`)));
-    add(main, chunked((m) => `SELECT * FROM facts WHERE subject IN (${m})${newest}`, [...new Set([...main.values()].map((f) => f.subject).filter((s) => !s.startsWith("task:")))]));
+    add(main, chunked((m) => `SELECT * FROM facts WHERE ${NOT_UPDATED} AND task IN (${m})${newest}`, tasks));
+    add(main, chunked((m) => `SELECT * FROM facts WHERE ${NOT_UPDATED} AND subject IN (${m})${newest}`, tasks.map((t) => `task:${t}`)));
+    add(main, chunked((m) => `SELECT * FROM facts WHERE ${NOT_UPDATED} AND subject IN (${m})${newest}`, [...new Set([...main.values()].map((f) => f.subject).filter((s) => !s.startsWith("task:")))]));
     const truncated = main.size > TASK_ROWS;
     if (truncated) for (const seq of [...main.keys()].sort((a, b) => a - b).slice(0, main.size - TASK_ROWS)) main.delete(seq);
     const related = [...new Set([...childrenOf(tasks), ...[...main.values()].filter((f) => f.type === "task.blocked_changed").flatMap((f) => (Array.isArray(f.data.blocked_by) ? f.data.blocked_by.map(String) : []))])];
     const ctx = new Map(main);
-    add(ctx, chunked((m) => `SELECT * FROM facts WHERE subject IN (${m})${newest}`, related.map((t) => `task:${t}`)));
+    add(ctx, chunked((m) => `SELECT * FROM facts WHERE ${NOT_UPDATED} AND subject IN (${m})${newest}`, related.map((t) => `task:${t}`)));
     return { facts: [...main.values()].sort(byTime), ctx: index([...ctx.values()]), truncated };
   }
 
@@ -333,16 +333,16 @@ export function createFlow({ db, file, stages, journeys = () => [], now = () => 
    * `task:` facts of every task they touch whatever their age (whether it is open).
    */
   const window = (from: number, to: number) => {
-    const rows = all(`SELECT * FROM facts WHERE (at >= ? AND at < ?) OR (type = 'wake.opened' AND at >= ? AND seen_at < ?) ORDER BY at DESC, seq DESC LIMIT ${ROWS + 1}`, iso(from), iso(to), iso(to), iso(to));
+    const rows = all(`SELECT * FROM facts WHERE ${NOT_UPDATED} AND ((at >= ? AND at < ?) OR (type = 'wake.opened' AND at >= ? AND seen_at < ?)) ORDER BY at DESC, seq DESC LIMIT ${ROWS + 1}`, iso(from), iso(to), iso(to), iso(to));
     const truncated = rows.length > ROWS, kept = new Map(rows.slice(0, ROWS).map((r) => [r.seq, r]));
     const tasks = [...new Set([...kept.values()].map(taskOf).filter((t): t is string => Boolean(t)))];
-    for (const r of chunked((m) => `SELECT * FROM facts WHERE subject IN (${m}) AND at < ?`, tasks.map((t) => `task:${t}`), iso(to))) kept.set(r.seq, r);
+    for (const r of chunked((m) => `SELECT * FROM facts WHERE ${NOT_UPDATED} AND subject IN (${m}) AND at < ?`, tasks.map((t) => `task:${t}`), iso(to))) kept.set(r.seq, r);
     // and their ancestors' (a piece of work is its root's: journeys.ts), however long ago they were last touched
     for (let depth = 0; depth < 10; depth++) {
       const have = new Set([...kept.values()].filter((r) => r.type === "task.created").map((r) => r.subject.slice(5)));
       const up = [...new Set([...kept.values()].filter((r) => r.type === "task.created").map((r) => str(r.data.parent)).filter((p): p is string => Boolean(p) && !have.has(p!)))];
       if (!up.length) break;
-      for (const r of chunked((m) => `SELECT * FROM facts WHERE subject IN (${m}) AND at < ?`, up.map((t) => `task:${t}`), iso(to))) kept.set(r.seq, r);
+      for (const r of chunked((m) => `SELECT * FROM facts WHERE ${NOT_UPDATED} AND subject IN (${m}) AND at < ?`, up.map((t) => `task:${t}`), iso(to))) kept.set(r.seq, r);
       if (!up.some((p) => [...kept.values()].some((r) => r.subject === `task:${p}` && r.type === "task.created"))) break;
     }
     return { rows: [...kept.values()].sort(byTime), truncated };

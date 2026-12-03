@@ -22,6 +22,9 @@ export type Fact = {
 };
 export type FactRow = Fact & { seq: number; id: string; seen_at: string; task: string | null; source: "live" | "poll" | "backfill"; data: Record<string, unknown> };
 
+/** `task.updated` (one per Paperclip update stamp) is task search's cue, no part of a task's history: Flow and task state read facts without it. */
+export const NOT_UPDATED = "type <> 'task.updated'";
+
 const DAY = 864e5;
 
 export function openFacts(db: DatabaseSync, now = () => new Date()) {

@@ -1,7 +1,7 @@
 // GET /v1/tasks/state's read: the state (task-state.ts) of a batch of tasks (`ids`, ids or identifiers) or of every open one
 // (with those closed after `closed_since`, the board's Done), from the fact log on the reader's own read-only connection, in one snapshot (one transaction), with the fleet's counts.
 import { DatabaseSync } from "node:sqlite";
-import type { FactRow } from "./facts.ts";
+import { NOT_UPDATED, type FactRow } from "./facts.ts";
 import type { Stage } from "./flow-stages.ts";
 import { taskState } from "./task-state.ts";
 import type { IssueRow, StateRead, StateRow } from "../sdk/src/task-state-types.ts";
@@ -45,7 +45,7 @@ export function createTaskStateRead({ file, stages, agent, polled = () => true, 
   }
 
   function states(ids: string[], t: number): StateRow[] {
-    const facts = chunked((m) => `SELECT * FROM facts WHERE task IN (${m})`, ids, row);
+    const facts = chunked((m) => `SELECT * FROM facts WHERE ${NOT_UPDATED} AND task IN (${m})`, ids, row);
     const byTask = new Map<string, FactRow[]>();
     for (const f of facts) { const k = taskOf(f); if (k) (byTask.get(k) ?? byTask.set(k, []).get(k)!).push(f); }
     const blockers = new Set<string>();
