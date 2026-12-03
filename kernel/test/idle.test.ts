@@ -1104,3 +1104,27 @@ test("an on that names both the merge and the deploy keeps requiring the deploy"
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/product#12 is deployed (generation 7). You waited: the fix lands"]);
 });
+
+test("a merge 'to production' is a wait on the deploy, not the merge alone", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix is live", on: "PR acme/widgets#12 merges to production" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "merged but not live: 'to production' names where it must go");
+  w.tick(MIN);
+  w.add("pr.deployed", "pr:acme/widgets#12", null, { pr: "acme/widgets#12", generation: 7 }, "kernel");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 is deployed (generation 7). You waited: the fix is live"]);
+});
+
+test("a merge 'that lands in production' is a wait on the deploy", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix is live", on: "acme/widgets#12 lands in production" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "the deploy is the condition");
+});
