@@ -147,11 +147,9 @@ export function startMeetingsSync(
   let store = getStore();
   const resolve = () => (store ??= getStore());
   if (!store) log.warn("warehouse not configured; src_meetings is off");
-  const tick = async () => {
+  SourceStore.schedule("src_meetings sync", async () => {
     const had = !!store;
     await meetingsTick(resolve, src, sent, log);
     if (!had && store) log.info("src_meetings sync started");
-    setTimeout(tick, everyMs).unref();
-  };
-  setTimeout(tick, 60_000).unref();
+  }, { everyMs, log });
 }
