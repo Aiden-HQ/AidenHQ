@@ -297,6 +297,122 @@ describe("a recurring series document's revision resolves to its own occurrence"
     expect(["needs_review", "unmatched"]).toContain(m2.status);
   });
 
+  it("re-scores a revision whose stale user decision names another occurrence", async () => {
+    const env = weeklyEnv();
+    await firstWeekPublished(env);
+    const [, week2] = occurrences();
+
+    // Revision 2's own title and edit time place it in this week's occurrence.
+    const v2 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:05:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWeek two notes.`,
+    }) as { source_id: string };
+
+    // A user decision an earlier release wrote against this revision, pointing at last week.
+    env.app.db
+      .prepare(
+        `INSERT INTO match_decisions (source_id, status, score, chosen_event_id, components_json, explanation, candidates_json, decided_by, decided_at)
+         VALUES (?, 'matched', 40, 'evt_week1', '{}', 'Resolved by user', '[]', 'user', ?)`,
+      )
+      .run(v2.source_id, "2026-12-08T15:10:00.000Z");
+    env.app.db.prepare("UPDATE sources SET status = 'matched' WHERE id = ?").run(v2.source_id);
+
+    const m2 = (await env.app.meetings.match({
+      source_id: v2.source_id,
+      calendar_status: "ok",
+      events: [occurrences()[0]!, week2!],
+      hints: { title_guesses: [], people: [] },
+      source_text: `${CONTENT}\nWeek two notes.`,
+    })) as { status: string; event_id?: string };
+
+    // The stale week-1 user decision must not be returned without scoring.
+    expect(m2.event_id).not.toBe("evt_week1");
+    expect(m2.status).toBe("matched");
+    expect(m2.event_id).toBe("evt_week2");
+    const onWeek1 = env.app.db
+      .prepare(
+        `SELECT COUNT(*) n FROM meeting_sources ms JOIN meetings m ON m.id = ms.meeting_id
+         WHERE ms.source_id = ? AND m.calendar_event_id = 'evt_week1'`,
+      )
+      .get(v2.source_id) as { n: number };
+    expect(onWeek1.n).toBe(0);
+  });
+
+  it("refuses to resolve a revision to an earlier revision's user choice that no longer fits", async () => {
+    const env = weeklyEnv();
+    const week1Source = await firstWeekPublished(env);
+    await env.app.meetings.resolve(week1Source, "evt_week1");
+
+    const v2 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:05:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWeek two notes.`,
+    }) as { source_id: string };
+
+    // Before any re-match this revision has no decision of its own; week 1's choice is not applicable.
+    await expect(env.app.meetings.resolve(v2.source_id, "evt_week1")).rejects.toThrow(/meeting_match/);
+    const row = env.app.db.prepare("SELECT COUNT(*) n FROM match_decisions WHERE source_id = ?").get(v2.source_id) as { n: number };
+    expect(row.n).toBe(0);
+    const onWeek1 = env.app.db
+      .prepare(
+        `SELECT COUNT(*) n FROM meeting_sources ms JOIN meetings m ON m.id = ms.meeting_id
+         WHERE ms.source_id = ? AND m.calendar_event_id = 'evt_week1'`,
+      )
+      .get(v2.source_id) as { n: number };
+    expect(onWeek1.n).toBe(0);
+  });
+
+  it("still applies a user decision that fits the revision", async () => {
+    const env = makeEnv();
+    env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
+    const [week1] = occurrences();
+    const v1 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-01T15:05:00+01:00",
+      version: "V1",
+      content: CONTENT,
+    }) as { source_id: string };
+    await env.app.meetings.match({
+      source_id: v1.source_id,
+      calendar_status: "ok",
+      events: [week1!],
+      hints: { title_guesses: [], people: [] },
+      source_text: CONTENT,
+    });
+    await env.app.meetings.publish(v1.source_id, EXTRACTION);
+    await env.app.meetings.resolve(v1.source_id, "evt_week1");
+
+    // A trivial re-save within the chosen occurrence's window: the owner's decision still applies.
+    const v2 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-01T15:20:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nA trivial re-save.`,
+    }) as { source_id: string };
+
+    const resolved = (await env.app.meetings.resolve(v2.source_id, "evt_week1")) as { status: string; event_id: string };
+    expect(resolved).toMatchObject({ status: "matched", event_id: "evt_week1" });
+    const decision = env.app.db.prepare("SELECT decided_by, chosen_event_id FROM match_decisions WHERE source_id = ?").get(v2.source_id) as { decided_by: string; chosen_event_id: string };
+    expect(decision).toEqual({ decided_by: "user", chosen_event_id: "evt_week1" });
+
+    // And a match call keeps honouring the decision instead of re-scoring it away.
+    const m2 = (await env.app.meetings.match({
+      source_id: v2.source_id,
+      calendar_status: "ok",
+      events: [week1!],
+      hints: { title_guesses: [], people: [] },
+      source_text: `${CONTENT}\nA trivial re-save.`,
+    })) as { status: string; event_id?: string };
+    expect(m2).toMatchObject({ status: "matched", event_id: "evt_week1" });
+  });
+
   it("keeps an edited timestamped local transcript's association when the calendar is unavailable", async () => {
     const env = makeEnv();
     writeAt(join(env.transcripts, "2026-10-04_1401.md"), "[Them] Alice here.\n", "2026-10-04T14:32:00+02:00");

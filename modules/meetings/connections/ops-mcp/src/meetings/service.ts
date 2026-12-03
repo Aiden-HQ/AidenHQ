@@ -408,7 +408,12 @@ export class MeetingService {
       return { source_id: s.id, status: s.status, note: "nothing to do for this source revision" };
     }
     const existing = this.decision(s.id);
-    if (existing && (existing.decided_by === "user" || existing.status === "matched")) {
+    // A user's decision pins its occurrence only while this revision still belongs to it: a later
+    // revision of a recurring document whose own date evidence points at another occurrence is scored
+    // again, so the current window is offered instead of the earlier occurrence's event for good. A
+    // decision the matcher made, and a user decision that still fits, keeps today's short-circuit.
+    const staleUserDecision = existing !== undefined && !this.userDecisionFitsRevision(s, existing);
+    if (existing && !staleUserDecision && (existing.decided_by === "user" || existing.status === "matched")) {
       return { source_id: s.id, status: existing.status, decided_by: existing.decided_by, event_id: existing.chosen_event_id, explanation: existing.explanation };
     }
 
@@ -424,7 +429,7 @@ export class MeetingService {
     const md = this.sources.metadata(s);
     // A source already matched to a meeting keeps the match: re-scoring the same unchanged document
     // must not flip it back to unmatched (which re-reported the same meeting as failed every scan).
-    if (s.status === "matched" && existing?.chosen_event_id) {
+    if (s.status === "matched" && existing?.chosen_event_id && !staleUserDecision) {
       // Repair a decision row left partial/unmatched by an earlier re-score, so the reported state
       // and `next_step` agree: one stable "matched", not a flip back to unmatched each scan.
       if (existing.status !== "matched") {
@@ -656,9 +661,22 @@ export class MeetingService {
       // A new revision has fresh metadata: the owner's earlier description is kept from any revision of the file.
       return this.resolveUnscheduled(s.id, note?.trim() || this.storedUserNote(s) || "Not on the calendar (user)");
     }
-    const decision = this.decision(s.id) ?? this.priorDecision(s);
-    const candidates: StoredCandidate[] = decision ? JSON.parse(decision.candidates_json) : [];
+    const own = this.decision(s.id);
+    const prior = own ? undefined : this.priorDecision(s);
+    const decision = own ?? prior;
     const marker = this.matchReviewMarker(s);
+    // A decision this revision made is offered as stored (today's behaviour). An earlier revision's
+    // `candidates_json` is not: those events belong to that revision, and accepting one here would pin
+    // this revision to an earlier occurrence. Only the user's own stored choice is carried over, and
+    // only while this revision's date evidence still fits it.
+    let candidates: StoredCandidate[] = own ? JSON.parse(own.candidates_json) : [];
+    if (own === undefined && prior !== undefined) {
+      const stored = this.storedUserChoice(prior);
+      if (stored && this.userDecisionFitsRevision(s, prior)) candidates = [stored];
+    }
+    // `ignore` is a disposition of the file, not a choice of event: it keeps whatever candidates the
+    // decision already held, and needs no fitting occurrence.
+    const recorded = own ? candidates : prior ? (JSON.parse(prior.candidates_json) as StoredCandidate[]) : candidates;
 
     if (/^ignore$/i.test(choice.trim())) {
       tx(this.db, () => {
@@ -667,7 +685,7 @@ export class MeetingService {
             `INSERT OR REPLACE INTO match_decisions (source_id, status, score, chosen_event_id, components_json, explanation, candidates_json, decided_by, decided_at)
              VALUES (?, 'ignored', NULL, NULL, '{}', 'Ignored by user', ?, 'user', ?)`,
           )
-          .run(s.id, JSON.stringify(candidates), nowIso());
+          .run(s.id, JSON.stringify(recorded), nowIso());
         this.sources.setStatus(s.id, "ignored", "ignored by user");
       });
       await this.tasks.resolve(marker, "Resolved: transcript ignored. (applied by ops-mcp)");
@@ -678,6 +696,14 @@ export class MeetingService {
     const byIndex = /^\d+$/.test(trimmed) ? candidates[Number(trimmed) - 1] : undefined;
     const chosen = byIndex ?? candidates.find((c) => c.event_id === trimmed);
     if (!chosen) {
+      // Nothing this revision may apply: the caller must re-run the match against the current
+      // calendar, then resolve the candidates that match records for this revision.
+      if (own === undefined && prior !== undefined) {
+        throw new UserFacingError(
+          "This revision has no match of its own, and the previous revision's choice does not fit it. Call meeting_match with the current calendar events, then resolve again.",
+          "rematch_required",
+        );
+      }
       throw new UserFacingError(`Choice "${choice}" does not match a stored candidate (1-${candidates.length} or an event ID)`, "bad_request");
     }
     tx(this.db, () => {
@@ -777,6 +803,33 @@ export class MeetingService {
     if (correcting) this.reconcileCorrectedMatch(correcting, s, event.id);
     await this.tasks.resolve(marker, "Resolved: published as a meeting that was not on the calendar, using your note. The next meeting scan publishes it. (applied by ops-mcp)");
     return { source_id: s.id, status: "matched", event_id: event.id, unscheduled: true, next_step: "read the source and call meeting_publish" };
+  }
+
+  /**
+   * Whether a stored decision still applies to this revision. A matcher decision is reselected by the
+   * caller (or scored again), so only a user's decision is checked: it pins the occurrence the owner
+   * chose only while this revision's own date evidence still fits that occurrence. An off-calendar
+   * choice has no calendar occurrence to test, and a decision whose meeting row is gone keeps today's
+   * behaviour rather than being dropped.
+   */
+  private userDecisionFitsRevision(s: SourceRow, d: DecisionRow): boolean {
+    if (d.decided_by !== "user" || !d.chosen_event_id) return true;
+    if (d.chosen_event_id.startsWith(UNSCHEDULED_PREFIX)) return true;
+    const meeting = this.meetingByEvent(d.chosen_event_id);
+    if (!meeting) return true;
+    return this.revisionFitsOccurrence(s, this.meetingWindow(meeting));
+  }
+
+  /** The candidate a user's stored decision kept, when the decision still holds that candidate. */
+  private storedUserChoice(d: DecisionRow): StoredCandidate | undefined {
+    if (d.decided_by !== "user" || d.status !== "matched" || !d.chosen_event_id) return undefined;
+    let stored: StoredCandidate[] = [];
+    try {
+      stored = JSON.parse(d.candidates_json) as StoredCandidate[];
+    } catch {
+      return undefined;
+    }
+    return stored.find((c) => c.event_id === d.chosen_event_id && c.event !== undefined);
   }
 
   /** The newest decision on an earlier revision of the same file, when this revision has none of its own. */
