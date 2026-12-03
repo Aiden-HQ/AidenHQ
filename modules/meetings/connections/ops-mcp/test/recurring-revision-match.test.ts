@@ -519,8 +519,12 @@ describe("a recurring series document's revision resolves to its own occurrence"
     expect(described.next_step).toContain("meeting_match");
     const gate = env.app.meetings as unknown as { assertPublishable: (id: string) => void };
     expect(() => gate.assertPublishable(v2.source_id)).toThrow(/no longer fits/);
+    // `unmatched` keeps it in the scan's actionable set, so the next scan re-lists it for matching.
     const source = env.app.db.prepare("SELECT status FROM sources WHERE id = ?").get(v2.source_id) as { status: string };
-    expect(source.status).toBe("needs_review");
+    expect(source.status).toBe("unmatched");
+    const next = (await env.app.meetings.scan()) as { work: { source_id: string; next_step: string }[] };
+    const row = next.work.find((w) => w.source_id === v2.source_id);
+    expect(row?.next_step).toContain("meeting_match");
     // Nothing was written for the earlier occurrence.
     const week1Note = env.app.db.prepare("SELECT canonical_note_path FROM meetings WHERE calendar_event_id = 'evt_week1'").get() as { canonical_note_path: string };
     expect(readFileSync(join(env.vault, week1Note.canonical_note_path), "utf8")).not.toContain("Week two notes.");
@@ -622,6 +626,106 @@ describe("a recurring series document's revision resolves to its own occurrence"
     expect(await env.app.meetings.syncReviews()).toBe(1);
     const decision = env.app.db.prepare("SELECT decided_by FROM match_decisions WHERE source_id = ?").get(v1.source_id) as { decided_by: string };
     expect(decision.decided_by).toBe("user");
+  });
+
+  it("honours an owner's explicit pick for this revision even after a later edit", async () => {
+    const env = makeEnv();
+    env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
+    const [week1] = occurrences();
+    const v1 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-01T20:30:00+01:00",
+      version: "V1",
+      content: CONTENT,
+    }) as { source_id: string };
+    env.app.db
+      .prepare(
+        `INSERT OR REPLACE INTO match_decisions (source_id, status, score, chosen_event_id, components_json, explanation, candidates_json, decided_by, decided_at)
+         VALUES (?, 'matched', 40, 'evt_week1', '{}', 'Resolved by user', ?, 'user', ?)`,
+      )
+      .run(v1.source_id, JSON.stringify([{ event_id: "evt_week1", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", score: 40, components: {}, notes: [], explicit_link: false, event: week1 }]), "2026-12-01T21:00:00.000Z");
+    env.app.db.prepare("UPDATE sources SET status = 'matched' WHERE id = ?").run(v1.source_id);
+    // The owner chose week 1 for this very revision (an edit time after the window): the pick is
+    // honoured, and publication is not refused.
+    await env.app.meetings.resolve(v1.source_id, "evt_week1");
+    const gate = env.app.meetings as unknown as { assertPublishable: (id: string) => void };
+    expect(() => gate.assertPublishable(v1.source_id)).not.toThrow();
+    const m1 = (await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [week1!], hints: { title_guesses: [], people: [] }, source_text: CONTENT })) as { status: string; event_id?: string };
+    expect(m1).toMatchObject({ status: "matched", event_id: "evt_week1" });
+  });
+
+  it("ignores a reply that predates the review's reopen", async () => {
+    const env = weeklyEnv();
+    await firstWeekPublished(env);
+    const v2 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:05:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWeek two notes.`,
+    }) as { source_id: string };
+    const review = (await env.app.meetings.match({
+      source_id: v2.source_id,
+      calendar_status: "ok",
+      events: [event({ id: "evt_other", title: "Facilities Review", start: "2026-12-08T14:00:00+01:00", end: "2026-12-08T15:00:00+01:00", attendees: people("Zoe") })],
+      hints: { title_guesses: [], people: [] },
+      source_text: `${CONTENT}\nWeek two notes.`,
+    })) as { review_task?: { issue_id: string } };
+    const issueId = review.review_task!.issue_id;
+    // A historical "pick 1" from before the reopen must not authorize the new candidate 1.
+    env.paperclip.comments.set(issueId, [{ id: "old", body: "pick 1", author: "user", created_at: "2026-01-01T00:00:00.000Z" }]);
+    env.app.db
+      .prepare(
+        `INSERT OR REPLACE INTO match_decisions (source_id, status, score, chosen_event_id, components_json, explanation, candidates_json, decided_by, review_issue_id, decided_at)
+         VALUES (?, 'matched', 40, 'evt_week1', '{}', 'Resolved by user', '[]', 'user', ?, ?)`,
+      )
+      .run(v2.source_id, issueId, "2026-12-08T15:12:00.000Z");
+    env.app.db.prepare("UPDATE sources SET status = 'matched' WHERE id = ?").run(v2.source_id);
+    const twin = event({ id: "evt_week2_twin", title: "Product Weekly", start: "2026-12-08T14:00:00+01:00", end: "2026-12-08T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
+    await env.app.meetings.match({ source_id: v2.source_id, calendar_status: "ok", events: [occurrences()[1]!, twin], hints: { title_guesses: [], people: [] }, source_text: CONTENT });
+    expect(await env.app.meetings.syncReviews()).toBe(0);
+    const decision = env.app.db.prepare("SELECT decided_by FROM match_decisions WHERE source_id = ?").get(v2.source_id) as { decided_by: string };
+    expect(decision.decided_by).toBe("matcher");
+  });
+
+  it("retries a reopen Paperclip refused on the next scan", async () => {
+    const env = weeklyEnv();
+    await firstWeekPublished(env);
+    const v2 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:05:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWeek two notes.`,
+    }) as { source_id: string };
+    const review = (await env.app.meetings.match({
+      source_id: v2.source_id,
+      calendar_status: "ok",
+      events: [event({ id: "evt_other", title: "Facilities Review", start: "2026-12-08T14:00:00+01:00", end: "2026-12-08T15:00:00+01:00", attendees: people("Zoe") })],
+      hints: { title_guesses: [], people: [] },
+      source_text: `${CONTENT}\nWeek two notes.`,
+    })) as { review_task?: { issue_id: string } };
+    const issueId = review.review_task!.issue_id;
+    env.paperclip.userComment(issueId, "pick 1");
+    await env.app.meetings.syncReviews();
+    env.app.db
+      .prepare(
+        `INSERT OR REPLACE INTO match_decisions (source_id, status, score, chosen_event_id, components_json, explanation, candidates_json, decided_by, review_issue_id, decided_at)
+         VALUES (?, 'matched', 40, 'evt_week1', '{}', 'Resolved by user', '[]', 'user', ?, ?)`,
+      )
+      .run(v2.source_id, issueId, "2026-12-08T15:12:00.000Z");
+    env.app.db.prepare("UPDATE sources SET status = 'matched' WHERE id = ?").run(v2.source_id);
+    const twin = event({ id: "evt_week2_twin", title: "Product Weekly", start: "2026-12-08T14:00:00+01:00", end: "2026-12-08T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
+
+    env.paperclip.refuseUpdates = true;
+    await env.app.meetings.match({ source_id: v2.source_id, calendar_status: "ok", events: [occurrences()[1]!, twin], hints: { title_guesses: [], people: [] }, source_text: CONTENT });
+    expect(env.paperclip.issues.get(issueId)!.status).toBe("done");
+
+    // The next scan retries the reopen instead of waking an agent on a closed task.
+    env.paperclip.refuseUpdates = false;
+    await env.app.meetings.scan();
+    expect(env.paperclip.issues.get(issueId)!.status).toBe("todo");
   });
 
   it("keeps an edited timestamped local transcript's association when the calendar is unavailable", async () => {

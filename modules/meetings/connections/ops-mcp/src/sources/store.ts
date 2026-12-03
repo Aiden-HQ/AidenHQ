@@ -63,6 +63,8 @@ export interface SourceMetadata {
   drive?: { file_id: string; mime_type?: string; web_link?: string; version?: string; account?: string };
   user_note?: string;
   no_usable_text?: boolean;
+  /** The event the owner explicitly picked for this very revision in resolve(): not inherited evidence. */
+  explicit_pick?: string;
   /** Migration 5: a carried revision's own extraction, kept here while it is re-matched so a vault retry still lands it. */
   pending_extraction?: { extraction?: unknown; hash?: string | null };
   organized?: { at?: string; from?: string; to?: string; audio_deleted?: string; skipped?: string };

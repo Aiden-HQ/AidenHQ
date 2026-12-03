@@ -479,15 +479,17 @@ export class MeetingService {
     // A stale user decision is re-scored, but the result may never auto-publish under a meeting the
     // owner did not choose. When scoring lands on another occurrence, the owner re-picks from the
     // current window: needs_review, with the new candidates in a review task.
-    const decision: MatchDecision =
-      userChoice !== undefined && scored.status === "matched" && scored.chosen?.event_id !== userChoice
-        ? {
-            ...scored,
-            status: "needs_review",
-            chosen: undefined,
-            explanation: `Your earlier choice (${userChoice}) no longer fits this revision's dates; it was re-scored. ${scored.explanation}`,
-          }
-        : scored;
+    // Until the owner re-picks, no automatic candidate is published under their name: an unmatched
+    // first pass still leaves a review to make, so a later scan cannot auto-match without the re-pick.
+    const needsRepick = userChoice !== undefined && scored.chosen?.event_id !== userChoice && scored.status !== "needs_review";
+    const decision: MatchDecision = needsRepick
+      ? {
+          ...scored,
+          status: "needs_review",
+          chosen: undefined,
+          explanation: `Your earlier choice (${userChoice}) no longer fits this revision's dates; it was re-scored. ${scored.explanation}`,
+        }
+      : scored;
     const stored: StoredCandidate[] = candidates.slice(0, 8).map((c) => ({ ...c, event: eventsById.get(c.event_id)! }));
 
     const runId = this.startRun("meeting_match", [s.id]);
@@ -551,7 +553,7 @@ export class MeetingService {
       this.sources.setMetadata(s.id, { ...this.sources.metadata(s), no_usable_text: noText || undefined });
     });
     if (recorded.status === "needs_review") {
-      reviewTask = await this.requestMatchReview(s, md, recorded, stored, userChoice !== undefined);
+      reviewTask = await this.requestMatchReview(s, md, recorded, stored, userChoice !== undefined || this.reviewWasResolved(s));
     }
     this.finishRun(runId, "ok", { status: recorded.status, score: recorded.score, candidates: stored.map((c) => c.event_id) });
     this.log.info(
@@ -790,6 +792,7 @@ export class MeetingService {
         )
         .run(s.id, chosen.score, chosen.event_id, JSON.stringify(chosen.components), `Resolved by user: "${chosen.title}"`, JSON.stringify(candidates), decision?.review_issue_id ?? null, nowIso());
       this.linkMeeting(s.id, chosen, chosen.score, "manual");
+      this.sources.setMetadata(s.id, { ...this.sources.metadata(s), explicit_pick: chosen.event_id });
       this.sources.setStatus(s.id, "matched", "resolved by user");
     });
     await this.tasks.resolve(marker, `Resolved: matched to "${chosen.title}" (${chosen.start}). The next meeting scan publishes it. (applied by ops-mcp)`);
@@ -898,6 +901,9 @@ export class MeetingService {
   private userDecisionFitsRevision(s: SourceRow, d: DecisionRow): boolean {
     if (d.decided_by !== "user" || !d.chosen_event_id) return true;
     if (d.chosen_event_id.startsWith(UNSCHEDULED_PREFIX)) return true;
+    // The owner picked for this very revision in resolve(): that choice is not inherited date evidence,
+    // and a later edit time outside the occurrence window does not make it stale.
+    if (this.sources.metadata(s).explicit_pick === d.chosen_event_id) return true;
     const meeting = this.meetingByEvent(d.chosen_event_id);
     if (!meeting) return true;
     return this.revisionFitsOccurrence(s, this.meetingWindow(meeting));
@@ -1037,7 +1043,8 @@ export class MeetingService {
       // A comment already applied or answered stays closed: a later revision of the file must not get
       // the same "pick 1" replayed against its own, differently ordered candidates.
       const settled = new Set(this.tasks.appliedComments(row.marker));
-      const fresh = comments.filter((c) => !settled.has(c.id));
+      const reopenedAt = this.tasks.reopenedAt(row.marker);
+      const fresh = comments.filter((c) => !settled.has(c.id) && (!reopenedAt || c.created_at > reopenedAt));
       // Only the newest reply is considered: an older one it supersedes is settled with it, so a
       // "pick 1" corrected to "pick 9" is never applied on a later scan.
       const newest = fresh.at(-1);
@@ -1189,7 +1196,9 @@ export class MeetingService {
     const decision = this.decision(s.id);
     if (!decision || !this.userDecisionFitsRevision(s, decision)) {
       if (decision && decision.status === "matched") {
-        this.sources.setStatus(s.id, "needs_review", "the stored match no longer fits this revision; re-match before publishing");
+        // `unmatched` stays in ACTIONABLE_STATUSES: the next scan re-lists the source with the
+        // meeting_match next step, and the matcher opens the review when the window needs one.
+        this.sources.setStatus(s.id, "unmatched", "the stored match no longer fits this revision; re-match before publishing");
       }
       throw new UserFacingError(
         "This revision's match no longer fits its dates, so nothing was written. Call meeting_match with the current calendar events, then publish the match it records.",
@@ -1559,6 +1568,12 @@ export class MeetingService {
         link: md.drive?.web_link,
       } satisfies SourceRef;
     });
+  }
+
+  /** Whether the file's shared review task was resolved before: a new review may need it reopened. */
+  private reviewWasResolved(s: SourceRow): boolean {
+    const row = this.tasks.get(this.matchReviewMarker(s));
+    return row !== undefined && (row.status === "resolved" || row.status === "closed");
   }
 
   private async requestMatchReview(s: SourceRow, md: SourceMetadata, d: MatchDecision, stored: StoredCandidate[], reopen = false): Promise<TaskOutcome> {
