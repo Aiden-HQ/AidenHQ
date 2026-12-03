@@ -82,7 +82,7 @@ const has = (o: unknown, k: string) => isMap(o) && Object.hasOwn(o, k);
  * A decision line normalised for comparison: lowercased, the leading "- " and trailing `(date, ticket)` tag dropped,
  * whitespace collapsed and punctuation trimmed from each word's edges (punctuation inside a word, as in an address, stays).
  */
-const normalise = (line: string) => line.trim().replace(/^-\s+/, "").replace(/\(\s*\d{4}-\d{1,2}-\d{1,2}\s*,[^()]*\)\s*$/, "").toLowerCase().split(/\s+/)
+const normalise = (line: string) => line.trim().replace(/^-\s+/, "").replace(/\(\s*\d{4}-\d{1,2}-\d{1,2}\s*,\s*[A-Za-z][A-Za-z0-9]*-\d+\s*\)\s*$/, "").toLowerCase().split(/\s+/)
   .map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean).join(" ");
 /** The existing "Owner decisions" line equal to this decision once normalised, if any. */
 const duplicateOf = (decision: string, lines: string[], head: number, end: number) => {
