@@ -469,7 +469,7 @@ export async function syncReference(store: SourceStore, call: CallHubSpot, kinds
 }
 
 export function startSync(store: SourceStore, call: CallHubSpot, kinds: string[], log: Logger, o: { days: number }, everyMs = 15 * 60_000): void {
-  const tick = async () => {
+  SourceStore.schedule("src_hubspot sync", async () => {
     const passEnd = Date.now() + PASS_BUDGET_MS;
     const slice = Math.max(30_000, PASS_BUDGET_MS / Math.max(1, kinds.length)); // each type's share, so a long baseline never starves the others
     await store.run("hubspot", "reference", () => syncReference(store, call, kinds, Date.now() + REFERENCE_BUDGET_MS)).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "src_hubspot reference failed"));
@@ -482,7 +482,5 @@ export function startSync(store: SourceStore, call: CallHubSpot, kinds: string[]
         log.warn({ kind, err: String(err).slice(0, 300) }, "src_hubspot sync failed");
       }
     }
-    setTimeout(tick, everyMs).unref();
-  };
-  setTimeout(tick, 60_000).unref();
+  }, { everyMs, log });
 }
