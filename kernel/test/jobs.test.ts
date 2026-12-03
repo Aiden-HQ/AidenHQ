@@ -152,12 +152,30 @@ test("a job whose box is healthy quotes its log's own error", async () => {
   assert.doesNotMatch(v.final, /out of memory/);
 });
 
+// A warm box whose container is still running (a stale OOM flag, ExitCode 0) and whose exec was killed: the bare WaitPID EOF is
+// never the message; the run's own 137 and the limit are.
+test("a killed run on a live healthy box names the kill and its limit, not the exec's WaitPID EOF", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: true, ExitCode: 0, Error: "", Status: "running", Memory: 12884901888 }));
+  const v = await finished(jobs, jobs.run(sb, "oom").id);
+  assert.equal(v.state, "failed");
+  assert.equal(v.exit, 128, "the run's own exit, not the container's");
+  assert.match(v.final, /killed the run's process \(exit 128\)/);
+  assert.match(v.final, /12 GB/);
+  assert.doesNotMatch(v.final, /WaitPID/);
+  assert.doesNotMatch(v.final, /out of memory/, "a stale OOM flag on a running box is not this run's OOM");
+});
+
 test("an OOM-killed run's message names the kill and the limit (boxFailure)", () => {
-  assert.equal(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }),
+  assert.equal(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }, 137),
     "the sandbox (OOM-killed) ran out of memory (limit 12 GB) and killed the run's process; the run's work is not a verdict on the task");
-  assert.equal(boxFailure({ OOMKilled: false, ExitCode: 1, Error: "", Status: "exited", Memory: 6442450944 }), "", "a healthy box says nothing");
-  assert.match(boxFailure({ OOMKilled: false, ExitCode: 137, Error: "", Status: "exited", Memory: 6442450944 }), /killed the run's process \(container exit 137\) \(limit 6 GB\)/);
-  assert.equal(boxFailure({ OOMKilled: false, ExitCode: 1, Error: "exit status 2", Status: "exited", Memory: 0 }), "the sandbox's container reported: exit status 2");
+  assert.equal(boxFailure({ OOMKilled: false, ExitCode: 1, Error: "", Status: "exited", Memory: 6442450944 }, 1), "", "a healthy box says nothing");
+  assert.match(boxFailure({ OOMKilled: false, ExitCode: 137, Error: "", Status: "exited", Memory: 6442450944 }, 137), /killed the run's process \(exit 137\) \(limit 6 GB\)/);
+  assert.equal(boxFailure({ OOMKilled: false, ExitCode: 1, Error: "exit status 2", Status: "exited", Memory: 0 }, 1), "the sandbox's container reported: exit status 2");
+  // A warm box's OOM flag survives its earlier run: a container still running is not this run's OOM kill.
+  assert.equal(boxFailure({ OOMKilled: true, ExitCode: 0, Error: "", Status: "running", Memory: 6442450944 }, 1), "", "a stale flag on a live box is not this run's cause");
+  // A long-lived box whose exec was killed keeps running with ExitCode 0: the run's own 137 says the kill, not the container.
+  assert.match(boxFailure({ OOMKilled: false, ExitCode: 0, Error: "", Status: "running", Memory: 6442450944 }, 137), /killed the run's process \(exit 137\)/);
 });
 
 test("a job's own finish is recorded on its row and read back on JobView", async () => {
@@ -296,8 +314,8 @@ test("a job's env in its box: the launcher's env file, nothing of the kernel's o
 });
 
 /** A kernel's job half in its own process (fixtures/jobs-host.ts) over `dir`'s kernel.db. */
-async function host(t, dir) {
-  const p = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", HOST], { env: { ...process.env, JOBS_DIR: dir }, stdio: ["ignore", "pipe", "pipe"] });
+async function host(t, dir, env = {}) {
+  const p = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", HOST], { env: { ...process.env, JOBS_DIR: dir, ...env }, stdio: ["ignore", "pipe", "pipe"] });
   // Registered at spawn, so a failed wait still stops the host and the detached jobs it (or a killed predecessor) started.
   t.after(() => {
     p.kill("SIGKILL");
@@ -317,6 +335,34 @@ async function host(t, dir) {
   return { p, call, run, exited, log: () => err };
 }
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+// A kernel that detaches (SIGUSR2) while a failed run's box is being inspected must not record that end: the next kernel adopts
+// the ended run and is the one that ends it, once (the old continuation's inspection is slow enough to race).
+test("a detach during a failed run's box inspection leaves the end to the next kernel, recorded once", async (t) => {
+  const sb = sandbox();
+  const { dir } = sb;
+  // A stand-in inspect that takes long enough for the detach to land in it: the sleeping host's PATH is its own (a signal's
+  // handler runs, then the process exits at once), and the next kernel has the fast one back.
+  const slowBin = mkdtempSync(join(tmpdir(), "kernel-jobs-slowbin-"));
+  writeFileSync(join(slowBin, "docker"), `#!/bin/sh\ncase "$1" in inspect) sleep 3;; esac\nexec "${process.execPath}" "${join(import.meta.dirname, "fixtures/docker.ts")}" "$@"\n`, { mode: 0o755 });
+  const a = await host(t, dir, { PATH: `${slowBin}:${process.env.PATH}` });
+  const j = await a.run(sb, "oom");
+  // The end began (its inspection is the sleeping one): the detach lands in it, and the handler's exit waits for the open
+  // inspection until the run's own status is there.
+  a.p.kill("SIGUSR2");
+  await a.exited;
+  const db = new DatabaseSync(join(dir, "kernel.db"));
+  const saved = db.prepare("SELECT state FROM jobs WHERE id = ?").get(j.id);
+  db.close();
+  assert.equal(saved.state, "running", "the detached kernel records nothing");
+  const b = await host(t, dir);
+  const v = await until("the adopted job's end", async () => { const x = await b.call("GET", `/v1/jobs/${j.id}`); return x.state !== "running" && x; });
+  assert.equal(v.state, "failed");
+  const finishedOnce = b.log();
+  assert.equal((finishedOnce.match(/job finished/g) ?? []).length, 1, "finished exactly once, by the adopting kernel");
+  b.p.kill("SIGTERM");
+  await b.exited;
+});
 
 for (const signal of ["SIGUSR2", "SIGKILL"]) {
   test(`a kernel restart (${signal}) leaves the job running and the next kernel adopts it: one finish, from where the last left off`, async (t) => {

@@ -136,21 +136,25 @@ export function firstError(logPath: string): string {
   const line = [head, logTail(logPath)].flatMap((t) => diagnostics(t)).find((l) => !WARNING.test(l) && ERRORISH.test(l));
   return line ? clip(redact(line), 300) : "";
 }
+/** The exec client's own wait failure (`urpc method "containerManager.WaitPID" failed: EOF`): a symptom, never a cause to quote. */
+const WAIT_EOF = /containerManager\.WaitPID|waiting on PID/i;
 /** A memory limit in bytes as the owner reads it: whole gigabytes where it is one (12 GB), else one decimal. */
 const gigabytes = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(bytes % 1024 ** 3 === 0 ? 0 : 1)} GB`;
 /**
- * Why a failed run's box went, as its container state says: an OOM kill with the limit it died against (the message this exists
- * for, instead of the exec's `WaitPID … EOF`), the container's own error, or a signal kill (128/137) with no other word. An empty
- * string when the box says nothing useful: the caller then quotes the run's log.
+ * Why a failed run's box went, as its container state and the run's own exit say: an OOM kill with the limit it died against (the
+ * message this exists for, instead of the exec's `WaitPID … EOF`), the container's own error, or a signal kill with no other word.
+ * `code` is the run's exec exit, never the container's: a long-lived box whose exec was killed keeps running with ExitCode 0. An
+ * OOM flag on a container still running is a stale flag from an earlier run in a warm box, so it is not this run's cause. An
+ * empty string when the box says nothing useful: the caller then quotes the run's log.
  */
-export function boxFailure(state: BoxState): string {
+export function boxFailure(state: BoxState, code: number | null): string {
   const limit = state.Memory > 0 ? ` (limit ${gigabytes(state.Memory)})` : "";
-  if (state.OOMKilled) return `the sandbox (OOM-killed) ran out of memory${limit} and killed the run's process; the run's work is not a verdict on the task`;
+  if (state.OOMKilled && state.Status !== "running") return `the sandbox (OOM-killed) ran out of memory${limit} and killed the run's process; the run's work is not a verdict on the task`;
   const error = clip(redact(state.Error), 300);
   if (error) return `the sandbox's container reported: ${error}`;
-  // 128 and 137 are the exec's seen exit when the box killed its process (SIGTERM 128+15 is a stop the caller excludes; 137 is
-  // SIGKILL): with nothing else to quote, say the process was killed and against which limit.
-  if (state.ExitCode === 137 || state.ExitCode === 128) return `the sandbox killed the run's process (container exit ${state.ExitCode})${limit}; the run's work is not a verdict on the task`;
+  // 128 and 137 are the run's seen exit when its process was killed (SIGTERM 128+15 is a stop the caller excludes; 137 is SIGKILL):
+  // with nothing else to quote, say the process was killed and against which limit.
+  if (code === 137 || code === 128) return `the sandbox killed the run's process (exit ${code})${limit}; the run's work is not a verdict on the task`;
   return "";
 }
 
@@ -550,6 +554,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       try { return await inspect(jobBox); } catch (e) { log("couldn't inspect the job's box", { job: id, task: r.task, err: (e as Error).message.slice(0, 300) }); return undefined; }
     };
     let finishing = false;
+    // A detached watcher's in-flight end never records: detach() stops the follow while the box is inspected, and the next kernel
+    // adopts (or marks lost) the run, so only that one may end it.
+    let detached = false;
     const done = async () => {
       if (finishing) return;
       finishing = true;
@@ -579,6 +586,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       }
       ending ??= end();
       const { state, exit, lastMessage } = await ending;
+      if (detached) return;
       // A metered job's hold settles first, so its job.ended fact counts what it spent.
       try { beforeEnd(id); } catch (e) { log("couldn't settle a job's hold at its end", { job: id, err: (e as Error).message }); }
       // The end and its fact in one transaction: if the fact can't be written the run stays running and the next tick tries again.
@@ -618,9 +626,14 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       const failed = code !== 0 && code !== 143 && !timedOut && !cancelled;
       const box = failed ? await boxState() : undefined;
       // The box says why it went (an OOM kill, or the container's own exit error): that is the failure, not the exec's
-      // `WaitPID … EOF` as it reached the log. A box that reports nothing useful leaves the log's own line as the quote.
-      const stateText = box ? boxFailure(box) : "";
-      const error = !lastMessage && failed ? stateText || firstError(logPath) : "";
+      // `WaitPID … EOF` as it reached the log. A box that reports nothing useful leaves the log's own line as the quote, unless
+      // that line is itself the exec's wait EOF: a killed process (128/137) says so instead, naming its limit.
+      const stateText = box ? boxFailure(box, code) : "";
+      const logError = !lastMessage && failed ? firstError(logPath) : "";
+      const error = stateText || (WAIT_EOF.test(logError) ? "" : logError);
+      if (!error && !lastMessage && failed && WAIT_EOF.test(logError) && (code === 137 || code === 128)) {
+        lastMessage = `The job failed: the sandbox killed the run's process (exit ${code}); the run's work is not a verdict on the task`;
+      }
       if (error) lastMessage = `The job failed: ${error}`;
       if (lastMessage) writeLastMessage(logPath, lastMessage, log);
       // No status: the run died without its shell, by its own stop or timeout (killed), else by hand (a failure).
@@ -677,7 +690,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     // The turn state a provider switch drains on: the engine's own boundaries where it reports them (`seen`, an idle session adopted
     // across a restart included), else asked-since-answered on an engine that reports each result's cost (main.ts decides which
     // engines that fallback applies to).
-    watchers.set(id, { stop: () => (quiet(), save()), send, cancel: (by) => { cancelled = true; if (by) stoppedBy = by; db.prepare("UPDATE jobs SET why = ? WHERE id = ?").run(JSON.stringify({ cancelled, ...(stoppedBy ? { by: stoppedBy } : {}) }), id); kill(); }, turnState: () => ({ seen: turnSeen, busy: turnSeen ? turnBusy : asked > answered }) });
+    watchers.set(id, { stop: () => { detached = true; quiet(); save(); }, send, cancel: (by) => { cancelled = true; if (by) stoppedBy = by; db.prepare("UPDATE jobs SET why = ? WHERE id = ?").run(JSON.stringify({ cancelled, ...(stoppedBy ? { by: stoppedBy } : {}) }), id); kill(); }, turnState: () => ({ seen: turnSeen, busy: turnSeen ? turnBusy : asked > answered }) });
     timer = setInterval(tick, POLL_MS);
     // The deadline on its own timer, so a run is stopped when it runs out, not up to a poll later.
     if (deadline !== Infinity) deadlineTimer = setTimeout(tick, Math.max(0, deadline - Date.now()) + 5);
