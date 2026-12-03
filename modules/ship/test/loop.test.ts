@@ -131,7 +131,7 @@ async function rig(t, { taskStatus = "in_progress", behind = 0, steps = [{ name:
     for await (const c of req) body += c;
     if (req.url === "/v1/wakes" && wakeFails-- > 0) return res.writeHead(503).end("{}");
     if (req.url === "/v1/wakes") woke.push(JSON.parse(body));
-    if (req.url === "/v1/writes") { merges.push(JSON.parse(body)); const [status, answer] = merge(); return res.writeHead(status).end(JSON.stringify(answer)); }
+    if (req.url === "/v1/writes") { merges.push(JSON.parse(body)); const [status, answer] = merge(); if (status === "drop") return res.destroy(); return res.writeHead(status).end(JSON.stringify(answer)); }
     if (req.url.startsWith("/v1/writes/")) return res.writeHead(200).end(JSON.stringify(record(req.url.split("/")[3])));
     // A task close is recorded, and its task's status changes, exactly as the kernel's own close would: an assertion that a task
     // was not closed must observe the request, never only a readback the fake would answer from its seed.
@@ -148,8 +148,9 @@ async function rig(t, { taskStatus = "in_progress", behind = 0, steps = [{ name:
     const asked = String(req.url).match(/^\/v1\/work\?task=([^&]+)/)?.[1];
     if (req.url.startsWith("/v1/work")) {
       const t = tasks && asked ? tasks[decodeURIComponent(asked)] : undefined;
-      if (tasks) return res.writeHead(200).end(JSON.stringify({ status: t?.status ?? null, ...(t?.description ? { description: t.description } : {}), records }));
-      return res.writeHead(200).end(JSON.stringify({ status: taskStatus, records }));
+      const rows = typeof records === "function" ? records() : records;
+      if (tasks) return res.writeHead(200).end(JSON.stringify({ status: t?.status ?? null, ...(t?.description ? { description: t.description } : {}), records: rows }));
+      return res.writeHead(200).end(JSON.stringify({ status: taskStatus, records: rows }));
     }
     res.writeHead(200).end(JSON.stringify({}));
   });
@@ -689,6 +690,14 @@ test("a stale merge is followed to the kernel's re-filing; only a decision holds
   await moved.watch.tick(); await moved.watch.tick();
   assert.deepEqual([moved.merges.length, moved.woke.length], [2, 0]);
   assert.equal(openState(join(moved.cacheDir, "state.json")).get("acme/app", 5).hold, null);
+  // A filing whose answer never came: the record it made is found among the task's records filed since, never filed twice. An
+  // earlier record with the same args (filed before the call) is not it.
+  let landed = [{ id: "old", kind: "github.merge", state: "failed", args: { prs: [{ repo: "acme/app", number: 3, head: "h3", base: "main" }], generation: 1, attempt: 1 }, created_at: "2020-01-01T00:00:00.000Z" }];
+  const lost = await rig(t, { merge: () => { landed = [...landed, { ...landed[0], id: "r7", state: "review", created_at: new Date().toISOString() }]; return ["drop"]; }, records: () => landed, record: (id) => ({ id, state: "review" }) });
+  lost.set([lost.agentPr(3)]);
+  await lost.watch.tick(); await lost.watch.tick();
+  assert.equal(lost.merges.length, 1);
+  assert.equal(merge(lost, 3).record, "r7");
 });
 
 test("a wake the kernel doesn't take (a restart) is sent again on the next tick", async (t) => {

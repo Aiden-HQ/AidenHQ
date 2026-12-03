@@ -555,8 +555,13 @@ export function createService(o: Options) {
       // A retitle also binds the title it read: an author's own correction while the record waits is refused, never overwritten.
       const title = !req.revalidate && from !== undefined ? { from } : {};
       const filed: Record<string, any> = { ...(!heads || !Object.keys(heads).length ? asked : { ...asked, heads }), ...title };
-      // A merge carries the base branch each PR had when it was planned (the record binds it), so execution refuses a PR retargeted since.
-      if (req.kind.endsWith(".merge") && Array.isArray(filed.prs)) filed.prs = filed.prs.map((p: Record<string, unknown>, i: number) => ({ ...p, ...(p.base === undefined && state.prs?.[i]?.baseBranch ? { base: state.prs[i].baseBranch } : {}) }));
+      // A merge carries the base branch each PR had when it was planned (the record binds it), so execution refuses a PR retargeted
+      // since; one named for another base than the PR's now is refused here, never carded for a merge the queue would refuse.
+      if (req.kind.endsWith(".merge") && Array.isArray(filed.prs)) filed.prs = filed.prs.map((p: Record<string, unknown>, i: number) => {
+        const live = state.prs?.[i]?.baseBranch;
+        if (p.base !== undefined && live && p.base !== live) throw fail(422, `${String(p.repo)}#${String(p.number)}'s base changed: it now targets \`${live}\`, not \`${String(p.base)}\`: read it again`);
+        return { ...p, ...(p.base === undefined && live ? { base: live } : {}) };
+      });
       const bound = req.revalidate ? (req.args ?? {}) : filed;
       const planned = planRules({ kind: req.kind, args: bound }, state, facts);
       // Who asked, by the request's exact kind and args (a revalidating plan carries the record's own): a write held while GitHub is disconnected is re-checked as them and its PR signed with their name. The base each branch was reviewed against is kept with the asker, so a PR retargeted meanwhile is stale rather than pushing a diff read against another base.

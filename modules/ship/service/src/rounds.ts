@@ -72,24 +72,30 @@ export async function current(kernel: Kernel, id: string): Promise<{ id: string;
 const covers = (sent: unknown, stored: unknown): boolean =>
   sent !== null && typeof sent === "object" ? stored !== null && typeof stored === "object" && Object.entries(sent).every(([k, v]) => covers(v, (stored as Record<string, unknown>)[k])) : sent === stored;
 
+/** The code host's refusals that only say Ship's read of the PR is behind (its head or base moved, the adoption moved on): read again. */
+const BEHIND = /^ship-head-moved|^ship-generation|^ship-scope: .*base changed/;
+
 /**
- * Files a write; only a decision holds. A refusal (a 4xx) comes back to hold on. A moved head (`ship-head-moved`), a rate limit or a
- * kernel or executor that can't answer now (5xx) waits for the next pass, which reads the PR afresh. A call that got no answer at
- * all may have filed it: the task's records are read for it before anything is filed again.
+ * Files a write; only a decision holds. A refusal (a 4xx) comes back to hold on. A read that is behind (BEHIND), a rate limit or a
+ * kernel or executor that can't answer now (5xx) waits for the next pass, which reads the PR afresh. A call whose answer never
+ * came may have filed it: the task's records filed since the call began are read for it before anything is filed again.
  */
 export async function fileWrite(kernel: Kernel, body: { kind: string; task?: string; args: Record<string, unknown> }): Promise<{ id: string } | { wait: string } | { refused: string }> {
+  const began = new Date().toISOString();
+  let said: string;
   try {
-    return { id: String((await kernel.call("POST", "/v1/writes", body)).id) };
+    const r = await kernel.call("POST", "/v1/writes", body);
+    if (typeof r?.id === "string" && r.id) return { id: r.id };
+    said = "the kernel's answer named no record";
   } catch (e) {
-    const status = (e as { status?: number }).status, said = String((e as { body?: { message?: string } }).body?.message ?? (e as Error).message);
-    if (status === undefined) {
-      const work = body.task ? await kernel.call("GET", `/v1/work?task=${encodeURIComponent(body.task)}`).catch(() => undefined) : undefined;
-      const filed = ((work?.records ?? []) as { id?: string; kind?: string; args?: unknown; created_at?: string }[]).filter((r) => r.kind === body.kind && r.id && covers(body.args, r.args)).sort((x, y) => String(y.created_at).localeCompare(String(x.created_at)))[0];
-      return filed ? { id: String(filed.id) } : { wait: `no answer from the kernel (${said.slice(0, 200)})` };
-    }
-    if (status === 429 || status >= 500 || /^ship-head-moved/.test(said)) return { wait: said.slice(0, 300) };
-    return { refused: said.slice(0, 300) };
+    const status = (e as { status?: number }).status;
+    said = String((e as { body?: { message?: string } }).body?.message ?? (e as Error).message);
+    if (status !== undefined) return status === 429 || status >= 500 || BEHIND.test(said) ? { wait: said.slice(0, 300) } : { refused: said.slice(0, 300) };
   }
+  const work = body.task ? await kernel.call("GET", `/v1/work?task=${encodeURIComponent(body.task)}`).catch(() => undefined) : undefined;
+  const filed = ((work?.records ?? []) as { id?: string; kind?: string; args?: unknown; created_at?: string }[])
+    .filter((r) => r.kind === body.kind && r.id && String(r.created_at) >= began && covers(body.args, r.args)).sort((x, y) => String(y.created_at).localeCompare(String(x.created_at)))[0];
+  return filed ? { id: String(filed.id) } : { wait: `no answer from the kernel (${said.slice(0, 200)})` };
 }
 
 /** The repair's plan: the repo's `generated` setting, else discovery on the target branch. `ci`: the repo's CI regenerates those paths, so the box takes their base side and runs no generator for them. */
@@ -266,6 +272,8 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
     const workflow = s.generated.ci;
     if (a.repair && a.repair.checked !== pr.head && a.ciRegen?.head !== pr.head) {
       const made = await d.kernel.call("GET", `/v1/objects?ref=${encodeURIComponent(`github:${(pr.headRepo ?? pr.repo).toLowerCase()}@${pr.head}`)}`);
+      // The repair may have been filed again by the kernel (a stale close): its re-filing is the one that made the head.
+      if (made?.ours) { const { id } = await current(d.kernel, a.repair.record); if (id !== a.repair.record) a = { ...a, repair: { ...a.repair, record: id } }; }
       const mine = !!made?.ours && String(made.record) === a.repair.record;
       const rec = mine ? await d.kernel.call("GET", `/v1/writes/${a.repair.record}`) : undefined;
       // The Engineer's answer to the conflict wake is its first fleet head after it; later fleet heads are ordinary fixes.

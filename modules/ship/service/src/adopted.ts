@@ -248,7 +248,10 @@ export function adoptedPass(o: AdoptedOptions) {
         // A done task starts nothing new (its leftover PR waits for its close); a merge of it its task filed itself is left to run.
         if (work?.status === "done") return;
         const own = new Set([a.merge?.record, (a as Kept & { queue?: { record: string } }).queue?.record].filter(Boolean).map(String));
-        if ((work?.records ?? []).some((r: Json) => !own.has(String(r.id)) && ["github.merge", "github.enqueue"].includes(r.kind) && ["review", "owner", "approved", "claimed"].includes(r.state) && (r.args?.prs ?? [r.args ?? {}]).some((p: Json) => String(p.repo).toLowerCase() === repo.toLowerCase() && p.number === view.number))) return;
+        const live = (work?.records ?? []).filter((r: Json) => ["github.merge", "github.enqueue"].includes(r.kind) && ["review", "owner", "approved", "claimed"].includes(r.state) && (r.args?.prs ?? [r.args ?? {}]).some((p: Json) => String(p.repo).toLowerCase() === repo.toLowerCase() && p.number === view.number));
+        // Ship's own record the kernel filed again (a stale close) is still Ship's: its successor is no one else's merge.
+        if (live.some((r: Json) => !own.has(String(r.id)))) for (const id of [...own]) own.add((await current(o.kernel, id).catch(() => ({ id }))).id);
+        if (live.some((r: Json) => !own.has(String(r.id)))) return;
       } else if (a.task && !a.hold) {
         // A ship task cancelled outside a wake ends the adoption (a hold): never a close of the PR or a touch of its ref.
         const w = await o.kernel.call("GET", `/v1/work?task=${encodeURIComponent(a.task)}`).catch(() => undefined);
