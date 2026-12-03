@@ -493,6 +493,28 @@ test("a wake notice filed again with the same id posts once: its marker is read 
   assert.equal((await k.v1("POST", "/v1/wakes", { ...key, id: "not a key!" }, LANE)).status, 400);
 });
 
+test("two overlapping sends of one notice post once: the kernel serialises the read and the post, not just a sequential retry", async (t) => {
+  // The control plane offers no idempotency key on a comment, and its thread read is apart from its write: two sends that overlap
+  // (a producer's retry racing its first request) both read no marker and both post unless the kernel holds the second until the
+  // first lands. A slow post makes the overlap certain; without the per-key chain, both reads see an empty thread.
+  const wrote = [];
+  const { k } = await setup(t, { onControl: async (req, body) => {
+    const m = /^\/api\/issues\/([^/?]+)/.exec(req.url);
+    if (req.method === "GET" && /\/comments$/.test(req.url)) return { body: wrote.map((w) => ({ ...w })) };
+    if (req.method === "GET" && m) return { body: { id: m[1], identifier: m[1], status: "todo" } };
+    if (req.method === "POST" && /comments$/.test(req.url)) {
+      await new Promise((r) => setTimeout(r, 150));
+      wrote.push({ id: `c-${wrote.length + 1}`, body: JSON.parse(body).body });
+      return { body: { id: `c-${wrote.length}` } };
+    }
+    return undefined;
+  } });
+  const key = { task: "WOR-4", text: "**One batch summary:** 1 task", id: "batch-abc-7" };
+  const [a, b] = await Promise.all([k.v1("POST", "/v1/wakes", key, LANE), k.v1("POST", "/v1/wakes", key, LANE)]);
+  assert.equal(wrote.length, 1, "one comment for the one notice");
+  assert.deepEqual([a.json, b.json].filter((r) => r.duplicate).length, 1, "the send that waited finds the marker and is a duplicate");
+});
+
 test("a wake notice already posted on a task that has since closed is a duplicate, not a closed; a failed thread read is retried", async (t) => {
   let closed = false, readFails = false, writes = 0;
   const { k } = await setup(t, { onControl: async (req, body) => {
