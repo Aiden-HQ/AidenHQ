@@ -132,7 +132,7 @@ status, routine runs included), with three separate rules:
 
 ## Summaries (optional)
 
-Warehouse module setting `search_summaries` (`on` or `off`, default `off`: quiet start). On, each rebuild whose content changed asks
+Warehouse module setting `search_summaries` (`on` or `off`, default `off`). On, each rebuild whose content changed asks
 `~deepseek/deepseek-flash-latest` (ZDR, through the gateway, the source writers' key) for a 2–3 sentence summary and 5–8 tags,
 the task text fenced as data (reasoning off and room for the JSON: a cut-off answer, `finish_reason: length`, is a failed summary that comes back). They join the document, so both keyword and meaning search use them.
 

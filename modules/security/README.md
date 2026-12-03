@@ -21,8 +21,7 @@ service token in the vault (`app_auditor_cf_client_id`, `app_auditor_cf_client_s
 
 ## New installs
 
-In the default bundle. All four routines start paused under quiet start, so no scan or attack runs until you turn them
-on.
+In the default bundle. The scans run from day one; the Red Teamer's two passes wait for the first app (`needs: [apps]`).
 
 ## How it runs
 

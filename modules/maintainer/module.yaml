@@ -69,6 +69,8 @@ routines:
       or `inactive_issue_days` is set, the issues waiting on their reporter or gone quiet. One verdict per issue, each write its own tool call.
       Close this task with one verdict line per issue you considered.
     concurrency: skip_if_active
+    # Works the repos through GitHub: waits until GitHub is connected.
+    needs: [ github ]
     schedules:
       - { schedule: "30 7 * * *", timezone: "${settings.timezone}", label: "daily" }
   maintainer-improve:
@@ -78,6 +80,7 @@ routines:
       Today is {{date}}. Follow "Getting better" in your instructions: read your own recent runs and file at most one task proposing a change to
       this handbook or its checks (task_create; you edit nothing yourself). Then close this task with one line.
     concurrency: skip_if_active
+    needs: [ github ]
     schedules:
       - { schedule: "0 8 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
 # The Fleet page's connection: the owner's reads and proposed changes to maintainer_repos (service/src/config-tool.ts); Security Watch is granted the read.

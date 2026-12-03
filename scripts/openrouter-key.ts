@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// One OpenRouter key per person with a monthly spend limit, via OpenRouter's provisioning API; writes openrouter_key and openrouter_key_hash (for revoking) into AIDENHQ_SECRETS_DIR. The management key comes from the environment only and is never written.
-//   OPENROUTER_MANAGEMENT_KEY=... node scripts/openrouter-key.ts create <name> <limit USD>   (no-op when openrouter_key is set)
+// One OpenRouter key per person, with no limit of its own (AidenHQ's install spend limits apply), via OpenRouter's provisioning API; writes openrouter_key and openrouter_key_hash (for revoking) into AIDENHQ_SECRETS_DIR. The management key comes from the environment only and is never written.
+//   OPENROUTER_MANAGEMENT_KEY=... node scripts/openrouter-key.ts create <name>   (no-op when openrouter_key is set)
 //   OPENROUTER_MANAGEMENT_KEY=... node scripts/openrouter-key.ts revoke
 //   AIDENHQ_SECRETS_DIR=... node scripts/openrouter-key.ts check   (does OpenRouter accept the key on file?)
 // Privacy (ZDR) is an OpenRouter account setting: a new key follows its account.
@@ -23,8 +23,8 @@ async function call(fetchImpl: Fetch, managementKey: string, method: string, url
   return json;
 }
 
-export async function createKey({ fetch: fetchImpl = fetch, managementKey, name, limitUsd }: { fetch?: Fetch; managementKey: string; name: string; limitUsd: number }) {
-  const j = await call(fetchImpl, managementKey, "POST", API, { name, limit: limitUsd, limit_reset: "monthly" });
+export async function createKey({ fetch: fetchImpl = fetch, managementKey, name }: { fetch?: Fetch; managementKey: string; name: string }) {
+  const j = await call(fetchImpl, managementKey, "POST", API, { name });
   if (!j.key || !j.data?.hash) throw new Error("OpenRouter's answer had no key");
   return { key: j.key, hash: j.data.hash };
 }
@@ -48,7 +48,7 @@ export async function checkKey({ fetch: fetchImpl = fetch, key }: { fetch?: Fetc
 }
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
-  const [cmd, name, limit] = process.argv.slice(2);
+  const [cmd, name] = process.argv.slice(2);
   const dir = process.env.AIDENHQ_SECRETS_DIR;
   const managementKey = process.env.OPENROUTER_MANAGEMENT_KEY;
   const die = (m: string): never => { console.error(`openrouter-key: ${m}`); process.exit(1); };
@@ -59,12 +59,11 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     if (cmd === "create") {
       if (read("openrouter_key")) { console.log("OpenRouter key already set; nothing to do"); process.exit(0); }
       if (!managementKey) die("set OPENROUTER_MANAGEMENT_KEY (an OpenRouter management key)");
-      const usd = Number(limit);
-      if (!name || !(usd > 0)) die("usage: create <name> <limit USD>");
-      const { key, hash } = await createKey({ managementKey: managementKey!, name: name!, limitUsd: usd });
+      if (!name) die("usage: create <name>");
+      const { key, hash } = await createKey({ managementKey: managementKey!, name: name! });
       writeFileSync(file("openrouter_key"), key, { mode: 0o600 });
       writeFileSync(file("openrouter_key_hash"), hash, { mode: 0o600 });
-      console.log(`OpenRouter key ${name} created (limit $${usd} a month)`);
+      console.log(`OpenRouter key ${name} created`);
     } else if (cmd === "revoke") {
       const hash = read("openrouter_key_hash");
       if (!hash) die("no openrouter_key_hash on file");
@@ -78,7 +77,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
       if (r.status === "rejected") die(`OpenRouter rejected the key in ${file("openrouter_key")}: ${r.message}; fix it and re-run setup`);
       if (r.status === "unreachable") console.error(`openrouter-key: WARNING: could not verify the key (${r.message}); continuing`);
       else console.log(`OpenRouter key ok${r.label ? ` (${r.label})` : ""}${r.remaining != null ? `, $${r.remaining} left` : ", no spend limit"}`);
-    } else die("usage: create <name> <limit USD> | revoke | check");
+    } else die("usage: create <name> | revoke | check");
   } catch (e) {
     die((e as Error).message);
   }

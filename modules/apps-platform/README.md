@@ -27,4 +27,5 @@ AidenHQ account) or `header-jwt` (a front door's signed identity header).
 
 ## New installs
 
-In the default bundle. No apps exist yet. Nothing fires until an app exists. The `app-maintainer` heartbeat is off under quiet start.
+In the default bundle. No apps exist yet. Nothing fires until an app exists. Until then apps-mcp's `/healthz` says
+`state: "empty"`, so routines that need apps (`needs: [apps]`) wait.

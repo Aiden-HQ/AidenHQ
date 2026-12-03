@@ -42,6 +42,7 @@ routines:
       task, mark those with evidence of delivery as delivered for the owner to close, draft chases for overdue or quiet ones, then close
       this task with a count summary.
     concurrency: skip_if_active
+    needs: [ slack, google_workspace ]
     schedules:
       - { schedule: "0 9-19/2 * * 1-5", timezone: "${settings.timezone}", label: "work hours" }
 labels:

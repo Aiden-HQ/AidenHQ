@@ -33,7 +33,7 @@ is `kernel/src/updates.ts`.
   (the board's read-only mount).
 - **Release names** are the cut date, `2026.11.18`; a second cut that day is `2026.11.18.1`. They compare part by part as numbers.
 - **When it is filed.** The owner asked (Update now), or auto-updates are on, it is 02:00-05:00 in `settings.timezone` (`NIGHT`)
-  and this release never failed here. Maintenance, not agent work: quiet start does not hold it.
+  and this release never failed here.
 - **Preparing it.** The kernel commit is put on the product checkout's `origin/main`, where the planner reads the product move;
   one commit moving `product:` and `release.{name,sha}` is made on the instance repo's branch `release/<name>`, built on its main.
 - **Filing it.** The kernel files a task of its own for the platform engineer, quiet (the backlog: no agent works on it, and its

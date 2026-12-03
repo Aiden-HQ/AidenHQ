@@ -361,7 +361,7 @@ function OrderControl({ value, set, candidates, ready, owner, onSignIn }: { valu
             <button type="button" className="st-order-btn" aria-label={`Move ${transportName(id)} up`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
             <button type="button" className="st-order-btn" aria-label={`Move ${transportName(id)} down`} disabled={i === value.length - 1} onClick={() => move(i, 1)}>↓</button>
             <button type="button" className="st-order-btn" aria-label={`Remove ${transportName(id)}`} onClick={() => set(value.filter((x) => x !== id))}>×</button>
-            {owner && id !== "channel-push" && <Button variant="quiet" disabled={tests[id] === "Sending…"} onClick={() => void test(id)}>Send a test</Button>}
+            {owner && id !== "channel-push" && <span className="st-order-send"><Button variant="quiet" disabled={tests[id] === "Sending…"} onClick={() => void test(id)}>Send a test</Button></span>}
             {tests[id] && <span className="st-order-test" role="status">{tests[id]}</span>}
           </li>
         ))}
@@ -386,7 +386,7 @@ function NotificationsPage({ rows, all, conns, installed, owner, onSignIn }: { r
   const offered = installed.length ? installed : ([transports?.default] as unknown[]).flat().filter((x): x is string => typeof x === "string");
   const candidates = [...new Set([...offered, ...([transports?.value] as unknown[]).flat()].filter((x): x is string => typeof x === "string"))];
   const opts: Record<string, RowOpts> = {
-    notify_transports: { sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={(v as string[]) ?? []} set={set} candidates={candidates} ready={ready} owner={owner} onSignIn={onSignIn} /> },
+    notify_transports: { wide: true, sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={(v as string[]) ?? []} set={set} candidates={candidates} ready={ready} owner={owner} onSignIn={onSignIn} /> },
     notify_fyi: { sub: "News to read later. Decisions, results and alerts always reach you.", labels: { send: "Send", mute: "Mute" } },
     summon: { sub: "Let your own chats summon an agent." },
     agent_signature: { sub: "The line every message an agent sends ends with; {agent} is its name.", required: true },

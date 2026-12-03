@@ -37,7 +37,7 @@ export async function bootstrap({ secretsDir, instanceDir, instanceRemote, dataD
   await sync();
   // Seeded until its main exists (a start cut off mid-seed starts it again).
   if (spawnSync("git", ["--git-dir", instanceRemote, "rev-parse", "--verify", "--quiet", "main"]).status !== 0) {
-    // The chart's seed settings (owner, provider, quiet start, exposure…) and the default bundle without the host's modules.
+    // The chart's seed settings (owner, provider, exposure…) and the default bundle without the host's modules.
     const settings = JSON.parse(env.AIDENHQ_BOOTSTRAP_SETTINGS || "{}") as Record<string, unknown>;
     const bundle = (JSON.parse(readFileSync(join(repoRoot, "modules/marketplace.json"), "utf8")).bundle as string[]).filter((m) => !HOST_ONLY.includes(m));
     const git = (...a: string[]) => execFileSync("git", a, { stdio: ["ignore", "ignore", "inherit"] });
@@ -46,7 +46,7 @@ export async function bootstrap({ secretsDir, instanceDir, instanceRemote, dataD
     rmSync(instanceDir, { recursive: true, force: true });
     git("clone", "--quiet", instanceRemote, instanceDir);
     // ops/setup.sh's defaults where the chart gives none; anything else the bundle requires is the chart's to set.
-    const seeded = { channels: ["web"], quiet_start: "on", autonomy: "full", owner_name: "Owner", timezone: "UTC", product_repo: "Aiden-HQ/AidenHQ", ...settings };
+    const seeded = { channels: ["web"], autonomy: "full", owner_name: "Owner", timezone: "UTC", product_repo: "Aiden-HQ/AidenHQ", ...settings };
     writeFileSync(join(instanceDir, "instance.yaml"), `# A hosted AidenHQ. Changed through the Engineer and your approval; see docs/USAGE.md.\n${YAML.stringify({ product: env.AIDENHQ_PRODUCT_SHA, modules: bundle, settings: seeded }, { lineWidth: 0 })}`);
     writeFileSync(join(instanceDir, "apps.yaml"), "apps: []\n");
     mkdirSync(join(instanceDir, "agents"), { recursive: true });

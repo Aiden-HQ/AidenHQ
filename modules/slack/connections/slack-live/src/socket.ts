@@ -16,6 +16,8 @@ interface Deps {
   /** A pairing DM (pair.ts): true when it was one. `ack` acknowledges once the decision is durable, so posting the reply never holds the ack past Slack's 3 s deadline. */
   pair?: (body: unknown, ack: () => Promise<void>) => Promise<boolean>;
   bind?: { command: (body: any) => Promise<string> };
+  /** A button press on one of our messages (buttons.ts pressHandler), run after the ack: Slack allows 3 s. */
+  press?: (body: unknown) => Promise<void>;
   route?: () => Route;
   /** Looks up who an owner's own DM is with (it throws when it can't, so the event is redelivered, never classified without it). */
   learnDm?: (channel: string) => Promise<void>;
@@ -79,7 +81,7 @@ export function listen({ appToken, onEvent, onState, log }: { appToken: string; 
 
 // The per-envelope body, shared by Socket Mode and the HTTP receiver (events-http.ts).
 // Persist BEFORE ack: if the insert throws we don't ack, so Slack redelivers; a duplicate event_id is a no-op. Events during a disconnect are lost (the scout scan covers it).
-export function handleEnvelope({ store, chat, pair, bind, route, learnDm, tee, forward, onIngress, log }: Omit<Deps, "appToken" | "onState">): (msg: { type: string; body: unknown; ack: () => Promise<void> }) => Promise<void> {
+export function handleEnvelope({ store, chat, pair, bind, press, route, learnDm, tee, forward, onIngress, log }: Omit<Deps, "appToken" | "onState">): (msg: { type: string; body: unknown; ack: () => Promise<void> }) => Promise<void> {
   const ownerDm = once(store);
   return async (msg) => {
     const ingress = ingressLine(msg.type, msg.body);
@@ -97,7 +99,11 @@ export function handleEnvelope({ store, chat, pair, bind, route, learnDm, tee, f
       await fetch(b.response_url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ response_type: "ephemeral", text }) }).catch((err: unknown) => log.warn({ err: String(err) }, "slash response failed"));
       return;
     }
-    if (msg.type === "interactive") return void (await msg.ack().catch(() => undefined));
+    if (msg.type === "interactive") {
+      await msg.ack().catch(() => undefined);
+      await press?.(msg.body).catch((err: unknown) => log.warn({ err: String(err) }, "button press failed"));
+      return;
+    }
     try {
       if (msg.type === "events_api" && pair && (await pair(msg.body, () => msg.ack()))) return;
       const ev = (msg.body as { event?: Record<string, string> } | null)?.event;

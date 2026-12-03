@@ -61,7 +61,7 @@ Needs `slack` and `google` connected, and `owner_email` set. The Slack user id i
 
 ## New installs
 
-In the default bundle. Under quiet start the judgment routine starts paused, so no agent runs and nothing is spent until
-you turn it on; the service still settles items in code (labels and pinned messages still become tasks, noise is still set
-aside) and queues the rest, which waits for the routine (the digest stays off while it is paused). Setting up a teammate
-that needs Intake (onboarding or hiring) turns the routine on and runs the look-back once.
+In the default bundle. The judgment routine runs as batches arrive, so nothing runs until a source is connected and sends
+items. The service settles items in code (labels and pinned messages become tasks, noise is set aside) and queues the rest
+for the routine. The `primer-digest` routine waits for Primer (`needs`). Setting up a teammate that needs Intake (onboarding
+or hiring) runs the look-back once.

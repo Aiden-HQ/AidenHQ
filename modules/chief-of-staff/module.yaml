@@ -40,7 +40,7 @@ agents:
       # manage_crm_objects is a kernel record the AI reviewer decides first, and the owner when it touches more than 5 records.
       hubspot?: [ get_user_details, get_organization_details, discover_hubspot_schema, search_crm_objects, get_crm_objects, query_crm_data, search_properties, get_properties, search_owners, tool_guidance, manage_crm_objects ]
       # Telegram: reads, drafts, and reviewed sends and replies only when the owner asks.
-      telegram_account?: [ telegram_list_chats, telegram_read_chat, telegram_search, telegram_get_message, telegram_chat_info, telegram_owner, telegram_save_draft, telegram_send, telegram_reply ]
+      telegram_account?: [ telegram_list_chats, telegram_read_chat, telegram_search, telegram_get_message, telegram_chat_info, telegram_owner, telegram_save_draft, telegram_send, telegram_reply, telegram_delete_incoming, telegram_block_user ]
       owner_channel: [ notify, notify_recent ]
       # Product bugs as issues on the product repo (deduped by fingerprint): report one and read its state. No repo input.
       github?: [ github_product_issue, github_product_issue_status, github_issue_link ]
@@ -102,9 +102,13 @@ routines:
     description: |
       Today is {{date}}. Prepare today's daily brief following your instructions: gather open tasks and
       today's calendar, create or update today's "Daily Brief" task, close yesterday's,
-      then close this task with a one-line summary.
+      then close this task with a one-line summary. When there is no earlier Daily Brief (the first one, run as
+      onboarding finishes), add what already runs and what each unconnected connection would add (`fleet_catalog`), and
+      that the owner turns any routine off with Pause on its module page or by asking you.
     concurrency: skip_if_active
-    # Also once, the first time Google connects, so a new owner's first brief doesn't wait for the next weekday morning.
+    # Also once when the owner finishes onboarding (what runs, and what each unconnected connection would add), and again the
+    # first time Google connects, so a new owner's first briefs don't wait for the next weekday morning.
+    after_setup: true
     after_connect: google_workspace
     schedules:
       - { schedule: "30 8 * * 1-5", timezone: "${settings.timezone}", label: "weekday morning" }

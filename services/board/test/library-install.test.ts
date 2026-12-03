@@ -1,5 +1,5 @@
 // The Library's install (library.ts): two clicks, or a retry after a timeout, file one change; once its apply lands the
-// installed module's routines are resumed exactly once (quiet start and a third-party tier create them paused), and the install
+// installed module's routines are resumed exactly once (a third-party tier creates them paused), and the install
 // reads active only when Paperclip has them active.
 import { describe, expect, it } from "bun:test";
 import { createLibrary } from "../src/library-install.js";

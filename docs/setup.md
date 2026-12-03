@@ -135,8 +135,8 @@ One run sets up the whole machine. It is idempotent: if it stops partway, fix th
    `~/aidenhq-instance.git` on the same VM (no GitHub needed). It contains `instance.yaml` (pinned to the product
    commit you checked out, your name, email, timezone and modules), an empty `apps.yaml` and `agents/`. There is no
    separate template: setup writes these files itself;
-5. makes your OpenRouter key: with `OPENROUTER_MANAGEMENT_KEY`, a new key named `aidenhq-<you>` with a monthly limit
-   of `OPENROUTER_LIMIT_USD` (default 100); with `OPENROUTER_KEY`, that key as given;
+5. makes your OpenRouter key: with `OPENROUTER_MANAGEMENT_KEY`, a new key named `aidenhq-<you>` with no
+   limit of its own (the install's spend limits apply); with `OPENROUTER_KEY`, that key as given;
 6. stores the Google OAuth client, the apps node's Tailscale key and a generated Paperclip password;
 7. turns the secrets folder into the encrypted **vault** (`ops/vault/init.sh`);
 8. runs `ops/apply-config.sh`: compiles the modules, starts the stack, creates your Paperclip account and company,
@@ -155,7 +155,6 @@ OWNER_EMAIL=alex@example.com
 TIMEZONE=UTC
 # Or OPENROUTER_KEY=sk-or-v1-... (a key you made yourself) instead of the management key.
 OPENROUTER_MANAGEMENT_KEY=sk-or-v1-...
-OPENROUTER_LIMIT_USD=100
 GOOGLE_CLIENT_ID=....apps.googleusercontent.com
 GOOGLE_CLIENT_SECRET=...
 TS_AUTHKEY=tskey-auth-...
@@ -195,7 +194,7 @@ shell doesn't have it yet (setup restarts your systemd user manager itself, so t
 | Vault | `systemctl is-active aidenhq-vault; mountpoint ~/.config/aidenhq` | `active`, then `... is a mountpoint` |
 | Vault key type | the setup output line `vault ready: N files encrypted; key: ...` | `key: tpm2` (`key: host` means no TPM: see step 1) |
 | Instance repo | `git -C ~/aidenhq-instance log --oneline -1 && grep '^product:' ~/aidenhq-instance/instance.yaml` | `instance for <name>`, and a 40-character sha |
-| OpenRouter key | the setup output line `OpenRouter key ok (...)` (setup stops before the apply if OpenRouter rejects the key); re-check with `AIDENHQ_SECRETS_DIR=~/.config/aidenhq node ~/aidenhq/scripts/openrouter-key.ts check` | `OpenRouter key ok`, with your remaining limit |
+| OpenRouter key | the setup output line `OpenRouter key ok (...)` (setup stops before the apply if OpenRouter rejects the key); re-check with `AIDENHQ_SECRETS_DIR=~/.config/aidenhq node ~/aidenhq/scripts/openrouter-key.ts check` | `OpenRouter key ok` |
 | Paperclip | `curl -s http://127.0.0.1:3100/api/health` | contains `"status":"ok"` and `"bootstrapStatus":"ready"` |
 | Board | `curl -s http://127.0.0.1:3121/healthz` | `ok` |
 | Sign-in (the kernel) | `curl -s http://127.0.0.1:3120/healthz` | `ok` |
@@ -455,8 +454,7 @@ services to restart, and a pull hides the difference.
 ([design](design/release-updates.md)): every hour it looks for a newer release on the distro repo, verifies it (pinned
 shas on each repository's main, the release workflow's tested stamp, image digests, never older than what runs), and
 installs it between 02:00 and 05:00 in your timezone through the normal apply. If the health check after it fails, the
-server goes back to the release before and you're told why; that release isn't tried again on its own. This is
-maintenance, so quiet start doesn't hold it.
+server goes back to the release before and you're told why; that release isn't tried again on its own.
 
 - **See what's out:** the board's Settings > Updates shows the release you run, the newer one with what changed, and the
   last update. You also get a message when one is available, installed or failed. Aiden can tell you too.

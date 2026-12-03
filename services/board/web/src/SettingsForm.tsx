@@ -12,6 +12,8 @@ import { Button, Checks, Disclosure, FieldRow, Input, Segmented, Select } from "
 
 /** How one row differs from its declaration: its words, its control, a unit. */
 export interface RowOpts {
+  /** The control takes the row's full width under its words (a list). */
+  wide?: boolean;
   /** Replaces the first sentence of the setting's comment. */
   sub?: ReactNode;
   /** Words for a choice's stored values ("tier0" is "Tier 0"). */
@@ -267,7 +269,7 @@ export function SettingsCard({ rows, advanced = [], all, opts = {}, agents = [],
         </div>
       );
     return (
-      <div key={s.key} className={`st-set-wrap${edited ? " edited" : ""}${isEntryList(s) ? " st-set-list" : ""}`} title={s.doc}>
+      <div key={s.key} className={`st-set-wrap${edited ? " edited" : ""}${isEntryList(s) || o.wide ? " st-set-list" : ""}`} title={s.doc}>
         <FieldRow title={settingTitle(s)} help={<>{o.sub ?? firstSentence(s.doc)}{note && <span className={`st-set-note${problems.has(s.key) ? " bad" : ""}`}>{note}</span>}</>}>
           <Control s={s} o={o} value={isEntryList(s) ? entryDraft(s) : valueOf(s)} set={(v) => set(s, v)} disabled={locked} invalid={problems.has(s.key)} agents={agents} />
         </FieldRow>

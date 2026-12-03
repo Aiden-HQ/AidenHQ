@@ -30,13 +30,18 @@ channels; `all` treats muted like unmuted), `telegram_exclude_chats` (chat ids n
 ## What agents get
 
 - `telegram_account` read: `telegram_list_chats`, `telegram_read_chat`, `telegram_search`, `telegram_get_message`,
-  `telegram_chat_info`, `telegram_owner` (your id, usernames and name). Message text is fenced data.
+  `telegram_chat_info`, `telegram_owner` (your id, usernames and name). `telegram_chat_info` on a private chat gives the
+  other party's id, name, handles and bio; with `profile_photo: true` it also downloads their current profile photos and
+  returns one usable size of each with its path, plus the images beside the JSON (opt-in, so an ordinary call downloads nothing). Message text,
+  bios and photos are untrusted data.
 - Write: `telegram_save_draft`.
-- Destructive (named grants only; each a record the AI reviewer decides first, filed as its own kind: `telegram.send`, `.reply`, `.react`, `.forward`, `.edit`, `.delete`, so a grant names exactly the actions it allows): `telegram_send`,
-  `telegram_reply`, `telegram_react`, `telegram_forward`, `telegram_edit_own`, `telegram_delete_own`. An agent's
-  `telegram_forward` is refused (plan and execution): a native forward carries no room for the agent's signature, and an
-  agent's sends from your account are always signed.
-- Intake's inbox agent reads, and the chief of staff reads, drafts, sends and replies when you ask.
+- Destructive (named grants only; each a record the AI reviewer decides first, filed as its own kind: `telegram.send`, `.reply`, `.react`, `.forward`, `.edit`, `.delete`, `.delete_incoming`, `.block`, so a grant names exactly the actions it allows): `telegram_send`,
+  `telegram_reply`, `telegram_react`, `telegram_forward`, `telegram_edit_own`, `telegram_delete_own`,
+  `telegram_delete_incoming` (deletes someone else's message for everyone; refuses your own message, for which
+  `telegram_delete_own` is the tool) and `telegram_block_user` (blocks a private chat's other party; a group or channel is
+  refused). An agent's `telegram_forward` is refused (plan and execution): a native forward carries no room for the
+  agent's signature, and an agent's sends from your account are always signed.
+- Intake's inbox agent reads, and the chief of staff reads, drafts, sends, replies, deletes an incoming message and blocks a sender when you ask.
 - Warehouse views: `src_telegram.messages`, `chats`, `changes` (edits and deletes), `users`.
 
 ## Summoning agents
@@ -51,6 +56,5 @@ even when muted, so follow-ups to an open task arrive. Message ids on the contra
 ## New installs
 
 In the default bundle, idle until you connect. Until then Settings, Connections shows Telegram as not connected with a
-Connect button that asks for the app's api_id and api_hash first; nothing is read, stored or triaged. Under quiet start
-the Telegram triage routine stays off until you turn schedules on. Your Telegram data stays in your instance's warehouse
+Connect button that asks for the app's api_id and api_hash first; nothing is read, stored or triaged. Your Telegram data stays in your instance's warehouse
 and TDLib's encrypted database on the server.

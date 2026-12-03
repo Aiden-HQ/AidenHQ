@@ -16,5 +16,5 @@ Needs `intake` (which needs `slack` and `google`).
 
 ## New installs
 
-Not in the default bundle. Its schedule starts paused under quiet start. Messages it sends go through the usual approval
+Not in the default bundle. Its schedule waits until Slack and Google are connected (`needs`). Messages it sends go through the usual approval
 tiers.

@@ -22,6 +22,7 @@ import { restartOnNewToken, savedBotToken } from "./bot-token.js";
 import { createPairing, handlePairingDm } from "./pair.js";
 import { openStore } from "./store.js";
 import { postMessage, transportSend, type SlackConfig } from "./send.js";
+import { pressHandler } from "./buttons.js";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { serveExecutor } from "@aidenhq/sdk/executor";
 import { drainLoop, flushEvents, kernelEvents } from "@aidenhq/sdk/event-send";
@@ -392,6 +393,21 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void Pro
 
 // The owner's own messages in their command channel: chat with Aiden, posted by the kernel as the owner, stamped [slack].
 const chat = { owner: pairing.owner, deliver: async (text: string) => void (await kernel("/v1/channel/owner-message", { sender: "owner", text }, channelToken)) };
+const answerCall = (path: string, task: string, since: string, delivery: string) => fetch(`${kernelUrl}${path}`, { method: "POST", headers: { authorization: `Bearer ${channelToken}`, "content-type": "application/json" }, body: JSON.stringify({ task, wait_since: since, delivery }), signal: AbortSignal.timeout(30_000) });
+// A press on a one-tap answer: Telegram's semantics (the claim, the owner's own message), by the owner's own user only.
+const press = pressHandler({
+  owner: () => pairing.owner()?.user,
+  store,
+  claim: async (task, since, delivery) => {
+    const r = await answerCall("/v1/answers/claim", task, since, delivery);
+    if (r.status === 200) return "ok";
+    if (r.status === 409) return ((await r.json().catch(() => ({}))) as { error?: unknown }).error === "taken" ? "taken" : "stale";
+    throw new Error(`POST /v1/answers/claim -> ${r.status}`);
+  },
+  release: async (task, since, delivery) => void (await answerCall("/v1/answers/release", task, since, delivery)),
+  deliver: async (m) => void (await kernel("/v1/channel/owner-message", { sender: "owner", ...m }, channelToken)),
+  respond: async (url, body) => { const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) }); if (!r.ok) throw new Error(`response_url -> ${r.status}`); },
+});
 const pair = (body: unknown, ack?: () => Promise<void>) =>
   handlePairingDm(pairing, body, (channel, text) => postMessage(cfg, { channel, text }), (o) => void (cfg.ownerId = o.user), { botToken: cfg.botToken, onRejected: () => { if (pairWatch) pairWatch.rejected++; }, ...(ack ? { ack } : {}) });
 
@@ -489,7 +505,7 @@ const verify = async () => { for (const e of retry.unverified()) { try { retry.k
 const outbox = kernelLog && drainLoop(async () => (await verify(), flushEvents({ load: retry.pending, save: (rest) => { const left = new Set(rest.map((e) => e.id)); for (const e of retry.pending()) if (!left.has(e.id)) retry.done(e.id); } }, kernelLog.post, (r) => log.warn({ id: r.id, why: r.why.slice(0, 200) }, "the kernel's log refused an event; dropped"))), { log: (m, f) => log.warn(f ?? {}, m) });
 
 /** What one Slack envelope needs, the same for Socket Mode and the HTTP receiver. */
-const envelopeDeps = () => ({ store, onIngress: (l: Record<string, string>) => { if (pairWatch) (pairWatch.events++, l.type === "message" && l.channel_type === "im" && pairWatch.dms++); }, chat, pair, route, learnDm, ...(binding ? { bind: binding } : {}), ...(tee ? { tee } : {}), ...(channelToken ? { forward } : {}), log });
+const envelopeDeps = () => ({ store, onIngress: (l: Record<string, string>) => { if (pairWatch) (pairWatch.events++, l.type === "message" && l.channel_type === "im" && pairWatch.dms++); }, chat, pair, press, route, learnDm, ...(binding ? { bind: binding } : {}), ...(tee ? { tee } : {}), ...(channelToken ? { forward } : {}), log });
 // Hosted: the payload must be this app's (api_app_id) and from a workspace this instance knows (the bot's, or one the owner connected).
 let ownApp: Promise<string> | undefined;
 const appId = () => (ownApp ??= slackCall("auth.test", cfg.botToken).then((a) => slackCall("bots.info", cfg.botToken, { bot: String(a.bot_id ?? "") })).then((r) => String((r.bot as { app_id?: string } | undefined)?.app_id ?? "") || Promise.reject(new Error("Slack didn't name the bot's app"))).catch((e: unknown) => { ownApp = undefined; throw e; }));

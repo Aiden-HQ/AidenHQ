@@ -34,7 +34,7 @@ The detectors run every 10 minutes.
 
 ## New installs
 
-In the default bundle. Its nine routines start paused under quiet start: the owner-task recheck (every 6 hours), the Fleet
+In the default bundle. Its nine routines run from day one: the owner-task recheck (every 6 hours), the Fleet
 Ops digest (evening) and weekly review (Monday), Agent Coach review (every 6 hours), digest (Monday) and prune (Sunday),
 the Librarian daily pass and weekly lint, and the daily routing review. On an install made before the recheck had a
 schedule, its routine was already active, so the schedule starts at once. Without the github module a task's PRs read as

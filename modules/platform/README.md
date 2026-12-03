@@ -16,4 +16,4 @@ No tools. The prompts go to agents that hold `task_create`, and the Fleet Stewar
 
 ## New installs
 
-In the default bundle. The `fork-switchback` routine (daily, 06:30 in your timezone) starts paused under quiet start.
+In the default bundle. The `fork-switchback` routine runs daily, 06:30 in your timezone.

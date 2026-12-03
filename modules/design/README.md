@@ -43,6 +43,5 @@ apps (`aidenhq_app: true`) are always read-only and sign in through the test-use
 
 ## New installs
 
-In the default bundle. Both agents' heartbeats are off under quiet start, so they act only when a task or a UI change
-asks. The design service starts empty and stores nothing until a review runs. `ui_testing.apps` is empty and no login is
+In the default bundle. The design service starts empty and stores nothing until a review runs. `ui_testing.apps` is empty and no login is
 set, so no pass runs until the owner adds an app.

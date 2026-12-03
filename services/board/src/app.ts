@@ -2740,8 +2740,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           ongoing,
           // Its routines: on or off as Paperclip runs them (setup creates one with its status; pause and resume are the live
           // controls after that), else as compiled, and whose. The live row is setup's for that key (grants.json routine_keys),
-          // never a title match: an owner's recurring task may share a title.
-          routines: module.browse ? [] : module.routines.flatMap((key) => { const r = compiled?.routines?.[key]; const id = Object.entries(routineKeys()).find(([, k]) => k === key)?.[0]; const live = id ? routines.find((x) => x.id === id && x.status !== "archived") : undefined; return r ? [{ key, title: r.title ?? key, agent: r.agent ?? "", ...(live ? { id: live.id } : {}), on: (live?.status ?? r.status) !== "paused", scheduled: Boolean(r.schedules?.length) }] : []; }),
+          // never a title match: an owner's recurring task may share a title. `waits`: the connections it needs while the kernel
+          // holds its schedules off (kernel/src/routine-needs.ts).
+          routines: module.browse ? [] : module.routines.flatMap((key) => { const r = compiled?.routines?.[key]; const id = Object.entries(routineKeys()).find(([, k]) => k === key)?.[0]; const live = id ? routines.find((x) => x.id === id && x.status !== "archived") : undefined; return r ? [{ key, title: r.title ?? key, agent: r.agent ?? "", ...(live ? { id: live.id } : {}), on: (live?.status ?? r.status) !== "paused", scheduled: Boolean(r.schedules?.length), ...(r.needs?.length && live && !(live.triggers ?? []).some((t) => t.kind === "schedule" && t.enabled) ? { waits: r.needs } : {}) }] : []; }),
           authority: moduleAuthority(text, module),
           neededBy: module.neededBy,
           requires: module.requires,
