@@ -106,7 +106,8 @@ test("chat_info returns the other party's bio and, only when asked, profile phot
   const fake = new FakeTd()
     .on("getChat", priv)
     .on("getUser", { id: 7, first_name: "Ravi", last_name: "K", usernames: { active_usernames: ["ravi"] }, type: { _: "userTypeRegular" }, profile_photo: { _: "profilePhoto", id: "p1", big: { _: "file", id: 900, size: 10, expected_size: 10 }, small: { _: "file", id: 901, size: 4, expected_size: 4 } } })
-    .on("getUserFullInfo", { bio: { _: "formattedText", text: "short take on life", entities: [] } })
+    // a personal photo (set by the owner for this contact) outranks user.profile_photo: only it is marked visible
+    .on("getUserFullInfo", { bio: { _: "formattedText", text: "short take on life", entities: [] }, personal_photo: { _: "chatPhoto", id: "p2", added_date: 2, sizes: [{ _: "photoSize", type: "x", width: 800, height: 800, photo: { _: "file", id: 910, size: 12, expected_size: 12 } }] } })
     .on("getScopeNotificationSettings", { mute_for: 0 })
     // history is empty: the visible photo is the one that matters, and getUserProfilePhotos omits personal/public photos
     .on("getUserProfilePhotos", { total_count: 0, photos: [] })
@@ -127,12 +128,14 @@ test("chat_info returns the other party's bio and, only when asked, profile phot
   const withphoto = await call({ chat_id: "5", profile_photo: true });
   const j = JSON.parse(withphoto.content[0]!.text!);
   // the visible big photo comes first and its path is returned; the same bytes travel as an image, never in the JSON
-  expect(j.profile_photos[0]).toEqual({ size: "y", width: 640, height: 640, file: photoPath, visible: true });
+  const shown = j.profile_photos.filter((p: { visible?: boolean }) => p.visible);
+  expect(shown).toEqual([{ size: "x", width: 800, height: 800, file: photoPath, visible: true }]);
+  expect(j.profile_photos.every((p: { size: string; visible?: boolean }) => p.size !== "x" || p.visible)).toBe(true);
   expect(j.photo_error).toBeUndefined();
   expect(withphoto.content[0]!.text).not.toMatch(/base64|jpeg-bytes/);
   const image = withphoto.content.find((c) => c.type === "image");
   expect(image).toMatchObject({ mimeType: "image/jpeg", data: Buffer.from("jpeg-bytes").toString("base64") });
-  expect(fake.calls.find((c) => c._ === "downloadFile")).toMatchObject({ file_id: 900 });
+  expect(fake.calls.find((c) => c._ === "downloadFile")).toMatchObject({ file_id: 910 });
   expect(fake.calls.filter((c) => READ_STATE_METHODS.has(c._))).toEqual([]);
 });
 

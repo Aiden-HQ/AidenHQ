@@ -254,10 +254,10 @@ The rules:
   so its plan resolves the private chat's `user_id` (a group or channel is refused) and puts the other party's name in the
   card. Blocking uses the pinned TDLib's `setMessageSenderBlockList` with `blockListMain`; 0.1008070.0 has no `blockUser`.
 - `telegram_chat_info`'s photo read is opt-in (`profile_photo: true`, default false, so an ordinary call downloads nothing):
-  it downloads the photo the owner can see (`user.profile_photo`, else `userFullInfo`'s `photo`/`public_photo`/`personal_photo`)
-  and up to two `getUserProfilePhotos` history entries, and returns each as `{ size, width, height, file }` (`file` is the
-  service's path, beside the photo in the MCP result's image content — an agent's computer can't open that folder, so the
-  bytes travel as MCP images, as `apps-mcp`'s screenshot does, never in the JSON). A failed fetch returns
+  it downloads the photo the owner sees by TDLib's precedence (`userFullInfo`'s `personal_photo`, then `photo`, then
+  `public_photo`, else `user.profile_photo`) and up to two `getUserProfilePhotos` history entries, and returns each as
+  `{ size, width, height, file }`. `file` is the service's path, and since an agent's computer can't open that folder the
+  bytes travel beside the JSON as MCP image content (as `apps-mcp`'s screenshot does), never in the JSON. A failed fetch returns
   `profile_photos: []` with a short `photo_error` instead of failing the call. It is not a read-state method.
 - **The executor:**
   - persists the write id, the rate-limit state and TDLib's send outcome;

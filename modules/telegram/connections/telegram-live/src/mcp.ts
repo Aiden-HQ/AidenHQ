@@ -48,18 +48,30 @@ async function chatMuted(td: TdClient, c: Chat, scopes: Map<Scope, number>): Pro
   return isMuted(c.notification_settings ?? { use_default_mute_for: false, mute_for: 0 }, scopes.get(s)!);
 }
 
+/**
+ * The photo the owner sees, by TDLib's precedence (userFullInfo: personal_photo, then photo, then public_photo; each is
+ * the user's own when the other is null), then up to two getUserProfilePhotos history entries. `user.profile_photo` is
+ * the same photo when the full info has none. getUserProfilePhotos omits personal and public photos, so it only adds history.
+ */
+const visiblePhoto = (u: any, full: any): any[] => {
+  const chosen = full ? [full.personal_photo, full.photo, full.public_photo].find(Boolean) : undefined;
+  return [chosen ?? u?.profile_photo].filter(Boolean);
+};
+
 /** The other party's current profile photos: the service's file paths and the images themselves, bounded, for the MCP result. A failed fetch never fails the chat info. */
 async function profilePhotos(td: TdClient, userId: number, visible: any[], src: string): Promise<{ photos: { size: string; width: number; height: number; file: string; visible?: true }[]; images: { data: string; mimeType: string }[]; error?: string }> {
   const photos: { size: string; width: number; height: number; file: string; visible?: true }[] = [];
   const images: { data: string; mimeType: string }[] = [];
   let bytes = 0;
   try {
-    // The photo the owner can actually see (user.profile_photo, or userFullInfo's photo/public_photo/personal_photo) comes
-    // first: getUserProfilePhotos omits personal and public photos, so it only adds history behind it.
-    const now = visible.flatMap((p: any) => (p?.sizes ?? []).length ? (p.sizes as any[]) : [
-      { photo: p?.big, type: "y", width: 640, height: 640 },
-      { photo: p?.small, type: "m", width: 160, height: 160 },
-    ]).filter((s: any) => s?.photo);
+    const now = visible.flatMap((p: any) =>
+      (p?.sizes ?? []).length
+        ? (p.sizes as any[])
+        : [
+            { photo: p?.big, type: "y", width: 640, height: 640 },
+            { photo: p?.small, type: "m", width: 160, height: 160 },
+          ],
+    ).filter((s: any) => s?.photo);
     const history = await td.invoke<any>({ _: "getUserProfilePhotos", user_id: userId, offset: 0, limit: 2 }).catch(() => undefined);
     const older = ((history?.photos ?? []) as any[]).flatMap((p) => p?.sizes ?? []);
     for (const [i, s] of [...now.map((x) => ({ ...x, visible: true })), ...older].slice(0, 8).entries()) {
@@ -221,7 +233,7 @@ export function buildServer(d: { td: TdClient | undefined; store: Store; me: () 
           const bio = await td.invoke<any>({ _: "getUserFullInfo", user_id: t.user_id }).catch(() => undefined);
           extra = { user_id: u.id, name: fence(`${u.first_name ?? ""} ${u.last_name ?? ""}`.trim(), src), usernames: u.usernames?.active_usernames ?? [], is_bot: u.type?._ === "userTypeBot", bio: fence(bio?.bio?.text ?? "", src) };
           if (a.profile_photo) {
-            const p = await profilePhotos(td, t.user_id, [u.profile_photo, bio?.photo, bio?.public_photo, bio?.personal_photo], src);
+            const p = await profilePhotos(td, t.user_id, visiblePhoto(u, bio), src);
             images = p.images;
             extra = { ...extra, profile_photos: p.photos, ...(p.error ? { photo_error: p.error } : {}) };
           }

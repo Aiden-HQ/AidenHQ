@@ -2,6 +2,7 @@
 // execute runs it as the owner's account with a persisted idempotency guard (writes table, keyed by record id) and a persisted rate cap (send_log). An ambiguous outcome (restart mid-send, no TDLib answer in 60 s) is never retried blind: "outcome unknown".
 import type { ExecuteRequest, Executor } from "@aidenhq/sdk/executor";
 import { fence } from "@aidenhq/sdk/fence";
+import { ownerAuthored } from "./filter.js";
 import { renderTelegram } from "./format.js";
 import type { Store } from "./store.js";
 import { TdError, type TdClient } from "./td.js";
@@ -28,6 +29,8 @@ const ID = /^-?[0-9]{1,20}$/;
 const UNKNOWN = "Outcome unknown: AidenHQ restarted while sending. Check the chat in Telegram before asking again.";
 const UNKNOWN_TIMEOUT = "Outcome unknown: Telegram didn't confirm the message in time. Check the chat in Telegram before asking again.";
 
+// Saved Messages reports the owner's own messages as incoming; the sender id names them (filter.ts ownerAuthored).
+const isOwner = (m: any, me: { user_id: number; usernames: string[]; name: string } | undefined): boolean => !!me && ownerAuthored(m, me);
 const bodyOf = (m: any): string => m?.content?.text?.text || m?.content?.caption?.text || `[${String(m?.content?._ ?? "message").replace(/^message/, "").toLowerCase()}]`;
 
 export const KIND_ACTION: Record<string, SendArgs["action"]> = { "telegram.send": "send", "telegram.reply": "reply", "telegram.react": "react", "telegram.forward": "forward", "telegram.edit": "edit", "telegram.delete": "delete", "telegram.delete_incoming": "delete_incoming", "telegram.block": "block" };
@@ -83,6 +86,7 @@ const content = (rendered: ReturnType<typeof renderTelegram>) => ({ _: "inputMes
 export function sender(d: {
   td: () => TdClient | undefined;
   store: Store;
+  me?: () => { user_id: number; usernames: string[]; name: string } | undefined;
   onAgentSend: (chatId: number, tempId: number, writeId: string) => void;
   excluded?: { has(chatId: number): boolean };
   now?: () => number;
@@ -128,7 +132,8 @@ export function sender(d: {
         details = `Forwards from ${fence(String(from.title ?? a.from_chat_id).slice(0, 200), `telegram:${a.from_chat_id}`)}: ${fence(bodyOf(m), `telegram:${a.from_chat_id}`)}`;
       } else if (a.action === "delete_incoming") {
         const m = await td.invoke<any>({ _: "getMessage", chat_id: Number(a.chat_id), message_id: Number(a.message_id) });
-        if (m.is_outgoing) throw new Error("that is your own message: use telegram_delete_own");
+        // `is_outgoing` alone misses Saved Messages, whose own messages TDLib reports as incoming: the sender id names the owner.
+        if (m.is_outgoing || isOwner(m, d.me?.())) throw new Error("that is your own message: use telegram_delete_own");
         details = `Deletes for everyone: ${fence(bodyOf(m), `telegram:${a.chat_id}`)}`;
       } else if (a.action === "block") {
         // Blocking is per user, so only a private chat names one.
