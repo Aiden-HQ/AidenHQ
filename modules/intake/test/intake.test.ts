@@ -30,6 +30,8 @@ test("rules settle in order: owner, signals, module, builtin, judgment", () => {
   assert.deepEqual([label.action, label.target, label.source], ["route", "owner", "gmail:label:t9"]);
   assert.equal(settle(mail({ data: { automated: "list" } }), ctx(s)).action, "drop");
   assert.equal(settle(mail({ kind: "calendar_reply" }), ctx(s)).action, "leave");
+  s.putRule({ origin: "module", match: { connection: "google_workspace", kind: ["drive_file"] }, action: "leave", source: "module:google:0" }, T0);
+  assert.equal(settle(mail({ kind: "drive_file" }), ctx(s)).action, "leave");
   assert.equal(settle(mail(), ctx(s)).action, "judge");
   // A conversation whose task closed gets no second task from code: re-labelling it is judged.
   s.putMarker({ conv: "gmail:t8", task: "task-8" }, T0);
