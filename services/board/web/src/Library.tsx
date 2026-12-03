@@ -75,6 +75,10 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
   const [q, setQ] = useState("");
   const [open, setOpen] = useState<string | null>(entry ?? null);
   const [local, setLocal] = useState<Record<string, Install>>({});
+  // Entries whose install is being filed right now: the press is past, the POST has not answered. The card reads as
+  // installing from that press, not only once `onFiled` has an identifier (a dialog closed mid-POST would otherwise
+  // leave an enabled Install behind for the whole request).
+  const [filing, setFiling] = useState<Record<string, boolean>>({});
   const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)), [onSignIn]);
   const load = useCallback(() => void api.browse("", "").then((r) => (setRows(r.modules), setError("")), fail), [fail]);
   useEffect(load, [load]);
@@ -115,7 +119,7 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
   const grouped = [...order.map((g) => [GROUPS[g], rest.filter((m) => m.group === g)] as const), ["More recipes", rest.filter((m) => !m.group || !(m.group in GROUPS))] as const].filter(([, l]) => l.length);
   const target = open ? (rows ?? []).find((m) => isEntry(m, open)) : undefined;
 
-  const card = (m: BrowseModule) => <LibraryCard key={m.id} m={m} stage={stages.get(m.id)} onOpen={() => setOpen(m.id)} />;
+  const card = (m: BrowseModule) => <LibraryCard key={m.id} m={m} stage={stages.get(m.id)} filing={Boolean(filing[m.id])} onOpen={() => setOpen(m.id)} />;
   const header = <PageHeader title="Library" sub="Recipes and modules you can add in one click. Each one lists what it reads and what it can do before you install it." />;
   if (!rows)
     return (
@@ -169,7 +173,9 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
           m={target}
           stage={stages.get(target.id)}
           onClose={() => (setOpen(null), location.hash.includes("entry=") && history.replaceState(null, "", "#/fleet/library"))}
+          filing={Boolean(filing[target.id])}
           onFiled={(identifier) => (setLocal((l) => ({ ...l, [target.id]: { state: "review", identifier } })), load())}
+          onFiling={(on) => setFiling((f) => ({ ...f, [target.id]: on }))}
           onSignIn={onSignIn}
         />
       )}
@@ -192,11 +198,13 @@ function NeedChips({ m }: { m: BrowseModule }) {
   );
 }
 
-function LibraryCard({ m, stage, onOpen }: { m: BrowseModule; stage?: Install; onOpen: () => void }) {
+function LibraryCard({ m, stage, filing, onOpen }: { m: BrowseModule; stage?: Install; filing: boolean; onOpen: () => void }) {
   const title = useNeedTitle();
   const missing = unmet(m);
   const action = stage ? (
     <button className={`btn lib-stage ${STAGE_TONE[stage.state]}`} onClick={onOpen}>{STAGE_WORD[stage.state]}</button>
+  ) : filing ? (
+    <button className="btn lib-stage working" disabled>Installing…</button>
   ) : m.installed ? (
     <a className="btn" href={m.kind === "recipe" ? "#/tasks/scheduled" : `#/team/modules/${m.id}`}>{m.kind === "recipe" ? "Scheduled" : "Open"}</a>
   ) : missing.length ? (
@@ -244,7 +252,7 @@ type Ready = Exclude<LibraryPlan, { needsSettings: true }>;
 /** `asked`: the kernel needs the entry's settings before it can plan; `sent`: the settings the shown plan was read with. */
 type PlanState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "asked"; settings: LibraryPlan["settingsNeeded"] } | { kind: "ready"; plan: Ready; sent: string };
 
-function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: BrowseModule; stage?: Install; onClose: () => void; onFiled: (identifier: string) => void; onSignIn: () => void }) {
+function InstallDialog({ m, stage: shown, filing, onClose, onFiled, onFiling, onSignIn }: { m: BrowseModule; stage?: Install; filing: boolean; onClose: () => void; onFiled: (identifier: string) => void; onFiling: (filing: boolean) => void; onSignIn: () => void }) {
   const title = useNeedTitle();
   // After a failed install the owner can try again: a fresh plan, read and confirmed again.
   const [retrying, setRetrying] = useState(false);
@@ -252,6 +260,9 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
   // marketplace lists now. Its finished install is over; an update under way shows where it stands.
   const resave = m.installed && Boolean(m.builds?.length);
   const stage = retrying || (resave && shown?.state === "active") ? undefined : shown;
+  // Filing under way with no answer yet: the dialog says so and cannot press Install again (a second press would only
+  // be deduped by the server).
+  const installing = filing && !stage;
   const [state, setState] = useState<PlanState>({ kind: "loading" });
   const [ticked, setTicked] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
@@ -292,10 +303,14 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
   const ready = (state.kind === "ready" || state.kind === "asked") && missing.length === 0 && filled && (stale || !needsBox || ticked) && !busy;
   const source = state.kind === "ready" ? sourceLink(state.plan.tuple) : undefined;
   const install = async () => {
+    if (filing) return;
     if (stale) return (setTicked(false), read(values));
     if (state.kind !== "ready") return;
     setBusy(true);
     setProblem("");
+    // The card behind the dialog reads as installing from this press: closing the dialog must not leave an enabled Install
+    // for the whole request.
+    onFiling(true);
     try {
       const sent = JSON.parse(state.sent) as Record<string, unknown>;
       const { change } = await api.libraryInstall(m.id, state.plan.digest, Object.keys(sent).length ? sent : undefined);
@@ -307,11 +322,13 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
       else setProblem((e as Error).message);
     } finally {
       setBusy(false);
+      // Settled: a filed change is the entry's stage now (the card prefers it), a failed filing hands Install back.
+      onFiling(false);
     }
   };
   const when = whenOf(m);
   return (
-    <Dialog open onClose={onClose} title={`${resave && !stage ? "Update " : m.installed || stage ? "" : "Install "}${titleOf(m.name)}`} wide actions={<Footer m={m} stage={stage} resave={resave} onRetry={shown?.state === "failed" && !retrying ? () => setRetrying(true) : undefined} busy={busy} ready={ready} stale={stale} missing={missing[0]} title={title} onClose={onClose} install={install} />}>
+    <Dialog open onClose={onClose} title={`${resave && !stage ? "Update " : m.installed || stage ? "" : "Install "}${titleOf(m.name)}`} wide actions={<Footer m={m} stage={stage} installing={installing} resave={resave} onRetry={shown?.state === "failed" && !retrying ? () => setRetrying(true) : undefined} busy={busy} ready={ready} stale={stale} missing={missing[0]} title={title} onClose={onClose} install={install} />}>
       <div className="lib-dialog">
         <div className="lib-dialog-meta">
           <Tag tone={TIER_TONE[m.tier]}>{TIER_WORD[m.tier]}</Tag>
@@ -329,6 +346,10 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
         {m.kind === "recipe" && <div className="lib-dialog-needs"><b>Needs</b><NeedChips m={m} /></div>}
         {stage ? (
           <Progress stage={stage} />
+        ) : installing ? (
+          <div className="st-progress" role="status">
+            <p className="st-progress-line">Installing… The install keeps going if you close this.</p>
+          </div>
         ) : m.installed && !resave ? (
           <p className="lib-installed">Installed. {m.kind === "recipe" ? <>It is on your <a href="#/tasks/scheduled">Scheduled</a> page.</> : <>Manage it under <a href={`#/team/modules/${m.id}`}>Team, Modules</a>.</>}</p>
         ) : state.kind === "loading" ? (
@@ -380,8 +401,8 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
   );
 }
 
-function Footer({ m, stage, resave, onRetry, busy, ready, stale, missing, title, onClose, install }: { m: BrowseModule; stage?: Install; resave: boolean; onRetry?: () => void; busy: boolean; ready: boolean; stale: boolean; missing?: LibraryNeed; title: (n: LibraryNeed) => string; onClose: () => void; install: () => void }) {
-  if (stage || (m.installed && !resave)) return <>{onRetry && <button className="btn" onClick={onRetry}>Try again</button>}<button className="btn primary" autoFocus onClick={onClose}>{stage && STAGE_TONE[stage.state] === "working" ? "Close: it keeps going" : "Done"}</button></>;
+function Footer({ m, stage, installing, resave, onRetry, busy, ready, stale, missing, title, onClose, install }: { m: BrowseModule; stage?: Install; installing: boolean; resave: boolean; onRetry?: () => void; busy: boolean; ready: boolean; stale: boolean; missing?: LibraryNeed; title: (n: LibraryNeed) => string; onClose: () => void; install: () => void }) {
+  if (stage || installing || (m.installed && !resave)) return <>{onRetry && <button className="btn" onClick={onRetry}>Try again</button>}<button className="btn primary" autoFocus onClick={onClose}>{installing || (stage && STAGE_TONE[stage.state] === "working") ? "Close: it keeps going" : "Done"}</button></>;
   return (
     <>
       <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>

@@ -118,4 +118,51 @@ describe("the Library", () => {
     expect(el.textContent).toContain("Ready to use");
     expect([...el.querySelectorAll("section")].find((s) => s.textContent?.includes("Ready to use"))?.textContent).not.toContain("Inbox zero");
   });
+
+  it("closing the dialog while the install is still being filed leaves the card installing, not an enabled Install", async () => {
+    let answer!: (r: unknown) => void;
+    const held = new Promise((r) => (answer = r));
+    const { el, sent } = await mount(undefined, () => held);
+    const card = () => [...el.querySelectorAll("article")].find((a) => a.textContent?.includes("PR digest"))!;
+    const action = () => card().querySelector(".ui-tile-action button") as HTMLButtonElement;
+    expect(action().textContent).toBe("Install");
+    await act(async () => action().click());
+    await settle();
+    expect(dialog().textContent).toContain("What it can do");
+    await act(async () => installButton().click());
+    await settle();
+    expect(sent.filter((s) => s.path === "/api/library/install")).toHaveLength(1);
+    // The request is still out; the owner closes the dialog through its header.
+    await act(async () => (dialog().querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
+    await settle();
+    expect(action().textContent).toBe("Installing…");
+    expect(action().disabled).toBe(true);
+    // A second press from the card cannot start another install, even through the dialog it reopens.
+    await act(async () => action().click());
+    await act(async () => (card().querySelector(".ui-tile-title button") as HTMLButtonElement).click());
+    await settle();
+    expect(dialog().textContent).toContain("Installing…");
+    expect([...dialog().querySelectorAll("button")].some((b) => b.textContent === "Install" && !(b as HTMLButtonElement).disabled)).toBe(false);
+    expect(sent.filter((s) => s.path === "/api/library/install")).toHaveLength(1);
+    // Filed: the card follows the change, as before.
+    await act(async () => { answer(json({ change: { identifier: "WOR-951", record: "k-2", tier: 1, state: "review" } })); });
+    await settle();
+    expect(action().textContent).toBe("In review");
+    expect(sent.filter((s) => s.path === "/api/library/install")).toHaveLength(1);
+  });
+
+  it("a failed install hands the card back to an enabled Install", async () => {
+    const { el } = await mount(undefined, () => json({ error: "the marketplace is unreachable" }, 502));
+    const card = [...el.querySelectorAll("article")].find((a) => a.textContent?.includes("PR digest"))!;
+    const action = () => card.querySelector(".ui-tile-action button") as HTMLButtonElement;
+    await act(async () => action().click());
+    await settle();
+    await act(async () => installButton().click());
+    await settle();
+    expect(dialog().textContent).toContain("the marketplace is unreachable");
+    await act(async () => (dialog().querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
+    await settle();
+    expect(action().textContent).toBe("Install");
+    expect(action().disabled).toBe(false);
+  });
 });
