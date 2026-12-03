@@ -2,7 +2,7 @@
 // (`slack_live`) must not read as broken because this separate sign-in is absent, so its name and reason say both.
 import { describe, expect, it } from "bun:test";
 import { connectionsView } from "../src/settings.js";
-import { connectionStatus, displayName, lapsedRows, type ConnectionRow, type SignIn } from "../web/src/connections.js";
+import { connectionStatus, displayName, connectRows, type ConnectionRow, type SignIn } from "../web/src/connections.js";
 
 const row = (name: string, signIn: SignIn | null): ConnectionRow => ({
   name,
@@ -86,13 +86,19 @@ describe("the Google reconnect line", () => {
 });
 
 describe("the reconnect banner's rule", () => {
-  const rows = (...r: ConnectionRow[]) => lapsedRows({ compiled: true, connections: r, sources: [], sourcesError: false }, can).map((x) => x.row.name);
-  it("asks for a Reconnect only for a connection that worked and stopped", () => {
-    expect(rows(row("glean", { state: "expired", configured: true, since }), row("jira", { state: "missing", configured: true, since }), row("slack", { state: "ok", configured: true, since }))).toEqual(["glean"]);
+  const rows = (...r: ConnectionRow[]) => connectRows({ compiled: true, connections: r, sources: [], sourcesError: false }, can).map((x) => x.row.name);
+  it("asks for a sign-in that is owed: never done or stopped, not one that works or needs none", () => {
+    expect(rows(row("glean", { state: "expired", configured: true, since }), row("jira", { state: "missing", configured: true, since }), row("slack", { state: "ok", configured: true, since }), row("grafana", { state: "none", configured: true, since }))).toEqual(["glean", "jira"]);
+    expect(rows(row("glean", { state: "missing", configured: false, since }))).toEqual([]);
+    expect(rows(row("whatsapp", { state: "missing", configured: true, since, mode: "qr" }))).toEqual([]);
   });
-  it("leaves Google alone until an account it had stops working", () => {
+  it("says Connect for one never connected and Reconnect for one that stopped", () => {
+    expect(connectionStatus(row("jira", { state: "missing", configured: true, since }), can).connect).toBe("Connect");
+    expect(connectionStatus(row("jira", { state: "expired", configured: true, since }), can).connect).toBe("Reconnect");
+  });
+  it("asks for Google with no account or a stopped one, never for extra access", () => {
     const google = (accounts: { email: string; primary: boolean; state: string; since: string }[]) => ({ ...row("google_workspace", null), google: { accounts, client: true } });
-    expect(rows(google([]))).toEqual([]);
+    expect(rows(google([]))).toEqual(["google_workspace"]);
     expect(rows(google([{ email: "a@x.test", primary: true, state: "ok", since }]))).toEqual([]);
     expect(rows(google([{ email: "a@x.test", primary: true, state: "expired", since }]))).toEqual(["google_workspace"]);
   });

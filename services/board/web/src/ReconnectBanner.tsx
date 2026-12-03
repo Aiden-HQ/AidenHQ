@@ -1,11 +1,11 @@
-// One banner above every board page: connections that worked and stopped, with the one action that fixes them. What counts is
-// the Connections page's own rule (connections.ts `lapsed`), so a connection never set up never shows here.
+// One banner above every board page: enabled connections whose sign-in is owed (never connected, or worked and stopped), with the
+// one action that fixes them. What counts is the Connections page's own rule (connections.ts `connect`).
 import { useEffect, useState } from "react";
 import { api } from "./api";
-import { ConnectButton, GoogleButton, type Can } from "./Connect";
-import { displayName, lapsedRows, type ConnectionsData } from "./connections";
+import { ConnectButton, GoogleButton, connectWord, type Can } from "./Connect";
+import { connectRows, displayName, type ConnectionsData } from "./connections";
 import { useEvents } from "./events";
-import { connectable, lapsedListed, useListed } from "./ListedConnections";
+import { connectable, unconnectedListed, useListed } from "./ListedConnections";
 import { Banner } from "./ui";
 
 const words = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
@@ -21,26 +21,33 @@ export function ReconnectBanner({ can }: { can: Can }) {
     const t = setInterval(() => document.visibilityState === "visible" && (load(), loadListed()), 60_000);
     return () => clearInterval(t);
   }, []);
-  const rows = conns ? lapsedRows(conns, can) : [];
-  const forms = listed ? lapsedListed(listed) : [];
+  const rows = conns ? connectRows(conns, can) : [];
+  const forms = listed ? unconnectedListed(listed) : [];
   const names = [...rows.map((x) => displayName(x.row.name)), ...forms.map((c) => c.label || displayName(c.name))];
   if (!names.length) return null;
   const one = names.length === 1;
-  // One connection reconnects right here; several go to Settings > Connections, which lists what needs you first.
+  const owed = [...rows.map((x) => x.verdict.connect!), ...forms.map((c) => connectWord(connectable(c, listed!.signIns[c.name]).signIn) as "Connect" | "Reconnect")];
+  const lapsed = owed.every((w) => w === "Reconnect");
+  const word = owed[0]!;
+  // One connection connects right here; several go to Settings > Connections, which lists what needs you first.
   const only = rows[0];
   const action =
     one && only?.row.signIn && can.signIn ? (
-      <ConnectButton c={{ id: only.row.signIn.id ?? only.row.name, label: displayName(only.row.name), signIn: only.row.signIn }} variant="primary" word="Reconnect" />
+      <ConnectButton c={{ id: only.row.signIn.id ?? only.row.name, label: displayName(only.row.name), signIn: only.row.signIn }} variant="primary" word={word} />
     ) : one && only?.row.google ? (
-      <GoogleButton account={new URL(only.verdict.action!.href, location.href).searchParams.get("account") ?? undefined} word="Reconnect" variant="primary" />
+      <GoogleButton account={new URL(only.verdict.action!.href, location.href).searchParams.get("account") ?? undefined} word={word} variant="primary" />
     ) : one && forms[0] && can.signIn ? (
-      <ConnectButton c={connectable(forms[0], listed!.signIns[forms[0].name])} variant="primary" word="Reconnect" />
+      <ConnectButton c={connectable(forms[0], listed!.signIns[forms[0].name])} variant="primary" word={word} />
     ) : (
-      <a className="btn primary" href="#/settings/connections">Reconnect</a>
+      <a className="btn primary" href="#/settings/connections">{one ? word : "Connections"}</a>
     );
   return (
     <Banner tone="warn" action={action}>
-      <strong>{words(names)} {one ? "needs" : "need"} reconnecting.</strong> Agents can't use {one ? "it" : "them"} until you do.
+      {one && !lapsed ? (
+        <><strong>{words(names)} isn't connected yet.</strong> Agents can't use it until you connect it.</>
+      ) : (
+        <><strong>{words(names)} {one ? "needs" : "need"} {lapsed ? "reconnecting" : "connecting"}.</strong> Agents can't use {one ? "it" : "them"} until you do.</>
+      )}
     </Banner>
   );
 }
