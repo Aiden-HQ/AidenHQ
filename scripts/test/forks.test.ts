@@ -14,9 +14,9 @@ import { compile } from "../modules.ts";
 import { forkChanges, moduleInputs } from "../compiler/authority.ts";
 import { cacheRepo, forksOf, officialSides, remoteCodeText, withRemote } from "../compiler/sources.ts";
 import { applyParts } from "../../kernel/src/apply-tier.ts";
+import { testGit as git } from "../../kernel/test/git.ts";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
-const git = (dir, ...a) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8" }).trim();
 const PR = "https://github.com/Aiden-HQ/AidenHQ/pull/123";
 const HANDBOOK = "modules/core/agents/boss/AGENTS.md";
 

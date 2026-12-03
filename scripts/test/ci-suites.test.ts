@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { shard, suitesFor } from "../../.github/ci/select.ts";
+import { plan, shard, suitesFor } from "../../.github/ci/select.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -40,4 +40,22 @@ test("a suite with noClaim runs for its paths but does not make a stray file kno
   ] };
   assert.deepEqual(suitesFor(map, ["b/x.ts"]), { all: true, why: "b/x.ts is under no suite", names: ["a", "lint"] });
   assert.deepEqual(suitesFor(map, ["a/x.ts"]).names, ["a", "lint"]);
+});
+
+test("a suite's test files are its paths, and a suite that lists test files does not need another's", () => {
+  const map = { markdown: [], everything: [], suites: [
+    { name: "a", dir: "s", paths: ["s"], run: "bun test ./test/a.test.ts" },
+    { name: "b", dir: "s", paths: ["s/lib"], run: "bun test ./test/b.test.ts" },
+    { name: "typecheck", paths: ["s"], run: "tsc" },
+  ] };
+  assert.deepEqual(suitesFor(map, ["s/test/b.test.ts"]).names, ["b", "typecheck"]);
+  assert.deepEqual(suitesFor(map, ["s/lib/x.ts"]).names, ["a", "b", "typecheck"]);
+});
+
+test("the plan is one matrix: packages and modules shards, board on its own, and the heavy ones counted", () => {
+  const t = (name: string, job?: string) => ({ name, dir: name, secs: 5, ...(job ? { job } : {}) });
+  const { shards, heavy } = plan([t("kernel"), t("m1", "modules"), t("services/board", "board")]);
+  assert.deepEqual(shards.map((s) => [s.label, s.heavy, s.contract]), [["packages (1)", true, true], ["modules (1)", false, false], ["board", true, false]]);
+  assert.equal(heavy, 2);
+  assert.deepEqual(plan([]), { shards: [], heavy: 0 });
 });

@@ -2,17 +2,16 @@
 // kernel's checkout of it): checked, written by the code host as a commit on main's head, and filed as a kernel.apply.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import YAML from "yaml";
 import { checkTyped, checkoutMain, createSettingsChanges, planFiles } from "../src/settings-change.ts";
 import { localApply } from "../../modules/codehost-local/src/apply.ts";
+import { testGit as git } from "./git.ts";
 
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.GIT_CONFIG_NOSYSTEM = "1";
-const git = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", ...a], { cwd, encoding: "utf8" }).trim();
 const INSTANCE = "# the acme instance\nproduct: " + "a".repeat(40) + "\nmodules:\n  - chief-of-staff\n  - slack # chat\n  - glean\nsettings:\n  timezone: UTC\n  owner_name: Acme\n";
 
 function setup() {

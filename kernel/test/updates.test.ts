@@ -12,13 +12,13 @@ import { join } from "node:path";
 import YAML from "yaml";
 import { Refused, candidateMarked, check, createUpdates, gitOwn, ownCredentials, readState, runCheck, verify, verifyMain } from "../src/updates.ts";
 import { localApply } from "../../modules/codehost-local/src/apply.ts";
+import { testGit as git } from "./git.ts";
 
 // The owner's own git config (signing, hooks) never reaches the fixtures or the updater's commits.
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 const DAY = new Date("2026-11-18T08:00:00Z"); // 12:00 in Dubai
 const NIGHT = new Date("2026-11-18T23:30:00Z"); // 03:30 in Dubai
-const git = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", ...a], { cwd, encoding: "utf8" }).trim();
 
 /** A repo `name` under base/Aiden-HQ with one commit per entry of `commits` (file -> text); returns each commit's sha. */
 function repo(base, name, commits) {
