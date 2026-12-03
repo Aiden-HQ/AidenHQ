@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { GATE_CHECK, contextRank, latestChecks, namedChecks, skippedImageScan } from "../src/checks.ts";
+import { CODE_REVIEW_STATUS, FAILING_CONCLUSIONS, GATE_CHECK, ROLLUP_FIELDS, contextRank, isRedNode, latestChecks, namedChecks, rollupOf, skippedImageScan } from "../src/checks.ts";
 
 const run = (name, status, conclusion = null) => ({ __typename: "CheckRun", name, status, conclusion });
 const rollup = (...nodes) => ({ contexts: { nodes } });
@@ -68,4 +68,19 @@ test("the newest run of a name is picked by its id, never by the order GitHub li
   // Two statuses of one name created in the same second prove no order: both stay judgements, so the worst of them counts.
   const at2 = (state) => ({ __typename: "StatusContext", context: "ci", state, createdAt: "2026-01-01T00:00:00Z" });
   assert.deepEqual(latestChecks(namedChecks(rollup(at2("SUCCESS"), at2("PENDING")))).map((c) => c.status).sort(), ["PENDING", "SUCCESS"]);
+});
+
+test("a PR's head rollup and which of its nodes are red", () => {
+  const nodes = [
+    { __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "TIMED_OUT" },
+    { __typename: "CheckRun", name: "lint", status: "IN_PROGRESS", conclusion: null },
+    { __typename: "StatusContext", context: "deploy", state: "ERROR" },
+    { __typename: "StatusContext", context: CODE_REVIEW_STATUS, state: "FAILURE" },
+  ];
+  const pr = { commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes } } } }] } };
+  assert.equal(rollupOf(pr).contexts.nodes, nodes);
+  assert.equal(rollupOf({}), undefined);
+  assert.deepEqual(nodes.filter(isRedNode).map((n) => n.name ?? n.context), ["build", "deploy"]);
+  assert.ok(FAILING_CONCLUSIONS.has("STARTUP_FAILURE") && !FAILING_CONCLUSIONS.has("NEUTRAL"));
+  assert.match(ROLLUP_FIELDS, /^statusCheckRollup \{.*databaseId.*StatusContext \{ context state description createdAt \}/);
 });

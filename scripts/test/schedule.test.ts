@@ -110,9 +110,8 @@ test("'8am or 9am' is ambiguous and refused; a weekday list with a repeat is not
   assert.deepEqual(crons("every Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Sunday at 9"), ["0 9 * * *"]);
 });
 
-test("the longest gap: clock times without a zone, real elapsed instants with one", () => {
+test("the longest gap: real elapsed instants in the routine's zone", () => {
   // The reported bug: Fri 8am EDT -> Mon 8am EST is 73 elapsed hours, though the wall clock reads 72.
-  assert.equal(maxGapMinutes(["0 8 * * 1,3,5"]), 4320, "without a zone, clock times only");
   assert.equal(maxGapMinutes(["0 8 * * 1,3,5"], "America/New_York"), 4380, "Fri 2026-10-30T12:00Z -> Mon 2026-11-02T13:00Z");
   // UTC has no change, so the clock gap is the elapsed gap (no regression).
   assert.equal(maxGapMinutes(["0 8 * * 1,3,5"], "UTC"), 4320);
@@ -126,7 +125,7 @@ test("the longest gap: clock times without a zone, real elapsed instants with on
   // Only the zone's changes ahead count: Kazakhstan's one-time 2024 UTC+6 to UTC+5 is behind us, so Sun/Tue/Thu 8am stays 72h.
   assert.equal(maxGapMinutes(["0 8 * * 0,2,4"], "Asia/Almaty"), 4320, "a past offset change isn't a future gap");
   assert.equal(maxGapMinutes(["0 8 * * 1,3,5"], "Asia/Almaty"), 4320, "no daylight-saving change ahead: the clock gap");
-  assert.equal(maxGapMinutes(["0 9 * *", "0 8 * * 1"], "UTC"), null, "an invalid line is null in either mode");
+  assert.equal(maxGapMinutes(["0 9 * *", "0 8 * * 1"], "UTC"), null, "an invalid line is null");
 });
 
 test("a structured schedule: the reported every-2-hours weekday window", () => {

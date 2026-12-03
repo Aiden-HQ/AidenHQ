@@ -1,6 +1,6 @@
 {
   "name": "@aidenhq/sdk",
-  "version": "0.5.22",
+  "version": "0.5.23",
   "description": "The shared code of AidenHQ modules: contract types, engine IO, the caller check and fence, write executors, the reviewer side, the judges' models and call, the source writer and the vendor MCP pass-through.",
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/Aiden-HQ/AidenHQ.git", "directory": "kernel/sdk" },
@@ -55,7 +55,18 @@
     "./face-kit": "./dist/src/face-kit.js",
     "./requested-parent": "./dist/src/requested-parent.js",
     "./vendor/needs": "./dist/src/vendor/needs.js",
-    "./state-secrets": "./dist/src/state-secrets.js"
+    "./state-secrets": "./dist/src/state-secrets.js",
+    "./sqlite": "./dist/src/sqlite.js",
+    "./outbox": "./dist/src/outbox.js",
+    "./channel-client": "./dist/src/channel-client.js",
+    "./owner-chat": "./dist/src/owner-chat.js",
+    "./send-guard": "./dist/src/send-guard.js",
+    "./service-kit": "./dist/src/service-kit.js",
+    "./json-file": "./dist/src/json-file.js",
+    "./follow-log": "./dist/src/follow-log.js",
+    "./live-mode": "./dist/src/live-mode.js",
+    "./vendor/signin-host": "./dist/src/vendor/signin-host.js",
+    "./vendor/probe": "./dist/src/vendor/probe.js"
   },
   "files": ["dist", "LICENSE"],
   "peerDependencies": {
