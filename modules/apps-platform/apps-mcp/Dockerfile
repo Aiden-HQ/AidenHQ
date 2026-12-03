@@ -59,6 +59,8 @@ COPY --from=compose /usr/local/bin/docker-compose /usr/local/lib/docker/cli-plug
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+# The renderer and probe scripts run as `node -e` text (src/scripts.ts reads them next to the compiled code).
+COPY src/scripts ./dist/src/scripts
 # The warehouse's sources setup (src/warehouse-sources.ts): bound to this image, so only a switched-to product runs it.
 COPY sql ./sql
 COPY package.json ./
