@@ -229,7 +229,7 @@ const realEmail = (e: unknown): string | null => (typeof e === "string" && /^[^@
 /** A person GitHub no longer shows or can't search (renamed, deleted, blocked, unsearchable login): skipped, where any other failure (rate limit, 5xx) ends the pass to be retried. */
 const gone = (err: unknown) => /failed \((?:404|410|422|451)\)/.test(String(err));
 /** Commit search rejects a query of qualifiers alone (422), so the message text is an OR of common words. */
-const COMMIT_TEXT = "(fix OR add OR update OR merge OR feat)";
+const COMMIT_TEXT = "(fix OR add OR update OR merge OR docs OR feat)";
 
 /**
  * A real email for each person still without one: the public profile email, else the author address of their latest commits in the configured orgs (GitHub gives a non-owner no other address). Reads at most EMAILS_BATCH people per pass (scope `emails`: `after:<user_id>` mid-round, `done:<time>` once ended; the next round starts a week later); a person with neither stays null until then.
