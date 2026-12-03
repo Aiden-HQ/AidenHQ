@@ -99,7 +99,7 @@ connections:
       read: [ calendar_list_events, calendar_today, calendar_search_events, calendar_get_event, calendar_find_occurrence, calendar_find_times, calendar_free_busy, calendar_check_times, drive_list_recent_files, drive_list_meeting_documents, drive_search_files, drive_read_file, gmail_search, gmail_read_thread, docs_read, sheets_read ]
       write: []
       # Writes act as the owner on one account (`account`, default the primary): destructive, so only a grant naming one reaches it and every call is a record the AI reviewer decides first (floor 1),
-      # except gmail_label (upkeep of the owner's own existing labels, checked in code) and gmail_mark_read (read/unread is flipped back in one call): each runs at once (Tier 0).
+      # except gmail_label (upkeep of the owner's own existing labels, checked in code) and gmail_mark_read (read/unread is flipped back in one call, on exactly the reviewed message ids): each runs at once (Tier 0).
       # gmail_trash's mode permanent permanently deletes only the reviewed message ids; mode trash moves the whole thread to Trash, recoverable for 30 days. Rules for agents: skills calendar-changes, gmail-writes, docs-writes.
       destructive: [ calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond, gmail_draft, gmail_send, gmail_label, gmail_mark_read, gmail_archive, gmail_trash, docs_write, drive_create_file, sheets_write, slides_write, sheets_share ]
       unreviewed: [ gmail_label, gmail_mark_read ]
