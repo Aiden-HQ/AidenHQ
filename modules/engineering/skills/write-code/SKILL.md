@@ -35,8 +35,8 @@ description: "Sets how code is changed in any repository: starting the branch, P
 - Dependencies are required and tests pass fakes; no optional parameter or env knob exists only for a test.
 - Tests: one end-to-end proof per behaviour family, edited into the existing test file. A fix adds at most the test that fails without it.
 - Improve speed by removing work first (an event instead of a poll, a cached read, a narrower query), then by speeding up what remains.
-- Fix a UX or bug class everywhere it occurs: grep for the same pattern and cover the siblings in the same PR.
-- Before dropping a gate or signal because another one already covers it, read that one's live configuration and put the evidence in the PR body.
+- Fix a UX or bug class everywhere it occurs within the task's scope: grep for the same pattern and cover those siblings in the same PR; name occurrences beyond the brief in your report or ask the delegator.
+- Before dropping a gate or signal because another one already covers it, get that one's live configuration (from the delegator or the brief when you can't read it yourself) and put the evidence in the PR body.
 - Handle an upstream's bad behaviour with a generic mechanism; a hard-coded vendor, host or account name is a special case and waits for the owner.
 - Work runs at once; cut cost by cancelling, reusing or going incremental, never by delaying or debouncing.
 - Under the AI reviewer (Tier 1), list clean-ups you spot in your reply and keep the PR to the ask.
