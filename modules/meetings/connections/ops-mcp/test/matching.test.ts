@@ -49,4 +49,8 @@ describe("meeting matching", () => {
     const d = scoreCandidates(ev({ dateHint: hints.date, startMs: hints.startMs }), [tokyo], { ...cfg, timezone: "Asia/Tokyo" });
     expect(d[0]!.score).toBeGreaterThanOrEqual(45);
   });
+  it("an ambiguous zone abbreviation keeps the title's written date", () => {
+    expect(parseMeetDocTitle("Sync - 2026-12-01 10:00 CST - Notes by Gemini", "Asia/Shanghai").date).toBe("2026-12-01");
+    expect(parseMeetDocTitle("Sync - 2026-07-01 02:00 IST - Notes by Gemini", "Europe/Dublin").date).toBe("2026-07-01");
+  });
 });
