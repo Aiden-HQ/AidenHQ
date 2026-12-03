@@ -26,3 +26,7 @@ without a version bump (services import the published package, so an unpublished
 A change to the SDK lands in two steps: the PR that changes it and bumps the version; then, once it is published, the PRs that
 move each consumer's pin (`bun add --exact @aidenhq/sdk@X.Y.Z` in its folder). A consumer's PR never depends on an SDK change that
 is not yet on npm.
+
+Test the consumers before opening the SDK PR, so one release carries everything they need: `bun pm pack` here, then
+`bun add ../../kernel/sdk/aidenhq-sdk-X.Y.Z.tgz` (the relative path to the tarball) in each consumer you change, run its tests, and
+revert that dependency change and delete the tarball before committing (the copies `scripts/sync-shared.ts` writes still land with the SDK change).
