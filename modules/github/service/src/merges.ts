@@ -12,7 +12,7 @@
 // productMergeEligible) is checked again right before the merge; no longer eligible, it fails and the merge is filed again.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CODE_REVIEW_STATUS, contextChecks, contextRank, judgedOnHead, namedChecks, skippedImageScan, type Check } from "./aidenhq-sdk/checks.ts";
+import { CODE_REVIEW_STATUS, contextChecks, contextRank, judgedOnHead, namedChecks, rollupOf, skippedImageScan, type Check } from "./aidenhq-sdk/checks.ts";
 import { waitReason, type Flow } from "./flow.ts";
 import { randomUUID } from "node:crypto";
 import { mergeable, trailer } from "./git-auth.ts";
@@ -426,7 +426,7 @@ export function createMerges(d: {
       // A repo with no CI at all (GitHub lists no workflow) never reports a check: with none on the head and GitHub calling the PR
       // CLEAN, decide goes on without them. A repo that has workflows always waits for their checks.
       const pr0 = data.repository.pullRequest;
-      const noChecksOk = !q.ship && pr0?.state === "OPEN" && pr0.mergeStateStatus === "CLEAN" && !namedChecks(pr0.commits?.nodes?.[0]?.commit?.statusCheckRollup).length && await noCi(p.repo);
+      const noChecksOk = !q.ship && pr0?.state === "OPEN" && pr0.mergeStateStatus === "CLEAN" && !namedChecks(rollupOf(pr0)).length && await noCi(p.repo);
       const v = decide(data, p.head, ship, noChecksOk, review !== undefined);
       // A red review ends the merge: ship's next round asks for the repair and wakes the fixer (rounds.ts fix_review); a record that is
       // not ship's (an owner's or Engineer's `aidenhq merge`) has no fixer to wake, so it ends with what to fix before filing it again.
@@ -441,7 +441,7 @@ export function createMerges(d: {
       // CI on this head is over once every named check has finished: seen here, at the first poll that finds it so. Each name is
       // judged by its newest run (headChecks), as decide does: a run an edit superseded neither holds the poll nor reads failing.
       // An edit that planned no suite posts skips newer than the run that tested the head (judgedOnHead): those are no verdict.
-      const named = headChecks(judgedOnHead(namedChecks(pull?.commits?.nodes?.[0]?.commit?.statusCheckRollup)));
+      const named = headChecks(judgedOnHead(namedChecks(rollupOf(pull))));
       if (p.checked !== p.head && pull?.headRefOid === p.head && named.length && named.every((c) => !c.pending)) {
         p.checked = p.head;
         d.flow?.checksCompleted(p.repo, p.number, p.head, named.filter((c) => !c.ok).map((c) => c.name).slice(0, 20));
@@ -825,7 +825,7 @@ export function createMerges(d: {
       // association is not compared: the classifier and the queue read it under different identities.
       const g = await d.reviewGate(repo, number, head, { base: String(data.repository.pullRequest?.baseRefName ?? ""), association: String(data.repository.pullRequest?.authorAssociation ?? "") });
       // Code review's API gives only the findings' key here (a new set of findings at one head is a new fix_review); its status is the gate.
-      const rollup = data.repository.pullRequest?.commits?.nodes?.[0]?.commit?.statusCheckRollup;
+      const rollup = rollupOf(data.repository.pullRequest);
       // Every context by name, advisory ones included (a branch may require them), with the kind and rank the gate picks the
       // newest of a name by.
       const fromRollup = () => contextChecks(rollup);

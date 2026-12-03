@@ -1,8 +1,8 @@
 // The Maintainer's issue watcher (watcher.ts) as a service: its state in data/modules/maintainer/state.json, the kernel's log of
 // the github change feed's issue events and github-mcp's trust reads, both with this module's own token.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { jsonFile } from "@aidenhq/sdk/json-file";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { factEmitter, kernelClient } from "@aidenhq/sdk/kernel-client";
 import { configTools } from "./config-tool.ts";
@@ -11,16 +11,14 @@ import { parseRepos } from "@aidenhq/sdk/maintained-repos";
 import { maintainerDecisionWake, maintainerFeed, maintainerReads, maintainerTriageWake, maintainerWake, startMaintainer } from "./watcher.ts";
 
 const stateFile = process.env.MAINTAINER_STATE_FILE ?? "/data/state.json";
-const state = (() => {
-  try { return JSON.parse(readFileSync(stateFile, "utf8")) as Record<string, string>; } catch { return {} as Record<string, string>; }
-})();
+// A damaged file starts empty: the watcher bootstraps what it needs again.
+const stateJson = jsonFile<Record<string, string>>(stateFile, {}, { corrupt: "reset" });
+const state = stateJson.read();
 const store = {
   meta: (key: string) => state[key],
   setMeta(key: string, value: string) {
     state[key] = value;
-    mkdirSync(dirname(stateFile), { recursive: true });
-    writeFileSync(`${stateFile}.tmp`, JSON.stringify(state));
-    renameSync(`${stateFile}.tmp`, stateFile);
+    stateJson.write(state);
   },
 };
 const log = { info: (o: object, m: string) => console.log(new Date().toISOString(), m, JSON.stringify(o)), warn: (o: object, m: string) => console.warn(new Date().toISOString(), m, JSON.stringify(o)) };

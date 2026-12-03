@@ -1,7 +1,7 @@
 // The Agent Coach's reads (docs/design/agent-coach.md: coach_due, coach_evidence) for agents holding role fleet-audit. Code decides who is due and gathers the evidence; judging stays with the agent. Everything an agent wrote (run output, comments, app samples) is data, clipped here.
 import { agentPaused } from "@aidenhq/sdk/agent-paused";
 import type { KernelClient } from "@aidenhq/sdk/kernel-client";
-import { detectorState, type Kv } from "./detector.ts";
+import { detectorState, everyCompany, type Kv } from "./detector.ts";
 import { scorecard, type Closed } from "./scorecard.ts";
 import { addDays, dayStart, ownerDay, ownerZone } from "@aidenhq/sdk/owner-day";
 
@@ -104,7 +104,7 @@ const STATUSES = "backlog,todo,in_progress,in_review,blocked,done,cancelled";
 
 export function coachReads(d: { kernel: KernelClient; kv: Pick<Kv, "get">; apps: <T>(path: string) => Promise<T> }) {
   const companies = async () => (await d.kernel.read("/api/companies")) as { id: string }[];
-  const agentsOf = async () => (await Promise.all((await companies()).map(async (c) => (await d.kernel.read(`/api/companies/${c.id}/agents`)) as Agent[]))).flat();
+  const agentsOf = async () => everyCompany<Agent>(d.kernel, "agents");
   const directory = async () => ((await d.kernel.call("GET", "/v1/agents")).agents ?? {}) as Record<string, { key?: string; roles?: string[]; graded?: boolean; review_log?: string }>;
 
   async function corrections(now: number, limit = 30): Promise<{ agentId: string; at: string; issue: Issue; text: string }[]> {
