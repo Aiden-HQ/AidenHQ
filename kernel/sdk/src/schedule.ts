@@ -315,18 +315,25 @@ function editableEnglish(lines: string[], fmt: ClockFormat): string | null {
   // What the lines mean, not how they were spelled: "MON-FRI" is "1-5", and the caller's order is not the parser's.
   const fields = lines.map((l) => (isRefusal(parseSchedule(l, fmt)) ? null : (parseSchedule(l, fmt) as Parsed).crons)).flatMap((cs) => (cs?.length === 1 ? [cs[0]!.split(/\s+/)] : []));
   if (fields.length !== lines.length) return null;
-  const day = (f: string[]) => [f[2]!, f[3]!, f[4] === "*" ? "*" : expandCronDay(f[4]!)?.join(",")].join(" ");
+  // A day field by the dates it expands to, not its text: "01-07" is "1-7", and the order the caller wrote is not the parser's.
+  const dd = (f: string, i: number) => f === "*" ? "*" : (expand(f, i) ?? []).map(String).join(",");
+  const day = (f: string[]) => `${dd(f[2]!, 2)} ${dd(f[3]!, 3)} ${f[4] === "*" ? "*" : expandCronDay(f[4]!)?.join(",")}`;
   if (fields.some((f) => day(f) !== day(fields[0]!))) return null;
   const times = [...new Set(lines.flatMap((l) => timesOf([l]) ?? []))].sort((a, b) => a - b);
   const [, , dom, mon, dow] = fields[0]!;
   const days = dow === "*" ? [0, 1, 2, 3, 4, 5, 6] : (expandCronDay(dow!) ?? []);
+  // The first Monday ("1-7" on a Monday) is "the first Monday of every month", never "the 1st": its day range is a weekday rule.
+  const week = /^(\d+)-(\d+)$/.exec(dom);
+  const nthDay = week && dow !== "*" && days.length === 1 && Number(week[2]) - Number(week[1]) === 6 && (Number(week[1]) - 1) % 7 === 0
+    ? `the ${NTH[(Number(week[1]) - 1) / 7]!} ${LONG[days[0]!]!} of every month` : null;
   // A date ("every month on the 1st at 9:00 and 16:30") and a weekday set each read back; a no-day schedule is "every day".
-  const when = dom !== "*" ? `every month on the ${ordinal(Number(dom))}` : mon !== "*" ? null : days.length === 7 ? "every day" : `on ${englishDays(days)}`;
+  const when = nthDay ?? (dom !== "*" ? `every month on the ${ordinal(Number(dom))}` : mon !== "*" ? null : days.length === 7 ? "every day" : `on ${englishDays(days)}`);
   if (!when) return null;
   const english = `${when} at ${times.map(h24).join(", ")}`;
   const back = parseSchedule(english, fmt);
-  // The phrase must mean the same moments, whichever equivalent spelling the caller used.
-  const signature = (cs: string[]) => cs.flatMap((c) => { const f = c.split(/\s+/); const d = f[4] === "*" ? ["*"] : (expandCronDay(f[4]!) ?? []); return (timesOf([c]) ?? []).map((t) => `${f[2]} ${f[3]} ${d.join(",")}@${t}`); }).sort().join("|");
+  // The phrase must mean the same moments, whichever equivalent spelling the caller used: the day fields by the dates and days they
+  // expand to ("01-07" is "1-7"), never their text, so a leading zero doesn't make a schedule read back differently.
+  const signature = (cs: string[]) => cs.flatMap((c) => { const f = c.split(/\s+/); const d = f[4] === "*" ? ["*"] : (expandCronDay(f[4]!) ?? []); return (timesOf([c]) ?? []).map((t) => `${dd(f[2]!, 2)} ${dd(f[3]!, 3)} ${d.join(",")}@${t}`); }).sort().join("|");
   return !isRefusal(back) && signature(back.crons) === signature(lines) ? english : null;
 }
 

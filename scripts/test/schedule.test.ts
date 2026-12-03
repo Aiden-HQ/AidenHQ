@@ -149,6 +149,8 @@ test("a structured schedule: daily forms, day lists and zones", () => {
   assert.deepEqual(scheduleSpec({ at: "7am" }).crons, ["0 7 * * *"]);
 });
 
+/** A schedule by the moments it fires, not its lines' spelling: the next runs in UTC from a fixed date ("01-07" is "1-7"). */
+const triggers = (crons: string[]) => nextRuns(crons, "UTC", new Date("2026-01-01T00:00:00Z"), 200).map((d) => d.toISOString());
 test("a structured schedule's english reads back to the same cron lines, so a stored row can be edited again", () => {
   const specs = [
     { every: "2 hours", between: ["09:00", "17:00"], days: ["weekdays"], timezone: "Asia/Dubai" },
@@ -164,6 +166,10 @@ test("a structured schedule's english reads back to the same cron lines, so a st
     { crons: ["0 9 * * MON-FRI", "30 15 * * 1-5"] },
     { crons: ["0 9 * * 1/2"] },
     { crons: ["0 9 1 * *", "30 16 1 * *"] },
+    // The first Monday at two times: its day range (1-7) on a Monday is a weekday rule, not "the 1st", and it reads back.
+    { crons: ["0 9 1-7 * 1", "30 16 1-7 * 1"] },
+    // A leading zero is the same first week: "01-07" reads back to the same cron lines.
+    { crons: ["0 09 01-07 * 1", "30 16 01-07 * 1"] },
   ];
   for (const spec of specs) {
     const p = scheduleSpec(spec);
@@ -173,7 +179,9 @@ test("a structured schedule's english reads back to the same cron lines, so a st
     // Read back and re-validated, it is the same triggers: the stored phrase the board keeps stays the owner's schedule.
     const again = scheduleSpec({ crons: back.crons });
     assert.ok(!isRefusal(again), isRefusal(again) ? again.error : "");
-    assert.deepEqual(again.crons, p.crons, p.english);
+    // The same moments and days, whichever equivalent spelling the caller used ("01-07" is "1-7"): compare against the
+    // schedule the owner gave, not the phrase again, so a phrase that changes the schedule fails here.
+    assert.deepEqual(triggers(again.crons), triggers(p.crons), p.english);
   }
 });
 
