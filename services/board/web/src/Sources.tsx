@@ -5,7 +5,7 @@ import { SignInRequired, api } from "./api";
 import { ChangeProgress, IN_FLIGHT, Row, useChanges, useFiled } from "./settings-ui";
 import type { MarketplaceRow, SettingChange } from "./types";
 import "./settings.css";
-import { Tag } from "./ui";
+import { Button, Dialog, Tag } from "./ui";
 
 type Op = Extract<SettingChange, { kind: "marketplace" }>;
 
@@ -92,8 +92,8 @@ export function AddSource() {
   );
 }
 
-/** The repository's own name ("acme/agents") when the source is a GitHub address, else the name the source has here. */
-export const sourceTitle = (m: MarketplaceRow) => /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(m.source)?.[1] ?? m.name;
+/** The repository ("acme/agents"), with the folder it reads when it isn't the whole repository: two sources may share one repository. */
+export const sourceTitle = (m: MarketplaceRow) => `${/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(m.source)?.[1] ?? m.name}${m.path ? `/${m.path}` : ""}`;
 
 function SourceItem({ m }: { m: MarketplaceRow }) {
   const filed = useFiled((c) => c.kind === "marketplace" && c.name === m.name);
@@ -104,19 +104,20 @@ function SourceItem({ m }: { m: MarketplaceRow }) {
   const act = ask === "update" ? () => run({ kind: "marketplace", op: "update", name: m.name, sha: m.latest!.sha }, () => setAsk(null)) : () => run({ kind: "marketplace", op: "remove", name: m.name }, () => setAsk(null));
   return (
     <>
-      {ask && (
-        <div className="drawer-backdrop center" onPointerDown={(e) => e.target === e.currentTarget && setAsk(null)}>
-          <div className="new-task" role="dialog" aria-label={ask === "update" ? `Update ${title}?` : `Remove ${title}?`}>
-            <h2>{ask === "update" ? `Update ${title}?` : `Remove ${title}?`}</h2>
-            <p>{ask === "update" ? `Every module from it moves to its newest version that is at least 7 days old (${shortDate(m.latest?.date ?? "")}). Reviewed by AI, then needs your tap.` : "Modules installed from it stop being available; remove them first or the change is refused."}</p>
-            <div className="ap-bar">
-              <span className="spacer" />
-              <button className="btn" autoFocus onClick={() => setAsk(null)}>Cancel</button>
-              <button className="btn primary" disabled={busy} onClick={() => void act()}>{ask === "update" ? "Update" : "Remove"}</button>
-            </div>
-          </div>
-        </div>
-      )}
+      <Dialog
+        open={ask !== null}
+        onClose={() => setAsk(null)}
+        title={ask === "update" ? `Update ${title}?` : `Remove ${title}?`}
+        actions={
+          <>
+            <Button onClick={() => setAsk(null)}>Cancel</Button>
+            <Button variant="primary" disabled={busy} onClick={() => void act()}>{ask === "update" ? "Update" : "Remove"}</Button>
+          </>
+        }
+      >
+        <p>{ask === "update" ? `Every module from it moves to its newest version that is at least 7 days old (${shortDate(m.latest?.date ?? "")}). Reviewed by AI, then needs your tap.` : "Modules installed from it stop being available; remove them first or the change is refused."}</p>
+        {error && <p className="st-error" role="alert">{error}</p>}
+      </Dialog>
       <Row
         title={title}
         sub={`${m.modules} module${m.modules === 1 ? "" : "s"}`}
@@ -127,14 +128,7 @@ function SourceItem({ m }: { m: MarketplaceRow }) {
             <button className="btn" disabled={busy || inFlight} onClick={() => setAsk("remove")}>Remove</button>
           </>
         }
-        details={
-          filed || error ? (
-            <>
-              {filed && <ChangeProgress f={filed} />}
-              {error && <p className="st-error" role="alert">{error}</p>}
-            </>
-          ) : undefined
-        }
+        details={filed ? <ChangeProgress f={filed} /> : undefined}
       />
     </>
   );

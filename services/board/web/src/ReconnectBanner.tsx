@@ -12,8 +12,8 @@ const words = (names: string[]) => (names.length < 2 ? names.join("") : `${names
 
 export function ReconnectBanner({ can }: { can: Can }) {
   const [conns, setConns] = useState<ConnectionsData | null>(null);
-  const [listed] = useListed();
-  const load = () => void api.connections().then(setConns, () => {});
+  const [listed, loadListed] = useListed();
+  const load = () => (void api.connections().then(setConns, () => {}), loadListed());
   useEvents(["connections"], load);
   useEffect(() => {
     load();

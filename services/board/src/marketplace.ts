@@ -149,7 +149,7 @@ export async function marketplacesOf(catalog: Entry[], resolve: Resolve) {
     const [latest, held] = await Promise.all([resolve(repo, { path }).catch(() => undefined), resolve(repo, { path, at: row.sha }).catch(() => undefined)]);
     if (latest && held) Object.assign(row, { latest, newer: latest.sha !== held.sha });
   }));
-  return { marketplaces: rows.map(({ path: _path, ...row }) => row) };
+  return { marketplaces: rows };
 }
 
 /** The tools its module grants an agent on one connection (module.yaml as written), or null for an agent its module doesn't list. */
