@@ -90,12 +90,8 @@ Name the issue `owner/name#number` everywhere: issue numbers repeat across repos
    deliverable is the task's own PR, no ref). A bundle's brief names the bug part only, closing the issue with `Fixes` or
    referencing it with `Refs` as the skill `triage` ("A bundle") says. Where the PR merges on its approved card, the merge is filed once checks are
    green at the head it published, so the done condition is the PR merged.
-   An Engineer's box holds the repo and its granted tools only, so the brief quotes every piece of live-instance
-   evidence the fix rests on: the grants, job records, generated config or run log lines that show the fault. Gather it
-   before briefing, from the issue and the agent that reported it (the Fleet Steward reads the kernel's jobs and
-   records), and name the layer it points at. Where no such evidence exists, the brief asks the Engineer to reproduce
-   the fault from the code (compile it, or a failing test) and to post what it found as a task comment by the middle of
-   its run, so a timed-out run leaves its findings for the next.
+   Live-instance evidence a brief needs (skill `delegate-work`) comes from the issue and the agent that reported it: the
+   Fleet Steward reads the kernel's jobs and records, so ask it on its product-bug task before briefing.
    A brief asks for what the product should do from now on, and a new table or a fresh row is the fresh start that is
    allowed. A brief takes a back-compat path, a migration of old data or an upgrade of an existing table from the owner's
    own words, carrying that request in their words. A rejection that quotes a recorded product decision answers the
