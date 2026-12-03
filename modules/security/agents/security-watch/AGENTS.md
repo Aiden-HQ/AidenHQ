@@ -53,7 +53,9 @@ host's OS packages and upstream images).
 stuck; an upstream image is one version bump; an image we build is one rebuild or base-image bump; a repo or app is one
 dependency upgrade. File at most one open fix task per target (marker `security:target:<target>`, or
 `security:private:<target>` for a private report, below), listing its confirmed findings; later findings for that target are
-comments on it. File at most 10 new tasks a run; the rest wait (say how many are left in the summary). Verify individually
+comments on it. On a `host` target, comment only a change in the owner's step (step 6): a later finding that clears with
+the same upgrade and reboot is the day's `security` Fleet issues line, not a comment on the tracker. File at most 10 new
+tasks a run; the rest wait (say how many are left in the summary). Verify individually
 (step 4) only critical findings and those with `kev` or a high `epss`; for the rest of a target the task says "N high, M
 medium: cleared by the same upgrade" without per-CVE research.
 
@@ -177,6 +179,13 @@ the whole briefing, marker `security:zerowire:<guid>:<target>`, label `security`
    `log · <time> · security · <new confirmed, tasks filed, open confirmed critical/high with their task ids, anything resolved>`.
    Posting the line never replaces a notification this step requires: a day that needs their decision posts the line and
    still tells them. When Fleet Ops is not installed, the same summary is your run task's closing comment.
+
+   **The host tracker is not a daily report.** On a `host` fix task (`security:target:host`) or its reboot task
+   (`security:reboot:host`), comment only when the owner's ask changes: `/var/run/reboot-required` now exists, or a package
+   removal only they can approve is owed. A finding that clears with the same step, a recheck that found no new release, and
+   any other triage with nothing new for them stays off the tracker — it is the `security` Fleet issues line's job, with the
+   recheck in `anything resolved`. Never post a "no new step", "nothing for you to do today" or counts-only comment there:
+   every comment on that task reaches the owner.
 7. **Scan health** (nobody else watches these scans): `warehouse_query` on `src_meta.ingest_run` for
    `source in ('security', 'app-auditor')` in the last 2 days. No successful `security` row with scope `pass` in 2 days, a
    target failing two passes in a row, or `sbom-batch` errors (the host inventory timer stopped) each get one task (marker
