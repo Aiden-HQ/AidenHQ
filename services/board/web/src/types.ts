@@ -507,7 +507,7 @@ export interface ModuleDetail {
   agents: AgentProfile[];
   ongoing: TaskRow[];
   /** Its routines as compiled: on or off, and the agent whose Settings tab changes them. */
-  routines?: { key: string; id?: string; title: string; agent: string; on: boolean; scheduled: boolean }[];
+  routines?: { key: string; id?: string; title: string; agent: string; on: boolean; scheduled: boolean; waits?: string[] }[];
   authority: { connections: string[]; writes: { kind: string; tier?: number }[]; secrets: string[]; prompts: { id: string; file: string }[]; readme: string | null };
   neededBy: string[];
   requires: string[];
@@ -1018,8 +1018,8 @@ export interface HireRow {
 export interface TeammatesList { rows: HireRow[]; first: string | null; builder: { key: string; name: string; face: RosterFace } | null }
 /** GET /api/teammates/<ref>/trial. */
 export interface TrialView { state: "none" | "running" | "done" | "failed"; found: { identifier: string; title: string; labels: string[] }[] }
-/** POST /api/teammates/<ref>/start {trial?}: routine keys resumed and trial routines run. */
-export interface TeammateStart { resumed: string[]; trials: string[] }
+/** POST /api/teammates/<ref>/start {trial?}: the trial routines run. */
+export interface TeammateStart { trials: string[] }
 /** GET /api/get-started (src/get-started.ts): Home's Get started card and tips, derived by the server; its teammate row is the hiring list's. */
 type GetStartedServer = import("../../src/get-started").GetStarted;
 export type GetStartedView = Omit<GetStartedServer, "teammate"> & { teammate: null | (Omit<NonNullable<GetStartedServer["teammate"]>, "row"> & { row: HireRow }) };

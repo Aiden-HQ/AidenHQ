@@ -130,16 +130,6 @@
     "doc": "Exposure cloudflare only: the hostname of the kernel's admin sign-in listener on the tunnel (setup writes signin.<domain>), because board sign-in hands off to it. Set with board_hostname; scripts/edge.ts routes it to 127.0.0.1:3120.",
     "install": true
   },
-  "quiet_start": {
-    "title": "Quiet start",
-    "default": "off",
-    "values": [
-      "on",
-      "off"
-    ],
-    "doc": "On (a new install): a module's scheduled routines start paused and its agents' heartbeats off, until the owner turns one on (overrides.routines.<key>.status: active, overrides.agents.<key>.heartbeat). Unset or off: they run as their modules declare. docs/design/quiet-start.md.",
-    "install": true
-  },
   "computers_max": {
     "title": "Computers for agent jobs",
     "min": 1,

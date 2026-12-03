@@ -400,7 +400,7 @@ function RoutineRow({ r }: { r: NonNullable<ModuleDetail["routines"]>[number] })
   };
   return (
     <div className="mod-row-with-action">
-      <ModRow href={`#/team/agents/${r.agent}/settings`} hint="Change its schedule or model on its agent's Settings" title={r.title} meta={<StatusDot tone={on ? "working" : "done"}>{on ? (r.scheduled ? "On" : "On, when something starts it") : "Off"}</StatusDot>} />
+      <ModRow href={`#/team/agents/${r.agent}/settings`} hint="Change its schedule or model on its agent's Settings" title={r.title} meta={<StatusDot tone={on ? "working" : "done"}>{on ? (r.waits?.length ? `Waits for ${r.waits.map(displayName).join(" and ")}` : r.scheduled ? "On" : "On, when something starts it") : "Off"}</StatusDot>} />
       {r.id && <button className="btn" type="button" disabled={busy} onClick={toggle}>{on ? "Pause" : "Resume"}</button>}
       {error && <span className="st-error" role="alert">{error}</span>}
     </div>

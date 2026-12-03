@@ -425,7 +425,6 @@ const settingsData = () => ({
     { key: "exposure", module: "kernel", title: "Board access", value: "tailscale", set: true, known: true, values: ["public", "tailscale", "cloudflare", "local"], doc: "How the board is reached from outside the server." },
     { key: "backup_repository", module: "kernel", title: "Off-host backup", value: null, set: false, known: true, doc: "Off-host backup: a restic repository, e.g. sftp://u12345@u12345.your-storagebox.de:23/aidenhq. Unset = no off-host backup." },
     { key: "computers_max", module: "kernel", title: "Computers for agent jobs", value: 32, set: true, known: true, min: 1, max: 64, whole: true, doc: "How many computers agent jobs run at once, 1 to 64. Unset: the host's RAM in GB divided by 1.5." },
-    { key: "quiet_start", module: "kernel", title: "Quiet start", value: mock.welcome, set: true, known: true, default: "off", values: ["on", "off"], install: true, doc: "Nothing runs on a schedule until you turn it on." },
     { key: "notify_transports", module: "owner-channel", title: "Message channels", value: null, set: false, known: true, default: ["slack", "channel-telegram", "channel-push", "whatsapp"], doc: "The channels a message tries, in order: the first one set up that delivers it gets it." },
     { key: "notify_fyi", module: "owner-channel", title: "FYI messages", value: null, set: false, known: true, default: "send", values: ["send", "mute"], doc: "FYI messages (news to read later): send, or mute." },
     { key: "summon", module: "kernel", title: "Summon agents", value: "on", set: false, known: true, default: "on", values: ["on", "off"], doc: "Let the owner's own chats summon an agent." },
@@ -821,7 +820,7 @@ function route(method: string, url: URL): [number, unknown] {
     if (!HIRE.some((h) => h.ref === ref)) return [404, { error: "no such teammate" }];
     if (tm[2] === "trial") return [200, trial(ref)];
     if (lastBody.trial !== false && !hireMock.trials.has(ref)) hireMock.trials.set(ref, Date.now());
-    return [200, { resumed: ["inbox-scan", "open-loops-sweep"], trials: lastBody.trial === false ? [] : ["inbox-lookback"] }];
+    return [200, { trials: lastBody.trial === false ? [] : ["inbox-lookback"] }];
   }
   if (method === "POST" && p === "/api/sign-ins/slack/disconnect") { const i = slackAccounts.findIndex((a) => a.id === lastBody.account); if (i > 0) slackAccounts.splice(i, 1); return [200, { ok: true }]; }
   if (method === "GET" && p === "/api/sign-ins/slack") return [200, { id: "slack", label: "Slack", connect: "/slack/connect", configured: true, asks: false, fields: [], scopes: null, state: "ok", redirect: null, oneClick: null }];

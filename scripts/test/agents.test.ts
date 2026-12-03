@@ -68,15 +68,15 @@ test("a local module has the official schema: only the control plane is the prod
 });
 
 test("a local agent compiles like today's instance agent, with no trial", () => {
-  const r = compile(product, withAgents({ x: {} }, [], { quiet_start: "on" }));
+  const r = compile(product, withAgents({ x: {} }));
   assert.equal(r.paperclip.agents.x.tier, "local");
-  assert.equal(r.paperclip.routines["x-sweep"].status, "active", "a local routine is active under quiet start");
+  assert.equal(r.paperclip.routines["x-sweep"].status, "active");
   assert.equal(r.paperclip.routines["x-sweep"].tier, "local");
-  assert.equal(r.paperclip.routines["daily-brief"].status, "paused", "a product module's schedule waits under quiet start");
-  const quiet = compile(product, withAgents({}, ["slack", "intake"], { quiet_start: "on" })).paperclip.routines;
-  assert.equal(quiet["intake-judgment"].status, "paused", "a product module's event routine waits too");
-  // A heartbeat the instance turned on runs: quiet start held it off until then.
-  const hb = withAgents({}, [], { quiet_start: "on" });
+  // A new install is featureful: every product routine is created active as its module declares (a routine's `needs` holds its schedules, not its status).
+  assert.equal(r.paperclip.routines["daily-brief"].status, "active");
+  const routines = compile(product, withAgents({}, ["slack", "intake", "meetings"])).paperclip.routines;
+  assert.deepEqual([routines["intake-judgment"].status, routines["meeting-scan"].status, routines["meeting-scan"].needs], ["active", "active", ["google_workspace"]]);
+  const hb = withAgents({}, []);
   writeFileSync(join(hb, "instance.yaml"), YAML.stringify({ ...YAML.parse(readFileSync(join(hb, "instance.yaml"), "utf8")), overrides: { agents: { "chief-of-staff": { heartbeat: true } } } }));
   assert.equal(compile(product, hb).paperclip.routines["heartbeat-chief-of-staff"].status, "active");
   const sweep = (schedules) => ({ "x-sweep": { title: "Sweep", agent: "x", description: "Sweep, then close this task.", schedules } });

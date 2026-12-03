@@ -110,6 +110,8 @@ routines:
       and test at the depth the change calls for, under the rules of engagement. Post one log comment with the exact tested
       shas, then close this task with one line (or "nothing new").
     concurrency: skip_if_active
+    # Attacks the install's own apps: waits until there is one (apps-mcp reports "empty" until then).
+    needs: [ apps ]
     schedules:
       - { schedule: "0 11 * * *", timezone: "${settings.timezone}", label: "daily" }
   red-team-weekly:
@@ -120,6 +122,7 @@ routines:
       of engagement; findings with a proof of concept, each filed as a finding task (task_create), with a fix task, and the owner
       alerted only for an owner-only decision as "Reporting a finding" in the handbook says. Then close this task with counts.
     concurrency: skip_if_active
+    needs: [ apps ]
     schedules:
       - { schedule: "0 14 * * 3", timezone: "${settings.timezone}", label: "Wednesday" }
 labels:

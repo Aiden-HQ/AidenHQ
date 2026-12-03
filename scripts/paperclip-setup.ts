@@ -10,7 +10,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { ensureBackupRetention, ensureChatTasks, ensureFleetIssues, ensureReviewLogs, holdFleetIssues, grantEntry, mapLimit, retireIdeaTasks } from "./modules.ts";
 import { busyRemovedMembers, carryRetiredLogs, retireUnconfigured } from "./retire-agents.ts";
-import { routinePlan, syncAgents, syncRoutines } from "./paperclip-diff.ts";
+import { resumeQuietStart, routinePlan, syncAgents, syncRoutines } from "./paperclip-diff.ts";
 import { ensureAgentKeys, ensureEventsPlugin } from "./paperclip-events.ts";
 import { agentSkills, forRun, handbookParts, laneHandbook, publishHandbooks, readInstructions as readHandbook } from "./handbook.ts";
 import { recoverStalePid } from "./paperclip-recover.ts";
@@ -200,6 +200,8 @@ async function ensureLabels(companyId: string) {
 
 const ENGINES = (() => { try { return JSON.parse(readFileSync(join(configDir, "engines.json"), "utf8")); } catch { return {}; } })();
 const instanceDir = env("AIDENHQ_INSTANCE_DIR", "");
+/** The instance's own settings as instance.yaml writes them (a removed setting included), or none. */
+const instanceSettings = (): Obj => { try { return YAML.parse(readFileSync(join(instanceDir, "instance.yaml"), "utf8"))?.settings ?? {}; } catch { return {}; } };
 const readInstructions = (a: Obj) => { try { return readHandbook(cfg, a, { repo, instanceDir }); } catch (e) { fail((e as Error).message); } };
 
 /** An agent's Paperclip record: it tracks and schedules only (no env or secrets); the kernel runs its jobs. setupKey is its identity. */
@@ -360,6 +362,12 @@ async function ensureRoutines(companyId: string, agents: Record<string, Obj>) {
   });
   routinesReady = true;
   setKeys(synced);
+  // The removed quiet start (an install whose instance.yaml still sets it): its paused routines resumed once (paperclip-diff.ts).
+  const done = join(configDir, "grants", "quiet-start-resumed");
+  if (instanceSettings().quiet_start === "on" && !existsSync(done)) {
+    const quiet = (key: string) => Boolean(cfg.routines?.[key]?.schedules?.length || cfg.routines?.[key]?.event != null);
+    if (await resumeQuietStart({ api, plans, live: synced, quiet, step })) writeFileSync(done, `${new Date().toISOString()}\n`);
+  }
 }
 
 /** The static half of fleet_catalog (read by paperclip-tasks-mcp): every agent's routing text, reporting line, roles, tools and routines; live apps are merged in by the tool. */
@@ -444,6 +452,9 @@ function writeGrants(agents: Record<string, Obj>, reviewLogs: Record<string, str
   // Event routine subscriptions are published only once Paperclip has the routine as compiled; until then the last ones stand.
   const events = !routinesReady ? Object.entries<Obj>(lastGrants.routine_events ?? {}) : Object.entries<string>(routineKeys).flatMap(([id, key]) => { const r = cfg.routines?.[key]; return r?.event && agents[r.agent] ? [[id, { key, agent: agents[r.agent]!.id, selector: r.event, live: r.live === true }]] : []; });
   if (events.length) table.routine_events = Object.fromEntries(events);
+  // Routines whose schedules wait for their connections (modules.ts needs; the kernel switches them, routine-needs.ts): by Paperclip id.
+  const needs = Object.entries<string>(routineKeys).flatMap(([id, key]) => { const r = cfg.routines?.[key]; return r?.needs?.length ? [[id, { needs: r.needs, schedules: (r.schedules ?? []).map((s: Obj) => s.label) }]] : []; });
+  if (needs.length) table.routine_needs = Object.fromEntries(needs);
   // Routines that run once when their connection first connects (modules.ts after_connect): by Paperclip id, like the event routines.
   const after = Object.entries<string>(routineKeys).flatMap(([id, key]) => (cfg.routines?.[key]?.after_connect ? [[id, cfg.routines[key].after_connect]] : []));
   if (after.length) table.routine_after_connect = Object.fromEntries(after);

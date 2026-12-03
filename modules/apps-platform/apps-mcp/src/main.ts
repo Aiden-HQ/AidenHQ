@@ -157,7 +157,8 @@ const http = createServer(async (req, res) => {
   let url: URL;
   try { url = new URL(req.url ?? "/", "http://localhost"); } catch { return void res.writeHead(400).end(); }
   try {
-    if (url.pathname === "/healthz") return send(res, 200, { ok: true });
+    // No app yet: `state: "empty"`, so routines that need apps (module.yaml `needs: [apps]`) wait (kernel/src/routine-needs.ts).
+    if (url.pathname === "/healthz") return send(res, 200, { ok: true, ...(p.apps().length ? {} : { state: "empty" }) });
     if (url.pathname === "/internal/status" && req.method === "GET") return send(res, 200, p.apps().map((a) => p.cached(a)));
     // The apps node's login link is a bearer secret: the board's internal token only.
     if (url.pathname === "/internal/apps-node" && req.method === "GET") return internalAuthorized(req) ? send(res, 200, p.nodeState()) : send(res, 401, { error: "unauthorized" });

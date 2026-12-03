@@ -144,6 +144,7 @@ routines:
     concurrency: skip_if_active
     description: |
       Today is {{date}}. Follow your skill optimize-calendar. The owner's tidy-up prompt: ${settings.aria_optimizer_prompt}
+    needs: [ google_workspace ]
     schedules:
       - { schedule: "0 2 * * *", timezone: "${settings.timezone}", label: "nightly" }
 connections:

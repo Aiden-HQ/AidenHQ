@@ -1365,10 +1365,15 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (r.trial !== undefined && (r.trial !== true || r.schedules?.length || r.event != null)) fail(`routine ${key}: trial is true, on a routine with no schedules and no event (it runs once when its teammate is set up)`);
     // `after_connect: <connection>`: one run, the first time that connection connects (kernel/src/connection-state.ts), besides any schedule.
     if (r.after_connect !== undefined && (typeof r.after_connect !== "string" || !/^[a-z][a-z0-9_]{0,40}$/.test(r.after_connect) || r.trial !== undefined)) fail(`routine ${key}: after_connect is a connection's name, on a routine that is not a trial`);
+    // `needs: [<connection>, ...]`: its schedules fire only while each connection is ready (kernel/src/routine-needs.ts).
+    if (r.needs !== undefined && (!Array.isArray(r.needs) || !r.needs.length || r.needs.some((c: unknown) => typeof c !== "string" || !/^[a-z][a-z0-9_]{0,40}$/.test(c)))) fail(`routine ${key}: needs is a list of connection names`);
+    for (const c of r.needs ?? []) if (!paperclip.mcp_servers[c]) warnings.push(`routine ${key}: needs ${c}, which isn't installed: its schedules wait until it is`);
+    // `after_setup: true`: one run once the owner finishes onboarding (the board's Get started), besides any schedule.
+    if (r.after_setup !== undefined && (r.after_setup !== true || r.trial !== undefined)) fail(`routine ${key}: after_setup is true, on a routine that is not a trial`);
     if (r.schedules !== undefined) r.schedules = expandSchedules(key, r.schedules, r.tier !== "official" || scheduleOverrides.has(key), settings.timezone, warnings);
     if (r.event != null) eventRoutine(key, r, paperclip, settings); // else Paperclip runs it in UTC
-    // Status at creation (docs/design/quiet-start.md); Paperclip then owns pause/resume. Local routines start active; third-party ones start paused until the Library install resumes them; official ones start paused if they declare `status: paused` or, under quiet start, are scheduled/event routines with no status; tier-less routines (heartbeats, app feedback) are active.
-    r.status = THIRD_PARTY.includes(r.tier) || (r.tier === "official" && (r.status === "paused" || (settings.quiet_start === "on" && (r.schedules?.length || r.event != null)))) ? "paused" : "active";
+    // Status at creation; Paperclip then owns pause/resume. Third-party routines start paused until the Library install resumes them; official ones start paused only if they declare `status: paused`.
+    r.status = THIRD_PARTY.includes(r.tier) || (r.tier === "official" && r.status === "paused") ? "paused" : "active";
   }
   // The gateway's and grader's grants fields (grantEntry), checked after the overrides that may set them.
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) {
@@ -2182,8 +2187,6 @@ const heartbeatMinute = (key: string) => [...key].reduce((h, c) => (h * 31 + c.c
 function heartbeatRoutines(paperclip: Obj, settings: Obj, agentOverrides: Obj, routineTitles: Set<string>) {
   const every = HEARTBEAT_EVERY_HOURS;
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) {
-    // Quiet start: a module agent's heartbeat counts only once the instance turns it on (overrides.agents.<key>.heartbeat).
-    if (settings.quiet_start === "on" && a.tier !== "local" && agentOverrides[key]?.heartbeat == null && a.heartbeat != null) a.heartbeat = false;
     const hb = agentOverrides[key]?.heartbeat ?? a.heartbeat;
     if (hb == null || hb === false) continue;
     const hours = hb === true ? every : hb;
@@ -2461,6 +2464,7 @@ const SETTING_SECRETS = ["jira_url", "glean_mcp_url", "primer_mcp_url", "grafana
 /** Settings an earlier release dropped with no successor, and why: named at every apply while an instance still sets them. */
 const DROPPED_SETTINGS: Record<string, string> = {
   owner_slack_user_id: "the owner's Slack id is learned from the paired Slack channel",
+  quiet_start: "routines run once the connections they need are ready (docs/design/featureful-start.md)",
 };
 
 /** Upgrade of an instance still setting a removed setting: a value with a secret successor moves into that secret (never over one that has a value) and every dropped key is named. instance.yaml is the owner's git repo and is not edited. Returns log lines; `dir` is the vault (none: lines only). */

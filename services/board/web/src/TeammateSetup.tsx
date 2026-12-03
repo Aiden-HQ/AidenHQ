@@ -1,5 +1,5 @@
 // The one way a teammate is set up (onboarding, hiring, Home's Next up): its module turned on through the module change
-// (apply tracked), each setup flow it still needs inline, its routines resumed, its trial run once, then its name. Every
+// (apply tracked), each setup flow it still needs inline, its trial run once, then its name. Every
 // stage is read back from the server (the module list, the filed changes, the setup flows, the trial), so a reload or a
 // Retry picks up where it was and never files or starts anything twice.
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
@@ -173,13 +173,13 @@ export function TeammateSetup({ row, name, nameStep, hold, onDone, onSignIn }: {
     void api.changeSettings([{ kind: "agent", agent: row.key, field: "name", value: want }]).then(() => holdName(row.ref, null), fail);
   }, [applied, name, row.ref, row.key, row.name, fail]);
 
-  // Its routines resumed and its trial run, once its flows are done or skipped. A skipped connection means no trial.
+  // Its trial run, once its flows are done or skipped. A skipped connection means no trial.
   const ready = applied && conns !== null && flows !== null && pending.length === 0 && !hold;
   const withTrial = skipped.length === 0;
   const [started, setStarted] = useState(false);
   // A start the server refused (Paperclip briefly down) waits for Retry: no trial is polled until a start has answered.
   const [startFailed, setStartFailed] = useState(false);
-  // The server's start is idempotent (it resumes, and runs a trial once unless it failed), so a remount simply asks again.
+  // The server's start is idempotent (it runs a trial once unless it failed), so a remount simply asks again.
   useEffect(() => {
     if (!ready) return;
     let stop = false;

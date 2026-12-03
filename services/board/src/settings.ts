@@ -91,6 +91,10 @@ interface CompiledRoutine {
   title?: string;
   agent?: string;
   schedules?: Schedule[];
+  /** Connections its schedules wait for (module.yaml `needs`). */
+  needs?: string[];
+  /** Run once when the owner finishes onboarding (module.yaml `after_setup`). */
+  after_setup?: boolean;
   model?: string;
   status?: string;
   webhook?: boolean;

@@ -41,7 +41,7 @@ test("triggers follow each app's schedule: a deploy or a default-branch push sta
   const { tick, k, settings, finish } = setup();
   settings({ apps: [{ name: "acme", url: U, schedule: "after-deploy" }, { name: "beta", url: U2, schedule: "on-request" }, { name: "gamma", url: U, repo: "Acme/Gamma", schedule: "after-deploy" }] });
   await tick(); // takes the feeds' watermarks
-  assert.equal(k.filed.length, 0, "quiet start: nothing runs by itself");
+  assert.equal(k.filed.length, 0, "nothing runs by itself");
   k.event("apps", "app.deployed", "acme"); k.event("apps", "app.deployed", "beta"); k.event("github", "push", "acme/gamma");
   await tick();
   assert.deepEqual(k.filed.map((t) => t.source.split(":")[2]), ["acme", "gamma"]);

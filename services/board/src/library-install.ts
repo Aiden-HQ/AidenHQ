@@ -2,8 +2,8 @@
 // (settings-change.ts libraryPlan), the board files the owner's install of it as his settings change, and once that apply has
 // landed resumes exactly the installed module's routines, once (one click means on; a later Pause is the owner's and stands).
 // Each install is kept under `library-install:<entry>` in the board store, so a retry or a second click returns the same change,
-// and a board that restarted mid-apply still resumes. Compile starts every third-party routine paused, and quiet start pauses
-// official scheduled ones: this resume is the only thing that turns an install on.
+// and a board that restarted mid-apply still resumes. Compile starts every third-party routine paused: this resume is the only
+// thing that turns such an install on.
 import type { Store } from "./store.js";
 import type { Records } from "./records.js";
 import { stageOf, type InstallChange } from "./settings-change.js";

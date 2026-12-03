@@ -57,6 +57,8 @@ routines:
       short count summary.
     concurrency: coalesce_if_active
     webhook: true # fired by the transcript watcher
+    # Meetings match transcripts against the calendar: nothing to do until Google is connected.
+    needs: [ google_workspace ]
     schedules:
       # Backstop for missed file events, review decisions and Drive documents.
       - { schedule: "*/15 8-20 * * 1-5", timezone: "${settings.timezone}", label: "work hours" }
@@ -67,6 +69,7 @@ routines:
       Today is {{date}}. The owner is ${settings.owner_name}. Follow your meeting-actions skill: file the owner's action items from newly published
       meetings, then close this task with a count summary.
     concurrency: skip_if_active
+    needs: [ google_workspace ]
     schedules:
       - { schedule: "*/30 8-20 * * *", timezone: "${settings.timezone}", label: "every day" }
 connections:

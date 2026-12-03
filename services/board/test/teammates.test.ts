@@ -1,5 +1,5 @@
-// A teammate's setup end to end (teammates.ts, get-started.ts): the hiring list, its start (its own and its hidden staff's routines
-// resumed, never another teammate's; the trial run once), the trial's findings, and Home's Get started (what is left is derived;
+// A teammate's setup end to end (teammates.ts, get-started.ts): the hiring list, its start (its module's
+// trial run once), the trial's findings, and Home's Get started (what is left is derived;
 // only the owner's choices are kept).
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -63,7 +63,7 @@ const call = (method: string, path: string, body?: unknown, as = who("owner")) =
 };
 
 describe("teammates", () => {
-  it("lists every catalog teammate with its ref, recommends the lowest `first`, and resumes and runs only what the teammate needs", async () => {
+  it("lists every catalog teammate with its ref, recommends the lowest `first`, and runs only its trial", async () => {
     const list = await call("GET", "/api/teammates");
     expect(list.rows.map((r: { ref: string }) => r.ref)).toEqual(["chief-of-staff:chief-of-staff", "intake:notes", "open-loops:open-loops", "twin@acme:scout"]);
     const tess = list.rows.find((r: { key: string }) => r.key === "open-loops");
@@ -73,7 +73,7 @@ describe("teammates", () => {
     await expect(call("POST", `/api/teammates/${encodeURIComponent("open-loops:open-loops")}/start`, {}, who("pat", false))).rejects.toThrow(/only the owner/);
 
     const started = await call("POST", `/api/teammates/${encodeURIComponent("open-loops:open-loops")}/start`, {});
-    expect(started.resumed.sort()).toEqual(["inbox-scan", "open-loops-sweep"]); // not notes-scan (another teammate's), not daily-brief
+    expect(calls.some((c) => c.startsWith("PATCH /api/routines/"))).toBe(false); // routines run as declared: nothing resumed
     expect(started.trials).toEqual(["inbox-lookback"]);
     expect(calls.filter((c) => c.endsWith("/run"))).toEqual(["POST /api/routines/r3/run"]);
     // Again: nothing new runs while the trial stands.

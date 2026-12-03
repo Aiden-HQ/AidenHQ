@@ -39,7 +39,7 @@ export function createHealthProbe({ grants, connections, kindOf, callAs, log = (
  * board network is probed the same as any other). ok unless the HTTP status or `ok: false` says otherwise; the board's Connections page reads this.
  */
 export function createConnectionHealth({ connections, resolver, timeoutMs = 4000 }: { connections: () => Record<string, Connection>; resolver: Resolver; timeoutMs?: number }) {
-  const one = async (url: string, served: boolean) => {
+  const one = async (url: string, served: boolean): Promise<{ ok: boolean; status?: number; state?: string; detail?: string; channels?: Record<string, boolean>; checkedAt: string }> => {
     const checkedAt = new Date().toISOString();
     try {
       // A connector-served connection answers for itself at /c/<name>/healthz, beside its /mcp.
@@ -56,7 +56,9 @@ export function createConnectionHealth({ connections, resolver, timeoutMs = 4000
       return { ok: false, detail: `unreachable: ${err.cause?.code ?? err.message}`.slice(0, 200), checkedAt };
     }
   };
-  return async () => Object.fromEntries(await Promise.all(Object.entries(connections()).filter(([, c]) => c.url).map(async ([n, c]) => [n, await one(c.url, connectorServed(c))] as const)));
+  const all = async () => Object.fromEntries(await Promise.all(Object.entries(connections()).filter(([, c]) => c.url).map(async ([n, c]) => [n, await one(c.url, connectorServed(c))] as const)));
+  /** One connection's answer; undefined when it has no service to ask. */
+  return Object.assign(all, { one: async (name: string) => { const c = connections()[name]; return c?.url ? one(c.url, connectorServed(c)) : undefined; } });
 }
 
 /**
