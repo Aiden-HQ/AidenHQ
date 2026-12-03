@@ -146,4 +146,35 @@ ALTER TABLE meetings ADD COLUMN extraction_at TEXT;
 ALTER TABLE meeting_targets ADD COLUMN entry_text TEXT;
 `,
   },
+  {
+    // A Drive revision carried forward to its previous revision's meeting may be a later occurrence of a
+    // recurring meeting that reuses one document: it goes back to pending, so the next scan matches it again.
+    // A revision published while the vault was down (`obsidian_write_pending`) stored its extraction on the
+    // earlier occurrence's meeting. Keep that extraction on the source instead, so the reset revision still
+    // has it for a vault retry; re-matching sends it to its own occurrence rather than over the earlier note.
+    version: 5,
+    sql: `
+CREATE TEMP TABLE recheck AS
+  SELECT s.id AS source_id, ms.meeting_id
+  FROM sources s JOIN meeting_sources ms ON ms.source_id = s.id
+  WHERE s.source_type = 'google_drive' AND ms.link_method = 'carried_forward' AND s.status NOT IN ('processed', 'superseded', 'ignored');
+UPDATE sources
+   SET metadata_json = json_set(metadata_json, '$.pending_extraction', json_object(
+         'extraction', (SELECT json(m.extraction_json) FROM meetings m JOIN recheck r ON r.meeting_id = m.id WHERE r.source_id = sources.id),
+         'hash', (SELECT m.extraction_hash FROM meetings m JOIN recheck r ON r.meeting_id = m.id WHERE r.source_id = sources.id)))
+ WHERE id IN (SELECT source_id FROM recheck)
+   AND status = 'obsidian_write_pending'
+   AND EXISTS (SELECT 1 FROM meetings m JOIN recheck r ON r.meeting_id = m.id WHERE r.source_id = sources.id AND m.extraction_json IS NOT NULL);
+UPDATE meetings
+   SET extraction_json = NULL, extraction_hash = NULL, extraction_at = NULL
+ WHERE canonical_note_path IS NOT NULL
+   AND id IN (SELECT r.meeting_id FROM recheck r JOIN sources s ON s.id = r.source_id
+              WHERE s.status = 'obsidian_write_pending'
+                AND json_extract(s.metadata_json, '$.pending_extraction.extraction') IS NOT NULL);
+DELETE FROM meeting_sources WHERE source_id IN (SELECT source_id FROM recheck);
+DELETE FROM match_decisions WHERE source_id IN (SELECT source_id FROM recheck);
+UPDATE sources SET status = 'pending', status_detail = NULL, attempts = 0 WHERE id IN (SELECT source_id FROM recheck);
+DROP TABLE recheck;
+`,
+  },
 ];

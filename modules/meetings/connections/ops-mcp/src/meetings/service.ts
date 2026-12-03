@@ -219,7 +219,9 @@ export class MeetingService {
       title_hint: md.title_hint,
       time_hint: this.timeHint(md),
       calendar_window: this.candidateWindow(md),
-      match: decision ? { status: decision.status, score: decision.score, event_id: decision.chosen_event_id } : undefined,
+      match: decision
+        ? { status: decision.status, score: decision.score, event_id: decision.chosen_event_id, date: this.meetingDate(decision.chosen_event_id) }
+        : undefined,
       unscheduled: decision?.chosen_event_id?.startsWith(UNSCHEDULED_PREFIX) || undefined,
       user_note: md.user_note,
       drive_file_id: md.drive?.file_id,
@@ -227,6 +229,12 @@ export class MeetingService {
       user_name: this.cfg.self.names.at(-1),
       next_step: this.nextStep(s, decision, md),
     };
+  }
+
+  /** The matched meeting's local calendar date. */
+  private meetingDate(eventId: string | null): string | undefined {
+    const start = eventId ? this.meetingByEvent(eventId)?.start_at : undefined;
+    return start ? localParts(Date.parse(start), this.cfg.timezone).date : undefined;
   }
 
   private needsDriveAccount(s: SourceRow, md: SourceMetadata): boolean {
@@ -280,6 +288,14 @@ export class MeetingService {
         start = Date.parse(`${md.date_hint}T00:00:00Z`) - 14 * 60 * MINUTE;
         end = Date.parse(`${md.date_hint}T23:59:59Z`) + 14 * 60 * MINUTE;
       }
+    }
+    // A reused document's title can keep an earlier occurrence's date while its newest revision was
+    // written for a later one. Widen the window to the revision's own time too, so the later
+    // occurrence's event is fetched; matching then prefers the occurrence the edit time fits.
+    const revised = md.start_hint && md.end_hint ? Date.parse(md.end_hint) : NaN;
+    if (!Number.isNaN(revised) && localParts(revised, this.cfg.timezone).date !== localParts(Date.parse(md.start_hint!), this.cfg.timezone).date) {
+      start = Math.min(start, revised - m.candidate_window_before_minutes * MINUTE);
+      end = Math.max(end, revised + m.candidate_window_after_minutes * MINUTE);
     }
     return { start: toIso(start), end: toIso(end) };
   }
@@ -409,7 +425,7 @@ export class MeetingService {
     }
     const existing = this.decision(s.id);
     if (existing && (existing.decided_by === "user" || existing.status === "matched")) {
-      return { source_id: s.id, status: existing.status, decided_by: existing.decided_by, event_id: existing.chosen_event_id, explanation: existing.explanation };
+      return { source_id: s.id, status: existing.status, decided_by: existing.decided_by, event_id: existing.chosen_event_id, date: this.meetingDate(existing.chosen_event_id), explanation: existing.explanation };
     }
 
     // A new revision of an already-matched file keeps its association.
@@ -430,7 +446,7 @@ export class MeetingService {
       if (existing.status !== "matched") {
         this.db.prepare("UPDATE match_decisions SET status = 'matched', decided_at = ? WHERE source_id = ?").run(nowIso(), s.id);
       }
-      return { source_id: s.id, status: "matched", decided_by: existing.decided_by, event_id: existing.chosen_event_id, explanation: existing.explanation };
+      return { source_id: s.id, status: "matched", decided_by: existing.decided_by, event_id: existing.chosen_event_id, date: this.meetingDate(existing.chosen_event_id), explanation: existing.explanation };
     }
     // A retried match may omit the Drive text: keep the emptiness recorded at registration then,
     // rather than clearing it. A local read failure stays "unknown", not empty.
@@ -507,11 +523,36 @@ export class MeetingService {
       status: recorded.status,
       score: recorded.score,
       event_id: recorded.chosen?.event_id,
+      date: this.meetingDate(recorded.chosen?.event_id ?? null),
       explanation: recorded.explanation,
       candidates: stored.map((c, i) => ({ n: i + 1, event_id: c.event_id, title: c.title, start: c.start, score: c.score, components: c.components })),
       review_task: reviewTask,
       next_step: recorded.status === "matched" ? "read the source and call meeting_publish" : "none (do not write anything for this source)",
     };
+  }
+
+  /** A revision's own extraction preserved by migration 5 when it was moved off an earlier occurrence's meeting. */
+  private pendingExtraction(s: SourceRow): Extraction | undefined {
+    const stored = this.sources.metadata(s).pending_extraction?.extraction;
+    if (!stored) return undefined;
+    // Migration 5 stores the meeting's extraction_json (a JSON string) unchanged.
+    let value: unknown = stored;
+    if (typeof value === "string") {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        return undefined;
+      }
+    }
+    const parsed = ExtractionSchema.safeParse(value);
+    return parsed.success ? parsed.data : undefined;
+  }
+
+  private clearPendingExtraction(s: SourceRow): void {
+    const md = this.sources.metadata(s);
+    if (!md.pending_extraction) return;
+    const { pending_extraction: _drop, ...rest } = md;
+    this.sources.setMetadata(s.id, rest);
   }
 
   /** The source's own text, or (Drive documents) the text the agent supplied as evidence or that its registration stored. `undefined` means unknown (a transcript read failed, or nothing registered): never "empty". */
@@ -644,7 +685,7 @@ export class MeetingService {
         .run(meeting.id, s.id, nowIso());
       this.sources.setStatus(s.id, "matched", "association carried forward from previous revision");
     });
-    return { source_id: s.id, status: "matched", event_id: prev.chosen_event_id, explanation: "New revision of an already matched file; association retained.", next_step: "read the source and call meeting_publish" };
+    return { source_id: s.id, status: "matched", event_id: prev.chosen_event_id, date: this.meetingDate(prev.chosen_event_id), explanation: "New revision of an already matched file; association retained.", next_step: "read the source and call meeting_publish" };
   }
 
   async resolve(sourceId: string, choice: string, note?: string): Promise<Record<string, unknown>> {
@@ -1068,6 +1109,10 @@ export class MeetingService {
       throw new UserFacingError("The source could not be read; retry on the next scan", "source_unreadable");
     } else if (meeting.extraction_json) {
       extraction = JSON.parse(meeting.extraction_json) as Extraction;
+    } else if (this.pendingExtraction(s)) {
+      // A retry without its extraction after the migration moved this revision off an earlier occurrence's
+      // meeting: the extraction the migration preserved is this revision's own, so a vault retry still lands it.
+      extraction = this.pendingExtraction(s)!;
     } else if (contentState === "empty") {
       // The recording produced no usable text: publish a stub so the meeting stays in the record
       // instead of dropping out of `src_meetings` forever.
@@ -1086,6 +1131,7 @@ export class MeetingService {
     this.db
       .prepare("UPDATE meetings SET extraction_json = ?, extraction_hash = ?, extraction_at = ?, updated_at = ? WHERE id = ?")
       .run(JSON.stringify(extraction), extractionHash, storedAt, storedAt, meeting.id);
+    this.clearPendingExtraction(s);
     meeting = this.meeting(meeting.id);
 
     const runId = this.startRun("meeting_publish", [s.id]);
