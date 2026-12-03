@@ -1,5 +1,5 @@
 // The admin listener's page shell (admin.ts): the brand on top and one centred column (a small step line while the owner
-// sets up), one card per page, the design system's tokens (modules/apps-platform/design-system tokens.css values) in
+// sets up), one card per page, the design system's tokens (modules/apps-platform/starter/src/styles/tokens.css values) in
 // light and dark. No app nav or theme control: the page follows the board's stored theme (THEME_JS) or the device.
 import { createHash } from "node:crypto";
 
