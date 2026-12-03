@@ -229,13 +229,15 @@ describe("Gmail writes", () => {
     const sig = "Sent by Aria from [AidenHQ](https://aidenhq.ai)";
     const g = google({ [`POST ${GM}/messages/send`]: { id: "s1", threadId: "t1" }, [`POST ${GM}/drafts`]: { id: "d1", message: { id: "m9", threadId: "t9" } } });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
-    const body = `Here are the notes, in [the doc](https://docs.example.com/notes).\n\n${sig}`;
+    const body = `Here are the notes, in [the doc](https://docs.example.com/notes).\n\n\`[raw](https://example.com/raw)\`\n\n\`\`\`\n[fenced](https://example.com/f)\n\`\`\`\n\n${sig}`;
 
     await ws.gmailSend({ to: ["dana@example.com"], subject: "Notes", body });
     const sent = Buffer.from(mime(String(g.calls.find((c) => c.method === "POST")!.body!.raw)).split("\r\n\r\n")[1]!, "base64").toString("utf8");
     expect(sent).toContain("Sent by Aria from AidenHQ (https://aidenhq.ai)");
     expect(sent).not.toContain("[AidenHQ](https://aidenhq.ai)");
     expect(sent).toContain("in the doc (https://docs.example.com/notes)");
+    expect(sent).toContain("`[raw](https://example.com/raw)`");
+    expect(sent).toContain("[fenced](https://example.com/f)");
 
     await ws.gmailDraft({ to: ["dana@example.com"], subject: "Notes", body });
     const draft = Buffer.from(mime(String((g.calls.at(-1)!.body!.message as { raw: string }).raw)).split("\r\n\r\n")[1]!, "base64").toString("utf8");
@@ -660,7 +662,7 @@ describe("Docs, Sheets and Slides writes", () => {
     }) as typeof fetch;
     const ws = new MultiWorkspace(creds(), "primary", cut);
     const err = await ws.sheetsShare({ file: "S1", role: "writer", type: "user", emails: ["dana@example.com"] }).catch((e) => e);
-    expect(String(err.message)).toContain("may have landed");
+    expect(String(err.message)).toContain("dana@example.com may have landed");
     expect(String(err.message)).not.toContain("Nothing was shared");
   });
 

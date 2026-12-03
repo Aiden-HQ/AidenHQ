@@ -65,16 +65,16 @@ async function listPermissions(g: GoogleClient, id: string): Promise<Permission[
  * drive.file limit in words, not a stack trace. A dead sign-in (401) keeps its type for the reconnect answer. What landed
  * before the failure leads the message (toolFailure keeps 300 characters), so the caller can see and undo it.
  */
-function refusal(e: unknown, id: string, done: Granted[] = [], kind: "grant" | "remove" = "grant", wrote = true): unknown {
+function refusal(e: unknown, id: string, done: Granted[] = [], kind: "grant" | "remove" = "grant", target?: string): unknown {
   const isRefusal = (e instanceof GoogleAuthError && !e.expired) || (e instanceof GoogleApiError && (e.status === 403 || e.status === 404));
   const who = done.map((p) => p.email ?? p.domain ?? "anyone").join(", ");
   const named = who.length > 80 ? `${who.slice(0, 77)}… (${done.length} in all)` : who;
   // No answer at all (a timeout) may still have changed access: say so rather than "Nothing was shared".
-  const unanswered = wrote && !(e instanceof GoogleApiError) && !(e instanceof GoogleAuthError);
+  const unanswered = target !== undefined && !(e instanceof GoogleApiError) && !(e instanceof GoogleAuthError);
   const partial = done.length
     ? `${kind === "grant" ? `Granted before it stopped (undo with sheets_share remove)` : "Removed before it stopped"}: ${named}. `
     : unanswered ? "" : kind === "grant" ? "Nothing was shared. " : "Nothing was removed. ";
-  const said = `${partial}${unanswered ? "The request got no answer from Google, so the last change may have landed: check the file's permissions before retrying. " : ""}${(e as Error).message}`;
+  const said = `${partial}${unanswered ? `The request got no answer from Google, so the change for ${target} may have landed: check the file's permissions before retrying. ` : ""}${(e as Error).message}`;
   // A dead sign-in keeps its type (and its partial detail): the kernel turns it into the owner's reconnect request.
   if (e instanceof GoogleAuthError && e.expired) return new GoogleAuthError(said, true);
   if (!isRefusal) return new Error(said, { cause: e });
@@ -105,7 +105,7 @@ export async function shareFile(g: GoogleClient, o: ShareOp): Promise<Record<str
       const p = await g.request<Permission>("POST", `${FILES}/${encodeURIComponent(id)}/permissions`, { supportsAllDrives: true, ...quiet }, { role: o.role, ...t });
       granted.push({ ...(t.emailAddress ? { email: t.emailAddress } : {}), ...(t.domain ? { domain: t.domain } : {}), role: p.role ?? o.role, permission_id: p.id });
     } catch (e) {
-      throw refusal(e, id, granted);
+      throw refusal(e, id, granted, "grant", t.emailAddress ?? t.domain ?? "anyone");
     }
   }
   return { ...out, permissions: granted };
@@ -116,7 +116,7 @@ async function remove(g: GoogleClient, id: string, o: Extract<ShareOp, { op: "re
   try {
     everyone = await listPermissions(g, id);
   } catch (e) {
-    throw refusal(e, id, [], "remove", false);
+    throw refusal(e, id, [], "remove");
   }
   const all = everyone.filter((p) => p.type !== "owner");
   const emailOf = (p: Permission) => p.emailAddress?.toLowerCase();
@@ -132,7 +132,7 @@ async function remove(g: GoogleClient, id: string, o: Extract<ShareOp, { op: "re
     try {
       await g.request("DELETE", `${FILES}/${encodeURIComponent(id)}/permissions/${encodeURIComponent(p.id)}`, { supportsAllDrives: true });
     } catch (e) {
-      throw refusal(e, id, removed, "remove");
+      throw refusal(e, id, removed, "remove", p.emailAddress ?? p.domain ?? "anyone");
     }
     removed.push({ ...(p.emailAddress ? { email: p.emailAddress } : {}), ...(p.domain ? { domain: p.domain } : {}), role: p.role ?? "", permission_id: p.id });
   }
