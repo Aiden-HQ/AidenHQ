@@ -16,7 +16,7 @@ integrated and checked once at the end:
 - One task has one open PR at a time (a PR to replace another is published to that PR's own branch, or the old one is closed explicitly), so publish its slices one after another, each once the
   one before has merged; slices meant to land side by side go to separate Engineer tasks.
 
-A task is one PR, under about 1,500 changed lines. A brief that needs more than one PR (the CI code review gate refuses a diff
+A task is one PR; past about 2,000 changed lines it is split by area into as few PRs as the areas need. A brief that needs more than one PR (the CI code review gate refuses a diff
 much over ~2,000 lines) goes back to the delegator with `task_wait` (`for: delegator`) and a `question` proposing the split at file
 seams: one task per slice, each delegated once the one before has merged.
 
