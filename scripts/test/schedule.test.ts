@@ -170,6 +170,10 @@ test("a structured schedule's english reads back to the same cron lines, so a st
     { crons: ["0 9 1-7 * 1", "30 16 1-7 * 1"] },
     // A leading zero is the same first week: "01-07" reads back to the same cron lines.
     { crons: ["0 09 01-07 * 1", "30 16 01-07 * 1"] },
+    // The same week spelled as a list: the phrase reads the dates, not the field's text, so this is one schedule too.
+    { crons: ["0 9 1,2,3,4,5,6,7 * 1", "30 16 1-7 * 1"] },
+    // The second Friday: a week of dates on one weekday, read back from the dates it expands to.
+    { crons: ["0 9 8-14 * 5", "30 16 8-14 * 5"] },
   ];
   for (const spec of specs) {
     const p = scheduleSpec(spec);

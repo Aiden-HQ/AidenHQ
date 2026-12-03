@@ -322,12 +322,13 @@ function editableEnglish(lines: string[], fmt: ClockFormat): string | null {
   const times = [...new Set(lines.flatMap((l) => timesOf([l]) ?? []))].sort((a, b) => a - b);
   const [, , dom = "*", mon = "*", dow = "*"] = fields[0]!;
   const days = dow === "*" ? [0, 1, 2, 3, 4, 5, 6] : (expandCronDay(dow!) ?? []);
-  // The first Monday ("1-7" on a Monday) is "the first Monday of every month", never "the 1st": its day range is a weekday rule.
-  const week = /^(\d+)-(\d+)$/.exec(dom);
-  const nthDay = week && dow !== "*" && days.length === 1 && Number(week[2]) - Number(week[1]) === 6 && (Number(week[1]) - 1) % 7 === 0
-    ? `the ${NTH[(Number(week[1]) - 1) / 7]!} ${LONG[days[0]!]!} of every month` : null;
+  // The first Monday is "the first Monday of every month", never "the 1st": a week of dates (1-7, 8-14, 15-21, 22-28) on one weekday
+  // is a weekday rule, by the dates the field expands to however it is spelled ("1-7", "1,2,3,4,5,6,7", "01-07").
+  const doms = expand(dom, 2) ?? [];
+  const week = doms.length === 7 && doms[0]! <= 22 && (doms[0]! - 1) % 7 === 0 && doms.every((d, i) => d === doms[0]! + i) ? doms[0]! : null;
+  const nthDay = week !== null && dow !== "*" && days.length === 1 ? `the ${NTH[(week - 1) / 7]!} ${LONG[days[0]!]!} of every month` : null;
   // A date ("every month on the 1st at 9:00 and 16:30") and a weekday set each read back; a no-day schedule is "every day".
-  const when = nthDay ?? (dom !== "*" ? `every month on the ${ordinal(Number(dom))}` : mon !== "*" ? null : days.length === 7 ? "every day" : `on ${englishDays(days)}`);
+  const when = nthDay ?? (doms.length === 1 ? `every month on the ${ordinal(doms[0]!)}` : dom !== "*" ? null : mon !== "*" ? null : days.length === 7 ? "every day" : `on ${englishDays(days)}`);
   if (!when) return null;
   const english = `${when} at ${times.map(h24).join(", ")}`;
   const back = parseSchedule(english, fmt);
