@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   title:
-    runs-on: [self-hosted, aidenhq]
+    runs-on: ubuntu-latest # metadata only, no checkout or secrets: also fine for a fork PR, which our runners refuse
     timeout-minutes: 2
     steps:
       - env:
