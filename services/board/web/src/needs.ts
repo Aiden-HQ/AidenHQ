@@ -17,7 +17,10 @@ export function doneAction(row: NeedRow): "approve" | { answer: string } | "clos
 
 const typing = (el: Element | null) => !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el as HTMLElement).isContentEditable);
 // A menu portaled to the page (a row's Later, Move or Merge) is its own layer: its keys belong to it, never to Home's rows.
+// It is tested by its presence, not only by focus: a click on its heading or blank space can leave focus on the body with the
+// menu still open.
 const AWAY = "#ask-aiden, .ui-detail, dialog[open], .palette, .drawer-backdrop, .menu.popover";
+const LAYER = "dialog[open], .palette, .drawer-backdrop, .menu.popover";
 const CONTROL = "button, a[href], summary, [role=button], [role=link]";
 
 /** `on`: Home is the page in front (an overlay over it, a task or a run, takes the keys). */
@@ -32,7 +35,7 @@ export function useNeedsKeys(rows: NeedRow[], opts: { open: (id: string) => void
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || typing(e.target as Element) || typing(document.activeElement)) return;
-      if ((document.activeElement as HTMLElement | null)?.closest(AWAY) || document.querySelector("dialog[open], .palette, .drawer-backdrop")) return;
+      if ((document.activeElement as HTMLElement | null)?.closest(AWAY) || document.querySelector(LAYER)) return;
       const { rows, opts, at, on } = ref.current;
       if (!on) return;
       const i = rows.findIndex((r) => r.id === at);

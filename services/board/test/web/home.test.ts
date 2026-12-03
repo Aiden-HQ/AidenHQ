@@ -308,4 +308,19 @@ describe("Home", () => {
     expect(sent.some((s) => /\/answer$/.test(s.path))).toBe(false);
     expect(document.querySelector('[role="menu"]')).not.toBeNull();
   });
+
+  it("keeps Home's keys off while a menu is open even after focus leaves it", async () => {
+    const { el, sent } = await mountApp("#/");
+    await key("j"); // pick the first row
+    // A row's Later: no drawer, so only the menu itself stands between Home's keys and the row behind it.
+    await act(async () => [...el.querySelectorAll<HTMLButtonElement>("#need-id-841 .ui-digest-actions .menu-wrap button")].find((b) => b.textContent === "Later")!.click());
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    // A click on the menu's heading or blank space can put focus on the page with the menu still open.
+    await act(async () => (document.activeElement as HTMLElement | null)?.blur());
+    expect(document.activeElement).toBe(document.body);
+    await key("e");
+    await settle();
+    expect(sent.some((s) => /\/answer$/.test(s.path))).toBe(false);
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+  });
 });
