@@ -321,6 +321,41 @@ test("the sampler runs once and writes the box's top processes by RSS to the out
   assert.ok(existsSync(join(out, ".memory-samples.stop")));
 });
 
+// A kill lands between ticks: the tick after it sees only surviving (smaller) processes. Retention keeps the burst's sample, and the
+// reader quotes the largest sample rather than whichever was written last.
+test("the sampler keeps the pre-kill sample when the next tick sees only survivors, and quotes the burst", () => {
+  const root = mkdtempSync(join(execDir(), ".sampler-keep-"));
+  try {
+    const out = join(root, "out");
+    mkdirSync(out);
+    const burst = ["# 1000", "  PID  PGID   RSS COMMAND", " 4242   4242 8388608 bun test /tmp/hs/probe.test.ts", " 4243   4242 1048576 node worker.mjs"].join("\n");
+    const after = ["# 1005", "  PID  PGID   RSS COMMAND", " 4243   4242 1048576 node worker.mjs", " 5000   5000 204800 sh sampler"].join("\n");
+    // A trimmed leading block (the file was cut to its last samples) is dropped, never read as a sample of its own.
+    writeFileSync(join(out, SAMPLE_FILE), [" 9000   9000 2048 tail-of-a-dropped-row"].concat(burst.split("\n"), after.split("\n")).join("\n") + "\n");
+    const rows = readSampler(out);
+    assert.deepEqual(rows?.map((r) => r.split(/\s+/)[0]), ["4242", "4243"], "the largest sample's rows are quoted, not the survivor list");
+    assert.match(rows![0]!, /8388608 bun test/, "the allocator's size and command survive the post-kill tick");
+    assert.ok(!rows!.some((r) => /sh sampler|tail-of-a-dropped-row/.test(r)), "neither a later tick nor a trimmed fragment is quoted");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// A short run can finish while the sampler's `docker exec` is still starting: the stop marker is already there and the loop must
+// honour it, never clear it and run for its whole clock.
+test("the sampler honours a stop marker written before it starts", { timeout: 60_000 }, async (t) => {
+  const root = mkdtempSync(join(execDir(), ".sampler-stop-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const out = join(root, "out"), bin = join(root, "bin");
+  for (const d of [out, bin]) mkdirSync(d);
+  writeFileSync(join(bin, "ps"), "#!/bin/sh\necho '  PID  PGID   RSS COMMAND'\necho ' 7000  7000 8388608 opencode --serve'\n", { mode: 0o755 });
+  writeFileSync(join(root, "sample.sh"), `#!/bin/sh\n${samplerScript(out, { every: 0, life: 2 })}`, { mode: 0o755 });
+  // `done()` wrote the marker first (the run ended before the sampler's shell came up).
+  stopSampler(out);
+  const rk = spawnSync(join(root, "sample.sh"), [], { cwd: root, timeout: 20_000, encoding: "utf8", env: { ...process.env, PATH: `${bin}:/usr/local/bin:/usr/bin:/bin` } });
+  assert.equal(rk.status, 0, `the sampler exited: ${rk.stderr}`);
+  assert.ok(existsSync(join(out, ".memory-samples.stop")), "the run's stop marker is still there");
+  assert.equal(existsSync(join(out, SAMPLE_FILE)), false, "it sampled nothing after the run had ended");
+});
+
 /** A directory a test-written `sh` script can execute from: `tmpdir()` normally, and only when it mounts noexec (some sandboxes do) a
  * writable workspace directory instead. `AIDENHQ_SAMPLER_TEST_DIR` names one explicitly. */
 const execDir = () => {
