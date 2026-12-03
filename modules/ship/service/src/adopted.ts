@@ -1,4 +1,4 @@
-// The one engine's pass for every PR the loop reads except a failing Dependabot PR or the Engineer's: hand-off intake, then (once adopted) its round (handoff.ts, rounds.ts). A task's PR (opened by the code host for that task) is adopted at first sight and follows its task: closed with its branch when the task is cancelled, superseded by a newer PR of the same task, or done with no merge in flight. This file turns the loop's GitHub reads into PrView and facts and supplies the GitHub effects through github's /internal/ship/* routes; where a PR waits only on an approval it judges the App's approval (safe.ts).
+// The one engine's pass for every PR the loop reads except a failing Dependabot PR or the Engineer's: hand-off intake, then (once adopted) its round (handoff.ts, rounds.ts). A task's PR (opened by the code host for that task) is adopted at first sight and follows its task: closed with its branch when the task is cancelled or done with no merge in flight. This file turns the loop's GitHub reads into PrView and facts and supplies the GitHub effects through github's /internal/ship/* routes; where a PR waits only on an approval it judges the App's approval (safe.ts).
 import { discovered } from "./actions.ts";
 import { withFooter } from "@aidenhq/sdk/attribution";
 import { latestChecks, namedChecks } from "@aidenhq/sdk/checks";
@@ -154,8 +154,8 @@ export function adoptedPass(o: AdoptedOptions) {
     const generated = s.generated?.globs ?? (await discovered(o.gh, view.repo, view.base)).globs;
     return judge(s, { files, generated, verdict, ...(reviewedFiles ? { reviewedFiles } : {}) });
   };
-  /** A task's PR follows its task (`task`: its identifier in pr-tasks.json). Cancelled: PR and branch stay open for a successor, noted once, nothing else runs. Superseded by a newer PR of the same task into the same base, or done with this head half an hour old (no merge in flight): closed, its branch deleted only while at this head with no other open PR. True when the round is skipped. */
-  const lifecycle = async (a: Kept, view: PrView, pr: Json, work: Json, task: string, newer: string | undefined, stopped: boolean): Promise<boolean> => {
+  /** A task's PR follows its task (`task`: its identifier in pr-tasks.json). Cancelled: PR and branch stay open for a successor, noted once, nothing else runs. Done with this head half an hour old (no merge in flight): closed, its branch deleted only while at this head with no other open PR. True when the round is skipped. */
+  const lifecycle = async (a: Kept, view: PrView, pr: Json, work: Json, task: string, stopped: boolean): Promise<boolean> => {
     if (work.status === "cancelled") {
       if (a.kept === task) return true;
       const text = `Left open by the code host: ${task}, the task this PR was for, is cancelled. The PR and its branch \`${pr.headRefName}\` are left as they are for a successor task to finish, and this PR is not closed or deleted while it waits. A successor takes it over by checking \`${pr.headRefName}\` out and publishing to it (\`aidenhq publish\` with that branch): that records the successor as the PR's task and the PR is worked for it again.`;
@@ -172,7 +172,6 @@ export function adoptedPass(o: AdoptedOptions) {
     if (a.seen?.head !== view.head) { a = { ...a, seen: { head: view.head, at: new Date().toISOString() } }; o.state.put(a); }
     // Only a known task status retires a PR (a read without one says nothing about cancellation).
     const why = merging || stopped || !work.status ? undefined
-      : newer ? `Closing: superseded by ${newer}, the newer PR ${task} published for the same task.`
       : work.status === "done" && Date.now() - Date.parse(a.seen!.at) >= HALF_HOUR ? `Closing: its task ${task} is done; its change landed elsewhere or isn't needed.` : undefined;
     if (!why) return false;
     // The close names the task it was decided for: github re-reads the PR's ownership under the branch lock and skips a PR a
@@ -219,8 +218,8 @@ export function adoptedPass(o: AdoptedOptions) {
     see(repo: string, defaultBranch: string, prs: Json[]) {
       eligible.set(repo.toLowerCase(), new Set(prs.filter((pr) => pr.baseRefName === defaultBranch && !isStopped(repo, viewOf(repo, defaultBranch, pr), o.state.get(repo, pr.number) as Kept | undefined)).map((pr) => Number(pr.number))));
     },
-    /** One open PR: intake, then a round once adopted. `ctx.opener`: the task the code host opened it for; `ctx.newer`: a newer open PR of that task; `ctx.recover`: its CI recoveries (ci-recover.ts), run once the task's lifecycle has kept it (a PR about to be closed or left for a successor spends no CI). */
-    async open(repo: string, main: { name: string; oid?: string; rollup: Json }, pr: Json, open: Set<number> = new Set([pr.number]), ctx: { opener?: string; newer?: string; stackedOn?: { number: number; base: string }; recover?: () => Promise<Recovery>; rerunRed?: () => Promise<boolean>; bump?: boolean } = {}) {
+    /** One open PR: intake, then a round once adopted. `ctx.opener`: the task the code host opened it for; `ctx.recover`: its CI recoveries (ci-recover.ts), run once the task's lifecycle has kept it (a PR about to be closed or left for a successor spends no CI). */
+    async open(repo: string, main: { name: string; oid?: string; rollup: Json }, pr: Json, open: Set<number> = new Set([pr.number]), ctx: { opener?: string; stackedOn?: { number: number; base: string }; recover?: () => Promise<Recovery>; rerunRed?: () => Promise<boolean>; bump?: boolean } = {}) {
       // When this process first saw the PR's head: a fork's hand-off counts only for a head already there when it was made.
       const k = `${repo.toLowerCase()}#${pr.number}`;
       if (seen.get(k)?.head !== pr.headRefOid) seen.set(k, { head: String(pr.headRefOid), at: new Date().toISOString() });
@@ -238,7 +237,7 @@ export function adoptedPass(o: AdoptedOptions) {
       if (a.owner?.kind === "task") {
         if (a.hold?.kind === "stopped") return;
         // A stopped PR is never closed for its task (lifecycle keeps its bookkeeping all the same).
-        if (work && await lifecycle(a, view, pr, work, ctx.opener!, ctx.newer, isStopped(repo, view, a))) return;
+        if (work && await lifecycle(a, view, pr, work, ctx.opener!, isStopped(repo, view, a))) return;
         // A done task starts nothing new (its leftover PR waits for its close); a merge of it its task filed itself is left to run.
         if (work?.status === "done") return;
         const own = new Set([a.merge?.record, (a as Kept & { queue?: { record: string } }).queue?.record].filter(Boolean).map(String));

@@ -1,6 +1,6 @@
 // Ship's watch loop end to end against a fake GitHub and a fake kernel, through the one engine (adopted.ts, rounds.ts) and the CI
 // recoveries (ci-recover.ts), under `cautious`: Dependabot tasks, a task's own PR (adopted on its task, merged by ship,
-// woken for red checks and findings, closed when superseded or done), and the re-runs of checks that never started or got wedged.
+// woken for red checks and findings, closed when done), and the re-runs of checks that never started or got wedged.
 import { verdict } from "./risk.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -654,12 +654,6 @@ test("a green task's PR is adopted on its task and ship files its merge once per
   await down.watch.tick();
   await down.watch.tick();
   assert.deepEqual([down.merges.length, down.woke.length], [2, 0], "the kernel didn't answer: asked again next pass");
-  const two = await rig(t, { merge: () => [200, { id: "r2", tier: 0, state: "claimed" }] });
-  notePrTask(two.cacheDir, "https://github.com/acme/app/pull/8", { task: "ACME-7", branch: "b8" });
-  two.set([two.agentPr(7), pr(8, { author: { __typename: "Bot", login: "aidenhq" }, checks: "PENDING" })]);
-  await two.watch.tick();
-  assert.ok(two.gh.includes("PATCH /repos/acme/app/pulls/7") && !two.gh.some((g) => g.startsWith("DELETE")), "the task's older PR is closed once it publishes a newer one");
-  assert.deepEqual([two.merges.length, two.woke.length], [0, 0], "the superseded PR files and wakes nothing");
 });
 
 
@@ -1017,55 +1011,14 @@ test("a same-named job on another workflow run is not taken as the re-run's repl
   assert.ok(c.gh.includes("POST /repos/acme/app/actions/jobs/78/rerun"), "another run's job is its own check and gets its own ask");
 });
 
-// self-review: a PR the lifecycle rule is about to close as superseded spends no CI and wakes nobody.
-test("a superseded PR's wedged check is neither re-run nor reported", async (t) => {
-  const asked = new Date(Date.now() - 21 * 60_000).toISOString();
-  const c = await rig(t);
-  // Both PRs belong to one task: 93 is the newer branch it published, so 92 is superseded.
-  notePrTask(c.cacheDir, "https://github.com/acme/app/pull/93", { task: "ACME-92", branch: "b93" });
-  c.set([c.agentPr(92, stuckPr(92)), pr(93, { author: { __typename: "Bot", login: "aidenhq" } })]);
-  writeFileSync(join(c.cacheDir, "loop.json"), JSON.stringify({ "acme/app": {
-    wedged: { "acme/app:h92:500:image-changes": { at: asked, accepted: true, job: 77 } },
-    reran: { "acme/app:h92:77": asked },
-  } }));
-  await c.watch.tick();
-  assert.ok(c.gh.includes("PATCH /repos/acme/app/pulls/92"), "the older PR is closed as superseded");
-  assert.equal(c.woke.filter((w) => /pull\/92/.test(w.text ?? "")).length, 0, "a PR about to be closed is not woken for its checks");
-  assert.ok(!c.gh.some((g) => g.startsWith("POST /repos/acme/app/actions/jobs/")), "no recovery run is spent on it");
-});
-
-
-
-// Two PRs from one task into different bases are different proposals: the task's newer PR into main does not supersede its PR
-// into a release branch (closing it would take a release back out of the train).
-test("a PR into another base is not closed as superseded by the task's newer PR into main", async (t) => {
-  const c = await rig(t);
-  c.set([c.agentPr(23, { baseRefName: "release-1", checks: "PENDING" }), pr(24, { author: { __typename: "Bot", login: "aidenhq" }, checks: "PENDING" })]);
-  notePrTask(c.cacheDir, "https://github.com/acme/app/pull/24", { task: "ACME-23", branch: "b24" });
-  await c.watch.tick();
-  assert.equal(c.gh.filter((g) => g === "PATCH /repos/acme/app/pulls/23").length, 0, "the release PR is not superseded by the main PR");
-  assert.ok(!c.gh.includes("DELETE /repos/acme/app/git/refs/heads/b23"), "and its branch stays");
-});
-
-// A `ship-pr-<n>` branch is ship's own scratch checkout of an adopted PR, not a replacement for it: a PR on one must never make
-// the PR it was checked out from look superseded (that closed #1879 as "superseded by #1881" and deleted its branch, unmerged).
-test("an adopted PR is not closed as superseded by a newer PR on ship's own scratch branch", async (t) => {
-  const c = await rig(t);
-  notePrTask(c.cacheDir, "https://github.com/acme/app/pull/93", { task: "ACME-92", branch: "ship-pr-92" });
-  c.set([c.agentPr(92), pr(93, { headRefName: "ship-pr-92", author: { __typename: "Bot", login: "aidenhq" } })]);
-  await c.watch.tick();
-  assert.equal(c.gh.filter((g) => g === "PATCH /repos/acme/app/pulls/92").length, 0, "the adopted PR is not closed as superseded by a scratch-branch PR");
-  assert.ok(!c.gh.includes("DELETE /repos/acme/app/git/refs/heads/b92"), "and its branch stays");
-});
-
-// The guard is narrow: the same task's newer PR on an ordinary branch still supersedes the older one, as before.
-test("an adopted PR is still closed as superseded by the same task's newer PR on an ordinary branch", async (t) => {
+// Ship never infers that a task's older PR was replaced: a newer PR of the same task (even into the same base) leaves it open.
+test("a task's older PR stays open while a newer PR of the same task exists", async (t) => {
   const c = await rig(t);
   notePrTask(c.cacheDir, "https://github.com/acme/app/pull/93", { task: "ACME-92", branch: "b93" });
   c.set([c.agentPr(92), pr(93, { headRefName: "b93", author: { __typename: "Bot", login: "aidenhq" } })]);
   await c.watch.tick();
-  assert.ok(c.gh.includes("PATCH /repos/acme/app/pulls/92"), "the older PR is closed as superseded");
-  assert.ok(!c.gh.some((g) => g.startsWith("DELETE")), "its branch is left to the daily sweep");
+  assert.equal(c.gh.filter((g) => g === "PATCH /repos/acme/app/pulls/92").length, 0, "the older PR is not closed");
+  assert.ok(!c.gh.some((g) => g.startsWith("DELETE")), "and its branch stays");
 });
 
 // self-review: a run GitHub already took a re-run for is not asked again when another run at the head was refused.
