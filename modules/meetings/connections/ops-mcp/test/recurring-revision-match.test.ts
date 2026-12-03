@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { event, EXTRACTION, makeEnv, people } from "./helpers.js";
+import { join } from "node:path";
+import { event, EXTRACTION, makeEnv, people, writeAt } from "./helpers.js";
 
 const CONTENT = Array.from({ length: 20 }, (_, i) => `Line ${i + 1} of the recurring series notes.`).join("\n");
 const SERIES = "series_product_weekly";
@@ -266,5 +267,62 @@ describe("a recurring series document's revision resolves to its own occurrence"
       )
       .get(v2.source_id) as { n: number };
     expect(link.n).toBe(1);
+  });
+
+  it("refuses a stale-title match when only the earlier occurrence is offered", async () => {
+    const env = weeklyEnv();
+    await firstWeekPublished(env);
+    const [week1] = occurrences();
+
+    // The workflow centres its calendar window on the title's still-stale date, so this week's
+    // occurrence is not among the offered events. The edit time (this week) contradicts the title
+    // (last week), so no offered event may auto-match: last week's note would be overwritten.
+    const v2 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:05:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWeek two notes.`,
+    }) as { source_id: string };
+
+    const m2 = (await env.app.meetings.match({
+      source_id: v2.source_id,
+      calendar_status: "ok",
+      events: [week1!],
+      hints: { title_guesses: [], people: [] },
+      source_text: `${CONTENT}\nWeek two notes.`,
+    })) as { status: string; event_id?: string };
+
+    expect(m2.event_id).not.toBe("evt_week1");
+    expect(["needs_review", "unmatched"]).toContain(m2.status);
+  });
+
+  it("keeps an edited timestamped local transcript's association when the calendar is unavailable", async () => {
+    const env = makeEnv();
+    writeAt(join(env.transcripts, "2026-10-04_1401.md"), "[Them] Alice here.\n", "2026-10-04T14:32:00+02:00");
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const first = scan.work[0]!.source_id;
+    const m1 = (await env.app.meetings.match({
+      source_id: first,
+      calendar_status: "ok",
+      events: [event({ id: "evt_oms", title: "OMS <> Nimbus Integration", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alice", "Bob", "Alex") })],
+      hints: { title_guesses: ["OMS Nimbus"], people: ["Alice"] },
+    })) as { status: string; event_id?: string };
+    expect(m1.status).toBe("matched");
+    await env.app.meetings.publish(first, EXTRACTION);
+
+    // The owner edits the transcript after the meeting; its filename still names 14:00 on the same
+    // date, so the file mtime (a later edit of the same recording) must not break the association.
+    writeAt(join(env.transcripts, "2026-10-04_1401.md"), "[Them] Alice here. Bob joined late.\n", "2026-10-04T14:40:00+02:00");
+    env.now.ms = Date.parse("2026-10-04T15:00:00+02:00");
+    const next = (await env.app.meetings.scan()) as { work: { source_id: string; status: string }[] };
+    const second = next.work[0]!.source_id;
+    expect(second).not.toBe(first);
+
+    const m2 = (await env.app.meetings.match({ source_id: second, calendar_status: "unavailable", events: [], hints: { title_guesses: [], people: [] } })) as { status: string; event_id?: string };
+    expect(m2.status).toBe("matched");
+    expect(m2.event_id).toBe("evt_oms");
+    const decision = env.app.db.prepare("SELECT explanation FROM match_decisions WHERE source_id = ?").get(second) as { explanation: string };
+    expect(decision.explanation).toContain("Carried forward");
   });
 });

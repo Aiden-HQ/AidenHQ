@@ -582,8 +582,11 @@ export class MeetingService {
     const windowStart = startMs - cfg.candidate_window_before_minutes * MINUTE;
     const windowEnd = endMs + cfg.candidate_window_after_minutes * MINUTE;
     const fits = (at?: number) => at !== undefined && !Number.isNaN(at) && at >= windowStart && at <= windowEnd;
+    // A Drive document's modified time is evidence of when the text was last written; a local
+    // transcript's own file mtime says nothing about the meeting its filename dates (an owner may
+    // edit last week's recording today), so only a Drive revision must satisfy both.
     const mtime = s.source_type === "google_drive" ? ev.endMs : undefined;
-    if (ev.startMs !== undefined) return fits(ev.startMs) && fits(mtime);
+    if (ev.startMs !== undefined) return fits(ev.startMs) && (mtime === undefined || fits(mtime));
     if (ev.dateHint) return true;
     if (ev.endMs !== undefined) return fits(ev.endMs);
     // Nothing usable to place the revision in time: keep the association only when the occurrence is
@@ -610,6 +613,12 @@ export class MeetingService {
     const titled = new Set(candidates.filter((c) => fits(eventsById.get(c.event_id)!, ev.startMs!)).map((c) => c.event_id));
     // The date hint itself comes from the stale title, so it is not evidence against the edit time.
     const edited = new Set(candidates.filter((c) => fits(eventsById.get(c.event_id)!, ev.endMs!, false)).map((c) => c.event_id));
+    const titleDate = ev.dateHint;
+    const editDate = localParts(ev.endMs, this.cfg.timezone).date;
+    // The title names another day than the edit: keep only the occurrences the edit time itself fits,
+    // even when that is none of the offered ones (a window centred on the stale title offers only last
+    // week). Otherwise last week's event would auto-match and its note be overwritten.
+    if (titleDate !== undefined && titleDate !== editDate) return candidates.filter((c) => edited.has(c.event_id));
     const contradicts = edited.size > 0 && [...edited].every((id) => !titled.has(id));
     if (!contradicts) return candidates;
     return candidates.filter((c) => edited.has(c.event_id));
