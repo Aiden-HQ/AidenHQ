@@ -284,7 +284,7 @@ for unit in "${units[@]}"; do
       # Another index over the same platform manifest: its containers run that image too, so if the first unit fell back to
       # the containers' filesystems, these are scanned with them.
       qi="${unit_done["$plat|$pin"]}"
-      [ "$qi" = x ] || [ "${q_mode[$qi]}" != container ] || q_ref[$qi]+=" ${u_cid[$unit]}"
+      [ "$qi" = x ] || [ "${q_mode[$qi]}" != container ] || q_ref[qi]+=" ${u_cid[$unit]}"
       continue
     fi
     unit_done["$plat|$pin"]=x
