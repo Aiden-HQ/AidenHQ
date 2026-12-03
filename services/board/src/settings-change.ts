@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { isRefusal, parseSchedule, refusalText } from "@aidenhq/sdk/schedule";
 import type { Approval } from "./records.js";
+import { BUILT_IN } from "./marketplace.js";
 import { HEARTBEAT_HOURS, HEARTBEAT_TOOLS, type Compiled } from "./settings.js";
 import { EFFORTS, compiledEngine } from "./board.js";
 import { urlSettingProblem } from "@aidenhq/sdk/url-setting";
@@ -199,7 +200,7 @@ export function checkChange(ch: Change | InstallChange, compiled: Compiled | nul
     return ch;
   }
   if (ch.kind === "marketplace") {
-    if (ch.op === "add" && ch.name === "local") throw new ChangeRefused("local names the instance's own modules: give the marketplace another name");
+    if (BUILT_IN.includes(ch.name)) throw new ChangeRefused(ch.op === "add" ? `${ch.name} is a built-in source (AidenHQ's modules, your own, or the Library): give the new one another name` : `${ch.name} is built in and updates with AidenHQ`);
     if (ch.op === "add" ? !ch.source || !ch.sha : ch.op === "update" ? !ch.sha || ch.source : ch.source || ch.sha) throw new ChangeRefused(ch.op === "add" ? "adding a marketplace names its GitHub owner/repo and a commit" : ch.op === "update" ? "updating a marketplace names only its new commit" : "removing a marketplace names only it");
     return ch;
   }

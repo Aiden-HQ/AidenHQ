@@ -1978,7 +1978,10 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * and whether its Connect offers a choice of scopes.
    */
   const signInStates = (fresh = false) => Promise.all(allSignIns().map(async (x) => {
-    const status = await x.auth.status(fresh ? 0 : undefined);
+    const seen = await x.auth.status(fresh ? 0 : undefined);
+    // Its per-install values (its address) are saved but it holds no token: it was signed in and lost the token (a move to the
+    // shared connector keeps the address, not the token), so it reads as signed out, never as never connected.
+    const status = seen?.state === "missing" && seen.configured && x.fields.length ? { ...seen, state: "expired" as const, detail: "Sign in again so agents can use it." } : seen;
     return { ...x, status: status?.lines ? { ...status, lines: undismissed(x.id, status.lines) } : status, offer: await x.auth.offers() };
   }));
 

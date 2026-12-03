@@ -2,8 +2,7 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ConnectButton } from "./Connect";
-import { BUCKETS, BUCKET_NAMES, type Assignee, type Board, type Bucket, type Card, type CrewMember, type CrewState, type PlanItem, type SignInStatus, type Working } from "./types";
+import { BUCKETS, BUCKET_NAMES, type Assignee, type Bucket, type Card, type CrewMember, type CrewState, type PlanItem, type Working } from "./types";
 import { AssignTrigger, assignable } from "./AssignTrigger";
 import { Banner, Button, Face, faceProps, type FaceState } from "./ui";
 import { TaskState } from "./ui/TaskState";
@@ -522,63 +521,6 @@ export const GearIcon = () => (
     <circle cx="8" cy="8" r="4.3" fill="none" stroke="currentColor" strokeWidth="1.5" />
   </svg>
 );
-
-/**
- * Google accounts whose sign-in Google refused: what's paused, and a way back (Google not connected at all is no alert: it is
- * an optional connection, offered in Settings > Connections like the others). Reconnect works from any address
- * (the address is pasted back).
- */
-export function GoogleBanner({ google }: { google: Board["google"] }) {
-  if (!google) return null;
-  const expired = google.accounts.filter((a) => a.state === "expired");
-  if (!expired.length) return null;
-  return (
-    <div className="alert" role="alert">
-      {expired.map((a) => (
-        <div key={a.email} className="alert-row">
-          <span>
-            Google sign-in for <b>{a.email}</b> stopped working on {new Date(a.since).toLocaleDateString(undefined, { weekday: "long" })} at{" "}
-            {new Date(a.since).toLocaleTimeString(undefined, { ...clockOpts() })}.{" "}
-            {a.primary ? "Meeting notes, calendar, email and Drive from it are paused." : "Email and Drive from it are paused."}
-          </span>
-          <a className="btn" href={`/google/connect?account=${encodeURIComponent(a.email)}`}>
-            Reconnect
-          </a>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/**
- * A banner when a service behind an MCP proxy (a module's board.signins) stopped accepting the sign-in, with Reconnect where it works (the board's https address, or loopback).
- */
-function SignInBanner({ name, path, status, offer, mode, canConnect, stopped }: { name: string; path: string; status: SignInStatus | null; offer?: boolean; mode?: "device" | "qr"; canConnect: boolean; stopped: string }) {
-  // Only a sign-in that worked and stopped alarms; one never connected is calm, in Settings > Connections.
-  if (!status?.configured || status.state !== "expired") return null;
-  const since = new Date(status.since);
-  return (
-    <div className="alert" role="alert">
-      <div className="alert-row">
-        <span>
-          {name} sign-in stopped working on {since.toLocaleDateString(undefined, { weekday: "long" })} at{" "}
-          {since.toLocaleTimeString(undefined, { ...clockOpts() })}. {stopped}
-        </span>
-        {canConnect && <ConnectButton c={{ id: path, label: name, signIn: { state: status.state, offer, mode } }} />}
-      </div>
-    </div>
-  );
-}
-
-export function SignInBanners({ board, canConnect }: { board: Board; canConnect: boolean }) {
-  return (
-    <>
-      {(board.signIns ?? []).map((s) => (
-        <SignInBanner key={s.id} name={s.label} path={s.id} status={s.status} offer={s.offer} mode={s.mode} canConnect={canConnect} stopped={s.stopped} />
-      ))}
-    </>
-  );
-}
 
 /** A small "Powered by AidenHQ" credit with a link to the project, shown by default. */
 export const AIDENHQ_REPO = "https://github.com/Aiden-HQ/AidenHQ";

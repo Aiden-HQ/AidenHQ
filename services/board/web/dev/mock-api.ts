@@ -35,7 +35,7 @@ const MODEL_CATALOG = ([
   ["z-ai/glm-5.3", "Z.ai: GLM 5.3", 25, 202752, 0.4, 1.5, 1, 1], ["z-ai/glm-5.2", "Z.ai: GLM 5.2", 80, 202752, 0.4, 1.5, 1, 1], ["moonshotai/kimi-k3.1-pro", "MoonshotAI: Kimi K3.1 Pro", 30, 262144, 0.6, 2.5, 1, 1], ["moonshotai/kimi-k3", "MoonshotAI: Kimi K3", 120, 262144, 0.6, 2.5, 1, 1],
   ["meta-llama/llama-4.5-70b-instruct", "Meta: Llama 4.5 70B Instruct", 100, 131072, 0.15, 0.4, 1, 0], ["meta-llama/llama-4.5-8b-instruct", "Meta: Llama 4.5 8B Instruct", 100, 131072, 0.03, 0.06, 0, 0], ["qwen/qwen3.6-coder", "Qwen: Qwen3.6 Coder", 50, 262144, 0.2, 0.9, 1, 0], ["mistralai/mistral-large-3", "Mistral: Mistral Large 3", 110, 131072, 2, 6, 1, 0], ["x-ai/grok-5", "xAI: Grok 5", 45, 256000, 3, 15, 1, 1], ["minimax/minimax-m3", "MiniMax: M3", 35, 1000000, 0.3, 1.2, 1, 1],
 ] as [string, string, number, number, number, number, number, number][]).map(([id, name, d, context, i, o, tools, reasoning]) => ({ id, name, provider: id.replace(/^~/, "").split("/")[0], created: Math.floor(now / 1000) - d * 86400, context, in: i, cached_in: null, out: o, tools: !!tools, reasoning: !!reasoning }));
-const mock = { provider: "ready", slowSessions: 0, sessions: "full", term: "up", welcome: false, gs: "off", empty: false, slow: 0, search: "ok", email: "alex@example.com", org: false, slack: "none", reach: "full", connected: false, qr: "missing", qrStep: 0 };
+const mock = { provider: "ready", slowSessions: 0, sessions: "full", term: "up", welcome: false, gs: "off", empty: false, slow: 0, search: "ok", email: "alex@example.com", org: false, slack: "none", reach: "full", connected: false, qr: "missing", qrStep: 0, lapsed: "one" };
 
 // The kernel's task state (src/task-state.ts) as the board reads it: one row per task, every reason somewhere below.
 const A = (who: string, why: string, ref = "x") => ({ who, why, ref });
@@ -472,9 +472,9 @@ const connections = () => ({
   connections: [
     { name: "google_workspace", module: "google", kind: "connection", transport: "http", tools: { read: 14, write: 6 }, grants: [{ agent: "chief-of-staff", name: "Aiden", access: "write", tools: 20 }], setup: "google", probe: { ok: true, checkedAt: ago(2) }, signIn: null, google: { accounts: [{ email: "alex@example.com", primary: true, state: "ok", since: ago(5000) }] } },
     { name: "slack", module: "open-loops", kind: "connection", transport: "http", tools: { read: 9, write: 3 }, grants: [{ agent: "open-loops", name: "Tess", access: "read", tools: 9 }], setup: null, probe: { ok: true, checkedAt: ago(2) }, signIn: { id: "slack", state: "ok", configured: true, since: ago(9000), accounts: slackAccounts } },
-    { name: "github", module: "engineering", kind: "connection", transport: "http", tools: { read: 22, write: 11 }, grants: [], setup: null, probe: { ok: false, status: 401, detail: "Token expired", checkedAt: ago(2) }, signIn: { state: "expired", configured: true, since: ago(60) } },
+    { name: "github", module: "engineering", kind: "connection", transport: "http", tools: { read: 22, write: 11 }, grants: [], setup: null, probe: { ok: false, status: 401, detail: "Token expired", checkedAt: ago(2) }, signIn: { state: mock.lapsed === "none" ? "ok" : "expired", configured: true, since: ago(60) } },
     { name: "chatapp", module: "chatapp", kind: "connection", transport: "http", tools: { read: 4, write: 1 }, grants: [], setup: null, probe: null, signIn: { state: mock.qr, configured: true, since: ago(60), mode: "qr", disconnect: true } },
-    { name: "jira", module: "engineering", kind: "connection", transport: "http", tools: { read: 7, write: 2 }, grants: [], setup: null, probe: null, signIn: { state: "missing", configured: false, since: ago(60) } },
+    { name: "jira", module: "engineering", kind: "connection", transport: "http", tools: { read: 7, write: 2 }, grants: [], setup: null, probe: null, signIn: { state: mock.lapsed === "two" ? "expired" : "missing", configured: mock.lapsed === "two", since: ago(60) } },
     { name: "paperclip_tasks", module: "core", kind: "connection", transport: "stdio", tools: { read: 5, write: 5 }, grants: [], setup: null, probe: null, signIn: null },
   ],
   sources: [{ name: "slack", lastOk: ago(3), failing: false, stale: false }, { name: "gmail", lastOk: ago(400), failing: false, stale: true }],
@@ -892,7 +892,7 @@ function route(method: string, url: URL): [number, unknown] {
     case "/api/apps": return [200, { apps: apps() }];
     case "/api/app-admins": return [200, { apps: [] }];
     case "/api/modules": return [200, { modules: modules(), advisories: [] }];
-    case "/api/marketplaces": return [200, { marketplaces: [{ name: "aidenhq", source: "github:aidenhq/modules", sha: "a1b2c3d", modules: 14, newer: false }] }];
+    case "/api/marketplaces": return [200, { marketplaces: mock.empty ? [] : [{ name: "agents", source: "https://github.com/acme/agents.git", sha: "a1b2c3d", modules: 12, newer: true, latest: { sha: "f".repeat(40), date: ago(60 * 24 * 9) } }, { name: "tools", source: "https://github.com/acme/tools.git", sha: "b1b2c3d", modules: 3, newer: false }] }];
     case "/api/settings": return [200, settingsData()];
     case "/api/settings/changes": return [200, { changes: [...hireChanges(), ...notesChange(), ...settingChanges()] }];
     case "/api/settings/connections": return [200, connections()];
@@ -963,7 +963,7 @@ createServer((req, res) => {
   const url = new URL(req.url!, "http://x");
   if (url.pathname === "/__mock") {
     if (url.searchParams.has("slowSessions")) mock.slowSessions = Number(url.searchParams.get("slowSessions"));
-    for (const k of ["sessions", "term", "provider", "gs"] as const) if (url.searchParams.has(k)) mock[k] = url.searchParams.get(k) ?? mock[k];
+    for (const k of ["sessions", "term", "provider", "gs", "lapsed"] as const) if (url.searchParams.has(k)) mock[k] = url.searchParams.get(k) ?? mock[k];
     for (const k of ["welcome", "empty", "org", "connected"] as const) if (url.searchParams.has(k)) mock[k] = url.searchParams.get(k) === "1";
     // A fresh install starts over: nothing filed, tried, skipped or dismissed.
     if (url.searchParams.get("welcome") === "1" || url.searchParams.has("gs")) {

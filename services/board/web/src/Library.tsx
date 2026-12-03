@@ -12,7 +12,8 @@ import { runTime } from "./util";
 import type { AuthorityLine, BrowseModule, LibraryNeed, LibraryPlan, LibrarySetting, LibraryTier } from "./types";
 import { Banner, Dialog, EmptyState, Field, Input, PageHeader, Section, Segmented, Tag, hueClass, safeHref, type TagTone } from "./ui";
 import { Monogram } from "./ui/Tile";
-import { usePoll } from "./settings-ui";
+import { ChangesScope, usePoll } from "./settings-ui";
+import { SOURCES_ID, Sources } from "./Sources";
 import "./settings.css";
 import "./modules.css";
 import "./library.css";
@@ -90,6 +91,10 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
     window.addEventListener("hashchange", away);
     return () => window.removeEventListener("hashchange", away);
   }, [load]);
+  // A link to the Sources (`?at=sources`, the Modules page's update banner) scrolls to them once the page is there.
+  useEffect(() => {
+    if (rows && location.hash.includes("at=sources")) document.getElementById(SOURCES_ID)?.scrollIntoView({ block: "start" });
+  }, [rows]);
   const stages = useMemo(() => new Map((rows ?? []).map((m) => [m.id, stageOf(m, local[m.id])] as const)), [rows, local]);
   // While an install is under way the page follows it.
   const busy = [...stages.values()].some((s) => s && STAGE_TONE[s.state] === "working");
@@ -156,6 +161,9 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
           {needle || tier !== "any" || show !== "all" ? <><strong>Nothing matches.</strong> Try another word, or clear the filters.</> : <><strong>The library is empty.</strong> It fills from the index your instance reads; it may not have been fetched yet.</>}
         </EmptyState>
       )}
+      <ChangesScope onSignIn={onSignIn}>
+        <Sources onSignIn={onSignIn} />
+      </ChangesScope>
       {target && (
         <InstallDialog
           m={target}

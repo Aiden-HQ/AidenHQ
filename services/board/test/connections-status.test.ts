@@ -2,7 +2,7 @@
 // (`slack_live`) must not read as broken because this separate sign-in is absent, so its name and reason say both.
 import { describe, expect, it } from "bun:test";
 import { connectionsView } from "../src/settings.js";
-import { connectionStatus, displayName, type ConnectionRow, type SignIn } from "../web/src/connections.js";
+import { connectionStatus, displayName, lapsedRows, type ConnectionRow, type SignIn } from "../web/src/connections.js";
 
 const row = (name: string, signIn: SignIn | null): ConnectionRow => ({
   name,
@@ -82,5 +82,18 @@ describe("the Google reconnect line", () => {
     const v = connectionStatus({ ...row("google_workspace", null), google } as never, can);
     expect(v.reason).toContain("write Docs, write Slides as you");
     expect(v.reason).not.toContain("send email");
+  });
+});
+
+describe("the reconnect banner's rule", () => {
+  const rows = (...r: ConnectionRow[]) => lapsedRows({ compiled: true, connections: r, sources: [], sourcesError: false }, can).map((x) => x.row.name);
+  it("asks for a Reconnect only for a connection that worked and stopped", () => {
+    expect(rows(row("glean", { state: "expired", configured: true, since }), row("jira", { state: "missing", configured: true, since }), row("slack", { state: "ok", configured: true, since }))).toEqual(["glean"]);
+  });
+  it("leaves Google alone until an account it had stops working", () => {
+    const google = (accounts: { email: string; primary: boolean; state: string; since: string }[]) => ({ ...row("google_workspace", null), google: { accounts, client: true } });
+    expect(rows(google([]))).toEqual([]);
+    expect(rows(google([{ email: "a@x.test", primary: true, state: "ok", since }]))).toEqual([]);
+    expect(rows(google([{ email: "a@x.test", primary: true, state: "expired", since }]))).toEqual(["google_workspace"]);
   });
 });

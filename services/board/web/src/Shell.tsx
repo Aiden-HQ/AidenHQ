@@ -74,7 +74,7 @@ function AidenFace({ size }: { size: number }) {
   return <Face seed="chief-of-staff" {...faceProps(a?.teammate?.face)} size={size} label={a?.name ?? "Aiden"} />;
 }
 
-export function TopNav({ view, needs, working, onNav, spend, settingsAlert, onPalette, sessions }: {
+export function TopNav({ view, needs, working, onNav, spend, onPalette, sessions }: {
   view: string;
   /** Home's badge: the rows in Needs you. */
   needs: number;
@@ -84,7 +84,6 @@ export function TopNav({ view, needs, working, onNav, spend, settingsAlert, onPa
   /** Live sessions (the sessions module is on): Tasks lists the page; undefined: the module is off. */
   sessions?: { live: number };
   spend: SpendNow | null | undefined;
-  settingsAlert: boolean;
   onPalette: () => void;
 }) {
   const askOpen = useAskOpen();
@@ -136,7 +135,6 @@ export function TopNav({ view, needs, working, onNav, spend, settingsAlert, onPa
       <a className={`tn-icon tn-settings${view === "settings" ? " on" : ""}`} href="#/settings" onClick={(e) => (e.preventDefault(), onNav("settings"))} aria-current={view === "settings" ? "page" : undefined} title="Settings: your profile, agents, connections and the server" aria-label="Settings">
         <Icon name="settings" />
         <span className="tn-settings-label">Settings</span>
-        {settingsAlert && <span className="tn-dot" title="A connection needs you" />}
       </a>
     </header>
   );
