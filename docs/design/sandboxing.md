@@ -72,11 +72,12 @@ host: a repo's checks are check jobs.
   tick. Limits per box are 6g memory (`AIDENHQ_COMPUTERS_MEMORY`; gVisor counts in-box tmpfs and `/dev/shm` against it) and
   2 CPUs (`AIDENHQ_COMPUTERS_CPUS`), ceilings rather than reservations. Size the pool to the host's memory with no swap, and
   `computers_max` at least the sum of box agents' `max_parallel`.
-- **Why a run died.** When a job ends non-zero, the kernel inspects its box (`docker inspect` of the container's `.State` and
-  `HostConfig.Memory`) and its failure message names the cause: an OOM kill with the limit it died against (the box's memory
-  limit, not just the `docker exec` `WaitPID … EOF`), the container's own `State.Error`, or a 128/137 kill with no other word.
-  A box that reports nothing useful leaves the run's log's first error as the quote, and a stop (exit 143) is still not a
-  failure. A hosted (kube) box has no docker to ask, so its text stays as the run's log gave it.
+- **Why a run died.** When a job ends non-zero, the kernel inspects its box once (`docker inspect` of `HostConfig.Memory` and
+  `.State`) and its failure message names the cause instead of the `docker exec` `WaitPID … EOF`: an OOM kill, the container's
+  own `State.Error`, or a 128/137 kill (also when the box can't be inspected, and when a warm box still running carries a stale
+  OOM flag). The container's `HostConfig.Memory` is named as its configured limit only: a tighter cgroup above it can be what
+  killed the run. A memory kill also quotes the run's last two steps and the in-box sampler's top processes at the kill. A box
+  that reports nothing useful leaves the run's log's first error as the quote, and a stop (exit 143) is still not a failure.
 
 
 ## Build box
