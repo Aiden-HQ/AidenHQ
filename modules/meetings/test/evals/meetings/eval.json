@@ -8,7 +8,6 @@
     "meeting_publish (put the extraction JSON in text)",
     "source_register_drive_document",
     "source_mark_failed",
-    "sync_cursor_set",
     "transcripts_scan"
   ],
   "routines": {

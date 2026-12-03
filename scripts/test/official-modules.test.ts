@@ -52,7 +52,8 @@ test("the default bundle and every official module compile", () => {
       aria: ["Aria", "Executive assistant", { hair: "bun", accessory: "headset", body: "notepad", skin: 3, hair_color: 6, palette: 1 }],
     });
     assert.equal(r.paperclip.agents["open-loops"].teammate.first, 1);
-    assert.deepEqual(["meeting-scan", "meeting-actions"].map((k) => r.paperclip.routines[k].agent), ["meetings", "meetings"]);
+    assert.deepEqual(["meeting-scan", "meeting-drive", "meeting-actions"].map((k) => r.paperclip.routines[k].agent), ["meetings", "meetings", "meetings"]);
+    assert.deepEqual([r.paperclip.routines["meeting-drive"].live, r.paperclip.routines["meeting-drive"].event.kind, r.paperclip.routines["meeting-drive"].webhook_secrets], [true, ["drive_file"], undefined]);
     assert.deepEqual(Object.keys(r.paperclip.agents).filter((k) => r.paperclip.agents[k].roles?.includes("kernel.ops-key")), ["meetings"]);
     assert.deepEqual(r.faces, {}, "no module ships a face file yet");
   }

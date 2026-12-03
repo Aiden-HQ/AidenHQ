@@ -285,7 +285,7 @@ test("intake compiles one live judgment routine and no per-source triage routine
   assert.deepEqual([r.paperclip.routines["intake-judgment"].live, r.paperclip.routines["intake-judgment"].event.connection], [true, "intake"]);
   const aria = r.paperclip.routines["calendar-replies"];
   assert.deepEqual([aria.live, aria.event], [true, { connection: "google_workspace", resource: "*", kind: ["calendar_reply"] }]);
-  assert.deepEqual(r.points.intake.rules, [{ match: { connection: "google_workspace", kind: ["calendar_reply"] }, action: "leave", module: "aria" }]);
+  assert.deepEqual(r.points.intake.rules, [{ match: { connection: "google_workspace", kind: ["calendar_reply"] }, action: "leave", module: "aria" }, { match: { connection: "google_workspace", kind: ["drive_file"] }, action: "leave", module: "google" }]);
   // Intake's code clears the Gmail label with its own token: that one tool, through the kernel's proxy.
   assert.deepEqual(r.kernelModules.modules.intake.tools, { google_workspace: ["gmail_label"] });
 });

@@ -168,28 +168,6 @@ export function buildServer(deps: ToolDeps): McpServer {
   );
 
   server.registerTool(
-    "sync_cursor_get",
-    {
-      title: "Get a sync cursor",
-      description: "Read a stored sync cursor (e.g. 'drive_meeting_documents'). Returns null if never set.",
-      inputSchema: { name: z.string().regex(/^[a-z0-9_.-]{1,64}$/) },
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
-    wrap("sync_cursor_get", (a: { name: string }) => meetings.getCursor(a.name)),
-  );
-
-  server.registerTool(
-    "sync_cursor_set",
-    {
-      title: "Advance a sync cursor",
-      description: "Advance a sync cursor to an ISO-8601 timestamp after processing. Cursors never move backwards.",
-      inputSchema: { name: z.string().regex(/^[a-z0-9_.-]{1,64}$/), cursor: z.iso.datetime({ offset: true }) },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    },
-    wrap("sync_cursor_set", (a: { name: string; cursor: string }) => meetings.setCursor(a.name, new Date(a.cursor).toISOString())),
-  );
-
-  server.registerTool(
     "obsidian_search",
     {
       title: "Search notes",

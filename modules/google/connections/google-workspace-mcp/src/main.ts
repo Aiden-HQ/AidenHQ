@@ -20,7 +20,8 @@ import { drainLoop, fileStore, flushEvents, kernelEvents } from "@aidenhq/sdk/ev
 import { Identities, parseAddresses, ReachState, SendLedger } from "./reach.js";
 import { type FeedEvent, MailFeed } from "./mailfeed.js";
 import { summon, SummonError } from "./summon.js";
-import { startSync } from "./sources.js";
+import { DriveFeed } from "./drivefeed.js";
+import { docsSink, startSync } from "./sources.js";
 import { calendarToday } from "./today.js";
 import { dayBounds } from "./zones.js";
 
@@ -44,7 +45,8 @@ const port = Number(process.env.PORT ?? 8081);
 const host = process.env.HOST ?? "0.0.0.0";
 const tokenFile = process.env.MCP_TOKEN_FILE;
 const token = tokenFile && existsSync(tokenFile) ? readFileSync(tokenFile, "utf8").trim() : undefined;
-const meetingNameHints = (process.env.MEETING_DOC_NAME_HINTS ?? "Transcript,Notes by Gemini").split(",").map((s) => s.trim()).filter(Boolean);
+// What drive_list_meeting_documents matches; the meetings module's meeting-scan event selector (`contains`) names the same two.
+const meetingNameHints = ["Transcript", "Notes by Gemini"];
 
 // MultiWorkspace (real Google, one or more accounts) or FixtureWorkspace (tests).
 type WorkspaceLike = Pick<MultiWorkspace, "listEvents" | "getEvent" | "recentFilesPaged" | "meetingDocuments" | "searchFiles" | "readFile"> &
@@ -95,7 +97,7 @@ if (fixturesDir) {
 // warehouse password file is there, and in fixture mode.
 const sources = SourceStore.fromEnv("docs");
 if (sources && !fixturesDir) {
-  startSync(sources, () => (multi ? { modifiedSince: (since, page) => multi!.modifiedSince(since, page), startPageToken: () => multi!.startPageToken(), changes: (token) => multi!.changes(token), readFile: (id, max) => multi!.readFile(id, max, undefined, undefined, multi!.primary) } : undefined), log);
+  startSync(sources, () => (multi ? { modifiedSince: (since, page) => multi!.modifiedSince(since, page), readFile: (id, max) => multi!.readFile(id, max, undefined, undefined, multi!.primary) } : undefined), log);
 } else log.warn("warehouse not configured; src_docs is off");
 
 // Re-consent from the board, with its own token: the board can start a sign-in and read
@@ -111,6 +113,7 @@ const moduleTokenFile = process.env.MODULE_TOKEN_FILE;
 const moduleToken = () => (moduleTokenFile && existsSync(moduleTokenFile) ? readFileSync(moduleTokenFile, "utf8").trim() : "");
 const summoning = summon({ mail: () => multi, addresses: () => agentAddresses, identities, ledger: sendLedger, link: gmailLink });
 let feed: MailFeed | undefined;
+let driveFeed: DriveFeed | undefined;
 if (!fixturesDir && moduleToken()) {
   const kernelLog = kernelEvents(kernelUrl, moduleToken(), "google_workspace");
   const outbox = fileStore<FeedEvent>(join(dirname(credsPath), "event-outbox.json"));
@@ -132,6 +135,11 @@ if (!fixturesDir && moduleToken()) {
   feed = new MailFeed({ mail: () => multi, addresses: agentAddresses, state: reachState, identities, post, scope: (resources) => kernelLog.scope(resources), legacyInbox, gap, link: gmailLink, log });
   feed.start();
   log.info({ addresses: agentAddresses.map((a) => a.address) }, "mail feed on");
+  // Drive files, every account: the one reader of the Changes feed; `drive_file` events through the same outbox and gap record.
+  // The primary account's changes also feed the src_docs rows.
+  const docs = sources ? docsSink(sources, { modifiedSince: (since, page) => multi!.modifiedSince(since, page) }, log) : undefined;
+  driveFeed = new DriveFeed({ drive: () => multi, state: reachState, post, gap, log, inScope: (a) => feed?.inScope(a) ?? false, docs: (a) => (docs && a === multi?.primary ? docs : undefined) });
+  driveFeed.start();
 } else log.warn("the mail feed is off (no module token, or fixture mode)");
 
 const account = z.string().max(320).optional().describe("Google account (email); default: primary for calendar, all accounts for search");
@@ -432,15 +440,16 @@ const http = createServer(async (req, res) => {
     return;
   }
   if (url.pathname === "/reconcile") {
-    // The kernel's gap replay (POST /v1/events/reconcile forwards here), with the connection's key: the mail since `since`, replayed as run `run`.
+    // The kernel's gap replay (POST /v1/events/reconcile forwards here), with the connection's key: the mail and Drive files since `since`, replayed as run `run`.
     if (!authorized(req)) return void res.writeHead(401).end();
     if (req.method !== "POST") return void res.writeHead(405).end();
     const json = (status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
-    if (!feed) return json(503, { error: "the mail feed is off" });
+    if (!feed || !driveFeed) return json(503, { error: "the mail feed is off" });
     const b = ReconcileSchema.safeParse(await readJson(req).catch(() => undefined));
     if (!b.success) return json(400, { error: "since (an ISO time) and run are required" });
     try {
-      json(200, await feed.reconcile(b.data.since, b.data.run));
+      const [mail, drive] = [await feed.reconcile(b.data.since, b.data.run), await driveFeed.reconcile(Date.parse(b.data.since), b.data.run)];
+      json(200, { posted: mail.posted + drive.posted, complete: mail.complete && drive.complete });
     } catch (err) {
       log.error({ err: String((err as Error).message).slice(0, 200) }, "reconcile failed");
       json(500, { error: "reconcile failed" });
