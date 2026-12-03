@@ -31,6 +31,10 @@ apps:
       - SETGID
       - FOWNER
       - DAC_OVERRIDE
+    limits:
+      memory: 4g
+      cpus: 1
+      pids: 512
     secrets:
       - POSTGRES_PASSWORD
       - READONLY_PASSWORD
