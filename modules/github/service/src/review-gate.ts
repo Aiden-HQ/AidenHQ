@@ -3,7 +3,10 @@
 import { createHash } from "node:crypto";
 
 /** undefined: not gated (may merge); pass; wait: why not yet (or unreachable); `findings`: only open important findings remain, none running or queued: the author's to fix. */
-export type ReviewGate = (repo: string, number: number, head: string, live?: { base?: string; association?: string }) => Promise<undefined | { pass: true; /** the head's risk tier needs no review: it passed without one */ unreviewed?: true } | { wait: string; /** how each reason unblocks, for an agent or the merge card: ship never prints it */ unblock?: string; findings?: string; findingsKey?: string }>;
+export type ReviewGate = (repo: string, number: number, head: string, live?: { base?: string; association?: string }) => Promise<undefined | { pass: true; /** the head's risk tier needs no review: it passed without one */ unreviewed?: true } | { wait: string; /** how each reason unblocks, for an agent or the merge card: ship never prints it */ unblock?: string; findings?: string; findingsKey?: string; /** some reason is an open finding (findings is set only when all are) */ hasFindings?: true; /** some reason is this PR's to act on (a failed or unposted review, the spend limit, a skip, a backlog PR), not a review still to come */ needsAction?: true }>;
+
+/** The reasons this PR's own to act on: a review past its retries or unposted, the spend limit, a skip, a backlog PR. A review still running or not started waits rather than wakes. */
+const ACTIONS = new Set(["failed", "not_posted", "spend_limit", "not_reviewed", "backlog"]);
 
 export function createReviewGate(o: { gated: string[]; url: string; key: () => string; fetchFn?: typeof fetch }): ReviewGate {
   const gated = new Set(o.gated.map((r) => r.toLowerCase()));
@@ -29,7 +32,10 @@ export function createReviewGate(o: { gated: string[]; url: string; key: () => s
     const reasons = (v.reasons ?? []).map((x) => String(x.text ?? "").slice(0, 600));
     const unblock = (v.reasons ?? []).flatMap((x) => (x.unblock ? [String(x.unblock).slice(0, 300)] : [])).join("; ");
     const wait = `code review: ${reasons.join("; ") || "not passed yet"}`;
-    const said = { wait, ...(unblock ? { unblock } : {}) };
-    return reasons.length && (v.reasons ?? []).every((x) => x.code === "findings") ? { ...said, findings: wait, findingsKey: createHash("sha1").update(JSON.stringify(v.reasons)).digest("hex").slice(0, 12) } : said;
+    const findings = (v.reasons ?? []).filter((x) => x.code === "findings");
+    // The key names the findings beside a mixed reason too: a new finding at one head is a new fix_review, never deduplicated as the earlier set. Only the findings count: a sibling PR's review progressing from queued to running to posting changes the reasons but not the finding, and must not spend a fix round.
+    const key = findings.length ? createHash("sha1").update(JSON.stringify(findings)).digest("hex").slice(0, 12) : undefined;
+    const said = { wait, ...(unblock ? { unblock } : {}), ...(findings.length ? { hasFindings: true as const } : {}), ...((v.reasons ?? []).some((x) => ACTIONS.has(String(x.code))) ? { needsAction: true as const } : {}), ...(key ? { findingsKey: key } : {}) };
+    return reasons.length && findings.length === reasons.length ? { ...said, findings: wait } : said;
   };
 }
