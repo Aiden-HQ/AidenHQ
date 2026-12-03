@@ -62,12 +62,24 @@ export function createTaskStateRead({ file, stages, agent, polled = () => true, 
       const s = taskState(id, [...fs, ...ctx], t, all, polled);
       const created = fs.find((f) => f.type === "task.created" && f.subject === `task:${id}`);
       const idle = fs.filter((f) => f.subject.startsWith("wake:idle:") && Date.parse(f.at) <= t);
-      const opened = idle.filter((f) => f.type === "wake.opened" && f.data.cause === "idle" && Date.parse(f.at) > t - DAY);
+      // The last progress: a push on the PR, a status change, or a wake for any other reason. Idle wakes before it belong to an earlier
+      // stretch and no longer count against the cap; with no progress fact the count is the rolling 24 hours, as before. A wake
+      // dropped at an instant earlier than its own `at` before it fell due was cancelled, never taken: no progress.
+      const openedBySubject = new Map<string, FactRow[]>();
+      for (const f of fs) if (f.type === "wake.opened") (openedBySubject.get(f.subject) ?? openedBySubject.set(f.subject, []).get(f.subject)!).push(f);
+      const cancelled = new Set<number>();
+      for (const f of fs) if (f.type === "wake.dropped") for (const o of openedBySubject.get(f.subject) ?? []) if (o.seq < f.seq && Date.parse(f.at) < Date.parse(o.at)) cancelled.add(o.seq);
+      const progress = fs
+        .filter((f) => Date.parse(f.at) <= t && (f.type === "pr.pushed" || f.type === "task.status_changed" || (f.type === "wake.opened" && f.data.cause !== "idle" && !cancelled.has(f.seq))))
+        .sort((a, c) => Date.parse(a.at) - Date.parse(c.at) || a.seq - c.seq)
+        .at(-1);
+      const afterProgress = progress ? Date.parse(progress.at) : -Infinity;
+      const opened = idle.filter((f) => f.type === "wake.opened" && f.data.cause === "idle" && Date.parse(f.at) > t - DAY && Date.parse(f.at) > afterProgress);
       // When the last idle wake ended: the sweep's key after a `history_expired` task's own `since` (its oldest fact) never moves.
       // Only an end counts (bound, dropped or replaced — a replaced row is `dropped`): an open or claimed wake's `opened` row is
       // when it began, and a retry measured from it would fire before the wake has had its 15 minutes.
       const ended = idle.filter((f) => f.type === "wake.bound" || f.type === "wake.dropped").at(-1);
-      out.push({ ...s, task: id, identifier: typeof created?.data.identifier === "string" ? created.data.identifier : null, idle_wakes: opened.length, origin: typeof created?.data.origin === "string" ? created.data.origin : null, ...(ended ? { swept_since: ended.at } : {}) });
+      out.push({ ...s, task: id, identifier: typeof created?.data.identifier === "string" ? created.data.identifier : null, idle_wakes: opened.length, origin: typeof created?.data.origin === "string" ? created.data.origin : null, ...(progress ? { progress_at: progress.at } : {}), ...(ended ? { swept_since: ended.at } : {}) });
     }
     return out;
   }

@@ -13,11 +13,12 @@
 //   holder: the sweep skips it too, since its wake would never be taken, but the state names why) or `history_expired` (its
 //   `task.created` fact is gone) for 15 minutes gets one wake for its holder, cause `idle` (dispatch words it), once each time it
 //   becomes idle (the key is when: a wake the dispatcher drops leaves it orphaned again from the drop, so it is tried again 15
-//   minutes later), at most 3 a day per task. Past that cap nothing more wakes it: the Fleet Steward reads the count (`idle_wakes`) and raises the task as a critical
-//   incident. A task in `in_review` is its delegator's to decide, not its holder's (the holder's part is done): the sweep
-//   sends that idle stretch once to whoever delegated it (escalate.ts delegator: the open delegator, else the chief of staff)
-//   instead of waking the holder. An owner-held task is never swept (the steward's stale follow-up check has it), and isn't read: the state's
-//   holder says no agent holds it.
+//   minutes later), at most 3 in a rolling 24 hours since the task last progressed (a push on its PR, a status change, or a wake
+//   of another cause resets the count). Past that cap nothing more wakes it: the Fleet Steward reads the count (`idle_wakes`) and
+//   raises the task as a critical incident. A task in `in_review` is its delegator's to decide, not its holder's (the holder's
+//   part is done): the sweep sends that idle stretch once to whoever delegated it (escalate.ts delegator: the open delegator, else
+//   the chief of staff) instead of waking the holder. An owner-held task is never swept (the steward's stale follow-up check has
+//   it), and isn't read: the state's holder says no agent holds it.
 // - parked waits: the pinned sweep blocks any `todo`/`in_progress`/`in_review` issue whose assignee is not invokable, so a
 //   settled wait is parked in `backlog` (outside its candidate set, inert to comments and recovery) and reconciled back once
 //   when the wait ends: `in_progress`, or `in_review` for a review task, and only in the `in_review` shape the sweep acts on.
@@ -724,7 +725,10 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
           // still open or claimed, `swept_since` is when it was opened, and filing from that would open a second wake the task's
           // one dispatcher never takes (each sweep spending a daily attempt). An older task state that lacks `swept_since` falls
           // back to the count.
-          const from = i.reason === "history_expired" && i.swept_since ? i.swept_since : `${i.since}:${i.idle_wakes}`;
+          // The progress instant is in the key too: a `pr.pushed` (a module fact) leaves `since` where it was, and without it a reset
+          // would re-use an earlier wake's key and open nothing.
+          const from = i.reason === "history_expired" && i.swept_since ? i.swept_since
+            : `${new Date(Math.max(Date.parse(i.since), i.progress_at ? Date.parse(i.progress_at) : 0)).toISOString()}:${i.idle_wakes}`;
           wakes.open({ key: `idle:${i.task}:${from}`, task: i.task, agent: task.assigneeAgentId, cause: "idle" });
           opened.push(i.task);
         } catch (e) {
