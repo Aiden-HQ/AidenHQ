@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createAdmission } from "../src/admission.ts";
-import { createBoxes, launcherClient } from "../src/boxes.ts";
+import { createBoxes, dockerInspect, launcherClient } from "../src/boxes.ts";
 import { jobServers } from "../../services/computer/lib.ts";
 import { buildJob } from "../src/sandbox.ts";
 import { createOnce } from "../src/once.ts";
@@ -171,6 +171,18 @@ async function host(t, { metered = false } = {}) {
   const release = () => writeFileSync(join(cfg.logsDir, "release"), "");
   return { published, kernelSeen, attached, dir, cfg, db, grants, conns, declared, calls, whoami, admit, release, make, jobTools, cloned, codehostDown, launcher, draining, gw, jobs, paused };
 }
+
+// #2525: the kernel's inspect of a failed job's box: its State (OOMKilled, exit, error) and the container's memory limit.
+test("dockerInspect reads the box's State and its memory limit; a hosted box reports none", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "kernel-inspect-"));
+  writeFileSync(join(dir, "box-1.box.json"), JSON.stringify({ state: { OOMKilled: true, ExitCode: 137, Error: "", Status: "exited" }, memory: 12884901888 }));
+  const prev = process.env.FAKE_BOXES;
+  process.env.FAKE_BOXES = dir;
+  t.after(() => { if (prev === undefined) delete process.env.FAKE_BOXES; else process.env.FAKE_BOXES = prev; rmSync(dir, { recursive: true, force: true }); });
+  assert.deepEqual(await dockerInspect({ container: "box-1", envFile: "" }), { OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 });
+  assert.equal(await dockerInspect({ container: "box-1", envFile: "", kube: true }), undefined, "a hosted box has no docker to ask");
+  assert.equal(await dockerInspect({ container: "box-gone", envFile: "" }), undefined, "a container already removed is no state");
+});
 
 /** The gateway's ledger rows of a job: its holds, as settled. */
 const ledger = (h, job) => h.gw.db.prepare("SELECT status, cost_usd FROM calls WHERE run_id = ?").all(job).map((r) => ({ ...r }));
