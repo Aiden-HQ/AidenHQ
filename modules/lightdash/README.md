@@ -27,4 +27,4 @@ project's warehouse credentials), reached only by a grant that names it, and eve
 ## New installs
 
 Not in the default bundle: nothing runs until you enable it. Once enabled, the board shows a banner until you connect (and give the address),
-and calls say how to connect. No agent holds the connection until a grant names `lightdash`.
+and calls say how to connect. Once it is connected, the Researcher, the Architect and sessions read it (`lightdash?: read`); any other agent needs a grant naming `lightdash`.

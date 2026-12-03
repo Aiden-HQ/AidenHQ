@@ -46,7 +46,7 @@ agents:
       code_review?: write
       fleet_steward?: write
       glean?: write
-      lightdash?: write
+      lightdash?: read
       github?: write
       github_official?: write
       google_workspace?: write
