@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { MultiWorkspace, toolFailure } from "../src/accounts.js";
-import { readNeed } from "../src/aidenhq-sdk/needs.js";
+import { readNeed } from "@aidenhq/sdk/vendor/needs";
 import { DRIVE_CREATE_MAX_BYTES } from "../src/docs-writes.js";
 import { SCOPES } from "../src/google.js";
 import { mailText } from "../src/workspace.js";

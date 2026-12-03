@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { boxFailure, createJobs, firstError, stripSentinels, writeLastMessage } from "../src/jobs.ts";
-import { hostCgroupMemory } from "../src/boxes.ts";
 import { hasToolMarkup, sanitizeReply } from "../sdk/src/model-text.ts";
 import { openFacts } from "../src/facts.ts";
 import { admitAndRun } from "./fixtures/admitted.ts";
@@ -101,13 +100,11 @@ function sandbox() {
   };
   return { dir, cfg, box };
 }
-const inProcess = (cfg, cp = {}, mayDispatch = (module, agent) => module === "acme-dispatch" && agent === "agent-1", inspect = async () => undefined, cgroupRoot, cgroup) => {
+const inProcess = (cfg, cp = {}, mayDispatch = (module, agent) => module === "acme-dispatch" && agent === "agent-1", inspect = async () => undefined) => {
   const db = new DatabaseSync(":memory:");
   const facts = openFacts(db);
   const jobs = createJobs({
     db, cfg, boxWrap: 'exec "$@"', log: () => {}, mayDispatch, facts, agentKey: () => "acme-crew", inspect,
-    // The box's own cgroup facts: the test's probe, else the host cgroupfs rooted at the test's folder (as a real exited container).
-    ...(cgroup ? { cgroup } : cgroupRoot ? { cgroup: async (box) => hostCgroupMemory(box.container, cgroupRoot) } : {}),
     cp: { task: async (id) => ({ id, identifier: id === "task-2" ? "PEN-2" : "PEN-1", assigneeAgentId: "agent-1", status: "todo" }), ...cp },
   });
   /** An admitted job of `kind` for task-1, started in a box made for it. */
@@ -137,54 +134,37 @@ test("a job runs for its task, in its workspace, and reports its end: final word
   assert.equal((await jobs.get("other-module", j.id).catch((e) => e)).status, 404, "another module never sees it");
 });
 
-// #2563: a failed run's box is inspected and its own cgroup read, so the message names the cgroup path, its memory.max and the
-// oom_kill/oom_group counter that fired — not the container's configured HostConfig.Memory. The container has exited, so the probe
-// reads the host cgroupfs its id names; its configured cap (12 GB here, a stale number) is said only as configuration.
-test("a job whose box was OOM-killed says so with its cgroup's path, memory.max and oom_kill, not HostConfig.Memory", async (t) => {
+// A failed run's box is inspected once: an OOM kill says so instead of quoting the exec's `WaitPID … EOF`, and the container's
+// HostConfig.Memory is said as its configured limit, never as the cap that enforced the kill.
+test("a job whose box was OOM-killed says so, with the container's configured limit, not the exec's WaitPID EOF", async () => {
   const sb = sandbox();
   const inspected = [];
-  // The host cgroupfs the probe reads when the container exited: `<root>/system.slice/docker-<id>.scope/memory.*`.
-  const cgroupRoot = mkdtempSync(join(tmpdir(), "kernel-cgroup-"));
-  t.after(() => rmSync(cgroupRoot, { recursive: true, force: true }));
   const jobs = inProcess(sb.cfg, {}, undefined, async (box) => {
     inspected.push(box.container);
-    const cg = join(cgroupRoot, "system.slice", `docker-${box.container}.scope`);
-    mkdirSync(cg, { recursive: true });
-    writeFileSync(join(cg, "memory.max"), "6442450944\n");
-    writeFileSync(join(cg, "memory.peak"), "3221225472\n");
-    writeFileSync(join(cg, "memory.current"), "1073741824\n");
-    writeFileSync(join(cg, "memory.events"), "low 0\nhigh 0\nmax 0\noom 4\noom_kill 1\noom_group 1\n");
-    return { OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 };
-  }, cgroupRoot);
+    return { OOMKilled: true, Error: "", Status: "exited", Memory: 12884901888 };
+  });
   const v = await finished(jobs, jobs.run(sb, "oom").id);
   assert.equal(v.state, "failed");
   assert.equal(v.exit, 128);
   assert.equal(inspected.length, 1, "the failed job's box is inspected once");
-  assert.match(v.final, /out of memory/);
-  assert.match(v.final, new RegExp(`${cgroupRoot}\/system\\.slice\/docker-aidenhq-computer-.*\\.scope`), "the cgroup path is named");
-  assert.match(v.final, /memory\.max 6 GB/, "the enforcing memory.max, not the configured 12 GB");
-  assert.match(v.final, /oom_kill 1, oom_group_kill 1|oom_kill 1, oom_group 1/);
-  assert.match(v.final, /in this run|since the container started/, "a window is named");
-  assert.match(v.final, /the configured cap is 12 GB|HostConfig\.Memory/, "the configured cap is labelled as configuration");
+  assert.match(v.final, /^The job failed: the sandbox \(OOM-killed\) ran out of memory and killed the run's process \(the container's configured memory limit is 12 GB\); the run's work is not a verdict on the task/);
   assert.doesNotMatch(v.final, /WaitPID/, "the exec's bare EOF is not the failure text");
-  assert.match(readFileSync(`${v.log}.last.md`, "utf8"), /oom_kill 1/);
+  assert.match(readFileSync(`${v.log}.last.md`, "utf8"), /OOM-killed/);
 });
 
-// No cgroup can be read (a box whose cgroupfs is gone): the message says only the configured cap, and says it is configuration.
-test("a job whose box reports no cgroup says the configured cap is HostConfig.Memory, not the enforcing one", async () => {
+// A box that can't be inspected (a hosted box, a container already gone): the kill is still said, never the exec's WaitPID EOF.
+test("a killed run whose box can't be inspected says the kill, not the exec's WaitPID EOF", async () => {
   const sb = sandbox();
-  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, ExitCode: 0, Error: "", Status: "running", Memory: 12884901888 }), undefined, async () => undefined);
+  const jobs = inProcess(sb.cfg);
   const v = await finished(jobs, jobs.run(sb, "oom").id);
   assert.equal(v.state, "failed");
-  assert.match(v.final, /killed the run's process \(exit 128\)/);
-  assert.match(v.final, /12 GB/, "the configured cap is named");
-  assert.match(v.final, /HostConfig\.Memory/, "and labelled as configuration");
-  assert.match(v.final, /not read from any cgroup counter/, "never as the cap that killed the run");
+  assert.match(v.final, /^The job failed: the sandbox killed the run's process \(exit 128\); the run's work is not a verdict on the task/);
+  assert.doesNotMatch(v.final, /WaitPID|configured memory limit/);
 });
 
 test("a job whose box is healthy quotes its log's own error", async () => {
   const sb = sandbox();
-  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, ExitCode: 1, Error: "", Status: "exited", Memory: 6442450944 }));
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 6442450944 }));
   const v = await finished(jobs, jobs.run(sb, "dies").id);
   assert.equal(v.state, "failed");
   assert.equal(v.exit, 1);
@@ -194,7 +174,7 @@ test("a job whose box is healthy quotes its log's own error", async () => {
 
 test("a run whose exec lost the Docker daemon ends lost, so dispatch resumes it; its own error stays failed", async () => {
   const sb = sandbox();
-  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, ExitCode: 0, Error: "", Status: "running", Memory: 0 }));
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "running", Memory: 0 }));
   assert.equal((await finished(jobs, jobs.run(sb, "daemon").id)).state, "lost");
   assert.equal((await finished(jobs, jobs.run(sb, "dies").id)).state, "failed");
   assert.equal((await finished(jobs, jobs.run(sb, "near").id)).state, "failed", "an engine's own connection error is its failure");
@@ -209,8 +189,7 @@ test("a memory kill quotes the run's last two steps and the sampler's top proces
   const jobs = createJobs({
     db, cfg: sb.cfg, boxWrap: 'exec "$@"', log: () => {}, mayDispatch: () => true,
     boxExec: async (_box, argv) => { seen.push(argv); return { code: 0, out: "" }; },
-    inspect: async () => ({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }),
-    cgroup: async () => undefined,
+    inspect: async () => ({ OOMKilled: true, Error: "", Status: "exited", Memory: 12884901888 }),
     cp: { task: async (id) => ({ id, identifier: "PEN-1", assigneeAgentId: "agent-1", status: "todo" }) },
   });
   db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, authority, identifier) VALUES ('j-evidence', 'acme-dispatch', 'agent-1', 'task-1', 'burst', 0, '', '', ?, '[]', 0, 0, 'admitted', ?, 'PEN-1')").run(Date.now(), JSON.stringify({ engine: "burst", model: "", effort: "", web: true }));
@@ -231,20 +210,15 @@ test("a memory kill quotes the run's last two steps and the sampler's top proces
   assert.ok(seen.some((argv) => argv.join(" ").includes(".memory-samples.txt")), "the sampler ran in the box");
 });
 
-// A warm box whose container is still running (a stale OOM flag, ExitCode 0) and whose exec was killed: the bare WaitPID EOF is
-// never the message; the run's own 137 and its cgroup's counters are. This is a shared (lease) box, so the text says the peak is
-// every session's and names this run's process group.
-test("a killed run on a live shared box names the kill, its cgroup counters and the shared box, not the exec's WaitPID EOF", async () => {
+// A warm box whose container is still running (a stale OOM flag from an earlier run) and whose exec was killed: the run's own exit
+// says the kill; the bare WaitPID EOF is never the message, and the stale flag is not this run's OOM.
+test("a killed run on a live box with a stale OOM flag names the kill, not the exec's WaitPID EOF", async () => {
   const sb = sandbox();
-  const read = { path: "/sys/fs/cgroup/system.slice/docker-stand.scope", max: 12884901888, peak: 9 * 1024 ** 3, current: 2 * 1024 ** 3, oomKill: 1, oomGroup: 1, window: "run" as const, since: Date.parse("2026-12-03T13:00:00Z"), shared: true, pgid: "77" };
-  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: true, ExitCode: 0, Error: "", Status: "running", Memory: 12884901888 }), undefined, async () => read);
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: true, Error: "", Status: "running", Memory: 12884901888 }));
   const v = await finished(jobs, jobs.run(sb, "oom").id);
   assert.equal(v.state, "failed");
   assert.equal(v.exit, 128, "the run's own exit, not the container's");
-  assert.match(v.final, /killed the run's process \(exit 128\)/);
-  assert.match(v.final, /memory\.max 12 GB/);
-  assert.match(v.final, /oom_kill 1, oom_group 1/);
-  assert.match(v.final, /this is a shared box, so the peak and counters are every session in it, and this run was process group 77/);
+  assert.match(v.final, /^The job failed: the sandbox killed the run's process \(exit 128\) \(the container's configured memory limit is 12 GB\); the run's work is not a verdict on the task/);
   assert.doesNotMatch(v.final, /WaitPID/);
   assert.doesNotMatch(v.final, /out of memory/, "a stale OOM flag on a running box is not this run's OOM");
 });
@@ -252,62 +226,23 @@ test("a killed run on a live shared box names the kill, its cgroup counters and 
 // An engine's own final words stay its reply; the box's diagnosis only fills a failure that said nothing.
 test("an engine's final message survives its box's OOM diagnosis", async () => {
   const sb = sandbox();
-  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }));
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: true, Error: "", Status: "exited", Memory: 12884901888 }));
   const v = await finished(jobs, jobs.run(sb, "killed").id);
   assert.equal(v.state, "failed");
   assert.equal(v.exit, 137);
   assert.equal(v.final, "the answer was said", "the engine's reply is kept, never replaced by the box's diagnosis");
 });
 
-test("boxFailure with no cgroup reading names only the configured cap, labelled as configuration (HostConfig.Memory)", () => {
-  // #2563: with no cgroup counter, the container's configured cap is all the box has. It is said as the *configured* one, never as
-  // the cap that killed the run.
-  assert.equal(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }, 137, true),
-    "the sandbox (OOM-killed) ran out of memory and killed the run's process: the configured cap 12 GB (HostConfig.Memory), not read from any cgroup counter; the run's work is not a verdict on the task");
-  assert.equal(boxFailure({ OOMKilled: false, ExitCode: 1, Error: "", Status: "exited", Memory: 6442450944 }, 1, false), "", "a healthy box says nothing");
-  assert.equal(boxFailure({ OOMKilled: false, ExitCode: 137, Error: "", Status: "exited", Memory: 6442450944 }, 137, true),
-    "the sandbox killed the run's process (exit 137): the configured cap 6 GB (HostConfig.Memory), not read from any cgroup counter; the run's work is not a verdict on the task");
-  assert.equal(boxFailure({ OOMKilled: false, ExitCode: 1, Error: "exit status 2", Status: "exited", Memory: 0 }, 1, false), "the sandbox's container reported: exit status 2");
-  // A warm box's OOM flag survives its earlier run: a container still running is not this run's OOM kill.
-  assert.equal(boxFailure({ OOMKilled: true, ExitCode: 0, Error: "", Status: "running", Memory: 6442450944 }, 1, false), "", "a stale flag on a live box is not this run's cause");
-  // A long-lived box whose exec was killed keeps running with ExitCode 0: the run's own 137 says the kill, not the container. An
-  // engine that returned 128 itself (no exec wait EOF) is no kill: the log's own error stands.
-  assert.match(boxFailure({ OOMKilled: false, ExitCode: 0, Error: "", Status: "running", Memory: 6442450944 }, 137, true), /killed the run's process \(exit 137\): the configured cap 6 GB/);
-  assert.equal(boxFailure({ OOMKilled: false, ExitCode: 0, Error: "", Status: "running", Memory: 6442450944 }, 128, false), "", "a plain 128 is not a sandbox kill");
-  assert.match(boxFailure({ OOMKilled: false, ExitCode: 137, Error: "", Status: "exited", Memory: 0 }, 137, true), /^the sandbox killed the run's process \(exit 137\);/, "no config at all: the kill alone");
-});
-
-test("boxFailure with the box's cgroup reading names its path, memory.max and the oom_kill/oom_group counter that fired", () => {
-  // #2563: the enforcing cgroup, read from the box, is the fact; a configured cap (12 GB here) that differs is said as configured.
-  const read = { path: "/sys/fs/cgroup/system.slice/docker-abc.scope", max: 6442450944, peak: 3 * 1024 ** 3, current: 1024 ** 3, oomKill: 1, oomGroup: 1, window: "run" as const, since: Date.parse("2026-12-03T13:22:00Z") };
-  assert.equal(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888, cgroup: read }, 137, true),
-    "the sandbox (OOM-killed) ran out of memory and killed the run's process: the sandbox's cgroup /sys/fs/cgroup/system.slice/docker-abc.scope (memory.max 6 GB) recorded oom_kill 1, oom_group 1 in this run (since 2026-12-03T13:22:00Z), peak 3 GB (the configured cap is 12 GB); the run's work is not a verdict on the task");
-  // A killed run whose cgroup recorded no OOM kill still names the cgroup it died in, and the counters as zeros.
-  const noKill = boxFailure({ OOMKilled: false, ExitCode: 0, Error: "", Status: "running", Memory: 6442450944, cgroup: { ...read, oomKill: 0, oomGroup: 0, peak: 1024 ** 3 } }, 137, true);
-  assert.match(noKill, /^the sandbox killed the run's process \(exit 137\): the sandbox's cgroup \/sys\/fs\/cgroup\/system\.slice\/docker-abc\.scope \(memory\.max 6 GB\) recorded oom_kill 0, oom_group 0 in this run/);
-  assert.doesNotMatch(noKill, /HostConfig\.Memory/, "a cgroup reading never falls back to configuration");
-  // A lifetime reading (no start snapshot) is labelled cumulative since the container started, never as this run's.
-  assert.match(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 0, cgroup: { ...read, window: undefined, since: undefined, peak: 4 * 1024 ** 3 } }, 137, true), /recorded oom_kill 1, oom_group 1 cumulatively since the container started, peak 4 GB/);
-  // In a run window the peak is unknown (a high-water mark cannot be differenced); the box's lifetime peak is said as such.
-  assert.match(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 0, cgroup: { ...read, peak: undefined, peakSinceStart: 5 * 1024 ** 3 } }, 137, true), /in this run \(since [^)]+\), peak 5 GB cumulatively since the container started/);
-  // A shared (standing) box says the peak is every session's, and names this run's process group when it has one.
-  assert.match(boxFailure({ OOMKilled: false, ExitCode: 0, Error: "", Status: "running", Memory: 0, cgroup: { ...read, shared: true, pgid: "4242" } }, 137, true),
-    /this is a shared box, so the peak and counters are every session in it, and this run was process group 4242/);
-  // `memory.max max` (an unlimited cgroup) is said as no limit, not as 0 bytes.
-  assert.match(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 0, cgroup: { ...read, max: 0 } }, 137, true), /memory\.max max \(no limit\)/);
-  // An ancestor slice tighter than the box's own memory.max is named as the effective limit: the cap that killed the run.
-  assert.match(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888,
-    cgroup: { ...read, max: 6442450944, maxAt: "/sys/fs/cgroup/system.slice" } }, 137, true),
-    /memory\.max 6 GB \(the tighter limit, from ancestor \/sys\/fs\/cgroup\/system\.slice\)/);
-  // An in-box reading could not walk ancestors: its cap is said as the box's own, never as the effective limit.
-  assert.match(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 0,
-    cgroup: { ...read, max: 12884901888, ancestorsUnread: true } }, 137, true),
-    /memory\.max 12 GB \(the box's own limit; its ancestor slices were not read\)/);
-  // A cgroup whose files can't be read says so; it is not filled from the configured cap.
-  const unreadable = boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888, cgroup: { path: "/sys/fs/cgroup/x", unreadable: ["memory.max", "memory.events"] } }, 137, true);
-  assert.match(unreadable, /memory\.max unreadable/);
-  assert.match(unreadable, /oom_kill unreadable, oom_group unreadable/);
-  assert.doesNotMatch(unreadable, /not read from any cgroup counter/, "a path was read: the config fallback's wording is not used");
+test("boxFailure: an OOM kill, the container's error, a signal kill, or nothing", () => {
+  const box = (o) => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 6442450944, ...o });
+  assert.equal(boxFailure(box({ OOMKilled: true }), 137, true),
+    "the sandbox (OOM-killed) ran out of memory and killed the run's process (the container's configured memory limit is 6 GB); the run's work is not a verdict on the task");
+  assert.equal(boxFailure(box({ Error: "exit status 2" }), 1, false), "the sandbox's container reported: exit status 2");
+  assert.equal(boxFailure(box({ OOMKilled: true, Status: "running" }), 137, true),
+    "the sandbox killed the run's process (exit 137) (the container's configured memory limit is 6 GB); the run's work is not a verdict on the task", "a stale flag on a live box is a kill, not this run's OOM");
+  assert.equal(boxFailure(undefined, 137, true), "the sandbox killed the run's process (exit 137); the run's work is not a verdict on the task", "no box to ask: the kill alone");
+  assert.equal(boxFailure(box({}), 1, false), "", "a healthy box says nothing");
+  assert.equal(boxFailure(box({ Status: "running" }), 128, false), "", "a plain 128 is not a sandbox kill");
 });
 
 test("a job's own finish is recorded on its row and read back on JobView", async () => {
@@ -483,7 +418,7 @@ test("a detach during a failed run's box inspection leaves the end to the next k
     db, cfg: sb.cfg, boxWrap: 'exec "$@"', log: () => {}, mayDispatch: (m, a) => m === "acme-dispatch" && a === "agent-1", facts, agentKey: () => "acme-crew", inspect,
     cp: { task: async (id) => ({ id, identifier: "PEN-1", assigneeAgentId: "agent-1", status: "todo" }) },
   });
-  const first = Object.assign(make(async () => { inspected(); await held; return { OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }; }),
+  const first = Object.assign(make(async () => { inspected(); await held; return { OOMKilled: true, Error: "", Status: "exited", Memory: 12884901888 }; }),
     { run: (kind) => admitAndRun(db, first, sb.cfg, sb.box(kind), kind) });
   id = first.run("oom").id;
   await started;
@@ -494,7 +429,7 @@ test("a detach during a failed run's box inspection leaves the end to the next k
   assert.equal(row.state, "running", "the detached kernel records nothing");
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM facts WHERE type = 'job.ended' AND subject = ?").get(`job:${id}`).n, 0, "no end fact from it");
   // The next kernel adopts the ended run and ends it, once.
-  const second = make(async () => ({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }));
+  const second = make(async () => ({ OOMKilled: true, Error: "", Status: "exited", Memory: 12884901888 }));
   second.adopt();
   const v = await until("the adopted job's end", async () => { const x = db.prepare("SELECT state FROM jobs WHERE id = ?").get(id); return x.state !== "running" && x; });
   assert.equal(v.state, "failed");
