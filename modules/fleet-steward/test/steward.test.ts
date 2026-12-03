@@ -799,6 +799,7 @@ test("the owner-task recheck closes an approve ask only on the owner's approval,
 test("the owner-task recheck closes an approve ask on an earlier approval the owner's later comment came after", async () => {
   const issue = { id: "16", identifier: "WOR-16", title: "Approve PR 16", status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", createdAt: ago(200), updatedAt: ago(200), description: "Ask\n\nPR: https://github.com/acme/app/pull/16" };
   const reviews = [
+    { author: { login: "owner1" }, state: "COMMENTED", submittedAt: ago(90) },
     { author: { login: "owner1" }, state: "APPROVED", submittedAt: ago(5) },
     { author: { login: "owner1" }, state: "COMMENTED", submittedAt: ago(2) },
   ];
@@ -816,7 +817,7 @@ test("the owner-task recheck closes an approve ask on an earlier approval the ow
   assert.deepEqual(row.prs[0].reviews, [
     { state: "COMMENTED", at: ago(2) },
     { state: "APPROVED", at: ago(5) },
-  ], "one review per state, newest first, so the approval is not lost");
+  ], "one review per state, the latest of each, newest first, so the approval is not lost");
 });
 
 test("the owner-task recheck leaves a review-request task open while its PR has no owner review", async () => {

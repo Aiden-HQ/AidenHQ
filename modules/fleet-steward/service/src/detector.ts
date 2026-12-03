@@ -931,7 +931,7 @@ async function prState(kernel: KernelClient, repo: string, number: number) {
   const ours = nodes
     .filter((x) => typeof x?.submittedAt === "string" && !!self && x.author?.login?.toLowerCase() === self && !OUR_REVIEW_MARK.test(String(x.body ?? "")))
     .sort((a, b) => Date.parse(String(b.submittedAt)) - Date.parse(String(a.submittedAt)));
-  const reviews = [...new Map(ours.map((x) => [String(x.state), x])).values()].map((x) => ({ state: String(x.state), at: String(x.submittedAt) }));
+  const reviews = ours.filter((x, n) => ours.findIndex((y) => y.state === x.state) === n).map((x) => ({ state: String(x.state), at: String(x.submittedAt) }));
   return {
     state: pr.mergedAt ? "merged" : String(pr.state).toLowerCase(),
     ...(pr.mergedAt ? { merged_at: String(pr.mergedAt) } : {}),
