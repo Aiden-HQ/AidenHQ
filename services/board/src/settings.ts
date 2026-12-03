@@ -97,6 +97,8 @@ interface CompiledRoutine {
   after_setup?: boolean;
   model?: string;
   status?: string;
+  /** official, local, or a third-party tier (created paused until its Library install or teammate setup resumes it). */
+  tier?: string;
   webhook?: boolean;
   event?: Selector;
   live?: boolean;

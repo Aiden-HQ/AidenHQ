@@ -12,7 +12,7 @@ a sign-in. The owner turns anything off with the controls that already exist.
   connection that isn't installed (the routine waits until it is).
 - **Ready.** The connection's `/healthz` answers `ok`. It waits on `state: "missing"` (not connected or not installed; the same
   signal the apply's live agent check reads) or `state: "empty"` (connected, nothing to work on yet: apps-mcp before the
-  owner's first app; a module's own, like the warehouse, doesn't count). Any other answer (unreachable, a failure) is no verdict and changes nothing. An expired sign-in is not a wait:
+  owner's first app; a module's own, like the warehouse, doesn't count). Any other answer (unreachable, a failure) is no verdict and changes nothing. An expired sign-in is ready, not a wait (it was signed in once):
   the run's failing call records the need, and the owner's digest names it (connection-state.ts).
 - **The gate is the schedule trigger.** Paperclip's scheduler files a run's task itself, before the kernel's wake inbox sees
   it, so a gate there would leave a cancelled task per skipped tick. Instead the kernel (`kernel/src/routine-needs.ts`) alone

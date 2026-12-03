@@ -3,6 +3,7 @@
 // Paperclip id), never Paperclip metadata, which agents can edit.
 import { z } from "zod";
 import { faceKitProblem, type FaceKit } from "@aidenhq/sdk/face-kit";
+import { setRoutinePaused } from "./fleet.js";
 import { grantsTable } from "./grants.js";
 import { AccountError, type AccountSession } from "./kernel-auth.js";
 import { moduleId } from "./modules.js";
@@ -42,7 +43,7 @@ export function teammateFor(key: string, keys: Map<string, Teammate>): string {
 }
 
 // ---------------------------------------------------------------------------------------------------------------- hiring
-// The hiring list and a teammate's setup (its module's trial run once). Read from the compiled catalog
+// The hiring list and a teammate's setup (its third-party routines resumed, its module's trial run once). Read from the compiled catalog
 // (config/modules.json `teammates`, browse rows included) and config; a selection is always a `ref`, `<id>:<key>`.
 
 /** A teammate's face as the roster draws it: a shipped file, a kit spec, or null (features hashed from the key). */
@@ -71,7 +72,7 @@ export type HireCatalogRow = { name: string; enabled?: boolean; marketplace?: st
 export type HireGrants = { agents?: Record<string, { key: string; roles?: string[] }>; routine_keys?: Record<string, string> } | null;
 
 export type TeammatesDeps = {
-  pc: Pick<Paperclip, "request" | "tasksSince">;
+  pc: Pick<Paperclip, "request" | "routine" | "tasksSince">;
   store: Store;
   states: Pick<TaskStates, "read">;
   sources: () => { compiled: Compiled | null; catalog: HireCatalogRow[]; grants: HireGrants };
@@ -146,12 +147,18 @@ export function createTeammates(d: TeammatesDeps) {
     if (!row) throw new AccountError(404, "no such teammate");
     return row;
   };
-  /** D8: the trial routines of a teammate's module and the modules it requires, by compiled key. */
+  /** D9 and D8: the third-party routines a teammate's setup resumes (compile creates them paused: scheduled or event ones of it,
+   * or of a hidden agent of its module or one it requires) and the trial routines of those modules, by compiled key. */
   const plan = (row: HireRow) => {
     const { compiled, catalog } = d.sources();
     const m = catalog.find((x) => x.name === row.module && moduleId(x) === row.id)!;
     const closure = closureOf(catalog, m);
-    return { trials: Object.entries(compiled?.routines ?? {}).filter(([k, r]) => r.trial === true && closure.some((x) => x.routines?.includes(k))).map(([k, r]) => ({ key: k, agent: r.agent ?? "" })) };
+    const hidden = new Set(closure.flatMap((x) => (x.agents ?? []).filter((k) => compiled?.agents?.[k] && !(compiled.agents[k] as { teammate?: unknown }).teammate)));
+    const all = Object.entries(compiled?.routines ?? {});
+    return {
+      resume: all.filter(([, r]) => r.tier !== "official" && r.status === "paused" && (r.agent === row.key || hidden.has(r.agent ?? "")) && (r.schedules?.length || r.event != null)).map(([k]) => k),
+      trials: all.filter(([k, r]) => r.trial === true && closure.some((x) => x.routines?.includes(k))).map(([k, r]) => ({ key: k, agent: r.agent ?? "" })),
+    };
   };
   const liveId = (key: string) => Object.entries(d.sources().grants?.routine_keys ?? {}).find(([, k]) => k === key)?.[0];
   /** `at`: when the trial began (its findings start there); `tried`: the latest attempt (when unrecorded runs time out). */
@@ -169,11 +176,15 @@ export function createTeammates(d: TeammatesDeps) {
 
   const owner = (who: AccountSession) => { if (!who.account.owner) throw new AccountError(403, "only the owner sets up a teammate"); };
 
-  /** Run the teammate's trial once (idempotent). The route and Get started's queued start both run it. */
+  /** Resume the teammate's third-party routines and run its trial once (idempotent). The route and Get started's queued start both run it. */
   async function runStart(row: HireRow, trial?: boolean) {
     const p = plan(row);
     // The module can read as on while apply is still creating its routines in Paperclip: not started until they all exist.
-    if (p.trials.some((t) => !liveId(t.key))) throw new AccountError(409, `${row.name} is still being set up: try again in a moment.`);
+    if ([...p.resume, ...p.trials.map((t) => t.key)].some((k) => !liveId(k))) throw new AccountError(409, `${row.name} is still being set up: try again in a moment.`);
+    for (const key of p.resume) {
+      const r = await d.pc.routine(liveId(key)!);
+      if (r?.status === "paused") await setRoutinePaused(d.pc, r, false);
+    }
     // Started once everything below ran: a trial launch that fails leaves it open, so the start can be retried.
     const started = <T,>(r: T): T => (d.store.setMeta(`${STARTED}${row.ref}`, new Date(now()).toISOString()), r);
     const runnable = p.trials.filter((t) => liveId(t.key));
@@ -216,7 +227,7 @@ export function createTeammates(d: TeammatesDeps) {
       handle: async () => { const list = await rows(); return { rows: list.map(({ first: _f, ...r }: HireRow & { first?: number }) => r), first: firstOf(list), builder: builder() }; },
     },
     {
-      // Set up a teammate whose module is on: its trial run once per reservation.
+      // Set up a teammate whose module is on: its third-party routines resumed (only paused ones), then its trial run once per reservation.
       method: "POST",
       path: /^\/api\/teammates\/([^/]{1,400})\/start$/,
       handle: async (m, body, who) => {
@@ -280,7 +291,8 @@ export function createTeammates(d: TeammatesDeps) {
       if (!id || d.store.meta(`after-setup:${key}`)) continue;
       const live = await d.pc.request<{ status?: string; lastTriggeredAt?: string | null }>("GET", `/api/routines/${encodeURIComponent(id)}`);
       const n = Number(d.store.meta(`after-setup-attempts:${key}`) ?? 0);
-      const run = live?.lastTriggeredAt || live?.status !== "active" ? undefined : await d.pc.request<{ status?: string; linkedIssueId?: string }>("POST", `/api/routines/${encodeURIComponent(id)}/run`, { source: "manual", idempotencyKey: `aidenhq-after-setup:${key}${n ? `#${n + 1}` : ""}` });
+      // Paperclip stamps lastTriggeredAt on a failed run too: after a failed attempt of ours, it no longer means "it ran".
+      const run = (live?.lastTriggeredAt && !n) || live?.status !== "active" ? undefined : await d.pc.request<{ status?: string; linkedIssueId?: string }>("POST", `/api/routines/${encodeURIComponent(id)}/run`, { source: "manual", idempotencyKey: `aidenhq-after-setup:${key}${n ? `#${n + 1}` : ""}` });
       if (!run) d.store.setMeta(`after-setup:${key}`, "skipped");
       else if (run.linkedIssueId) d.store.setMeta(`after-setup:${key}`, run.linkedIssueId);
       else if (run.status === "failed") d.store.setMeta(`after-setup-attempts:${key}`, String(n + 1));

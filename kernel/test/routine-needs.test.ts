@@ -27,7 +27,7 @@ test("a routine's schedule stays off while a connection it needs is missing and 
   await r.reconcile();
   assert.equal(patches.length, 1);
   // Connected: the schedule is re-saved on; the trigger setup turned off stays off.
-  health.google_workspace = { ok: true, state: "ok" };
+  health.google_workspace = { ok: false, state: "expired" }; // signed in once: it runs, and the expiry reaches the owner
   await r.reconcile();
   assert.deepEqual(patches[1], ["/api/routine-triggers/t1", { enabled: true }]);
   assert.equal(triggers[1]!.enabled, false);

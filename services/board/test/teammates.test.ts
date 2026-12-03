@@ -21,8 +21,8 @@ const compiled = {
     "chief-of-staff": { name: "Aiden", module: "chief-of-staff", teammate: tm("Chief of staff") },
   },
   routines: {
-    "open-loops-sweep": { title: "Open loops sweep", agent: "open-loops", schedules: [{ cron: "0 9 * * *" }] },
-    "inbox-scan": { title: "Inbox scan", agent: "inbox-agent", schedules: [{ cron: "*/30 * * * *" }] },
+    "open-loops-sweep": { title: "Open loops sweep", agent: "open-loops", schedules: [{ cron: "0 9 * * *" }], tier: "community", status: "paused" },
+    "inbox-scan": { title: "Inbox scan", agent: "inbox-agent", schedules: [{ cron: "*/30 * * * *" }], tier: "official", status: "paused" },
     "inbox-lookback": { title: "Inbox look-back", agent: "inbox-agent", trial: true },
     "notes-scan": { title: "Notes scan", agent: "notes", schedules: [{ cron: "0 * * * *" }] },
     "daily-brief": { title: "Daily brief", agent: "chief-of-staff", schedules: [{ cron: "0 7 * * *" }], after_setup: true },
@@ -73,7 +73,8 @@ describe("teammates", () => {
     await expect(call("POST", `/api/teammates/${encodeURIComponent("open-loops:open-loops")}/start`, {}, who("pat", false))).rejects.toThrow(/only the owner/);
 
     const started = await call("POST", `/api/teammates/${encodeURIComponent("open-loops:open-loops")}/start`, {});
-    expect(calls.some((c) => c.startsWith("PATCH /api/routines/"))).toBe(false); // routines run as declared: nothing resumed
+    // Only its third-party routine, which compile creates paused, is resumed; an official one runs as declared (this one the owner paused).
+    expect(calls.filter((c) => c.startsWith("PATCH /api/routines/"))).toEqual(["PATCH /api/routines/r1"]);
     expect(started.trials).toEqual(["inbox-lookback"]);
     expect(calls.filter((c) => c.endsWith("/run"))).toEqual(["POST /api/routines/r3/run"]);
     // Again: nothing new runs while the trial stands.
