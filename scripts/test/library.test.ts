@@ -71,7 +71,7 @@ test("a per-module pin off the listed commit is unlisted; an instance's own libr
 test("an empty index still lists the library marketplace (the kernel row's marketplaces)", () => {
   const out = compile(product(empty), instance([]), { fetch: fetch(), browse: true });
   const kernel = out.catalog.find((x: { name: string }) => x.name === "kernel");
-  assert.deepEqual(kernel.marketplaces, [{ name: "library", url: LIBRARY_URL, path: "library", sha: empty }]);
+  assert.deepEqual(kernel.marketplaces, [{ name: "library", url: LIBRARY_URL, path: "library", sha: empty, builtin: true }]);
   assert.ok(!out.catalog.some((x: { marketplace?: string }) => x.marketplace === "library"));
   assert.ok(readFileSync(join(index, "library/marketplace.json"), "utf8").includes("[]"));
 });

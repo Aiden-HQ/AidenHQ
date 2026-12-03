@@ -226,8 +226,10 @@ const EMAILS_BATCH = 40;
 /** The email pass's budget: people not reached stay due, so a rate-limit wait never holds the sync open to the hourly reset. */
 const EMAILS_BUDGET_MS = 2 * 60_000;
 const realEmail = (e: unknown): string | null => (typeof e === "string" && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) && !/no-?reply/i.test(e) ? e.toLowerCase() : null);
-/** A person GitHub no longer shows (renamed, deleted, blocked): skipped, where any other failure (rate limit, 5xx) ends the pass to be retried. */
-const gone = (err: unknown) => /failed \((?:404|410|451)\)/.test(String(err));
+/** A person GitHub no longer shows or can't search (renamed, deleted, blocked, unsearchable login): skipped, where any other failure (rate limit, 5xx) ends the pass to be retried. */
+const gone = (err: unknown) => /failed \((?:404|410|422|451)\)/.test(String(err));
+/** Commit search rejects a query of qualifiers alone (422), so the message text is an OR of common words. */
+const COMMIT_TEXT = "(fix OR add OR update OR merge OR docs OR feat)";
 
 /**
  * A real email for each person still without one: the public profile email, else the author address of their latest commits in the configured orgs (GitHub gives a non-owner no other address). Reads at most EMAILS_BATCH people per pass (scope `emails`: `after:<user_id>` mid-round, `done:<time>` once ended; the next round starts a week later); a person with neither stays null until then.
@@ -256,8 +258,9 @@ export async function syncEmails(store: SourceStore, gh: Gh, orgs: string[], now
       }
       email = realEmail(u.email);
       if (!email) {
-        const r = await gh.request(org, "GET", `/search/commits?q=${encodeURIComponent(`author:${handle} ${scope}`)}&sort=author-date&order=desc&per_page=10`, undefined, { deadline });
-        for (const c of r.items ?? []) if ((email = realEmail(c.commit?.author?.email))) break;
+        const r = await gh.request(org, "GET", `/search/commits?q=${encodeURIComponent(`${COMMIT_TEXT} author:${handle} ${scope}`)}&sort=author-date&order=desc&per_page=10`, undefined, { deadline });
+        // GitHub drops an author: it can't resolve and lists everyone's commits, so only this person's own count.
+        for (const c of r.items ?? []) if (String(c.author?.login).toLowerCase() === handle.toLowerCase() && (email = realEmail(c.commit?.author?.email))) break;
       }
     } catch (err) {
       if (!gone(err)) {

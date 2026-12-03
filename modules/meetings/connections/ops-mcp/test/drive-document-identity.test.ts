@@ -333,9 +333,9 @@ describe("one Drive document, one meeting", () => {
     const first = "Meetings/2026/11/2026-11-24 1400 - Product Weekly.md";
     const firstNote = readFileSync(join(env.vault, first), "utf8");
 
-    // A small edit the next day matches nothing new and stays with the first occurrence.
-    env.now.ms = Date.parse("2026-11-25T11:00:00+01:00");
-    const edit = env.app.meetings.registerDriveDocument({ ...doc, modified_time: "2026-11-25T10:00:00+01:00", version: "2", content: "Nov 24 notes, typo fixed" }) as { source_id: string };
+    // A small re-save inside the first occurrence's window matches nothing new and stays with it.
+    env.now.ms = Date.parse("2026-11-24T16:10:00+01:00");
+    const edit = env.app.meetings.registerDriveDocument({ ...doc, modified_time: "2026-11-24T16:00:00+01:00", version: "2", content: "Nov 24 notes, typo fixed" }) as { source_id: string };
     const e = (await env.app.meetings.match({ source_id: edit.source_id, calendar_status: "ok", events: [], hints })) as { event_id?: string };
     expect(e.event_id).toBe("evt_1124");
 
@@ -349,6 +349,67 @@ describe("one Drive document, one meeting", () => {
 
     expect((env.app.db.prepare("SELECT COUNT(*) n FROM meetings").get() as { n: number }).n).toBe(2);
     expect(readFileSync(join(env.vault, first), "utf8")).toBe(firstNote);
+  });
+
+  it("does not finalize a later occurrence whose event is not yet on the calendar", async () => {
+    const env = makeEnv({ routing: ROUTING });
+    const weekly = (id: string, day: string) =>
+      event({ id, series_id: "series", title: "Product Weekly", start: `${day}T14:00:00+01:00`, end: `${day}T15:00:00+01:00`, attendees: people("Alice", "Bob"), attachments: [{ file_id: "running_doc" }] });
+    const doc = { file_id: "running_doc", title: "Notes - Product Weekly" };
+    const hints = { title_guesses: [], people: [] };
+
+    env.now.ms = Date.parse("2026-11-24T16:00:00+01:00");
+    const v1 = env.app.meetings.registerDriveDocument({ ...doc, modified_time: "2026-11-24T14:55:00+01:00", version: "1", content: "Nov 24 notes" }) as { source_id: string };
+    await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [weekly("evt_1124", "2026-11-24")], hints });
+    await env.app.meetings.publish(v1.source_id, EXTRACTION);
+
+    // The document gains next week's section before that occurrence is visible on the calendar. With no
+    // event to match it must not be carried to the earlier meeting (that would publish over its note).
+    env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
+    const v2 = env.app.meetings.registerDriveDocument({ ...doc, modified_time: "2026-12-01T14:55:00+01:00", version: "2", content: "Dec 1 notes\nNov 24 notes" }) as { source_id: string };
+    const m2 = (await env.app.meetings.match({ source_id: v2.source_id, calendar_status: "ok", events: [], hints })) as { status: string; event_id?: string };
+    expect(m2.event_id).not.toBe("evt_1124");
+    expect(["needs_review", "unmatched"]).toContain(m2.status);
+    const link = env.app.db.prepare("SELECT COUNT(*) n FROM meeting_sources WHERE source_id = ?").get(v2.source_id) as { n: number };
+    expect(link.n).toBe(0);
+  });
+
+  it("fetches the later occurrence's window when a reused document's title keeps an earlier date", async () => {
+    const env = makeEnv({ routing: ROUTING });
+    const doc = { file_id: "running_doc", title: "Product Weekly - 2026/11/24 14:00 GMT+01:00 - Notes by Gemini" };
+    const v = env.app.meetings.registerDriveDocument({ ...doc, modified_time: "2026-12-01T14:55:00+01:00", version: "1", content: "Dec 1 notes" }) as { source_id: string; calendar_window: { start: string; end: string } };
+    // The window reaches the Dec 1 occurrence even though the title still names Nov 24.
+    expect(Date.parse(v.calendar_window.start)).toBeLessThanOrEqual(Date.parse("2026-12-01T14:00:00+01:00"));
+    expect(Date.parse(v.calendar_window.end)).toBeGreaterThanOrEqual(Date.parse("2026-12-01T14:00:00+01:00"));
+  });
+
+  it("keeps a vault-pending revision's extraction on the source so its own occurrence still gets it", async () => {
+    const env = makeEnv({ routing: ROUTING });
+    env.now.ms = Date.parse("2026-11-24T16:00:00+01:00");
+    const doc = { file_id: "running_doc", title: "Notes - Product Weekly" };
+    const v1 = env.app.meetings.registerDriveDocument({ ...doc, modified_time: "2026-11-24T14:55:00+01:00", version: "1", content: "Nov 24 notes" }) as { source_id: string };
+    await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [event({ id: "evt_1124", title: "Product Weekly", start: "2026-11-24T14:00:00+01:00", end: "2026-11-24T15:00:00+01:00", attachments: [{ file_id: "running_doc" }] })], hints: { title_guesses: [], people: [] } });
+    await env.app.meetings.publish(v1.source_id, EXTRACTION);
+    const v2 = env.app.meetings.registerDriveDocument({ ...doc, modified_time: "2026-12-01T14:55:00+01:00", version: "2", content: "Dec 1 notes" }) as { source_id: string };
+    // The old carry-forward published the Dec 1 revision while the vault was down: its extraction landed on the
+    // Nov 24 meeting and the source is obsidian_write_pending.
+    const meeting = env.app.db.prepare("SELECT id FROM meetings").get() as { id: string };
+    const dec = { ...EXTRACTION, summary: "The December meeting." };
+    env.app.db.prepare("UPDATE meetings SET extraction_json = ?, extraction_hash = ? WHERE id = ?").run(JSON.stringify(dec), sha256(JSON.stringify(dec)), meeting.id);
+    env.app.db.prepare("INSERT INTO meeting_sources (meeting_id, source_id, linked_at, link_method) VALUES (?, ?, 'x', 'carried_forward')").run(meeting.id, v2.source_id);
+    env.app.db.prepare("INSERT INTO match_decisions (source_id, status, chosen_event_id, components_json, explanation, candidates_json, decided_by, decided_at) VALUES (?, 'matched', 'evt_1124', '{}', 'Carried forward', '[]', 'matcher', 'x')").run(v2.source_id);
+    env.app.db.prepare("UPDATE sources SET status = 'obsidian_write_pending' WHERE id = ?").run(v2.source_id);
+
+    env.app.db.exec(MIGRATIONS.find((m) => m.version === 5)!.sql);
+    // The source is back to matching and carries the extraction its own occurrence will publish.
+    expect(env.app.db.prepare("SELECT status FROM sources WHERE id = ?").get(v2.source_id)).toEqual({ status: "pending" });
+    const md = JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(v2.source_id) as { metadata_json: string }).metadata_json) as { pending_extraction?: { extraction?: string } };
+    expect(JSON.parse(md.pending_extraction!.extraction!).summary).toBe("The December meeting.");
+    // The earlier occurrence keeps its written note and no longer holds the later occurrence's extraction,
+    // so a stray republish of it cannot write December's summary over November's note.
+    const nov = env.app.db.prepare("SELECT extraction_json, canonical_note_path FROM meetings WHERE id = ?").get(meeting.id) as { extraction_json: string | null; canonical_note_path: string | null };
+    expect(nov.extraction_json).toBeNull();
+    expect(nov.canonical_note_path).toBe("Meetings/2026/11/2026-11-24 1400 - Product Weekly.md");
   });
 
   it("sends an unpublished revision carried forward before the occurrence check back to matching", async () => {

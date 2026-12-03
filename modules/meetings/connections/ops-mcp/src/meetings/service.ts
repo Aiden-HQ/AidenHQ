@@ -95,12 +95,6 @@ interface PublishResult {
 }
 
 const UNSCHEDULED_PREFIX = "unscheduled:";
-/**
- * Meetings starting this far apart are different occurrences, even when one Drive document holds both (a recurring
- * meeting's running notes); closer, they are the same meeting under a shifted calendar event id.
- */
-const SAME_OCCURRENCE_MS = 12 * 60 * MINUTE;
-const sameOccurrence = (a: string, b: string): boolean => Math.abs(Date.parse(a) - Date.parse(b)) < SAME_OCCURRENCE_MS;
 /** Appended to a note whose meeting was corrected away; such a note must never be adopted by a later meeting. */
 const RETIRED_NOTE_MARKER = "no longer reflects a published meeting";
 
@@ -295,6 +289,14 @@ export class MeetingService {
         end = Date.parse(`${md.date_hint}T23:59:59Z`) + 14 * 60 * MINUTE;
       }
     }
+    // A reused document's title can keep an earlier occurrence's date while its newest revision was
+    // written for a later one. Widen the window to the revision's own time too, so the later
+    // occurrence's event is fetched; matching then prefers the occurrence the edit time fits.
+    const revised = md.start_hint && md.end_hint ? Date.parse(md.end_hint) : NaN;
+    if (!Number.isNaN(revised) && localParts(revised, this.cfg.timezone).date !== localParts(Date.parse(md.start_hint!), this.cfg.timezone).date) {
+      start = Math.min(start, revised - m.candidate_window_before_minutes * MINUTE);
+      end = Math.max(end, revised + m.candidate_window_after_minutes * MINUTE);
+    }
     return { start: toIso(start), end: toIso(end) };
   }
 
@@ -426,10 +428,9 @@ export class MeetingService {
       return { source_id: s.id, status: existing.status, decided_by: existing.decided_by, event_id: existing.chosen_event_id, date: this.meetingDate(existing.chosen_event_id), explanation: existing.explanation };
     }
 
-    // A new revision of an already-matched file keeps its association. A Drive document is re-scored first: a
-    // recurring meeting often reuses one document, adding each occurrence's notes to it.
-    const prior = this.priorMatch(s);
-    if (prior && s.source_type !== "google_drive") return this.carryForward(s, prior);
+    // A new revision of an already-matched file keeps its association.
+    const carried = this.carryForward(s);
+    if (carried) return carried;
 
     if (input.calendar_status === "unavailable") {
       this.sources.setStatus(s.id, "pending", "calendar unavailable; retry later");
@@ -452,23 +453,28 @@ export class MeetingService {
     const noText = this.sourceContentState(s, input.source_text) === "empty";
 
     const evidence = this.evidence(s, md, input.hints, input.source_text);
-    const candidates = scoreCandidates(evidence, input.events, this.cfg);
-    const decision = decide(candidates, this.cfg);
     const eventsById = new Map(input.events.map((e) => [e.id, e]));
+    const candidates = scoreCandidates(evidence, input.events, this.cfg);
+    // A running document's title can still carry an earlier occurrence's date while its modified time
+    // belongs to the next one. When the edit time fits an offered occurrence the title does not, the
+    // edit is this week's: score against the occurrences the edit time names, so it cannot auto-match
+    // last week by its stale title (and is left to review when nothing fits it).
+    const decision = decide(this.scoreEditOccurrences(s, candidates, eventsById, evidence), this.cfg);
     const stored: StoredCandidate[] = candidates.slice(0, 8).map((c) => ({ ...c, event: eventsById.get(c.event_id)! }));
-    // The Drive revision stays with its meeting unless it matches, or needs review for, another occurrence.
-    const best = decision.chosen ?? (decision.status === "needs_review" ? candidates[0] : undefined);
-    if (prior && (!best || sameOccurrence(best.start, prior.meeting.start_at))) return this.carryForward(s, prior);
 
     const runId = this.startRun("meeting_match", [s.id]);
     let reviewTask: TaskOutcome | undefined;
     let recorded = decision;
     tx(this.db, () => {
       const chosen = decision.status === "matched" ? stored.find((c) => c.event_id === decision.chosen!.event_id)! : undefined;
-      // A Drive document is one meeting per occurrence even when the calendar event id shifts: if another revision
-      // of the same file is already linked to a meeting at this time, this revision belongs there, not to a new row.
-      const documentMeeting = chosen && s.source_type === "google_drive" ? this.meetingForDriveDocument(s, chosen.start) : undefined;
-      if (chosen && documentMeeting && documentMeeting.calendar_event_id !== chosen.event.id) {
+      // A Drive document is one meeting even when the calendar event id shifts: if another revision of the
+      // same file is already linked to a meeting, this revision belongs there, not to a new meeting row.
+      // Among the document's linked meetings, the one whose occurrence window fits this revision is the
+      // meeting it belongs to; a revision for a later occurrence is not dragged onto the oldest row.
+      const documentMeeting = chosen && s.source_type === "google_drive" ? this.meetingForDriveDocument(s, undefined, true) : undefined;
+      // Only a revision whose own date evidence still falls in the linked meeting's window belongs to
+      // it; the next occurrence of a series scores to its own event instead of being folded back.
+      if (chosen && documentMeeting && documentMeeting.calendar_event_id !== chosen.event.id && this.revisionFitsOccurrence(s, this.meetingWindow(documentMeeting))) {
         // A duplicate row left for the shifted event id (before this dedupe existed) becomes part of the
         // document's meeting: its sources and targets move over, so one note still carries every source.
         const shifted = this.meetingByEvent(chosen.event.id);
@@ -525,6 +531,30 @@ export class MeetingService {
     };
   }
 
+  /** A revision's own extraction preserved by migration 5 when it was moved off an earlier occurrence's meeting. */
+  private pendingExtraction(s: SourceRow): Extraction | undefined {
+    const stored = this.sources.metadata(s).pending_extraction?.extraction;
+    if (!stored) return undefined;
+    // Migration 5 stores the meeting's extraction_json (a JSON string) unchanged.
+    let value: unknown = stored;
+    if (typeof value === "string") {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        return undefined;
+      }
+    }
+    const parsed = ExtractionSchema.safeParse(value);
+    return parsed.success ? parsed.data : undefined;
+  }
+
+  private clearPendingExtraction(s: SourceRow): void {
+    const md = this.sources.metadata(s);
+    if (!md.pending_extraction) return;
+    const { pending_extraction: _drop, ...rest } = md;
+    this.sources.setMetadata(s.id, rest);
+  }
+
   /** The source's own text, or (Drive documents) the text the agent supplied as evidence or that its registration stored. `undefined` means unknown (a transcript read failed, or nothing registered): never "empty". */
   private sourceText(s: SourceRow, suppliedText?: string): string | undefined {
     if (s.source_type === "local_transcript") {
@@ -563,16 +593,86 @@ export class MeetingService {
     };
   }
 
-  /** The previous revision's match and its meeting, when it was matched. */
-  private priorMatch(s: SourceRow): { prev: DecisionRow; meeting: MeetingRow } | undefined {
+  /**
+   * Whether a revision's own date evidence places it in an occurrence window: its start hint, else its
+   * date hint (the occurrence's local date), else its end hint, with the scorer's candidate-window
+   * tolerance and date-mismatch rule. A revision of a recurring series' document must never inherit — or
+   * be folded onto — an earlier occurrence. With no usable date evidence at all, the association is kept
+   * only when the occurrence starts on the revision's own modified date.
+   *
+   * A Drive document's modified time is evidence too: a title that still carries an older occurrence's
+   * date must not outvote a revision edited for a later one. An owner-named transcript with no date in
+   * its name carries only its file mtime, so a later edit is still the same recording.
+   */
+  private meetingWindow(m: MeetingRow): { start: string; end: string } {
+    return { start: m.start_at, end: m.end_at };
+  }
+
+  private revisionFitsOccurrence(s: SourceRow, e: { start: string; end: string }): boolean {
+    const ev = this.evidence(s, this.sources.metadata(s), { title_guesses: [], people: [] });
+    const cfg = this.cfg.meeting_matching;
+    const tz = this.cfg.timezone;
+    const startMs = Date.parse(e.start);
+    const endMs = Date.parse(e.end);
+    if (Number.isNaN(startMs) || Number.isNaN(endMs)) return false;
+    const occurrenceDate = localParts(startMs, tz).date;
+    // Same rule as matching/score.ts temporalScore: a date that disagrees with the occurrence's
+    // local date rules the occurrence out.
+    if (ev.dateHint && ev.dateHint !== occurrenceDate) return false;
+    if (s.source_type === "local_transcript" && ev.startMs === undefined && !ev.dateHint) return true;
+    const windowStart = startMs - cfg.candidate_window_before_minutes * MINUTE;
+    const windowEnd = endMs + cfg.candidate_window_after_minutes * MINUTE;
+    const fits = (at?: number) => at !== undefined && !Number.isNaN(at) && at >= windowStart && at <= windowEnd;
+    // A Drive document's modified time is evidence of when the text was last written; a local
+    // transcript's own file mtime says nothing about the meeting its filename dates (an owner may
+    // edit last week's recording today), so only a Drive revision must satisfy both.
+    const mtime = s.source_type === "google_drive" ? ev.endMs : undefined;
+    if (ev.startMs !== undefined) return fits(ev.startMs) && (mtime === undefined || fits(mtime));
+    if (ev.dateHint) return true;
+    if (ev.endMs !== undefined) return fits(ev.endMs);
+    // Nothing usable to place the revision in time: keep the association only when the occurrence is
+    // on the revision's own date; a silent wrong write is worse than a review task.
+    const own = s.modified_at ? Date.parse(s.modified_at) : undefined;
+    return own === undefined || Number.isNaN(own) || localParts(own, tz).date === occurrenceDate;
+  }
+
+  /**
+   * A Drive document whose title names one occurrence but whose modified time lands in another's window
+   * is a revision of the later one: keep only the candidates the edit time itself fits. With no such
+   * contradiction (or no candidate the edit time fits) the score stands as computed.
+   */
+  private scoreEditOccurrences(s: SourceRow, candidates: ScoredCandidate[], eventsById: Map<string, CalendarEvent>, ev: SourceEvidence): ScoredCandidate[] {
+    if (s.source_type !== "google_drive" || ev.startMs === undefined || ev.endMs === undefined) return candidates;
+    const cfg = this.cfg.meeting_matching;
+    const fits = (e: CalendarEvent, at: number, titleDate = true) => {
+      const startMs = Date.parse(e.start);
+      const endMs = Date.parse(e.end);
+      if (Number.isNaN(startMs) || Number.isNaN(endMs)) return false;
+      if (titleDate && ev.dateHint && ev.dateHint !== localParts(startMs, this.cfg.timezone).date) return false;
+      return at >= startMs - cfg.candidate_window_before_minutes * MINUTE && at <= endMs + cfg.candidate_window_after_minutes * MINUTE;
+    };
+    const titled = new Set(candidates.filter((c) => fits(eventsById.get(c.event_id)!, ev.startMs!)).map((c) => c.event_id));
+    // The date hint itself comes from the stale title, so it is not evidence against the edit time.
+    const edited = new Set(candidates.filter((c) => fits(eventsById.get(c.event_id)!, ev.endMs!, false)).map((c) => c.event_id));
+    const titleDate = ev.dateHint;
+    const editDate = localParts(ev.endMs, this.cfg.timezone).date;
+    // The title names another day than the edit: keep only the occurrences the edit time itself fits,
+    // even when that is none of the offered ones (a window centred on the stale title offers only last
+    // week). Otherwise last week's event would auto-match and its note be overwritten.
+    if (titleDate !== undefined && titleDate !== editDate) return candidates.filter((c) => edited.has(c.event_id));
+    const contradicts = edited.size > 0 && [...edited].every((id) => !titled.has(id));
+    if (!contradicts) return candidates;
+    return candidates.filter((c) => edited.has(c.event_id));
+  }
+
+  private carryForward(s: SourceRow): Record<string, unknown> | undefined {
     if (!s.previous_source_id) return undefined;
     const prev = this.decision(s.previous_source_id);
     if (!prev || prev.status !== "matched" || !prev.chosen_event_id) return undefined;
     const meeting = this.meetingByEvent(prev.chosen_event_id);
-    return meeting ? { prev, meeting } : undefined;
-  }
-
-  private carryForward(s: SourceRow, { prev, meeting }: { prev: DecisionRow; meeting: MeetingRow }): Record<string, unknown> {
+    if (!meeting) return undefined;
+    // A new occurrence is a different meeting even though it shares the document and series.
+    if (!this.revisionFitsOccurrence(s, this.meetingWindow(meeting))) return undefined;
     tx(this.db, () => {
       this.db
         .prepare(
@@ -1009,6 +1109,10 @@ export class MeetingService {
       throw new UserFacingError("The source could not be read; retry on the next scan", "source_unreadable");
     } else if (meeting.extraction_json) {
       extraction = JSON.parse(meeting.extraction_json) as Extraction;
+    } else if (this.pendingExtraction(s)) {
+      // A retry without its extraction after the migration moved this revision off an earlier occurrence's
+      // meeting: the extraction the migration preserved is this revision's own, so a vault retry still lands it.
+      extraction = this.pendingExtraction(s)!;
     } else if (contentState === "empty") {
       // The recording produced no usable text: publish a stub so the meeting stays in the record
       // instead of dropping out of `src_meetings` forever.
@@ -1027,6 +1131,7 @@ export class MeetingService {
     this.db
       .prepare("UPDATE meetings SET extraction_json = ?, extraction_hash = ?, extraction_at = ?, updated_at = ? WHERE id = ?")
       .run(JSON.stringify(extraction), extractionHash, storedAt, storedAt, meeting.id);
+    this.clearPendingExtraction(s);
     meeting = this.meeting(meeting.id);
 
     const runId = this.startRun("meeting_publish", [s.id]);
@@ -1405,8 +1510,11 @@ export class MeetingService {
   /** Folds a duplicate meeting for a shifted event id into the meeting the Drive document belongs to. */
   private consolidateDriveDocument(s: SourceRow, meeting: MeetingRow): MeetingRow {
     if (s.source_type !== "google_drive") return meeting;
-    const other = this.meetingForDriveDocument(s, meeting.start_at, meeting.id);
+    const other = this.meetingForDriveDocument(s, meeting.id, true);
     if (!other) return meeting;
+    // Rows are duplicates only when this revision's date evidence fits both; a new occurrence keeps
+    // its own meeting rather than being merged into the series' earlier one.
+    if (!this.revisionFitsOccurrence(s, this.meetingWindow(meeting)) || !this.revisionFitsOccurrence(s, this.meetingWindow(other))) return meeting;
     return this.ownerOfDriveDocument(s, meeting, other);
   }
 
@@ -1655,16 +1763,21 @@ export class MeetingService {
     return this.db.prepare("SELECT * FROM meetings WHERE canonical_note_path = ? AND id != ? LIMIT 1").get(path, exceptMeetingId) as MeetingRow | undefined;
   }
 
-  /** The first meeting a Drive document is already linked to for the occurrence starting at `start`, if any. */
-  private meetingForDriveDocument(s: SourceRow, start: string, exceptMeetingId?: string): MeetingRow | undefined {
+  /**
+   * The meeting a Drive document is already linked to (the oldest link), if any. With `fitsOnly`, only a
+   * linked meeting this revision's own date evidence places it in: a series' later occurrence must find its
+   * own row rather than the first one the document was ever linked to.
+   */
+  private meetingForDriveDocument(s: SourceRow, exceptMeetingId?: string, fitsOnly = false): MeetingRow | undefined {
     const rows = this.db
       .prepare(
-        `SELECT DISTINCT m.* FROM meetings m JOIN meeting_sources ms ON ms.meeting_id = m.id JOIN sources src ON src.id = ms.source_id
+        `SELECT m.* FROM meetings m JOIN meeting_sources ms ON ms.meeting_id = m.id JOIN sources src ON src.id = ms.source_id
          WHERE src.source_type = 'google_drive' AND src.external_id = ? AND m.id != ?
-         ORDER BY m.created_at ASC`,
+         GROUP BY m.id ORDER BY m.created_at ASC`,
       )
       .all(s.external_id, exceptMeetingId ?? "") as unknown as MeetingRow[];
-    return rows.find((m) => sameOccurrence(m.start_at, start));
+    if (!fitsOnly) return rows[0];
+    return rows.find((m) => this.revisionFitsOccurrence(s, this.meetingWindow(m)));
   }
 
   private linkMeeting(sourceId: string, c: StoredCandidate, score: number, method: "auto" | "manual", provider: "google" | "none" = "google"): void {

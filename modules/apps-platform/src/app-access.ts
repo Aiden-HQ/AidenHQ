@@ -22,6 +22,8 @@ export interface Manifest {
 export interface SharedApp {
   host: string;
   defaultRole?: string;
+  /** A module's own service shared through the gate: not an app of apps-mcp's, so it has no manifest. */
+  service?: boolean;
 }
 /** A member's account, when there is one (in `access` mode there may be none). */
 export interface MemberAccount {
@@ -240,7 +242,8 @@ export function createAppAccess(d: AppAccessDeps) {
     async refreshManifests(): Promise<boolean> {
       if (!d.manifest) return false;
       let changed = false;
-      for (const app of Object.keys(apps())) {
+      for (const [app, a] of Object.entries(apps())) {
+        if (a.service) continue;
         try {
           const m = await d.manifest(app);
           const next = { roles: (m.roles ?? []).filter((r) => ROLE_NAME.test(r.name) && !(CORE_ROLES as readonly string[]).includes(r.name)).map((r) => ({ name: r.name, meaning: String(r.meaning ?? "").slice(0, 120) })), ...(m.default_role ? { default_role: m.default_role } : {}) };

@@ -39,7 +39,7 @@ import type { AuthorKind, Flow } from "./flow.js";
 import { gradeShown, milestonesOf, runLineOf } from "./task-truth.js";
 import { searchView, type TaskSearch } from "./search.js";
 import { moduleAuthority, moduleId, moduleStates } from "./modules.js";
-import { CommitUnreadable, agentGrants, browseModules, createResolver, marketplacesOf } from "./marketplace.js";
+import { CommitUnreadable, agentGrants, browseModules, createDescends, createResolver, marketplacesOf } from "./marketplace.js";
 import { connectionsView, readSources, readUpdates, settingsView, type Probe, type Wakes } from "./settings.js";
 import { createLibrary, InstallBusy, type Library } from "./library-install.js";
 import { ChangeRefused, ChangesSchema, InstallSchema, NAME_Q, SETTINGS_LABEL, type InstallChange, SharePreviewSchema, changesOf, checkChange, settingsByModule, stageOf, taskFor, type Change } from "./settings-change.js";
@@ -68,11 +68,11 @@ import { accountSession, type BoardSession, type SessionOf } from "./session.js"
 import { createTerminals, isSessionPath, loggedPath, sessionAgent, SessionError, type SessionsKernel } from "./sessions.js";
 import { laneAgents, laneMessages, laneSend, type LaneOptions } from "./lane.js";
 import { createTeammates, type HireCatalogRow, type HireGrants, grantsKeyOf, isTeammate, teammateFor, teammateKeys } from "./teammates.js";
-import { aboutTask, buildHome, nextEight, type HomeDeps } from "./home.js";
+import { aboutTask, buildHome, eightOn, type HomeDeps } from "./home.js";
 import { NOTICE_MARKER, askedQuestions, boundQuestions, chatAgent, chatAgentMarker, conversation, foldOutcomeLines, lastWord, pickAgent, replyQuestions, type Message, type Question } from "./chats.js";
 import { isActive, issuesOf, needsOwner, noStates, shown, statesOf, waitsForAnswer, type ShownState, type TaskStates } from "./task-state.js";
 import type { StateRow } from "@aidenhq/sdk/task-state-types";
-import { addDays, nextWorkday, type Weekday } from "./dates.js";
+import { DATE, addDays, nextWorkday, type Weekday } from "./dates.js";
 import { BUCKETS, isBucket, localDate, type Store } from "./store.js";
 import { CreateViewSchema, UpdateViewSchema, ViewSpecSchema, type View } from "./views.js";
 import { AsideSchema, askGateway, asideMessages, lineageTotal, modelOf, stillSettled, type LineageRow } from "./lineage.js";
@@ -298,6 +298,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   if (mode !== "internal" && !opts.accounts && !opts.session) throw new Error(`the ${mode} listener needs board accounts`);
   const grading = opts.grading ?? createGrading();
   const resolveCommit = createResolver(opts.fetch ?? fetch);
+  const descends = createDescends(opts.fetch ?? fetch);
   /** The rubric rows of these tasks; the grading module unreachable: undefined (the drawer shows the check unavailable). */
   const gradesOf = (ids: string[]) => grading.grades(ids).catch((err) => (log.warn({ err: String(err) }, "grading module unreachable"), undefined));
 
@@ -1978,7 +1979,10 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * and whether its Connect offers a choice of scopes.
    */
   const signInStates = (fresh = false) => Promise.all(allSignIns().map(async (x) => {
-    const status = await x.auth.status(fresh ? 0 : undefined);
+    const seen = await x.auth.status(fresh ? 0 : undefined);
+    // Its per-install values (its address) are saved but it holds no token: it was signed in and lost the token (a move to the
+    // shared connector keeps the address, not the token), so it reads as signed out, never as never connected.
+    const status = seen?.state === "missing" && seen.configured && x.fields.length && (x.mode ?? "redirect") === "redirect" ? { ...seen, state: "expired" as const, detail: "Sign in again so agents can use it." } : seen;
     return { ...x, status: status?.lines ? { ...status, lines: undismissed(x.id, status.lines) } : status, offer: await x.auth.offers() };
   }));
 
@@ -2510,18 +2514,22 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       },
     },
     {
-      // Not now: a needs row is hidden for this account until the next 08:00 in the board's timezone; `on: false` brings it back.
+      // Not now: a needs row is hidden from this account's Home until 08:00 on `date` in the board's timezone; `on: false` brings it back.
+      // Home's own hide never moves the task: its date and bucket stay as they are.
       method: "POST",
       path: /^\/api\/home\/snooze$/,
       handle: async (_m, body) => {
-        // `id`: a row's snooze key (an answer row's is its task and wait, home.ts).
-        const { id, on } = parse(z.object({ id: z.string().min(1).max(120), on: z.boolean() }).strict(), body);
-        const until = nextEight(Date.now(), opts.timezone);
-        if (on) store.snooze(viewer(), id, until);
+        // `id`: a row's snooze key (an answer row's is its task and wait, home.ts). `date`: the day it comes back, after today.
+        const { id, on, date } = parse(z.object({ id: z.string().min(1).max(120), on: z.boolean(), date: z.string().regex(DATE, "date must be YYYY-MM-DD").optional() }).strict(), body);
+        if (on && date === undefined) throw new HttpError(400, "date: the day it comes back (YYYY-MM-DD) is required");
+        const today = localDate(opts.timezone);
+        if (on && date! <= today) throw new HttpError(400, `${date} is not after today (${today})`);
+        const until = on ? eightOn(date!, opts.timezone) : undefined;
+        if (on) store.snooze(viewer(), id, until!);
         else store.unsnooze(viewer(), id);
         swr.forget("home:");
         store.events.emit("home");
-        return { until };
+        return until ? { until } : {};
       },
     },
     // Approvals: the cards, open ones first, then the newest decided ones with their outcome, and the newest Tier 0 runs (made
@@ -2766,7 +2774,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         return library.install(b.entry, b.digest, b.settings).catch((e) => { throw e instanceof InstallBusy ? new HttpError(429, e.message) : e; });
       },
     },
-    { method: "GET", path: /^\/api\/marketplaces$/, handle: async () => marketplacesOf(readSources(settingsFiles()).catalog, resolveCommit) },
+    { method: "GET", path: /^\/api\/marketplaces$/, handle: async () => marketplacesOf(readSources(settingsFiles()).catalog, resolveCommit, descends) },
     // The commit a marketplace would be pinned at (the newest 7+ days old), for the owner to see before filing add or update.
     { method: "POST", path: /^\/api\/marketplaces\/resolve$/, handle: async (_m, body) => resolveCommit(parse(z.object({ repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/) }).strict(), body).repo).catch((e) => Promise.reject(e instanceof CommitUnreadable ? new HttpError(422, e.message) : e)) },
     {

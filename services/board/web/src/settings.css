@@ -262,15 +262,33 @@ button.st-row-hit:hover { background: var(--hover); }
 .st-shell.phone .st-versions { justify-items: start; text-align: left; }
 .muted { color: var(--muted); }
 
-.st-order { display: grid; gap: 8px; }
+.st-order { display: grid; gap: 8px; max-width: 640px; }
 .st-order ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.st-order li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); font-size: var(--text-base); }
+.st-order li { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr) 7.5rem repeat(3, 26px) 7rem; align-items: center; column-gap: 8px; padding: 4px 4px 4px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); font-size: var(--text-base); }
+.st-order-send { grid-column: 7; justify-self: end; }
 .st-order-n { color: var(--faint); font-variant-numeric: tabular-nums; }
-.st-order-test { flex-basis: 100%; padding-left: 26px; font-size: var(--text-base); color: var(--muted); }
-.st-order-name { flex: 1; min-width: 0; font-weight: 600; }
+.st-order-test { grid-column: 2 / -1; padding: 2px 0 4px; font-size: var(--text-base); color: var(--muted); }
+.st-order-name { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
 .st-order-btn { width: 26px; height: 26px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: var(--text-md); cursor: pointer; }
 .st-order-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .st-order-btn:disabled { opacity: 0.35; cursor: default; }
+.st-order .ui-status { min-width: 0; }
+/* Narrow card: the test button drops to its own line under the name, the other columns stay put. */
+@container (max-width: 520px) {
+  .st-order li { grid-template-columns: 1.25rem minmax(0, 1fr) 6.5rem repeat(3, 26px); }
+  .st-order-send { grid-column: 2 / -1; grid-row: 2; justify-self: start; }
+  .st-order-test { grid-row: 3; }
+}
+/* Very narrow card: the status sits under the name so the name keeps its room. */
+@container (max-width: 400px) {
+  .st-order li { grid-template-columns: 1.25rem minmax(0, 1fr) repeat(3, 26px); }
+  .st-order li > .ui-status { grid-column: 2; grid-row: 2; }
+  .st-order-btn:nth-of-type(1) { grid-column: 3; }
+  .st-order-btn:nth-of-type(2) { grid-column: 4; }
+  .st-order-btn:nth-of-type(3) { grid-column: 5; }
+  .st-order-send { grid-row: 3; }
+  .st-order-test { grid-row: 4; }
+}
 .st-order-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .st-bar { position: sticky; bottom: 12px; z-index: 5; display: flex; align-items: center; gap: 16px; padding: 10px 12px 10px 16px; border-radius: var(--st-radius); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); box-shadow: var(--shadow-lg); animation: st-in var(--st-dur) var(--st-ease); }

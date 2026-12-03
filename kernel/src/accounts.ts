@@ -68,7 +68,7 @@ export interface GateInfo {
 /** `doorsFile`: apps-mcp's doors file as the host sees it (data/previews/doors.json); absent or unreadable = no app door. */
 export function readGate(file: string, doorsFile?: string): GateInfo | undefined {
   try {
-    const g = JSON.parse(readFileSync(file, "utf8")) as { login?: string; my_apps?: { host?: string }; hosts?: Record<string, { app?: string; default_role?: string; door?: unknown; origin?: unknown }>; previews?: unknown; doors?: { base?: unknown; reserved?: unknown }; origin?: { scheme?: unknown; port?: unknown } };
+    const g = JSON.parse(readFileSync(file, "utf8")) as { login?: string; my_apps?: { host?: string }; hosts?: Record<string, { app?: string; default_role?: string; service?: unknown; door?: unknown; origin?: unknown }>; previews?: unknown; doors?: { base?: unknown; reserved?: unknown }; origin?: { scheme?: unknown; port?: unknown } };
     let doorApps: string[] = [];
     try { doorApps = doorsFile ? Object.keys(JSON.parse(readFileSync(doorsFile, "utf8")) ?? {}) : []; } catch {}
     const reserved = Array.isArray(g.doors?.reserved) ? g.doors.reserved.filter((r): r is string => typeof r === "string") : [];
@@ -77,7 +77,7 @@ export function readGate(file: string, doorsFile?: string): GateInfo | undefined
     const entries = Object.entries(g.hosts ?? {});
     const shared = entries.filter(([, h]) => h.door !== true);
     const moduleDoors = Object.fromEntries(entries.filter(([, h]) => h.door === true && typeof h.origin === "string").map(([host, h]) => [String(h.origin), host.toLowerCase()]));
-    const apps = Object.fromEntries(shared.map(([host, h]) => [String(h.app), { host: host.toLowerCase(), ...(h.default_role ? { defaultRole: h.default_role } : {}) }]));
+    const apps = Object.fromEntries(shared.map(([host, h]) => [String(h.app), { host: host.toLowerCase(), ...(h.default_role ? { defaultRole: h.default_role } : {}), ...(h.service === true ? { service: true } : {}) }]));
     // The test user is only ever a shared app's identity: an app or address the gate doesn't serve is never in the block.
     const rawTest = (g as { test_user?: unknown }).test_user;
     const test = rawTest && typeof rawTest === "object" && typeof (rawTest as { email?: unknown }).email === "string" && Array.isArray((rawTest as { apps?: unknown }).apps)

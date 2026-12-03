@@ -1,9 +1,9 @@
-// The marketplace form's pin (web/src/Marketplaces.tsx AddMarketplace) belongs to the repository that was checked: a
+// The marketplace form's pin (web/src/Sources.tsx AddSource) belongs to the repository that was checked: a
 // lookup answered after the input changed must not offer to add that commit to the new repository.
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { AddMarketplace } from "../../web/src/Marketplaces";
+import { AddSource } from "../../web/src/Sources";
 import { stubGlobal, unstubAllGlobals } from "../stubs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -29,7 +29,7 @@ const render = async (resolve: (repo: string) => Promise<unknown>) => {
   const el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
-  await act(async () => root!.render(createElement(AddMarketplace)));
+  await act(async () => root!.render(createElement(AddSource)));
   return el;
 };
 
@@ -44,7 +44,7 @@ describe("the marketplace pin", () => {
     await type(el, "acme/second");
     await act(async () => first({ sha: "a".repeat(40), date: "2026-11-01T00:00:00Z" }));
     // The late answer for acme/first is not offered against acme/second.
-    expect(el.textContent).not.toContain("Pinning");
+    expect(el.textContent).not.toContain("Found its newest");
     expect(el.querySelector("button")!.textContent).toBe("Check repository");
   });
 
@@ -52,7 +52,8 @@ describe("the marketplace pin", () => {
     const el = await render(async () => ({ sha: "a".repeat(40), date: "2026-11-01T00:00:00Z" }));
     await type(el, "acme/first");
     await act(async () => submit(el));
-    expect(el.textContent).toContain("Pinning aaaaaaa from");
-    expect(el.querySelector("button")!.textContent).toBe("Add marketplace");
+    expect(el.textContent).toContain("Found its newest version");
+    expect(el.textContent).not.toContain("aaaaaaa");
+    expect(el.querySelector("button")!.textContent).toBe("Add source");
   });
 });

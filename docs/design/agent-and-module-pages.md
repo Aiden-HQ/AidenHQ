@@ -3,7 +3,7 @@
 An owner sees and changes everything about an agent or a module from the board, without editing YAML: what it is, what
 it works on, its settings, its handbook, and a way to talk to it. One page per agent and per module, linked both ways;
 one place per thing. Code: `services/board/web/src` (`AgentPage.tsx`, `AgentSettings.tsx`, `AgentHandbook.tsx`,
-`AgentGrants.tsx`, `AgentActivity.tsx`, `Modules.tsx`, `ModulePage.tsx`, `Marketplaces.tsx`) and `services/board/src`
+`AgentGrants.tsx`, `AgentActivity.tsx`, `Modules.tsx`, `ModulePage.tsx`, `Sources.tsx`) and `services/board/src`
 (`agent-page.ts`, `agent-handbook.ts`, `agent-pause.ts`, `modules.ts`, `marketplace.ts`, `settings-change.ts`).
 
 ## Rules that bind
@@ -56,9 +56,12 @@ available, and a "Needs setup" badge and **Set up** (later a quiet **Run setup a
   until live. Turn-off edits `instance.yaml modules` through the same review; its dialog lists what stops (agents,
   routines) and what stays (tasks, data on disk), and is refused when another installed module requires it. Core modules
   and dependencies have no toggle. Purging data is separate.
-- **Marketplaces:** each with source, pinned sha, module count, newer-version flag, Update; Add and Remove. A newer commit
-  or a security advisory shows as a banner with Update. Browse data is read from the pinned shas; nothing newer than 7 days
-  is offered (supply-chain rule).
+- **Sources** (the foot of the Library page, `#/fleet/library`): AidenHQ's modules, the instance's own and the default Library are
+  built in and update with AidenHQ, so they are one plain line with no Update or Remove (the board refuses both for them). Each
+  source added is a row: its repository, module count, "Update available" with Review only when its own folder changed since the
+  pin (path-scoped, so commits elsewhere in a repository never count), and Remove. Add is the existing check, AI review and
+  owner tap. The Modules page shows a banner linking here when an added source has an update; a security advisory banner stays
+  there. Browse data is read from the pinned shas; nothing newer than 7 days is offered (supply-chain rule).
 - **Per-module pins:** an `instance.yaml modules` entry may be `{ id, sha }`; the loader resolves that module from its
   marketplace at the sha and the rest follow the marketplace pin. A Library install also saves `source: { url, path }`, the
   folder it installed, so it keeps compiling there whatever the index lists later (off the listed tuple its tier is unlisted). The page shows "Pinned at X" with **Follow

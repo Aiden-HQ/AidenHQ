@@ -2,7 +2,8 @@
 // found inside a chat message.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, maxGapMinutes, minGapOf, nextRuns, parseSchedule } from "../../kernel/sdk/src/schedule.ts";
+import { MIN_GAP_MINUTES, describeCron, isRefusal, maxGapMinutes, minGapOf, nextRuns, parseSchedule, scheduleSpec } from "../../kernel/sdk/src/schedule.ts";
+
 
 const crons = (text: string) => {
   const p = parseSchedule(text);
@@ -74,26 +75,6 @@ test("what it refuses names the reason and gives two working examples", () => {
   assert.ok(isRefusal(floor) && floor.error.includes(String(MIN_GAP_MINUTES)));
 });
 
-test("a schedule inside a chat message", () => {
-  assert.equal(findSchedule("please summarise my GitHub every weekday at 8")?.text, "every weekday at 8");
-  assert.deepEqual(findSchedule("every weekday at 8, summarise my GitHub PRs")?.parsed.crons, ["0 8 * * 1-5"]);
-  assert.equal(findSchedule("don't do this every day at 8 anymore"), null);
-  assert.equal(findSchedule("stop the 8am digest every weekday at 8"), null);
-  assert.equal(findSchedule('Aiden said "every day at 8" earlier'), null);
-  assert.equal(findSchedule("> every day at 8\nthanks"), null);
-  assert.equal(findSchedule("summarise every PR"), null);
-  assert.equal(findSchedule("Every weekday at 8. On each run, summarise my PRs.")?.text, "Every weekday at 8");
-  assert.equal(findSchedule("every weekday at 8\non Fridays too")?.text, "every weekday at 8");
-  assert.equal(findSchedule("every weekday at 8am\nand 8:05am"), null);
-  assert.equal(findSchedule("every other Monday at 9"), null, "never the shorter weekly schedule");
-  assert.equal(findSchedule("every weekday at 8am and 8:05am"), null, "never the first time alone");
-  assert.equal(findSchedule("every weekday at 8 and summarise my PRs")?.text, "every weekday at 8");
-  // "each" in a counted noun phrase is a count, not a cadence: no schedule from "each of the 3 open PRs".
-  assert.equal(findSchedule("Review each of the 3 open PRs."), null);
-  assert.equal(findSchedule("summarise each of the 2 reports"), null);
-  assert.equal(findSchedule("Review the PRs each day at 9am")?.text, "each day at 9am");
-});
-
 test("cron lines in words, including the ones the board's old cadences made", () => {
   assert.equal(describeCron("45 8 * * 1-5"), "weekdays 8:45 AM");
   assert.equal(describeCron("0 */4 * * *"), "every 4h");
@@ -123,47 +104,8 @@ test("weekly and monthly names need their day, and a time the caller defaults", 
   assert.ok(isRefusal(parseSchedule("every Monday")), "without a default, a day with no time still asks for one");
 });
 
-test("a quote, a typographic apostrophe and a dotted meridiem in a chat message", () => {
-  assert.equal(findSchedule("Please send a summary every weekday at 5 p.m.")?.parsed.crons[0], "0 17 * * 1-5", "p.m. is 5 PM, not 5 AM");
-  assert.equal(findSchedule("I don’t want a summary every weekday at 8"), null, "a curly apostrophe's negation counts");
-  assert.equal(findSchedule("The vendor suggested 'a digest every weekday at 8' as an example."), null, "a quoted example is not a request");
-  assert.equal(findSchedule("He wrote ‘every weekday at 8’ in the doc"), null, "curly quotes too");
-  assert.equal(findSchedule("Every 2 hours starting at 9am, summarise my PRs"), null, "a truncated repeat plus a start time is refused, not read as midnight-aligned");
-  // A start date doesn't cut the cadence short: "starting Monday" is where the complete schedule begins, not a missing part of it.
-  assert.equal(findSchedule("Every weekday at 8 starting Monday, summarise my PRs")?.text, "Every weekday at 8");
-  // A word-initial apostrophe is an elision, not a quote: the schedule is still the owner's own request.
-  assert.equal(findSchedule("summarise 'em every weekday at 8")?.text, "every weekday at 8");
-  assert.equal(findSchedule("every weekday at 8 'til Friday")?.text, "every weekday at 8");
-  assert.equal(findSchedule("I'll send 'em a digest every weekday at 8")?.text, "every weekday at 8");
-});
-
-test("a qualifier the grammar can't say refuses the whole match, never a broader schedule", () => {
-  for (const m of ["every weekday at 8am Pacific time, summarise my PRs", "summarise my PRs every Monday at 9, only in December", "every day at 8 unless it's a holiday", "every day at 9 in the evening"]) assert.equal(findSchedule(m), null, m);
-  assert.equal(findSchedule("summarise my PRs every weekday at 8am and send me the list")?.text, "every weekday at 8am");
-  // An instruction for the run is not a qualifier, even one opening with a conditional word: only a narrowed time scope refuses.
-  for (const m of [
-    "every weekday at 8am, while keeping the report brief",
-    "every weekday at 8am, while I'm at work",
-    "summarise my PRs every weekday at 8am, if anything changed",
-    "every weekday at 8am, once the report is ready",
-    "every weekday at 8am, when I get in",
-  ]) assert.equal(findSchedule(m)?.text, "every weekday at 8am", m);
-  // A conditional that narrows the schedule itself still refuses the whole match, with or without "only".
-  for (const m of [
-    "every weekday at 8am, when it's a holiday",
-    "every day at 8 while it's winter",
-    "every Monday at 9 if it's the last Monday",
-    "every weekday at 8am, only when it's a holiday",
-    "every weekday at 8am, only if it's a holiday",
-  ]) assert.equal(findSchedule(m), null, m);
-  assert.equal(findSchedule("every weekday at 8am, only when I get in")?.text, "every weekday at 8am", "an instruction that only starts with \"only when\" is not a qualifier");
-});
-
 test("'8am or 9am' is ambiguous and refused; a weekday list with a repeat is not every day", () => {
   assert.ok(isRefusal(parseSchedule("every day at 8am or 9am")));
-  assert.equal(findSchedule("every day at 8am or 9am"), null);
-  assert.equal(findSchedule("Send me a report on Monday or Friday at 9am"), null, "the second alternative alone is not the owner's choice");
-  assert.equal(findSchedule("every weekday at 8am, only include open PRs")?.text, "every weekday at 8am", "an instruction for the run is not a qualifier");
   assert.deepEqual(crons("Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Monday at 9"), ["0 9 * * 1-6"]);
   assert.deepEqual(crons("every Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Sunday at 9"), ["0 9 * * *"]);
 });
@@ -187,15 +129,78 @@ test("the longest gap: clock times without a zone, real elapsed instants with on
   assert.equal(maxGapMinutes(["0 9 * *", "0 8 * * 1"], "UTC"), null, "an invalid line is null in either mode");
 });
 
-test("partial matches refuse: repeats the grammar can't say, dotted meridiems, places, and triggers at the same moment", () => {
-  assert.equal(findSchedule("every 2 weeks on Monday at 9"), null);
-  assert.equal(findSchedule("Mondays at 8 a.m. and 8:05 a.m."), null, "the second time is part of the schedule, not a new sentence");
-  assert.equal(findSchedule("every weekday at 5 p.m. Then summarise")?.text, "every weekday at 5 p.m");
-  assert.equal(findSchedule("every weekday at 9 in London"), null);
-  assert.equal(findSchedule("every weekday at 9 in New York, summarise"), null);
-  assert.equal(findSchedule("every weekday at 9 in Slack")?.text, "every weekday at 9");
-  assert.equal(findSchedule("every weekday at 9 in Outlook, summarise my inbox")?.text, "every weekday at 9");
-  assert.equal(minGapOf(["0 8 * * 1-5", "0 8 * * 1"]), 0, "two triggers on the same instant");
-  assert.equal(minGapOf(["0 8 * * 1", "0 8 * * 5"]), 1440, "the same time on different days is no collision");
-  assert.equal(minGapOf(["0 9 30 * *", "0 9 * 2 *"]), 1440, "February has no 30th");
+test("a structured schedule: the reported every-2-hours weekday window", () => {
+  const p = scheduleSpec({ every: "2 hours", between: ["09:00", "17:00"], days: ["weekdays"], timezone: "Asia/Dubai" });
+  assert.ok(!isRefusal(p), isRefusal(p) ? p.error : "");
+  assert.deepEqual(p.crons, ["0 9-15/2 * * 1-5"]);
+  assert.equal(p.words, "Every 2 hours, Mon–Fri, 9:00 AM to 5:00 PM");
+  assert.equal(p.timezone, "Asia/Dubai");
+  assert.equal(p.perDay, 4);
+  // 09, 11, 13 and 15 local (the end, 17:00, is excluded), Mon–Fri.
+  const fires = nextRuns(p.crons, "Asia/Dubai", new Date("2026-11-30T00:00:00Z"), 8).map((d) => d.toISOString().slice(0, 16));
+  assert.deepEqual(fires, ["2026-11-30T05:00", "2026-11-30T07:00", "2026-11-30T09:00", "2026-11-30T11:00", "2026-12-01T05:00", "2026-12-01T07:00", "2026-12-01T09:00", "2026-12-01T11:00"]);
+});
+
+test("a structured schedule: daily forms, day lists and zones", () => {
+  assert.deepEqual(scheduleSpec({ every: "30 minutes", between: ["09:00", "10:00"], days: ["weekdays"], timezone: "Asia/Dubai" }).crons, ["*/30 9 * * 1-5"]);
+  assert.deepEqual(scheduleSpec({ at: "08:00", days: ["weekdays"], timezone: "Asia/Dubai" }).crons, ["0 8 * * 1-5"]);
+  assert.deepEqual(scheduleSpec({ every: "1 hour", between: ["08:00", "12:00"], days: ["mon", "wed", "fri"] }).crons, ["0 8-11 * * 1,3,5"]);
+  assert.deepEqual(scheduleSpec({ every: "2 hours", between: ["09:00", "17:00"] }).crons, ["0 9-15/2 * * *"], "no days means every day");
+  assert.deepEqual(scheduleSpec({ at: "7am" }).crons, ["0 7 * * *"]);
+});
+
+test("a structured schedule's english reads back to the same cron lines, so a stored row can be edited again", () => {
+  const specs = [
+    { every: "2 hours", between: ["09:00", "17:00"], days: ["weekdays"], timezone: "Asia/Dubai" },
+    { every: "30 minutes", between: ["09:00", "17:00"], days: ["weekdays"] },
+    { every: "1 hour", between: ["08:00", "12:00"], days: ["mon", "wed", "fri"] },
+    { every: "2 hours", between: ["09:00", "17:00"] },
+    { at: "08:00", days: ["weekdays"] },
+    { at: "08:00" },
+    { at: "08:00", days: ["weekends"] },
+    { at: "08:00", days: ["sun"] },
+    { crons: ["0 9 * * MON-FRI"] },
+    { crons: ["30 5 * * 1-5", "0 12,16 * * 1-5"] },
+    { crons: ["0 9 * * MON-FRI", "30 15 * * 1-5"] },
+    { crons: ["0 9 * * 1/2"] },
+    { crons: ["0 9 1 * *", "30 16 1 * *"] },
+  ];
+  for (const spec of specs) {
+    const p = scheduleSpec(spec);
+    assert.ok(!isRefusal(p), isRefusal(p) ? p.error : "");
+    const back = parseSchedule(p.english);
+    assert.ok(!isRefusal(back), `${p.english} does not read back: ${isRefusal(back) ? back.error : ""}`);
+    // Read back and re-validated, it is the same triggers: the stored phrase the board keeps stays the owner's schedule.
+    const again = scheduleSpec({ crons: back.crons });
+    assert.ok(!isRefusal(again), isRefusal(again) ? again.error : "");
+    assert.deepEqual(again.crons, p.crons, p.english);
+  }
+});
+
+test("a structured schedule it can't use is refused with the accepted shape and two examples", () => {
+  for (const bad of [
+    { every: "2 hours" },
+    { every: "2 hours", between: ["17:00", "09:00"] },
+    { every: "2 hours", between: ["09:00", "17:00"], days: ["funday"] },
+    { every: "2 hours", between: ["09:00", "17:00"], timezone: "Mars/Base" },
+    { every: "10 minutes", between: ["09:00", "17:00"] },
+    { every: "5 hours", between: ["09:00", "17:00"] },
+    { every: "2 hours", between: ["09:00", "17:00"], at: "08:00" },
+    { every: "2 hours", between: ["09:00", "24:00"] },
+    { between: ["09:00", "17:00"] },
+    {},
+    { every: "2 hours", between: ["09:00", "17:00"], schedule: "every day" },
+    { crons: ["0 9 * * 1-5", "0 9 * * 1"] },
+    { crons: ["0 9 * * *"], days: ["weekdays"] },
+    { crons: ["0 8 * * 1-5", "0 9 * * 6"] },
+    { every: "2 hours", between: ["09:00", "17:00"], days: ["Mon-Fri"] },
+    { at: "08:00", days: ["mondayish"] },
+    { at: "08:00", timezone: "+04:00" },
+  ]) {
+    const p = scheduleSpec(bad);
+    assert.ok(isRefusal(p), `${JSON.stringify(bad)} should be refused`);
+    assert.match(p.error, /every|between|day|time zone|offset|schedule field|say when|cron lines/, p.error);
+    assert.equal(p.examples.length, 2);
+    for (const e of p.examples) assert.ok(p.examples[0]!.includes("every:"), "an example shows the shape");
+  }
 });

@@ -59,3 +59,16 @@ test("an in-app request hands its id to the event log hook", () => {
   const r = a.request(APP, ADMIN, "make me an editor");
   assert.deepEqual(got, [[APP, r.id]]);
 });
+
+test("refreshManifests never asks apps-mcp about a shared module service", async () => {
+  const asked: string[] = [];
+  const a = createAppAccess({
+    db: new DatabaseSync(":memory:"),
+    gate: () => ({ password: false, apps: { [APP]: { host: "roadmap.example.com" }, primer: { host: "primer.example.com", service: true } } }),
+    account: () => undefined, testMember: () => false, testAccount: () => false, exported: async () => {},
+    manifest: async (app) => (asked.push(app), { roles: [] }),
+    log: { info: () => {}, warn: () => {} },
+  });
+  await a.refreshManifests();
+  assert.deepEqual(asked, [APP]);
+});
