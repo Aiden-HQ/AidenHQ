@@ -69,10 +69,12 @@ function refusal(e: unknown, id: string, done: Granted[] = [], kind: "grant" | "
   const isRefusal = (e instanceof GoogleAuthError && !e.expired) || (e instanceof GoogleApiError && (e.status === 403 || e.status === 404));
   const who = done.map((p) => p.email ?? p.domain ?? "anyone").join(", ");
   const named = who.length > 80 ? `${who.slice(0, 77)}… (${done.length} in all)` : who;
+  // No answer at all (a timeout) may still have changed access: say so rather than "Nothing was shared".
+  const unanswered = !(e instanceof GoogleApiError) && !(e instanceof GoogleAuthError);
   const partial = done.length
     ? `${kind === "grant" ? `Granted before it stopped (undo with sheets_share remove)` : "Removed before it stopped"}: ${named}. `
-    : kind === "grant" ? "Nothing was shared. " : "Nothing was removed. ";
-  const said = `${partial}${(e as Error).message}`;
+    : unanswered ? "" : kind === "grant" ? "Nothing was shared. " : "Nothing was removed. ";
+  const said = `${partial}${unanswered ? "The request got no answer from Google, so the last change may have landed: check the file's permissions before retrying. " : ""}${(e as Error).message}`;
   // A dead sign-in keeps its type (and its partial detail): the kernel turns it into the owner's reconnect request.
   if (e instanceof GoogleAuthError && e.expired) return new GoogleAuthError(said, true);
   if (!isRefusal) return new Error(said, { cause: e });

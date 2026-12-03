@@ -862,9 +862,10 @@ export class Workspace {
           deleted.push(id);
           continue;
         }
-        // The error keeps its class (a dead sign-in still answers "reconnect") and names what was already deleted.
-        (err as Error).message = `permanent delete stopped after deleting ${deleted.join(", ") || "none"}: ${(err as Error).message}; the rest of the thread is unchanged`;
-        throw err;
+        const reason = `permanent delete stopped after deleting ${deleted.join(", ") || "none"}: ${(err as Error).message}; the rest of the thread is unchanged`;
+        // A dead sign-in keeps its own class, so the kernel still answers "reconnect".
+        if (err instanceof GoogleAuthError) err.message = reason;
+        throw err instanceof GoogleAuthError ? err : new Error(reason, { cause: err });
       }
       deleted.push(id);
     }

@@ -652,6 +652,18 @@ describe("Docs, Sheets and Slides writes", () => {
     expect(seen).toContain("dana@example.com");
   });
 
+  it("sheets_share says a grant cut off before Google answered may have landed, never that nothing was shared", async () => {
+    const cut = (async (input: string | URL, init?: RequestInit) => {
+      if (new URL(String(input)).hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if ((init?.method ?? "GET") === "POST") throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+      return Response.json({});
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", cut);
+    const err = await ws.sheetsShare({ file: "S1", role: "writer", type: "user", emails: ["dana@example.com"] }).catch((e) => e);
+    expect(String(err.message)).toContain("may have landed");
+    expect(String(err.message)).not.toContain("Nothing was shared");
+  });
+
   it("sheets_share keeps a refused sign-in's reconnect answer, with whatever landed named in it", async () => {
     let posts = 0;
     const dead = (async (input: string | URL) => {

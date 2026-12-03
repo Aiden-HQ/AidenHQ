@@ -131,7 +131,7 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
     run("docs_write", (ws, a: { change: DocsOp; account?: string }) => method(ws, "docsWrite", "docs_write")(a.change, a.account)),
   );
   // The file's bytes travel as canonical base64; the tool answers its link. Google's importer makes the Doc; it is not promised to keep Word revision marks.
-  const base64 = z.string().min(1).max(Math.ceil(DRIVE_CREATE_MAX_BYTES / 3) * 4).refine((v) => v.length % 4 === 0 && CANONICAL_BASE64.test(v), "content must be canonical base64 (standard alphabet, padded)");
+  const base64 = z.string().min(1).max(Math.ceil(DRIVE_CREATE_MAX_BYTES / 3) * 4).refine((v) => CANONICAL_BASE64.test(v) && Buffer.from(v, "base64").toString("base64") === v, "content must be canonical base64 (standard alphabet, padded)").refine((v) => Buffer.from(v, "base64").length <= DRIVE_CREATE_MAX_BYTES, `content must decode to at most ${DRIVE_CREATE_MAX_BYTES} bytes`);
   server.registerTool(
     "drive_create_file",
     {
