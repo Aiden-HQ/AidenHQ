@@ -5,6 +5,8 @@
 // an address that doesn't load, and the dialog asks for it and finishes the sign-in with it; "Use the paste way" starts that
 // fresh from a callback that didn't work. Before that, in the same dialog and only when needed: the sign-in's per-install
 // values (its `secrets`: saved to the vault, then the proxy restarts with them) and the choice of scopes the vendor offers.
+// An address field starts on the saved address, else a guess from the signed-in email; it stays in the dialog after the first
+// connect, so a refused sign-in (its message above it) or a site the account can't reach is corrected right there.
 import { useEffect, useMemo, useRef, useState } from "react";
 import qrcode from "qrcode-generator";
 import { HttpStatusError, SignInRequired, api, type DeviceCode, type DeviceProgress, type Redo, type SignInView } from "./api";
@@ -120,6 +122,8 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
       (v) => {
         landed.current = v.landed;
         if (started) setPhase(v.via === "loopback" ? "paste" : v.via === "callback" ? "wait" : "ask");
+        // A suggestion is a placeholder, never a value: an untouched guess is not saved (the owner types the address).
+        setValues(Object.fromEntries(v.fields.map((f) => [f.secret, f.value ?? ""])));
         setView(v);
         setOn(v.scopes ? new Set((v.scopes.granted ?? v.scopes.recommended).filter((s) => v.scopes!.supported.includes(s))) : null);
       },
@@ -136,7 +140,9 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
     const t = setInterval(check, 3000);
     return () => clearInterval(t);
   }, [phase]);
-  const fields = view?.asks ? view.fields : [];
+  // Set up already: its address fields, on the saved address, to change a wrong one (unchanged, Connect goes straight on). One
+  // whose saved address couldn't be read stays hidden, so an empty field or a guess never replaces it.
+  const fields = view?.asks ? view.fields : (view?.fields.filter((f) => f.address && f.value) ?? []);
   /** The owner's pick of scopes, for the Connect path. */
   const picked = () => {
     const q = new URLSearchParams();
@@ -181,21 +187,29 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
     let now = view;
     setProblem("");
     try {
-      if (fields.length) {
+      // Only what changed is saved: an unchanged address goes straight on to the vendor.
+      const changed = fields.filter((f) => values[f.secret]!.trim() !== (f.value ?? ""));
+      // A changed address is in use only once the proxy reports it: `since` also moves on auth-state changes (a background call
+      // marking the old token expired), so it could look ready before the restart that reads the saved address.
+      const moved = changed.find((f) => f.address);
+      const want = moved ? values[moved.secret]!.trim().replace(/\/+$/, "") : undefined;
+      if (changed.length) {
         setBusy("Saving…");
-        for (const f of fields) await api.signInSecret(c.id, f.secret, values[f.secret]!.trim());
-        // The proxy restarts to read it; the sign-in can start once it reports itself set up.
+        for (const f of changed) await api.signInSecret(c.id, f.secret, values[f.secret]!.trim());
+        // The proxy restarts to read it; the sign-in can start once it reports itself set up (a new address: once it reports that one).
         setBusy(`Starting ${view.label}…`);
         let ready = false;
         for (let i = 0; i < 60 && !ready; i++) {
           await sleep(2000);
-          ready = await api.signIn(c.id, c.params).then((v) => !v.asks || Boolean(v.detail), () => false);
+          ready = await api.signIn(c.id, c.params).then((v) => (!v.asks || Boolean(v.detail)) && (want !== undefined ? v.address != null && v.address.replace(/\/+$/, "") === want : !view.configured || v.since !== view.since), () => false);
         }
         if (!ready) throw new Error(`Saved. ${view.label} is still restarting: press Connect again in a minute.`);
         const fresh = await api.signIn(c.id, c.params);
         // A pasted token that Primer accepts is the whole sign-in; one it refused says why, and stays to be pasted again.
         if (fresh.asks) throw new Error(fresh.detail ?? "That value didn't work.");
-        if (fresh.state === "ok") return (w?.close(), onClose());
+        // An address edit isn't a completed sign-in: a token bound to the old one can still read ok, so continue to the vendor
+        // (Jira's token is for the shared Atlassian endpoint, not the site, and reads ok after a new site is saved).
+        if (fresh.state === "ok" && !moved) return (w?.close(), onClose());
         if (inDialog) return (setView(fresh), setBusy(""));
         now = fresh;
         // Its scopes are on offer only once it knows its address: the picker comes now, and Connect again.
@@ -244,7 +258,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
           <>
             <Button onClick={onClose}>Cancel</Button>
             <Button variant="primary" disabled={!view || Boolean(busy) || Boolean(view.preflight) || (on !== null && !on.size)} onClick={() => void connect()}>
-              {busy || (error ? "Try again" : "Connect")}
+              {busy || (error && !fields.length ? "Try again" : "Connect")}
             </Button>
           </>
         )
@@ -294,7 +308,10 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         </>
       )}
       {phase === "ask" && fields.map((f) => {
-        const wrong = touched && bad.includes(f);
+        // An empty field the owner hasn't typed in is not an error: its note asks for the address, and Connect refuses to go on.
+        const wrong = touched && bad.includes(f) && Boolean(values[f.secret]?.trim());
+        // The guess shows as the placeholder, and its note says it is unverified, until the owner types an address.
+        const guessed = Boolean(f.suggested) && !values[f.secret]?.trim() && f.value == null;
         return (
           <label key={f.secret} className="ui-field">
             <span className="ui-field-label">{f.label}</span>
@@ -304,12 +321,13 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
               spellCheck={false}
               autoComplete="off"
               autoFocus
+              placeholder={f.suggested}
               value={values[f.secret] ?? ""}
               aria-invalid={wrong}
               onChange={(e) => setValues({ ...values, [f.secret]: e.target.value })}
               onKeyDown={(e) => e.key === "Enter" && void connect()}
             />
-            <span className={wrong ? "ui-field-error" : "ui-field-help"}>{wrong ? `That doesn't look right. ${f.help ?? ""}` : f.help}</span>
+            <span className={wrong ? "ui-field-error" : "ui-field-help"}>{wrong ? `That doesn't look right. ${f.help ?? ""}` : guessed ? "Guessed from your email, not verified as your company's. Type the address your organisation uses, then Connect." : f.help}</span>
           </label>
         );
       })}

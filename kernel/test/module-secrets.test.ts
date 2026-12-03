@@ -275,3 +275,23 @@ test("a clear goes ahead when the module's check allows it, and when the module 
   assert.equal((await postPlain("save_secret", { module: "design", secret: "design_keys", key: "alpha", value: "" })).status, 200);
   assert.deepEqual(JSON.parse(readFileSync(join(plain.dir, "design_keys"), "utf8")), {});
 });
+
+test("setup_addresses shows a saved address again, and nothing that could be a credential", async (t) => {
+  const fields = [
+    ...FIELDS,
+    { module: "design", secret: "design_url", label: "Address", pattern: "^https://[a-z0-9.-]+/[A-Za-z0-9/?=]*$", address: true },
+    { module: "design", secret: "design_hook", label: "Hook", pattern: "^https://.*$" },
+  ] as SetupField[];
+  const v = vault(async () => {}, fields);
+  const post = await api(t, v);
+  writeFileSync(join(v.dir, "design_url"), "https://acme.example.com/mcp\n");
+  writeFileSync(join(v.dir, "design_hook"), "https://hooks.example.com/secret-path");
+  writeFileSync(join(v.dir, "ui_logins"), JSON.stringify({ acme: { password: "p" } }));
+  // Only the field marked `address`; any admin may read it, as setup_status.
+  assert.deepEqual((await post("setup_addresses", { module: "design" }, "admin")).json, { values: { design_url: "https://acme.example.com/mcp" } });
+  // An address that carries a query (a token's usual place) is not shown, even on an address field.
+  writeFileSync(join(v.dir, "design_url"), "https://acme.example.com/mcp?token=s3cret");
+  const r = await post("setup_addresses", { module: "design" });
+  assert.deepEqual(r.json, { values: {} });
+  assert.ok(!r.body.includes("s3cret"));
+});

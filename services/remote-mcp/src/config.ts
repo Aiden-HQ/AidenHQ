@@ -16,6 +16,8 @@ export const Served = z.object({
   kind: z.enum(["mcp", "http"]),
   url: z.string().optional(),
   url_file: z.string().optional(),
+  /** Its `url_file` holds the owner's per-company address (a secret declared `setup.address: true`), so a status may report it. */
+  address: z.boolean().optional(),
   auth: Auth,
   revision: z.number(),
   instructions: z.string(),

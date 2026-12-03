@@ -53,6 +53,8 @@ secrets:
         label: Atlassian site address
         pattern: '^https://[a-z0-9-]+\.atlassian\.net/?$'
         help: "Your Atlassian site, as in the browser, for example https://your-company.atlassian.net"
+        address: true
+        suggest: "https://{company}.atlassian.net"
 optional_secrets:
   - jira_url
 services:

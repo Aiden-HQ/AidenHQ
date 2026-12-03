@@ -49,6 +49,7 @@ import { ledgerRange, ledgerSummary, ledgerTop } from "./cost-ledger.js";
 import { descendants, FEATURE_DEPTH, featureCost, recentFeatures, runsOf } from "./feature-cost.js";
 import { MergeSchema, mergedDescription } from "./merge.js";
 import { deviceRoutes } from "./device-signin.js";
+import { suggestAddress } from "./suggest.js";
 import { McpAuthFailed, SIGNIN_LOOPBACK, asksValues, pastedCallback, refusalWords, type McpAuth, type McpAuthStatus } from "./mcpauth.js";
 import { callbackOrigin, resolveRoute, type Redirect } from "./signin-route.js";
 import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organisations.js";
@@ -1974,7 +1975,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       ),
     ]);
     // Its Connect: the picker first where the proxy offers a choice of scopes, and the per-install values first while it has none.
-    const signIns = Object.fromEntries(states.map((s) => [s.id, s.status && { ...s.status, id: s.id, offer: s.offer, ...(s.mode === "device" || s.mode === "qr" ? { mode: s.mode } : {}), ...(s.disconnect ? { disconnect: true as const } : {}), ...(asksValues(s.status) && s.fields.length ? { fields: s.fields } : {}) }] as const));
+    const signIns = Object.fromEntries(states.map((s) => [s.id, s.status && { ...s.status, id: s.id, offer: s.offer, ...(s.mode === "device" || s.mode === "qr" ? { mode: s.mode } : {}), ...(s.disconnect ? { disconnect: true as const } : {}), ...signInFields(s) }] as const));
     return connectionsView({ compiled, catalog, probes: probed.probes, signIns, google, sources });
   }
 
@@ -1993,6 +1994,12 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const status = seen?.state === "missing" && seen.configured && x.fields.length && (x.mode ?? "redirect") === "redirect" ? { ...seen, state: "expired" as const, detail: "Sign in again so agents can use it." } : seen;
     return { ...x, status: status?.lines ? { ...status, lines: undismissed(x.id, status.lines) } : status, offer: await x.auth.offers() };
   }));
+
+  /** What a Connect asks first: every field while values are missing, else its address fields (shown with the saved one, to change). */
+  const signInFields = (s: { status?: McpAuthStatus; fields: SignIn["fields"] }) => {
+    const fields = (asksValues(s.status) ? s.fields : s.fields.filter((f) => f.address)).map(({ suggest: _s, ...f }) => f);
+    return fields.length ? { fields } : {};
+  };
 
   const routes: { method: string; path: RegExp; maxBody?: number; handle: (m: RegExpMatchArray, body: unknown, url: URL, req: IncomingMessage) => Promise<unknown> }[] = [
     // A sign-in's Connect dialog: its name and Connect path, whether it is set up (asked afresh: the dialog waits on it after a
@@ -2025,6 +2032,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const held = which.client_id ? "" : which.account ? (status?.accounts?.find((a) => a.id === which.account)?.scope ?? "") : (status?.scope ?? "");
         // A targeted account opens on its own grant, whatever the primary's state.
         const granted = (which.account || status?.state === "ok") && offer ? held.split(/[\s,]+/).filter((x) => x && x !== "offline_access" && offer.supported.includes(x)) : [];
+        // Each address field with the one saved (shown again when the vendor refuses it) and a guess from the signed-in email.
+        const who = s.fields.some((f) => f.address) && opts.accounts ? await opts.accounts.sessionOf(req) : null;
+        const saved = who ? await opts.accounts!.call<{ values: Record<string, string> }>("setup_addresses", who, { module: s.id }).then((r) => r.values, () => ({}) as Record<string, string>) : {};
+        const fields = s.fields.map(({ suggest, ...f }) => {
+          const guess = suggestAddress(suggest, f.pattern, who?.account.email);
+          return { ...f, ...(saved[f.secret] ? { value: saved[f.secret] } : {}), ...(guess ? { suggested: guess } : {}) };
+        });
         return {
           id,
           label: s.label,
@@ -2032,7 +2046,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           configured: Boolean(status?.configured),
           asks: asksValues(status),
           detail: status?.detail,
-          fields: s.fields,
+          // Changes when its service restarts or its state moves: a saved address is in use once it differs from before the save.
+          since: status?.since ?? null,
+          // The address the proxy's session is for: a saved address is in use once it reports the one saved.
+          address: status?.address ?? null,
+          fields,
           scopes: offer && offer.supported.length > 1 ? { ...offer, ...(granted.length ? { granted } : {}) } : null,
           state: status?.state ?? "unknown",
           mode: s.mode ?? "redirect",

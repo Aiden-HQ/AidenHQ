@@ -7,8 +7,9 @@ scopes you pick. Issues, sprints, Confluence page metadata and changes also land
 
 ## Connect
 
-Set your Atlassian site's address (`jira_url`, `*.atlassian.net`) on the module's Settings tab and approve the change,
-then press Connect on the board. Until `jira_url` is set, the service isn't started.
+Board, Settings, Connections: press Connect Jira, give your Atlassian site's address (`jira_url`, `*.atlassian.net`) and
+allow access. The address is prefilled as `https://<company>.atlassian.net` from your email's domain; change it if yours
+differs. If Atlassian refuses the sign-in, the dialog shows its message and the address again.
 
 ## What agents get
 
@@ -22,4 +23,4 @@ The `jira` connection. Use it for exact fields, change history, comments and JQL
 
 ## New installs
 
-In the default bundle but inert until you set `jira_url`. Then a banner says the agents can't read it until you connect.
+In the default bundle. A banner says the agents can't read it until you connect and give the site's address.

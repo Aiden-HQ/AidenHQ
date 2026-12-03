@@ -10,7 +10,8 @@ approvals (Prometheus through Grafana), plus logs. It is Grafana's own MCP serve
 Setting `grafana_source` picks the mode:
 
 - `cloud` (default): board, Settings, Connections: press Connect, give your stack's address (`grafana_url`,
-  `*.grafana.net`) and allow access.
+  `*.grafana.net`, prefilled as `https://<company>.grafana.net` from your email's domain) and allow access. If Grafana
+  refuses the sign-in, the dialog shows its message and the address again.
 - `local`: enable the `monitoring` module and put a Viewer service account token in the vault
   (`grafana_service_account_token`). No sign-in.
 

@@ -653,7 +653,7 @@ export function setupFlows(defs: Obj, compiled: Obj, settings: Obj = {}) {
       const p = declared.find((x) => x.name === s);
       if (!p) fail(`${where} names a secret without setup: ${s} (give it \`setup:\` under secrets.provided)`);
       const help = p.setup.help?.replace(/\$\{settings\.([a-z_]+)\}/g, (_: string, k: string) => settings[k] ?? "");
-      return [{ secret: s, label: p.setup.label, pattern: p.setup.pattern, ...(help ? { help } : {}) }];
+      return [{ secret: s, label: p.setup.label, pattern: p.setup.pattern, ...(help ? { help } : {}), ...(p.setup.address === true ? { address: true } : {}), ...(p.setup.suggest ? { suggest: p.setup.suggest } : {}) }];
     });
   };
   // A sign-in's redirect can depend on the mode (`redirect_when: { <setting>: <value>, redirect: <how> }`, e.g. Slack's hosted app lists
@@ -1598,7 +1598,7 @@ export function codeReviewGated(cr: unknown): string[] {
   return c.repos.filter(gatesAny).map((e) => e.repo);
 }
 
-/** Modules' setup fields (spec §6.10): provided secrets with `setup: { label, pattern, help?, required? }` the owner gives in the board's setup flows; each is written to the vault once it matches its anchored pattern (`required` ones while the vault has none). Never a generated secret; each asked for by one module. */
+/** Modules' setup fields (spec §6.10): provided secrets with `setup: { label, pattern, help?, required?, address?, suggest? }` the owner gives in the board's setup flows; each is written to the vault once it matches its anchored pattern (`required` ones while the vault has none). Never a generated secret; each asked for by one module. */
 export function setupSecrets(defs: Obj, generated: Obj) {
   const out: Obj[] = [];
   for (const [module, def] of Object.entries<Obj>(defs)) {
@@ -1611,7 +1611,13 @@ export function setupSecrets(defs: Obj, generated: Obj) {
       if (typeof s.label !== "string" || !s.label || s.label.length > 60) fail(`${where}: label is a short text`);
       if (typeof s.pattern !== "string" || !/^\^.*\$$/.test(s.pattern) || s.pattern.length > 200) fail(`${where}: pattern is an anchored regular expression (^…$), 200 characters at most`);
       try { new RegExp(s.pattern); } catch { fail(`${where}: pattern isn't a regular expression`); }
-      out.push({ module, secret: p.name, label: s.label, pattern: s.pattern, ...(s.help ? { help: String(s.help).slice(0, 400) } : {}), ...(s.required === true ? { required: true } : {}) });
+      // `address`: a per-company address, not a credential, so the board may show the saved one again (the kernel also checks it is a bare https URL).
+      // `suggest`: the address with `{company}` for the owner's email domain, prefilled on Connect.
+      if (s.address != null && s.address !== true) fail(`${where}: address is true or absent`);
+      if (s.suggest != null && (s.address !== true || typeof s.suggest !== "string" || s.suggest.length > 200 || s.suggest.split("{company}").length !== 2 || !new RegExp(s.pattern).test(s.suggest.replace("{company}", "acme")))) {
+        fail(`${where}: suggest is an address with one {company} that fits the pattern (as acme), on a field with address: true`);
+      }
+      out.push({ module, secret: p.name, label: s.label, pattern: s.pattern, ...(s.help ? { help: String(s.help).slice(0, 400) } : {}), ...(s.required === true ? { required: true } : {}), ...(s.address === true ? { address: true } : {}) });
     }
   }
   return out;
@@ -2475,14 +2481,16 @@ export function ensureOptionalSecrets(dir: string, names: string[], known: strin
 }
 
 /** Settings an earlier release took from instance.yaml and now reads from a vault secret of the same name (asked for on Connect). */
-const SETTING_SECRETS = ["jira_url", "glean_mcp_url", "primer_mcp_url", "grafana_url"];
+const SETTING_SECRETS = ["jira_url", "glean_mcp_url", "primer_mcp_url", "grafana_url", "lightdash_mcp_url"];
+/** Lightdash's address before it became a sign-in secret: a connection signed in there keeps its token bound to it. */
+const OLD_LIGHTDASH_DEFAULT = "https://app.lightdash.cloud/api/v1/mcp";
 /** Settings an earlier release dropped with no successor, and why: named at every apply while an instance still sets them. */
 const DROPPED_SETTINGS: Record<string, string> = {
   owner_slack_user_id: "the owner's Slack id is learned from the paired Slack channel",
   quiet_start: "routines run once the connections they need are ready (docs/design/featureful-start.md)",
 };
 
-/** Upgrade of an instance still setting a removed setting: a value with a secret successor moves into that secret (never over one that has a value) and every dropped key is named. instance.yaml is the owner's git repo and is not edited. Returns log lines; `dir` is the vault (none: lines only). */
+/** Upgrade of an instance still setting a removed setting: a value with a secret successor moves into that secret (never over a file that exists: an empty one is the owner's off switch) and every dropped key is named. instance.yaml is the owner's git repo and is not edited. Returns log lines; `dir` is the vault (none: lines only). */
 export function migrateSettings(settings: Obj | undefined, dir?: string, patterns: Record<string, string> = {}) {
   const out: string[] = [];
   const vault = dir && existsSync(join(dir, "paperclip_auth_secret")) ? dir : undefined;
@@ -2495,10 +2503,32 @@ export function migrateSettings(settings: Obj | undefined, dir?: string, pattern
       // The rule Connect applies to this secret (its setup pattern, and a URL's own checks): a value that fails it is not written.
       const problem = !new RegExp(patterns[k] ?? "^$").test(value) ? `it doesn't match ${patterns[k]}` : urlSettingProblem(value);
       if (problem) { out.push(`setting ${k} not migrated: ${problem}; re-enter it on Connect`); continue; }
-      const have = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
-      if (!have) { writeFileSync(file, `${value}\n`, { mode: 0o600 }); out.push(`migrated setting ${k} → secret ${k}; remove ${k} from instance.yaml`); }
-      else out.push(`setting ${k} was moved to the secret ${k}${have === value ? "" : " and differs from it: the secret wins"}; remove ${k} from instance.yaml`);
+      // A file that exists is the owner's: an empty one is their off switch (Lightdash: empty turns it off), so the setting never fills it.
+      if (!existsSync(file)) { writeFileSync(file, `${value}\n`, { mode: 0o600 }); out.push(`migrated setting ${k} → secret ${k}; remove ${k} from instance.yaml`); }
+      else {
+        const have = readFileSync(file, "utf8").trim();
+        out.push(`setting ${k} was moved to the secret ${k}${have === value ? "" : have ? " and differs from it: the secret wins" : " and is empty: it stays off"}; remove ${k} from instance.yaml`);
+      }
     } else if (k in DROPPED_SETTINGS) out.push(`setting ${k} was removed in this release: ignored (${DROPPED_SETTINGS[k]})`);
+  }
+  // Lightdash never set still connected at its old default: the token is bound to that address, so a missing secret would stop a
+  // working connection. Seed it with the old default once, when the connector's token is bound to that address (a fresh install has
+  // no token) and the file has no value: missing, or the empty file an earlier apply's compile created (empty means unset). A marker
+  // beside it records that run, so an owner who then empties the file (Lightdash off) is never filled again; a value Connect saved
+  // since wins, as it does over a setting.
+  if (vault && !String(settings?.lightdash_mcp_url ?? "").trim()) {
+    const file = join(vault, "lightdash_mcp_url");
+    const marker = join(vault, "lightdash_mcp_url.seeded");
+    const have = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
+    const marked = existsSync(marker);
+    // The connector's own rule: a token with an endpoint is bound to it, else to its resource (a pre-binding token).
+    const bound = (() => { try { const t = JSON.parse(readFileSync(join(vault, "modules/connections/lightdash/token.json"), "utf8")) as { endpoint?: unknown; resource?: unknown }; const x = typeof t.endpoint === "string" ? t.endpoint : t.resource; return typeof x === "string" && URL.canParse(x) && new URL(x).href.replace(/\/+$/, "") === OLD_LIGHTDASH_DEFAULT; } catch { return false; } })();
+    const problem = !new RegExp(patterns.lightdash_mcp_url ?? "^$").test(OLD_LIGHTDASH_DEFAULT) ? "it doesn't match the new pattern" : urlSettingProblem(OLD_LIGHTDASH_DEFAULT);
+    if (!have && bound && !marked) {
+      if (!problem) { writeFileSync(file, `${OLD_LIGHTDASH_DEFAULT}\n`, { mode: 0o600 }); out.push(`migrated Lightdash's old default address to secret lightdash_mcp_url; change it on Connect if your organisation is on another host`); }
+      else out.push(`Lightdash's old default not migrated: ${problem}; re-enter it on Connect`);
+      writeFileSync(marker, `${new Date().toISOString()}\n`, { mode: 0o600 });
+    }
   }
   return out;
 }

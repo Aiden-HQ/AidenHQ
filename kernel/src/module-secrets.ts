@@ -22,6 +22,13 @@ export const entryMax = (fields: SetupField["fields"]) => 2 * (fields ?? []).red
 /** A pasted secret's cap: 300, or 64 KB for a map whose fields declare their own caps (a key). An entry is bounded by its fields. */
 export const valueCap = (f: SetupField) => (f.fields?.length ? MAP_MAX : 300);
 
+/** An https URL with nothing that could carry a credential: no user, password, query or fragment. */
+export const bareAddress = (v: string) => {
+  if (!URL.canParse(v)) return false;
+  const u = new URL(v);
+  return u.protocol === "https:" && !u.username && !u.password && !u.search && !u.hash && !v.includes("?") && !v.includes("#");
+};
+
 /** A value the owner gave for a declared field: trimmed, within its cap (300 at most), matching its anchored pattern. */
 export const secretFits = (f: SetupField, value: string) => value.length > 0 && value.length <= valueCap(f) && new RegExp(f.pattern).test(value);
 
@@ -204,6 +211,14 @@ export function createModuleSecrets(deps: {
     status(module: string): Record<string, boolean> {
       on(module);
       return Object.fromEntries(deps.fields().filter((f) => f.module === module).map((f) => [f.secret, deps.has(f.secret)]));
+    },
+    /** The saved values of a module's `address` fields, for Connect to show again: only a bare https address (no user, query or fragment), never any other secret. */
+    addresses(module: string): Record<string, string> {
+      on(module);
+      return Object.fromEntries(deps.fields().filter((f) => f.module === module && f.address).flatMap((f) => {
+        const v = deps.get(f.secret).trim();
+        return bareAddress(v) && new RegExp(f.pattern).test(v) ? [[f.secret, v]] : [];
+      }));
     },
   };
 }

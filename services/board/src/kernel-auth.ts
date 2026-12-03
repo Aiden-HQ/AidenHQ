@@ -67,7 +67,7 @@ export class WriteOutcomeUnknown extends AccountError {
   }
 }
 /** The account calls that only read: every other op writes, so a dropped connection on it may already have applied. */
-const READ_OPS = new Set(["list", "sessions", "model_ready", "model_provider", "app_admins", "setup_status", "secret_keys"]);
+const READ_OPS = new Set(["list", "sessions", "model_ready", "model_provider", "app_admins", "setup_status", "setup_addresses", "secret_keys"]);
 /** A post to the kernel, its network failure read by phase: a read, and a write that never reached the kernel, are retryable. */
 const answered = async <T>(r: Promise<T>, write = false): Promise<T> =>
   r.catch((e: unknown) => {

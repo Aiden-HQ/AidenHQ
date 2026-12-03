@@ -16,6 +16,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import YAML from "yaml";
 import { FRAME_CSP } from "../../src/module-views.ts";
+import { suggestAddress } from "../../src/suggest.ts";
 import { libraryFlags, libraryRoute } from "./library-mock.ts";
 
 const port = Number(process.env.PORT ?? 3120);
@@ -829,6 +830,18 @@ function route(method: string, url: URL): [number, unknown] {
     return [200, { trials: lastBody.trial === false ? [] : ["inbox-lookback"] }];
   }
   if (method === "POST" && p === "/api/sign-ins/slack/disconnect") { const i = slackAccounts.findIndex((a) => a.id === lastBody.account); if (i > 0) slackAccounts.splice(i, 1); return [200, { ok: true }]; }
+  // Address-first sign-ins: never set up (lapsed=never…), or set up and refused by the vendor (open with &error=…).
+  const addressed: Record<string, { label: string; secret: string; field: string; pattern: string; help: string; suggest: string; saved: string }> = {
+    lightdash: { label: "Lightdash", secret: "lightdash_mcp_url", field: "Lightdash MCP address", pattern: "^https://[a-z0-9-]+(\\.[a-z0-9-]+)*\\.lightdash\\.cloud/api/v1/mcp/?$", help: "Your Lightdash address followed by /api/v1/mcp, for example https://acme.lightdash.cloud/api/v1/mcp.", suggest: "https://{company}.lightdash.cloud/api/v1/mcp", saved: "https://app.lightdash.cloud/api/v1/mcp" },
+    jira: { label: "Jira", secret: "jira_url", field: "Atlassian site address", pattern: "^https://[a-z0-9-]+\\.atlassian\\.net/?$", help: "Your Atlassian site, as in the browser, for example https://your-company.atlassian.net", suggest: "https://{company}.atlassian.net", saved: "https://acme-old.atlassian.net" },
+  };
+  const addr = method === "GET" && /^\/api\/sign-ins\/(lightdash|jira)$/.exec(p)?.[1];
+  if (addr) {
+    const a = addressed[addr]!, fresh = mock.lapsed.startsWith("never");
+    const suggested = suggestAddress(a.suggest, a.pattern, mock.email);
+    // Its address: the saved one once it is set up (the connect that saved it restarted the proxy); none while it asks.
+    return [200, { id: addr, label: a.label, connect: `/${addr}/connect`, configured: !fresh, asks: fresh, since: ago(60), address: fresh ? null : a.saved, fields: [{ secret: a.secret, label: a.field, pattern: a.pattern, help: a.help, address: true, ...(fresh ? {} : { value: a.saved }), ...(suggested ? { suggested } : {}) }], scopes: null, state: fresh ? "missing" : "expired", via: "callback", canPaste: false, redirect: null, landed: null }];
+  }
   if (method === "GET" && p === "/api/sign-ins/slack") return [200, { id: "slack", label: "Slack", connect: "/slack/connect", configured: true, asks: false, fields: [], scopes: null, state: "ok", redirect: null, oneClick: null }];
   if (method === "POST" && p === "/api/setup-flows/slack/app" && lastBody.workspace) return [200, { client_id: "1234567890.9876543210", saved: [] }];
   // The sample QR sign-in: start, then each poll walks pending (a fresh link) -> secret -> ok (after a secret other than "wrong").
