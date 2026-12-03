@@ -34,7 +34,7 @@ export async function serve(o: { bin?: string; port: number; password: string; e
     try { await call("GET", "/session/status", undefined, 10_000); break; } catch (e) {
       if (Date.now() > until) {
         child.kill("SIGKILL");   // a server that never came up is not left behind by the failed job
-        throw new Error(`opencode serve never answered within ${Math.round(readyMs / 1000)} s (still running, last probe: ${String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 200)})`);
+        throw new Error(`opencode serve never answered within ${Math.round(readyMs / 1000)} s (${dead ? "child exited" : "still running"}, last probe: ${String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 200)})`);
       }
       await sleep(200);
     }
