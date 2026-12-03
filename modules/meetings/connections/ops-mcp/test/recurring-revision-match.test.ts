@@ -120,6 +120,104 @@ describe("a recurring series document's revision resolves to its own occurrence"
     expect(m2.event_id).toBe("evt_week2");
   });
 
+  it("does not trust a running document's title that still carries the previous occurrence's date", async () => {
+    const env = weeklyEnv();
+    await firstWeekPublished(env);
+    const [week1, week2] = occurrences();
+
+    // A running doc's title can keep the series' original date while this week's edit moves the mtime.
+    const v2 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:05:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWeek two notes.`,
+    }) as { source_id: string };
+
+    const m2 = (await env.app.meetings.match({
+      source_id: v2.source_id,
+      calendar_status: "ok",
+      events: [week1!, week2!],
+      hints: { title_guesses: [], people: [] },
+      source_text: `${CONTENT}\nWeek two notes.`,
+    })) as { status: string; event_id?: string };
+
+    // The title still names week 1, so scoring may pick it; what must not happen is the revision
+    // silently inheriting the association, which is the path that pointed a publish at last week's note.
+    const link = env.app.db
+      .prepare(
+        `SELECT COUNT(*) n FROM meeting_sources ms JOIN sources src ON src.id = ms.source_id
+         WHERE src.id = ? AND ms.link_method = 'carried_forward'`,
+      )
+      .get(v2.source_id) as { n: number };
+    expect(link.n).toBe(0);
+    expect(m2.event_id).toBeDefined();
+  });
+
+  it("folds a later week's shifted event id onto that week's row, not the series' first row", async () => {
+    const env = weeklyEnv();
+    const [week1, week2] = occurrences();
+    const v1 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-01T15:05:00+01:00",
+      version: "V1",
+      content: CONTENT,
+    }) as { source_id: string };
+    await env.app.meetings.match({
+      source_id: v1.source_id,
+      calendar_status: "ok",
+      events: [week1!],
+      hints: { title_guesses: [], people: [] },
+      source_text: CONTENT,
+    });
+    await env.app.meetings.publish(v1.source_id, EXTRACTION);
+
+    const w2 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:05:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWeek two notes.`,
+    }) as { source_id: string };
+    const m2 = (await env.app.meetings.match({
+      source_id: w2.source_id,
+      calendar_status: "ok",
+      events: [week1!, week2!],
+      hints: { title_guesses: [], people: [] },
+      source_text: `${CONTENT}\nWeek two notes.`,
+    })) as { status: string; event_id?: string };
+    expect(m2.status).toBe("matched");
+    expect(m2.event_id).toBe("evt_week2");
+    await env.app.meetings.publish(w2.source_id, EXTRACTION);
+
+    // The chain breaks at an unmatched revision, and week two's event id shifts by a character.
+    const w2Shifted = event({
+      id: "evt_week2b",
+      series_id: SERIES,
+      title: "Product Weekly",
+      start: "2026-12-08T14:00:00+01:00",
+      end: "2026-12-08T14:30:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+    });
+    const v4 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:30:00+01:00",
+      version: "V4",
+      content: `${CONTENT}\nWeek two, one more edit.`,
+    }) as { source_id: string };
+    const m4 = (await env.app.meetings.match({
+      source_id: v4.source_id,
+      calendar_status: "ok",
+      events: [w2Shifted],
+      hints: { title_guesses: [], people: [] },
+      source_text: `${CONTENT}\nWeek two, one more edit.`,
+    })) as { status: string; event_id?: string };
+    expect(m4.status).toBe("matched");
+    expect(m4.event_id).toBe("evt_week2");
+  });
+
   it("still carries a trivial re-save within the linked occurrence's window forward", async () => {
     const env = makeEnv();
     env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");

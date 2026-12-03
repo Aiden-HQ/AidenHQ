@@ -449,7 +449,9 @@ export class MeetingService {
       const chosen = decision.status === "matched" ? stored.find((c) => c.event_id === decision.chosen!.event_id)! : undefined;
       // A Drive document is one meeting even when the calendar event id shifts: if another revision of the
       // same file is already linked to a meeting, this revision belongs there, not to a new meeting row.
-      const documentMeeting = chosen && s.source_type === "google_drive" ? this.meetingForDriveDocument(s) : undefined;
+      // Among the document's linked meetings, the one whose occurrence window fits this revision is the
+      // meeting it belongs to; a revision for a later occurrence is not dragged onto the oldest row.
+      const documentMeeting = chosen && s.source_type === "google_drive" ? this.meetingForDriveDocument(s, undefined, true) : undefined;
       // Only a revision whose own date evidence still falls in the linked meeting's window belongs to
       // it; the next occurrence of a series scores to its own event instead of being folded back.
       if (chosen && documentMeeting && documentMeeting.calendar_event_id !== chosen.event.id && this.revisionFitsMeeting(s, documentMeeting)) {
@@ -564,10 +566,19 @@ export class MeetingService {
     // Same rule as matching/score.ts temporalScore: a date that disagrees with the occurrence's
     // local date rules the occurrence out.
     if (ev.dateHint && ev.dateHint !== meetingDate) return false;
+    // An owner-named transcript with no date in its name carries only its file mtime: a later edit is
+    // still the same recording, so it keeps its association (a Drive document's mtime is meeting evidence).
+    if (s.source_type === "local_transcript" && ev.startMs === undefined && !ev.dateHint) return true;
     const windowStart = startMs - cfg.candidate_window_before_minutes * MINUTE;
     const windowEnd = endMs + cfg.candidate_window_after_minutes * MINUTE;
     const fits = (at?: number) => at !== undefined && !Number.isNaN(at) && at >= windowStart && at <= windowEnd;
-    if (ev.startMs !== undefined) return fits(ev.startMs);
+    if (ev.startMs !== undefined) {
+      if (!fits(ev.startMs)) return false;
+      // A Drive document's modified time is its own date evidence: a title that still carries an older
+      // occurrence's date must not outvote a revision edited for a later occurrence.
+      if (s.source_type === "google_drive" && ev.endMs !== undefined && !fits(ev.endMs)) return false;
+      return true;
+    }
     if (ev.dateHint) return true;
     if (ev.endMs !== undefined) return fits(ev.endMs);
     // Nothing usable to place the revision in time: keep the association only when the occurrence is
@@ -1417,7 +1428,7 @@ export class MeetingService {
   /** Folds a duplicate meeting for a shifted event id into the meeting the Drive document belongs to. */
   private consolidateDriveDocument(s: SourceRow, meeting: MeetingRow): MeetingRow {
     if (s.source_type !== "google_drive") return meeting;
-    const other = this.meetingForDriveDocument(s, meeting.id);
+    const other = this.meetingForDriveDocument(s, meeting.id, true);
     if (!other) return meeting;
     // Rows are duplicates only when this revision's date evidence fits both; a new occurrence keeps
     // its own meeting rather than being merged into the series' earlier one.
@@ -1670,15 +1681,21 @@ export class MeetingService {
     return this.db.prepare("SELECT * FROM meetings WHERE canonical_note_path = ? AND id != ? LIMIT 1").get(path, exceptMeetingId) as MeetingRow | undefined;
   }
 
-  /** The meeting a Drive document is already linked to (its most recent link), if any. */
-  private meetingForDriveDocument(s: SourceRow, exceptMeetingId?: string): MeetingRow | undefined {
-    return this.db
+  /**
+   * The meeting a Drive document is already linked to (the oldest link), if any. With `fitsOnly`, only a
+   * linked meeting this revision's own date evidence places it in: a series' later occurrence must find its
+   * own row rather than the first one the document was ever linked to.
+   */
+  private meetingForDriveDocument(s: SourceRow, exceptMeetingId?: string, fitsOnly = false): MeetingRow | undefined {
+    const rows = this.db
       .prepare(
         `SELECT m.* FROM meetings m JOIN meeting_sources ms ON ms.meeting_id = m.id JOIN sources src ON src.id = ms.source_id
          WHERE src.source_type = 'google_drive' AND src.external_id = ? AND m.id != ?
-         ORDER BY m.created_at ASC LIMIT 1`,
+         GROUP BY m.id ORDER BY m.created_at ASC`,
       )
-      .get(s.external_id, exceptMeetingId ?? "") as MeetingRow | undefined;
+      .all(s.external_id, exceptMeetingId ?? "") as unknown as MeetingRow[];
+    if (!fitsOnly) return rows[0];
+    return rows.find((m) => this.revisionFitsMeeting(s, m));
   }
 
   private linkMeeting(sourceId: string, c: StoredCandidate, score: number, method: "auto" | "manual", provider: "google" | "none" = "google"): void {
