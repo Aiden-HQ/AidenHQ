@@ -10,8 +10,8 @@ const READS = 20;
 const COMMAND = /^(?:Running|Bash|bash|shell)\b/;
 const EDIT = /^(?:Editing|Edit|Write|MultiEdit|NotebookEdit|edit|write|multiedit|patch|apply_patch)\b|\bapply_patch\b|\bsed\s+-i|\bgit\s+apply\b|\bperl\s+-pi|\btee\b|<<-?\s*['"]?\w+|(?<![\d&<>=-])>{1,2}\s*(?!&|\/dev\/null)[\w./~-]+/;
 const COMMIT = /\bgit\s+(?:-C\s+\S+\s+)?(?:commit|push)\b/;
-const START = String.raw`(?:^(?:Running|Bash|bash|shell)\s+|[;&|(]\s*)(?:\w+=\S+\s+)*`; // a command's first word: after the step's verb or a shell separator
-const RUN = new RegExp(START + String.raw`(?:(?:node|bun|bunx|npx|npm|pnpm|yarn|deno|python3?|pytest|vitest|jest|tsc|make|cargo|go\s+(?:test|build|vet|run)|(?:bash|sh)\s+\S+\.sh|\.{0,2}\/[\w./-]+\.sh)(?:\s|$))`);
+const START = String.raw`(?:^(?:Running|Bash|bash|shell)\s+|[;&|(]\s*)(?:(?:\w+=\S+|timeout\s+\S+|time|sudo|env|\S*\/tmo\s+\d+)\s+)*`; // a command's first word: after the step's verb or a shell separator
+const RUN = new RegExp(START + String.raw`(?:(?:node|bun|bunx|npx|npm|pnpm|yarn|deno|python3?|pytest|vitest|jest|tsc|make|cargo|go\s+(?:test|build|vet|run)|(?:bash|sh)\s+\S+\.sh|[\w./~-]*\/[\w.-]+\.sh)(?:\s|$))`);
 const WAIT = /\bsleep\s+\d|--watch\b|\baidenhq[- ]wait\b/;
 
 export interface Step { at: string; text: string }

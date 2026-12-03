@@ -40,9 +40,14 @@ test("a bare test command and a script run reset; reading a script does not", ()
 });
 
 test("only an executed command resets; searches without a filename repeat toward a stop", () => {
-  const p = progressTracker({ start: T0 });
+  const p = progressTracker({ start: T0 - 34 * 60_000 });
   p.add(feed(["Running rg node apply-tier", "Running cat run.js", "Running echo bun test"]));
-  assert.equal(p.check(T0 + 40 * 60_000) === undefined, false);
+  assert.ok(p.check(T0 + 2 * 60_000));
+  for (const c of ["Running timeout 120 bun test", "Running cd repo && ops/check.sh"]) {
+    const w = progressTracker({ start: T0 - 34 * 60_000 });
+    w.add(feed([c]));
+    assert.equal(w.check(T0 + 34 * 60_000), undefined);
+  }
   const q = progressTracker({ start: T0 });
   q.add(feed(Array(20).fill("Running rg -n tier")));
   assert.match(q.check(T0 + 60_000) ?? "", /same read repeated/);
