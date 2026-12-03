@@ -1,5 +1,5 @@
 import { basename, extname } from "node:path";
-import { zonedToEpoch } from "../util/time.js";
+import { localParts, zonedToEpoch } from "../util/time.js";
 
 export interface FilenameHints {
   title?: string;
@@ -82,5 +82,5 @@ export function parseMeetDocTitle(title: string, tz: string): FilenameHints {
   } else {
     startMs = zonedToEpoch({ year: y, month: mo, day: d, hour: h, minute: mi, second: 0 }, tz);
   }
-  return { title: m.groups.title!.trim() || undefined, date, startMs };
+  return { title: m.groups.title!.trim() || undefined, date: localParts(startMs, tz).date, startMs };
 }
