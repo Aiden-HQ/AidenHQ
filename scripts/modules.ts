@@ -11,6 +11,7 @@ import { urlSettingProblem } from "../kernel/sdk/src/url-setting.ts";
 import { numberProblem } from "../kernel/sdk/src/number-setting.ts";
 import { isRefusal, MIN_GAP_MINUTES, maxGapMinutes, minGapOf, parseSchedule, refusalText } from "../kernel/sdk/src/schedule.ts";
 import { SELECTOR_KEYS, type Selector } from "../kernel/sdk/src/selector.ts";
+import { resolveResource } from "./compiler/authority.ts";
 import { teammateNameProblem } from "../kernel/sdk/src/teammate-name.ts";
 import { faceKitProblem, type FaceKit } from "../kernel/sdk/src/face-kit.ts";
 import { MAX_CHECK_MIN, ROUTABLE_CONNECTION } from "../services/computer/lib.ts";
@@ -64,21 +65,13 @@ const SELECTOR_LISTS = ["kind", "author", "label", "contains"] as const;
 function selectorOf(at: string, s: Obj, settings: Obj, ev?: Obj): Omit<Selector, "connection"> {
   if (!s || typeof s !== "object" || Array.isArray(s)) fail(`${at} is a selector (${SELECTOR_KEYS.join(", ")})`);
   for (const k of Object.keys(s)) if (!(SELECTOR_KEYS as readonly string[]).includes(k)) fail(`${at}: ${k} isn't a selector key (${SELECTOR_KEYS.join(", ")})`);
-  let resource: string[] | "*" = [];
   const r = s.resource;
-  if (r === "*") resource = "*";
-  else if (typeof r === "string" && r) resource = [r];
-  else if (Array.isArray(r) && r.every((x) => typeof x === "string" && x)) resource = r;
-  else if (r && typeof r === "object" && !Array.isArray(r) && typeof r.setting === "string") {
-    let vals: unknown[] = [settings[r.setting]];
-    for (const seg of String(r.path ?? "").split(".").filter(Boolean)) {
-      const [, field, many] = /^([^[\]]*)(\[\])?$/.exec(seg) ?? fail(`${at}.resource.path: ${seg} is a field or field[]`);
-      vals = vals.map((v) => (field && v && typeof v === "object" ? (v as Obj)[field] : v));
-      if (many) vals = vals.flatMap((v) => (Array.isArray(v) ? v : v == null ? [] : [v]));
-    }
-    resource = vals.flatMap((v) => (Array.isArray(v) ? v : [v])).filter((v): v is string => typeof v === "string" && !!v);
-  } else fail(`${at}.resource is "*", a name, a list of names or { setting, path }`);
-  const out: Omit<Selector, "connection"> = { resource: resource === "*" ? "*" : [...new Set(resource.map((x) => x.toLowerCase()))] };
+  if (r && typeof r === "object" && !Array.isArray(r) && typeof r.setting === "string") {
+    for (const seg of String(r.path ?? "").split(".").filter(Boolean)) if (!/^([^[\]]*)(\[\])?$/.test(seg)) fail(`${at}.resource.path: ${seg} is a field or field[]`);
+  }
+  const resource = resolveResource(r, settings);
+  if (resource === undefined) fail(`${at}.resource is "*", a name, a list of names or { setting, path }`);
+  const out: Omit<Selector, "connection"> = { resource: resource as string[] | "*" };
   const allowed = (key: string) => ev == null || (ev.filter ?? []).includes(key) || fail(`${at}.${key} isn't a filter key of its connection (${(ev.filter ?? []).join(", ")})`);
   for (const k of SELECTOR_LISTS) {
     if (s[k] === undefined) continue;
@@ -137,6 +130,24 @@ function eventRoutine(key: string, r: Obj, paperclip: Obj, settings: Obj) {
   delete r.wake;
   r.concurrency = "skip_if_active";
   r.description = `${String(r.description ?? "").trimEnd()}\n\n${EVENT_SUFFIX}`;
+}
+
+/**
+ * A recipe's event read (checked after the overrides, before eventRoutine): the connection is one of its `needs` modules' and its
+ * `uses` already lists a tool that may read it (what the install plan discloses), it runs on its schedule only (a live run shows
+ * the plan no cron), and its run's routine_events comes from this declaration, never from `uses`.
+ */
+function recipeEvent(key: string, r: Obj, paperclip: Obj, needs: string[]) {
+  const at = `routine ${key}: a recipe's event`;
+  const c = r.event?.connection;
+  const conn = typeof c === "string" ? paperclip.mcp_servers[c] : undefined;
+  if (!conn?.events || !needs.some((n: string) => n.replace(/\?$/, "") === conn.module)) fail(`${at} reads a connection of a module in its needs`);
+  if (r.wake !== undefined || r.after_connect !== undefined || r.after_setup !== undefined || !r.schedules?.length) fail(`${at} is read on its schedule: a schedule, and no wake, after_connect or after_setup`);
+  if (!conn.events.reads.some((t: string) => (r.tools[c] ?? []).includes(t))) fail(`${at} reads ${c}, so its uses lists one of ${conn.events.reads.join(", ")}`);
+  const held = paperclip.agents[r.agent].enabled_tools?.paperclip_tasks ?? [];
+  if ((r.tools.paperclip_tasks ?? []).includes("routine_events")) fail(`${at} gives its run routine_events itself: leave paperclip_tasks: read and routine_events out of uses`);
+  if (!held.includes("routine_events")) fail(`${at}: agent ${r.agent} doesn't hold paperclip_tasks.routine_events`);
+  r.tools = { ...r.tools, paperclip_tasks: [...(r.tools.paperclip_tasks ?? []), "routine_events"].sort() };
 }
 
 /**
@@ -958,6 +969,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const dataModules: Obj = {};
   const labelNames = new Set<string>();
   const routineTitles = new Set<string>();
+  const recipeNeeds = new Map<string, string[]>(); // a recipe routine's `needs`, for its event read (recipeEvent)
   const healthProbeOwners: Record<string, string> = {};
   const jobcaps: Obj = {};
   const engines: Obj = {};
@@ -1090,6 +1102,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
         for (const n of [`${w}_url`, `${w}_secret`]) { if (secretOwner[n] && secretOwner[n] !== name) fail(`routine ${key}: its webhook secret ${n} is module ${secretOwner[n]}'s`); secretOwner[n] = name; }
       }
       put(paperclip.routines, key, { ...r, tier, ...(r.webhook ? { webhook_secrets: webhookSecrets(name, key) } : {}), ...(def.kind === "recipe" ? { uses: def.uses, ...(def.web_search ? { web: true } : {}) } : {}) }, "routine");
+      if (def.kind === "recipe") recipeNeeds.set(key, def.needs);
     }
     for (const app of def.apps ?? []) {
       const { isolation: iso, ...rest } = app;
@@ -1311,9 +1324,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // A recipe's routine: its run's tools, from what its agent holds after every grant (overrides included).
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) {
     if (r.uses == null) { if (r.web != null) fail(`routine ${key}: web comes from its recipe's web_search:, never the routine`); continue; }
-    // A crew agent only (Engineer/session powers go by profile, beyond any tool list), on a schedule (an event routine's batch reads need tools the recipe would have to declare).
+    // A crew agent only (Engineer/session powers go by profile, beyond any tool list).
     if ((paperclip.agents[r.agent].profile ?? "crew") !== "crew") fail(`routine ${key}: a recipe runs as a crew agent (${r.agent} is ${paperclip.agents[r.agent].profile})`);
-    if (r.event != null) fail(`routine ${key}: a recipe runs on a schedule, not on events`);
     r.tools = recipeTools(key, r.uses, r.agent, paperclip.agents[r.agent].enabled_tools ?? {}, paperclip.mcp_servers);
     delete r.uses;
   }
@@ -1374,7 +1386,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     // `after_setup: true`: one run once the owner finishes onboarding (the board's Get started), besides any schedule.
     if (r.after_setup !== undefined && (r.after_setup !== true || r.trial !== undefined)) fail(`routine ${key}: after_setup is true, on a routine that is not a trial`);
     if (r.schedules !== undefined) r.schedules = expandSchedules(key, r.schedules, r.tier !== "official" || scheduleOverrides.has(key), settings.timezone, warnings);
-    if (r.event != null) eventRoutine(key, r, paperclip, settings); // else Paperclip runs it in UTC
+    if (r.event != null) { if (r.tools != null) recipeEvent(key, r, paperclip, recipeNeeds.get(key) ?? []); eventRoutine(key, r, paperclip, settings); } // else Paperclip runs it in UTC
     // Status at creation; Paperclip then owns pause/resume. Third-party routines start paused until the Library install resumes them; official ones start paused only if they declare `status: paused`.
     r.status = THIRD_PARTY.includes(r.tier) || (r.tier === "official" && r.status === "paused") ? "paused" : "active";
   }

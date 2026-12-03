@@ -48,6 +48,23 @@ const jobcapWidening = (caps: Dict, cap: string): { secret: boolean; what: strin
 };
 
 export const id = (v: unknown) => String(v).replace(/[^\w.:@/~-]/g, "_").slice(0, 80) || "_";
+/** A selector's `resource` resolved against settings (`{ setting, path }`), as compile stores it: `"*"`, a list of lower-cased names, or (an unresolvable setting) an empty list. The compiler's one resolution, so the authority diff compares what a run will actually read. */
+export function resolveResource(r: unknown, s: Dict): string[] | "*" | undefined {
+  if (r === "*") return "*";
+  if (typeof r === "string" && r) return [r.toLowerCase()];
+  if (Array.isArray(r) && r.every((x) => typeof x === "string" && x)) return [...new Set(r.map((x) => String(x).toLowerCase()))];
+  if (r && typeof r === "object" && !Array.isArray(r) && typeof (r as Dict).setting === "string") {
+    let vals: unknown[] = [s[(r as Dict).setting as string]];
+    for (const seg of String((r as Dict).path ?? "").split(".").filter(Boolean)) {
+      const [, field, many] = /^([^[\]]*)(\[\])?$/.exec(seg) ?? [""];
+      vals = vals.map((v) => (field && v && typeof v === "object" ? (v as Dict)[field] : v));
+      if (many) vals = vals.flatMap((v) => (Array.isArray(v) ? v : v == null ? [] : [v]));
+    }
+    return [...new Set(vals.flatMap((v) => (Array.isArray(v) ? v : [v])).filter((v): v is string => typeof v === "string" && !!v).map((v) => v.toLowerCase()))];
+  }
+  return undefined;
+}
+
 const added = (b: unknown, h: unknown) => list(h).map((x) => (isMap(x) ? x.name ?? x.id : x)).filter((x) => !list(b).map((y) => (isMap(y) ? y.name ?? y.id : y)).includes(x));
 
 /** Top-level keys that never hand out authority by themselves (their contents are checked where they can). */
@@ -271,6 +288,26 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
   // A recipe's `uses` (kind: recipe): the tools its run may call, as the agent it runs as holds them. Reaching a new tool is the owner's.
   const [bu, hu] = [map(b.uses), map(head.uses)];
   for (const c of keys(hu)) if (widerGrant(getOwn(bu, c), hu[c])) owner(`its run uses ${id(c)}: ${Array.isArray(hu[c]) ? list(hu[c]).map(id).join(", ") : id(hu[c])}`);
+  // A recipe's event read (a routine's `event:`): outside text its run reads from the log: a changed selector on an installed recipe is the owner's, a first install shows it as a plain line (its read tools are `uses`, owner's above).
+  // Each side resolves against its own setting defaults (`resolveResource`); a settings-driven resource only the instance can
+  // resolve keeps its declaration, so switching to another setting is a change even without a default.
+  const resolved = (r: unknown, def: Dict): Dict | undefined => {
+    const ev = map(r).event;
+    if (!isMap(ev) || ev.connection == null) return undefined;
+    const own: Dict = Object.fromEntries(Object.entries(map(def.settings)).flatMap(([k, d]) => (isMap(d) && "default" in d ? [[k, d.default]] : [])));
+    const res = resolveResource(ev.resource, own);
+    // A settings-driven resource keeps its `{ setting, path }` beside the resolved values: a switch to another setting (even
+    // one with the same default, or the instance's own value) is a change, and the card names the values it resolves to.
+    const res2 = res === "*" ? {} : { resolved: res };
+    return { ...ev, resource: isMap(ev.resource) ? { setting: ev.resource.setting, path: ev.resource.path ?? null, ...res2 } : res };
+  };
+  if (head.kind === "recipe") for (const [k, r] of Object.entries(map(head.routines))) {
+    const ev = resolved(r, head);
+    if (ev && !eq(ev, resolved(getOwn(map(b.routines), k), b))) {
+      const where = isMap(ev.resource) ? ` of the resources ${id(ev.resource.setting)} names${list(ev.resource.resolved).length ? ` (${list(ev.resource.resolved).map(id).join(", ")})` : ""}` : !list(ev.resource).length || ev.resource === "*" ? "" : ` of ${list(ev.resource).map(id).join(", ")}`;
+      (base ? owner : review)(`its run reads new ${id(ev.connection)} ${list(ev.kind).map(id).join(" or ") || "event"} events${where}${ev.history === true ? ", a first install starting from the oldest the log kept," : ""} since its last run${Object.keys(ev).some((x) => !["connection", "resource", "kind", "history"].includes(x)) ? ", filtered" : ""}`);
+    }
+  }
   // A recipe's run searching the web (web_search: true): what it searches can leave the instance, so turning it on is the owner's.
   if (head.web_search === true && b.web_search !== true) owner("its run searches the web");
 
