@@ -23,8 +23,8 @@ const legacyName = "/(^|_)(legacy|compat|fallback|until)|(Legacy|Compat|Fallback
 const rules = {
   "no-disabled-tests": suiteRule((node, report) => {
     const name = node.callee.property?.name
-    // `test.skip(condition, reason)` inside a body (Playwright) decides at run time and passes; a title as the first argument disables the test.
-    if (isSuiteCall(node) && /^(skip|todo|failing)$/.test(name) && ["Literal", "TemplateLiteral"].includes(node.arguments[0]?.type)) report("Run the test or delete it: a skipped or todo test proves nothing.")
+    // `test.skip(condition, reason)` inside a body (Playwright) decides at run time and passes; a title, a literal or no argument disables the test.
+    if (isSuiteCall(node) && /^(skip|todo|failing)$/.test(name) && (node.arguments.length === 0 || ["Literal", "TemplateLiteral"].includes(node.arguments[0].type))) report("Run the test or delete it: a skipped or todo test proves nothing.")
     if (isSuiteCall(node) && name === "only") report("Remove `only`: it hides every other test in the file.")
     if (/^(xit|xtest|xdescribe)$/.test(node.callee.name)) report("Run the test or delete it: a skipped test proves nothing.")
     if (isSuiteCall(node)) for (const p of optionKeys(node, new Set(["skip", "only", "todo"]))) if (p.value.type === "Literal" && p.value.value !== false) report("Run the test or delete it: a skipped, todo or focused test proves nothing.", p)

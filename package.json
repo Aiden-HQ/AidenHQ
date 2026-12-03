@@ -3,10 +3,10 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "lint": "oxlint --disable-nested-config -c .oxlintrc.json kernel modules scripts services lint ops deploy && oxlint -c services/board/.oxlintrc.json services/board/web/src --deny-warnings && oxlint -c modules/apps-platform/starter/.oxlintrc.json modules/apps-platform/starter/src --deny-warnings",
+    "lint": "oxlint --disable-nested-config -c .oxlintrc.json kernel modules scripts services lint ops deploy .github && oxlint -c services/board/.oxlintrc.json services/board/web/src --deny-warnings && oxlint -c modules/apps-platform/starter/.oxlintrc.json modules/apps-platform/starter/src --deny-warnings",
     "typecheck": "node scripts/typecheck-all.ts",
     "aidenhq:fast-check": "sh scripts/fast-check.sh",
-    "lint:advisory": "node scripts/lint-advisory.ts && jscpd kernel modules scripts services --min-lines 20 --min-tokens 150 --reporters console --silent --ignore '**/node_modules/**,**/test/**,**/*.test.ts,**/*.test.tsx,**/vendor/**,**/dist/**'"
+    "lint:advisory": "node scripts/lint-advisory.ts && jscpd kernel modules scripts services --min-lines 20 --min-tokens 150 --reporters console --ignore '**/node_modules/**,**/test/**,**/*.test.ts,**/*.test.tsx,**/vendor/**,**/dist/**'"
   },
   "devDependencies": {
     "jscpd": "5.4.3",
