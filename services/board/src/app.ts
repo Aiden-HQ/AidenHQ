@@ -1906,9 +1906,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const issue = r && (await pc.issueSummary(issueId).catch(() => undefined));
         if (!r || !issue) return null;
         const v = recurringView(rec, r, timeFormat());
-        const trigger = r.triggers?.find((t) => t.kind === "schedule" && t.label === "repeats");
+        // A repeat's zone is the one the owner named (several triggers are labelled repeats#1, repeats#2, so no label is assumed);
+        // without one, its enabled schedule triggers' zone, which is the instance's.
+        const trigger = r.triggers?.find((t) => t.kind === "schedule" && t.enabled && t.timezone);
         // A repeat's run is a task the routine files; the kernel ties no outcome to it, so only that it ran.
-        return { id: r.id, kind: "repeat", title: issue.title, ref: issue.identifier, routine: r.id, words: v.summary, timezone: trigger?.timezone ?? null, nextRunAt: nextRunOf(r) ?? null, paused: v.paused, last: r.lastTriggeredAt ? { at: r.lastTriggeredAt, ok: null, summary: "Ran" } : null };
+        return { id: r.id, kind: "repeat", title: issue.title, ref: issue.identifier, routine: r.id, words: v.summary, timezone: rec.zone ?? trigger?.timezone ?? null, nextRunAt: nextRunOf(r) ?? null, paused: v.paused, last: r.lastTriggeredAt ? { at: r.lastTriggeredAt, ok: null, summary: "Ran" } : null };
       }),
     );
     return [...recipes, ...repeats].filter((x): x is ScheduledRow => x !== null).sort((a, b) => Number(a.paused) - Number(b.paused) || (a.nextRunAt ?? "9").localeCompare(b.nextRunAt ?? "9"));

@@ -1280,11 +1280,13 @@ function Repeats({ issue, board, done, toast }: AutoProps) {
       setBusy(false);
     }
   }
+  // A repeat the owner gave a zone keeps it (the drawer is where they see and edit that zone), not the board's.
+  const zone = r?.zone ?? board.timezone;
   const save = () => {
-    // The board validates structure only: this parser turns the owner's words into the spec, in the board's zone.
-    const spec = specFromWords(schedule, board.timezone, DEFAULT_TIME);
+    // The board validates structure only: this parser turns the owner's words into the spec, in the repeat's zone.
+    const spec = specFromWords(schedule, zone, DEFAULT_TIME);
     if (!spec) return toast("That schedule can't be read: see the preview under the field.");
-    return act({ action: "set", schedule: spec, repos: repos.split(/[\s,]+/).filter(Boolean) }, (v) => `${v?.summary}. Next: ${v?.nextRunAt ? runTime(v.nextRunAt, board.timezone) : "—"}`);
+    return act({ action: "set", schedule: spec, repos: repos.split(/[\s,]+/).filter(Boolean) }, (v) => `${v?.summary}. Next: ${v?.nextRunAt ? runTime(v.nextRunAt, zone) : "—"}`);
   };
 
   if (!r && !editing)
@@ -1302,7 +1304,7 @@ function Repeats({ issue, board, done, toast }: AutoProps) {
             <b>{r.summary}</b>
             {r.paused && <span className="muted"> · paused</span>}
           </div>
-          {!r.paused && r.nextRunAt && <div className="muted small">Next: {runTime(r.nextRunAt, board.timezone)}</div>}
+          {!r.paused && r.nextRunAt && <div className="muted small">Next: {runTime(r.nextRunAt, r.zone ?? board.timezone)}</div>}
           {r.repos.length > 0 && <div className="muted small">GitHub: {r.repos.join(", ")}</div>}
         </div>
         <div className="auto-row">
@@ -1324,7 +1326,7 @@ function Repeats({ issue, board, done, toast }: AutoProps) {
 
   return (
     <div className="auto-block">
-      <ScheduleField value={schedule} onChange={setSchedule} zone={board.timezone} defaultTime={DEFAULT_TIME} />
+      <ScheduleField value={schedule} onChange={setSchedule} zone={zone} defaultTime={DEFAULT_TIME} />
       <input placeholder="GitHub repos (owner/name, comma-separated)" value={repos} onChange={(e) => setRepos(e.target.value)} aria-label="GitHub repositories" />
       <div className="auto-row">
         <button className="btn primary" disabled={busy || !schedule.trim()} onClick={() => void save()}>

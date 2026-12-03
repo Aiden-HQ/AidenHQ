@@ -239,6 +239,8 @@ export interface RecurringView {
   schedule: string;
   repos: string[];
   paused: boolean;
+  /** The zone the owner named for this task's triggers; null: the board's zone. */
+  zone: string | null;
   nextRunAt: string | null;
 }
 

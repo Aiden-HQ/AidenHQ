@@ -7,6 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/sdk/fence";
+import { isRefusal, refusalText, scheduleSpec } from "@aidenhq/sdk/schedule";
 import type { KernelAuth } from "./kernel-auth.js";
 import { ChangeSchema } from "./settings-change.js";
 import type { SetupFlowPoint } from "./setup-flows.js";
@@ -318,13 +319,19 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "create_task",
-      "A new task. For the owner by default (in a bucket, optionally on a date); with `agent`, that agent is brought onto it with your instructions. `date` schedules it; `recurring` repeats it (the board's recurring body: {action:'set', schedule:'every Monday at 7:00'}; the schedule is plain English or a cron line, no more often than every 15 minutes).",
+      "A new task. For the owner by default (in a bucket, optionally on a date); with `agent`, that agent is brought onto it with your instructions. `date` schedules it; `recurring` repeats it (the board's recurring body: {action:'set', schedule:{...}}), where the schedule is a structured object the board validates, e.g. {every:'2 hours', between:['09:00','17:00'], days:['weekdays'], timezone:'Asia/Dubai'} (09, 11, 13 and 15 local, Mon–Fri) or {at:'08:00', days:['weekdays'], timezone:'Asia/Dubai'} (weekdays at 8am); no more often than every 15 minutes. For a task the owner asked for in chat, use recurring.owner_words with the message id instead.",
       { title: z.string().trim().min(1).max(300), description: z.string().max(60_000).default(""), bucket: z.enum(BUCKETS).default("triage"), agent: z.string().max(64).optional().describe("Agent key to work on it"), instructions: z.string().max(30_000).optional().describe("What the agent should do; defaults to the description"), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), recurring: z.record(z.string(), z.unknown().optional()).optional() },
       { identifier: z.string(), id: z.string() },
       "write",
       async (a) => {
         // Resolved before the task exists: an unknown key must not leave a task behind for the retry to duplicate.
         const agentId = a.agent ? (await agentRef(a.agent)).id : undefined;
+        // A recurring schedule is checked before the task is made: a bad one must not leave a task behind for the retry to duplicate.
+        const spec = (a.recurring as { action?: unknown; schedule?: unknown } | undefined)?.schedule;
+        if (a.recurring && (a.recurring as { action?: unknown }).action === "set") {
+          const p = scheduleSpec((spec ?? {}) as Parameters<typeof scheduleSpec>[0]);
+          if (isRefusal(p)) throw Object.assign(new Error(refusalText(p)), { errors: p.examples });
+        }
         const t = await call("POST", "/api/issues", { title: a.title, description: a.description, bucket: a.bucket });
         try {
           if (a.agent) await call("POST", `/api/issues/${t.id}/agents`, { agent: agentId, instructions: a.instructions ?? (a.description || a.title) });
@@ -340,7 +347,7 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "update_task",
-      "Change one task: `comment` (text), `status` (todo, in_progress, done, cancelled), `move` (bucket, position), `stop` (ends its running job), `hand_over` (from a sub-task identifier, to an agent key), `schedule` (date, bucket; or clear), `settle`, `merge` (into another task), `recurring` (the board's recurring body).",
+      "Change one task: `comment` (text), `status` (todo, in_progress, done, cancelled), `move` (bucket, position), `stop` (ends its running job), `hand_over` (from a sub-task identifier, to an agent key), `schedule` (date, bucket; or clear), `settle`, `merge` (into another task), `recurring` (the board's recurring body). A recurring `set` takes a structured schedule, not plain English: {action:'set', schedule:{every:'2 hours', between:['09:00','17:00'], days:['weekdays'], timezone:'Asia/Dubai'}} or {action:'set', schedule:{at:'08:00', days:['weekdays'], timezone:'Asia/Dubai'}}.",
       {
         id: ID,
         action: z.enum(["comment", "status", "move", "stop", "hand_over", "schedule", "settle", "merge", "recurring"]),

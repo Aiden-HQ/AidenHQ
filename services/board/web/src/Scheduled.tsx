@@ -10,6 +10,7 @@ import { clockOpts } from "./util";
 import type { ScheduledRow } from "./types";
 import { EmptyState, PageHeader, Tag } from "./ui";
 import { usePoll } from "./settings-ui";
+import { DEFAULT_TIME } from "@aidenhq/sdk/schedule";
 import { ScheduleField, specFromWords } from "./ScheduleField";
 import { titleOf } from "./Library";
 import "./settings.css";
@@ -82,7 +83,8 @@ function Row({ r, reload, onSignIn }: { r: ScheduledRow; reload: () => Promise<v
       const schedule = text.trim();
       if (r.kind === "repeat") {
         // The board validates structure only: the parser here turns the owner's words into the spec, in their zone.
-        const spec = specFromWords(schedule, r.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
+        // A day-only schedule ("every Monday") runs at the same default time the server applies on save.
+        const spec = specFromWords(schedule, r.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, DEFAULT_TIME);
         if (!spec) throw new Error("That schedule can't be read: see the preview under the field.");
         await recurring({ action: "set", schedule: spec });
       } else {

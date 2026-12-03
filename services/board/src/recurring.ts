@@ -100,6 +100,8 @@ export interface RecurringView {
   schedule: string;
   repos: string[];
   paused: boolean;
+  /** The zone the owner named for this task's triggers; null: the instance's zone. */
+  zone: string | null;
   /** The earliest enabled trigger's next run; none when paused. */
   nextRunAt: string | null;
 }
@@ -110,7 +112,7 @@ const nextOf = (routine: Routine | undefined) =>
 
 export function recurringView(r: Recurring, routine: Routine | undefined, fmt: TimeFormat): RecurringView {
   const paused = routine?.status === "paused";
-  return { summary: wordsOf(r.schedule, fmt), schedule: r.schedule, repos: r.repos, paused, nextRunAt: paused || routine?.status !== "active" ? null : nextOf(routine) };
+  return { summary: wordsOf(r.schedule, fmt), schedule: r.schedule, repos: r.repos, paused, zone: r.zone ?? null, nextRunAt: paused || routine?.status !== "active" ? null : nextOf(routine) };
 }
 
 // ------------------------------------------------------------------ changes
