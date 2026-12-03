@@ -39,6 +39,11 @@ esac
 
 # A mirror's transient error (a 503) retries instead of failing the install; one setting, written before the first apt call.
 echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-aidenhq-retries
+# needrestart (Ubuntu) restarts services after a library upgrade. The vault's gocryptfs links OpenSSL, and Docker Requires the
+# vault (ops/vault/docker-requires-vault.conf), so an OpenSSL update would restart Docker and end every running agent job.
+# Docker itself is already on needrestart's own skip list. Written before the first apt call.
+install -d -m 0755 /etc/needrestart/conf.d
+echo '$nrconf{override_rc}{qr(^aidenhq-vault)} = 0;' > /etc/needrestart/conf.d/50-aidenhq.conf
 # A fresh cloud VM's first boot runs cloud-init's own apt for a few minutes: wait for its lock instead of failing.
 apt-get() { command apt-get -o DPkg::Lock::Timeout=600 "$@"; }
 apt-get update
