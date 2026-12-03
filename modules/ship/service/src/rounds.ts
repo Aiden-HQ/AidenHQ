@@ -458,6 +458,7 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
         if (merge === "off") return "nothing";
         const dismissing = await dismissStale();
         if (dismissing) return dismissing;
+        let stale = 0;
         if (a!.merge?.head === pr.head) {
           const r = await d.kernel.call("GET", `/v1/writes/${a!.merge.record}`);
           if (OPEN.includes(String(r.state))) { if (r.state === "owner") ownerWait = true; return "nothing"; }
@@ -469,7 +470,8 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
           // the PR holds (its owner told, the outcome on the record), never filed again at this head; a new head resumes it.
           // A merge that ended on a red review is filed again once the review at this head is green (`aiden review` needs no push).
           // A stale record (what it acts on changed after its approval) ran nothing and decided nothing: filed again at this head, a few times.
-          const staleAgain = r.state === "stale" && a!.merge.attempt < 3;
+          if (r.state === "stale") stale = (a!.merge.stale ?? 0) + 1; else stale = a!.merge.stale ?? 0;
+          const staleAgain = r.state === "stale" && stale < 3;
           if (!staleAgain && !/adoption ended or moved on|^ship-generation|ship-tier-pending|code review: /.test(text)) return hold(`ship's merge at \`${pr.head.slice(0, 12)}\` ended ${String(r.state)}; its outcome is on record ${a!.merge.record}`, HOLD.failed);
         }
         const attempt = a!.merge?.head === pr.head ? a!.merge.attempt + 1 : 1;
@@ -483,7 +485,7 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
           if (status !== undefined && status < 500) return hold(`ship's merge couldn't be filed: ${String((e as Error).message).slice(0, 200)}`, HOLD.failed);
           throw e;
         }
-        a = { ...a!, merge: { head: pr.head, attempt, record: String(r.id) }, did: [...(a!.did ?? []), `asked to merge at \`${pr.head.slice(0, 12)}\` (attempt ${attempt})`] };
+        a = { ...a!, merge: { head: pr.head, attempt, record: String(r.id), ...(stale ? { stale } : {}) }, did: [...(a!.did ?? []), `asked to merge at \`${pr.head.slice(0, 12)}\` (attempt ${attempt})`] };
         return "acted";
       }
       case "enqueue": {

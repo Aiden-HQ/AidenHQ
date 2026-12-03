@@ -34,7 +34,7 @@ export type Kept = Adoption & {
   /** The head and facts of a report that failed to post or edit: the next pass at that head posts it again (the code host finds a comment a lost answer made). */
   reportStale?: { head: string; facts: import("./report.ts").Facts };
   counters?: { head: string; wakes: number; rounds: number; ci: number; review: number; red: Record<string, string[]>; lastRound?: string; /** The fixes already asked for at this head (a `wait` between two of them never repeats one). */ acted?: string[]; /** The head GitHub was asked to update (red while behind a green base): once per head. */ updated?: string; /** The head the `policy` job was asked to re-run (its steps unreadable): once per head. */ policyRerun?: string; /** The members' comments (member-comments.ts item ids) the fixer was woken for at this head: the same ones don't wake it again there, and they still block until answered; a new head asks for any left. */ membersAsked?: string[] };
-  merge?: { head: string; attempt: number; record: string };
+  merge?: { head: string; attempt: number; record: string; /** Stale closes seen at this head: bounds the refiling. */ stale?: number };
   asked?: boolean;
   /** A quiet task that holds the adoption's records (a merge, a repair, a fork's review summary) while no Engineer task exists:
    * the kernel files a reviewed write only on a task. It wakes nobody. */
