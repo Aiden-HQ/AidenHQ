@@ -146,4 +146,18 @@ ALTER TABLE meetings ADD COLUMN extraction_at TEXT;
 ALTER TABLE meeting_targets ADD COLUMN entry_text TEXT;
 `,
   },
+  {
+    // An unpublished Drive revision carried forward to its previous revision's meeting may be a later occurrence of a
+    // recurring meeting that reuses one document: it goes back to pending, so the next scan matches it again.
+    version: 5,
+    sql: `
+CREATE TEMP TABLE recheck AS
+  SELECT s.id FROM sources s JOIN meeting_sources ms ON ms.source_id = s.id
+  WHERE s.source_type = 'google_drive' AND ms.link_method = 'carried_forward' AND s.status NOT IN ('processed', 'superseded', 'ignored');
+DELETE FROM meeting_sources WHERE source_id IN (SELECT id FROM recheck);
+DELETE FROM match_decisions WHERE source_id IN (SELECT id FROM recheck);
+UPDATE sources SET status = 'pending', status_detail = NULL, attempts = 0 WHERE id IN (SELECT id FROM recheck);
+DROP TABLE recheck;
+`,
+  },
 ];

@@ -95,6 +95,12 @@ interface PublishResult {
 }
 
 const UNSCHEDULED_PREFIX = "unscheduled:";
+/**
+ * Meetings starting this far apart are different occurrences, even when one Drive document holds both (a recurring
+ * meeting's running notes); closer, they are the same meeting under a shifted calendar event id.
+ */
+const SAME_OCCURRENCE_MS = 12 * 60 * MINUTE;
+const sameOccurrence = (a: string, b: string): boolean => Math.abs(Date.parse(a) - Date.parse(b)) < SAME_OCCURRENCE_MS;
 /** Appended to a note whose meeting was corrected away; such a note must never be adopted by a later meeting. */
 const RETIRED_NOTE_MARKER = "no longer reflects a published meeting";
 
@@ -219,7 +225,9 @@ export class MeetingService {
       title_hint: md.title_hint,
       time_hint: this.timeHint(md),
       calendar_window: this.candidateWindow(md),
-      match: decision ? { status: decision.status, score: decision.score, event_id: decision.chosen_event_id } : undefined,
+      match: decision
+        ? { status: decision.status, score: decision.score, event_id: decision.chosen_event_id, start: decision.chosen_event_id ? this.meetingByEvent(decision.chosen_event_id)?.start_at : undefined }
+        : undefined,
       unscheduled: decision?.chosen_event_id?.startsWith(UNSCHEDULED_PREFIX) || undefined,
       user_note: md.user_note,
       drive_file_id: md.drive?.file_id,
@@ -412,10 +420,6 @@ export class MeetingService {
       return { source_id: s.id, status: existing.status, decided_by: existing.decided_by, event_id: existing.chosen_event_id, explanation: existing.explanation };
     }
 
-    // A new revision of an already-matched file keeps its association.
-    const carried = this.carryForward(s);
-    if (carried) return carried;
-
     if (input.calendar_status === "unavailable") {
       this.sources.setStatus(s.id, "pending", "calendar unavailable; retry later");
       return { source_id: s.id, status: "pending", note: "Calendar unavailable: not guessing. The source stays pending." };
@@ -442,14 +446,19 @@ export class MeetingService {
     const eventsById = new Map(input.events.map((e) => [e.id, e]));
     const stored: StoredCandidate[] = candidates.slice(0, 8).map((c) => ({ ...c, event: eventsById.get(c.event_id)! }));
 
+    // A new revision of an already-matched file keeps its association, unless it clearly matches another occurrence:
+    // a recurring meeting often reuses one Drive document, adding each week's notes to it.
+    const prior = this.priorMatch(s);
+    if (prior && !(decision.status === "matched" && !sameOccurrence(decision.chosen!.start, prior.meeting.start_at))) return this.carryForward(s, prior);
+
     const runId = this.startRun("meeting_match", [s.id]);
     let reviewTask: TaskOutcome | undefined;
     let recorded = decision;
     tx(this.db, () => {
       const chosen = decision.status === "matched" ? stored.find((c) => c.event_id === decision.chosen!.event_id)! : undefined;
-      // A Drive document is one meeting even when the calendar event id shifts: if another revision of the
-      // same file is already linked to a meeting, this revision belongs there, not to a new meeting row.
-      const documentMeeting = chosen && s.source_type === "google_drive" ? this.meetingForDriveDocument(s) : undefined;
+      // A Drive document is one meeting per occurrence even when the calendar event id shifts: if another revision
+      // of the same file is already linked to a meeting at this time, this revision belongs there, not to a new row.
+      const documentMeeting = chosen && s.source_type === "google_drive" ? this.meetingForDriveDocument(s, chosen.start) : undefined;
       if (chosen && documentMeeting && documentMeeting.calendar_event_id !== chosen.event.id) {
         // A duplicate row left for the shifted event id (before this dedupe existed) becomes part of the
         // document's meeting: its sources and targets move over, so one note still carries every source.
@@ -544,12 +553,16 @@ export class MeetingService {
     };
   }
 
-  private carryForward(s: SourceRow): Record<string, unknown> | undefined {
+  /** The previous revision's match and its meeting, when it was matched. */
+  private priorMatch(s: SourceRow): { prev: DecisionRow; meeting: MeetingRow } | undefined {
     if (!s.previous_source_id) return undefined;
     const prev = this.decision(s.previous_source_id);
     if (!prev || prev.status !== "matched" || !prev.chosen_event_id) return undefined;
     const meeting = this.meetingByEvent(prev.chosen_event_id);
-    if (!meeting) return undefined;
+    return meeting ? { prev, meeting } : undefined;
+  }
+
+  private carryForward(s: SourceRow, { prev, meeting }: { prev: DecisionRow; meeting: MeetingRow }): Record<string, unknown> {
     tx(this.db, () => {
       this.db
         .prepare(
@@ -1382,7 +1395,7 @@ export class MeetingService {
   /** Folds a duplicate meeting for a shifted event id into the meeting the Drive document belongs to. */
   private consolidateDriveDocument(s: SourceRow, meeting: MeetingRow): MeetingRow {
     if (s.source_type !== "google_drive") return meeting;
-    const other = this.meetingForDriveDocument(s, meeting.id);
+    const other = this.meetingForDriveDocument(s, meeting.start_at, meeting.id);
     if (!other) return meeting;
     return this.ownerOfDriveDocument(s, meeting, other);
   }
@@ -1632,15 +1645,16 @@ export class MeetingService {
     return this.db.prepare("SELECT * FROM meetings WHERE canonical_note_path = ? AND id != ? LIMIT 1").get(path, exceptMeetingId) as MeetingRow | undefined;
   }
 
-  /** The meeting a Drive document is already linked to (its most recent link), if any. */
-  private meetingForDriveDocument(s: SourceRow, exceptMeetingId?: string): MeetingRow | undefined {
-    return this.db
+  /** The first meeting a Drive document is already linked to for the occurrence starting at `start`, if any. */
+  private meetingForDriveDocument(s: SourceRow, start: string, exceptMeetingId?: string): MeetingRow | undefined {
+    const rows = this.db
       .prepare(
-        `SELECT m.* FROM meetings m JOIN meeting_sources ms ON ms.meeting_id = m.id JOIN sources src ON src.id = ms.source_id
+        `SELECT DISTINCT m.* FROM meetings m JOIN meeting_sources ms ON ms.meeting_id = m.id JOIN sources src ON src.id = ms.source_id
          WHERE src.source_type = 'google_drive' AND src.external_id = ? AND m.id != ?
-         ORDER BY m.created_at ASC LIMIT 1`,
+         ORDER BY m.created_at ASC`,
       )
-      .get(s.external_id, exceptMeetingId ?? "") as MeetingRow | undefined;
+      .all(s.external_id, exceptMeetingId ?? "") as unknown as MeetingRow[];
+    return rows.find((m) => sameOccurrence(m.start_at, start));
   }
 
   private linkMeeting(sourceId: string, c: StoredCandidate, score: number, method: "auto" | "manual", provider: "google" | "none" = "google"): void {

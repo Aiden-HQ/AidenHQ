@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
+import { MIGRATIONS } from "../src/db/migrations.js";
 import { renderMeetingLogEntry } from "../src/render/notes.js";
 import { sha256 } from "../src/util/ids.js";
 import { event, EXTRACTION, makeEnv, people } from "./helpers.js";
@@ -316,5 +317,57 @@ describe("one Drive document, one meeting", () => {
     };
     expect(next.canonical_note).toEqual({ path, state: "updated" });
     expect(readFileSync(join(env.vault, path), "utf8")).toContain("A newer summary of the meeting.");
+  });
+
+  it("gives each occurrence of a recurring meeting its own meeting and note when it reuses one document", async () => {
+    const env = makeEnv({ routing: ROUTING });
+    const weekly = (id: string, day: string) =>
+      event({ id, series_id: "series", title: "Product Weekly", start: `${day}T14:00:00+01:00`, end: `${day}T15:00:00+01:00`, attendees: people("Alice", "Bob"), attachments: [{ file_id: "running_doc" }] });
+    const doc = { file_id: "running_doc", title: "Notes - Product Weekly" };
+    const hints = { title_guesses: [], people: [] };
+
+    env.now.ms = Date.parse("2026-11-24T16:00:00+01:00");
+    const v1 = env.app.meetings.registerDriveDocument({ ...doc, modified_time: "2026-11-24T14:55:00+01:00", version: "1", content: "Nov 24 notes" }) as { source_id: string };
+    await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [weekly("evt_1124", "2026-11-24")], hints });
+    await env.app.meetings.publish(v1.source_id, EXTRACTION);
+    const first = "Meetings/2026/11/2026-11-24 1400 - Product Weekly.md";
+    const firstNote = readFileSync(join(env.vault, first), "utf8");
+
+    // A small edit the next day matches nothing new and stays with the first occurrence.
+    env.now.ms = Date.parse("2026-11-25T11:00:00+01:00");
+    const edit = env.app.meetings.registerDriveDocument({ ...doc, modified_time: "2026-11-25T10:00:00+01:00", version: "2", content: "Nov 24 notes, typo fixed" }) as { source_id: string };
+    const e = (await env.app.meetings.match({ source_id: edit.source_id, calendar_status: "ok", events: [], hints })) as { event_id?: string };
+    expect(e.event_id).toBe("evt_1124");
+
+    // The next week's notes go into the same file: that revision is the next occurrence, not the first one.
+    env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
+    const v2 = env.app.meetings.registerDriveDocument({ ...doc, modified_time: "2026-12-01T14:55:00+01:00", version: "3", content: "Dec 1 notes\nNov 24 notes" }) as { source_id: string };
+    const m2 = (await env.app.meetings.match({ source_id: v2.source_id, calendar_status: "ok", events: [weekly("evt_1201", "2026-12-01")], hints })) as { status: string; event_id?: string };
+    expect(m2).toMatchObject({ status: "matched", event_id: "evt_1201" });
+    const p2 = (await env.app.meetings.publish(v2.source_id, { ...EXTRACTION, summary: "The December meeting." })) as { canonical_note: { path: string; state: string } };
+    expect(p2.canonical_note).toEqual({ path: "Meetings/2026/12/2026-12-01 1400 - Product Weekly.md", state: "created" });
+
+    expect((env.app.db.prepare("SELECT COUNT(*) n FROM meetings").get() as { n: number }).n).toBe(2);
+    expect(readFileSync(join(env.vault, first), "utf8")).toBe(firstNote);
+  });
+
+  it("sends an unpublished revision carried forward before the occurrence check back to matching", async () => {
+    const env = makeEnv({ routing: ROUTING });
+    env.now.ms = Date.parse("2026-11-24T16:00:00+01:00");
+    const doc = { file_id: "running_doc", title: "Notes - Product Weekly" };
+    const v1 = env.app.meetings.registerDriveDocument({ ...doc, modified_time: "2026-11-24T14:55:00+01:00", version: "1", content: "Nov 24 notes" }) as { source_id: string };
+    await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [event({ id: "evt_1124", title: "Product Weekly", start: "2026-11-24T14:00:00+01:00", end: "2026-11-24T15:00:00+01:00", attachments: [{ file_id: "running_doc" }] })], hints: { title_guesses: [], people: [] } });
+    await env.app.meetings.publish(v1.source_id, EXTRACTION);
+    const v2 = env.app.meetings.registerDriveDocument({ ...doc, modified_time: "2026-12-01T14:55:00+01:00", version: "2", content: "Dec 1 notes" }) as { source_id: string };
+    // The state the old carry-forward left: matched to the earlier occurrence, then marked failed.
+    const meeting = env.app.db.prepare("SELECT id FROM meetings").get() as { id: string };
+    env.app.db.prepare("INSERT INTO meeting_sources (meeting_id, source_id, linked_at, link_method) VALUES (?, ?, 'x', 'carried_forward')").run(meeting.id, v2.source_id);
+    env.app.db.prepare("INSERT INTO match_decisions (source_id, status, chosen_event_id, components_json, explanation, candidates_json, decided_by, decided_at) VALUES (?, 'matched', 'evt_1124', '{}', 'Carried forward', '[]', 'matcher', 'x')").run(v2.source_id);
+    env.app.db.prepare("UPDATE sources SET status = 'failed', attempts = 1 WHERE id = ?").run(v2.source_id);
+
+    env.app.db.exec(MIGRATIONS.find((m) => m.version === 5)!.sql);
+    expect(env.app.db.prepare("SELECT status, attempts FROM sources WHERE id = ?").get(v2.source_id)).toEqual({ status: "pending", attempts: 0 });
+    expect(env.app.db.prepare("SELECT COUNT(*) n FROM match_decisions WHERE source_id = ?").get(v2.source_id)).toEqual({ n: 0 });
+    expect(env.app.db.prepare("SELECT status FROM sources WHERE id = ?").get(v1.source_id)).toEqual({ status: "processed" });
   });
 });
