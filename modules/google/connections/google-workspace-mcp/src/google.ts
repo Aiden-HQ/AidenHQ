@@ -15,7 +15,7 @@ export const SCOPES = [
   "https://www.googleapis.com/auth/spreadsheets",
   "https://www.googleapis.com/auth/presentations",
   "https://www.googleapis.com/auth/drive.file",
-  // Gmail's permanent delete (threads.delete) needs it; gmail.modify cannot delete for good. Asked at consent, but out of WRITE_SCOPE so an
+  // Gmail's permanent delete (messages.delete) needs it; gmail.modify cannot delete for good. Asked at consent, but out of WRITE_SCOPE so an
   // account connected before it keeps working and only a permanent delete asks for the reconnect.
   "https://mail.google.com/",
 ];

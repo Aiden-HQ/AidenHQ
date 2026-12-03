@@ -317,27 +317,51 @@ describe("Gmail writes", () => {
     expect(g.calls.at(-1)!.body).toBeUndefined();
   });
 
-  it("permanently deletes a thread only for mode permanent, and trash stays the default", async () => {
-    const routes = { [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] }, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/threads/t1`]: null };
+  it("permanently deletes exactly the reviewed messages, never the thread, and trash stays the default", async () => {
+    const routes = {
+      [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] },
+      [`POST ${GM}/threads/t1/trash`]: {},
+      [`DELETE ${GM}/messages/m1`]: null,
+      [`DELETE ${GM}/messages/m2`]: null,
+    };
     const g = google(routes);
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
 
-    expect(await ws.gmailTrash("t1", ["m1"], "permanent")).toMatchObject({ thread_id: "t1", trashed: true, mode: "permanent" });
-    expect(g.calls.at(-1)!.method).toBe("DELETE");
-    expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1`);
+    expect(await ws.gmailTrash("t1", ["m2", "m1"], "permanent")).toMatchObject({ thread_id: "t1", trashed: true, mode: "permanent", deleted: ["m2", "m1"] });
+    const deletes = g.calls.filter((c) => c.method === "DELETE");
+    expect(deletes.map((c) => c.url.pathname)).toEqual([`${GM}/messages/m2`, `${GM}/messages/m1`]);
+    expect(g.calls.some((c) => c.method === "DELETE" && c.url.pathname === `${GM}/threads/t1`)).toBe(false);
     expect(g.calls.some((c) => c.url.pathname.endsWith("/trash"))).toBe(false);
 
-    expect(await ws.gmailTrash("t1", ["m1"])).toMatchObject({ thread_id: "t1", mode: "trash" });
+    expect(await ws.gmailTrash("t1", ["m1", "m2"])).toMatchObject({ thread_id: "t1", mode: "trash" });
     expect(g.calls.at(-1)!.method).toBe("POST");
     expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1/trash`);
-    expect(g.calls.some((c) => c.method === "DELETE")).toBe(true);
+    expect(g.calls.filter((c) => c.method === "DELETE")).toHaveLength(2);
+  });
+
+  it("counts an already deleted message (404) as deleted, and stops naming what it deleted when a real error hits", async () => {
+    // m2 is gone already (no route: the stub answers 404, as Gmail does for a deleted id).
+    const gone = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] }, [`DELETE ${GM}/messages/m1`]: null });
+    const wsGone = new MultiWorkspace(creds(), "primary", gone.impl);
+    expect(await wsGone.gmailTrash("t1", ["m1", "m2"], "permanent")).toMatchObject({ mode: "permanent", deleted: ["m1", "m2"] });
+
+    // m2 answers 500: the loop stops there and reports m1 as deleted, never claiming the rest went.
+    const failing = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }, { id: "m3" }] }, [`DELETE ${GM}/messages/m1`]: null });
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      if (init?.method === "DELETE" && new URL(String(input)).pathname === `${GM}/messages/m2`) return new Response("boom", { status: 500 });
+      return failing.impl(input as string, init);
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+    const err = await ws.gmailTrash("t1", ["m1", "m2", "m3"], "permanent").catch((e) => e);
+    expect(String(err.message)).toContain("stopped after deleting m1");
+    expect(failing.calls.filter((c) => c.method === "DELETE").map((c) => c.url.pathname)).toEqual([`${GM}/messages/m1`]);
   });
 
   it("asks for a reconnect instead of a Google 403 when permanent delete runs on an account connected before the full-access scope", async () => {
     const legacy = join(mkdtempSync(join(tmpdir(), "gw-")), "creds.json");
     // gmail.modify alone (an account connected before mail.google.com was asked for): trash works, permanent deletion does not.
     writeFileSync(legacy, JSON.stringify({ client_id: "cid", primary: "me@work.com", accounts: { "me@work.com": { refresh_token: "r1", scopes: SCOPES.filter((s) => s !== "https://mail.google.com/") } } }));
-    const g = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] }, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/threads/t1`]: null });
+    const g = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] }, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/messages/m1`]: null });
     const ws = new MultiWorkspace(legacy, "primary", g.impl);
 
     const err = await ws.gmailTrash("t1", ["m1"], "permanent").catch((e) => e);
@@ -353,18 +377,19 @@ describe("Gmail writes", () => {
   it("treats full Gmail access as covering the ordinary Gmail writes, so granular consent without gmail.modify still trashes and marks read", async () => {
     const granular = join(mkdtempSync(join(tmpdir(), "gw-")), "creds.json");
     writeFileSync(granular, JSON.stringify({ client_id: "cid", primary: "me@work.com", accounts: { "me@work.com": { refresh_token: "r1", scopes: ["https://mail.google.com/"] } } }));
-    const g = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] }, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/threads/t1`]: null });
+    const g = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] }, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/messages/m1`]: null });
     const ws = new MultiWorkspace(granular, "primary", g.impl);
 
     expect(await ws.gmailMarkRead("t1", ["m1"], true)).toMatchObject({ thread_id: "t1", read: true });
     expect(await ws.gmailTrash("t1", ["m1"], "trash")).toMatchObject({ thread_id: "t1", mode: "trash" });
-    expect(await ws.gmailTrash("t1", ["m1"], "permanent")).toMatchObject({ thread_id: "t1", mode: "permanent" });
+    expect(await ws.gmailTrash("t1", ["m1"], "permanent")).toMatchObject({ thread_id: "t1", mode: "permanent", deleted: ["m1"] });
     expect(g.calls.at(-1)!.method).toBe("DELETE");
+    expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/messages/m1`);
   });
 
   it("refuses a mark-read, archive or trash when the thread gained a message after it was read", async () => {
-    const grown = { messages: [{ id: "m1" }, { id: "m2" }] };
-    const g = google({ [`GET ${GM}/threads/t1`]: grown, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/threads/t1`]: null });
+    const grown = { messages: [{ id: "m1" }, { id: "m2" }, { id: "m3" }] };
+    const g = google({ [`GET ${GM}/threads/t1`]: grown, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/messages/m1`]: null });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
 
     await expect(ws.gmailMarkRead("t1", ["m1"], true)).rejects.toThrow(/thread changed since you read it/);

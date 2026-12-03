@@ -804,16 +804,33 @@ export class Workspace {
   }
 
   /**
-   * `mode: "trash"` moves the whole thread to Gmail's Trash (recoverable for 30 days). `mode: "permanent"` deletes it for good
-   * (threads.delete, irreversible). `messageIds`: binds it as gmailArchive's does; a permanent delete removes the whole thread, so a
-   * message that arrives after that check is deleted unseen too — the thread-level default (#2509) accepts that.
+   * `mode: "trash"` moves the whole thread to Gmail's Trash (recoverable for 30 days). `mode: "permanent"` deletes each message
+   * the caller read, for good (messages.delete, irreversible): never the thread, so a message that arrives after the check stays in
+   * the thread and is never deleted unseen. `messageIds` binds both modes as gmailArchive's does.
    */
-  async gmailTrash(threadId: string, messageIds: string[], mode: "trash" | "permanent" = "trash"): Promise<{ thread_id: string; trashed: true; mode: "trash" | "permanent" }> {
+  async gmailTrash(threadId: string, messageIds: string[], mode: "trash" | "permanent" = "trash"): Promise<{ thread_id: string; trashed: true; mode: "trash" | "permanent"; deleted?: string[] }> {
     await this.assertSameMessages(threadId, messageIds);
-    if (mode === "permanent") await this.g.request("DELETE", `${GMAIL}/threads/${encodeURIComponent(threadId)}`, {});
-    // Gmail's trash takes no body: any JSON body is refused.
-    else await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/trash`, {});
-    return { thread_id: threadId, trashed: true, mode };
+    if (mode === "trash") {
+      // Gmail's trash takes no body: any JSON body is refused.
+      await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/trash`, {});
+      return { thread_id: threadId, trashed: true, mode };
+    }
+    const deleted: string[] = [];
+    for (const id of messageIds) {
+      try {
+        await this.g.request("DELETE", `${GMAIL}/messages/${encodeURIComponent(id)}`, {});
+      } catch (err) {
+        // A message already gone (the owner deleted it, or an earlier attempt did) counts as deleted: the intent is met.
+        if (err instanceof GoogleApiError && err.status === 404) {
+          deleted.push(id);
+          continue;
+        }
+        const done = deleted.length ? deleted.join(", ") : "none";
+        throw new Error(`permanent delete stopped after deleting ${done}: ${(err as Error).message}; the rest of the thread is unchanged`);
+      }
+      deleted.push(id);
+    }
+    return { thread_id: threadId, trashed: true, mode, deleted };
   }
 
   /**
