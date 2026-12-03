@@ -91,14 +91,12 @@ async function pass(store: SourceStore): Promise<void> {
   await store.saveScope("pass", started.toISOString(), true);
   log("pass done", { written });
   last = { finished_at: new Date().toISOString(), written };
-  if (written > 0) {
-    wake.announce(started.toISOString());
-    if (drain) drain.kick();
-    else {
-      // A manual run owns its outbox file: an event the kernel did not take fails the command loudly (run it again).
-      const r = await wake.flush().catch(() => ({ left: 1 }));
-      if (r.left) { log("scan_done event not sent: the kernel's log refused or is unreachable; run once again"); process.exitCode = 1; }
-    }
+  if (written > 0) wake.announce(started.toISOString());
+  if (drain) drain.kick();
+  else {
+    // A manual run owns its outbox file: an event the kernel did not take (now or on an earlier run) fails the command loudly.
+    const r = await wake.flush().catch(() => ({ left: 1 }));
+    if (r.left) { log("scan_done event not sent: the kernel's log is unreachable; run once again"); process.exitCode = 1; }
   }
 }
 
