@@ -99,6 +99,12 @@ A tool's description and replies land in the agent's context, every turn. Keep t
 
 - **TypeScript, one way, one owner.** These are conventions-design.md's "TypeScript", "One way to do each thing" and "One authority per
   concern". Behaviour that varies lives in the module, never as a kernel branch.
+- **Find new items through the event log.** A module that reacts to new items (issues, messages, mail, files) subscribes to
+  the source's events (`subscribes:` for a service, `event:` for a routine) and never polls the vendor or keeps a "since"
+  cursor itself. A view the warehouse already keeps current (`source_new`, its cursor in `src_meta.cursor` written only by
+  apps-mcp) is not a poller: its readers stay until the source module posts those items as events, then migrate
+  producer-first (the source posts them, then the reader switches and the view read goes). A source with no events yet gets
+  them in its own module first (conventions-design.md "New items flow through the event log").
 - **Agent behaviour is a module skill or prompt.** A handbook states the mission and links the skill (conventions-design.md "Rules live
   in one place").
 - **Cards state facts.** A write's card (and any record a reviewer reads) says who asked, the exact ask fenced, and what
