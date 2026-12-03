@@ -37,7 +37,11 @@ function runHead() {
     { mode: 0o755 },
   );
   const log = join(dir, "apt.log");
-  writeFileSync(join(bin, "apt-get"), `#!/bin/bash\nprintf '%s\\n' "\${NEEDRESTART_MODE:-unset}" >>'${log}'\n`, { mode: 0o755 });
+  writeFileSync(
+    join(bin, "apt-get"),
+    `#!/bin/bash\nprintf '%s %s\\n' "\${NEEDRESTART_MODE:-unset}" "\${NEEDRESTART_SUSPEND:-unset}" >>'${log}'\n`,
+    { mode: 0o755 },
+  );
   writeFileSync(join(bin, "apt-cache"), "#!/bin/bash\nexit 1\n", { mode: 0o755 });
   const run = spawnSync("bash", [join(dir, "setup.sh")], {
     encoding: "utf8",
@@ -47,14 +51,18 @@ function runHead() {
   return { dir, etc, run, log };
 }
 
-test("setup exports NEEDRESTART_MODE=l before its first apt call", () => {
+test("setup exports NEEDRESTART_MODE=l and suspends the apt hook before its first apt call", () => {
   const { run, log } = runHead();
   assert.equal(run.status, 0, `the head of setup.sh ran: ${run.stderr}`);
-  const modes = readFileSync(log, "utf8").trim().split("\n");
-  assert.deepEqual([...new Set(modes)], ["l"], "every apt call sees the list-only mode");
-  // Exported, not a bare shell variable: apt's needrestart hook is a child process and only inherits an export.
+  const seen = readFileSync(log, "utf8").trim().split("\n");
+  assert.deepEqual([...new Set(seen)], ["l 1"], "every apt call sees the list-only mode and a suspended hook");
+  // Exported, not bare shell variables: apt's needrestart hook is a child process and only inherits an export.
   assert.match(script, /^export NEEDRESTART_MODE=l$/m);
-  assert.ok(script.indexOf("export NEEDRESTART_MODE=l") < firstApt, "exported before the first apt-get");
+  assert.match(script, /^export NEEDRESTART_SUSPEND=1$/m);
+  assert.ok(script.indexOf("export NEEDRESTART_MODE=l") < firstApt, "the mode is exported before the first apt-get");
+  // 24.04.0 images' needrestart 3.6-7ubuntu4 lets its apt hook (`-m u`) force automatic mode after reading NEEDRESTART_MODE;
+  // only NEEDRESTART_SUSPEND stops that hook from running needrestart at all (LP #2068543, fixed in 3.6-7ubuntu4.1).
+  assert.ok(script.indexOf("export NEEDRESTART_SUSPEND=1") < firstApt, "the hook is suspended before the first apt-get");
 });
 
 test("the needrestart drop-in keeps the vault override and never restarts a user@ manager", () => {
