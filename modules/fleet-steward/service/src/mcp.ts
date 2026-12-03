@@ -1,52 +1,18 @@
-// The module's MCP connection (a stateless JSON-RPC subset: initialize, tools/list, tools/call), for the kernel's proxy. Every
-// call carries the kernel's caller assertion (@aidenhq/sdk/caller), whose signed roles gate the tools; the connection returns
-// untrusted, so the proxy fences every answer (and the alert text inside carries its own fence).
+// The module's MCP tools, served through the SDK's createMcp (@aidenhq/sdk/module-mcp): the caller assertion's signed roles gate each
+// tool, and the connection returns untrusted, so the proxy fences every answer (and the alert text inside carries its own fence).
 import type { Caller } from "@aidenhq/sdk/caller";
+import { createMcp, type Tool } from "@aidenhq/sdk/module-mcp";
 import { unchangedSince } from "@aidenhq/sdk/repeat";
-
-export interface Tool {
-  name: string;
-  description: string;
-  inputSchema: object;
-  roles?: string[];
-  write?: boolean;
-  run: (args: Record<string, unknown>, caller: Caller & { assertion?: string }) => Promise<unknown>;
-}
 
 const NO_ARGS = { type: "object", properties: {}, additionalProperties: false };
 /** The routing change's nested shapes, published with them: a schema-typed client drops keys of a bare `{ type: "object" }`. The kernel's `routing-tune.ts` still judges the values. */
 const ROUTING_WEIGHTS = { type: "object", properties: { repo: { type: "number" }, continuity: { type: "number" }, load: { type: "number" } }, additionalProperties: false };
 const ROUTING_REPOS = { type: "object", additionalProperties: { anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }] } };
 const ROUTING_REVERT = { type: "object", properties: { metric: { type: "string", enum: ["reopen_rate", "cycle_hours", "blocked_rate"] }, min_sample: { type: "number" }, threshold: { type: "number" }, deadline_days: { type: "number" } }, required: ["metric", "min_sample", "threshold", "deadline_days"], additionalProperties: false };
-const text = (v: unknown, isError = false) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }], ...(isError ? { isError: true } : {}) });
+/** Every tool is listed with annotations: a read one with `readOnlyHint`. */
+const annotated = (tools: Tool[]): Tool[] => tools.map((t) => ({ write: false, ...t }));
 
-export function createMcp(tools: Tool[]) {
-  const byName = new Map(tools.map((t) => [t.name, t]));
-  return async function handle(msg: { id?: unknown; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }, caller: () => Promise<Caller & { assertion?: string }>): Promise<object | undefined> {
-    const reply = (result: unknown) => ({ jsonrpc: "2.0", id: msg.id ?? null, result });
-    if (msg.method === "initialize") return reply({ protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "fleet-steward", version: "0.1.0" } });
-    if (msg.method === "tools/list") return reply({ tools: tools.map(({ name, description, inputSchema, write }) => ({ name, description, inputSchema, annotations: write ? { readOnlyHint: false, destructiveHint: true, openWorldHint: false } : { readOnlyHint: true, openWorldHint: false } })) });
-    if (msg.method === "tools/call") {
-      const tool = byName.get(String(msg.params?.name));
-      if (!tool) return reply(text(`no tool ${String(msg.params?.name)}`, true));
-      let who: Caller & { assertion?: string };
-      try {
-        who = await caller();
-      } catch (e) {
-        return reply(text(`Refused: ${(e as Error).message}.`, true));
-      }
-      if (tool.roles && !tool.roles.some((r) => who.roles.includes(r))) return reply(text(`Refused: ${tool.name} is for an agent with the ${tool.roles.join(" or ")} role.`, true));
-      try {
-        return reply(text(await tool.run(msg.params?.arguments ?? {}, who)));
-      } catch (e) {
-        return reply(text(String((e as Error).message ?? e), true));
-      }
-    }
-    return msg.id === undefined ? undefined : { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "method not found" } };
-  };
-}
-
-export const fleetTools = (d: {
+type Deps = {
   detector: () => unknown;
   due: (agent: string) => Promise<unknown>;
   evidence: (caller: string, key: string) => Promise<unknown>;
@@ -58,7 +24,9 @@ export const fleetTools = (d: {
   /** The kernel's routing learning loop (POST /v1/routing/<op>), as the calling job: its assertion goes along, never its words about itself. */
   routing: (op: string, args: Record<string, unknown>, assertion: string) => Promise<unknown>;
   ownerCards: (after: string | undefined, limit: number) => Promise<unknown>;
-}): Tool[] => [
+};
+
+const fleetTools = (d: Deps) => annotated([
   {
     name: "fleet_operate",
     roles: ["kernel.fleet-settle"],
@@ -147,7 +115,7 @@ export const fleetTools = (d: {
     name: "fleet_generation_status",
     description: "Read-only: this instance's apply generations, newest first: the current product `pin` (the newest generation that got past validation) and the last 20, each with `n`, `at`, `product`, `health` (good, failed, refused, pending), `reason`, `log` (the generation's log path), `log_tail` (the last 100 lines or 8 KiB, whichever is smaller, of a failed generation's log; null when it is not failed or the file is missing), `revert_of`, `data_versions` (each data module's data-directory format version as that generation compiled it: `0` is the baseline a module that never bumped `data_version` declares, so it means never migrated and is not evidence that the module did not run) and `reclaimed_bytes` (what the apply's end-of-apply Docker reclaim freed, from `docker system df` before/after: a plain byte count, 0 when the read was unreadable, null on older rows that predate the field). Use it to check whether a product pin bump applied and stayed healthy, or rolled back.",
     inputSchema: { type: "object", properties: { full: { type: "boolean", description: "read it again in full when this run read it before and it has not changed" } }, additionalProperties: false },
-    run: async (a, caller) => { const r = await d.generations(); return unchangedSince(caller.run, "fleet_generation_status", r, a.full === true) ?? r; },
+    run: async (a, caller) => { const r = await d.generations(); return unchangedSince((caller as Caller).run, "fleet_generation_status", r, a.full === true) ?? r; },
   },
   {
     name: "routing_evidence",
@@ -177,4 +145,6 @@ export const fleetTools = (d: {
     inputSchema: NO_ARGS,
     run: async (_a, caller) => d.routing("judge", {}, caller.assertion ?? ""),
   },
-];
+]);
+
+export const fleetMcp = (d: Deps) => createMcp("fleet-steward", fleetTools(d));

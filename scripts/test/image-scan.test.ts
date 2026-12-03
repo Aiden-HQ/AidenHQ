@@ -13,9 +13,9 @@ import { parse } from "yaml";
 import { bases, ignored, main, meets, plan, readAccepted, readExceptions } from "../supply-chain/image-scan.ts";
 
 const root = join(import.meta.dirname, "../..");
-// The product's CI: its `find` step selects the service images a module.yaml-only change re-pins (an app repo's template has
-// no modules/, so it is unchanged there).
-const findStep = () => { const { jobs } = parse(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8")); return jobs.checks.steps.find((s: { id: string }) => s.id === "find").run; };
+// The product's CI: its `find` step (.github/ci/find-images.sh) selects the service images a module.yaml-only change re-pins (an app
+// repo's template has no modules/, so it is unchanged there). It runs in the scratch repository, from this checkout's script.
+const findStep = () => `bash "${join(root, ".github/ci/find-images.sh")}"`;
 // The app CI template's selection step (the same discovery bug bit it: a starter `Dockerfile.dockerignore` selected as a Dockerfile).
 const templateFindStep = () => { const { jobs } = parse(readFileSync(join(root, "modules/ci/template/.github/workflows/ci.yml"), "utf8")); return jobs["image-changes"].steps.find((s: { id: string }) => s.id === "find").run; };
 // A scratch repository of its own, with a git and a put bound to it.
@@ -51,7 +51,7 @@ test("image-changes selects a module.yaml-only service image re-pin, and never a
   const select = () => {
     const head = git("rev-parse", "HEAD"), out = join(dir, "out");
     writeFileSync(out, "");
-    execFileSync("bash", ["-c", findStep()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request" }, stdio: "pipe" });
+    execFileSync("bash", ["-c", findStep()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" }, stdio: "pipe" });
     return readFileSync(out, "utf8").trim();
   };
   // A docs-only change, and a change to the agent-level `image:` line alone, select nothing.
@@ -107,7 +107,7 @@ test("a changed engineer or session computer Dockerfile emits its base chain's n
   const select = () => {
     const head = git("rev-parse", "HEAD"), out = join(dir, "out");
     writeFileSync(out, "");
-    execFileSync("bash", ["-c", findStep()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request" }, stdio: "pipe" });
+    execFileSync("bash", ["-c", findStep()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" }, stdio: "pipe" });
     const lines = readFileSync(out, "utf8").trim().split("\n");
     const contexts = (lines.find((l) => l.startsWith("contexts=")) ?? "").slice("contexts=".length).split(" ").filter(Boolean).sort();
     return { dockerfiles: (lines.find((l) => l.startsWith("dockerfiles=")) ?? "").slice("dockerfiles=".length), contexts };
@@ -158,7 +158,7 @@ test("neither selection step passes a Dockerfile-specific ignore file to the sca
   const select = (step: () => string) => {
     const head = git("rev-parse", "HEAD"), out = join(dir, "out");
     writeFileSync(out, "");
-    execFileSync("bash", ["-c", step()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request" }, stdio: "pipe" });
+    execFileSync("bash", ["-c", step()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" }, stdio: "pipe" });
     return readFileSync(out, "utf8").trim().split("\n")[0];
   };
   // A change to the starter's root `.dockerignore` (its named context's filter) scans its Dockerfile, once: never the ignore

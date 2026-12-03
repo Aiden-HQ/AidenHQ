@@ -17,9 +17,8 @@ Usage and migration live in `modules/apps-platform/design-system/README.md`; thi
 - **CSP:** `script-src 'self'` and `style-src 'self' 'nonce-...'` (a fresh nonce per page in a meta tag), never
   `'unsafe-inline'` or a CDN. Radix's runtime `<style>` tags carry the nonce; Radix Toast replaces Sonner, which injects
   an unnonced style. The starter's test checks the header.
-- **Where it lives:** `modules/apps-platform/design-system/` (theme, guidelines, checklist) and the starter.
-  `scripts/sync-shared.ts` copies the theme into the starter and both into the agent computers' image
-  (`/opt/aidenhq/design-system`, `/opt/aidenhq/app-starter`); a test fails on drift. The catalog is the starter's dev-only
+- **Where it lives:** `modules/apps-platform/design-system/` (guidelines, checklist) and the starter, which holds the theme (`src/styles/`: `tokens.css`, `shadcn.css`, `presets/`).
+  The agent computers' image takes both as build contexts (`/opt/aidenhq/design-system`, `/opt/aidenhq/app-starter`). The catalog is the starter's dev-only
   `catalog.html` (`bun run catalog`).
 
 ## Rules
@@ -44,7 +43,7 @@ Usage and migration live in `modules/apps-platform/design-system/README.md`; thi
 
 | Path | What |
 |---|---|
-| `modules/apps-platform/design-system/` | `tokens.css`, `shadcn.css`, `presets/`, `guidelines.md`, `review-checklist.md`, `README.md` (usage and migration) |
+| `modules/apps-platform/design-system/` | `guidelines.md`, `review-checklist.md`, `README.md` (usage and migration) |
 | `modules/apps-platform/starter/` | The app starter: blocks, `server.mjs`, example dashboard, catalog, e2e tests |
 | `services/computer/images/agent-base/ui-review/` | The review engine: `capture` (screenshots at every width and theme, measurements, axe, vitals, layout checks, diffs), `routes`, `review` and `fix-check`, all to `report.md` |
 | `modules/design/` | The UI/UX Designer's and the UI Reviewer's handbooks (no scheduled audit: the designer audits an app when it moves to the starter, and on request) |

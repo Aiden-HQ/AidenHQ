@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { alertIncidents, parseAlerts, receiveAlerts } from "../service/src/alerts.ts";
 import { coachReads, dueList } from "../service/src/coach.ts";
 import { checks, detectorState, failingScopes, gateActivity, ownerRecheck, reviewStalls, shortScopes, spendSpike, staleSources, tick, unresumedWaits, feedLag } from "../service/src/detector.ts";
-import { createMcp, fleetTools } from "../service/src/mcp.ts";
+import { fleetMcp } from "../service/src/mcp.ts";
 import { scorecard } from "../service/src/scorecard.ts";
 
 const NOW = Date.parse("2026-11-20T12:00:00Z");
@@ -190,7 +190,7 @@ test("an alert's label text is fenced in its incident, its closing marker neutra
 });
 
 test("the connection's tools check the caller's signed roles", async () => {
-  const mcp = createMcp(fleetTools({ flow: async () => ({}), detector: () => ({ open: [] }), due: async () => ({ due: [] }), evidence: async () => ({}), generations: async () => ({ pin: "abc" }), followups: async () => ({ followups: [] }), snooze: (t, d) => ({ task: t, days: d }), routing: async (op, _a, assertion) => ({ op, assertion }) }));
+  const mcp = fleetMcp({ flow: async () => ({}), detector: () => ({ open: [] }), due: async () => ({ due: [] }), evidence: async () => ({}), generations: async () => ({ pin: "abc" }), followups: async () => ({ followups: [] }), snooze: (t, d) => ({ task: t, days: d }), routing: async (op, _a, assertion) => ({ op, assertion }) });
   const call = (name, roles) => mcp({ id: 1, method: "tools/call", params: { name, arguments: {} } }, async () => ({ agent: "a", key: "k", name: "k", roles, tool: name, call: "c", kind: "run", assertion: "jwt" }));
   assert.match((await call("coach_due", ["kernel.fleet-read"])).result.content[0].text, /Refused: coach_due is for an agent with the kernel.fleet-audit role/);
   assert.deepEqual(JSON.parse((await call("coach_due", ["kernel.fleet-audit"])).result.content[0].text), { due: [] });

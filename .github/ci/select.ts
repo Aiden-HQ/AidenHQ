@@ -12,6 +12,10 @@ export interface AreaMap { markdown: string[]; everything: string[]; suites: Sui
 export interface Selection { all: boolean; why?: string; names: string[] }
 
 const under = (f: string, p: string) => f === p || f.startsWith(`${p}/`);
+// The test files a suite's `run` names (`./test/x.test.ts`, in its dir) are its paths: they are listed once, in `run`. A suite that
+// names test files does not need another suite's, whatever directory of its own paths they sit in.
+const testFiles = (s: Suite) => [...(s.run ?? "").matchAll(/(?:^|\s)\.\/(test\/\S+\.ts)(?=\s|$)/g)].map((m) => `${s.dir ?? s.name}/${m[1]}`);
+const paths = (s: Suite) => [...s.paths, ...testFiles(s)];
 const counted = (map: AreaMap, f: string) => !under(f, "docs") && (!f.endsWith(".md") || map.markdown.some((p) => under(f, p)));
 
 /** { all, why, names }: the suites these changed files need. */
@@ -20,11 +24,12 @@ export function suitesFor(map: AreaMap, files: string[]): Selection {
   const code = files.filter((f) => counted(map, f));
   const ci = code.find((f) => map.everything.some((p) => under(f, p)));
   if (ci) return every(`${ci} changes CI or shared code`);
-  const known = map.suites.filter((s) => !s.noClaim).flatMap((s) => s.paths).concat(map.markdown);
+  const known = map.suites.filter((s) => !s.noClaim).flatMap(paths).concat(map.markdown);
   const stray = code.find((f) => !known.some((p) => under(f, p)));
   if (stray) return every(`${stray} is under no suite`);
+  const owned = (s: Suite, f: string) => testFiles(s).length > 0 && !testFiles(s).includes(f) && map.suites.some((o) => testFiles(o).includes(f));
   const names = map.suites
-    .filter((s) => code.some((f) => !(s.ignore ?? []).some((p) => under(f, p)) && s.paths.some((p) => under(f, p))))
+    .filter((s) => code.some((f) => !(s.ignore ?? []).some((p) => under(f, p)) && !owned(s, f) && paths(s).some((p) => under(f, p))))
     .map((s) => s.name);
   return { all: false, names };
 }
@@ -58,6 +63,22 @@ export function shard(tests: Test[]) {
   return shards;
 }
 
+/**
+ * The `suites` job's matrix: the packages shards and the modules shards (planned separately: the official modules' suites are
+ * light and always hosted) and board's own job. `label` is the check name, `heavy` marks the jobs that may run on our own runners
+ * (ci.yml's `runner` step; the count is `heavy`), `contract` the one job that checks the contract lock.
+ */
+export function plan(tests: (Test & { job?: string })[]) {
+  const pk = shard(tests.filter((t) => t.job == null)), md = shard(tests.filter((t) => t.job === "modules"));
+  const board = tests.filter((t) => t.job === "board");
+  const shards = [
+    ...pk.map((s) => ({ name: `packages-${s.shard}`, label: `packages (${s.shard})`, kind: "packages", heavy: true, contract: s.shard === 1, entries: s.entries })),
+    ...md.map((s) => ({ name: `modules-${s.shard}`, label: `modules (${s.shard})`, kind: "modules", heavy: false, contract: false, entries: s.entries })),
+    ...(board.length ? [{ name: "board", label: "board", kind: "board", heavy: true, contract: false, entries: board.map(({ name, dir, run, secs }) => ({ name, dir, run, secs })) }] : []),
+  ];
+  return { shards, heavy: shards.filter((s) => s.heavy).length };
+}
+
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20 }).trim();
 // --no-renames: a moved file lists both its old and its new path, so the suites of both sides run.
 const changed = (a: string, b: string) => git("diff", "--name-only", "--no-renames", a, b).split("\n").filter(Boolean);
@@ -77,10 +98,7 @@ function main() {
   const tests = map.suites
     .filter((s: Suite) => names.includes(s.name) && (!s.main || env.MAIN))
     .map((s: Suite) => ({ name: s.name, dir: s.dir ?? s.name, run: s.run, secs: s.secs ?? 5, ...(s.job ? { job: s.job } : {}) }));
-  // The test jobs' shards; heavy: the jobs that may run on our own runners (ci.yml's `runner` step), the packages shards and board.
-  const pk = shard(tests.filter((t) => t.job == null)), md = shard(tests.filter((t) => t.job === "modules"));
-  const plan = { packages: pk, modules: md, heavy: pk.length + (tests.some((t) => t.job === "board") ? 1 : 0) };
-  process.stdout.write(`${JSON.stringify({ tests, shards: plan })}\n`);
+  process.stdout.write(`${JSON.stringify({ tests, ...plan(tests) })}\n`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) main();

@@ -2,7 +2,6 @@
 // a throwaway local marketplace, the change is the owner's after the reviewer, and an update without new authority is not.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,10 +10,10 @@ import YAML from "yaml";
 import { compile } from "../modules.ts";
 import { diffAll, marketplaceChanges, moduleInputs } from "../compiler/authority.ts";
 import { remoteCodeText, sourceOf, withRemote } from "../compiler/sources.ts";
+import { testGit as git } from "../../kernel/test/git.ts";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
 const mods = join(repo, "scripts/test/fixtures/mods");
-const git = (dir, ...a) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8" }).trim();
 
 /** A throwaway marketplace repository holding the twin; returns its path and its first commit. */
 function marketplace(extra = {}) {

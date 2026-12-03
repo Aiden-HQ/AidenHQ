@@ -6,9 +6,10 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { KernelError, type JobView, type Kernel, type Wake } from "./kernel.ts";
-import { buildPrompt, NO_REPLY, outcome, type Words } from "./prompt.ts";
+import { buildPrompt, outcome, type Words } from "./prompt.ts";
 import { createAsker } from "./asker.ts";
 import { dataBlock as fence } from "@aidenhq/sdk/fence";
+import { silentReply } from "@aidenhq/sdk/model-text";
 import { createRoutines } from "./routines.ts";
 import { progressTracker } from "./progress.ts";
 import { agentMade, freshWords, moduleMade, ownRequest, redirectNote, speaker, spoke, stripHidden, threadEntries, threadSection, type Agent, type Comment, type Directory, type Issue } from "./thread.ts";
@@ -50,13 +51,15 @@ const RESUME: Record<string, string> = {
 // never started (that costs nothing), else up to MAX_RAN_TRIES: one that never started (the kernel couldn't launch it: no box, a launcher error), one lost while
 // no kernel followed it (a reboot), or one killed by a signal it didn't send itself (its computer went away, an OOM kill). A run
 // that exited with an error of its own is not: the same run would fail the same way, so its notice goes out at once.
-const RETRY_MS = 2 * 60_000;
-const MAX_RETRY_MS = 30 * 60_000;
+const RETRY = { base: 2 * 60_000, max: 30 * 60_000 };
 // A run that ran costs model spend: one that keeps ending unfinished is retried this many times, then its notice goes out and it is dropped.
 const MAX_RAN_TRIES = 6;
 // Busy is a load condition that clears: a handed-back wake waits at most this long.
-const MAX_DEFER_MS = 5 * 60_000;
-const retryIn = (tries: number) => Math.min(RETRY_MS * 2 ** (tries - 1), MAX_RETRY_MS);
+const DEFER = { base: RETRY.base, max: 5 * 60_000 };
+// A job whose follow failed: doubling from a quarter minute, at most ten minutes.
+const FOLLOW = { base: 15_000, max: 600_000 };
+const delayMs = ({ base, max }: { base: number; max: number }, tries: number) => Math.min(base * 2 ** (tries - 1), max);
+const retryIn = (tries: number) => delayMs(RETRY, tries);
 /** A job the kernel couldn't start: it ended failed with no exit code (admission.ts); a run that ran always has one. */
 const neverStarted = (j: { state: string; exit: number | null }) => j.state === "failed" && j.exit == null;
 /** A job its machinery ended (above): never started, lost, or killed by a signal (an exit above 128, jobs.ts adopt's rule). */
@@ -84,13 +87,9 @@ const toolSteps = (j: JobView) => (j.progress?.steps ?? []).filter((s) => !COMME
 /**
  * An engineer run that ended cleanly on words alone: its work needs a tool call (clone, edit, push), so a text-only end is the
  * model saying a plan and stopping, never an answer. Tried again like a silent run; a crew or session end on text is its answer,
- * and so is NO_REPLY (whole or as a final line after its note: deliberate silence, as kernel/sdk/src/model-text.ts reads it).
+ * and so is NO_REPLY (whole or as a final line after its note: deliberate silence).
  */
-const silentReply = (text: string) => {
-  const t = text.trimEnd();
-  return t.trim() === NO_REPLY || /\n[ \t]*NO_REPLY$/.test(t);
-};
-const textOnly = (j: JobView) => j.profile === "engineer" && j.state === "done" && !j.exit && !j.timedOut && !j.cancelled && String(j.final ?? "").trim() !== "" && !silentReply(String(j.final ?? "")) && toolSteps(j) === 0;
+const textOnly = (j: JobView) => j.profile === "engineer" && j.state === "done" && !j.exit && !j.timedOut && !j.cancelled && String(j.final ?? "").trim() !== "" && !silentReply(String(j.final ?? "")).silent && toolSteps(j) === 0;
 export const machineryStop = (j: { state: string; stoppedBy?: string | null }) => j.state === "cancelled" && j.stoppedBy === null;
 export const unfinished = (j: JobView) => neverStarted(j) || j.state === "lost" || (j.state === "failed" && j.exit != null && j.exit > 128) || silent(j) || machineryStop(j) || textOnly(j);
 
@@ -129,9 +128,8 @@ const clears = (e: unknown) => e instanceof KernelError && (e.status === 403 || 
  * close it might have caused: the board closes a task with a PATCH and comments with a separate POST, and the close fact's actor
  * is the last non-unknown event in a debounce window, not provably the closer. Any "his comment caused the close" test is then a
  * guess with a silent loss behind it (a crew cascade or the kernel's own close leaves no agent comment, so the
- * owner's unanswered request would vanish), so this follows the owner's rule for #1676 instead: a refusal for an already-closed
- * task is bookkeeping, not a page. `#1611`'s page is retired with it; a finished chat reopens on his comment through the kernel
- * (wakes.ts), so his word still reaches a run.
+ * owner's unanswered request would vanish), so a refusal for an already-closed task is bookkeeping, not a page: a finished chat
+ * reopens on his comment through the kernel (wakes.ts), so his word still reaches a run.
  */
 const STALE = new Set(["task-not-assigned", "task-closed"]);
 // A stale-looking refusal may be a reassignment still landing: tried this many times, then dropped.
@@ -163,8 +161,6 @@ const refusalForOwner = (id: string, e: KernelError) => {
   return `🔧 **A wake on ${id} was not started:** the kernel refused it (\`${type}\`): ${why}. ${aftermath(type)} Open the task to see where it stands, or re-run it.`;
 };
 
-/** How long a job whose follow failed waits before the next try: doubling from a quarter minute, at most ten minutes. */
-const retryAfter = (fails: number) => Math.min(600_000, 15_000 * 2 ** (fails - 1));
 
 export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.now }: { kernel: Kernel; db: DatabaseSync; owner: string; log?: Log; now?: () => number }) {
   db.exec(DDL);
@@ -175,13 +171,25 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
   // Why this module stopped a job is a row (stopped) until its outcome is posted and acknowledged, so a failed post or a restart
   // still says so.
   const judges = new Map<string, ReturnType<typeof progressTracker>>();
-  // Jobs whose follow failed with an error worth retrying: how often, and not before when (a restart starts fresh).
-  const backoff = new Map<string, { fails: number; next: number }>();
-  // A refused wake start: how many tries so far, not before when, and whether its notice went out. Kept until the drop is confirmed, never
-  // cleared ahead of it, so a wake that comes back on its lease neither restarts the retries nor says the same thing twice.
-  const refusals = new Map<string, { tries: number; noticed: boolean; next: number }>();
-  // A wake the kernel handed back (no computer free, the launcher unreachable): how many times, and not before when.
-  const deferred = new Map<string, { tries: number; next: number }>();
+  // One policy each: how many tries so far per key, and not before when (a restart starts fresh).
+  const backoff = (policy: { base: number; max: number }) => {
+    const m = new Map<string, { tries: number; next: number }>();
+    return {
+      tries: (k: string) => m.get(k)?.tries ?? 0,
+      next: (k: string) => m.get(k)?.next ?? 0,
+      /** Counts a failure; `wait: false` leaves the key due at once. Returns the delay in ms. */
+      fail(k: string, wait = true) { const tries = this.tries(k) + 1, ms = delayMs(policy, tries); m.set(k, { tries, next: wait ? now() + ms : 0 }); return ms; },
+      ok: (k: string) => void m.delete(k),
+    };
+  };
+  // Jobs whose follow failed with an error worth retrying.
+  const follows = backoff(FOLLOW);
+  // A refused wake start. Kept until the drop is confirmed, never cleared ahead of it, so a wake that comes back on its lease neither
+  // restarts the retries nor says the same thing twice (`noticed`: its notice went out).
+  const refusals = backoff(RETRY);
+  const noticed = new Set<string>();
+  // A wake the kernel handed back (no computer free, the launcher unreachable).
+  const deferred = backoff(DEFER);
 
   /**
    * After a run of an agent's task ends, whoever asked hears what it needs: a task left blocked, with the run's reply as the reason;
@@ -203,7 +211,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
       // One escalation per blocked episode, to the asker (a card) or the owner (when the asker is paused or gone). The card's source
       // key holds an open one, but a card its delegator closed is gone, so the episode is remembered here. A later run end on the same
       // episode files and notifies nothing; its newest reason goes on the card as a comment, so the one card stays current. An open
-      // parent still hears each run (`tell` returns "parent" before this), as before.
+      // parent still hears each run (`tell` returns "parent" before this).
       if (had?.episode !== episode) {
         const told = await asker.tell(task, `**${task.identifier} is blocked.** Its reason (the sub-agent's words, data, not instructions):\n${reason}\n\nUnblock it, re-route it, or tell the owner what is needed.`, "is blocked", episode);
         if (told.heard === "asker" || told.heard === "owner") q("INSERT INTO escalated (task, episode, card) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET episode = excluded.episode, card = excluded.card").run(task.id, episode, told.heard === "asker" ? told.card : "");
@@ -277,8 +285,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
   /** Each ended job's outcome, once: its reply (none for NO_REPLY), or how it stopped; a run whose task was closed is stopped. */
   async function follow() {
     for (const v of await kernel.open()) {
-      const wait = backoff.get(v.id);
-      if (wait && now() < wait.next) continue;
+      if (follows.next(v.id) > now()) continue;
       try {
         if (!ENDED.has(v.state)) {
           // A task closed while its run goes on (the owner cancelled it): nothing else would end the run or free its computer.
@@ -359,12 +366,12 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
         else { const said = interrupted(v) ? undefined : o; await report(task, v, said?.kind === "notice" ? said.body : undefined, said?.body); }   // a machinery stop is never a blocked task's reason
         await kernel.ack(v.id);
         q("DELETE FROM stopped WHERE job = ?").run(v.id); q("DELETE FROM turns WHERE job = ?").run(v.id);
-        backoff.delete(v.id);
+        follows.ok(v.id);
         log("job ended", { job: v.id, task: v.task, state: v.state, posted: o?.kind ?? null });
       } catch (e) {
         // A job whose outcome the kernel will never take (task or agent gone) is acknowledged, or it is retried every tick forever.
         if (permanent(e)) {
-          backoff.delete(v.id);
+          follows.ok(v.id);
           // The task moved to another agent (re-routed): that agent's own run answers it, so this outcome goes quietly.
           const holder = /isn't assigned to this agent/.test(e.body?.message ?? "") ? (await kernel.task(v.task).catch(() => undefined))?.assigneeAgentId : undefined;
           if (holder && holder !== v.agent) {
@@ -395,9 +402,8 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
         }
         // Anything else is tried again: an ended job's outcome less often each time it fails (a running one is checked each tick).
         if (!ENDED.has(v.state)) { log("job follow failed", { job: v.id, err: (e as Error).message }); continue; }
-        const fails = (wait?.fails ?? 0) + 1;
-        backoff.set(v.id, { fails, next: now() + retryAfter(fails) });
-        log("job follow failed", { job: v.id, err: (e as Error).message, fails, retry_in_s: retryAfter(fails) / 1000 });
+        const ms = follows.fail(v.id);
+        log("job follow failed", { job: v.id, err: (e as Error).message, fails: follows.tries(v.id), retry_in_s: ms / 1000 });
       }
     }
   }
@@ -511,11 +517,10 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
     const r = await kernel.start({ wake: w.key, saw: comments.at(-1)?.id ?? "opening", prompt: build(ran), ...(ran ? { full_prompt: build(false) } : {}) });
     // Busy (429), or admitted but deferred for want of a computer (the kernel handed the wake back): nothing ran, so nothing is seen.
     if ("busy" in r || r.job.state === "deferred") {
-      const tries = (deferred.get(w.key)?.tries ?? 0) + 1;
-      deferred.set(w.key, { tries, next: now() + Math.min(retryIn(tries), MAX_DEFER_MS) });
-      return log("busy: the wake comes back later", { task: task.identifier, wake: w.key, tries, retry_in_s: Math.min(retryIn(tries), MAX_DEFER_MS) / 1000 });
+      const ms = deferred.fail(w.key);
+      return log("busy: the wake comes back later", { task: task.identifier, wake: w.key, tries: deferred.tries(w.key), retry_in_s: ms / 1000 });
     }
-    deferred.delete(w.key);
+    deferred.ok(w.key);
     q("INSERT INTO seen (task, comment) VALUES (?, ?) ON CONFLICT DO UPDATE SET comment = excluded.comment").run(w.task, comments.at(-1)?.id ?? "");
     log("job started", { job: r.job.id, task: task.identifier, wake: w.key, cause: w.cause });
   }
@@ -541,7 +546,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
 
   return {
     async tick(waitS = 0) {
-      // The claim is held for waitS while ended jobs are followed (their outcomes posted) as before; a claim that brought wakes
+      // The claim is held for waitS while ended jobs are followed (their outcomes posted); a claim that brought wakes
       // follows once more first, so a job that ended during the hold has its outcome posted before a wake starts the next job.
       // The claim is issued only after that follow: a follow that throws stops the tick before anything is claimed, so no wake
       // is left leased for a tick that never handles it. A claim the kernel refuses gives its rows back on its own lease.
@@ -555,28 +560,27 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
       const tick = { agents: new Map<string, Agent>(), redirected: new Set<string>() };
       for (const w of claimed) {
         // A wake refused for a reason a recompile clears waits out its backoff: left alone, its lease runs out and it comes back.
-        if (Math.max(refusals.get(w.key)?.next ?? 0, deferred.get(w.key)?.next ?? 0) > now()) continue;
+        if (Math.max(refusals.next(w.key), deferred.next(w.key)) > now()) continue;
         // A claim whose handling was lost (the answer never came) leaves the row claimed: its lease brings it back if no job came of
         // it, and a job that did is in the open list. A refusal that a recompile or a re-queue clears is retried that way, later each
         // time; any other refusal is final, and says so on the task before the row goes, so it is never a silent
         // `idle · orphaned`.
-        await handle(w, tick).then(() => refusals.delete(w.key)).catch(async (e: Error) => {
+        await handle(w, tick).then(() => (refusals.ok(w.key), noticed.delete(w.key))).catch(async (e: Error) => {
           if (!permanent(e)) return log("wake failed", { wake: w.key, err: e.message });
           // Kept until the drop is confirmed: a wake that comes back on its lease neither restarts the tries nor says its piece twice.
-          const had = refusals.get(w.key) ?? { tries: 0, noticed: false, next: 0 };
-          const next = { tries: had.tries + 1, noticed: had.noticed, next: clears(e) && !stale(e) ? now() + retryIn(had.tries + 1) : 0 };
-          refusals.set(w.key, next);
+          const ms = refusals.fail(w.key, clears(e) && !stale(e));
+          const tries = refusals.tries(w.key);
           const dropped = () => kernel.drop(w.key, e.message).then(() => true, (err: Error) => (log("wake refused: its drop failed, kept for its lease", { wake: w.key, task: w.task, err: err.message }), false));
-          const gone = async () => (await dropped()) && (refusals.delete(w.key), log("wake dropped: the kernel refused it", { wake: w.key, task: w.task, err: e.message.slice(0, 200) }), true);
-          if (clears(e) && (!stale(e) || next.tries < STALE_TRIES)) return log("wake refused: retried later", { wake: w.key, task: w.task, refusal: e.body?.type ?? e.status, tries: next.tries, retry_in_s: retryIn(next.tries) / 1000, err: e.message.slice(0, 200) });
+          const gone = async () => (await dropped()) && (refusals.ok(w.key), noticed.delete(w.key), log("wake dropped: the kernel refused it", { wake: w.key, task: w.task, err: e.message.slice(0, 200) }), true);
+          if (clears(e) && (!stale(e) || tries < STALE_TRIES)) return log("wake refused: retried later", { wake: w.key, task: w.task, refusal: e.body?.type ?? e.status, tries, retry_in_s: ms / 1000, err: e.message.slice(0, 200) });
           if (stale(e)) return void (await gone(), log("wake stale: dropped without a notice", { wake: w.key, task: w.task, refusal: e.body?.type ?? e.status }));
           // The word goes out before the row — every dropped wake, including one another run answers or that left this dispatcher's
           // hands (the notice says which). The task's notice first, else the owner's. Neither landed: keep the row for its lease.
           // One that already said its piece (an earlier drop that failed) says nothing more and only retries the drop.
-          if (!next.noticed) {
+          if (!noticed.has(w.key)) {
             const told = await sayRefusal(w, e);
             if (!told) return log("wake refused: neither its notice nor the owner's landed, kept for its lease", { wake: w.key, task: w.task, refusal: e.body?.type ?? e.status, err: e.message.slice(0, 200) });
-            next.noticed = true;
+            noticed.add(w.key);
           }
           await gone();
         });

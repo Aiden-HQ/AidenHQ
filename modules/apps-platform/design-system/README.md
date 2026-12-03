@@ -2,19 +2,19 @@
 
 The default look and behaviour of every app agents build. Apps are **shadcn/ui + Tailwind CSS** (Radix primitives, lucide
 icons) on Vite + React, started from the app starter (`modules/apps-platform/starter/`). This folder holds the theme those
-components wear, the rules, and the review checklist.
+components wear (in the starter's `src/styles/`), the rules, and the review checklist.
 
 | File | What it is |
 |---|---|
-| `tokens.css` | Every colour, size, space, radius and duration: four palettes (`neutral`, `warm`, `contrast`, `data`) from Radix Colors, each in light and dark, all AA. |
-| `presets/` | Theme presets, one file each (`crisp`, `polished`, `editorial`, `dense`, `ops`, `indigo`, `soft`, `slate`, `minimal`, `graphite`): palette in light and dark, accent, radius, fonts and density. An app imports one after `shadcn.css` and sets `<html data-palette="<name>">`. A starting point, not a rule; all AA. |
-| `shadcn.css` | Maps the tokens onto shadcn's variables (`--background`, `--primary`, `--muted-foreground`, `--sidebar`…) and Tailwind's colour names, plus status (`ok`, `warn`, `danger`, `info`), `link`, `page` and `chart-1…6`. Points Tailwind's `dark:` at `<html data-theme>`. |
+| `starter/src/styles/tokens.css` | Every colour, size, space, radius and duration: four palettes (`neutral`, `warm`, `contrast`, `data`) from Radix Colors, each in light and dark, all AA. |
+| `starter/src/styles/presets/` | Theme presets, one file each (`crisp`, `polished`, `editorial`, `dense`, `ops`, `indigo`, `soft`, `slate`, `minimal`, `graphite`): palette in light and dark, accent, radius, fonts and density. An app imports one after `shadcn.css` and sets `<html data-palette="<name>">`. A starting point, not a rule; all AA. |
+| `starter/src/styles/shadcn.css` | Maps the tokens onto shadcn's variables (`--background`, `--primary`, `--muted-foreground`, `--sidebar`…) and Tailwind's colour names, plus status (`ok`, `warn`, `danger`, `info`), `link`, `page` and `chart-1…6`. Points Tailwind's `dark:` at `<html data-theme>`. |
 | `guidelines.md` | The floors every app meets (readable contrast in both themes, visible focus, details at a URL that opens them on load, empty, loading and error states) and the stack. The look is the UI/UX Designer's, per app. |
 | `review-checklist.md` | What blocks a UI pull request (obvious, major breakage only; the rest is a non-blocking note), plus the Engineer's self-review. |
 
 The catalog is the starter's dev-only `catalog.html` (`bun run catalog`): every block, component, variant, shell and
-preset, themed, with palette and mode pickers (`?palette=crisp&mode=dark`). Apps never ship it. The product repo is the
-source. The starter vendors `tokens.css`, `shadcn.css` and `presets/` in `src/styles/`, (copies, `node scripts/sync-shared.ts`; a test fails on drift), and the agent computers' image
+preset, themed, with palette and mode pickers (`?palette=crisp&mode=dark`). Apps never ship it. The starter's `src/styles/` is the one
+copy of the theme (an app vendors it unchanged), and the agent computers' image
 takes this folder at `/opt/aidenhq/design-system/` and the starter at `/opt/aidenhq/app-starter/` as build contexts (`scripts/computers.ts`): no copy in the repo.
 
 ## The model picker on module pages
@@ -46,7 +46,7 @@ dependency exactly at a version at least 7 days old, and check the browser conso
 `theme.css` imported after `shadcn.css`, in light and dark, checked for contrast. When the instance repo has
 `design/theme.css`, apps use that file. Don't edit the vendored files.
 
-**Updating:** copy `tokens.css` and `shadcn.css` again and note the version (the `design-system version:` line) in the PR.
+**Updating:** copy the starter's `tokens.css` and `shadcn.css` again and note the version (the `design-system version:` line) in the PR.
 Blocks and fixed components are app-owned copies, so an app made before a block existed doesn't have it: copy any
 missing or older file from the current starter's `src/components/blocks/` and `src/components/ui/` (e.g.
 `ui/sidebar.tsx`) when you need it.

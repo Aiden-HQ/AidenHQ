@@ -4,9 +4,8 @@ What every AidenHQ app holds. A change that touches an app brings the part it to
 for one on its own.
 
 - **Built on the app starter and the design system.** shadcn/ui + Tailwind from the product's app starter
-  (`modules/apps-platform/starter/`; `/opt/aidenhq/app-starter` in an agent computer), themed by the design system
-  (`modules/apps-platform/design-system/`; `/opt/aidenhq/design-system`), with `tokens.css` and `shadcn.css` vendored
-  unchanged. A repository made with `aidenhq create-repo` already holds the starter on main, so the app's first change
+  (`modules/apps-platform/starter/`; `/opt/aidenhq/app-starter` in an agent computer), with its `tokens.css` and `shadcn.css` kept unchanged (the design system's rules:
+  `modules/apps-platform/design-system/`; `/opt/aidenhq/design-system`). A repository made with `aidenhq create-repo` already holds the starter on main, so the app's first change
   holds only its own work; another app repo copies it in. An app still on the old plain-CSS kit or server-rendered pages
   moves to the starter when its UI is next changed (the design-system README's migration guide). How to build the UI:
   skill `design-system`.
