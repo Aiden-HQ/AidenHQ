@@ -289,15 +289,15 @@ it("a short tie whose first id page gives up keeps the pass start: the id switch
   const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
   const all = Array.from({ length: 450 }, (_, i) => ({ id: i + 1, time: T }));
   const calls: Record<string, any>[] = [];
-  // The GTE page fills while 450 matched, so the search switches to id paging at "0"; every id page then serves 100 of the 450
-  // (shorter than the limit, its own total says more): no id page completes, so no id-ordered page is a safe boundary.
+  // The GTE page fills (200 of the 450 matched), so the search switches to id paging at "0"; every id page (GT 0) then serves
+  // 100 of the 250 left (shorter than the limit, its own total says 250): no id page completes, so no id-ordered page is a safe boundary.
   const call = async (_: string, args: Record<string, any>) => {
     calls.push(args);
     const [mod, idf] = args.filterGroups[0].filters;
     const eq = mod.operator === "EQ";
     const after = eq ? Number(idf.value) : -1;
     const hit = all.filter((d) => d.id > after).sort((a, b) => a.id - b.id);
-    const served = Math.min(100, hit.length); // a page shorter than the limit, while the query's total says 450 matched
+    const served = eq ? Math.min(100, hit.length) : hit.slice(0, args.limit).length;
     return answer(hit.slice(0, served).map((d) => contact(d.id, d.time)), args.limit, 450);
   };
   const { store, scopes } = fakeStore();
