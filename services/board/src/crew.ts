@@ -64,7 +64,9 @@ export const waitsOnItsOwn = (part: Issue, state: StateRow | undefined) => (part
  * the task closed (a comment of theirs there reopens it) stays open; an agent's reply that lands after the
  * close (a run still going when the PR merged, PEN-3516) doesn't keep it. A part parked on its own trigger
  * (`waitsOnItsOwn`) is never the parent's to close. `parents` holds every parent the caller found; `ownCommentAt`
- * gives the time of the user's last own comment on a part; `states` the kernel's state of each parked part.
+ * gives the time of the user's last own comment on a part; `states` the kernel's state of each parked part. A parent an agent
+ * holds and finished done is that agent's hand-off (the Maintainer closes its triage once it briefs an Engineer): its parts
+ * are their own. A cancel still closes them, and so does the owner's close on the board (whoever holds the task).
  */
 export async function partsToClose(
   open: Issue[],
@@ -76,7 +78,7 @@ export async function partsToClose(
   const out: { part: Issue; status: "done" | "cancelled" }[] = [];
   for (const part of open) {
     const parent = part.parentId ? parents.get(part.parentId) : undefined;
-    if (!parent || !crewAgent(part, assignees) || waitsOnItsOwn(part, states.get(part.id)) || (parent.status !== "done" && parent.status !== "cancelled")) continue;
+    if (!parent || (parent.assigneeAgentId && parent.status === "done") || !crewAgent(part, assignees) || waitsOnItsOwn(part, states.get(part.id)) || (parent.status !== "done" && parent.status !== "cancelled")) continue;
     const closedAt = (parent.status === "done" ? parent.completedAt : parent.cancelledAt) ?? parent.updatedAt;
     if ((part.lastActivityAt ?? part.updatedAt) > closedAt && ((await ownCommentAt(part)) ?? "") > closedAt) continue;
     out.push({ part, status: parent.status });
