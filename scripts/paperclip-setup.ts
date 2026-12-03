@@ -3,7 +3,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -366,7 +366,10 @@ async function ensureRoutines(companyId: string, agents: Record<string, Obj>) {
   const done = join(configDir, "grants", "quiet-start-resumed");
   if (instanceSettings().quiet_start === "on" && !existsSync(done)) {
     const quiet = (key: string) => Boolean(cfg.routines?.[key]?.schedules?.length || cfg.routines?.[key]?.event != null);
-    if (await resumeQuietStart({ api, plans, live: synced, quiet, step })) writeFileSync(done, `${new Date().toISOString()}\n`);
+    // Until it finishes, a pending marker makes every apply run setup again (apply-config-work.sh setupInputs).
+    const pending = join(configDir, "grants", "quiet-start-pending");
+    if (await resumeQuietStart({ api, plans, live: synced, quiet, step })) { writeFileSync(done, `${new Date().toISOString()}\n`); rmSync(pending, { force: true }); }
+    else writeFileSync(pending, `${new Date().toISOString()}\n`);
   }
 }
 

@@ -158,7 +158,7 @@ export async function syncRoutines({ api, companyId, plans, keys, step, onKeys, 
  * resumed since: compiled active now, scheduled or event-driven, paused, and every revision Paperclip keeps of it (fewer than
  * its cap of 100) paused. Anything else stays as it is: a routine the owner or an agent paused was active in some revision.
  * A routine with `needs` has its schedules switched off first (the kernel turns them on once what it needs is ready); any other
- * has its schedules re-saved first, so it starts at its next tick instead of catching up every tick it missed. True once every
+ * has its schedules updated first (Paperclip moves each to its next tick from now), so it starts at its next tick instead of catching up every tick it missed. True once every
  * routine was settled (the caller then records that it ran); a failure leaves it to the next apply.
  */
 export async function resumeQuietStart({ api, plans, live, quiet, step }: { api: Api; plans: RoutinePlan[]; live: Record<string, string>; quiet: (key: string) => boolean; step: Step }): Promise<boolean> {
@@ -171,8 +171,8 @@ export async function resumeQuietStart({ api, plans, live, quiet, step }: { api:
       if (row.status !== "paused") continue;
       const revisions = (await api("GET", `/api/routines/${id}/revisions`)).json as Obj[];
       if (!Array.isArray(revisions) || !revisions.length || revisions.length >= 100 || revisions.some((r) => r.snapshot?.routine?.status !== "paused")) continue;
-      for (const t of (row.triggers ?? []).filter((t: Obj) => t.kind === "schedule" && t.enabled && t.id && t.cronExpression))
-        await api("PATCH", `/api/routine-triggers/${t.id}`, plan.gated ? { enabled: false } : { cronExpression: t.cronExpression, ...(t.timezone ? { timezone: t.timezone } : {}), enabled: true });
+      for (const t of (row.triggers ?? []).filter((t: Obj) => t.kind === "schedule" && t.enabled && t.id))
+        await api("PATCH", `/api/routine-triggers/${t.id}`, { enabled: !plan.gated }); // any update moves its next run to the next tick from now
       await api("PATCH", `/api/routines/${id}`, { status: "active" });
       step(`Resumed routine ${plan.title}: quiet start paused it and nobody changed it since`);
     } catch (e) {

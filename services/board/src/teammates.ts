@@ -272,13 +272,13 @@ export function createTeammates(d: TeammatesDeps) {
 
   /** Each routine with `after_setup: true` (module.yaml) run once, now that the owner finished onboarding: Aiden's first brief
    * the same day, not the next weekday morning. Only a routine that never ran (an install from before this finished long ago
-   * gets no extra run). Marked done once Paperclip answered: a run it made no task for (a paused routine) is its answer. */
+   * gets no extra run), and not one the owner paused. Marked done once Paperclip answered. */
   async function afterSetup(): Promise<void> {
     for (const [key, r] of Object.entries(d.sources().compiled?.routines ?? {})) {
       const id = r.after_setup === true ? liveId(key) : undefined;
       if (!id || d.store.meta(`after-setup:${key}`)) continue;
-      const live = await d.pc.request<{ lastTriggeredAt?: string | null }>("GET", `/api/routines/${encodeURIComponent(id)}`);
-      const run = live?.lastTriggeredAt ? undefined : await d.pc.request<{ linkedIssueId?: string }>("POST", `/api/routines/${encodeURIComponent(id)}/run`, { source: "manual", idempotencyKey: `aidenhq-after-setup:${key}` });
+      const live = await d.pc.request<{ status?: string; lastTriggeredAt?: string | null }>("GET", `/api/routines/${encodeURIComponent(id)}`);
+      const run = live?.lastTriggeredAt || live?.status !== "active" ? undefined : await d.pc.request<{ linkedIssueId?: string }>("POST", `/api/routines/${encodeURIComponent(id)}/run`, { source: "manual", idempotencyKey: `aidenhq-after-setup:${key}` });
       d.store.setMeta(`after-setup:${key}`, run?.linkedIssueId ?? "skipped");
     }
   }

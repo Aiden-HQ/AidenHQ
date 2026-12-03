@@ -58,7 +58,7 @@ export function createConnectionHealth({ connections, resolver, timeoutMs = 4000
   };
   const all = async () => Object.fromEntries(await Promise.all(Object.entries(connections()).filter(([, c]) => c.url).map(async ([n, c]) => [n, await one(c.url, connectorServed(c))] as const)));
   /** One connection's answer; undefined when it has no service to ask. */
-  return Object.assign(all, { one: async (name: string) => { const c = connections()[name]; return c?.url ? one(c.url, connectorServed(c)) : undefined; } });
+  return Object.assign(all, { one: async (name: string) => { const c = connections()[name]; return !c ? { ok: false, state: "missing" } : c.url ? one(c.url, connectorServed(c)) : undefined; } });
 }
 
 /**

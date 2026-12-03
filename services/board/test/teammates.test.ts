@@ -39,7 +39,7 @@ const catalog: HireCatalogRow[] = [
 const ids: Record<string, string> = { "open-loops-sweep": "r1", "inbox-scan": "r2", "inbox-lookback": "r3", "notes-scan": "r4", "daily-brief": "r5" };
 const grants = { agents: { "pc-tess": { key: "open-loops" }, "pc-intake": { key: "inbox-agent" }, "pc-arch": { key: "chief-of-staff", roles: [] } }, routine_keys: Object.fromEntries(Object.entries(ids).map(([k, v]) => [v, k])) };
 
-const status: Record<string, string> = { r1: "paused", r2: "paused", r3: "active", r4: "paused", r5: "paused" };
+const status: Record<string, string> = { r1: "paused", r2: "paused", r3: "active", r4: "paused", r5: "active" };
 const calls: string[] = [];
 const filed: Issue[] = [];
 const pc = {
@@ -49,7 +49,7 @@ const pc = {
     const id = /\/api\/routines\/(r\d)/.exec(path)?.[1];
     if (method === "PATCH" && id && body?.status) status[id] = body.status;
     if (method === "POST" && path.endsWith("/run")) return { status: "issue_created", linkedIssueId: "run-1" };
-    return {};
+    return method === "GET" && id ? { status: status[id] } : {};
   },
   tasksSince: async () => filed,
 } as unknown as Paperclip;

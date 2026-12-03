@@ -3,14 +3,14 @@
 // connects what it needs. This reconciler alone owns `enabled` on those routines' compiled schedule triggers (setup creates
 // them disabled and never re-enables them); the owner's pause stays the routine's status. Paperclip files a scheduled run's
 // task before the kernel sees it, so the gate sits on the trigger: a waiting tick makes no task at all.
-// A connection waits on `state: "missing"` (not connected) or `"empty"` (connected, nothing to work on yet) in its /healthz; it
+// A connection waits on `state: "missing"` (not connected, or not installed) or `"empty"` (connected, nothing to work on yet) in its /healthz; it
 // is ready on any other answer that is ok. Anything else (unreachable, a failure) leaves the triggers as they are.
 // An expired sign-in is not a wait: the run's failing call records the need and the owner's digest names it (connection-state.ts).
 import type { Log } from "./factlog.ts";
 
 /** Paperclip routine id -> what it needs and the labels of its compiled schedules (setup writes it to the grants table). */
 export type RoutineNeeds = Record<string, { needs: string[]; schedules: string[] }>;
-type Trigger = { id?: string; kind?: string; label?: string | null; enabled?: boolean; cronExpression?: string | null; timezone?: string | null };
+type Trigger = { id?: string; kind?: string; label?: string | null; enabled?: boolean };
 type Api = (method: string, path: string, body?: unknown) => Promise<{ status: number; json: unknown }>;
 /** A connection's /healthz answer, or undefined when it has no service to ask. */
 type Probe = (connection: string) => Promise<{ ok: boolean; state?: string } | undefined>;
@@ -35,9 +35,8 @@ export function createRoutineNeeds(o: { needs: () => RoutineNeeds; probe: Probe;
         if (got.status !== 200) { log("routine needs: the routine couldn't be read", { routine: id, status: got.status }); continue; }
         const triggers = ((got.json as { triggers?: Trigger[] }).triggers ?? []).filter((t) => t.kind === "schedule" && t.id && r.schedules.includes(t.label ?? ""));
         for (const t of triggers.filter((x) => Boolean(x.enabled) !== on)) {
-          // Turning on re-saves the schedule, which moves its next run to the next tick from now: no catch-up of the ticks it waited.
-          const body = on ? { cronExpression: t.cronExpression, ...(t.timezone ? { timezone: t.timezone } : {}), enabled: true } : { enabled: false };
-          const w = await o.api("PATCH", `/api/routine-triggers/${encodeURIComponent(t.id!)}`, body);
+          // Paperclip moves a schedule's next run to the next tick from now on any update: no catch-up of the ticks it waited.
+          const w = await o.api("PATCH", `/api/routine-triggers/${encodeURIComponent(t.id!)}`, { enabled: on });
           log(w.status < 300 ? "routine needs: schedule switched" : "routine needs: the schedule couldn't be switched", { routine: id, schedule: t.label, on, status: w.status });
         }
       } catch (e) {

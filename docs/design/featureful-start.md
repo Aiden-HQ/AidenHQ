@@ -10,14 +10,14 @@ a sign-in. The owner turns anything off with the controls that already exist.
   for (docs/configuration.md, Routines). It is declared, not derived: an agent's grants are broader than any one routine's
   work (Aiden is granted most connections, yet the daily brief runs with none). Compile checks the names and warns about a
   connection that isn't installed (the routine waits until it is).
-- **Ready.** The connection's `/healthz` answers `ok`. It waits on `state: "missing"` (not connected; the same
+- **Ready.** The connection's `/healthz` answers `ok`. It waits on `state: "missing"` (not connected or not installed; the same
   signal the apply's live agent check reads) or `state: "empty"` (connected, nothing to work on yet: apps-mcp before the
-  first app). Any other answer (unreachable, a failure) is no verdict and changes nothing. An expired sign-in is not a wait:
+  owner's first app; a module's own, like the warehouse, doesn't count). Any other answer (unreachable, a failure) is no verdict and changes nothing. An expired sign-in is not a wait:
   the run's failing call records the need, and the owner's digest names it (connection-state.ts).
 - **The gate is the schedule trigger.** Paperclip's scheduler files a run's task itself, before the kernel's wake inbox sees
   it, so a gate there would leave a cancelled task per skipped tick. Instead the kernel (`kernel/src/routine-needs.ts`) alone
   owns `enabled` on the compiled schedule triggers of a routine with `needs`: off while it waits, on once everything it needs
-  is ready. A waiting tick makes no task. Turning on re-saves the schedule, so the routine starts at its next tick, not with a
+  is ready. A waiting tick makes no task. Paperclip moves a schedule to its next tick from now on any update, so the routine starts at its next tick, not with a
   catch-up of the ticks it waited. Setup creates those triggers off and never turns them back on; the owner's pause stays the
   routine's status. The kernel checks at start, every 10 minutes and on the board's Connect.
 - **Event and webhook routines need no gate.** With the source unconnected, no event or webhook arrives (Intake's Slack
@@ -62,8 +62,8 @@ An install that ran with the removed `quiet_start: on` still has it in instance.
 Setup resumes, once, each routine quiet start paused that nobody touched since (`resumeQuietStart`, scripts/paperclip-diff.ts):
 compiled active, scheduled or event-driven, paused now, and every revision Paperclip keeps of it paused. A routine the owner
 or an agent paused was active in some revision, so it stays paused. A routine with `needs` has its schedules turned off
-first, for the kernel to turn on; any other has its schedules re-saved first (no catch-up). A marker
-(`config/grants/quiet-start-resumed`) records that it ran. Heartbeats need no resume: compile now creates their routines.
+first, for the kernel to turn on; any other has its schedules updated first, which moves each to its next tick (no catch-up). A marker
+(`config/grants/quiet-start-resumed`) records that it finished; until then a pending marker makes every apply run setup again. Heartbeats need no resume: compile now creates their routines.
 
 Follow-up: the step can't retire itself, because an install may upgrade from any older release. Delete `resumeQuietStart`
 and its `DROPPED_SETTINGS` entry in compile once every install has applied a release that carries it.
