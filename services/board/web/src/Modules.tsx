@@ -140,15 +140,22 @@ function ModulesList({ onSignIn, can }: { onSignIn: () => void; can: Can }) {
   );
 }
 
-function ModuleTile({ m, setup, pairing, connect, advisory }: { m: ModuleRow; setup: boolean; pairing: boolean; connect?: { c: Connectable; word: string }; advisory?: Advisory }) {
+function ModuleTile({ m, setup, pairing, connect, advisory }: { m: ModuleRow; setup: boolean; pairing: boolean; connect?: { c: Connectable; word: string; connected?: true }; advisory?: Advisory }) {
   const t = useModuleToggle(m);
-  const s = moduleState(m, { filed: t.filed, setup, pairing, connect: Boolean(connect), advisory });
+  const s = moduleState(m, { filed: t.filed, setup, pairing, connect: Boolean(connect && !connect.connected), advisory });
   const href = `#/team/modules/${m.id}`;
   const locked = lockedWhy(m);
   const stopped = t.filed && (t.filed.stage === "failed" || t.filed.stage === "rejected");
+  // A connected sign-in's Reconnect sits beside the on/off switch, so turning the module off stays one click; one still
+  // owing a Connect is the single action (primary), since nothing is on to switch.
   const action = t.busy ? null : setup ? (
     // A module switched on that only lacks its phone pairing says so here; Set up or Change setup opens the flow either way.
     <SetupButton module={m.name} primary word={s.action} />
+  ) : connect?.connected ? (
+    <>
+      {t.switchEl}
+      <ConnectButton c={connect.c} word={connect.word} size="sm" />
+    </>
   ) : connect ? (
     <ConnectButton c={connect.c} word={connect.word} variant="primary" />
   ) : advisory ? (

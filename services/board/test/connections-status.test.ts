@@ -96,6 +96,28 @@ describe("the reconnect banner's rule", () => {
     expect(connectionStatus(row("jira", { state: "missing", configured: true, since }), can).connect).toBe("Connect");
     expect(connectionStatus(row("jira", { state: "expired", configured: true, since }), can).connect).toBe("Reconnect");
   });
+  it("a connected sign-in carries Reconnect as its action, Change access where the service offers scopes, never a banner prompt", () => {
+    const ok = { ...row("lightdash", { state: "ok", configured: true, since }), probe: { ok: true, checkedAt: since } };
+    // Connected: the entry point on its tile and page is Reconnect (or Change access), and `connect` stays unset so no banner.
+    expect(connectionStatus(ok, can)).toMatchObject({ status: "connected", action: { label: "Reconnect", href: "/lightdash/connect" } });
+    expect(connectionStatus(ok, can).connect).toBeUndefined();
+    expect(connectionStatus({ ...ok, signIn: { ...ok.signIn!, offer: true } }, can)).toMatchObject({ status: "connected", action: { label: "Change access", href: "/lightdash/connect" } });
+    // An expired sign-in keeps Reconnect; one that can't connect from here still has no action.
+    expect(connectionStatus(row("lightdash", { state: "expired", configured: true, since }), can).action).toEqual({ label: "Reconnect", href: "/lightdash/connect" });
+    expect(connectionStatus(ok, { signIn: false }).action).toBeUndefined();
+    // Never connected is a Connect with its banner prompt, not Reconnect.
+    expect(connectionStatus(row("lightdash", { state: "missing", configured: true, since }), can)).toMatchObject({ status: "not_connected", action: { label: "Connect" }, connect: "Connect" });
+    // A device or QR sign-in keeps today's behaviour: no Reconnect control on its tile or page.
+    expect(connectionStatus({ ...ok, signIn: { ...ok.signIn!, mode: "device" } }, can).action).toBeUndefined();
+    expect(connectionStatus({ ...ok, signIn: { ...ok.signIn!, mode: "qr", offer: true } }, can).action).toBeUndefined();
+    // Its reason still says it answers its health check: the action is added, nothing else changes.
+    expect(connectionStatus(ok, can).reason).toBe("Answering its health check.");
+  });
+  it("connectRows still returns nothing for a connected sign-in: its Reconnect is not a banner", () => {
+    const ok = { ...row("lightdash", { state: "ok", configured: true, since, offer: true }), probe: { ok: true, checkedAt: since } };
+    expect(connectionStatus(ok, can).action).toEqual({ label: "Change access", href: "/lightdash/connect" });
+    expect(connectRows({ compiled: true, connections: [ok], sources: [], sourcesError: false }, can)).toEqual([]);
+  });
   it("asks for Google with no account or a stopped one, never for extra access", () => {
     const google = (accounts: { email: string; primary: boolean; state: string; since: string }[]) => ({ ...row("google_workspace", null), google: { accounts, client: true } });
     expect(rows(google([]))).toEqual(["google_workspace"]);

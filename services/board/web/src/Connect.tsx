@@ -35,9 +35,13 @@ const connectPath = (base: string, c: Connectable, more?: URLSearchParams) => {
 
 export type Can = { signIn: boolean };
 
-/** Each module's sign-in waiting for a Connect (as Settings > Connections has it), refetched when a sign-in lands. */
-export function useConnectNeeded(can: Can): Map<string, { c: Connectable; word: string }> {
-  const [needed, setNeeded] = useState<Map<string, { c: Connectable; word: string }>>(new Map());
+/**
+ * Each module's sign-in the board can act on (as Settings > Connections has it), refetched when a sign-in lands: what is
+ * waiting for a Connect, and a connected sign-in's Reconnect/Change access (carrying `connected: true`). A view that lists
+ * only what is waiting (GettingStarted) skips the connected ones.
+ */
+export function useConnectNeeded(can: Can): Map<string, { c: Connectable; word: string; connected?: true }> {
+  const [needed, setNeeded] = useState<Map<string, { c: Connectable; word: string; connected?: true }>>(new Map());
   const load = () =>
     api.connections().then(
       (d) =>
@@ -45,7 +49,9 @@ export function useConnectNeeded(can: Can): Map<string, { c: Connectable; word: 
           new Map(
             d.connections.flatMap((r) => {
               const v = connectionStatus(r, can);
-              return r.signIn && v.action ? [[r.module, { c: { id: r.signIn.id ?? r.name, label: displayName(r.name), signIn: r.signIn }, word: v.action.label }] as const] : [];
+              if (!r.signIn || !v.action) return [];
+              const c = { id: r.signIn.id ?? r.name, label: displayName(r.name), signIn: r.signIn };
+              return [[r.module, { c, word: v.action.label, ...(v.status === "connected" ? { connected: true } : {}) }] as const];
             }),
           ),
         ),
