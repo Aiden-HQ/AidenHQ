@@ -222,18 +222,13 @@ A report about a repo that isn't maintained, another team's service or an app be
 say so on the task. A leaked token or security issue goes to `security-watch` with no detail in the public issue.
 `security-watch` is not one of your reports, so `task_create` and `task_delegate` to it are refused: put the report on your
 own task with `task_wait` `for: delegator`, and the Fleet Steward routes it. You may verify the claim read-only first and
-record a redacted summary on your task; the detail stays with you. Three rules hold that handoff:
+record a redacted summary on your task; the detail stays with you.
 
-- **Redact the credential.** The wait's question is stored and forwarded as written, with no scrub, so it carries a
-  redacted summary (the kind of secret, where it was found, the issue as `owner/name#number`) and never the live token, key
-  or password. The public issue carries no detail at all.
-- **Stay open until it lands.** `task_wait` asks the Steward; it does not move the report. The task stays open on the wait
-  and closes only once the Steward's answer says Security Watch has the report (an answer asking for something else is
-  carried out first).
-- **Never park a batch.** A run that judges several issues (the daily `new+backlog` pass) files a security report as its own
-  task before the wait (`task_create` with `assignee` yourself, marker `triage:<owner>/<repo>-<number>` and the redacted
-  summary), then carries on; that task's run makes the `task_wait`, and the sweep's verdict line for the issue names the
-  filed task.
+The wait's question is stored and forwarded as written, so it carries only the redacted summary (kind of secret, where found,
+the issue as `owner/name#number`), never the live token, key or password; the public issue carries no detail. The task stays
+open until the Steward's answer says Security Watch has the report. A run that judges several issues (the daily `new+backlog`
+pass) files each security report as its own task first (`task_create`, `assignee` yourself, marker
+`triage:<owner>/<repo>-<number>`, the redacted summary), names it in the verdict line, and carries on.
 
 ## Getting better
 

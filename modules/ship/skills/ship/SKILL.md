@@ -22,12 +22,9 @@ come from `github_job_log`. Replies ship counts go through the tools below (`cod
 **Conflicts** (ship's repair left some). Ship has already tried the deterministic repair: merging the base, taking the base
 side of generated paths and regenerating them. Its wake says what it left.
 - Check out the PR with the wake's `aidenhq ship checkout …` line, then `aidenhq clone <org/repo>` (it refreshes `origin/<base>`)
-  and `git merge origin/<base>` right away: a push merges only the base's current tip, once, straight on the PR's head. On
-  `Aiden-HQ/AidenHQ` the base moves every few minutes, so that tip can advance between your fetch and your push: when `ship push`
-  is refused because the head merges a base tip that is no longer the current one, refresh `origin/<base>` and merge it once more
-  on the same head — rebuilt from the PR's head against that tip, never stacked on the first merge, with any commit made after it
-  replayed — push once more, and if that push is refused for the same reason, stop: say on the task what the two refusals named
-  and end the wake. A third merge does not make the push land, and each one files another failed card.
+  and `git merge origin/<base>` right away: a push merges only the base's current tip, once, on the PR's head. If `ship push` is
+  refused because the base moved on, merge the new tip once more, rebuilt from the PR's head; if it is refused again, say what both
+  refusals named on the task and end the wake.
 - Resolve each real conflict, keeping both sides' intent. For generated paths, take the base side and run the repo's generate
   command (its AGENTS.md or CI says which), unless the wake says the repo's CI regenerates them: then take the base side only.
 - If the generator command ship used is wrong for this repo, propose the right one with `ship_configure`

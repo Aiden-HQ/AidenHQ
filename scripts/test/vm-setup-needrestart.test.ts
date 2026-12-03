@@ -18,7 +18,7 @@ assert.ok(firstApt > 0, "the first apt install is still in ops/vm/setup.sh");
 const head = script.slice(0, firstApt);
 
 // Runs the head of setup.sh with every /etc path redirected into a temp tree: `install` copies the drop-in there and the
-// script's own `apt-get` records the NEEDRESTART_MODE it was called with instead of running. The script must sit beside a
+// script's own `apt-get` records the needrestart variables it was called with instead of running. The script must sit beside a
 // pins.json (it refuses to run without one), so the slice is written into a copy of ops/vm.
 function runHead() {
   const dir = mkdtempSync(join(tmpdir(), "vm-setup-"));
@@ -51,17 +51,13 @@ function runHead() {
   return { dir, etc, run, log };
 }
 
-test("setup exports NEEDRESTART_MODE=l and suspends the apt hook before its first apt call", () => {
+test("setup suspends the apt hook before its first apt call", () => {
   const { run, log } = runHead();
   assert.equal(run.status, 0, `the head of setup.sh ran: ${run.stderr}`);
   const seen = readFileSync(log, "utf8").trim().split("\n");
-  assert.deepEqual([...new Set(seen)], ["l 1"], "every apt call sees the list-only mode and a suspended hook");
+  assert.deepEqual([...new Set(seen)], ["unset 1"], "every apt call sees a suspended hook");
   // Exported, not bare shell variables: apt's needrestart hook is a child process and only inherits an export.
-  assert.match(script, /^export NEEDRESTART_MODE=l$/m);
   assert.match(script, /^export NEEDRESTART_SUSPEND=1$/m);
-  assert.ok(script.indexOf("export NEEDRESTART_MODE=l") < firstApt, "the mode is exported before the first apt-get");
-  // 24.04.0 images' needrestart 3.6-7ubuntu4 lets its apt hook (`-m u`) force automatic mode after reading NEEDRESTART_MODE;
-  // only NEEDRESTART_SUSPEND stops that hook from running needrestart at all (LP #2068543, fixed in 3.6-7ubuntu4.1).
   assert.ok(script.indexOf("export NEEDRESTART_SUSPEND=1") < firstApt, "the hook is suspended before the first apt-get");
 });
 

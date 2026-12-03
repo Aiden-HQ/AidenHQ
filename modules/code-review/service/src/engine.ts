@@ -34,7 +34,6 @@ import { detect, toolSpec, whyNot, type Option } from "./catalog.ts";
 import { render } from "./report.ts";
 import { PREVIOUS_BUDGET, SETUP_PATH } from "./adapters.ts";
 import { INPUT_MAX, mergeRecords, type DeepsecStore } from "./deepsec-store.ts";
-import { evictTrees, TREE_TTL_MS } from "./tree-cache.ts";
 import type { FactIn } from "@aidenhq/sdk/kernel-client";
 import { dayStart, ownerDay, ownerZone } from "@aidenhq/sdk/owner-day";
 
@@ -2134,9 +2133,11 @@ export function createEngine(d: EngineDeps) {
   /** Snapshot listing kept two minutes under its commit. A default-branch read is shared only while in flight and unresolved, then kept under its resolved commit. A cold read of a big repo can outlast the board's deadline: the request then names the commit so the board's retry finds the same read. */
   type TreeRead = { p: Promise<{ sha: string; paths: string[] }>; at: number; sha?: string };
   const treeReads = new Map<string, TreeRead>();
+  const TREE_TTL_MS = 120_000;
   const usable = (e: TreeRead | undefined): e is TreeRead => e !== undefined && now() - e.at <= TREE_TTL_MS;
   async function treeOf(repo: string, ref: string) {
-    evictTrees(treeReads, now());
+    // Settled entries past the TTL go, so memory never grows with every commit read; an in-flight read (`at` Infinity) stays.
+    for (const [k, v] of treeReads) if (Number.isFinite(v.at) && now() - v.at > TREE_TTL_MS) treeReads.delete(k);
     const key = `${repo}@${ref}`;
     let e = treeReads.get(key);
     // A resolved head read was started for an earlier ask and the branch may have moved: only unresolved reads are joined.
