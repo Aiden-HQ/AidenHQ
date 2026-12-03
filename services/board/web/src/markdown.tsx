@@ -55,11 +55,20 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
-/** "PEN-12" in text → a link that opens that task on the board. */
+/** "PEN-12" in text → a link that opens that task on the board; never inside a URL or a link's destination. */
 export function linkTasks(md: string, prefix: string): string {
   if (!prefix) return md;
   const re = new RegExp(`(^|[^\\w\\[/#-])(${prefix}-\\d+)\\b(?!\\])`, "g");
-  return md.replace(re, (_m, pre: string, ref: string) => `${pre}[${ref}](#/t/${ref})`);
+  return md.replace(re, (match: string, pre: string, ref: string, offset: number) => (inDestination(md, offset + pre.length) ? match : `${pre}[${ref}](#/t/${ref})`));
+}
+
+/** The character at `at` sits in a URL (…/PEN-12) or a Markdown link's destination ([text](PEN-12)): leave it as written. */
+function inDestination(md: string, at: number): boolean {
+  let start = at;
+  while (start > 0 && !/\s/.test(md[start - 1]!)) start--;
+  const word = md.slice(start, at);
+  if (/^(?:[a-z][a-z0-9+.-]*:\/\/|www\.)/i.test(word) || word.includes("://")) return true;
+  return md.lastIndexOf("](", at) > md.lastIndexOf(")", at);
 }
 
 export function renderMarkdown(md: string, prefix: string): string {
