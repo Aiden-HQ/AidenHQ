@@ -1967,7 +1967,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       ),
     ]);
     // Its Connect: the picker first where the proxy offers a choice of scopes, and the per-install values first while it has none.
-    const signIns = Object.fromEntries(states.map((s) => [s.id, s.status && { ...s.status, id: s.id, offer: s.offer, ...(s.mode === "device" || s.mode === "qr" ? { mode: s.mode } : {}), ...(s.disconnect ? { disconnect: true as const } : {}), ...(asksValues(s.status) && s.fields.length ? { fields: s.fields } : {}) }] as const));
+    const signIns = Object.fromEntries(states.map((s) => [s.id, s.status && { ...s.status, id: s.id, offer: s.offer, ...(s.mode === "device" || s.mode === "qr" ? { mode: s.mode } : {}), ...(s.disconnect ? { disconnect: true as const } : {}), ...signInFields(s) }] as const));
     return connectionsView({ compiled, catalog, probes: probed.probes, signIns, google, sources });
   }
 
@@ -1986,6 +1986,12 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const status = seen?.state === "missing" && seen.configured && x.fields.length && (x.mode ?? "redirect") === "redirect" ? { ...seen, state: "expired" as const, detail: "Sign in again so agents can use it." } : seen;
     return { ...x, status: status?.lines ? { ...status, lines: undismissed(x.id, status.lines) } : status, offer: await x.auth.offers() };
   }));
+
+  /** What a Connect asks first: every field while values are missing, else its address fields (shown with the saved one, to change). */
+  const signInFields = (s: { status?: McpAuthStatus; fields: SignIn["fields"] }) => {
+    const fields = (asksValues(s.status) ? s.fields : s.fields.filter((f) => f.address)).map(({ suggest: _s, ...f }) => f);
+    return fields.length ? { fields } : {};
+  };
 
   const routes: { method: string; path: RegExp; maxBody?: number; handle: (m: RegExpMatchArray, body: unknown, url: URL, req: IncomingMessage) => Promise<unknown> }[] = [
     // A sign-in's Connect dialog: its name and Connect path, whether it is set up (asked afresh: the dialog waits on it after a

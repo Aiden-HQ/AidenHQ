@@ -5,8 +5,8 @@
 // an address that doesn't load, and the dialog asks for it and finishes the sign-in with it; "Use the paste way" starts that
 // fresh from a callback that didn't work. Before that, in the same dialog and only when needed: the sign-in's per-install
 // values (its `secrets`: saved to the vault, then the proxy restarts with them) and the choice of scopes the vendor offers.
-// An address field starts on the saved address, else a guess from the signed-in email; when the vendor refused the sign-in,
-// the address fields come back with its message, so a wrong address is changed right there.
+// An address field starts on the saved address, else a guess from the signed-in email; it stays in the dialog after the first
+// connect, so a refused sign-in (its message above it) or a site the account can't reach is corrected right there.
 import { useEffect, useMemo, useRef, useState } from "react";
 import qrcode from "qrcode-generator";
 import { HttpStatusError, SignInRequired, api, type DeviceCode, type DeviceProgress, type Redo, type SignInView } from "./api";
@@ -139,8 +139,8 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
     const t = setInterval(check, 3000);
     return () => clearInterval(t);
   }, [phase]);
-  // Refused by the vendor: its address fields again, to change a wrong one.
-  const fields = view?.asks ? view.fields : error && view ? view.fields.filter((f) => f.address) : [];
+  // Set up already: its address fields, on the saved address, to change a wrong one (unchanged, Connect goes straight on).
+  const fields = view?.asks ? view.fields : (view?.fields.filter((f) => f.address) ?? []);
   /** The owner's pick of scopes, for the Connect path. */
   const picked = () => {
     const q = new URLSearchParams();
