@@ -353,8 +353,7 @@ async function ensureRoutines(companyId: string, agents: Record<string, Obj>) {
     onWebhook: (plan, material) => {
       const r = cfg.routines[plan.key];
       const prefix = r.webhook_secrets;
-      // webhook_base: for callers inside the compose network (the public URL does not resolve there).
-      writeSecret(`${prefix}_url${companySuffix}`, r.webhook_base ? r.webhook_base + new URL(material.webhookUrl).pathname : material.webhookUrl);
+      writeSecret(`${prefix}_url${companySuffix}`, material.webhookUrl);
       writeSecret(`${prefix}_secret${companySuffix}`, material.webhookSecret);
     },
   });

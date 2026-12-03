@@ -64,7 +64,6 @@ spec:
             - { name: APPS_EDGE_DIR, value: /tmp/edge }
             - { name: APPS_INTERNAL_TOKEN_FILE, value: /run/aidenhq/secrets/apps_internal_token }
             # Not /run/secrets: the ServiceAccount token mounts under it (/var/run is /run).
-            - { name: APPS_WEBHOOK_DIR, value: /run/aidenhq/secrets }
             - { name: APPS_SERVICE_KEY_FILE, value: /run/aidenhq/secrets/apps_service_key }
             - { name: WAREHOUSE_POINTS_FILE, value: /aidenhq/config/points/warehouse.json }
             - { name: PAPERCLIP_URL, value: "http://paperclip:3100" }
@@ -100,8 +99,6 @@ spec:
                   items:
                     - { key: apps_internal_token, path: apps_internal_token }
                     - { key: apps_service_key, path: apps_service_key }
-                    - { key: apps_platform_app_incident_webhook_url, path: apps_platform_app_incident_webhook_url }
-                    - { key: apps_platform_app_incident_webhook_secret, path: apps_platform_app_incident_webhook_secret }
                     - { key: identity__apps.pem, path: identity_key }
 ---
 apiVersion: v1

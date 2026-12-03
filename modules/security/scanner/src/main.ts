@@ -1,15 +1,18 @@
 // security-scanner: the src_security writer (src/scan.ts) and the optional App Auditor pass (src/auditor.ts). No inbound port, no MCP: it wakes hourly and runs a pass
 // when the last one is a day old or the host wrote a newer SBOM batch. `node dist/src/main.js once` runs one pass now (docker compose exec security-scanner ...).
-// After a pass that wrote anything, it fires the Security Watch routine's signed webhook (coalesced by Paperclip).
+// After a pass that wrote anything, it posts a `security.scan_done` event to the kernel's log (wake.ts), which wakes Security Watch's routine.
+// Its one inbound port is the security connection's MCP (mcp.ts), which exists to declare those events.
 import { execFile } from "node:child_process";
-import { createHmac } from "node:crypto";
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import YAML from "yaml";
 import { auditorClient, auditorPass } from "./auditor.js";
 import { DDL, readSbomBatch, scanPass, type Batch } from "./scan.js";
+import { drainLoop, kernelEvents } from "@aidenhq/sdk/event-send";
 import { SourceStore } from "@aidenhq/sdk/source-store";
+import { serveStatus, type LastPass } from "./mcp.js";
+import { scanDone } from "./wake.js";
 import { zerowirePass } from "./zerowire.js";
 
 const run = promisify(execFile);
@@ -54,20 +57,11 @@ function registryApps(): { name: string; repo: string }[] {
   return [...out].map(([name, repo]) => ({ name, repo }));
 }
 
-async function poke(): Promise<void> {
-  const url = file("SCAN_WEBHOOK_URL_FILE");
-  const secret = file("SCAN_WEBHOOK_SECRET_FILE");
-  if (!url || !secret) return;
-  const ts = String(Math.floor(Date.now() / 1000));
-  const body = '{"event":"security_scan_done"}';
-  const sig = createHmac("sha256", secret).update(`${ts}.${body}`).digest("hex");
-  try {
-    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-paperclip-timestamp": ts, "x-paperclip-signature": `sha256=${sig}` }, body, signal: AbortSignal.timeout(15_000) });
-    if (![202, 409].includes(res.status)) log("scan webhook failed", { status: res.status });
-  } catch (err) {
-    log("scan webhook failed", { err: String(err) });
-  }
-}
+const kernelUrl = env("AIDENHQ_KERNEL_URL", "http://10.231.0.1:3130").replace(/\/$/, "");
+// A manual `once` beside the daemon keeps its own outbox file: two processes never rewrite one.
+const wake = scanDone({ path: join(env("EVENT_OUTBOX_DIR", "/cache"), process.argv[2] === "once" ? "event-outbox-once.json" : "event-outbox.json"), post: kernelEvents(kernelUrl, file("SECURITY_SERVICE_KEY_FILE"), "security").post, log });
+let drain: ReturnType<typeof drainLoop> | undefined;
+let last: LastPass;
 
 async function pass(store: SourceStore): Promise<void> {
   const started = new Date();
@@ -96,7 +90,14 @@ async function pass(store: SourceStore): Promise<void> {
   });
   await store.saveScope("pass", started.toISOString(), true);
   log("pass done", { written });
-  if (written > 0) await poke();
+  last = { finished_at: new Date().toISOString(), written };
+  if (written > 0) wake.announce(started.toISOString());
+  if (drain) drain.kick();
+  else {
+    // A manual run owns its outbox file: an event the kernel did not take (now or on an earlier run) fails the command loudly.
+    const r = await wake.flush().catch(() => ({ left: 1 }));
+    if (r.left) { log("scan_done event not sent: the kernel's log is unreachable; run once again"); process.exitCode = 1; }
+  }
 }
 
 async function due(store: SourceStore): Promise<boolean> {
@@ -111,6 +112,10 @@ async function due(store: SourceStore): Promise<boolean> {
 
 async function main(): Promise<void> {
   const once = process.argv[2] === "once";
+  if (!once) {
+    drain = drainLoop(wake.flush, { log });
+    serveStatus({ port: Number(env("PORT", "8106")), key: () => file("SECURITY_SERVICE_KEY_FILE"), kernelUrl, last: () => last });
+  }
   for (;;) {
     const store = SourceStore.fromEnv("security");
     if (!store) log("no warehouse password yet (warehouse module or warehouse_src_security_password missing); idle");
