@@ -160,7 +160,7 @@ test("a job whose box was OOM-killed says so with its cgroup's path, memory.max 
   assert.match(v.final, /out of memory/);
   assert.match(v.final, new RegExp(`${cgroupRoot}\/system\\.slice\/docker-aidenhq-computer-.*\\.scope`), "the cgroup path is named");
   assert.match(v.final, /memory\.max 6 GB/, "the enforcing memory.max, not the configured 12 GB");
-  assert.match(v.final, /oom_kill 1, oom_group 1/);
+  assert.match(v.final, /oom_kill 1, oom_group_kill 1|oom_kill 1, oom_group 1/);
   assert.match(v.final, /in this run|since the container started/, "a window is named");
   assert.match(v.final, /the configured cap is 12 GB|HostConfig\.Memory/, "the configured cap is labelled as configuration");
   assert.doesNotMatch(v.final, /WaitPID/, "the exec's bare EOF is not the failure text");
@@ -254,6 +254,8 @@ test("boxFailure with the box's cgroup reading names its path, memory.max and th
   assert.doesNotMatch(noKill, /HostConfig\.Memory/, "a cgroup reading never falls back to configuration");
   // A lifetime reading (no start snapshot) is labelled cumulative since the container started, never as this run's.
   assert.match(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 0, cgroup: { ...read, window: undefined, since: undefined, peak: 4 * 1024 ** 3 } }, 137, true), /recorded oom_kill 1, oom_group 1 cumulatively since the container started, peak 4 GB/);
+  // In a run window the peak is unknown (a high-water mark cannot be differenced); the box's lifetime peak is said as such.
+  assert.match(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 0, cgroup: { ...read, peak: undefined, peakSinceStart: 5 * 1024 ** 3 } }, 137, true), /in this run \(since [^)]+\), peak 5 GB cumulatively since the container started/);
   // A shared (standing) box says the peak is every session's, and names this run's process group when it has one.
   assert.match(boxFailure({ OOMKilled: false, ExitCode: 0, Error: "", Status: "running", Memory: 0, cgroup: { ...read, shared: true, pgid: "4242" } }, 137, true),
     /this is a shared box, so the peak and counters are every session in it, and this run was process group 4242/);

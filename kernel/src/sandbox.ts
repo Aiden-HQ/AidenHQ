@@ -341,6 +341,8 @@ export interface CgroupMemorySnapshot {
   /** `memory.max` in bytes, or `0` for `max` (no limit) and `undefined` when unreadable. */
   max?: number;
   peak?: number; current?: number;
+  /** The box's lifetime `memory.peak`, kept beside a run window (where `peak` is unknown): a high-water mark is not a run's peak. */
+  peakSinceStart?: number;
   /** Reading `memory.events`' own counters. */
   oomKill?: number; oomGroup?: number;
   /** `start`: read from the shared box's whole lifetime; `run`: a delta since the snapshot the job began with. */

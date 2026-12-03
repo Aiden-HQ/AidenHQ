@@ -155,71 +155,83 @@ export const dockerInspect: BoxInspect = (box) => new Promise((ok) => {
   });
 });
 
-/** The files a box's cgroup keeps its memory facts in: cgroup v2's names, with v1's cap file as the fallback. */
-const CGROUP_FILES = ["/proc/self/cgroup", "memory.max", "memory.limit_in_bytes", "memory.peak", "memory.current", "memory.events"];
+/**
+ * A box's cgroup memory facts, by their absolute path in the box's (or host's, after exit) cgroupfs: cgroup v2's names first, v1's
+ * under the `memory` controller as the fallback. Absolute because `docker exec` runs in /workspace, where `memory.max` would be a
+ * workspace file.
+ */
+const CGROUP = {
+  self: ["/proc/self/cgroup"],
+  max: ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"],
+  peak: ["/sys/fs/cgroup/memory.peak", "/sys/fs/cgroup/memory/memory.max_usage_in_bytes"],
+  current: ["/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"],
+  events: ["/sys/fs/cgroup/memory.events", "/sys/fs/cgroup/memory/memory.oom_control"],
+} as const;
 /** cgroup v1 reports "no limit" as a near-`2^63` byte count, not `max`. */
 const V1_UNLIMITED = 2 ** 62;
-const cgroupFile = (out: string, file: string): string | undefined => {
-  const head = `# ${file}\n`;
-  const at = out.indexOf(head);
+/** One file's bytes from a marked dump (`# <path>` before each file): trimmed, or undefined when absent or empty. */
+const cgroupFile = (out: string, path: string): string | undefined => {
+  const at = out.indexOf(`# ${path}\n`);
   if (at < 0) return undefined;
-  const rest = out.slice(at + head.length);
+  const rest = out.slice(at + path.length + 3);
   const next = rest.search(/^# /m);
-  return (next < 0 ? rest : rest.slice(0, next)).trim();
+  const text = (next < 0 ? rest : rest.slice(0, next)).trim();
+  return text === "" ? undefined : text;
 };
+/** The first of `paths` the dump holds, so a v2 file that is absent or empty falls through to v1's. */
+const firstFile = (out: string, paths: readonly string[]) => paths.map((p) => cgroupFile(out, p)).find((v) => v !== undefined);
 /**
- * One cgroup memory reading, parsed from the dumped files (each after its own `# <file>` marker, so a file that couldn't be read is
- * absent rather than another file's bytes). `path` is the box's own cgroup path: `/proc/self/cgroup`'s v2 line, or `hostPath` when
- * the container has exited and the caller derived the host's cgroupfs path from its id. `undefined` when neither a path nor
- * `memory.max` could be read: nothing here is a guess.
+ * One cgroup memory reading from a marked dump. `path` is the box's own cgroup path: `/proc/self/cgroup`'s line, or `hostPath` when
+ * the container exited and the caller derived the host's cgroupfs path. `undefined` when nothing could be read: never a guess.
  */
 export function cgroupReading(dump: string, hostPath?: string): CgroupMemorySnapshot | undefined {
-  const cgroup = cgroupFile(dump, "/proc/self/cgroup");
+  const cgroup = firstFile(dump, CGROUP.self);
   // `/proc/self/cgroup` holds one line per hierarchy: v2's is `0::<path>`, v1's is `<id>:<controllers>:<path>` (the box's own path).
   const lines = cgroup?.split("\n").map((l) => l.trim()).filter(Boolean) ?? [];
   const rel = lines.find((l) => /^0::/.test(l))?.slice(3) ?? lines[0]?.split(":").slice(2).join(":");
   const path = (rel ? `/sys/fs/cgroup${rel === "/" ? "" : rel}` : undefined) ?? hostPath;
-  const rawMax = cgroupFile(dump, "memory.max") ?? cgroupFile(dump, "memory.limit_in_bytes");
-  const maxNum = rawMax === undefined || rawMax === "" ? undefined : rawMax === "max" ? 0 : Number(rawMax);
+  const rawMax = firstFile(dump, CGROUP.max);
+  const maxNum = rawMax === "max" ? 0 : rawMax === undefined ? undefined : Number(rawMax);
   const max = maxNum !== undefined && Number.isFinite(maxNum) ? (maxNum >= V1_UNLIMITED ? 0 : maxNum) : undefined;
-  const num = (file: string) => { const v = cgroupFile(dump, file); const n = v === undefined || v === "" ? NaN : Number(v); return Number.isFinite(n) ? n : undefined; };
-  // cgroup v1 keeps its `oom_kill` in `memory.oom_control` (which there is no `memory.events` beside).
-  const events = cgroupFile(dump, "memory.events") ?? cgroupFile(dump, "memory.oom_control") ?? "";
+  const num = (paths: readonly string[]) => { const v = firstFile(dump, paths); const n = v === undefined ? NaN : Number(v); return Number.isFinite(n) ? n : undefined; };
+  // `memory.events` (v2) reports `oom_kill` and `oom_group_kill`; v1's `memory.oom_control` a bare `oom_kill`. Either name of the
+  // group kill is read, so whichever the host writes is named.
+  const events = firstFile(dump, CGROUP.events) ?? "";
   const event = (k: string) => { const m = new RegExp(`^${k}\\s+(\\d+)$`, "m").exec(events); return m ? Number(m[1]) : undefined; };
-  const oomKill = event("oom_kill"), oomGroup = event("oom_group");
+  const oomKill = event("oom_kill"), oomGroup = event("oom_group_kill") ?? event("oom_group");
   if (!path && max === undefined) return undefined;
   const unreadable: string[] = [];
   if (!path) unreadable.push("the cgroup path");
   if (max === undefined) unreadable.push("memory.max");
   if (oomKill === undefined && oomGroup === undefined) unreadable.push("memory.events");
-  const peak = num("memory.peak"), current = num("memory.current");
+  const peak = num(CGROUP.peak), current = num(CGROUP.current);
   return {
     path: path ?? "an unreadable cgroup path", ...(max !== undefined ? { max } : {}), ...(peak !== undefined ? { peak } : {}), ...(current !== undefined ? { current } : {}),
     ...(oomKill !== undefined ? { oomKill } : {}), ...(oomGroup !== undefined ? { oomGroup } : {}), ...(unreadable.length ? { unreadable } : {}),
   };
 }
-/** A cgroup file under the box's cgroupfs: the probe's `docker exec` runs in `/workspace`, so a bare `memory.max` would read a
- * workspace file. `/proc/self/cgroup` and the box's own cgroup path are already absolute. */
-const cgroupPath = (f: string) => (f.startsWith("/") ? f : `/sys/fs/cgroup/${f}`);
-/** The dump `cgroupReading` parses: each file after its own marker, a file that can't be read printing none of its bytes. */
-const cgroupDump = () => CGROUP_FILES.map((f) => `echo '# ${f}'; cat ${cgroupPath(f)} 2>/dev/null || true`).join("; ");
+/**
+ * The dump `cgroupReading` parses: `# <path>` then the file's bytes for every candidate path (v2 and v1), plus the lease's own
+ * `pgid` file when asked (the engine's process group as the launcher writes it, `session-stop`'s source). A file that can't be read
+ * prints none of its bytes.
+ */
+const cgroupDump = (leaseDir?: string) => [...Object.values(CGROUP).flat(), ...(leaseDir ? [`${leaseDir}/pgid`] : [])].map((f) => `echo '# ${f}'; cat ${f} 2>/dev/null || true`).join("; ");
 /** A running (warm/standing) box's own memory facts, read *inside* it while it runs. A hosted kube box, or one that answers nothing,
  * is `undefined`; a file it can't read is named in `unreadable`, never guessed. */
 export const cgroupMemory = async (box: Box, exec: BoxExec = dockerExec, now: () => number = Date.now, pgid = false): Promise<CgroupMemorySnapshot | undefined> => {
   if (box.kube) return undefined;
-  // The run's own process group, when asked: this `docker exec` shell's, read before it exits (its exec is what a per-task box runs).
-  const { out } = await exec(box, ["sh", "-c", `${cgroupDump()}; echo '# pgid'; ps -o pgid= -p $$ 2>/dev/null || true`]).catch(() => ({ out: "" }));
+  const { out } = await exec(box, ["sh", "-c", cgroupDump(pgid && box.boxOut ? box.boxOut : undefined)]).catch(() => ({ out: "" }));
   const reading = out.includes("# ") ? cgroupReading(out, box.path) : undefined;
   if (!reading) return undefined;
-  const group = cgroupFile(out, "pgid")?.trim();
-  return { ...reading, takenAt: now(), ...(pgid && group && /^\d+$/.test(group) ? { pgid: group } : {}) };
+  // A lease's own process group: the engine's, as the launcher recorded it (never this probe shell's own).
+  const group = pgid && box.boxOut ? cgroupFile(out, `${box.boxOut}/pgid`)?.trim() : undefined;
+  return { ...reading, takenAt: now(), ...(group && /^\d+$/.test(group) ? { pgid: group } : {}) };
 };
 /**
  * `end` narrowed to the window since `start`. `memory.events`' `oom_kill`/`oom_group` are counters, so the run's own are their
  * differences; `memory.peak` is a high-water mark, not a counter (a box that once peaked at 5 GB reads 5 GB again when a later run
- * reaches 4 GB), so the run's peak is left unknown here rather than a 0 GB "delta". `current` is a live gauge and kept as read. A
- * cgroup that changed path or cap between the two readings (the box restarted) is no window: the lifetime reading stands, with
- * `unreadable` naming it.
+ * reaches 4), so it is kept separately as the box's lifetime peak, never presented as this run's. A cgroup that changed path or cap
+ * between the two readings (the box restarted) is no window: the lifetime reading stands, with `unreadable` naming it.
  */
 export function runWindow(start: CgroupMemorySnapshot, end: CgroupMemorySnapshot): CgroupMemorySnapshot {
   const same = start.path === end.path && start.max === end.max;
@@ -227,26 +239,29 @@ export function runWindow(start: CgroupMemorySnapshot, end: CgroupMemorySnapshot
   if (!same) return { ...end, unreadable: [...(end.unreadable ?? []), "a cgroup that restarted during the run"] };
   const oomKill = diff(start.oomKill, end.oomKill), oomGroup = diff(start.oomGroup, end.oomGroup);
   return {
-    ...end, window: "run", since: start.takenAt, peak: undefined,
+    ...end, window: "run", since: start.takenAt, peak: undefined, ...(end.peak !== undefined ? { peakSinceStart: end.peak } : {}),
     ...(oomKill !== undefined ? { oomKill } : { oomKill: undefined }), ...(oomGroup !== undefined ? { oomGroup } : { oomGroup: undefined }),
   };
 }
 
-/**
- * The host's cgroupfs path Docker gives a container's cgroup on cgroup v2 (`/sys/fs/cgroup/system.slice/docker-<id>.scope`; a
- * runc/cgroupfs host nests `docker/<id>`). It is keyed by the container *id*, not the launcher's container name, so `idOf` resolves
- * `docker inspect`'s `.Id` first. No directory for either name: `undefined`.
- */
+/** The same facts from the host's cgroupfs after the container exited, at the path Docker gives a container's cgroup on cgroup v2
+ * (`/sys/fs/cgroup/system.slice/docker-<id>.scope`; a runc/cgroupfs host nests `docker/<id>`). It is keyed by the container *id*, not
+ * the launcher's container name, so `idOf` resolves `docker inspect`'s `.Id` first. No directory: `undefined`. */
 export async function hostCgroupMemory(container: string, root = "/sys/fs/cgroup", now: () => number = Date.now, idOf: (name: string) => Promise<string | undefined> = dockerId): Promise<CgroupMemorySnapshot | undefined> {
   if (!/^[\w.-]{1,100}$/.test(container)) return undefined;
   const id = await idOf(container).catch(() => undefined);
   const names = id && id !== container ? [container, id] : [container];
   for (const name of names) for (const p of [`${root}/system.slice/docker-${name}.scope`, `${root}/docker/${name}`]) {
     if (!existsSync(p)) continue;
-    const read = (f: string) => { try { return readFileSync(join(p, f), "utf8"); } catch { return undefined; } };
-    const dump = ["memory.max", "memory.limit_in_bytes", "memory.peak", "memory.current", "memory.events"]
-      .map((f) => `# ${f}\n${read(f) ?? ""}`).join("\n");
-    const reading = cgroupReading(dump, p);
+    const read = (f: string) => { try { return readFileSync(join(p, f), "utf8"); } catch { return ""; } };
+    // The same v2-then-v1 names, at the container's own directory (v1's files under its `memory` controller), each under its marker.
+    const at = (f: string) => f.replace(/^\/sys\/fs\/cgroup\//, "");
+    const dump = [...CGROUP.max, ...CGROUP.peak, ...CGROUP.current, ...CGROUP.events]
+      .map((f) => `# ${f}\n${read(at(f))}`).join("\n");
+    // v1 keeps its files under `memory/`: read them under v1's own markers, so a v1 box that exited is read too.
+    const v1 = [...CGROUP.max, ...CGROUP.peak, ...CGROUP.current, ...CGROUP.events]
+      .filter((f) => !at(f).startsWith("memory/")).map((f) => `# ${f.replace(/\/sys\/fs\/cgroup\//, "/sys/fs/cgroup/memory/")}\n${read(`memory/${at(f)}`)}`).join("\n");
+    const reading = cgroupReading(`${dump}\n${v1}`, p);
     if (reading) return { ...reading, takenAt: now() };
   }
   return undefined;
@@ -418,6 +433,8 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
       // and its end reading (jobs.ts) diffs against this one so this run reports its own window, not the box's whole life. Taken
       // before the frozen write below, so no async step separates that write from the start a stop could cancel.
       const memAtStart = await cgroupMemory(spec as Box).catch(() => undefined);
+      // A kernel that began draining while the probe awaited (its successor's adopt has run) starts nothing it wouldn't follow.
+      if (stopping()) throw new JobError(503, "draining", "the kernel is restarting; the job starts on the next one");
       // Frozen only by a launch about to start its run (still admitted: not one stopped on the way; nothing awaits from here to the
       // start), so a refused or stopped launch never overwrites the previous session's copy. A write that fails fails the launch.
       if (freeze && (db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id) as { state?: string } | undefined)?.state === "admitted") writeFrozen(stateRoot, frozenName, book);

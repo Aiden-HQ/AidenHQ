@@ -159,7 +159,8 @@ const windowOf = (c: CgroupMemorySnapshot) => c.window === "run"
 function cgroupText(c: CgroupMemorySnapshot): string {
   const cap = c.max === undefined ? "memory.max unreadable" : c.max === 0 ? "memory.max max (no limit)" : `memory.max ${gigabytes(c.max)}`;
   const counters = [c.oomKill !== undefined ? `oom_kill ${c.oomKill}` : "oom_kill unreadable", c.oomGroup !== undefined ? `oom_group ${c.oomGroup}` : "oom_group unreadable"].join(", ");
-  const peak = c.peak !== undefined ? `, peak ${gigabytes(c.peak)}` : "";
+  // A run window's `peak` is unknown (a high-water mark can't be differenced); the box's lifetime peak is said as such.
+  const peak = c.peak !== undefined ? `, peak ${gigabytes(c.peak)}` : c.peakSinceStart !== undefined ? `, peak ${gigabytes(c.peakSinceStart)} cumulatively since the container started` : "";
   const shared = c.shared ? `; this is a shared box, so the peak and counters are every session in it${c.pgid ? `, and this run was process group ${c.pgid}` : ""}` : "";
   return `the sandbox's cgroup ${c.path} (${cap}) recorded ${counters} ${windowOf(c)}${peak}${shared}`;
 }

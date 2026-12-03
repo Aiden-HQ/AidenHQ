@@ -190,24 +190,26 @@ test("dockerInspect reads the box's State and its memory limit; a hosted box rep
 test("cgroupReading reads a cgroup v2 box's path, memory.max, peak/current and memory.events", () => {
   const dump = [
     "# /proc/self/cgroup", "0::/system.slice/docker-abc.scope", "",
-    "# memory.max", "6442450944", "",
-    "# memory.peak", "3221225472", "",
-    "# memory.current", "1073741824", "",
-    "# memory.events", "low 0", "high 0", "max 12", "oom 4", "oom_kill 1", "oom_group 1", "",
+    "# /sys/fs/cgroup/memory.max", "6442450944", "",
+    "# /sys/fs/cgroup/memory.peak", "3221225472", "",
+    "# /sys/fs/cgroup/memory.current", "1073741824", "",
+    "# /sys/fs/cgroup/memory.events", "low 0", "high 0", "max 12", "oom 4", "oom_kill 1", "oom_group_kill 1", "",
   ].join("\n");
   assert.deepEqual(cgroupReading(dump), { path: "/sys/fs/cgroup/system.slice/docker-abc.scope", max: 6442450944, peak: 3221225472, current: 1073741824, oomKill: 1, oomGroup: 1 });
   // `max` is no limit, not 0 bytes; a missing memory.events is named unreadable, never a zero.
-  assert.equal(cgroupReading("# /proc/self/cgroup\n0::/x\n# memory.max\nmax\n")?.max, 0);
-  assert.deepEqual(cgroupReading("# /proc/self/cgroup\n0::/x\n# memory.max\nmax\n")?.unreadable, ["memory.events"]);
+  const noLimit = "# /proc/self/cgroup\n0::/x\n# /sys/fs/cgroup/memory.max\nmax\n";
+  assert.equal(cgroupReading(noLimit)?.max, 0);
+  assert.deepEqual(cgroupReading(noLimit)?.unreadable, ["memory.events"]);
   // Neither a path nor a cap: nothing is a guess.
-  assert.equal(cgroupReading("# memory.peak\n1\n"), undefined);
+  assert.equal(cgroupReading("# /sys/fs/cgroup/memory.peak\n1\n"), undefined);
 });
 
-test("cgroupReading takes the host cgroupfs path (an exited container) and a v1 cap", () => {
-  const dump = ["# memory.limit_in_bytes", "6442450944", "# memory.peak", "1024", "# memory.events", "oom_kill 0", "# memory.oom_control", "oom_kill 0"].join("\n");
-  assert.deepEqual(cgroupReading(dump, "/sys/fs/cgroup/system.slice/docker-abc.scope"), { path: "/sys/fs/cgroup/system.slice/docker-abc.scope", max: 6442450944, peak: 1024, oomKill: 0 });
+test("cgroupReading falls through an empty v2 memory.max to v1's limit and v1's oom_control", () => {
+  // A v1 host (or a v2 file that couldn't be read): the cap is v1's `memory.limit_in_bytes`, the kill v1's `memory.oom_control`.
+  const dump = ["# /sys/fs/cgroup/memory.max", "", "# /sys/fs/cgroup/memory/memory.limit_in_bytes", "6442450944", "# /sys/fs/cgroup/memory/memory.max_usage_in_bytes", "1024", "# /sys/fs/cgroup/memory/memory.oom_control", "oom_kill_disable 0", "under_oom 0", "oom_kill 1"].join("\n");
+  assert.deepEqual(cgroupReading(dump, "/sys/fs/cgroup/system.slice/docker-abc.scope"), { path: "/sys/fs/cgroup/system.slice/docker-abc.scope", max: 6442450944, peak: 1024, oomKill: 1 });
   // v1's "no limit" is a near-2^63 count, read as no limit.
-  assert.equal(cgroupReading("# memory.limit_in_bytes\n9223372036854771712\n", "/x")?.max, 0);
+  assert.equal(cgroupReading("# /sys/fs/cgroup/memory/memory.limit_in_bytes\n9223372036854771712\n", "/x")?.max, 0);
 });
 
 test("runWindow diffs a shared box's oom counters to this run's window and leaves a high-water peak unknown", () => {
@@ -215,7 +217,7 @@ test("runWindow diffs a shared box's oom counters to this run's window and leave
   const end = { path: "/c", max: 6442450944, peak: 5 * 1024 ** 3, current: 2 * 1024 ** 3, oomKill: 1, oomGroup: 1, takenAt: Date.parse("2026-12-03T13:22:49Z") };
   // `memory.events` are counters; `memory.peak` is a high-water mark, so the run's peak is not a subtraction (a box that peaked at
   // 5 GB earlier reads 5 again when a later run reaches 4): it is left unknown rather than printed as a 0 GB delta.
-  assert.deepEqual(runWindow(start, end), { ...end, window: "run", since: start.takenAt, peak: undefined, oomKill: 1, oomGroup: 1 });
+  assert.deepEqual(runWindow(start, end), { ...end, window: "run", since: start.takenAt, peak: undefined, peakSinceStart: 5 * 1024 ** 3, oomKill: 1, oomGroup: 1 });
   // The box was replaced under the run (a new cgroup path or cap): no window, and the lifetime reading says why.
   const moved = runWindow(start, { ...end, path: "/other" });
   assert.equal(moved.window, undefined);
@@ -225,11 +227,11 @@ test("runWindow diffs a shared box's oom counters to this run's window and leave
   assert.equal(reset.oomKill, undefined);
 });
 
-test("cgroupMemory reads a running box's files through docker exec and takes its process group when asked", async () => {
-  const dump = ["# /proc/self/cgroup", "0::/system.slice/docker-abc.scope", "# memory.max", "6442450944", "# memory.peak", "1024", "# memory.current", "512", "# memory.events", "oom_kill 2", "# pgid", "4242"].join("\n");
+test("cgroupMemory reads a running box's files through docker exec and takes its lease's process group when asked", async () => {
+  const dump = ["# /proc/self/cgroup", "0::/system.slice/docker-abc.scope", "# /sys/fs/cgroup/memory.max", "6442450944", "# /sys/fs/cgroup/memory.peak", "1024", "# /sys/fs/cgroup/memory.current", "512", "# /sys/fs/cgroup/memory.events", "oom_kill 2", "# /aidenhq-out/l-abcd1234/pgid", "4242"].join("\n");
   const calls = [];
   const exec = async (_box, argv) => { calls.push(argv); return { code: 0, out: dump }; };
-  assert.deepEqual(await cgroupMemory({ container: "abc", envFile: "" }, exec, () => 1700000000000, true),
+  assert.deepEqual(await cgroupMemory({ container: "abc", envFile: "", boxOut: "/aidenhq-out/l-abcd1234" }, exec, () => 1700000000000, true),
     { path: "/sys/fs/cgroup/system.slice/docker-abc.scope", max: 6442450944, peak: 1024, current: 512, oomKill: 2, takenAt: 1700000000000, pgid: "4242" });
   assert.equal(calls[0][0], "sh", "one shell in the box reads every file");
   // The shell runs in /workspace: a bare `memory.max` would read a workspace file, so every cgroup file is read by absolute path.
@@ -253,6 +255,13 @@ test("hostCgroupMemory reads an exited container's cgroupfs by its Docker id, an
   assert.deepEqual(got, { path: dir, max: 6442450944, peak: 1073741824, oomKill: 1, oomGroup: 1, takenAt: 1700000000000 });
   assert.equal(await hostCgroupMemory("nope", root, undefined, async () => undefined), undefined, "no such cgroup directory: nothing");
   assert.equal(await hostCgroupMemory("../../etc", root), undefined, "an id that would traverse a path is refused");
+  // A v1 host keeps its files under the container dir's `memory/` controller: read there too.
+  const v1 = join(root, "docker", "def456");
+  mkdirSync(join(v1, "memory"), { recursive: true });
+  writeFileSync(join(v1, "memory", "memory.limit_in_bytes"), "3221225472\n");
+  writeFileSync(join(v1, "memory", "memory.oom_control"), "under_oom 0\noom_kill 1\n");
+  const v1Got = await hostCgroupMemory("def456", root, () => 1, async () => undefined);
+  assert.deepEqual(v1Got && { ...v1Got, takenAt: undefined }, { path: v1, max: 3221225472, oomKill: 1, takenAt: undefined });
 });
 
 /** The gateway's ledger rows of a job: its holds, as settled. */
