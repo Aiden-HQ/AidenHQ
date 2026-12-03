@@ -1,7 +1,8 @@
 // Pairing the owner's Slack account: the board (a signed-in admin with an authenticator) mints a one-time code, and the owner
 // DMs it to the bot. The DM gives the owner's Slack user id and the DM channel (the command channel); nothing is typed or guessed.
 import { createHash, randomBytes } from "node:crypto";
-import type Database from "better-sqlite3";
+import type { DatabaseSync } from "node:sqlite";
+import { tx } from "@aidenhq/sdk/sqlite";
 
 const TTL_MS = 15 * 60_000;
 const WINDOW_MS = 60_000;
@@ -24,7 +25,7 @@ export interface Owner {
   channel: string; // the DM with the bot
 }
 
-export function createPairing(db: Database.Database, now: () => number = Date.now) {
+export function createPairing(db: DatabaseSync, now: () => number = Date.now) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS pair_codes (hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS pair_wrong (user_id TEXT NOT NULL, at INTEGER NOT NULL);
@@ -38,7 +39,7 @@ export function createPairing(db: Database.Database, now: () => number = Date.no
     return r && { user: r.user_id, channel: r.channel };
   };
 
-  const redeemTx = db.transaction((code: string, user: string, channel: string): { ok: boolean; previous?: Owner } => {
+  const redeem = (code: string, user: string, channel: string): { ok: boolean; previous?: Owner } => tx(db, () => {
     const t = now();
     db.prepare(`DELETE FROM pair_wrong WHERE at < ?`).run(t - WINDOW_MS);
     const wrong = (db.prepare(`SELECT COUNT(*) AS n FROM pair_wrong WHERE user_id = ?`).get(user) as { n: number }).n;
@@ -72,7 +73,7 @@ export function createPairing(db: Database.Database, now: () => number = Date.no
       db.prepare(`INSERT INTO pair_codes (hash, expires_at) VALUES (?, ?)`).run(hash(code), now() + TTL_MS);
       return code;
     },
-    redeem: (code: string, user: string, channel: string) => redeemTx(code, user, channel),
+    redeem,
   };
 }
 export type Pairing = ReturnType<typeof createPairing>;

@@ -14,17 +14,15 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@aidenhq/sdk": "0.5.18",
+    "@aidenhq/sdk": "0.5.24",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@slack/socket-mode": "2.0.7",
-    "better-sqlite3": "13.2.0",
     "pg": "8.23.1",
     "pino": "10.4.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.6.0",
-    "@types/better-sqlite3": "9.6.0",
     "@types/node": "24.19.2",
     "@types/pg": "8.23.1",
     "bun-types": "1.4.5",

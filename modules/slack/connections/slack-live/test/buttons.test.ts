@@ -46,7 +46,7 @@ function harness(claim: "ok" | "stale" | "taken") {
   const kv = new Map<string, string>();
   const calls = { delivered: [] as any[], responded: [] as any[], released: 0 };
   const run = pressHandler({
-    owner: () => "U1", store: { getKv: (k) => kv.get(k), setKv: (k, v) => void kv.set(k, v), delKv: (k) => void kv.delete(k) },
+    owner: () => "U1", store: { get: (k) => kv.get(k), set: (k, v) => void kv.set(k, v), del: (k) => void kv.delete(k) },
     claim: async () => claim, release: async () => void calls.released++,
     deliver: async (m) => void calls.delivered.push(m), respond: async (_u, b) => void calls.responded.push(b),
   });
@@ -66,7 +66,7 @@ it("a retry after an uncertain delivery (its release also failed) reuses the fir
   const delivered: any[] = [];
   let fail = true;
   const run = pressHandler({
-    owner: () => "U1", store: { getKv: (k) => kv.get(k), setKv: (k, v) => void kv.set(k, v), delKv: (k) => void kv.delete(k) },
+    owner: () => "U1", store: { get: (k) => kv.get(k), set: (k, v) => void kv.set(k, v), del: (k) => void kv.delete(k) },
     claim: async () => "ok", release: async () => { throw new Error("kernel down"); },
     deliver: async (m) => { if (fail) { fail = false; throw new Error("timeout"); } delivered.push(m); },
     respond: async () => {},
@@ -81,7 +81,7 @@ it("a definite failure clears the mark, so the next press sends the option the o
   const delivered: any[] = [];
   let fail = true;
   const run = pressHandler({
-    owner: () => "U1", store: { getKv: (k) => kv.get(k), setKv: (k, v) => void kv.set(k, v), delKv: (k) => void kv.delete(k) },
+    owner: () => "U1", store: { get: (k) => kv.get(k), set: (k, v) => void kv.set(k, v), del: (k) => void kv.delete(k) },
     claim: async () => "ok", release: async () => {},
     deliver: async (m) => { if (fail) { fail = false; throw new Error("500"); } delivered.push(m); },
     respond: async () => {},

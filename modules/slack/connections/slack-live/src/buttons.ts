@@ -2,7 +2,7 @@
 // (`actions`), or claims the open question's wait first (`answer`, the kernel's POST /v1/answers/claim). Only the owner's own user counts.
 import type { Message } from "./send.js";
 import { once } from "./once.js";
-import type { Store } from "./store.js";
+import type { Kv } from "@aidenhq/sdk/sqlite";
 
 const MAX_BUTTONS = 5;
 const LABEL_MAX = 75; // Slack's plain_text button limit
@@ -32,7 +32,7 @@ export function tapBlock(m: Pick<Message, "actions" | "answer" | "head">): Recor
 
 export interface PressDeps {
   owner: () => string | undefined;
-  store: Pick<Store, "getKv" | "setKv" | "delKv">;
+  store: Pick<Kv, "get" | "set" | "del">;
   claim: (task: string, since: string, delivery: string) => Promise<"ok" | "stale" | "taken">;
   release: (task: string, since: string, delivery: string) => Promise<void>;
   deliver: (m: { text: string; task?: string; key: string }) => Promise<void>;
@@ -69,7 +69,7 @@ export function pressHandler(d: PressDeps) {
         // The first label delivered under this message's key is the one the kernel records: a retry after an uncertain delivery
         // reuses it, so a later tap on a different option can't be shown as chosen while the kernel returns the first answer.
         let chosen = tap;
-        const kept = d.store.getKv(choice);
+        const kept = d.store.get(choice);
         if (kept) { try { chosen = JSON.parse(kept) as Tap; } catch { /* a corrupt mark: keep this press's label */ } }
         const message = { text: chosen.l, ...(chosen.t ? { task: chosen.t } : {}), key };
         let line = `✓ You chose: ${chosen.l}`;
@@ -78,20 +78,20 @@ export function pressHandler(d: PressDeps) {
           if (claimed === "taken") throw new Taken();
           if (claimed === "stale") line = "Already answered, or the question changed.";
           else {
-            d.store.setKv(choice, JSON.stringify(chosen));
+            d.store.set(choice, JSON.stringify(chosen));
             // A release that succeeds is a definite failure: the kernel recorded nothing, so the mark goes and the owner's next press
             // uses its own label. A release that fails leaves the outcome unknown, so the mark stays and a retry repeats the first label.
             await d.deliver(message).catch(async (err) => {
               const released = await d.release(chosen.t!, chosen.s!, key).then(() => true).catch(() => false);
-              if (released) d.store.delKv(choice);
+              if (released) d.store.del(choice);
               throw err;
             });
           }
         } else {
-          d.store.setKv(choice, JSON.stringify(chosen));
+          d.store.set(choice, JSON.stringify(chosen));
           await d.deliver(message);
         }
-        d.store.setKv(done, line);
+        d.store.set(done, line);
       });
     } catch (err) {
       const text = err instanceof Taken ? "Another answer is being sent; try again in a moment." : "That didn't go through. Press the button again.";
@@ -99,6 +99,6 @@ export function pressHandler(d: PressDeps) {
       return;
     }
     // Every press on the message shows the first one's result; a failed edit leaves the buttons, and the repeat press only redraws.
-    await d.respond(url, settled(body.message, d.store.getKv(done) ?? "✓ Done")).catch(() => undefined);
+    await d.respond(url, settled(body.message, d.store.get(done) ?? "✓ Done")).catch(() => undefined);
   };
 }

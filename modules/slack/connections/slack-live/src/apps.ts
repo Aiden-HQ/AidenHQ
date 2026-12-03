@@ -1,9 +1,9 @@
 // The Slack app, made or updated by Slack's API from the owner's pasted App Configuration Token (the board's Slack setup page via /setup/app with the module's pair token). The token is used for the one call and dropped: never stored, logged or answered. The app's id and which manifest it got are kept (not secret). Install stays on the app's own page in Slack (an OAuth bot install can't return to every board: see slack-app-manifest.yml); no Slack API makes the app-level token (xapp-).
-import { signinOrigin } from "./signin-host.js";
+import { signinOrigin } from "@aidenhq/sdk/vendor/signin-host";
 import { createHash } from "node:crypto";
 import { installs } from "./installs.js";
 import manifests from "./manifests.json" with { type: "json" };
-import type { Store } from "./store.js";
+import type { Kv } from "@aidenhq/sdk/sqlite";
 
 export type Part = "basic" | "advanced";
 export const MANIFESTS: Record<Part, unknown> = manifests;
@@ -137,7 +137,7 @@ function botFingerprint(manifest: unknown): unknown {
   return { ...manifest, oauth_config: oauth };
 }
 
-export function apps(store: Store, fetchImpl: typeof fetch = fetch) {
+export function apps(store: Kv, fetchImpl: typeof fetch = fetch) {
   const call = async (method: string, token: string, body: Record<string, string>) => {
     const res = await fetchImpl(`https://slack.com/api/${method}`, {
       method: "POST",

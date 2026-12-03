@@ -6,14 +6,14 @@ const handlers: ((msg: unknown) => Promise<void>)[] = [];
 const states = { connected: [] as (() => void)[], disconnected: [] as (() => void)[], close: [] as (() => void)[] };
 vi.mock("@slack/socket-mode", () => ({ default: { SocketModeClient: class { on(ev: string, fn: (msg: unknown) => Promise<void>) { if (ev === "slack_event") handlers.push(fn); else (states as Record<string, (() => void)[]>)[ev]?.push(fn as unknown as () => void); } async start() {} } } }));
 const { startSocket } = await import("../src/socket.js");
-const { openStore } = await import("../src/store.js");
+const { kv, openDb } = await import("@aidenhq/sdk/sqlite");
 
 it("logs an inbound events_api message before the pairing filter, and never its text", async () => {
   const info = vi.fn();
   const log = { info, warn() {}, error() {} } as never;
   const onState = vi.fn();
   await startSocket({
-    appToken: "xapp-test", store: openStore(":memory:"), log, onState,
+    appToken: "xapp-test", store: kv(openDb(":memory:")), log, onState,
     pair: async () => false, // the pairing filter drops it: the ingress line must already be out
   });
   const handle = handlers.at(-1)!;
@@ -42,7 +42,7 @@ it("logs an inbound events_api message before the pairing filter, and never its 
 it("a code-shaped message that pairs nobody is not teed or forwarded", async () => {
   const tee = vi.fn();
   const forward = vi.fn(async () => undefined);
-  await startSocket({ appToken: "xapp-test", store: openStore(":memory:"), log: { info() {}, warn() {}, error() {} } as never, pair: async () => false, tee, forward });
+  await startSocket({ appToken: "xapp-test", store: kv(openDb(":memory:")), log: { info() {}, warn() {}, error() {} } as never, pair: async () => false, tee, forward });
   const handle = handlers.at(-1)!;
   const ack = vi.fn(async () => {});
   // A DM between two people (or any DM the bot can't see): still a live pairing credential.
@@ -63,7 +63,7 @@ it("a code-shaped message that pairs nobody is not teed or forwarded", async () 
 
 it("a non-events_api message is not logged as an inbound event", async () => {
   const info = vi.fn();
-  await startSocket({ appToken: "xapp-test", store: openStore(":memory:"), log: { info, warn() {}, error() {} } as never, pair: async () => false });
+  await startSocket({ appToken: "xapp-test", store: kv(openDb(":memory:")), log: { info, warn() {}, error() {} } as never, pair: async () => false });
   const handle = handlers.at(-1)!;
   await handle({ type: "hello", body: {}, ack: async () => {} });
   expect(info.mock.calls.filter((c) => c[1] === "slack event in")).toEqual([]);

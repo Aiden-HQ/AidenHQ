@@ -4,7 +4,7 @@
 import { BOT_ENTRY } from "./map.js";
 import { toSlackMrkdwn } from "./mrkdwn.js";
 import type { Api } from "./sources.js";
-import type { Store } from "./store.js";
+import type { Kv } from "@aidenhq/sdk/sqlite";
 
 export class SummonError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -42,7 +42,7 @@ function slackError(method: string, err: unknown, hint = "Add the User Token Sco
   throw new SummonError(502, e);
 }
 
-export function summon(o: { relay?: Relay; store: Pick<Store, "getKv" | "setKv" | "delKv">; owner: () => string | undefined;
+export function summon(o: { relay?: Relay; store: Pick<Kv, "get" | "set" | "del">; owner: () => string | undefined;
   signedIn?: () => Promise<string | null>;
   /** The bot token an entry's calls use (the instance bot's, or a running agent app's): an entry with none is refused. */
   bot?: (entry: string) => string | undefined; fetchFn?: typeof fetch }) {
@@ -112,7 +112,7 @@ export function summon(o: { relay?: Relay; store: Pick<Store, "getKv" | "setKv" 
     // Before the lookups: nothing may await between the stored-id and in-flight checks and the post.
     if (!asAgent) await same();
     const bot = asAgent ? botCalls(botOf(entry!), fetchFn) : undefined;
-    const done = o.store.getKv(`summon_reply:${key}`);
+    const done = o.store.get(`summon_reply:${key}`);
     if (done) return { id: done };
     const running = inflight.get(key);
     if (running) return running;
@@ -125,7 +125,7 @@ export function summon(o: { relay?: Relay; store: Pick<Store, "getKv" | "setKv" 
     const post = (): Promise<Json> => (bot ? bot.write("chat.postMessage", { channel, text: rendered, unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}), ...persona }) : o.relay!.write("post-message", { channel, text: rendered, ...(thread ? { thread_ts: thread } : {}) }));
     const p = (async () => {
       try {
-        const pending = o.store.getKv(`summon_pending:${key}`);
+        const pending = o.store.get(`summon_pending:${key}`);
         if (pending) {
           const since = (JSON.parse(pending) as { at: number }).at / 1000 - 2; // our clock to Slack's: a little skew
           let seen: Json | undefined;
@@ -145,21 +145,21 @@ export function summon(o: { relay?: Relay; store: Pick<Store, "getKv" | "setKv" 
           }
           if (seen) {
             const id = `${channel}:${String(seen.ts)}`;
-            o.store.setKv(`summon_reply:${key}`, id);
-            o.store.delKv(`summon_pending:${key}`);
+            o.store.set(`summon_reply:${key}`, id);
+            o.store.del(`summon_pending:${key}`);
             return { id };
           }
         }
-        o.store.setKv(`summon_pending:${key}`, JSON.stringify({ at: Date.now() }));
+        o.store.set(`summon_pending:${key}`, JSON.stringify({ at: Date.now() }));
         const r = await post();
         if (r.ok !== true || !str(r.ts)) {
           // Slack's refusal proves nothing was posted, so nothing is pending. Any other error (internal_error, transport, unreadable answer) or a throw is uncertain: it stays pending.
-          if (r.ok === false && typeof r.error === "string" && /^(channel_not_found|not_in_channel|is_archived|missing_scope|not_allowed_token_type|invalid_auth|token_expired|token_revoked|account_inactive|msg_too_long|no_text|restricted_action|access_denied)$/.test(r.error)) o.store.delKv(`summon_pending:${key}`);
+          if (r.ok === false && typeof r.error === "string" && /^(channel_not_found|not_in_channel|is_archived|missing_scope|not_allowed_token_type|invalid_auth|token_expired|token_revoked|account_inactive|msg_too_long|no_text|restricted_action|access_denied)$/.test(r.error)) o.store.del(`summon_pending:${key}`);
           throw new Error(String(r.error ?? "chat.postMessage failed"));
         }
         const id = `${channel}:${String(r.ts)}`;
-        o.store.setKv(`summon_reply:${key}`, id);
-        o.store.delKv(`summon_pending:${key}`);
+        o.store.set(`summon_reply:${key}`, id);
+        o.store.del(`summon_pending:${key}`);
         return { id };
       } catch (err) { return slackError("reply", err, bot ? BOT_HINT : undefined); }
     })().finally(() => void inflight.delete(key));
