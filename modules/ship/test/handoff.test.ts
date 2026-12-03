@@ -275,6 +275,20 @@ test("a conflict runs ship's repair job first and wakes the Engineer only for wh
   await round(r.deps, r.pr({ head: H3 }), { do: "merge", why: "ready" });
   assert.equal(r.of("POST /v1/writes").filter((c) => (c.body as any).kind === "github.merge").length, 2, "a hold is retried, never a PR failure");
   assert.equal(r.state.get("a/b", 7)?.hold, null);
+  // A stale merge record (its approval no longer matched) is filed again at the same head; the third stale at one head holds.
+  const st = world();
+  await intake(st.deps, st.pr({ events: [on] }));
+  await round(st.deps, st.pr({ head: H3 }), { do: "merge", why: "ready" });
+  for (const n of [1, 2]) {
+    st.records[`rec-${n}`] = { state: "stale", outcome: { text: "stale: what it acts on changed since it was approved" } };
+    await round(st.deps, st.pr({ head: H3 }), { do: "merge", why: "ready" });
+    assert.equal(st.of("POST /v1/writes").filter((c) => (c.body as any).kind === "github.merge").length, n + 1);
+    assert.equal(st.state.get("a/b", 7)?.hold, null);
+  }
+  st.records["rec-3"] = { state: "stale", outcome: { text: "stale: what it acts on changed since it was approved" } };
+  await round(st.deps, st.pr({ head: H3 }), { do: "merge", why: "ready" });
+  assert.equal(st.of("POST /v1/writes").filter((c) => (c.body as any).kind === "github.merge").length, 3);
+  assert.match(String((st.state.get("a/b", 7) as any).hold?.reason), /ended stale/);
   // Landed: the hand-off's task closes once.
   await round(w.deps, w.pr({ head: H3, state: "merged" }), { do: "done", why: "already merged" });
   await round(w.deps, w.pr({ head: H3, state: "merged" }), { do: "done", why: "already merged" });

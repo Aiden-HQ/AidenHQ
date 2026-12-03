@@ -468,7 +468,9 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
           // Ended by a pause or a stop (the adoption moved on): filed again now that it is worked again. Anything else didn't land:
           // the PR holds (its owner told, the outcome on the record), never filed again at this head; a new head resumes it.
           // A merge that ended on a red review is filed again once the review at this head is green (`aiden review` needs no push).
-          if (!/adoption ended or moved on|^ship-generation|ship-tier-pending|code review: /.test(text)) return hold(`ship's merge at \`${pr.head.slice(0, 12)}\` ended ${String(r.state)}; its outcome is on record ${a!.merge.record}`, HOLD.failed);
+          // A stale record (what it acts on changed after its approval) ran nothing and decided nothing: filed again at this head, a few times.
+          const staleAgain = r.state === "stale" && a!.merge.attempt < 3;
+          if (!staleAgain && !/adoption ended or moved on|^ship-generation|ship-tier-pending|code review: /.test(text)) return hold(`ship's merge at \`${pr.head.slice(0, 12)}\` ended ${String(r.state)}; its outcome is on record ${a!.merge.record}`, HOLD.failed);
         }
         const attempt = a!.merge?.head === pr.head ? a!.merge.attempt + 1 : 1;
         const holder = a!.task || a!.holder ? undefined : await recordTask(d.kernel, pr, a!);
