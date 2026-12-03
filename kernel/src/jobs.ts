@@ -16,8 +16,9 @@ import { inTx, iso, strictFact } from "./factlog.ts";
 import { REFUSALS_DDL, busyError, refusalColumns, refusalOf, type Refusal } from "./refusals.ts";
 import type { Facts } from "./facts.ts";
 import { quietRun } from "./quiet.ts";
-import { SESSION, buildJob, ensureStateDirs, observes, readEngines, type Box, type Engine, type SandboxConfig } from "./sandbox.ts";
+import { SESSION, buildJob, ensureStateDirs, observes, readEngines, type Box, type CgroupMemorySnapshot, type Engine, type SandboxConfig } from "./sandbox.ts";
 import type { BoxInspect, BoxState } from "./boxes.ts";
+import { cgroupMemory, hostCgroupMemory, runWindow } from "./boxes.ts";
 
 /** A final message's sentinels are stripped by the shared model-text policy (sdk/src/model-text.ts), beside the reply body's. */
 export { stripSentinels };
@@ -144,23 +145,49 @@ export function firstError(logPath: string): string {
 export const DAEMON_LOST = /^(Error response from daemon: No such exec instance|Cannot connect to the Docker daemon at |error during connect: )/;
 /** The exec client's own wait failure (`urpc method "containerManager.WaitPID" failed: EOF`): a symptom, never a cause to quote. */
 const WAIT_EOF = /containerManager\.WaitPID|waiting on PID/i;
-/** A memory limit in bytes as the owner reads it: whole gigabytes where it is one (12 GB), else one decimal. */
+/** A memory size as the owner reads it: whole gigabytes where it is one (6 GB, 12 GB), else one decimal (0.5 GB). */
 const gigabytes = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(bytes % 1024 ** 3 === 0 ? 0 : 1)} GB`;
+/** The window a reading covers, as the failure text says it: the job's own run since it began, or the container's whole lifetime. */
+const windowOf = (c: CgroupMemorySnapshot) => c.window === "run"
+  ? `in this run${c.since ? ` (since ${new Date(c.since).toISOString().replace(/\.000Z$/, "Z")})` : ""}`
+  : "cumulatively since the container started";
 /**
- * Why a failed run's box went, as its container state and the run's own exit say: an OOM kill with the limit it died against (the
- * message this exists for, instead of the exec's `WaitPID … EOF`), the container's own error, or `killed`'s signal kill with no
- * other word. `code` is the run's exec exit, never the container's: a long-lived box whose exec was killed keeps running with
- * ExitCode 0. An OOM flag on a container still running is a stale flag from an earlier run in a warm box, so it is not this run's
- * cause; `killed` comes only from the run's exit plus the exec's own wait EOF, so an engine that returns 128 itself is no kill. An
- * empty string when the box says nothing useful: the caller then quotes the run's log.
+ * The box's own memory facts, as the failure text says them: `the sandbox's cgroup <path> (memory.max N) recorded oom_kill N in this
+ * run (peak N)`. A file the box couldn't read is named, never filled from configuration. A reading always carries a `path`: a probe
+ * that got nothing returns `undefined` instead.
+ */
+function cgroupText(c: CgroupMemorySnapshot): string {
+  const cap = c.max === undefined ? "memory.max unreadable" : c.max === 0 ? "memory.max max (no limit)" : `memory.max ${gigabytes(c.max)}`;
+  const counters = [c.oomKill !== undefined ? `oom_kill ${c.oomKill}` : "oom_kill unreadable", c.oomGroup !== undefined ? `oom_group ${c.oomGroup}` : "oom_group unreadable"].join(", ");
+  const peak = c.peak !== undefined ? `, peak ${gigabytes(c.peak)}` : "";
+  const shared = c.shared ? `; this is a shared box, so the peak and counters are every session in it${c.pgid ? `, and this run was process group ${c.pgid}` : ""}` : "";
+  return `the sandbox's cgroup ${c.path} (${cap}) recorded ${counters} ${windowOf(c)}${peak}${shared}`;
+}
+/**
+ * Why a failed run's box went, as its container state and the run's own exit say: an OOM kill with the cgroup and counter that
+ * enforced it (the message this exists for, instead of the exec's `WaitPID … EOF`), the container's own error, or `killed`'s signal
+ * kill with no other word. `code` is the run's exec exit, never the container's: a long-lived box whose exec was killed keeps
+ * running with ExitCode 0. An OOM flag on a container still running is a stale flag from an earlier run in a warm box, so it is
+ * not this run's cause; `killed` comes only from the run's exit plus the exec's own wait EOF, so an engine that returns 128 itself
+ * is no kill. `state.cgroup` is the box's own reading when a probe got one; `state.Memory` is only ever its *configured* cap, and is
+ * said as such, only when no cgroup counter could be read. An empty string when the box says nothing useful: the caller then quotes
+ * the run's log.
  */
 export function boxFailure(state: BoxState, code: number | null, killed: boolean): string {
-  const limit = state.Memory > 0 ? ` (limit ${gigabytes(state.Memory)})` : "";
-  if (state.OOMKilled && state.Status !== "running") return `the sandbox (OOM-killed) ran out of memory${limit} and killed the run's process; the run's work is not a verdict on the task`;
+  // The cgroup's own reading is the fact. HostConfig.Memory is said only as the configured fallback, labelled as such, and only when
+  // no cgroup counter could be read: it is never presented as the cap that killed the run.
+  const cg = state.cgroup ? cgroupText(state.cgroup) : "";
+  const configured = state.Memory > 0 ? `the configured cap ${gigabytes(state.Memory)} (HostConfig.Memory), not read from any cgroup counter` : "";
+  const said = cg || configured;
+  if (state.OOMKilled && state.Status !== "running") {
+    // A configured cap that differs from the enforcing one is still worth saying: the box's cap was changed under it.
+    const differs = cg && state.cgroup?.max !== undefined && state.Memory > 0 && state.Memory !== state.cgroup.max ? ` (the configured cap is ${gigabytes(state.Memory)})` : "";
+    return `the sandbox (OOM-killed) ran out of memory and killed the run's process: ${said || "no cgroup counter could be read"}${differs}; the run's work is not a verdict on the task`;
+  }
   const error = clip(redact(state.Error), 300);
   if (error) return `the sandbox's container reported: ${error}`;
-  // 128 and 137 with the exec's wait EOF: its process was killed. Say so, and against which limit.
-  if (killed) return `the sandbox killed the run's process (exit ${code})${limit}; the run's work is not a verdict on the task`;
+  // 128 and 137 with the exec's wait EOF: its process was killed. Say so, and against which cgroup and limit.
+  if (killed) return `the sandbox killed the run's process (exit ${code})${said ? `: ${said}` : ""}; the run's work is not a verdict on the task`;
   return "";
 }
 
@@ -292,11 +319,14 @@ const DDL = `CREATE TABLE IF NOT EXISTS jobs (
   box TEXT, session TEXT, offset INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, exit INTEGER, final TEXT NOT NULL DEFAULT '',
   why TEXT NOT NULL DEFAULT '{}', usage TEXT, progress TEXT NOT NULL DEFAULT '{}', ended INTEGER, full_prompt TEXT, resumed INTEGER, self_finished INTEGER)`;
 
-export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, onDue = () => "taken" as const, beforeEnd = () => {}, kube, inspect = async () => undefined }: {
-  /** How a failed run's box ended (`docker inspect`: OOMKilled, ExitCode, Error, the container's memory limit), so its last message
+export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, onDue = () => "taken" as const, beforeEnd = () => {}, kube, inspect = async () => undefined, cgroup = async (box: Box) => cgroupMemory(box) }: {
+  /** How a failed run's box ended (`docker inspect`: OOMKilled, ExitCode, Error, the container's configured memory), so its last message
    * says why it died instead of only quoting the exec's `WaitPID … EOF`. Undefined where there is no docker (a hosted kube box), which
    * leaves the run's log text as its message. Defaults to a no-op, so a job layer without boxes keeps the old text. */
   inspect?: BoxInspect;
+  /** The box's own cgroup memory facts at a run's start (a warm/shared box's counters are lifetime cumulative, so its end diffs them)
+   * and at its end. A probe that can't read returns undefined, never a guess. */
+  cgroup?: (box: Box, pgid?: boolean) => Promise<CgroupMemorySnapshot | undefined>;
   /** Hosted (kube/computers.ts): a kube box's run is follow.ts on its own Job; after a restart it is followed again by its Job's UID. */
   kube?: { jobArgv(box: Box, run: { jobDir: string; log: string; inBox: string[]; workdir: string }): string[]; reattach(log: string): number | undefined };
   /** A run is over, before its job.ended fact reads the ledger: a metered job's hold settles (meter.ts end). */
@@ -557,9 +587,30 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     let ending: Promise<{ state: string; exit: number | null; lastMessage: string }> | undefined;
     /** The run's box (its row's), and what `docker inspect` says of how it ended: nothing where the box is gone or hosted. */
     const jobBox = r.box ? (JSON.parse(r.box) as Box) : undefined;
+    /**
+     * The box's own cgroup facts at its end: read inside a still-running (warm/standing) box, else from the host cgroupfs at the
+     * path its container id gives, diffed against the run's start snapshot so a shared box reports this run's window. Undefined
+     * where neither can be read: the failure text then says only the configured cap, labelled as such.
+     */
+    const endCgroup = async (box: Box): Promise<CgroupMemorySnapshot | undefined> => {
+      if (box.kube) return undefined;
+      const inside = await cgroup(box, true).catch(() => undefined);
+      const end = inside ?? hostCgroupMemory(box.container);
+      const start = box.memAtStart;
+      const window = start && end ? runWindow(start, end) : end;
+      if (!window || !box.lease) return window;
+      // A lease is one session in the standing box shared by several: say so, and name the run's own process group when it still has
+      // one (the engine runs `docker exec` in its lease's process group on this box), so the peak doesn't read as this run's alone.
+      return { ...window, shared: true, ...(inside?.pgid ? { pgid: inside.pgid } : {}) };
+    };
     const boxState = async (): Promise<BoxState | undefined> => {
       if (!jobBox) return undefined;
-      try { return await inspect(jobBox); } catch (e) { log("couldn't inspect the job's box", { job: id, task: r.task, err: (e as Error).message.slice(0, 300) }); return undefined; }
+      try {
+        const state = await inspect(jobBox);
+        if (!state) return undefined;
+        const cg = await endCgroup(jobBox);
+        return cg ? { ...state, cgroup: cg } : state;
+      } catch (e) { log("couldn't inspect the job's box", { job: id, task: r.task, err: (e as Error).message.slice(0, 300) }); return undefined; }
     };
     let finishing = false;
     // A detached watcher's in-flight end never records: detach() stops the follow while the box is inspected, and the next kernel
@@ -793,7 +844,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     throw new Error(`no free job folder in ${outDir}`);
   };
 
-  type Run = { box: Box; worktree: string; prompt: string; session?: string; fullPrompt?: string; label: string };
+  type Run = { box: Box; worktree: string; prompt: string; session?: string; fullPrompt?: string; label: string;
+    /** The box's cgroup reading as this run starts (a shared box's counters are lifetime cumulative: this run diffs from it). */
+    memAtStart?: CgroupMemorySnapshot };
 
   /**
    * An admitted job (admission.ts) starts in the box the kernel got it (boxes.ts): its engine and authority are the row's,
@@ -825,7 +878,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
   }
 
   /** Start (or restart, after a stale session) one run of an admitted job in its box, and follow it. */
-  function start(id: string, { box, worktree, prompt, session, fullPrompt, label }: Run) {
+  function start(id: string, { box, worktree, prompt, session, fullPrompt, label, memAtStart }: Run) {
     const r = row(id)!;
     const a = JSON.parse(r.authority) as { engine: string; model: string; effort: string; web: boolean; models?: string[]; api: "chat" | "responses" };
     const entry = readEngines(cfg)[a.engine];
@@ -845,15 +898,19 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     const built = buildJob({ cfg, engine, worktree, jobDir, sessionId: session, prompt, job: { agentId: r.agent, issueId: r.task, at }, box, boxWrap, models: a.models ?? [], api: a.api, budgetUsd: budget(id) });
     if (box.kube && !kube) throw new JobError(500, "no-hosted-runtime", `job ${id}'s box is a hosted one, and this kernel isn't hosted`);
     appendFileSync(logPath, `# ${new Date(at).toISOString()} ${engine.kind}${engine.model ? ` (${engine.model})` : ""} in box ${box.container} (${worktree})\n`);
+    // A warm/shared box's peak and `memory.events` are cumulative over its whole life: the run's own window is the difference from
+    // this reading, so a later job's failure doesn't claim an earlier session's kill.
     const pid = spawnDetached(box.kube ? kube!.jobArgv(box, { jobDir, log: logPath, inBox: built.inBox, workdir: built.workdir }) : built.argv, logPath);
     // Running and its fact in one transaction; if they can't be written the run is stopped and the start fails (admission's
     // couldn't-start path ends the job).
     try {
       inTx(db, "job_start", () => {
         if (r.state === "admitted") queued(r);
-        // `resumed`: this run started by resuming a stored session (a run restarted after a kernel reboot needs to know).
+        // `resumed`: this run started by resuming a stored session (a run restarted after a kernel reboot needs to know). The box's
+        // cgroup reading at the start is on the row so an adopted run diffs the same window and a release can name it.
+        const spec = memAtStart ? { ...box, memAtStart, path: box.path ?? memAtStart.path } : box;
         db.prepare("UPDATE jobs SET pid = ?, log = ?, dir = ?, at = ?, box = ?, session = ?, resumed = ?, offset = 0, final = '', progress = '{}', usage = NULL, observing = ?, live_input = ?, state = 'running' WHERE id = ?")
-          .run(pid, logPath, jobDir, at, JSON.stringify(box), resumed ? session! : null, resumed ? 1 : 0, observes(engine) ? 1 : 0, entry.live_input && !box.kube ? 1 : 0, id); // a hosted pod has no inbox route yet: comments wait for the next turn
+          .run(pid, logPath, jobDir, at, JSON.stringify(spec), resumed ? session! : null, resumed ? 1 : 0, observes(engine) ? 1 : 0, entry.live_input && !box.kube ? 1 : 0, id); // a hosted pod has no inbox route yet: comments wait for the next turn
         jobFact(r, "job.started");
       });
     } catch (e) {

@@ -333,6 +333,29 @@ function skillCopyFailure(s: Skill, err: unknown) {
 // A session id an engine reported, before it goes on a command line.
 export const SESSION = /^[\w.:-]{1,200}$/;
 
+/** A box cgroup's memory counters as one reading, and the scope it covers (`start`: the lifetime shared since the container
+ * started; `run`: the slice since the job began). A warm/shared box's peak and events are lifetime cumulative. */
+export interface CgroupMemorySnapshot {
+  /** The cgroup's own path (`/proc/self/cgroup` in the box, or the host's `.../docker-<id>.scope`). */
+  path: string;
+  /** `memory.max` in bytes, or `0` for `max` (no limit) and `undefined` when unreadable. */
+  max?: number;
+  peak?: number; current?: number;
+  /** Reading `memory.events`' own counters. */
+  oomKill?: number; oomGroup?: number;
+  /** `start`: read from the shared box's whole lifetime; `run`: a delta since the snapshot the job began with. */
+  window?: "start" | "run";
+  /** The earliest reading either side of a `run` window was taken (epoch ms); both sides must share a cgroup generation. */
+  since?: number;
+  /** What the probe could not read (`memory.max`, `memory.events`, the cgroup path): the text says so rather than guessing. */
+  unreadable?: string[];
+  /** When this reading was taken (epoch ms). */
+  takenAt?: number;
+  /** A warm/shared box holds more than this run: the text says so, and names the run's own process group where an end probe saw it. */
+  shared?: boolean;
+  /** The failing run's own process group in a shared box, where the end probe could still see its processes. */
+  pgid?: string;
+}
 /** A job: who and what it is for, and its start time (`at`). */
 export interface JobClaims { agentId?: string | null; issueId?: string | null; at?: number }
 
@@ -347,7 +370,12 @@ export interface Box { container: string; envFile: string; outDir: string; lease
   /** A hosted box (AIDENHQ_RUNTIME=kubernetes, kube/computers.ts): `container` is its Job-name prefix, each run one Job. */
   kube?: true;
   /** A code-mode engine's tool files (codemode.ts), as the box sees them: their folder and index. */
-  tools?: { dir: string; index: string } }
+  tools?: { dir: string; index: string };
+  /** A warm/shared box's memory counters at the run's start (boxes.ts cgroupMemory), so its end diffs the run's own window rather
+   * than a lifetime total. Absent on a fresh box or one whose cgroup could not be read. */
+  memAtStart?: CgroupMemorySnapshot;
+  /** The box's cgroup path as its start reading saw it, for an end probe that reads the host cgroupfs after it exited. */
+  path?: string }
 
 /**
  * One run of an engine under engine@1, in the job's agent computer: job.json in its out folder (the box's /aidenhq-out/job),

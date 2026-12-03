@@ -20,7 +20,7 @@ import { JobError, insideNoLinks, type Jobs } from "./jobs.ts";
 import type { Once } from "./once.ts";
 import { outFiles } from "./outfiles.ts";
 import { publishTools, TOOLS_DIR } from "./codemode.ts";
-import { engineEntry, engineState, planLogin, readEngines, type Box, type SandboxConfig } from "./sandbox.ts";
+import { engineEntry, engineState, planLogin, readEngines, type Box, type CgroupMemorySnapshot, type SandboxConfig } from "./sandbox.ts";
 import { METERED_JOBS_MAX, type Meter } from "./meter.ts";
 import { trashAway } from "./trash.ts";
 
@@ -126,9 +126,10 @@ export const dockerExec: BoxExec = (box, argv) => new Promise((ok) => {
   });
 });
 
-/** A box's `docker inspect` view of how its container ended: what a failed job's message needs to say why it died, and the memory
- * limit it died against (0 when the container has none, or a hosted box reports no docker state). */
-export type BoxState = { OOMKilled: boolean; ExitCode: number | null; Error: string; Status: string; Memory: number };
+/** A box's `docker inspect` view of how its container ended: what a failed job's message needs to say why it died. `Memory` is the
+ * container's *configured* `HostConfig.Memory`, kept for callers that pass no cgroup reading (the fallback the failure text labels as
+ * configured, never the enforcing cap); `cgroup`, when a probe read it, is what actually held the box. */
+export type BoxState = { OOMKilled: boolean; ExitCode: number | null; Error: string; Status: string; Memory: number; cgroup?: CgroupMemorySnapshot };
 /** A box's container state, or undefined where there is no docker to ask (a hosted kube box): the job-end text then stays as it was. */
 export type BoxInspect = (box: Box) => Promise<BoxState | undefined>;
 const JSON_STATE = "{{json .State}}";
@@ -153,6 +154,94 @@ export const dockerInspect: BoxInspect = (box) => new Promise((ok) => {
     });
   });
 });
+
+/** The files a box's cgroup keeps its memory facts in: cgroup v2's names, with v1's cap file as the fallback. */
+const CGROUP_FILES = ["/proc/self/cgroup", "memory.max", "memory.limit_in_bytes", "memory.peak", "memory.current", "memory.events"];
+/** cgroup v1 reports "no limit" as a near-`2^63` byte count, not `max`. */
+const V1_UNLIMITED = 2 ** 62;
+const cgroupFile = (out: string, file: string): string | undefined => {
+  const head = `# ${file}\n`;
+  const at = out.indexOf(head);
+  if (at < 0) return undefined;
+  const rest = out.slice(at + head.length);
+  const next = rest.search(/^# /m);
+  return (next < 0 ? rest : rest.slice(0, next)).trim();
+};
+/**
+ * One cgroup memory reading, parsed from the dumped files (each after its own `# <file>` marker, so a file that couldn't be read is
+ * absent rather than another file's bytes). `path` is the box's own cgroup path: `/proc/self/cgroup`'s v2 line, or `hostPath` when
+ * the container has exited and the caller derived the host's cgroupfs path from its id. `undefined` when neither a path nor
+ * `memory.max` could be read: nothing here is a guess.
+ */
+export function cgroupReading(dump: string, hostPath?: string): CgroupMemorySnapshot | undefined {
+  const cgroup = cgroupFile(dump, "/proc/self/cgroup");
+  // `/proc/self/cgroup` holds one line per hierarchy: v2's is `0::<path>`, v1's is `<id>:<controllers>:<path>` (the box's own path).
+  const lines = cgroup?.split("\n").map((l) => l.trim()).filter(Boolean) ?? [];
+  const rel = lines.find((l) => /^0::/.test(l))?.slice(3) ?? lines[0]?.split(":").slice(2).join(":");
+  const path = (rel ? `/sys/fs/cgroup${rel === "/" ? "" : rel}` : undefined) ?? hostPath;
+  const rawMax = cgroupFile(dump, "memory.max") ?? cgroupFile(dump, "memory.limit_in_bytes");
+  const maxNum = rawMax === undefined || rawMax === "" ? undefined : rawMax === "max" ? 0 : Number(rawMax);
+  const max = maxNum !== undefined && Number.isFinite(maxNum) ? (maxNum >= V1_UNLIMITED ? 0 : maxNum) : undefined;
+  const num = (file: string) => { const v = cgroupFile(dump, file); const n = v === undefined || v === "" ? NaN : Number(v); return Number.isFinite(n) ? n : undefined; };
+  // cgroup v1 keeps its `oom_kill` in `memory.oom_control` (which there is no `memory.events` beside).
+  const events = cgroupFile(dump, "memory.events") ?? cgroupFile(dump, "memory.oom_control") ?? "";
+  const event = (k: string) => { const m = new RegExp(`^${k}\\s+(\\d+)$`, "m").exec(events); return m ? Number(m[1]) : undefined; };
+  const oomKill = event("oom_kill"), oomGroup = event("oom_group");
+  if (!path && max === undefined) return undefined;
+  const unreadable: string[] = [];
+  if (!path) unreadable.push("the cgroup path");
+  if (max === undefined) unreadable.push("memory.max");
+  if (oomKill === undefined && oomGroup === undefined) unreadable.push("memory.events");
+  const peak = num("memory.peak"), current = num("memory.current");
+  return {
+    path: path ?? "an unreadable cgroup path", ...(max !== undefined ? { max } : {}), ...(peak !== undefined ? { peak } : {}), ...(current !== undefined ? { current } : {}),
+    ...(oomKill !== undefined ? { oomKill } : {}), ...(oomGroup !== undefined ? { oomGroup } : {}), ...(unreadable.length ? { unreadable } : {}),
+  };
+}
+/** The dump `cgroupReading` parses: each file after its own marker, a file that can't be read printing none of its bytes. */
+const cgroupDump = () => CGROUP_FILES.map((f) => `echo '# ${f}'; cat ${f} 2>/dev/null || true`).join("; ");
+/** A running (warm/standing) box's own memory facts, read *inside* it while it runs. A hosted kube box, or one that answers nothing,
+ * is `undefined`; a file it can't read is named in `unreadable`, never guessed. */
+export const cgroupMemory = async (box: Box, exec: BoxExec = dockerExec, now: () => number = Date.now, pgid = false): Promise<CgroupMemorySnapshot | undefined> => {
+  if (box.kube) return undefined;
+  // The run's own process group, when asked: this `docker exec` shell's, read before it exits (its exec is what a per-task box runs).
+  const { out } = await exec(box, ["sh", "-c", `${cgroupDump()}; echo '# pgid'; ps -o pgid= -p $$ 2>/dev/null || true`]).catch(() => ({ out: "" }));
+  const reading = out.includes("# ") ? cgroupReading(out, box.path) : undefined;
+  if (!reading) return undefined;
+  const group = cgroupFile(out, "pgid")?.trim();
+  return { ...reading, takenAt: now(), ...(pgid && group && /^\d+$/.test(group) ? { pgid: group } : {}) };
+};
+/**
+ * `end` narrowed to the window since `start` (a warm/shared box's `memory.peak` and `memory.events` are lifetime cumulative): the
+ * run's own peak and OOM counters are their differences, and the reading says `run` and when it began. A cgroup that changed path or
+ * cap between the two readings (the box restarted) is no window: the lifetime reading stands, with `unreadable` naming it.
+ */
+export function runWindow(start: CgroupMemorySnapshot, end: CgroupMemorySnapshot): CgroupMemorySnapshot {
+  const same = start.path === end.path && start.max === end.max;
+  const diff = (a: number | undefined, b: number | undefined) => (a === undefined || b === undefined ? undefined : b - a < 0 ? undefined : b - a);
+  if (!same) return { ...end, unreadable: [...(end.unreadable ?? []), "a cgroup that restarted during the run"] };
+  const peak = diff(start.peak, end.peak), oomKill = diff(start.oomKill, end.oomKill), oomGroup = diff(start.oomGroup, end.oomGroup);
+  return {
+    ...end, window: "run", since: start.takenAt,
+    ...(peak !== undefined ? { peak } : { peak: undefined }), ...(oomKill !== undefined ? { oomKill } : { oomKill: undefined }), ...(oomGroup !== undefined ? { oomGroup } : { oomGroup: undefined }),
+  };
+}
+
+/** The same facts from the host's cgroupfs after the container exited, at the path Docker gives a container's cgroup on cgroup v2
+ * (`/sys/fs/cgroup/system.slice/docker-<id>.scope`; a runc/cgroupfs host nests it under `docker/`). No such directory: `undefined`. */
+export function hostCgroupMemory(container: string, root = "/sys/fs/cgroup", now: () => number = Date.now): CgroupMemorySnapshot | undefined {
+  // A container id goes on a path: only its own alphabet, so nothing traverses.
+  if (!/^[\w.-]{1,100}$/.test(container)) return undefined;
+  for (const p of [`${root}/system.slice/docker-${container}.scope`, `${root}/docker/${container}`]) {
+    if (!existsSync(p)) continue;
+    const read = (f: string) => { try { return readFileSync(join(p, f), "utf8"); } catch { return undefined; } };
+    const dump = ["memory.max", "memory.limit_in_bytes", "memory.peak", "memory.current", "memory.events"]
+      .map((f) => `# ${f}\n${read(f) ?? ""}`).join("\n");
+    const reading = cgroupReading(dump, p);
+    return reading && { ...reading, takenAt: now() };
+  }
+  return undefined;
+}
 
 /** The task's files in the control plane, and a way to attach one (as the owner: the control plane takes an agent key's writes only inside a run). */
 export type Attachments = {
@@ -315,7 +404,10 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
       // Frozen only by a launch about to start its run (still admitted: not one stopped on the way; nothing awaits from here to the
       // start), so a refused or stopped launch never overwrites the previous session's copy. A write that fails fails the launch.
       if (freeze && (db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id) as { state?: string } | undefined)?.state === "admitted") writeFrozen(stateRoot, frozenName, book);
-      jobs.runAdmitted(job.id, { box: spec as Box, worktree: workspace, prompt, session, fullPrompt: withNotes(full), label: job.identifier });
+      // The box's own cgroup facts as the run starts, before the engine executes: a shared box's counters are lifetime cumulative,
+      // and its end reading (jobs.ts) diffs against this one so this run reports its own window, not the box's whole life.
+      const memAtStart = await cgroupMemory(spec as Box).catch(() => undefined);
+      jobs.runAdmitted(job.id, { box: spec as Box, worktree: workspace, prompt, session, fullPrompt: withNotes(full), label: job.identifier, ...(memAtStart ? { memAtStart } : {}) });
     } catch (e) {
       await release(job.id).catch(() => {});
       throw e;
