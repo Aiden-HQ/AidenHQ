@@ -43,19 +43,23 @@ Images are scanned by their immutable id, with the platform the container runs:
   target's name does not move when a variant comes or goes and its findings are not filed under another's. The container's
   `ImageManifestDescriptor` is the authority on what runs (a tag counts only while it names that manifest); a daemon that
   reports none is read on the server platform, and the pass says how many on stderr.
-- **How an image is read.** syft gets `docker:<id> --platform <os/arch>` with the Docker socket (image scans only), where the id
-  is the container's own image id, else the platform manifest it runs when the index record is gone but a tag still holds the
-  manifest. What syft read is checked against the platform afterwards: another platform is a line, never a scan of another
-  variant under the target.
+- **How an image is read.** `docker image save --platform <os/arch>` of the image id into a private archive, scanned by syft
+  as a docker archive: a local read, so syft never gets the Docker socket and cannot pull an image that vanished (a save of
+  a missing image is an error row). The id is the container's own image id, else the platform manifest it runs when the
+  index record is gone but a tag holds that manifest (then it is the tag's image id), else the id of a tagged index that
+  holds the manifest. A daemon older than API 1.48 saves without `--platform` (its ids name one platform). What syft read
+  is checked against the platform afterwards: another platform is a line, never a scan of another variant under the target.
 - **A pruned image.** A running container whose image the daemon no longer holds at all (the daemon's own "No such image" or
   "invalid reference format") is inventoried from the container itself: `docker export` into
   `data/modules/security/sbom-exports` (mode 700, outside the `sbom` directory the scanner mounts, because a raw export can
   hold runtime data), extracted, scanned as a directory under the same `image:<key>` target with `container:<id>` as
   provenance (the container's filesystem, not proof about the missing image), and removed as soon as the scan ends. Each
   replica of the gone image is its own SBOM under the one target. An inspect that timed out or was refused stays an error line, so the next pass retries.
-- **Space.** syft saves an image through the daemon and unpacks its layers under `data/modules/security/sbom/.work`, which is
-  emptied after every target. A target starts only with 30 GB free (`AIDENHQ_SBOM_MIN_FREE_GB` can raise that floor, never
-  lower it); below it the target is a skipped line, and a container export must fit twice over above the floor.
+- **Space.** The archive and the layers syft unpacks from it are written under `data/modules/security/sbom-exports` and
+  `.work`, both emptied after every target. A target starts only with 30 GB free (`AIDENHQ_SBOM_MIN_FREE_GB` can raise that
+  floor, never lower it); the save is capped at half the room above the floor, and the image's own size must fit again
+  above the floor before it is unpacked. Below that the target is a skipped line, and a container export must fit twice
+  over above the floor.
 - **Locking.** The container list and every image id are read under the host's apply lock (`data/apply.lock`), each Docker
   call with its own timeout and the survey with an overall one, so an apply neither runs against a half-applied snapshot nor
   waits on an unresponsive daemon. The lock is released before any scan: ids are immutable, so a tag rebuilt meanwhile cannot

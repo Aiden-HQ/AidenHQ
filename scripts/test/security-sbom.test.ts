@@ -38,6 +38,14 @@ case "$1" in
     [ -n "$row" ] || { echo "Error: No such container: $4" >&2; exit 1; }
     if [[ "$3" == *ImageManifestDescriptor* ]]; then printf '%s\n' "$row" | tr '\t' ' '; else printf '%s\n' "$row" | cut -f1-4 | tr '\t' ' '; fi ;;
   image)
+    if [ "$2" = ls ]; then cut -f1 "$TAGS"; exit 0; fi
+    if [ "$2" = save ]; then
+      printf '%s\n' "$*" >> "$CALLS"
+      shift 2; plat=""; file=""
+      while [ "$#" -gt 1 ]; do case "$1" in --platform) plat="$2"; shift 2 ;; -o) file="$2"; shift 2 ;; *) shift ;; esac; done
+      [ -n "$FAKE_SAVE_ERR" ] && { echo "$FAKE_SAVE_ERR" >&2; exit 1; }
+      printf '%s\n' "$plat" > "$file"; exit 0
+    fi
     shift 2; plat=""
     [ "$1" = --platform ] && { plat="$2"; shift 2; }
     ref="@@{@: -1}"
@@ -58,8 +66,7 @@ case "$1" in
   run)
     outm=""; plat=""; prev=""
     for a in "$@"; do
-      case "$a" in *:/out) outm="@@{a%:/out}" ;; esac
-      [ "$prev" = --platform ] && plat="$a"
+      case "$a" in *:/out) outm="@@{a%:/out}" ;; *:/image.tar:ro) plat="$(cat "@@{a%:/image.tar:ro}")" ;; esac
       prev="$a"
     done
     arch="@@{plat#*/}"; arch="@@{arch%%/*}"; [ -n "$FAKE_SYFT_ARCH" ] && arch="$FAKE_SYFT_ARCH"
@@ -111,7 +118,7 @@ async function run(env: Record<string, string> = {}, {
       cwd: dirname(scriptPath_),
       env: {
         ...process.env, PATH: `${join(dir, "bin")}:/usr/bin:/bin`, CALLS: calls, AIDENHQ_DATA_DIR: data, AIDENHQ_INSTANCE_DIR: "",
-        CONTAINERS: files.containers, TAGS: files.tags, HELD: files.held, INSPECT_ERR: files.errs, PS_FAILS: "", FAKE_SYFT_ARCH: "", ...env,
+        CONTAINERS: files.containers, TAGS: files.tags, HELD: files.held, INSPECT_ERR: files.errs, PS_FAILS: "", FAKE_SYFT_ARCH: "", FAKE_SAVE_ERR: "", ...env,
       },
     }, (error, stdout, stderr) => resolve({ status: error ? error.code : 0, out: `${stdout}${stderr}` }));
   });
@@ -163,13 +170,14 @@ test("security-sbom: each image is scanned by its id on the platform it runs, ke
   for (const t of ["image:aidenhq/board:local", "image:sha256:idx2", "image:sha256:man3@linux/arm64", "image:sha256:old4", "image:aidenhq/computer-browser:h1"]) {
     assert.ok(row(t) && row(t)![1] !== "-", `${t} has a scan:\n${rows(targets)}`);
   }
-  // By immutable id, with the platform the container runs; a configured image no container runs by the id its tag names.
-  assert.match(syft(calls, "image:aidenhq/board:local").line, / scan docker:sha256:idx1 --platform linux\/amd64 /);
-  assert.match(syft(calls, "image:sha256:man3@linux/arm64").line, / scan docker:sha256:idx3 --platform linux\/arm64 /);
-  assert.match(syft(calls, "image:aidenhq/computer-browser:h1").line, / scan docker:sha256:idxb --platform linux\/amd64 /);
-  // The socket is mounted for image scans only; the host scan never gets it.
-  for (const t of ["image:aidenhq/board:local", "image:sha256:idx2"]) assert.match(syft(calls, t).line, /-v \/var\/run\/docker\.sock:\/var\/run\/docker\.sock /);
-  assert.doesNotMatch(syft(calls, "host").line, /docker\.sock/);
+  // Saved by immutable id with the platform the container runs (a configured image no container runs by the id its tag
+  // names), and scanned as an archive: a local read, so syft never gets the socket and can't pull.
+  const saved = (id: string, plat: string) => assert.ok(calls.some((c) => new RegExp(`^image save --platform ${plat} -o \\S+ ${id}$`).test(c)), `no save of ${id} on ${plat}:\n${calls.join("\n")}`);
+  saved("sha256:idx1", "linux/amd64");
+  saved("sha256:idx3", "linux/arm64");
+  saved("sha256:idxb", "linux/amd64");
+  assert.match(syft(calls, "image:aidenhq/board:local").line, / scan docker-archive:\/image\.tar /);
+  assert.ok(!calls.some((c) => c.startsWith("run ") && c.includes("docker.sock")), "the Docker socket is never handed to syft");
   assert.ok(complete, "every running and configured image has a row, so the batch says its inventory is complete");
 });
 
@@ -184,8 +192,10 @@ test("security-sbom: a pruned image record is scanned from the container's own f
       { id: "c3", image: "sha256:slow", config: "sha256:slow", descriptor: { digest: "sha256:man3", platform: amd64 } },
       // The index record is gone but the platform manifest is still held (a tag names it): scanned as an image, by that id.
       { id: "c5", image: "sha256:idx5", config: "aidenhq/kept:local", descriptor: { digest: "sha256:man5", platform: amd64 } },
+      // Neither is a record, but a tagged index still holds the exact platform manifest: saved by that index's id.
+      { id: "c8", image: "sha256:idx8gone", config: "aidenhq/idx:local", descriptor: { digest: "sha256:man8", platform: amd64 } },
     ],
-    tags: { "aidenhq/computer-browser:h1": { id: "sha256:idxb", pin: "sha256:manb" }, "aidenhq/kept:local": { id: "sha256:idx5gone", pin: "sha256:man5" } },
+    tags: { "aidenhq/computer-browser:h1": { id: "sha256:idxb", pin: "sha256:manb" }, "aidenhq/kept:local": { id: "sha256:idx5gone", pin: "sha256:man5" }, "aidenhq/idx:local": { id: "sha256:idx8", pin: "sha256:man8" } },
     held: ["sha256:slow", "sha256:idxb", "sha256:man5"],
     computers: { browser: "aidenhq/computer-browser:h1" },
     inspectErrors: { "sha256:slow": "Error response from daemon: context deadline exceeded" },
@@ -197,7 +207,8 @@ test("security-sbom: a pruned image record is scanned from the container's own f
   assert.match(syft(calls, "image:sha256:gone").line, / scan dir:\/src /);
   const slow = targets.find((t) => t[0] === "image:sha256:slow");
   assert.ok(slow && slow[1] === "-" && /context deadline exceeded/.test(slow[2]!), `a daemon that did not answer is a line to retry:\n${rows(targets)}`);
-  assert.match(syft(calls, "image:aidenhq/kept:local").line, / scan docker:sha256:man5 --platform linux\/amd64 /);
+  assert.ok(calls.some((c) => /^image save --platform linux\/amd64 -o \S+ sha256:man5$/.test(c)), "the held manifest is saved by its id");
+  assert.ok(calls.some((c) => /^image save --platform linux\/amd64 -o \S+ sha256:idx8$/.test(c)), "a tagged index holding the manifest is saved by its id, not exported");
   assert.deepEqual(calls.filter((c) => c.startsWith("export ")).map((c) => c.split(" ").pop()), ["c2", "c6", "c7"], "only the containers whose image is gone were exported");
   assert.deepEqual(readdirSync(join(data, "modules/security")).filter((f) => f.includes("export")), [], "no container tar or root is left in data/");
 });
@@ -209,6 +220,12 @@ test("security-sbom: under the free-space floor an image is a skipped line, and 
   assert.ok(line && line[1] === "-" && /under the 30 GB floor/.test(line[2]!), rows(low.targets));
   assert.ok(low.complete, "an error line is still a row");
   assert.ok(!low.calls.some((c) => c.startsWith("run ")), "nothing was scanned");
+
+  // A save that fails (the image vanished, or it outgrew the capped write) is a line and leaves no archive behind.
+  const gone = await run({ FAKE_SAVE_ERR: "Error response from daemon: No such image: sha256:idx1" });
+  const saveLine = gone.targets.find((t) => t[0] === "image:aidenhq/board:local");
+  assert.ok(saveLine && saveLine[1] === "-" && /docker image save: .*No such image/.test(saveLine[2]!), rows(gone.targets));
+  assert.ok(!gone.calls.some((c) => c.startsWith("run ") && c.includes("--source-name image:")), "nothing was scanned");
 
   const wrong = await run({ FAKE_SYFT_ARCH: "arm64" });
   const mismatch = wrong.targets.find((t) => t[0] === "image:aidenhq/board:local");

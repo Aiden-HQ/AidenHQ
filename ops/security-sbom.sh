@@ -4,9 +4,10 @@
 #   host            the VM's root filesystem, read-only: OS packages (kernel, Docker, Node...), not Docker's own storage,
 #                   the homes or this instance's own checkouts (see HOST_EXCLUDES)
 #   image:<ref>     every image a running container uses, plus every image config/computers.json names (a job box is
-#                   ephemeral, so only the config says the fleet's current computer image is in scope). Each is scanned
-#                   by its immutable image id with the platform the container runs, so a tag another pull moves can't put
-#                   a different build's packages under the target. A running container whose image record the daemon no
+#                   ephemeral, so only the config says the fleet's current computer image is in scope). Each is saved from
+#                   Docker by its immutable image id with the platform the container runs and scanned as a docker archive,
+#                   so a tag another pull moves can't put a different build's packages under the target, and syft never
+#                   gets the Docker socket (it could otherwise pull an image that vanished). A running container whose image record the daemon no
 #                   longer holds (untagged and collected while it kept running) is inventoried from the container's own
 #                   filesystem instead: `docker export`, extracted privately, scanned as a directory under the same
 #                   target; its commit column names the container (a scan of the container, not proof about the image).
@@ -87,7 +88,6 @@ fi
 free_gb() { df -Pk "$out" | awk 'NR == 2 { printf "%d", $4 / 1048576 }'; }
 # A container is this scanner's own only by its label: a name is not proof of ownership, so nothing else's is ever removed.
 scanner_container() { [ "$(docker inspect -f '{{index .Config.Labels "aidenhq.oneoff"}}' "$1" 2>/dev/null || true)" = 1 ]; }
-sock_gid="$(stat -c %g /var/run/docker.sock)"
 n=0
 # scan <target> <commit> [docker mount args...] -- <syft source> [syft args...]
 # With want_plat set (os/arch), the image syft read must be that platform: a daemon that resolved another variant is a line.
@@ -111,7 +111,7 @@ scan() {
   # otherwise keep unpacking into $work after the next target started, unseen.
   name="aidenhq-sbom-$pass-$n"
   scanner_container "$name" && docker rm -f "$name" >/dev/null 2>&1 || true # a leftover of this pass, before `run`
-  if err="$(timeout 1800 docker run --rm --name "$name" --label aidenhq.oneoff=1 --network none --user "$user" --group-add "$sock_gid" -e SYFT_CHECK_FOR_APP_UPDATE=false \
+  if err="$(timeout 1800 docker run --rm --name "$name" --label aidenhq.oneoff=1 --network none --user "$user" -e SYFT_CHECK_FOR_APP_UPDATE=false \
       -e TMPDIR=/work -e XDG_CACHE_HOME=/work -v "$work:/work" -v "$next:/out" "${mounts[@]}" \
       "$SYFT" scan "$@" --source-name "$target" -o "syft-json=/out/$f" 2>&1 >/dev/null)"; then
     got="$(jq -r '.source.metadata | "\(.os)/\(.architecture)"' "$next/$f" 2>/dev/null || true)"
@@ -163,6 +163,11 @@ dk() { [ "$SECONDS" -lt "$survey_deadline" ] || return 124; timeout 30 docker "$
 if ! platform="$(dk version -f '{{.Server.Os}}/{{.Server.Arch}}')" || [ -z "$platform" ]; then
   keep_previous "could not read the Docker server platform"
 fi
+# `docker image save --platform` needs API 1.48. An older daemon is on the classic store, where an image id names one
+# platform, so a plain save is that image; the platform syft read is checked against the container's after every scan.
+save_plat=1
+api="$(dk version -f '{{.Server.APIVersion}}' 2>/dev/null || true)"
+if [[ "$api" =~ ^1\.([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -lt 48 ]; then save_plat=0; fi
 # The fleet's configured computer images (config/computers.json, written by compile): a job box is ephemeral, so a
 # configured image often runs in no container at snapshot time and only this file says it is in scope. Every entry must be a
 # reference `docker image inspect` can resolve: an invalid one is refused rather than skipped, because the inventory would
@@ -301,13 +306,22 @@ for unit in "${units[@]}"; do
   fi
   if [ -n "${u_cid[$unit]}" ]; then
     # The container's own image id, else the platform manifest it runs (on the containerd store the index record can be gone
-    # while a tag still holds the manifest, and syft reads that manifest by its id just the same).
+    # while a tag still holds the manifest, which then is that tag's image id), else a tagged index holding it.
     ref=""; unsure=""
     for cand in "$image" "$pin"; do
       [ -n "$cand" ] || continue
       if raw="$(dk image inspect -f '{{.Id}}' "$cand" 2>&1)"; then ref="$cand"; break; fi
       image_absent "$raw" || unsure="${raw:-failed}"
     done
+    if [ -z "$ref" ] && [ -n "$pin" ]; then
+      # A tagged index that still holds the exact platform manifest: its top-level id is immutable and `save --platform`
+      # exports the running variant from it.
+      while IFS= read -r cand; do
+        [ -n "$cand" ] && [ "$cand" != "<none>:<none>" ] && [ "$(pin_of "$cand" "$plat")" = "$pin" ] || continue
+        ref="$(dk image inspect -f '{{.Id}}' "$cand" 2>/dev/null || true)"
+        [ -z "$ref" ] || break
+      done < <(dk image ls -a --no-trunc --format '{{.Repository}}:{{.Tag}}' 2>/dev/null || true)
+    fi
     u_scan[$unit]="$ref"
     if [ -z "$ref" ]; then
       # Neither is an image record (untagged and collected while the container kept running): the container's filesystem is
@@ -366,15 +380,33 @@ for i in "${!q_key[@]}"; do
     for cid in ${q_ref[$i]}; do scan_container "${q_key[$i]}" "$cid"; done
     continue
   fi
-  # The id was read under the lock; syft would try to pull an id the daemon no longer holds, so it is read again here.
-  if ! raw="$(timeout 30 docker image inspect -f '{{.Id}}' "${q_ref[$i]}" 2>&1)"; then
-    fail "image:${q_key[$i]}" "docker image inspect before the scan: ${raw:-no answer}"; continue
+  # The image by id, on the platform the container runs, saved to a private archive and scanned as one: a local read, so a
+  # vanished image is an error row, never a pull through the daemon. The save is capped at half the room above the floor
+  # (the scan unpacks about as much again beside it), and the unpack must fit again once the archive's size is known.
+  # What syft read is checked against the running platform after the scan.
+  archive="$exportdir/image-$i.tar"
+  free="$(free_gb)"
+  if [ "$free" -lt "$min_free_gb" ]; then
+    fail "image:${q_key[$i]}" "skipped: ${free} GB free on $out, under the ${min_free_gb} GB floor"; continue
   fi
-  # The image by id, on the platform the container runs. syft reads it through the daemon (the socket is mounted for image
-  # scans only), and what it read is checked against that platform after the scan.
+  save_args=(); [ "$save_plat" = 0 ] || save_args=(--platform "${q_plat[$i]}")
+  cap_kib=$(( (free - min_free_gb) * 1048576 / 2 ))
+  if ! err="$( ( ulimit -f "$cap_kib" 2>/dev/null || exit 1; exec timeout 900 docker image save "${save_args[@]}" -o "$archive" "${q_ref[$i]}" ) 2>&1 )"; then
+    fail "image:${q_key[$i]}" "docker image save: ${err:-failed, or the archive outgrew the room above the ${min_free_gb} GB floor}"
+    discard_tree "$archive"; continue
+  fi
+  # The unpack is the image's own size, which a compressed archive understates; unknown, it is taken as four archives.
+  size="$(timeout 30 docker image inspect "${save_args[@]}" -f '{{.Size}}' "${q_ref[$i]}" 2>/dev/null | tail -1 || true)"
+  [[ "$size" =~ ^[0-9]+$ ]] || size=$(( 4 * $(stat -c %s "$archive" 2>/dev/null || echo 0) ))
+  size_gb=$(( (size + 1073741823) / 1073741824 ))
+  if [ "$(free_gb)" -lt $(( min_free_gb + size_gb )) ]; then
+    fail "image:${q_key[$i]}" "skipped: the ${size_gb} GB image does not leave room to unpack above the ${min_free_gb} GB floor"
+    discard_tree "$archive"; continue
+  fi
   IFS=/ read -r os arch _ <<< "${q_plat[$i]}"
   want_plat="$os/$arch"
-  scan "image:${q_key[$i]}" "" -v /var/run/docker.sock:/var/run/docker.sock -- "docker:${q_ref[$i]}" --platform "${q_plat[$i]}"
+  scan "image:${q_key[$i]}" "" -v "$archive:/image.tar:ro" -- docker-archive:/image.tar
+  discard_tree "$archive"
   want_plat=""
 done
 discard_tree "$exportdir"
