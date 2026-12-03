@@ -78,7 +78,8 @@ const BEHIND = /^ship-head-moved|^ship-generation|^ship-scope: .*base changed/;
 /**
  * Files a write; only a decision holds. A refusal (a 4xx) comes back to hold on. A read that is behind (BEHIND), a rate limit or a
  * kernel or executor that can't answer now (5xx) waits for the next pass, which reads the PR afresh. A call whose answer never
- * came may have filed it: the task's records filed since the call began are read for it before anything is filed again.
+ * came may have filed it: the task's records are read for it (one filed since the call began, or an open one the kernel would have
+ * answered with) before anything is filed again.
  */
 export async function fileWrite(kernel: Kernel, body: { kind: string; task?: string; args: Record<string, unknown> }): Promise<{ id: string } | { wait: string } | { refused: string }> {
   const began = new Date().toISOString();
@@ -93,8 +94,8 @@ export async function fileWrite(kernel: Kernel, body: { kind: string; task?: str
     if (status !== undefined) return status === 429 || status >= 500 || BEHIND.test(said) ? { wait: said.slice(0, 300) } : { refused: said.slice(0, 300) };
   }
   const work = body.task ? await kernel.call("GET", `/v1/work?task=${encodeURIComponent(body.task)}`).catch(() => undefined) : undefined;
-  const filed = ((work?.records ?? []) as { id?: string; kind?: string; args?: unknown; created_at?: string }[])
-    .filter((r) => r.kind === body.kind && r.id && String(r.created_at) >= began && covers(body.args, r.args)).sort((x, y) => String(y.created_at).localeCompare(String(x.created_at)))[0];
+  const filed = ((work?.records ?? []) as { id?: string; kind?: string; state?: string; args?: unknown; created_at?: string }[])
+    .filter((r) => r.kind === body.kind && r.id && (String(r.created_at) >= began || ["review", "owner", "approved", "claimed"].includes(String(r.state))) && covers(body.args, r.args)).sort((x, y) => String(y.created_at).localeCompare(String(x.created_at)))[0];
   return filed ? { id: String(filed.id) } : { wait: `no answer from the kernel (${said.slice(0, 200)})` };
 }
 
