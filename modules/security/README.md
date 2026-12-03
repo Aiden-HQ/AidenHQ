@@ -51,8 +51,8 @@ Images are scanned by their immutable id, with the platform the container runs:
   "invalid reference format") is inventoried from the container itself: `docker export` into
   `data/modules/security/sbom-exports` (mode 700, outside the `sbom` directory the scanner mounts, because a raw export can
   hold runtime data), extracted, scanned as a directory under the same `image:<key>` target with `container:<id>` as
-  provenance (the container's filesystem, not proof about the missing image), and removed as soon as the scan ends. One
-  container stands for the image. An inspect that timed out or was refused stays an error line, so the next pass retries.
+  provenance (the container's filesystem, not proof about the missing image), and removed as soon as the scan ends. Each
+  replica of the gone image is its own SBOM under the one target. An inspect that timed out or was refused stays an error line, so the next pass retries.
 - **Space.** syft saves an image through the daemon and unpacks its layers under `data/modules/security/sbom/.work`, which is
   emptied after every target. A target starts only with 30 GB free (`AIDENHQ_SBOM_MIN_FREE_GB` can raise that floor, never
   lower it); below it the target is a skipped line, and a container export must fit twice over above the floor.

@@ -225,6 +225,9 @@ while read -r cid image config label desc; do
     unit_seen[$unit]=1; units+=("$unit")
     u_image[$unit]="$image"; u_plat[$unit]="$plat"; u_label[$unit]="$label"; u_tag[$unit]=""; u_pin[$unit]="$man"
     u_cid[$unit]="$cid"; u_scan[$unit]="$image"
+  else
+    # Two replicas of one image variant: if the image is gone, both filesystems are in production and each is scanned.
+    [[ " ${u_cid[$unit]} " == *" $cid "* ]] || u_cid[$unit]+=" $cid"
   fi
   # The configured tag counts as this variant's name only while it names what runs, read once on the variant's platform. The
   # container's descriptor is the authority; the compose label and then the container's own id answer for a daemon that
@@ -249,8 +252,11 @@ while IFS= read -r tag; do
   unit="$tag|$platform|-"
   units+=("$unit")
   u_image[$unit]=""; u_plat[$unit]="$platform"; u_label[$unit]=""; u_tag[$unit]="$tag"; u_conf[$unit]=1
-  u_pin[$unit]="$(pin_of "$tag" "$platform")"; u_cid[$unit]=""
+  u_cid[$unit]=""
+  # Resolved once: the id is what is scanned, and the pin that dedupes is read from that same id, so a pull retagging the
+  # image in between cannot leave the pin and the scan naming different images.
   u_scan[$unit]="$(dk image inspect -f '{{.Id}}' "$tag" 2>/dev/null || true)"
+  u_pin[$unit]=""; [ -z "${u_scan[$unit]}" ] || u_pin[$unit]="$(pin_of "${u_scan[$unit]}" "$platform")"
 done < "$work/configured"
 for unit in "${units[@]}"; do
   [ -z "${u_conf[$unit]:-}" ] && [ -z "${u_pin[$unit]}" ] || continue
@@ -314,9 +320,10 @@ exec 8>&-
 # --- The scans, with the apply lock released ---
 # A container whose image is gone: `docker export` into the private directory, extracted there, scanned as a directory under
 # the image's target with `container:<id>` as provenance. A container export can hold runtime data, so the tar and the tree
-# are removed as soon as the scan ends. One container stands for the image (two replicas of a gone image are one target).
+# are removed as soon as the scan ends. Each replica of a gone image is its own SBOM under the one target, which the scanner
+# reads together, so a finding only one replica has is not settled by another's scan.
 scan_container() { # <key> <container id>
-  local key="$1" cid="$2" size tolerated
+  local key="$1" cid="$2" size tolerated rc
   local errf="$exportdir/$cid.err" root="$exportdir/$cid"
   tolerated='Cannot mknod|Cannot create socket|Cannot create fifo|Cannot utime|Cannot change ownership|Operation not permitted|Exiting with failure status|Error exit delayed'
   # The export and the tree it unpacks to are each about the container's size, so both must fit above the floor.
@@ -331,8 +338,12 @@ scan_container() { # <key> <container id>
   # The export holds the container's device nodes, which this unprivileged pass cannot recreate and which are not package
   # evidence; the exclusion is anchored so a nested /opt/app/dev tree stays. `--mode` keeps directories owner-writable, so a
   # read-only dependency tree (a Go module cache) can still be removed. A truncated or unreadable archive is not tolerated.
-  if ! timeout 900 tar --anchored --no-same-owner --mode='u+rwX' --exclude='dev' --exclude='./dev' --exclude='dev/*' --exclude='./dev/*' \
-      -C "$root" -xf "$exportdir/$cid.tar" 2>"$errf" && grep -qvE "$tolerated" "$errf"; then
+  rc=0
+  timeout 900 tar --anchored --no-same-owner --mode='u+rwX' --exclude='dev' --exclude='./dev' --exclude='dev/*' --exclude='./dev/*' \
+    -C "$root" -xf "$exportdir/$cid.tar" 2>"$errf" || rc=$?
+  # tar exits 2 for the device nodes it could not create, so only a deadline or kill (124 and up) or an error outside the
+  # tolerated list is a failed extraction; a tree cut short must not read as a complete scan.
+  if [ "$rc" -ge 124 ] || { [ "$rc" -ne 0 ] && grep -qvE "$tolerated" "$errf"; }; then
     fail "image:$key" "could not extract the container root: $(tr '\t\n' '  ' < "$errf" | tail -c 200)"
     discard_tree "$root" "$exportdir/$cid.tar" "$errf"; return 0
   fi
@@ -342,7 +353,14 @@ scan_container() { # <key> <container id>
 }
 scan host "" -v /:/host:ro -- dir:/host "${host_args[@]}"
 for i in "${!q_key[@]}"; do
-  if [ "${q_mode[$i]}" = container ]; then scan_container "${q_key[$i]}" "${q_ref[$i]%% *}"; continue; fi
+  if [ "${q_mode[$i]}" = container ]; then
+    for cid in ${q_ref[$i]}; do scan_container "${q_key[$i]}" "$cid"; done
+    continue
+  fi
+  # The id was read under the lock; syft would try to pull an id the daemon no longer holds, so it is read again here.
+  if ! docker image inspect -f '{{.Id}}' "${q_ref[$i]}" >/dev/null 2>&1; then
+    fail "image:${q_key[$i]}" "the image was removed after the survey; the next pass retries"; continue
+  fi
   # The image by id, on the platform the container runs. syft reads it through the daemon (the socket is mounted for image
   # scans only), and what it read is checked against that platform after the scan.
   IFS=/ read -r os arch _ <<< "${q_plat[$i]}"
