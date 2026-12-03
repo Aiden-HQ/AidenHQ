@@ -8,7 +8,7 @@
 // that died without its shell. Judging a run's progress (no work for too long) is its dispatcher's: it stops the run (dispatch progress.ts).
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, watch as fsWatch, writeFileSync, type FSWatcher } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { appendLine, lines, readFrom } from "../sdk/src/engine-io.ts";
 import { silentReply, stripSentinels } from "../sdk/src/model-text.ts";
@@ -16,9 +16,9 @@ import { inTx, iso, strictFact } from "./factlog.ts";
 import { REFUSALS_DDL, busyError, refusalColumns, refusalOf, type Refusal } from "./refusals.ts";
 import type { Facts } from "./facts.ts";
 import { quietRun } from "./quiet.ts";
-import { SESSION, buildJob, ensureStateDirs, observes, readEngines, type Box, type CgroupMemorySnapshot, type Engine, type SandboxConfig } from "./sandbox.ts";
-import type { BoxInspect, BoxState } from "./boxes.ts";
-import { cgroupMemory, hostCgroupMemory, runWindow } from "./boxes.ts";
+import { SESSION, buildJob, ensureStateDirs, observes, readEngines, type Box, type CgroupMemorySnapshot, type Engine, type ProcessMemory, type SandboxConfig } from "./sandbox.ts";
+import type { BoxExec, BoxInspect, BoxState } from "./boxes.ts";
+import { SAMPLE_TOP, cgroupMemory, dockerExec, hostCgroupMemory, readSampler, runWindow, startSampler, stopSampler } from "./boxes.ts";
 
 /** A final message's sentinels are stripped by the shared model-text policy (sdk/src/model-text.ts), beside the reply body's. */
 export { stripSentinels };
@@ -165,7 +165,63 @@ function cgroupText(c: CgroupMemorySnapshot): string {
   // A run window's `peak` is unknown (a high-water mark can't be differenced); the box's lifetime peak is said as such.
   const peak = c.peak !== undefined ? `, peak ${gigabytes(c.peak)}` : c.peakSinceStart !== undefined ? `, peak ${gigabytes(c.peakSinceStart)} cumulatively since the container started` : "";
   const shared = c.shared ? `; this is a shared box, so the peak and counters are every session in it${c.pgid ? `, and this run was process group ${c.pgid}` : ""}` : "";
-  return `the sandbox's cgroup ${c.path} (${cap}${at}) recorded ${counters} ${windowOf(c)}${peak}${shared}`;
+  return `the sandbox's cgroup ${c.path} (${cap}${at}) recorded ${counters} ${windowOf(c)}${peak}${shared}${processAttribution(c)}`;
+}
+/** A process as the failure text names it: pid, command name, the size that holds (a sampler's RSS, else VmHWM, else VmRSS) and
+ * the length-capped, redacted command line. A pid whose size couldn't be read says that; nothing is invented. */
+function processName(p: ProcessMemory, sampled = false): string {
+  const comm = p.comm ? ` (${p.comm})` : "";
+  const bytes = sampled ? (p.rss ?? p.hwm) : (p.hwm ?? p.rss);
+  const size = bytes === undefined ? "size unreadable" : `RSS ${gigabytes(bytes)}${sampled ? "" : " peak"}`;
+  const cmd = p.cmdline ? `, ${clip(redact(p.cmdline), 240)}` : "";
+  return `pid ${p.pid}${comm}, ${size}${cmd}`;
+}
+/**
+ * The processes a failed run names: the top one from the per-run sampler (the only record of one that OOM-killed itself and is
+ * gone), else the cgroup's still-live members. On a shared box only processes in the run's own process group (`pgid`) are named
+ * as this run's; others are counted and said to be another session's. When neither record was readable, the text says so plainly.
+ */
+function processAttribution(c: CgroupMemorySnapshot): string {
+  const groups = c.shared && c.pgid ? { mine: (p: ProcessMemory) => String(p.pgrp ?? "") === c.pgid, other: "other session" } : undefined;
+  // The sampler's last burst is the best witness (the top process may already be gone); else the end read's live members, ranked by
+  // the size this text reports for them (the peak), so the one called largest is the largest listed.
+  const sample = c.sampler?.processes ?? [];
+  const sizeOf = (p: ProcessMemory) => p.hwm ?? p.rss ?? -1;
+  const live = [...(c.processes ?? [])].sort((a, b) => sizeOf(b) - sizeOf(a));
+  const fromSample = sample.length > 0, probed = Boolean(c.sampler || c.processes !== undefined);
+  const list = fromSample ? sample : live, sampled = fromSample;
+  const [leader, ...rest] = list;
+  const source = fromSample ? "the run's last sample" : "the sandbox's cgroup at its end";
+  if (!list.length) {
+    // A snapshot from before the sampler and the cgroup's member list existed (neither `sampler` nor `processes`) carries no process
+    // evidence either way: it says nothing rather than claiming a record that was never kept.
+    if (!probed) return "";
+    const per = c.processesUnreadable?.length ? c.processesUnreadable : [];
+    const why = [
+      ...(c.sampler?.unreadable ?? []),
+      ...(!c.sampler ? ["the run's sampler kept no sample"] : []),
+      ...(per.includes("cgroup.procs") ? ["cgroup.procs unreadable"] : []),
+      ...(per.length && !per.includes("cgroup.procs") ? [`unreadable per-process files for ${per.join(", ")}`] : []),
+    ];
+    return `; no process could be named: ${why.length ? why.join("; ") : "the process list was empty"}`;
+  }
+  const mine = groups ? list.filter(groups.mine) : list;
+  const others = list.length - mine.length;
+  const count = `${list.length} listed process${list.length === 1 ? "" : "es"}`;
+  const also = mine.slice(1, 4).map((p) => processName(p, sampled));
+  const more = mine.length > 4 ? `, and ${mine.length - 4} more` : "";
+  // A shared box: the run's own process group is named, and only its members are called this run's. With none of its own left, the
+  // largest listed process is said to be another session's, never this run's.
+  const session = !groups
+    ? `; from ${source} (${count}), the largest process was ${processName(mine[0] ?? leader!, sampled)}${also.length ? `; also ${also.join("; ")}${more}` : ""}`
+    : mine.length
+      ? `; from ${source} (${count}), this run's process group ${c.pgid}: ${processName(mine[0]!, sampled)}${also.length ? `; also ${also.join("; ")}${more}` : ""}${others ? ` (${others} listed process${others === 1 ? " is" : "es are"} another session's, not this run's)` : ""}`
+      // A bounded sample keeps only the top processes: none of the run's in it is not proof none existed, so it is not said as one.
+      : fromSample
+        ? `; from the run's last sample, no process of this run's process group ${c.pgid} was among the top ${SAMPLE_TOP}, so no process of this run could be named; the largest listed process (${processName(leader!, sampled)}) is another session's`
+        : `; from ${source}, this run's process group ${c.pgid} had no process left, and the largest listed process (${processName(leader!, sampled)}) belongs to another session`;
+  const unread = c.processesUnreadable?.length ? `; unreadable per-process files for ${c.processesUnreadable.join(", ")}` : "";
+  return `${session}${unread}`;
 }
 /**
  * Why a failed run's box went, as its container state and the run's own exit say: an OOM kill with the cgroup and counter that
@@ -266,7 +322,9 @@ export const redact = (t: string) =>
     .replace(/:\/\/[^/\s@]+@/g, "://…@")
     .replace(/([?&](?:token|key|secret|password|sig|access_token)=)[^&\s'"]+/gi, "$1…")
     .replace(/\b([A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|PASS)[A-Z0-9_]*)=[^\s'"]+/g, "$1=…")
-    .replace(/\b(sk-|ghp_|gho_|ghs_|github_pat_|xox[abp]-|AKIA|ahqj_)[A-Za-z0-9_.-]+/g, "$1…");
+    .replace(/\b(sk-|ghp_|gho_|ghs_|github_pat_|xox[abp]-|AKIA|ahqj_)[A-Za-z0-9_.-]+/g, "$1…")
+    // Long-form flags (`--token=…`, `--password=…`): the shapes above cover env-style and URL-style secrets, not these.
+    .replace(/(--?(?:token|key|secret|password|passwd|pass|api-key|apikey|auth|access-token|client-secret)[=\s]+)[^\s'"]+/gi, "$1…");
 const PLAN = (p: unknown) => (Array.isArray(p) ? p.slice(0, 20).map((i: any) => ({ text: clip(i?.step, 200), state: i?.done ? "done" : i?.doing ? "doing" : "todo" })).filter((i) => i.text) : undefined);
 const STEPS = (s: unknown) => (Array.isArray(s) ? s.slice(-30).map((x: any) => ({ at: typeof x?.at === "string" ? x.at.slice(0, 40) : new Date().toISOString(), kind: "tool", text: clip(redact(String(x?.text ?? "")), 200) })) : undefined);
 
@@ -323,7 +381,7 @@ const DDL = `CREATE TABLE IF NOT EXISTS jobs (
   box TEXT, session TEXT, offset INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, exit INTEGER, final TEXT NOT NULL DEFAULT '',
   why TEXT NOT NULL DEFAULT '{}', usage TEXT, progress TEXT NOT NULL DEFAULT '{}', ended INTEGER, full_prompt TEXT, resumed INTEGER, self_finished INTEGER)`;
 
-export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, onDue = () => "taken" as const, beforeEnd = () => {}, kube, inspect = async () => undefined, cgroup = async (box: Box, pgid?: boolean) => cgroupMemory(box, undefined, Date.now, pgid) }: {
+export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, onDue = () => "taken" as const, beforeEnd = () => {}, kube, inspect = async () => undefined, boxExec = dockerExec, cgroup = async (box: Box, pgid?: boolean) => cgroupMemory(box, boxExec, Date.now, pgid) }: {
   /** How a failed run's box ended (`docker inspect`: OOMKilled, ExitCode, Error, the container's configured memory), so its last message
    * says why it died instead of only quoting the exec's `WaitPID … EOF`. Undefined where there is no docker (a hosted kube box), which
    * leaves the run's log text as its message. Defaults to a no-op, so a job layer without boxes keeps the old text. */
@@ -331,6 +389,8 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
   /** The box's own cgroup memory facts at a run's start (a warm/shared box's counters are lifetime cumulative, so its end diffs them)
    * and at its end. A probe that can't read returns undefined, never a guess. */
   cgroup?: (box: Box, pgid?: boolean) => Promise<CgroupMemorySnapshot | undefined>;
+  /** How a command runs in the job's box (the per-run memory sampler; a test's fake). Defaults to `docker exec`. */
+  boxExec?: BoxExec;
   /** Hosted (kube/computers.ts): a kube box's run is follow.ts on its own Job; after a restart it is followed again by its Job's UID. */
   kube?: { jobArgv(box: Box, run: { jobDir: string; log: string; inBox: string[]; workdir: string }): string[]; reattach(log: string): number | undefined };
   /** A run is over, before its job.ended fact reads the ledger: a metered job's hold settles (meter.ts end). */
@@ -602,15 +662,24 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       // box's in-box `/proc/self/cgroup` can name no memory cgroup (a pids-only view). It is asked first, as at the run's start; the
       // in-box read is the fallback when the host has no directory for this box, and a lease is read for its own process group.
       const host = await hostCgroupMemory(box.container).catch(() => undefined);
-      const inside = host && !box.lease ? undefined : await cgroup(box, true).catch(() => undefined);
-      const end = host ?? inside;
+      // The in-box read is the guest's own view: a gVisor box's host `/proc` describes the runtime (`runsc`), not the engine, so
+      // process attribution comes from inside whenever the box still answers. It fails when the box is gone, and the host's list
+      // (or the sampler) stands. Counters and the effective limit stay the host's.
+      const inside = await cgroup(box, true).catch(() => undefined);
+      const end: CgroupMemorySnapshot | undefined = host
+        ? { ...host, ...(inside?.processes !== undefined ? { processes: inside.processes, processesUnreadable: inside.processesUnreadable } : {}), ...(inside?.pgid ? { pgid: inside.pgid } : {}) }
+        : inside;
       const start = box.memAtStart;
       const window = start && end ? runWindow(start, end) : end;
-      if (!window || !box.lease) return window;
+      // The run's last sampler sample is the only record of a process that OOM-killed itself; it rides on the window's snapshot, or
+      // (no cgroup reading at all) makes one, so the failure text can still name the hog.
+      const sample = readSampler(jobDir);
+      const sampled = sample ? { ...window, ...(window ? {} : { path: "an unreadable cgroup path" }), sampler: sample } as CgroupMemorySnapshot : window;
+      if (!sampled || !box.lease) return sampled;
       // A lease is one session in the standing box shared by several: say so, and name the run's own process group when it still has
       // one (the engine runs `docker exec` in its lease's process group on this box), so the peak doesn't read as this run's alone.
       const pgid = inside?.pgid ?? start?.pgid;
-      return { ...window, shared: true, ...(pgid ? { pgid } : {}) };
+      return { ...sampled, shared: true, ...(pgid ? { pgid } : {}) };
     };
     const boxState = async (): Promise<BoxState | undefined> => {
       if (!jobBox) return undefined;
@@ -628,6 +697,8 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     const done = async () => {
       if (finishing) return;
       finishing = true;
+      // The sampler's loop exits at its next tick, and its record stays in the job's out folder for the end probe to read.
+      stopSampler(jobDir);
       read();
       over = true;
       // A resumed session the engine can't find (one made before its own home, or by a home since rebuilt): the task's session
@@ -907,6 +978,12 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     const built = buildJob({ cfg, engine, worktree, jobDir, sessionId: session, prompt, job: { agentId: r.agent, issueId: r.task, at }, box, boxWrap, models: a.models ?? [], api: a.api, budgetUsd: budget(id) });
     if (box.kube && !kube) throw new JobError(500, "no-hosted-runtime", `job ${id}'s box is a hosted one, and this kernel isn't hosted`);
     appendFileSync(logPath, `# ${new Date(at).toISOString()} ${engine.kind}${engine.model ? ` (${engine.model})` : ""} in box ${box.container} (${worktree})\n`);
+    // The per-run memory sampler, in its own process beside the run: it records the box's top processes by RSS every ~5 s into the
+    // job's out folder, the only record of a process that OOM-kills itself. A box without a shell skips it (its failure text says
+    // so), and never fails the run for it.
+    startSampler(box, `${box.boxOut ?? "/aidenhq-out"}/${basename(jobDir)}`, boxExec).then((started) => {
+      if (!started) appendFileSync(logPath, `# the memory sampler could not start (the box has no shell); a memory kill will name no process from it\n`);
+    }).catch(() => {});
     // A warm/shared box's peak and `memory.events` are cumulative over its whole life: the run's own window is the difference from
     // this reading, so a later job's failure doesn't claim an earlier session's kill.
     const pid = spawnDetached(box.kube ? kube!.jobArgv(box, { jobDir, log: logPath, inBox: built.inBox, workdir: built.workdir }) : built.argv, logPath);
