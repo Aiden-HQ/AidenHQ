@@ -81,6 +81,8 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
   const [filing, setFiling] = useState<Record<string, boolean>>({});
   // Why the last filing failed, kept here so a dialog reopened after the request settles still says it.
   const [filingNote, setFilingNote] = useState<Record<string, { problem?: string; moved?: boolean } | undefined>>({});
+  // A moved plan (409) asks every open dialog to read it again, including one reopened while the request was out.
+  const [planEpoch, setPlanEpoch] = useState(0);
   const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)), [onSignIn]);
   const load = useCallback(() => void api.browse("", "").then((r) => (setRows(r.modules), setError("")), fail), [fail]);
   useEffect(load, [load]);
@@ -177,8 +179,9 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
           onClose={() => (setOpen(null), location.hash.includes("entry=") && history.replaceState(null, "", "#/fleet/library"))}
           filing={Boolean(filing[target.id])}
           note={filingNote[target.id]}
+          epoch={planEpoch}
           onFiled={(identifier) => (setLocal((l) => ({ ...l, [target.id]: { state: "review", identifier } })), load())}
-          onFiling={(on, note) => (setFiling((f) => ({ ...f, [target.id]: on })), setFilingNote((n) => ({ ...n, [target.id]: note })))}
+          onFiling={(on, note) => (setFiling((f) => ({ ...f, [target.id]: on })), setFilingNote((n) => ({ ...n, [target.id]: note })), note?.moved && setPlanEpoch((e) => e + 1))}
           onSignIn={onSignIn}
         />
       )}
@@ -256,7 +259,7 @@ type Ready = Exclude<LibraryPlan, { needsSettings: true }>;
 /** `asked`: the kernel needs the entry's settings before it can plan; `sent`: the settings the shown plan was read with. */
 type PlanState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "asked"; settings: LibraryPlan["settingsNeeded"] } | { kind: "ready"; plan: Ready; sent: string };
 
-function InstallDialog({ m, stage: shown, filing, note, onClose, onFiled, onFiling, onSignIn }: { m: BrowseModule; stage?: Install; filing: boolean; note?: { problem?: string; moved?: boolean }; onClose: () => void; onFiled: (identifier: string) => void; onFiling: (filing: boolean, note?: { problem?: string; moved?: boolean }) => void; onSignIn: () => void }) {
+function InstallDialog({ m, stage: shown, filing, note, epoch, onClose, onFiled, onFiling, onSignIn }: { m: BrowseModule; stage?: Install; filing: boolean; note?: { problem?: string; moved?: boolean }; epoch: number; onClose: () => void; onFiled: (identifier: string) => void; onFiling: (filing: boolean, note?: { problem?: string; moved?: boolean }) => void; onSignIn: () => void }) {
   const title = useNeedTitle();
   // After a failed install the owner can try again: a fresh plan, read and confirmed again.
   const [retrying, setRetrying] = useState(false);
@@ -296,7 +299,7 @@ function InstallDialog({ m, stage: shown, filing, note, onClose, onFiled, onFili
     );
   }, [m.id, onSignIn]);
   // An install under way or done needs no plan: the dialog shows where it stands.
-  useEffect(() => (stage || (m.installed && !resave) ? void 0 : read()), [read, stage, m.installed, resave]);
+  useEffect(() => (stage || (m.installed && !resave) ? void 0 : read()), [read, stage, m.installed, resave, epoch]);
 
   const lines = state.kind === "ready" ? state.plan.authority.lines : [];
   const firstSerious = lines.find((l) => l.class === "serious");
@@ -328,7 +331,7 @@ function InstallDialog({ m, stage: shown, filing, note, onClose, onFiled, onFili
       failed = true;
       if (e instanceof SignInRequired) (onSignIn(), onFiling(false, undefined));
       // 409: the plan or the pinned commit moved after the owner looked, so what they approved is no longer what installs.
-      else if (e instanceof HttpStatusError && e.status === 409) (setMoved(true), setTicked(false), read(values), onFiling(false, { moved: true }));
+      else if (e instanceof HttpStatusError && e.status === 409) (setMoved(true), setTicked(false), onFiling(false, { moved: true }));
       else (setProblem((e as Error).message), onFiling(false, { problem: (e as Error).message }));
     } finally {
       setBusy(false);
@@ -354,6 +357,8 @@ function InstallDialog({ m, stage: shown, filing, note, onClose, onFiled, onFili
         <p className="lib-dialog-desc">{m.description}</p>
         {m.sample && <blockquote className="lib-sample">{m.sample}</blockquote>}
         {m.kind === "recipe" && <div className="lib-dialog-needs"><b>Needs</b><NeedChips m={m} /></div>}
+        {/* A filing that failed since this dialog opened, shown ahead of an older stage so a retry's reason is not hidden by it. */}
+        {!filing && note?.problem && stage && <p className="st-error" role="alert">{note.problem}</p>}
         {stage ? (
           <Progress stage={stage} />
         ) : installing ? (
