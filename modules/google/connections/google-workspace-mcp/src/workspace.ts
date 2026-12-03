@@ -805,7 +805,8 @@ export class Workspace {
 
   /**
    * `mode: "trash"` moves the whole thread to Gmail's Trash (recoverable for 30 days). `mode: "permanent"` deletes it for good
-   * (threads.delete, irreversible). `messageIds`: binds it as gmailArchive's does.
+   * (threads.delete, irreversible). `messageIds`: binds it as gmailArchive's does; a permanent delete removes the whole thread, so a
+   * message that arrives after that check is deleted unseen too — the thread-level default (#2509) accepts that.
    */
   async gmailTrash(threadId: string, messageIds: string[], mode: "trash" | "permanent" = "trash"): Promise<{ thread_id: string; trashed: true; mode: "trash" | "permanent" }> {
     await this.assertSameMessages(threadId, messageIds);

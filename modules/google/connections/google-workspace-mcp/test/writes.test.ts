@@ -350,6 +350,18 @@ describe("Gmail writes", () => {
     expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1/trash`);
   });
 
+  it("treats full Gmail access as covering the ordinary Gmail writes, so granular consent without gmail.modify still trashes and marks read", async () => {
+    const granular = join(mkdtempSync(join(tmpdir(), "gw-")), "creds.json");
+    writeFileSync(granular, JSON.stringify({ client_id: "cid", primary: "me@work.com", accounts: { "me@work.com": { refresh_token: "r1", scopes: ["https://mail.google.com/"] } } }));
+    const g = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] }, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/threads/t1`]: null });
+    const ws = new MultiWorkspace(granular, "primary", g.impl);
+
+    expect(await ws.gmailMarkRead("t1", ["m1"], true)).toMatchObject({ thread_id: "t1", read: true });
+    expect(await ws.gmailTrash("t1", ["m1"], "trash")).toMatchObject({ thread_id: "t1", mode: "trash" });
+    expect(await ws.gmailTrash("t1", ["m1"], "permanent")).toMatchObject({ thread_id: "t1", mode: "permanent" });
+    expect(g.calls.at(-1)!.method).toBe("DELETE");
+  });
+
   it("refuses a mark-read, archive or trash when the thread gained a message after it was read", async () => {
     const grown = { messages: [{ id: "m1" }, { id: "m2" }] };
     const g = google({ [`GET ${GM}/threads/t1`]: grown, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/threads/t1`]: null });

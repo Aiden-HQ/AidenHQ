@@ -236,7 +236,10 @@ export class MultiWorkspace {
 
   private granted(account: string, scope: string): boolean {
     // Every scope but Gmail's full access lives under Google's /auth/ prefix; `https://mail.google.com/` has no path.
-    return (this.scopes.get(account) ?? []).includes(scope === MAIL_FULL ? "https://mail.google.com/" : `https://www.googleapis.com/auth/${scope}`);
+    const have = this.scopes.get(account) ?? [];
+    if (scope === MAIL_FULL) return have.includes("https://mail.google.com/");
+    // Google's granular consent can grant full mailbox access without gmail.modify; it covers every Gmail write gmail.modify does.
+    return have.includes(`https://www.googleapis.com/auth/${scope}`) || (scope === WRITE_SCOPE.gmail && have.includes("https://mail.google.com/"));
   }
 
   async checkAuth() {
