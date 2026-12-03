@@ -15,9 +15,10 @@
 //
 // The cookie is checked with the kernel's session check through the sign-in listener's gate secret (no new shared secret), and
 // the handoff code is redeemed there once. Nothing here is trusted from the browser but the cookie it was given.
-import { createServer, request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { readFileSync } from "node:fs";
+import { STRIP, cookieName, cookies, proxyHttp, proxyUpgrade, refuseSocket } from "./proxy.ts";
 import { IDENTITY_HEADER, hostOf, mint, sameOrigin, signerFor, testSubOf, upstreamHeaders, type GateConfig, type IdentityClaims, type IdentityToken, type VerifiedEmail } from "./gate.ts";
 
 /** The listener's own host suffix: an origin Chrome treats as secure over plain http, and one the front door never names. */
@@ -29,8 +30,6 @@ const CODE = /^[A-Za-z0-9_-]{16,200}$/;
 const STATE = /^[0-9a-f]{32}$/;
 const IDENTITY_TTL_S = 300;
 const RESERVED = "/.aidenhq";
-const HOP = ["connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"];
-const STRIP = /^(x-aidenhq-|tailscale-|cf-access-)/;
 /** Paths a test-write session never writes to: a best-effort extra on top of DELETE (an app can hide an action in a body). */
 export const DESTRUCTIVE_PATH = /(delete|destroy|remove|purge|archive|cancel|refund|pay|checkout|billing|invite|send|transfer|publish|deploy)/gi;
 /**
@@ -60,9 +59,6 @@ export interface TestListenerDeps {
   fetch?: typeof fetch;
   log?: (o: Record<string, unknown>) => void;
 }
-
-const cookiesOf = (req: IncomingMessage) => String(req.headers.cookie ?? "").split(";").map((c) => c.trim()).filter(Boolean);
-const cookieName = (c: string) => c.split("=")[0]!.trim();
 
 /**
  * The listener. It exists only with both settings; with either missing, `listen` returns undefined and nothing is bound.
@@ -108,7 +104,7 @@ export function createTestListener({ config, fetch: fetchImpl = fetch, log = (o)
 
   /** The session behind this request's cookie, exactly one, or a refusal/"down". */
   function session(req: IncomingMessage, c: GateConfig, app: string, host: string) {
-    const found = cookiesOf(req).filter((x) => cookieName(x) === CANARY_COOKIE);
+    const found = cookies(req).filter((x) => cookieName(x) === CANARY_COOKIE);
     if (found.length !== 1) return Promise.resolve(undefined);
     return sessionOf(c, found[0]!.slice(CANARY_COOKIE.length + 1).trim(), app, host);
   }
@@ -209,10 +205,9 @@ export function createTestListener({ config, fetch: fetchImpl = fetch, log = (o)
     const headers: OutgoingHttpHeaders = upstreamHeaders(req, token, { proto: "http" });
     // The token just minted is the only x-aidenhq-* the app may see; everything else of that shape came from the browser.
     for (const k of Object.keys(headers)) if (STRIP.test(k) && k.toLowerCase() !== IDENTITY_HEADER) delete headers[k];
-    const up = httpRequest({ host: "127.0.0.1", port: site.port, method: req.method, path: req.url, headers });
     // A response that stays open (an event feed) is tracked like a socket: it keeps streaming app data after a session ends
     // otherwise, because `server.close()` only stops new connections.
-    const tunnel: Tunnel = { app, host: publicHost, cookie: cookiesOf(req).find((x) => cookieName(x) === CANARY_COOKIE)?.slice(CANARY_COOKIE.length + 1).trim() ?? "" };
+    const tunnel: Tunnel = { app, host: publicHost, cookie: cookies(req).find((x) => cookieName(x) === CANARY_COOKIE)?.slice(CANARY_COOKIE.length + 1).trim() ?? "" };
     streams.set(res, tunnel);
     const left = Date.parse(who.expires) - Date.now();
     if (Number.isFinite(left) && left > 0) tunnel.until = setTimeout(() => dropStream(res), Math.min(left, 2 ** 31 - 1));
@@ -221,9 +216,7 @@ export function createTestListener({ config, fetch: fetchImpl = fetch, log = (o)
       if (t?.until) clearTimeout(t.until);
       streams.delete(res);
     });
-    up.on("response", (r) => {
-      const h = { ...r.headers };
-      for (const k of HOP) delete h[k];
+    proxyHttp(req, res, { host: "127.0.0.1", port: site.port, method: req.method, path: req.url, headers }, { adjust: (_r, h) => {
       delete h["set-auth-token"];
       // No app may set the listener's own session cookie: only the handoff sets that one. The app's other cookies (its own
       // __Host- CSRF token, say) pass through as they do at the public gate, so a form's own check works here too.
@@ -232,16 +225,8 @@ export function createTestListener({ config, fetch: fetchImpl = fetch, log = (o)
         if (kept.length) h["set-cookie"] = kept;
         else delete h["set-cookie"];
       }
-      res.writeHead(r.statusCode ?? 502, r.statusMessage, h);
-      // A body the app cuts short ends the browser's response too, rather than leaving it half-written.
-      r.on("error", () => res.destroy());
-      r.pipe(res);
-    });
-    // A body cut short (the app restarted mid-response) closes the browser's response, so the canary fails now rather than
-    // waiting out its own timeout for a body that will never finish.
-    up.on("error", () => (res.headersSent ? res.destroy() : plain(res, 502, "bad gateway")));
-    res.on("close", () => up.destroy());
-    req.pipe(up);
+      return false;
+    }, bad: (r) => plain(r, 502, "bad gateway") }); // a body cut short closes the browser's response, so the canary fails now
   }
 
   /**
@@ -304,8 +289,6 @@ export function createTestListener({ config, fetch: fetchImpl = fetch, log = (o)
   // A page's own WebSocket (a live feedback box, say) upgrades the connection, which `createServer`'s request handler never
   // sees. The gate proxies one through the same checks; so does this listener, with the same session and the same per-request
   // identity, so a canary page behaves as it does for a signed-in person and never gets a raw socket without a session.
-  const refuse = (socket: Duplex, status: number, msg: string) =>
-    void socket.end(`HTTP/1.1 ${status} ${{ 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 503: "Service Unavailable" }[status] ?? "Error"}\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: ${msg.length + 1}\r\n\r\n${msg}\n`);
   const upgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     socket.on("error", () => socket.destroy());
     // A tunnel outlives the request that opened it and `server.close()` does not close it: it is tracked here so the
@@ -313,22 +296,22 @@ export function createTestListener({ config, fetch: fetchImpl = fetch, log = (o)
     sockets.set(socket, { app: "", host: "", cookie: "" }); // filled once the request's host and session resolve, just below
     socket.on("close", () => sockets.delete(socket));
     const c = cfg();
-    if (!c.test_user || !c.test_listener) return refuse(socket, 404, "not found");
+    if (!c.test_user || !c.test_listener) return refuseSocket(socket, 404, "not found");
     const t = target(c, hostOf(req));
-    if (!t) return refuse(socket, 404, "not found");
-    sockets.set(socket, { app: t.app, host: t.publicHost, cookie: cookiesOf(req).find((x) => cookieName(x) === CANARY_COOKIE)?.slice(CANARY_COOKIE.length + 1).trim() ?? "" });
+    if (!t) return refuseSocket(socket, 404, "not found");
+    sockets.set(socket, { app: t.app, host: t.publicHost, cookie: cookies(req).find((x) => cookieName(x) === CANARY_COOKIE)?.slice(CANARY_COOKIE.length + 1).trim() ?? "" });
     // Same checks as a write: the exact origin, never a cross-site socket, and the listener's own live session.
-    if (!sameOrigin(req, t.origin)) return refuse(socket, 403, "forbidden: cross-origin");
+    if (!sameOrigin(req, t.origin)) return refuseSocket(socket, 403, "forbidden: cross-origin");
     const who = await session(req, c, t.app, t.publicHost);
-    if (who === "other-app") return refuse(socket, 404, "not found");
-    if (who === "down") return refuse(socket, 503, "unavailable: the session may still be valid; try again");
-    if (!who) return refuse(socket, 401, "sign in first");
-    if (!allowedIn(who.mode, String(req.method ?? "GET"), new URL(String(req.url ?? "/"), "http://x").pathname, true)) return refuse(socket, 403, BLOCKED);
+    if (who === "other-app") return refuseSocket(socket, 404, "not found");
+    if (who === "down") return refuseSocket(socket, 503, "unavailable: the session may still be valid; try again");
+    if (!who) return refuseSocket(socket, 401, "sign in first");
+    if (!allowedIn(who.mode, String(req.method ?? "GET"), new URL(String(req.url ?? "/"), "http://x").pathname, true)) return refuseSocket(socket, 403, BLOCKED);
     // A tunnel never outlives the session that opened it: at its expiry the socket closes, even while the listener and the
     // app's setting are unchanged. A minute timer re-checks the rest (a revoke, a closed task), so none rides an old session.
     const left = Date.parse(who.expires) - Date.now();
     if (Number.isFinite(left)) {
-      if (left <= 0) return refuse(socket, 401, "sign in first");
+      if (left <= 0) return refuseSocket(socket, 401, "sign in first");
       sockets.get(socket)!.until = setTimeout(() => drop(socket), Math.min(left, 2 ** 31 - 1));
     }
     let token: IdentityToken;
@@ -338,45 +321,24 @@ export function createTestListener({ config, fetch: fetchImpl = fetch, log = (o)
       token = mint(signerFor(c.identity_key_file)(), claims);
     } catch (e) {
       log({ msg: "can't sign a test identity", app: t.app, err: String((e as Error).message) });
-      return refuse(socket, 503, "unavailable");
+      return refuseSocket(socket, 503, "unavailable");
     }
     const headers = upstreamHeaders(req, token, { upgrade: true, proto: "http" });
     for (const k of Object.keys(headers)) if (STRIP.test(k) && k.toLowerCase() !== IDENTITY_HEADER) delete headers[k];
     watch();
-    const up = httpRequest({ host: "127.0.0.1", port: t.site.port, method: req.method, path: req.url, headers });
-    // The browser may leave before the app answers the handshake: cancel the upstream request then, so no late 101 leaves an
-    // app socket open behind a tunnel this listener already stopped tracking.
-    let gone = false;
-    socket.on("close", () => {
-      gone = true;
-      up.destroy();
-    });
-    up.on("upgrade", (r, usock, uhead) => {
-      if (gone) { usock.destroy(); return; }
-      usock.on("error", () => socket.destroy());
-      usock.on("close", () => socket.destroy());
-      socket.on("close", () => usock.destroy());
+    proxyUpgrade(socket, head, { host: "127.0.0.1", port: t.site.port, method: req.method, path: req.url, headers }, (r) => {
       let s2 = `HTTP/1.1 ${r.statusCode} ${r.statusMessage}\r\n`;
       // The same cookie rule as an ordinary response: no app may replace or clear the listener's own session cookie on a
       // handshake either, so its own cookies (a CSRF token) pass and that one never lands.
-      const cookies = (r.headers["set-cookie"] ?? []).filter((x) => cookieName(x).toLowerCase() !== CANARY_COOKIE.toLowerCase());
+      const kept = (r.headers["set-cookie"] ?? []).filter((x) => cookieName(x).toLowerCase() !== CANARY_COOKIE.toLowerCase());
       for (let i = 0; i < r.rawHeaders.length; i += 2) {
         const k = r.rawHeaders[i]!;
         if (k.toLowerCase() === "set-auth-token" || k.toLowerCase() === "set-cookie") continue;
         s2 += `${k}: ${r.rawHeaders[i + 1]}\r\n`;
       }
-      for (const x of cookies) s2 += `set-cookie: ${x}\r\n`;
-      socket.write(`${s2}\r\n`);
-      if (uhead.length) socket.write(uhead);
-      if (head.length) usock.write(head);
-      usock.pipe(socket).pipe(usock);
+      for (const x of kept) s2 += `set-cookie: ${x}\r\n`;
+      return `${s2}\r\n`;
     });
-    up.on("response", (r) => { // the app declined the upgrade: pass its status on, nothing more
-      r.resume();
-      socket.end(`HTTP/1.1 ${r.statusCode} ${r.statusMessage}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
-    });
-    up.on("error", () => socket.destroy());
-    up.end();
   };
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     upgrade(req, socket, head).catch((e) => {
