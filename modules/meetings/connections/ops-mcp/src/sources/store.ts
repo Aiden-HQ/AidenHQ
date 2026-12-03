@@ -65,6 +65,8 @@ export interface SourceMetadata {
   no_usable_text?: boolean;
   /** The event the owner explicitly picked for this very revision in resolve(): not inherited evidence. */
   explicit_pick?: string;
+  /** A stale user decision was re-scored: this revision needs the owner's pick before it may publish. */
+  pending_repick?: boolean;
   /** Migration 5: a carried revision's own extraction, kept here while it is re-matched so a vault retry still lands it. */
   pending_extraction?: { extraction?: unknown; hash?: string | null };
   organized?: { at?: string; from?: string; to?: string; audio_deleted?: string; skipped?: string };

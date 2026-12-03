@@ -6,7 +6,7 @@ import { tx } from "../db/db.js";
 import { decide, scoreCandidates } from "../matching/score.js";
 import { escapeRegExp } from "../matching/text.js";
 import type { CalendarEvent, MatchDecision, MatchHints, ScoredCandidate, SourceEvidence } from "../matching/types.js";
-import type { TaskOutcome, TaskService } from "../paperclip/tasks.js";
+import { renderTaskBody, type TaskOutcome, type TaskService } from "../paperclip/tasks.js";
 import type { Extraction } from "../render/extraction.js";
 import { ExtractionSchema, hasUsableText, inline, stubExtraction } from "../render/extraction.js";
 import { canonicalNotePath, meetingMarker, type MeetingInfo, renderCanonicalNote, renderMeetingLogEntry, type SourceRef, wikiTarget } from "../render/notes.js";
@@ -481,13 +481,19 @@ export class MeetingService {
     // current window: needs_review, with the new candidates in a review task.
     // Until the owner re-picks, no automatic candidate is published under their name: an unmatched
     // first pass still leaves a review to make, so a later scan cannot auto-match without the re-pick.
-    const needsRepick = userChoice !== undefined && scored.chosen?.event_id !== userChoice && scored.status !== "needs_review";
+    // The requirement survives the retry: once a stale user decision has been re-scored, this
+    // revision needs the owner's pick until resolve() records one, even if a retry no longer sees
+    // the old user row (the first pass saved a matcher decision).
+    const repick = userChoice !== undefined || this.sources.metadata(s).pending_repick === true;
+    const needsRepick = repick && scored.chosen?.event_id !== userChoice && scored.status !== "needs_review";
     const decision: MatchDecision = needsRepick
       ? {
           ...scored,
           status: "needs_review",
           chosen: undefined,
-          explanation: `Your earlier choice (${userChoice}) no longer fits this revision's dates; it was re-scored. ${scored.explanation}`,
+          explanation: userChoice !== undefined
+            ? `Your earlier choice (${userChoice}) no longer fits this revision's dates; it was re-scored. ${scored.explanation}`
+            : `This revision still needs your choice before anything is published. ${scored.explanation}`,
         }
       : scored;
     const stored: StoredCandidate[] = candidates.slice(0, 8).map((c) => ({ ...c, event: eventsById.get(c.event_id)! }));
@@ -550,7 +556,7 @@ export class MeetingService {
           this.sources.setStatus(s.id, decision.status === "needs_review" ? "needs_review" : "unmatched", decision.explanation.slice(0, 500));
         }
       }
-      this.sources.setMetadata(s.id, { ...this.sources.metadata(s), no_usable_text: noText || undefined });
+      this.sources.setMetadata(s.id, { ...this.sources.metadata(s), no_usable_text: noText || undefined, ...(needsRepick ? { pending_repick: true } : {}) });
     });
     if (recorded.status === "needs_review") {
       reviewTask = await this.requestMatchReview(s, md, recorded, stored, userChoice !== undefined || this.reviewWasResolved(s));
@@ -792,7 +798,8 @@ export class MeetingService {
         )
         .run(s.id, chosen.score, chosen.event_id, JSON.stringify(chosen.components), `Resolved by user: "${chosen.title}"`, JSON.stringify(candidates), decision?.review_issue_id ?? null, nowIso());
       this.linkMeeting(s.id, chosen, chosen.score, "manual");
-      this.sources.setMetadata(s.id, { ...this.sources.metadata(s), explicit_pick: chosen.event_id });
+      const md = this.sources.metadata(s);
+      this.sources.setMetadata(s.id, { ...md, explicit_pick: chosen.event_id, pending_repick: undefined });
       this.sources.setStatus(s.id, "matched", "resolved by user");
     });
     await this.tasks.resolve(marker, `Resolved: matched to "${chosen.title}" (${chosen.start}). The next meeting scan publishes it. (applied by ops-mcp)`);
@@ -901,8 +908,8 @@ export class MeetingService {
   private userDecisionFitsRevision(s: SourceRow, d: DecisionRow): boolean {
     if (d.decided_by !== "user" || !d.chosen_event_id) return true;
     if (d.chosen_event_id.startsWith(UNSCHEDULED_PREFIX)) return true;
-    // The owner picked for this very revision in resolve(): that choice is not inherited date evidence,
-    // and a later edit time outside the occurrence window does not make it stale.
+    // An explicit pick for this very revision is not inherited date evidence, and a later edit time
+    // outside the occurrence window does not make it stale. Only resolve() writes that marker.
     if (this.sources.metadata(s).explicit_pick === d.chosen_event_id) return true;
     const meeting = this.meetingByEvent(d.chosen_event_id);
     if (!meeting) return true;
@@ -1194,7 +1201,7 @@ export class MeetingService {
   assertPublishable(sourceId: string): void {
     const s = this.requireSource(sourceId);
     const decision = this.decision(s.id);
-    if (!decision || !this.userDecisionFitsRevision(s, decision)) {
+    if (this.sources.metadata(s).pending_repick === true || !decision || !this.userDecisionFitsRevision(s, decision)) {
       if (decision && decision.status === "matched") {
         // `unmatched` stays in ACTIONABLE_STATUSES: the next scan re-lists the source with the
         // meeting_match next step, and the matcher opens the review when the window needs one.
@@ -1607,6 +1614,7 @@ export class MeetingService {
           draft,
           `Your earlier pick no longer fits this revision, so it was matched again. Current candidates:\n\n${lines.join("\n") || "No candidates."}`,
           { source_id: s.id },
+          renderTaskBody(draft, marker),
         )
       : await this.tasks.upsert(marker, "meeting_review", draft, { source_id: s.id });
     if (outcome.issue_id) this.db.prepare("UPDATE match_decisions SET review_issue_id = ? WHERE source_id = ?").run(outcome.issue_id, s.id);

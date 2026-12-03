@@ -33,7 +33,7 @@ export interface TaskDraft {
   assignee_agent_id?: string;
 }
 
-function renderTaskBody(d: TaskDraft, marker: string): string {
+export function renderTaskBody(d: TaskDraft, marker: string): string {
   const lines = ["## Source", "", ...d.provenance.map((p) => `${p.label}: ${p.value}`), "", "## Reason", "", d.reason];
   if (d.suggested_action) lines.push("", "## Suggested action", "", d.suggested_action);
   for (const s of d.extra_sections ?? []) lines.push("", `## ${s.heading}`, "", s.body);
@@ -87,7 +87,7 @@ export class TaskService {
    * A task with no issue yet (never created, or creation still pending) is created/retried instead.
    * An issue cancelled by the owner is left closed: they ended it deliberately.
    */
-  async reopen(marker: string, draft: TaskDraft, note: string, context: Record<string, unknown> = {}): Promise<TaskOutcome> {
+  async reopen(marker: string, draft: TaskDraft, note: string, context: Record<string, unknown> = {}, description?: string): Promise<TaskOutcome> {
     const row = this.get(marker);
     if (!row?.issue_id) return this.upsert(marker, "meeting_review", draft, context);
     let issue: IssueRef | undefined;
@@ -99,7 +99,10 @@ export class TaskService {
     if (issue?.status === "cancelled") return { marker, issue_id: row.issue_id, issue_ref: row.issue_ref ?? undefined, state: "existing" };
     // The body carries the current numbered candidates, so an owner following it picks the event the
     // reply is then interpreted against.
-    const payload = JSON.stringify({ draft, context, reopen_note: note });
+    const payload = JSON.stringify({ draft, context, reopen_note: note, reopen_description: description });
+    // The previous round's boundary is cleared first: while this reopen is unpublished, no reply is
+    // read (a historical "pick 1" must not authorize the candidates the owner has not seen yet).
+    this.db.prepare("DELETE FROM sync_cursors WHERE name = ?").run(`${REOPENED_PREFIX}${marker}`);
     this.db
       .prepare("UPDATE external_tasks SET status = 'open', payload_json = ?, updated_at = ? WHERE marker = ?")
       .run(payload, nowIso(), marker);
@@ -107,6 +110,7 @@ export class TaskService {
     // against the reopened candidates; a newer reply is a new comment id and reads as fresh.
     if (this.api) {
       try {
+        if (description) await this.api.updateIssue(row.issue_id, { description });
         await this.api.addComment(row.issue_id, note);
         await this.api.setStatus(row.issue_id, "todo");
         // This is the round boundary, recorded only once Paperclip took the reopen: replies older
@@ -123,7 +127,7 @@ export class TaskService {
     return { marker, issue_id: row.issue_id, issue_ref: row.issue_ref ?? undefined, state: "existing" };
   }
 
-  /** When this review task was reopened for a later revision, so replies older than that are not re-read. */
+  /** When this review task's current round opened, so replies older than it are not re-read. */
   reopenedAt(marker: string): string | undefined {
     const raw = this.db.prepare("SELECT cursor FROM sync_cursors WHERE name = ?").get(`${REOPENED_PREFIX}${marker}`) as { cursor: string } | undefined;
     return raw?.cursor;
@@ -136,18 +140,27 @@ export class TaskService {
       const { draft } = JSON.parse(row.payload_json) as { draft: TaskDraft };
       out.push(await this.tryCreate(row.marker, draft));
     }
-    // A reopen whose comment or status Paperclip refused is retried here, not left to a wake.
+    // A reopen whose comment or status Paperclip refused is retried here. `reopen_note` is cleared
+    // once this round is published, so a later round with its own refused reopen is not skipped by
+    // an earlier round's boundary.
     const open = this.db.prepare("SELECT * FROM external_tasks WHERE status = 'open' AND issue_id IS NOT NULL").all() as unknown as ExternalTaskRow[];
     for (const row of open) {
-      const { reopen_note } = JSON.parse(row.payload_json) as { reopen_note?: string };
+      const { reopen_note, reopen_description } = JSON.parse(row.payload_json) as { reopen_note?: string; reopen_description?: string };
       if (!reopen_note || this.reopenedAt(row.marker)) continue;
       if (!this.api) continue;
       try {
+        if (reopen_description) await this.api.updateIssue(row.issue_id!, { description: reopen_description });
         await this.api.addComment(row.issue_id!, reopen_note);
         await this.api.setStatus(row.issue_id!, "todo");
         this.markReopened(row.marker);
-      } catch {
-        // Still refused: the next scan tries again.
+        this.clearReopenNote(row.marker);
+      } catch (err) {
+        // An agent key cannot write across issues outside a run: hand the reopen to the agent with
+        // the scan, the way a refused close is, rather than retrying an impossible direct write.
+        if (/403|cross-issue|permission|forbidden/i.test(String(err))) {
+          this.db.prepare("UPDATE external_tasks SET status = 'resolved', updated_at = ? WHERE marker = ?").run(nowIso(), row.marker);
+          this.noteProblem(row.marker, "reopen", reopen_note);
+        }
       }
     }
     return out;
@@ -219,6 +232,13 @@ export class TaskService {
     this.db
       .prepare("INSERT OR IGNORE INTO sync_cursors (name, cursor, updated_at) VALUES (?, ?, ?)")
       .run(`${APPLIED_PREFIX}${marker}:${commentId}`, commentId, nowIso());
+  }
+
+  private clearReopenNote(marker: string): void {
+    const row = this.get(marker);
+    if (!row) return;
+    const { reopen_note: _note, reopen_description: _desc, ...rest } = JSON.parse(row.payload_json) as Record<string, unknown> & { reopen_note?: string; reopen_description?: string };
+    this.db.prepare("UPDATE external_tasks SET payload_json = ? WHERE marker = ?").run(JSON.stringify(rest), marker);
   }
 
   private markReopened(marker: string): void {
