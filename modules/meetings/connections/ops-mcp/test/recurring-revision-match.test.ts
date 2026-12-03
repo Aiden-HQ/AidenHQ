@@ -799,6 +799,36 @@ describe("a recurring series document's revision resolves to its own occurrence"
     expect(description).not.toContain("Facilities Review");
   });
 
+  it("does not apply another number from a prior revision's candidate list", async () => {
+    const env = weeklyEnv();
+    const week1Source = await firstWeekPublished(env);
+    const [week1] = occurrences();
+    // Week 1's review listed two events; the owner kept week 1 (number 2).
+    const other = event({ id: "evt_week1_other", title: "Facilities Review", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Zoe") });
+    const listed = [
+      { event_id: "evt_week1_other", title: "Facilities Review", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", score: 30, components: {}, notes: [], explicit_link: false, event: other },
+      { event_id: "evt_week1", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", score: 40, components: {}, notes: [], explicit_link: false, event: week1 },
+    ];
+    env.app.db
+      .prepare("UPDATE match_decisions SET candidates_json = ? WHERE source_id = ?")
+      .run(JSON.stringify(listed), week1Source);
+    await env.app.meetings.resolve(week1Source, "evt_week1");
+
+    const v2 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-01T15:20:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nA trivial re-save.`,
+    }) as { source_id: string };
+
+    // "pick 1" names last week's other event, not the owner's carried choice: it must re-match.
+    await expect(env.app.meetings.resolve(v2.source_id, "1")).rejects.toThrow(/meeting_match/);
+    // The owner's own carried choice is still applied by its event id.
+    const kept = (await env.app.meetings.resolve(v2.source_id, "evt_week1")) as { status: string; event_id: string };
+    expect(kept).toMatchObject({ status: "matched", event_id: "evt_week1" });
+  });
+
   it("keeps an edited timestamped local transcript's association when the calendar is unavailable", async () => {
     const env = makeEnv();
     writeAt(join(env.transcripts, "2026-10-04_1401.md"), "[Them] Alice here.\n", "2026-10-04T14:32:00+02:00");

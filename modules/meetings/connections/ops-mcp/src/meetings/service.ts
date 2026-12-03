@@ -754,9 +754,21 @@ export class MeetingService {
     // this revision to an earlier occurrence. Only the user's own stored choice is carried over, and
     // only while this revision's date evidence still fits it.
     let candidates: StoredCandidate[] = own ? JSON.parse(own.candidates_json) : [];
+    // A carried-over pick keeps the prior review's list and numbering: collapsing it to one entry
+    // would make "pick 1" silently select that entry again.
+    let carriedChoice: string | undefined;
     if (own === undefined && prior !== undefined) {
       const stored = this.storedUserChoice(prior);
-      if (stored && this.userDecisionFitsRevision(s, prior)) candidates = [stored];
+      if (stored && this.userDecisionFitsRevision(s, prior)) {
+        let listed: StoredCandidate[] = [];
+        try {
+          listed = JSON.parse(prior.candidates_json) as StoredCandidate[];
+        } catch {
+          listed = [];
+        }
+        candidates = listed.some((c) => c.event_id === stored.event_id) ? listed : [stored];
+        carriedChoice = stored.event_id;
+      }
     }
     // `ignore` is a disposition of the file, not a choice of event: it keeps whatever candidates the
     // decision already held, and needs no fitting occurrence.
@@ -778,7 +790,10 @@ export class MeetingService {
 
     const trimmed = choice.trim();
     const byIndex = /^\d+$/.test(trimmed) ? candidates[Number(trimmed) - 1] : undefined;
-    const chosen = byIndex ?? candidates.find((c) => c.event_id === trimmed);
+    const picked = byIndex ?? candidates.find((c) => c.event_id === trimmed);
+    // Only the owner's carried-over choice may be applied from an earlier revision's list; any other
+    // number names a different event, which this revision must re-match for.
+    const chosen = carriedChoice !== undefined && picked?.event_id !== carriedChoice ? undefined : picked;
     if (!chosen) {
       // Nothing this revision may apply: the caller must re-run the match against the current
       // calendar, then resolve the candidates that match records for this revision.
