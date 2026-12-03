@@ -123,7 +123,10 @@
 .tk-act ol { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 0; list-style: none; min-width: 0; }
 .tk-act li { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 10px; align-items: start; }
 .tk-act li:not(:has(.ui-mono)) { grid-template-columns: minmax(0, 1fr); }
-.tk-etext { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap; }
+.tk-etext { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; max-height: calc(5 * 1.45em); overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap; }
+/* A comment's Markdown flows inside the same five-line clamp, its author on the first line as plain text had them. */
+.tk-etext .tk-emd { display: contents; white-space: normal; }
+.tk-etext .tk-emd > p:first-child { display: inline; margin: 0; }
 .tk-act small { display: block; color: var(--faint); font-size: var(--text-sm); }
 .tk-cmt { display: flex; align-items: flex-end; gap: 8px; padding: 6px 8px 6px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); }
 .tk-cmt:focus-within { box-shadow: var(--ring); }

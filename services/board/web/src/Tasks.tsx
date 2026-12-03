@@ -3,7 +3,7 @@
 // Done, Assign… (hand it to an agent: AssignPicker.tsx), Later and Dismiss lie over a row on hover. J/K move, 1-3 plan, X dismisses,
 // A assigns, Enter opens. Each tab also has a Board layout: the sections as columns (DelegatedBoard.tsx). The drawer reads the task
 // (`GET /api/issues/<id>`) and writes through the same calls the rest of the board uses; its comment box is the one way to write.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DateForm, MergeMenu, Popover } from "./components";
 import { api } from "./api";
 import { AssignTrigger, assignable } from "./AssignTrigger";
@@ -415,10 +415,10 @@ function ProjectChip({ name }: { name: string }) {
 /** Pairs "Filed by Intake": the monogram and the name, or nothing. */
 const Who = ({ a }: { a?: Assignee }) => (a ? <span className="tk-who"><Monogram name={a.name} size={20} />{shortName(a)}</span> : null);
 
-type Event = { at: string; who: string; by?: string; text: string; id: string };
+type Event = { at: string; who: string; by?: string; text: string; id: string; kind: "comment" | "milestone" };
 const eventsOf = (issue: IssueView): Event[] => [
-  ...issue.comments.map((c: CommentView): Event => ({ id: c.id, at: c.createdAt, who: c.author.kind === "me" ? "You" : c.author.name, by: c.by, text: c.body })),
-  ...issue.milestones.map((m: Milestone, i): Event => ({ id: `m${i}`, at: m.at, who: "", text: m.text })),
+  ...issue.comments.map((c: CommentView): Event => ({ id: c.id, at: c.createdAt, who: c.author.kind === "me" ? "You" : c.author.name, by: c.by, text: c.body, kind: "comment" })),
+  ...issue.milestones.map((m: Milestone, i): Event => ({ id: `m${i}`, at: m.at, who: "", text: m.text, kind: "milestone" })),
 ].sort((a, b) => a.at.localeCompare(b.at));
 
 function TaskDrawer({ item, board, mergeTargets, onClose, onDone, onDismiss, onMove, onSnooze, onMerge, onChanged, toast, onAssign, assigning }: {
@@ -441,6 +441,20 @@ function TaskDrawer({ item, board, mergeTargets, onClose, onDone, onDismiss, onM
   const [error, setError] = useState("");
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const typedLength = useRef(text.length);
+  // The comment box grows with its text, to the CSS max-height, and shrinks back when the text does (as the chat composer does).
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const shorter = text.length < typedLength.current;
+    typedLength.current = text.length;
+    // An empty box is back at its rows, not one line.
+    if (!text) return void (el.style.height = "");
+    if (!shorter && el.scrollHeight <= el.clientHeight) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [text]);
   const load = useCallback(() => api.issue(card.identifier).then((v) => (setIssue(v), setError("")), (e: Error) => setError(e.message)), [card.identifier]);
   useEffect(() => void load(), [load]);
   const send = async () => {
@@ -553,13 +567,19 @@ function TaskDrawer({ item, board, mergeTargets, onClose, onDone, onDismiss, onM
                   {events.map((e) => (
                     <li key={e.id}>
                       {e.who && <Monogram name={e.who} size={20} />}
-                      <div><span className="tk-etext">{e.who && <b>{e.who}{e.by ? ` · by ${e.by}` : ""} </b>}{e.text}</span><small>{when(e.at)}</small></div>
+                      <div>
+                        <span className="tk-etext">
+                          {e.who && <b>{e.who}{e.by ? ` · by ${e.by}` : ""} </b>}
+                          {e.kind === "comment" ? <Markdown text={e.text} prefix={board.prefix} className="tk-emd" /> : e.text}
+                        </span>
+                        <small>{when(e.at)}</small>
+                      </div>
                     </li>
                   ))}
                   {!events.length && <li className="tk-none">No activity yet.</li>}
                 </ol>
                 <form className="tk-cmt" onSubmit={(e) => (e.preventDefault(), void send())}>
-                  <textarea rows={1} readOnly={sending} value={text} placeholder="Write a comment" aria-label="Write a comment" onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && (e.preventDefault(), void send())} />
+                  <textarea ref={box} rows={3} readOnly={sending} value={text} placeholder="Write a comment" aria-label="Write a comment" onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && (e.preventDefault(), void send())} />
                   <button type="submit" className="icon-btn" aria-label="Send" disabled={sending || !text.trim()}><Icon name="send" size={16} /></button>
                 </form>
               </section>
