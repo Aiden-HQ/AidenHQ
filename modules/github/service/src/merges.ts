@@ -842,6 +842,8 @@ export function createMerges(d: {
       const memberComments = view?.comments && d.flow && !["repair", "fix_ci", "fail", "done"].includes(first.do) ? await memberItems(repo, number, view.comments) : [];
       const gated = memberComments.length ? { ...ctx, comments: true } : ctx;
       const v = memberComments.length ? decide(data, head, { ...gated, approve: false }) : first;
+      // The status is code review's periodic mirror: after the last finding is answered it still reads "N important findings open" until the next tick. Findings red while code review's own verdict lists none is that lag, read again next pass (a review that failed or wasn't posted is no findings text, and still wakes).
+      if (v.do === "fix_review" && /^code review: \d+ important finding/.test(v.why ?? "") && !(g && "findings" in g)) return { do: "wait" as const, why: REVIEW_WAIT, failing: [] as string[], redChecks: [] as string[], dirty: false, queue };
       const approval = v.do === "wait" && decide(data, head, { ...gated, approve: true }).do === "approve";
       const onHead = judgedOnHead(checks);
       const failing = [...new Set(headChecks(onHead).filter((c) => c.name !== CODE_REVIEW_STATUS && required.includes(c.name) && !c.ok && !c.pending).map((c) => c.name))];
