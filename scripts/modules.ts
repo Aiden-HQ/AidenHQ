@@ -2512,16 +2512,23 @@ export function migrateSettings(settings: Obj | undefined, dir?: string, pattern
     } else if (k in DROPPED_SETTINGS) out.push(`setting ${k} was removed in this release: ignored (${DROPPED_SETTINGS[k]})`);
   }
   // Lightdash never set still connected at its old default: the token is bound to that address, so a missing secret would stop a
-  // working connection. Seed it with the old default, only when no secret file exists at all and the connector's token is bound to
-  // that address (a fresh install has no token), never over an existing file: one the owner emptied turns Lightdash off, and a value
-  // Connect saved since wins, as it does over a setting.
+  // working connection. Seed it with the old default once, when the connector's token is bound to that address (a fresh install has
+  // no token) and the file has no value: missing, or the empty file an earlier apply's compile created (empty means unset). A marker
+  // beside it records that run, so an owner who then empties the file (Lightdash off) is never filled again; a value Connect saved
+  // since wins, as it does over a setting.
   if (vault && !String(settings?.lightdash_mcp_url ?? "").trim()) {
     const file = join(vault, "lightdash_mcp_url");
+    const marker = join(vault, "lightdash_mcp_url.seeded");
+    const have = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
+    const marked = existsSync(marker);
     // The connector's own rule: a token with an endpoint is bound to it, else to its resource (a pre-binding token).
     const bound = (() => { try { const t = JSON.parse(readFileSync(join(vault, "modules/connections/lightdash/token.json"), "utf8")) as { endpoint?: unknown; resource?: unknown }; const x = typeof t.endpoint === "string" ? t.endpoint : t.resource; return typeof x === "string" && URL.canParse(x) && new URL(x).href.replace(/\/+$/, "") === OLD_LIGHTDASH_DEFAULT; } catch { return false; } })();
     const problem = !new RegExp(patterns.lightdash_mcp_url ?? "^$").test(OLD_LIGHTDASH_DEFAULT) ? "it doesn't match the new pattern" : urlSettingProblem(OLD_LIGHTDASH_DEFAULT);
-    if (!existsSync(file) && bound && !problem) { writeFileSync(file, `${OLD_LIGHTDASH_DEFAULT}\n`, { mode: 0o600 }); out.push(`migrated Lightdash's old default address to secret lightdash_mcp_url; change it on Connect if your organisation is on another host`); }
-    else if (!existsSync(file) && bound) out.push(`Lightdash's old default not migrated: ${problem}; re-enter it on Connect`);
+    if (!have && bound && !marked) {
+      if (!problem) { writeFileSync(file, `${OLD_LIGHTDASH_DEFAULT}\n`, { mode: 0o600 }); out.push(`migrated Lightdash's old default address to secret lightdash_mcp_url; change it on Connect if your organisation is on another host`); }
+      else out.push(`Lightdash's old default not migrated: ${problem}; re-enter it on Connect`);
+      writeFileSync(marker, `${new Date().toISOString()}\n`, { mode: 0o600 });
+    }
   }
   return out;
 }

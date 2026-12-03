@@ -121,11 +121,16 @@ test("a Lightdash connection signed in at the old default keeps it when no addre
     bound("https://acme.lightdash.cloud/api/v1/mcp");
     assert.doesNotMatch(migrateSettings({}, vault, r.secretPatterns).join(), /migrated Lightdash's old default address/);
     assert.ok(!existsSync(join(vault, "lightdash_mcp_url")));
-    // An owner who emptied the file (Lightdash off) keeps it empty even with a token bound to the old default.
+    // An owner who emptied the file (Lightdash off) keeps it empty even with a token bound to the old default: the seed ran once.
     bound("https://app.lightdash.cloud/api/v1/mcp");
     writeFileSync(join(vault, "lightdash_mcp_url"), "");
     assert.doesNotMatch(migrateSettings({}, vault, r.secretPatterns).join(), /migrated Lightdash's old default address/);
     assert.equal(readFileSync(join(vault, "lightdash_mcp_url"), "utf8"), "");
+    // The empty file an earlier compile created before the seed ever ran is not an off switch: it is unset, and the bound token seeds.
+    rmSync(join(vault, "lightdash_mcp_url.seeded"));
+    writeFileSync(join(vault, "lightdash_mcp_url"), "");
+    assert.match(migrateSettings({}, vault, r.secretPatterns).join(), /migrated Lightdash's old default address/);
+    assert.equal(readFileSync(join(vault, "lightdash_mcp_url"), "utf8"), "https://app.lightdash.cloud/api/v1/mcp\n");
   } finally {
     rmSync(vault, { recursive: true, force: true });
   }
