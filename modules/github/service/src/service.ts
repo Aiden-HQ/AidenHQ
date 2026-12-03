@@ -178,11 +178,11 @@ export function createService(o: Options) {
   /** The owner's login, or undefined: a Flow fact never fails the write it describes. */
   const ownerLogin = () => access.identity().then((i) => i.login, () => undefined);
   const gh: Gh = (method, path, body, opts) => access.rest(method, path, body, opts);
-  /** GitHub's answer, or a throw that keeps its status where it matters: a 404 or 410 (a deleted PR, branch or repo) is a coded, permanent refusal (`code` reaches the filer, executor@1), a 429 or 5xx stays GitHub's own status, which the kernel takes as transient; anything else is a 502. */
+  /** GitHub's answer, or a throw that keeps its status: a 404 or 410 (a deleted PR, branch or repo) is a coded, permanent refusal (`code` reaches the filer, executor@1); a 429 or 5xx, and the client's typed rate limit (thrown before any response), are transient to the kernel; any other 4xx stays a plain refusal. */
   async function api(method: string, path: string, body?: unknown) {
-    const r = await gh(method, path, body);
+    const r = await gh(method, path, body).catch((e: Error & { need?: { cause?: string } }) => { throw e?.need?.cause === "rate_limited" ? Object.assign(e, { status: 429 }) : e; });
     if (r.status >= 300) {
-      const err = fail(r.status === 404 || r.status === 410 || r.status === 429 || r.status >= 500 ? r.status : 502, `GitHub ${method} ${path.split("?")[0]}: ${r.status} ${r.body?.message ?? ""}`.trim());
+      const err = fail(r.status, `GitHub ${method} ${path.split("?")[0]}: ${r.status} ${r.body?.message ?? ""}`.trim());
       throw r.status === 404 || r.status === 410 ? Object.assign(err, { code: "github-gone" }) : err;
     }
     return r.body;

@@ -969,7 +969,7 @@ test("ops answer the kernel only; the token op is gone", async (t) => {
 test("a plan's GitHub read keeps its status: 404 is a coded refusal, 429 and 503 are transient", async (t) => {
   const sha = "a".repeat(40);
   const planWhen = async (answer) => {
-    const { call } = await setup(t, { routes: (m, p) => (m === "GET" && p === "/repos/acme-agents/widget/pulls/1" ? answer : undefined) });
+    const { call } = await setup(t, { routes: (m, p) => (m === "GET" && p === "/repos/acme-agents/widget/pulls/1" ? (typeof answer === "function" ? answer() : answer) : undefined) });
     return call("/aidenhq/v1/executor/plan", { kind: "github.merge", args: { prs: [{ repo: "acme-agents/widget", number: 1, head: sha }] }, requester: { kind: "job", roles: [] }, task: "t1" });
   };
   const gone = await planWhen({ status: 404, body: { message: "Not Found" } });
@@ -981,4 +981,7 @@ test("a plan's GitHub read keeps its status: 404 is a coded refusal, 429 and 503
     assert.equal(r.status, status, JSON.stringify(r.json));
     assert.equal(r.json.code, undefined);
   }
+  const limited = await planWhen(() => { throw Object.assign(new Error("GitHub's rate limit is used up"), { need: { cause: "rate_limited", until: "2026-12-04T00:00:00Z" } }); });
+  assert.equal(limited.status, 429, "the client's typed rate limit is transient too");
+  assert.equal((await planWhen({ status: 403, body: { message: "Resource not accessible" } })).status, 422, "another 4xx is a plain refusal, not a retry");
 });
