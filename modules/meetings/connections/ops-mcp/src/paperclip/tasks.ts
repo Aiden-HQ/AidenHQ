@@ -1,7 +1,7 @@
 import type { Db } from "../db/db.js";
 import { nowIso, sha256 } from "../util/ids.js";
 import type { Logger } from "../util/log.js";
-import type { IssueComment, PaperclipApi } from "./api.js";
+import type { IssueComment, IssueRef, PaperclipApi } from "./api.js";
 
 export type TaskKind = "action" | "meeting_review" | "conflict";
 
@@ -33,7 +33,7 @@ export interface TaskDraft {
   assignee_agent_id?: string;
 }
 
-function renderTaskBody(d: TaskDraft, marker: string): string {
+export function renderTaskBody(d: TaskDraft, marker: string): string {
   const lines = ["## Source", "", ...d.provenance.map((p) => `${p.label}: ${p.value}`), "", "## Reason", "", d.reason];
   if (d.suggested_action) lines.push("", "## Suggested action", "", d.suggested_action);
   for (const s of d.extra_sections ?? []) lines.push("", `## ${s.heading}`, "", s.body);
@@ -42,6 +42,11 @@ function renderTaskBody(d: TaskDraft, marker: string): string {
 }
 
 /** Idempotent Paperclip task creation keyed by a marker: each task is recorded in SQLite before and after creation, so reprocessing never duplicates and failed creations are retried later. */
+  /** Prefix of the per-comment "already applied or answered" records, one row per comment id. */
+const APPLIED_PREFIX = "external_task_applied:";
+/** The time a review task was last reopened for a later revision. */
+const REOPENED_PREFIX = "external_task_reopened:";
+
 export class TaskService {
   constructor(
     private readonly db: Db,
@@ -77,12 +82,86 @@ export class TaskService {
     return this.tryCreate(marker, draft);
   }
 
+  /**
+   * Reopens a review task the owner already resolved, with the current draft and a note saying why.
+   * A task with no issue yet (never created, or creation still pending) is created/retried instead.
+   * An issue cancelled by the owner is left closed: they ended it deliberately.
+   */
+  async reopen(marker: string, draft: TaskDraft, note: string, context: Record<string, unknown> = {}, description?: string): Promise<TaskOutcome> {
+    const row = this.get(marker);
+    if (!row?.issue_id) return this.upsert(marker, "meeting_review", draft, context);
+    let issue: IssueRef | undefined;
+    try {
+      issue = await this.api?.getIssue(row.issue_id);
+    } catch {
+      issue = undefined;
+    }
+    if (issue?.status === "cancelled") return { marker, issue_id: row.issue_id, issue_ref: row.issue_ref ?? undefined, state: "existing" };
+    // The body carries the current numbered candidates, so an owner following it picks the event the
+    // reply is then interpreted against.
+    const payload = JSON.stringify({ draft, context, reopen_note: note, reopen_description: description });
+    // The previous round's boundary is cleared first: while this reopen is unpublished, no reply is
+    // read (a historical "pick 1" must not authorize the candidates the owner has not seen yet).
+    this.db.prepare("DELETE FROM sync_cursors WHERE name = ?").run(`${REOPENED_PREFIX}${marker}`);
+    this.db
+      .prepare("UPDATE external_tasks SET status = 'open', payload_json = ?, updated_at = ? WHERE marker = ?")
+      .run(payload, nowIso(), marker);
+    // The earlier "applied" records stay: the reply already answered on this thread is not replayed
+    // against the reopened candidates; a newer reply is a new comment id and reads as fresh.
+    if (this.api) {
+      try {
+        if (description) await this.api.updateIssue(row.issue_id, { description });
+        await this.api.addComment(row.issue_id, note);
+        await this.api.setStatus(row.issue_id, "todo");
+        // This is the round boundary, recorded only once Paperclip took the reopen: replies older
+        // than it authorized the closed review, not the new candidates, and are ignored.
+        this.markReopened(marker);
+      } catch (err) {
+        // The row is open again with a due reopen: retryPending() posts the note and reopens it later,
+        // instead of relying on a wake from a task the owner has already closed.
+        this.log.info({ marker, err: String(err).slice(0, 200) }, "review task reopened locally; retried on the next scan");
+      }
+    } else {
+      this.markReopened(marker);
+    }
+    return { marker, issue_id: row.issue_id, issue_ref: row.issue_ref ?? undefined, state: "existing" };
+  }
+
+  /** When this review task's current round opened, so replies older than it are not re-read. */
+  reopenedAt(marker: string): string | undefined {
+    const raw = this.db.prepare("SELECT cursor FROM sync_cursors WHERE name = ?").get(`${REOPENED_PREFIX}${marker}`) as { cursor: string } | undefined;
+    return raw?.cursor;
+  }
+
   async retryPending(): Promise<TaskOutcome[]> {
     const rows = this.db.prepare("SELECT * FROM external_tasks WHERE status = 'pending_create'").all() as unknown as ExternalTaskRow[];
     const out: TaskOutcome[] = [];
     for (const row of rows) {
       const { draft } = JSON.parse(row.payload_json) as { draft: TaskDraft };
       out.push(await this.tryCreate(row.marker, draft));
+    }
+    // A reopen whose comment or status Paperclip refused is retried here. `reopen_note` is cleared
+    // once this round is published, so a later round with its own refused reopen is not skipped by
+    // an earlier round's boundary.
+    const open = this.db.prepare("SELECT * FROM external_tasks WHERE status = 'open' AND issue_id IS NOT NULL").all() as unknown as ExternalTaskRow[];
+    for (const row of open) {
+      const { reopen_note, reopen_description } = JSON.parse(row.payload_json) as { reopen_note?: string; reopen_description?: string };
+      if (!reopen_note || this.reopenedAt(row.marker)) continue;
+      if (!this.api) continue;
+      try {
+        if (reopen_description) await this.api.updateIssue(row.issue_id!, { description: reopen_description });
+        await this.api.addComment(row.issue_id!, reopen_note);
+        await this.api.setStatus(row.issue_id!, "todo");
+        this.markReopened(row.marker);
+        this.clearReopenNote(row.marker);
+      } catch (err) {
+        // An agent key cannot write across issues outside a run: hand the reopen to the agent with
+        // the scan, the way a refused close is, rather than retrying an impossible direct write.
+        if (/403|cross-issue|permission|forbidden/i.test(String(err))) {
+          this.db.prepare("UPDATE external_tasks SET status = 'resolved', updated_at = ? WHERE marker = ?").run(nowIso(), row.marker);
+          this.noteProblem(row.marker, "reopen", reopen_note);
+        }
+      }
     }
     return out;
   }
@@ -138,6 +217,34 @@ export class TaskService {
     if (payload.problems.some((p) => p.comment_id === commentId)) return;
     payload.problems.push({ comment_id: commentId, message, reported: false });
     this.db.prepare("UPDATE external_tasks SET payload_json = ?, updated_at = ? WHERE marker = ?").run(JSON.stringify(payload), nowIso(), marker);
+  }
+
+  /** The comments an open review task already holds that were applied or answered, so a later scan does not replay them against a revision that has since changed. */
+  appliedComments(marker: string): string[] {
+    const rows = this.db
+      .prepare("SELECT cursor FROM sync_cursors WHERE name LIKE ?")
+      .all(`${APPLIED_PREFIX}${marker}:%`) as { cursor: string }[];
+    return rows.map((r) => r.cursor);
+  }
+
+  /** Records that a comment on a review task was applied or answered, once, so it is never replayed. */
+  markApplied(marker: string, commentId: string): void {
+    this.db
+      .prepare("INSERT OR IGNORE INTO sync_cursors (name, cursor, updated_at) VALUES (?, ?, ?)")
+      .run(`${APPLIED_PREFIX}${marker}:${commentId}`, commentId, nowIso());
+  }
+
+  private clearReopenNote(marker: string): void {
+    const row = this.get(marker);
+    if (!row) return;
+    const { reopen_note: _note, reopen_description: _desc, ...rest } = JSON.parse(row.payload_json) as Record<string, unknown> & { reopen_note?: string; reopen_description?: string };
+    this.db.prepare("UPDATE external_tasks SET payload_json = ? WHERE marker = ?").run(JSON.stringify(rest), marker);
+  }
+
+  private markReopened(marker: string): void {
+    this.db
+      .prepare("INSERT OR REPLACE INTO sync_cursors (name, cursor, updated_at) VALUES (?, ?, ?)")
+      .run(`${REOPENED_PREFIX}${marker}`, nowIso(), nowIso());
   }
 
   takeProblems(): { issue_id: string; issue_ref?: string; comment_id: string; comment: string }[] {

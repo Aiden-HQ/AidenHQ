@@ -6,7 +6,7 @@ import { tx } from "../db/db.js";
 import { decide, scoreCandidates } from "../matching/score.js";
 import { escapeRegExp } from "../matching/text.js";
 import type { CalendarEvent, MatchDecision, MatchHints, ScoredCandidate, SourceEvidence } from "../matching/types.js";
-import type { TaskOutcome, TaskService } from "../paperclip/tasks.js";
+import { renderTaskBody, type TaskOutcome, type TaskService } from "../paperclip/tasks.js";
 import type { Extraction } from "../render/extraction.js";
 import { ExtractionSchema, hasUsableText, inline, stubExtraction } from "../render/extraction.js";
 import { canonicalNotePath, meetingMarker, type MeetingInfo, renderCanonicalNote, renderMeetingLogEntry, type SourceRef, wikiTarget } from "../render/notes.js";
@@ -252,6 +252,10 @@ export class MeetingService {
       case "unmatched":
         return `${accountStep}fetch calendar events in calendar_window, then call meeting_match`;
       case "matched":
+        if (d && d.decided_by === "user" && !this.userDecisionFitsRevision(s, d)) {
+          return `${accountStep}fetch calendar events in calendar_window, then call meeting_match (the earlier match no longer fits this revision)`;
+        }
+      // falls through
       case "failed":
         if (d?.status !== "matched") return `${accountStep}call meeting_match`;
         return s.source_type === "local_transcript"
@@ -424,13 +428,25 @@ export class MeetingService {
       return { source_id: s.id, status: s.status, note: "nothing to do for this source revision" };
     }
     const existing = this.decision(s.id);
-    if (existing && (existing.decided_by === "user" || existing.status === "matched")) {
+    // A user's decision pins its occurrence only while this revision still belongs to it: a later
+    // revision of a recurring document whose own date evidence points at another occurrence is scored
+    // again, so the current window is offered instead of the earlier occurrence's event for good. A
+    // decision the matcher made, and a user decision that still fits, keeps today's short-circuit.
+    const staleUserDecision = existing !== undefined && !this.userDecisionFitsRevision(s, existing);
+    if (existing && !staleUserDecision && (existing.decided_by === "user" || existing.status === "matched")) {
       return { source_id: s.id, status: existing.status, decided_by: existing.decided_by, event_id: existing.chosen_event_id, date: this.meetingDate(existing.chosen_event_id), explanation: existing.explanation };
     }
+    // Date evidence cannot tell an inherited stale decision from an explicit choice of this revision
+    // whose edit time falls outside the occurrence's window. When scoring lands on the event the owner
+    // already chose, that choice stays theirs: it is not rewritten as a matcher decision or unlinking it.
+    const userChoice = staleUserDecision ? (existing?.chosen_event_id ?? undefined) : undefined;
 
     // A new revision of an already-matched file keeps its association.
     const carried = this.carryForward(s);
-    if (carried) return carried;
+    if (carried) {
+      if (existing?.chosen_event_id && existing.chosen_event_id !== carried.event_id) this.unlinkSourceFromEvent(s.id, existing.chosen_event_id);
+      return carried;
+    }
 
     if (input.calendar_status === "unavailable") {
       this.sources.setStatus(s.id, "pending", "calendar unavailable; retry later");
@@ -440,7 +456,7 @@ export class MeetingService {
     const md = this.sources.metadata(s);
     // A source already matched to a meeting keeps the match: re-scoring the same unchanged document
     // must not flip it back to unmatched (which re-reported the same meeting as failed every scan).
-    if (s.status === "matched" && existing?.chosen_event_id) {
+    if (s.status === "matched" && existing?.chosen_event_id && !staleUserDecision) {
       // Repair a decision row left partial/unmatched by an earlier re-score, so the reported state
       // and `next_step` agree: one stable "matched", not a flip back to unmatched each scan.
       if (existing.status !== "matched") {
@@ -459,7 +475,27 @@ export class MeetingService {
     // belongs to the next one. When the edit time fits an offered occurrence the title does not, the
     // edit is this week's: score against the occurrences the edit time names, so it cannot auto-match
     // last week by its stale title (and is left to review when nothing fits it).
-    const decision = decide(this.scoreEditOccurrences(s, candidates, eventsById, evidence), this.cfg);
+    const scored = decide(this.scoreEditOccurrences(s, candidates, eventsById, evidence), this.cfg);
+    // A stale user decision is re-scored, but the result may never auto-publish under a meeting the
+    // owner did not choose. When scoring lands on another occurrence, the owner re-picks from the
+    // current window: needs_review, with the new candidates in a review task.
+    // Until the owner re-picks, no automatic candidate is published under their name: an unmatched
+    // first pass still leaves a review to make, so a later scan cannot auto-match without the re-pick.
+    // The requirement survives the retry: once a stale user decision has been re-scored, this
+    // revision needs the owner's pick until resolve() records one, even if a retry no longer sees
+    // the old user row (the first pass saved a matcher decision).
+    const repick = userChoice !== undefined || this.sources.metadata(s).pending_repick === true;
+    const needsRepick = repick && scored.chosen?.event_id !== userChoice && scored.status !== "needs_review";
+    const decision: MatchDecision = needsRepick
+      ? {
+          ...scored,
+          status: "needs_review",
+          chosen: undefined,
+          explanation: userChoice !== undefined
+            ? `Your earlier choice (${userChoice}) no longer fits this revision's dates; it was re-scored. ${scored.explanation}`
+            : `This revision still needs your choice before anything is published. ${scored.explanation}`,
+        }
+      : scored;
     const stored: StoredCandidate[] = candidates.slice(0, 8).map((c) => ({ ...c, event: eventsById.get(c.event_id)! }));
 
     const runId = this.startRun("meeting_match", [s.id]);
@@ -489,29 +525,41 @@ export class MeetingService {
           candidates: decision.candidates,
           explanation: `Same Google Drive document as meeting ${owner.calendar_event_id}; kept that meeting instead of event ${chosen.event.id}. ${decision.explanation}`,
         };
+        if (existing?.chosen_event_id && existing.chosen_event_id !== recorded.chosen?.event_id) this.unlinkSourceFromEvent(s.id, existing.chosen_event_id);
         this.saveDecision(s.id, recorded, stored);
         this.sources.setStatus(s.id, "matched", "same Drive document as an existing meeting");
         return;
       }
-      this.saveDecision(s.id, decision, stored);
-      if (decision.status === "matched") {
-        this.linkMeeting(s.id, chosen!, decision.score, "auto");
-        this.sources.setStatus(s.id, "matched", noText ? "no usable text; publishes a stub note" : undefined);
-      } else if (decision.status === "unmatched" && noText) {
-        // An empty source whose document can never match is given one terminal disposition once its
-        // match attempts are used, instead of a failed row re-listed by every scan. Until then it stays
-        // unmatched: a calendar event the first scan could not see may still appear.
-        this.sources.bumpAttempts(s.id);
-        if (s.attempts + 1 >= this.cfg.transcripts.max_match_attempts) this.sources.setStatus(s.id, "failed", NO_CONTENT_DETAIL);
-        else this.sources.setStatus(s.id, "unmatched", decision.explanation.slice(0, 500));
+      // A stale user decision was linked to the occurrence it chose. Once scoring leaves that
+      // occurrence, the revision must not stay attributed to both meetings: drop only this source's
+      // link to the earlier occurrence, never the meeting or another source's link.
+      if (userChoice !== undefined && decision.chosen?.event_id !== userChoice) this.unlinkSourceFromEvent(s.id, userChoice);
+      if (userChoice !== undefined && decision.status === "matched" && decision.chosen?.event_id === userChoice) {
+        // Scoring agrees with the owner's choice, made for this very revision: it stays their decision.
+        this.db.prepare("UPDATE match_decisions SET status = 'matched', score = ?, decided_at = ? WHERE source_id = ?").run(decision.score, nowIso(), s.id);
+        this.linkMeeting(s.id, chosen!, decision.score, "manual");
+        this.sources.setStatus(s.id, "matched", "owner's choice still applied");
       } else {
-        if (decision.status === "unmatched") this.sources.bumpAttempts(s.id);
-        this.sources.setStatus(s.id, decision.status === "needs_review" ? "needs_review" : "unmatched", decision.explanation.slice(0, 500));
+        this.saveDecision(s.id, decision, stored);
+        if (decision.status === "matched") {
+          this.linkMeeting(s.id, chosen!, decision.score, "auto");
+          this.sources.setStatus(s.id, "matched", noText ? "no usable text; publishes a stub note" : undefined);
+        } else if (decision.status === "unmatched" && noText) {
+          // An empty source whose document can never match is given one terminal disposition once its
+          // match attempts are used, instead of a failed row re-listed by every scan. Until then it stays
+          // unmatched: a calendar event the first scan could not see may still appear.
+          this.sources.bumpAttempts(s.id);
+          if (s.attempts + 1 >= this.cfg.transcripts.max_match_attempts) this.sources.setStatus(s.id, "failed", NO_CONTENT_DETAIL);
+          else this.sources.setStatus(s.id, "unmatched", decision.explanation.slice(0, 500));
+        } else {
+          if (decision.status === "unmatched") this.sources.bumpAttempts(s.id);
+          this.sources.setStatus(s.id, decision.status === "needs_review" ? "needs_review" : "unmatched", decision.explanation.slice(0, 500));
+        }
       }
-      this.sources.setMetadata(s.id, { ...this.sources.metadata(s), no_usable_text: noText || undefined });
+      this.sources.setMetadata(s.id, { ...this.sources.metadata(s), no_usable_text: noText || undefined, ...(needsRepick ? { pending_repick: true } : {}) });
     });
     if (recorded.status === "needs_review") {
-      reviewTask = await this.requestMatchReview(s, md, recorded, stored);
+      reviewTask = await this.requestMatchReview(s, md, recorded, stored, userChoice !== undefined || this.reviewWasResolved(s));
     }
     this.finishRun(runId, "ok", { status: recorded.status, score: recorded.score, candidates: stored.map((c) => c.event_id) });
     this.log.info(
@@ -697,9 +745,34 @@ export class MeetingService {
       // A new revision has fresh metadata: the owner's earlier description is kept from any revision of the file.
       return this.resolveUnscheduled(s.id, note?.trim() || this.storedUserNote(s) || "Not on the calendar (user)");
     }
-    const decision = this.decision(s.id) ?? this.priorDecision(s);
-    const candidates: StoredCandidate[] = decision ? JSON.parse(decision.candidates_json) : [];
+    const own = this.decision(s.id);
+    const prior = own ? undefined : this.priorDecision(s);
+    const decision = own ?? prior;
     const marker = this.matchReviewMarker(s);
+    // A decision this revision made is offered as stored (today's behaviour). An earlier revision's
+    // `candidates_json` is not: those events belong to that revision, and accepting one here would pin
+    // this revision to an earlier occurrence. Only the user's own stored choice is carried over, and
+    // only while this revision's date evidence still fits it.
+    let candidates: StoredCandidate[] = own ? JSON.parse(own.candidates_json) : [];
+    // A carried-over pick keeps the prior review's list and numbering: collapsing it to one entry
+    // would make "pick 1" silently select that entry again.
+    let carriedChoice: string | undefined;
+    if (own === undefined && prior !== undefined) {
+      const stored = this.storedUserChoice(prior);
+      if (stored && this.userDecisionFitsRevision(s, prior)) {
+        let listed: StoredCandidate[] = [];
+        try {
+          listed = JSON.parse(prior.candidates_json) as StoredCandidate[];
+        } catch {
+          listed = [];
+        }
+        candidates = listed.some((c) => c.event_id === stored.event_id) ? listed : [stored];
+        carriedChoice = stored.event_id;
+      }
+    }
+    // `ignore` is a disposition of the file, not a choice of event: it keeps whatever candidates the
+    // decision already held, and needs no fitting occurrence.
+    const recorded = own ? candidates : prior ? (JSON.parse(prior.candidates_json) as StoredCandidate[]) : candidates;
 
     if (/^ignore$/i.test(choice.trim())) {
       tx(this.db, () => {
@@ -708,7 +781,7 @@ export class MeetingService {
             `INSERT OR REPLACE INTO match_decisions (source_id, status, score, chosen_event_id, components_json, explanation, candidates_json, decided_by, decided_at)
              VALUES (?, 'ignored', NULL, NULL, '{}', 'Ignored by user', ?, 'user', ?)`,
           )
-          .run(s.id, JSON.stringify(candidates), nowIso());
+          .run(s.id, JSON.stringify(recorded), nowIso());
         this.sources.setStatus(s.id, "ignored", "ignored by user");
       });
       await this.tasks.resolve(marker, "Resolved: transcript ignored. (applied by ops-mcp)");
@@ -717,8 +790,19 @@ export class MeetingService {
 
     const trimmed = choice.trim();
     const byIndex = /^\d+$/.test(trimmed) ? candidates[Number(trimmed) - 1] : undefined;
-    const chosen = byIndex ?? candidates.find((c) => c.event_id === trimmed);
+    const picked = byIndex ?? candidates.find((c) => c.event_id === trimmed);
+    // Only the owner's carried-over choice may be applied from an earlier revision's list; any other
+    // number names a different event, which this revision must re-match for.
+    const chosen = carriedChoice !== undefined && picked?.event_id !== carriedChoice ? undefined : picked;
     if (!chosen) {
+      // Nothing this revision may apply: the caller must re-run the match against the current
+      // calendar, then resolve the candidates that match records for this revision.
+      if (own === undefined && prior !== undefined) {
+        throw new UserFacingError(
+          "This revision has no match of its own, and the previous revision's choice does not fit it. Call meeting_match with the current calendar events, then resolve again.",
+          "rematch_required",
+        );
+      }
       throw new UserFacingError(`Choice "${choice}" does not match a stored candidate (1-${candidates.length} or an event ID)`, "bad_request");
     }
     tx(this.db, () => {
@@ -729,6 +813,8 @@ export class MeetingService {
         )
         .run(s.id, chosen.score, chosen.event_id, JSON.stringify(chosen.components), `Resolved by user: "${chosen.title}"`, JSON.stringify(candidates), decision?.review_issue_id ?? null, nowIso());
       this.linkMeeting(s.id, chosen, chosen.score, "manual");
+      const md = this.sources.metadata(s);
+      this.sources.setMetadata(s.id, { ...md, explicit_pick: chosen.event_id, pending_repick: undefined });
       this.sources.setStatus(s.id, "matched", "resolved by user");
     });
     await this.tasks.resolve(marker, `Resolved: matched to "${chosen.title}" (${chosen.start}). The next meeting scan publishes it. (applied by ops-mcp)`);
@@ -818,6 +904,43 @@ export class MeetingService {
     if (correcting) this.reconcileCorrectedMatch(correcting, s, event.id);
     await this.tasks.resolve(marker, "Resolved: published as a meeting that was not on the calendar, using your note. The next meeting scan publishes it. (applied by ops-mcp)");
     return { source_id: s.id, status: "matched", event_id: event.id, unscheduled: true, next_step: "read the source and call meeting_publish" };
+  }
+
+  /** Removes this source's own link to the meeting of an event, leaving that meeting and its other sources alone. */
+  private unlinkSourceFromEvent(sourceId: string, eventId: string): void {
+    this.db
+      .prepare("DELETE FROM meeting_sources WHERE source_id = ? AND meeting_id IN (SELECT id FROM meetings WHERE calendar_event_id = ?)")
+      .run(sourceId, eventId);
+  }
+
+  /**
+   * Whether a stored decision still applies to this revision. A matcher decision is reselected by the
+   * caller (or scored again), so only a user's decision is checked: it pins the occurrence the owner
+   * chose only while this revision's own date evidence still fits that occurrence. An off-calendar
+   * choice has no calendar occurrence to test, and a decision whose meeting row is gone keeps today's
+   * behaviour rather than being dropped.
+   */
+  private userDecisionFitsRevision(s: SourceRow, d: DecisionRow): boolean {
+    if (d.decided_by !== "user" || !d.chosen_event_id) return true;
+    if (d.chosen_event_id.startsWith(UNSCHEDULED_PREFIX)) return true;
+    // An explicit pick for this very revision is not inherited date evidence, and a later edit time
+    // outside the occurrence window does not make it stale. Only resolve() writes that marker.
+    if (this.sources.metadata(s).explicit_pick === d.chosen_event_id) return true;
+    const meeting = this.meetingByEvent(d.chosen_event_id);
+    if (!meeting) return true;
+    return this.revisionFitsOccurrence(s, this.meetingWindow(meeting));
+  }
+
+  /** The candidate a user's stored decision kept, when the decision still holds that candidate. */
+  private storedUserChoice(d: DecisionRow): StoredCandidate | undefined {
+    if (d.decided_by !== "user" || d.status !== "matched" || !d.chosen_event_id) return undefined;
+    let stored: StoredCandidate[] = [];
+    try {
+      stored = JSON.parse(d.candidates_json) as StoredCandidate[];
+    } catch {
+      return undefined;
+    }
+    return stored.find((c) => c.event_id === d.chosen_event_id && c.event !== undefined);
   }
 
   /** The newest decision on an earlier revision of the same file, when this revision has none of its own. */
@@ -939,25 +1062,40 @@ export class MeetingService {
       }
       const ctx = this.tasks.context<{ source_id?: string }>(row);
       if (row.kind !== "meeting_review" || !ctx.source_id) continue;
-      let understood = false;
-      for (const c of [...comments].reverse()) {
-        try {
-          const cmd = parseMatchCommand(c.body);
-          if (!cmd) continue;
-          understood = true;
+      // A comment already applied or answered stays closed: a later revision of the file must not get
+      // the same "pick 1" replayed against its own, differently ordered candidates.
+      const settled = new Set(this.tasks.appliedComments(row.marker));
+      const reopenedAt = this.tasks.reopenedAt(row.marker);
+      const fresh = comments.filter((c) => !settled.has(c.id) && (!reopenedAt || c.created_at > reopenedAt));
+      // Only the newest reply is considered: an older one it supersedes is settled with it, so a
+      // "pick 1" corrected to "pick 9" is never applied on a later scan.
+      const newest = fresh.at(-1);
+      if (!newest) continue;
+      // Settle only what was handled: a comment whose command failed for a reason that is not the
+      // user's (a busy database, a network error) stays unapplied and is retried on the next scan.
+      const settleAll = () => {
+        for (const c of fresh) this.tasks.markApplied(row.marker, c.id);
+      };
+      try {
+        const cmd = parseMatchCommand(newest.body);
+        if (!cmd) {
+          // A reply that is not a choice gets an answer instead of silence (once per comment).
+          this.tasks.noteProblem(row.marker, newest.id, UNREAD_REPLY);
+          settleAll();
+        } else {
           if (cmd.kind === "unscheduled") await this.resolveUnscheduled(ctx.source_id, cmd.note);
           else await this.resolve(ctx.source_id, cmd.kind === "ignore" ? "ignore" : cmd.choice);
           applied++;
-          break;
-        } catch (err) {
-          this.log.warn({ marker: row.marker, err: String(err) }, "review command could not be applied");
-          if (err instanceof UserFacingError) this.tasks.noteProblem(row.marker, c.id, err.message);
-          break;
+          settleAll();
+        }
+      } catch (err) {
+        this.log.warn({ marker: row.marker, err: String(err) }, "review command could not be applied");
+        if (err instanceof UserFacingError) {
+          // A definite answer for the user's request: record it, and settle it so it is not re-answered.
+          this.tasks.noteProblem(row.marker, newest.id, err.message);
+          settleAll();
         }
       }
-      // A reply that is not a choice gets an answer instead of silence (once per comment).
-      const newest = comments.at(-1);
-      if (!understood && newest) this.tasks.noteProblem(row.marker, newest.id, UNREAD_REPLY);
     }
     return applied;
   }
@@ -1068,6 +1206,28 @@ export class MeetingService {
     }
   }
 
+
+  /**
+   * The gate the publish path runs before `publish()`: a match whose decision no longer fits this
+   * revision is not published under its earlier occurrence. The source goes back through
+   * meeting_match, so the current window is offered and the owner's choice is re-made there.
+   * `publish()` and its own guards (a published note is never overwritten) are unchanged.
+   */
+  assertPublishable(sourceId: string): void {
+    const s = this.requireSource(sourceId);
+    const decision = this.decision(s.id);
+    if (this.sources.metadata(s).pending_repick === true || !decision || !this.userDecisionFitsRevision(s, decision)) {
+      if (decision && decision.status === "matched") {
+        // `unmatched` stays in ACTIONABLE_STATUSES: the next scan re-lists the source with the
+        // meeting_match next step, and the matcher opens the review when the window needs one.
+        this.sources.setStatus(s.id, "unmatched", "the stored match no longer fits this revision; re-match before publishing");
+      }
+      throw new UserFacingError(
+        "This revision's match no longer fits its dates, so nothing was written. Call meeting_match with the current calendar events, then publish the match it records.",
+        "rematch_required",
+      );
+    }
+  }
 
   async publish(sourceId: string, extractionInput?: unknown, projectNote?: string, title?: string): Promise<PublishResult> {
     const s = this.requireSource(sourceId);
@@ -1432,34 +1592,46 @@ export class MeetingService {
     });
   }
 
-  private async requestMatchReview(s: SourceRow, md: SourceMetadata, d: MatchDecision, stored: StoredCandidate[]): Promise<TaskOutcome> {
+  /** Whether the file's shared review task was resolved before: a new review may need it reopened. */
+  private reviewWasResolved(s: SourceRow): boolean {
+    const row = this.tasks.get(this.matchReviewMarker(s));
+    return row !== undefined && (row.status === "resolved" || row.status === "closed");
+  }
+
+  private async requestMatchReview(s: SourceRow, md: SourceMetadata, d: MatchDecision, stored: StoredCandidate[], reopen = false): Promise<TaskOutcome> {
     const marker = this.matchReviewMarker(s);
     const lines = stored.slice(0, 5).map((c, i) => {
       const p = localParts(Date.parse(c.start), this.cfg.timezone);
       return `${i + 1}. ${inline(c.title)} — ${p.date} ${p.time} — score ${c.score}`;
     });
     const detected = localParts(Date.parse(s.first_seen_at), this.cfg.timezone);
-    const outcome = await this.tasks.upsert(
-      marker,
-      "meeting_review",
-      {
-        title: `Resolve meeting match: ${md.filename ?? md.title_hint ?? s.id}`,
-        provenance: [
-          { label: "Type", value: s.source_type === "google_drive" ? "Google Drive document" : "Local transcript" },
-          { label: "File", value: md.filename ?? s.external_id },
-          { label: "Detected", value: `${detected.date} ${detected.time} (${this.cfg.timezone})` },
-          { label: "Source ID", value: s.id },
-        ],
-        reason: `The transcript could not be matched to a calendar event with confidence. ${d.explanation}`,
-        suggested_action: "Choose the right event. Nothing is written to Obsidian until you do.",
-        extra_sections: [
-          { heading: `Likely matches (times in ${this.cfg.timezone})`, body: lines.join("\n") || "No candidates." },
-          { heading: "How to resolve", body: "Add a comment containing one line:\n\n- `pick 1` (or another number) to choose that event\n- `ignore` if this transcript should not be published\n- or say it wasn't on the calendar (\"impromptu call with …\", plus anything I should know) to publish it without an event" },
-        ],
-        labels: [this.cfg.paperclip.labels.needs_review],
-      },
-      { source_id: s.id },
-    );
+    const draft = {
+      title: `Resolve meeting match: ${md.filename ?? md.title_hint ?? s.id}`,
+      provenance: [
+        { label: "Type", value: s.source_type === "google_drive" ? "Google Drive document" : "Local transcript" },
+        { label: "File", value: md.filename ?? s.external_id },
+        { label: "Detected", value: `${detected.date} ${detected.time} (${this.cfg.timezone})` },
+        { label: "Source ID", value: s.id },
+      ],
+      reason: `The transcript could not be matched to a calendar event with confidence. ${d.explanation}`,
+      suggested_action: "Choose the right event. Nothing is written to Obsidian until you do.",
+      extra_sections: [
+        { heading: `Likely matches (times in ${this.cfg.timezone})`, body: lines.join("\n") || "No candidates." },
+        { heading: "How to resolve", body: "Add a comment containing one line:\n\n- `pick 1` (or another number) to choose that event\n- `ignore` if this transcript should not be published\n- or say it wasn't on the calendar (\"impromptu call with …\", plus anything I should know) to publish it without an event" },
+      ],
+      labels: [this.cfg.paperclip.labels.needs_review],
+    };
+    // A review the owner already resolved stays a closed task; a later revision that needs one again
+    // reopens it with the current candidates, so the source is never left awaiting a review no one sees.
+    const outcome = reopen
+      ? await this.tasks.reopen(
+          marker,
+          draft,
+          `Your earlier pick no longer fits this revision, so it was matched again. Current candidates:\n\n${lines.join("\n") || "No candidates."}`,
+          { source_id: s.id },
+          renderTaskBody(draft, marker),
+        )
+      : await this.tasks.upsert(marker, "meeting_review", draft, { source_id: s.id });
     if (outcome.issue_id) this.db.prepare("UPDATE match_decisions SET review_issue_id = ? WHERE source_id = ?").run(outcome.issue_id, s.id);
     return outcome;
   }

@@ -50,6 +50,11 @@ export class FakePaperclip implements PaperclipApi {
     const i = this.issues.get(issueId);
     if (i) i.status = status;
   }
+  async updateIssue(issueId: string, fields: { description?: string }): Promise<void> {
+    if (this.refuseUpdates) throw new Error("403 Cross-issue writes need a run");
+    const i = this.issues.get(issueId);
+    if (i && fields.description !== undefined) i.input.description = fields.description;
+  }
   async ping(): Promise<boolean> {
     return this.up;
   }

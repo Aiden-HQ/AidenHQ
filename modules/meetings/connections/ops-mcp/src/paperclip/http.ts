@@ -79,6 +79,10 @@ export class HttpPaperclipApi implements PaperclipApi {
     await this.request("PATCH", `/api/issues/${encodeURIComponent(issueId)}`, { status });
   }
 
+  async updateIssue(issueId: string, fields: { description?: string }): Promise<void> {
+    await this.request("PATCH", `/api/issues/${encodeURIComponent(issueId)}`, fields);
+  }
+
   async runRoutine(title: string): Promise<void> {
     const routines = await this.request<{ id: string; title: string }[]>("GET", `/api/companies/${this.companyId}/routines`);
     const routine = routines.find((r) => r.title === title);

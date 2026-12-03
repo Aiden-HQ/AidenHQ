@@ -25,6 +25,8 @@ export interface PaperclipApi {
   listComments(issueId: string): Promise<IssueComment[]>;
   addComment(issueId: string, body: string): Promise<void>;
   setStatus(issueId: string, status: "todo" | "in_progress" | "in_review" | "done" | "cancelled" | "blocked"): Promise<void>;
+  /** Replaces the description a reopened review shows, so its numbered candidates match the ones replies are read against. */
+  updateIssue(issueId: string, fields: { description?: string }): Promise<void>;
   ping(): Promise<boolean>;
   runRoutine(title: string): Promise<void>;
 }
