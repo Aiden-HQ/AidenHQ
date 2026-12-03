@@ -102,9 +102,6 @@ type NoteRecord = {
   at: number;
   spec: NoteSpec;
   marker: string;
-  /** Reopens this process made itself after posting the note (a closed issue's reason change): they are not someone returning the
-   * issue to open, so they must not make a retry post the note again. */
-  ownReopens?: number;
   /** Until when an unconfirmed record must survive: a rate limit's advertised reset, or now plus the retry window. */
   retainUntil: number;
 };
@@ -571,7 +568,7 @@ export class Maintainer {
   }
 
   /**
-   * Whether GitHub recorded a reopen after the note `rec` posted that this process did not make itself. A close whose note was this
+   * Whether GitHub recorded a reopen after the note `rec` posted. A close whose note was this
    * one ends at such a reopen: anything closed after it is a new close and gets its own note. The order is GitHub's own: the note's
    * `commented` event's position in the timeline when GitHub lists it there, otherwise the events stamped at or after the comment's
    * own `created_at`. A timeline that can't be read throws, and is never read as "nothing happened since" (that would reuse a note
@@ -587,9 +584,7 @@ export class Maintainer {
       if (!Number.isFinite(created)) throw new GitHubRefused(`#${number}'s note has no time GitHub can order its events against`);
       after = events.filter((e) => Date.parse(String(e.created_at ?? "")) >= created);
     }
-    // A reason change on an already-closed issue reopens it after the note by design: only a reopen beyond those this process made
-    // is someone else returning the issue to open, which ends the note.
-    return after.filter((e: any) => e?.event === "reopened").length > (rec.ownReopens ?? 0);
+    return after.some((e: any) => e?.event === "reopened");
   }
 
   /** Whether a note this process posted still stands for this close: no reopen since, and either the state change was confirmed and the issue is still in that state, or it wasn't (its PATCH may have landed unanswered, so the retry sends only the state change). Otherwise a new close with its own note. */
@@ -763,8 +758,6 @@ export class Maintainer {
         state_reason: cur.state_reason ?? null,
         ...(noteObj ? { note: { id: noteObj.id, url: noteObj.url }, objects: noteObj.objects } : {}),
       };
-    /** Whether the error leaves the PATCH's outcome unknown (a lost answer or a gateway's 5xx): GitHub may have applied it. */
-    const mayHaveApplied = (e: unknown) => Boolean((e as { mayHaveApplied?: unknown })?.mayHaveApplied);
     /** One state PATCH, with a known refusal, a lost answer and a gateway's 5xx reported the same way at every step. */
     const patch = async (next: { state: "open" | "closed"; state_reason?: "completed" | "not_planned" }, to: "open" | "closed") => {
       let res: Awaited<ReturnType<GitHubAccess["rest"]>>;
@@ -778,13 +771,13 @@ export class Maintainer {
           if (e.need.cause === "rate_limited" && e.need.until) this.extendRetention(noteObj, Date.parse(e.need.until));
           throw new GitHubNeed(e.need, `${e.message}. ${url ? reset(to) : `the state change to ${to} did not complete`}${when}`);
         }
-        if (lostAnswer(e)) throw Object.assign(new Error(`GitHub didn't answer the state change to ${to}: ${unknown(to)}`), { mayHaveApplied: true });
+        if (lostAnswer(e)) throw new Error(`GitHub didn't answer the state change to ${to}: ${unknown(to)}`);
         if (url) throw new Error(`${(e as Error).message}. ${reset(to)}`.trim());
         throw e;
       }
       // A gateway's 5xx may still have applied the change (GitHub answered through a proxy that then failed): the outcome is
       // unknown, and telling the caller to PATCH again could undo a reopen in between.
-      if (res.status >= 500) throw Object.assign(new Error(`GitHub answered the state change to ${to} with ${res.status}: ${unknown(to)}`), { mayHaveApplied: true });
+      if (res.status >= 500) throw new Error(`GitHub answered the state change to ${to} with ${res.status}: ${unknown(to)}`);
       // A refusal that isn't a typed need (a 422 and the like) leaves the note posted just the same: say so, or a retry doubles it.
       if (res.status !== 200) throw new Error(`GitHub refused the state change (${res.status} ${res.body?.message ?? ""})${url ? `. ${reset(to)}` : ""}`.trim());
       return res;
@@ -793,28 +786,8 @@ export class Maintainer {
     // reopen (no note there) then a close carrying the requested reason. The close is verified: GitHub answering the old reason
     // again means it did not record the change, and reporting that as the result would be the same silent lie.
     if (cur.state === "closed" && state === "closed" && cur.pull_request === undefined) {
-      // The reopen is this call's own. Count it on the note's record before the PATCH, so a retry doesn't read GitHub's reopen
-      // event as someone returning the issue to open since the note (which would post the note again). A refusal that is known not
-      // to have applied takes it back; a lost answer or 5xx may have reopened it, so the count stays.
-      if (noteObj) noteObj.ownReopens = (noteObj.ownReopens ?? 0) + 1;
-      try {
-        await patch({ state: "open" }, "open");
-      } catch (e) {
-        if (!mayHaveApplied(e) && noteObj) noteObj.ownReopens!--;
-        throw e;
-      }
-      // The reopen has landed by now: a refused, rate-limited or unanswered close leaves the issue open (or, when the answer was
-      // lost or a gateway's 5xx, open unless that close landed). Say so, or the caller reads a failed close and never learns the
-      // previously closed issue is now open.
-      let res: Awaited<ReturnType<typeof patch>>;
-      try {
-        res = await patch({ state: "closed", state_reason: wanted }, "closed");
-      } catch (e) {
-        const now = mayHaveApplied(e) ? "the issue is open unless that close landed" : "the issue is open now";
-        const said = `this call reopened ${r.repo}#${number} before that close: ${now}`;
-        if (e instanceof GitHubNeed) throw new GitHubNeed(e.need, `${e.message}. ${said}`);
-        throw Object.assign(new Error(`${(e as Error).message}. ${said}`), mayHaveApplied(e) ? { mayHaveApplied: true } : {});
-      }
+      await patch({ state: "open" }, "open");
+      const res = await patch({ state: "closed", state_reason: wanted }, "closed");
       if (res.body.state_reason !== wanted)
         throw new Error(`GitHub answered the close of ${r.repo}#${number} as ${JSON.stringify(res.body.state_reason ?? null)}, not the requested ${JSON.stringify(wanted)}, after reopening it${url ? `. ${reset(state)}` : ""}`);
       // The comment is this call's own GitHub object whether it posted it or reused it: the kernel records it for provenance.
