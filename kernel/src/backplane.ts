@@ -19,7 +19,7 @@
 //                              main by default), pinned to `pin` (product, by default), compile against `product`? The apply's own
 //                              staged compile, read-only (compile-check.ts): {ok} or {ok: false, error: the compiler's first message}
 //   POST /v1/writes            (run, module, or job token naming the kind) request a write (writes.ts); GET /v1/writes/:id its
-//                              record (own only; the board: any)
+//                              record (own only; the board: any); a stale one names its re-filing in `next`
 //   POST /v1/writes/:id/outcome (the kind's executor module) the outcome of an execute
 //   POST /v1/writes/:id/wait (the kind's executor module) {reason}: why its claimed record is still running
 //   GET  /v1/writes            (the board's key) records by state or task (`tier0=1`: Tier 0 runs too; `after=<id>`: the next page)
@@ -1550,7 +1550,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
             if (!own && exec) return send(res, 200, { id: r.id, state: r.state });
             if (!own) throw fail(404, "not_found", `no record ${id}`);
             // A module requester reads its own outcome as filed; a job reads it as its live answer would have come (fenced and capped).
-            return send(res, 200, { id: r.id, kind: r.kind, tier: r.tier, state: r.state, outcome: w.kind === "module" ? r.outcome : writes.shownOutcome(r), ...(r.owner_reason ? { reason: r.owner_reason } : {}) });
+            return send(res, 200, { id: r.id, kind: r.kind, tier: r.tier, state: r.state, outcome: w.kind === "module" ? r.outcome : writes.shownOutcome(r), ...(r.owner_reason ? { reason: r.owner_reason } : {}), ...(r.next ? { next: r.next } : {}) });
           }
           case "GET /v1/writes/:id/chain": {
             // What was asked, as the AI reviewer reads it (review-loop.ts requestChain), from the task as it reads now: the
@@ -1588,14 +1588,16 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
       }
       send(res, 404, { error: "no such route" });
     } catch (err) {
-      const e = err as Error & { status?: number; type?: string };
+      const e = err as Error & { status?: number; type?: string; code?: unknown };
       // Paperclip refusing or dropping the connection (it restarts during an apply) is "try again", not a kernel fault.
       const restarting = e.status === undefined && e instanceof TypeError && e.message === "fetch failed" && path.startsWith("/v1/cp/");
       const status = restarting ? 503 : e.status ?? 500;
       if (status >= 500) log("backplane error", { url: path, status, err: String(e.message).slice(0, 300) });
       if (!res.headersSent) {
         if (restarting) res.setHeader("retry-after", "3");
-        send(res, status, { error: { code: status, type: restarting ? "unavailable" : e.type ?? "error", message: restarting ? "Paperclip is restarting; try again in a few seconds" : e.message } });
+        // `rule`: a refusal's stable code (a decision: a plan's rule, the tier, a policy), for a filer that reads the body whole; a
+        // plan refusal without one is a plan that failed (a read upstream), not a decision.
+        send(res, status, { error: { code: status, type: restarting ? "unavailable" : e.type ?? "error", message: restarting ? "Paperclip is restarting; try again in a few seconds" : e.message, ...(status < 500 && typeof e.code === "string" && e.code ? { rule: e.code } : {}) } });
       }
       else res.destroy();
     }

@@ -636,9 +636,12 @@ test("a PR's card carries the branch's diff for the reviewer (#744): every kind 
   // Its merge's card carries the PR's diff at its head, read from GitHub.
   sh(origin, "fetch", "--quiet", ws, `${sha}:refs/heads/feature`);
   const main = sh(origin, "rev-parse", "main");
-  pulls = { "/repos/acme-agents/widget/pulls/1": { number: 1, head: { sha }, base: { sha: main }, changed_files: 2, user: { login: "acme-app[bot]" } }, "/repos/acme-agents/widget/pulls/1/files?per_page=100": [{ filename: "app.js" }, { filename: ".gitattributes" }] };
+  pulls = { "/repos/acme-agents/widget/pulls/1": { number: 1, head: { sha }, base: { sha: main, ref: "main" }, changed_files: 2, user: { login: "acme-app[bot]" } }, "/repos/acme-agents/widget/pulls/1/files?per_page=100": [{ filename: "app.js" }, { filename: ".gitattributes" }] };
   const merge = await call("/aidenhq/v1/executor/plan", { kind: "github.merge", args: { prs: [{ repo: "acme-agents/widget", number: 1, head: sha }] }, requester: { kind: "job", roles: [] }, task: "t1" });
   assert.equal(merge.status, 200, JSON.stringify(merge.json));
+  // The record binds the PR's head and its base (branch and tip), and carries that branch so the merge refuses a retarget since.
+  assert.deepEqual(merge.json.targets["acme-agents/widget#1"], { repo: "acme-agents/widget", ref: "pull/1", commit: sha, base_sha: main, base_branch: "main" });
+  assert.equal(merge.json.args.prs[0].base, "main");
   assert.match(merge.json.facts.diff, /^\+export const x = 1;$/m);
 });
 

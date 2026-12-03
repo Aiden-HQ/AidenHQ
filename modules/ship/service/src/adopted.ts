@@ -5,7 +5,7 @@ import { latestChecks, namedChecks } from "@aidenhq/sdk/checks";
 import type { Recovery } from "./ci-recover.ts";
 import { UPDATED } from "./report.ts";
 import { closeHeld, handBack, intake, recordTask, tasksOf, type HandoffDeps, type Kept, type PrView, type TriggerEvent } from "./handoff.ts";
-import { report, retryReport, round, tell, type Decision, type RoundDeps } from "./rounds.ts";
+import { current, fileWrite, report, retryReport, round, tell, type Decision, type Kernel, type RoundDeps } from "./rounds.ts";
 import { canApprove, judge, sameChange, riskOf, type ChangedFile, type Judged, type Risk, type Verdict } from "./safe.ts";
 import type { ShipSettings } from "./settings.ts";
 import type { State } from "./state.ts";
@@ -16,7 +16,7 @@ type Gh = (method: string, path: string, body?: unknown) => Promise<{ status: nu
 export type AdoptedOptions = {
   gh: Gh; state: State;
   settings(repo: string): ShipSettings | null; paused(): boolean;
-  kernel: { call(method: string, path: string, body?: unknown): Promise<any> };
+  kernel: Kernel;
   /** github's round decision for an adopted PR (merges.ts): decide's answer, required checks red on the head, DIRTY, merge-queue branch, required checks red on the latest merge_group run, and whether only an approval of the head is awaited. */
   decision(repo: string, number: number, head: string, view: { pr: Json; main: { name: string; oid?: string; rollup?: Json }; stackedOn?: number; /** Ask for members' unanswered review comments (member-comments.ts): `since` is the hand-off's time, `author` the member whose own comments on their PR ask nothing (not a task's PR: the code host authors those as the owner), `ignore` the repo's automation accounts (`ignore_authors`). */ comments?: { since: string; author?: string; ignore?: string[] } }): Promise<Decision & { memberComments?: { id: string; kind: string; author: string; path?: string; line?: number }[]; failing?: string[]; redChecks?: string[]; dirty?: boolean; queue?: boolean; groupFailing?: string[]; approval?: boolean; findingsKey?: string }>;
   effects: { comment: RoundDeps["comment"]; askReview: HandoffDeps["askReview"]; askFresh: RoundDeps["askFresh"]; verdict(repo: string, number: number, head: string, live?: { base?: string; association?: string }): Promise<Verdict> };
@@ -187,20 +187,26 @@ export function adoptedPass(o: AdoptedOptions) {
   /** The PR this one stood on has left the open list: if merged, this PR is retargeted onto the default branch (github's `retarget`, once per head; GitHub does it itself only when the merged branch is deleted). True when asked this pass. */
   const retargeted = async (a: Kept, view: PrView, to: string): Promise<boolean> => {
     if (a.retarget?.head === view.head) {
-      // Filed at this head: a record that ended without it (a refusal, a veto) holds the PR with its reason.
-      const r = await o.kernel.call("GET", `/v1/writes/${a.retarget.record}`).catch(() => undefined);
-      if (!r || !["failed", "rejected", "stale"].includes(String(r.state))) return false;
+      // Filed at this head: a record that ended without it (a refusal, a veto) holds the PR with its reason; a moved head or a stale
+      // record the kernel couldn't file again is filed again below against the PR as read now.
+      const read = await current(o.kernel, a.retarget.record).catch(() => undefined);
+      if (!read) return false;
+      const { id, r } = read;
+      if (id !== a.retarget.record) { a = { ...a, retarget: { ...a.retarget, record: id } }; o.state.put(a); }
+      const again = r.state === "stale" || /^ship-head-moved/.test(String(r.outcome?.text ?? ""));
+      if (!again && !["failed", "rejected"].includes(String(r.state))) return false;
       // round()'s own hold: bound to this head, its owner told (a task's asker, a member's report and assignment).
-      await round(rounds, view, { do: "stall", why: `the retarget onto \`${to}\` ended ${r.state}: ${String(r.outcome?.text ?? r.reason ?? "").slice(0, 200)}` });
-      return true;
+      if (!again) { await round(rounds, view, { do: "stall", why: `the retarget onto \`${to}\` ended ${r.state}: ${String(r.outcome?.text ?? r.reason ?? "").slice(0, 200)}` }); return true; }
     }
     const under = await o.gh("GET", `/repos/${view.repo}/pulls/${a.stack!.number}`);
     // Only a parent merged into the default branch moves its child there; one merged elsewhere leaves the child waiting.
     if (under.status >= 300 || !under.body?.merged_at || under.body?.base?.ref !== to) return false;
     const holder = a.task || a.holder ? undefined : await recordTask(o.kernel, view, a);
     if (holder) a = { ...a, holder };
-    const r = await o.kernel.call("POST", "/v1/writes", { kind: "github.retarget", task: a.task ?? a.holder, args: { repo: view.repo, number: view.number, head: view.head, generation: a.generation, base: view.base, to } });
-    o.state.put({ ...a, retarget: { head: view.head, record: String(r.id) }, did: [...(a.did ?? []), `retargeted onto \`${to}\`: #${a.stack!.number} merged`] } as Kept);
+    const r = await fileWrite(o.kernel, { kind: "github.retarget", task: a.task ?? a.holder, args: { repo: view.repo, number: view.number, head: view.head, generation: a.generation, base: view.base, to } });
+    if ("wait" in r) return false;
+    if ("refused" in r) { await round(rounds, view, { do: "stall", why: `the retarget onto \`${to}\` couldn't be filed: ${r.refused}` }); return true; }
+    o.state.put({ ...a, retarget: { head: view.head, record: r.id }, did: [...(a.did ?? []), `retargeted onto \`${to}\`: #${a.stack!.number} merged`] } as Kept);
     o.log("stacked PR retargeted", { pr: view.url, from: view.base, to });
     return true;
   };
@@ -241,7 +247,10 @@ export function adoptedPass(o: AdoptedOptions) {
         // A done task starts nothing new (its leftover PR waits for its close); a merge of it its task filed itself is left to run.
         if (work?.status === "done") return;
         const own = new Set([a.merge?.record, (a as Kept & { queue?: { record: string } }).queue?.record].filter(Boolean).map(String));
-        if ((work?.records ?? []).some((r: Json) => !own.has(String(r.id)) && ["github.merge", "github.enqueue"].includes(r.kind) && ["review", "owner", "approved", "claimed"].includes(r.state) && (r.args?.prs ?? [r.args ?? {}]).some((p: Json) => String(p.repo).toLowerCase() === repo.toLowerCase() && p.number === view.number))) return;
+        const live = (work?.records ?? []).filter((r: Json) => ["github.merge", "github.enqueue"].includes(r.kind) && ["review", "owner", "approved", "claimed"].includes(r.state) && (r.args?.prs ?? [r.args ?? {}]).some((p: Json) => String(p.repo).toLowerCase() === repo.toLowerCase() && p.number === view.number));
+        // Ship's own record the kernel filed again (a stale close) is still Ship's: its successor is no one else's merge.
+        if (live.some((r: Json) => !own.has(String(r.id)))) for (const id of [...own]) own.add((await current(o.kernel, id).catch(() => ({ id }))).id);
+        if (live.some((r: Json) => !own.has(String(r.id)))) return;
       } else if (a.task && !a.hold) {
         // A ship task cancelled outside a wake ends the adoption (a hold): never a close of the PR or a touch of its ref.
         const w = await o.kernel.call("GET", `/v1/work?task=${encodeURIComponent(a.task)}`).catch(() => undefined);

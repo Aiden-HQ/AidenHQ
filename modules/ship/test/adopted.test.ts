@@ -1,6 +1,6 @@
 // The loop's pass for a PR that isn't the fleet's own: a writer's `ship` label adopts it, and its round files the merge for that
 // adoption; a cancelled task hands it back.
-import { verdict } from "./risk.ts";
+import { verdict, withRaw } from "./risk.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -23,7 +23,7 @@ test("a writer's ship label adopts a PR and its round files the adoption's merge
   } };
   const gh = async (method, path) => path.endsWith("/permission") ? { status: 200, body: { role_name: path.includes("/mallory/") ? "read" : "write" } } : { status: 200, body: {} };
   const pass = adoptedPass({
-    gh, state, kernel, settings: () => PRESETS.cautious, paused: () => false, log() {},
+    gh, state, kernel: withRaw(kernel), settings: () => PRESETS.cautious, paused: () => false, log() {},
     decision: async () => ({ do: "merge", failing: [] }),
     effects: { comment: async () => 1, askReview: async () => {}, verdict: async () => verdict() },
   });
@@ -52,7 +52,7 @@ test("under rebase: conflict, only the earliest hand-off among the repo's open a
   const updated = [];
   const pass = adoptedPass({
     gh: async (method, path) => (method === "PUT" && updated.push(path), { status: 200, body: {} }), state,
-    kernel: { call: async (m, path) => (path.startsWith("/v1/work") ? { status: "in_progress", records: [] } : {}) },
+    kernel: withRaw({ call: async (m, path) => (path.startsWith("/v1/work") ? { status: "in_progress", records: [] } : {}) }),
     settings: () => PRESETS.cautious, paused: () => false, log() {},
     decision: async () => ({ do: "repair", why: "behind", failing: [], dirty: false }),
     effects: { comment: async () => 1, askReview: async () => {}, verdict: async () => verdict() },
@@ -73,7 +73,7 @@ test("the merge order's front is only a PR this scan runs a round on toward the 
   const updated = [];
   const pass = adoptedPass({
     gh: async (method, path) => (method === "PUT" && updated.push(path), { status: 200, body: {} }), state,
-    kernel: { call: async (m, path) => (path.startsWith("/v1/work") ? { status: "in_progress", records: [] } : {}) },
+    kernel: withRaw({ call: async (m, path) => (path.startsWith("/v1/work") ? { status: "in_progress", records: [] } : {}) }),
     settings: () => PRESETS.cautious, paused: () => false, log() {},
     decision: async () => ({ do: "repair", why: "behind", failing: [], dirty: false }),
     effects: { comment: async () => 1, askReview: async () => {}, verdict: async () => verdict() },
@@ -103,7 +103,7 @@ test("on a merge queue branch the pass fills queue and groupFailing: a ready PR 
   } };
   let decision = { do: "enqueue", why: "ready", failing: [], dirty: false, queue: true, groupFailing: [] };
   const pass = adoptedPass({
-    gh: async () => ({ status: 200, body: {} }), state, kernel, settings: () => PRESETS.cautious, paused: () => false, log() {},
+    gh: async () => ({ status: 200, body: {} }), state, kernel: withRaw(kernel), settings: () => PRESETS.cautious, paused: () => false, log() {},
     decision: async () => decision, effects: { comment: async () => 1, askReview: async () => {}, verdict: async () => verdict() },
   });
   const pr = { number: 9, url: "https://github.com/acme/app/pull/9", headRefOid: H, baseRefName: "main", author: { __typename: "User", login: "dev" }, isCrossRepository: false, isDraft: false, labels: { nodes: [] }, assignees: { nodes: [] }, timelineItems: { nodes: [] } };
@@ -132,7 +132,7 @@ test("a covered PR waiting only on an approval is judged through the loop and ap
   } };
   const gh = async (method, path) => (reads.push(path), path.includes("/compare/") ? { status: 200, body: { files: [{ filename: "src/a.ts", status: "modified", additions: 3, deletions: 1, patch: "@@ -1 +1 @@" }] } } : { status: 200, body: {} });
   const pass = adoptedPass({
-    gh, state, kernel, settings: () => ({ ...PRESETS.cautious, by_tier: { ...PRESETS.cautious.by_tier, standard: { approve: "on", merge: "ready" } } }), paused: () => false, log() {},
+    gh, state, kernel: withRaw(kernel), settings: () => ({ ...PRESETS.cautious, by_tier: { ...PRESETS.cautious.by_tier, standard: { approve: "on", merge: "ready" } } }), paused: () => false, log() {},
     decision: async () => ({ do: "wait", why: "waiting for required review", failing: [], dirty: false, approval: true }),
     effects: { comment: async () => 1, askReview: async () => {}, askFresh: async () => {}, verdict: async () => verdict("standard", { reviewed: H }) },
   });
@@ -151,7 +151,7 @@ test("a ready PR merges by its tier, and a head not classified yet merges nothin
     const kernel = { call: async (method, path, body) => { if (path === "/v1/writes") { writes.push(body.kind); return { id: "m1", state: "claimed" }; } return path.startsWith("/v1/work") ? { status: "in_progress", records: [] } : {}; } };
     const settings = { ...PRESETS.cautious, by_tier: { ...PRESETS.cautious.by_tier, sensitive: { approve: "off", merge: "off" } } };
     const pass = adoptedPass({
-      gh: async () => ({ status: 200, body: {} }), state, kernel, settings: () => settings, paused: () => false, log() {},
+      gh: async () => ({ status: 200, body: {} }), state, kernel: withRaw(kernel), settings: () => settings, paused: () => false, log() {},
       decision: async () => ({ do: "merge", why: "ready", failing: [], dirty: false }),
       effects: { comment: async () => 1, askReview: async () => {}, askFresh: async () => {}, verdict: async (...a) => (asked.push(a[3]), v) },
     });
@@ -174,7 +174,7 @@ test("the loop's gh reaches the round: a conflict runs the repo's own workflow b
   const writes = [];
   const pass = adoptedPass({
     gh, state, settings: () => ({ ...PRESETS.cautious, actions: { conflict: [{ workflow: "pr-rebase.yml", inputs: { pr: "{pr}" } }] } }), paused: () => false, log() {},
-    kernel: { call: async (m, path, body) => (path === "/v1/writes" && writes.push(body), path.startsWith("/v1/work") ? { status: "in_progress", records: [] } : { id: "r1" }) },
+    kernel: withRaw({ call: async (m, path, body) => (path === "/v1/writes" && writes.push(body), path.startsWith("/v1/work") ? { status: "in_progress", records: [] } : { id: "r1" }) }),
     decision: async () => ({ do: "repair", why: "conflict", failing: [], dirty: true }),
     effects: { comment: async () => 1, askReview: async () => {}, askFresh: async () => {}, verdict: async () => verdict("standard", { verdict: "wait" }) },
   });
@@ -191,7 +191,7 @@ test("a conflict with no generated setting files ship's repair with the globs di
   const writes = [];
   const pass = adoptedPass({
     gh: async (method, path) => ({ status: 200, body: path.includes("/git/trees/") ? { tree: [] } : {} }), state, settings: () => PRESETS.cautious, paused: () => false, log() {},
-    kernel: { call: async (m, path, body) => (path === "/v1/writes" && writes.push(body), path.startsWith("/v1/work") ? { status: "in_progress", records: [] } : { id: "r1" }) },
+    kernel: withRaw({ call: async (m, path, body) => (path === "/v1/writes" && writes.push(body), path.startsWith("/v1/work") ? { status: "in_progress", records: [] } : { id: "r1" }) }),
     decision: async () => ({ do: "repair", why: "conflict", failing: [], dirty: true }),
     effects: { comment: async () => 1, askReview: async () => {}, askFresh: async () => {}, verdict: async () => verdict("standard", { verdict: "wait" }) },
   });
@@ -209,7 +209,7 @@ test("a task's PR that lands tells its task, and gets no report comment", async 
   const pass = adoptedPass({
     gh: async () => ({ status: 200, body: { merged_at: "2026-11-24T10:00:00Z", html_url: "https://github.com/acme/app/pull/14", head: { sha: H }, base: { ref: "main" }, user: { login: "dev", type: "User" } } }),
     state, settings: () => PRESETS.cautious, paused: () => false, log() {},
-    kernel: { call: async (m, path, body) => (path === "/v1/wakes" && wakes.push(body), {}) },
+    kernel: withRaw({ call: async (m, path, body) => (path === "/v1/wakes" && wakes.push(body), {}) }),
     decision: async () => ({ do: "wait" }),
     effects: { comment: async (r, n, body) => (comments.push(body), 1), askReview: async () => {}, askFresh: async () => {}, verdict: async () => verdict("standard", { verdict: "wait" }) },
   });
@@ -238,7 +238,7 @@ test("a fork's head counts as ship's own only when this adoption's write made it
   // Every compare shows a different own change: only the records can vouch for a head.
   const gh = async (method, path) => ({ status: 200, body: path.includes("/compare/") ? { files: [{ filename: "a.ts", status: "modified", patch: path }] } : {} });
   const pass = adoptedPass({
-    gh, state, kernel, settings: () => PRESETS.cautious, paused: () => false, log() {},
+    gh, state, kernel: withRaw(kernel), settings: () => PRESETS.cautious, paused: () => false, log() {},
     decision: async () => ({ do: "wait", why: "checks running" }),
     effects: { comment: async () => 1, askReview: async () => {}, verdict: async () => verdict() },
   });
@@ -265,7 +265,7 @@ test("a fleet-triggered adoption's records task is closed when its PR merges; a 
       ? { merged_at: "2026-11-24T10:00:00Z", html_url: "https://github.com/acme/app/pull/21", head: { sha: H }, base: { ref: "main" }, user: { login: "dev", type: "User" } }
       : { merged_at: "2026-11-24T10:00:00Z", html_url: "https://github.com/acme/app/pull/20", head: { sha: H }, base: { ref: "main" }, user: { login: "dev", type: "User" } } }),
     state, settings: () => PRESETS.cautious, paused: () => false, log() {},
-    kernel: { call: async (m, path, body) => (path.endsWith("/close") && closes.push(path.split("/")[3]), path === "/v1/wakes" && wakes.push(body), {}) },
+    kernel: withRaw({ call: async (m, path, body) => (path.endsWith("/close") && closes.push(path.split("/")[3]), path === "/v1/wakes" && wakes.push(body), {}) }),
     decision: async () => ({ do: "wait" }),
     effects: { comment: async () => 1, askReview: async () => {}, askFresh: async () => {}, verdict: async () => verdict("standard", { verdict: "wait" }) },
   });
@@ -282,7 +282,7 @@ test("a closed-unmerged adoption's records task is closed, and a kernel refusal 
   const closes = [];
   const pass = adoptedPass({
     gh: async () => ({ status: 200, body: { state: "closed", merged_at: null, html_url: "https://github.com/acme/app/pull/22" } }), state,
-    kernel: { call: async (m, path) => { if (path.endsWith("/close")) { closes.push(path.split("/")[3]); if (refuse) throw new Error("kernel 503"); } return {}; } },
+    kernel: withRaw({ call: async (m, path) => { if (path.endsWith("/close")) { closes.push(path.split("/")[3]); if (refuse) throw new Error("kernel 503"); } return {}; } }),
     settings: () => PRESETS.cautious, paused: () => false, log() {},
     decision: async () => ({ do: "wait" }), effects: { comment: async () => 1, askReview: async () => {}, verdict: async () => verdict() },
   });
@@ -304,7 +304,7 @@ test("clearing a gate stall unassigns through adopted's own deps (the crash a fi
   const ghCalls = [];
   const pass = adoptedPass({
     gh: async (method, path) => (ghCalls.push({ method, path }), { status: 200, body: {} }), state,
-    kernel: { call: async (_m, path) => (path.startsWith("/v1/work") ? { status: "in_progress", records: [] } : {}) },
+    kernel: withRaw({ call: async (_m, path) => (path.startsWith("/v1/work") ? { status: "in_progress", records: [] } : {}) }),
     settings: () => PRESETS.cautious, paused: () => false, log() {},
     decision: async () => ({ do: "wait", why: "waiting on code owner @acme/api", failing: [] }),
     effects: { comment: async () => 1, askReview: async () => {}, verdict: async () => verdict() },

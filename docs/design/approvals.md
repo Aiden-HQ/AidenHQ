@@ -23,9 +23,12 @@ autonomy he set below full, and new authority from foreign code (a marketplace's
   yes becomes a note and the owner decides, for every requester (a session's too). His own Library Save of such a module is one card, decided at filing. A local
   module's new authority (the instance's own git) stays the reviewer's. A request with several parts takes its highest part; anything
   unrecognised is reviewed. The plan runs when the record is
-  filed and again before it executes; a changed target closes the record as stale and it is filed again. A kind that declares
-  `binds` (a head-bound write, such as a review post of one pull request at one commit) is judged on those target fields alone:
-  a redeployed executor, a moved base or other text on the pull request never stales it while the head it acts on stands. Its
+  filed and again before it executes; a changed target closes the record as stale and it is filed again, the stale record
+  naming its re-filing (`next`, on `GET /v1/writes/:id`) in the same transaction, so a filer follows it instead of filing a
+  second one; a stale record with no `next` could not be filed again (its outcome says why). A kind that declares
+  `binds` (a head-bound write, such as a review post of one pull request at one commit, or the code host's merge, approval and
+  other pull request effects) is judged on those target fields alone: a redeployed executor or other text on the pull request
+  never stales it while what it binds stands (a merge also binds its base branch and tip). Its
   kind declaration is still compared (the `policy` hash covers the whole kind, `binds` included: a raised floor or a changed
   binding holds a record approved under the old one), the record's own targets are compared under the fields it was filed with,
   and its args are compared too, so changed content is never run under an approval of the old content. A plan that names no
