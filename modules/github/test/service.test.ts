@@ -963,3 +963,22 @@ test("ops answer the kernel only; the token op is gone", async (t) => {
   assert.equal((await call("/ops/snapshot", { module: "apps-platform", repo: "acme-agents/widget", ref: "main" }, "apps-key")).status, 401);
   assert.equal((await call("/ops/token", { module: "apps-platform", repo: "acme-agents/widget", perms: { contents: "read" } })).status, 404);
 });
+
+// GitHub's status survives planning (SDK 0.5.23 forwards a plan's 429 or 5xx): a PR or branch that is gone (404, 410) is a coded
+// refusal the filer holds on, a rate limit or an outage is transient, never a refusal.
+test("a plan's GitHub read keeps its status: 404 is a coded refusal, 429 and 503 are transient", async (t) => {
+  const sha = "a".repeat(40);
+  const planWhen = async (answer) => {
+    const { call } = await setup(t, { routes: (m, p) => (m === "GET" && p === "/repos/acme-agents/widget/pulls/1" ? answer : undefined) });
+    return call("/aidenhq/v1/executor/plan", { kind: "github.merge", args: { prs: [{ repo: "acme-agents/widget", number: 1, head: sha }] }, requester: { kind: "job", roles: [] }, task: "t1" });
+  };
+  const gone = await planWhen({ status: 404, body: { message: "Not Found" } });
+  assert.equal(gone.status, 422, JSON.stringify(gone.json));
+  assert.equal(gone.json.code, "github-gone");
+  assert.equal((await planWhen({ status: 410, body: { message: "Gone" } })).json.code, "github-gone");
+  for (const status of [429, 503]) {
+    const r = await planWhen({ status, body: { message: "later" } });
+    assert.equal(r.status, status, JSON.stringify(r.json));
+    assert.equal(r.json.code, undefined);
+  }
+});
