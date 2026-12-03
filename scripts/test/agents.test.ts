@@ -121,7 +121,7 @@ test("local agents are validated like module agents, and can't take a module age
   // A local routine may have a webhook: its secrets are named from its module and routine, never chosen by it.
   const hook = compile(product, withAgents({ x: { routines: { s: { title: "S", agent: "x", description: "Go, then close this task.", webhook: true } } } })).paperclip.routines.s;
   assert.equal(hook.webhook_secrets, "x_s_webhook");
-  assert.throws(() => compile(product, withAgents({ x: { routines: { s: { title: "S", agent: "x", description: "Go.", webhook: true, secrets_prefix: "apps_platform_app_incident_webhook" } } } })), /secrets_prefix is gone/);
+  assert.throws(() => compile(product, withAgents({ x: { routines: { s: { title: "S", agent: "x", description: "Go.", webhook: true, secrets_prefix: "meetings_meeting_scan_webhook" } } } })), /secrets_prefix is gone/);
 });
 
 test("event routines compile and the lints hold", () => {
@@ -272,9 +272,20 @@ test("the in-box `aidenhq task|tasks` reads are the tasks module's default grant
 
 test("a webhook's secrets are named from its module and routine, and owned by that module", async () => {
   const { webhookSecrets } = await import("../modules.ts");
-  assert.equal(webhookSecrets("apps-platform", "app-incident"), "apps_platform_app_incident_webhook");
-  const r = compile(product, withAgents({}, ["apps-platform", "meetings", "security"])).paperclip.routines;
-  assert.deepEqual(["app-incident", "app-request", "meeting-scan", "security-scan"].map((k) => r[k]?.webhook_secrets), ["apps_platform_app_incident_webhook", "apps_platform_app_request_webhook", "meetings_meeting_scan_webhook", "security_security_scan_webhook"]);
+  assert.equal(webhookSecrets("meetings", "meeting-scan"), "meetings_meeting_scan_webhook");
+  const r = compile(product, withAgents({}, ["meetings"])).paperclip.routines;
+  assert.equal(r["meeting-scan"]?.webhook_secrets, "meetings_meeting_scan_webhook");
+});
+
+test("app incidents, app requests and security scans wake their agent through the event log, never a webhook", () => {
+  const { routines, agents } = compile(product, withAgents({}, ["apps-platform", "security"])).paperclip;
+  const want = { "app-incident": ["apps", "app.incident"], "app-request": ["apps", "app.request"], "security-scan": ["security", "security.scan_done"] };
+  for (const [key, [connection, kind]] of Object.entries(want)) {
+    const r = routines[key];
+    assert.deepEqual([r.event.connection, r.event.kind, r.concurrency, r.live, r.webhook, r.webhook_secrets], [connection, [kind], "skip_if_active", true, undefined, undefined], key);
+    assert.ok(agents[r.agent].enabled_tools.paperclip_tasks.includes("routine_events"), `${key}: its agent reads its events`);
+  }
+  assert.ok(routines["security-scan"].schedules?.length, "the daily check stays");
 });
 
 test("intake compiles one live judgment routine and no per-source triage routines; Aria reads calendar replies live and Intake leaves them to her", () => {
