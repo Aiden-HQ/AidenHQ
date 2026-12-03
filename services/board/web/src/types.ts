@@ -235,7 +235,7 @@ export interface RosterAgent {
 export interface RecurringView {
   /** The schedule in words. */
   summary: string;
-  /** As the owner wrote it. */
+  /** The schedule in words (a row from before the structured schedule: as the owner wrote it). */
   schedule: string;
   repos: string[];
   paused: boolean;

@@ -410,18 +410,26 @@ async function control(pc: Paperclip, caller: Agent, a: z.infer<typeof ControlSc
 
 /**
  * The owner's own chat message that can be relayed: an original comment of theirs (not a board/runner relay, nothing
- * inside a fence or "Forwarded from" block, recent), with the channel tag removed. Returns the words, or throws Refused.
+ * inside a fence or "Forwarded from" block), with the channel tag removed. Returns the words, or throws Refused.
+ *
+ * No age limit: the owner's own message stays their words until it is deleted, so `owner_words` stays a valid pointer to it. A
+ * path that acts on the words now (relay, chat open, app request, control) calls `assertFresh` itself; the recurring-from-chat
+ * path does not, because the owner confirmed a schedule that stays theirs.
  */
 export function relayableWords(c: { body: string; authorType: string; authorUserId?: string | null; createdAt: string; deletedAt?: string | null }, owner: string): string {
   if (c.deletedAt || c.authorType !== "user" || !c.authorUserId || c.authorUserId !== owner) throw new Refused("refused: that comment is not the owner's own");
   if (/<!-- aidenhq-/.test(c.body)) throw new Refused("refused: that comment was relayed by the board or runner, not written by the owner");
-  if (Date.now() - Date.parse(c.createdAt) >= QUOTE_MAX_AGE_MS) throw new Refused("refused: that comment is more than 2 hours old; ask the owner again");
   if (VOICE.test(c.body)) throw new Refused("refused: that is a transcribed voice note, which may be misheard; send them a button with the exact words and relay his tap");
   const plain = c.body.replace(/<!--[\s\S]*?-->/g, "").trim();
   if (unfenced(plain) !== plain || /^\[\w+\] Forwarded from /m.test(plain)) throw new Refused("refused: that comment is forwarded or fenced content, never an instruction");
   const words = plain.replace(/^\[(?:telegram|slack)\]\s*/i, "").trim();
   if (!words) throw new Refused("refused: that comment is empty");
   return words;
+}
+
+/** The freshness a path that acts on the owner's words now needs: an older message may no longer be what they meant. */
+export function assertFresh(c: { createdAt: string }): void {
+  if (Date.now() - Date.parse(c.createdAt) >= QUOTE_MAX_AGE_MS) throw new Refused("refused: that comment is more than 2 hours old; ask the owner again");
 }
 
 /**

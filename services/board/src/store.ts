@@ -48,12 +48,14 @@ export interface ScheduledMove {
 /** A task that repeats: its Paperclip routine (recurring.ts) and the schedule the owner wrote. */
 export interface Recurring {
   routineId: string;
-  /** The schedule as written: plain English or a cron line (kernel/sdk/src/schedule.ts). */
+  /** The schedule in words (a row from before the structured schedule holds its plain English or cron line there). */
   schedule: string;
   /** Its cron lines: one trigger each. */
   crons: string[];
   /** GitHub repositories (owner/name) whose activity each run reads. */
   repos: string[];
+  /** The zone the owner named for its triggers; left out, the instance's zone. */
+  zone?: string;
 }
 
 /** Bucket and rank per Paperclip issue, read markers, the rollover date, scheduled moves and recurring tasks. */
@@ -79,7 +81,7 @@ export class Store {
       DROP TABLE IF EXISTS pairing_outbox;
       DROP TABLE IF EXISTS pairing_nonces;
       CREATE TABLE IF NOT EXISTS scheduled_moves (issue_id TEXT PRIMARY KEY, date TEXT NOT NULL, bucket TEXT NOT NULL, position TEXT NOT NULL, created_at TEXT NOT NULL, parked INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS repeats (issue_id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, schedule TEXT NOT NULL, crons TEXT NOT NULL, repos TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS repeats (issue_id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, schedule TEXT NOT NULL, crons TEXT NOT NULL, repos TEXT NOT NULL, zone TEXT);
       -- The model gateway's usage mirror, gone with it (the kernel serves the cost reports from its ledger).
       DROP TABLE IF EXISTS usage;
       DELETE FROM meta WHERE key IN ('gateway_usage_pulled_at', 'gateway_usage_pulled_at_backfilled');
@@ -98,13 +100,16 @@ export class Store {
     if ((this.db.prepare("PRAGMA table_info(repeats)").all() as { name: string }[]).some((c) => c.name === "cadence")) {
       const old = this.db.prepare("SELECT issue_id, routine_id, cadence, time, anchor, repos FROM repeats").all() as { issue_id: string; routine_id: string; cadence: string; time: string; anchor: number; repos: string }[];
       this.tx(() => {
-        this.db.exec("DROP TABLE repeats; CREATE TABLE repeats (issue_id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, schedule TEXT NOT NULL, crons TEXT NOT NULL, repos TEXT NOT NULL)");
+        this.db.exec("DROP TABLE repeats; CREATE TABLE repeats (issue_id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, schedule TEXT NOT NULL, crons TEXT NOT NULL, repos TEXT NOT NULL, zone TEXT)");
         for (const r of old) {
           const cron = legacyCron(JSON.parse(r.cadence) as Cadence, r.time, r.anchor);
           this.setRecurring(r.issue_id, { routineId: r.routine_id, schedule: cron, crons: [cron], repos: JSON.parse(r.repos) as string[] });
         }
       });
     }
+    // A schedule the owner gave a zone keeps it (recurring.ts), so resume re-saves its triggers in that zone rather than the instance's.
+    const repeatColumns = (this.db.prepare("PRAGMA table_info(repeats)").all() as { name: string }[]).map((c) => c.name);
+    if (!repeatColumns.includes("zone")) this.db.exec("ALTER TABLE repeats ADD COLUMN zone TEXT");
     const columns = (this.db.prepare("PRAGMA table_info(placements)").all() as { name: string }[]).map((c) => c.name);
     if (!columns.includes("carried")) this.db.exec("ALTER TABLE placements ADD COLUMN carried INTEGER NOT NULL DEFAULT 0");
     // First-pass triage (skill owner-triage): the one-line reason an agent placed the task with, and the agent's name.
@@ -261,8 +266,8 @@ export class Store {
 
   setRecurring(issueId: string, r: Recurring): void {
     this.db
-      .prepare("INSERT OR REPLACE INTO repeats (issue_id, routine_id, schedule, crons, repos) VALUES (?, ?, ?, ?, ?)")
-      .run(issueId, r.routineId, r.schedule, JSON.stringify(r.crons), JSON.stringify(r.repos));
+      .prepare("INSERT OR REPLACE INTO repeats (issue_id, routine_id, schedule, crons, repos, zone) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(issueId, r.routineId, r.schedule, JSON.stringify(r.crons), JSON.stringify(r.repos), r.zone ?? null);
   }
 
   /** The account that wrote a task or comment on the board (shown as "by <name>" when it isn't the owner's). */
@@ -279,8 +284,8 @@ export class Store {
   }
 
   allRecurring(): Map<string, Recurring> {
-    const rows = this.db.prepare("SELECT issue_id, routine_id, schedule, crons, repos FROM repeats").all() as { issue_id: string; routine_id: string; schedule: string; crons: string; repos: string }[];
-    return new Map(rows.map((r) => [r.issue_id, { routineId: r.routine_id, schedule: r.schedule, crons: JSON.parse(r.crons) as string[], repos: JSON.parse(r.repos) as string[] }]));
+    const rows = this.db.prepare("SELECT issue_id, routine_id, schedule, crons, repos, zone FROM repeats").all() as { issue_id: string; routine_id: string; schedule: string; crons: string; repos: string; zone: string | null }[];
+    return new Map(rows.map((r) => [r.issue_id, { routineId: r.routine_id, schedule: r.schedule, crons: JSON.parse(r.crons) as string[], repos: JSON.parse(r.repos) as string[], ...(r.zone ? { zone: r.zone } : {}) }]));
   }
 
   stopRecurring(issueId: string): boolean {

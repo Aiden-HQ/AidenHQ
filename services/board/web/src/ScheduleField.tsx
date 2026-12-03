@@ -1,11 +1,21 @@
 // "When should it run?": one text field for every schedule the owner enters (a task's repeat, a routine's time). The preview reads
 // the same parser the server does (kernel/sdk/src/schedule.ts); the server's answer stays the truth on save.
 import { useId } from "react";
-import { clockWords, isRefusal, nextRuns, parseSchedule } from "@aidenhq/sdk/schedule";
+import { clockWords, isRefusal, nextRuns, parseSchedule, type ScheduleSpec } from "@aidenhq/sdk/schedule";
 import { clockFormat } from "./time-format";
 import { runTime } from "./util";
 
 export const SCHEDULE_EXAMPLES = ["every weekday at 8am", "every Monday at 9:00", "every 2 hours"];
+
+/**
+ * The owner's typed schedule as the structured spec the board saves: the parser here is the same one the preview uses, and the
+ * board is handed cron lines (structure), never the prose. Null when the text can't be read (the preview shows why).
+ */
+export function specFromWords(text: string, zone: string, defaultTime?: number): ScheduleSpec | null {
+  const p = parseSchedule(text, clockFormat(), { defaultTime });
+  if (isRefusal(p) || !knownZone(zone)) return null;
+  return { crons: p.crons, timezone: zone };
+}
 
 /** Whether the browser knows the zone (a half-typed "Europe/" throws in Intl). */
 export function knownZone(zone: string): boolean {

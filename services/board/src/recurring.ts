@@ -8,7 +8,7 @@ import type { Issue, Label, Paperclip, Routine } from "./paperclip.js";
 import type { Recurring, Store } from "./store.js";
 import type { TimeFormat } from "./clock.js";
 import { legacyCron } from "./legacy-cadence.js";
-import { DEFAULT_TIME, describeCron, isRefusal, parseSchedule, refusalText } from "@aidenhq/sdk/schedule";
+import { DEFAULT_TIME, describeCron, isRefusal, parseSchedule, refusalText, scheduleSpec, type ScheduleSpec } from "@aidenhq/sdk/schedule";
 
 export const RECURRING_LABEL = "recurring";
 /** Title prefix of a board-made routine: setup (scripts/retire-agents.ts) leaves routines with it alone. */
@@ -21,8 +21,8 @@ export const RecurringSchema = z.discriminatedUnion("action", [
   z
     .object({
       action: z.literal("set"),
-      /** When it runs, in plain English or a cron line (kernel/sdk/src/schedule.ts). */
-      schedule: z.string().trim().min(1).max(200),
+      /** When it runs: the structured schedule the agent read from the owner's words (kernel/sdk/src/schedule.ts). */
+      schedule: z.object({ every: z.string().optional(), between: z.tuple([z.string(), z.string()]).optional(), days: z.array(z.string()).optional(), at: z.string().optional(), crons: z.array(z.string()).optional(), timezone: z.string().optional() }),
       /** Left out: the task keeps the repositories it has (Scheduled's Change time sends only the schedule). */
       repos: z.array(z.string().trim().regex(REPO, "repos are owner/name or GitHub URLs")).max(30).optional(),
     })
@@ -30,19 +30,29 @@ export const RecurringSchema = z.discriminatedUnion("action", [
   z.object({ action: z.enum(["pause", "resume", "stop", "run_now"]) }).strict(),
 ]);
 
-/** The owner's chat message a schedule is read from (Aiden's `task_create` `recurring.owner_words`): its comment id. */
-export const OwnerWordsSchema = z.object({ comment_id: z.string().min(1).max(100) }).strict();
+/**
+ * A recurring request from chat (Aiden's `task_create` `recurring`): `owner_words` is the id of the owner's own message that asked
+ * for it (checked for ownership and authenticity, its content not parsed), and `schedule` is the structured schedule the agent read
+ * from those words.
+ */
+export const OwnerWordsSchema = z.object({
+  comment_id: z.string().min(1).max(100),
+  schedule: z.object({ every: z.string().optional(), between: z.tuple([z.string(), z.string()]).optional(), days: z.array(z.string()).optional(), at: z.string().optional(), crons: z.array(z.string()).optional(), timezone: z.string().optional() }).optional(),
+}).strict();
 
 // ------------------------------------------------------------------ schedule
 
-/** A schedule's text as cron lines and words, or a 400 that names the reason and gives two examples that work. */
-export function scheduleOf(text: string, fmt: TimeFormat): { crons: string[]; words: string } {
-  const p = parseSchedule(text, fmt, { defaultTime: DEFAULT_TIME });
+/** A structured schedule as cron lines and words, with its zone; or a 400 that names the accepted shape and two examples. */
+export function scheduleOf(spec: ScheduleSpec, fmt: TimeFormat): { crons: string[]; words: string; english: string; timezone?: string } {
+  const p = scheduleSpec(spec, fmt);
   if (isRefusal(p)) throw new BadRequest(refusalText(p));
   return p;
 }
 
-/** A stored schedule in words (a row the parser no longer reads shows as its cron). */
+/**
+ * A stored schedule in words: a row stored before the structured spec holds plain English (or a cron line) and still reads;
+ * one the parser no longer reads shows as its stored cron.
+ */
 const wordsOf = (schedule: string, fmt: TimeFormat) => {
   const p = parseSchedule(schedule, fmt, { defaultTime: DEFAULT_TIME });
   return isRefusal(p) ? describeCron(schedule, fmt) : p.words;
@@ -146,14 +156,18 @@ export async function change(pc: Paperclip, store: Store, ctx: Ctx, issue: Issue
     if (CLOSED.has(issue.status)) throw new BadRequest("this task is closed; reopen it first");
     if (issue.assigneeUserId !== ctx.me || issue.assigneeAgentId) throw new BadRequest("only your own tasks can be recurring (assign it to yourself first)");
     if (!ctx.assistant) throw new BadRequest("there is no Researcher to run it");
-    const { crons, words } = scheduleOf(input.schedule, fmt);
+    const { crons, words, english, timezone } = scheduleOf(input.schedule, fmt);
+    // The owner named the zone for this task's triggers, so it wins over the instance's default.
+    const zone = timezone ?? tz;
+    // Stored as the canonical English that reads back to these crons, so the drawer shows it and the owner can edit it again.
+    const stored = english;
     const repos = [...new Set((input.repos ?? existing?.repos ?? []).map(normalizeRepo))];
-    const description = brief(issue, scheduleOf(input.schedule, "24h").words, repos, tz);
+    const description = brief(issue, scheduleOf(input.schedule, "24h").words, repos, zone);
     let routineId = existing?.routineId;
     if (routineId) {
       // The routine's own status stays (a paused repeat stays paused while its schedule changes).
       await pc.request("PATCH", `/api/routines/${routineId}`, { description, assigneeAgentId: ctx.assistant });
-      await reconcile(pc, routineId, crons, tz);
+      await reconcile(pc, routineId, crons, zone);
     } else {
       const created = await pc.request<Routine>("POST", `/api/companies/${pc.companyId}/routines`, {
         title: `${ROUTINE_PREFIX}${issue.identifier}`,
@@ -169,16 +183,16 @@ export async function change(pc: Paperclip, store: Store, ctx: Ctx, issue: Issue
       });
       routineId = created.id;
       // Recorded before the triggers: a routine the board can't archive stays known, so a retry of "set" finishes it instead of making a second.
-      store.setRecurring(issue.id, { routineId, schedule: input.schedule, crons, repos });
+      store.setRecurring(issue.id, { routineId, schedule: stored, crons, repos, ...(timezone ? { zone: timezone } : {}) });
       try {
-        await reconcile(pc, routineId, crons, tz);
+        await reconcile(pc, routineId, crons, zone);
       } catch (err) {
         await pc.request("PATCH", `/api/routines/${routineId}`, { status: "archived" }).then(() => store.stopRecurring(issue.id), () => {});
         throw err;
       }
     }
     // The triggers are what make the repeat; only now is the record a finished setup.
-    store.setRecurring(issue.id, { routineId, schedule: input.schedule, crons, repos });
+    store.setRecurring(issue.id, { routineId, schedule: stored, crons, repos, ...(timezone ? { zone: timezone } : {}) });
     store.setMeta(readyKey(issue.id), "1");
     store.unschedule(issue.id);
     const labelIds = withLabel(issue, label, true);
@@ -204,7 +218,8 @@ export async function change(pc: Paperclip, store: Store, ctx: Ctx, issue: Issue
   if (input.action === "resume") {
     await pc.request("PATCH", `/api/routines/${routineId}`, { status: "active" });
     // Saving every trigger again moves its next run to the next tick from now, so a long pause doesn't replay every tick it missed.
-    await reconcile(pc, routineId, existing.crons, tz, true);
+    // The routine's own zone is kept: a schedule the owner gave a zone keeps it, not the instance's.
+    await reconcile(pc, routineId, existing.crons, existing.zone ?? tz, true);
   }
   if (input.action === "run_now") {
     if (CLOSED.has(issue.status)) throw new BadRequest("this task is closed; reopen it first");
@@ -252,7 +267,7 @@ export async function convertLegacyRecurring(pc: Paperclip, store: Store, tz: st
       if (!issue || CLOSED.has(issue.status)) continue;
       try {
         const month = Number(new Intl.DateTimeFormat("en-CA", { timeZone: tz, month: "numeric" }).format(new Date()));
-        await changeRecurring(pc, store, ctx, issue, { action: "set", schedule: legacyCron(r.cadence, r.time, month), repos: r.repos }, tz, "24h", log);
+        await changeRecurring(pc, store, ctx, issue, { action: "set", schedule: { crons: [legacyCron(r.cadence, r.time, month)] }, repos: r.repos }, tz, "24h", log);
         if (r.paused) await changeRecurring(pc, store, ctx, issue, { action: "pause" }, tz, "24h", log);
       } catch (err) {
         if (!(err instanceof BadRequest) && !String((err as Error).message).includes("can't be a schedule")) throw err;

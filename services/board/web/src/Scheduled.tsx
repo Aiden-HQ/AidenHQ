@@ -10,7 +10,7 @@ import { clockOpts } from "./util";
 import type { ScheduledRow } from "./types";
 import { EmptyState, PageHeader, Tag } from "./ui";
 import { usePoll } from "./settings-ui";
-import { ScheduleField } from "./ScheduleField";
+import { ScheduleField, specFromWords } from "./ScheduleField";
 import { titleOf } from "./Library";
 import "./settings.css";
 import "./modules.css";
@@ -80,8 +80,12 @@ function Row({ r, reload, onSignIn }: { r: ScheduledRow; reload: () => Promise<v
   const change = () =>
     act(async () => {
       const schedule = text.trim();
-      if (r.kind === "repeat") await recurring({ action: "set", schedule });
-      else {
+      if (r.kind === "repeat") {
+        // The board validates structure only: the parser here turns the owner's words into the spec, in their zone.
+        const spec = specFromWords(schedule, r.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
+        if (!spec) throw new Error("That schedule can't be read: see the preview under the field.");
+        await recurring({ action: "set", schedule: spec });
+      } else {
         // A recipe's time is the instance's setting: it goes through the same reviewed change as any other.
         const { identifier } = await api.changeSettings([{ kind: "routine", routine: r.ref, field: "schedules", value: [{ schedule }] }]);
         setNote(`Filed (${identifier}): the new time starts once it's applied.`);

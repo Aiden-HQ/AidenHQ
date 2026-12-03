@@ -9,7 +9,7 @@ import { Markdown } from "./markdown";
 import { SkeletonLines } from "./Skeleton";
 import { BUCKETS, BUCKET_NAMES, type Assignee, type Board, type Bucket, type CommentView, type CrewState, type IssueView, type Label, type Milestone, type Models, type Update } from "./types";
 import { MAX_FILE, PRIORITIES, PRIORITY_NAMES, ago, dayDate, elapsed, fileSize, runTime, handleOf, shortName, todayIn, when, stampOpts } from "./util";
-import { ScheduleField } from "./ScheduleField";
+import { ScheduleField, specFromWords } from "./ScheduleField";
 import { DEFAULT_TIME } from "@aidenhq/sdk/schedule";
 import { ModelPicker, StatusDot, type StatusTone } from "./ui";
 import { bare, prefixOf, shortId } from "../../src/model-catalog";
@@ -1280,8 +1280,12 @@ function Repeats({ issue, board, done, toast }: AutoProps) {
       setBusy(false);
     }
   }
-  const save = () =>
-    act({ action: "set", schedule: schedule.trim(), repos: repos.split(/[\s,]+/).filter(Boolean) }, (v) => `${v?.summary}. Next: ${v?.nextRunAt ? runTime(v.nextRunAt, board.timezone) : "—"}`);
+  const save = () => {
+    // The board validates structure only: this parser turns the owner's words into the spec, in the board's zone.
+    const spec = specFromWords(schedule, board.timezone, DEFAULT_TIME);
+    if (!spec) return toast("That schedule can't be read: see the preview under the field.");
+    return act({ action: "set", schedule: spec, repos: repos.split(/[\s,]+/).filter(Boolean) }, (v) => `${v?.summary}. Next: ${v?.nextRunAt ? runTime(v.nextRunAt, board.timezone) : "—"}`);
+  };
 
   if (!r && !editing)
     return (
