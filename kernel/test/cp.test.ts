@@ -17,6 +17,7 @@ const FLEET = "10000000-0000-4000-8000-000000000004", HANDED = "10000000-0000-40
 const ROUTINE = "10000000-0000-4000-8000-000000000007", ORPHAN = "10000000-0000-4000-8000-000000000008";
 const TESS = "dddddddd-dddd-4ddd-8ddd-ddddddddddd3";
 const FILED = "10000000-0000-4000-8000-000000000009", LOOP = "10000000-0000-4000-8000-00000000000a", CHASE = "10000000-0000-4000-8000-00000000000b";
+const MODULE = "10000000-0000-4000-8000-00000000000c", OWNERS = "10000000-0000-4000-8000-00000000000d";
 const KEYS = { "key-tess": TESS, "key-ada": ADA, "key-cos": COS, "key-lead": LEAD, "key-stw": STW, "key-set": SET };
 
 async function setup(t, { projects } = {}) {
@@ -36,6 +37,10 @@ async function setup(t, { projects } = {}) {
     [FILED]: { id: FILED, identifier: "WOR-9", status: "todo", assigneeAgentId: null, assigneeUserId: "u-owner", createdByAgentId: ADA, companyId: "co", parentId: null },
     [LOOP]: { id: LOOP, identifier: "WOR-10", status: "todo", assigneeAgentId: null, assigneeUserId: "u-owner", createdByAgentId: BO, companyId: "co", parentId: null },
     [CHASE]: { id: CHASE, identifier: "WOR-11", status: "todo", assigneeAgentId: null, assigneeUserId: "u-owner", createdByAgentId: TESS, companyId: "co", parentId: LOOP },
+    // A module's task (modtasks.ts): filed through the owner's client, so the control plane records `createdByUserId` and no
+    // creator agent, held by an agent; and the same, with a `task_filers` row that says the owner made it.
+    [MODULE]: { id: MODULE, identifier: "WOR-12", status: "todo", assigneeAgentId: BO, createdByUserId: "u-owner", companyId: "co", parentId: null },
+    [OWNERS]: { id: OWNERS, identifier: "WOR-13", status: "todo", assigneeAgentId: BO, createdByUserId: "u-owner", companyId: "co", parentId: null },
   });
   const plugin = [];
   let k, jobs, failPost = 0;
@@ -78,6 +83,10 @@ async function setup(t, { projects } = {}) {
     },
   });
   jobs = createJobs({ db: k.records.db, cfg: {}, cp: {}, mayDispatch: () => false, log: () => {}, boxWrap: "" });
+  // The kernel's own filing record: a module names the task it made (modtasks.ts, admission.ts, main.ts).
+  const file = k.records.db.prepare("INSERT INTO task_filers (task, filer) VALUES (?, ?)");
+  file.run(MODULE, "module:ship");
+  file.run(OWNERS, "owner");
   const insert = k.records.db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, routine) VALUES (?, 'dispatch', ?, ?, 'codex', 1, '', '', 0, '[]', 0, 0, 'running', 'digest')");
   insert.run("job-1", ADA, OWN);
   // The live job the caller's token is minted for (helpers.ts mints `job-${alias}`): its finish is what cp.ts marks.
@@ -165,6 +174,25 @@ test("the fleet settler routes a routine run held by another agent, and is refus
   // A non-settler's refusal still names whom to ask.
   r = await act("ada", "PATCH", "/api/issues/WOR-2", { status: "cancelled" });
   assert.match(r.json.error.message, /WOR-2 isn't yours to change: ask its assignee \(bo\) or the Fleet Steward to pass it on/);
+});
+
+test("the fleet settler settles a module's task (task_filers module:*), never a person's own", async (t) => {
+  const { h, act } = await setup(t);
+  // A module files through the owner's client, so the task carries `createdByUserId`; its `task_filers` row is what says a
+  // module made it, and the settler routes it as it routes an agent's task.
+  let r = await act("settler", "PATCH", "/api/issues/WOR-12", { status: "todo", assigneeAgentId: ADA });
+  assert.deepEqual([r.status, h.issues[MODULE].assigneeAgentId], [200, ADA]);
+  // A person's own task has no module row (and one whose row says `owner` is the owner's own too): refused as before.
+  r = await act("settler", "PATCH", "/api/issues/WOR-13", { status: "todo", assigneeAgentId: ADA });
+  assert.deepEqual([r.status, /it is the owner's own task/.test(r.json.error.message)], [403, true]);
+  assert.equal(h.issues[OWNERS].assigneeAgentId, BO);
+  r = await act("settler", "PATCH", "/api/issues/WOR-6", { status: "todo", assigneeAgentId: ADA });
+  assert.deepEqual([r.status, /it is the owner's own task/.test(r.json.error.message)], [403, true]);
+  assert.equal(h.issues[MINE].assigneeAgentId, BO);
+  // Settling moves open work only: a closed module task stays closed.
+  h.issues[MODULE] = { ...h.issues[MODULE], status: "done" };
+  r = await act("settler", "PATCH", "/api/issues/WOR-12", { status: "todo", assigneeAgentId: BO });
+  assert.deepEqual([r.status, /is done: a settler moves open work only/.test(r.json.error.message)], [409, true]);
 });
 
 test("a fleet settler closes an agent's part of the owner's task once the owner closed that task, and the task itself only on evidence", async (t) => {
