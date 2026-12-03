@@ -30,7 +30,11 @@ export type TaskState = {
   reopened_at?: string;
 };
 /** `origin`: what created the task (`task.created` `data.origin`): a routine's `routine_execution`, `module:<key>`, or null for a person or agent. `holder_name`/`holder_gone` name a holder Paperclip reports terminated (an unmapped holder stays its raw id). */
-export type StateRow = TaskState & { task: string; identifier: string | null; idle_wakes: number; origin: string | null; holder_name?: string; holder_gone?: true;
+export type StateRow = TaskState & { task: string; identifier: string | null;
+  /** The idle wakes since the task's last recorded progress (a `pr.pushed`, a `task.status_changed`, or a wake of any other cause), within a rolling 24 hours. */
+  idle_wakes: number; origin: string | null; holder_name?: string; holder_gone?: true;
+  /** When the task last recorded progress (the newest `pr.pushed`, `task.status_changed` or non-idle `wake.opened`), if any: the idle count starts after it. */
+  progress_at?: string;
   /** When the task's last idle wake ended (bound, dropped or covered); with it the idle sweep re-fires a `history_expired` task whose own `since` never moves. */
   swept_since?: string };
 export type StateRead = { as_of: string; tasks: StateRow[]; counts: { needs_you: number; failed: number; unexplained_idle: number } };

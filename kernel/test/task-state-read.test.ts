@@ -112,3 +112,87 @@ test("a task.updated fact (a title edit) changes nothing about a task's state", 
   add("task.updated", "t1", 50);
   assert.equal(JSON.stringify(reader.read({ ids: ["t1"] }).tasks), before);
 });
+
+// The idle count resets on the task's last recorded progress: a push on its PR, a status change, or a wake for any other reason.
+const idleWake = (w, task, m, n) => w.add("wake.opened", task, m, { cause: "idle" }, { subject: `wake:idle:${task}:t${n}` });
+const readIdle = (w, task = "t1") => w.reader.read({ ids: [task] }).tasks[0];
+
+test("a pr.pushed after three idle wakes resets the count; the next idle wake starts it at 1", (t) => {
+  const w = setup(t, 30);
+  w.task("t1", "WOR-1");
+  idleWake(w, "t1", 2, 1);
+  idleWake(w, "t1", 3, 2);
+  idleWake(w, "t1", 4, 3);
+  assert.equal(readIdle(w).idle_wakes, 3);
+  w.add("pr.pushed", "t1", 10, { head: "abc", before: null, forced: false, author: "agent:kenji" }, { subject: "pr:Aiden-HQ/AidenHQ#2572" });
+  assert.equal(readIdle(w).idle_wakes, 0, "the push is progress: no idle wake counts after it");
+  assert.equal(readIdle(w).progress_at, iso(10));
+  idleWake(w, "t1", 11, 4);
+  assert.equal(readIdle(w).idle_wakes, 1);
+});
+
+test("a task.status_changed after the cap resets it the same way", (t) => {
+  const w = setup(t, 30);
+  w.task("t1", "WOR-1");
+  idleWake(w, "t1", 2, 1);
+  idleWake(w, "t1", 3, 2);
+  idleWake(w, "t1", 4, 3);
+  w.add("task.status_changed", "t1", 8, { from: "todo", to: "in_progress" });
+  assert.equal(readIdle(w).idle_wakes, 0);
+  idleWake(w, "t1", 9, 4);
+  assert.equal(readIdle(w).idle_wakes, 1);
+});
+
+test("a wake of another cause (a comment) after the cap resets it", (t) => {
+  const w = setup(t, 30);
+  w.task("t1", "WOR-1");
+  idleWake(w, "t1", 2, 1);
+  idleWake(w, "t1", 3, 2);
+  idleWake(w, "t1", 4, 3);
+  w.add("wake.opened", "t1", 7, { cause: "comment" }, { subject: "wake:comment:c1" });
+  assert.equal(readIdle(w).idle_wakes, 0);
+  idleWake(w, "t1", 8, 4);
+  assert.equal(readIdle(w).idle_wakes, 1);
+});
+
+test("without progress the count is still the rolling 24 hours: three inside it read 3, one older reads 0", (t) => {
+  const w = setup(t, 30);
+  w.task("t1", "WOR-1");
+  idleWake(w, "t1", 2, 1);
+  idleWake(w, "t1", 3, 2);
+  idleWake(w, "t1", 4, 3);
+  assert.equal(readIdle(w).idle_wakes, 3, "inside 24 hours");
+  const w2 = setup(t, 24 * 60 + 30);
+  w2.task("t1", "WOR-1");
+  idleWake(w2, "t1", 2, 1);
+  idleWake(w2, "t1", 3, 2);
+  assert.equal(readIdle(w2).idle_wakes, 0, "older than 24 hours");
+});
+
+test("a wake cancelled before its due time is no progress: the idle count does not reset", (t) => {
+  const w = setup(t, 30);
+  w.task("t1", "WOR-1");
+  idleWake(w, "t1", 2, 1);
+  idleWake(w, "t1", 3, 2);
+  idleWake(w, "t1", 4, 3);
+  // A wait opened at minute 20 (due later) and dropped at minute 5: it never happened, so the count stays at the cap.
+  w.add("wake.opened", "t1", 20, { cause: "wait: PR #12 merges" }, { subject: "wake:wait:t1:20" });
+  w.add("wake.dropped", "t1", 5, { why: "replaced by a newer wait" }, { subject: "wake:wait:t1:20" });
+  assert.equal(readIdle(w).idle_wakes, 3);
+  assert.equal(readIdle(w).progress_at, iso(0), "progress is still only the task's own creation status change");
+});
+
+test("progress is the latest instant, whatever offset its fact carries", (t) => {
+  const w = setup(t, 140);
+  w.task("t1", "WOR-1");
+  idleWake(w, "t1", 2, 1);
+  idleWake(w, "t1", 3, 2);
+  idleWake(w, "t1", 4, 3);
+  // 11:30+02:00 is 09:30Z, so the 10:00Z status change after it is the latest progress even though the push's string sorts later.
+  w.add("pr.pushed", "t1", 90, { head: "abc" }, { subject: "pr:Aiden-HQ/AidenHQ#2572", at: "2026-11-20T11:30:00.000+02:00" });
+  w.add("task.status_changed", "t1", 120, { from: "todo", to: "in_progress" });
+  idleWake(w, "t1", 105, 4); // 09:45Z: after the push, before the status change
+  const row = readIdle(w);
+  assert.equal(row.progress_at, iso(120));
+  assert.equal(row.idle_wakes, 0, "the wake between the push and the status change is before the latest progress");
+});

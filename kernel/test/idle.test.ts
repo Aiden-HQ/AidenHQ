@@ -131,6 +131,36 @@ test("an agent-held task orphaned 15 minutes gets an idle wake, again 15 minutes
   assert.equal(w.row("t1").idle_wakes, 3);
 });
 
+test("after the cap, a pr.pushed resets the count and the next sweep opens a fresh idle wake", async (t) => {
+  const w = world(t);
+  // Three idle wakes reach the cap: each ends (a drop, then a job) so the next one is not pending.
+  w.tick(16 * MIN);
+  assert.deepEqual(await w.idle.sweep(), ["t1"]);
+  w.wakes.drop("dispatch", w.wakes.claim("dispatch")[0].key, "test");
+  w.tick(16 * MIN);
+  assert.deepEqual(await w.idle.sweep(), ["t1"]);
+  w.wakes.drop("dispatch", w.wakes.claim("dispatch")[0].key, "test");
+  w.job("j3");
+  w.tick(16 * MIN);
+  assert.deepEqual(await w.idle.sweep(), ["t1"]);
+  assert.equal(w.row("t1").idle_wakes, 3, "the cap is reached");
+  w.wakes.drop("dispatch", w.wakes.claim("dispatch")[0].key, "test");
+  w.tick(MIN);
+  const since = w.row("t1").since;
+  // A wake already filed in this stretch under the key a reset would reuse: `since` does not move on a push (a module fact), so
+  // without the progress instant in the key this row makes the next `INSERT OR IGNORE` a silent no-op.
+  w.db.prepare("INSERT INTO wakes (key, task, agent, cause, at, until, state) VALUES (?, 't1', ?, 'idle', ?, NULL, 'dropped')")
+    .run(`idle:t1:${since}:0`, AGENT, w.now());
+  const idleRows = () => w.db.prepare("SELECT COUNT(*) AS n FROM wakes WHERE task = 't1' AND key LIKE 'idle:%'").get().n;
+  const before = idleRows();
+  w.add("pr.pushed", "pr:Aiden-HQ/AidenHQ#2572", "t1", { head: "abc", before: "def", forced: false, author: "agent:kenji" }, "module:github");
+  assert.equal(w.row("t1").idle_wakes, 0, "the push resets the count");
+  w.tick(16 * MIN);
+  assert.deepEqual(await w.idle.sweep(), ["t1"]);
+  assert.equal(idleRows(), before + 1, "a fresh wake row opens, not the earlier key");
+  assert.equal(w.row("t1").idle_wakes, 1);
+});
+
 test("a wake the dispatcher keeps handing back without a job reads as unknown after 2.5 hours, so the sweep wakes the task", async (t) => {
   const w = world(t);
   w.wakes.open({ key: "comment:c1", task: "t1", agent: AGENT, cause: "comment" });
