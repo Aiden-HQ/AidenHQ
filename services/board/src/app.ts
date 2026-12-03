@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
-import { buildIdOnce } from "./build.js";
+import { buildIdOf } from "./build.js";
 import { agentPaused } from "@aidenhq/sdk/agent-paused";
 import { forOthers } from "@aidenhq/sdk/for-others";
 import { readFile, stat } from "node:fs/promises";
@@ -294,7 +294,7 @@ export function checkRequest(req: Pick<IncomingMessage, "method" | "headers" | "
 export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; suggestRecipes(): Promise<void>; library: Library } {
   const { paperclip: boardPc, store, log } = opts;
   // Read once: a deploy writes new asset names and restarts the board (build.ts); a tab compares this with its booted build.
-  const build = buildIdOnce(opts.staticDir);
+  const build = buildIdOf(opts.staticDir);
   const mode = opts.mode ?? "lan";
   if (mode !== "internal" && !opts.accounts && !opts.session) throw new Error(`the ${mode} listener needs board accounts`);
   const grading = opts.grading ?? createGrading();
@@ -3231,26 +3231,20 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       path: /^\/api\/issues$/,
       handle: async (_m, body) => {
         const input = parse(CreateSchema, body);
-        log.info({ bucket: input.bucket }, "task create started");
-        try {
-          const ctx = await context();
-          const todo = ctx.labels.find((l) => l.name === "todo");
-          const issue = await pc.createIssue({
-            title: input.title,
-            description: input.description,
-            status: "todo",
-            priority: "medium",
-            assigneeUserId: ctx.me,
-            ...(todo ? { labelIds: [todo.id] } : {}),
-          });
-          store.move(issue.id, input.bucket, "top");
-          store.markSeen(issue.id, new Date(Date.now() + 5_000).toISOString());
-          log.info({ issue: issue.identifier, bucket: input.bucket }, "task created");
-          return { id: issue.id, identifier: issue.identifier };
-        } catch (e) {
-          log.warn({ bucket: input.bucket, err: String((e as Error).message ?? e).slice(0, 300) }, "task create failed");
-          throw e;
-        }
+        const ctx = await context();
+        const todo = ctx.labels.find((l) => l.name === "todo");
+        const issue = await pc.createIssue({
+          title: input.title,
+          description: input.description,
+          status: "todo",
+          priority: "medium",
+          assigneeUserId: ctx.me,
+          ...(todo ? { labelIds: [todo.id] } : {}),
+        });
+        store.move(issue.id, input.bucket, "top");
+        store.markSeen(issue.id, new Date(Date.now() + 5_000).toISOString());
+        log.info({ issue: issue.identifier, bucket: input.bucket }, "task created");
+        return { id: issue.id, identifier: issue.identifier };
       },
     },
     {
