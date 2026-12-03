@@ -16,6 +16,12 @@ unit_env="${AIDENHQ_HOST_SETUP_ENV:-/etc/default/aidenhq-host-setup}"
 src="$(cd "$(dirname "${BASH_SOURCE[0]:-/nonexistent}")" 2>/dev/null && pwd || true)"
 pins="$src/pins.json"
 [ -f "$pins" ] || die "run it from the product checkout: sudo AIDENHQ_USER=<user> bash ops/vm/setup.sh (no ops/vm/pins.json beside it)"
+# Generated files are read from the user's checkout (AIDENHQ_CHECKOUT, ops/setup.sh): this script itself may run from root's
+# verified copy of the kernel (/opt/aidenhq/kernel/<sha>), which has none of them. Data only: nothing there runs.
+# Normalized: systemd refuses a path unit whose path holds `..` (aidenhq-public-fw.path, aidenhq-host-setup.path).
+checkout="$(cd -P "${AIDENHQ_CHECKOUT:-$src/../..}" && pwd -P)"
+# It lands in root's unit files: checked before anything changes, so a symlinked checkout can't bring config syntax.
+[[ "$checkout" =~ ^/[A-Za-z0-9._/+-]+$ ]] || die "the checkout resolves to $checkout: use a path of letters, digits and . _ / + -"
 
 # The release, read from the host (a derivative names its Ubuntu base in UBUNTU_CODENAME): each has its own pins. Only
 # apt hosts: a dnf, pacman, zypper or apk host is refused before anything changes.
@@ -231,9 +237,6 @@ systemctl restart aidenhq-computer-net aidenhq-ci-net aidenhq-canary-net
 # public closes 443 and 8446 before its apply removes Caddy), else the compiled config/exposure (this script run by hand),
 # else tailscale (local without Tailscale). Public opens 443 and 8446 only once a Caddy front door is compiled (a `caddy`
 # service in compose.modules.yaml): until then nothing safe listens there.
-# Generated files are read from the user's checkout (AIDENHQ_CHECKOUT, ops/setup.sh): this script itself may run from root's
-# verified copy of the kernel (/opt/aidenhq/kernel/<sha>), which has none of them. Data only: nothing there runs.
-checkout="${AIDENHQ_CHECKOUT:-$src/../..}"
 exposure="${AIDENHQ_EXPOSURE:-}"
 [ -n "$exposure" ] || exposure="$(head -c 32 "$checkout/config/exposure" 2>/dev/null | tr -d '[:space:]' || true)"
 if [ -z "$exposure" ]; then if [ "$NO_TS" = 1 ]; then exposure=local; else exposure=tailscale; fi; fi
