@@ -144,6 +144,9 @@ main() {
   local lkg; lkg="$(genLkg)"
   if [ "$force" = 0 ] && [ -n "$lkg" ] && [ "$running" = "$product" ] && [ "$(genGet "$lkg" product)" = "$product" ] && [ "$(genGet "$lkg" instance)" = "$want" ]; then
     echo "already applied: generation $lkg (product ${product:0:12}, instance ${want:0:12})"
+    # Nothing restarts, but the host's own provisioning may still be unfinished (an apt failure after the generation went
+    # good): retry that request here, on the same good path, instead of waiting for a reboot or a different generation.
+    provisionHost "$lkg" || true
     echo "apply timing: total $(apply_secs "$apply_t0")s"
     return 0
   fi
@@ -266,6 +269,10 @@ main() {
     # The instance's own images this generation runs, kept by the sweep with the last good generation's before it.
     keepLocalBuilds "$n"
     timeout -k 30s 5m bash ops/prune-computer-images.sh "$GEN_DIR/local-builds" || true
+    # The host's own provisioning (ops/vm/setup.sh: pinned packages, the root network/firewall units) runs as root and only
+    # the installer installs it. When the inputs it reads moved, hand the root unit the marker here, on the good path only:
+    # a failed or reverted generation never reprovisions the host, and the write can never fail the apply.
+    provisionHost "$n" || true
     # The one end-of-apply reclaim (switchOver does not prune on its own): the 48 h image retention and the bounded
     # build-cache ceiling, then what it freed goes on the line. $n is the LKG now, so the artifact retention's window is
     # measured from it.
@@ -991,6 +998,52 @@ validateChecks() {
 localImages() {
   [ -f "$1" ] && [ -f kernel/src/local-images.ts ] || return 0
   node kernel/src/local-images.ts ensure "$1" "$inst" "$(git -C "$inst" rev-parse HEAD)"
+}
+
+# The host's own provisioning (ops/vm/setup.sh) is root's: it installs the pinned apt packages and the root network and
+# firewall units, and apply runs as the instance user. Apply cannot start a root unit, so on the good path it replaces a
+# marker file with the hash of what setup reads (ops/vm/host-setup-hash.sh): aidenhq-host-setup.path watches it and starts
+# aidenhq-host-setup.service, which runs setup from the checkout setup recorded. The marker is a bare hash, and the unit's
+# own inputs (user, mode, checkout) are root's in /etc/default/aidenhq-host-setup: a root command never reads an input from
+# a file the instance user writes. It is rewritten only when the hash changes, and `|| true` at the call site keeps an
+# unwritable path (or a host without the unit) a NOTICE, never a failed apply. A failed or reverted generation never reaches
+# this function (it is called after `genMark "$n" good`, beside the sweep below), so it never reprovisions the host.
+provisionHost() {
+  local file="${AIDENHQ_HOST_SETUP_MARKER:-$HOME/.config/aidenhq-host-setup.hash}" user exposure hash old="" caddy=0
+  user="$(id -un)"
+  # The desired mode, not the firewall mode setup derived from it: a public host whose Caddy is not compiled yet runs a
+  # temporary `local` firewall, and hashing that would leave the mode stuck there once an apply compiles the front door.
+  # config/exposure is what this good generation compiled; the root-owned file is the fallback for a product that predates it
+  # (it holds the desired mode now, not the temporary firewall mode setup may have run with).
+  exposure="$(head -c 32 config/exposure 2>/dev/null | tr -d '[:space:]' || true)"
+  [ -n "$exposure" ] || exposure="$(sed -n 's/^AIDENHQ_EXPOSURE=//p' "${AIDENHQ_HOST_SETUP_MODE_FILE:-/etc/default/aidenhq-host-setup}" 2>/dev/null | tail -1 | tr -d '[:space:]' || true)"
+  [ -n "$exposure" ] || exposure=tailscale
+  # Public opens 443 and 8446 only once a Caddy front door is compiled: this generation's compose is what says so, and the
+  # hash moving when it appears is what makes setup run again to open them (setup hashes the same two values).
+  grep -qx '  caddy:' compose.modules.yaml 2>/dev/null && caddy=1
+  local no_ts; no_ts="$(sed -n 's/^AIDENHQ_NO_TAILSCALE=//p' "${AIDENHQ_HOST_SETUP_MODE_FILE:-/etc/default/aidenhq-host-setup}" 2>/dev/null | tail -1 | tr -d '[:space:]' || true)"
+  hash="$(bash ops/vm/host-setup-hash.sh "$user" "$exposure" "${no_ts:-0}" "$caddy" 2>/dev/null)" || hash=""
+  [ -n "$hash" ] || { echo "NOTICE: the host setup hash could not be computed; the host was not reprovisioned"; return 0; }
+  # The runner runs a commit only if product main carries it (or setup already applied it): a product_fork's sha never
+  # reaches main, so tell the owner rather than have the unit retry and refuse at every boot. The reference is the pin's
+  # main lineage, so this looks only at whether this tree is on its own main.
+  if ! git merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
+    echo "NOTICE: this generation's product ($(git rev-parse --short HEAD 2>/dev/null || echo unknown)) is not on product main, so the root host-setup unit will not run it; a product fork keeps the host on its last merged provisioning"
+  fi
+  [ ! -f "$file" ] || old="$(cat "$file" 2>/dev/null || true)"
+  # What setup last finished; when the marker already holds it, this request is done. A failed run leaves the two different,
+  # so the marker is rewritten (the same hash) and the path unit retries instead of waiting for a reboot.
+  local done_hash; done_hash="$(sed -n 's/^AIDENHQ_HOST_SETUP_DONE=//p' "${AIDENHQ_HOST_SETUP_MODE_FILE:-/etc/default/aidenhq-host-setup}" 2>/dev/null | tail -1 | tr -d '[:space:]' || true)"
+  if [ "$old" = "$hash" ] && [ "$done_hash" = "$hash" ]; then return 0; fi
+  if mkdir -p "$(dirname "$file")" 2>/dev/null \
+     && printf '%s\n' "$hash" > "$file.tmp.$$" 2>/dev/null \
+     && mv -f "$file.tmp.$$" "$file" 2>/dev/null; then
+    echo "host setup: the provisioning inputs changed; aidenhq-host-setup.path starts setup"
+  else
+    rm -f "$file.tmp.$$" 2>/dev/null || true
+    echo "NOTICE: the host setup marker $file could not be written; the host was not reprovisioned"
+  fi
+  return 0
 }
 
 # A good generation's instance images (config/local-builds.json), kept per generation: the image sweep keeps the two newest.

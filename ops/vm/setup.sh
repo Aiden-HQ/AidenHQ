@@ -8,6 +8,9 @@ die() { echo "ops/vm/setup.sh: $*" >&2; exit 2; }
 USER_NAME="${AIDENHQ_USER:-${SUDO_USER:-}}"   # the host user AidenHQ runs as (ops/setup.sh sets it; else the sudo caller)
 [ -n "$USER_NAME" ] && [ "$USER_NAME" != root ] || die "set AIDENHQ_USER to the user AidenHQ runs as"
 NO_TS="${AIDENHQ_NO_TAILSCALE:-0}"
+# Root's EnvironmentFile and provisioning record (the unit's inputs, the resolved public interface, the done hash). One
+# path, so the interface read below and the record write further down can never disagree; a test points it at a temp file.
+unit_env="${AIDENHQ_HOST_SETUP_ENV:-/etc/default/aidenhq-host-setup}"
 # The host pins (vendor key fingerprints, repositories, package versions per release) are data in pins.json beside this
 # script, shared with the installer; a run piped over ssh has none, so it runs from the checkout.
 src="$(cd "$(dirname "${BASH_SOURCE[0]:-/nonexistent}")" 2>/dev/null && pwd || true)"
@@ -111,7 +114,31 @@ apt-get update
 pinned='.apt + .releases[$c].apt | to_entries[] | select(.key != "tailscale" or $ts != "1")'
 mapfile -t held < <(jq -r --arg c "$codename" --arg ts "$NO_TS" "$pinned | .key" "$pins")
 mapfile -t apt_pins < <(jq -r --arg c "$codename" --arg ts "$NO_TS" "$pinned"' | "\(.key)=\(.value)"' "$pins")
+# Docker's daemon.json, merged key by key and applied without stopping a container. `live-restore` is written HERE, before
+# the pinned install that follows: that install includes docker-ce, so its postinst can restart dockerd, and a live-restore
+# written after that restart cannot bring back what it already stopped. The runsc runtime entry is written right after that
+# install, once /usr/bin/runsc exists. A changed file is reloaded (docker's Reload table carries both keys), a restart only
+# as the fallback a host with no container alive can take, and a converged host is left alone.
+daemon_merge() { # jq args (filter last), the merge into /etc/docker/daemon.json
+  local f=/etc/docker/daemon.json
+  install -d -m 0755 "$(dirname "$f")"
+  [ -s "$f" ] || echo '{}' >"$f"
+  if ! jq "$@" "$f" >"$f.new"; then rm -f "$f.new"; return 1; fi
+  if cmp -s "$f" "$f.new"; then rm -f "$f.new"; return 0; fi
+  mv "$f.new" "$f"
+  if systemctl is-active --quiet docker; then
+    # SIGHUP reloads `live-restore` and `runtimes` (docker's Reload table); the docs' own advice for enabling live-restore is
+    # `systemctl reload docker`, not a restart. A stopped daemon (first install) needs nothing: its first start below reads
+    # the file.
+    systemctl reload docker || systemctl restart docker
+  fi
+}
+daemon_merge '.["live-restore"] = true'
 apt-get -y install --allow-downgrades --allow-change-held-packages "${apt_pins[@]}"
+# runsc is installed now (the `runsc` pin above): register it with Docker. live-restore was already written, before the
+# pinned install restarted the daemon. A missing binary is refused rather than registered as an empty path.
+runsc_bin="$(command -v runsc)" || die "runsc is missing after the pinned install; Docker's sandbox runtime cannot be registered"
+daemon_merge --arg p "$runsc_bin" '.runtimes.runsc.path = $p'
 # GitHub CLI: its apt repo keeps only the newest build, so the release .deb for this architecture (v2.105.0, released
 # 2026-11-18; sha256s from the release's gh_2.105.0_checksums.txt), checksummed.
 case "$arch" in
@@ -140,6 +167,7 @@ if [ "$(/opt/aidenhq/gitleaks/gitleaks version 2>/dev/null)" != 8.30.1 ]; then
   chown root:root /opt/aidenhq/gitleaks/gitleaks && chmod 0755 /opt/aidenhq/gitleaks/gitleaks
   rm -f /tmp/gitleaks.tgz
 fi
+
 # Distro updates, after the holds so they never move a pinned package.
 apt-get -y upgrade
 
@@ -165,13 +193,6 @@ if [ -n "$vm" ]; then systemctl enable --now qemu-guest-agent; fi
 
 # The owner runs `tailscale serve` for Paperclip and the board without sudo (apps have their own node, apps-edge).
 if [ "$NO_TS" != 1 ]; then tailscale set --operator="$USER_NAME"; fi
-
-# Register runsc with Docker by merging into daemon.json, keeping any existing keys; Docker restarts only when the
-# file changes.
-daemon=/etc/docker/daemon.json
-[ -s "$daemon" ] || echo '{}' >"$daemon"
-jq --arg p "$(command -v runsc)" '.runtimes.runsc.path = $p' "$daemon" >"$daemon.new"
-if cmp -s "$daemon" "$daemon.new"; then rm "$daemon.new"; else mv "$daemon.new" "$daemon"; systemctl restart docker; fi
 
 # Journald: cap the journals (the system journal reached 3.2 GB, the user journal 1.3 GB). A drop-in, so the distro file stays.
 mkdir -p /etc/systemd/journald.conf.d
@@ -217,8 +238,13 @@ exposure="${AIDENHQ_EXPOSURE:-}"
 [ -n "$exposure" ] || exposure="$(head -c 32 "$checkout/config/exposure" 2>/dev/null | tr -d '[:space:]' || true)"
 if [ -z "$exposure" ]; then if [ "$NO_TS" = 1 ]; then exposure=local; else exposure=tailscale; fi; fi
 case "$exposure" in public|tailscale|cloudflare|local) ;; *) die "exposure '$exposure' is not public, tailscale, cloudflare or local" ;; esac
+# Whether this generation compiles the HTTPS front door, read once: the automatic run's caller passes the value it hashed
+# (AIDENHQ_CADDY), so a later apply moving the checkout cannot make the firewall and the done hash disagree; a run by hand
+# reads the tree here, once, for the same reason. Setup never re-reads it below.
+caddy="${AIDENHQ_CADDY:-}"
+case "$caddy" in 0|1) ;; *) caddy=0; grep -qx '  caddy:' "$checkout/compose.modules.yaml" 2>/dev/null && caddy=1 ;; esac
 fw_mode="$exposure"
-if [ "$exposure" = public ] && ! grep -qx '  caddy:' "$checkout/compose.modules.yaml" 2>/dev/null; then
+if [ "$exposure" = public ] && [ "$caddy" != 1 ]; then
   fw_mode=local
   echo "exposure public: no HTTPS front door (Caddy) is compiled yet, so 443 and 8446 stay closed until setup runs again after an apply"
 fi
@@ -230,7 +256,31 @@ default_route_if() {
     [ -n "$dev" ] && { echo "$dev"; return 0; }
   done
 }
-public_if="${AIDENHQ_PUBLIC_IF:-$(env_setting AIDENHQ_PUBLIC_IF)}"
+# AIDENHQ_PUBLIC_IF comes from the environment: the owner's shell on a run by hand, or (on the root unit's automatic run,
+# AIDENHQ_AUTOMATIC=1) root's EnvironmentFile /etc/default/aidenhq-host-setup, which is root's own record. The owner's .env
+# in the user's checkout is read once per host, not on every automatic run: it is the instance user's to write, and a name in
+# it could move the public firewall to another interface. Until the record carries AIDENHQ_PUBLIC_IF_MIGRATED=1, the owner's
+# .env value — `none`, the opt-out, included — replaces the record, because a record written before the migration is only the
+# route setup guessed; after the flag, the record alone decides. With none of these, it uses the default-route interface.
+recorded_if() { sed -n 's/^AIDENHQ_PUBLIC_IF=//p' "$unit_env" 2>/dev/null | tail -1 | tr -d '[:space:]' || true; }
+migrated_if() { sed -n 's/^AIDENHQ_PUBLIC_IF_MIGRATED=//p' "$unit_env" 2>/dev/null | tail -1 | tr -d '[:space:]' || true; }
+# The .env read as the instance user, bounded to an interface name: root never follows a symlink in that tree or runs it.
+env_if_as_user() {
+  runuser -u "$USER_NAME" -- sed -n 's/^[[:space:]]*AIDENHQ_PUBLIC_IF[[:space:]]*=[[:space:]]*["'"'"']\{0,1\}\([A-Za-z0-9_.@-]*\).*/\1/p' \
+    "$checkout/.env" 2>/dev/null | tail -1 || true
+}
+if [ "${AIDENHQ_AUTOMATIC:-0}" = 1 ]; then
+  # Automatic runs decide from root's record first. The unit's EnvironmentFile puts that record into the environment too, so
+  # reading the file here (and the environment as its fallback) is the same value, never a second source.
+  public_if="$(recorded_if)"
+  [ -n "$public_if" ] || public_if="${AIDENHQ_PUBLIC_IF:-}"
+  if [ "$(migrated_if)" != 1 ]; then
+    # Never migrated: the owner's .env value, if one is set, replaces a record that was only the route (or nothing).
+    from_env="$(env_if_as_user)"
+    [ -z "$from_env" ] || public_if="$from_env"
+  fi
+elif [ -n "${AIDENHQ_PUBLIC_IF:-}" ]; then public_if="$AIDENHQ_PUBLIC_IF"
+else public_if="$(env_setting AIDENHQ_PUBLIC_IF)"; fi
 [ -n "$public_if" ] || public_if="$(default_route_if)"
 if [ -z "$public_if" ]; then
   echo "WARNING: no default route, so no public firewall installed; set AIDENHQ_PUBLIC_IF and rerun setup" >&2
@@ -308,5 +358,56 @@ EOF
   systemctl restart fail2ban
   echo "sshd: keys only; fail2ban watching sshd"
 fi
+
+# The host-setup trigger (ops/units/aidenhq-host-setup.*): apply runs as the instance user and cannot reprovision root-owned
+# state, so on a good generation whose provisioning inputs changed it replaces a marker this path unit watches, and this
+# script runs again, as root, from root's copy of that generation. Installed here, after the last root-only step and the last
+# place the script can die: a run that failed above must not leave a unit claiming these inputs are provisioned.
+# The marker and the request hash are the instance user's to write (apply does); everything the root run reads is root's, in
+# /etc/default, so a trigger never feeds an argument to a root command. The checkout is the verified copy below, never the
+# user's: setup refuses to run code from a tree the instance user can write.
+marker="$(getent passwd "$USER_NAME" | cut -d: -f6)/.config/aidenhq-host-setup.hash"
+# The desired mode and whether the HTTPS front door is compiled now, not the firewall mode derived from them: a public host
+# whose Caddy is not compiled yet runs a temporary `local` firewall, and the caddy flag is what makes the apply that compiles
+# it re-run setup to open 443 and 8446. Apply computes the same hash (provisionHost, required to move with this one).
+hash="$(bash "$src/host-setup-hash.sh" "$USER_NAME" "$exposure" "$NO_TS" "$caddy")"
+# The unit runs a root-owned runner (installed just below) that exports the applied commit into root's copy and runs setup
+# from there, never the user's checkout; AIDENHQ_CHECKOUT names the user's checkout for the generated files only.
+install -m 0755 "$src/host-setup-run.sh" /usr/local/sbin/aidenhq-host-setup
+# The done line is what the service compares the user's marker against, so the apply that added the unit does not
+# reprovision for inputs this run just installed. The applied line is the commit this run provisioned: the runner trusts it
+# as a known-good apply record, so a rollback to a commit this host already provisioned converges after a reboot.
+# The commit the runner executed and verified (it passes AIDENHQ_HOST_SETUP_SHA), never a fresh read of the checkout: a later
+# apply can have moved it past what root ran, and recording that would whitelist a commit root never executed. A run by hand
+# from the installer has no runner to vouch for a sha, so the record is left empty (the runner then checks product main).
+applied="${AIDENHQ_HOST_SETUP_SHA:-}"
+[[ "$applied" =~ ^[0-9a-f]{40}$ ]] || applied=""
+printf 'AIDENHQ_USER=%s\nAIDENHQ_NO_TAILSCALE=%s\nAIDENHQ_EXPOSURE=%s\nAIDENHQ_CHECKOUT=%s\nAIDENHQ_HOST_SETUP_DONE=%s\nAIDENHQ_HOST_SETUP_APPLIED=%s\nAIDENHQ_PUBLIC_IF_MIGRATED=1\n' \
+  "$USER_NAME" "$NO_TS" "$exposure" "$checkout" "$hash" "$applied" >"$unit_env"
+# AIDENHQ_PUBLIC_IF is an explicit interface choice the owner made on a multi-interface host; an automatic run must keep it,
+# or it would move the firewall to the default-route interface. Only root's file carries it (setup's EnvironmentFile).
+# Root records the resolved interface too (not just an explicit name), so every automatic run keeps filtering the same
+# interface even if the default route later points elsewhere. `none` is the owner's explicit opt-out, kept as it is: record
+# it whatever its source, so an automatic run after this upgrade cannot drop the opt-out and firewall the LAN interface. The
+# MIGRATED flag written above says the owner's .env was read once: from then on the record alone decides.
+if [ -n "$public_if" ]; then
+  printf 'AIDENHQ_PUBLIC_IF=%s\n' "$public_if" >>"$unit_env"
+fi
+sed -e "s|@MARKER_FILE@|$marker|g" "$src/../units/aidenhq-host-setup.service" >/etc/systemd/system/aidenhq-host-setup.service
+sed -e "s|@MARKER_FILE@|$marker|g" "$src/../units/aidenhq-host-setup.path" >/etc/systemd/system/aidenhq-host-setup.path
+systemctl daemon-reload
+# The service as well as the path unit: enable starts the service once, so a request an earlier run left unfinished is
+# retried at boot (a path unit does not fire for a file that already exists when its watch starts).
+systemctl enable aidenhq-host-setup.path aidenhq-host-setup.service
+systemctl restart aidenhq-host-setup.path
+# A newer request written while this run was installing: the path watch is re-armed above, but a marker that already held the
+# newer hash at that moment is not a change it sees (a PathChanged= unit does not fire for a file that exists when its watch
+# starts). Restart the service for that request; systemd queues it after this oneshot exits, and its ExecCondition skips the
+# run when the marker already holds what this run finished. Read as the user, bounded, as in the runner.
+newer="$(runuser -u "$USER_NAME" -- head -c 65 "$marker" 2>/dev/null | tr -d '[:space:]' || true)"
+[ -z "$newer" ] || [ "$newer" = "$hash" ] || systemctl --no-block restart aidenhq-host-setup.service
+# This run provisioned exactly these inputs: AIDENHQ_HOST_SETUP_DONE above is what the service compares the user's marker
+# against, so the apply that added the unit does not reprovision for inputs this run just installed. A run that fails
+# earlier leaves an older DONE, and the next trigger (or boot) retries. The user's marker is never written here.
 
 echo "setup done"

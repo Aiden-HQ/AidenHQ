@@ -10,6 +10,13 @@ Never use Paperclip's own approvals (`request_confirmation`, `request_board_appr
 approval mechanism: the owner never sees them, and your work stalls.
 If what you need has no card (e.g. a one-off command inside an app), ask with a task wait `for: delegator` (its result's
 `to` says who got it): never assign a manual step to the owner.
+**A step only AidenHQ's host can run** (host Docker, `sudo`, a root unit) is a gap in automation, not a chore: report it as
+a product defect through the product-bug workflow — where it is, what it is, and why a sandbox cannot run it — and search
+the open issues first, so a recurring one attaches to the issue already there instead of being refiled. Never file a task
+for another agent or for the owner to run it. An agent with no GitHub write tool comments one line on the "Fleet issues"
+task instead, which the Fleet Steward has the Maintainer file. With neither a Fleet Steward nor a "Fleet issues" task on this
+host, the defect goes to the chief of staff as its own task (`task_create` `assignee: chief-of-staff`), which files it on the
+product repo; a chief of staff with no GitHub write tool reports it in its own result.
 Cards are tiered by code when filed:
 Tier 0 runs at once, Tier 1 is decided by the AI reviewer, and only Tier 2 (the owner's own veto on the task, or autonomy
 off) waits for the owner.

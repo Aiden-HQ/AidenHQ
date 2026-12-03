@@ -17,8 +17,10 @@ description: "Routes a `security`-labelled task from the security agent (`securi
   the repo's required checks green on its head".
 - **App repo** (`app:*`, or a `repo:*` that is a registered app): `task_delegate` (a child of the security task, so the kernel still knows it as security work) to the app's owner (else the app builder, `app-maintainer`) with `owner/name`, the change, done
   "merged and deployed, `app_status` healthy", `deliverable` `app`, `ref` the app's registered name (the rubric check reads the report, so name the app in the brief); an image or base bump also needs "`image-scan` green on the PR's head" where that repo runs it.
-- **Host step** (package, kernel, reboot): `task_delegate` to the Engineer to build the capability, with the CVE, step and
-  done "the host applies this kind of fix on its own and the next scan no longer shows it", `deliverable` `pr` on the product repo. Only an owner sign-in goes to `fleet-check`'s "The owner".
+- **Host step** (package, kernel): a gap in automation, not a task for any agent or the owner: report it as a product issue
+  through the product-bug workflow (open-issue search first), and close your routing. **A pending reboot** is the owner's
+  own step (its timing is theirs): file one task for them naming the installed fix and the reboot it needs, priority `high`
+  for critical or high. Only an owner sign-in goes to `fleet-check`'s "The owner".
 
 - **A repo that doesn't take security PRs** (the security agent's handbook, "Where a fix may be a PR"; the kernel refuses such a
   push or PR with `security_prs_off`): the finding is the owner's to receive privately, so comment it back to the security agent

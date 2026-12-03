@@ -123,22 +123,29 @@ the whole briefing, marker `security:zerowire:<guid>:<target>`, label `security`
      line and rubric name `Aiden-HQ/AidenHQ` (`Aiden-HQ/aidenhq-modules` is retired and returns 404). A package a RUN step
      installs isn't covered by the scan, so its fix is proven by your next scan of the deployed image; Engineers have no
      Docker, so ask for no local build or scan. An upstream image (Postgres, Paperclip...) is a version bump in the compose
-     or registry. `host` OS packages install by themselves, so the owner's only step is a reboot when one is pending
-     (`/var/run/reboot-required` exists, or the running kernel is older than the newest installed); a host fix still
-     uninstalled a day after its release means the automatic updates are stuck, and its step is the operator's
-     `sudo apt-get update && sudo apt-get upgrade`, except the held vendor packages (Docker Engine and containerd, Node.js,
-     Tailscale, runsc, fail2ban, gh): those are a version bump in the product's `ops/vm/pins.json` (gh and the browser:
-     `ops/vm/setup.sh`; with an exceptions entry when under 7 days old), then rerunning it on the host.
+     or registry. `host` OS packages install by themselves, so a pending reboot is the owner's step
+     (`/var/run/reboot-required` exists, or the running kernel is older than the newest installed): its timing is theirs, and
+     an installed fix stays inert until it. File that as their task (no `assignee`: a task with none belongs to the owner),
+     marker `security:reboot:<target>` — its own marker, never the `security:target:<target>` a fix task holds, or an open fix
+     task for the target would swallow it — not as a fix task for an agent; a
+     host fix still uninstalled a day after its release means the automatic updates are stuck, which is a separate gap in
+     automation and goes to a product issue (search the open issues first, one per target), never to the owner as a chore.
+     The held vendor packages (Docker Engine and containerd, Node.js, Tailscale, runsc, fail2ban, gh) are a version bump in
+     the product's `ops/vm/pins.json` (gh and the browser: `ops/vm/setup.sh`; with an exceptions entry when under 7 days
+     old); the host provisions itself on the next apply that changes those inputs.
    - **A fix under 7 days old:** the 7-day rule (no version published less than 7 days ago) yields to a security fix listed
      in that repo's `.github/supply-chain-exceptions.yaml`. The exact change starts with that entry, one line,
      `- { ecosystem: <npm|pypi|docker|github-action|github-release|apt>, package: <name>, version: <the fixed version>, advisory: <GHSA or CVE id>, reason: <what it fixes and why it can't wait> }`,
      in the same PR as the bump (CI reads the list from the head; the code review is the approval). Pinned versions are
      picked with `best-version.ts`, which returns a listed version, and the lowest fixing release for a known vulnerability.
-   - **Two shapes; the brief says which.** When the change is always available (a base-image move, a lockfile bump, a `host`
-     reboot), the brief names the one change with no fallback branch, and Fleet Ops routes it as a `pr` (`app` for an app
-     repo) with a rubric on that PR, or hands a `host` step to the owner. When the brief says "if no upstream release meets
-     the floors, record that and park — do not patch the image locally" (an upstream image re-tagged to a newer release,
-     with floors such as Go, `golang.org/x/net` and `golang.org/x/text` versions no published tag has yet), the honest
+   - **Two shapes; the brief says which.** A base-image move or a lockfile bump is always available, so the brief names the
+     one change with no fallback branch, and Fleet Ops routes it as a `pr` (`app` for an app repo) with a rubric on that PR. A
+     pending `host` reboot is the exception the paragraph above names: it is the owner's timing, filed as their task. Any other
+     step that only the host can run (`sudo`, host Docker, a root unit) is a gap in automation and goes to a product issue
+     (open-issue search first, one per target), never to the owner as a chore.
+     When the brief says "if no upstream release meets the floors, record that and park — do not patch the image locally"
+     (an upstream image re-tagged to a newer release, with floors such as Go, `golang.org/x/net` and `golang.org/x/text`
+     versions no published tag has yet), the honest
      answer may be no change: file it with `deliverable` `report` and no rubric, since a report is read, not graded. The
      brief says what the parked answer records: the floors and the `src_security` rows that set them, the upstream state
      checked with its sources and the date, and the signal that reopens the task (a release meeting the floors, a new
