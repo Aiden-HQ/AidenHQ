@@ -423,7 +423,10 @@ export class MeetingService {
 
     // A new revision of an already-matched file keeps its association.
     const carried = this.carryForward(s);
-    if (carried) return carried;
+    if (carried) {
+      if (existing?.chosen_event_id && existing.chosen_event_id !== carried.event_id) this.unlinkSourceFromEvent(s.id, existing.chosen_event_id);
+      return carried;
+    }
 
     if (input.calendar_status === "unavailable") {
       this.sources.setStatus(s.id, "pending", "calendar unavailable; retry later");
@@ -482,6 +485,7 @@ export class MeetingService {
           candidates: decision.candidates,
           explanation: `Same Google Drive document as meeting ${owner.calendar_event_id}; kept that meeting instead of event ${chosen.event.id}. ${decision.explanation}`,
         };
+        if (existing?.chosen_event_id && existing.chosen_event_id !== recorded.chosen?.event_id) this.unlinkSourceFromEvent(s.id, existing.chosen_event_id);
         this.saveDecision(s.id, recorded, stored);
         this.sources.setStatus(s.id, "matched", "same Drive document as an existing meeting");
         return;
@@ -977,31 +981,28 @@ export class MeetingService {
       // the same "pick 1" replayed against its own, differently ordered candidates.
       const settled = new Set(this.tasks.appliedComments(row.marker));
       const fresh = comments.filter((c) => !settled.has(c.id));
-      let understood = false;
-      for (const c of [...fresh].reverse()) {
-        try {
-          const cmd = parseMatchCommand(c.body);
-          if (!cmd) continue;
-          understood = true;
+      // Only the newest reply is considered: an older one it supersedes is settled with it, so a
+      // "pick 1" corrected to "pick 9" is never applied on a later scan.
+      const newest = fresh.at(-1);
+      if (!newest) continue;
+      const settleAll = () => {
+        for (const c of fresh) this.tasks.markApplied(row.marker, c.id);
+      };
+      try {
+        const cmd = parseMatchCommand(newest.body);
+        if (!cmd) {
+          // A reply that is not a choice gets an answer instead of silence (once per comment).
+          this.tasks.noteProblem(row.marker, newest.id, UNREAD_REPLY);
+        } else {
           if (cmd.kind === "unscheduled") await this.resolveUnscheduled(ctx.source_id, cmd.note);
           else await this.resolve(ctx.source_id, cmd.kind === "ignore" ? "ignore" : cmd.choice);
-          this.tasks.markApplied(row.marker, c.id);
           applied++;
-          break;
-        } catch (err) {
-          this.log.warn({ marker: row.marker, err: String(err) }, "review command could not be applied");
-          if (err instanceof UserFacingError) {
-            this.tasks.noteProblem(row.marker, c.id, err.message);
-            this.tasks.markApplied(row.marker, c.id);
-          }
-          break;
         }
-      }
-      // A reply that is not a choice gets an answer instead of silence (once per comment).
-      const newest = fresh.at(-1);
-      if (!understood && newest) {
-        this.tasks.noteProblem(row.marker, newest.id, UNREAD_REPLY);
-        this.tasks.markApplied(row.marker, newest.id);
+      } catch (err) {
+        this.log.warn({ marker: row.marker, err: String(err) }, "review command could not be applied");
+        if (err instanceof UserFacingError) this.tasks.noteProblem(row.marker, newest.id, err.message);
+      } finally {
+        settleAll();
       }
     }
     return applied;

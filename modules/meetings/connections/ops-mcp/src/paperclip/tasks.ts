@@ -42,6 +42,9 @@ function renderTaskBody(d: TaskDraft, marker: string): string {
 }
 
 /** Idempotent Paperclip task creation keyed by a marker: each task is recorded in SQLite before and after creation, so reprocessing never duplicates and failed creations are retried later. */
+/** Prefix of the per-comment "already applied or answered" records, one row per comment id. */
+const APPLIED_PREFIX = "external_task_applied:";
+
 export class TaskService {
   constructor(
     private readonly db: Db,
@@ -143,8 +146,8 @@ export class TaskService {
   /** The comments an open review task already holds that were applied or answered, so a later scan does not replay them against a revision that has since changed. */
   appliedComments(marker: string): string[] {
     const rows = this.db
-      .prepare("SELECT cursor FROM sync_cursors WHERE name = ?")
-      .all(`external_task_applied:${marker}`) as { cursor: string }[];
+      .prepare("SELECT cursor FROM sync_cursors WHERE name LIKE ?")
+      .all(`${APPLIED_PREFIX}${marker}:%`) as { cursor: string }[];
     return rows.map((r) => r.cursor);
   }
 
@@ -152,7 +155,7 @@ export class TaskService {
   markApplied(marker: string, commentId: string): void {
     this.db
       .prepare("INSERT OR IGNORE INTO sync_cursors (name, cursor, updated_at) VALUES (?, ?, ?)")
-      .run(`external_task_applied:${marker}`, commentId, nowIso());
+      .run(`${APPLIED_PREFIX}${marker}:${commentId}`, commentId, nowIso());
   }
 
   takeProblems(): { issue_id: string; issue_ref?: string; comment_id: string; comment: string }[] {

@@ -445,6 +445,47 @@ describe("a recurring series document's revision resolves to its own occurrence"
     expect(week1Source).toBeDefined();
   });
 
+  it("drops a stale user link when the revision is carried forward to another occurrence", async () => {
+    const env = weeklyEnv();
+    const week1Source = await firstWeekPublished(env);
+    await env.app.meetings.resolve(week1Source, "evt_week1");
+    const [week1, week2] = occurrences();
+
+    // Revision 2 belongs to week 2's occurrence, but a stale user decision already linked it to week 1.
+    const v2 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:05:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWeek two notes.`,
+    }) as { source_id: string };
+    env.app.db
+      .prepare(
+        `INSERT INTO match_decisions (source_id, status, score, chosen_event_id, components_json, explanation, candidates_json, decided_by, decided_at)
+         VALUES (?, 'matched', 40, 'evt_week1', '{}', 'Resolved by user', '[]', 'user', ?)`,
+      )
+      .run(v2.source_id, "2026-12-08T15:10:00.000Z");
+    env.app.db
+      .prepare("INSERT INTO meeting_sources (meeting_id, source_id, linked_at, link_method) SELECT id, ?, ?, 'manual' FROM meetings WHERE calendar_event_id = 'evt_week1'")
+      .run(v2.source_id, "2026-12-08T15:10:00.000Z");
+
+    const m2 = (await env.app.meetings.match({
+      source_id: v2.source_id,
+      calendar_status: "ok",
+      events: [week1!, week2!],
+      hints: { title_guesses: [], people: [] },
+      source_text: `${CONTENT}\nWeek two notes.`,
+    })) as { status: string; event_id?: string };
+    expect(m2).toMatchObject({ status: "matched", event_id: "evt_week2" });
+    const links = env.app.db
+      .prepare(
+        `SELECT m.calendar_event_id FROM meeting_sources ms JOIN meetings m ON m.id = ms.meeting_id
+         WHERE ms.source_id = ? ORDER BY m.calendar_event_id`,
+      )
+      .all(v2.source_id) as { calendar_event_id: string }[];
+    expect(links).toEqual([{ calendar_event_id: "evt_week2" }]);
+  });
+
   it("keeps an edited timestamped local transcript's association when the calendar is unavailable", async () => {
     const env = makeEnv();
     writeAt(join(env.transcripts, "2026-10-04_1401.md"), "[Them] Alice here.\n", "2026-10-04T14:32:00+02:00");
