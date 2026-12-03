@@ -227,7 +227,7 @@ jobs:
           # The eval's cache key (the reviewer-eval job): every file of the one list (REVIEWER_CODE) by object id, at the head
           # (the reviewer judged) and at the judging commit (the harness and cases the job takes from it), as evalgate.ts's reviewerAt.
           # NUL-separated and unquoted, so a path with an odd character can't drop out of either.
-          git -c core.quotePath=false diff --name-only -z "$base" "$HEAD_SHA" > "$RUNNER_TEMP/changed"
+          git -c core.quotePath=false diff --no-renames --name-only -z "$base" "$HEAD_SHA" > "$RUNNER_TEMP/changed"
           git -c core.quotePath=false ls-tree -r -z --full-tree "$HEAD_SHA" > "$RUNNER_TEMP/head.tree"
           git -c core.quotePath=false ls-tree -r -z --full-tree "${src:-$HEAD_SHA}" > "$RUNNER_TEMP/judge.tree"
           node --input-type=module -e '
