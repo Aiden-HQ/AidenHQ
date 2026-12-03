@@ -1024,6 +1024,12 @@ provisionHost() {
   local no_ts; no_ts="$(sed -n 's/^AIDENHQ_NO_TAILSCALE=//p' "${AIDENHQ_HOST_SETUP_MODE_FILE:-/etc/default/aidenhq-host-setup}" 2>/dev/null | tail -1 | tr -d '[:space:]' || true)"
   hash="$(bash ops/vm/host-setup-hash.sh "$user" "$exposure" "${no_ts:-0}" "$caddy" 2>/dev/null)" || hash=""
   [ -n "$hash" ] || { echo "NOTICE: the host setup hash could not be computed; the host was not reprovisioned"; return 0; }
+  # The runner runs a commit only if product main carries it (or setup already applied it): a product_fork's sha never
+  # reaches main, so tell the owner rather than have the unit retry and refuse at every boot. The reference is the pin's
+  # main lineage, so this looks only at whether this tree is on its own main.
+  if ! git merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
+    echo "NOTICE: this generation's product ($(git rev-parse --short HEAD 2>/dev/null || echo unknown)) is not on product main, so the root host-setup unit will not run it; a product fork keeps the host on its last merged provisioning"
+  fi
   [ ! -f "$file" ] || old="$(cat "$file" 2>/dev/null || true)"
   # What setup last finished; when the marker already holds it, this request is done. A failed run leaves the two different,
   # so the marker is rewritten (the same hash) and the path unit retries instead of waiting for a reboot.

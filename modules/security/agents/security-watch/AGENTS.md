@@ -125,7 +125,9 @@ the whole briefing, marker `security:zerowire:<guid>:<target>`, label `security`
      Docker, so ask for no local build or scan. An upstream image (Postgres, Paperclip...) is a version bump in the compose
      or registry. `host` OS packages install by themselves, so a pending reboot is the owner's step
      (`/var/run/reboot-required` exists, or the running kernel is older than the newest installed): its timing is theirs, and
-     an installed fix stays inert until it. File that as their task (no `assignee`: a task with none belongs to the owner), not as a fix task for an agent; a
+     an installed fix stays inert until it. File that as their task (no `assignee`: a task with none belongs to the owner),
+     marker `security:reboot:<target>` — its own marker, never the `security:target:<target>` a fix task holds, or an open fix
+     task for the target would swallow it — not as a fix task for an agent; a
      host fix still uninstalled a day after its release means the automatic updates are stuck, which is a separate gap in
      automation and goes to a product issue (search the open issues first, one per target), never to the owner as a chore.
      The held vendor packages (Docker Engine and containerd, Node.js, Tailscale, runsc, fail2ban, gh) are a version bump in
@@ -136,11 +138,11 @@ the whole briefing, marker `security:zerowire:<guid>:<target>`, label `security`
      `- { ecosystem: <npm|pypi|docker|github-action|github-release|apt>, package: <name>, version: <the fixed version>, advisory: <GHSA or CVE id>, reason: <what it fixes and why it can't wait> }`,
      in the same PR as the bump (CI reads the list from the head; the code review is the approval). Pinned versions are
      picked with `best-version.ts`, which returns a listed version, and the lowest fixing release for a known vulnerability.
-   - **Two shapes; the brief says which.** When the change is always available (a base-image move, a lockfile bump, a `host`
-     reboot), the brief names the one change with no fallback branch, and Fleet Ops routes it as a `pr` (`app` for an app
-     repo) with a rubric on that PR. A pending `host` reboot is the exception the paragraph above names: it is the owner's
-     timing, filed as their task. Any other step that only the host can run (`sudo`, host Docker, a root unit) is a gap in
-     automation and goes to a product issue (open-issue search first, one per target), never to the owner as a chore.
+   - **Two shapes; the brief says which.** A base-image move or a lockfile bump is always available, so the brief names the
+     one change with no fallback branch, and Fleet Ops routes it as a `pr` (`app` for an app repo) with a rubric on that PR. A
+     pending `host` reboot is the exception the paragraph above names: it is the owner's timing, filed as their task. Any other
+     step that only the host can run (`sudo`, host Docker, a root unit) is a gap in automation and goes to a product issue
+     (open-issue search first, one per target), never to the owner as a chore.
      When the brief says "if no upstream release meets the floors, record that and park — do not patch the image locally"
      (an upstream image re-tagged to a newer release, with floors such as Go, `golang.org/x/net` and `golang.org/x/text`
      versions no published tag has yet), the honest

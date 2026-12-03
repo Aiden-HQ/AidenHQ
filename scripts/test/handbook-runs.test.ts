@@ -36,6 +36,10 @@ test("the host-only-step rule lives once in the shared approvals section, and th
   assert.match(approvals, /search\s+the open issues first/, "a recurring gap attaches to the issue already there");
   assert.match(approvals, /Never file a task\s+for another agent or for the/);
   assert.match(approvals, /Fleet issues/, "the route for an agent with no GitHub write tool");
+  // With no Fleet Steward and no "Fleet issues" task (an install without that optional module), the same shared rule names a
+  // reachable route: the chief of staff files it, or a chief of staff with no GitHub write tool reports it in its result.
+  assert.match(approvals, /With neither a Fleet Steward nor a "Fleet issues" task[^.]*chief of staff[^.]*files it on the\s+product repo/);
+  assert.match(approvals, /a chief of staff with no GitHub write tool reports it in its own result/);
   // One source: the full rule is stated in the shared section; asking.md points to it, and security-watch names the same
   // product-issue route where it used to hand the step to the owner (never a second copy of the instructions).
   assert.match(asking, /the product defect the approvals section describes/, "asking.md links to the approvals section");
@@ -43,10 +47,14 @@ test("the host-only-step rule lives once in the shared approvals section, and th
   // A pending reboot is still the owner's own step (its timing is theirs); only the automation gap goes to an issue.
   assert.match(watch, /so a pending reboot is the owner's step/);
   assert.match(watch, /goes to a product issue/);
+  // The reboot task has its own marker: a fix task for the same target holds `security:target:<target>`, and task_create's
+  // dedupe would answer with that task, leaving the owner's reboot never filed.
+  assert.match(watch, /marker `security:reboot:<target>`/);
+  assert.match(watch, /never the `security:target:<target>` a fix task holds/);
   // The host-step route and the reboot exception are told apart in the same paragraph: a pending reboot stays the owner's
   // timing (their task), and only the automation gap becomes an issue, so the two never read as one instruction.
-  assert.match(watch, /A pending `host` reboot is the exception[^.]*\./);
-  assert.match(watch, /Any other step that only the host can run[^.]*\n?\./);
+  assert.match(watch, /A\s+pending `host` reboot is the exception[^.]*\./);
+  assert.match(watch, /Any other\s+step that only the host can run[^.]*\./);
   for (const [name, text] of [["asking.md", asking], ["security-watch", watch]] as const) {
     assert.doesNotMatch(text, /Never file a task for another agent/, name);
   }
