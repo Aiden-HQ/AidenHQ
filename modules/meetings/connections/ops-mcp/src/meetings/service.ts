@@ -841,36 +841,13 @@ export class MeetingService {
       event,
     };
     const marker = this.matchReviewMarker(s);
-    // A repeat resolution after publishing must not reset the published meeting's title and dates. The event id
-    // changes when publishing renames the transcript, so the earlier off-calendar decision is what identifies it;
-    // the id in the new decision follows the existing meeting rather than creating a second one.
-    const prior = this.latestDecisionOfFile(s);
-    const priorEventId = prior?.status === "matched" && prior.chosen_event_id?.startsWith(UNSCHEDULED_PREFIX) ? prior.chosen_event_id : undefined;
-    const priorMeeting = priorEventId ? this.meetingByEvent(priorEventId) : undefined;
-    // The same file resolved off-calendar before keeps that meeting even when this revision was never matched: a
-    // re-edited transcript must not publish a second meeting for the same recording.
-    const repeated = !!(priorEventId && priorMeeting);
-    if (priorEventId) event.id = repeated && priorMeeting ? priorEventId : event.id;
-    chosen.event_id = event.id;
-    if (repeated && priorMeeting) {
-      tx(this.db, () => {
-        if (note) this.sources.setMetadata(s.id, { ...md, user_note: note });
-        if (this.decision(s.id)?.chosen_event_id !== priorEventId) {
-          this.db
-            .prepare(
-              `INSERT OR REPLACE INTO match_decisions (source_id, status, score, chosen_event_id, components_json, explanation, candidates_json, decided_by, review_issue_id, decided_at)
-               VALUES (?, 'matched', 0, ?, '{}', 'Not on the calendar (user)', ?, 'user', ?, ?)`,
-            )
-            .run(s.id, priorEventId!, prior?.candidates_json ?? "[]", prior?.review_issue_id ?? null, nowIso());
-        }
-        this.db
-          .prepare("INSERT OR IGNORE INTO meeting_sources (meeting_id, source_id, linked_at, link_method) VALUES (?, ?, ?, 'manual')")
-          .run(priorMeeting.id, s.id, nowIso());
-        this.sources.setStatus(s.id, "matched", "not on the calendar (user)");
-      });
-      return { source_id: s.id, status: "matched", event_id: priorEventId, unscheduled: true, next_step: "read the source and call meeting_publish" };
-    }
+    // Publishing renames a recorder-named transcript, so the computed event id changes. A repeat resolution (also of a
+    // re-edited, never-matched revision) follows the earlier off-calendar decision to its meeting: only the source
+    // link is added, so the published title and dates stay and no second meeting appears.
     const decision = this.latestDecisionOfFile(s);
+    const priorEventId = decision?.status === "matched" && decision.chosen_event_id?.startsWith(UNSCHEDULED_PREFIX) ? decision.chosen_event_id : undefined;
+    const priorMeeting = priorEventId ? this.meetingByEvent(priorEventId) : undefined;
+    if (priorMeeting) event.id = chosen.event_id = priorEventId!;
     // A correction replaces an earlier calendar match. Its published meeting is reconciled after the transaction:
     // it loses this source, so it drops from the warehouse (its old note is marked as no longer updated) and any
     // Meeting Log entry written for it is removed -- one transcript, not two published meetings.
@@ -889,7 +866,8 @@ export class MeetingService {
           .prepare("DELETE FROM meeting_sources WHERE meeting_id = ? AND source_id IN (SELECT id FROM sources WHERE source_type = ? AND external_id = ?)")
           .run(correcting.id, s.source_type, s.external_id);
       }
-      this.linkMeeting(s.id, chosen, 0, "manual", "none");
+      if (priorMeeting) this.linkSource(priorMeeting.id, s.id, "manual");
+      else this.linkMeeting(s.id, chosen, 0, "manual", "none");
       this.sources.setMetadata(s.id, { ...md, user_note: note });
       this.sources.setStatus(s.id, "matched", "not on the calendar (user)");
     });
@@ -1959,10 +1937,11 @@ export class MeetingService {
            match_status = 'matched', html_link = COALESCE(excluded.html_link, meetings.html_link), updated_at = excluded.updated_at`,
       )
       .run(newId("mtg"), provider, e.id, e.series_id ?? null, e.title || "Untitled meeting", c.start, c.end, e.timezone ?? null, JSON.stringify(attendees), score, e.html_link ?? null, ts, ts);
-    const meeting = this.meetingByEvent(e.id)!;
-    this.db
-      .prepare("INSERT OR IGNORE INTO meeting_sources (meeting_id, source_id, linked_at, link_method) VALUES (?, ?, ?, ?)")
-      .run(meeting.id, sourceId, ts, method);
+    this.linkSource(this.meetingByEvent(e.id)!.id, sourceId, method);
+  }
+
+  private linkSource(meetingId: string, sourceId: string, method: "auto" | "manual"): void {
+    this.db.prepare("INSERT OR IGNORE INTO meeting_sources (meeting_id, source_id, linked_at, link_method) VALUES (?, ?, ?, ?)").run(meetingId, sourceId, nowIso(), method);
   }
 
   private meetingInfo(m: MeetingRow): MeetingInfo {
