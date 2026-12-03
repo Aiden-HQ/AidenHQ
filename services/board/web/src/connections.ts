@@ -122,6 +122,9 @@ const day = (iso: string) => new Date(iso).toLocaleString(undefined, { weekday: 
  */
 export function connectionStatus(row: ConnectionRow, canConnect: { signIn: boolean }): Verdict {
   const connect = (label: string, href: string, can = true): Pick<Verdict, "action"> => (can ? { action: { label, href } } : {});
+  // A connected sign-in the owner can run again: Reconnect, or Change access where its service offers scopes (the picker first).
+  // This is the entry point alone: `connect` stays unset, so the banner (connectRows) never asks for a working sign-in.
+  const again = (s: SignIn): Pick<Verdict, "action"> => connect(s.offer ? "Change access" : "Reconnect", `/${s.id ?? row.name}/connect`, canConnect.signIn);
 
   // Google: each account's own sign-in comes first; the service's health after.
   if (row.google) {
@@ -150,10 +153,15 @@ export function connectionStatus(row: ConnectionRow, canConnect: { signIn: boole
 
   const p = row.probe;
   if (!p) {
-    if (row.kind === "service") return s?.state === "ok" || s?.state === "none" ? { status: "connected", reason: s.state === "ok" ? "Signed in." : "Needs no sign-in." } : { status: "unknown", reason: s ? "Its sign-in hasn't been checked yet." : "The board can't ask this service." };
+    if (row.kind === "service")
+      return s?.state === "ok"
+        ? { status: "connected", reason: "Signed in.", ...again(s) }
+        : s?.state === "none"
+          ? { status: "connected", reason: "Needs no sign-in." }
+          : { status: "unknown", reason: s ? "Its sign-in hasn't been checked yet." : "The board can't ask this service." };
     return row.transport === "built in" ? { status: "builtin", reason: BUILT_IN[row.name] ?? "Part of every agent run." } : { status: "unknown", reason: "Not checked yet." };
   }
-  if (p.ok) return { status: "connected", reason: p.detail ? `Answering; it notes: ${p.detail}` : "Answering its health check." };
+  if (p.ok) return { status: "connected", reason: p.detail ? `Answering; it notes: ${p.detail}` : "Answering its health check.", ...(s?.state === "ok" ? again(s) : {}) };
   const detail = p.detail ?? (p.status ? `health check answered HTTP ${p.status}` : "health check failed");
   if (/not set|not configured|no token|missing/i.test(detail) && !/sign/i.test(detail)) return { status: "not_configured", reason: detail };
   if (p.state === "missing" || p.state === "expired" || /sign.?in|unauthori[sz]ed|expired|401/i.test(detail)) return { status: "signed_out", reason: detail };
