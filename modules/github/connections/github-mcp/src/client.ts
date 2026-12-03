@@ -382,7 +382,8 @@ export function createAccess(o: {
     try { return await go(); } catch (e) {
       // A gone installation is a definite refusal (app_refused); any other App failure may pass (app_broken).
       if (e instanceof AppGone) throw Object.assign(new GitHubNeed({ cause: "app_refused", target: "installation", message: e.message }), { status: 404 });
-      if (e instanceof AppError) fail({ cause: "app_broken", detail: e.message });
+      // The App's own error keeps GitHub's status when it carried one (a 5xx, a 429): the kernel retries those, never a refusal.
+      if (e instanceof AppError) { const n = new GitHubNeed({ cause: "app_broken", detail: e.message }); throw e.status !== undefined ? Object.assign(n, { status: e.status }) : n; }
       throw e;
     }
   };

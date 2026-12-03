@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createService, workflowNeedError, workflowRefusal } from "../service/src/service.ts";
+import { createService, transientGit, workflowNeedError, workflowRefusal } from "../service/src/service.ts";
 import { withActors } from "./actors.ts";
 import { serveOps } from "../service/src/ops.ts";
 import { render, validate } from "../../../kernel/src/writes.ts";
@@ -964,18 +964,21 @@ test("ops answer the kernel only; the token op is gone", async (t) => {
   assert.equal((await call("/ops/token", { module: "apps-platform", repo: "acme-agents/widget", perms: { contents: "read" } })).status, 404);
 });
 
-// GitHub's status survives planning (SDK 0.5.23 forwards a plan's 429 or 5xx): a PR or branch that is gone (404, 410) is a coded
-// refusal the filer holds on, a rate limit or an outage is transient, never a refusal.
-test("a plan's GitHub read keeps its status: 404 is a coded refusal, 429 and 503 are transient", async (t) => {
+// GitHub's status survives planning (SDK 0.5.23 forwards a plan's 429 or 5xx): a 410 (confirmed removed) is a coded refusal
+// the filer holds on; a 404 is only a plain refusal, since GitHub answers it for a private resource a credential lost access to
+// as well as for a deleted one; a rate limit, an outage, or a transport failure with no answer is transient, never a refusal.
+test("a plan's GitHub read keeps its status: 410 is coded, 404 is a plain refusal, 429, 503 and no answer are transient", async (t) => {
   const sha = "a".repeat(40);
   const planWhen = async (answer) => {
     const { call } = await setup(t, { routes: (m, p) => (m === "GET" && p === "/repos/acme-agents/widget/pulls/1" ? (typeof answer === "function" ? answer() : answer) : undefined) });
     return call("/aidenhq/v1/executor/plan", { kind: "github.merge", args: { prs: [{ repo: "acme-agents/widget", number: 1, head: sha }] }, requester: { kind: "job", roles: [] }, task: "t1" });
   };
-  const gone = await planWhen({ status: 404, body: { message: "Not Found" } });
+  const gone = await planWhen({ status: 410, body: { message: "Gone" } });
   assert.equal(gone.status, 422, JSON.stringify(gone.json));
   assert.equal(gone.json.code, "github-gone");
-  assert.equal((await planWhen({ status: 410, body: { message: "Gone" } })).json.code, "github-gone");
+  const missing = await planWhen({ status: 404, body: { message: "Not Found" } });
+  assert.equal(missing.status, 422, "an ambiguous 404 is still a refusal this pass, never a retry");
+  assert.equal(missing.json.code, undefined, "but not coded permanent: a lost credential's 404 is refused, and the next read decides");
   for (const status of [429, 503]) {
     const r = await planWhen({ status, body: { message: "later" } });
     assert.equal(r.status, status, JSON.stringify(r.json));
@@ -983,5 +986,28 @@ test("a plan's GitHub read keeps its status: 404 is a coded refusal, 429 and 503
   }
   const limited = await planWhen(() => { throw Object.assign(new Error("GitHub's rate limit is used up"), { need: { cause: "rate_limited", until: "2026-12-04T00:00:00Z" } }); });
   assert.equal(limited.status, 429, "the client's typed rate limit is transient too");
+  // A transport failure (a reset, a dropped socket, a fetch timeout) carries no HTTP status: the kernel must retry it, never hold it.
+  const reset = await planWhen(() => { throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" }); });
+  assert.equal(reset.status, 503, JSON.stringify(reset.json));
+  assert.equal(reset.json.code, undefined);
+  const hangup = await planWhen(() => { throw Object.assign(new Error("socket hang up"), { name: "AbortError" }); });
+  assert.equal(hangup.status, 503, JSON.stringify(hangup.json));
+  const bug = await planWhen(() => { throw new Error("a bug in this module"); });
+  assert.equal(bug.status, 422, "a bare failure that isn't transport-shaped stays a refusal, never a retry");
   assert.equal((await planWhen({ status: 403, body: { message: "Resource not accessible" } })).status, 422, "another 4xx is a plain refusal, not a retry");
+});
+
+// A git fetch that GitHub refused with its own 5xx, or a dropped connection, is transient (the next read may work); a missing ref
+// or an authentication refusal is not, so a plan is never retried on it.
+test("transientGit: GitHub's 5xx and a dropped connection are transient; a missing ref and a sign-in refusal are not", () => {
+  assert.equal(transientGit(Object.assign(new Error("fatal: unable to access 'https://github.com/acme/widget.git/': The requested URL returned error: 502"), {})), true);
+  assert.equal(transientGit(new Error("fatal: unable to access '…': The requested URL returned error: 503")), true);
+  assert.equal(transientGit(new Error("remote: Internal Server Error")), true);
+  assert.equal(transientGit(Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" })), true);
+  // What git's own HTTPS child prints for a reset (libcurl), and for a TLS connect that failed.
+  assert.equal(transientGit(new Error("fatal: unable to access '…': Recv failure: Connection reset by peer")), true);
+  assert.equal(transientGit(new Error("fatal: unable to access '…': Failed to connect to github.com port 443: Connection reset by peer")), true);
+  assert.equal(transientGit(new Error("fatal: couldn't find remote ref refs/heads/gone")), false);
+  assert.equal(transientGit(new Error("fatal: could not read Username for 'https://github.com': terminal prompts disabled")), false);
+  assert.equal(transientGit(Object.assign(new Error("fatal: unable to access '…': The requested URL returned error: 403"), {})), false);
 });
