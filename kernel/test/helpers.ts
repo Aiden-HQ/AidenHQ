@@ -189,7 +189,7 @@ export async function kernel(t, { agents = {}, grants = {}, settings = {}, conne
   return { memory, connectionState, taskStates, wakes, token, dir, url: bp.url, call, control, agentPosts, log, asserter, asCaller, jwks: asserter.jwks, records, writes, notices, v1, boardCalls, reviewed, channels, grantsFile: join(dir, "grants.json") };
 }
 
-/** A module's MCP server: answers tools/list with `tools` and tools/call with `answer(msg, req)`; records what it saw. */
+/** A module's MCP server: answers tools/list with `tools` and tools/call with `answer(msg, req)`; records what it saw. A tool is a name, or `{ name, inputSchema }` for a schema the test needs (a tuple, say); a name alone is `{ type: "object" }`. */
 export async function moduleServer(t, { key, tools = [], answer, sse = false } = {}) {
   const seen = [];
   const m = await serve(async (req, res) => {
@@ -197,7 +197,7 @@ export async function moduleServer(t, { key, tools = [], answer, sse = false } =
     const msg = raw ? JSON.parse(raw) : {};
     seen.push({ auth: req.headers.authorization, caller: req.headers["x-aidenhq-caller"], agentKey: req.headers["x-agent-key"], method: msg.method, name: msg.params?.name, raw, headers: req.headers });
     if (req.headers.authorization !== `Bearer ${key}`) return res.writeHead(401).end();
-    const result = msg.method === "tools/list" ? { tools: tools.map((name) => ({ name, inputSchema: { type: "object" } })) } : msg.method === "tools/call" ? await (answer?.(msg, req) ?? { content: [{ type: "text", text: "done" }] }) : {};
+    const result = msg.method === "tools/list" ? { tools: tools.map((x) => (typeof x === "string" ? { name: x, inputSchema: { type: "object" } } : { name: x.name, inputSchema: x.inputSchema ?? { type: "object" } })) } : msg.method === "tools/call" ? await (answer?.(msg, req) ?? { content: [{ type: "text", text: "done" }] }) : {};
     const out = JSON.stringify({ jsonrpc: "2.0", id: msg.id, result });
     if (sse) { res.writeHead(200, { "content-type": "text/event-stream" }); return res.end(`event: message\ndata: ${out}\n\n`); }
     res.writeHead(200, { "content-type": "application/json" }).end(out);
