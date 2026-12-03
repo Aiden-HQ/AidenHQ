@@ -320,7 +320,7 @@ function editableEnglish(lines: string[], fmt: ClockFormat): string | null {
   const day = (f: string[]) => `${dd(f[2]!, 2)} ${dd(f[3]!, 3)} ${f[4] === "*" ? "*" : expandCronDay(f[4]!)?.join(",")}`;
   if (fields.some((f) => day(f) !== day(fields[0]!))) return null;
   const times = [...new Set(lines.flatMap((l) => timesOf([l]) ?? []))].sort((a, b) => a - b);
-  const [, , dom, mon, dow] = fields[0]!;
+  const [, , dom = "*", mon = "*", dow = "*"] = fields[0]!;
   const days = dow === "*" ? [0, 1, 2, 3, 4, 5, 6] : (expandCronDay(dow!) ?? []);
   // The first Monday ("1-7" on a Monday) is "the first Monday of every month", never "the 1st": its day range is a weekday rule.
   const week = /^(\d+)-(\d+)$/.exec(dom);
