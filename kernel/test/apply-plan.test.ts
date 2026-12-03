@@ -262,7 +262,9 @@ test("a release move is the reviewer's only as the updater's verified move under
   assert.match(notOurs.card.details, /\(owner\)/);
   assert.doesNotMatch(notOurs.card.details, /Official update/);
   const other = await kernel({ texts, verifyRelease: verified, modules: withAuthority }).writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });
-  assert.match(other.card.details, /Official update \(computed by code\)[\s\S]*Module changes[^\n]*\nacme: adds write kind post \(review\)/);
+  // Anyone else's release move isn't verified, so it runs images nobody checked: not an official update.
+  assert.match(other.card.details, /Module changes[^\n]*\nacme: adds write kind post \(owner\)/);
+  assert.doesNotMatch(other.card.details, /Official update/);
   assert.doesNotMatch(other.card.details, /Release update/);
   assert.equal(await releaseOf(kernel({ texts, verifyRelease: verified }), "module"), undefined);
   assert.equal(await releaseOf(kernel({ texts, verifyRelease: async () => null, autonomy: "tier0" }), "updater"), undefined);

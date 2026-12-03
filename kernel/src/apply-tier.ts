@@ -41,7 +41,9 @@ export function applyParts(s: any): { refusals: string[]; authority: string[]; o
     // agents/<key>/AGENTS.md is a module agent's handbook fork only: a new one comes with its fork in instance.yaml.
     else if ((m = /^agents\/([a-z0-9][a-z0-9-]*)\/AGENTS\.md$/.exec(f)) && s.base?.[f] === undefined && s.head?.[f] !== undefined && !forked(s, m[1])) refusals.push(`${f} is a module agent's handbook fork, without overrides.agents.${m[1]}.handbook_fork in instance.yaml`);
   }
-  const along = Boolean(s.pin?.forward) && parse(s.head?.["instance.yaml"])?.product_fork == null;
+  // A release move runs the release's prebuilt images, so it is official only as the updater's verified move.
+  const [bi, hi] = [parse(s.base?.["instance.yaml"]), parse(s.head?.["instance.yaml"])];
+  const along = Boolean(s.pin?.forward) && hi?.product_fork == null && (eq(bi?.release, hi?.release) || s.releaseVerified === true);
   const a = authorityArgs(s, along, s.local);
   return { refusals, authority: a.authority ?? [], ownerOnly: a.ownerOnly === true, official: a.official === true };
 }
@@ -185,7 +187,7 @@ export function reviewerFacts(a: { authority?: string[]; release?: string }, off
  * The authority lines an apply's args carry (so its card lists them, the reviewer reads every one and its digest covers them),
  * owner changes first, each whole: never cut (a change too large to review is refused by the details cap instead). Each
  * module's `code changes` line folds into one. `along`: the product pin moves forward along the product's main with no kernel
- * fork. `official`: that move, with every change an official module's: an official update, the product's own reviewed code
+ * fork (and a release move is the updater's verified one). `official`: that move, with every change an official module's: an official update, the product's own reviewed code
  * (owner, 2026-12-03: official releases are trusted), so no line is the owner's. `ownerOnly`: a line brings new authority from
  * foreign code (a marketplace's module, a fork), which the owner decides after the reviewer. `local`: the local modules the
  * commit itself changes, read from both instance trees (settings-change.ts applySides).
