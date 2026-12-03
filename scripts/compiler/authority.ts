@@ -1,6 +1,7 @@
 // The authority diff (spec §5.7): what a module change hands out that it did not before, read from its manifest and code diff, never its description. Every change goes to the AI reviewer (blocks only malice); new authority is marked `owner`, and from foreign code (marketplace, fork) `ownerOnly`: the owner decides it after the reviewer (kernel/src/apply-tier.ts).
 // Lines are built from code-chosen words and ids cleaned to [\w.:@/-], never manifest prose: they show on the owner's card and in the apply log.
 import { ownSecrets } from "./services.ts";
+import { resolveResource } from "../../kernel/sdk/src/selector.ts";
 import { forksOf, marketplacesOf, OFFICIAL, OFFICIAL_URL, pinsOf } from "./sources.ts";
 import { heir } from "../../kernel/src/successor.ts";
 
@@ -272,10 +273,17 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
   const [bu, hu] = [map(b.uses), map(head.uses)];
   for (const c of keys(hu)) if (widerGrant(getOwn(bu, c), hu[c])) owner(`its run uses ${id(c)}: ${Array.isArray(hu[c]) ? list(hu[c]).map(id).join(", ") : id(hu[c])}`);
   // A recipe's event read (a routine's `event:`): outside text its run reads from the log: a changed selector on an installed recipe is the owner's, a first install shows it as a plain line (its read tools are `uses`, owner's above).
-  if (head.kind === "recipe") for (const [k, r] of Object.entries(map(head.routines))) {
+  // Compared as compiled (`selectorOf`), so a setting whose default widens `resource` is a change even when `event:` is untouched.
+  const resolved = (r: unknown, def: Dict): Dict | undefined => {
     const ev = map(r).event;
-    if (isMap(ev) && ev.connection != null && !eq(ev, map(getOwn(map(b.routines), k)).event)) {
-      const where = ev.resource == null || ev.resource === "*" ? "" : typeof ev.resource === "string" || Array.isArray(ev.resource) ? ` of ${list(ev.resource).map(id).join(", ")}` : " of the resources its settings name";
+    if (!isMap(ev) || ev.connection == null) return undefined;
+    const own: Dict = Object.fromEntries(Object.entries(map(def.settings)).flatMap(([k, d]) => (isMap(d) && "default" in d ? [[k, d.default]] : [])));
+    return { ...ev, resource: resolveResource(ev.resource, own) };
+  };
+  if (head.kind === "recipe") for (const [k, r] of Object.entries(map(head.routines))) {
+    const ev = resolved(r, head);
+    if (ev && !eq(ev, resolved(getOwn(map(b.routines), k), b))) {
+      const where = !list(ev.resource).length && isMap(ev.resource) ? " of the resources its settings name" : ev.resource == null || ev.resource === "*" ? "" : ` of ${list(ev.resource).map(id).join(", ")}`;
       (base ? owner : review)(`its run reads new ${id(ev.connection)} ${list(ev.kind).map(id).join(" or ") || "event"} events${where}${ev.history === true ? ", a first install starting from the oldest the log kept," : ""} since its last run${Object.keys(ev).some((x) => !["connection", "resource", "kind", "history"].includes(x)) ? ", filtered" : ""}`);
     }
   }

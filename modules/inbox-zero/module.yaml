@@ -20,14 +20,16 @@ routines:
     title: Inbox zero
     agent: assistant
     # The mail that arrived since the last run, from the event log (read on the schedule, acknowledged once the run's message is sent).
-    event: { connection: google_workspace, resource: "*", kind: message }
+    # `history`: an install upgrading from the old Gmail search starts at the oldest retained event (72 h), a bounded catch-up,
+    # instead of the log tail, so mail that arrived after its last run is not missed.
+    event: { connection: google_workspace, resource: "*", kind: message, history: true }
     schedules:
       - schedule: "every weekday at 9:00 and 16:00"
     description: |
       Today is {{date}}, now {{timestamp}}. Triage the owner's unread mail into suggestions. You read only: nothing is replied to, drafted, sent, archived, labelled or deleted.
       Senders and domains that are always an archive suggestion: ${settings.inbox_zero_skip_senders}.
 
-      Read: the mail that arrived since the last run, with `routine_events`, page by page in order (the next page: `after` set to the previous page's `next`). A page counts as finished only once the message covering it has been sent: then `ack` the last page's `next`, also on a quiet run with nothing to send. Skip the owner's own mail (`from_owner`), automated mail (`data.automated`) and Promotions and Social (`data.category`). Check every other thread on the page with `gmail_read_thread` (its thread, and `account` set to the event's `resource`): it counts only while it is still unread in the inbox (its labels) and the owner has not answered it.
+      Read: the mail that arrived since the last run, with `routine_events`, page by page in order (the next page: `after` set to the previous page's `next`). A page counts as finished only once the message covering it has been sent: then `ack` the last page's `next`, also on a quiet run with nothing to send. Skip the owner's own mail (`from_owner`) and Promotions and Social (`data.category`). Automated mail (`data.automated`) is not a person asking: it is never Reply, but it is still triaged — an invoice, a support request or a delivery belongs to Delegate, a receipt or notification to Archive — and a sender on the skip list above always counts toward Archive. Check each mail you triage with `gmail_read_thread` (its thread, and `account` set to the event's `resource`): it counts only while it is still unread in the inbox (its labels) and the owner has not answered it.
 
       Sort each thread into exactly one bucket:
       - Reply: a person asks the owner a question, or waits on a decision. Note the ask and any date in it.

@@ -10,7 +10,7 @@ import { AUTH_PORT, checkPorts, edgeConfig, GATE_PORT, TEST_LISTENER_PORT } from
 import { urlSettingProblem } from "../kernel/sdk/src/url-setting.ts";
 import { numberProblem } from "../kernel/sdk/src/number-setting.ts";
 import { isRefusal, MIN_GAP_MINUTES, maxGapMinutes, minGapOf, parseSchedule, refusalText } from "../kernel/sdk/src/schedule.ts";
-import { SELECTOR_KEYS, type Selector } from "../kernel/sdk/src/selector.ts";
+import { resolveResource, SELECTOR_KEYS, type Selector } from "../kernel/sdk/src/selector.ts";
 import { teammateNameProblem } from "../kernel/sdk/src/teammate-name.ts";
 import { faceKitProblem, type FaceKit } from "../kernel/sdk/src/face-kit.ts";
 import { MAX_CHECK_MIN, ROUTABLE_CONNECTION } from "../services/computer/lib.ts";
@@ -64,21 +64,13 @@ const SELECTOR_LISTS = ["kind", "author", "label", "contains"] as const;
 function selectorOf(at: string, s: Obj, settings: Obj, ev?: Obj): Omit<Selector, "connection"> {
   if (!s || typeof s !== "object" || Array.isArray(s)) fail(`${at} is a selector (${SELECTOR_KEYS.join(", ")})`);
   for (const k of Object.keys(s)) if (!(SELECTOR_KEYS as readonly string[]).includes(k)) fail(`${at}: ${k} isn't a selector key (${SELECTOR_KEYS.join(", ")})`);
-  let resource: string[] | "*" = [];
   const r = s.resource;
-  if (r === "*") resource = "*";
-  else if (typeof r === "string" && r) resource = [r];
-  else if (Array.isArray(r) && r.every((x) => typeof x === "string" && x)) resource = r;
-  else if (r && typeof r === "object" && !Array.isArray(r) && typeof r.setting === "string") {
-    let vals: unknown[] = [settings[r.setting]];
-    for (const seg of String(r.path ?? "").split(".").filter(Boolean)) {
-      const [, field, many] = /^([^[\]]*)(\[\])?$/.exec(seg) ?? fail(`${at}.resource.path: ${seg} is a field or field[]`);
-      vals = vals.map((v) => (field && v && typeof v === "object" ? (v as Obj)[field] : v));
-      if (many) vals = vals.flatMap((v) => (Array.isArray(v) ? v : v == null ? [] : [v]));
-    }
-    resource = vals.flatMap((v) => (Array.isArray(v) ? v : [v])).filter((v): v is string => typeof v === "string" && !!v);
-  } else fail(`${at}.resource is "*", a name, a list of names or { setting, path }`);
-  const out: Omit<Selector, "connection"> = { resource: resource === "*" ? "*" : [...new Set(resource.map((x) => x.toLowerCase()))] };
+  if (r && typeof r === "object" && !Array.isArray(r) && typeof r.setting === "string") {
+    for (const seg of String(r.path ?? "").split(".").filter(Boolean)) if (!/^([^[\]]*)(\[\])?$/.test(seg)) fail(`${at}.resource.path: ${seg} is a field or field[]`);
+  }
+  const resource = resolveResource(r, settings);
+  if (resource === undefined) fail(`${at}.resource is "*", a name, a list of names or { setting, path }`);
+  const out: Omit<Selector, "connection"> = { resource: resource as string[] | "*" };
   const allowed = (key: string) => ev == null || (ev.filter ?? []).includes(key) || fail(`${at}.${key} isn't a filter key of its connection (${(ev.filter ?? []).join(", ")})`);
   for (const k of SELECTOR_LISTS) {
     if (s[k] === undefined) continue;

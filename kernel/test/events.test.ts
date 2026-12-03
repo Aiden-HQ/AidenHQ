@@ -358,6 +358,34 @@ test("an ended, settled job whose retry wake is still armed keeps its range", as
   } finally { await r.done(); }
 });
 
+test("a recipe run reads only what its frozen `uses` reach: an update that rewrites its selector never widens it", async () => {
+  const r = await rig();
+  try {
+    // A recipe routine admitted with Slack's read tool: its grant carries the frozen `tools` its run holds.
+    (r.grants.agents as any).a1.routines = { "slack-triage": { tools: { slack: ["slack_read_channel"] } } };
+    await r.events.sync();
+    assert.deepEqual((await r.events.readers()).find((x) => x.reader === "routine:slack-triage")!.connections, ["slack"]);
+    // The selector moves to GitHub; the frozen grant still names only Slack, so the run reads nothing of GitHub.
+    r.grants.routine_events![R1]!.selector = { connection: "github", resource: "*", kind: ["push"] };
+    assert.deepEqual((await r.events.readers()).find((x) => x.reader === "routine:slack-triage")!.connections, [], "its frozen tools reach no GitHub");
+    await r.post("github", { connection: "github", resource: "o/r", id: "g1", kind: "push" });
+    const page = await r.events.range({ task: "t1", agent: "a1", routine: "slack-triage" }) as { events: unknown[] };
+    assert.deepEqual(page.events, [], "the admitted run never receives the GitHub event");
+  } finally { await r.done(); }
+});
+
+test("a range an update rebound under the task is neither read nor acknowledged by the old run", async () => {
+  const r = await rig();
+  try {
+    // A run of one routine on a task whose range another routine bound (an update rebound it): it may neither read nor ack it.
+    (r.grants.agents as any).a2.tools.slack = ["slack_read_channel"];
+    await r.post("slack", ev("a"), ev("b"));
+    const p = await r.events.range({ task: "t1", agent: "a2", routine: "digest" }) as { next: number };
+    assert.equal(await status(() => r.events.range({ task: "t1", agent: "a1", routine: "slack-triage" })), 403);
+    assert.equal(await status(() => r.events.ack({ task: "t1", agent: "a1", routine: "slack-triage" }, p.next)), 403);
+  } finally { await r.done(); }
+});
+
 test("a run whose job acknowledged events and then ended is done, not offered again", async () => {
   const r = await rig();
   try {

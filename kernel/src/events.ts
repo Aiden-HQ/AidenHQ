@@ -171,6 +171,16 @@ export function createEvents(o: {
     const tools = o.grants().agents?.[agent]?.tools?.[connection] ?? [];
     return (o.connections()[connection]?.events?.reads ?? []).some((t) => tools.includes(t));
   };
+  /**
+   * Whether a run of `routine` on `agent` may read `connection`: a recipe routine's run is held to the frozen `tools` its
+   * grant carries (`grants.agents.<agent>.routines.<key>.tools`, admission): an update that switches its selector never widens
+   * a run already admitted under the old recipe. Every other routine reads by its agent's grants.
+   */
+  const held = (agent: string, routine: string | undefined, connection: string) => {
+    const declared: Record<string, string[]> | undefined = routine ? (o.grants().agents?.[agent]?.routines as Record<string, { tools?: Record<string, string[]> }> | undefined)?.[routine]?.tools : undefined;
+    if (!declared) return reads(agent, connection);
+    return (o.connections()[connection]?.events?.reads ?? []).some((t) => (declared[connection] ?? []).includes(t));
+  };
   const routines = () => o.grants().routine_events ?? {};
   const modSubs = () => o.subscriptions?.() ?? {};
   /** A reader as it may read now: its selector, the connections it is granted, each limited to the source's scope. */
@@ -191,7 +201,9 @@ export function createEvents(o: {
     const hit = Object.entries(routines()).find(([, s]) => s.key === key && s.selector);
     if (!hit) return undefined;
     const [id, s] = hit;
-    const conns = (s.selector.connection === "*" ? evented() : [s.selector.connection]).filter((c) => reads(s.agent, c));
+    // A recipe routine's run reads only what its frozen `uses` (`grants.agents.<agent>.routines.<key>.tools`) reach: an update
+    // that rewrites its selector never widens a run admitted under the old recipe. Any other routine reads by its agent's grants.
+    const conns = (s.selector.connection === "*" ? evented() : [s.selector.connection]).filter((c) => held(s.agent, key, c));
     return build(`routine:${key}`, s.selector, conns, { routine: { id, key, agent: s.agent, live: s.live } });
   }
   const absent = new Map<string, number>();
@@ -548,6 +560,8 @@ export function createEvents(o: {
       let g = await store.call<RangeRow | undefined>("range.byTask", { task: job.task });
       if (g && !["fired", "dispatching"].includes(g.state)) g = undefined;
       const key = g ? g.reader.replace(/^routine:/, "") : job.routine ?? "";
+      // A range is read only under the routine it was bound to: this run's own (`job.routine`), never one an update rebound.
+      if (g && job.routine && g.reader !== `routine:${job.routine}`) throw new EventsError(403, "this run isn't the event routine's");
       const r = key ? routineReader(key) : undefined;
       if (!r || r.routine!.agent !== job.agent) throw new EventsError(403, "this run isn't an event routine's");
       await stillAssigned(r, job.agent);
@@ -576,10 +590,13 @@ export function createEvents(o: {
       return { events: p.rows.map(logged), next: p.next, done: p.next >= range.to_seq || !left().bytes || !left().rows, budget_left: left() };
     },
     /** The run finished every event through `through` (at most what it was served): its range and its reader's cursor move there. */
-    async ack(job: { task: string; agent: string }, through: number): Promise<{ acked: number }> {
+    async ack(job: { task: string; agent: string; routine?: string | null }, through: number): Promise<{ acked: number }> {
       if (!active) throw inactive();
       const g = await store.call<RangeRow | undefined>("range.byTask", { task: job.task });
       if (!g || g.state !== "fired") throw new EventsError(409, "this run holds no events to acknowledge");
+      // The range must be this run's routine's: a later job on the task (its routine since changed) acknowledges nothing that
+      // isn't its own.
+      if (job.routine && g.reader !== `routine:${job.routine}`) throw new EventsError(403, "this run isn't the event routine's");
       const r = routineReader(g.reader.replace(/^routine:/, ""));
       // No live check here: work a run finished is recorded even if its routine was paused or reassigned meanwhile (reads are
       // what that check guards), so it isn't delivered again.

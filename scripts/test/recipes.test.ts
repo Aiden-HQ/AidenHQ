@@ -82,11 +82,19 @@ test("Inbox Zero reads Gmail messages on its schedule: its run gets routine_even
   assert.ok(r.schedules.length && !r.live, "read on its schedule, never live");
   assert.ok(r.tools.paperclip_tasks.includes("routine_events") && r.tools.google_workspace.includes("gmail_read_thread"));
   const lines = authorityDiff("inbox-zero", undefined, inboxZero, true).changes.map((c) => c.what);
-  assert.ok(lines.includes("its run reads new google_workspace message events since its last run"), lines.join("\n"));
+  assert.ok(lines.includes("its run reads new google_workspace message events, a first install starting from the oldest the log kept, since its last run"), lines.join("\n"));
   // On an installed recipe, a new selector is the owner's.
   const { event, ...bare } = inboxZero.routines["inbox-zero"];
   const was = { ...inboxZero, routines: { "inbox-zero": bare } };
   assert.ok(authorityDiff("inbox-zero", was, inboxZero, true).changes.some((c) => c.owner && /reads new google_workspace/.test(c.what)));
+});
+
+test("a settings-driven resource that widens is an owner line on an installed recipe, even with `event:` untouched", () => {
+  // The selector names a setting's list; a new version's default carries a second mailbox, so the compiled resource grows.
+  const sel = (d: string[]) => ({ ...inboxZero, settings: { ...inboxZero.settings, mailboxes: { title: "Mailboxes", type: "array", default: d } }, routines: { "inbox-zero": { ...inboxZero.routines["inbox-zero"], event: { connection: "google_workspace", resource: { setting: "mailboxes" }, kind: "message" } } } });
+  const one = sel(["a@x"]), two = sel(["a@x", "b@x"]);
+  const lines = authorityDiff("inbox-zero", one, two, false).changes.filter((c) => c.owner).map((c) => c.what);
+  assert.ok(lines.some((l) => /reads new google_workspace message events of a@x, b@x/.test(l)), lines.join("\n"));
 });
 
 test("a recipe's event read stays inside its needs and its uses, and on its schedule", () => {

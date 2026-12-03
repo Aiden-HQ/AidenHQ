@@ -42,3 +42,25 @@ export function intersect(a: string[] | "*", b: string[] | "*"): string[] | "*" 
   const set = new Set(b.map(lower));
   return a.filter((r) => set.has(lower(r)));
 }
+
+/**
+ * A selector's `resource` resolved against settings (`{ setting, path }`), as compile stores it: `"*"`, a list of lower-cased
+ * names, or (an unresolvable setting) an empty list. The one resolution of a settings-driven selector, so the authority diff
+ * compares what a run will actually read, never the raw `{ setting }` objects.
+ */
+export function resolveResource(r: unknown, settings: Record<string, unknown>): string[] | "*" | undefined {
+  if (r === "*") return "*";
+  if (typeof r === "string" && r) return [lower(r)];
+  if (Array.isArray(r) && r.every((x) => typeof x === "string" && x)) return [...new Set(r.map((x) => lower(String(x))))];
+  if (r && typeof r === "object" && !Array.isArray(r) && typeof (r as { setting?: unknown }).setting === "string") {
+    const path = String((r as { path?: unknown }).path ?? "");
+    let vals: unknown[] = [settings[(r as { setting: string }).setting]];
+    for (const seg of path.split(".").filter(Boolean)) {
+      const [, field, many] = /^([^[\]]*)(\[\])?$/.exec(seg) ?? ["", "", ""];
+      vals = vals.map((v) => (field && v && typeof v === "object" ? (v as Record<string, unknown>)[field] : v));
+      if (many) vals = vals.flatMap((v) => (Array.isArray(v) ? v : v == null ? [] : [v]));
+    }
+    return [...new Set(vals.flatMap((v) => (Array.isArray(v) ? v : [v])).filter((v): v is string => typeof v === "string" && !!v).map(lower))];
+  }
+  return undefined;
+}
