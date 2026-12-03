@@ -91,7 +91,8 @@ An incident is yours until it is resolved live:
 - `unresumed:<task>`: `task_route` (no `to`) naming the answer; still not resuming: product bug, slug `answered-wait`.
 - `run:<agent>:stuck|failing|silent`, `idle`, `stuck:<task>`: comment once with what changed; the second time `stop_run` or
   `task_route` a fresh start, or cancel and refile; a third is a product bug. `unpolled` or a paused/gone agent: `task_route`
-  to a same-team agent (`fleet_catalog`), else the Engineer.
+  to a same-team agent (`fleet_catalog`), else the Engineer. A `stuck:<task>` whose last run failed: read why; one the
+  machinery ended (a host or Docker restart, its box gone) gets `task_route` naming that, at once; its own error, the same rule.
 - `run:<agent>:repeat:<task>`: transient: one `task_route`; repeating: `stop_run`, then a product bug. Timeout or spend
   raises are the owner's.
 - `routine:<id>` (its last 3 runs failed): find the cause; while it keeps failing or wasting spend, `pause_routine` it, then

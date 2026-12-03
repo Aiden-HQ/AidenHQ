@@ -55,6 +55,8 @@ function sandbox() {
   const killed = engine("killed.mjs", `emit({ t: "final", text: "the answer was said" });\nprocess.exit(137);`);
   // A run whose docker exec died with 128 and the bare WaitPID EOF in its log, as the sandbox's OOM kill surfaced (#2525).
   const oom = engine("oom.mjs", `console.error('Failed (exit code 128): waiting on pid 19: waiting on PID 19 in sandbox "box-1": urpc method "containerManager.WaitPID" failed: EOF');\nprocess.exit(128);`);
+  // A run whose docker exec lost its daemon mid-turn (dockerd restarted): it had said something, then Docker's own error.
+  const daemon = engine("daemon.mjs", `emit({ t: "final", text: "working on it" });\nconsole.error("Error response from daemon: No such exec instance: 2eeaa37a");\nprocess.exit(1);`);
   // A session's three turns, once released: each a reply with its turn's bounds (epoch ms from 1.7e12, a second apart).
   const turns = engine("turns.mjs", `while (!existsSync(join(dir, "..", "..", "..", "state", "logs", "release"))) await new Promise((r) => setTimeout(r, 50));\nfor (const i of [0, 1, 2]) emit({ t: "reply", id: "prt_" + i, text: "turn " + i, start: 1.7e12 + i * 1000, end: 1.7e12 + (i + 1) * 1000, reads: i === 1 ? ["c-1", "not a comment id!"] : [] });\nemit({ t: "final", text: "" });`);
   // A session engine that reports its own turn boundary: not busy while it waits, busy while it answers.
@@ -64,6 +66,7 @@ function sandbox() {
     turns: { module: "test", dir: join(dir, "engines"), bin: turns, kind: "turns", box: true },
     dies: { module: "test", dir: join(dir, "engines"), bin: dies, kind: "dies", box: true },
     oom: { module: "test", dir: join(dir, "engines"), bin: oom, kind: "oom", box: true },
+    daemon: { module: "test", dir: join(dir, "engines"), bin: daemon, kind: "daemon", box: true },
     killed: { module: "test", dir: join(dir, "engines"), bin: killed, kind: "killed", box: true },
     echo: { module: "engine-echo", dir: "fixtures/engine-echo", bin: "fixtures/engine-echo/bin/engine", kind: "echo", live_input: true, box: true },
     slow: { module: "test", dir: join(dir, "engines"), bin: slow, kind: "slow", box: true },
@@ -153,6 +156,13 @@ test("a job whose box is healthy quotes its log's own error", async () => {
   assert.equal(v.exit, 1);
   assert.match(v.final, /^The job failed: Error: thread\/resume failed/);
   assert.doesNotMatch(v.final, /out of memory/);
+});
+
+test("a run whose exec lost the Docker daemon ends lost, so dispatch resumes it; its own error stays failed", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, ExitCode: 0, Error: "", Status: "running", Memory: 0 }));
+  assert.equal((await finished(jobs, jobs.run(sb, "daemon").id)).state, "lost");
+  assert.equal((await finished(jobs, jobs.run(sb, "dies").id)).state, "failed");
 });
 
 // A warm box whose container is still running (a stale OOM flag, ExitCode 0) and whose exec was killed: the bare WaitPID EOF is
