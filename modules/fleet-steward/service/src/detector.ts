@@ -250,6 +250,9 @@ export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: {
 }
 
 interface Company { id: string }
+/** Every company's rows at `/api/companies/<id>/<path>`, in one list. */
+export const everyCompany = async <T>(kernel: KernelClient, path: string): Promise<T[]> =>
+  (await Promise.all(((await kernel.read("/api/companies")) as Company[]).map(async (c) => (await kernel.read(`/api/companies/${c.id}/${path}`)) as T[]))).flat();
 interface AgentRow { id: string; name: string; status: string; lifecycleState?: string; adapterConfig?: { timeoutSec?: number } }
 interface JobRow { id: string; agent: string; task?: string; routine?: string | null; state: string; profile?: string | null; started_at: string | null; ended_at: string | null; exit?: number | null; timed_out?: boolean; steps?: number; has_final?: boolean }
 interface RoutineRow { id: string; title: string; status: string; triggers?: { kind?: string; enabled?: boolean; label?: string | null; nextRunAt?: string | null }[] }
@@ -514,7 +517,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
   let appsOkAt = now(); // apps-mcp's last answer: a restart (an apply) is not an outage
   const companies = async () => (await d.kernel.read("/api/companies")) as Company[];
   const openStates = async () => ((await d.kernel.call("GET", "/v1/tasks/state?open=1")).tasks ?? []) as StateRow[];
-  const agents = async () => (await Promise.all((await companies()).map(async (c) => (await d.kernel.read(`/api/companies/${c.id}/agents`)) as AgentRow[]))).flat().filter((a) => a.status !== "terminated");
+  const agents = async () => (await everyCompany<AgentRow>(d.kernel, "agents")).filter((a) => a.status !== "terminated");
   /** One check run's task reads, cached: a task's row, or undefined when it can't be read (a failed lookup never hides an incident). A failure is not kept. */
   const taskReads = () => {
     const seen = new Map<string, IssueRow>();
@@ -531,7 +534,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       return i && exempt(i) ? undefined : i?.identifier ?? id;
     };
   };
-  const routines = async () => (await Promise.all((await companies()).map(async (c) => (await d.kernel.read(`/api/companies/${c.id}/routines`)) as RoutineRow[]))).flat();
+  const routines = async () => everyCompany<RoutineRow>(d.kernel, "routines");
   // Whether a task an agent made (its creator never changes): kept across passes, so each pass reads at most MAX_LOOKUPS new
   // handbacks and every one is reached in turn. A failed read is not kept.
   const agentMade = new Map<string, boolean>();
@@ -792,7 +795,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       return out;
     },
     async duplicate() {
-      const open = (await Promise.all((await companies()).map(async (c) => (await d.kernel.read(`/api/companies/${c.id}/issues?status=todo,in_progress,in_review,blocked&limit=200&excludeRoutineExecutions=true`)) as IssueRow[]))).flat();
+      const open = await everyCompany<IssueRow>(d.kernel, "issues?status=todo,in_progress,in_review,blocked&limit=200&excludeRoutineExecutions=true");
       return duplicateTasks(open).map((g) => ({ key: g.key, reason: `tasks ${g.ids.map(slug).join(", ")} are open for the same agent with the same title` }));
     },
     // An agent whose tasks sit held on capacity over an hour while computers idle: the router or admission is misplacing work.
@@ -878,8 +881,7 @@ export function snoozeFollowup(kv: Kv, task: string, days: number, now = Date.no
 
 export async function staleFollowups(d: { kernel: KernelClient; kv: Pick<Kv, "get">; now?: () => number }) {
   const t = (d.now ?? (() => Date.now()))();
-  const companies = (await d.kernel.read("/api/companies")) as Company[];
-  const todo = (await Promise.all(companies.map(async (c) => (await d.kernel.read(`/api/companies/${c.id}/issues?status=todo&limit=200&excludeRoutineExecutions=true`)) as IssueRow[]))).flat();
+  const todo = await everyCompany<IssueRow>(d.kernel, "issues?status=todo&limit=200&excludeRoutineExecutions=true");
   return { followups: rankFollowups(todo, t, 10, snoozesOf(d.kv)) };
 }
 
