@@ -226,7 +226,7 @@ export class MeetingService {
       time_hint: this.timeHint(md),
       calendar_window: this.candidateWindow(md),
       match: decision
-        ? { status: decision.status, score: decision.score, event_id: decision.chosen_event_id, start: decision.chosen_event_id ? this.meetingByEvent(decision.chosen_event_id)?.start_at : undefined }
+        ? { status: decision.status, score: decision.score, event_id: decision.chosen_event_id, date: this.meetingDate(decision.chosen_event_id) }
         : undefined,
       unscheduled: decision?.chosen_event_id?.startsWith(UNSCHEDULED_PREFIX) || undefined,
       user_note: md.user_note,
@@ -235,6 +235,12 @@ export class MeetingService {
       user_name: this.cfg.self.names.at(-1),
       next_step: this.nextStep(s, decision, md),
     };
+  }
+
+  /** The matched meeting's local calendar date. */
+  private meetingDate(eventId: string | null): string | undefined {
+    const start = eventId ? this.meetingByEvent(eventId)?.start_at : undefined;
+    return start ? localParts(Date.parse(start), this.cfg.timezone).date : undefined;
   }
 
   private needsDriveAccount(s: SourceRow, md: SourceMetadata): boolean {
@@ -420,6 +426,11 @@ export class MeetingService {
       return { source_id: s.id, status: existing.status, decided_by: existing.decided_by, event_id: existing.chosen_event_id, explanation: existing.explanation };
     }
 
+    // A new revision of an already-matched file keeps its association. A Drive document is re-scored first: a
+    // recurring meeting often reuses one document, adding each occurrence's notes to it.
+    const prior = this.priorMatch(s);
+    if (prior && s.source_type !== "google_drive") return this.carryForward(s, prior);
+
     if (input.calendar_status === "unavailable") {
       this.sources.setStatus(s.id, "pending", "calendar unavailable; retry later");
       return { source_id: s.id, status: "pending", note: "Calendar unavailable: not guessing. The source stays pending." };
@@ -445,11 +456,9 @@ export class MeetingService {
     const decision = decide(candidates, this.cfg);
     const eventsById = new Map(input.events.map((e) => [e.id, e]));
     const stored: StoredCandidate[] = candidates.slice(0, 8).map((c) => ({ ...c, event: eventsById.get(c.event_id)! }));
-
-    // A new revision of an already-matched file keeps its association, unless it clearly matches another occurrence:
-    // a recurring meeting often reuses one Drive document, adding each week's notes to it.
-    const prior = this.priorMatch(s);
-    if (prior && !(decision.status === "matched" && !sameOccurrence(decision.chosen!.start, prior.meeting.start_at))) return this.carryForward(s, prior);
+    // The Drive revision stays with its meeting unless it matches, or needs review for, another occurrence.
+    const best = decision.chosen ?? (decision.status === "needs_review" ? candidates[0] : undefined);
+    if (prior && (!best || sameOccurrence(best.start, prior.meeting.start_at))) return this.carryForward(s, prior);
 
     const runId = this.startRun("meeting_match", [s.id]);
     let reviewTask: TaskOutcome | undefined;
