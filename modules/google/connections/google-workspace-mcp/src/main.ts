@@ -14,7 +14,7 @@ import type { SuggestionsViewMode } from "./workspace.js";
 import { registerWrites } from "./write-tools.js";
 import { Reconnect, ReconnectError } from "./reconnect.js";
 import { kernelJwks, verifyCaller, type Caller } from "@aidenhq/sdk/caller";
-import { signedIn } from "./aidenhq-sdk/needs.js";
+import { signedIn } from "@aidenhq/sdk/vendor/needs";
 import { SourceStore } from "@aidenhq/sdk/source-store";
 import { drainLoop, fileStore, flushEvents, kernelEvents } from "@aidenhq/sdk/event-send";
 import { Identities, parseAddresses, ReachState, SendLedger } from "./reach.js";

@@ -45,12 +45,7 @@
 
 .tn-spend { display: grid; gap: 4px; padding: 4px 8px; border-radius: var(--radius-md); text-decoration: none; color: var(--muted); font-size: var(--text-xs); white-space: nowrap; }
 .tn-spend:hover { background: var(--hover); }
-.tn-spend-row { display: flex; align-items: baseline; gap: 5px; font-variant-numeric: tabular-nums; }
-.tn-spend-row b { color: var(--text); font-weight: 600; font-size: var(--text-sm); }
-.tn-meter { height: 3px; border-radius: 2px; background: var(--border); overflow: hidden; }
-.tn-meter > i { display: block; height: 100%; border-radius: 2px; background: var(--accent); transition: width var(--slow) var(--ease-out); }
 .tn-spend.over, .tn-spend.over b { color: var(--bad-text); }
-.tn-spend.over .tn-meter > i { background: var(--urgent); }
 
 .tn-icon { position: relative; flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: var(--radius-md); color: var(--muted); text-decoration: none; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .tn-icon:hover { background: var(--hover); color: var(--text); }
@@ -59,7 +54,7 @@
 .tn-settings .tn-settings-label { line-height: 1; }
 
 @media (max-width: 1180px) {
-  .tn-brand span, .tn-spend-row span, .tn-search > span, .tn-search kbd { display: none; }
+  .tn-brand span, .tn-search > span, .tn-search kbd { display: none; }
   .tn-search { width: 32px; padding: 0; justify-content: center; }
   .tn-item { padding: 0 9px; }
   .tn-settings > svg { display: none; }

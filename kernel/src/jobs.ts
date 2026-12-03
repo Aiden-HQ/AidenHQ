@@ -13,9 +13,8 @@ import { inTx, iso, strictFact } from "./factlog.ts";
 import { REFUSALS_DDL, busyError, refusalColumns, refusalOf, type Refusal } from "./refusals.ts";
 import type { Facts } from "./facts.ts";
 import { quietRun } from "./quiet.ts";
-import { SESSION, buildJob, ensureStateDirs, observes, readEngines, type Box, type CgroupMemorySnapshot, type Engine, type SandboxConfig } from "./sandbox.ts";
-import { dockerExec, type BoxExec, type BoxInspect, type BoxState } from "./boxes.ts";
-import { cgroupMemory, hostCgroupMemory, readSampler, runWindow, startSampler, stopSampler } from "./boxes.ts";
+import { SESSION, buildJob, ensureStateDirs, observes, readEngines, type Box, type Engine, type SandboxConfig } from "./sandbox.ts";
+import { dockerExec, readSampler, startSampler, stopSampler, type BoxExec, type BoxInspect, type BoxState } from "./boxes.ts";
 
 /** A final message's sentinels are stripped by the shared model-text policy (sdk/src/model-text.ts), beside the reply body's. */
 export { stripSentinels };
@@ -128,47 +127,23 @@ export const DAEMON_LOST = /^(Error response from daemon: No such exec instance|
 /** The exec client's own wait failure (`urpc method "containerManager.WaitPID" failed: EOF`): a symptom, never a cause to quote. */
 const WAIT_EOF = /containerManager\.WaitPID|waiting on PID/i;
 const gigabytes = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(bytes % 1024 ** 3 === 0 ? 0 : 1)} GB`;
-const windowOf = (c: CgroupMemorySnapshot) => c.window === "run"
-  ? `in this run${c.since ? ` (since ${new Date(c.since).toISOString().replace(/\.000Z$/, "Z")})` : ""}`
-  : "cumulatively since the container started";
 /**
- * The box's own memory facts, as the failure text says them: `the sandbox's cgroup <path> (memory.max N) recorded oom_kill N in this
- * run (peak N)`. A file the box couldn't read is named, never filled from configuration. A reading always carries a `path`: a probe
- * that got nothing returns `undefined` instead.
+ * Why a failed run's box went: an OOM kill (instead of the exec's `WaitPID … EOF`), the container's own error, or `killed`'s signal kill.
+ * `code` is the run's exec exit, never the container's (a long-lived box whose exec was killed keeps running with ExitCode 0). An OOM
+ * flag on a still-running container is stale from an earlier warm-box run; `killed` needs the exec's wait EOF with 128/137, so an engine
+ * that returns 128 itself is no kill. `state` is undefined where the box couldn't be inspected (a hosted box, a container gone): a kill is
+ * still said. Empty when the box says nothing useful: the caller then quotes the run's log.
  */
-function cgroupText(c: CgroupMemorySnapshot): string {
-  // The limit is the *effective* one: an ancestor slice's tighter cap kills the box even when its own `memory.max` is larger. A probe
-  // that could only read the box's own files (`ancestorsUnread`) says its cap is the box's own, not the one that enforced the kill.
-  const cap = c.max === undefined ? "memory.max unreadable" : c.max === 0 ? "memory.max max (no limit)" : `memory.max ${gigabytes(c.max)}`;
-  const at = c.maxAt && c.maxAt !== c.path ? ` (the tighter limit, from ancestor ${c.maxAt})` : c.ancestorsUnread && c.max !== undefined ? " (the box's own limit; its ancestor slices were not read)" : "";
-  const counters = [c.oomKill !== undefined ? `oom_kill ${c.oomKill}` : "oom_kill unreadable", c.oomGroup !== undefined ? `oom_group ${c.oomGroup}` : "oom_group unreadable"].join(", ");
-  // A run window's `peak` is unknown (a high-water mark can't be differenced); the box's lifetime peak is said as such.
-  const peak = c.peak !== undefined ? `, peak ${gigabytes(c.peak)}` : c.peakSinceStart !== undefined ? `, peak ${gigabytes(c.peakSinceStart)} cumulatively since the container started` : "";
-  const shared = c.shared ? `; this is a shared box, so the peak and counters are every session in it${c.pgid ? `, and this run was process group ${c.pgid}` : ""}` : "";
-  return `the sandbox's cgroup ${c.path} (${cap}${at}) recorded ${counters} ${windowOf(c)}${peak}${shared}`;
-}
-/**
- * Why a failed run's box went: an OOM kill with the cgroup and counter that enforced it (instead of the exec's `WaitPID … EOF`), the
- * container's own error, or `killed`'s signal kill. `code` is the run's exec exit, never the container's (a long-lived box whose exec was
- * killed keeps running with ExitCode 0). An OOM flag on a still-running container is stale from an earlier warm-box run; `killed` needs the
- * exec's wait EOF with 128/137, so an engine that returns 128 itself is no kill. `state.Memory` is only the *configured* cap, said as such.
- * An empty string when the box says nothing useful: the caller then quotes the run's log.
- */
-export function boxFailure(state: BoxState, code: number | null, killed: boolean): string {
-  // The cgroup's own reading is the fact; HostConfig.Memory is said only as the labelled configured fallback, never as the cap that killed the run.
-  const cg = state.cgroup ? cgroupText(state.cgroup) : "";
-  const configured = state.Memory > 0 ? `the configured cap ${gigabytes(state.Memory)} (HostConfig.Memory), not read from any cgroup counter` : "";
-  const said = cg || configured;
-  if (state.OOMKilled && state.Status !== "running") {
-    const differs = cg && state.cgroup?.max !== undefined && state.Memory > 0 && state.Memory !== state.cgroup.max ? ` (the configured cap is ${gigabytes(state.Memory)})` : "";
-    return `the sandbox (OOM-killed) ran out of memory and killed the run's process: ${said || "no cgroup counter could be read"}${differs}; the run's work is not a verdict on the task`;
-  }
-  const error = clip(redact(state.Error), 300);
+export function boxFailure(state: BoxState | undefined, code: number | null, killed: boolean): string {
+  // HostConfig.Memory is the container's configured limit, not necessarily the cgroup that enforced the kill: it is said as configured.
+  const limit = state && state.Memory > 0 ? ` (the container's configured memory limit is ${gigabytes(state.Memory)})` : "";
+  if (state?.OOMKilled && state.Status !== "running") return `the sandbox (OOM-killed) ran out of memory and killed the run's process${limit}; ${NOT_A_VERDICT}`;
+  const error = state ? clip(redact(state.Error), 300) : "";
   if (error) return `the sandbox's container reported: ${error}`;
-  // 128 and 137 with the exec's wait EOF: its process was killed. Say so, and against which cgroup and limit.
-  if (killed) return `the sandbox killed the run's process (exit ${code})${said ? `: ${said}` : ""}; the run's work is not a verdict on the task`;
+  if (killed) return `the sandbox killed the run's process (exit ${code})${limit}; ${NOT_A_VERDICT}`;
   return "";
 }
+const NOT_A_VERDICT = "the run's work is not a verdict on the task";
 
 /**
  * An engine's refusal to resume a session its home has no record of. A replaced standing box leaves the session home under /engine-state
@@ -282,11 +257,9 @@ const DDL = `CREATE TABLE IF NOT EXISTS jobs (
   box TEXT, session TEXT, offset INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, exit INTEGER, final TEXT NOT NULL DEFAULT '',
   why TEXT NOT NULL DEFAULT '{}', usage TEXT, progress TEXT NOT NULL DEFAULT '{}', ended INTEGER, full_prompt TEXT, resumed INTEGER, self_finished INTEGER)`;
 
-export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, onDue = () => "taken" as const, beforeEnd = () => {}, kube, inspect = async () => undefined, boxExec = dockerExec, cgroup = async (box: Box, pgid?: boolean) => cgroupMemory(box, boxExec, Date.now, pgid) }: {
+export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, onDue = () => "taken" as const, beforeEnd = () => {}, kube, inspect = async () => undefined, boxExec = dockerExec }: {
   /** How a failed run's box ended (`docker inspect`), so its last message says why it died instead of quoting `WaitPID … EOF`. Undefined where there is no docker (a hosted kube box). Defaults to a no-op. */
   inspect?: BoxInspect;
-  /** The box's cgroup memory facts at a run's start and end (a shared box's counters are lifetime cumulative, so the end diffs them). A probe that can't read returns undefined, never a guess. */
-  cgroup?: (box: Box, pgid?: boolean) => Promise<CgroupMemorySnapshot | undefined>;
   boxExec?: BoxExec;
   /** Hosted (kube/computers.ts): a kube box's run is follow.ts on its own Job; after a restart it is followed again by its Job's UID. */
   kube?: { jobArgv(box: Box, run: { jobDir: string; log: string; inBox: string[]; workdir: string }): string[]; reattach(log: string): number | undefined };
@@ -301,7 +274,6 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
   agentKey?: (agent: string) => string;
   onEnd?: (id: string) => void;
   db: DatabaseSync; cfg: SandboxConfig; cp: ControlPlane;
-  stateNeed?: (e: Error, episode: string) => void;
   mayDispatch: (module: string, agent: string) => boolean;
   log: (msg: string, fields?: Record<string, unknown>) => void;
   boxWrap: string;
@@ -500,29 +472,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     const quiet = () => { clearInterval(timer); clearTimeout(deadlineTimer); clearTimeout(soon); dirWatch?.close(); offExit(); };
     let ending: Promise<{ state: string; exit: number | null; lastMessage: string }> | undefined;
     const jobBox = r.box ? (JSON.parse(r.box) as Box) : undefined;
-    /** The box's cgroup facts at its end, read inside a still-running box or else from the host cgroupfs, diffed against the run's start snapshot so a shared box reports this run's window. Undefined where neither can be read. */
-    const endCgroup = async (box: Box): Promise<CgroupMemorySnapshot | undefined> => {
-      if (box.kube) return undefined;
-      // The host's cgroupfs is the enforcing view and the only one whose ancestors can be walked: a gVisor box's in-box `/proc/self/cgroup` can
-      // name no memory cgroup. Asked first; the in-box read is the fallback, and a lease is read for its own process group.
-      const host = await hostCgroupMemory(box.container).catch(() => undefined);
-      const inside = host && !box.lease ? undefined : await cgroup(box, true).catch(() => undefined);
-      const end = host ?? inside;
-      const start = box.memAtStart;
-      const window = start && end ? runWindow(start, end) : end;
-      if (!window || !box.lease) return window;
-      // A lease is one session in a standing box shared by several: say so, and name the run's own process group so the peak doesn't read as this run's alone.
-      const pgid = inside?.pgid ?? start?.pgid;
-      return { ...window, shared: true, ...(pgid ? { pgid } : {}) };
-    };
     const boxState = async (): Promise<BoxState | undefined> => {
       if (!jobBox) return undefined;
-      try {
-        const state = await inspect(jobBox);
-        if (!state) return undefined;
-        const cg = await endCgroup(jobBox);
-        return cg ? { ...state, cgroup: cg } : state;
-      } catch (e) { log("couldn't inspect the job's box", { job: id, task: r.task, err: (e as Error).message.slice(0, 300) }); return undefined; }
+      try { return await inspect(jobBox); } catch (e) { log("couldn't inspect the job's box", { job: id, task: r.task, err: (e as Error).message.slice(0, 300) }); return undefined; }
     };
     let finishing = false;
     // A detached watcher's in-flight end never records (detach() stops the follow while the box is inspected): the next kernel adopts or marks it lost.
@@ -593,7 +545,6 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       // The exec's bare wait EOF is a symptom: only with its own 128/137 does it mean the process was killed; an engine that simply returned 128 keeps its log's error.
       const killed = (code === 137 || code === 128) && WAIT_EOF.test(logError);
       const box = !lastMessage && failed ? await boxState() : undefined;
-      const stateText = box ? boxFailure(box, code, killed) : "";
       // A memory kill's record: the run's last steps, then the in-box sampler's top processes at the kill (the only record of a process that OOM-killed itself).
       const caused = (box?.OOMKilled && box.Status !== "running") || killed;
       const sample = caused ? readSampler(jobDir) : undefined;
@@ -604,10 +555,8 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
             ...(sample?.length ? [`the last sample of the box's top processes (pid, pgid, RSS kB, command): ${sample.join(" | ")}`] : []),
           ].join("; ")
         : "";
-      const error = stateText || (killed ? "" : logError);
-      if (!error && !lastMessage && killed) {
-        lastMessage = `The job failed: the sandbox killed the run's process (exit ${code})${evidence ? `: ${evidence}` : ""}; the run's work is not a verdict on the task`;
-      }
+      // A kill always has the box's diagnosis, so its log's bare WaitPID EOF is never quoted.
+      const error = boxFailure(box, code, killed) || logError;
       if (error) lastMessage = `The job failed: ${error}${evidence ? ` (${evidence})` : ""}`;
       if (lastMessage) writeLastMessage(logPath, lastMessage, log);
       // No status: the run died without its shell, by its own stop or timeout (killed), else by hand (a failure).
@@ -738,8 +687,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     throw new Error(`no free job folder in ${outDir}`);
   };
 
-  type Run = { box: Box; worktree: string; prompt: string; session?: string; fullPrompt?: string; label: string;
-    memAtStart?: CgroupMemorySnapshot };
+  type Run = { box: Box; worktree: string; prompt: string; session?: string; fullPrompt?: string; label: string };
 
   /** An admitted job starts in the box the kernel got it: engine and authority are the row's, frozen at admission; the caller adds the prompt and the session to resume (`fullPrompt`: the first-turn prompt, used when no session resumes or a stored one is stale). */
   function runAdmitted(id: string, run: Run) {
@@ -763,7 +711,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     };
   }
 
-  function start(id: string, { box, worktree, prompt, session, fullPrompt, label, memAtStart }: Run) {
+  function start(id: string, { box, worktree, prompt, session, fullPrompt, label }: Run) {
     const r = row(id)!;
     const a = JSON.parse(r.authority) as { engine: string; model: string; effort: string; web: boolean; models?: string[]; api: "chat" | "responses" };
     const entry = readEngines(cfg)[a.engine];
@@ -772,7 +720,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     const resumed = Boolean(session && SESSION.test(session));
     const firstTurn = fullPrompt ?? r.full_prompt ?? prompt;
     const at = Date.now();
-    const { logs } = ensureStateDirs(cfg.stateDir, stateNeed);
+    const { logs } = ensureStateDirs(cfg.stateDir);
     // A retry is another run of the same job in the same box: its log (and its .exit beside it) must not be the last run's.
     const stem = join(logs, `${String(label).replace(/[^\w.-]/g, "_").slice(0, 60)}-${at}`);
     let logPath = `${stem}.log`;
@@ -785,16 +733,14 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     startSampler(box, `${box.boxOut ?? "/aidenhq-out"}/${basename(jobDir)}`, boxExec).then((started) => {
       if (!started) appendFileSync(logPath, `# the memory sampler could not start (the box has no shell); a memory kill will name no process from it\n`);
     }).catch(() => {});
-    // A warm box's peak and `memory.events` are cumulative over its life: the run's window is the difference from this reading.
     const pid = spawnDetached(box.kube ? kube!.jobArgv(box, { jobDir, log: logPath, inBox: built.inBox, workdir: built.workdir }) : built.argv, logPath);
     // Running and its fact in one transaction; if they can't be written the run is stopped and the start fails.
     try {
       inTx(db, "job_start", () => {
         if (r.state === "admitted") queued(r);
-        // `resumed`: a run restarted after a kernel reboot needs to know. The start's cgroup reading is on the row so an adopted run diffs the same window.
-        const spec = memAtStart ? { ...box, memAtStart, path: box.path ?? memAtStart.path } : box;
+        // `resumed`: a run restarted after a kernel reboot needs to know.
         db.prepare("UPDATE jobs SET pid = ?, log = ?, dir = ?, at = ?, box = ?, session = ?, resumed = ?, offset = 0, final = '', progress = '{}', usage = NULL, observing = ?, live_input = ?, state = 'running' WHERE id = ?")
-          .run(pid, logPath, jobDir, at, JSON.stringify(spec), resumed ? session! : null, resumed ? 1 : 0, observes(engine) ? 1 : 0, entry.live_input && !box.kube ? 1 : 0, id); // a hosted pod has no inbox route yet: comments wait for the next turn
+          .run(pid, logPath, jobDir, at, JSON.stringify(box), resumed ? session! : null, resumed ? 1 : 0, observes(engine) ? 1 : 0, entry.live_input && !box.kube ? 1 : 0, id); // a hosted pod has no inbox route yet: comments wait for the next turn
         jobFact(r, "job.started");
       });
     } catch (e) {

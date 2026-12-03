@@ -215,11 +215,16 @@ test("view re-reads the ledger: a rollback after the hourly check is shown at on
   await check({ ...w.d, now: () => DAY });
   assert.equal(u.view().running?.product, w.K2);
   assert.equal(JSON.parse(readFileSync(w.d.board, "utf8")).running.product, w.K2);
+  assert.equal(u.view().differs, false);
+  await u.tick(); // the hourly check, so the rollback pass below is a between-check one
   // The owner rolls back to the K1 generation between checks, without restarting the kernel.
   writeFileSync(w.d.generations!, `${JSON.stringify({ n: 8, at: "2026-11-29T09:00:00Z", product: w.K1, instance: "b".repeat(40), health: "good" })}\n`);
   assert.deepEqual([u.view().running?.product, u.view().running?.generation], [w.K1, 8], "the page reads the new generation, not the saved one");
+  assert.equal(u.view().differs, true, "the pin is no longer what runs");
+  assert.equal(JSON.parse(readFileSync(w.d.board, "utf8")).running.product, w.K2, "viewing writes nothing");
+  await u.tick();
   const board = JSON.parse(readFileSync(w.d.board, "utf8"));
-  assert.deepEqual([board.running.product, board.running.generation], [w.K1, 8], "the board's copy follows the ledger, not the last check");
+  assert.deepEqual([board.running.product, board.running.generation, board.differs], [w.K1, 8, true], "the next pass saves it for the board");
   assert.match(await u.requestPin("account:a1"), /reinstalls it/, "the pin is not running after the rollback, so it files");
 });
 
