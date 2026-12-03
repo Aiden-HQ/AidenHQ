@@ -29,4 +29,4 @@ is not yet on npm.
 
 Test the consumers before opening the SDK PR, so one release carries everything they need: `bun pm pack` here, then
 `bun add ../../kernel/sdk/aidenhq-sdk-X.Y.Z.tgz` (the relative path to the tarball) in each consumer you change, run its tests, and
-revert that dependency change and delete the tarball before committing: the SDK PR carries only `kernel/sdk`.
+revert that dependency change and delete the tarball before committing (the copies `scripts/sync-shared.ts` writes still land with the SDK change).
