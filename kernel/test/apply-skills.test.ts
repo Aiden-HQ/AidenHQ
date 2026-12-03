@@ -2,7 +2,6 @@
 // enables it (the instance compiled at the commit's base and head with the real product), and code beside a SKILL.md.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -13,12 +12,12 @@ import { readDigest } from "../src/apply.ts";
 import { checkoutTree, applySides } from "../src/settings-change.ts";
 import { skillLines } from "../../scripts/compiler/authority.ts";
 import { localApply } from "../../modules/codehost-local/src/apply.ts";
+import { testGit as git } from "./git.ts";
 
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 const product = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const BUNDLE = JSON.parse(readFileSync(join(product, "modules/marketplace.json"), "utf8")).bundle;
-const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", ...a], { cwd, encoding: "utf8" }).trim();
 const REPO = "local/acme-instance";
 const skill = (body: string) => `---\nname: nudge\ndescription: How to nudge a reviewer.\n---\n\n${body}\n`;
 
