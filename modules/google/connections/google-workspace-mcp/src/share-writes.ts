@@ -65,12 +65,12 @@ async function listPermissions(g: GoogleClient, id: string): Promise<Permission[
  * drive.file limit in words, not a stack trace. A dead sign-in (401) keeps its type for the reconnect answer. What landed
  * before the failure leads the message (toolFailure keeps 300 characters), so the caller can see and undo it.
  */
-function refusal(e: unknown, id: string, done: Granted[] = [], kind: "grant" | "remove" = "grant"): unknown {
+function refusal(e: unknown, id: string, done: Granted[] = [], kind: "grant" | "remove" = "grant", wrote = true): unknown {
   const isRefusal = (e instanceof GoogleAuthError && !e.expired) || (e instanceof GoogleApiError && (e.status === 403 || e.status === 404));
   const who = done.map((p) => p.email ?? p.domain ?? "anyone").join(", ");
   const named = who.length > 80 ? `${who.slice(0, 77)}… (${done.length} in all)` : who;
   // No answer at all (a timeout) may still have changed access: say so rather than "Nothing was shared".
-  const unanswered = !(e instanceof GoogleApiError) && !(e instanceof GoogleAuthError);
+  const unanswered = wrote && !(e instanceof GoogleApiError) && !(e instanceof GoogleAuthError);
   const partial = done.length
     ? `${kind === "grant" ? `Granted before it stopped (undo with sheets_share remove)` : "Removed before it stopped"}: ${named}. `
     : unanswered ? "" : kind === "grant" ? "Nothing was shared. " : "Nothing was removed. ";
@@ -116,7 +116,7 @@ async function remove(g: GoogleClient, id: string, o: Extract<ShareOp, { op: "re
   try {
     everyone = await listPermissions(g, id);
   } catch (e) {
-    throw refusal(e, id, [], "remove");
+    throw refusal(e, id, [], "remove", false);
   }
   const all = everyone.filter((p) => p.type !== "owner");
   const emailOf = (p: Permission) => p.emailAddress?.toLowerCase();
