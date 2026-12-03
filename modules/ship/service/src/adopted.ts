@@ -5,7 +5,7 @@ import { latestChecks, namedChecks } from "@aidenhq/sdk/checks";
 import type { Recovery } from "./ci-recover.ts";
 import { UPDATED } from "./report.ts";
 import { closeHeld, handBack, intake, recordTask, tasksOf, type HandoffDeps, type Kept, type PrView, type TriggerEvent } from "./handoff.ts";
-import { current, fileWrite, report, retryReport, round, tell, type Decision, type RoundDeps } from "./rounds.ts";
+import { current, fileWrite, report, retryReport, round, tell, type Decision, type Kernel, type RoundDeps } from "./rounds.ts";
 import { canApprove, judge, sameChange, riskOf, type ChangedFile, type Judged, type Risk, type Verdict } from "./safe.ts";
 import type { ShipSettings } from "./settings.ts";
 import type { State } from "./state.ts";
@@ -16,7 +16,7 @@ type Gh = (method: string, path: string, body?: unknown) => Promise<{ status: nu
 export type AdoptedOptions = {
   gh: Gh; state: State;
   settings(repo: string): ShipSettings | null; paused(): boolean;
-  kernel: { call(method: string, path: string, body?: unknown): Promise<any> };
+  kernel: Kernel;
   /** github's round decision for an adopted PR (merges.ts): decide's answer, required checks red on the head, DIRTY, merge-queue branch, required checks red on the latest merge_group run, and whether only an approval of the head is awaited. */
   decision(repo: string, number: number, head: string, view: { pr: Json; main: { name: string; oid?: string; rollup?: Json }; stackedOn?: number; /** Ask for members' unanswered review comments (member-comments.ts): `since` is the hand-off's time, `author` the member whose own comments on their PR ask nothing (not a task's PR: the code host authors those as the owner), `ignore` the repo's automation accounts (`ignore_authors`). */ comments?: { since: string; author?: string; ignore?: string[] } }): Promise<Decision & { memberComments?: { id: string; kind: string; author: string; path?: string; line?: number }[]; failing?: string[]; redChecks?: string[]; dirty?: boolean; queue?: boolean; groupFailing?: string[]; approval?: boolean; findingsKey?: string }>;
   effects: { comment: RoundDeps["comment"]; askReview: HandoffDeps["askReview"]; askFresh: RoundDeps["askFresh"]; verdict(repo: string, number: number, head: string, live?: { base?: string; association?: string }): Promise<Verdict> };

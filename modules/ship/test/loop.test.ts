@@ -684,6 +684,17 @@ test("a stale merge is followed to the kernel's re-filing; only a decision holds
   await moved.watch.tick(); await moved.watch.tick();
   assert.deepEqual([moved.merges.length, moved.woke.length], [2, 0]);
   assert.equal(openState(join(moved.cacheDir, "state.json")).get("acme/app", 5).hold, null);
+  // A plan that failed without a rule (the code host's GitHub read failing): no decision, so read again next pass, never a hold.
+  const unread = await rig(t, { merge: () => [422, { error: { code: 422, type: "refused", message: "GitHub GET /repos/acme/app/pulls/6: 502 Bad Gateway" } }] });
+  unread.set([unread.agentPr(6)]);
+  await unread.watch.tick(); await unread.watch.tick();
+  assert.deepEqual([unread.merges.length, unread.woke.length], [2, 0]);
+  assert.equal(openState(join(unread.cacheDir, "state.json")).get("acme/app", 6).hold, null);
+  // One with a rule is a decision: it holds.
+  const ruled = await rig(t, { merge: () => [422, { error: { code: 422, type: "refused", message: "the owner said no to merges on this task", rule: "owner_veto" } }] });
+  ruled.set([ruled.agentPr(7)]);
+  await ruled.watch.tick(); await ruled.watch.tick();
+  assert.deepEqual([ruled.merges.length, ruled.woke.length], [1, 1]);
   // A filing whose answer never came: the record it made is found among the task's records filed since, never filed twice. An
   // earlier record with the same args (filed before the call) is not it.
   let landed = [{ id: "old", kind: "github.merge", state: "failed", args: { prs: [{ repo: "acme/app", number: 3, head: "h3", base: "main" }], generation: 1, attempt: 1 }, created_at: "2020-01-01T00:00:00.000Z" }];
@@ -692,6 +703,15 @@ test("a stale merge is followed to the kernel's re-filing; only a decision holds
   await lost.watch.tick(); await lost.watch.tick();
   assert.equal(lost.merges.length, 1);
   assert.equal(merge(lost, 3).record, "r7");
+  // Its record turns up only after the call gave up (the kernel was still planning it): the next pass adopts it, never asks again.
+  let later = [];
+  const slow = await rig(t, { merge: () => ["drop"], records: () => later, record: (id) => ({ id, state: "rejected", reason: "no" }) });
+  slow.set([slow.agentPr(3)]);
+  await slow.watch.tick();
+  later = [{ id: "r9", kind: "github.merge", state: "rejected", args: { prs: [{ repo: "acme/app", number: 3, head: "h3", base: "main" }], generation: 1, attempt: 1 }, created_at: new Date().toISOString() }];
+  await slow.watch.tick(); await slow.watch.tick();
+  assert.equal(slow.merges.length, 1, "the vetoed filing is never sent again for another decision");
+  assert.match(slow.woke[0]?.text ?? "", /rejected/);
 });
 
 test("a wake the kernel doesn't take (a restart) is sent again on the next tick", async (t) => {

@@ -227,7 +227,9 @@ export function createWrites({ records, registry, connections, secret, resolver,
           if ((res.statusCode ?? 500) >= 500) return reject(fail(502, "bad_executor", String(j?.error ?? `${k.module}'s ${op} answered ${res.statusCode}`).slice(0, 1000)));
           if (res.statusCode === 429) return reject(fail(429, "rate_limited", String(j?.error ?? `${k.module}'s ${op} is rate limited`).slice(0, 1000)));
           // A refusal carries its rule's stable code beside its words when the executor sends one (the plan's `rule`/`code`).
-          if ((res.statusCode ?? 500) >= 300) return reject(fail(422, "refused", String(j?.error ?? `${k.module}'s ${op} answered ${res.statusCode}`).slice(0, 1000), typeof j?.code === "string" && j.code ? j.code.slice(0, 80) : undefined));
+          // An executor that refuses the kernel itself (401, 403: its key) is a standing fault, coded so no filer reads it as a failed read.
+          const code = typeof j?.code === "string" && j.code ? j.code.slice(0, 80) : res.statusCode === 401 || res.statusCode === 403 ? "executor_refused_kernel" : undefined;
+          if ((res.statusCode ?? 500) >= 300) return reject(fail(422, "refused", String(j?.error ?? `${k.module}'s ${op} answered ${res.statusCode}`).slice(0, 1000), code));
           resolve(j);
         });
       });
@@ -326,7 +328,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
       let v: ReturnType<FiledCheckFn>;
       try { v = run({ kind, args: plan.args, paths: plan.paths, facts: { ...(repos().product ? { productRepo: repos().product } : {}) } }); } catch (e) { throw unavailable(`${id} failed: ${String((e as Error).message).slice(0, 200)}`); }
       const reason = String(v?.reason ?? "").slice(0, 500);
-      if (v?.verdict === "deny") throw fail(422, "refused", `refused by ${c.module}'s ${id.slice(c.module.length + 1)} check (${v.rule ?? "deny"}): ${reason}`);
+      if (v?.verdict === "deny") throw fail(422, "refused", `refused by ${c.module}'s ${id.slice(c.module.length + 1)} check (${v.rule ?? "deny"}): ${reason}`, String(v.rule ?? id));
       if (v?.verdict === "raise" && (v.tier === 1 || v.tier === 2)) out.push({ tier: v.tier, rule: String(v.rule ?? id), reason });
       else if (v?.verdict !== "ok") throw unavailable(`${id} answered no verdict`);
     }
@@ -344,7 +346,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
     // A head-bound kind (`binds`) must name what it acts on in its plan: filing one that doesn't would only be staled on its
     // re-plan, and refiled blank again. A plan that can't say which head it is of is refused here, never carded.
     if (k.binds?.length && boundOf(targets, k.binds) === undefined)
-      throw fail(422, "refused", `its plan names no ${k.binds.join("/")} target: a ${kind} is of one ${k.binds.join(", ")} and must say which`);
+      throw fail(422, "refused", `its plan names no ${k.binds.join("/")} target: a ${kind} is of one ${k.binds.join(", ")} and must say which`, "unbound");
     // Security work opens branches and PRs only on repos that take security PRs (security-prs.ts): refused here, so request()
     // and the precheck (preview) both say why.
     await securityGate(kind, k, task, targets);

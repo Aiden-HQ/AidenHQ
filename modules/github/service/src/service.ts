@@ -560,7 +560,7 @@ export function createService(o: Options) {
       if (req.kind.endsWith(".merge") && Array.isArray(filed.prs)) filed.prs = filed.prs.map((p: Record<string, unknown>, i: number) => {
         const live = state.prs?.[i]?.baseBranch;
         // An adoption's merge (ship) is refused for a moved base by its own scope rule (ship-scope), which Ship reads as a stale read.
-        if (filed.generation === undefined && p.base !== undefined && live && p.base !== live) throw fail(422, `${String(p.repo)}#${String(p.number)}'s base changed: it now targets \`${live}\`, not \`${String(p.base)}\`: read it again`);
+        if (filed.generation === undefined && p.base !== undefined && live && p.base !== live) throw Object.assign(fail(422, `${String(p.repo)}#${String(p.number)}'s base changed: it now targets \`${live}\`, not \`${String(p.base)}\`: read it again`), { code: "base-changed" });
         return { ...p, ...(p.base === undefined && live ? { base: live } : {}) };
       });
       const bound = req.revalidate ? (req.args ?? {}) : filed;

@@ -1594,7 +1594,8 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
       if (status >= 500) log("backplane error", { url: path, status, err: String(e.message).slice(0, 300) });
       if (!res.headersSent) {
         if (restarting) res.setHeader("retry-after", "3");
-        // `rule`: a refusal's stable code (an executor plan's rule), for a filer that reads the body whole.
+        // `rule`: a refusal's stable code (a decision: a plan's rule, the tier, a policy), for a filer that reads the body whole; a
+        // plan refusal without one is a plan that failed (a read upstream), not a decision.
         send(res, status, { error: { code: status, type: restarting ? "unavailable" : e.type ?? "error", message: restarting ? "Paperclip is restarting; try again in a few seconds" : e.message, ...(status < 500 && typeof e.code === "string" && e.code ? { rule: e.code } : {}) } });
       }
       else res.destroy();

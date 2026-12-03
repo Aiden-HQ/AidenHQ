@@ -39,7 +39,7 @@ export interface RoundDeps {
   state: State;
   settings(repo: string): ShipSettings | null;
   paused(): boolean;
-  kernel: { call(method: string, path: string, body?: unknown): Promise<any> };
+  kernel: Kernel;
   askFresh(url: string, head: string): Promise<void>;
   updateBranch(repo: string, number: number, head: string): Promise<void>;
   assign(repo: string, number: number, logins: string[]): Promise<void>;
@@ -56,7 +56,8 @@ export interface RoundDeps {
 
 const OPEN = ["review", "owner", "approved", "claimed", "done"];
 
-type Kernel = { call(method: string, path: string, body?: unknown): Promise<any> };
+/** `raw` files a write: the refusal is read whole (its `rule`), which `call`'s error drops. */
+export type Kernel = { call(method: string, path: string, body?: unknown): Promise<any>; raw(method: string, path: string, body?: unknown): Promise<{ status: number; json: any }> };
 
 /** A write record as it stands now: read through the re-filings the kernel names (`next`) when it closes one stale. */
 export async function current(kernel: Kernel, id: string): Promise<{ id: string; r: any }> {
@@ -75,28 +76,59 @@ const covers = (sent: unknown, stored: unknown): boolean =>
 /** The code host's refusals that only say Ship's read of the PR is behind (its head or base moved, the adoption moved on): read again. */
 const BEHIND = /^ship-head-moved|^ship-generation|^ship-scope: .*base changed/;
 
+/** Filings whose answer never came, by what they asked: when each began. The kernel may still be planning one (its plan call takes up
+ * to 30 s), so the same request isn't sent again until its record turns up or UNANSWERED_MS passes. */
+const unanswered = new Map<string, { began: string; seen: number }>();
+const UNANSWERED_MS = 120_000;
+
+/** The task's record of `body` filed since `since`, or an open one the kernel would answer the same request with; null when the
+ * task's records can't be read now (nothing is known). */
+async function filedSince(kernel: Kernel, body: { kind: string; task?: string; args: Record<string, unknown> }, since: string): Promise<string | undefined | null> {
+  const work = body.task ? await kernel.call("GET", `/v1/work?task=${encodeURIComponent(body.task)}`).catch(() => null) : undefined;
+  if (work === null) return null;
+  const filed = ((work?.records ?? []) as { id?: string; kind?: string; state?: string; args?: unknown; created_at?: string }[])
+    .filter((r) => r.kind === body.kind && r.id && (String(r.created_at) >= since || ["review", "owner", "approved", "claimed"].includes(String(r.state))) && covers(body.args, r.args)).sort((x, y) => String(y.created_at).localeCompare(String(x.created_at)))[0];
+  return filed ? String(filed.id) : undefined;
+}
+
 /**
- * Files a write; only a decision holds. A refusal (a 4xx) comes back to hold on. A read that is behind (BEHIND), a rate limit or a
- * kernel or executor that can't answer now (5xx) waits for the next pass, which reads the PR afresh. A call whose answer never
- * came may have filed it: the task's records are read for it (one filed since the call began, or an open one the kernel would have
- * answered with) before anything is filed again.
+ * Files a write; only a decision holds: a refusal with a rule (the code host's ship rules, the kernel's tier and policy refusals) or
+ * the kernel's admission (403, 400). A read that is behind (BEHIND), a plan that failed without a rule (a GitHub read failing), a
+ * rate limit or a kernel or executor that can't answer now (5xx) waits for the next pass, which reads the PR afresh. A call whose
+ * answer never came may have filed it: its record is looked for (and waited for) before the same request is sent again.
  */
 export async function fileWrite(kernel: Kernel, body: { kind: string; task?: string; args: Record<string, unknown> }): Promise<{ id: string } | { wait: string } | { refused: string }> {
+  // A request not asked again for a day (its PR closed, its head moved) is forgotten; one still asked is kept until it is reconciled.
+  for (const [k, u] of unanswered) if (Date.now() - u.seen > 86_400_000) unanswered.delete(k);
+  const key = JSON.stringify([body.kind, body.task, body.args]);
+  const pending = unanswered.get(key);
+  if (pending) pending.seen = Date.now();
+  const lost = pending?.began;
+  if (lost) {
+    const id = await filedSince(kernel, body, lost);
+    if (id) { unanswered.delete(key); return { id }; }
+    // Sent again only once a read of the task's records shows none, after the kernel's planning would have ended.
+    if (id === null || Date.now() - Date.parse(lost) < UNANSWERED_MS) return { wait: "an earlier filing of it got no answer: waiting for its record" };
+    unanswered.delete(key);
+  }
   const began = new Date().toISOString();
   let said: string;
   try {
-    const r = await kernel.call("POST", "/v1/writes", body);
-    if (typeof r?.id === "string" && r.id) return { id: r.id };
-    said = "the kernel's answer named no record";
+    const { status, json } = await kernel.raw("POST", "/v1/writes", body);
+    if (status >= 200 && status < 300 && typeof json?.id === "string" && json.id) return { id: json.id };
+    const err = json?.error as { type?: string; message?: string; rule?: string } | undefined;
+    said = String(err?.message ?? `the kernel answered ${status}`);
+    if (status < 200 || status >= 300) {
+      const unruled = status === 422 && err?.type === "refused" && !err.rule;
+      return status === 429 || status >= 500 || unruled || BEHIND.test(said) ? { wait: said.slice(0, 300) } : { refused: said.slice(0, 300) };
+    }
   } catch (e) {
-    const status = (e as { status?: number }).status;
-    said = String((e as { body?: { message?: string } }).body?.message ?? (e as Error).message);
-    if (status !== undefined) return status === 429 || status >= 500 || BEHIND.test(said) ? { wait: said.slice(0, 300) } : { refused: said.slice(0, 300) };
+    said = String((e as Error).message);
   }
-  const work = body.task ? await kernel.call("GET", `/v1/work?task=${encodeURIComponent(body.task)}`).catch(() => undefined) : undefined;
-  const filed = ((work?.records ?? []) as { id?: string; kind?: string; state?: string; args?: unknown; created_at?: string }[])
-    .filter((r) => r.kind === body.kind && r.id && (String(r.created_at) >= began || ["review", "owner", "approved", "claimed"].includes(String(r.state))) && covers(body.args, r.args)).sort((x, y) => String(y.created_at).localeCompare(String(x.created_at)))[0];
-  return filed ? { id: String(filed.id) } : { wait: `no answer from the kernel (${said.slice(0, 200)})` };
+  const id = await filedSince(kernel, body, began);
+  if (id) return { id };
+  unanswered.set(key, { began, seen: Date.now() });
+  return { wait: `no answer from the kernel (${said.slice(0, 200)})` };
 }
 
 /** The repair's plan: the repo's `generated` setting, else discovery on the target branch. `ci`: the repo's CI regenerates those paths, so the box takes their base side and runs no generator for them. */
