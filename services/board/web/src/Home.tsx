@@ -765,14 +765,15 @@ function useWaitingOn(waitingOn: Home["world"]["waiting_on"], timezone: string, 
     setClosed((s) => new Set(s).add(w.identifier));
     api.homeSnooze(w.id, date).then(
       () => {
-        // The same toast as Needs you's: the row is gone at once, and Undo brings it back (a failure is said on the card).
+        // The same toast as Needs you's: the row is gone at once, and Undo brings it back. A failure goes to the page's
+        // toast, never the card's banner: hiding the last row leaves no card to show a banner in.
         toast(hiddenUntil(todayIn(timezone), date), {
           label: "Undo",
-          run: () => void api.homeSnooze(w.id, null).then(() => reload(), (e) => setError(`Couldn't undo hiding ${w.identifier}: ${(e as Error).message}`)),
+          run: () => void api.homeSnooze(w.id, null).then(() => reload(), (e) => toast(`Couldn't undo hiding ${w.identifier}: ${(e as Error).message}`)),
         });
         return reload().then(() => forget(w.identifier));
       },
-      (e) => (forget(w.identifier), setError(`Couldn't hide ${w.identifier}: ${(e as Error).message}`)),
+      (e) => (forget(w.identifier), toast(`Couldn't hide ${w.identifier}: ${(e as Error).message}`)),
     );
   };
   const waiting = (waitingOn?.filter((w) => !closed.has(w.identifier)) ?? []).sort((x, y) => x.age_days - y.age_days);
