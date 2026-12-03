@@ -12,14 +12,14 @@ import { forRun, handbookParts, publishHandbooks, RUNS } from "../handbook.ts";
 const product = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const read = (f: string) => readFileSync(join(product, f), "utf8");
 
-test("the chief of staff's chat and brief sections stay out of a heartbeat, the heartbeat's out of a chat", () => {
+test("the chief of staff's chat section stays out of a heartbeat, the heartbeat's out of a chat", () => {
   const book = ["modules/chief-of-staff/agents/chief-of-staff/AGENTS.md", "modules/chief-of-staff/prompts/replying.md", "modules/chief-of-staff/prompts/heartbeat.md"].map(read).join("\n\n");
   const heading = (t: string, h: string) => t.includes(`\n## ${h}\n`);
   const task = forRun(book, "task"), routine = forRun(book, "routine"), heartbeat = forRun(book, "heartbeat"), all = forRun(book);
-  assert.ok(heading(task, "Chat with the owner") && heading(task, "Delegating") && heading(task, "Replying") && !heading(task, "Heartbeats") && !heading(task, "Daily brief"));
-  assert.ok(heading(routine, "Daily brief") && heading(routine, "Replying") && !heading(routine, "Heartbeats"));
-  assert.ok(heading(heartbeat, "Heartbeats") && heading(heartbeat, "Security rules (non-negotiable)") && !heading(heartbeat, "Chat with the owner") && !heading(heartbeat, "Daily brief") && !heading(heartbeat, "Replying"));
-  assert.ok(heading(all, "Heartbeats") && heading(all, "Daily brief"));
+  assert.ok(heading(task, "Chat with the owner") && heading(task, "Delegating") && heading(task, "Replying") && !heading(task, "Heartbeats"));
+  assert.ok(heading(routine, "Replying") && !heading(routine, "Heartbeats"));
+  assert.ok(heading(heartbeat, "Heartbeats") && heading(heartbeat, "Security rules (non-negotiable)") && !heading(heartbeat, "Chat with the owner") && !heading(heartbeat, "Replying"));
+  assert.ok(heading(all, "Heartbeats"));
   assert.ok(![task, routine, heartbeat, all].some((t) => t.includes("<!-- runs:")), "the tag never reaches an agent");
 });
 

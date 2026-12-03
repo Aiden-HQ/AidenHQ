@@ -28,51 +28,15 @@ In the default bundle. The scans run from day one; the Red Teamer's two passes w
 `modules/security`: Security Watch (`security-watch`) and the Red Teamer (`red-teamer`), plus `security-scanner`, the
 `src_security` writer (grype, no LLM). The inventory is made on the host, because it needs the Docker socket and the root
 filesystem, which the scanner never gets: `ops/security-sbom.sh` (user timer `aidenhq-security-sbom.timer`, daily 03:30)
-runs pinned syft over the host packages, every running image variant, every image `config/computers.json` names (a job box is
-ephemeral, so only the config says the fleet's computer image is in scope), the product and instance checkouts and each app's
-deployed source, into `data/modules/security/sbom/current/`. `targets.tsv` has one line per target (target, file, error,
-commit): a target that fails or is skipped is a line with its reason, never a gap, and the scanner copies the commit (the
-checkout's git HEAD for `repo:product` and `repo:instance`, `container:<id>` for a container-root scan) to each target's
-`src_meta.ingest_run` row.
+runs pinned syft over the host packages, every running image, the product and instance checkouts and each app's deployed
+source, into `data/modules/security/sbom/current/`. Its header comment holds the details (how images are saved and keyed,
+the disk floor, what the host target leaves out). A target that can't be inventoried is a `targets.tsv` line
+naming the error, never a silent gap, and a batch that couldn't be completed keeps the previous one. `AIDENHQ_SBOM_MIN_FREE_GB`
+can raise the free-space floor for a smaller disk, never lower it: 30 GB is the least a pass runs with.
 
-Images are scanned by their immutable id, with the platform the container runs:
-
-- **Variants and names.** Two containers on one multi-platform index (an amd64 service and an emulated arm64 one) are two
-  targets. The key is a function of the variant alone: the daemon's own platform keeps the plain key (a configured tag, else
-  the container's tag while it still names what runs, else the image id) and any other platform is suffixed `@<platform>`, so a
-  target's name does not move when a variant comes or goes and its findings are not filed under another's. The container's
-  `ImageManifestDescriptor` is the authority on what runs (a tag counts only while it names that manifest); a daemon that
-  reports none is read on the server platform, and the pass says how many on stderr.
-- **How an image is read.** `docker image save --platform <os/arch>` of the image id into a private archive, scanned by syft
-  as a docker archive: a local read, so syft never gets the Docker socket and cannot pull an image that vanished (a save of
-  a missing image is an error row). The id is the container's own image id, else the platform manifest it runs when the
-  index record is gone but a tag holds that manifest (then it is the tag's image id), else the id of a tagged index that
-  holds the manifest. A daemon older than API 1.48 saves without `--platform` (its ids name one platform). What syft read
-  is checked against the platform afterwards: another platform is a line, never a scan of another variant under the target.
-- **A pruned image.** A running container whose image the daemon no longer holds at all (the daemon's own "No such image" or
-  "invalid reference format") is inventoried from the container itself: `docker export` into
-  `data/modules/security/sbom-exports` (mode 700, outside the `sbom` directory the scanner mounts, because a raw export can
-  hold runtime data), extracted, scanned as a directory under the same `image:<key>` target with `container:<id>` as
-  provenance (the container's filesystem, not proof about the missing image), and removed as soon as the scan ends. Each
-  replica of the gone image is its own SBOM under the one target. An inspect that timed out or was refused stays an error line, so the next pass retries.
-- **Space.** The archive and the layers syft unpacks from it are written under `data/modules/security/sbom-exports` and
-  `.work`, both emptied after every target. A target starts only with 30 GB free (`AIDENHQ_SBOM_MIN_FREE_GB` can raise that
-  floor, never lower it); the save is capped at half the room above the floor, and the image's own size must fit again
-  above the floor before it is unpacked. Below that the target is a skipped line, and a container export must fit twice
-  over above the floor.
-- **Locking.** The container list and every image id are read under the host's apply lock (`data/apply.lock`), each Docker
-  call with its own timeout and the survey with an overall one, so an apply neither runs against a half-applied snapshot nor
-  waits on an unresponsive daemon. The lock is released before any scan: ids are immutable, so a tag rebuilt meanwhile cannot
-  change what is read, and an image an apply removed mid-pass is an error line the next pass retries. A pass that cannot
-  enumerate (a failing `ps`, an inspect that fails for a still-running container) or has no readable `config/computers.json`
-  keeps the previous batch instead of publishing a short one. A second pass started while one holds `.lock` skips.
-
-The host target scans `/` without the homes (`./home/**`, `./root/**`), procfs, the container stores and this instance's own
-checkouts: a clone, task worktree or tool cache there belongs to another project's dependency tree, and no apt upgrade or
-`ops/vm/pins.json` clears it, so it would be permanent noise beside the packages the operator can fix; `/usr`, `/opt`, `/etc`
-and `/var/lib/dpkg` stay in it. The scanner matches a new batch within the hour (or daily anyway) and posts a
-`security.scan_done` event (its own `security` connection's one tool, `scan_status`, declares it) that wakes Security Watch when
-anything changed. On demand: `ops/security-sbom.sh`, then `docker compose exec security-scanner node dist/src/main.js once`.
+The scanner matches a new batch within the hour (or daily anyway) and posts a `security.scan_done` event (its own `security`
+connection's one tool, `scan_status`, declares it) that wakes Security Watch when anything changed. On demand:
+`ops/security-sbom.sh`, then `docker compose exec security-scanner node dist/src/main.js once`.
 
 The apply installs and enables the timer while the module is on, and its `AIDENHQ_DIR` follows the checkout the apply applied
 (`~/.config/aidenhq-security-sbom.env`, written every apply), so a batch never runs an older checkout that

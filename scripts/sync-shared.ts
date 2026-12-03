@@ -65,7 +65,7 @@ export function sharedCopies(root = repo) {
     "modules/code-review/recipe/" + f,
   ]])),
   // Where a named_host sign-in returns on a board at an IP: the proxies that check that redirect and the Slack app that lists it (the board's own, and Caddy's site, import it).
-  "services/board/src/signin-host.ts": ["modules/hubspot/connections/hubspot-mcp/src/signin-host.ts", "modules/slack/connections/slack-mcp/src/signin-host.ts", "modules/slack/connections/slack-live/src/signin-host.ts"],
+  "kernel/sdk/src/vendor/signin-host.ts": ["services/board/src/signin-host.ts", "modules/hubspot/connections/hubspot-mcp/src/signin-host.ts", "modules/slack/connections/slack-mcp/src/signin-host.ts", "modules/slack/connections/slack-live/src/signin-host.ts"],
   // The changed files' shaping: the code host's plan shapes them for the reviewer, which (and its eval) reads this copy.
   "services/shared/review-files.ts": ["modules/ai-reviewer/service/src/review-files.ts", "modules/github/service/src/review-files.ts"],
   // The reliability checklist's matcher: the CI template's (MIT), used by its code review and by the AI reviewer.
