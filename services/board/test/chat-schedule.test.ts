@@ -1,5 +1,5 @@
-// Aiden's `task_create` with `recurring.owner_words`: the schedule is read from the owner's own chat message by the board, checked before the
-// task exists, and set once per message.
+// Aiden's `task_create` with `recurring.owner_words` and a structured `schedule`: the board checks the owner's message is the owner's own
+// (its content is never parsed), validates the spec, and sets the repeat once per message.
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
@@ -88,12 +88,15 @@ describe("task_create recurring.owner_words", () => {
     task = make({ assigneeUserId: ME, title: "Summarise my GitHub PRs" });
     issues.push(chat, task);
   });
-  const both = async (commentId: string, key = COS) => {
-    const check = await post("/internal/recurring/chat", { comment_id: commentId }, key);
-    return check.status === 200 ? { check, set: await post(`/internal/issues/${task.identifier}/recurring-chat`, { comment_id: commentId }, key) } : { check };
+  const SPEC = { every: "2 hours", between: ["09:00", "17:00"], days: ["weekdays"], timezone: "Asia/Dubai" };
+  const both = async (commentId: string, key = COS, schedule: Record<string, unknown> | null | undefined = undefined) => {
+    const spec = schedule === undefined ? { at: "08:00", days: ["weekdays"] } : schedule;
+    const body = { comment_id: commentId, ...(spec ? { schedule: spec } : {}) };
+    const check = await post("/internal/recurring/chat", body, key);
+    return check.status === 200 ? { check, set: await post(`/internal/issues/${task.identifier}/recurring-chat`, body, key) } : { check };
   };
 
-  it("sets the task's repeat from the owner's own words, once per message", async () => {
+  it("sets the task's repeat from the owner's own words and the structured schedule, once per message", async () => {
     const c = say(chat, "[telegram] every weekday at 8, summarise my GitHub PRs");
     task.description = `Summarise my PRs.\n\n<!-- source:owner-words:${c.id} -->`;
     const first = await both(c.id);
@@ -104,7 +107,7 @@ describe("task_create recurring.owner_words", () => {
     const again = await both(c.id);
     expect(again.set!.status).toBe(200);
     expect(routines.size).toBe(1);
-    expect(store.recurring(task.id)?.schedule).toBe("every weekday at 8");
+    expect(store.recurring(task.id)?.schedule).toBe("on weekdays at 08:00");
     // A replay of the original filing leaves what the owner did since: stopped stays stopped.
     store.stopRecurring(task.id);
     const replay = await both(c.id);
@@ -120,39 +123,41 @@ describe("task_create recurring.owner_words", () => {
     expect(routines.size).toBe(0);
   });
 
-  it("refuses a message that cancels or quotes a schedule, one that isn't the owner's, and one the caller can't use", async () => {
-    const stop = say(chat, "stop the 8am digest every weekday at 8");
-    const r = await both(stop.id);
-    expect(r.check.status).toBe(400);
-    expect(r.check.json.error).toMatch(/no schedule in the owner's message/);
+  it("refuses a message that isn't the owner's or the caller can't use, and a missing or invalid schedule", async () => {
+    const c = say(chat, "every weekday at 8, summarise my PRs");
+    task.description = `Summarise.\n\n<!-- source:owner-words:${c.id} -->`;
+    // No spec: the board refuses and names the accepted shape with examples; nothing is created.
+    const none = await both(c.id, COS, null);
+    expect(none.check.status).toBe(400);
+    expect(none.check.json.error).toMatch(/every: "2 hours"/);
+    expect(none.check.json.error).toMatch(/Try "\{ every: "2 hours"/);
+    // An invalid spec is the same 400.
+    const bad = await both(c.id, COS, { every: "2 hours" });
+    expect(bad.check.status).toBe(400);
+    expect(bad.check.json.error).toMatch(/needs between/);
+    // A comment that isn't the owner's is a 403 whatever the spec.
     const agentSaid = say(chat, "every weekday at 8", { authorType: "agent", authorUserId: null, authorAgentId: COS });
     expect((await both(agentSaid.id)).check.status).toBe(403);
-    // A quoted example or a typographic negation is not the owner's request, and a dotted p.m. is 5 PM.
-    const quoted = say(chat, "The vendor suggested 'a digest every weekday at 8' as an example.");
-    expect((await both(quoted.id)).check.status).toBe(400);
-    const curly = say(chat, "I don’t want a summary every weekday at 8");
-    expect((await both(curly.id)).check.status).toBe(400);
-    const dotted = say(chat, "Please send a summary every weekday at 5 p.m.");
-    expect((await both(dotted.id)).check.json.schedule.words).toBe("Mon–Fri at 5:00 PM");
-    const ok = say(chat, "every Monday at 9:00");
-    expect((await both(ok.id, SCOUT)).check.status).toBe(403);
+    // A voice note is refused.
+    const voice = say(chat, "[telegram voice] every weekday at 8");
+    expect((await both(voice.id)).check.status).toBe(403);
+    // A caller without the board-writer role is refused before any schedule is read.
+    expect((await both(c.id, SCOUT)).check.status).toBe(403);
     expect(routines.size).toBe(0);
   });
-});
 
-describe("a count is not a time", () => {
-  it("finds no schedule in a counted noun phrase", async () => {
-    const { findSchedule } = await import("@aidenhq/sdk/schedule");
-    for (const m of ["Review the 3 open PRs", "fix the 5 failing tests", "run it on the 2 repos and summarise"]) expect(findSchedule(m)).toBeNull();
-    expect(findSchedule("summarise my PRs every weekday at 8")?.parsed).toMatchObject({ words: "Mon–Fri at 8:00 AM" });
-  });
-
-  it("treats `each` as cadence only in a cadence phrase, not in a counted noun phrase", async () => {
-    const { findSchedule } = await import("@aidenhq/sdk/schedule");
-    // "each of the 3" is a count of three PRs, not a daily 3 AM repeat.
-    for (const m of ["Review each of the 3 open PRs.", "check each of the 5 repos", "summarise each of the 2 reports"]) expect(findSchedule(m)).toBeNull();
-    // A real cadence still reads.
-    expect(findSchedule("Review the PRs each day at 9am")?.parsed).toMatchObject({ words: "Every day at 9:00 AM" });
-    expect(findSchedule("summarise each weekday at 8")?.parsed).toMatchObject({ words: "Mon–Fri at 8:00 AM" });
+  it("still creates the repeat from an owner message more than 2 hours old", async () => {
+    const old = new Date(Date.now() - 5 * 3600_000).toISOString();
+    const c = say(chat, "[telegram] every 2 hours on weekdays between 9am and 5pm, Dubai time", { createdAt: old });
+    task.description = `Summarise my PRs.\n\n<!-- source:owner-words:${c.id} -->`;
+    const first = await both(c.id, COS, SPEC);
+    expect(first.check.status).toBe(200);
+    expect(first.check.json.schedule.words).toBe("Every 2 hours, Mon–Fri, 9:00 AM to 5:00 PM");
+    expect(first.set!.status).toBe(200);
+    expect(first.set!.json.schedule).toEqual({ words: "Every 2 hours, Mon–Fri, 9:00 AM to 5:00 PM", nextRunAt: "2026-12-01T04:00:00Z" });
+    // The triggers: 09, 11, 13 and 15 in Asia/Dubai, Mon–Fri, the end excluded.
+    const [r] = [...routines.values()];
+    expect(r!.triggers.map((t) => [t.cronExpression, t.timezone])).toEqual([["0 9-15/2 * * 1-5", "Asia/Dubai"]]);
+    expect(store.recurring(task.id)).toMatchObject({ crons: ["0 9-15/2 * * 1-5"], zone: "Asia/Dubai" });
   });
 });

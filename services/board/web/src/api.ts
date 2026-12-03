@@ -460,7 +460,7 @@ export const api = {
   create: (title: string, bucket: Bucket, description = "") => call<{ id: string; identifier: string }>("POST", "/api/issues", { title, bucket, description }, undefined, 45_000),
   schedule: (ref: string, body: { date: string; bucket?: Bucket; park?: Bucket } | { clear: true }) =>
     call<{ scheduled: IssueView["scheduled"]; movedNow: boolean }>("POST", `/api/issues/${encodeURIComponent(ref)}/schedule`, body),
-  recurring: (ref: string, body: { action: "set"; schedule: string; repos?: string[] } | { action: "pause" | "resume" | "stop" | "run_now" }) =>
+  recurring: (ref: string, body: { action: "set"; schedule: { every?: string; between?: [string, string]; days?: string[]; at?: string; crons?: string[]; timezone?: string }; words?: string; repos?: string[] } | { action: "pause" | "resume" | "stop" | "run_now" }) =>
     call<{ recurring: RecurringView | null }>("POST", `/api/issues/${encodeURIComponent(ref)}/recurring`, body),
   addAgent: (ref: string, agent: string, instructions: string) => call<IssueView>("POST", `/api/issues/${encodeURIComponent(ref)}/agents`, { agent, instructions }),
   merge: (ref: string, into: string) => call<{ merged: string; into: string; files: number }>("POST", `/api/issues/${encodeURIComponent(ref)}/merge`, { into }),

@@ -10,7 +10,8 @@ import { clockOpts } from "./util";
 import type { ScheduledRow } from "./types";
 import { EmptyState, PageHeader, Tag } from "./ui";
 import { usePoll } from "./settings-ui";
-import { ScheduleField } from "./ScheduleField";
+import { DEFAULT_TIME } from "@aidenhq/sdk/schedule";
+import { ScheduleField, specFromWords } from "./ScheduleField";
 import { titleOf } from "./Library";
 import "./settings.css";
 import "./modules.css";
@@ -80,8 +81,14 @@ function Row({ r, reload, onSignIn }: { r: ScheduledRow; reload: () => Promise<v
   const change = () =>
     act(async () => {
       const schedule = text.trim();
-      if (r.kind === "repeat") await recurring({ action: "set", schedule });
-      else {
+      if (r.kind === "repeat") {
+        // The board validates structure only: the parser here turns the owner's words into the spec, in their zone.
+        // A day-only schedule ("every Monday") runs at the same default time the server applies on save.
+        const typed = specFromWords(schedule, r.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, DEFAULT_TIME);
+        if (!typed) throw new Error("That schedule can't be read: see the preview under the field.");
+        const { words, ...spec } = typed;
+        await recurring({ action: "set", schedule: spec, words });
+      } else {
         // A recipe's time is the instance's setting: it goes through the same reviewed change as any other.
         const { identifier } = await api.changeSettings([{ kind: "routine", routine: r.ref, field: "schedules", value: [{ schedule }] }]);
         setNote(`Filed (${identifier}): the new time starts once it's applied.`);
@@ -121,7 +128,8 @@ function Row({ r, reload, onSignIn }: { r: ScheduledRow; reload: () => Promise<v
       </div>
       {editing && (
         <form className="sched-change" onSubmit={(e) => (e.preventDefault(), text.trim() && void change())}>
-          <ScheduleField value={text} onChange={setText} zone={r.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone} />
+          {/* A repeat's save applies DEFAULT_TIME to a day with no time; a recipe's save (settings-change.ts) needs an explicit time. */}
+          <ScheduleField value={text} onChange={setText} zone={r.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone} defaultTime={r.kind === "repeat" ? DEFAULT_TIME : undefined} />
           <div className="sched-change-actions">
             <button className="btn sm" type="button" onClick={() => setEditing(false)}>Cancel</button>
             <button className="btn sm primary" disabled={busy || !text.trim()}>Save</button>

@@ -79,7 +79,9 @@ Name the issue `owner/name#number` everywhere: issue numbers repeat across repos
    recent merged PRs (`github_search_issues`: `repo:<owner>/<name> is:pr is:merged <keywords>`).
 3. Decide one verdict: `real`, `not-real`, `duplicate`, `already-fixed`, `uncertain`, `out-of-scope`, `decision`. A label
    never makes a behaviour change a bug: judge it by the skill `triage` ("Fix it, or wait for a decision"), and a bundle's
-   bug part is `real` with its behaviour part a `decision`.
+   bug part is `real` with its behaviour part a `decision`. Live-instance evidence the verdict needs (skill `delegate-work`)
+   comes from the issue and its reporter; a Fleet Steward report's missing job detail is the Steward's, asked as the skill
+   `triage` says ("Missing details"), never on the public issue.
 4. For `real`, look for active work before briefing: `task_search "<owner>/<name>#<number>"` returns an open fix task for
    the issue assigned to an Engineer, and `github_search_issues` with
    `repo:<owner>/<name> is:pr is:open in:body "Fixes <owner>/<name>#<number>"` returns an open PR (follow it only when its
@@ -90,6 +92,8 @@ Name the issue `owner/name#number` everywhere: issue numbers repeat across repos
    deliverable is the task's own PR, no ref). A bundle's brief names the bug part only, closing the issue with `Fixes` or
    referencing it with `Refs` as the skill `triage` ("A bundle") says. Where the PR merges on its approved card, the merge is filed once checks are
    green at the head it published, so the done condition is the PR merged.
+   Live-instance evidence a brief needs (skill `delegate-work`) comes from the issue and its reporter; where a Fleet
+   Steward report has none, the brief takes the skill's reproduction fallback.
    A brief asks for what the product should do from now on, and a new table or a fresh row is the fresh start that is
    allowed. A brief takes a back-compat path, a migration of old data or an upgrade of an existing table from the owner's
    own words, carrying that request in their words. A rejection that quotes a recorded product decision answers the

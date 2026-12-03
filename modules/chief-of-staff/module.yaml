@@ -55,7 +55,7 @@ agents:
     # Woken every 4 hours to check the work it waits on (prompts/heartbeat.md); events wake it sooner.
     heartbeat: true
     # fleet-admin: the board's fleet tools and relaying the owner's words. board-writer: a recurring job the owner asks for in chat
-    # (task_create `recurring.owner_words`: the board reads the schedule from their own message).
+    # (task_create `recurring.owner_words` + `recurring.schedule`: the board checks the message is theirs and validates the structure).
     roles: [ kernel.fleet-admin, product-issues, kernel.board-writer, ship-admin? ]
   assistant:
     name: Rhea

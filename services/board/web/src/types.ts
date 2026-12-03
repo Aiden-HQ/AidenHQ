@@ -235,10 +235,12 @@ export interface RosterAgent {
 export interface RecurringView {
   /** The schedule in words. */
   summary: string;
-  /** As the owner wrote it. */
+  /** The schedule in words (a row from before the structured schedule: as the owner wrote it). */
   schedule: string;
   repos: string[];
   paused: boolean;
+  /** The zone the owner named for this task's triggers; null: the board's zone. */
+  zone: string | null;
   nextRunAt: string | null;
 }
 
