@@ -5,11 +5,11 @@
     "": {
       "name": "dispatch-service",
       "dependencies": {
-        "@aidenhq/sdk": "0.5.18",
+        "@aidenhq/sdk": "0.5.24",
       },
     },
   },
   "packages": {
-    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.18", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-T52O+5HbUUBpqxL1sMAHrv3uebN/t7ZfYsuggg1hdDImGWDbTYSCGmrVkmxz6wtzA522rG/3E1uSWXHLDUIdGw=="],
+    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.24", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-jn6MI/wZ7myO2AGS3X9f+X9MTM4n4aWtbForLQUGXF07Kv0UIA7HsDkcF+IhRSXDmlq9x80B00e5X6EnZ6yt7w=="],
   }
 }
