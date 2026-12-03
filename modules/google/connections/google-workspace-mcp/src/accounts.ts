@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { needsOwner } from "./aidenhq-sdk/needs.js";
+import { needsOwner } from "@aidenhq/sdk/vendor/needs";
 import { type AuthStatus, FREEBUSY, GoogleAuthError, GoogleClient, MAIL_FULL, type StoredCredentials, WRITE_SCOPE } from "./google.js";
 import { blocksOf, checkTimes, DEFAULT_HOURS, DEFAULT_STRETCH, DEFAULT_STRETCH_HOURS, HISTORY_DAYS, hhmm, inferHours, locationsOf, minutes, type AttendeeFreebusy, type AttendeeStatus, findTimes, type FindTimesArgs, type FoundTimes, LOOKBACK_MS, type LocationDay, type PersonInput, type PersonView, windowOf } from "./find-times.js";
 import type { DocsOp, DriveCreateOp, SheetsOp, SlidesOp } from "./docs-writes.js";
