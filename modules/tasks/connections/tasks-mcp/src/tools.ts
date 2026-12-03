@@ -1849,7 +1849,15 @@ const TOOLS: Record<string, Tool> = {
         const t = await requireDelegated(issue);
         if (["done", "cancelled"].includes(t.status)) {
           const last = await postLeadingParts(issue, `${feedbackMark()}${body}`);
-          return { reopened: true, ...(await brief(await patchIssue(issue, { status: "todo", comment: last }))) };
+          await patchIssue(issue, { status: "todo", comment: last });
+          // The control plane's PATCH takes no expected status or version, so a close landing around this write is not refused
+          // where it is applied (the kernel's chat reopen reads the task back for the same reason). Report what it reads as after.
+          const after = await api("GET", `/api/issues/${issueRef(issue)}`);
+          const status = String(after.status ?? "");
+          if (status !== "todo") {
+            throw new Error(`Refused: the comment is posted, but ${after.identifier ?? issue} reads ${status}, not todo: the reopen did not land${["done", "cancelled"].includes(status) ? ", so the task stayed closed. File a new task for anything still wanted" : ""}.`);
+          }
+          return { reopened: true, ...(await brief(after)) };
         }
       }
       const last = await postLeadingParts(issue, `${feedbackMark()}${body}`);

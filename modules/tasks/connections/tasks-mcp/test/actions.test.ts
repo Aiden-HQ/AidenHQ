@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { bridge, parse } from "./helpers.ts";
 
-function world({ me: meExtra = {} } = {}) {
+function world({ me: meExtra = {}, race = undefined } = {}) {
   const writes = [];
   const tasks = {
     cur: { id: "cur", identifier: "WOR-1", title: "Current", status: "in_progress", assigneeAgentId: "me", createdByAgentId: "boss" },
@@ -36,8 +36,13 @@ function world({ me: meExtra = {} } = {}) {
       if (m && m[2]) return send([]);
       if (m && req.method === "PATCH") {
         const t = byRef(m[1]);
-        writes.push(["PATCH", t.id, JSON.parse(body)]);
-        return send(Object.assign(t, JSON.parse(body)));
+        const patch = JSON.parse(body);
+        writes.push(["PATCH", t.id, patch]);
+        // A close landing right after the write: the PATCH answers `todo`, the next read is `race`.
+        const answer = { ...t, ...patch };
+        Object.assign(t, patch);
+        if (race && patch.status === "todo") t.status = race;
+        return send(answer);
       }
       if (m) return byRef(m[1]) ? send(byRef(m[1])) : send({ error: "not found" }, 404);
       send([]);
@@ -86,6 +91,30 @@ test("task_cancel on a duplicate carries its source markers onto the survivor fi
     ["PATCH", "keep", { description: "Fuller ask\n\n<!-- source:gmail:t1 -->\n\n<!-- merged-source:slack:C1:111 -->" }],
     ["PATCH", "dup", { status: "cancelled", comment: "Duplicate of WOR-10" }],
   ], "the survivor records the duplicate's source before the duplicate is cancelled");
+});
+
+test("task_comment reopen reports reopened:true only once the task reads todo", async () => {
+  const { call, writes } = world();
+  const r = parse(await call("task_comment", { issue: "WOR-5", body: "Please pick this up again.", reopen: true }));
+  assert.equal(r.out.reopened, true);
+  assert.equal(r.out.identifier, "WOR-5");
+  assert.deepEqual(writes, [["PATCH", "old", { status: "todo", comment: "Please pick this up again." }]]);
+});
+
+test("task_comment reopen refuses when a close wins the race, with the comment posted", async () => {
+  for (const status of ["done", "cancelled"]) {
+    const { call, writes } = world({ race: status });
+    // Long enough for postLeadingParts to post its leading parts before the status write: the comment stays posted either way.
+    const body = "please rerun this work\n\n".repeat(2000);
+    const r = parse(await call("task_comment", { issue: "WOR-5", body, reopen: true }));
+    assert.equal(r.out, undefined, "no success payload");
+    assert.match(r.error, new RegExp(`the comment is posted, but WOR-5 reads ${status}, not todo`));
+    assert.match(r.error, /the reopen did not land, so the task stayed closed/);
+    assert.equal(writes.filter(([k]) => k === "POST comment").length, 2, "the leading parts are posted");
+    const [, , last] = writes.at(-1);
+    assert.equal(last.status, "todo");
+    assert.match(last.comment, /please rerun this work/, "the last part still rides the PATCH, so the whole comment is on the task");
+  }
 });
 
 test("task_finish with issue closes a task the caller holds, refuses another's", async () => {
