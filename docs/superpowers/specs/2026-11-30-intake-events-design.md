@@ -110,8 +110,10 @@ writes by subscribers, runs two delivery paths, and drops under bursts.
   A schedule longer than the log's retention is refused at compile (its reader would gap). Code services always read live.
   Most subscribers are scheduled, which keeps runs flat however busy the sources are.
 - **Where a new reader starts.** At the live tail by default (quiet start). A reader may ask for retained history (up to 3
-  days). A reader whose cursor falls past retention, or whose selector or grants change, shows as a gap in
-  `GET /v1/events/readers` and fleet status; recovery beyond 3 days is the source's reconciliation (below), not a longer log.
+  days). A reader that has acknowledged a page and then falls past retention, or whose selector or grants change, shows as a
+  gap in `GET /v1/events/readers` and fleet status; recovery beyond 3 days is the source's reconciliation (below), not a longer
+  log. A reader row that only ever existed (created at the tail, never acknowledged a page) loses nothing when retention
+  passes it: no gap, and `read: false` in `GET /v1/events/readers`.
 - **Batch ingest and push-back.** `POST /v1/events` takes an array, committed together. When the writer is behind it answers
   `429` with `Retry-After` and commits nothing; a source keeps its checkpoint. One small source helper (shared code) does
   outbox, batching, retry, `429` and quarantine-and-report for permanently refused events; GitHub's feed already does this and

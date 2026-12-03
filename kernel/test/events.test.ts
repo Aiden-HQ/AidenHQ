@@ -228,6 +228,51 @@ test("a reader recreated after a tidy is not rewound to an old reset fence", asy
   } finally { await r.done(); }
 });
 
+test("a reader whose row only ever existed loses nothing when retention passes it: no gap, read false", async () => {
+  const r = await rig();
+  try {
+    // The Steward's poll (GET /v1/events/readers) creates the row at the live tail; the module never reads its feed.
+    assert.equal((await r.events.readers()).find((x) => x.reader === "module:watcher:slack")!.read, false);
+    await r.post("slack", ev("e1"), ev("e2"));
+    r.tick(4 * 24 * 3600_000);
+    await r.store.call("prune");
+    assert.equal((await r.store.call<{ pruned: number }>("tail")).pruned, 2, "both events are past retention");
+    const info = (await r.events.readers()).find((x) => x.reader === "module:watcher:slack")!;
+    assert.equal(info.read, false);
+    assert.equal(info.gap, undefined, "a row that never read a page has nothing to lose");
+    assert.equal(info.after, 2, "the cursor moves past retention silently");
+    // The module's first read starts from there: it sees live events, not a gap for events it never wanted.
+    await r.post("slack", ev("e3"));
+    const page = await r.events.log("watcher", "slack", info.after);
+    assert.deepEqual([page.events.map((e) => e.id), page.gap], [["e3"], false]);
+    // A bogus retention note an earlier poll recorded on the never-read row is cleared, not left to file again.
+    r.subs.watcher!.slack = { connection: "slack", resource: "*" };
+    await r.store.call("reader.put", { reader: "module:watcher:slack", set: { gap_at: Date.parse("2026-12-01T00:00:00Z"), gap_why: "retention" } });
+    r.tick(1000);
+    await r.events.sync();
+    assert.equal((await r.events.readers()).find((x) => x.reader === "module:watcher:slack")!.gap, undefined);
+  } finally { await r.done(); }
+});
+
+test("a reader that acknowledged a page and then fell behind retention still records the gap", async () => {
+  const r = await rig();
+  try {
+    await r.post("slack", ev("e1"), ev("e2"));
+    const page = await r.events.log("watcher", "slack", 0);
+    assert.deepEqual([page.events.map((e) => e.id), page.next], [["e1", "e2"], 2]);
+    assert.equal((await r.events.readers()).find((x) => x.reader === "module:watcher:slack")!.read, true, "a page was read");
+    // It is offline long enough for retention to pass its acknowledged cursor while more events arrive.
+    r.tick(4 * 24 * 3600_000);
+    await r.post("slack", ev("e3"));
+    await r.store.call("prune");
+    assert.equal((await r.store.call<{ pruned: number }>("tail")).pruned, 2);
+    const info = (await r.events.readers()).find((x) => x.reader === "module:watcher:slack")!;
+    assert.equal(info.read, true);
+    assert.deepEqual(info.gap && [info.gap.why, info.after], ["retention", 2], "the read reader's lost events are reported");
+    assert.equal((await r.store.call<{ gap_why: string | null }>("reader.get", { reader: "module:watcher:slack" })).gap_why, "retention");
+  } finally { await r.done(); }
+});
+
 test("a reset cursor still retained fences a stale cursor that is already below the prune boundary", async () => {
   const r = await rig();
   try {
