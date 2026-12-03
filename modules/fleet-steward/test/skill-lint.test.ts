@@ -132,8 +132,44 @@ const nudgeMessage = (file, p) => `${file}: the section "${p.section}" nudges an
 
 const message = (file, p) => `${file}: the section "${p.section}" names \`aidenhq close\` without ${p.missing.join(" and ")}: state that aidenhq close reaches only the agents org, the listed repos (the Maintainer's and Ship's) and the product repo, and that an outside-scope PR goes to the Maintainer (no close task for an Engineer; one \`outside-close-scope\` log line)`;
 
+/** The hold rule's own paragraph, whitespace collapsed, or "" when the handbook has none. */
+function holdParagraph(text) {
+  const start = text.indexOf("A hold on a task or an agent");
+  if (start === -1) return "";
+  return text.slice(start, text.indexOf("\n\n", start) === -1 ? undefined : text.indexOf("\n\n", start)).replace(/\s+/g, " ");
+}
+
+/**
+ * What the hold rule is missing: that the recheck is the Steward's own `Monitor:` task (so it re-arms and the run's
+ * `task_wait` reaches that task, not the held one, which `task_wait` cannot park), that it is a different task from the
+ * hold, and that it names and re-arms the next release. A hold whose recheck is a bare follow-up task is what the finding
+ * was: the held task stays eligible to run and nothing arms its next check.
+ */
+function holdProblems(text) {
+  const p = holdParagraph(text);
+  if (!p) return { missing: ["the hold rule's paragraph"] };
+  const missing = [];
+  const monitor = /`Monitor:` task/.test(p) && /re-?arms/.test(p);
+  if (!monitor) missing.push("the `Monitor:` recheck task that re-arms");
+  if (!/two different tasks/.test(p)) missing.push("the hold and its recheck as two different tasks");
+  if (!/`task_wait` only waits the run's own task/.test(p)) missing.push("that `task_wait` waits the run's own task, never the held one");
+  if (!/releases the hold or rechecks it, names the next release and re-arms/.test(p)) missing.push("release, next release and re-arm");
+  return { missing };
+}
+
+const holdMessage = (file, { missing }) => missing.length ? `${file}: the hold rule is missing ${missing.join(" and ")}: state that the hold stops the held task's runs, the recheck is the Steward's own \`Monitor:\` task (a different task, which re-arms), and \`task_wait\` waits only the run's own task, never the held one` : "";
+
 test("the Steward handbook's monitor rule arms the next check and re-arms instead of parking", () => {
   const problems = monitorProblems(stewardHandbook);
   assert.deepEqual(problems, { missing: [], bans: [], permits: [] });
   assert.deepEqual(monitorMessage("agents/fleet-steward/AGENTS.md", problems), []);
+});
+
+test("the Steward handbook's hold rule is a Monitor recheck on its own task, not the held one", () => {
+  const problems = holdProblems(stewardHandbook);
+  assert.deepEqual(problems, { missing: [] });
+  assert.equal(holdMessage("agents/fleet-steward/AGENTS.md", problems), "");
+  // The previous wording (a bare follow-up task) is what the lint must catch.
+  const earlier = "A hold on a task or an agent names what releases it. The hold's comment says which, and the run files its own follow-up task for the release check, and that task's run arms its `task_wait` on the event (the held task stays held), then releases the hold or rechecks it and names the next release.";
+  assert.ok(holdProblems(earlier).missing.length >= 2, "the lint bites");
 });
