@@ -1,7 +1,7 @@
 import type { Db } from "../db/db.js";
 import { nowIso, sha256 } from "../util/ids.js";
 import type { Logger } from "../util/log.js";
-import type { IssueComment, PaperclipApi } from "./api.js";
+import type { IssueComment, IssueRef, PaperclipApi } from "./api.js";
 
 export type TaskKind = "action" | "meeting_review" | "conflict";
 
@@ -78,6 +78,39 @@ export class TaskService {
         .run(marker, kind, payload, ts, ts);
     }
     return this.tryCreate(marker, draft);
+  }
+
+  /**
+   * Reopens a review task the owner already resolved, with the current draft and a note saying why.
+   * A task with no issue yet (never created, or creation still pending) is created/retried instead.
+   * An issue cancelled by the owner is left closed: they ended it deliberately.
+   */
+  async reopen(marker: string, draft: TaskDraft, note: string, context: Record<string, unknown> = {}): Promise<TaskOutcome> {
+    const row = this.get(marker);
+    if (!row?.issue_id) return this.upsert(marker, "meeting_review", draft, context);
+    let issue: IssueRef | undefined;
+    try {
+      issue = await this.api?.getIssue(row.issue_id);
+    } catch {
+      issue = undefined;
+    }
+    if (issue?.status === "cancelled") return { marker, issue_id: row.issue_id, issue_ref: row.issue_ref ?? undefined, state: "existing" };
+    const payload = JSON.stringify({ draft, context });
+    this.db
+      .prepare("UPDATE external_tasks SET status = 'open', payload_json = ?, updated_at = ? WHERE marker = ?")
+      .run(payload, nowIso(), marker);
+    // The earlier "applied" records stay: the reply already answered on this thread is not replayed
+    // against the reopened candidates; a newer reply is a new comment id and reads as fresh.
+    if (this.api) {
+      try {
+        await this.api.addComment(row.issue_id, note);
+        await this.api.setStatus(row.issue_id, "todo");
+      } catch (err) {
+        // The row is open again: a refused comment/status is retried by the agent that wakes on it.
+        this.log.info({ marker, err: String(err).slice(0, 200) }, "review task reopened locally; the agent will reopen it in Paperclip");
+      }
+    }
+    return { marker, issue_id: row.issue_id, issue_ref: row.issue_ref ?? undefined, state: "existing" };
   }
 
   async retryPending(): Promise<TaskOutcome[]> {

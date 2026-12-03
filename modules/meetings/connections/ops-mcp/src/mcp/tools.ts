@@ -141,7 +141,11 @@ export function buildServer(deps: ToolDeps): McpServer {
       inputSchema: { source_id: z.string(), extraction: ExtractionSchema.optional(), project_note: z.string().max(512).optional(), title: z.string().max(200).optional() },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    wrap("meeting_publish", async (a: { source_id: string; extraction?: unknown; project_note?: string; title?: string }) => (await meetings.publish(a.source_id, a.extraction, a.project_note, a.title)) as unknown as Json),
+    wrap("meeting_publish", async (a: { source_id: string; extraction?: unknown; project_note?: string; title?: string }) => {
+      // A match that no longer fits this revision is sent back to matching before anything is written.
+      meetings.assertPublishable(a.source_id);
+      return (await meetings.publish(a.source_id, a.extraction, a.project_note, a.title)) as unknown as Json;
+    }),
   );
 
   server.registerTool(

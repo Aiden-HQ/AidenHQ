@@ -252,6 +252,10 @@ export class MeetingService {
       case "unmatched":
         return `${accountStep}fetch calendar events in calendar_window, then call meeting_match`;
       case "matched":
+        if (d && d.decided_by === "user" && !this.userDecisionFitsRevision(s, d)) {
+          return `${accountStep}fetch calendar events in calendar_window, then call meeting_match (the earlier match no longer fits this revision)`;
+        }
+      // falls through
       case "failed":
         if (d?.status !== "matched") return `${accountStep}call meeting_match`;
         return s.source_type === "local_transcript"
@@ -471,7 +475,19 @@ export class MeetingService {
     // belongs to the next one. When the edit time fits an offered occurrence the title does not, the
     // edit is this week's: score against the occurrences the edit time names, so it cannot auto-match
     // last week by its stale title (and is left to review when nothing fits it).
-    const decision = decide(this.scoreEditOccurrences(s, candidates, eventsById, evidence), this.cfg);
+    const scored = decide(this.scoreEditOccurrences(s, candidates, eventsById, evidence), this.cfg);
+    // A stale user decision is re-scored, but the result may never auto-publish under a meeting the
+    // owner did not choose. When scoring lands on another occurrence, the owner re-picks from the
+    // current window: needs_review, with the new candidates in a review task.
+    const decision: MatchDecision =
+      userChoice !== undefined && scored.status === "matched" && scored.chosen?.event_id !== userChoice
+        ? {
+            ...scored,
+            status: "needs_review",
+            chosen: undefined,
+            explanation: `Your earlier choice (${userChoice}) no longer fits this revision's dates; it was re-scored. ${scored.explanation}`,
+          }
+        : scored;
     const stored: StoredCandidate[] = candidates.slice(0, 8).map((c) => ({ ...c, event: eventsById.get(c.event_id)! }));
 
     const runId = this.startRun("meeting_match", [s.id]);
@@ -535,7 +551,7 @@ export class MeetingService {
       this.sources.setMetadata(s.id, { ...this.sources.metadata(s), no_usable_text: noText || undefined });
     });
     if (recorded.status === "needs_review") {
-      reviewTask = await this.requestMatchReview(s, md, recorded, stored);
+      reviewTask = await this.requestMatchReview(s, md, recorded, stored, userChoice !== undefined);
     }
     this.finishRun(runId, "ok", { status: recorded.status, score: recorded.score, candidates: stored.map((c) => c.event_id) });
     this.log.info(
@@ -1026,6 +1042,8 @@ export class MeetingService {
       // "pick 1" corrected to "pick 9" is never applied on a later scan.
       const newest = fresh.at(-1);
       if (!newest) continue;
+      // Settle only what was handled: a comment whose command failed for a reason that is not the
+      // user's (a busy database, a network error) stays unapplied and is retried on the next scan.
       const settleAll = () => {
         for (const c of fresh) this.tasks.markApplied(row.marker, c.id);
       };
@@ -1034,16 +1052,20 @@ export class MeetingService {
         if (!cmd) {
           // A reply that is not a choice gets an answer instead of silence (once per comment).
           this.tasks.noteProblem(row.marker, newest.id, UNREAD_REPLY);
+          settleAll();
         } else {
           if (cmd.kind === "unscheduled") await this.resolveUnscheduled(ctx.source_id, cmd.note);
           else await this.resolve(ctx.source_id, cmd.kind === "ignore" ? "ignore" : cmd.choice);
           applied++;
+          settleAll();
         }
       } catch (err) {
         this.log.warn({ marker: row.marker, err: String(err) }, "review command could not be applied");
-        if (err instanceof UserFacingError) this.tasks.noteProblem(row.marker, newest.id, err.message);
-      } finally {
-        settleAll();
+        if (err instanceof UserFacingError) {
+          // A definite answer for the user's request: record it, and settle it so it is not re-answered.
+          this.tasks.noteProblem(row.marker, newest.id, err.message);
+          settleAll();
+        }
       }
     }
     return applied;
@@ -1155,6 +1177,26 @@ export class MeetingService {
     }
   }
 
+
+  /**
+   * The gate the publish path runs before `publish()`: a match whose decision no longer fits this
+   * revision is not published under its earlier occurrence. The source goes back through
+   * meeting_match, so the current window is offered and the owner's choice is re-made there.
+   * `publish()` and its own guards (a published note is never overwritten) are unchanged.
+   */
+  assertPublishable(sourceId: string): void {
+    const s = this.requireSource(sourceId);
+    const decision = this.decision(s.id);
+    if (!decision || !this.userDecisionFitsRevision(s, decision)) {
+      if (decision && decision.status === "matched") {
+        this.sources.setStatus(s.id, "needs_review", "the stored match no longer fits this revision; re-match before publishing");
+      }
+      throw new UserFacingError(
+        "This revision's match no longer fits its dates, so nothing was written. Call meeting_match with the current calendar events, then publish the match it records.",
+        "rematch_required",
+      );
+    }
+  }
 
   async publish(sourceId: string, extractionInput?: unknown, projectNote?: string, title?: string): Promise<PublishResult> {
     const s = this.requireSource(sourceId);
@@ -1519,34 +1561,39 @@ export class MeetingService {
     });
   }
 
-  private async requestMatchReview(s: SourceRow, md: SourceMetadata, d: MatchDecision, stored: StoredCandidate[]): Promise<TaskOutcome> {
+  private async requestMatchReview(s: SourceRow, md: SourceMetadata, d: MatchDecision, stored: StoredCandidate[], reopen = false): Promise<TaskOutcome> {
     const marker = this.matchReviewMarker(s);
     const lines = stored.slice(0, 5).map((c, i) => {
       const p = localParts(Date.parse(c.start), this.cfg.timezone);
       return `${i + 1}. ${inline(c.title)} — ${p.date} ${p.time} — score ${c.score}`;
     });
     const detected = localParts(Date.parse(s.first_seen_at), this.cfg.timezone);
-    const outcome = await this.tasks.upsert(
-      marker,
-      "meeting_review",
-      {
-        title: `Resolve meeting match: ${md.filename ?? md.title_hint ?? s.id}`,
-        provenance: [
-          { label: "Type", value: s.source_type === "google_drive" ? "Google Drive document" : "Local transcript" },
-          { label: "File", value: md.filename ?? s.external_id },
-          { label: "Detected", value: `${detected.date} ${detected.time} (${this.cfg.timezone})` },
-          { label: "Source ID", value: s.id },
-        ],
-        reason: `The transcript could not be matched to a calendar event with confidence. ${d.explanation}`,
-        suggested_action: "Choose the right event. Nothing is written to Obsidian until you do.",
-        extra_sections: [
-          { heading: `Likely matches (times in ${this.cfg.timezone})`, body: lines.join("\n") || "No candidates." },
-          { heading: "How to resolve", body: "Add a comment containing one line:\n\n- `pick 1` (or another number) to choose that event\n- `ignore` if this transcript should not be published\n- or say it wasn't on the calendar (\"impromptu call with …\", plus anything I should know) to publish it without an event" },
-        ],
-        labels: [this.cfg.paperclip.labels.needs_review],
-      },
-      { source_id: s.id },
-    );
+    const draft = {
+      title: `Resolve meeting match: ${md.filename ?? md.title_hint ?? s.id}`,
+      provenance: [
+        { label: "Type", value: s.source_type === "google_drive" ? "Google Drive document" : "Local transcript" },
+        { label: "File", value: md.filename ?? s.external_id },
+        { label: "Detected", value: `${detected.date} ${detected.time} (${this.cfg.timezone})` },
+        { label: "Source ID", value: s.id },
+      ],
+      reason: `The transcript could not be matched to a calendar event with confidence. ${d.explanation}`,
+      suggested_action: "Choose the right event. Nothing is written to Obsidian until you do.",
+      extra_sections: [
+        { heading: `Likely matches (times in ${this.cfg.timezone})`, body: lines.join("\n") || "No candidates." },
+        { heading: "How to resolve", body: "Add a comment containing one line:\n\n- `pick 1` (or another number) to choose that event\n- `ignore` if this transcript should not be published\n- or say it wasn't on the calendar (\"impromptu call with …\", plus anything I should know) to publish it without an event" },
+      ],
+      labels: [this.cfg.paperclip.labels.needs_review],
+    };
+    // A review the owner already resolved stays a closed task; a later revision that needs one again
+    // reopens it with the current candidates, so the source is never left awaiting a review no one sees.
+    const outcome = reopen
+      ? await this.tasks.reopen(
+          marker,
+          draft,
+          `Your earlier pick no longer fits this revision, so it was matched again. Current candidates:\n\n${lines.join("\n") || "No candidates."}`,
+          { source_id: s.id },
+        )
+      : await this.tasks.upsert(marker, "meeting_review", draft, { source_id: s.id });
     if (outcome.issue_id) this.db.prepare("UPDATE match_decisions SET review_issue_id = ? WHERE source_id = ?").run(outcome.issue_id, s.id);
     return outcome;
   }

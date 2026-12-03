@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { event, EXTRACTION, makeEnv, people, writeAt } from "./helpers.js";
 
@@ -328,10 +329,13 @@ describe("a recurring series document's revision resolves to its own occurrence"
       source_text: `${CONTENT}\nWeek two notes.`,
     })) as { status: string; event_id?: string };
 
-    // The stale week-1 user decision must not be returned without scoring.
+    // The stale week-1 user decision must not be returned without scoring, and scoring another
+    // occurrence is the owner's re-pick to make: it goes to review, never an auto-publish under week 2.
     expect(m2.event_id).not.toBe("evt_week1");
-    expect(m2.status).toBe("matched");
-    expect(m2.event_id).toBe("evt_week2");
+    expect(m2.status).toBe("needs_review");
+    expect(m2.event_id).toBeUndefined();
+    const decision = env.app.db.prepare("SELECT status, decided_by FROM match_decisions WHERE source_id = ?").get(v2.source_id) as { status: string; decided_by: string };
+    expect(decision).toEqual({ status: "needs_review", decided_by: "matcher" });
     const onWeek1 = env.app.db
       .prepare(
         `SELECT COUNT(*) n FROM meeting_sources ms JOIN meetings m ON m.id = ms.meeting_id
@@ -476,14 +480,148 @@ describe("a recurring series document's revision resolves to its own occurrence"
       hints: { title_guesses: [], people: [] },
       source_text: `${CONTENT}\nWeek two notes.`,
     })) as { status: string; event_id?: string };
-    expect(m2).toMatchObject({ status: "matched", event_id: "evt_week2" });
+    // A stale user link is dropped; the re-scored occurrence waits for the owner's pick, not auto-matched.
+    expect(m2).toMatchObject({ status: "needs_review" });
+    expect(m2.event_id).toBeUndefined();
     const links = env.app.db
       .prepare(
         `SELECT m.calendar_event_id FROM meeting_sources ms JOIN meetings m ON m.id = ms.meeting_id
          WHERE ms.source_id = ? ORDER BY m.calendar_event_id`,
       )
       .all(v2.source_id) as { calendar_event_id: string }[];
-    expect(links).toEqual([{ calendar_event_id: "evt_week2" }]);
+    expect(links).toEqual([]);
+  });
+
+  it("refuses to publish a matched source whose user decision no longer fits, and sends it back to match", async () => {
+    const env = weeklyEnv();
+    const week1Source = await firstWeekPublished(env);
+    await env.app.meetings.resolve(week1Source, "evt_week1");
+    const [, week2] = occurrences();
+
+    const v2 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:05:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWeek two notes.`,
+    }) as { source_id: string };
+    // A matched, stale user decision an earlier release left on this revision: a scan would otherwise
+    // send it straight to meeting_publish, under last week's occurrence.
+    env.app.db
+      .prepare(
+        `INSERT INTO match_decisions (source_id, status, score, chosen_event_id, components_json, explanation, candidates_json, decided_by, decided_at)
+         VALUES (?, 'matched', 40, 'evt_week1', '{}', 'Resolved by user', '[]', 'user', ?)`,
+      )
+      .run(v2.source_id, "2026-12-08T15:10:00.000Z");
+    env.app.db.prepare("UPDATE sources SET status = 'matched' WHERE id = ?").run(v2.source_id);
+
+    const described = env.app.meetings.describe(env.app.db.prepare("SELECT * FROM sources WHERE id = ?").get(v2.source_id) as never) as { next_step: string };
+    expect(described.next_step).toContain("meeting_match");
+    const gate = env.app.meetings as unknown as { assertPublishable: (id: string) => void };
+    expect(() => gate.assertPublishable(v2.source_id)).toThrow(/no longer fits/);
+    const source = env.app.db.prepare("SELECT status FROM sources WHERE id = ?").get(v2.source_id) as { status: string };
+    expect(source.status).toBe("needs_review");
+    // Nothing was written for the earlier occurrence.
+    const week1Note = env.app.db.prepare("SELECT canonical_note_path FROM meetings WHERE calendar_event_id = 'evt_week1'").get() as { canonical_note_path: string };
+    expect(readFileSync(join(env.vault, week1Note.canonical_note_path), "utf8")).not.toContain("Week two notes.");
+
+    // After a re-match the current window is offered, and its choice waits for the owner.
+    const m2 = (await env.app.meetings.match({
+      source_id: v2.source_id,
+      calendar_status: "ok",
+      events: [occurrences()[0]!, week2!],
+      hints: { title_guesses: [], people: [] },
+      source_text: `${CONTENT}\nWeek two notes.`,
+    })) as { status: string };
+    expect(m2.status).toBe("needs_review");
+  });
+
+  it("reopens a resolved review task when a newly stale decision is re-scored to another occurrence", async () => {
+    const env = weeklyEnv();
+    await firstWeekPublished(env);
+
+    const v2 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:05:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWeek two notes.`,
+    }) as { source_id: string };
+    // The owner already resolved this file's review task once; the task is closed.
+    const review = (await env.app.meetings.match({
+      source_id: v2.source_id,
+      calendar_status: "ok",
+      events: [event({ id: "evt_other", title: "Facilities Review", start: "2026-12-08T14:00:00+01:00", end: "2026-12-08T15:00:00+01:00", attendees: people("Zoe") })],
+      hints: { title_guesses: [], people: [] },
+      source_text: `${CONTENT}\nWeek two notes.`,
+    })) as { review_task?: { issue_id: string } };
+    const issueId = review.review_task!.issue_id;
+    env.paperclip.userComment(issueId, "pick 1");
+    expect(await env.app.meetings.syncReviews()).toBe(1);
+    expect(env.paperclip.issues.get(issueId)!.status).toBe("done");
+
+    // That resolved decision now points at last week while this revision belongs to this week.
+    env.app.db
+      .prepare(
+        `INSERT OR REPLACE INTO match_decisions (source_id, status, score, chosen_event_id, components_json, explanation, candidates_json, decided_by, review_issue_id, decided_at)
+         VALUES (?, 'matched', 40, 'evt_week1', '{}', 'Resolved by user', '[]', 'user', ?, ?)`,
+      )
+      .run(v2.source_id, issueId, "2026-12-08T15:12:00.000Z");
+    env.app.db.prepare("UPDATE sources SET status = 'matched' WHERE id = ?").run(v2.source_id);
+
+    // Two equally plausible events in this week's window: scoring is ambiguous, so the source waits
+    // for a review, and the closed review task must come back to life with the current candidates.
+    const twin = event({
+      id: "evt_week2_twin",
+      title: "Product Weekly",
+      start: "2026-12-08T14:00:00+01:00",
+      end: "2026-12-08T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+    });
+    const m2 = (await env.app.meetings.match({
+      source_id: v2.source_id,
+      calendar_status: "ok",
+      events: [occurrences()[1]!, twin],
+      hints: { title_guesses: [], people: [] },
+      source_text: `${CONTENT}\nWeek two notes.`,
+    })) as { status: string; review_task?: { issue_id: string; state: string } };
+    expect(m2.status).toBe("needs_review");
+    expect(m2.review_task?.issue_id).toBe(issueId);
+    expect(env.paperclip.issues.get(issueId)!.status).toBe("todo");
+    expect(env.paperclip.comments.get(issueId)!.at(-1)!.body).toContain("no longer fits");
+  });
+
+  it("leaves a review reply unapplied when it fails for a reason that is not the user's", async () => {
+    const env = makeEnv();
+    const v1 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_broken_1",
+      title: "Unrelated - 2026-12-08 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:05:00+01:00",
+      version: "V1",
+      content: CONTENT,
+    }) as { source_id: string };
+    const review = (await env.app.meetings.match({
+      source_id: v1.source_id,
+      calendar_status: "ok",
+      events: [event({ id: "evt_other", title: "Facilities Review", start: "2026-12-08T14:00:00+01:00", end: "2026-12-08T15:00:00+01:00", attendees: people("Zoe") })],
+      hints: { title_guesses: [], people: [] },
+      source_text: CONTENT,
+    })) as { review_task?: { issue_id: string } };
+    const issueId = review.review_task!.issue_id;
+    env.paperclip.userComment(issueId, "pick 1");
+
+    // A transient failure (as a busy database or a network error throws) must not drop the owner's pick.
+    const resolve = env.app.meetings.resolve.bind(env.app.meetings);
+    (env.app.meetings as unknown as { resolve: typeof resolve }).resolve = async () => {
+      throw new Error("SQLITE_BUSY: database is locked");
+    };
+    expect(await env.app.meetings.syncReviews()).toBe(0);
+    (env.app.meetings as unknown as { resolve: typeof resolve }).resolve = resolve;
+
+    // The next scan reads the same reply again and applies it.
+    expect(await env.app.meetings.syncReviews()).toBe(1);
+    const decision = env.app.db.prepare("SELECT decided_by FROM match_decisions WHERE source_id = ?").get(v1.source_id) as { decided_by: string };
+    expect(decision.decided_by).toBe("user");
   });
 
   it("keeps an edited timestamped local transcript's association when the calendar is unavailable", async () => {
