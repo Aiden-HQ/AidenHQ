@@ -836,7 +836,7 @@ const moduleSecrets = createModuleSecrets({
   fields: firstRun.fields, has: firstRun.has, save: (n, v) => secretStore.saveSecret(n, v), get: secret,
   services: (module) => { const s = modulesFile().services ?? {}; return Object.hasOwn(s, module) ? s[module] : undefined; },
   mounts: (secret) => { const m = modulesFile().mounts ?? {}; return Object.hasOwn(m, secret) ? m[secret]! : []; },
-  recreate: hosted?.restart ?? composeRecreate({ dir: env("AIDENHQ_DIR", repo), composeFile: env("COMPOSE_FILE", "") }),
+  recreate: hosted?.restartServing ?? composeRecreate({ dir: env("AIDENHQ_DIR", repo), composeFile: env("COMPOSE_FILE", "") }),
   log,
 });
 // A module's own check of a setting or a pasted secret before it is saved (module.yaml `validate:`, module-validate.ts).

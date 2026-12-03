@@ -109,14 +109,18 @@ export function createModuleSecrets(deps: {
   // One recreate per set of services at a time that hasn't taken the lock yet: saves arriving while it waits (an apply
   // running, a second paste) join it, since it reads the files only after the lock; a save after that starts the next one.
   const waiting = new Map<string, { p: Promise<void>; version: string }>();
+  // Per service, when the last recreate that succeeded read the files (it took the apply lock). A value
+  // saved before every one of a module's services has a later time is the one they run on (Connect waits on it).
+  const restartedAt = new Map<string, string>();
   const recreate = (services: string[], version: string) => {
     const k = services.join(" ");
     const joined = waiting.get(k);
     if (joined) { joined.version = version; return joined.p; }
     const entry = { p: undefined as unknown as Promise<void>, version };
-    entry.p = deps.recreate(services, () => { if (waiting.get(k) === entry) waiting.delete(k); }, () => entry.version);
+    let read = "";
+    entry.p = deps.recreate(services, () => { read = new Date().toISOString(); if (waiting.get(k) === entry) waiting.delete(k); }, () => entry.version);
     waiting.set(k, entry);
-    void entry.p.catch(() => {}).finally(() => { if (waiting.get(k) === entry) waiting.delete(k); });
+    void entry.p.then(() => { const at = read || new Date().toISOString(); for (const x of services) if ((restartedAt.get(x) ?? "") < at) restartedAt.set(x, at); }, () => {}).finally(() => { if (waiting.get(k) === entry) waiting.delete(k); });
     return entry.p;
   };
   // One key of a JSON-map secret (a module page's secret_maps): read, merged and written in place whole, one at a time so two
@@ -182,7 +186,7 @@ export function createModuleSecrets(deps: {
       mapLock = p.catch(() => {});
       return p;
     },
-    async save(module: string, secret: string, raw: string): Promise<{ restarted: string[] }> {
+    async save(module: string, secret: string, raw: string): Promise<{ restarted: string[]; saved: string }> {
       const own = on(module);
       const field = deps.fields().find((f) => f.module === module && f.secret === secret);
       if (!field) throw fail(400, "bad_request", "this module asks for no such secret");
@@ -201,12 +205,14 @@ export function createModuleSecrets(deps: {
       const services = [...new Set([...own, ...deps.mounts(field.secret)])].sort();
       // Written first, and awaited until it is persisted: the last value saved is the one every later recreate reads.
       const { version } = await deps.save(field.secret, value);
+      // A service restarted after this runs on the value (restarted()).
+      const saved = new Date().toISOString();
       // The restart follows the answer: it may wait minutes on the apply lock, and the page must not hang on it.
       if (services.length) {
         recreate(services, version).catch((e) => deps.log("module secret saved; recreate failed", { module, secret: field.secret, err: String((e as Error).message).slice(0, 300) }));
       }
       deps.log("module secret saved", { module, secret: field.secret, restarting: services });
-      return { restarted: services };
+      return { restarted: services, saved };
     },
     status(module: string): Record<string, boolean> {
       on(module);
@@ -219,6 +225,13 @@ export function createModuleSecrets(deps: {
         const v = deps.get(f.secret).trim();
         return bareAddress(v) && new RegExp(f.pattern).test(v) ? [[f.secret, v]] : [];
       }));
+    },
+    /** When every service a save of these secrets restarts last read them ("" while one never has): compare with save's `saved`. */
+    restarted(module: string, secrets: string[]): string {
+      const own = on(module);
+      const services = new Set([...own, ...secrets.flatMap((x) => deps.mounts(x))]);
+      const times = [...services].map((x) => restartedAt.get(x) ?? "");
+      return times.length && !times.includes("") ? times.sort()[0]! : "";
     },
   };
 }

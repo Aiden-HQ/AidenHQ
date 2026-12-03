@@ -137,8 +137,6 @@ export function createConnector(o: Options): HttpServer {
       hooks: {
         ...(deny ? { deny } : {}),
         tools: (tools) => tools.map((t) => (lead[t.name] ? { ...t, description: `${lead[t.name]} ${t.description ?? ""}`.trim() } : t)),
-        // The address this session is for: after a saved one, Connect waits until the proxy reports it (not only a moved `since`).
-        status: () => (url ? { address: url } : {}),
       },
     });
     instances.set(s.name, entry);

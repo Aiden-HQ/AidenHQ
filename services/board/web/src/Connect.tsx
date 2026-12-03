@@ -188,19 +188,18 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
     try {
       // Only what changed is saved: an unchanged address goes straight on to the vendor.
       const changed = fields.filter((f) => values[f.secret]!.trim() !== (f.value ?? ""));
-      // A changed address is in use only once the proxy reports it: `since` also moves on auth-state changes (a background call
-      // marking the old token expired), so it could look ready before the restart that reads the saved address.
       const moved = changed.find((f) => f.address);
-      const want = moved ? values[moved.secret]!.trim().replace(/\/+$/, "") : undefined;
       if (changed.length) {
         setBusy("Saving…");
-        for (const f of changed) await api.signInSecret(c.id, f.secret, values[f.secret]!.trim());
-        // The proxy restarts to read it; the sign-in can start once it reports itself set up (a new address: once it reports that one).
+        let saved = "";
+        for (const f of changed) ({ saved } = await api.signInSecret(c.id, f.secret, values[f.secret]!.trim()));
+        // Its services restart to read it. The sign-in starts once they restarted after the save (before that, an old one may
+        // already serve the new value, and the restart would wipe a sign-in it began) and it reports itself set up.
         setBusy(`Starting ${view.label}…`);
         let ready = false;
         for (let i = 0; i < 60 && !ready; i++) {
           await sleep(2000);
-          ready = await api.signIn(c.id, c.params).then((v) => (!v.asks || Boolean(v.detail)) && (want !== undefined ? v.address != null && v.address.replace(/\/+$/, "") === want : !view.configured || v.since !== view.since), () => false);
+          ready = await api.signIn(c.id, c.params).then((v) => (!v.asks || Boolean(v.detail)) && (v.restarted ?? "") > saved, () => false);
         }
         if (!ready) throw new Error(`Saved. ${view.label} is still restarting: press Connect again in a minute.`);
         const fresh = await api.signIn(c.id, c.params);

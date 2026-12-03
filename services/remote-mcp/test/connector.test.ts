@@ -136,16 +136,6 @@ describe("connector", () => {
     expect(missing.status).toBe(400);
   });
 
-  it("its /auth/status reports the address its session is for, so a saved address is in use once it differs from before the save", async () => {
-    const v = vendor(["search"]);
-    servers.push(v);
-    const u = await listen(v);
-    list = [{ ...base, name: "acme", kind: "mcp", url: u, auth: { mode: "none" } }];
-    const at = await start();
-    // Its own address (the MCP URL, query stripped): the board waits for this one after a save, not only on a moved `since`.
-    expect((await (await fetch(`${at}/c/acme/auth/status`, { headers: { authorization: "Bearer svc" } })).json() as { address?: string }).address).toBe(u);
-  });
-
   it("checks an MCP server's address as the HTTP API's: a platform address is refused before a connect or a call", async () => {
     const at = await start();
     // Discover: refused before the owner's key is sent anywhere.

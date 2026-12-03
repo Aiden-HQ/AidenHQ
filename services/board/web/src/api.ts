@@ -95,10 +95,8 @@ export interface SignInView {
   asks: boolean;
   /** Why it stopped working, when the service said. */
   detail?: string;
-  /** Moves when its service restarts or its state changes: a saved address is in use once it differs from before the save. */
-  since: string | null;
-  /** The address the proxy's session is for (an upstream MCP's own URL, or Jira's site, Grafana Cloud's stack, Primer's hosted address); null when it has none. */
-  address: string | null;
+  /** When its services last restarted to read its values: one saved before then (signInSecret's `saved`) is in use. */
+  restarted: string | null;
   /** `address`: a per-company address, shown again (`value`, the saved one) when the vendor refuses it; `suggested`: a guess from the signed-in email. */
   fields: { secret: string; label: string; pattern: string; help?: string; address?: true; value?: string; suggested?: string }[];
   scopes: { supported: string[]; recommended: string[]; granted?: string[] } | null;
@@ -374,7 +372,7 @@ export const api = {
   googleFinish: (url: string) => call<{ ok: boolean }>("POST", "/api/google/finish", { url }),
   organisations: () => call<Organisations>("GET", "/api/organisations"),
   organisationApply: (id: string, module?: string) => call<{ ok: boolean; results: { module: string; secret: string; ok: boolean; error?: string }[] }>("POST", `/api/organisations/${encodeURIComponent(id)}/apply`, module ? { module } : {}),
-  signInSecret: (id: string, secret: string, value: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/secret`, { secret, value }),
+  signInSecret: (id: string, secret: string, value: string) => call<{ ok: boolean; saved: string }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/secret`, { secret, value }),
   setupFlows: () => call<{ flows: SetupFlowView[]; board_url: string }>("GET", "/api/setup-flows"),
   setupSecret: (module: string, secret: string, value: string) => call<{ ok: boolean; restarted?: string[]; restarting_for?: number }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/secret`, { secret, value }),
   setupChoose: (module: string, value: string, inputs: Record<string, string>) => call<{ ok: boolean; identifier?: string }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/choose`, { value, inputs }),
