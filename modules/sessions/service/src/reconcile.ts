@@ -48,6 +48,8 @@ export async function reconcile(kernel: Kernel, watches: Watches, w: Watch): Pro
   const pr = await readPr(kernel, w.resource, w.match.number);
   if (!pr) throw new Error(`${w.resource}#${w.match.number} isn't a pull request the code host can read`);
   if (!pr.closed) return "armed";
+  // A `merged: false` watch follows only a close without merging: the PR merging is not the event it asked for.
+  if (w.match.merged === false && pr.merged) return "armed";
   await fire(kernel, watches, w, "live", noticeText(w, pr));
   return watches.get(w.id)?.state === "fired" ? "fired" : "armed";
 }

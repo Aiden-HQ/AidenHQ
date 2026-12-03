@@ -67,6 +67,8 @@ const CLOSED = new Set(["done", "cancelled"]);
 const TASK_REF = /\b[A-Z][A-Z0-9]{1,9}-\d{1,7}\b/g;
 const PR_REF = /([\w.-]+)\/([\w.-]+)(?:#|\/(?:pull|issues)\/)(\d{1,7})\b/g;
 const BARE_PR = /(?<![\w/#])#(\d{1,7})\b/g;
+/** A repo a wait names anywhere ("acme/widgets", without a number): where a bare `#N` is looked in first. */
+const REPO_REF = /(?<![\w.-])([\w.-]{1,100})\/([\w.-]{1,100})(?![\w#/-])/g;
 const SHA_REF = /\b[0-9a-f]{7,40}\b/g;
 /** A wait that asks for the merge to reach production: its `on` names the deploy, so a merge alone does not end it. */
 const DEPLOY_WORD = /\b(deploy(?:s|ed|ing|ment|ments)?|live|generation|generations|production|prod)\b/i;
@@ -387,12 +389,21 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       const r = ending("lower(subject) IN (?, ?)", `pr:${ref}`, `issue:${ref}`);
       if (r && !(deploying && r.type === "pr.merged")) return say(r);
     }
+    // A bare `#N` names one number in every repo. A repo the wait's own words name is looked in first (an owner/repo with no
+    // number is where the `#N` belongs); otherwise the newest PR close or merge of that number, as before (the fact a PR that a
+    // wait named as `#12` was armed on always got). A number that only an issue has is no PR: it never ends a bare wait.
+    const named = new Set([...on.matchAll(REPO_REF)].map((m) => `${m[1]}/${m[2]}`.toLowerCase()));
     for (const m of [...on.matchAll(BARE_PR)]) {
-      const r = ending("(subject LIKE ? OR subject LIKE ?)", `pr:%#${m[1]}`, `issue:%#${m[1]}`);
+      for (const repo of named) {
+        const r = ending("lower(subject) IN (?, ?)", `pr:${repo}#${m[1]}`, `issue:${repo}#${m[1]}`);
+        if (r && !(deploying && r.type === "pr.merged")) return say(r);
+      }
+      const r = ending("type <> 'issue.closed' AND subject LIKE ?", `pr:%#${m[1]}`);
       if (r && !(deploying && r.type === "pr.merged")) return say(r);
     }
     // Deploy facts are the product repo's alone (generations.ts): a wait an older kernel armed still ends at its deploy.
-    const deployed = (where: string, arg: string) => q(`SELECT subject, json_extract(data, '$.generation') AS g FROM facts WHERE type = 'pr.deployed' AND seq > ? AND ${where} ORDER BY seq LIMIT 1`).get(since, arg) as { subject: string; g: unknown } | undefined;
+    // The kernel writes pr.deployed (generations.ts, actor kernel): no module may claim a deploy.
+    const deployed = (where: string, arg: string) => q(`SELECT subject, json_extract(data, '$.generation') AS g FROM facts WHERE type = 'pr.deployed' AND actor = 'kernel' AND seq > ? AND ${where} ORDER BY seq LIMIT 1`).get(since, arg) as { subject: string; g: unknown } | undefined;
     const deploys = [...prs.map((ref) => deployed("lower(subject) = ?", `pr:${ref}`)), ...[...on.matchAll(BARE_PR)].map((m) => deployed("subject LIKE ?", `pr:%#${m[1]}`))];
     const d = deploys.find(Boolean);
     if (d) return `${d.subject.slice(3)} is deployed (generation ${String(d.g)})`;
@@ -598,9 +609,11 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
           if (r.status !== 200 || !SWEPT.has(String(task.status)) || !task.assigneeAgentId || team(task.assigneeAgentId) || !wakes.polls(task.assigneeAgentId)) continue;
           // Keyed by when it became idle: a wake the dispatcher drops makes it orphaned again from then, so it is woken again
           // 15 minutes later, up to the daily cap (then the steward raises it).
-          // The count is in the key: a `history_expired` task's `since` is its oldest fact and never moves, so without it a dropped
-          // wake would be filed under the same key again and deduplicated.
-          wakes.open({ key: `idle:${i.task}:${i.since}:${i.idle_wakes}`, task: i.task, agent: task.assigneeAgentId, cause: "idle" });
+          // A `history_expired` task's `since` is its oldest fact and never moves, so the key carries when its last idle wake ended
+          // (the task state's `swept_since`): a pending wake is not filed twice, and a dropped one is retried from where it ended,
+          // even after the daily count rolls back. An older task state that lacks it falls back to the count.
+          const from = i.swept_since ?? `${i.since}:${i.idle_wakes}`;
+          wakes.open({ key: `idle:${i.task}:${from}`, task: i.task, agent: task.assigneeAgentId, cause: "idle" });
           opened.push(i.task);
         } catch (e) {
           log("idle sweep: task skipped", { task: i.task, err: (e as Error).message });

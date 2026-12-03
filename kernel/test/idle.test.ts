@@ -822,7 +822,7 @@ test("a wait naming a PR or its merge commit is due when a good generation carri
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch"), [], "merged, not deployed: not due");
   w.tick(MIN);
-  w.add("pr.deployed", "pr:acme/product#12", null, { pr: "acme/product#12", generation: 7 });
+  w.add("pr.deployed", "pr:acme/product#12", null, { pr: "acme/product#12", generation: 7 }, "kernel");
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: 0123456789ab (acme/product#12) is deployed (generation 7). You waited: the merge goes live"]);
 });

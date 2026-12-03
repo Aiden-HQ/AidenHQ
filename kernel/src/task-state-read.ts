@@ -61,8 +61,12 @@ export function createTaskStateRead({ file, stages, agent, polled = () => true, 
       if (!fs?.length) continue;
       const s = taskState(id, [...fs, ...ctx], t, all, polled);
       const created = fs.find((f) => f.type === "task.created" && f.subject === `task:${id}`);
-      const idleWakes = fs.filter((f) => f.type === "wake.opened" && f.data.cause === "idle" && Date.parse(f.at) > t - DAY && Date.parse(f.at) <= t).length;
-      out.push({ ...s, task: id, identifier: typeof created?.data.identifier === "string" ? created.data.identifier : null, idle_wakes: idleWakes, origin: typeof created?.data.origin === "string" ? created.data.origin : null });
+      const idle = fs.filter((f) => f.subject.startsWith("wake:idle:") && Date.parse(f.at) <= t);
+      const opened = idle.filter((f) => f.type === "wake.opened" && f.data.cause === "idle" && Date.parse(f.at) > t - DAY);
+      // When the last idle wake ended: the sweep's key after a `history_expired` task's own `since` (its oldest fact) never moves.
+      const ended = idle.filter((f) => f.type === "wake.bound" || f.type === "wake.dropped").at(-1);
+      const swept = ended ?? opened.at(-1);
+      out.push({ ...s, task: id, identifier: typeof created?.data.identifier === "string" ? created.data.identifier : null, idle_wakes: opened.length, origin: typeof created?.data.origin === "string" ? created.data.origin : null, ...(swept ? { swept_since: swept.subject.slice("wake:idle:".length) } : {}) });
     }
     return out;
   }

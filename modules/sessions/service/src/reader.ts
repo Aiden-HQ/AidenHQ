@@ -12,7 +12,10 @@ type Log = (msg: string, f?: Record<string, unknown>) => void;
 export function matches(w: Watch, e: { kind: string; resource: string; data?: Record<string, unknown> }): boolean {
   // A close from before the watch was armed belongs to an earlier life of the PR (closed, then reopened): the live check at arm decided.
   // GitHub's own closing time is compared, not when the log took the event; a little slack covers the clocks' difference.
-  return Date.parse(String(e.data?.closed_at)) >= w.at - CLOCK_SLACK_MS && e.kind === w.kind && e.resource.toLowerCase() === w.resource && Number(e.data?.number) === w.match.number;
+  // A `merged: true` watch ends on either kind of close (a close without merging is the end it must be told of); `false` only on
+  // an unmerged one; absent: either.
+  return Date.parse(String(e.data?.closed_at)) >= w.at - CLOCK_SLACK_MS && e.kind === w.kind && e.resource.toLowerCase() === w.resource && Number(e.data?.number) === w.match.number
+    && (w.match.merged !== false || e.data?.merged !== true);
 }
 
 export function createReader({ kernel, watches, log }: { kernel: Kernel; watches: Watches; log: Log }) {

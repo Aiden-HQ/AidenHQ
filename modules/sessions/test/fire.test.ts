@@ -89,3 +89,24 @@ test("arming a merged:true watch on a PR already closed unmerged fires at once, 
   assert.match(kernel.wakes[0]!.text, /acme\/widgets#1 closed without merging$/);
   assert.equal(watches.get(r.id)!.state, "fired");
 });
+
+test("a merged:false watch on a PR that merged stays armed: it asked for a close without merging", async () => {
+  const { kernel, watches, armWatch, reader } = setup();
+  const { id } = await armWatch({ ...arm, match: { number: 1, merged: false } });
+  await reader.tick();
+  kernel.log.push(merged(1, "acme/widgets", 1));
+  await reader.tick();
+  assert.equal(kernel.wakes.length, 0);
+  assert.equal(watches.get(id)!.state, "armed");
+});
+
+test("a merged:false watch on a PR closed unmerged fires", async () => {
+  const { kernel, watches, armWatch, reader } = setup();
+  const { id } = await armWatch({ ...arm, match: { number: 1, merged: false } });
+  await reader.tick();
+  kernel.log.push(closed(1, "acme/widgets", 1));
+  await reader.tick();
+  assert.equal(kernel.wakes.length, 1);
+  assert.match(kernel.wakes[0]!.text, /acme\/widgets#1 closed without merging$/);
+  assert.equal(watches.get(id)!.state, "fired");
+});
