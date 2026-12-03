@@ -95,7 +95,10 @@ export interface SignInView {
   asks: boolean;
   /** Why it stopped working, when the service said. */
   detail?: string;
-  fields: { secret: string; label: string; pattern: string; help?: string }[];
+  /** Moves when its service restarts or its state changes: a saved address is in use once it differs from before the save. */
+  since: string | null;
+  /** `address`: a per-company address, shown again (`value`, the saved one) when the vendor refuses it; `suggested`: a guess from the signed-in email. */
+  fields: { secret: string; label: string; pattern: string; help?: string; address?: true; value?: string; suggested?: string }[];
   scopes: { supported: string[]; recommended: string[]; granted?: string[] } | null;
   state: string;
   /** How the vendor sends the browser back from here: `callback` (the board's own https address: the tab finishes by itself), `loopback` (an address that may not load: pasted back), `none` (not from this address: see `preflight`). */

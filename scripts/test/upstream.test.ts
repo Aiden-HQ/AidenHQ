@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import YAML from "yaml";
-import { compile } from "../modules.ts";
+import { compile, migrateSettings } from "../modules.ts";
 import { expandUpstreams } from "../compiler/upstream.ts";
 import { authorityDiff } from "../compiler/authority.ts";
 
@@ -18,7 +18,8 @@ after(() => rmSync(tmp, { recursive: true, force: true }));
 
 test("Glean and Lightdash compile to connector-served connections, signed in through the connector", () => {
   mkdirSync(join(tmp, "agents"), { recursive: true });
-  writeFileSync(join(tmp, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: [...bundle, "lightdash"], settings: owner }));
+  // An instance from before Lightdash's address moved to Connect still sets it: compile ignores it (the apply migrates it, below).
+  writeFileSync(join(tmp, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: [...bundle, "lightdash"], settings: { ...owner, lightdash_mcp_url: "https://acme.lightdash.cloud/api/v1/mcp" } }));
   const r = compile(product, tmp);
   const services = Object.keys(r.compose.services);
   assert.ok(!services.some((k) => /^(glean|lightdash)-/.test(k)), services.join(", "));
@@ -28,8 +29,8 @@ test("Glean and Lightdash compile to connector-served connections, signed in thr
   assert.ok(connector.volumes.includes("${AIDENHQ_SECRETS_DIR}/modules/connections:/state"));
   assert.ok(connector.networks["mod-connections-egress"] !== undefined);
   assert.equal(connector.ports, undefined);
-  // Its own keys, and the one vault secret a shipped definition reads as a file (Glean's address).
-  assert.deepEqual([...connector.secrets].sort(), ["connections_auth_token", "connections_service_key", "connections_token", "glean_mcp_url"]);
+  // Its own keys, and the vault secrets shipped definitions read as files (Glean's and Lightdash's addresses).
+  assert.deepEqual([...connector.secrets].sort(), ["connections_auth_token", "connections_service_key", "connections_token", "glean_mcp_url", "lightdash_mcp_url"]);
   assert.equal(connector.environment.AIDENHQ_KERNEL_URL, "http://10.231.0.1:3130");
   assert.equal(connector.environment.CONNECTIONS_TOKEN_FILE, "/run/secrets/connections_token");
   assert.equal(connector.environment.BOARD_URL, "${BOARD_LAN_URL:-}");
@@ -59,11 +60,35 @@ test("Glean and Lightdash compile to connector-served connections, signed in thr
 
   const ld = r.connections.lightdash;
   assert.equal(ld.url, "http://connector:8080/c/lightdash/mcp");
-  assert.deepEqual(ld.remote, { ...ld.remote, kind: "mcp", url: "https://app.lightdash.cloud/api/v1/mcp", auth: { mode: "oauth" } });
+  assert.deepEqual(ld.remote, { ...ld.remote, kind: "mcp", url_file: "/run/secrets/lightdash_mcp_url", auth: { mode: "oauth" } });
+  // Connect asks for its address first, prefilled from the owner's email domain.
+  const ldSignin = r.points.board.signins.find((x: { id: string }) => x.id === "lightdash");
+  assert.deepEqual(ldSignin.fields, [{ secret: "lightdash_mcp_url", label: "Lightdash MCP address", pattern: ldSignin.fields[0].pattern, help: ldSignin.fields[0].help, address: true, suggest: "https://{company}.lightdash.cloud/api/v1/mcp" }]);
   assert.deepEqual(ld.tools.destructive, ["run_sql"]);
   assert.ok(ld.tools.read.includes("query") && ld.tools.read.includes("run_metric_query"));
   assert.deepEqual(r.kernelModules.modules.lightdash.signin.auth, { url: "http://connector:8080/c/lightdash", auth_secret: "connections_auth_token" });
   assert.equal(r.kernelModules.modules.glean.state, undefined);
+});
+
+test("a Lightdash address set as the old setting moves into its vault secret once, never over one already there", () => {
+  const vault = mkdtempSync(join(tmpdir(), "vault-"));
+  try {
+    writeFileSync(join(vault, "paperclip_auth_secret"), "x");
+    const r = compile(product, tmp);
+    const settings = { lightdash_mcp_url: "https://acme.lightdash.cloud/api/v1/mcp" };
+    assert.match(migrateSettings(settings, vault, r.secretPatterns).join(), /migrated setting lightdash_mcp_url/);
+    assert.equal(readFileSync(join(vault, "lightdash_mcp_url"), "utf8"), "https://acme.lightdash.cloud/api/v1/mcp\n");
+    // The next apply finds it there and leaves it; a value Connect saved since wins over the setting.
+    writeFileSync(join(vault, "lightdash_mcp_url"), "https://other.lightdash.cloud/api/v1/mcp\n");
+    assert.match(migrateSettings(settings, vault, r.secretPatterns).join(), /the secret wins/);
+    assert.equal(readFileSync(join(vault, "lightdash_mcp_url"), "utf8"), "https://other.lightdash.cloud/api/v1/mcp\n");
+    // The old default fits the new rule too; an address off Lightdash's hosts is not migrated.
+    rmSync(join(vault, "lightdash_mcp_url"));
+    assert.match(migrateSettings({ lightdash_mcp_url: "https://evil.example.com/api/v1/mcp" }, vault, r.secretPatterns).join(), /not migrated/);
+    assert.match(migrateSettings({ lightdash_mcp_url: "https://app.lightdash.cloud/api/v1/mcp" }, vault, r.secretPatterns).join(), /migrated setting/);
+  } finally {
+    rmSync(vault, { recursive: true, force: true });
+  }
 });
 
 test("an upstream connection refuses hand wiring and a sign-in that can't connect", () => {

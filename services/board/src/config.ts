@@ -99,8 +99,11 @@ function sessionsConfig(env: NodeJS.ProcessEnv): Config["sessions"] {
   return dir || launcher ? { dir, launcher } : undefined;
 }
 
-/** A paste field (a module secret's `setup:`): the board shows the label and help and checks the pattern; the kernel checks again. */
-export interface SetupField { secret: string; label: string; pattern: string; help?: string }
+/**
+ * A paste field (a module secret's `setup:`): the board shows the label and help and checks the pattern; the kernel checks again.
+ * `address`: a per-company address Connect may show again; `suggest`: that address with `{company}`, prefilled (suggest.ts).
+ */
+export interface SetupField { secret: string; label: string; pattern: string; help?: string; address?: true; suggest?: string }
 
 /**
  * A board.signins contribution (modules/board/schemas/signins.json), with its base URL (the kernel's /v1/signin/<id>) and the

@@ -653,7 +653,7 @@ export function setupFlows(defs: Obj, compiled: Obj, settings: Obj = {}) {
       const p = declared.find((x) => x.name === s);
       if (!p) fail(`${where} names a secret without setup: ${s} (give it \`setup:\` under secrets.provided)`);
       const help = p.setup.help?.replace(/\$\{settings\.([a-z_]+)\}/g, (_: string, k: string) => settings[k] ?? "");
-      return [{ secret: s, label: p.setup.label, pattern: p.setup.pattern, ...(help ? { help } : {}) }];
+      return [{ secret: s, label: p.setup.label, pattern: p.setup.pattern, ...(help ? { help } : {}), ...(p.setup.address === true ? { address: true } : {}), ...(p.setup.suggest ? { suggest: p.setup.suggest } : {}) }];
     });
   };
   // A sign-in's redirect can depend on the mode (`redirect_when: { <setting>: <value>, redirect: <how> }`, e.g. Slack's hosted app lists
@@ -1598,7 +1598,7 @@ export function codeReviewGated(cr: unknown): string[] {
   return c.repos.filter(gatesAny).map((e) => e.repo);
 }
 
-/** Modules' setup fields (spec §6.10): provided secrets with `setup: { label, pattern, help?, required? }` the owner gives in the board's setup flows; each is written to the vault once it matches its anchored pattern (`required` ones while the vault has none). Never a generated secret; each asked for by one module. */
+/** Modules' setup fields (spec §6.10): provided secrets with `setup: { label, pattern, help?, required?, address?, suggest? }` the owner gives in the board's setup flows; each is written to the vault once it matches its anchored pattern (`required` ones while the vault has none). Never a generated secret; each asked for by one module. */
 export function setupSecrets(defs: Obj, generated: Obj) {
   const out: Obj[] = [];
   for (const [module, def] of Object.entries<Obj>(defs)) {
@@ -1611,7 +1611,13 @@ export function setupSecrets(defs: Obj, generated: Obj) {
       if (typeof s.label !== "string" || !s.label || s.label.length > 60) fail(`${where}: label is a short text`);
       if (typeof s.pattern !== "string" || !/^\^.*\$$/.test(s.pattern) || s.pattern.length > 200) fail(`${where}: pattern is an anchored regular expression (^…$), 200 characters at most`);
       try { new RegExp(s.pattern); } catch { fail(`${where}: pattern isn't a regular expression`); }
-      out.push({ module, secret: p.name, label: s.label, pattern: s.pattern, ...(s.help ? { help: String(s.help).slice(0, 400) } : {}), ...(s.required === true ? { required: true } : {}) });
+      // `address`: a per-company address, not a credential, so the board may show the saved one again (the kernel also checks it is a bare https URL).
+      // `suggest`: the address with `{company}` for the owner's email domain, prefilled on Connect.
+      if (s.address != null && s.address !== true) fail(`${where}: address is true or absent`);
+      if (s.suggest != null && (s.address !== true || typeof s.suggest !== "string" || s.suggest.length > 200 || s.suggest.split("{company}").length !== 2 || !new RegExp(s.pattern).test(s.suggest.replace("{company}", "acme")))) {
+        fail(`${where}: suggest is an address with one {company} that fits the pattern (as acme), on a field with address: true`);
+      }
+      out.push({ module, secret: p.name, label: s.label, pattern: s.pattern, ...(s.help ? { help: String(s.help).slice(0, 400) } : {}), ...(s.required === true ? { required: true } : {}), ...(s.address === true ? { address: true } : {}) });
     }
   }
   return out;
@@ -2475,7 +2481,7 @@ export function ensureOptionalSecrets(dir: string, names: string[], known: strin
 }
 
 /** Settings an earlier release took from instance.yaml and now reads from a vault secret of the same name (asked for on Connect). */
-const SETTING_SECRETS = ["jira_url", "glean_mcp_url", "primer_mcp_url", "grafana_url"];
+const SETTING_SECRETS = ["jira_url", "glean_mcp_url", "primer_mcp_url", "grafana_url", "lightdash_mcp_url"];
 /** Settings an earlier release dropped with no successor, and why: named at every apply while an instance still sets them. */
 const DROPPED_SETTINGS: Record<string, string> = {
   owner_slack_user_id: "the owner's Slack id is learned from the paired Slack channel",

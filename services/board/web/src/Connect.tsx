@@ -5,6 +5,8 @@
 // an address that doesn't load, and the dialog asks for it and finishes the sign-in with it; "Use the paste way" starts that
 // fresh from a callback that didn't work. Before that, in the same dialog and only when needed: the sign-in's per-install
 // values (its `secrets`: saved to the vault, then the proxy restarts with them) and the choice of scopes the vendor offers.
+// An address field starts on the saved address, else a guess from the signed-in email; when the vendor refused the sign-in,
+// the address fields come back with its message, so a wrong address is changed right there.
 import { useEffect, useMemo, useRef, useState } from "react";
 import qrcode from "qrcode-generator";
 import { HttpStatusError, SignInRequired, api, type DeviceCode, type DeviceProgress, type Redo, type SignInView } from "./api";
@@ -120,6 +122,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
       (v) => {
         landed.current = v.landed;
         if (started) setPhase(v.via === "loopback" ? "paste" : v.via === "callback" ? "wait" : "ask");
+        setValues(Object.fromEntries(v.fields.map((f) => [f.secret, f.value ?? f.suggested ?? ""])));
         setView(v);
         setOn(v.scopes ? new Set((v.scopes.granted ?? v.scopes.recommended).filter((s) => v.scopes!.supported.includes(s))) : null);
       },
@@ -136,7 +139,8 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
     const t = setInterval(check, 3000);
     return () => clearInterval(t);
   }, [phase]);
-  const fields = view?.asks ? view.fields : [];
+  // Refused by the vendor: its address fields again, to change a wrong one.
+  const fields = view?.asks ? view.fields : error && view ? view.fields.filter((f) => f.address) : [];
   /** The owner's pick of scopes, for the Connect path. */
   const picked = () => {
     const q = new URLSearchParams();
@@ -181,15 +185,17 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
     let now = view;
     setProblem("");
     try {
-      if (fields.length) {
+      // Only what changed is saved: an unchanged address goes straight on to the vendor.
+      const changed = fields.filter((f) => values[f.secret]!.trim() !== (f.value ?? ""));
+      if (changed.length) {
         setBusy("Saving…");
-        for (const f of fields) await api.signInSecret(c.id, f.secret, values[f.secret]!.trim());
-        // The proxy restarts to read it; the sign-in can start once it reports itself set up.
+        for (const f of changed) await api.signInSecret(c.id, f.secret, values[f.secret]!.trim());
+        // The proxy restarts to read it; the sign-in can start once it reports itself set up (a new address: once it restarted).
         setBusy(`Starting ${view.label}…`);
         let ready = false;
         for (let i = 0; i < 60 && !ready; i++) {
           await sleep(2000);
-          ready = await api.signIn(c.id, c.params).then((v) => !v.asks || Boolean(v.detail), () => false);
+          ready = await api.signIn(c.id, c.params).then((v) => (!v.asks || Boolean(v.detail)) && (!view.configured || v.since !== view.since), () => false);
         }
         if (!ready) throw new Error(`Saved. ${view.label} is still restarting: press Connect again in a minute.`);
         const fresh = await api.signIn(c.id, c.params);
@@ -244,7 +250,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
           <>
             <Button onClick={onClose}>Cancel</Button>
             <Button variant="primary" disabled={!view || Boolean(busy) || Boolean(view.preflight) || (on !== null && !on.size)} onClick={() => void connect()}>
-              {busy || (error ? "Try again" : "Connect")}
+              {busy || (error && !fields.length ? "Try again" : "Connect")}
             </Button>
           </>
         )
@@ -295,6 +301,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
       )}
       {phase === "ask" && fields.map((f) => {
         const wrong = touched && bad.includes(f);
+        const guessed = Boolean(f.suggested) && values[f.secret] === f.suggested && f.value !== f.suggested;
         return (
           <label key={f.secret} className="ui-field">
             <span className="ui-field-label">{f.label}</span>
@@ -309,7 +316,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
               onChange={(e) => setValues({ ...values, [f.secret]: e.target.value })}
               onKeyDown={(e) => e.key === "Enter" && void connect()}
             />
-            <span className={wrong ? "ui-field-error" : "ui-field-help"}>{wrong ? `That doesn't look right. ${f.help ?? ""}` : f.help}</span>
+            <span className={wrong ? "ui-field-error" : "ui-field-help"}>{wrong ? `That doesn't look right. ${f.help ?? ""}` : guessed ? "Guessed from your email; change it if your company uses a different address." : f.help}</span>
           </label>
         );
       })}

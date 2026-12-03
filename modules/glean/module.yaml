@@ -39,5 +39,7 @@ secrets:
         label: Glean MCP address
         pattern: '^https://[a-z0-9-]+(\.[a-z0-9-]+)*\.glean\.com/mcp(/[A-Za-z0-9_-]+)?/?$'
         help: "Your Glean address followed by /mcp/default, for example https://acme-be.glean.com/mcp/default. If it is off, a Glean admin turns MCP on in its MCP Configurator."
+        address: true
+        suggest: "https://{company}-be.glean.com/mcp/default"
 optional_secrets:
   - glean_mcp_url

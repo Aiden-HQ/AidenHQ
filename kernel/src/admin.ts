@@ -128,6 +128,8 @@ const STATUSES = ["backlog", "todo", "in_progress", "in_review", "blocked", "don
 /** A secret a module asks for on /setup (its provided secret's `setup:`, compiled into config/kernel/modules.json `setup`). */
 export type SetupField = {
   module: string; secret: string; label: string; pattern: string; help?: string; required?: boolean;
+  /** A per-company address, not a credential (module.yaml `setup.address`): setup_addresses may show the saved one again. */
+  address?: boolean;
   /** For a JSON-map secret a module page declares (board.pages secret_maps): each field's kind and own cap (300 when it declares none). */
   fields?: { name: string; kind: string; maxLength?: number }[];
 };

@@ -54,6 +54,8 @@ secrets:
         label: Grafana Cloud address
         pattern: '^https://[a-z0-9-]+\.grafana\.net/?$'
         help: "Your stack's address, as in the browser once you open it, for example https://acme.grafana.net"
+        address: true
+        suggest: "https://{company}.grafana.net"
 optional_secrets:
   - grafana_url
 services:

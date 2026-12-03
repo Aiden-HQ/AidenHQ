@@ -49,6 +49,7 @@ import { ledgerRange, ledgerSummary, ledgerTop } from "./cost-ledger.js";
 import { descendants, FEATURE_DEPTH, featureCost, recentFeatures, runsOf } from "./feature-cost.js";
 import { MergeSchema, mergedDescription } from "./merge.js";
 import { deviceRoutes } from "./device-signin.js";
+import { suggestAddress } from "./suggest.js";
 import { McpAuthFailed, SIGNIN_LOOPBACK, asksValues, pastedCallback, refusalWords, type McpAuth, type McpAuthStatus } from "./mcpauth.js";
 import { callbackOrigin, resolveRoute, type Redirect } from "./signin-route.js";
 import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organisations.js";
@@ -2017,6 +2018,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const held = which.client_id ? "" : which.account ? (status?.accounts?.find((a) => a.id === which.account)?.scope ?? "") : (status?.scope ?? "");
         // A targeted account opens on its own grant, whatever the primary's state.
         const granted = (which.account || status?.state === "ok") && offer ? held.split(/[\s,]+/).filter((x) => x && x !== "offline_access" && offer.supported.includes(x)) : [];
+        // Each address field with the one saved (shown again when the vendor refuses it) and a guess from the signed-in email.
+        const who = s.fields.some((f) => f.address) && opts.accounts ? await opts.accounts.sessionOf(req) : null;
+        const saved = who ? await opts.accounts!.call<{ values: Record<string, string> }>("setup_addresses", who, { module: s.id }).then((r) => r.values, () => ({}) as Record<string, string>) : {};
+        const fields = s.fields.map(({ suggest, ...f }) => {
+          const guess = suggestAddress(suggest, f.pattern, who?.account.email);
+          return { ...f, ...(saved[f.secret] ? { value: saved[f.secret] } : {}), ...(guess ? { suggested: guess } : {}) };
+        });
         return {
           id,
           label: s.label,
@@ -2024,7 +2032,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           configured: Boolean(status?.configured),
           asks: asksValues(status),
           detail: status?.detail,
-          fields: s.fields,
+          // Changes when its service restarts or its state moves: a saved address is in use once it differs from before the save.
+          since: status?.since ?? null,
+          fields,
           scopes: offer && offer.supported.length > 1 ? { ...offer, ...(granted.length ? { granted } : {}) } : null,
           state: status?.state ?? "unknown",
           mode: s.mode ?? "redirect",

@@ -10,6 +10,8 @@ purpose: each line links the rule's home, and [conventions-design.md](../docs/co
   failing check ([featureful-start.md](../docs/design/featureful-start.md), conventions-design.md "Every owner, every new install").
 - **Fewest steps to connected.** One Connect (a `board.signins` entry), module defaults for every fixed or discoverable
   value, and one inline field only for a genuinely per-install value (conventions-design.md "A connection connects in one click").
+  A company's own address is that field (the sign-in's `secrets`), never a setting: mark it `setup.address: true` and give a
+  `setup.suggest` (`https://{company}.vendor.example/mcp`) when it follows the company's name (docs/configuration.md `secrets`).
 - **A setup flow only when the owner must act elsewhere.** Use a `board.setup_flows` entry for something the owner makes
   first (an OAuth client, an app, a token, a bot), a channel to pair, or a mode to pick (`choose`, a setting with
   `values`) ([guided-setup.md](../docs/design/guided-setup.md), [configuration.md](../docs/configuration.md)).
