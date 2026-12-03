@@ -1,8 +1,8 @@
 // Engineer jobs run in their agent computer: buildJob writes job.json and the `docker exec` line (jobs.ts runs it). No repo code runs
 // on the host. Also here: the engine registry (config/engines.json), an engine's state folder and the job credentials.
 import { createHash } from "node:crypto";
-import { accessSync, chmodSync, closeSync, constants, cpSync, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, normalize, relative, resolve, sep } from "node:path";
+import { chmodSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, normalize, relative, resolve } from "node:path";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 
@@ -44,40 +44,6 @@ export const planLogin = (e: EngineEntry | undefined) => Boolean(e && e.tree ===
 /** A skill of the job's agent: `<module>.<name>` and its module folder. */
 export interface Skill { id: string; dir: string }
 
-const mode = (m: number) => `0${(m & 0o777).toString(8).padStart(3, "0")}`;
-/** The nearest existing path at or above `p`, so a missing folder is explained by its parent's mode and owner. */
-function existing(p: string) {
-  for (let at = p, n = 0; n < 40; n++) {
-    try {
-      const st = lstatSync(at, { throwIfNoEntry: false });
-      if (st) return { at, st };
-    } catch { /* an unstattable parent explains nothing: keep walking up */ }
-    const up = dirname(at);
-    if (up === at) break;
-    at = up;
-  }
-  return undefined;
-}
-/** The first symlink at or above `p`: a state root is never reached through one. */
-function symlinkOnPath(p: string) {
-  const abs = resolve(p);
-  let at: string = sep;
-  for (const part of abs.split(sep) as string[]) {
-    if (!part) continue;
-    at = join(at, part);
-    try {
-      const st = lstatSync(at, { throwIfNoEntry: false });
-      if (!st) return undefined;
-      if (st.isSymbolicLink()) return at;
-    } catch { return undefined; }
-  }
-  return undefined;
-}
-function stateRootFailure(p: string, why: string, cause: unknown) {
-  const f = existing(p), who = typeof process.getuid === "function" ? `uid=${process.getuid()} gid=${process.getgid?.()}` : "an unknown uid";
-  const found = f ? `${f.at === p ? "found" : `nearest existing ${f.at} is`} mode ${mode(f.st.mode)}, owner uid=${f.st.uid} gid=${f.st.gid}${f.st.isSymbolicLink() ? ", a symlink" : ""}` : "nothing exists above it";
-  return new Error(`runner state directory ${resolve(p)} can't be used: ${why} (${found}; the kernel runs as ${who})`, { cause });
-}
 /** Removes `p` itself: a symlink is unlinked, never followed (a recursive rm on one would empty its target). */
 function removeEntry(p: string) {
   const st = lstatSync(p, { throwIfNoEntry: false });
@@ -85,111 +51,22 @@ function removeEntry(p: string) {
   else if (st) rmSync(p, { recursive: true, force: true });
 }
 
-const because = (e: unknown) => { const err = e as NodeJS.ErrnoException; return [err?.code, err?.message].filter(Boolean).join(": ") || String(e); };
-
-/** One unusable state root is one episode: the owner hears the first job's failure, not each job's. A successful creation clears it;
- * the key must name the episode because the owner channel drops an alert whose key it saw within the hour. */
-const stateNeeds = new Map<string, string>();
-let episodes = 0;
-function reportNeed(key: string, err: Error, report?: (e: Error, episode: string) => void) {
-  if (!report || stateNeeds.get(key) === err.message) return;
-  const episode = `${key}:${++episodes}`;
-  // A notice the kernel couldn't queue is not recorded: the next job reports again.
-  try { report(err, episode); } catch { return; }
-  stateNeeds.set(key, err.message);
-}
-
-/** `<p>` made 0700 (or confirmed usable). A symlink on the path, a non-directory, another user's or non-owner-writable directory is refused with a
- * readable reason: otherwise `recursive: true` fails deep in the per-engine folder with a bare EACCES, and a symlinked parent would have us chmod another tree. */
-function ensureStateDir(p: string) {
-  try {
-    const link = symlinkOnPath(p);
-    if (link) throw new Error(link === resolve(p) ? "it is a symlink, which is never followed" : `its ancestor ${link} is a symlink, which is never followed`);
-    const st = lstatSync(p, { throwIfNoEntry: false });
-    if (st && !st.isDirectory()) throw new Error("it is not a directory");
-    if (st) {
-      const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
-      if (uid !== undefined && st.uid !== uid) throw new Error("it is owned by another user");
-      if ((st.mode & 0o300) !== 0o300) throw new Error("it is not owner-writable and owner-searchable (mode has no 0300)");
-      accessSync(p, constants.W_OK | constants.X_OK);
-    } else mkdirSync(p, { recursive: true, mode: 0o700 });
-    // The umask can only narrow the create mode, so set it after. Descriptor-anchored: `O_NOFOLLOW | O_DIRECTORY` refuses a swapped path.
-    const st2 = setStateMode(p);
-    // Re-read the name: a swap in the window above must not hand callers a path outside the state tree.
-    if (symlinkOnPath(p)) throw new Error("it became a symlink while it was being set up");
-    const named = lstatSync(p, { throwIfNoEntry: false });
-    if (!named || !named.isDirectory() || named.dev !== st2.dev || named.ino !== st2.ino) throw new Error("it no longer names the directory that was set up");
-  } catch (e) {
-    throw stateRootFailure(p, because(e), e);
-  }
-}
-
-/** `O_PATH` (Linux; not in Node's constants): needs no read permission, so a mode-0300 directory can still be repaired. */
-const O_PATH = 0o10000000;
-
-/** `<p>` set to 0700 through a descriptor (chmod via `/proc/self/fd/<fd>`), never a second lookup of its name: a path swapped for a symlink
- * or another directory is refused. Returns the `dev`/`ino` repaired so the caller can confirm the name still means it. */
-function setStateMode(p: string): { dev: number; ino: number } {
-  let fd: number;
-  try { fd = openSync(p, O_PATH | constants.O_NOFOLLOW | constants.O_DIRECTORY); } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    // No `O_PATH` here: a plain descriptor still anchors. Other failures (symlink, non-directory, no search permission) are the caller's to report.
-    if (code !== "EINVAL" && code !== "EPERM" && code !== "ENOENT") throw e;
-    const plain = openSync(p, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
-    try {
-      const st = fstatSync(plain);
-      if (!st.isDirectory()) throw new Error("it became a non-directory while being set up");
-      fchmodSync(plain, 0o700);
-      return { dev: st.dev, ino: st.ino };
-    } finally { closeSync(plain); }
-  }
-  try {
-    const st = fstatSync(fd);
-    if (!st.isDirectory()) throw new Error("it became a non-directory while being set up");
-    try { chmodSync(`/proc/self/fd/${fd}`, 0o700); } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return chmodByName(p);
-      throw e;
-    }
-    return { dev: st.dev, ino: st.ino };
-  } finally { closeSync(fd); }
-}
-
-/** No descriptor route: chmod by name, only on the inode just `lstat`ed, then confirm the name is still that inode. */
-function chmodByName(p: string) {
-  const before = lstatSync(p);
-  if (!before.isDirectory()) throw new Error("it is not a directory");
-  chmodSync(p, 0o700);
-  const fd = openSync(p, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
-  try {
-    const after = fstatSync(fd);
-    if (after.dev !== before.dev || after.ino !== before.ino) throw new Error("it was replaced while its mode was being repaired");
-    fchmodSync(fd, 0o700);
-    return { dev: after.dev, ino: after.ino };
-  } finally { closeSync(fd); }
-}
-
-/** The engine state root and its logs dir, healed 0700 before any job folder (a reclaimed or foreign-owned root must not fail every launch
- * with the same EACCES). A still-unusable root is reported once per episode through `report`, then thrown. The root is normalized but not
+/** The engine state root and its logs dir, made 0700 before any job folder (a reclaimed or foreign-owned root must not fail every launch with
+ * a bare EACCES deep in the per-engine folder). A root that can't be made throws one error naming the path. The root is normalized but not
  * made absolute, to match the launcher's `path.join(state_dir, …)` comparison. */
-export function ensureStateDirs(stateDir: string, report?: (e: Error, episode: string) => void) {
-  // `normalize` collapses `a/../b` lexically like the launcher's `path.join`, so a `..` after a symlink can't make the checked path differ
-  // from the one written. An empty `state_dir` is rejected first: `normalize("")` is `.`, which would chmod the kernel's cwd.
-  if (!stateDir.trim()) {
-    const who = typeof process.getuid === "function" ? `uid=${process.getuid()} gid=${process.getgid?.()}` : "an unknown uid";
-    const err = new Error(`runner state directory is not set: state_dir is empty, which must name a path (the kernel runs as ${who})`);
-    reportNeed("state_dir:<empty>", err, report);
-    throw err;
-  }
+export function ensureStateDirs(stateDir: string) {
+  // An empty `state_dir` is rejected first: `normalize("")` is `.`, which would chmod the kernel's cwd.
+  if (!stateDir.trim()) throw new Error("runner state directory is not set: state_dir is empty, which must name a path");
   const root = normalize(stateDir), logs = join(root, "logs");
-  try {
-    ensureStateDir(root);
-    ensureStateDir(logs);
-  } catch (e) {
-    const err = e instanceof Error ? e : new Error(String(e));
-    reportNeed(resolve(root), err, report);
-    throw err;
+  for (const p of [root, logs]) {
+    try {
+      mkdirSync(p, { recursive: true, mode: 0o700 });
+      chmodSync(p, 0o700); // the umask can only narrow the create mode, and a reclaimed root may carry another
+    } catch (e) {
+      const err = e as NodeJS.ErrnoException;
+      throw new Error(`runner state directory ${resolve(p)} can't be used: ${err.code ?? err.message} (the kernel runs as uid=${process.getuid?.()}; recreate it as this user, mode 0700)`, { cause: e });
+    }
   }
-  stateNeeds.delete(resolve(root));
   return { root, logs };
 }
 
@@ -200,11 +77,11 @@ export function ensureStateDirs(stateDir: string, report?: (e: Error, episode: s
  * renamed into place; the module's `seed` is copied last. Skills need `state: task`: a shared folder would hand one agent's skills
  * to another. Undefined for an engine without a state folder.
  */
-export function engineState(cfg: Pick<SandboxConfig, "enginesFile" | "stateDir" | "instanceDir" | "sourcesDir">, kind: string, task?: string, skills: Skill[] = [], report?: (e: Error, episode: string) => void) {
+export function engineState(cfg: Pick<SandboxConfig, "enginesFile" | "stateDir" | "instanceDir" | "sourcesDir">, kind: string, task?: string, skills: Skill[] = []) {
   const e = engineEntry(cfg, kind);
   if (!e.state) return undefined;
   if (skills.length && e.state !== "task") throw new Error(`engine ${kind}: skills need a per-task state folder (state: task)`);
-  const { root } = ensureStateDirs(cfg.stateDir, report);
+  const { root } = ensureStateDirs(cfg.stateDir);
   const dir = join(root, kind, ...(e.state === "task" ? [String(task ?? "none").replace(/[^\w.-]/g, "_").replace(/^\.*$/, "_")] : []));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   for (const f of e.reset ?? []) removeEntry(join(dir, f));
