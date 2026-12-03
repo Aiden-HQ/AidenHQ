@@ -3,7 +3,7 @@
 // page token is saved, so a poll that fails anywhere starts again from the same token and a change is never lost; the Changes feed is not the
 // eventually consistent files listing, so no timestamp cursor can skip a late-listed file. The first poll of an account (no saved token) only
 // takes the feed's current token and posts nothing; a token Drive rejects (400/404) does the same and records a gap.
-// Independent of the src_docs warehouse sync (sources.ts, primary account only), which keeps its own token.
+// The one reader of every account's Changes feed: for the primary account the same changes also go to the src_docs warehouse rows (`docs`, sources.ts docsSink), before the token is saved.
 import { GoogleApiError } from "./google.js";
 import type { FeedEvent } from "./mailfeed.js";
 import type { ReachState } from "./reach.js";
@@ -32,7 +32,9 @@ const wanted = (f: DriveFile | undefined): f is DriveFile => !!f && f.mimeType !
 export class DriveFeed {
   private timer?: ReturnType<typeof setInterval>;
   private running = false;
-  constructor(private readonly o: { drive: () => Drive | undefined; state: ReachState; post: (events: FeedEvent[]) => Promise<void>; gap: (account: string, why: string) => Promise<void>; log: Log }) {}
+  constructor(private readonly o: { drive: () => Drive | undefined; state: ReachState; post: (events: FeedEvent[]) => Promise<void>; gap: (account: string, why: string) => Promise<void>; log: Log;
+    /** The warehouse writer for an account that feeds it (the primary), else undefined: the files a poll's changes carry (trashed and folders included), and whether the account was just (re)baselined. */
+    docs?: (account: string) => ((files: DriveFile[], rebaseline: boolean) => Promise<unknown>) | undefined }) {}
 
   start(everyMs = 60_000) {
     const run = () => void this.poll().catch((err) => this.o.log.warn({ err: String((err as Error).message).slice(0, 200) }, "drive feed poll failed; retried next poll"));
@@ -54,23 +56,28 @@ export class DriveFeed {
   }
 
   private async account(ws: Drive, account: string): Promise<void> {
-    const saved = this.o.state.driveToken(account);
-    if (!saved) return this.o.state.setDriveToken(account, await ws.startPageToken(account));
-    const events: FeedEvent[] = [];
+    const saved = this.o.state.driveToken(account), docs = this.o.docs?.(account);
+    if (!saved) {
+      this.o.state.setDriveToken(account, await ws.startPageToken(account));
+      return void (await docs?.([], true));
+    }
+    const events: FeedEvent[] = [], files: DriveFile[] = [];
     let page: string | undefined = saved, next: string | undefined;
     try {
       do {
         const r = await ws.changes(page, account);
-        for (const c of r.changes) if (wanted(c.file)) events.push(driveEvent(account, c.file));
+        for (const c of r.changes) if (c.file) { files.push(c.file); if (wanted(c.file)) events.push(driveEvent(account, c.file)); }
         next = r.newStartPageToken;
         page = r.nextPageToken;
       } while (page);
     } catch (err) {
       if (!(err instanceof GoogleApiError) || ![400, 404].includes(err.status)) throw err;
       await this.o.gap(account, `Drive rejected ${account}'s changes page token (${err.status}); files changed since are not events`);
-      return this.o.state.setDriveToken(account, await ws.startPageToken(account));
+      this.o.state.setDriveToken(account, await ws.startPageToken(account));
+      return void (await docs?.([], true));
     }
     if (events.length) await this.o.post(events);
+    await docs?.(files, false);
     if (next) this.o.state.setDriveToken(account, next);
   }
 

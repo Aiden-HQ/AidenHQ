@@ -62,10 +62,11 @@ routines:
   # Google Meet documents, live from the Drive Changes feed (an event routine takes no webhook, so the transcript watcher's stays on meeting-scan).
   # `contains` and the Docs type are the filter drive_list_meeting_documents applies (google-workspace-mcp main.ts, workspace.ts).
   meeting-drive:
-    title: Meeting documents
+    title: Meeting notes from Google Meet documents
     agent: meetings
     description: |
-      Google Meet documents (transcripts, Gemini notes) were created or changed in Drive. Follow your meeting-notes skill: scan with ops-mcp,
+      Runs as soon as a Google Meet transcript or Gemini notes document is created or changed in the Drive of any connected Google account:
+      matches it to the calendar, publishes the meeting note and files the owner's action items. Follow your meeting-notes skill: scan with ops-mcp,
       read, register and publish the documents your events name (its Drive step), then close this task with a short count summary.
     event: { connection: google_workspace, resource: "*", kind: drive_file, contains: [ Transcript, "Notes by Gemini" ], data: { mime_type: application/vnd.google-apps.document } }
   meeting-actions:

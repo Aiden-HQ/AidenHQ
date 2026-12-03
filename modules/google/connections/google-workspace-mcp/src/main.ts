@@ -21,7 +21,7 @@ import { Identities, parseAddresses, ReachState, SendLedger } from "./reach.js";
 import { type FeedEvent, MailFeed } from "./mailfeed.js";
 import { summon, SummonError } from "./summon.js";
 import { DriveFeed } from "./drivefeed.js";
-import { startSync } from "./sources.js";
+import { docsSink, startSync } from "./sources.js";
 import { calendarToday } from "./today.js";
 import { dayBounds } from "./zones.js";
 
@@ -97,7 +97,7 @@ if (fixturesDir) {
 // warehouse password file is there, and in fixture mode.
 const sources = SourceStore.fromEnv("docs");
 if (sources && !fixturesDir) {
-  startSync(sources, () => (multi ? { modifiedSince: (since, page) => multi!.modifiedSince(since, page), startPageToken: () => multi!.startPageToken(), changes: (token) => multi!.changes(token), readFile: (id, max) => multi!.readFile(id, max, undefined, undefined, multi!.primary) } : undefined), log);
+  startSync(sources, () => (multi ? { modifiedSince: (since, page) => multi!.modifiedSince(since, page), readFile: (id, max) => multi!.readFile(id, max, undefined, undefined, multi!.primary) } : undefined), log);
 } else log.warn("warehouse not configured; src_docs is off");
 
 // Re-consent from the board, with its own token: the board can start a sign-in and read
@@ -135,8 +135,10 @@ if (!fixturesDir && moduleToken()) {
   feed = new MailFeed({ mail: () => multi, addresses: agentAddresses, state: reachState, identities, post, scope: (resources) => kernelLog.scope(resources), legacyInbox, gap, link: gmailLink, log });
   feed.start();
   log.info({ addresses: agentAddresses.map((a) => a.address) }, "mail feed on");
-  // Drive files, every account: `drive_file` events through the same outbox and gap record.
-  driveFeed = new DriveFeed({ drive: () => multi, state: reachState, post, gap, log });
+  // Drive files, every account: the one reader of the Changes feed; `drive_file` events through the same outbox and gap record.
+  // The primary account's changes also feed the src_docs rows.
+  const docs = sources ? docsSink(sources, { modifiedSince: (since, page) => multi!.modifiedSince(since, page) }, log) : undefined;
+  driveFeed = new DriveFeed({ drive: () => multi, state: reachState, post, gap, log, docs: (a) => (docs && a === multi?.primary ? docs : undefined) });
   driveFeed.start();
 } else log.warn("the mail feed is off (no module token, or fixture mode)");
 
