@@ -175,4 +175,26 @@ it("a schedule with its own zone is set in that zone, and a resume keeps it", as
   await changeRecurring(pc, store, ctx, issue, { action: "pause" }, "Asia/Dubai", "12h", log);
   await changeRecurring(pc, store, ctx, issue, { action: "resume" }, "Asia/Dubai", "12h", log);
   expect(r.triggers.map((t) => t.timezone)).toEqual(["America/New_York"]);
+  // An edit that leaves the zone out keeps it: "change it to 9am" must not move the repeat onto the instance's clock.
+  await set(pc, store, { at: "09:00", days: ["weekdays"] });
+  expect(r.triggers.map((t) => [t.cronExpression, t.timezone])).toEqual([["0 9 * * 1-5", "America/New_York"]]);
+  expect(store.recurring("i1")?.zone).toBe("America/New_York");
+});
+
+it("saving only the repositories keeps the readable phrase, not a cron line", async () => {
+  const { pc, routines } = fake();
+  const store = new Store(":memory:");
+  await set(pc, store, at("08:00"));
+  const words = store.recurring("i1")!.schedule;
+  expect(words).toBe("on weekdays at 08:00");
+  // The drawer sends the same schedule back (as crons) when the owner only edits the repositories.
+  await changeRecurring(pc, store, ctx, issue, { action: "set", schedule: { crons: [...store.recurring("i1")!.crons] }, repos: ["acme/web"] }, "Asia/Dubai", "12h", log);
+  expect(store.recurring("i1")).toMatchObject({ schedule: words, repos: ["acme/web"] });
+  expect([...routines.values()][0]!.triggers.map((t) => t.cronExpression)).toEqual(["0 8 * * 1-5"]);
+});
+
+it("a misspelled schedule field is refused, never dropped in favour of the instance's zone", () => {
+  const spec = { at: "09:00", days: ["weekdays"], timeZone: "America/New_York" };
+  expect(RecurringSchema.safeParse({ action: "set", schedule: spec }).success).toBe(false);
+  expect(RecurringSchema.safeParse({ action: "set", schedule: { at: "09:00", days: ["weekdays"], timezone: "America/New_York" } }).success).toBe(true);
 });

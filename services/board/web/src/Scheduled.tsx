@@ -127,7 +127,8 @@ function Row({ r, reload, onSignIn }: { r: ScheduledRow; reload: () => Promise<v
       </div>
       {editing && (
         <form className="sched-change" onSubmit={(e) => (e.preventDefault(), text.trim() && void change())}>
-          <ScheduleField value={text} onChange={setText} zone={r.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone} defaultTime={DEFAULT_TIME} />
+          {/* A repeat's save applies DEFAULT_TIME to a day with no time; a recipe's save (settings-change.ts) needs an explicit time. */}
+          <ScheduleField value={text} onChange={setText} zone={r.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone} defaultTime={r.kind === "repeat" ? DEFAULT_TIME : undefined} />
           <div className="sched-change-actions">
             <button className="btn sm" type="button" onClick={() => setEditing(false)}>Cancel</button>
             <button className="btn sm primary" disabled={busy || !text.trim()}>Save</button>

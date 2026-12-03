@@ -330,11 +330,12 @@ export function createMcp(d: McpDeps) {
         // A recurring body is checked before the task is made: a bad one must not leave a task behind for the retry to duplicate.
         if (a.recurring) {
           const body = RecurringSchema.safeParse(a.recurring);
-          if (!body.success) throw new Error(`recurring is the board's recurring body, e.g. {action:'set', schedule:{every:'2 hours', between:['09:00','17:00'], days:['weekdays'], timezone:'Asia/Dubai'}} or {action:'pause'}`);
-          if (body.data.action === "set") {
-            const p = scheduleSpec(body.data.schedule as Parameters<typeof scheduleSpec>[0]);
-            if (isRefusal(p)) throw Object.assign(new Error(refusalText(p)), { errors: p.examples });
-          }
+          if (!body.success)
+            throw new Error(`recurring is the board's recurring body, e.g. {action:'set', schedule:{every:'2 hours', between:['09:00','17:00'], days:['weekdays'], timezone:'Asia/Dubai'}} or {action:'set', schedule:{at:'08:00', days:['weekdays'], timezone:'Asia/Dubai'}}: ${body.error.issues[0]?.message ?? "it isn't valid"}`);
+          // A new task has no repeat to pause or resume: only `set` makes one, and the other actions change it later through update_task.
+          if (body.data.action !== "set") throw new Error(`create_task's recurring takes only {action:'set', schedule:{...}}: a new task has no repeat to ${body.data.action}; use update_task for that`);
+          const p = scheduleSpec(body.data.schedule as Parameters<typeof scheduleSpec>[0]);
+          if (isRefusal(p)) throw Object.assign(new Error(refusalText(p)), { errors: p.examples });
         }
         const t = await call("POST", "/api/issues", { title: a.title, description: a.description, bucket: a.bucket });
         try {

@@ -17,12 +17,18 @@ const TRIGGER_LABEL = "repeats";
 const CLOSED = new Set(["done", "cancelled"]);
 const REPO = /^(?:https?:\/\/github\.com\/)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/;
 
+/**
+ * The structured schedule's shape (kernel/sdk/src/schedule.ts validates its values). Strict: a misspelled field is a 400 naming
+ * the accepted shape, never silently dropped and replaced by the instance's zone.
+ */
+const SCHEDULE_SPEC = z.object({ every: z.string().optional(), between: z.tuple([z.string(), z.string()]).optional(), days: z.array(z.string()).optional(), at: z.string().optional(), crons: z.array(z.string()).optional(), timezone: z.string().optional() }).strict();
+
 export const RecurringSchema = z.discriminatedUnion("action", [
   z
     .object({
       action: z.literal("set"),
       /** When it runs: the structured schedule the agent read from the owner's words (kernel/sdk/src/schedule.ts). */
-      schedule: z.object({ every: z.string().optional(), between: z.tuple([z.string(), z.string()]).optional(), days: z.array(z.string()).optional(), at: z.string().optional(), crons: z.array(z.string()).optional(), timezone: z.string().optional() }),
+      schedule: SCHEDULE_SPEC,
       /** Left out: the task keeps the repositories it has (Scheduled's Change time sends only the schedule). */
       repos: z.array(z.string().trim().regex(REPO, "repos are owner/name or GitHub URLs")).max(30).optional(),
     })
@@ -37,7 +43,7 @@ export const RecurringSchema = z.discriminatedUnion("action", [
  */
 export const OwnerWordsSchema = z.object({
   comment_id: z.string().min(1).max(100),
-  schedule: z.object({ every: z.string().optional(), between: z.tuple([z.string(), z.string()]).optional(), days: z.array(z.string()).optional(), at: z.string().optional(), crons: z.array(z.string()).optional(), timezone: z.string().optional() }).optional(),
+  schedule: SCHEDULE_SPEC.optional(),
 }).strict();
 
 // ------------------------------------------------------------------ schedule
@@ -146,6 +152,8 @@ function brief(issue: Issue, words: string, repos: string[], tz: string): string
   ].join("\n");
 }
 
+const sameCrons = (a: string[], b: string[]) => a.length === b.length && a.every((c, i) => c === b[i]);
+
 /** Make a task recurring, change its schedule, pause, resume, stop, or run it now. */
 export function changeRecurring(pc: Paperclip, store: Store, ctx: Ctx, issue: Issue, input: z.infer<typeof RecurringSchema>, tz: string, fmt: TimeFormat, log: Logger): Promise<RecurringView | null> {
   return exclusive(issue.id, () => change(pc, store, ctx, issue, input, tz, fmt, log));
@@ -159,10 +167,14 @@ export async function change(pc: Paperclip, store: Store, ctx: Ctx, issue: Issue
     if (issue.assigneeUserId !== ctx.me || issue.assigneeAgentId) throw new BadRequest("only your own tasks can be recurring (assign it to yourself first)");
     if (!ctx.assistant) throw new BadRequest("there is no Researcher to run it");
     const { crons, words, english, timezone } = scheduleOf(input.schedule, fmt);
-    // The owner named the zone for this task's triggers, so it wins over the instance's default.
-    const zone = timezone ?? tz;
-    // Stored as the canonical English that reads back to these crons, so the drawer shows it and the owner can edit it again.
-    const stored = english;
+    // The owner named the zone for this task's triggers, so it wins over the instance's default. An edit that leaves it out keeps the
+    // repeat's own zone (changing "8am" to "9am" must not move a New York repeat onto the instance's Dubai clock).
+    const zone = timezone ?? existing?.zone ?? tz;
+    const keptZone = timezone ?? existing?.zone;
+    // Stored as the canonical English that reads back to these crons, so the drawer shows it and the owner can edit it again. The same
+    // crons keep the words already stored: saving only the repositories, or a schedule the drawer sent back unchanged, must not turn a
+    // readable phrase into a cron line.
+    const stored = existing && sameCrons(existing.crons, crons) ? existing.schedule : english;
     const repos = [...new Set((input.repos ?? existing?.repos ?? []).map(normalizeRepo))];
     const description = brief(issue, scheduleOf(input.schedule, "24h").words, repos, zone);
     let routineId = existing?.routineId;
@@ -185,7 +197,7 @@ export async function change(pc: Paperclip, store: Store, ctx: Ctx, issue: Issue
       });
       routineId = created.id;
       // Recorded before the triggers: a routine the board can't archive stays known, so a retry of "set" finishes it instead of making a second.
-      store.setRecurring(issue.id, { routineId, schedule: stored, crons, repos, ...(timezone ? { zone: timezone } : {}) });
+      store.setRecurring(issue.id, { routineId, schedule: stored, crons, repos, ...(keptZone ? { zone: keptZone } : {}) });
       try {
         await reconcile(pc, routineId, crons, zone);
       } catch (err) {
@@ -194,7 +206,7 @@ export async function change(pc: Paperclip, store: Store, ctx: Ctx, issue: Issue
       }
     }
     // The triggers are what make the repeat; only now is the record a finished setup.
-    store.setRecurring(issue.id, { routineId, schedule: stored, crons, repos, ...(timezone ? { zone: timezone } : {}) });
+    store.setRecurring(issue.id, { routineId, schedule: stored, crons, repos, ...(keptZone ? { zone: keptZone } : {}) });
     store.setMeta(readyKey(issue.id), "1");
     store.unschedule(issue.id);
     const labelIds = withLabel(issue, label, true);
