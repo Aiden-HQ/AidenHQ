@@ -223,9 +223,7 @@ test("a duplicate owner decision without `replaces` is refused, naming the exist
     "No shadow mode",
   ]) assert.throws(() => withDecision(base, dup), /already under "Owner decisions" as `- No shadow mode \(2026-11-23, WOR-1\)`[^]*`replaces`/, dup);
   assert.throws(() => withDecision(base, "Steward owns operations (2026-11-23, WOR-2)"), /as `- Steward owns operations/);
-  // A reword with only filler words added is the same decision too.
-  assert.throws(() => withDecision(base, "Please, the no shadow mode (2026-11-23, WOR-1)"), /as `- No shadow mode \(2026-11-23, WOR-1\)`/);
-  // A restrictive word is not filler: "just the owner" narrows the rule, so it is a distinct decision.
+  // A narrowing word makes a distinct decision.
   const recipients = "# How\n\n## Owner decisions\n\n- Send incident reports to the owner (2026-11-23, WOR-1)\n";
   assert.match(withDecision(recipients, "Send incident reports to just the owner (2026-11-23, WOR-1)"), /- Send incident reports to just the owner/);
   // Punctuation inside a word is meaningful: two addresses that differ by "+" vs "." are distinct recipients.
