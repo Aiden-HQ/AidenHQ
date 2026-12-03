@@ -10,7 +10,7 @@ import { useLive } from "./events";
 import { clearDelivered, hereId, pushSupported } from "./phone";
 import { doneAction, formOnly, useNeedsKeys } from "./needs";
 import { QUERIES, homeFrom, useQuery } from "./queries";
-import { peek } from "./cache";
+import { peek, subscribe } from "./cache";
 import { FirstLook, GetStartedCard, HomeAsk, Tips, useGetStarted } from "./GettingStarted";
 import { Bone } from "./Skeleton";
 import { chipOf } from "./own-tasks";
@@ -90,22 +90,41 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
   const [picked, setPicked] = useState<string[]>([]);
   const [batching, setBatching] = useState<"approve" | "reject" | null>(null);
   const [unbatched, setUnbatched] = useState<string[]>([]);
-  // Rows snoozed on this visit: off the list at once (the POST succeeded), and kept off until the read after it lands, so the
-  // refetched list is the truth (an expired snooze brings the row back as a normal, actionable one). Keyed as the server's
-  // snooze is (rkey).
-  const [snoozed, setSnoozed] = useState<Set<string>>(new Set());
-  // A task whose row was snoozed this visit: a follow-up on it is a new row, but the earlier answer's receipt must not stand
-  // in for it while the task is snoozed.
-  const snoozedTasks = useMemo(() => new Set([...snoozed].map((k) => k.split(":")[0])), [snoozed]);
+  // Rows snoozed on this visit: off the list at once (the POST succeeded), keyed as the server's snooze is (rkey), with when
+  // it was asked. A read of Home fetched after that is the truth, so the entry drops when one lands (a failed read, or one
+  // already in flight, keeps the row hidden; an expired snooze shows it again). A task's older receipts stay suppressed until
+  // a row of it comes back.
+  const [snoozed, setSnoozed] = useState<Map<string, number>>(new Map());
+  useEffect(
+    () =>
+      subscribe(QUERIES.home.key, () =>
+        setSnoozed((s) => {
+          const at = peek<Home>(QUERIES.home.key)?.at ?? 0;
+          const n = new Map([...s].filter(([, asked]) => asked >= at));
+          return n.size === s.size ? s : n;
+        }),
+      ),
+    [],
+  );
+  const hidden = useMemo(() => new Set(snoozed.keys()), [snoozed]);
+  const [snoozedTasks, setSnoozedTasks] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    setSnoozedTasks((s) => {
+      if (!s.size) return s;
+      const back = new Set((data?.needs ?? []).map((n) => n.id));
+      const n = new Set([...s].filter((id) => !back.has(id)));
+      return n.size === s.size ? s : n;
+    });
+  }, [data]);
   // A row with a receipt stays for the visit after a refetch leaves it out (answered, decided), with its receipt; one row per
   // task (its newest receipt), as rows are picked and opened by id.
   const rows = useMemo(() => {
-    const needs = (data?.needs ?? []).filter((r) => !snoozed.has(rkey(r)));
+    const needs = (data?.needs ?? []).filter((r) => !hidden.has(rkey(r)));
     const kept = new Map<string, NeedRow>();
     for (const { row } of receipts.values())
-      if (!needs.some((n) => n.id === row.id) && !snoozed.has(rkey(row)) && !snoozedTasks.has(row.id)) kept.set(row.id, row);
+      if (!needs.some((n) => n.id === row.id) && !hidden.has(rkey(row)) && !snoozedTasks.has(row.id)) kept.set(row.id, row);
     return [...needs, ...kept.values()];
-  }, [data?.needs, receipts, snoozed, snoozedTasks]);
+  }, [data?.needs, receipts, hidden, snoozedTasks]);
   const everyLive = rows.filter((r) => !receipts.has(rkey(r)));
   // "View all N" expands the card in place (as Since's "All N" does), so every row the count includes is on this page: the
   // Tasks page filters tasks by lane or label, and an approval card has no task to filter to.
@@ -172,18 +191,15 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
     const key = rkey(row);
     try {
       await api.homeSnooze(key, true);
-      // Off the list at once, without a receipt; Undo lives on the toast. The read after the POST is the truth: the entry drops
-      // once a read lands after it (a failed read keeps the row hidden), so an expired snooze shows the row again.
-      const askedAt = Date.now();
-      setSnoozed((s) => new Set(s).add(key));
+      // Off the list at once, without a receipt; Undo lives on the toast. The first read that lands after this is the truth.
+      setSnoozed((s) => new Map(s).set(key, Date.now()));
+      setSnoozedTasks((s) => new Set(s).add(row.id));
       setPane((p) => (p?.kind === "row" && p.id === row.id ? null : p));
       toast(`Hidden until ${clockText(8)}`, {
         label: "Undo",
         run: () => void api.homeSnooze(key, false).then(() => reload(), (e) => fail(e, "undo")),
       });
-      void reload().then(() => {
-        if ((peek<Home>(QUERIES.home.key)?.at ?? 0) >= askedAt) setSnoozed((s) => (s.delete(key), new Set(s)));
-      });
+      void reload();
     } catch (e) {
       fail(e, "snooze");
     }
