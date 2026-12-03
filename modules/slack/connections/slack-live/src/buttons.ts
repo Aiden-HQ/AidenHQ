@@ -32,7 +32,7 @@ export function tapBlock(m: Pick<Message, "actions" | "answer" | "head">): Recor
 
 export interface PressDeps {
   owner: () => string | undefined;
-  store: Pick<Store, "getKv" | "setKv">;
+  store: Pick<Store, "getKv" | "setKv" | "delKv">;
   claim: (task: string, since: string, delivery: string) => Promise<"ok" | "stale" | "taken">;
   release: (task: string, since: string, delivery: string) => Promise<void>;
   deliver: (m: { text: string; task?: string; key: string }) => Promise<void>;
@@ -79,7 +79,13 @@ export function pressHandler(d: PressDeps) {
           if (claimed === "stale") line = "Already answered, or the question changed.";
           else {
             d.store.setKv(choice, JSON.stringify(chosen));
-            await d.deliver(message).catch(async (err) => { await d.release(chosen.t!, chosen.s!, key).catch(() => {}); throw err; });
+            // A release that succeeds is a definite failure: the kernel recorded nothing, so the mark goes and the owner's next press
+            // uses its own label. A release that fails leaves the outcome unknown, so the mark stays and a retry repeats the first label.
+            await d.deliver(message).catch(async (err) => {
+              const released = await d.release(chosen.t!, chosen.s!, key).then(() => true).catch(() => false);
+              if (released) d.store.delKv(choice);
+              throw err;
+            });
           }
         } else {
           d.store.setKv(choice, JSON.stringify(chosen));

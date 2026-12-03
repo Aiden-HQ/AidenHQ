@@ -46,7 +46,7 @@ function harness(claim: "ok" | "stale" | "taken") {
   const kv = new Map<string, string>();
   const calls = { delivered: [] as any[], responded: [] as any[], released: 0 };
   const run = pressHandler({
-    owner: () => "U1", store: { getKv: (k) => kv.get(k), setKv: (k, v) => void kv.set(k, v) },
+    owner: () => "U1", store: { getKv: (k) => kv.get(k), setKv: (k, v) => void kv.set(k, v), delKv: (k) => void kv.delete(k) },
     claim: async () => claim, release: async () => void calls.released++,
     deliver: async (m) => void calls.delivered.push(m), respond: async (_u, b) => void calls.responded.push(b),
   });
@@ -61,19 +61,34 @@ it("a press by the owner claims the wait, sends the label as theirs and removes 
   expect(calls.responded[0].blocks.map((b: any) => b.type)).toEqual(["section", "context"]);
 });
 
-it("a retry after an uncertain delivery reuses the first label, so a second option can't be shown as chosen", async () => {
+it("a retry after an uncertain delivery (its release also failed) reuses the first label, so a second option can't be shown as chosen", async () => {
   const kv = new Map<string, string>();
   const delivered: any[] = [];
   let fail = true;
   const run = pressHandler({
-    owner: () => "U1", store: { getKv: (k) => kv.get(k), setKv: (k, v) => void kv.set(k, v) },
-    claim: async () => "ok", release: async () => {},
+    owner: () => "U1", store: { getKv: (k) => kv.get(k), setKv: (k, v) => void kv.set(k, v), delKv: (k) => void kv.delete(k) },
+    claim: async () => "ok", release: async () => { throw new Error("kernel down"); },
     deliver: async (m) => { if (fail) { fail = false; throw new Error("timeout"); } delivered.push(m); },
     respond: async () => {},
   });
-  await run(press("U1", "Yes"));
+  await run(press("U1", "Yes")); // the release failed too, so whether the kernel recorded "Yes" is unknown
   await run(press("U1", "No"));
   expect(delivered).toEqual([{ text: "Yes", task: "iss-1", key: "slack_tap:D1:1.2" }]);
+});
+
+it("a definite failure clears the mark, so the next press sends the option the owner actually chose", async () => {
+  const kv = new Map<string, string>();
+  const delivered: any[] = [];
+  let fail = true;
+  const run = pressHandler({
+    owner: () => "U1", store: { getKv: (k) => kv.get(k), setKv: (k, v) => void kv.set(k, v), delKv: (k) => void kv.delete(k) },
+    claim: async () => "ok", release: async () => {},
+    deliver: async (m) => { if (fail) { fail = false; throw new Error("500"); } delivered.push(m); },
+    respond: async () => {},
+  });
+  await run(press("U1", "Yes")); // fails; its claim was released, so nothing was recorded
+  await run(press("U1", "No"));
+  expect(delivered).toEqual([{ text: "No", task: "iss-1", key: "slack_tap:D1:1.2" }]);
 });
 
 it("ignores anyone but the owner, and says so when the question was already answered", async () => {
