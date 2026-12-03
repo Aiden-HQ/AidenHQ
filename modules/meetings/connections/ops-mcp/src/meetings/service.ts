@@ -416,6 +416,10 @@ export class MeetingService {
     if (existing && !staleUserDecision && (existing.decided_by === "user" || existing.status === "matched")) {
       return { source_id: s.id, status: existing.status, decided_by: existing.decided_by, event_id: existing.chosen_event_id, explanation: existing.explanation };
     }
+    // Date evidence cannot tell an inherited stale decision from an explicit choice of this revision
+    // whose edit time falls outside the occurrence's window. When scoring lands on the event the owner
+    // already chose, that choice stays theirs: it is not rewritten as a matcher decision or unlinking it.
+    const userChoice = staleUserDecision ? (existing?.chosen_event_id ?? undefined) : undefined;
 
     // A new revision of an already-matched file keeps its association.
     const carried = this.carryForward(s);
@@ -482,20 +486,31 @@ export class MeetingService {
         this.sources.setStatus(s.id, "matched", "same Drive document as an existing meeting");
         return;
       }
-      this.saveDecision(s.id, decision, stored);
-      if (decision.status === "matched") {
-        this.linkMeeting(s.id, chosen!, decision.score, "auto");
-        this.sources.setStatus(s.id, "matched", noText ? "no usable text; publishes a stub note" : undefined);
-      } else if (decision.status === "unmatched" && noText) {
-        // An empty source whose document can never match is given one terminal disposition once its
-        // match attempts are used, instead of a failed row re-listed by every scan. Until then it stays
-        // unmatched: a calendar event the first scan could not see may still appear.
-        this.sources.bumpAttempts(s.id);
-        if (s.attempts + 1 >= this.cfg.transcripts.max_match_attempts) this.sources.setStatus(s.id, "failed", NO_CONTENT_DETAIL);
-        else this.sources.setStatus(s.id, "unmatched", decision.explanation.slice(0, 500));
+      // A stale user decision was linked to the occurrence it chose. Once scoring leaves that
+      // occurrence, the revision must not stay attributed to both meetings: drop only this source's
+      // link to the earlier occurrence, never the meeting or another source's link.
+      if (userChoice !== undefined && decision.chosen?.event_id !== userChoice) this.unlinkSourceFromEvent(s.id, userChoice);
+      if (userChoice !== undefined && decision.status === "matched" && decision.chosen?.event_id === userChoice) {
+        // Scoring agrees with the owner's choice, made for this very revision: it stays their decision.
+        this.db.prepare("UPDATE match_decisions SET status = 'matched', score = ?, decided_at = ? WHERE source_id = ?").run(decision.score, nowIso(), s.id);
+        this.linkMeeting(s.id, chosen!, decision.score, "manual");
+        this.sources.setStatus(s.id, "matched", "owner's choice still applied");
       } else {
-        if (decision.status === "unmatched") this.sources.bumpAttempts(s.id);
-        this.sources.setStatus(s.id, decision.status === "needs_review" ? "needs_review" : "unmatched", decision.explanation.slice(0, 500));
+        this.saveDecision(s.id, decision, stored);
+        if (decision.status === "matched") {
+          this.linkMeeting(s.id, chosen!, decision.score, "auto");
+          this.sources.setStatus(s.id, "matched", noText ? "no usable text; publishes a stub note" : undefined);
+        } else if (decision.status === "unmatched" && noText) {
+          // An empty source whose document can never match is given one terminal disposition once its
+          // match attempts are used, instead of a failed row re-listed by every scan. Until then it stays
+          // unmatched: a calendar event the first scan could not see may still appear.
+          this.sources.bumpAttempts(s.id);
+          if (s.attempts + 1 >= this.cfg.transcripts.max_match_attempts) this.sources.setStatus(s.id, "failed", NO_CONTENT_DETAIL);
+          else this.sources.setStatus(s.id, "unmatched", decision.explanation.slice(0, 500));
+        } else {
+          if (decision.status === "unmatched") this.sources.bumpAttempts(s.id);
+          this.sources.setStatus(s.id, decision.status === "needs_review" ? "needs_review" : "unmatched", decision.explanation.slice(0, 500));
+        }
       }
       this.sources.setMetadata(s.id, { ...this.sources.metadata(s), no_usable_text: noText || undefined });
     });
@@ -805,6 +820,13 @@ export class MeetingService {
     return { source_id: s.id, status: "matched", event_id: event.id, unscheduled: true, next_step: "read the source and call meeting_publish" };
   }
 
+  /** Removes this source's own link to the meeting of an event, leaving that meeting and its other sources alone. */
+  private unlinkSourceFromEvent(sourceId: string, eventId: string): void {
+    this.db
+      .prepare("DELETE FROM meeting_sources WHERE source_id = ? AND meeting_id IN (SELECT id FROM meetings WHERE calendar_event_id = ?)")
+      .run(sourceId, eventId);
+  }
+
   /**
    * Whether a stored decision still applies to this revision. A matcher decision is reselected by the
    * caller (or scored again), so only a user's decision is checked: it pins the occurrence the owner
@@ -951,25 +973,36 @@ export class MeetingService {
       }
       const ctx = this.tasks.context<{ source_id?: string }>(row);
       if (row.kind !== "meeting_review" || !ctx.source_id) continue;
+      // A comment already applied or answered stays closed: a later revision of the file must not get
+      // the same "pick 1" replayed against its own, differently ordered candidates.
+      const settled = new Set(this.tasks.appliedComments(row.marker));
+      const fresh = comments.filter((c) => !settled.has(c.id));
       let understood = false;
-      for (const c of [...comments].reverse()) {
+      for (const c of [...fresh].reverse()) {
         try {
           const cmd = parseMatchCommand(c.body);
           if (!cmd) continue;
           understood = true;
           if (cmd.kind === "unscheduled") await this.resolveUnscheduled(ctx.source_id, cmd.note);
           else await this.resolve(ctx.source_id, cmd.kind === "ignore" ? "ignore" : cmd.choice);
+          this.tasks.markApplied(row.marker, c.id);
           applied++;
           break;
         } catch (err) {
           this.log.warn({ marker: row.marker, err: String(err) }, "review command could not be applied");
-          if (err instanceof UserFacingError) this.tasks.noteProblem(row.marker, c.id, err.message);
+          if (err instanceof UserFacingError) {
+            this.tasks.noteProblem(row.marker, c.id, err.message);
+            this.tasks.markApplied(row.marker, c.id);
+          }
           break;
         }
       }
       // A reply that is not a choice gets an answer instead of silence (once per comment).
-      const newest = comments.at(-1);
-      if (!understood && newest) this.tasks.noteProblem(row.marker, newest.id, UNREAD_REPLY);
+      const newest = fresh.at(-1);
+      if (!understood && newest) {
+        this.tasks.noteProblem(row.marker, newest.id, UNREAD_REPLY);
+        this.tasks.markApplied(row.marker, newest.id);
+      }
     }
     return applied;
   }

@@ -339,6 +339,8 @@ describe("a recurring series document's revision resolves to its own occurrence"
       )
       .get(v2.source_id) as { n: number };
     expect(onWeek1.n).toBe(0);
+    const week1Still = env.app.db.prepare("SELECT COUNT(*) n FROM meetings WHERE calendar_event_id = 'evt_week1'").get() as { n: number };
+    expect(week1Still.n).toBe(1);
   });
 
   it("refuses to resolve a revision to an earlier revision's user choice that no longer fits", async () => {
@@ -411,6 +413,36 @@ describe("a recurring series document's revision resolves to its own occurrence"
       source_text: `${CONTENT}\nA trivial re-save.`,
     })) as { status: string; event_id?: string };
     expect(m2).toMatchObject({ status: "matched", event_id: "evt_week1" });
+  });
+
+  it("does not replay an applied review pick against a later revision's candidates", async () => {
+    const env = weeklyEnv();
+    const week1Source = await firstWeekPublished(env);
+    const [week1] = occurrences();
+    // A later revision goes to review, so the owner's reply names a candidate number.
+    const v2 = env.app.meetings.registerDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:05:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWeek two notes.`,
+    }) as { source_id: string };
+    const review = (await env.app.meetings.match({
+      source_id: v2.source_id,
+      calendar_status: "ok",
+      events: [event({ id: "evt_other", title: "Facilities Review", start: "2026-12-08T14:00:00+01:00", end: "2026-12-08T15:00:00+01:00", attendees: people("Zoe") })],
+      hints: { title_guesses: [], people: [] },
+      source_text: `${CONTENT}\nWeek two notes.`,
+    })) as { review_task?: { issue_id: string } };
+    expect(review.review_task).toBeDefined();
+    const issueId = review.review_task!.issue_id;
+    env.paperclip.userComment(issueId, "pick 1");
+    expect(await env.app.meetings.syncReviews()).toBe(1);
+    // A further scan re-reads the same comment; it must not be applied to the newest revision again.
+    expect(await env.app.meetings.syncReviews()).toBe(0);
+    const week1SourceDecision = env.app.db.prepare("SELECT decided_by FROM match_decisions WHERE source_id = ?").get(v2.source_id) as { decided_by: string };
+    expect(week1SourceDecision.decided_by).toBe("user");
+    expect(week1Source).toBeDefined();
   });
 
   it("keeps an edited timestamped local transcript's association when the calendar is unavailable", async () => {

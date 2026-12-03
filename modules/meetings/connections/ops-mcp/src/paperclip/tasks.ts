@@ -140,6 +140,21 @@ export class TaskService {
     this.db.prepare("UPDATE external_tasks SET payload_json = ?, updated_at = ? WHERE marker = ?").run(JSON.stringify(payload), nowIso(), marker);
   }
 
+  /** The comments an open review task already holds that were applied or answered, so a later scan does not replay them against a revision that has since changed. */
+  appliedComments(marker: string): string[] {
+    const rows = this.db
+      .prepare("SELECT cursor FROM sync_cursors WHERE name = ?")
+      .all(`external_task_applied:${marker}`) as { cursor: string }[];
+    return rows.map((r) => r.cursor);
+  }
+
+  /** Records that a comment on a review task was applied or answered, once, so it is never replayed. */
+  markApplied(marker: string, commentId: string): void {
+    this.db
+      .prepare("INSERT OR IGNORE INTO sync_cursors (name, cursor, updated_at) VALUES (?, ?, ?)")
+      .run(`external_task_applied:${marker}`, commentId, nowIso());
+  }
+
   takeProblems(): { issue_id: string; issue_ref?: string; comment_id: string; comment: string }[] {
     const out: { issue_id: string; issue_ref?: string; comment_id: string; comment: string }[] = [];
     const rows = this.db.prepare("SELECT * FROM external_tasks WHERE status = 'open' AND payload_json LIKE '%\"reported\":false%'").all() as unknown as ExternalTaskRow[];
