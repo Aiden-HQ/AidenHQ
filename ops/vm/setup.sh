@@ -233,7 +233,8 @@ systemctl restart aidenhq-computer-net aidenhq-ci-net aidenhq-canary-net
 # service in compose.modules.yaml): until then nothing safe listens there.
 # Generated files are read from the user's checkout (AIDENHQ_CHECKOUT, ops/setup.sh): this script itself may run from root's
 # verified copy of the kernel (/opt/aidenhq/kernel/<sha>), which has none of them. Data only: nothing there runs.
-checkout="${AIDENHQ_CHECKOUT:-$src/../..}"
+# Normalized: systemd refuses a path unit whose path holds `..` (aidenhq-public-fw.path, aidenhq-host-setup.path).
+checkout="$(cd "${AIDENHQ_CHECKOUT:-$src/../..}" && pwd -P)"
 exposure="${AIDENHQ_EXPOSURE:-}"
 [ -n "$exposure" ] || exposure="$(head -c 32 "$checkout/config/exposure" 2>/dev/null | tr -d '[:space:]' || true)"
 if [ -z "$exposure" ]; then if [ "$NO_TS" = 1 ]; then exposure=local; else exposure=tailscale; fi; fi
