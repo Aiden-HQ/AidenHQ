@@ -3,8 +3,8 @@
 // connects what it needs. This reconciler alone owns `enabled` on those routines' compiled schedule triggers (setup creates
 // them disabled and never re-enables them); the owner's pause stays the routine's status. Paperclip files a scheduled run's
 // task before the kernel sees it, so the gate sits on the trigger: a waiting tick makes no task at all.
-// A connection is ready when its /healthz answers ok with no state; it waits on `state: "missing"` (not connected) or
-// `"empty"` (connected, nothing to work on yet). Any other answer (unreachable, a failure) leaves the triggers as they are.
+// A connection waits on `state: "missing"` (not connected) or `"empty"` (connected, nothing to work on yet) in its /healthz; it
+// is ready on any other answer that is ok. Anything else (unreachable, a failure) leaves the triggers as they are.
 // An expired sign-in is not a wait: the run's failing call records the need and the owner's digest names it (connection-state.ts).
 import type { Log } from "./factlog.ts";
 
@@ -23,7 +23,7 @@ export function createRoutineNeeds(o: { needs: () => RoutineNeeds; probe: Probe;
   async function pass(): Promise<void> {
     const verdicts = new Map<string, Promise<"ready" | "waiting" | "unknown">>();
     const verdict = (c: string) => {
-      if (!verdicts.has(c)) verdicts.set(c, o.probe(c).then((h) => (h && WAITING_STATES.includes(h.state ?? "") ? "waiting" : h?.ok && !h.state ? "ready" : "unknown"), () => "unknown" as const));
+      if (!verdicts.has(c)) verdicts.set(c, o.probe(c).then((h) => (h && WAITING_STATES.includes(h.state ?? "") ? "waiting" : h?.ok ? "ready" : "unknown"), () => "unknown" as const));
       return verdicts.get(c)!;
     };
     for (const [id, r] of Object.entries(o.needs())) {

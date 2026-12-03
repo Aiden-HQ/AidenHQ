@@ -10,7 +10,7 @@ a sign-in. The owner turns anything off with the controls that already exist.
   for (docs/configuration.md, Routines). It is declared, not derived: an agent's grants are broader than any one routine's
   work (Aiden is granted most connections, yet the daily brief runs with none). Compile checks the names and warns about a
   connection that isn't installed (the routine waits until it is).
-- **Ready.** The connection's `/healthz` answers `ok` with no `state`. It waits on `state: "missing"` (not connected; the same
+- **Ready.** The connection's `/healthz` answers `ok`. It waits on `state: "missing"` (not connected; the same
   signal the apply's live agent check reads) or `state: "empty"` (connected, nothing to work on yet: apps-mcp before the
   first app). Any other answer (unreachable, a failure) is no verdict and changes nothing. An expired sign-in is not a wait:
   the run's failing call records the need, and the owner's digest names it (connection-state.ts).
