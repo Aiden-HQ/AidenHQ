@@ -4,8 +4,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { bridge, parse } from "./helpers.ts";
 
-function world({ me: meExtra = {}, race = undefined } = {}) {
+function world({ me: meExtra = {}, race = undefined, readFails = false } = {}) {
   const writes = [];
+  const readsFail = new Set();
   const tasks = {
     cur: { id: "cur", identifier: "WOR-1", title: "Current", status: "in_progress", assigneeAgentId: "me", createdByAgentId: "boss" },
     w2: { id: "w2", identifier: "WOR-2", title: "Other", status: "in_progress", assigneeAgentId: "eng" },
@@ -42,8 +43,10 @@ function world({ me: meExtra = {}, race = undefined } = {}) {
         const answer = { ...t, ...patch };
         Object.assign(t, patch);
         if (race && patch.status === "todo") t.status = race;
+        if (readFails && patch.status === "todo") { readsFail.add(t.id); readsFail.add(m[1]); }
         return send(answer);
       }
+      if (readFails && readsFail.has(m[1])) return send({ error: "unavailable" }, 500);
       if (m) return byRef(m[1]) ? send(byRef(m[1])) : send({ error: "not found" }, 404);
       send([]);
     });
@@ -115,6 +118,16 @@ test("task_comment reopen refuses when a close wins the race, with the comment p
     assert.equal(last.status, "todo");
     assert.match(last.comment, /please rerun this work/, "the last part still rides the PATCH, so the whole comment is on the task");
   }
+});
+
+test("task_comment reopen says the comment is posted when the read-back fails", async () => {
+  // The write happened; only the verification read is unavailable. A bare read error would hide that and invite a retry that posts again.
+  const { call, writes } = world({ readFails: true });
+  const r = parse(await call("task_comment", { issue: "WOR-5", body: "Please pick this up again.", reopen: true }));
+  assert.equal(r.out, undefined);
+  assert.match(r.error, /the comment is posted, but the reopen could not be verified/);
+  assert.match(r.error, /retrying posts the comment again/);
+  assert.deepEqual(writes.at(-1), ["PATCH", "old", { status: "todo", comment: "Please pick this up again." }], "the move and the comment landed before the read failed");
 });
 
 test("task_finish with issue closes a task the caller holds, refuses another's", async () => {

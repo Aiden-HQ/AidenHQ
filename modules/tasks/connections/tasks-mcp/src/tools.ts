@@ -1852,7 +1852,9 @@ const TOOLS: Record<string, Tool> = {
           await patchIssue(issue, { status: "todo", comment: last });
           // The control plane's PATCH takes no expected status or version, so a close landing around this write is not refused
           // where it is applied (the kernel's chat reopen reads the task back for the same reason). Report what it reads as after.
-          const after = await api("GET", `/api/issues/${issueRef(issue)}`);
+          const after = await api("GET", `/api/issues/${issueRef(issue)}`).catch((err) => {
+            throw new Error(`Refused: the comment is posted, but the reopen could not be verified: reading ${t.identifier ?? issue} failed (${String((err as Error).message ?? err).slice(0, 200)}). Check the task's status before assuming it is open; retrying posts the comment again.`);
+          });
           const status = String(after.status ?? "");
           if (status !== "todo") {
             throw new Error(`Refused: the comment is posted, but ${after.identifier ?? issue} reads ${status}, not todo: the reopen did not land${["done", "cancelled"].includes(status) ? ", so the task stayed closed. File a new task for anything still wanted" : ""}.`);
