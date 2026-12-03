@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { needsOwner } from "./aidenhq-sdk/needs.js";
-import { type AuthStatus, FREEBUSY, GoogleAuthError, GoogleClient, type StoredCredentials, WRITE_SCOPE } from "./google.js";
+import { type AuthStatus, FREEBUSY, GoogleAuthError, GoogleClient, MAIL_FULL, type StoredCredentials, WRITE_SCOPE } from "./google.js";
 import { blocksOf, checkTimes, DEFAULT_HOURS, DEFAULT_STRETCH, DEFAULT_STRETCH_HOURS, HISTORY_DAYS, hhmm, inferHours, locationsOf, minutes, type AttendeeFreebusy, type AttendeeStatus, findTimes, type FindTimesArgs, type FoundTimes, LOOKBACK_MS, type LocationDay, type PersonInput, type PersonView, windowOf } from "./find-times.js";
 import type { DocsOp, DriveCreateOp, SheetsOp, SlidesOp } from "./docs-writes.js";
 import { type ShareInput, type ShareOp, shareOpOf } from "./share-writes.js";
@@ -50,6 +50,7 @@ const SCOPE_WORDS: Record<string, string> = {
   [WRITE_SCOPE.docs]: "writing Google Docs",
   [WRITE_SCOPE.sheets]: "writing Google Sheets",
   [WRITE_SCOPE.slides]: "writing Google Slides",
+  [MAIL_FULL]: "permanent Gmail deletion",
 };
 
 export class ScopeMissing extends Error {
@@ -234,7 +235,8 @@ export class MultiWorkspace {
   }
 
   private granted(account: string, scope: string): boolean {
-    return (this.scopes.get(account) ?? []).includes(`https://www.googleapis.com/auth/${scope}`);
+    // Every scope but Gmail's full access lives under Google's /auth/ prefix; `https://mail.google.com/` has no path.
+    return (this.scopes.get(account) ?? []).includes(scope === MAIL_FULL ? "https://mail.google.com/" : `https://www.googleapis.com/auth/${scope}`);
   }
 
   async checkAuth() {
@@ -624,7 +626,8 @@ export class MultiWorkspace {
   }
 
   gmailTrash(threadId: string, messageIds: string[], mode: "trash" | "permanent" = "trash", account?: string) {
-    return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailTrash(threadId, messageIds, mode));
+    // Permanent delete needs Gmail's full-access scope; trash works on gmail.modify alone, so an older sign-in keeps trashing.
+    return this.write(account, mode === "permanent" ? MAIL_FULL : WRITE_SCOPE.gmail, (w) => w.gmailTrash(threadId, messageIds, mode));
   }
 
   async gmailThread(id: string, maxChars?: number, account?: string) {

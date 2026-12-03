@@ -15,8 +15,13 @@ export const SCOPES = [
   "https://www.googleapis.com/auth/spreadsheets",
   "https://www.googleapis.com/auth/presentations",
   "https://www.googleapis.com/auth/drive.file",
+  // Gmail's permanent delete (threads.delete) needs it; gmail.modify cannot delete for good. Asked at consent, but out of WRITE_SCOPE so an
+  // account connected before it keeps working and only a permanent delete asks for the reconnect.
+  "https://mail.google.com/",
 ];
 export const FREEBUSY = "calendar.events.freebusy";
+/** Gmail full access. Its URI has no `/auth/` path, so `granted` compares it whole rather than under the auth prefix. */
+export const MAIL_FULL = "mail.google.com";
 export const WRITE_SCOPE = { calendar: "calendar.events", gmail: "gmail.modify", files: "drive.file", docs: "documents", sheets: "spreadsheets", slides: "presentations" } as const;
 
 export interface StoredCredentials {

@@ -15,6 +15,7 @@ const SCOPES = [
   "https://www.googleapis.com/auth/spreadsheets",
   "https://www.googleapis.com/auth/presentations",
   "https://www.googleapis.com/auth/drive.file",
+  "https://mail.google.com/",
 ];
 
 const args = process.argv.slice(2);

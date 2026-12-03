@@ -333,6 +333,23 @@ describe("Gmail writes", () => {
     expect(g.calls.some((c) => c.method === "DELETE")).toBe(true);
   });
 
+  it("asks for a reconnect instead of a Google 403 when permanent delete runs on an account connected before the full-access scope", async () => {
+    const legacy = join(mkdtempSync(join(tmpdir(), "gw-")), "creds.json");
+    // gmail.modify alone (an account connected before mail.google.com was asked for): trash works, permanent deletion does not.
+    writeFileSync(legacy, JSON.stringify({ client_id: "cid", primary: "me@work.com", accounts: { "me@work.com": { refresh_token: "r1", scopes: SCOPES.filter((s) => s !== "https://mail.google.com/") } } }));
+    const g = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] }, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/threads/t1`]: null });
+    const ws = new MultiWorkspace(legacy, "primary", g.impl);
+
+    const err = await ws.gmailTrash("t1", ["m1"], "permanent").catch((e) => e);
+    expect(readNeed(toolFailure(err))).toMatchObject({ cause: "scope", scope: "mail.google.com", account: "me@work.com" });
+    expect(String(err.message)).toContain("permanent Gmail deletion");
+    expect(g.calls.some((c) => c.method === "DELETE")).toBe(false);
+
+    expect(await ws.gmailTrash("t1", ["m1"], "trash")).toMatchObject({ thread_id: "t1", mode: "trash" });
+    expect(g.calls.at(-1)!.method).toBe("POST");
+    expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1/trash`);
+  });
+
   it("refuses a mark-read, archive or trash when the thread gained a message after it was read", async () => {
     const grown = { messages: [{ id: "m1" }, { id: "m2" }] };
     const g = google({ [`GET ${GM}/threads/t1`]: grown, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/threads/t1`]: null });

@@ -16,7 +16,7 @@ contributes:
   board.setup_flows:
     - order: 40
       title: Google
-      why: "Aiden reads your calendar, Drive and Gmail; agents can change your calendar, send email, upload Drive files and edit Docs, Sheets and Slides, reviewed first."
+      why: "Aiden reads your calendar, Drive and Gmail; agents can change your calendar, send email, mark threads read, archive or delete them, reviewed first."
       effort: "about 5 minutes, in the Google Cloud console"
       secrets: [google_client_id, google_client_secret]
       connect_url: /google/connect
@@ -30,6 +30,7 @@ contributes:
         - https://www.googleapis.com/auth/spreadsheets
         - https://www.googleapis.com/auth/presentations
         - https://www.googleapis.com/auth/drive.file
+        - https://mail.google.com/
       before_connect: |
         **What happens next.** Google opens in a new tab and asks you to allow access. If it says **Google hasn't verified this app** (your own app, so expected), press **Advanced**, then **Go to AidenHQ (unsafe)**. When you have allowed access, the tab ends on a page that can't load (`127.0.0.1` or `localhost` refused to connect). That is expected: copy its full address, come back here and paste it into the box that appears.
 
