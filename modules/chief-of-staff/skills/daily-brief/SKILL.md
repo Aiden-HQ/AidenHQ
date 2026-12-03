@@ -1,6 +1,7 @@
 ---
 name: daily-brief
 description: "How to prepare the owner's daily brief: what to gather, how to classify and rank it, the parts to write, and how to publish and announce it. Use on the \"Prepare daily brief\" routine run."
+tools: [ paperclip_tasks.task_list, paperclip_tasks.task_create, paperclip_tasks.task_update, paperclip_tasks.task_finish, paperclip_tasks.task_stale, paperclip_tasks.fleet_status, owner_channel.notify ]
 ---
 
 # The daily brief

@@ -61,8 +61,8 @@ medium: cleared by the same upgrade" without per-CVE research.
 
 **Exploited first.** An exploited finding leads its target's task (priority `high`, "exploited" in the title, filed before
 plain-severity targets). On an open task, comment which findings are exploited so the Engineer does them first; on a closed
-one, `task_comment` with `reopen: true` naming them when a finding came back (`present` false to true in `changes`) or the
-task doesn't list them. Exploited means present, not already judged (no verdict, or one older than its KEV listing or
+one, `task_comment` with `reopen: true` naming them when a finding came back (`present` false to true in `changes`), the
+signal it recorded is met, or (with no signal recorded) the task doesn't list them. Exploited means present, not already judged (no verdict, or one older than its KEV listing or
 briefing) and verified (step 4) with `kev`, `epss >= 0.1`, or a Zero Wire briefing from the last 30 days whose
 `exploitation` text reports exploitation or a KEV listing of that CVE (match its `cves` against `vuln_id` or `aliases`;
 page every query until a page is short). Query the findings view directly

@@ -1,6 +1,7 @@
 ---
 name: agent-definition
 description: "What an agent's design contains: its definition, grants, handbook shape, defaults, schedules, test cases and any app. Use in the designing stage, once the person's answers are in, before writing the design for review."
+tools: [ paperclip_tasks.fleet_catalog ]
 ---
 
 # Designing the agent
