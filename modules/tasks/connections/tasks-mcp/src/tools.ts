@@ -779,19 +779,42 @@ async function openSiblings(parent: Json, target: Json) {
 const keyOf = (a: Json) => (a.metadata?.setupKey ?? "").replace(/^aidenhq:/, "") || a.name;
 const isRunner = (a: Json) => a.metadata?.runnerEngine === true;
 
+/** The structured schedule both recurring tools take: a shape the board validates, never the owner's prose. */
+const SCHEDULE_INPUT = {
+  type: "object",
+  description:
+    'when it runs, as a structured schedule (not plain English). Examples: {"every":"2 hours","between":["09:00","17:00"],"days":["weekdays"],"timezone":"Asia/Dubai"} (09, 11, 13 and 15 local, Mon–Fri); ' +
+    '{"at":"08:00","days":["weekdays"],"timezone":"Asia/Dubai"} (daily on weekdays at 8am); {"every":"30 minutes","between":["09:00","17:00"],"days":["mon","wed","fri"],"timezone":"Asia/Dubai"}. ' +
+    '`every` is a cadence and needs `between`, a window whose end is excluded; `days` is "weekdays", "weekends", "daily" or weekday names (left out: every day); `at` is a single time of day; `timezone` is an IANA zone. `crons` takes five-field cron lines instead.',
+  properties: {
+    every: { type: "string", description: 'a cadence, e.g. "2 hours" or "30 minutes"; needs between' },
+    between: { type: "array", items: { type: "string" }, minItems: 2, maxItems: 2, description: 'the window a repeat stays inside, e.g. ["09:00","17:00"] (the end is excluded)' },
+    days: { type: "array", items: { type: "string" }, description: 'e.g. ["weekdays"], ["mon","wed","fri"], or ["daily"] (left out: every day)' },
+    at: { type: "string", description: 'a time of day for a schedule without every, e.g. "08:00"' },
+    crons: { type: "array", items: { type: "string" }, description: 'five-field cron lines instead of every/between/at, e.g. ["0 9-15/2 * * 1-5"]' },
+    timezone: { type: "string", description: 'IANA zone the clock times are read in, e.g. "Asia/Dubai" (left out: the instance zone)' },
+  },
+  additionalProperties: false,
+} as const;
+
 /**
- * `recurring: { owner_words: <the owner's chat message id> }` on task_create: the board reads the schedule from that message itself (never
- * from what the agent says it said) and refuses before creating anything when there is none. The message id is the task's marker, so a retry finds the same repeat.
+ * `recurring: { owner_words: <the owner's chat message id>, schedule: {...} }` on task_create: `owner_words` points at the message that
+ * asked for it (ownership is checked; the words themselves are not parsed), and `schedule` is the structured spec the agent read from
+ * them. The board validates the spec and refuses before creating anything when it is missing or invalid. The message id is the task's
+ * marker, so a retry finds the same repeat.
  */
 async function chatSchedule(recurring: Json, assignee: unknown) {
   await requireRole("kernel.board-writer", "make a task recurring");
   if (assignee) throw new Error("a recurring chat request is the owner's own task: leave `assignee` out");
   const id = String(recurring?.owner_words ?? "").trim();
   if (!/^[A-Za-z0-9._-]{8,100}$/.test(id)) throw new Error("recurring.owner_words is the id of the owner's chat message");
-  await boardApi("/internal/recurring/chat", { comment_id: id });
+  const schedule = recurring?.schedule;
+  if (!schedule || typeof schedule !== "object" || Array.isArray(schedule))
+    throw new Error('recurring.schedule is required: a structured schedule such as { every: "2 hours", between: ["09:00","17:00"], days: ["weekdays"], timezone: "Asia/Dubai" } or { at: "08:00", days: ["weekdays"], timezone: "Asia/Dubai" }');
+  await boardApi("/internal/recurring/chat", { comment_id: id, schedule });
   return {
     marker: `owner-words:${id}`,
-    set: async (identifier: string) => ({ ...(await boardApi(`/internal/issues/${issueRef(identifier)}/recurring-chat`, { comment_id: id })), actions: ["Change time", "Pause"] }),
+    set: async (identifier: string) => ({ ...(await boardApi(`/internal/issues/${issueRef(identifier)}/recurring-chat`, { comment_id: id, schedule })), actions: ["Change time", "Pause"] }),
   };
 }
 
@@ -1290,13 +1313,23 @@ const TOOLS: Record<string, Tool> = {
   },
   task_create: {
     description:
-      "Create a Paperclip task, idempotent per `marker` (the same marker returns the same task, `deduplicated: true`). Put the source and reason in the description. Without `assignee` it goes to the owner's board: only for what the owner must read. A step to take (a command, a click, a sign-in) goes to the agent that can take it, or to the Fleet Steward. Work for an agent (a fix, a follow-up, your own log) names its `assignee`, yourself included; `status: backlog` parks it. Work for a graded agent names its `deliverable` (kind none for a log or a question). A recurring job the owner asked for in chat: `recurring.owner_words` with their message's id (the board reads the schedule from their own words, checks it before the task exists, and the same message always gives the same task); it returns `schedule` (in words and the next run) to confirm to them.",
+      'Create a Paperclip task, idempotent per `marker` (the same marker returns the same task, `deduplicated: true`). Put the source and reason in the description. Without `assignee` it goes to the owner\'s board: only for what the owner must read. A step to take (a command, a click, a sign-in) goes to the agent that can take it, or to the Fleet Steward. Work for an agent (a fix, a follow-up, your own log) names its `assignee`, yourself included; `status: backlog` parks it. Work for a graded agent names its `deliverable` (kind none for a log or a question). A recurring job the owner asked for in chat: `recurring.owner_words` with their message\'s id and `recurring.schedule`, a structured schedule you read from their words (the board validates it before the task exists, and the same message always gives the same task). `recurring.schedule` looks like { every: "30 minutes", between: ["09:00","17:00"], days: ["weekdays"], timezone: "Asia/Dubai" } (a repeat inside a window: the end is excluded), { at: "08:00", days: ["weekdays"], timezone: "Asia/Dubai" } (a daily time), or { every: "2 hours", between: ["09:00","17:00"], days: ["daily"], timezone: "Asia/Dubai" }; it returns `schedule` (in words and the next run) to confirm to them.',
     inputSchema: {
       type: "object",
       properties: {
         title: { type: "string" },
         description: { type: "string", description: "markdown" },
-        recurring: { type: "object", description: "make it a repeating task from the owner's chat message", properties: { owner_words: { type: "string", description: "the id of the owner's message that names the schedule (the comment id in your chat)" } }, required: ["owner_words"], additionalProperties: false },
+        recurring: {
+          type: "object",
+          description:
+            "make it a repeating task from the owner's chat message: `owner_words` (that message's id) and `schedule`, a structured schedule the board validates. Read the owner's words, whatever their form, and state the schedule yourself; examples: " +
+            '{ every: "2 hours", between: ["09:00","17:00"], days: ["weekdays"], timezone: "Asia/Dubai" } (09, 11, 13 and 15 local, Mon–Fri), ' +
+            '{ at: "08:00", days: ["weekdays"], timezone: "Asia/Dubai" } (weekdays at 8am), { every: "30 minutes", between: ["09:00","17:00"], days: ["daily"], timezone: "Asia/Dubai" }.',
+          properties: { owner_words: { type: "string", description: "the id of the owner's message that asked for it (the comment id in your chat)" }, schedule: SCHEDULE_INPUT },
+          // `schedule` is checked by chatSchedule so its refusal names the accepted shape and examples, not just a missing key.
+          required: ["owner_words"],
+          additionalProperties: false,
+        },
         marker: { type: "string", description: "stable dedup key, e.g. brief:2026-10-05 (a recurring request uses its message id instead)" },
         labels: { type: "array", items: { type: "string" } },
         priority: { type: "string", enum: PRIORITIES },
@@ -1525,13 +1558,16 @@ const TOOLS: Record<string, Tool> = {
   },
   task_recurring: {
     description:
-      "Researcher only, when the user asks in their own comment: make one of their tasks recurring, or pause, resume, stop or run it now. Each run follows the task's description as instructions; the schedule is a Paperclip routine and each run lands on top of the user's Today as a new task. schedule: the user's own words as plain English, e.g. \"every weekday at 8am\", \"every 30 minutes on weekdays between 5:30 and 18:00\", \"weekdays at 5:30, 12:00 and 16:00\", \"every Monday at 9:00\", \"every month on the 1st at 9:00\", \"the first Monday of every month at 9\", or five cron fields; a time of day is required (07:00 if they name none). A schedule that can't be said exactly (every other day, the last day of a month, every 90 minutes) or that runs more often than every 15 minutes is refused with the reason and two examples that work: offer the closest one. repos: GitHub repositories (owner/name) the instructions name; each run reads their activity. Returns the schedule in words and the next run: tell the user.",
+      "Researcher only, when the user asks in their own comment: make one of their tasks recurring, or pause, resume, stop or run it now. Each run follows the task's description as instructions; the schedule is a Paperclip routine and each run lands on top of the user's Today as a new task. schedule (for `set`): a structured schedule you read from the user's words, which the board validates: " +
+      '{ every: "2 hours", between: ["09:00","17:00"], days: ["weekdays"], timezone: "Asia/Dubai" } (09, 11, 13 and 15 local, Mon–Fri), { at: "08:00", days: ["weekdays"], timezone: "Asia/Dubai" } (weekdays at 8am), or { every: "30 minutes", between: ["09:00","17:00"], days: ["mon","wed","fri"], timezone: "Asia/Dubai" }. ' +
+      '`every` is a cadence and needs `between`, a window whose end is excluded; `days` is "weekdays", "weekends", "daily" or weekday names (left out: every day); `at` is one time of day; `timezone` is an IANA zone; `crons` takes five-field cron lines instead. ' +
+      "The board refuses a schedule it can't use (a repeat with no window, a time that isn't a time of day, a window past midnight, a repeat more often than every 15 minutes) with the accepted shape and examples: offer the closest that works. repos: GitHub repositories (owner/name) the instructions name; each run reads their activity. Returns the schedule in words and the next run: tell the user.",
     inputSchema: {
       type: "object",
       properties: {
         issue: { type: "string", description: "the task holding the instructions, e.g. PEN-12" },
         action: { type: "string", enum: ["set", "pause", "resume", "stop", "run_now"] },
-        schedule: { type: "string", description: "for set: when it runs, in the user's words (see the tool description); their timezone" },
+        schedule: SCHEDULE_INPUT,
         repos: { type: "array", items: { type: "string" }, description: "for set: owner/name" },
       },
       required: ["issue", "action"],
@@ -1540,8 +1576,9 @@ const TOOLS: Record<string, Tool> = {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     run: async ({ issue, action, schedule, repos }: Args) => {
       await requireAssistant();
-      if (action === "set" && !String(schedule ?? "").trim()) throw new Error("set needs `schedule`, e.g. \"every weekday at 8am\"");
-      const body = action === "set" ? { action, schedule: String(schedule).trim(), ...(repos ? { repos } : {}) } : { action };
+      if (action === "set" && (!schedule || typeof schedule !== "object" || Array.isArray(schedule) || !Object.keys(schedule).length))
+        throw new Error('set needs `schedule`: a structured schedule such as { every: "2 hours", between: ["09:00","17:00"], days: ["weekdays"], timezone: "Asia/Dubai" } or { at: "08:00", days: ["weekdays"], timezone: "Asia/Dubai" }');
+      const body = action === "set" ? { action, schedule, ...(repos ? { repos } : {}) } : { action };
       return boardApi(`/internal/issues/${issueRef(issue)}/recurring`, body);
     },
   },

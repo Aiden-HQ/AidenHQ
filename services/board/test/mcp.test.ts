@@ -175,6 +175,19 @@ describe("mcp end to end", () => {
     expect(kernel.calls.filter((c) => c.path === "/v1/owner/decide").at(-1)!.body).not.toHaveProperty("by");
   });
 
+  it("create_task's recurring takes only a set, so a pause can't leave a task behind", async () => {
+    const before = issues.length;
+    const r = await call("create_task", { title: "A repeat", recurring: { action: "pause" } });
+    expect(r.json.result.isError).toBe(true);
+    expect(r.json.result.content[0].text).toMatch(/takes only \{action:'set'/);
+    expect(issues.length, "nothing was created").toBe(before);
+    // A set without a schedule is refused before the task exists, with the accepted shape and examples.
+    const none = await call("create_task", { title: "A repeat", recurring: { action: "set" } });
+    expect(none.json.result.isError).toBe(true);
+    expect(none.json.result.content[0].text).toMatch(/every:'2 hours', between:\['09:00','17:00'\]/);
+    expect(issues.length).toBe(before);
+  });
+
   it("refuses a page's cross-origin request, and accepts a CLI with no Origin", async () => {
     expect((await rpc("tools/list", {}, token, { origin: "https://evil.example" })).status).toBe(403);
     expect((await rpc("tools/list", {}, token, { origin: "https://board.example.com" })).status).toBe(200);

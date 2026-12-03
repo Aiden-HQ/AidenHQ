@@ -9,7 +9,7 @@ import { Markdown } from "./markdown";
 import { SkeletonLines } from "./Skeleton";
 import { BUCKETS, BUCKET_NAMES, type Assignee, type Board, type Bucket, type CommentView, type CrewState, type IssueView, type Label, type Milestone, type Models, type Update } from "./types";
 import { MAX_FILE, PRIORITIES, PRIORITY_NAMES, ago, dayDate, elapsed, fileSize, runTime, handleOf, shortName, todayIn, when, stampOpts } from "./util";
-import { ScheduleField } from "./ScheduleField";
+import { ScheduleField, specFromWords } from "./ScheduleField";
 import { DEFAULT_TIME } from "@aidenhq/sdk/schedule";
 import { ModelPicker, StatusDot, type StatusTone } from "./ui";
 import { bare, prefixOf, shortId } from "../../src/model-catalog";
@@ -1280,8 +1280,19 @@ function Repeats({ issue, board, done, toast }: AutoProps) {
       setBusy(false);
     }
   }
-  const save = () =>
-    act({ action: "set", schedule: schedule.trim(), repos: repos.split(/[\s,]+/).filter(Boolean) }, (v) => `${v?.summary}. Next: ${v?.nextRunAt ? runTime(v.nextRunAt, board.timezone) : "—"}`);
+  // A repeat the owner gave a zone keeps it (the drawer is where they see and edit that zone), not the board's.
+  const zone = r?.zone ?? board.timezone;
+  // A run time is an instant, shown in the viewer's zone; the schedule's own zone is named beside it (docs/conventions-safety-delivery.md).
+  const viewer = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  // Both clocks are named when the repeat's zone and the viewer's differ, so "8:00 AM" and "4:00 AM" can't be read as one clock.
+  const when = (iso: string) => `${runTime(iso, viewer)}${zone !== viewer ? ` ${viewer} (the repeat runs in ${zone})` : ""}`;
+  const save = () => {
+    // The board validates structure only: this parser turns the owner's words into the spec, in the repeat's zone.
+    const typed = specFromWords(schedule, zone, DEFAULT_TIME);
+    if (!typed) return toast("That schedule can't be read: see the preview under the field.");
+    const { words, ...spec } = typed;
+    return act({ action: "set", schedule: spec, words, repos: repos.split(/[\s,]+/).filter(Boolean) }, (v) => `${v?.summary} (${zone}). Next: ${v?.nextRunAt ? when(v.nextRunAt) : "—"}`);
+  };
 
   if (!r && !editing)
     return (
@@ -1298,7 +1309,7 @@ function Repeats({ issue, board, done, toast }: AutoProps) {
             <b>{r.summary}</b>
             {r.paused && <span className="muted"> · paused</span>}
           </div>
-          {!r.paused && r.nextRunAt && <div className="muted small">Next: {runTime(r.nextRunAt, board.timezone)}</div>}
+          {!r.paused && r.nextRunAt && <div className="muted small">Next: {when(r.nextRunAt)}</div>}
           {r.repos.length > 0 && <div className="muted small">GitHub: {r.repos.join(", ")}</div>}
         </div>
         <div className="auto-row">
@@ -1320,7 +1331,7 @@ function Repeats({ issue, board, done, toast }: AutoProps) {
 
   return (
     <div className="auto-block">
-      <ScheduleField value={schedule} onChange={setSchedule} zone={board.timezone} defaultTime={DEFAULT_TIME} />
+      <ScheduleField value={schedule} onChange={setSchedule} zone={zone} defaultTime={DEFAULT_TIME} />
       <input placeholder="GitHub repos (owner/name, comma-separated)" value={repos} onChange={(e) => setRepos(e.target.value)} aria-label="GitHub repositories" />
       <div className="auto-row">
         <button className="btn primary" disabled={busy || !schedule.trim()} onClick={() => void save()}>

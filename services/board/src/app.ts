@@ -23,7 +23,7 @@ import { cachedActivity, lastRunsOf, liveRunsOf, makeRuns, pastRunsOf, type Live
 import { agentsView, roster, runTasks, workingOn, type RunContext, type TaskRef, type Working } from "./activity.js";
 import { type TimeFormat, timeFormatOf } from "./clock.js";
 import { OwnerWordsSchema, ROUTINE_PREFIX, RecurringSchema, change as recurringChange_, changeRecurring, exclusive, readyKey, recurringView, withLabel } from "./recurring.js";
-import { findSchedule } from "@aidenhq/sdk/schedule";
+import { isRefusal, refusalText, scheduleSpec } from "@aidenhq/sdk/schedule";
 import { ScheduleSchema, scheduleMove } from "./scheduled-moves.js";
 import { moveStale, staleTasks } from "./stale.js";
 import { grantsTable as grantsReader } from "./grants.js";
@@ -31,7 +31,7 @@ import { AddAgentSchema, BadRequest, BRIEF_LABEL, CreateSchema, HandOverSchema, 
 import { FOR_OTHERS, RELAY_MARKER, closedIssue, crewOf, deliveredFrom, deliveredText, foldedChildren, fromMarker, handOverText, mentionedAgents, withHandle, partsToClose, summaryOf, waitsOnItsOwn, type DeliveredFrom } from "./crew.js";
 import { AccountError, forwardedProto, type AccountSession, type KernelAuth } from "./kernel-auth.js";
 import { INLINE_TYPES, MAX_UPLOAD_BODY, UploadSchema, decode, fileType, fileViews, isPdf, pdfText, safeName } from "./files.js";
-import { ControlSchema, CostsSchema, RelaySchema, OpenChatSchema, Refused, holdsRole, agentIdByKey, requireAgentCaller, setRoutinePaused, appsApi, assertMeantTask, boundedFleetStatus, fleetStatusPage, STATUS_BRIEF, fleetControl, fleetCosts, fleetStatus, recordedOpening, CHAT_OPENING, relayableWords, requireAgent, requireFleetRole } from "./fleet.js";
+import { ControlSchema, CostsSchema, RelaySchema, OpenChatSchema, Refused, holdsRole, agentIdByKey, requireAgentCaller, setRoutinePaused, appsApi, assertMeantTask, assertFresh, boundedFleetStatus, fleetStatusPage, STATUS_BRIEF, fleetControl, fleetCosts, fleetStatus, recordedOpening, CHAT_OPENING, relayableWords, requireAgent, requireFleetRole } from "./fleet.js";
 import { metricsText } from "./monitoring.js";
 import { isLive, kernelRecords, shownWait, type Approval, type Records, type SettingsCredential } from "./records.js";
 import { gatherFacts, scorecard, statusSummary } from "./fleet-stats.js";
@@ -1415,24 +1415,27 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   }
 
   /**
-   * Aiden's `task_create` with `recurring.owner_words`: the schedule comes only from the owner's own chat message (the one the
-   * original-message check accepts), read by the parser here, never from what the agent says it was.
+   * Aiden's `task_create` with `recurring.owner_words`: `owner_words` only names the owner's own chat message (the one the
+   * original-message check accepts; its message is the pointer, no age limit), and `schedule` is the structured schedule the agent
+   * read from it. The board validates the structure and never reads the owner's prose to decide the time.
    */
   async function ownerSchedule(req: IncomingMessage, body: unknown) {
     const cos = await requireAgentTool(req, "task_create", "kernel.board-writer");
-    const { comment_id } = parse(OwnerWordsSchema, body);
+    const { comment_id, schedule } = parse(OwnerWordsSchema, body);
     const { me } = await context();
     try {
       const { comment } = await chiefChatMessage(cos.id, comment_id, me);
-      const found = findSchedule(relayableWords(comment, me), timeFormat());
-      if (!found) throw new HttpError(400, "no schedule in the owner's message: ask them when it should run, e.g. \"every weekday at 8am\"");
-      return found;
+      // Ownership and authenticity only: the words themselves are not parsed (the same message stays usable while it exists).
+      relayableWords(comment, me);
     } catch (err) {
       throw err instanceof Refused ? new HttpError(403, err.message) : err;
     }
+    const p = scheduleSpec(schedule ?? {}, timeFormat());
+    if (isRefusal(p)) throw new HttpError(400, refusalText(p));
+    return { text: p.words, spec: schedule ?? {}, parsed: p };
   }
   async function recurringFromChat(ref: string, req: IncomingMessage, body: unknown) {
-    const { text } = await ownerSchedule(req, body);
+    const { spec } = await ownerSchedule(req, body);
     const { comment_id } = parse(OwnerWordsSchema, body);
     const { ctx, issue } = await editableIssue(ref);
     // The task must have been filed from this very message (task_create's marker), and a message sets its repeat once: a replay after the
@@ -1443,7 +1446,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     await exclusive(issue.id, async () => {
       if (store.meta(bound)) return;
       // A record without its triggers (a routine made before a failed reconcile) is not a finished setup: "set" resumes it.
-      if (!store.recurring(issue.id) || !store.meta(readyKey(issue.id))) await recurringChange_(pc, store, { me: ctx.me, labels: ctx.labels, assistant: ctx.assignees.find((a) => a.kind === "assistant")?.key }, issue, { action: "set", schedule: text, repos: store.recurring(issue.id)?.repos ?? [] }, opts.timezone, timeFormat(), log);
+      if (!store.recurring(issue.id) || !store.meta(readyKey(issue.id))) await recurringChange_(pc, store, { me: ctx.me, labels: ctx.labels, assistant: ctx.assignees.find((a) => a.kind === "assistant")?.key }, issue, { action: "set", schedule: spec, repos: store.recurring(issue.id)?.repos ?? [] }, opts.timezone, timeFormat(), log);
       // The label write is the last step of a set: a retry finishes it when an earlier attempt failed there.
       const mark = ctx.labels.find((l) => l.name === "recurring");
       const ids = withLabel(issue, mark, true);
@@ -1490,6 +1493,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           const ctx = await context();
           const source = await chiefChatMessage(cos.id, comment_id, ctx.me);
           const words = relayableWords(source.comment, ctx.me);
+          assertFresh(source.comment);
           if (!REF.test(target)) throw new Refused("refused: target must be a task identifier");
           const dest = await pc.issue(target).catch(() => undefined);
           const agent = dest && ctx.assignees.find((a) => a.key === dest.assigneeAgentId);
@@ -1553,6 +1557,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           const ctx = await context();
           const source = await chiefChatMessage(cos.id, comment_id, ctx.me);
           const words = relayableWords(source.comment, ctx.me);
+          assertFresh(source.comment);
           // By the grants table's key, never Paperclip metadata, which agents edit: a lookalike can't take the owner's message.
           const id = agentIdByKey(agent);
           const to = id ? ctx.agents.find((a) => a.id === id) : undefined;
@@ -1590,6 +1595,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           for (const chat of chats) comment ??= (await pc.comments(chat.id)).find((c) => c.id === comment_id);
           if (!comment) throw new Refused("refused: that comment is not on your open `chat` task");
           const words = relayableWords(comment, ctx.me);
+          assertFresh(comment);
           if (!opts.accounts) throw new Refused("refused: the board has no kernel to file it with");
           const key = `app-request:${comment_id}`;
           if (store.meta(key)) throw new Refused("refused: that message was already filed as a request");
@@ -1900,9 +1906,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const issue = r && (await pc.issueSummary(issueId).catch(() => undefined));
         if (!r || !issue) return null;
         const v = recurringView(rec, r, timeFormat());
-        const trigger = r.triggers?.find((t) => t.kind === "schedule" && t.label === "repeats");
+        // A repeat's zone is the one the owner named (several triggers are labelled repeats#1, repeats#2, so no label is assumed);
+        // without one, its enabled schedule triggers' zone, which is the instance's.
+        const trigger = r.triggers?.find((t) => t.kind === "schedule" && t.enabled && t.timezone);
         // A repeat's run is a task the routine files; the kernel ties no outcome to it, so only that it ran.
-        return { id: r.id, kind: "repeat", title: issue.title, ref: issue.identifier, routine: r.id, words: v.summary, timezone: trigger?.timezone ?? null, nextRunAt: nextRunOf(r) ?? null, paused: v.paused, last: r.lastTriggeredAt ? { at: r.lastTriggeredAt, ok: null, summary: "Ran" } : null };
+        return { id: r.id, kind: "repeat", title: issue.title, ref: issue.identifier, routine: r.id, words: v.summary, timezone: rec.zone ?? trigger?.timezone ?? null, nextRunAt: nextRunOf(r) ?? null, paused: v.paused, last: r.lastTriggeredAt ? { at: r.lastTriggeredAt, ok: null, summary: "Ran" } : null };
       }),
     );
     return [...recipes, ...repeats].filter((x): x is ScheduledRow => x !== null).sort((a, b) => Number(a.paused) - Number(b.paused) || (a.nextRunAt ?? "9").localeCompare(b.nextRunAt ?? "9"));
