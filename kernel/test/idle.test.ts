@@ -1090,3 +1090,17 @@ test("a merge named as the condition ends the wait even when the reason says wha
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: so I can deploy it"]);
 });
+
+test("an on that names both the merge and the deploy keeps requiring the deploy", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "acme/product#12 merges and is deployed to production" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/product#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "the deploy is the condition, not a follow-up: a merge alone is not it");
+  w.tick(MIN);
+  w.add("pr.deployed", "pr:acme/product#12", null, { pr: "acme/product#12", generation: 7 }, "kernel");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/product#12 is deployed (generation 7). You waited: the fix lands"]);
+});

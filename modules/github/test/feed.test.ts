@@ -462,3 +462,23 @@ test("a PR closed before and merged after, read from the open snapshot: the old 
   assert.equal(merged!.data.closed_at, "2026-11-24T12:01:00Z");
   if (unmerged) assert.equal(unmerged.data.closed_at, "2026-11-24T12:00:30Z", "the older close keeps its own time and is not a merge");
 });
+
+test("a close, reopen and merge between polls: the historical close is not reported as the merge", async () => {
+  const r = rig();
+  await r.feed.pass(R); // baseline: PR 1 open
+  await r.feed.watch();
+  r.sent.length = 0;
+  r.tick(30_000);
+  r.world.prs = [];
+  r.world.closed[1] = { ...pr(1, A), state: "closed", merged_at: "2026-11-24T12:01:00Z", merge_commit_sha: "9".repeat(40), closed_at: "2026-11-24T12:01:00Z" };
+  r.world.events = [
+    { id: 2, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:01:00Z" },
+    { id: 1, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:00:30Z" },
+  ];
+  await r.feed.pass(R);
+  await r.feed.send();
+  const closes = r.sent.filter((e) => e.kind === "pull_request.closed").map((e) => [e.data.closed_at, e.data.merged]);
+  assert.ok(closes.some(([at, m]) => at === "2026-11-24T12:00:30Z" && m === false), "the earlier close is reported unmerged, at its own time");
+  assert.ok(closes.some(([at, m]) => at === "2026-11-24T12:01:00Z" && m === true), "the merge is reported as the merge");
+  assert.equal(new Set(closes.map(([at]) => at)).size, closes.length, "one identity per occurrence: no duplicate");
+});

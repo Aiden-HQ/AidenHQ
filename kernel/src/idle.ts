@@ -368,14 +368,15 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       const s = q("SELECT json_extract(data, '$.to') AS to_, seq FROM facts WHERE subject = ? AND type = 'task.status_changed' AND json_extract(data, '$.to') IN ('done', 'cancelled') AND seq > ? ORDER BY seq DESC LIMIT 1").get(`task:${id}`, since) as { to_?: string; seq: number } | undefined;
       if (s) return `${ident} closed (${s.to_})`;
     }
-    // A wait that asks for the merge to be deployed keeps requiring the deploy (a merge alone is not "live"). An `on` that names
-    // its own terminal event ("merges", "closes", "lands") is the wait's condition: deploy words there or in its reason are context
-    // ("merges so I can deploy it", "review the deployment script after merge"), and the merge ends it — else a non-product repo
-    // that never deploys would sleep to its timer. Only a wait whose `on` names no event reads the deploy words (of `on`, then of
-    // its reason), so `on: "acme/product#12"` with "wait until it is live" still requires `pr.deployed`. Words are read with the
-    // refs taken out: a repo named `deploy` (or `live`) is where the thing lives, not what the wait asks for.
+    // A wait that asks for the merge to be deployed keeps requiring the deploy (a merge alone is not "live"). Deploy words are read
+    // with the refs taken out (a repo named `deploy` or `live` is where the thing lives). An `on`'s own words are the wait's
+    // condition: "merges and is deployed to production" still requires the deploy, while an `on` that names only its terminal event
+    // ("merges", "closes", "lands") treats deploy words as follow-up context ("merges so I can deploy it", "review the deployment
+    // script after merge") — the merge ends it, else a non-product repo that never deploys would sleep to its timer. Only then, or
+    // when `on` names no event at all, does the reason's text decide: `on: "acme/product#12"` with "wait until it is live" still
+    // requires `pr.deployed`.
     const bare = on.replace(PR_REF, " ").replace(REPO_REF, " ");
-    const deploying = !TERMINAL_WORD.test(bare) && DEPLOY_WORD.test(`${bare} ${reason.replace(PR_REF, " ").replace(REPO_REF, " ")}`);
+    const deploying = DEPLOY_WORD.test(bare) || (!TERMINAL_WORD.test(bare) && DEPLOY_WORD.test(reason.replace(PR_REF, " ").replace(REPO_REF, " ")));
     // GitHub shares one number space: `owner/repo#N` is a PR and an issue alike, so either recorded after the wait counts. The
     // newest one wins: a PR closed and reopened and merged again ends at the merge, and a close the feed records after a merge it
     // already recorded (the merge's own close, `pr.closed` never follows a `pr.merged` on one subject) is not read as an unmerged

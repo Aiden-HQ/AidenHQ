@@ -316,7 +316,10 @@ export function createFeed(o: FeedOptions) {
           const p = g ? prOf(repo)(body) : rs.prs[n]!;
           p.author_kind = p.author_kind ?? (await o.kindOf(p.author, p.association, repo, { number: n, body: p.body }));
           if (g && fresh(rs, `pr:${n}`, String(body.created_at))) emit(opened(repo, p));
-          emit(closed(repo, p, { ...body, ...(same ? {} : { merged_at: null, merge_commit_sha: null }), closed_at: at }, closedId(repo, p.n, { closed_at: at, merged_at: same ? body.merged_at : null, merge_commit_sha: same ? body.merge_commit_sha : null })), { pr: body });
+          // The occurrence's own close data, to the event and to its context alike: Flow reads `ctx.pr.merged_at` to decide merge vs
+          // close, so a historical unmerged close must not carry the current (later) merge's fields, or Flow records the merge again.
+          const occ = { ...body, ...(same ? {} : { merged_at: null, merge_commit_sha: null }), closed_at: at };
+          emit(closed(repo, p, occ, closedId(repo, p.n, { closed_at: at, merged_at: same ? body.merged_at : null, merge_commit_sha: same ? body.merge_commit_sha : null })), { pr: occ });
           rs.closed = [...rs.closed, p.n].slice(-200);
         }
       } else if ((e.event === "closed" || e.event === "reopened") && !pr) emit({ ...base, kind: `issues.${e.event}`, data: { number: n, actor, state_reason: e.state_reason ? short(e.state_reason) : null, ...(e.event === "closed" ? { closed_at: String(e.created_at) } : {}) } });
