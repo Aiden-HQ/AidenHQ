@@ -1,0 +1,82 @@
+// One-tap answers on the owner's Slack DM, the same as Telegram's buttons: a press sends the label as the owner's own message
+// (`actions`), or claims the open question's wait first (`answer`, the kernel's POST /v1/answers/claim). Only the owner's own user counts.
+import type { Message } from "./send.js";
+import { once } from "./once.js";
+import type { Store } from "./store.js";
+
+const MAX_BUTTONS = 5;
+const LABEL_MAX = 75; // Slack's plain_text button limit
+const ID = "owner_tap:";
+
+/** Another delivery holds the claim: the buttons stay, and this press is not marked done. */
+class Taken extends Error {}
+
+type Tap = { l: string; t?: string; s?: string };
+
+/** The buttons for a message: its `actions` win, else its `answer` (bound to its task and wait). Labels Slack can't show as one line: no buttons, the text still goes. */
+export function tapBlock(m: Pick<Message, "actions" | "answer" | "head">): Record<string, unknown> | undefined {
+  const bound = !m.actions?.length && m.answer && m.head ? { labels: m.answer.options, task: m.head.issue, since: m.answer.since } : undefined;
+  const labels = (m.actions?.length ? m.actions : bound?.labels ?? []).map(String);
+  if (!labels.length || labels.length > MAX_BUTTONS || labels.some((l) => !l.trim() || l.length > LABEL_MAX || /[\r\n]/.test(l))) return undefined;
+  const primary = labels.findIndex((l) => /\(recommended\)/i.test(l));
+  return {
+    type: "actions",
+    elements: labels.map((label, i) => ({
+      type: "button", action_id: `${ID}${i}`, text: { type: "plain_text", text: label },
+      value: JSON.stringify({ l: label, ...(m.head && (bound || m.actions?.length) ? { t: m.head.issue } : {}), ...(bound ? { s: bound.since } : {}) } satisfies Tap),
+      ...(i === primary ? { style: "primary" } : {}),
+    })),
+  };
+}
+
+export interface PressDeps {
+  owner: () => string | undefined;
+  store: Pick<Store, "getKv" | "setKv">;
+  claim: (task: string, since: string, delivery: string) => Promise<"ok" | "stale" | "taken">;
+  release: (task: string, since: string, delivery: string) => Promise<void>;
+  deliver: (m: { text: string; task?: string; key: string }) => Promise<void>;
+  /** Posts to the press's response_url (replace the message, or an ephemeral note). */
+  respond: (url: string, body: Record<string, unknown>) => Promise<void>;
+}
+
+/** The message with its buttons swapped for one line saying what happened. */
+const settled = (message: { blocks?: Record<string, unknown>[]; text?: string } | undefined, line: string) => ({
+  replace_original: true,
+  text: message?.text ?? line,
+  blocks: [...(message?.blocks ?? []).filter((b) => b.type !== "actions"), { type: "context", elements: [{ type: "mrkdwn", text: line }] }],
+});
+
+/** Handles one `block_actions` payload (Socket Mode or HTTP): ignores anyone but the owner and any button that isn't ours. A repeat press shares the first's outcome. */
+export function pressHandler(d: PressDeps) {
+  const first = once(d.store);
+  return async (body: any): Promise<void> => {
+    const act = body?.actions?.[0];
+    if (body?.type !== "block_actions" || typeof act?.action_id !== "string" || !act.action_id.startsWith(ID)) return;
+    const owner = d.owner();
+    if (!owner || body.user?.id !== owner) return;
+    let tap: Tap;
+    try { tap = JSON.parse(act.value); } catch { return; }
+    if (typeof tap?.l !== "string") return;
+    const url = String(body.response_url ?? "");
+    const ts = String(body.container?.message_ts ?? body.message?.ts ?? "");
+    if (!ts) return;
+    const key = `slack_tap:${body.container?.channel_id ?? body.channel?.id ?? ""}:${ts}`;
+    const say = (line: string) => d.respond(url, settled(body.message, line));
+    try {
+      let outcome: "sent" | "stale" = "sent";
+      await first(key, async () => {
+        const message = { text: tap.l, ...(tap.t ? { task: tap.t } : {}), key };
+        if (tap.t && tap.s) {
+          const claimed = await d.claim(tap.t, tap.s, key);
+          if (claimed === "taken") throw new Taken();
+          if (claimed === "stale") { outcome = "stale"; return; }
+          await d.deliver(message).catch(async (err) => { await d.release(tap.t!, tap.s!, key).catch(() => {}); throw err; });
+        } else await d.deliver(message);
+      });
+      await say(outcome === "sent" ? `✓ You chose: ${tap.l}` : "Already answered, or the question changed.");
+    } catch (err) {
+      const text = err instanceof Taken ? "Another answer is being sent; try again in a moment." : "That didn't go through. Press the button again.";
+      await d.respond(url, { response_type: "ephemeral", replace_original: false, text }).catch(() => undefined);
+    }
+  };
+}

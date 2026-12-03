@@ -1,4 +1,5 @@
 // slack as a transport of the owner's router (owner-channel): POST /transport/send is one message as a DM to the paired owner from the instance's bot. Agent text goes through a small mrkdwn subset with everything else escaped, so it can't form links, mentions or broadcasts.
+import { tapBlock } from "./buttons.js";
 import { escape, toSlackMrkdwn } from "./mrkdwn.js";
 
 export interface SlackConfig {
@@ -7,6 +8,7 @@ export interface SlackConfig {
   boardUrl?: string; // the board's https address (BOARD_LAN_URL): in-app `#/route` links resolve against it
 }
 export type Message = { kind: string; text: string; head?: { agent: string; task: string; issue: string };
+  actions?: string[]; answer?: { options: string[]; since: string };
   inert?: string[];
   card?: { id: string } };
 
@@ -40,15 +42,17 @@ export async function postMessage(cfg: SlackConfig, payload: Record<string, unkn
   return false;
 }
 
-export const TEST_NOTE = "Slack delivers messages and questions here; approval cards go to your next channel, else the board.";
+export const TEST_NOTE = "Slack delivers messages and one-tap answers here; approval cards go to your next channel, else the board.";
 
 export async function transportSend(cfg: SlackConfig, m: Message): Promise<{ sent: boolean; off?: true; note?: string }> {
   // Slack doesn't render approval cards: off, so the owner's router tries the next channel (else the card stays on the board).
   if (m.card || !cfg.botToken || !cfg.ownerId) return { sent: false, off: true };
   const head = m.head ? `*${escapeMrkdwn(m.head.agent)}* · ${m.head.task}\n` : "";
   const text = head + toSlackMrkdwn(m.text, { boardUrl: cfg.boardUrl });
+  const tap = tapBlock(m);
   const payload = m.kind === "alert" ? { text: escapeMrkdwn(m.text), blocks: alertBlocks(m.text) }
     : m.inert?.length ? { text, blocks: [{ type: "section", text: { type: "mrkdwn", text } }, { type: "actions", elements: m.inert.slice(0, 3).map((t, i) => ({ type: "button", action_id: `inert:${i}`, text: { type: "plain_text", text: String(t).slice(0, 40) } })) }] }
+    : tap ? { text, blocks: [{ type: "section", text: { type: "mrkdwn", text } }, tap] }
     : { text };
   const sent = await postMessage(cfg, payload).catch(() => false);
   // The test's own answer says what Slack doesn't carry: its words alone would read as approval delivery too.
