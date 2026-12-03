@@ -67,6 +67,26 @@ type TeamGrant = { key?: string; max_parallel?: number; team?: { name: string; m
  * id it posts every time, as the kernel's own notices (escalate, outcomes) always have.
  */
 export async function wakeNotice(owner: Api, task: string, text: string, id?: string): Promise<"posted" | "closed" | "missing" | "duplicate"> {
+  // The control plane offers no idempotency key on a comment, so a notice's dedupe is a read of its marker and then a post. Two
+  // sends of the same notice that overlapped (a producer's retry racing its first request, a restarted dispatcher) would both
+  // read no marker and both post. One kernel process is the only writer of wake notices, so notices with a key are chained here,
+  // per key: a second send waits for the first and then reads its marker back, and sees a duplicate.
+  if (!id) return postNotice(owner, task, text);
+  const key = `${task}\n${id}`;
+  const prior = inFlight.get(key) ?? Promise.resolve();
+  const run = prior.catch(() => {}).then(() => postNotice(owner, task, text, id));
+  inFlight.set(key, run);
+  try {
+    return await run;
+  } finally {
+    if (inFlight.get(key) === run) inFlight.delete(key);
+  }
+}
+
+/** Wake notices with a producer key that are being posted now, so the next send of one waits for this one (`wakeNotice`). */
+const inFlight = new Map<string, Promise<"posted" | "closed" | "missing" | "duplicate">>();
+
+async function postNotice(owner: Api, task: string, text: string, id?: string): Promise<"posted" | "closed" | "missing" | "duplicate"> {
   const issue = await owner("GET", `/api/issues/${encodeURIComponent(task)}`);
   // Only a 404 says the task is gone. Anything else (a 5xx, a timeout) says nothing about it, and `missing` would be read as "no
   // task" by the producer, whose fallback is the owner: a transient read would alert the owner over a task that is still there.

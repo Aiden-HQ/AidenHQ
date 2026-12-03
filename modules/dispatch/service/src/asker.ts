@@ -19,12 +19,12 @@ export type Told = { heard: "parent"; } | { heard: "asker"; card: string } | { h
 
 export function createAsker(kernel: Kernel) {
   /** `needs`: what the owner's line says the task needs ("was stopped"); without it only an open delegator hears. */
-  async function tell(task: Issue, text: string, needs?: string, key = text): Promise<Told> {
+  async function tell(task: Issue, text: string, needs?: string, key = text, id?: string): Promise<Told> {
     // The task that asked for this one, not the task the control plane placed it under: a grandchild request becomes a
     // sibling of its requester, and its requester still hears it (requested-parent.ts).
     const asked = requestedParentOf(task);
     const parent = asked ? await kernel.task(asked).catch(() => undefined) : undefined;
-    if (parent && !CLOSED.has(String(parent.status))) return (await kernel.wake(parent.id, text), { heard: "parent" });
+    if (parent && !CLOSED.has(String(parent.status))) return (await kernel.wake(parent.id, text, id), { heard: "parent" });
     if (!needs || !agentMade(task)) return { heard: false };
     try {
       const card = await kernel.fileTask({
@@ -43,10 +43,12 @@ export function createAsker(kernel: Kernel) {
   /**
    * When the last of a parent's agent-made sub-tasks ends a run, one summary for whoever asked (the parent's agent), so the
    * parent isn't silent while the results sit on N tasks. `ended`: each sub-task's last run (state), from the kernel's jobs;
-   * `live`: sub-tasks with a run going. Skipped when every sub-task was cancelled.
+   * `live`: sub-tasks with a run going. Skipped when every sub-task was cancelled. Each row is labelled from the child's live
+   * state as the text is built (`working`, `waiting`, `cancelled`, `last run <state>`, else its status), never a resting status
+   * while a run or a held wake is in flight, and the notice carries the batch as its producer id so it posts once.
    * Returns the key of the batch it reported (the newest job), or undefined while a sibling is still busy.
    */
-  async function summarize(task: Issue, { ended, live, dir }: { ended: (task: string) => Promise<{ seq: number; state: string } | undefined>; live: (task: string) => Promise<boolean>; dir: Directory }) {
+  async function summarize(task: Issue, { ended, live, dir, except }: { ended: (task: string) => Promise<{ seq: number; state: string } | undefined>; live: (task: string) => Promise<boolean>; dir: Directory; except?: string }) {
     // The requester's batch: the tasks filed under it, the ones a delegation asked it for but the control plane placed beside
     // it included (requested-parent.ts), and not a task that asked for one of those.
     const asked = requestedParentOf(task);
@@ -64,11 +66,19 @@ export function createAsker(kernel: Kernel) {
     const runs = await Promise.all(siblings.map(async (c) => ({ c, run: await ended(c.id), live: await live(c.id) })));
     if (!siblings.length || runs.some((r) => r.live || (!r.run && ["todo", "in_progress"].includes(String(r.c.status))))) return undefined;
     const rows = runs.sort((a, b) => String(a.c.identifier).localeCompare(String(b.c.identifier), undefined, { numeric: true }));
+    // Read live again as the text is built: a child whose next run started (or whose wait was armed) after the batch check is
+    // working or waiting now, and must not be reported by the control plane's resting status (backlog between runs).
+    // `except` is the wake this call is dropping (loop.ts batch): it no longer holds the batch, so it must not label its child waiting.
+    const now = await Promise.all(rows.map(async (r) => ({ working: await live(r.c.id), waiting: await kernel.wakePending(r.c.id, except ? { except } : undefined) })));
     const batch = Math.max(...rows.map((r) => r.run?.seq ?? 0));
     const failed = rows.filter((r) => r.c.status !== "cancelled" && r.run && r.run.state !== "done");
     if (!failed.length && rows.every((r) => r.c.status === "cancelled")) return batch;
-    const text = `**The ${rows.length} task${rows.length === 1 ? "" : "s"} for this have finished a run:**\n\n${rows.map((r) => `- ${r.c.identifier}: ${r.c.status}${r.run ? `, last run ${r.run.state}` : ""}`).join("\n")}\n\nTheir replies are on each task.`;
-    await tell(task, text, failed.length ? `has ${failed.length === 1 ? "a run" : "runs"} that stopped` : undefined);
+    // A held wake first: an armed retry reads `live` too, and that child is waiting, not working. A task left blocked after its
+    // run keeps that word beside the run's state: `last run done` alone would read as finished work.
+    const label = (r: (typeof rows)[number], n: { working: boolean; waiting: boolean }) =>
+      n.waiting ? "waiting" : n.working ? "working" : r.c.status === "cancelled" ? "cancelled" : r.run ? `${r.c.status === "blocked" ? "blocked, " : ""}last run ${r.run.state}` : String(r.c.status);
+    const text = `**The ${rows.length} task${rows.length === 1 ? "" : "s"} for this ${rows.length === 1 ? "has" : "have"} finished a run:**\n\n${rows.map((r, i) => `- ${r.c.identifier}: ${label(r, now[i])}`).join("\n")}\n\nTheir replies are on each task.`;
+    await tell(task, text, failed.length ? `has ${failed.length === 1 ? "a run" : "runs"} that stopped` : undefined, text, `batch-${asked}-${batch}`);
     return batch;
   }
   return { tell, summarize };
