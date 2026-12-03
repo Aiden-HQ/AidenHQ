@@ -8,7 +8,7 @@
   },
   "description": "Server Manager's one service: the SSH transport, the apt adapter, the status writer and the Servers page tools.",
   "dependencies": {
-    "@aidenhq/sdk": "0.5.18",
+    "@aidenhq/sdk": "0.5.24",
     "pg": "8.23.1"
   }
 }

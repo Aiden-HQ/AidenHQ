@@ -47,7 +47,7 @@ function fakeHost(i: { simulate?: string; estimate?: string; audit?: string; aud
   const exact: Record<string, { out?: string; code?: number; err?: string }> = {
     true: { code: 0 },
     "cat /etc/os-release": { out: g("os-release") },
-    "apt-get -s upgrade -o DPkg::Lock::Timeout=600": { out: g("apt-get -s upgrade") },
+    "apt-get -s upgrade": { out: g("apt-get -s upgrade") },
     "apt-mark showhold": { out: g("apt-mark showhold") },
     "cat /proc/sys/kernel/random/boot_id": { out: i.bootId ?? g("boot id") },
     "uname -r": { out: "6.8.0-48-generic" },

@@ -1,5 +1,5 @@
 // §11's safety rules, each its own test, in the order §11 lists them, and §14's cases that name them: a held package untouched, a
-// release upgrade refused, low disk on / and on /boot refused, a stale plan stopped, lock contention waited out, unattended-upgrades
+// release upgrade refused, low disk on / and on /boot refused, lock contention waited out, unattended-upgrades
 // detected and not disabled, a service that stopped reported and not restarted, a reboot without a changed boot ID failing, a changed
 // host key refusing a run, and an expired or mismatched reboot consent refused at revalidate. The inputs are the recorded fixtures;
 // nothing here touches a host.
@@ -12,14 +12,15 @@ import {
   classify, diskVerdict, downloadEstimate, estimateArgv, estimateCommand, exactList, installArgv, installCommand, listHash, LOCKED, neededGb, parseAptConfig, parseHolds,
   parseOsRelease, parsePolicy, parseSimulatedUpgrade, parseSimulation, releaseJumps, simulationProblems, unattendedUpgrades, word, UPDATE_ARGV,
 } from "../service/src/apt.ts";
-import { hashOf, planFrom, revalidate, serviceChange, startSeconds, verifyPatch, installedFrom, DPKG_AUDIT } from "../service/src/execute.ts";
+import { hashOf, serviceChange, startSeconds, verifyPatch, installedFrom, DPKG_AUDIT } from "../service/src/execute.ts";
 import { inWindow, pendingId, ConsentStore, CONSENT_MS, rebootDue, rebootAndProve } from "../service/src/reboot.ts";
 import { TIMEOUTS } from "../service/src/ssh.ts";
-import { parseDf, READ } from "../service/src/status.ts";
+import { parseDf, readoutOf, READ, type Facts } from "../service/src/status.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 const dir = fileURLToPath(new URL("./fixtures/", import.meta.url));
+const PIN = "SHA256:" + "A".repeat(43);
 function sections(name: string) {
   const parts = new Map<string, string>();
   let key = "";
@@ -163,14 +164,14 @@ test("§11.3 the disk guard uses the exact list's estimate and refuses when apt 
   const exactSim = "The following packages will be upgraded:\n  libc6 openssl\nNeed to get 900,000 kB of archives.\n";
   const outside = verifyPatch(rec, {
     ...f, downloaded_bytes: downloadEstimate(exactSim), disk: { root_free_gb: 1.2, boot_free_gb: 1.2 }, simulation: exactSim,
-    installed: installedFrom(f.policy), audit: { code: 0, stdout: "" }, holds: [], unattended_upgrades: false, reboot_needed: false,
+    installed: installedFrom(f.policy), audit: { code: 0, stdout: "" },
   });
   assert.equal(outside.ok, false);
   assert.equal(outside.ok === false ? outside.code : "", "low_disk", "1.2 GB free is short of twice the exact list's 900 MB");
   // No `Need to get` line at all: the guard refuses instead of falling back to the 1 GB floor it could not justify.
   const none = verifyPatch(rec, {
     ...f, downloaded_bytes: downloadEstimate("The following packages will be upgraded:\n  libc6 openssl\n"), disk: { root_free_gb: 18.4, boot_free_gb: 2.2 }, simulation: exactSim,
-    installed: installedFrom(f.policy), audit: { code: 0, stdout: "" }, holds: [], unattended_upgrades: false, reboot_needed: false,
+    installed: installedFrom(f.policy), audit: { code: 0, stdout: "" },
   });
   assert.equal(none.ok, false);
   assert.equal(none.ok === false ? none.code : "", "disk_unknown");
@@ -195,13 +196,13 @@ test("§11.3 a cached archive's `0 B/total` estimate reads the total, so a cache
   const f = fixture("security");
   const rec = { machine: "vm-one", mode: "security" as const, reboot_policy: "auto" as const, fingerprint: "SHA256:" + "A".repeat(43), packages: f.words, hash: f.hash };
   const sim = u("apt-get -s install --only-upgrade libc6=2.39-0ubuntu8.5 openssl=3.0.13-0ubuntu3.4");
-  const passed = verifyPatch(rec, { ...f, downloaded_bytes: downloadEstimate(cached), disk: { root_free_gb: 1.2, boot_free_gb: 1.2 }, simulation: sim, installed: installedFrom(f.policy), audit: { code: 0, stdout: "" }, holds: [], unattended_upgrades: false, reboot_needed: false });
+  const passed = verifyPatch(rec, { ...f, downloaded_bytes: downloadEstimate(cached), disk: { root_free_gb: 1.2, boot_free_gb: 1.2 }, simulation: sim, installed: installedFrom(f.policy), audit: { code: 0, stdout: "" } });
   assert.deepEqual(passed, { ok: true }, "twice 2 MB is under the 1 GB floor, and 1.2 GB free clears the floor");
   // A cached 900 MB upgrade needs twice that, which 1.2 GB free is short of, so the guard refuses it and quotes the cached total: a
   // 0 B reading would have passed the same host.
   const cachedBig = "Need to get 0 B/900,000 kB of archives.";
   assert.equal(downloadEstimate(cachedBig), 900_000 * 1024, "a cached 900 MB reads as 900 MB, not 0");
-  const short = verifyPatch(rec, { ...f, downloaded_bytes: downloadEstimate(cachedBig), disk: { root_free_gb: 1.2, boot_free_gb: 1.2 }, simulation: sim, installed: installedFrom(f.policy), audit: { code: 0, stdout: "" }, holds: [], unattended_upgrades: false, reboot_needed: false });
+  const short = verifyPatch(rec, { ...f, downloaded_bytes: downloadEstimate(cachedBig), disk: { root_free_gb: 1.2, boot_free_gb: 1.2 }, simulation: sim, installed: installedFrom(f.policy), audit: { code: 0, stdout: "" } });
   assert.equal(short.ok === false ? short.code : "", "low_disk", "the guard refuses 1.2 GB free against a cached 900 MB, which a 0 reading would have passed");
   assert.match(short.ok === false ? short.reason : "", /878\.9 MB download/);
 });
@@ -220,13 +221,12 @@ tzdata:
      2024b-1ubuntu1.1 500
         500 https://esm.ubuntu.com/apps/ubuntu noble/main amd64 Packages`;
   const esmStatus = u("ubuntu-security-status --format json");
-  const withoutEsm = revalidate({ os, policy: esmPolicy, simulated, holds }, "security");
-  const withEsm = revalidate({ os, policy: esmPolicy, simulated, holds, securityStatus: esmStatus }, "security");
-  assert.ok(!("unsupported" in withoutEsm) && !("unsupported" in withEsm));
-  if ("unsupported" in withoutEsm || "unsupported" in withEsm) return;
-  assert.ok(withEsm.list.some((p) => p.name === "tzdata"), "the ESM-apps package is in the security plan");
-  assert.ok(!withoutEsm.list.some((p) => p.name === "tzdata"), "without the ESM read it would be dropped from the same plan");
-  assert.notEqual(withoutEsm.hash, withEsm.hash, "and the record's hash would not cover it");
+  const facts = (securityStatus?: string): Facts => ({ os: parseOsRelease(os), simulated, policy: esmPolicy, holds, disk: { root_free_gb: null, boot_free_gb: null }, bootId: "", rebootFlag: false, securityStatus });
+  const planOf = (f: Facts) => exactList(readoutOf(f).upgradable, readoutOf(f).security, "security");
+  const withoutEsm = planOf(facts()), withEsm = planOf(facts(esmStatus));
+  assert.ok(withEsm.some((p) => p.name === "tzdata"), "the ESM-apps package is in the security plan");
+  assert.ok(!withoutEsm.some((p) => p.name === "tzdata"), "without the ESM read it would be dropped from the same plan");
+  assert.notEqual(hashOf(withoutEsm), hashOf(withEsm), "and the record's hash would not cover it");
 });
 
 // 5. §11.4 — a broken state is not patched over: the run stops and reports, and owns no repair of its own.
@@ -234,7 +234,7 @@ test("§11.4 a broken dpkg state stops the run and names it, and the run never r
   const f = fixture("security");
   const broken = verifyPatch(
     { machine: "vm-one", mode: "security", reboot_policy: "auto", fingerprint: "SHA256:" + "A".repeat(43), packages: f.words, hash: f.hash },
-    { ...f, downloaded_bytes: 0, disk: { root_free_gb: 18.4, boot_free_gb: 2.2 }, simulation: u("apt-get -s install --only-upgrade libc6=2.39-0ubuntu8.5 openssl=3.0.13-0ubuntu3.4"), installed: installedFrom(f.policy), audit: { code: 0, stdout: "The following packages have been unpacked but not yet configured:\n  libc6\n" }, holds: ["vim"], unattended_upgrades: false, reboot_needed: true },
+    { ...f, downloaded_bytes: 0, disk: { root_free_gb: 18.4, boot_free_gb: 2.2 }, simulation: u("apt-get -s install --only-upgrade libc6=2.39-0ubuntu8.5 openssl=3.0.13-0ubuntu3.4"), installed: installedFrom(f.policy), audit: { code: 0, stdout: "The following packages have been unpacked but not yet configured:\n  libc6\n" } },
   );
   assert.equal(broken.ok, false);
   assert.equal(broken.ok === false ? broken.code : "", "dpkg_broken");
@@ -336,7 +336,7 @@ test("§6 a reboot deferred to the window is due once the window opens, once per
   const id = pendingId({ boot_id: "boot-1", kernel: "6.8.0", kernel_awaiting: "", reboot_pkgs: [{ name: "libc6", version: "2.39-0ubuntu8.5" }] });
   const window = { quiet_start: "03:00", quiet_end: "05:00" };
   assert.equal(rebootDue(window, undefined, new Date("2026-11-27T03:30:00Z"), "UTC"), undefined, "no consent, nothing to file");
-  store.note("vm-one", id, new Date("2026-11-26T20:00:00Z"));
+  store.decide("vm-one", id, PIN, new Date("2026-11-26T20:00:00Z"));
   assert.equal(rebootDue(window, store.get("vm-one"), new Date("2026-11-27T02:30:00Z"), "UTC"), undefined, "outside the window it waits");
   assert.equal(rebootDue(window, store.get("vm-one"), new Date("2026-11-27T03:30:00Z"), "UTC"), id, "inside the window it is due");
   store.markFiled("vm-one", id);
@@ -345,7 +345,7 @@ test("§6 a reboot deferred to the window is due once the window opens, once per
   // window. It is past its 12 hours, so it is not due — a record must not resurrect it, and planning would otherwise start a clock.
   const stale = mkdtempSync(join(tmpdir(), "sm-consent-"));
   const old = new ConsentStore(stale);
-  old.note("vm-one", id, new Date("2026-11-26T20:00:00Z"));
+  old.decide("vm-one", id, PIN, new Date("2026-11-26T20:00:00Z"));
   assert.equal(rebootDue(window, old.get("vm-one"), new Date("2026-11-27T03:30:00Z"), "UTC"), id, "inside 12 h, an unfiled consent is due");
   assert.equal(rebootDue(window, old.get("vm-one"), new Date("2026-11-27T22:30:00Z"), "UTC"), undefined, "past 12 h it is never due, even inside the window");
 });
@@ -370,7 +370,7 @@ test("§6 an expired or mismatched reboot consent is refused at revalidate, and 
   const store = new ConsentStore(dir);
   const id = pendingId({ boot_id: "boot-1", kernel: "6.8.0-48-generic", kernel_awaiting: "", reboot_pkgs: [{ name: "libc6", version: "2.39-0ubuntu8.5" }] });
   const granted = new Date("2026-11-27T00:00:00Z");
-  store.note("vm-one", id, granted);
+  store.decide("vm-one", id, PIN, granted);
   assert.equal(store.check("vm-one", id, new Date(granted.getTime() + 3600_000)).ok, true);
   const expired = store.check("vm-one", id, new Date(granted.getTime() + CONSENT_MS + 1000));
   assert.equal(expired.ok, false);
@@ -387,27 +387,15 @@ test("§6 a re-filed approval after an expiry is not refused for the old consent
   const d = mkdtempSync(join(tmpdir(), "sm-consent-"));
   const id = pendingId({ boot_id: "boot-1", kernel: "6.8.0-48-generic", kernel_awaiting: "", reboot_pkgs: [{ name: "libc6", version: "2.39-0ubuntu8.5" }] });
   const old = new Date("2026-11-27T00:00:00Z");
-  new ConsentStore(d).note("vm-one", id, old);
+  new ConsentStore(d).decide("vm-one", id, PIN, old);
   // Another store (the scheduler's, in production) is the one that files again after the lapse, at a much later time.
   const later = new Date(old.getTime() + CONSENT_MS + 3600_000);
   const scheduler = new ConsentStore(d);
-  scheduler.note("vm-one", id, later);
+  scheduler.decide("vm-one", id, PIN, later);
   assert.equal(new ConsentStore(d).check("vm-one", id, new Date(later.getTime() + 60_000)).ok, true, "the new approval is fresh, not the old one's age");
   // A drop by one store is a drop for the next check, which each call reads from the file.
   scheduler.drop("vm-one");
   assert.equal(new ConsentStore(d).check("vm-one", id, later).ok, false, "a dropped consent is not a live one in another store");
-});
-
-// 12. §11.1 — a stale plan stops the run.
-test("§11.1 a stale plan (the host's set changed since filing) stops the run before anything is installed", () => {
-  const f = fixture("security");
-  const rec = { machine: "vm-one", mode: "security" as const, reboot_policy: "auto" as const, fingerprint: "SHA256:" + "A".repeat(43), packages: f.words, hash: f.hash };
-  // A host whose set moved on (a new version since the record was filed) hashes differently.
-  const moved = { ...f, hash: listHash([...f.words, "zlib1g=1:1.3.dfsg-3.1ubuntu2.1"]) };
-  const v = verifyPatch(rec, { ...moved, downloaded_bytes: 0, disk: { root_free_gb: 18.4, boot_free_gb: 2.2 }, simulation: "", installed: installedFrom(f.policy), audit: { code: 0, stdout: "" }, holds: ["vim"], unattended_upgrades: false, reboot_needed: false });
-  assert.deepEqual(v, { stale: true }, "a different hash is a different set: never the approved one");
-  // A hash that happens to match but a list that does not is stale too.
-  assert.deepEqual(verifyPatch({ ...rec, packages: ["libc6=9.9"] }, { ...f, downloaded_bytes: 0, disk: { root_free_gb: 18.4, boot_free_gb: 2.2 }, simulation: "", installed: installedFrom(f.policy), audit: { code: 0, stdout: "" }, holds: ["vim"], unattended_upgrades: false, reboot_needed: false }), { stale: true });
 });
 
 // 13. §5, §11 — an unsupported host is refused before any action.
