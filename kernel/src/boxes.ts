@@ -16,11 +16,11 @@ import type { Admitted } from "./admission.ts";
 import { mintToken } from "./gateway/token.ts";
 import type { Whoami } from "./identity.ts";
 import { fenced } from "./writes.ts";
-import { JobError, insideNoLinks, type Jobs } from "./jobs.ts";
+import { JobError, insideNoLinks, redact, type Jobs } from "./jobs.ts";
 import type { Once } from "./once.ts";
 import { outFiles } from "./outfiles.ts";
 import { publishTools, TOOLS_DIR } from "./codemode.ts";
-import { engineEntry, engineState, planLogin, readEngines, type Box, type CgroupMemorySnapshot, type ProcessMemory, type SamplerRecord, type SandboxConfig } from "./sandbox.ts";
+import { engineEntry, engineState, planLogin, readEngines, type Box, type CgroupMemorySnapshot, type SandboxConfig } from "./sandbox.ts";
 import { METERED_JOBS_MAX, type Meter } from "./meter.ts";
 import { trashAway } from "./trash.ts";
 
@@ -166,8 +166,6 @@ const CGROUP = {
   peak: ["/sys/fs/cgroup/memory.peak", "/sys/fs/cgroup/memory/memory.max_usage_in_bytes"],
   current: ["/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"],
   events: ["/sys/fs/cgroup/memory.events", "/sys/fs/cgroup/memory/memory.oom_control"],
-  // The cgroup's members: v2's `cgroup.procs`, v1's `tasks` (the first readable one names the box's live pids).
-  procs: ["/sys/fs/cgroup/cgroup.procs", "/sys/fs/cgroup/memory/cgroup.procs", "/sys/fs/cgroup/tasks", "/sys/fs/cgroup/memory/tasks"],
 } as const;
 /** cgroup v1 reports "no limit" as a near-`2^63` byte count, not `max`. */
 const V1_UNLIMITED = 2 ** 62;
@@ -222,67 +220,7 @@ export function cgroupReading(dump: string, hostPath?: string): CgroupMemorySnap
  * `pgid` file when asked (the engine's process group as the launcher writes it, `session-stop`'s source). A file that can't be read
  * prints none of its bytes.
  */
-const cgroupDump = (leaseDir?: string) => [...Object.values(CGROUP).flat(), ...(leaseDir ? [`${leaseDir}/pgid`] : [])].map((f) => `echo '# ${f}'; cat ${f} 2>/dev/null || true; echo`).join("; ")
-  // Then each member's `/proc` files, under their own markers: a pid that went between the list and its read prints nothing (it is
-  // named unreadable, never given a size). The pids are validated as numbers, so a malformed list names no path.
-  + `; for p in $(cat /sys/fs/cgroup/cgroup.procs /sys/fs/cgroup/tasks 2>/dev/null); do case "$p" in *[!0-9]*|'') continue;; esac; for f in status stat cmdline; do echo "# /proc/$p/$f"; cat "/proc/$p/$f" 2>/dev/null || true; echo; done; done`;
-
-/**
- * One `/proc` field as a process's own files file it: `VmRSS`, `VmHWM` (kB) and `Name` from `status`; the parent and process group
- * from `stat`'s 2nd and 5th fields after the parenthesised name. `undefined` when the file doesn't hold the field: never a 0.
- */
-const procStatus = (status: string, key: string): string | undefined => {
-  const m = new RegExp(`^${key}:\\s*(.+)$`, "m").exec(status);
-  const v = m?.[1]?.trim();
-  return v ? v : undefined;
-};
-const procKB = (status: string, key: string): number | undefined => {
-  const v = procStatus(status, key);
-  const digits = v === undefined ? undefined : /^(\d+)/.exec(v)?.[1];
-  const n = digits === undefined ? NaN : Number(digits);
-  return Number.isFinite(n) ? n * 1024 : undefined;
-};
-/** `/proc/<pid>/stat`'s `ppid` and `pgrp`: fields 4 and 5, after the name's closing paren (a name can hold spaces and parens). */
-const procStat = (stat: string): { ppid?: number; pgrp?: number } => {
-  const at = stat.lastIndexOf(")");
-  if (at < 0) return {};
-  const f = stat.slice(at + 2).trim().split(/\s+/);
-  const n = (v: string | undefined) => (v !== undefined && /^\d+$/.test(v) ? Number(v) : undefined);
-  return { ppid: n(f[1]), pgrp: n(f[2]) };
-};
-/** One process's `/proc` files as a `ProcessMemory`, each value from the file that holds it. */
-export function parseProc(pid: number, files: { status?: string; stat?: string; cmdline?: string; current?: string; peak?: string }): ProcessMemory {
-  const status = files.status ?? "", stat = files.stat ?? "";
-  const nums = (v: string | undefined) => { const n = v === undefined ? NaN : Number(v.trim()); return Number.isFinite(n) ? n : undefined; };
-  const comm = procStatus(status, "Name"), rss = procKB(status, "VmRSS"), hwm = procKB(status, "VmHWM");
-  // cmdline is NUL-separated: spaces replace the NULs (a trailing one is argv's own end, not an empty argument).
-  const cmdline = files.cmdline === undefined ? undefined : files.cmdline.replace(/\0+$/, "").split("\0").join(" ").trim();
-  const { ppid, pgrp } = procStat(stat);
-  return {
-    pid,
-    ...(ppid !== undefined ? { ppid } : {}), ...(pgrp !== undefined ? { pgrp } : {}), ...(comm !== undefined ? { comm } : {}),
-    ...(rss !== undefined ? { rss } : {}), ...(hwm !== undefined ? { hwm } : {}),
-    ...(nums(files.current) !== undefined ? { current: nums(files.current) } : {}), ...(nums(files.peak) !== undefined ? { peak: nums(files.peak) } : {}),
-    ...(cmdline ? { cmdline } : {}),
-  };
-}
-/**
- * A cgroup's live processes from a dump of `cgroup.procs` (v2/v1) or `tasks`, then each pid's `/proc/<pid>`: `# <path>` then its
- * bytes, as `cgroupDump` writes it. A pid its `status` can't be read for (gone between the two reads) is named in `unreadable`,
- * never given an invented size. `undefined` when no member list could be read at all: the text then says so.
- */
-export function cgroupProcesses(dump: string): { processes: ProcessMemory[]; unreadable?: string[] } | undefined {
-  const procs = firstFile(dump, CGROUP.procs);
-  if (procs === undefined) return undefined;
-  const pids = [...new Set(procs.split("\n").map((l) => l.trim()).filter((l) => /^\d+$/.test(l)).map(Number))];
-  const processes: ProcessMemory[] = [], unreadable: string[] = [];
-  for (const pid of pids) {
-    const status = cgroupFile(dump, `/proc/${pid}/status`);
-    if (status === undefined) { unreadable.push(`pid ${pid}`); continue; }
-    processes.push(parseProc(pid, { status, stat: cgroupFile(dump, `/proc/${pid}/stat`), cmdline: cgroupFile(dump, `/proc/${pid}/cmdline`) }));
-  }
-  return { processes, ...(unreadable.length ? { unreadable } : {}) };
-}
+const cgroupDump = (leaseDir?: string) => [...Object.values(CGROUP).flat(), ...(leaseDir ? [`${leaseDir}/pgid`] : [])].map((f) => `echo '# ${f}'; cat ${f} 2>/dev/null || true`).join("; ");
 /** A running (warm/standing) box's own memory facts, read *inside* it while it runs, for a caller with no host cgroupfs (a lease's
  * process group, a box whose host path can't be resolved). Its `max` is the box's own limit only, never an ancestor's: `ancestorsUnread`
  * says so unless the caller walks them on the host. A hosted kube box, or one that answers nothing, is `undefined`; a file it can't
@@ -296,159 +234,8 @@ export const cgroupMemory = async (box: Box, exec: BoxExec = dockerExec, now: ()
   const own = { ...reading, ancestorsUnread: true };
   // A lease's own process group: the engine's, as the launcher recorded it (never this probe shell's own).
   const group = pgid && box.boxOut ? cgroupFile(out, `${box.boxOut}/pgid`)?.trim() : undefined;
-  // The cgroup's members (the engine and its children), each as its own `/proc` files say: absent when no member list was
-  // readable at all, so the text says that rather than an empty list.
-  const members = cgroupProcesses(out);
-  return {
-    ...own, takenAt: now(), ...(group && /^\d+$/.test(group) ? { pgid: group } : {}),
-    ...(members
-      ? { processes: members.processes, ...(members.unreadable?.length ? { processesUnreadable: members.unreadable } : {}) }
-      : {}),
-  };
+  return { ...own, takenAt: now(), ...(group && /^\d+$/.test(group) ? { pgid: group } : {}) };
 };
-/** The sampler's file in a run's out folder, and the stop marker its loop watches: a dot-file, so the out folder's file sharing
- * (outfiles.ts) never attaches it to a task. */
-export const SAMPLE_FILE = ".memory-samples.jsonl", SAMPLE_STOP = ".memory-samples.stop";
-/** Keep at most this many sample lines: a fixed, small record (the last ones hold the burst before a kill). */
-export const SAMPLE_KEEP = 24, SAMPLE_TOP = 10;
-/**
- * The per-run sampler, one `sh` loop in the box: every `every` seconds it writes the box's top `top` processes by RSS as one JSON
- * line to `out/SAMPLE_FILE`, atomically (a temp file renamed over it, so a kill leaves a whole line or nothing). Each process's
- * pid, ppid, pgrp, VmRSS and VmHWM, `Name` and full `cmdline` come from `/proc`; when `cgroup.procs` names the box's members it
- * narrows to them, else every pid is read. A line is one sample; only the last `keep` are retained. No `awk`, no `jq`, no bash:
- * builtins and coreutils, so a slim box runs it.
- */
-export function samplerScript(dir: string, { every = 5, top = SAMPLE_TOP, keep = SAMPLE_KEEP, once = false, life = 12 * 3600, pgidFile }: { every?: number; top?: number; keep?: number; once?: boolean; life?: number; pgidFile?: string } = {}): string {
-  return [
-    `out='${dir.replace(/'/g, `'\\''`)}'`,
-    `file="$out/${SAMPLE_FILE}"`,
-    `stop="$out/${SAMPLE_STOP}"`,
-    // A shared box's sampler narrows to the run's own process group (the launcher's pgid file): the box-wide top ten could otherwise
-    // be all another session's, hiding this run's hog entirely.
-    `mine=''${pgidFile ? `; [ -r '${pgidFile.replace(/'/g, `'\\''`)}' ] && mine=$(cat '${pgidFile.replace(/'/g, `'\\''`)}' 2>/dev/null)` : ""}`,
-    // A run's end writes the stop marker; this clock is the backstop for a kernel that died before it could, so no sampler outlives
-    // its box's next run (or the box itself).
-    `expires=$(( $(date +%s) + ${life} ))`,
-    `while [ "$(date +%s)" -lt "$expires" ]; do`,
-    `  [ -e "$stop" ] && exit 0`,
-    "  tmp=\"$out/.samples.$$.tmp\"",
-    "  now=$(date +%s 2>/dev/null)",
-    "  total=''",
-    "  for f in /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory/memory.usage_in_bytes; do [ -r \"$f\" ] && { total=$(cat \"$f\"); break; }; done",
-    "  procs=''",
-    "  for f in /sys/fs/cgroup/cgroup.procs /sys/fs/cgroup/tasks; do [ -r \"$f\" ] && { procs=$(cat \"$f\"); break; }; done",
-    "  [ -n \"$procs\" ] || procs=$(ls /proc | grep -E '^[0-9]+$')",
-    "  : > \"$tmp.list\"",
-    "  for p in $procs; do",
-    "    s=\"/proc/$p/status\"",
-    "    [ -r \"$s\" ] || continue",
-    "    comm=''; rss=''; hwm=''",
-    "    while read -r key val unit; do case $key in Name:) comm=$val;; VmRSS:) rss=$val;; VmHWM:) hwm=$val;; esac; done < \"$s\"",
-    "    [ -n \"$rss\" ] || continue",
-    "    stat=$(cat \"/proc/$p/stat\" 2>/dev/null) || continue",
-    "    set -- ${stat##*) }",
-    "    ppid=$2; pgrp=$3",
-    "    [ -n \"$mine\" ] && [ \"$pgrp\" != \"$mine\" ] && continue",
-    "    cmd=''",
-    "    [ -e \"/proc/$p/cmdline\" ] && cmd=$(tr '\\0' ' ' < \"/proc/$p/cmdline\" 2>/dev/null | tr -c 'A-Za-z0-9 _./:=@%+,-?&' ' ' | cut -c1-2000)",
-    "    comm=$(printf '%s' \"$comm\" | tr -c 'A-Za-z0-9 _./:=@%+,-?&' ' ' | cut -c1-64)",
-    // JSON escaping: drop quote/backslash (their replacements carry none), then escape what is left. `tr -c` leaves ASCII.
-    "    cmd=$(printf '%s' \"$cmd\" | tr '\\\\\"' '.' | sed -e 's/\\\\/\\\\\\\\/g' -e 's/\"/\\\\\"/g')",
-    "    comm=$(printf '%s' \"$comm\" | tr '\\\\\"' '.' | sed -e 's/\\\\/\\\\\\\\/g' -e 's/\"/\\\\\"/g')",
-    "    printf '%s|%s|%s|%s|%s|%s|%s\\n' \"${rss:-0}\" \"$p\" \"$ppid\" \"$pgrp\" \"$comm\" \"${hwm:-0}\" \"$cmd\" >> \"$tmp.list\"",
-    "  done",
-    `  sort -nr -k1 "$tmp.list" 2>/dev/null | head -n ${top} > "$tmp.top" || head -n ${top} "$tmp.list" > "$tmp.top"`,
-    "  body=''",
-    "  while IFS='|' read -r rss p ppid pgrp comm hwm cmd; do",
-    "    obj=$(printf '{\"pid\":%s,\"ppid\":%s,\"pgrp\":%s,\"rss\":%s,\"hwm\":%s,\"comm\":\"%s\",\"cmdline\":\"%s\"}' \"$p\" \"$ppid\" \"$pgrp\" \"$((rss*1024))\" \"$((hwm*1024))\" \"$comm\" \"$cmd\")",
-    "    body=\"$body${body:+,}$obj\"",
-    "  done < \"$tmp.top\"",
-    "  if [ -n \"$total\" ]; then json=$(printf '{\"at\":%s,\"total\":%s,\"processes\":[%s]}' \"${now:-0}\" \"$total\" \"$body\"); else json=$(printf '{\"at\":%s,\"processes\":[%s]}' \"${now:-0}\" \"$body\"); fi",
-    `  { if [ -f "$file" ]; then tail -n ${keep - 1} "$file"; fi; printf '%s\\n' "$json"; } > "$tmp" 2>/dev/null && mv "$tmp" "$file"`,
-    "  rm -f \"$tmp.list\" \"$tmp.top\"",
-    // Wait the interval in one-second steps, so a run's end (its stop marker) never waits a whole period for the loop to exit.
-    once ? "  exit 0" : `  left=0; while [ "$left" -lt ${every} ] && [ ! -e "$stop" ]; do sleep 1; left=$((left+1)); done`,
-    "done",
-  ].join("\n");
-}
-/**
- * Starts the per-run sampler in the box, detached from the run so it survives the engine's own exit (and the OOM kill of what it
- * spawned). `false` when the box has no shell (`boxExec` refuses): the caller says so in the failure text and never fails the job.
- * The loop reads the box's members itself, so it needs no pid. A hosted box has no `docker exec` to start it with: skipped.
- */
-export async function startSampler(box: Box, dir: string, exec: BoxExec, opts: { every?: number; top?: number; keep?: number } = {}): Promise<boolean> {
-  if (box.kube) return false;
-  // A shared (leased) box has the run's process group recorded by the launcher: sample only those processes.
-  const pgidFile = box.lease && box.boxOut ? `${box.boxOut}/pgid` : undefined;
-  const loop = `sh -c '${samplerScript(dir, { ...opts, ...(pgidFile ? { pgidFile } : {}) }).replace(/'/g, `'\\''`)}' >/dev/null 2>&1`;
-  // Its own session where `setsid` exists, so the run's process-group stop never takes the sampler down with it.
-  const script = `( if command -v setsid >/dev/null 2>&1; then setsid ${loop} & else ${loop} & fi ) 2>/dev/null; true`;
-  // `sh -c` asks the box for a shell at all: a box that refuses this has no shell to sample with.
-  const got = await exec(box, ["sh", "-c", script]).catch(() => undefined);
-  return got !== undefined && got.code === 0;
-}
-/**
- * Writes the stop marker in the job's out folder (on the host): the sampler's loop exits at its next tick. The out folder is the
- * job's own, and it may have planted a symlink at the name: the marker is created without following one, so no host file is
- * opened or truncated through it. A path that is already something else is left alone, and the sampler's clock backstops it.
- */
-export const stopSampler = (dir: string) => {
-  const stop = join(dir, SAMPLE_STOP);
-  try {
-    const st = lstatSync(stop, { throwIfNoEntry: false });
-    if (st && !st.isFile()) return;
-  } catch { return; }
-  try {
-    const fd = openSync(stop, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
-    closeSync(fd);
-  } catch { /* a planted path, or a folder that went: nothing to write, and the clock ends the loop */ }
-};
-/** The most of a sampler file that is read: the last whole line of a bounded record, never a whole planted file. */
-const SAMPLE_READ_BYTES = 64 * 1024;
-/** The tail of a regular file, up to `max` bytes, opened without following a symlink or blocking on a FIFO; `undefined` otherwise. */
-function readTail(file: string, max: number): string | undefined {
-  let fd: number | undefined;
-  try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const st = fstatSync(fd);
-    if (!st.isFile()) return undefined;
-    const start = Math.max(0, st.size - max);
-    const buf = Buffer.alloc(Math.min(st.size, max));
-    const got = readSync(fd, buf, 0, buf.length, start);
-    return buf.subarray(0, got).toString("utf8");
-  } catch { return undefined; } finally {
-    if (fd !== undefined) { try { closeSync(fd); } catch { /* already closed */ } }
-  }
-}
-/** The sampler's last sample from the job's out folder: the last whole JSON line, or `undefined` when the file is absent/empty. */
-export function readSampler(dir: string): SamplerRecord | undefined {
-  const text = readTail(join(dir, SAMPLE_FILE), SAMPLE_READ_BYTES);
-  if (text === undefined) return undefined;
-  const line = text.split("\n").filter((l) => l.trim().startsWith("{")).pop();
-  if (!line) return undefined;
-  try {
-    const r = JSON.parse(line) as { at?: unknown; total?: unknown; processes?: unknown };
-    // A record written inside the box is untrusted: every field the failure text reads is checked, and a wrong type is dropped
-    // rather than allowed to throw while a finished run is being finalized.
-    const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
-    const str = (v: unknown) => (typeof v === "string" ? v : undefined);
-    const processes = Array.isArray(r.processes) ? r.processes.flatMap((raw): ProcessMemory[] => {
-      const p = raw as Record<string, unknown>;
-      if (!p || typeof p !== "object" || num(p.pid) === undefined) return [];
-      return [{
-        pid: num(p.pid)!, ...(num(p.ppid) !== undefined ? { ppid: num(p.ppid)! } : {}), ...(num(p.pgrp) !== undefined ? { pgrp: num(p.pgrp)! } : {}),
-        ...(str(p.comm) !== undefined ? { comm: str(p.comm)! } : {}), ...(num(p.rss) !== undefined ? { rss: num(p.rss)! } : {}),
-        ...(num(p.hwm) !== undefined ? { hwm: num(p.hwm)! } : {}), ...(num(p.current) !== undefined ? { current: num(p.current)! } : {}),
-        ...(num(p.peak) !== undefined ? { peak: num(p.peak)! } : {}), ...(str(p.cmdline) !== undefined ? { cmdline: str(p.cmdline)! } : {}),
-      }];
-    }).slice(0, SAMPLE_TOP) : [];
-    return {
-      ...(typeof r.at === "number" ? { at: r.at } : {}), ...(typeof r.total === "number" ? { total: r.total } : {}), processes,
-      ...(processes.length ? {} : { unreadable: ["its last sample named no process"] }),
-    };
-  } catch { return { processes: [], unreadable: ["its last sample line was not whole"] }; }
-}
-
 /**
  * `end` narrowed to the window since `start`. `memory.events`' `oom_kill`/`oom_group` are counters, so the run's own are their
  * differences; `memory.peak` is a high-water mark, not a counter (a box that once peaked at 5 GB reads 5 GB again when a later run
@@ -500,7 +287,7 @@ function effectiveLimit(dir: string, root: string): { max: number; where: string
  * name is not what Docker's scope is keyed by, so it is resolved first), with the effective limit walked through its ancestors. No
  * directory: `undefined`.
  */
-export async function hostCgroupMemory(container: string, root = "/sys/fs/cgroup", now: () => number = Date.now, idOf: (name: string) => Promise<string | undefined> = dockerId, proc: (f: string) => string = (f) => { try { return readFileSync(f, "utf8"); } catch { return ""; } }): Promise<CgroupMemorySnapshot | undefined> {
+export async function hostCgroupMemory(container: string, root = "/sys/fs/cgroup", now: () => number = Date.now, idOf: (name: string) => Promise<string | undefined> = dockerId): Promise<CgroupMemorySnapshot | undefined> {
   if (!/^[\w.-]{1,100}$/.test(container)) return undefined;
   const id = await idOf(container).catch(() => undefined);
   const names = id && id !== container ? [id, container] : [container];
@@ -509,35 +296,20 @@ export async function hostCgroupMemory(container: string, root = "/sys/fs/cgroup
     const read = (f: string) => { try { return readFileSync(join(p, f), "utf8"); } catch { return ""; } };
     // The same v2-then-v1 names, at the container's own directory (v1's files under its `memory` controller), each under its marker.
     const at = (f: string) => f.replace(/^\/sys\/fs\/cgroup\//, "");
-    const dump = [...CGROUP.max, ...CGROUP.peak, ...CGROUP.current, ...CGROUP.events, ...CGROUP.procs]
-      .map((f) => `# ${f}\n${read(at(f))}\n`).join("\n");
+    const dump = [...CGROUP.max, ...CGROUP.peak, ...CGROUP.current, ...CGROUP.events]
+      .map((f) => `# ${f}\n${read(at(f))}`).join("\n");
     // v1 keeps its files under `memory/`: read them under v1's own markers, so a v1 box that exited is read too.
-    const v1 = [...CGROUP.max, ...CGROUP.peak, ...CGROUP.current, ...CGROUP.events, ...CGROUP.procs]
-      .filter((f) => !at(f).startsWith("memory/")).map((f) => `# ${f.replace(/\/sys\/fs\/cgroup\//, "/sys/fs/cgroup/memory/")}\n${read(`memory/${at(f)}`)}\n`).join("\n");
+    const v1 = [...CGROUP.max, ...CGROUP.peak, ...CGROUP.current, ...CGROUP.events]
+      .filter((f) => !at(f).startsWith("memory/")).map((f) => `# ${f.replace(/\/sys\/fs\/cgroup\//, "/sys/fs/cgroup/memory/")}\n${read(`memory/${at(f)}`)}`).join("\n");
     const reading = cgroupReading(`${dump}\n${v1}`, p);
     if (!reading) continue;
-    // Each still-live pid's own files, beside the list: `/proc/<pid>/status` (VmRSS, VmHWM, the name), `stat` (ppid, pgrp) and
-    // `cmdline`, plus this cgroup's per-pid counters where the kernel exposes them. A pid gone between the two reads is named.
-    const listed = [dump, v1].map((d) => firstFile(d, CGROUP.procs)).find((v) => v !== undefined) ?? "";
-    const procs = new Set(listed.split("\n").map((s) => s.trim()).filter((s) => /^\d+$/.test(s)));
-    const pidFiles = [...procs].map((pid) => {
-      const file = (f: string) => `# /proc/${pid}/${f}\n${proc(`/proc/${pid}/${f}`)}\n`;
-      const counters = (f: string) => `# /sys/fs/cgroup/${pid}/${f}\n${read(`${pid}/${f}`)}\n`;
-      return [file("status"), file("stat"), file("cmdline"), counters("memory.current"), counters("memory.peak")].join("\n");
-    }).join("\n");
-    const members = cgroupProcesses(`${dump}\n${v1}\n${pidFiles}`);
     // The box's own `memory.max` is not the effective limit when an ancestor is tighter: say the limit that would kill it.
     const effective = effectiveLimit(p, root);
     const limit = effective ? { max: effective.max, ...(effective.where !== p ? { maxAt: effective.where } : {}) } : {};
     const unreadable = (reading.unreadable ?? []).filter((u) => u !== "memory.max");
     const rest = { ...reading };
     delete (rest as { unreadable?: string[] }).unreadable;
-    return {
-      ...rest, ...limit, ...(unreadable.length ? { unreadable } : {}), takenAt: now(),
-      ...(members
-        ? { processes: members.processes, ...(members.unreadable?.length ? { processesUnreadable: members.unreadable } : {}) }
-        : {}),
-    };
+    return { ...rest, ...limit, ...(unreadable.length ? { unreadable } : {}), takenAt: now() };
   }
   return undefined;
 }
@@ -551,6 +323,84 @@ export async function boxCgroupMemory(box: Box, exec?: BoxExec, pgid = false): P
   return (await hostCgroupMemory(box.container).catch(() => undefined)) ?? await cgroupMemory(box, exec, Date.now, pgid).catch(() => undefined);
 }
 
+/** The sampler's file in a run's out folder and its stop marker, dot-files so the out folder's file sharing never attaches them.
+ * The sampler writes plain text: `ps`'s top lines, one header, one row per process. */
+export const SAMPLE_FILE = ".memory-samples.txt", SAMPLE_STOP = ".memory-samples.stop";
+/** How many processes the sample keeps, and how many its failure text quotes: the burst is one allocating process and its children. */
+export const SAMPLE_TOP = 10, SAMPLE_QUOTE = 3;
+/**
+ * The per-run sampler, one `sh` loop in the box: every `every` seconds it writes the box's top `top` processes by RSS, as `ps -eo
+ * pid,pgid,rss,args --sort=-rss | head` gives them, to `out/SAMPLE_FILE` atomically (temp+rename, so a kill leaves a whole sample or
+ * none), keeping only the last one. `pgid` is shown per line, so a shared box's sessions are told apart without server-side
+ * filtering. It stops at the run's end (the stop marker) or after `life` seconds if a kernel died before it could write the marker.
+ * No shell beyond `sh` and coreutils. The row is cut at 300 characters and credentials are blanked before anything is written: the
+ * out folder persists, so a secret must never land there.
+ */
+export function samplerScript(dir: string, { every = 5, top = SAMPLE_TOP, life = 86_400 }: { every?: number; top?: number; life?: number } = {}): string {
+  const quoted = dir.replace(/'/g, `'\\''`), stop = `${quoted}/${SAMPLE_STOP}`;
+  return [
+    `out='${quoted}'`, `file="$out/${SAMPLE_FILE}"`, `stop="$out/${SAMPLE_STOP}"`, `rm -f '${stop}'`,
+    `expires=$(( $(date +%s) + ${life} ))`,
+    `while [ "$(date +%s)" -lt "$expires" ]; do`,
+    `  [ -e "$stop" ] && exit 0`,
+    // One sample of the box's top processes; `ps`'s own order is by RSS, so no sort beyond its own. Each row's arguments are cut and
+    // its long-form secrets blanked before they are written: `--credential` is what the shipped terminal passes.
+    `  tmp="$out/.samples.$$.tmp"`,
+    `  { ps -eo pid,pgid,rss,args --sort=-rss 2>/dev/null | head -n $(( ${top} + 1 )) | sed -e 's/--\\(credential\\|token\\|password\\|passwd\\|pass\\|secret\\|api-key\\|apikey\\|auth\\|access-token\\|client-secret\\)[= ][^ ]*/--\\1 REDACTED/g' -e 's/[A-Za-z0-9_]*\\(TOKEN\\|KEY\\|SECRET\\|PASSWORD\\|PASS\\)=[^ ]*/REDACTED/g' | cut -c1-300; } > "$tmp" 2>/dev/null && mv "$tmp" "$file"`,
+    `  rm -f "$tmp"`,
+    `  left=0; while [ "$left" -lt ${every} ] && [ ! -e "$stop" ]; do sleep 1; left=$((left + 1)); done`,
+    `done`,
+  ].join("\n");
+}
+/**
+ * Starts the per-run sampler in the box, detached so it outlives the engine's own exit (and an OOM kill of what it spawned).
+ * `false` when the box has no shell: the caller notes it and never fails the run for it. A hosted box has no `docker exec`: skipped.
+ */
+export async function startSampler(box: Box, dir: string, exec: BoxExec, opts: { every?: number; top?: number; life?: number } = {}): Promise<boolean> {
+  if (box.kube) return false;
+  const loop = `sh -c '${samplerScript(dir, opts).replace(/'/g, `'\\''`)}' >/dev/null 2>&1`;
+  const script = `( if command -v setsid >/dev/null 2>&1; then setsid ${loop} & else ${loop} & fi ) 2>/dev/null; true`;
+  const got = await exec(box, ["sh", "-c", script]).catch(() => undefined);
+  return got !== undefined && got.code === 0;
+}
+/** Writes the run's stop marker (on the host in the job's out folder): the sampler exits at its next tick. */
+export const stopSampler = (dir: string) => {
+  const stop = join(dir, SAMPLE_STOP);
+  try {
+    const st = lstatSync(stop, { throwIfNoEntry: false });
+    if (st && !st.isFile()) return;
+  } catch { return; }
+  try { closeSync(openSync(stop, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600)); } catch { /* a planted path; the clock backstops it */ }
+};
+/**
+ * The sampler's last sample from the job's out folder: its first `quote` process rows (header dropped), or `undefined` when the file
+ * is absent/empty. Opened without following a link and read as a bounded regular file only: the box writes it, so a planted link or
+ * FIFO is refused. Each row is clipped again here, and redacted once more: nothing the box wrote is trusted to be safe.
+ */
+const clipRow = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+/** The tail of a regular file, up to `max` bytes, opened without following a link or blocking on a FIFO; `undefined` otherwise. */
+function readTail(file: string, max: number): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const st = fstatSync(fd);
+    if (!st.isFile()) return undefined;
+    const start = Math.max(0, st.size - max);
+    const buf = Buffer.alloc(Math.min(st.size, max));
+    const got = readSync(fd, buf, 0, buf.length, start);
+    return buf.subarray(0, got).toString("utf8");
+  } catch { return undefined; } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* closed */ } }
+  }
+}
+export function readSampler(dir: string, quote = SAMPLE_QUOTE): string[] | undefined {
+  const text = readTail(join(dir, SAMPLE_FILE), 16 * 1024);
+  if (!text) return undefined;
+  const rows = text.split("\n").map((l) => l.trimEnd()).filter(Boolean);
+  // `ps`'s header names the columns; a row is kept only if it starts with a pid, so a planted header never reads as a process.
+  const body = rows.filter((l) => /^\s*\d+\s/.test(l)).slice(0, quote).map((l) => clipRow(redact(l.trim()), 300));
+  return body.length ? body : undefined;
+}
 /** A container name's Docker id (`docker inspect -f '{{.Id}}'`), for the cgroupfs directory its id names. */
 const dockerId = (name: string) => new Promise<string | undefined>((ok) => {
   execFile("docker", ["inspect", "-f", "{{.Id}}", name], { timeout: 20_000, maxBuffer: 1 << 12 }, (e, stdout) => ok(e ? undefined : String(stdout).trim() || undefined));

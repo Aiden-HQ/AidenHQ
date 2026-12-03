@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -56,6 +56,8 @@ function sandbox() {
   const killed = engine("killed.mjs", `emit({ t: "final", text: "the answer was said" });\nprocess.exit(137);`);
   // A run whose docker exec died with 128 and the bare WaitPID EOF in its log, as the sandbox's OOM kill surfaced (#2525).
   const oom = engine("oom.mjs", `console.error('Failed (exit code 128): waiting on pid 19: waiting on PID 19 in sandbox "box-1": urpc method "containerManager.WaitPID" failed: EOF');\nprocess.exit(128);`);
+  // A run that reports its steps (as a real engine's tool calls do) and is then OOM-killed: what #2579's message must quote.
+  const burst = engine("burst.mjs", `emit({ t: "progress", steps: [{ at: "2026-12-03T17:34:00Z", kind: "tool", text: "read kernel/src/jobs.ts" }, { at: "2026-12-03T17:35:40Z", kind: "tool", text: "write /tmp/hs/probe.test.ts" }, { at: "2026-12-03T17:35:50Z", kind: "tool", text: "run bun test /tmp/hs/probe.test.ts" }] });\nconsole.error('Failed (exit code 128): waiting on pid 19: urpc method "containerManager.WaitPID" failed: EOF');\nprocess.exit(128);`);
   // A run whose docker exec lost its daemon mid-turn (dockerd restarted): it had said something, then Docker's own error.
   const daemon = engine("daemon.mjs", `emit({ t: "final", text: "working on it" });\nconsole.error("Error response from daemon: No such exec instance: 2eeaa37a");\nprocess.exit(1);`);
   const near = engine("near.mjs", `console.error("codex failed: error during connect: No such exec instance in the tool's sandbox");\nprocess.exit(1);`);
@@ -68,6 +70,7 @@ function sandbox() {
     turns: { module: "test", dir: join(dir, "engines"), bin: turns, kind: "turns", box: true },
     dies: { module: "test", dir: join(dir, "engines"), bin: dies, kind: "dies", box: true },
     oom: { module: "test", dir: join(dir, "engines"), bin: oom, kind: "oom", box: true },
+    burst: { module: "test", dir: join(dir, "engines"), bin: burst, kind: "burst", box: true },
     daemon: { module: "test", dir: join(dir, "engines"), bin: daemon, kind: "daemon", box: true },
     near: { module: "test", dir: join(dir, "engines"), bin: near, kind: "near", box: true },
     killed: { module: "test", dir: join(dir, "engines"), bin: killed, kind: "killed", box: true },
@@ -197,6 +200,37 @@ test("a run whose exec lost the Docker daemon ends lost, so dispatch resumes it;
   assert.equal((await finished(jobs, jobs.run(sb, "near").id)).state, "failed", "an engine's own connection error is its failure");
 });
 
+// What #2579's failure must carry: the run's own last steps (what it was doing when it allocated the burst) and the in-box
+// sampler's top processes at the kill, with the sampler's line redacted before it is printed.
+test("a memory kill quotes the run's last two steps and the sampler's top processes, redacted", async (t) => {
+  const sb = sandbox();
+  const seen: string[][] = [];
+  const db = new DatabaseSync(":memory:");
+  const jobs = createJobs({
+    db, cfg: sb.cfg, boxWrap: 'exec "$@"', log: () => {}, mayDispatch: () => true,
+    boxExec: async (_box, argv) => { seen.push(argv); return { code: 0, out: "" }; },
+    inspect: async () => ({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }),
+    cgroup: async () => undefined,
+    cp: { task: async (id) => ({ id, identifier: "PEN-1", assigneeAgentId: "agent-1", status: "todo" }) },
+  });
+  db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, authority, identifier) VALUES ('j-evidence', 'acme-dispatch', 'agent-1', 'task-1', 'burst', 0, '', '', ?, '[]', 0, 0, 'admitted', ?, 'PEN-1')").run(Date.now(), JSON.stringify({ engine: "burst", model: "", effort: "", web: true }));
+  const j = jobs.runAdmitted("j-evidence", { box: sb.box("burst"), worktree: join(sb.cfg.workDir, "tasks", "PEN-1"), prompt: "hello there", label: "PEN-1" });
+  // The run reports its steps itself (as a real engine's tool calls do); its sampler's last sample is in the job folder.
+  writeFileSync(join(j.dir, ".memory-samples.txt"), [
+    "  PID  PGID   RSS COMMAND",
+    " 4242   4242 8388608 bun test /tmp/hs/probe.test.ts --token=ghp_LEAKEDSECRET",
+    " 4243   4242 1048576 node worker.mjs",
+    " 8001   8000 2097152 another-session --private",
+  ].join("\n") + "\n");
+  const v = await finished(jobs, j.id);
+  assert.equal(v.state, "failed");
+  assert.match(v.final, /the run's last steps: write \/tmp\/hs\/probe\.test\.ts; run bun test \/tmp\/hs\/probe\.test\.ts/, "the last two steps, not the whole plan");
+  assert.doesNotMatch(v.final, /read kernel\/src\/jobs\.ts/, "an older step is not quoted");
+  assert.match(v.final, /4242\s+4242\s+8388608 bun test \/tmp\/hs\/probe\.test\.ts --token=ghp_…/, "the top process is named with its pgid and size");
+  assert.doesNotMatch(v.final, /ghp_LEAKEDSECRET/, "never a token from a command line");
+  assert.ok(seen.some((argv) => argv.join(" ").includes(".memory-samples.txt")), "the sampler ran in the box");
+});
+
 // A warm box whose container is still running (a stale OOM flag, ExitCode 0) and whose exec was killed: the bare WaitPID EOF is
 // never the message; the run's own 137 and its cgroup's counters are. This is a shared (lease) box, so the text says the peak is
 // every session's and names this run's process group.
@@ -223,67 +257,6 @@ test("an engine's final message survives its box's OOM diagnosis", async () => {
   assert.equal(v.state, "failed");
   assert.equal(v.exit, 137);
   assert.equal(v.final, "the answer was said", "the engine's reply is kept, never replaced by the box's diagnosis");
-});
-
-test("a run starts the per-run sampler in the box once, in its job folder, and stops it at the run's end", async () => {
-  const sb = sandbox();
-  const launched: string[][] = [];
-  const db = new DatabaseSync(":memory:");
-  const jobs = createJobs({
-    db, cfg: sb.cfg, boxWrap: 'exec "$@"', log: () => {}, mayDispatch: () => true,
-    boxExec: async (_box, argv) => { launched.push(argv); return { code: 0, out: "" }; },
-    cp: { task: async (id) => ({ id, identifier: "PEN-1", assigneeAgentId: "agent-1", status: "todo" }) },
-  });
-  db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, authority, identifier) VALUES ('j-sampler', 'acme-dispatch', 'agent-1', 'task-1', 'echo', 0, '', '', ?, '[]', 0, 0, 'admitted', ?, 'PEN-1')").run(Date.now(), JSON.stringify({ engine: "echo", model: "", effort: "", web: true }));
-  const j = jobs.runAdmitted("j-sampler", { box: sb.box("echo"), worktree: join(sb.cfg.workDir, "tasks", "PEN-1"), prompt: "hello there", label: "PEN-1" });
-  const v = await finished(jobs, j.id);
-  const starts = launched.filter((argv) => argv.join(" ").includes("memory-samples.jsonl"));
-  assert.equal(starts.length, 1, "one sampler started, not one per tick");
-  // The script samples the box's top processes by RSS every 5s into this run's out folder, and stops on the run's end marker.
-  const script = starts[0]!.at(-1)!;
-  assert.ok(script.includes("sleep 1"), "waits between samples");
-  assert.match(script, new RegExp(`${j.dir.split("/").at(-1)}`), "into the job's own out folder");
-  assert.match(script, /cgroup\.procs/, "narrows to the cgroup's members");
-  assert.match(script, /VmRSS/, "reads each process's resident size");
-  assert.match(script, /\.memory-samples\.stop/, "watches the stop marker");
-  assert.ok(existsSync(join(j.dir, ".memory-samples.stop")), "the run's end wrote the stop marker");
-  assert.equal(v.state, "done", "and the run ended normally");
-});
-
-test("a killed job's failure reads the run's sampler record from the job folder and names the top process", async (t) => {
-  const sb = sandbox();
-  // The box's end reading: still-live processes only (the hog is gone), so the sampler's line is the one that names it.
-  const end = { path: "/sys/fs/cgroup/system.slice/docker-abc.scope", max: 12884901888, oomKill: 1, oomGroup: 1, processes: [{ pid: 9, pgrp: 9, comm: "bash", rss: 1024 ** 2, cmdline: "bash" }] };
-  const jobs = inProcess(sb.cfg, {}, undefined,
-    async () => ({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }),
-    undefined, async () => end);
-  const j = jobs.run(sb, "oom");
-  // The sampler writes into the job's folder in the box's out folder (the job dir), as the shipped loop does: pid, command, size.
-  writeFileSync(join(j.dir, ".memory-samples.jsonl"), JSON.stringify({ at: 1_796_000_000, processes: [
-    { pid: 4242, ppid: 41, pgrp: 41, comm: "opencode", rss: 8 * 1024 ** 3, hwm: 8 * 1024 ** 3, cmdline: "opencode --serve /workspace/repo" },
-    { pid: 4243, ppid: 4242, pgrp: 41, comm: "node", rss: 3 * 1024 ** 3, hwm: 3 * 1024 ** 3, cmdline: "node worker.mjs" },
-  ] }) + "\n");
-  const v = await finished(jobs, j.id);
-  assert.equal(v.state, "failed");
-  assert.match(v.final, /from the run's last sample \(2 listed processes\), the largest process was pid 4242 \(opencode\), RSS 8 GB, opencode --serve \/workspace\/repo/);
-  assert.doesNotMatch(v.final, /pid 9/, "the end read's live process is not the top when the sample names the hog");
-  assert.match(readFileSync(`${v.log}.last.md`, "utf8"), /pid 4242 \(opencode\)/, "the recorded last message names it too");
-});
-
-test("a box with no shell skips the sampler and says so in the log, never failing the run", async () => {
-  const sb = sandbox();
-  // A `boxExec` that refuses a shell (a box without one): `startSampler` gets no shell and reports it, and the run still runs.
-  const db = new DatabaseSync(":memory:");
-  const jobs = createJobs({
-    db, cfg: sb.cfg, boxWrap: 'exec "$@"', log: () => {}, mayDispatch: () => true,
-    boxExec: async () => ({ code: 127, out: "sh: not found" }),
-    cp: { task: async (id) => ({ id, identifier: "PEN-1", assigneeAgentId: "agent-1", status: "todo" }) },
-  });
-  db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, authority, identifier) VALUES ('j-noshell', 'acme-dispatch', 'agent-1', 'task-1', 'echo', 0, '', '', ?, '[]', 0, 0, 'admitted', ?, 'PEN-1')").run(Date.now(), JSON.stringify({ engine: "echo", model: "", effort: "", web: true }));
-  const j = jobs.runAdmitted("j-noshell", { box: sb.box("echo"), worktree: join(sb.cfg.workDir, "tasks", "PEN-1"), prompt: "hello there", label: "PEN-1" });
-  const v = await finished(jobs, j.id);
-  assert.equal(v.state, "done", "a box without a shell still runs");
-  assert.match(readFileSync(v.log, "utf8"), /memory sampler could not start \(the box has no shell\)/, "and says the sampler was skipped");
 });
 
 test("boxFailure with no cgroup reading names only the configured cap, labelled as configuration (HostConfig.Memory)", () => {
@@ -335,76 +308,6 @@ test("boxFailure with the box's cgroup reading names its path, memory.max and th
   assert.match(unreadable, /memory\.max unreadable/);
   assert.match(unreadable, /oom_kill unreadable, oom_group unreadable/);
   assert.doesNotMatch(unreadable, /not read from any cgroup counter/, "a path was read: the config fallback's wording is not used");
-});
-
-test("boxFailure names the top process a burst's sampler recorded: its pid, command and size, with the command line redacted", () => {
-  // The kill's process is gone by the time the box is inspected; the per-run sampler's last line is the only record of it. Its
-  // command line carries a token, which the failure text must never print.
-  const sample = { at: 1_796_000_000, total: 12 * 1024 ** 3, processes: [
-    { pid: 4242, ppid: 41, pgrp: 4242, comm: "opencode", rss: 8 * 1024 ** 3, hwm: 8.5 * 1024 ** 3, cmdline: "opencode --serve --token=ghp_LEAKEDSECRET /workspace/repo" },
-    { pid: 4243, ppid: 4242, pgrp: 4242, comm: "node", rss: 3 * 1024 ** 3, hwm: 3 * 1024 ** 3, cmdline: "node worker.mjs" },
-  ] };
-  const read = { path: "/sys/fs/cgroup/system.slice/docker-abc.scope", max: 12884901888, oomKill: 1, oomGroup: 1, peak: 12 * 1024 ** 3 };
-  const text = boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888, cgroup: { ...read, sampler: sample } }, 137, true);
-  assert.match(text, /the run's last sample \(2 listed processes\), the largest process was pid 4242 \(opencode\), RSS 8 GB/);
-  assert.match(text, /opencode --serve --token=…/, "the command line is named, its token blanked, whatever the shape of the flag");
-  assert.doesNotMatch(text, /ghp_LEAKEDSECRET/, "never a token from a command line");
-  assert.match(text, /also pid 4243 \(node\), RSS 3 GB/, "the next process is named too");
-  assert.match(text, /memory\.max 12 GB/, "the cap is unchanged");
-});
-
-test("boxFailure does not call a run's process group empty just because a bounded sample held only other sessions' processes", () => {
-  const sample = { at: 1, processes: [
-    { pid: 8001, pgrp: 8000, comm: "codex", rss: 4 * 1024 ** 3, cmdline: "codex run" },
-    { pid: 8002, pgrp: 8000, comm: "node", rss: 2 * 1024 ** 3, cmdline: "node other.mjs" },
-  ] };
-  const text = boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 0,
-    cgroup: { path: "/sys/fs/cgroup/x", max: 12884901888, oomKill: 1, oomGroup: 1, shared: true, pgid: "7000", sampler: sample } }, 137, true);
-  assert.match(text, /no process of this run's process group 7000 was among the top 10, so no process of this run could be named/);
-  assert.doesNotMatch(text, /had no process left/, "a top-10 sample is not evidence the group was empty");
-});
-
-test("boxFailure falls back to the cgroup's still-live processes, reading each one's VmHWM (its own high-water mark)", () => {
-  // The list is in cgroup order, not size order: the text ranks it by VmHWM before calling one the largest.
-  const read = { path: "/sys/fs/cgroup/x", max: 12884901888, oomKill: 1, oomGroup: 1,
-    processes: [
-      { pid: 5152, pgrp: 5152, comm: "engine", rss: 512 * 1024 ** 2, hwm: 900 * 1024 ** 2, cmdline: "engine run" },
-      { pid: 5151, pgrp: 5151, comm: "memoryhog", rss: 1024 ** 3, hwm: 7 * 1024 ** 3, cmdline: "./memoryhog --fill" },
-    ] };
-  const text = boxFailure({ OOMKilled: false, ExitCode: 0, Error: "", Status: "running", Memory: 0, cgroup: { ...read, window: "run" as const, since: Date.parse("2026-12-03T17:00:00Z") } }, 137, true);
-  assert.match(text, /from the sandbox's cgroup at its end \(2 listed processes\), the largest process was pid 5151 \(memoryhog\), RSS 7 GB peak/, "VmHWM names a process that had shrunk by the end");
-  assert.doesNotMatch(text, /1 GB/, "the current VmRSS is not passed off as the size that held");
-});
-
-test("boxFailure says unreadable per-process files, and names no process when neither record could be read", () => {
-  // A pid vanished between cgroup.procs and its /proc read (an OOM victim), and no sampler line was kept: say both plainly.
-  const gone = boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888,
-    cgroup: { path: "/sys/fs/cgroup/x", max: 12884901888, oomKill: 1, oomGroup: 1, processRead: true, processes: [], processesUnreadable: ["pid 5454"] } as never }, 137, true);
-  assert.match(gone, /no process could be named/);
-  assert.match(gone, /unreadable per-process files for pid 5454/);
-  assert.doesNotMatch(gone, /RSS \d/, "no size is invented for a pid it could not read");
-  // Nothing readable at all: cgroup.procs was unreadable and the sampler kept nothing.
-  const none = boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 0,
-    cgroup: { path: "an unreadable cgroup path", processes: [], processRead: true, processesUnreadable: ["cgroup.procs"] } as never }, 137, true);
-  assert.match(none, /no process could be named: the run's sampler kept no sample; cgroup\.procs unreadable/);
-});
-
-test("boxFailure on a shared box names the run's process group and only its processes as this run's", () => {
-  const sample = { at: 1_796_000_000, processes: [
-    { pid: 9001, pgrp: 7000, comm: "opencode", rss: 6 * 1024 ** 3, cmdline: "opencode" },
-    { pid: 9002, pgrp: 7000, comm: "node", rss: 3 * 1024 ** 3, cmdline: "node worker.mjs" },
-    { pid: 8001, pgrp: 8000, comm: "codex", rss: 4 * 1024 ** 3, cmdline: "codex run" },
-  ] };
-  const text = boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 0,
-    cgroup: { path: "/sys/fs/cgroup/x", max: 12884901888, oomKill: 1, oomGroup: 1, shared: true, pgid: "7000", sampler: sample } }, 137, true);
-  assert.match(text, /this is a shared box, so the peak and counters are every session in it, and this run was process group 7000/);
-  assert.match(text, /this run's process group 7000: pid 9001 \(opencode\), RSS 6 GB/);
-  assert.match(text, /1 listed process is another session's, not this run's/, "the other session's process is not called this run's");
-  assert.doesNotMatch(text, /codex/, "the other session's command line is not printed");
-  // The run's own processes are all gone: the largest listed one is said to be another session's, never this run's.
-  const gone = boxFailure({ OOMKilled: false, ExitCode: 0, Error: "", Status: "running", Memory: 0,
-    cgroup: { path: "/sys/fs/cgroup/x", shared: true, pgid: "7000", processes: [{ pid: 8001, pgrp: 8000, comm: "codex", hwm: 1024 ** 3, cmdline: "codex run" }] } }, 137, true);
-  assert.match(gone, /this run's process group 7000 had no process left, and the largest listed process \(pid 8001 \(codex\), RSS 1 GB peak, codex run\) belongs to another session/);
 });
 
 test("a job's own finish is recorded on its row and read back on JobView", async () => {

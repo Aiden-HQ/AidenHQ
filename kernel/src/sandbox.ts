@@ -361,37 +361,6 @@ export interface CgroupMemorySnapshot {
   shared?: boolean;
   /** The failing run's own process group in a shared box, where the end probe could still see its processes. */
   pgid?: string;
-  /** The box's processes still in its cgroup at the end, as `cgroup.procs` and `/proc/<pid>` say them (never estimated). */
-  processes?: ProcessMemory[];
-  /** Per-process files that couldn't be read (a pid gone between `cgroup.procs` and its `/proc/<pid>`), named, never guessed. */
-  processesUnreadable?: string[];
-  /** The run's per-run sampler record, read from the job's out folder at the end: the only record of a process that OOM-killed itself. */
-  sampler?: SamplerRecord;
-}
-/** One process's memory as `/proc/<pid>` and the cgroup's per-pid counters say it: every field is read, never estimated. */
-export interface ProcessMemory {
-  pid: number;
-  /** Its parent and process group (`/proc/<pid>/stat`), so a shared box's sessions can be told apart. */
-  ppid?: number; pgrp?: number;
-  /** `/proc/<pid>/status` `Name` (the short command name). */
-  comm?: string;
-  /** `/proc/<pid>/status` `VmRSS` and `VmHWM` in bytes: resident now and its own high-water mark. */
-  rss?: number; hwm?: number;
-  /** The cgroup's own per-pid `memory.current`/`memory.peak`, where the kernel exposes them. */
-  current?: number; peak?: number;
-  /** The full `/proc/<pid>/cmdline` (NULs as spaces). The failure text redacts and clips it; it is never printed raw. */
-  cmdline?: string;
-}
-/** The per-run sampler's last record from inside the box (jobs.ts): its top processes by RSS at a moment during the run. The only
- * record that can name a process that OOM-killed itself, since it is gone by the time the box is inspected. */
-export interface SamplerRecord {
-  /** When the sample was taken (epoch seconds, as the box's clock gave it). */
-  at?: number;
-  /** The cgroup's `memory.current` then, where it could be read. */
-  total?: number;
-  processes: ProcessMemory[];
-  /** What the sampler could not do (no shell in the box, a failed exec), named, never a guess. */
-  unreadable?: string[];
 }
 /** A job: who and what it is for, and its start time (`at`). */
 export interface JobClaims { agentId?: string | null; issueId?: string | null; at?: number }

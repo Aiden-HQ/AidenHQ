@@ -3,42 +3,25 @@
 // restarted kernel renewing the lease of a job still running.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createAdmission } from "../src/admission.ts";
-import { cgroupMemory, cgroupProcesses, cgroupReading, createBoxes, dockerInspect, hostCgroupMemory, launcherClient, readSampler, samplerScript, runWindow, stopSampler } from "../src/boxes.ts";
+import { cgroupMemory, cgroupReading, createBoxes, dockerInspect, hostCgroupMemory, launcherClient, readSampler, runWindow, samplerScript, SAMPLE_FILE, stopSampler } from "../src/boxes.ts";
 import { jobServers } from "../../services/computer/lib.ts";
 import { buildJob } from "../src/sandbox.ts";
 import { createOnce } from "../src/once.ts";
 import { createIdentity } from "../src/identity.ts";
-import { admittedJob, boxFailure, createJobs } from "../src/jobs.ts";
+import { admittedJob, createJobs } from "../src/jobs.ts";
 import { createJobTools } from "../src/jobtools.ts";
 import { OPENROUTER_ACTIVE, gateway } from "./gateway-rig.ts";
 import { createMeter } from "../src/meter.ts";
 import type { CgroupMemorySnapshot } from "../src/sandbox.ts";
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-/** A directory a test-written `sh` script can execute from: `tmpdir()` normally, and only when it mounts noexec (some sandboxes do) a
- * writable workspace directory instead. `AIDENHQ_SAMPLER_TEST_DIR` names one explicitly. */
-const execDir = () => {
-  if (process.env.AIDENHQ_SAMPLER_TEST_DIR) return process.env.AIDENHQ_SAMPLER_TEST_DIR;
-  const base = mkdtempSync(join(tmpdir(), "kernel-exec-"));
-  try {
-    const probe = join(base, "probe.sh");
-    writeFileSync(probe, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    if (spawnSync(probe, [], { timeout: 10_000 }).status === 0) { rmSync(base, { recursive: true, force: true }); return tmpdir(); }
-  } catch { /* noexec, or no shell: fall through */ }
-  rmSync(base, { recursive: true, force: true });
-  return process.cwd();
-};
-async function until(what, ok, ms = 20_000) {
-  for (const end = Date.now() + ms; Date.now() < end; await wait(50)) { const v = await ok(); if (v) return v; }
-  assert.fail(`timed out waiting for ${what}`);
-}
 const BIN = mkdtempSync(join(tmpdir(), "kernel-boxes-bin-"));
 writeFileSync(join(BIN, "docker"), `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dirname, "fixtures/docker.ts")}" "$@"\n`, { mode: 0o755 });
 process.env.PATH = `${BIN}:${process.env.PATH}`;
@@ -316,191 +299,45 @@ test("cgroupReading never turns a gVisor pids-only /proc/self/cgroup line into a
   assert.equal(cgroupReading(v1)?.path, "/sys/fs/cgroup/memory/docker/abc");
 });
 
-// #2579: a kill must name the process, its command and its size. These are the parses behind that: a marked dump with each pid's
-// `/proc` files, a fake tree with a pid that went between the list and its read (never a size), and the sampler's ranking.
-const procDump = (pids: { pid: number; comm: string; rssKB: number; hwmKB?: number; ppid?: number; pgrp?: number; cmd?: string }) => pids.flatMap((p) => [
-  `# /proc/${p.pid}/status`, `Name:\t${p.comm}`, `VmRSS:\t${p.rssKB} kB`, ...(p.hwmKB !== undefined ? [`VmHWM:\t${p.hwmKB} kB`] : []),
-  `# /proc/${p.pid}/stat`, `${p.pid} (${p.comm}) S ${p.ppid ?? 1} ${p.pgrp ?? p.pid} ${p.pid} 0 0`,
-  `# /proc/${p.pid}/cmdline`, ...(p.cmd !== undefined ? [p.cmd] : []),
-]).join("\n");
-
-test("cgroupProcesses reads a marked dump plus a fake /proc tree: each pid's size, command and full command line", () => {
-  const dump = [
-    "# /sys/fs/cgroup/cgroup.procs", "4242", "5151", "",
-    procDump([{ pid: 4242, comm: "opencode", rssKB: 8192, hwmKB: 9216, ppid: 4100, pgrp: 4242, cmd: "opencode\0--serve\0/tmp/repo" }]),
-    procDump([{ pid: 5151, comm: "bash", rssKB: 1024, hwmKB: 2048, ppid: 4242, pgrp: 4242, cmd: "bash\0-x" }]),
-  ].join("\n");
-  const got = cgroupProcesses(dump);
-  assert.deepEqual(got?.processes.map((p) => ({ pid: p.pid, ppid: p.ppid, pgrp: p.pgrp, comm: p.comm, rss: p.rss, hwm: p.hwm })), [
-    { pid: 4242, ppid: 4100, pgrp: 4242, comm: "opencode", rss: 8388608, hwm: 9437184 },
-    { pid: 5151, ppid: 4242, pgrp: 4242, comm: "bash", rss: 1048576, hwm: 2097152 },
-  ]);
-  assert.equal(got?.processes[0].cmdline, "opencode --serve /tmp/repo", "the full cmdline, NULs as spaces");
-  // No member list at all: nothing to read, not an empty list.
-  assert.equal(cgroupProcesses("# /sys/fs/cgroup/memory.max\n6442450944\n"), undefined);
-  // A malformed list entry names no pid: only the numeric ones are read.
-  assert.deepEqual(cgroupProcesses("# /sys/fs/cgroup/cgroup.procs\n../etc\n").processes, []);
-});
-
-test("cgroupProcesses names a pid whose status can't be read (gone between the list and its read), never a size", () => {
-  // 5454 is listed but has no `/proc` files: it was killed (an OOM victim) between `cgroup.procs` and the per-pid read.
-  const dump = ["# /sys/fs/cgroup/cgroup.procs", "4242", "5454", "",
-    procDump([{ pid: 4242, comm: "node", rssKB: 2048, hwmKB: 4096, cmd: "node\0app.js" }])].join("\n");
-  const got = cgroupProcesses(dump);
-  assert.deepEqual(got?.processes.map((p) => p.pid), [4242]);
-  assert.deepEqual(got?.unreadable, ["pid 5454"], "the missing pid is said as unreadable, never invented");
-});
-
-test("the sampler script ranks a burst's processes by RSS and writes one JSON line, top first, to the out folder", { timeout: 60_000 }, async (t) => {
-  // The script reads `/proc` and the cgroup by absolute path; it is run against a fake tree with those paths mapped in, so the
-  // ranking, the top-process cut and the JSON line are all real shell.
-  // Under the workspace, not `tmpdir()`: the script is executable (a container would run it too), and this test host mounts /tmp noexec.
-  const base = execDir();
-  const root = mkdtempSync(join(base, ".sampler-test-"));
+test("the sampler runs once and writes the box's top processes by RSS to the out folder, redacted", { timeout: 60_000 }, async (t) => {
+  const root = mkdtempSync(join(execDir(), ".sampler-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const out = join(root, "out"); mkdirSync(out);
-  const proc = join(root, "proc"), cg = join(root, "cg"); mkdirSync(proc); mkdirSync(cg);
-  const pid = (p: number, comm: string, rssKB: number, cmd: string, pgrp = p) => {
-    mkdirSync(join(proc, String(p)));
-    writeFileSync(join(proc, String(p), "status"), `Name:\t${comm}\nVmRSS:\t${rssKB} kB\nVmHWM:\t${rssKB + 1024} kB\n`);
-    writeFileSync(join(proc, String(p), "stat"), `${p} (${comm}) S 1 ${pgrp} ${p} 0 0\n`);
-    writeFileSync(join(proc, String(p), "cmdline"), cmd);
-  };
-  // A burst: 7000 is the hog (8 GiB), 7001 and 7002 are its children; 7003 is another session's, in another process group.
-  pid(7000, "opencode", 8192 * 1024, "opencode\0--serve\0--token=ghp_SPECIALTOKEN\0");
-  pid(7001, "node", 4096 * 1024, "node\0worker.js\0");
-  pid(7002, "bash", 512 * 1024, "bash\0-c\0sleep 1\0");
-  pid(7003, "codex", 1024 * 1024, "codex\0run\0", 7003);
-  writeFileSync(join(cg, "cgroup.procs"), "7000\n7001\n7002\n7003\n");
-  writeFileSync(join(cg, "memory.current"), "13000000000\n");
-  const script = samplerScript(out, { every: 0, once: true }).replaceAll("/sys/fs/cgroup", cg).replaceAll("/proc", proc);
-  // The script as shipped, run as an executable (its own `#!`): this test's shell stands in for the box's. The loop is ended by the
-  // stop marker after its first pass, so one sample is asserted, not a race with a fixed timeout.
-  writeFileSync(join(root, "sample.sh"), `#!/bin/sh\n${script}`, { mode: 0o755 });
-  // A plain PATH: this test host puts a pause guard first on the agent's PATH, and the box's shell has none.
-  const rk = spawnSync(join(root, "sample.sh"), [], { cwd: root, timeout: 20_000, encoding: "utf8", env: { ...process.env, PATH: "/usr/local/bin:/usr/bin:/bin" } });
-  assert.equal(rk.status, 0, `the sampler ran one pass: ${rk.stderr}`);
-  const sample = readSampler(out);
-  assert.ok(sample, "a sample was written");
-  assert.deepEqual(sample.processes.map((p) => p.pid), [7000, 7001, 7003, 7002], "sorted by RSS, the 8 GiB hog first");
-  assert.equal(sample.processes[0].rss, 8 * 1024 ** 3, "RSS in bytes, from VmRSS");
-  assert.equal(sample.processes[0].comm, "opencode");
-  assert.match(sample.processes[0].cmdline ?? "", /--token=ghp_SPECIALTOKEN/, "the record keeps the command line whole; the failure text redacts it");
-  assert.equal(sample.total, 13000000000);
+  const out = join(root, "out"), bin = join(root, "bin");
+  for (const d of [out, bin]) mkdirSync(d);
+  // A `ps` stand-in: a burst whose top row carries the shipped terminal's `--credential` flag, as the box's `ps` would show it.
+  const ps = ["#!/bin/sh", "cat <<'EOF'", "  PID  PGID   RSS COMMAND", " 7000  7000 8388608 opencode --serve", " 7001  7000 4194304 node worker.mjs", " 7002  7000 524288 ttyd --credential TERM_SECRET_PW --debug 3", " 8001  8000 1048576 codex run", "EOF"].join("\n");
+  writeFileSync(join(bin, "ps"), ps, { mode: 0o755 });
+  writeFileSync(join(root, "sample.sh"), `#!/bin/sh\n${samplerScript(out, { every: 0, life: 2 })}`, { mode: 0o755 });
+  const rk = spawnSync(join(root, "sample.sh"), [], { cwd: root, timeout: 20_000, encoding: "utf8", env: { ...process.env, PATH: `${bin}:/usr/local/bin:/usr/bin:/bin` } });
+  assert.equal(rk.status, 0, `the sampler ran: ${rk.stderr}`);
+  const rows = readSampler(out);
+  assert.deepEqual(rows?.map((r) => r.split(/\s+/)[0]), ["7000", "7001", "7002"], "the top three of the burst, largest first");
+  assert.match(rows![0]!, /opencode --serve/, "the command is shown");
+  assert.doesNotMatch(rows!.join("\n"), /TERM_SECRET_PW/, "the terminal's credential never reaches the sample file");
+  assert.match(rows![2]!, /--credential REDACTED/, "the flag is named, its value blanked");
+  assert.ok(existsSync(join(out, SAMPLE_FILE)));
+  // The stop marker ends the loop at its next tick (a kernel dies before it could: the clock backstops it, here `life`).
+  stopSampler(out);
+  assert.ok(existsSync(join(out, ".memory-samples.stop")));
 });
 
-test("readSampler refuses a planted path: a symlink to a host file, and a FIFO that would block", () => {
-  const one = mkdtempSync(join(tmpdir(), "kernel-sampler-read-"));
+/** A directory a test-written `sh` script can execute from: `tmpdir()` normally, and only when it mounts noexec (some sandboxes do) a
+ * writable workspace directory instead. `AIDENHQ_SAMPLER_TEST_DIR` names one explicitly. */
+const execDir = () => {
+  if (process.env.AIDENHQ_SAMPLER_TEST_DIR) return process.env.AIDENHQ_SAMPLER_TEST_DIR;
+  const base = mkdtempSync(join(tmpdir(), "kernel-exec-"));
   try {
-    const host = join(one, "host.txt");
-    writeFileSync(host, JSON.stringify({ processes: [{ pid: 1 }] }));
-    const out = join(one, "out"); mkdirSync(out);
-    symlinkSync(host, join(out, ".memory-samples.jsonl"));
-    assert.equal(readSampler(out), undefined, "a symlink is not followed");
-    rmSync(join(out, ".memory-samples.jsonl"));
-    // A FIFO at the name: opening it for read would block the kernel; the reader opens it non-blocking and refuses a non-file.
-    spawnSync("mkfifo", [join(out, ".memory-samples.jsonl")]);
-    assert.equal(readSampler(out), undefined, "a FIFO is not read");
-    rmSync(join(out, ".memory-samples.jsonl"));
-    // A regular file is read, and only its last whole line.
-    writeFileSync(join(out, ".memory-samples.jsonl"), `${"x".repeat(200_000)}{"bad":\n${JSON.stringify({ at: 1, processes: [{ pid: 7, comm: "ok" }] })}\n`);
-    assert.deepEqual(readSampler(out)?.processes.map((p) => p.pid), [7], "the last whole line, from a bounded tail");
-  } finally { rmSync(one, { recursive: true, force: true }); }
-});
-
-test("stopSampler writes the stop marker without following a planted symlink", () => {
-  const one = mkdtempSync(join(tmpdir(), "kernel-sampler-stop-"));
-  try {
-    const out = join(one, "out"); mkdirSync(out);
-    const host = join(one, "host.txt"); writeFileSync(host, "keep me");
-    symlinkSync(host, join(out, ".memory-samples.stop"));
-    stopSampler(out);
-    assert.equal(readFileSync(host, "utf8"), "keep me", "the target of a symlink is never opened or truncated");
-    // A FIFO at the name: a write-only open with no reader returns at once (ENXIO) instead of stalling the kernel's event loop.
-    const fifo = join(one, "fifo"); mkdirSync(fifo);
-    assert.equal(spawnSync("mkfifo", [join(fifo, ".memory-samples.stop")]).status, 0);
-    const at = Date.now();
-    stopSampler(fifo);
-    assert.ok(Date.now() - at < 2_000, "the marker's write never waits for a reader");
-    // A real marker is written.
-    const other = join(one, "other"); mkdirSync(other);
-    stopSampler(other);
-    assert.equal(readFileSync(join(other, ".memory-samples.stop"), "utf8"), "");
-  } finally { rmSync(one, { recursive: true, force: true }); }
-});
-
-test("readSampler drops a record with a wrong-typed field instead of letting it throw while a run finalizes", () => {
-  const one = mkdtempSync(join(tmpdir(), "kernel-sampler-types-"));
-  try {
-    const out = join(one, "out"); mkdirSync(out);
-    writeFileSync(join(out, ".memory-samples.jsonl"), JSON.stringify({ at: 1, processes: [
-      { pid: 11, comm: "ok", rss: 1024 ** 2, cmdline: "node app.js" },
-      { pid: 12, comm: 12, rss: "8388608", cmdline: 42 },
-      { pid: "13", comm: "no-pid" },
-    ] }) + "\n");
-    const sample = readSampler(out);
-    assert.deepEqual(sample?.processes.map((p) => p.pid), [11, 12], "a numeric pid is kept; the fields that are wrong-typed are dropped");
-    assert.equal(sample?.processes[1].cmdline, undefined);
-    assert.equal(sample?.processes[1].rss, undefined);
-    // The failure text reads only the validated fields: no throw, and no invented size for the dropped ones.
-    assert.match(boxFailure({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 0,
-      cgroup: { path: "/sys/fs/cgroup/x", max: 12884901888, oomKill: 1, oomGroup: 1, sampler: sample } }, 137, true), /pid 11 \(ok\), RSS .*node app\.js/);
-  } finally { rmSync(one, { recursive: true, force: true }); }
-});
-
-test("a shared box's sampler narrows to the run's own process group before its top cut", { timeout: 60_000 }, async (t) => {
-  const root = mkdtempSync(join(execDir(), ".sampler-pgid-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const out = join(root, "out"), proc = join(root, "proc"), cg = join(root, "cg");
-  for (const d of [out, proc, cg]) mkdirSync(d);
-  const pid = (p: number, comm: string, rssKB: number, pgrp: number) => {
-    mkdirSync(join(proc, String(p)));
-    writeFileSync(join(proc, String(p), "status"), `Name:\t${comm}\nVmRSS:\t${rssKB} kB\n`);
-    writeFileSync(join(proc, String(p), "stat"), `${p} (${comm}) S 1 ${pgrp} ${p} 0 0\n`);
-    writeFileSync(join(proc, String(p), "cmdline"), `${comm}\0`);
-  };
-  // Six other sessions' processes are bigger than this run's two: a box-wide cut would drop the run's entirely.
-  pid(8100, "other1", 9 * 1024 * 1024, 8000); pid(8101, "other2", 8 * 1024 * 1024, 8000); pid(8102, "other3", 7 * 1024 * 1024, 8000);
-  pid(8103, "other4", 6 * 1024 * 1024, 8000); pid(8104, "other5", 5 * 1024 * 1024, 8000); pid(8105, "other6", 4 * 1024 * 1024, 8000);
-  pid(9001, "opencode", 2 * 1024 * 1024, 9000); pid(9002, "node", 1 * 1024 * 1024, 9000);
-  writeFileSync(join(cg, "cgroup.procs"), "8100\n8101\n8102\n8103\n8104\n8105\n9001\n9002\n");
-  writeFileSync(join(root, "pgid"), "9000\n");
-  const script = samplerScript(out, { every: 0, once: true, pgidFile: join(root, "pgid") })
-    .replaceAll("/sys/fs/cgroup", cg).replaceAll("/proc", proc);
-  writeFileSync(join(root, "sample.sh"), `#!/bin/sh\n${script}`, { mode: 0o755 });
-  const rk = spawnSync(join(root, "sample.sh"), [], { cwd: root, timeout: 50_000, encoding: "utf8", env: { ...process.env, PATH: "/usr/local/bin:/usr/bin:/bin" } });
-  assert.equal(rk.status, 0, `the sampler ran one pass: ${rk.stderr}`);
-  assert.deepEqual(readSampler(out)?.processes.map((p) => p.pid), [9001, 9002], "only this run's process group, even though others are larger");
-});
-
-test("the sampler keeps only the top 10 of a burst's processes", { timeout: 60_000 }, async (t) => {
-  const base = execDir();
-  const root = mkdtempSync(join(base, ".sampler-test-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const out = join(root, "out"); mkdirSync(out);
-  const proc = join(root, "proc"), cg = join(root, "cg"); mkdirSync(proc); mkdirSync(cg);
-  // 11 pids against a keep of 10: one is dropped, the smallest (7002, 512 kB). The rest scale 8 GiB down to 1 MiB.
-  const pids = [7000, 7001, 7002, 7003, 7100, 7101, 7102, 7103, 7104, 7105, 7106];
-  const sizes = [8192 * 1024, 4096 * 1024, 512, 1024 * 1024, 256 * 1024, 256 * 1024, 256 * 1024, 256 * 1024, 256 * 1024, 256 * 1024, 256 * 1024];
-  pids.forEach((p, i) => {
-    mkdirSync(join(proc, String(p)));
-    writeFileSync(join(proc, String(p), "status"), `Name:\tproc${i}\nVmRSS:\t${sizes[i]} kB\n`);
-    writeFileSync(join(proc, String(p), "stat"), `${p} (proc${i}) S 1 ${p} ${p} 0 0\n`);
-    writeFileSync(join(proc, String(p), "cmdline"), `proc${i}\0`);
-  });
-  writeFileSync(join(cg, "cgroup.procs"), pids.join("\n"));
-  const script = samplerScript(out, { every: 0, once: true }).replaceAll("/sys/fs/cgroup", cg).replaceAll("/proc", proc);
-  writeFileSync(join(root, "sample.sh"), `#!/bin/sh\n${script}`, { mode: 0o755 });
-  const rk = spawnSync(join(root, "sample.sh"), [], { cwd: root, timeout: 50_000, encoding: "utf8", env: { ...process.env, PATH: "/usr/local/bin:/usr/bin:/bin" } });
-  assert.equal(rk.status, 0, `the sampler ran one pass: ${rk.stderr}`);
-  const top = readSampler(out);
-  assert.equal(top?.processes.length, 10, "at most the top 10 processes");
-  assert.equal(top?.processes[0].pid, 7000, "the 8 GiB hog is first");
-  assert.deepEqual(top?.processes.slice(1, 3).map((p) => p.pid), [7001, 7003], "then the 4 GiB and 1 GiB ones");
-  // The seven 256 MiB extras tie (sort is by line text), so only the cap and the dropped smallest are asserted.
-  assert.ok(top!.processes.every((p) => p.rss! >= 256 * 1024 * 1024), "none of the kept is below the 256 MiB extras");
-  assert.ok(!top?.processes.some((p) => p.pid === 7002), "the smallest (512 kB) is the one dropped");
-});
+    const probe = join(base, "probe.sh");
+    writeFileSync(probe, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    if (spawnSync(probe, [], { timeout: 10_000 }).status === 0) { rmSync(base, { recursive: true, force: true }); return tmpdir(); }
+  } catch { /* noexec, or no shell: fall through */ }
+  rmSync(base, { recursive: true, force: true });
+  return process.cwd();
+};
+async function until(what, ok, ms = 20_000) {
+  for (const end = Date.now() + ms; Date.now() < end; await wait(50)) { const v = await ok(); if (v) return v; }
+  assert.fail(`timed out waiting for ${what}`);
+}
 
 /** The gateway's ledger rows of a job: its holds, as settled. */
 const ledger = (h, job) => h.gw.db.prepare("SELECT status, cost_usd FROM calls WHERE run_id = ?").all(job).map((r) => ({ ...r }));
