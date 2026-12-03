@@ -16,8 +16,7 @@
 //   POST /v1/apps/<op>       (the apps-platform module's own token) in-app requests and roles for agents: requests, reply,
 //              roles, role_set (apps-mcp checked the calling agent may, and names it).
 //   POST /v1/operator/<op>   (x-operator-key: kernel_operator_key) ops/setup.sh's owner setup link, first-run
-//              /setup link (setup_token), account resets and the live origins (admin_origin: the admin and board addresses
-//              this kernel was started with), each answering a one-time link or the origins. The key is read by the kernel and
+//              /setup link (setup_token) and account resets, each answering a one-time link. The key is read by the kernel and
 //              by root's ops/setup.sh on the host, and mounted into no container (compose.yaml), so no container, the board
 //              included, can mint a link: a board compromise isn't an account takeover.
 import { timingSafeEqual } from "node:crypto";
@@ -46,7 +45,7 @@ type McpCard = { id: string; digest: string; decision: "approve" | "reject"; rea
 type Decide = (id: string, digest: string, decision: "approve" | "reject", by: string, via: string, reason?: string) => Promise<{ identifier: string; state: string }>;
 type Update = (to: string, by: string) => Promise<string>;
 
-export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelReady = () => ({ ready: true, model_state: "ready" }), modelProvider = () => ({}), modelPicks, secrets, decide, update, validate, adminOrigin = () => ({}) }: { accounts: () => Accounts | undefined; whoami: Whoami; boardKey: () => string; operatorKey: () => string; modelReady?: () => { ready: boolean; model_state: "ready" | "quota" | "auth"; provider?: string }; modelProvider?: () => Record<string, unknown>; modelPicks?: (want: Record<string, unknown>) => Promise<{ ok: true } | { ok: false; why: string }>; secrets?: ModuleSecrets; decide?: Decide; update?: Update; validate?: ModuleValidate; adminOrigin?: () => { admin?: string; board?: string } }) {
+export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelReady = () => ({ ready: true, model_state: "ready" }), modelProvider = () => ({}), modelPicks, secrets, decide, update, validate }: { accounts: () => Accounts | undefined; whoami: Whoami; boardKey: () => string; operatorKey: () => string; modelReady?: () => { ready: boolean; model_state: "ready" | "quota" | "auth"; provider?: string }; modelProvider?: () => Record<string, unknown>; modelPicks?: (want: Record<string, unknown>) => Promise<{ ok: true } | { ok: false; why: string }>; secrets?: ModuleSecrets; decide?: Decide; update?: Update; validate?: ModuleValidate }) {
   const bearer = (req: IncomingMessage) => String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim();
   const is = (given: string, key: string) => { const a = Buffer.from(given), b = Buffer.from(key); return b.length > 0 && a.length === b.length && timingSafeEqual(a, b); };
   const send = (res: ServerResponse, status: number, body: unknown): void => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
@@ -74,7 +73,6 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelRe
         if (op === "reset") { const { url } = await a.reset(need(b, "email", EMAIL)); return send(res, 200, { ok: true, url }); }
         if (op === "setup_token") return send(res, 200, typeof b.hash === "string" ? { preset: true, ...a.presetSetup(b.hash) } : a.mintSetup());
         // Read-only: the origins the running kernel was started with (AIDENHQ_ADMIN_URL, BOARD_LAN_URL), for setup's check.
-        if (op === "admin_origin") { const o = adminOrigin(); return send(res, 200, { admin: o.admin ?? "", board: o.board ?? "" }); }
         throw fail(404, "not_found", "no such operator call");
       }
       if (group === "apps") {

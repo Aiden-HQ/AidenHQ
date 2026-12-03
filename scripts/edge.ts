@@ -364,7 +364,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "c
   }
 }
 
-/** The admin listener's proof through the tunnel. `/healthz` answers before the Host allowlist, so a kernel holding the previous admin host would pass it: /auth/sign-in is a route the allowlist gates (auth none in kernel/src/admin.ts ROUTES). Its CSP `form-action` also names the board origin the kernel was compiled with, so a kernel still holding the previous board origin fails even when the host is accepted. `login: oidc` has no password page there: the kernel redirects to /auth/oidc/start, which still proves the host was accepted (the operator admin_origin check covers its board origin). */
+/** The admin listener's proof through the tunnel. `/healthz` answers before the Host allowlist, so a kernel holding the previous admin host would pass it: /auth/sign-in is a route the allowlist gates (auth none in kernel/src/admin.ts ROUTES). Its CSP `form-action` also names the board origin the kernel was compiled with, so a kernel still holding the previous board origin fails even when the host is accepted. `login: oidc` has no password page there: the kernel redirects to /auth/oidc/start, which still proves the host was accepted. */
 export function adminProof(board: string, admin: string, get: (url: string) => Promise<Response | undefined>) {
   return async () => {
     const r = await get(`https://${admin}/auth/sign-in`);
