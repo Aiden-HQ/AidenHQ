@@ -3,6 +3,8 @@ FROM ghcr.io/google/cadvisor:v0.61.1@sha256:4929b70e82079d001d0028b85d6a4dd25ad4
 
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
+# Keyed to the fixed version so raising it rebuilds this layer: Docker reuses an unchanged `RUN apk upgrade` from an earlier build, which would skip the upgrade.
+RUN echo 'openssl runtime: 3.5.10-r0'
 # Its own plain RUN step: image-scan's alpine exception matches the leading words of one step.
 RUN apk upgrade --no-cache
 

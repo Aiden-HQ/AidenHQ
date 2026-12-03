@@ -3,6 +3,8 @@ FROM grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f119
 
 # Upgrade every package from the v3.24 repositories (the base predates the zlib and openssl rebuilds). Its own plain RUN step: image-scan's apk exception matches its leading words.
 USER root
+# Keyed to the fixed version so raising it rebuilds this layer: Docker reuses an unchanged `RUN apk upgrade` from an earlier build, which would skip the upgrade.
+RUN echo 'openssl runtime: 3.5.10-r0'
 RUN apk upgrade --no-cache
 USER 472
 COPY provisioning /etc/grafana/provisioning
