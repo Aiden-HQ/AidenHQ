@@ -839,8 +839,7 @@ function route(method: string, url: URL): [number, unknown] {
   if (addr) {
     const a = addressed[addr]!, fresh = mock.lapsed.startsWith("never");
     const suggested = suggestAddress(a.suggest, a.pattern, mock.email);
-    // Its address: the saved one once it is set up (the connect that saved it restarted the proxy); none while it asks.
-    return [200, { id: addr, label: a.label, connect: `/${addr}/connect`, configured: !fresh, asks: fresh, since: ago(60), address: fresh ? null : a.saved, fields: [{ secret: a.secret, label: a.field, pattern: a.pattern, help: a.help, address: true, ...(fresh ? {} : { value: a.saved }), ...(suggested ? { suggested } : {}) }], scopes: null, state: fresh ? "missing" : "expired", via: "callback", canPaste: false, redirect: null, landed: null }];
+    return [200, { id: addr, label: a.label, connect: `/${addr}/connect`, configured: !fresh, asks: fresh, restarted: { [a.secret]: ago(60) }, fields: [{ secret: a.secret, label: a.field, pattern: a.pattern, help: a.help, address: true, ...(fresh ? {} : { value: a.saved }), ...(suggested ? { suggested } : {}) }], scopes: null, state: fresh ? "missing" : "expired", via: "callback", canPaste: false, redirect: null, landed: null }];
   }
   if (method === "GET" && p === "/api/sign-ins/slack") return [200, { id: "slack", label: "Slack", connect: "/slack/connect", configured: true, asks: false, fields: [], scopes: null, state: "ok", redirect: null, oneClick: null }];
   if (method === "POST" && p === "/api/setup-flows/slack/app" && lastBody.workspace) return [200, { client_id: "1234567890.9876543210", saved: [] }];

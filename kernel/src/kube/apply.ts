@@ -54,13 +54,25 @@ export function kubeApply({ base, stateDir, dataDir, env = process.env }: { base
 
 /** A module service started again on its pod template, stamped with the secrets' committed version (module-secrets.ts), after
  * its saved secret reached the runtime Secret (`sync`). */
-export function kubeRestart({ kube, namespace, sync }: { kube: Kube; namespace: string; sync: () => Promise<unknown> }) {
+/** `serving`: resolves only once every Deployment's new pods serve (module-secrets.ts: Connect waits on it), else once patched. */
+export function kubeRestart({ kube, namespace, sync, serving = false }: { kube: Kube; namespace: string; sync: () => Promise<unknown>; serving?: boolean }) {
   return async (services: string[], locked: () => void = () => {}, version: () => string = () => new Date().toISOString()) => {
     await sync();
     locked();
     for (const s of services) {
       const r = await kube.request("PATCH", `/apis/apps/v1/namespaces/${namespace}/deployments/${encodeURIComponent(s)}`, { spec: { template: { metadata: { annotations: { "aidenhq.ai/secrets-version": version() } } } } }, "application/strategic-merge-patch+json");
       if (r.status >= 300 && r.status !== 404) throw new Error(`restarting ${s}: ${r.status}`);
+    }
+    // An old pod still answers on the old values until the rollout ends.
+    const until = Date.now() + 300_000;
+    for (const s of serving ? services : []) {
+      for (;;) {
+        const r = await kube.request<{ metadata?: { generation?: number }; spec?: { replicas?: number }; status?: { observedGeneration?: number; replicas?: number; updatedReplicas?: number; availableReplicas?: number } }>("GET", `/apis/apps/v1/namespaces/${namespace}/deployments/${encodeURIComponent(s)}`);
+        const st = r.json?.status ?? {}, want = r.json?.spec?.replicas ?? 1;
+        if (r.status === 404 || ((st.observedGeneration ?? 0) >= (r.json?.metadata?.generation ?? 0) && (st.updatedReplicas ?? 0) >= want && (st.availableReplicas ?? 0) >= want && (st.replicas ?? 0) <= want)) break;
+        if (Date.now() > until) throw new Error(`restarting ${s}: its new pods aren't all serving after 5 minutes`);
+        await new Promise((res) => setTimeout(res, 2000));
+      }
     }
   };
 }

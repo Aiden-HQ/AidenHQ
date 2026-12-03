@@ -9,8 +9,6 @@ export interface McpAuthStatus {
   detail?: string;
   /** The scopes the stored token holds, space separated (the proxy adds it when signed in). */
   scope?: string;
-  /** The address the session is for (an upstream MCP's own URL, or Jira's site, Grafana Cloud's stack, Primer's hosted address). */
-  address?: string;
   /** The account the sign-in is for, when the proxy knows it (GitHub). */
   login?: string;
   /**

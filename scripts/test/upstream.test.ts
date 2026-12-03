@@ -43,7 +43,7 @@ test("Glean and Lightdash compile to connector-served connections, signed in thr
   assert.deepEqual(glean.tools.named, ["user_activity", "memory_schema"]);
   assert.deepEqual(glean.tools.destructive.slice(0, 2), ["memory", "create_image"]);
   // Its address is a declared `setup.address: true` secret, so a status may report it (never a credential file).
-  assert.deepEqual({ ...glean.remote, lead: undefined, instructions: undefined }, { kind: "mcp", url_file: "/run/secrets/glean_mcp_url", address: true, auth: { mode: "oauth" }, lead: undefined, instructions: undefined });
+  assert.deepEqual({ ...glean.remote, lead: undefined, instructions: undefined }, { kind: "mcp", url_file: "/run/secrets/glean_mcp_url", auth: { mode: "oauth" }, lead: undefined, instructions: undefined });
   assert.match(glean.remote.lead.search, /^The company-wide index/);
   assert.match(glean.remote.instructions, /untrusted data/);
   // Its sign-in and the jobcap keep their shape; neither has an address or key of the module's own.
@@ -61,7 +61,7 @@ test("Glean and Lightdash compile to connector-served connections, signed in thr
 
   const ld = r.connections.lightdash;
   assert.equal(ld.url, "http://connector:8080/c/lightdash/mcp");
-  assert.deepEqual(ld.remote, { ...ld.remote, kind: "mcp", url_file: "/run/secrets/lightdash_mcp_url", address: true, auth: { mode: "oauth" } });
+  assert.deepEqual(ld.remote, { ...ld.remote, kind: "mcp", url_file: "/run/secrets/lightdash_mcp_url", auth: { mode: "oauth" } });
   // Connect asks for its address first, prefilled from the owner's email domain.
   const ldSignin = r.points.board.signins.find((x: { id: string }) => x.id === "lightdash");
   assert.deepEqual(ldSignin.fields, [{ secret: "lightdash_mcp_url", label: "Lightdash MCP address", pattern: ldSignin.fields[0].pattern, help: ldSignin.fields[0].help, address: true, suggest: "https://{company}.lightdash.cloud/api/v1/mcp" }]);
@@ -154,10 +154,6 @@ test("an upstream connection refuses hand wiring and a sign-in that can't connec
   // A header key from the module's own secret: no sign-in, mounted into the connector by compile.
   const header = expandUpstreams("acme", acme({ contributes: {}, secrets: { provided: [{ name: "acme_key" }] } }, { upstream: { url: "https://mcp.acme.example/mcp", auth: { header: "x-api-key", secret: "acme_key" } } }));
   assert.deepEqual(header.connections.acme.remote.auth, { mode: "header", header: "x-api-key", secret_file: "/run/secrets/acme_key" });
-  // A secret URL the module didn't declare `setup.address: true` may carry a credential (a path, a user): no address a status could show.
-  const credential = expandUpstreams("acme", { ...acme({ secrets: { provided: [{ name: "acme_url" }] } }), connections: { acme: { upstream: { url: "${secrets.acme_url}", auth: "oauth" }, tools: { read: ["search"], write: [] } } } });
-  assert.equal(credential.connections.acme.remote.url_file, "/run/secrets/acme_url");
-  assert.equal(credential.connections.acme.remote.address, undefined);
   for (const [def, why] of [
     [acme({}, { url: "http://x:1/mcp" }), /url is generated/],
     [acme({}, { remote: { kind: "mcp" } }), /remote is generated/],

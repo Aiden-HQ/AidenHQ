@@ -29,9 +29,7 @@ const http = createVendorProxy({
   stateDir,
   // Families whose read-only label isn't trustworthy (SQL datasources may run statements that write; investigations and the
   // assistant act): never listed or called, whatever the tags.
-  hooks: { deny: /sql|investigation|assistant|gcx/i,
-    // The stack this session is for: after a saved address, Connect waits until the proxy reports it, not only a moved `since`.
-    status: () => (stack ? { address: stack } : {}) },
+  hooks: { deny: /sql|investigation|assistant|gcx/i },
 });
 
 http.listen(Number(process.env.PORT ?? 8087), "0.0.0.0", () => log.info({ source: local ? "local" : "cloud" }, "grafana-mcp listening"));

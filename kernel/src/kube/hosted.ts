@@ -26,14 +26,17 @@ export function createHosted({ env, sandbox, secret, whoami, privileged, log }: 
   const files = createFiles({ secret: () => secret("gateway_job_secret"), runsDir: join(sandbox.boxDir, "runs"), tasksDir: join(sandbox.workDir, "tasks"), whoami, mayReadBundles: (m) => privileged(m).includes("git-credential"), log });
   const sync = () => syncRuntime({ kube, namespace: cluster.namespace, name: env("AIDENHQ_RUNTIME_SECRET") ?? "", dir: sandbox.secretsDir, staticKeys: JSON.parse(env("AIDENHQ_STATIC_KEYS") || "[]") as string[] });
   const restart = kubeRestart({ kube, namespace: cluster.namespace, sync });
+  const restartServing = kubeRestart({ kube, namespace: cluster.namespace, sync, serving: true });
   return {
     cluster, kube, computers, files, sync,
     /** ops.ts's pause: the module services scaled to 0, their CronJobs suspended. */
     runtime: kubeRuntime({ kube, namespace: cluster.namespace }),
     /** The Kubernetes Secret backend (secrets.ts kubeSecretStore) over the vault view. */
     store: (vault: SecretStore): SecretStore => kubeSecretStore({ kube, namespace: cluster.namespace, runtimeSecret: env("AIDENHQ_RUNTIME_SECRET") ?? "", staticKeys: JSON.parse(env("AIDENHQ_STATIC_KEYS") || "[]") as string[], secretsDir: sandbox.secretsDir, vault }),
-    /** module-secrets.ts and fleet-ops `recreate`: the saved secret into the runtime Secret, then the Deployments rolled. */
+    /** fleet-ops `recreate`: the saved secret into the runtime Secret, then the Deployments rolled. */
     restart,
+    /** module-secrets.ts `recreate`: the same, done once their new pods serve (a saved value is in use then). */
+    restartServing,
     /** The first start's setup (bootstrap.ts), in the background; tried again a minute after a failure. */
     bootstrap: (dataDir: string) => {
       const go = (): void => void bootstrap({ secretsDir: sandbox.secretsDir, instanceDir: sandbox.instanceDir ?? "", instanceRemote: env("AIDENHQ_INSTANCE_REMOTE") ?? "", dataDir, sync, restart: (s) => restart(s), log }).catch((e: Error) => { log("hosted start apply failed; tried again in a minute", { err: e.message.slice(0, 300) }); setTimeout(go, 60_000).unref(); });
