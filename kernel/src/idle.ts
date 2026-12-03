@@ -415,6 +415,8 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       for (const m of merges) {
         const d2 = deployed("lower(subject) = ?", m.subject.toLowerCase());
         if (d2) return `${sha} (${d2.subject.slice(3)}) is deployed (generation ${String(d2.g)})`;
+        // A merge is the terminal state when the wait did not name the deploy (the merge that is not live is the stall this ends).
+        if (!deploying) return `${sha} (${m.subject.slice(3)}) merged`;
       }
       const g = q("SELECT json_extract(data, '$.generation') AS g FROM facts WHERE type = 'deploy.applied' AND version = 'good' AND seq > ? AND json_extract(data, '$.product') LIKE ? ORDER BY seq LIMIT 1").get(since, `${sha}%`) as { g: unknown } | undefined;
       if (g) return `generation ${String(g.g)} is deployed at ${sha}`;

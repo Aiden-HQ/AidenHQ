@@ -904,6 +904,16 @@ test("a wait flushed out by a dropped idle wake is woken again: the sweep's key 
   assert.equal(w.wakes.claim("dispatch").length, 1);
 });
 
+test("a wait on a commit sha in a non-product repo ends at its merge", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "commit 0123456789ab merges" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: 0123456789ab (acme/widgets#12) merged. You waited: the fix lands"]);
+});
+
 test("an event before the wait never ends it", async (t) => {
   const w = world(t);
   w.add("pr.closed", "pr:acme/widgets#12", null, { merged: false }, "module:github");
