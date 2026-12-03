@@ -21,17 +21,16 @@ let savepoints = 0;
 export function tx<T>(db: DatabaseSync, fn: () => T): T {
   const sp = db.isTransaction ? `sp${++savepoints}` : undefined;
   db.exec(sp ? `SAVEPOINT ${sp}` : "BEGIN IMMEDIATE");
-  let out: T;
   try {
-    out = fn();
+    const out = fn();
     if (out instanceof Promise) throw new Error("tx takes a synchronous function");
+    db.exec(sp ? `RELEASE ${sp}` : "COMMIT");
+    return out;
   } catch (e) {
     // SQLite may already have rolled the whole transaction back (a full disk): then there is nothing left to undo.
     if (db.isTransaction) db.exec(sp ? `ROLLBACK TO ${sp}; RELEASE ${sp}` : "ROLLBACK");
     throw e;
   }
-  db.exec(sp ? `RELEASE ${sp}` : "COMMIT");
-  return out;
 }
 
 /** String settings in a `kv (k TEXT PRIMARY KEY, v TEXT)` table, created when missing. */

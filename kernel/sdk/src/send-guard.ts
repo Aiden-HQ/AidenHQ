@@ -44,17 +44,19 @@ export function sendGuard(db: DatabaseSync, o: { chat: string; capPerHour: numbe
      */
     begin(id: string, chat: string | number, body?: string | null, also?: () => void): Result | undefined {
       const t = now();
-      const recent = q.recent.all(t - HOUR_MS) as { at: number }[];
-      if (recent.length >= o.capPerHour) return { ok: false, text: `Send cap reached (${o.capPerHour} an hour): try again after ${fmt(recent[0]!.at + HOUR_MS)}.` };
-      const last = q.last.get(chat) as { at: number | null };
-      if (last.at !== null && t - last.at < o.gapMs) return { ok: false, text: `Send cap reached (one action per chat every ${o.gapMs / 1000} s): try again after ${fmt(last.at + o.gapMs)}.` };
-      tx(db, () => {
+      // The caps are read under the write lock, so two processes on one file never both take the last slot.
+      const refused = tx(db, (): Result | undefined => {
+        const recent = q.recent.all(t - HOUR_MS) as { at: number }[];
+        if (recent.length >= o.capPerHour) return { ok: false, text: `Send cap reached (${o.capPerHour} an hour): try again after ${fmt(recent[0]!.at + HOUR_MS)}.` };
+        const last = q.last.get(chat) as { at: number | null };
+        if (last.at !== null && t - last.at < o.gapMs) return { ok: false, text: `Send cap reached (one action per chat every ${o.gapMs / 1000} s): try again after ${fmt(last.at + o.gapMs)}.` };
         q.add.run(id, chat, t, body ?? null);
         q.log.run(t, chat);
         also?.();
+        return undefined;
       });
-      inflight.add(id);
-      return undefined;
+      if (!refused) inflight.add(id);
+      return refused;
     },
     /** Records the outcome and returns it as the executor's answer. */
     finish(id: string, state: "done" | "failed" | "unknown", text: string, messageId?: string | number): Result {

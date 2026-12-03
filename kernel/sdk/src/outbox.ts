@@ -50,13 +50,18 @@ export function outbox(db: DatabaseSync, target: string, now: () => number = Dat
     events: (post: EventPost, onRefused?: (r: { id: string; why: string }) => void) => async (): Promise<Pass> => {
       const rows = next(500);
       if (!rows.length) return { sent: 0, left: 0 };
-      const events = rows.map((r) => JSON.parse(r.payload) as SourceEventLike);
-      const seqs = new Map<string, number[]>();
-      rows.forEach((r, i) => seqs.set(events[i]!.id, [...(seqs.get(events[i]!.id) ?? []), r.seq]));
+      // One row per id a pass (a live event and its replay share an id, and the kernel answers by id): the other goes next pass.
+      const seqOf = new Map<string, number>(), events: SourceEventLike[] = [];
+      for (const r of rows) {
+        const e = JSON.parse(r.payload) as SourceEventLike;
+        if (seqOf.has(e.id)) continue;
+        seqOf.set(e.id, r.seq);
+        events.push(e);
+      }
       const r = await sendEvents(post, events);
-      for (const id of r.sent) for (const seq of seqs.get(id) ?? []) q.done.run(seq);
+      for (const id of r.sent) q.done.run(seqOf.get(id)!);
       for (const x of r.refused) {
-        for (const seq of seqs.get(x.id) ?? []) q.dead.run(seq);
+        q.dead.run(seqOf.get(x.id)!);
         onRefused?.(x);
       }
       return { sent: r.sent.length + r.refused.length, left: left(), ...(r.retryAfterMs !== undefined ? { retryAfterMs: r.retryAfterMs } : {}) };

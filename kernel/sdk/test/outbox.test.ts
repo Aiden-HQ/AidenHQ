@@ -35,3 +35,15 @@ test("outbox events: sent rows leave, a refused one is set aside, and the kernel
   assert.deepEqual(refused, ["2"]);
   assert.equal((db.prepare("SELECT count(*) AS n FROM outbox WHERE dead = 1").get() as { n: number }).n, 1);
 });
+
+test("outbox events: a live event and its replay share an id, so they go in separate passes and neither is lost", async () => {
+  const db = openDb(":memory:");
+  const box = outbox(db, "kernel");
+  box.push({ connection: "c", resource: "r", id: "1", kind: "message" });
+  box.push({ connection: "c", resource: "r", id: "1", kind: "message", replay: "run" });
+  const posted: number[] = [];
+  const post: EventPost = async ({ events }) => (posted.push(events.length), { status: 200, json: { results: events.map((e, i) => ({ id: e.id, seq: i + 1 })) } });
+  assert.deepEqual(await box.events(post)(), { sent: 1, left: 1 });
+  assert.deepEqual(await box.events(post)(), { sent: 1, left: 0 });
+  assert.deepEqual(posted, [1, 1]);
+});

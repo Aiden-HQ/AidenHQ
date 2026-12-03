@@ -29,7 +29,8 @@ export function jsonFile<T>(path: string, empty: T, o: { corrupt?: "throw" | "re
     /** Reads, applies `fn` (which returns the new value, or changes the one it is given and returns nothing), writes and returns it. */
     update(fn: (v: T) => T | void): T {
       const v = read();
-      const next = fn(v) ?? v;
+      const r = fn(v);
+      const next = r === undefined ? v : r;
       write(next);
       return next;
     },

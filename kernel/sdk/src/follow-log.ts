@@ -26,8 +26,10 @@ export function followLog<E = LoggedEvent>(kernel: Pick<KernelClient, "call">, o
   let running: Promise<number> | undefined;
   async function read(): Promise<number> {
     if (cursor.get() === undefined) {
-      cursor.set(((await kernel.call("GET", url())) as LogPage<E>).next);
+      const start = ((await kernel.call("GET", url())) as LogPage<E>).next;
+      // Saved only once onStart succeeded: a failed start is tried again on the next pump.
       await o.onStart?.();
+      cursor.set(start);
     }
     let n = 0;
     for (;;) {
